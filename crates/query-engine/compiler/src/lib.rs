@@ -23,7 +23,6 @@ pub use constants::{
 pub use error::{QueryError, RejectionReason, Result};
 pub use input::{
     ColumnSelection, DynamicColumnMode, FilterOp, Input, InputFilter, InputNode, QueryType,
-    parse_input,
 };
 pub use metrics::{METRICS, QueryEngineMetrics};
 pub use ontology::{Ontology, OntologyError};
@@ -147,31 +146,23 @@ pub fn compile_local(
     compile_model(raw, fe, &local_data_model(ontology)?, None)
 }
 
-pub fn validate_normalize(json_input: &str, ontology: &Arc<Ontology>) -> Result<Input> {
+pub fn validate_normalize(raw: &str, fe: Frontend, ontology: &Arc<Ontology>) -> Result<Input> {
     let data_model = data_model::clickhouse(Arc::clone(ontology))
         .map_err(|error| QueryError::PipelineInvariant(error.to_string()))?;
-    let mut ctx = config::ValidateNormalizeCtx::new(data_model);
-    ctx.set_raw(json_input.to_string());
-    config::run_observed(&mut ctx, &mut config::NoObserver)
+    let (result, input) = match fe {
+        Frontend::Gql => {
+            let mut ctx = config::ValidateNormalizeGqlCtx::new(data_model);
+            ctx.set_raw(raw.to_string());
+            (
+                config::run_observed(&mut ctx, &mut config::NoObserver),
+                ctx.take_input(),
+            )
+        }
+    };
+    result
         .and_then(|()| {
-            ctx.take_input().ok_or_else(|| {
+            input.ok_or_else(|| {
                 error::QueryError::PipelineInvariant("validate_normalize produced no input".into())
-            })
-        })
-        .count_err()
-}
-
-pub fn validate_normalize_gql(raw: &str, ontology: &Arc<Ontology>) -> Result<Input> {
-    let data_model = data_model::clickhouse(Arc::clone(ontology))
-        .map_err(|error| QueryError::PipelineInvariant(error.to_string()))?;
-    let mut ctx = config::ValidateNormalizeGqlCtx::new(data_model);
-    ctx.set_raw(raw.to_string());
-    config::run_observed(&mut ctx, &mut config::NoObserver)
-        .and_then(|()| {
-            ctx.take_input().ok_or_else(|| {
-                error::QueryError::PipelineInvariant(
-                    "validate_normalize_gql produced no input".into(),
-                )
             })
         })
         .count_err()
@@ -246,46 +237,36 @@ mod tests {
                 .with_fields("User", [("username", ontology::DataType::String)]),
         );
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
-        let json = r#"{
-            "query_type": "traversal",
-            "nodes": [{"id": "u", "entity": "User", "node_ids": [1], "columns": ["username"]}],
-            "limit": 10
-        }"#;
+        let query = "MATCH (u:User {id: 1}) RETURN u.username LIMIT 10";
 
-        let result = compile(json, Frontend::JsonDsl, &ontology, &ctx).unwrap();
+        let result = compile(query, Frontend::Gql, &ontology, &ctx).unwrap();
         assert!(!result.base.sql.is_empty());
     }
 
     #[test]
     fn malformed_query_increments_compiler_rejected() {
         use std::sync::atomic::Ordering;
-        for fe in [Frontend::JsonDsl, Frontend::Gql] {
-            let before = crate::metrics::COUNT_ERR_HITS.load(Ordering::Relaxed);
-            let err =
-                compile("not a query", fe, &ONTOLOGY, &security_ctx()).expect_err("must reject");
-            let after = crate::metrics::COUNT_ERR_HITS.load(Ordering::Relaxed);
-            assert!(
-                matches!(
-                    (fe, &err),
-                    (Frontend::JsonDsl, QueryError::Parse(_))
-                        | (Frontend::Gql, QueryError::Validation(_))
-                ),
-                "unexpected error: {err:?}"
-            );
-            assert!(
-                after > before,
-                "count_err must run on parse errors (before={before}, after={after})"
-            );
-        }
+        let before = crate::metrics::COUNT_ERR_HITS.load(Ordering::Relaxed);
+        let err = compile("not a query", Frontend::Gql, &ONTOLOGY, &security_ctx())
+            .expect_err("must reject");
+        let after = crate::metrics::COUNT_ERR_HITS.load(Ordering::Relaxed);
+        assert!(
+            matches!(err, QueryError::Validation(_)),
+            "unexpected error: {err:?}"
+        );
+        assert!(
+            after > before,
+            "count_err must run on parse errors (before={before}, after={after})"
+        );
     }
 
     #[test]
     fn allowlist_rejected_query_increments_compiler_rejected() {
         use std::sync::atomic::Ordering;
-        let query = r#"{"query_type":"traversal","nodes":[{"id":"x","entity":"NotARealEntity","columns":["id"]}],"limit":1}"#;
+        let query = r#"MATCH (x:NotARealEntity) RETURN x{.id} LIMIT 1"#;
         let before = crate::metrics::COUNT_ERR_HITS.load(Ordering::Relaxed);
         let err =
-            compile(query, Frontend::JsonDsl, &ONTOLOGY, &security_ctx()).expect_err("must reject");
+            compile(query, Frontend::Gql, &ONTOLOGY, &security_ctx()).expect_err("must reject");
         let after = crate::metrics::COUNT_ERR_HITS.load(Ordering::Relaxed);
         assert!(
             !matches!(err, crate::error::QueryError::PipelineInvariant(_)),
@@ -386,14 +367,8 @@ mod tests {
     fn note_excerpt_chars(limit: u32) -> u32 {
         let ontology = Arc::new(Ontology::load_embedded().expect("ontology must load"));
         let compiled = compile(
-            &format!(
-                r#"{{
-                "query_type": "traversal",
-                "nodes": [{{"id": "n", "entity": "Note", "node_ids": [1], "columns": ["note"]}}],
-                "limit": {limit}
-            }}"#
-            ),
-            Frontend::JsonDsl,
+            &format!("MATCH (n:Note {{id: 1}}) RETURN n.note LIMIT {limit}"),
+            Frontend::Gql,
             &ontology,
             &security_ctx(),
         )
@@ -422,18 +397,18 @@ mod tests {
 
     #[test]
     fn compile_targets_select_the_pipeline_by_data_model() {
-        let query = r#"{"query_type":"traversal","nodes":[{"id":"d","entity":"Definition","node_ids":[1],"columns":["name"]}]}"#;
+        let query = "MATCH (d:Definition {id: 1}) RETURN d.name";
         let clickhouse = data_model::clickhouse(Arc::clone(&ONTOLOGY)).unwrap();
         let duckdb = data_model::duckdb(Arc::clone(&ONTOLOGY)).unwrap();
 
-        let error = compile_model(query, Frontend::JsonDsl, &clickhouse, None).unwrap_err();
+        let error = compile_model(query, Frontend::Gql, &clickhouse, None).unwrap_err();
         assert!(error.to_string().contains("security context is required"));
         assert!(matches!(error, QueryError::Security(_)));
-        let local = compile_model(query, Frontend::JsonDsl, &duckdb, None).unwrap();
+        let local = compile_model(query, Frontend::Gql, &duckdb, None).unwrap();
         assert_eq!(local.base.dialect, SqlDialect::DuckDb);
         let remote = compile_model(
             query,
-            Frontend::JsonDsl,
+            Frontend::Gql,
             &clickhouse,
             Some(&testkit::non_admin_ctx()),
         )
