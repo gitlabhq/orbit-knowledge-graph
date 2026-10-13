@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::sync::OnceLock;
 
 use crate::constants::internal_column_prefix;
 use crate::error::{QueryError, Result};
@@ -18,81 +17,8 @@ use ontology::{DataType, TRAVERSAL_PATH_COLUMN};
 use query_data_model::ClickHouseDataModel;
 use query_data_model::PropertyId;
 
-use super::errors::format_schema_error;
-
 mod conditions;
 use conditions::{check_condition_column, check_condition_counts};
-
-pub(crate) const BASE_SCHEMA_JSON: &str =
-    include_str!(concat!(env!("SCHEMA_DIR"), "/graph_query.schema.json"));
-
-static BASE_SCHEMA: OnceLock<serde_json::Value> = OnceLock::new();
-static BASE_SCHEMA_VALIDATOR: OnceLock<jsonschema::Validator> = OnceLock::new();
-
-pub(crate) fn base_schema() -> &'static serde_json::Value {
-    BASE_SCHEMA.get_or_init(|| {
-        serde_json::from_str(BASE_SCHEMA_JSON).expect("schema.json must be valid JSON")
-    })
-}
-
-pub(crate) fn base_validator() -> &'static jsonschema::Validator {
-    BASE_SCHEMA_VALIDATOR.get_or_init(|| {
-        jsonschema::validator_for(base_schema()).expect("schema.json must be a valid JSON Schema")
-    })
-}
-
-pub(crate) fn order_by_regex() -> &'static regex::Regex {
-    static ORDER_BY_REGEX: OnceLock<regex::Regex> = OnceLock::new();
-    ORDER_BY_REGEX.get_or_init(|| {
-        let schema: serde_json::Value =
-            serde_json::from_str(BASE_SCHEMA_JSON).expect("schema.json must be valid JSON");
-        let pattern = schema["properties"]["order_by"]["pattern"]
-            .as_str()
-            .expect("schema.json must define an order_by pattern");
-        regex::Regex::new(pattern).expect("order_by pattern must be a valid regex")
-    })
-}
-
-pub(crate) fn aggregation_sort_regex() -> &'static regex::Regex {
-    static AGGREGATION_SORT_REGEX: OnceLock<regex::Regex> = OnceLock::new();
-    AGGREGATION_SORT_REGEX.get_or_init(|| {
-        let schema: serde_json::Value =
-            serde_json::from_str(BASE_SCHEMA_JSON).expect("schema.json must be valid JSON");
-        let pattern = schema["properties"]["aggregation_sort"]["pattern"]
-            .as_str()
-            .expect("schema.json must define an aggregation_sort pattern");
-        regex::Regex::new(pattern).expect("aggregation_sort pattern must be a valid regex")
-    })
-}
-
-pub(crate) fn node_ref_regex() -> &'static regex::Regex {
-    static NODE_REF_REGEX: OnceLock<regex::Regex> = OnceLock::new();
-    NODE_REF_REGEX.get_or_init(|| {
-        let schema: serde_json::Value =
-            serde_json::from_str(BASE_SCHEMA_JSON).expect("schema.json must be valid JSON");
-        let pattern = schema["$defs"]["NodeOrPropertyRef"]["pattern"]
-            .as_str()
-            .expect("schema.json must define a NodeOrPropertyRef pattern");
-        regex::Regex::new(pattern).expect("NodeOrPropertyRef pattern must be a valid regex")
-    })
-}
-
-pub(crate) fn collect_schema_errors(
-    validator: &jsonschema::Validator,
-    schema: &serde_json::Value,
-    value: &serde_json::Value,
-) -> Result<()> {
-    let errors: Vec<_> = validator
-        .iter_errors(value)
-        .map(|e| format_schema_error(&e, schema))
-        .collect();
-
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(QueryError::Validation(errors.join("; ")))
-    }
-}
 
 fn check_value_type(value: &serde_json::Value, expected: DataType) -> Option<String> {
     match expected {
@@ -395,12 +321,6 @@ impl<'a, M: query_data_model::OrbitQueryModel> Validator<'a, M> {
             if self.model.get().entity(entity).is_none() {
                 return Err(QueryError::AllowlistRejected(format!(
                     "unknown entity '{entity}'"
-                )));
-            }
-            if !node.negated_filters.is_empty() {
-                return Err(QueryError::PipelineInvariant(format!(
-                    "node \"{}\" has not conditions the frontend did not lift",
-                    node.id
                 )));
             }
             self.check_field(entity, &node.id_property)?;
