@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use compiler::Frontend;
 use compiler::config::{self, CompilerCtx};
 use compiler::passes::{frontend, normalize, plan};
 use duckdb_client::{DuckDbClient, OpenMode};
@@ -760,14 +761,10 @@ fn check_pipeline(
 
 fn hydration_input(
     setup: &HydrationSetup,
-    language: &str,
     raw: &str,
     model: &ClickHouseDataModel,
 ) -> compiler::Result<(compiler::input::Input, plan::HydrationCompileOptions)> {
-    let input = match language {
-        "json" => frontend::json_dsl::parse(raw, model)?,
-        _ => frontend::gql::parse(raw)?,
-    };
+    let input = frontend::gql::parse(raw)?;
     let mut input = normalize::normalize(input, model)?;
     input.query_type = compiler::input::QueryType::Hydration;
     for (alias, columns) in &setup.columns {
@@ -1335,7 +1332,6 @@ fn fixtures_name_phases_that_run_and_fields_they_write() {
 cases:
   - name: targets
     query:
-      json: '{"query_type":"traversal","nodes":[{"id":"u","entity":"User","node_ids":[1]}]}'
       gql: 'MATCH (u:User {id: 1}) RETURN u'
     physical:
       clickhouse:
@@ -1355,21 +1351,21 @@ cases:
     )
     .unwrap_err();
 
-    for frontend in ["json", "gql"] {
-        assert!(failures.iter().any(|failure| failure.contains(&format!(
-            "[{frontend}/clickhouse]: phase planner does not run"
-        ))));
-        assert!(failures.iter().any(|failure| failure.contains(&format!(
-            "[{frontend}/clickhouse].normalize: phase normalize does not write output"
-        ))));
-    }
+    assert!(
+        failures
+            .iter()
+            .any(|failure| failure.contains("[gql/clickhouse]: phase planner does not run"))
+    );
+    assert!(failures.iter().any(|failure| {
+        failure.contains("[gql/clickhouse].normalize: phase normalize does not write output")
+    }));
 }
 
 #[test]
 fn aliases_resolve_to_state_fields_and_reject_double_targets() {
     let parse = |physical: &str| {
         orbit_utils::yaml::from_str::<Scenario>(&format!(
-            "name: aliases\nquery: {{json: q, gql: q}}\nlogical: {{expect: ['(_)']}}\nphysical: {physical}"
+            "name: aliases\nquery: {{gql: q}}\nlogical: {{expect: ['(_)']}}\nphysical: {physical}"
         ))
     };
     let scenario = parse("{clickhouse: {planned: {expect: ['(_)']}, point_lookup: true, sql: {contains: [x]}, indexes: [{table: t, name: i}]}, duckdb: {emitted: {expect: ['(_)']}}}").unwrap();
@@ -1398,7 +1394,7 @@ fn rejections_check_the_phase_reason_and_message() {
     let directory = tempfile::tempdir().unwrap();
     let case = |name: &str, gql: &str, rejected: &str| {
         format!(
-            "  - name: {name}\n    query: {{gql: '{gql}'}}\n    missing_frontends: {{json: GQL only}}\n    physical:\n      clickhouse:\n{rejected}"
+            "  - name: {name}\n    query: {{gql: '{gql}'}}\n    physical:\n      clickhouse:\n{rejected}"
         )
     };
     let cases = [
