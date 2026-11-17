@@ -84,9 +84,9 @@ impl Backend {
             language.parse::<Frontend>(),
             scenario.hydration.as_ref(),
         ) {
-            (Self::ClickHouse, _, Some(setup)) => {
+            (Self::ClickHouse, Ok(Frontend::Gql), Some(setup)) => {
                 let (input, options) =
-                    match hydration_input(setup, language, raw, models.remote.as_ref()) {
+                    match hydration_input(setup, raw, models.remote.as_ref()) {
                         Ok(prepared) => prepared,
                         Err(error) => return (vec![format!("{label}: {error}")], None),
                     };
