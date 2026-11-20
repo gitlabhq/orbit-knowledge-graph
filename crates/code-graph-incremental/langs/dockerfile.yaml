@@ -98,23 +98,13 @@ stages:
       - match: '(__from $$$H)'
         replace: '(__def $$$H)'
 
-  # `COPY --from=<own stage>` is invalid Docker. Each pass settles the first
-  # stage call of every stage: it is dropped when it names its own stage and
-  # becomes a call otherwise.
-  - name: drop-self-copies
-    repeat: true
-    rules:
-      - match: '(__def $N:__defname $$$MID (__stage_call $K:__callee) $$$POST)'
-        where: '$N == $K'
-        replace: '(__def $N $$$MID $$$POST)'
-      - match: '(__def $N:__defname $$$MID (__stage_call $K:__callee) $$$POST)'
-        where: '$N != $K'
-        replace: '(__def $N $$$MID (__call $K) $$$POST)'
-
+  # `COPY --from=<own stage>` is invalid Docker. A stage call that names the
+  # stage around it is left unconverted and dropped with the other `__` nodes.
   - name: copy-from-calls
     rules:
-      - match: '(__stage_call $$$X)'
-        replace: '(__call $$$X)'
+      - match: '(__stage_call $K:__callee ^/(__def $D:__defname))'
+        where: '$K != $D'
+        replace: '(__call $K)'
 
   - name: tag-defs
     rules:
