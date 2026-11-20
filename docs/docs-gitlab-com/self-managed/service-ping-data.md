@@ -309,6 +309,13 @@ The `RAW_EVENTS_*` and `ENRICHED_EVENTS_*` streams that DIP created also stay on
 
 ### The exporter log shows `403 Forbidden` from GitLab
 
+DIP makes these connections to resolve event schemas:
+
+| Destination | Port | Purpose |
+|-------------|------|---------|
+| `iglucentral.com` | 80 | Resolves the Snowplow schemas, over HTTP, which the upstream Iglu client requires. |
+| `gitlab-org.gitlab.io` | 443 | Resolves the GitLab Orbit event schemas. |
+
 GitLab answers the Service Ping settings request only through Workhorse.
 Set `gitlab.url` in `exporter-values.yaml` to an address that goes through Workhorse, not to the Rails port.
 
