@@ -8,7 +8,7 @@ title: Set up Service Ping for GitLab Orbit
 
 {{< details >}}
 
-- Tier: Premium, Ultimate
+- Tier: [Premium, Ultimate](https://docs.gitlab.com/subscriptions/gitlab_orbit_credit_usage/#trials-and-purchases)
 - Offering: GitLab Self-Managed
 
 {{< /details >}}
@@ -26,6 +26,10 @@ GitLab Orbit still sends its usage events to DIP, and ClickHouse stores them, un
 
 Prerequisites:
 
+- GitLab 19.6 or later.
+  On GitLab 19.6.0 to 19.6.2, also turn on {{< ui text="AdminSettings|Enable Registration Features" >}} under {{< ui text="Admin" >}} > {{< ui text="Settings" >}} > {{< ui text="Metrics and profiling" >}} > {{< ui text="Usage statistics" >}}.
+  Without it, the exporter sends no GitLab Orbit metrics.
+  GitLab 19.6.3 and later do not need it.
 - GitLab Orbit 1.3.0 or later, with Helm chart 7.1.0 or later.
 - GitLab 19.6 or later.
   The exporter reads the Service Ping settings through an API that earlier versions do not have.
@@ -40,13 +44,20 @@ Prerequisites:
 
 Set up Service Ping for GitLab Orbit in this order:
 
-1. Create the Secrets.
-1. Install the Data Insights Platform.
-1. Install the Service Ping exporter.
-1. Point GitLab Orbit at the Data Insights Platform.
-1. Verify the setup.
+```mermaid
+flowchart LR
+    accTitle: GitLab Orbit usage data flow
+    accDescr: GitLab Orbit sends events to the Data Insights Platform, which stores them in ClickHouse, and every week the Service Ping exporter counts them and sends the counts to version.gitlab.com only if the Service Ping settings it reads from GitLab allow it.
 
-## Create the Secrets
+    subgraph Yours["Your infrastructure"]
+        Orbit[GitLab Orbit webserver, indexer, and dispatcher]
+        DIP[Data Insights Platform]
+        CH[(ClickHouse)]
+        Exporter[Service Ping exporter]
+        Rails[GitLab, through Workhorse]
+        Check{Do the Service Ping settings allow sending?}
+        Nothing[Nothing is sent]
+    end
 
 DIP and the exporter can run in any namespace.
 This page uses `dip` as the namespace and every command below assumes it.
@@ -75,11 +86,12 @@ To create the Secrets:
 
    {{< tabs >}}
 
-   {{< tab title="Linux package (Omnibus)" >}}
+The payload contains no queries, results, code, or names of users, projects, or groups.
 
-   ```shell
-   sudo cat /var/opt/gitlab/gitlab-rails/etc/gitlab_service_ping_secret
-   ```
+For the full list of metrics that exporter chart 0.1.0 sends, see the [GitLab Orbit metric definitions](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/tree/1914e3fddaf3572b2e770bfdb15a5c81243557df/config/metrics).
+The 7-day metrics are in the `counts_7d` folder and the 28-day metrics are in the `counts_28d` folder.
+Every GitLab Orbit metric is optional data.
+If **Include optional data in Service Ping** is off, the exporter sends nothing.
 
    {{< /tab >}}
 
@@ -87,15 +99,23 @@ To create the Secrets:
 
    The GitLab chart keeps the key in the Secret `<release>-gitlab-service-ping-secret` in the GitLab namespace, under the entry `secret` by default:
 
-   ```shell
-   kubectl -n <gitlab_namespace> get secret <release>-gitlab-service-ping-secret -o jsonpath='{.data.secret}' | base64 -d
-   ```
+When `analytics.local_collector.enabled` is `true`, GitLab Orbit sends every event to the DIP instance installed next to it.
+Turning off [Snowplow analytics](#send-snowplow-analytics-events-to-gitlab) with `analytics.consent` or `analytics.enabled` does not stop local collection, because those keys control only Snowplow analytics.
+To stop local collection, set `analytics.local_collector.enabled` to `false`, as described in [Stop sending events to DIP](#stop-sending-events-to-dip).
+Only the weekly aggregated payload leaves your cluster through Service Ping.
 
    {{< /tab >}}
 
-   {{< /tabs >}}
+| Table | Contents | Minimum retention |
+|-------|----------|-----------|
+| `snowplow.enriched_events` | Every event DIP receives | 7 days |
+| `snowplow.bad_events` | Events DIP rejects | 7 days |
+| `serviceping.events` | A copy of every event, with all its context fields, that the exporter counts from | 63 days |
+| `serviceping.pings` | Each weekly payload and whether GitLab received it | 63 days |
 
-1. Create the Secrets:
+ClickHouse deletes expired rows only when every row in a storage part has expired, so rows can stay longer than these periods.
+
+DIP also keeps every event in NATS for 24 hours.
 
    ```shell
    kubectl -n dip create secret generic dip-clickhouse-dsn \
@@ -119,12 +139,15 @@ The DIP chart ships a values file for an install next to GitLab Orbit.
 
 To install DIP:
 
-1. Download the chart to get the values file:
+| Setting | When off |
+|---------|----------|
+| **Enable Service Ping** | New weeks are never sent. If {{< ui text="AdminSettings\|Enable Service Ping Generation" >}} and **Include optional data in Service Ping** are on, the exporter still builds the payload for each new week and stores it in your cluster. A week that was waiting to be sent before you turned the setting off is sent if you turn it back on in the 35 days after that week ends. |
+| {{< ui text="AdminSettings\|Enable Service Ping Generation" >}} | You can turn off this setting only while **Enable Service Ping** is off. The exporter builds no payload for new weeks, and those weeks are never sent. A week whose payload was built before you turned off the setting is still sent while GitLab reports **Enable Service Ping** as on. |
+| **Include optional data in Service Ping** | The exporter sends no optional metrics. A week that waits as `pending` for this reason is sent if you turn the setting on in the 35 days after that week ends. |
 
-   ```shell
-   helm pull data-insights-platform --version 2.10.1 --untar \
-     --repo https://gitlab.com/api/v4/projects/70800837/packages/helm/stable
-   ```
+If your license requires Service Ping, GitLab reports **Enable Service Ping** as on, whatever the setting says.
+Offline cloud licenses are an exception: GitLab reports the setting as it is.
+To stop GitLab Orbit from sending on such a license, turn off **Include optional data in Service Ping**.
 
 1. Install the chart with that values file and your NATS address:
 
@@ -313,13 +336,25 @@ DIP makes these connections to resolve event schemas:
 
 | Destination | Port | Purpose |
 |-------------|------|---------|
-| `iglucentral.com` | 80 | Resolves the Snowplow schemas, over HTTP, which the upstream Iglu client requires. |
+| `iglucentral.com` | 80 | Resolves the Snowplow schemas. The DIP chart's default address for Iglu Central uses HTTP. |
 | `gitlab-org.gitlab.io` | 443 | Resolves the GitLab Orbit event schemas. |
+
+To avoid the HTTP connection, change the Iglu repositories in the DIP values, as described in the prerequisites of [Set up Service Ping for GitLab Orbit](service-ping.md).
 
 GitLab answers the Service Ping settings request only through Workhorse.
 Set `gitlab.url` in `exporter-values.yaml` to an address that goes through Workhorse, not to the Rails port.
 
-### The exporter request to GitLab times out
+The exporter authenticates to GitLab with a JWT signed with the Service Ping secret.
+GitLab accepts each token for five minutes.
+The token lets the holder read your instance's IDs, host name, GitLab version, and Service Ping settings, and nothing else.
+The Service Ping secret itself is never sent.
+Inside the GitLab cluster, the exporter can reach Workhorse over HTTP on port 8181.
+The token then travels unencrypted inside the cluster, and every run logs a warning.
+To keep the token off the network unencrypted, set `gitlab.url` to the HTTPS address of your GitLab instance.
+To limit which pods can reach port 8181, turn on the `webservice` NetworkPolicy in the GitLab chart (`gitlab.webservice.networkpolicy`) with Ingress rules.
+Add the exporter's namespace to those rules, next to the sources that GitLab already needs.
+For more information, see [Configuring the networkpolicy](https://docs.gitlab.com/charts/charts/gitlab/webservice/#configuring-the-networkpolicy).
+If the `webservice` NetworkPolicy is on and the exporter's namespace is not allowed, the request times out.
 
 If the GitLab chart's `webservice` NetworkPolicy is on, allow the exporter's namespace on port 8181.
 
@@ -337,13 +372,62 @@ If the GitLab chart's `webservice` NetworkPolicy is on, allow the exporter's nam
    kubectl -n dip logs platform-single-0
    ```
 
-1. Count the events DIP rejected, with your ClickHouse client:
+Then run the `helm upgrade` command from [Install GitLab Orbit](orbit-setup.md#install-gitlab-orbit) to apply the change.
+
+To remove DIP, see [Remove Service Ping for GitLab Orbit](service-ping.md#remove-service-ping-for-gitlab-orbit).
 
    ```sql
    SELECT count() FROM snowplow.bad_events
    ```
 
-   If the count is greater than zero, check that the DIP pod can reach the schema registries listed in the prerequisites.
+To stop what GitLab Orbit sends to GitLab, use the Service Ping settings in [Control what GitLab Orbit sends](#control-what-gitlab-orbit-sends).
+
+## Send Snowplow analytics events to GitLab
+
+GitLab Orbit can also send each event directly to the GitLab Snowplow collector.
+Snowplow analytics is separate from Service Ping and off by default.
+When it is on, GitLab Orbit sends every event individually, with its context fields, not aggregated.
+The Service Ping settings in [Control what GitLab Orbit sends](#control-what-gitlab-orbit-sends) do not apply to these events.
+
+Each event contains these fields:
+
+- For every event: your GitLab instance's IDs and host name.
+- For a query:
+  - The ID of the organization, and the ID of the top-level group that the user's GitLab Orbit usage belongs to.
+  - A user ID and the IDs of the groups the user can query.
+    The user ID is a hash of your instance's UUID and the user's ID in GitLab.
+  - Details of the caller: the client name and version from the User-Agent, the coding agent, the session ID, the user type, the token type, and whether the user is a GitLab team member.
+  - Details of the query: the entity types, relationship types, filter fields, and columns that the query uses.
+    They also include how long the query took and how many rows it returned.
+- For an indexing run: the ID of the indexed group or project, and the ID of its top-level group.
+  The event also counts the rows and bytes processed.
+  For code indexing, it also contains the ID of the project's group, the branch name, the commit SHA, and the number of files processed.
+- Every day: the size of the graph and the number of rows for each entity type.
+  The event also counts the indexed projects and the top-level groups with GitLab Orbit turned on.
+  A separate event for each top-level group contains the group's ID and the same figures for that group.
+
+For the full list of fields, see the [GitLab Orbit event schemas](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/tree/main/config/schemas/iglu).
+
+The events contain no filter values, query results, file contents, or usernames.
+Code indexing events contain the branch name and commit SHA as they are in the repository, so a branch name that includes a username or an unreleased feature name is sent as it is.
+
+To choose whether and when GitLab Orbit sends Snowplow analytics events to GitLab, set `analytics.consent` in `orbit-values.yaml` to one of these values:
+
+- `never` (default): GitLab Orbit sends no Snowplow analytics events. Local collection to DIP is not affected.
+- `always`: GitLab Orbit sends every event.
+- `follow_gitlab`: GitLab Orbit sends events only while {{< ui text="AdminSettings|Enable event tracking" >}} is on in your GitLab instance.
+  For more information, see [Event data](https://docs.gitlab.com/administration/settings/event_data/).
+
+`analytics.consent` needs Helm chart 8.1.0 or later.
+On earlier charts, set `analytics.enabled: true` instead.
+`analytics.enabled` is deprecated from chart 8.1.0, and the chart fails to render if you set both keys.
+
+Then run the `helm upgrade` command from [Install GitLab Orbit](orbit-setup.md#install-gitlab-orbit) to apply the change.
+
+## GitLab Orbit CLI telemetry
+
+The GitLab Orbit CLI sends its own usage events.
+To turn them off, see [Settings, storage, and telemetry](../cli.md#settings-storage-and-telemetry).
 
 ## Related topics
 
