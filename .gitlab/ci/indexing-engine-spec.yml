@@ -5,6 +5,18 @@
     - .sccache-template
   needs: []
 
+.indexing-engine-nats:
+  extends: .indexing-engine-spec
+  tags:
+    - ${RUNNER_LARGE}
+  services:
+    - name: docker:dind
+      alias: docker
+  variables:
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_TLS_CERTDIR: ""
+    TESTCONTAINERS_HOST_OVERRIDE: docker
+
 .indexing-engine-spec-changes: &indexing-engine-spec-changes
   - specs/indexing-engine-next/**/*
 
@@ -14,6 +26,11 @@
   - crates/indexing-engine-next/src/task.rs
   - crates/indexing-engine-next/src/testkit/simulation/**/*
   - crates/indexing-engine-next/tests/protocol/**/*
+
+.indexing-engine-loop-changes: &indexing-engine-loop-changes
+  - specs/indexing-engine-next/**/*
+  - crates/indexing-engine-next/src/**/*
+  - crates/indexing-engine-next/tests/simulation.rs
 
 engine-spec-model-check:
   extends: .indexing-engine-spec
@@ -77,16 +94,7 @@ engine-spec-code-graph:
     - mise run spec:engine:code
 
 engine-nats:
-  extends: .indexing-engine-spec
-  tags:
-    - ${RUNNER_LARGE}
-  services:
-    - name: docker:dind
-      alias: docker
-  variables:
-    DOCKER_HOST: tcp://docker:2375
-    DOCKER_TLS_CERTDIR: ""
-    TESTCONTAINERS_HOST_OVERRIDE: docker
+  extends: .indexing-engine-nats
   rules:
     - !reference [.skip-on-solo-schedule, rules]
     - if: $CI_PIPELINE_SOURCE == 'merge_request_event' || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
@@ -99,3 +107,29 @@ engine-nats:
         - mise.toml
   script:
     - mise run test:engine:nats
+
+engine-spec-nats-trace:
+  extends: .indexing-engine-nats
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_ONLY == "engine-spec"
+    - !reference [.skip-on-solo-schedule, rules]
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+      changes: *indexing-engine-loop-changes
+      allow_failure: true
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: *indexing-engine-loop-changes
+  script:
+    - mise run spec:engine:nats-trace
+
+engine-spec-trace:
+  extends: .indexing-engine-spec
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_ONLY == "engine-spec"
+    - !reference [.skip-on-solo-schedule, rules]
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+      changes: *indexing-engine-loop-changes
+      allow_failure: true
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: *indexing-engine-loop-changes
+  script:
+    - mise run spec:engine:trace
