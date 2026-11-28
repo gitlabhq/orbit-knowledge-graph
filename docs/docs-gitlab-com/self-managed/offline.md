@@ -22,7 +22,7 @@ Prepare the values files from those pages first.
 
 Prerequisites:
 
-- A host that can reach your registry, `registry.gitlab.com`, `gitlab.com`, and `docker.io` for the NATS images.
+- A host that can reach your registry, `registry.gitlab.com`, `gitlab.com`, and `docker.io` for the NATS and Gateway images.
   With `splitTables.volumeMode: initCopy` in the Siphon chart, the host must also reach `gcr.io`.
 - [Helm](https://helm.sh/docs/intro/install/) 3 or later and [skopeo](https://github.com/containers/skopeo/blob/main/install.md).
 - A registry that serves HTTPS.
@@ -87,6 +87,7 @@ To mirror the images and charts:
    |-------|-------------|---------|
    | GitLab Orbit | `orbit-values.yaml` | `image.repository` |
    | Dashboards, if `dashboards.enabled: true` | `orbit-values.yaml` | `dashboards.applyImage` |
+   | Gateway, if `gateway.enabled: true` | `orbit-values.yaml` | `gateway.image.repository` |
    | Siphon | `siphon-values.yaml` | `image.repository` |
    | `gitlab-siphon-tables` | `siphon-values.yaml` | `splitTables.image.registry`, `splitTables.image.repository` |
    | `kubectl`, for the migration check, which is on by default in split mode | `siphon-values.yaml` | `waitForMigrations.image.repository` |
@@ -186,7 +187,7 @@ It does not include hosts that GitLab connects to.
 |------|----------|---------|
 | `registry.gitlab.com` | Images and the GitLab Orbit chart | Use a mirror. |
 | `gitlab.com` | Siphon chart, the `orbit` binary download, the `glab` update check, and `glab` usage data, which goes to the host that `glab` uses | Copy the files in. Set `GLAB_CHECK_UPDATE=false` and `GLAB_SEND_TELEMETRY=false`. |
-| `docker.io` | NATS chart images, and `busybox` with `initCopy` | Use a mirror. |
+| `docker.io` | NATS chart images, the Gateway image, and `busybox` with `initCopy` | Use a mirror. |
 | `gcr.io` | `crane`, with `initCopy` only | Use a mirror. |
 | `tuf-repo-cdn.sigstore.dev` | `cosign verify` | Use `--trusted-root`. |
 | `customers.gitlab.com`, `billing.prdsub.gitlab.net` | Credits check and usage, from the webserver | Used only with an online cloud license. |
