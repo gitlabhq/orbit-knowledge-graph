@@ -181,3 +181,49 @@ pub async fn finding_pages_read_wide_columns_only_for_the_returned_rows(ctx: &Te
         "pages read {read_bytes} bytes to return {result_bytes} bytes"
     );
 }
+
+const ORDERED_PAGE_SIZE: u64 = 100_000;
+const ORDERED_PARTS: u64 = 12;
+const ORDERED_ROWS_PER_PART: u64 = 100_000;
+
+pub async fn finding_pages_do_not_read_ahead_in_every_part(ctx: &TestContext) {
+    ctx.execute("SYSTEM STOP MERGES siphon_security_findings")
+        .await;
+    for part in 0..ORDERED_PARTS {
+        ctx.execute(&format!(
+            "INSERT INTO siphon_security_findings \
+             (id, scan_id, scanner_id, severity, uuid, finding_data, project_id, traversal_path, \
+              _siphon_replicated_at, _siphon_watermark) \
+             SELECT number * {ORDERED_PARTS} + {part}, 1, 1, 5, generateUUIDv4(), \
+                    '{{\"name\":\"n\"}}', 1000, '1/100/1000/', '2024-01-15 11:00:00', \
+                    '2024-01-15 11:00:00' \
+             FROM numbers({ORDERED_ROWS_PER_PART})"
+        ))
+        .await;
+    }
+
+    entity_handler_with_batch_size(ctx, "Finding", ORDERED_PAGE_SIZE)
+        .await
+        .handle(handler_context(), namespace_envelope(1, 100))
+        .await
+        .expect("Finding handler should succeed");
+
+    ctx.execute("SYSTEM FLUSH LOGS").await;
+    let pages = u64_values(
+        ctx,
+        "SELECT sum(read_rows) AS rows_read, sum(result_rows) AS rows_returned \
+         FROM system.query_log \
+         WHERE type = 'QueryFinish' AND current_database = currentDatabase() \
+           AND query LIKE '%FROM siphon_security_findings%LIMIT%' AND result_rows > 0",
+        &["rows_read", "rows_returned"],
+    )
+    .await;
+    let [read_rows, result_rows] = pages[..] else {
+        panic!("two page statistics");
+    };
+    assert_eq!(result_rows, ORDERED_PARTS * ORDERED_ROWS_PER_PART);
+    assert!(
+        read_rows < 7 * result_rows,
+        "pages read {read_rows} rows to return {result_rows} rows"
+    );
+}
