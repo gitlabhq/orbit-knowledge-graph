@@ -233,6 +233,7 @@ impl Pipeline {
             }
             page_number += 1;
             let has_more = full_page || base_query.reads_keys_first();
+            let rows_in_page = page.rows();
 
             let bytes_in_page = page.bytes();
             stats.read_rows += rows_in_page;
