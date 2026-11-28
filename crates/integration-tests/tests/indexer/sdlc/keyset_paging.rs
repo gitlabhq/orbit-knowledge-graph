@@ -181,7 +181,10 @@ pub async fn finding_pages_read_wide_columns_only_for_the_returned_rows(ctx: &Te
     let [page_count, read_bytes, result_bytes] = pages[..] else {
         panic!("three page statistics");
     };
-    assert_eq!(page_count, WIDE_PARTS * WIDE_ROWS_PER_PART / WIDE_PAGE_SIZE);
+    assert_eq!(
+        page_count,
+        (WIDE_PARTS * WIDE_ROWS_PER_PART).div_ceil(WIDE_PAGE_SIZE - 1)
+    );
     assert!(
         read_bytes < 3 * result_bytes,
         "pages read {read_bytes} bytes to return {result_bytes} bytes"
@@ -329,5 +332,32 @@ pub async fn full_load_hides_sessions_whose_newest_version_is_an_unmerged_tombst
         (0..ids.len()).map(|i| ids.value(i)).collect::<Vec<_>>(),
         vec![0, 1, 3, 4, 7, 8],
         "a session with a newer tombstone in another part must not be readable as live"
+    );
+}
+
+pub async fn a_tombstone_behind_a_page_boundary_still_hides_its_session(ctx: &TestContext) {
+    ctx.execute("SYSTEM STOP MERGES siphon_ai_governance_sessions")
+        .await;
+    ctx.execute(&format!("SYSTEM STOP MERGES {}", t("gl_agent_session")))
+        .await;
+    seed_tombstone(ctx, 5).await;
+    seed_sessions(ctx).await;
+    for id in [2, 3] {
+        seed_tombstone(ctx, id).await;
+    }
+
+    index_agent_sessions(ctx).await;
+
+    let result = ctx
+        .query(&format!(
+            "SELECT id FROM {} FINAL WHERE _deleted = false ORDER BY id",
+            t("gl_agent_session")
+        ))
+        .await;
+    let ids = ArrowUtils::get_column_by_name::<Int64Array>(&result[0], "id").expect("id column");
+    assert_eq!(
+        (0..ids.len()).map(|i| ids.value(i)).collect::<Vec<_>>(),
+        vec![0, 1, 4, 6, 7, 8],
+        "a tombstone that the page limit cut off must still reach the graph"
     );
 }

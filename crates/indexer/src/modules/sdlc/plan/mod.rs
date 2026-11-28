@@ -48,8 +48,16 @@ impl Cursor {
     }
 
     pub fn advance(&self, batch: &RecordBatch, sort_key: &[String]) -> Result<Self, HandlerError> {
-        let last_row = batch.num_rows() - 1;
-        let values = sort_key
+        let values = Self::key_at(batch, sort_key, batch.num_rows() - 1)?;
+        Ok(Self { values })
+    }
+
+    pub fn key_at(
+        batch: &RecordBatch,
+        sort_key: &[String],
+        row: usize,
+    ) -> Result<Vec<String>, HandlerError> {
+        sort_key
             .iter()
             .map(|column_name| {
                 let column_index = batch.schema().index_of(column_name).map_err(|_| {
@@ -58,15 +66,14 @@ impl Cursor {
                     ))
                 })?;
                 let column = batch.column(column_index);
-                cursor_value(column.as_ref(), last_row).ok_or_else(|| {
+                cursor_value(column.as_ref(), row).ok_or_else(|| {
                     HandlerError::Processing(format!(
                         "unsupported sort key column type for cursor: {}",
                         column.data_type()
                     ))
                 })
             })
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self { values })
+            .collect()
     }
 }
 
