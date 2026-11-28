@@ -17,6 +17,9 @@ use lookup::PointLookupJoin;
 pub(super) const FILTERS_MARKER: &str = "{{filters}}";
 pub(super) const BATCH_SIZE_MARKER: &str = "{{batch_size}}";
 
+const ORDERED_READ_SETTINGS: &str = "read_in_order_use_buffering = 0";
+const SINGLE_READ_SETTINGS: &str = "read_in_order_use_buffering = 0, max_threads = 8";
+
 #[derive(Debug)]
 pub(in crate::modules::sdlc) struct ExtractSpec {
     pub template: ExtractTemplate,
@@ -87,7 +90,21 @@ impl ExtractTemplate {
                 )));
             }
         }
-        Ok(Self(sql))
+        Ok(Self(Self::bound_page_read(&sql)))
+    }
+
+    fn bound_page_read(sql: &str) -> String {
+        let reads_one_table = !sql.trim_end().ends_with(BATCH_SIZE_MARKER) || !sql.contains("JOIN");
+        let settings = if reads_one_table {
+            SINGLE_READ_SETTINGS
+        } else {
+            ORDERED_READ_SETTINGS
+        };
+        sql.replacen(
+            BATCH_SIZE_MARKER,
+            &format!("{BATCH_SIZE_MARKER} SETTINGS {settings}"),
+            1,
+        )
     }
 
     pub fn as_str(&self) -> &str {
@@ -186,4 +203,44 @@ fn get_edge_source_columns(
         source_columns.insert(TRAVERSAL_PATH_COLUMN.to_string());
     }
     SourceColumn::from_field_names(source_columns)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rendered(sql: &str) -> String {
+        ExtractTemplate::new(sql.to_string())
+            .expect("valid template")
+            .as_str()
+            .to_string()
+    }
+
+    #[test]
+    fn a_page_read_in_a_subquery_or_a_join_free_statement_gets_the_thread_bound() {
+        let scoped = rendered(
+            "WITH page AS (SELECT a AS _version, b AS _deleted FROM t WHERE 1=1 {{filters}} ORDER BY id LIMIT {{batch_size}}) SELECT * FROM page LEFT JOIN u ON page.id = u.id",
+        );
+        assert!(
+            scoped.contains(
+                "LIMIT {{batch_size}} SETTINGS read_in_order_use_buffering = 0, max_threads = 8)"
+            ),
+            "sql: {scoped}"
+        );
+        let single = rendered(
+            "SELECT a AS _version, b AS _deleted FROM t WHERE 1=1 {{filters}} ORDER BY id LIMIT {{batch_size}}",
+        );
+        assert!(single.ends_with("max_threads = 8"), "sql: {single}");
+    }
+
+    #[test]
+    fn a_statement_level_page_read_over_a_join_keeps_its_threads() {
+        let joined = rendered(
+            "SELECT a AS _version, b AS _deleted FROM t INNER JOIN u ON t.id = u.id WHERE 1=1 {{filters}} ORDER BY id LIMIT {{batch_size}}",
+        );
+        assert!(
+            joined.ends_with("LIMIT {{batch_size}} SETTINGS read_in_order_use_buffering = 0"),
+            "sql: {joined}"
+        );
+    }
 }

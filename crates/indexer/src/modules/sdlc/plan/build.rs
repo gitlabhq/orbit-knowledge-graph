@@ -763,6 +763,20 @@ mod tests {
     }
 
     #[test]
+    fn every_extract_reads_its_page_without_read_ahead_buffers() {
+        let plans = plans(&test_ontology(), 1_000_000);
+        for plan in plans.global.iter().chain(plans.namespaced.iter()) {
+            assert!(
+                plan.extract_template
+                    .as_str()
+                    .contains("LIMIT {{batch_size}} SETTINGS read_in_order_use_buffering = 0"),
+                "{}: page read has no ordered-read settings",
+                plan.name
+            );
+        }
+    }
+
+    #[test]
     fn every_extract_orders_its_outermost_select() {
         let plans = plans(&test_ontology(), 1_000_000);
         for plan in plans.global.iter().chain(plans.namespaced.iter()) {
