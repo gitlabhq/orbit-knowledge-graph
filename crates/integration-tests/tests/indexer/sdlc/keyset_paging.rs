@@ -284,3 +284,50 @@ pub async fn finding_pages_do_not_read_ahead_in_every_part(ctx: &TestContext) {
         "pages read {read_rows} rows to return {result_rows} rows"
     );
 }
+
+async fn seed_tombstone(ctx: &TestContext, id: i64) {
+    let (_, traversal_path, started_at) = SESSIONS
+        .iter()
+        .find(|(session, ..)| *session == id)
+        .expect("tombstone targets a seeded session");
+    ctx.execute(&format!(
+        "INSERT INTO siphon_ai_governance_sessions \
+         (id, session_started_at, traversal_path, _siphon_replicated_at, _siphon_watermark, \
+          _siphon_deleted) \
+         VALUES ({id}, '{started_at}', '{traversal_path}', '2024-01-15 12:00:00', \
+                 '2024-01-15 12:00:00', true)"
+    ))
+    .await;
+}
+
+pub async fn full_load_hides_sessions_whose_newest_version_is_an_unmerged_tombstone(
+    ctx: &TestContext,
+) {
+    ctx.execute("SYSTEM STOP MERGES siphon_ai_governance_sessions")
+        .await;
+    ctx.execute(&format!("SYSTEM STOP MERGES {}", t("gl_agent_session")))
+        .await;
+    seed_sessions(ctx).await;
+    for id in [2, 5, 6] {
+        seed_tombstone(ctx, id).await;
+    }
+
+    entity_handler_with_batch_size(ctx, "AgentSession", 100)
+        .await
+        .handle(handler_context(), namespace_envelope(1, 100))
+        .await
+        .expect("AgentSession handler should succeed");
+
+    let result = ctx
+        .query(&format!(
+            "SELECT id FROM {} FINAL WHERE _deleted = false ORDER BY id",
+            t("gl_agent_session")
+        ))
+        .await;
+    let ids = ArrowUtils::get_column_by_name::<Int64Array>(&result[0], "id").expect("id column");
+    assert_eq!(
+        (0..ids.len()).map(|i| ids.value(i)).collect::<Vec<_>>(),
+        vec![0, 1, 3, 4, 7, 8],
+        "a session with a newer tombstone in another part must not be readable as live"
+    );
+}
