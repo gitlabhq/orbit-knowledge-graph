@@ -41,9 +41,12 @@ impl<'t> Indexed<'t> {
         }
     }
 
-    pub(super) fn piece(&self, fi: u32, id: u32) -> &'t crate::tree::Piece {
+    /// The piece of index `id` of the file tree `fi` is in, and where the
+    /// file's own tree is.
+    pub(super) fn piece(&self, fi: u32, id: u32) -> (u32, &'t crate::tree::Piece) {
         let (trees, engine, phase, budget) = (self.trees, self.engine, self.phase, self.budget);
-        trees
+        let fi = fi - trees.get(fi).mount.map_or(0, |m| m.pos);
+        let piece = trees
             .get(fi)
             .indexes
             .piece(phase.index_count, id as usize, || {
@@ -65,7 +68,8 @@ impl<'t> Indexed<'t> {
                     piece: &piece,
                 });
                 piece
-            })
+            });
+        (fi, piece)
     }
 
     pub(super) fn family(&self, set: usize, id: u32) -> &FxHashMap<u32, Vec<Loc>> {
@@ -73,11 +77,14 @@ impl<'t> Indexed<'t> {
             self.engine.on(Event::BuildStart);
             let mut map: FxHashMap<u32, Vec<Loc>> = FxHashMap::default();
             for fi in self.trees.range(set) {
-                for (&(anchor, key), nodes) in self.piece(fi, id) {
-                    if anchor == WHOLE {
+                if self.trees.get(fi).mount.is_some() {
+                    continue;
+                }
+                for (&(anchor, key), nodes) in self.piece(fi, id).1 {
+                    if anchor == (WHOLE, WHOLE) {
                         map.entry(key)
                             .or_default()
-                            .extend(nodes.iter().map(|&node| Loc { fi, node }));
+                            .extend(nodes.iter().map(|&(pos, node)| Loc { fi: fi + pos, node }));
                     }
                 }
             }
@@ -203,6 +210,42 @@ pub struct Run<'t> {
     pub(super) scratch: Vec<program::Scratch>,
     /// Each node's nearest ancestor that is a scope or the root, filled on use.
     pub(super) scopes: FxHashMap<Loc, Option<Loc>>,
+    /// The run's file's nodes in order across its mounted trees, built on
+    /// first use; none when the file mounts no tree.
+    pub(super) file_order: std::cell::OnceCell<FileIds>,
+}
+
+/// A file's nodes numbered in tree order across the trees mounted in it; a
+/// file that mounts none keeps its own node indexes.
+#[derive(Clone)]
+pub struct FileIds {
+    fi: u32,
+    order: Option<std::rc::Rc<Order>>,
+}
+
+/// A file's nodes in tree order, and each node's place in it.
+struct Order {
+    locs: Vec<Loc>,
+    ids: FxHashMap<Loc, u32>,
+}
+
+impl FileIds {
+    pub fn id(&self, c: crate::tree::Cursor<'_>) -> u32 {
+        match &self.order {
+            Some(order) => order.ids[&Loc::from(c)],
+            None => c.index(),
+        }
+    }
+
+    pub fn loc(&self, id: u32) -> Loc {
+        match &self.order {
+            Some(order) => order.locs[id as usize],
+            None => Loc {
+                fi: self.fi,
+                node: id,
+            },
+        }
+    }
 }
 
 impl<'t> Run<'t> {
@@ -225,7 +268,28 @@ impl<'t> Run<'t> {
             round: 0,
             scratch: Vec::new(),
             scopes: FxHashMap::default(),
+            file_order: std::cell::OnceCell::new(),
         }
+    }
+
+    /// The numbering of the run's file's nodes, built on first use.
+    pub(super) fn file_ids(&self) -> FileIds {
+        self.file_order
+            .get_or_init(|| {
+                let fi = self.input.fi;
+                let root = self.cursor(Loc { fi, node: 0 }).file_root();
+                let order = (!root.tree().mounts.is_empty()).then(|| {
+                    let locs: Vec<Loc> = root.subtree().map(Loc::from).collect();
+                    let ids = locs
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &l)| (l, i as u32))
+                        .collect();
+                    std::rc::Rc::new(Order { locs, ids })
+                });
+                FileIds { fi, order }
+            })
+            .clone()
     }
 
     pub(super) fn on(&self, e: Event<'_>) {

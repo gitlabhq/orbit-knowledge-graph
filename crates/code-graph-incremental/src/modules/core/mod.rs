@@ -59,10 +59,9 @@ static FUNCTIONS: &[Function<Core>] = &[
         out.into_vals()
     }),
     function!(Inline, "file", [set], |cx, a| {
-        set(cx.nodes(&a[0]).map(|at| {
-            let node = cx.jump(at).tree().root().index();
-            Val::Node(Loc { fi: at.fi, node })
-        }))
+        set(cx
+            .nodes(&a[0])
+            .map(|at| Val::Node(cx.jump(at).file_root().into())))
     }),
     function!(Inline, "scope", [set], |cx, a| {
         let mut out = Distinct::default();
@@ -184,23 +183,28 @@ fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
         return out.into_vals();
     }
     for at in cx.nodes(&a[0]) {
-        let anchor = if region == UNDER { WHOLE } else { at.node };
-        let Some(piece) = cx.piece(at.fi, id) else {
+        let Some((top, piece)) = cx.piece(at.fi, id) else {
             return out.into_vals();
+        };
+        let whole = region == UNDER;
+        let anchor = match whole {
+            true => (WHOLE, WHOLE),
+            false => (at.fi - top, at.node),
         };
         for &k in cx.each(&a[3]) {
             let Some(key) = cx.text(k) else { continue };
             let found = piece.get(&(anchor, key));
             cx.observe_lookup(id, key, found.is_some_and(|f| !f.is_empty()));
-            for &node in cx.each(found.into_iter().flatten()) {
-                let inside = anchor != WHOLE
-                    || at.node == 0
-                    || cx
-                        .jump(Loc { fi: at.fi, node })
-                        .ancestors()
-                        .any(|a| a.index() == at.node);
+            for &(pos, node) in cx.each(found.into_iter().flatten()) {
+                let loc = Loc {
+                    fi: top + pos,
+                    node,
+                };
+                let inside = !whole
+                    || (at.fi == top && at.node == 0)
+                    || cx.jump(loc).ancestors().any(|a| Loc::from(a) == at);
                 if inside {
-                    out.push(Val::Node(Loc { fi: at.fi, node }));
+                    out.push(Val::Node(loc));
                 }
             }
         }

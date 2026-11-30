@@ -130,14 +130,15 @@ static FUNCTIONS: &[Function<Ssa>] = &[
         if c.sym_opt().is_none() {
             return Vals::new();
         }
-        if let Some(seen) = cx.settled().seen.get(&c.index()) {
+        let id = cx.file_id(c);
+        if let Some(seen) = cx.settled().seen.get(&id) {
             return seen.clone();
         }
         match cx.state().walking {
             true => cx.read(c),
             false => {
                 cx.walked();
-                cx.state().seen.get(&c.index()).cloned().unwrap_or_default()
+                cx.state().seen.get(&id).cloned().unwrap_or_default()
             }
         }
     }),
@@ -153,7 +154,7 @@ static FUNCTIONS: &[Function<Ssa>] = &[
     }),
     function!(Flow, "pending", [one], |cx, a| {
         cx.walked();
-        let call = node(cx, a, 0).index();
+        let call = cx.file_id(node(cx, a, 0));
         yes(matches!(
             cx.state().pending.get(&call),
             Some(Pending::Callee(..))
@@ -161,14 +162,14 @@ static FUNCTIONS: &[Function<Ssa>] = &[
     }),
     function!(Flow, "deferred", [one], |cx, a| {
         cx.walked();
-        let call = node(cx, a, 0).index();
+        let call = cx.file_id(node(cx, a, 0));
         cx.state().late.get(&call).cloned().unwrap_or_default()
     }),
     function!(Flow, "wildcards", [one], |cx, a| {
         cx.walked();
-        let call = node(cx, a, 0).index();
+        let call = cx.file_id(node(cx, a, 0));
         let found = cx.state().wild_at.get(&call).cloned().unwrap_or_default();
-        of(found.iter().map(|&node| cx.loc(node)))
+        of(found.iter().map(|&node| cx.file_loc(node)))
     }),
 ];
 
@@ -178,9 +179,9 @@ impl<'t> Cx<'_, 't, Ssa> {
             .iter()
             .filter_map(|value| match *value {
                 Value::LocalDef(n) | Value::ImportRef(n) | Value::Call(n) => {
-                    Some(Val::Node(self.loc(n)))
+                    Some(Val::Node(self.file_loc(n)))
                 }
-                Value::Type(n) => Some(Val::Type(self.loc(n))),
+                Value::Type(n) => Some(Val::Type(self.file_loc(n))),
                 Value::Opaque => Some(Val::Opaque),
                 _ => None,
             })
@@ -189,9 +190,10 @@ impl<'t> Cx<'_, 't, Ssa> {
 
     fn fork(&mut self, sink: Option<Cursor<'t>>) {
         let k = self.state().k;
+        let id = sink.map(|c| self.file_id(c));
         let s = self.write();
         let sink = match sink {
-            Some(c) if c.is(k.binding) => Some(c.index()),
+            Some(c) if c.is(k.binding) => id,
             Some(c) if c.is(k.ssa_branch) => s
                 .frames
                 .iter()
@@ -218,7 +220,7 @@ impl<'t> Cx<'_, 't, Ssa> {
             _ => None,
         });
         if let Some(Some(sink)) = sink {
-            self.bind(self.at(sink), values, from);
+            self.bind(self.file_at(sink), values, from);
         }
     }
 
@@ -234,13 +236,14 @@ impl<'t> Cx<'_, 't, Ssa> {
 
     fn loop_header(&mut self, c: Cursor<'t>) {
         if self.state().loop_ends.is_empty() {
-            let (ends, assigned) = loop_spans(self.state().k, self.tree().root());
+            let (ends, assigned) = loop_spans(self.state().k, self.file(), |c| self.file_id(c));
             let s = self.write();
             (s.loop_ends, s.assigned) = (ends, assigned);
         }
+        let id = self.file_id(c);
         let s = self.write();
-        let end = s.loop_ends[&c.index()];
-        s.loops.push((s.cur, c.index(), end));
+        let end = s.loop_ends[&id];
+        s.loops.push((s.cur, id, end));
         let (header, body) = s.graph.begin_loop(s.cur);
         s.cur = body;
         s.frames.push(Frame::Loop(header));
@@ -292,9 +295,9 @@ impl<'t> Cx<'_, 't, Ssa> {
                 && !callee.has(k.ivar)
                 && is_name_text(self.lang().syms.resolve(callee.sym()));
             let fallback = named.then(|| Rc::clone(&self.state().wildcards));
+            let id = self.file_id(call);
             let s = self.write();
-            s.pending
-                .insert(call.index(), Pending::Callee(value, fallback));
+            s.pending.insert(id, Pending::Callee(value, fallback));
             return;
         }
         let Some(object) = callee.child(k.member).and_then(|m| m.child(k.object)) else {
@@ -303,13 +306,15 @@ impl<'t> Cx<'_, 't, Ssa> {
         let leaf = !self.state().loops.is_empty() && object.children().next().is_none();
         if let Some(phi) = leaf.then(|| self.read_phi(object.sym())).flatten() {
             let seen = self.lookup(object.sym());
+            let id = self.file_id(call);
             let s = self.write();
-            s.pending.insert(call.index(), Pending::Receiver(phi, seen));
+            s.pending.insert(id, Pending::Receiver(phi, seen));
         }
     }
 
     fn deferred(&mut self, call: Cursor<'t>) -> Vals {
-        let Some(pending) = self.state().pending.get(&call.index()).cloned() else {
+        let id = self.file_id(call);
+        let Some(pending) = self.state().pending.get(&id).cloned() else {
             return Vals::new();
         };
         let found = match pending {
@@ -338,16 +343,20 @@ impl<'t> Cx<'_, 't, Ssa> {
     }
 }
 
-fn loop_spans(k: Kinds, root: Cursor<'_>) -> (FxHashMap<u32, u32>, FxHashMap<u32, Vec<u32>>) {
+fn loop_spans<'t>(
+    k: Kinds,
+    root: Cursor<'t>,
+    id: impl Fn(Cursor<'t>) -> u32,
+) -> (FxHashMap<u32, u32>, FxHashMap<u32, Vec<u32>>) {
     let (mut ends, mut assigned) = (FxHashMap::default(), FxHashMap::<u32, Vec<u32>>::default());
     let mut stack = vec![(root, false)];
-    let mut last = root.index();
+    let mut last = id(root);
     while let Some((node, leaving)) = stack.pop() {
         if leaving {
-            ends.insert(node.index(), last + 1);
+            ends.insert(id(node), last + 1);
             continue;
         }
-        last = node.index();
+        last = id(node);
         if node.is(k.import) || node.is(k.import_type) {
             for name in node.subtree() {
                 assigned.entry(name.sym()).or_default().push(last);

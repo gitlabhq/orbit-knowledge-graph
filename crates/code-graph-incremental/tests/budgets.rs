@@ -198,10 +198,10 @@ const PRODUCT_PIPELINE: &str = "
 scopes: []
 edges: [calls]
 tree_sets: { files: per_file }
-kinds: [__name, __source_file, __root, __dir, __file, __field, __str, __num, __bool, __obj, __arr, __anchor, __link, __region]
+kinds: [__name, __source_file, __root, __dir, __file, __field, __str, __num, __bool, __obj, __arr, __anchor, __link, __mount]
 modules:
   tree:
-    kinds: { source_file: __source_file, root: __root, dir: __dir, file: __file, field: __field, str: __str, num: __num, bool: __bool, obj: __obj, arr: __arr, anchor: __anchor, link: __link, region: __region }
+    kinds: { source_file: __source_file, root: __root, dir: __dir, file: __file, field: __field, str: __str, num: __num, bool: __bool, obj: __obj, arr: __arr, anchor: __anchor, link: __link, mount: __mount }
 phases:
   - { name: mark, walks: [files] }
   - { name: product, walks: [files], budget: { label: link, tree: file_link_ms } }

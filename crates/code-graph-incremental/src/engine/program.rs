@@ -8,7 +8,7 @@ use smallvec::SmallVec;
 use super::expr::Expr;
 use super::pattern::{self, Cap, Pat, Slots, Tpl};
 use super::spec::DataSpec;
-use super::{Cursor, FnId, Loc, Run, Val, Vals};
+use super::{Cursor, FnId, Run, Val, Vals};
 use crate::intern::Lang;
 
 /// The budgets of a phase, by `Limits` field name: one per tree, and one for
@@ -52,16 +52,11 @@ impl Match {
             caps.resize(n, SmallVec::new());
         }
         caps[..n].iter_mut().for_each(|cap| cap.clear());
-        let tree = c.tree();
-        let id = c.index();
         match self.depth {
-            0 => pattern::matches(tree, lang, id, None, &self.pat, caps, bound),
+            0 => pattern::matches(c, lang, None, &self.pat, caps, bound),
             depth => (0..depth)
                 .try_fold(c, |node, _| node.parent())
-                .is_some_and(|top| {
-                    let top = top.index();
-                    pattern::matches(tree, lang, top, Some(id), &self.pat, caps, bound)
-                }),
+                .is_some_and(|top| pattern::matches(top, lang, Some(c), &self.pat, caps, bound)),
         }
     }
 }
@@ -244,9 +239,9 @@ pub struct Phase {
     pub(super) passes: Vec<Pass>,
     /// Per language: its passes, in order.
     pub(super) by_lang: Vec<Vec<u16>>,
-    /// Per language: the passes it runs inside its files' regions, before
-    /// each region's own.
-    pub(super) region_by_lang: Vec<Vec<u16>>,
+    /// Per language: the passes it runs over the trees mounted in its files,
+    /// before each tree's own.
+    pub(super) mounted_by_lang: Vec<Vec<u16>>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -294,8 +289,8 @@ impl Phase {
             .map(|&at| &self.passes[usize::from(at)])
     }
 
-    pub(super) fn region_passes(&self, rules: usize) -> impl Iterator<Item = &Pass> {
-        self.region_by_lang
+    pub(super) fn mounted_passes(&self, rules: usize) -> impl Iterator<Item = &Pass> {
+        self.mounted_by_lang
             .get(rules)
             .into_iter()
             .flatten()
@@ -385,15 +380,14 @@ impl Scratch {
         if self.vals.len() < n {
             self.vals.resize(n, Vals::new());
         }
-        let fi = c.fi();
         self.vals[0] = SmallVec::from_elem(Val::Node(c.into()), 1);
         for slot in 1..n {
             let filter = at.slots.filter(slot as u16);
             self.vals[slot] = self.caps[slot]
                 .iter()
                 .copied()
-                .filter(|&node| filter.admits(c.jump(fi, node).kind()))
-                .map(|node| Val::Node(Loc { fi, node }))
+                .filter(|l| filter.admits(c.jump(l.fi, l.node).kind()))
+                .map(Val::Node)
                 .collect();
         }
         true

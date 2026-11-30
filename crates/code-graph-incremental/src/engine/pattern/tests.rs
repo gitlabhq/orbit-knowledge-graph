@@ -106,10 +106,19 @@ impl T {
         self.tree.append(parent, node)
     }
 
-    fn matches(&self, src: &str, at: u32) -> Option<Vec<Cap>> {
+    fn matches(&self, src: &str, at: u32) -> Option<Vec<Nodes>> {
         let (p, slots) = pat(&self.lang, src);
-        let mut c = caps(&slots);
-        matches(&self.tree, &self.lang, at, None, &p, &mut c, &[]).then_some(c)
+        self.matched(at, None, &p, &slots)
+    }
+
+    fn matched(&self, at: u32, anchor: Option<u32>, p: &Pat, slots: &Slots) -> Option<Vec<Nodes>> {
+        let mut c = caps(slots);
+        let anchor = anchor.map(|a| self.tree.cursor(a));
+        matches(self.tree.cursor(at), &self.lang, anchor, p, &mut c, &[]).then(|| {
+            c.iter()
+                .map(|cap| cap.iter().map(|l| l.node).collect())
+                .collect()
+        })
     }
 
     fn show(&self, id: u32) -> String {
@@ -125,7 +134,7 @@ impl T {
         out + ")"
     }
 
-    fn build(&mut self, tpl: &Tpl<String>, caps: &[Cap], mv: Option<u32>) -> Vec<String> {
+    fn build(&mut self, tpl: &Tpl<String>, caps: &[Nodes], mv: Option<u32>) -> Vec<String> {
         let holder = self.tree.new_node(Node::default());
         let lang = &self.lang;
         let built = build(
@@ -184,8 +193,7 @@ fn data_lists_as_kinds_text_and_filters() {
     t.add(r, "identifier", "c");
     assert!(t.matches("(%loops (identifier %names))", r).is_some());
     let (p, slots) = pat(&t.lang, "(%loops $$$X:!%loops)");
-    let mut c = caps(&slots);
-    assert!(matches(&t.tree, &t.lang, r, None, &p, &mut c, &[]));
+    let c = t.matched(r, None, &p, &slots).unwrap();
     assert_eq!(c[1].len(), 2);
     assert!(slots.filter(1).negate);
     assert!(anchor(&p).is_none());
@@ -262,13 +270,12 @@ fn anchored_patterns_pin_root() {
     let (p, slots) = pat(&t.lang, "$D:(__def $ROOT:__decorator)");
     let kind = t.lang.intern_kind("__decorator");
     assert_eq!(anchor(&p), Some((1, kind)));
-    let mut c = caps(&slots);
-    assert!(matches(&t.tree, &t.lang, r, Some(d2), &p, &mut c, &[]));
+    let c = t.matched(r, Some(d2), &p, &slots).unwrap();
     assert_eq!(c[0].as_slice(), [d2]);
     assert_eq!(c[1].as_slice(), [r]);
-    assert!(matches(&t.tree, &t.lang, r, Some(d1), &p, &mut c, &[]));
+    let c = t.matched(r, Some(d1), &p, &slots).unwrap();
     assert_eq!(c[0].as_slice(), [d1]);
-    assert!(!matches(&t.tree, &t.lang, d1, Some(d1), &p, &mut c, &[]));
+    assert!(t.matched(d1, Some(d1), &p, &slots).is_none());
     let (p, _) = pat(&t.lang, "(__destructure $ROOT:(__binding))");
     assert_eq!(anchor(&p), Some((1, t.lang.intern_kind("__binding"))));
     let (p, _) = pat(&t.lang, "(__call $C)");
@@ -285,9 +292,12 @@ fn matches_a_parsed_python_tree() {
         &lang,
         "(class_definition name: $N superclasses: (argument_list $$$S:identifier) body: $B)",
     );
-    let mut c = caps(&slots);
-    let id = class.index();
-    assert!(matches(&tree, &lang, id, None, &p, &mut c, &[]));
+    let mut found = caps(&slots);
+    assert!(matches(class, &lang, None, &p, &mut found, &[]));
+    let c: Vec<Nodes> = found
+        .iter()
+        .map(|cap| cap.iter().map(|l| l.node).collect())
+        .collect();
     assert_eq!(tree.text(c[1][0], &lang), "A");
     let names: Vec<_> = c[2].iter().map(|&s| tree.text(s, &lang)).collect();
     assert_eq!(names, ["B", "C"]);
@@ -295,7 +305,7 @@ fn matches_a_parsed_python_tree() {
         &lang,
         r#"(class_definition name: (identifier "A") **/(integer "1"))"#,
     );
-    assert!(matches(&tree, &lang, id, None, &p, &mut caps(&slots), &[]));
+    assert!(matches(class, &lang, None, &p, &mut caps(&slots), &[]));
 }
 
 #[test]
@@ -305,8 +315,7 @@ fn templates_build_text_fields_and_labels() {
     let m = t.add_field(r, "method", "identifier", "send");
     let a = t.add(r, "arg", "1");
     let (p, slots) = pat(&t.lang, "(call method: $M $A $E?:missing)");
-    let mut c = caps(&slots);
-    assert!(matches(&t.tree, &t.lang, r, None, &p, &mut c, &[]));
+    let c = t.matched(r, None, &p, &slots).unwrap();
     let tp = tpl(
         &t.lang,
         &slots,
@@ -340,8 +349,7 @@ fn templates_move_once_used_captures_and_copy_the_rest() {
         let body = t.add(target, "block", "");
         t.add(body, "stmt", "s");
         let (p, slots) = pat(&t.lang, "(def $N $B:(block $S))");
-        let mut c = caps(&slots);
-        assert!(matches(&t.tree, &t.lang, target, None, &p, &mut c, &[]));
+        let c = t.matched(target, None, &p, &slots).unwrap();
         let tp = tpl(&t.lang, &slots, src);
         let built = t.build(&tp, &c, Some(target));
         let parent = |id: u32| t.tree.parent(id) == Some(target);
@@ -379,8 +387,7 @@ fn templates_rekind_leaf_and_spread() {
     t.add(r, "superclass", "C");
     t.add(r, "body", "");
     let (p, slots) = pat(&t.lang, "(class $N $$$S:superclass|\",\" $B:body)");
-    let mut c = caps(&slots);
-    assert!(matches(&t.tree, &t.lang, r, None, &p, &mut c, &[]));
+    let c = t.matched(r, None, &p, &slots).unwrap();
     let tp = tpl(
         &t.lang,
         &slots,

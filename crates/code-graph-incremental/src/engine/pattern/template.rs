@@ -1,6 +1,6 @@
 use u32;
 
-use super::{Cap, Tpl, TplText};
+use super::{Nodes, Tpl, TplText};
 use crate::intern::Lang;
 use crate::tree::{Node, Tree};
 
@@ -9,7 +9,7 @@ pub fn build<T>(
     lang: &Lang,
     parent: u32,
     tpl: &Tpl<T>,
-    caps: &[Cap],
+    caps: &[Nodes],
     mv: Option<u32>,
     text: &mut dyn FnMut(usize, &T) -> u32,
 ) -> Vec<u32> {
@@ -39,7 +39,7 @@ pub fn build<T>(
 struct Builder<'a, T> {
     tree: &'a mut Tree,
     lang: &'a Lang,
-    caps: &'a [Cap],
+    caps: &'a [Nodes],
     text: &'a mut dyn FnMut(usize, &T) -> u32,
     span: Node,
     movable: Vec<u32>,
@@ -174,7 +174,7 @@ impl<T> Builder<'_, T> {
 }
 
 /// Moving a capture that holds, or sits inside, another used capture would tear that one apart.
-fn movable<T>(tree: &Tree, tpl: &Tpl<T>, caps: &[Cap], target: u32) -> Vec<u32> {
+fn movable<T>(tree: &Tree, tpl: &Tpl<T>, caps: &[Nodes], target: u32) -> Vec<u32> {
     let mut used = Vec::new();
     uses(tree, tpl, caps, &mut used);
     used.sort_unstable();
@@ -207,7 +207,7 @@ fn movable<T>(tree: &Tree, tpl: &Tpl<T>, caps: &[Cap], target: u32) -> Vec<u32> 
         .collect()
 }
 
-fn uses<T>(tree: &Tree, tpl: &Tpl<T>, caps: &[Cap], out: &mut Vec<u32>) {
+fn uses<T>(tree: &Tree, tpl: &Tpl<T>, caps: &[Nodes], out: &mut Vec<u32>) {
     match tpl {
         Tpl::Cap { slot, .. } => out.extend(caps[*slot as usize].first()),
         Tpl::Var {

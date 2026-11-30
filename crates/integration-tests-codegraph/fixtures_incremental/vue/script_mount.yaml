@@ -1,0 +1,62 @@
+name: "Vue: the script block is its own TypeScript tree in the SFC's file"
+pipeline: js
+
+fixtures:
+  - path: app/child_badge.vue
+    content: |
+      <script>
+      import { helper } from './util';
+      export class Helper {
+        open() {
+          return helper();
+        }
+      }
+
+      export default {
+        name: 'ChildBadge',
+        mounted() { this.open(); },
+      };
+      </script>
+
+  - path: app/util.ts
+    content: |
+      import ChildBadge from './child_badge.vue';
+      export function helper() { return new ChildBadge(); }
+
+tests:
+  - name: "script definitions take the SFC's file path"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.file_path = 'app/child_badge.vue'
+      RETURN d.fqn AS fqn, d.definition_type AS type
+    assert:
+      - { row: { fqn: "Helper::open", type: "Method" } }
+      - { row: { fqn: "ChildBadge::mounted", type: "LifecycleHook" } }
+
+  - name: "the SFC file defines its script definitions"
+    query: |
+      MATCH (f:File)-[:DEFINES]->(d:Definition)
+      WHERE f.path = 'app/child_badge.vue'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row: { fqn: "Helper" } }
+      - { row: { fqn: "ChildBadge" } }
+
+  - name: "a relative import in the script resolves from the SFC's directory"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'app/child_badge.vue'
+        AND callee.file_path = 'app/util.ts'
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: "Helper::open", callee: "helper" } }
+
+  - name: "a default import of the SFC resolves to its component"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'app/util.ts'
+      RETURN callee.file_path AS file, callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { file: "app/child_badge.vue", callee: "ChildBadge" } }

@@ -665,7 +665,7 @@ impl<'a> Compiler<'a> {
                 spec.name
             )));
         }
-        let (mut passes, mut by_lang, mut region_by_lang) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut passes, mut by_lang, mut mounted_by_lang) = (Vec::new(), Vec::new(), Vec::new());
         if grouped {
             let mut cases = Vec::new();
             for (at, own) in langs.iter().enumerate() {
@@ -674,19 +674,19 @@ impl<'a> Compiler<'a> {
             cases.extend(shared.iter().map(|&(s, shapes)| (s, None, shapes)));
             passes.push(self.pass(&cases, post)?);
             by_lang = vec![vec![0]; langs.len()];
-            region_by_lang = vec![Vec::new(); langs.len()];
+            mounted_by_lang = vec![Vec::new(); langs.len()];
         } else {
             for (at, own) in langs.iter().enumerate() {
                 let (mut mine, mut inside) = (Vec::new(), Vec::new());
                 for &(stage, shapes) in own.iter().chain(&shared) {
-                    match stage.before_regions {
+                    match stage.before_mounts {
                         true => inside.push(passes.len() as u16),
                         false => mine.push(passes.len() as u16),
                     }
                     passes.push(self.pass(&[(stage, Some(at as u8), shapes)], post)?);
                 }
                 by_lang.push(mine);
-                region_by_lang.push(inside);
+                mounted_by_lang.push(inside);
             }
         }
         let shadows = shadows(&defines, overrides);
@@ -724,7 +724,7 @@ impl<'a> Compiler<'a> {
             indexers: Vec::new().into(),
             passes,
             by_lang,
-            region_by_lang,
+            mounted_by_lang,
         };
         check_walks(&phase)?;
         Ok(phase)
@@ -1327,7 +1327,7 @@ mod tests {
         let section = Section {
             name: "imports".into(),
             repeat: false,
-            before_regions: false,
+            before_mounts: false,
             rules: Rules::Rewrites(pairs.clone()),
         };
         cancelled_tags(&section, &pairs)

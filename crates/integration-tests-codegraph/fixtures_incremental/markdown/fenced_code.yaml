@@ -1,0 +1,72 @@
+name: "Markdown: fenced code blocks are parsed as their own language inside the section"
+
+fixtures:
+  - path: docs/README.md
+    content: |
+      # Guide
+
+      ## Usage
+
+      ```python
+      def greet(name):
+          return name
+
+      class Box:
+          def open(self):
+              greet("x")
+      ```
+
+      ```ts
+      export function tsInDoc() { return 1; }
+      ```
+
+      ```python
+      greet("y")
+      ```
+
+tests:
+  - name: "code block definitions take the section fqn and the markdown file path"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.file_path = 'docs/README.md' AND d.definition_type <> 'Section'
+      RETURN d.fqn AS fqn, d.definition_type AS type, d.start_line AS line
+    assert:
+      - { row_count: 4 }
+      - { row: { fqn: "README#Guide#Usage.greet", type: "Function" } }
+      - { row: { fqn: "README#Guide#Usage.Box", type: "Class" } }
+      - { row: { fqn: "README#Guide#Usage.Box.open", type: "Method" } }
+      - { row: { fqn: "README#Guide#Usage::tsInDoc", type: "Function" } }
+
+  - name: "the markdown file defines the code block definitions"
+    query: |
+      MATCH (f:File)-[:DEFINES]->(d:Definition)
+      WHERE f.path = 'docs/README.md' AND d.definition_type <> 'Section'
+      RETURN d.name AS name
+    assert:
+      - { row_count: 4 }
+
+  - name: "the markdown file is the only file row"
+    query: |
+      MATCH (f:File)
+      RETURN f.path AS path, f.language AS language
+    assert:
+      - { row_count: 1 }
+      - { row: { path: "docs/README.md", language: "markdown" } }
+
+  - name: "a call inside a code block resolves within it"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'docs/README.md' AND caller.definition_type = 'Method'
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: "README#Guide#Usage.Box.open", callee: "README#Guide#Usage.greet" } }
+
+  - name: "a call in one code block resolves to a definition in another block of the section"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'docs/README.md' AND caller.definition_type = 'Section'
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: "README#Guide#Usage", callee: "README#Guide#Usage.greet" } }

@@ -310,7 +310,7 @@ impl Reader<'_> {
                     Ok(Section {
                         name: group,
                         repeat: false,
-                        before_regions: false,
+                        before_mounts: false,
                         rules: Rules::Group(self.pairs(&at, scope, pairs, 0, group_value)?),
                     })
                 })
@@ -325,7 +325,7 @@ impl Reader<'_> {
             Value::Array(_) => Ok(vec![Section {
                 name: phase.to_owned(),
                 repeat: false,
-                before_regions: false,
+                before_mounts: false,
                 rules: Rules::Rewrites(self.pairs(&at, scope, section, 0, rewrite)?),
             }]),
             Value::Null => Ok(Vec::new()),
@@ -365,12 +365,12 @@ impl Reader<'_> {
             _ => return Err(err(format!("{at}: a stage has a name: `stage: <name>`"))),
         };
         let repeat = matches!(map.remove("repeat"), Some(Value::Bool(true)));
-        let before_regions = match map.remove("before") {
+        let before_mounts = match map.remove("before") {
             None => false,
-            Some(Value::String(s)) if s == "regions" => true,
+            Some(Value::String(s)) if s == "mounts" => true,
             Some(other) => {
                 return Err(err(format!(
-                    "{at}: stage {name}: before is `regions`, not {other}"
+                    "{at}: stage {name}: before is `mounts`, not {other}"
                 )));
             }
         };
@@ -382,7 +382,7 @@ impl Reader<'_> {
         out.push(Section {
             name,
             repeat,
-            before_regions,
+            before_mounts,
             rules: Rules::Rewrites(rules),
         });
         Ok(())

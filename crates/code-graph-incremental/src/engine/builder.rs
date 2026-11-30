@@ -68,8 +68,8 @@ impl EngineBuilder {
         self
     }
 
-    /// Mounts a frontend that reads no files itself: rules parse nodes with
-    /// it, and the regions it builds run `rules`.
+    /// Adds a frontend that reads no files itself: rules parse nodes with
+    /// it, and the trees it mounts run `rules`.
     pub fn embedded(
         mut self,
         frontend: Box<dyn crate::frontend::Frontend>,
@@ -226,11 +226,18 @@ impl Engine {
         self.frontend_for(path).unwrap_or(&self.frontends[0]).rules
     }
 
-    /// The rules tree `fi` of `trees` runs: its file's, or the family's for a
-    /// tree of a whole set.
+    /// The rules tree `fi` of `trees` runs: those of the frontend that parsed
+    /// a mounted tree, its file's, or the family's for a tree of a whole set.
     pub fn rules_of(&self, trees: crate::tree::Trees<'_>, fi: u32) -> usize {
+        let tree = trees.get(fi);
+        if let Some(m) = tree.mount {
+            return self
+                .frontend_named(self.lang.syms.resolve(m.frontend))
+                .unwrap_or(&self.frontends[0])
+                .rules;
+        }
         match trees.set_of(fi) == self.lang.input_set() {
-            true => self.rules_index(&trees.get(fi).label),
+            true => self.rules_index(&tree.label),
             false => self.family_rules,
         }
     }

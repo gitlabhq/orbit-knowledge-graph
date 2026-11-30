@@ -108,9 +108,6 @@ impl<'a> Cursor<'a> {
     pub fn node(self) -> &'a Node {
         self.tree().node(self.id)
     }
-    fn at(self, id: u32) -> Self {
-        Self { id, ..self }
-    }
     pub fn index(self) -> u32 {
         self.id
     }
@@ -126,28 +123,82 @@ impl<'a> Cursor<'a> {
     pub fn size(self) -> u32 {
         self.descendants().count() as u32 + 1
     }
+    /// The node's parent; a mounted tree's root has its mount point's
+    /// parent when the cursor reaches more than one tree.
     pub fn parent(self) -> Option<Self> {
-        self.tree().parent(self.id).map(|id| self.at(id))
+        let me = self.slot().unwrap_or(self);
+        me.tree().parent(me.id).map(|id| me.at(id))
     }
 
+    /// The node's children; a mount point stands for the root of the tree
+    /// mounted there when the cursor reaches more than one tree.
     pub fn children(self) -> impl Iterator<Item = Self> + 'a {
-        std::iter::successors(self.tree().first_child(self.id), move |&id| {
-            self.tree().next_sibling(id)
-        })
-        .take_while(move |_| self.go())
-        .map(move |id| self.at(id))
+        std::iter::successors(self.first_child(), |c| c.next_sibling())
+            .take_while(move |_| self.go())
     }
 
     pub fn children_rev(self) -> impl Iterator<Item = Self> + 'a {
-        std::iter::successors(self.tree().last_child(self.id), move |&id| {
-            self.tree().previous_sibling(id)
+        std::iter::successors(self.tree().last_child(self.id).map(|id| self.at(id)), |c| {
+            let me = c.slot().unwrap_or(*c);
+            me.tree().previous_sibling(me.id).map(|id| me.at(id))
         })
         .take_while(move |_| self.go())
-        .map(move |id| self.at(id))
     }
 
-    fn first_child(self) -> Option<Self> {
+    pub(crate) fn first_child(self) -> Option<Self> {
         self.tree().first_child(self.id).map(|id| self.at(id))
+    }
+
+    pub(crate) fn next_sibling(self) -> Option<Self> {
+        let me = self.slot().unwrap_or(self);
+        me.tree().next_sibling(me.id).map(|id| me.at(id))
+    }
+
+    fn crosses(self) -> bool {
+        matches!(self.trees, Trees::Sets(..))
+    }
+
+    /// Node `id` of this tree, or the root of the tree mounted there.
+    fn at(self, id: u32) -> Self {
+        let tree = self.tree();
+        match tree.mounts.iter().find(|&&(at, _)| at == id) {
+            Some(&(_, pos)) if self.crosses() => {
+                let fi = self.fi - tree.mount.map_or(0, |m| m.pos) + pos;
+                Self {
+                    fi,
+                    id: self.trees.get(fi).root,
+                    ..self
+                }
+            }
+            _ => Self { id, ..self },
+        }
+    }
+
+    /// The mount point in the host tree, for the root of a mounted tree.
+    fn slot(self) -> Option<Self> {
+        let tree = self.tree();
+        let m = tree
+            .mount
+            .filter(|_| self.id == tree.root && self.crosses())?;
+        let fi = self.fi - m.pos + m.host;
+        let host = self.trees.get(fi);
+        let &(at, _) = host.mounts.iter().find(|&&(_, pos)| pos == m.pos)?;
+        Some(Self { fi, id: at, ..self })
+    }
+
+    /// The root of the file the node is in: its own tree's, through mounts.
+    pub fn file_root(self) -> Self {
+        let tree = self.tree();
+        let fi = self.fi - tree.mount.filter(|_| self.crosses()).map_or(0, |m| m.pos);
+        Self {
+            fi,
+            id: self.trees.get(fi).root,
+            ..self
+        }
+    }
+
+    pub fn loc(self) -> (u32, u32) {
+        (self.fi, self.id)
     }
 
     pub fn descendants(self) -> impl Iterator<Item = Self> + 'a {
@@ -203,9 +254,9 @@ impl<'a> Iterator for Walk<'a> {
 
 impl<'a> Walk<'a> {
     fn after(&self, mut node: Cursor<'a>) -> Option<Cursor<'a>> {
-        while node.id != self.root.id {
-            if let Some(id) = node.tree().next_sibling(node.id) {
-                return Some(node.at(id));
+        while node.loc() != self.root.loc() {
+            if let Some(next) = node.next_sibling() {
+                return Some(next);
             }
             node = node.parent()?;
         }

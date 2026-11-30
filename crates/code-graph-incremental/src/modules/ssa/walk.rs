@@ -36,21 +36,21 @@ impl<'t> Cx<'_, 't, Ssa> {
         }
         self.write().walking = true;
         let k = self.state().k;
-        let root = self.tree().root();
+        let root = self.file();
         let mut stack: Vec<Step> = root
             .children_rev()
-            .map(|c| Step::Visit(c.index()))
+            .map(|c| Step::Visit(self.file_id(c)))
             .collect();
         while let Some(step) = stack.pop() {
             let chain = matches!(step, Step::Visit(n) if {
-                let c = self.at(n);
+                let c = self.file_at(n);
                 c.is(k.member) || c.is(k.object)
             });
             if !chain && !self.state().chains.is_empty() {
                 self.state().chains.clear();
             }
             match step {
-                Step::Visit(node) => self.visit(self.at(node), &mut stack),
+                Step::Visit(node) => self.visit(self.file_at(node), &mut stack),
                 Step::Do(act) => self.act(act),
             }
         }
@@ -59,7 +59,7 @@ impl<'t> Cx<'_, 't, Ssa> {
         s.graph.remove_redundant_phi_sccs();
         let pending: Vec<u32> = s.pending.keys().copied().collect();
         for call in pending {
-            let found = self.deferred(self.at(call));
+            let found = self.deferred(self.file_at(call));
             self.write().late.insert(call, found);
         }
         let s = self.write();
@@ -71,8 +71,8 @@ impl<'t> Cx<'_, 't, Ssa> {
     fn act(&mut self, act: Act) {
         match act {
             Act::Leave => self.leave(),
-            Act::Fork(sink) => self.fork(sink.map(|n| self.at(n))),
-            Act::LoopHeader(node) => self.loop_header(self.at(node)),
+            Act::Fork(sink) => self.fork(sink.map(|n| self.file_at(n))),
+            Act::LoopHeader(node) => self.loop_header(self.file_at(node)),
             Act::Bind {
                 target,
                 values,
@@ -84,7 +84,7 @@ impl<'t> Cx<'_, 't, Ssa> {
                 };
                 let from =
                     from.and_then(|n| self.def_at("source", n).first().and_then(|v| v.loc()));
-                self.bind(self.at(target), &values, from.map(|l| self.jump(l)));
+                self.bind(self.file_at(target), &values, from.map(|l| self.jump(l)));
             }
             Act::Arm(arm) => {
                 if !self.def_at("valued", arm).is_empty() {
@@ -98,19 +98,19 @@ impl<'t> Cx<'_, 't, Ssa> {
     }
 
     fn def_at(&mut self, name: &str, node: u32) -> Vals {
-        let at = Val::Node(self.loc(node));
+        let at = Val::Node(self.file_loc(node));
         self.def(name, &[one(at)])
     }
 
     fn record(&mut self, c: Cursor<'t>) {
-        let k = self.state().k;
-        if c.sym_opt().is_some() && !self.state().read_outside.contains(&c.index()) {
+        let (k, id) = (self.state().k, self.file_id(c));
+        if c.sym_opt().is_some() && !self.state().read_outside.contains(&id) {
             let found = self.read(c);
-            self.write().seen.insert(c.index(), found);
+            self.write().seen.insert(id, found);
         }
         if c.is(k.call) || c.is(k.decorator) {
             let wildcards = std::rc::Rc::clone(&self.state().wildcards);
-            self.write().wild_at.insert(c.index(), wildcards);
+            self.write().wild_at.insert(id, wildcards);
         }
     }
 
@@ -120,8 +120,12 @@ impl<'t> Cx<'_, 't, Ssa> {
         let mut exits: SmallVec<[Act; 2]> = SmallVec::new();
         let mut children: Option<Vec<Vec<u32>>> = None;
         let mut between: Option<Act> = None;
-        let nodes =
-            |it: &mut dyn Iterator<Item = Cursor<'t>>| it.map(|n| n.index()).collect::<Vec<_>>();
+        let nodes = {
+            let ids = self.file_ids();
+            move |it: &mut dyn Iterator<Item = Cursor<'t>>| {
+                it.map(|n| ids.id(n)).collect::<Vec<_>>()
+            }
+        };
         let named = c.is(k.def) && c.child_sym(k.defname).is_some();
 
         if c.is(k.import) || c.is(k.import_type) {
@@ -153,7 +157,8 @@ impl<'t> Cx<'_, 't, Ssa> {
             {
                 for n in std::iter::once(outer).chain(outer.descendants()) {
                     self.record(n);
-                    self.write().read_outside.insert(n.index());
+                    let id = self.file_id(n);
+                    self.write().read_outside.insert(id);
                 }
             }
             let scoped = c.has_tag(t.scoped);
@@ -195,11 +200,12 @@ impl<'t> Cx<'_, 't, Ssa> {
             if !arms.is_empty() {
                 let parent = c.parent();
                 let sink = match parent {
-                    Some(p) if p.is(k.rhs) => {
-                        p.parent().filter(|b| b.is(k.binding)).map(|b| b.index())
-                    }
+                    Some(p) if p.is(k.rhs) => p
+                        .parent()
+                        .filter(|b| b.is(k.binding))
+                        .map(|b| self.file_id(b)),
                     Some(p) if p.is(k.ssa_arm) && p.children().all(|n| n.is(k.ssa_branch)) => {
-                        Some(c.index())
+                        Some(self.file_id(c))
                     }
                     _ => None,
                 };
@@ -210,7 +216,7 @@ impl<'t> Cx<'_, 't, Ssa> {
             }
         }
         if c.is(k.ssa_arm) && c.parent().is_some_and(|p| p.is(k.ssa_branch)) {
-            exits.push(Act::Arm(c.index()));
+            exits.push(Act::Arm(self.file_id(c)));
         }
         if c.is(k.ssa_loop) {
             let lifted = c.children().find(|b| {
@@ -218,11 +224,19 @@ impl<'t> Cx<'_, 't, Ssa> {
             });
             match lifted {
                 Some(b) => {
-                    let head = nodes(&mut c.children().take_while(|k| k.index() != b.index()));
-                    let rest =
-                        nodes(&mut c.children().skip_while(|k| k.index() != b.index()).skip(1));
-                    children = Some(vec![head, vec![b.index()], rest]);
-                    between = Some(Act::LoopHeader(c.index()));
+                    let head = nodes(
+                        &mut c
+                            .children()
+                            .take_while(|k| self.file_id(*k) != self.file_id(b)),
+                    );
+                    let rest = nodes(
+                        &mut c
+                            .children()
+                            .skip_while(|k| self.file_id(*k) != self.file_id(b))
+                            .skip(1),
+                    );
+                    children = Some(vec![head, vec![self.file_id(b)], rest]);
+                    between = Some(Act::LoopHeader(self.file_id(c)));
                 }
                 None => self.loop_header(c),
             }
@@ -230,7 +244,8 @@ impl<'t> Cx<'_, 't, Ssa> {
         }
 
         if let Some(groups) = &children {
-            let visited = |n: Cursor<'t>| groups.iter().flatten().any(|&g| g == n.index());
+            let ids = self.file_ids();
+            let visited = |n: Cursor<'t>| groups.iter().flatten().any(|&g| g == ids.id(n));
             let mut skipped: Vec<_> = c.children().filter(|&k| !visited(k)).collect();
             while let Some(n) = skipped.pop() {
                 self.record(n);
@@ -239,7 +254,7 @@ impl<'t> Cx<'_, 't, Ssa> {
         }
         stack.extend(exits.into_iter().rev().map(Step::Do));
         match children {
-            None => stack.extend(c.children_rev().map(|k| Step::Visit(k.index()))),
+            None => stack.extend(c.children_rev().map(|k| Step::Visit(self.file_id(k)))),
             Some(groups) => {
                 for (at, group) in groups.iter().enumerate().rev() {
                     stack.extend(group.iter().rev().map(|&n| Step::Visit(n)));
@@ -271,7 +286,7 @@ impl<'t> Cx<'_, 't, Ssa> {
         let skip = Some(Vec::new());
         let parent = c.parent();
         if c.has(k.qualifier) {
-            let target = Val::Node(self.loc(c.index()));
+            let target = Val::Node(self.file_loc(self.file_id(c)));
             self.bind(c, &[target], None);
             return skip;
         }
@@ -282,9 +297,9 @@ impl<'t> Cx<'_, 't, Ssa> {
         }
         if parent.is_some_and(|p| p.is(k.destructure)) {
             if c.sym_opt().is_some() {
-                let target = Val::Node(self.loc(c.index()));
+                let target = Val::Node(self.file_loc(self.file_id(c)));
                 let from = c.child(k.rhs).and_then(|r| {
-                    self.def_at("source", r.index())
+                    self.def_at("source", self.file_id(r))
                         .first()
                         .and_then(|v| v.loc())
                 });
@@ -321,19 +336,24 @@ impl<'t> Cx<'_, 't, Ssa> {
         let leading: Vec<u32> = c
             .children()
             .filter(|n| n.is(k.call))
-            .map(|n| n.index())
+            .map(|n| self.file_id(n))
             .collect();
         let rhs = c.child(k.rhs);
         match rhs {
             Some(r) if r.children().next().is_some_and(|b| b.is(k.ssa_branch)) => {
-                let branch = r.children().next().map(|b| b.index()).into_iter().collect();
+                let branch = r
+                    .children()
+                    .next()
+                    .map(|b| self.file_id(b))
+                    .into_iter()
+                    .collect();
                 let effects = r
                     .children()
                     .filter(|n| n.is(k.side_effect))
-                    .map(|n| n.index())
+                    .map(|n| self.file_id(n))
                     .collect();
                 exits.push(Act::Bind {
-                    target: c.index(),
+                    target: self.file_id(c),
                     values: None,
                     from: None,
                 });
@@ -341,12 +361,12 @@ impl<'t> Cx<'_, 't, Ssa> {
             }
             _ => {
                 let values: Vec<u32> = rhs
-                    .map(|r| r.children().map(|k| k.index()).collect())
+                    .map(|r| r.children().map(|k| self.file_id(k)).collect())
                     .unwrap_or_default();
                 exits.push(Act::Bind {
-                    target: c.index(),
-                    values: Some(c.index()),
-                    from: rhs.map(|r| r.index()),
+                    target: self.file_id(c),
+                    values: Some(self.file_id(c)),
+                    from: rhs.map(|r| self.file_id(r)),
                 });
                 Some(vec![values, leading])
             }

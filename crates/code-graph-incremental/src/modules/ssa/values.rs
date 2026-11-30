@@ -46,14 +46,15 @@ impl<'t> Cx<'_, 't, Ssa> {
             if at.sym() != 0 {
                 break self.binding(at.sym());
             }
-            if let Some(&known) = self.state().chains.get(&at.index()) {
+            let id = self.file_id(at);
+            if let Some(&known) = self.state().chains.get(&id) {
                 break known;
             }
             let Some((inner, below)) = member_of(k, at).and_then(|m| Some((m, object_of(k, m)?)))
             else {
                 break 0;
             };
-            path.push((at.index(), inner.sym()));
+            path.push((id, inner.sym()));
             at = below;
         };
         while let Some((node, field)) = path.pop() {
@@ -91,7 +92,7 @@ impl<'t> Cx<'_, 't, Ssa> {
         });
         let declares = c.has(k.declaration) && c.child_sym(k.declaration).is_none();
         let lhs = match (declares || c.has(k.qualifier), field) {
-            (true, _) => self.key(Key::Declaration(c.index(), c.sym())),
+            (true, _) => self.key(Key::Declaration(self.file_id(c), c.sym())),
             (false, Some(field)) => field,
             (false, None) => self.binding(c.sym()),
         };
@@ -125,7 +126,7 @@ impl<'t> Cx<'_, 't, Ssa> {
         let binding = self.binding(sym);
         match self.state().graph.read_variable_internal(binding, block) {
             Value::Undefined => Value::Opaque,
-            Value::LocalDef(def) if super::is_class(k, self.at(def)) => Value::Type(def),
+            Value::LocalDef(def) if super::is_class(k, self.file_at(def)) => Value::Type(def),
             value => value,
         }
     }

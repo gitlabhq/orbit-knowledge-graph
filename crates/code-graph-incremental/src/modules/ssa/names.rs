@@ -33,7 +33,7 @@ impl<'t> Cx<'_, 't, Ssa> {
         let k = self.state().k;
         let binding = match node.child_sym(k.declaration) {
             Some(_) => self.binding(name),
-            None => self.key(Key::Declaration(node.index(), name)),
+            None => self.key(Key::Declaration(self.file_id(node), name)),
         };
         self.bind_name(name, binding);
         binding
@@ -104,7 +104,7 @@ impl<'t> Cx<'_, 't, Ssa> {
             let name = declaration
                 .child_sym(k.defname)
                 .unwrap_or(declaration.sym());
-            let key = self.key(Key::Declaration(declaration.index(), name));
+            let key = self.key(Key::Declaration(self.file_id(declaration), name));
             let unbound = self.key(Key::Name(name));
             let s = self.state();
             let depth = s.scopes.len() - 1;
@@ -145,7 +145,7 @@ impl<'t> Cx<'_, 't, Ssa> {
         for sym in std::iter::once(name).chain(aliases) {
             let merged = sym == name && def.has(k.impl_block) && !self.lookup(name).is_empty();
             if !merged {
-                self.define(def, sym, Value::LocalDef(def.index()));
+                self.define(def, sym, Value::LocalDef(self.file_id(def)));
             }
         }
     }
@@ -166,7 +166,8 @@ impl<'t> Cx<'_, 't, Ssa> {
 
     pub(super) fn bind_import(&mut self, import: Cursor<'t>, shadows: bool, type_only: u32) {
         let k = self.state().k;
-        if !self.write().bound.insert(import.index()) {
+        let id = self.file_id(import);
+        if !self.write().bound.insert(id) {
             return;
         }
         let module = self.inline_module(import);
@@ -193,9 +194,10 @@ impl<'t> Cx<'_, 't, Ssa> {
                 continue;
             }
             if local == self.state().wildcard {
-                Rc::make_mut(&mut self.write().wildcards).push(name.index());
+                let id = self.file_id(name);
+                Rc::make_mut(&mut self.write().wildcards).push(id);
             }
-            self.define(name, local, Value::ImportRef(name.index()));
+            self.define(name, local, Value::ImportRef(self.file_id(name)));
             let binding = self.binding(local);
             for alias in [k.alias, k.ssa_hint]
                 .into_iter()
@@ -214,13 +216,13 @@ impl<'t> Cx<'_, 't, Ssa> {
             .map_or("", |p| syms.resolve(p));
         let mut segments = path.split('/').filter(|s| !s.is_empty());
         let Some(first) = segments.next() else {
-            return Some(self.tree().root());
+            return Some(self.file());
         };
         let mut module = self
             .lookup(syms.lookup(first))
             .into_iter()
             .find_map(|v| match v {
-                Value::LocalDef(d) => Some(self.at(d)),
+                Value::LocalDef(d) => Some(self.file_at(d)),
                 _ => None,
             })?;
         for segment in segments {
@@ -235,20 +237,21 @@ impl<'t> Cx<'_, 't, Ssa> {
             true => module
                 .children()
                 .filter(|d| d.is(k.def))
-                .filter_map(|d| Some((d.child_sym(k.defname)?, d.index())))
+                .filter_map(|d| Some((d.child_sym(k.defname)?, self.file_id(d))))
                 .collect(),
             false => child_def(k, module, name.sym())
-                .map(|d| (local, d.index()))
+                .map(|d| (local, self.file_id(d)))
                 .into_iter()
                 .collect(),
         };
+        let id = self.file_id(name);
         for &(bind_as, def) in &targets {
             self.define(name, bind_as, Value::LocalDef(def));
             let s = self.state();
             if !s.loops.is_empty() {
                 let positions = s.assigned.entry(bind_as).or_default();
-                if let Err(at) = positions.binary_search(&name.index()) {
-                    positions.insert(at, name.index());
+                if let Err(at) = positions.binary_search(&id) {
+                    positions.insert(at, id);
                 }
             }
         }

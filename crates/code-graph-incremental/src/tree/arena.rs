@@ -52,6 +52,8 @@ impl Tree {
             tags: FxHashMap::default(),
             source: std::sync::Arc::from(""),
             indexes: Default::default(),
+            mount: None,
+            mounts: Vec::new(),
         }
     }
 
@@ -287,6 +289,10 @@ impl Tree {
         self.tags = std::mem::take(&mut self.tags)
             .into_iter()
             .filter_map(|(id, tags)| link(map[id as usize]).map(|id| (id, tags)))
+            .collect();
+        self.mounts = std::mem::take(&mut self.mounts)
+            .into_iter()
+            .filter_map(|(at, pos)| link(map[at as usize]).map(|at| (at, pos)))
             .collect();
         self.free.clear();
         self.retired.clear();

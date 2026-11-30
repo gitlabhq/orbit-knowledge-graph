@@ -1,39 +1,38 @@
 use super::{Cap, KindFilter, Pat, Text};
+use crate::engine::Loc;
 use crate::intern::Lang;
-use crate::tree::{Node, Tree};
+use crate::tree::{Cursor, Node};
 
-/// `$ROOT` is pinned to `anchor`, or to `id` without one, and bound to it on a match.
+/// `$ROOT` is pinned to `anchor`, or to `at` without one, and bound to it on a match.
 pub fn matches(
-    t: &Tree,
+    at: Cursor<'_>,
     lang: &Lang,
-    id: u32,
-    anchor: Option<u32>,
+    anchor: Option<Cursor<'_>>,
     p: &Pat,
     caps: &mut [Cap],
     bound: &[(u16, u16)],
 ) -> bool {
     caps.iter_mut().for_each(Cap::clear);
-    let root = anchor.unwrap_or(id);
+    let root = anchor.unwrap_or(at);
     let mut path = smallvec::SmallVec::new();
     if anchor.is_some() {
-        let mut at = Some(root);
-        while let Some(node) = at.filter(|&n| n != id) {
+        let mut up = Some(root);
+        while let Some(node) = up.filter(|n| n.loc() != at.loc()) {
             path.push(node);
-            at = t.parent(node);
+            up = node.parent();
         }
     }
     let m = Matcher {
-        t,
         lang,
-        root,
+        root: root.into(),
         path,
         bound,
     };
-    if !m.at(id, p, caps) {
+    if !m.at(at, p, caps) {
         return false;
     }
     caps[0].clear();
-    caps[0].push(root);
+    caps[0].push(root.into());
     true
 }
 
@@ -66,20 +65,19 @@ pub fn anchor_kinds(p: &Pat) -> Option<(u8, &KindFilter)> {
     root(p, 0).or_else(|| Some((0, own(Some(p))?)))
 }
 
-struct Matcher<'a> {
-    t: &'a Tree,
+struct Matcher<'a, 't> {
     lang: &'a Lang,
-    root: u32,
+    root: Loc,
     /// The anchor and its ancestors below the matched node: a kid pattern
     /// that holds `$ROOT` can only match the one of these under its parent.
-    path: smallvec::SmallVec<[u32; 8]>,
+    path: smallvec::SmallVec<[Cursor<'t>; 8]>,
     /// The kinds each definition parameter is bound to, as (slot, kind).
     bound: &'a [(u16, u16)],
 }
 
-impl Matcher<'_> {
-    fn at(&self, raw: u32, p: &Pat, caps: &mut [Cap]) -> bool {
-        let n = self.t.node(raw);
+impl<'t> Matcher<'_, 't> {
+    fn at(&self, c: Cursor<'t>, p: &Pat, caps: &mut [Cap]) -> bool {
+        let n = c.node();
         match p {
             Pat::Node {
                 kind,
@@ -101,9 +99,9 @@ impl Matcher<'_> {
                     && kind.admits(n.kind)
                     && param.is_none_or(|slot| self.bound.contains(&(slot, n.kind)))
                     && (*field == 0 || *field == n.field)
-                    && self.text(raw, n, text)
-                    && self.tagged(raw, tags)
-                    && self.kids(raw, kids, caps)
+                    && self.text(c, n, text)
+                    && tagged(c, tags)
+                    && self.kids(c, kids, caps)
             }
             Pat::Cap {
                 slot,
@@ -112,49 +110,39 @@ impl Matcher<'_> {
                 guard,
                 ..
             } => {
-                if (*slot == 0 && raw != self.root)
+                if (*slot == 0 && Loc::from(c) != self.root)
                     || (*field != 0 && *field != n.field)
                     || !test.admits(n)
-                    || guard.as_ref().is_some_and(|g| !self.at(raw, g, caps))
+                    || guard.as_ref().is_some_and(|g| !self.at(c, g, caps))
                 {
                     return false;
                 }
                 let cap = &mut caps[*slot as usize];
                 cap.clear();
-                cap.push(raw);
+                cap.push(c.into());
                 true
             }
             Pat::Var { .. } | Pat::Not(_) | Pat::Desc(..) => false,
         }
     }
 
-    fn tagged(&self, raw: u32, tags: &[(u32, bool)]) -> bool {
-        if tags.is_empty() {
-            return true;
-        }
-        let own = self.t.tags.get(&raw);
-        tags.iter().all(|&(key, present)| {
-            own.is_some_and(|own| own.iter().any(|t| t.key == key)) == present
-        })
-    }
-
-    fn text(&self, raw: u32, n: &Node, text: &Text) -> bool {
+    fn text(&self, c: Cursor<'t>, n: &Node, text: &Text) -> bool {
         let syms = &self.lang.syms;
+        let own = || c.tree().text(c.index(), self.lang);
         match text {
             Text::Any => true,
             Text::Syms(set) if n.sym != 0 => set.contains(&n.sym),
             Text::Syms(set) => {
-                let text = self.t.text(raw, self.lang);
+                let text = own();
                 set.iter().any(|&s| syms.resolve(s) == text)
             }
-            Text::Prefix(prefix) => self.t.text(raw, self.lang).starts_with(&**prefix),
-            Text::Regex(re) => re.is_match(self.t.text(raw, self.lang)),
+            Text::Prefix(prefix) => own().starts_with(&**prefix),
+            Text::Regex(re) => re.is_match(own()),
         }
     }
 
-    fn kids(&self, raw: u32, kids: &[Pat], caps: &mut [Cap]) -> bool {
-        let storage = self.t;
-        let mut next = storage.first_child(raw);
+    fn kids(&self, c: Cursor<'t>, kids: &[Pat], caps: &mut [Cap]) -> bool {
+        let mut next = c.first_child();
         for (k, kid) in kids.iter().enumerate() {
             match kid {
                 Pat::Var { slot, field, test } => {
@@ -166,29 +154,27 @@ impl Matcher<'_> {
                         if stop.is_some_and(|s| self.at(child, s, caps)) {
                             break;
                         }
-                        let n = storage.node(child);
+                        let n = child.node();
                         if (*field == 0 || *field == n.field) && test.admits(n) {
-                            caps[*slot as usize].push(child);
+                            caps[*slot as usize].push(child.into());
                         }
-                        next = storage.next_sibling(child);
+                        next = child.next_sibling();
                     }
                 }
                 Pat::Not(inner) => {
-                    let mut child = storage.first_child(raw);
-                    while let Some(c) = child {
-                        if self.at(c, inner, caps) {
+                    let mut child = c.first_child();
+                    while let Some(kid) = child {
+                        if self.at(kid, inner, caps) {
                             return false;
                         }
-                        child = storage.next_sibling(c);
+                        child = kid.next_sibling();
                     }
                     clear(inner, caps);
                 }
                 Pat::Desc(inner, stop) => {
-                    let mut walk = self
-                        .t
-                        .cursor(raw)
-                        .descendants_pruned(|d| stop.admits(d.kind()));
-                    if !walk.any(|d| self.at(d.index(), inner, caps)) {
+                    let stop = stop.clone();
+                    let mut walk = c.descendants_pruned(move |d| stop.admits(d.kind()));
+                    if !walk.any(|d| self.at(d, inner, caps)) {
                         return false;
                     }
                 }
@@ -199,10 +185,10 @@ impl Matcher<'_> {
                         .path
                         .iter()
                         .copied()
-                        .find(|&p| storage.parent(p) == Some(raw))
-                        .filter(|&c| self.at(c, kid, caps) && self.reaches(next, c));
+                        .find(|p| p.parent().is_some_and(|up| up.loc() == c.loc()))
+                        .filter(|&p| self.at(p, kid, caps) && reaches(next, p));
                     match pinned {
-                        Some(c) => next = storage.next_sibling(c),
+                        Some(p) => next = p.next_sibling(),
                         None if *optional => clear(kid, caps),
                         None => return false,
                     }
@@ -211,7 +197,7 @@ impl Matcher<'_> {
                     let from = next;
                     let mut found = false;
                     while let Some(child) = next {
-                        next = storage.next_sibling(child);
+                        next = child.next_sibling();
                         if self.at(child, kid, caps) {
                             found = true;
                             break;
@@ -231,16 +217,21 @@ impl Matcher<'_> {
     }
 }
 
-impl Matcher<'_> {
-    fn reaches(&self, mut from: Option<u32>, to: u32) -> bool {
-        while let Some(n) = from {
-            if n == to {
-                return true;
-            }
-            from = self.t.next_sibling(n);
-        }
-        false
+fn tagged(c: Cursor<'_>, tags: &[(u32, bool)]) -> bool {
+    if tags.is_empty() {
+        return true;
     }
+    tags.iter().all(|&(key, present)| c.has_tag(key) == present)
+}
+
+fn reaches(mut from: Option<Cursor<'_>>, to: Cursor<'_>) -> bool {
+    while let Some(n) = from {
+        if n.loc() == to.loc() {
+            return true;
+        }
+        from = n.next_sibling();
+    }
+    false
 }
 
 fn holds_root(p: &Pat) -> bool {

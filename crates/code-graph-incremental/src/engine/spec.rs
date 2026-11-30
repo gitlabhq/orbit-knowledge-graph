@@ -136,9 +136,9 @@ pub enum DefBody {
 pub struct Section {
     pub name: String,
     pub repeat: bool,
-    /// Runs inside the file's regions, before each region's own rules,
-    /// instead of over the file's own nodes.
-    pub before_regions: bool,
+    /// Runs over the trees mounted in the file, before each tree's own
+    /// rules, instead of over the file's own tree.
+    pub before_mounts: bool,
     pub rules: Rules,
 }
 

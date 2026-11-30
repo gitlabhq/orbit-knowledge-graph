@@ -116,9 +116,9 @@ fn insert(
             },
         );
         match result {
-            Ok((tree, edges, cut)) => {
+            Ok((trees, edges, cut)) => {
                 report.limited.extend(cut);
-                state.push(tree, edges);
+                state.push(trees, edges);
             }
             Err(killed) => report.skipped.push(killed),
         }
@@ -126,12 +126,16 @@ fn insert(
     Ok(())
 }
 
+/// A file's trees, its own and those mounted in it, their edges, and the
+/// limit that cut its parse, if one did.
+type Parsed = (Vec<Tree>, Vec<Edge>, Option<Killed>);
+
 fn one_file(
     engine: &Engine,
     file: &SourceFile,
     phases: &[Phase],
     run: &Sentinel,
-) -> Result<(Tree, Vec<Edge>, Option<Killed>), Killed> {
+) -> Result<Parsed, Killed> {
     engine.on(Event::PhaseStart);
     engine.on(Event::FileStart);
     let (tree, cut) = crate::frontend::parse(engine, &file.path, &file.content, run)?;
@@ -162,11 +166,12 @@ fn one_file(
         Ok(())
     };
     walk(builds, &mut sets)?;
-    sets[input][0].freeze(&engine.lang);
+    sets[input].iter_mut().for_each(|t| t.freeze(&engine.lang));
+    seat_mounted_roots(&mut sets[input]);
+    crate::tree::order_mounted(&mut sets[input]);
     tag_language(&mut sets[input][0], &engine.lang);
     walk(rest, &mut sets)?;
-    let tree = sets[input].pop().expect("the file's tree");
-    Ok((tree, edges, cut))
+    Ok((std::mem::take(&mut sets[input]), edges, cut))
 }
 
 /// Where `phases` stop building trees: the trees freeze before that phase.
@@ -321,6 +326,21 @@ fn unparsed(
         let mut tree = Tree::unparsed(&engine.lang, path, file.size, &reason);
         tag_language(&mut tree, &engine.lang);
         state.trees.push(tree);
+    }
+}
+
+/// Gives each mounted tree's root its mount point's flags, which freezing set
+/// on the mount point.
+fn seat_mounted_roots(file: &mut [Tree]) {
+    for k in 0..file.len() {
+        for (at, pos) in file[k].mounts.clone() {
+            let point = *file[k].cursor(at).node();
+            let tree = &mut file[pos as usize];
+            let root = tree.root().index();
+            let node = tree.node_mut(root);
+            node.lifted = point.lifted;
+            node.field = point.field;
+        }
     }
 }
 

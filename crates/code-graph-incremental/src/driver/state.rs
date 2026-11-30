@@ -12,7 +12,7 @@ use crate::engine::Engine;
 use crate::intern::{Interner, Lang};
 use crate::language::SupportLang;
 use crate::sentinel::Limits;
-use crate::tree::{Edge, Node, Tag, Tree};
+use crate::tree::{Edge, Mount, Node, Tag, Tree};
 
 pub struct SourceFile {
     pub path: String,
@@ -52,11 +52,15 @@ impl State {
             .collect()
     }
 
-    /// Adds a tree with its own edges, which name it as tree 0.
-    pub(crate) fn push(&mut self, tree: Tree, edges: Vec<Edge>) {
+    /// Adds a file's trees with their own edges, which number them from 0.
+    pub(crate) fn push(&mut self, trees: Vec<Tree>, edges: Vec<Edge>) {
         let fi = u32::try_from(self.trees.len()).expect("file index exceeds u32");
-        self.trees.push(tree);
-        self.edges.extend(edges.into_iter().map(|e| e.in_file(fi)));
+        self.trees.extend(trees);
+        self.edges.extend(edges.into_iter().map(|e| Edge {
+            from_tree: e.from_tree + fi,
+            to_tree: e.to_tree + fi,
+            ..e
+        }));
     }
 
     /// Keeps the trees whose label `keep` accepts, and the edges between them.
@@ -152,6 +156,8 @@ pub struct TreeSnapshot {
     pub nodes: Vec<SnapshotNode>,
     pub label: String,
     pub tags: Vec<(u32, Vec<Tag>)>,
+    pub mount: Option<Mount>,
+    pub mounts: Vec<(u32, u32)>,
 }
 
 impl From<&Tree> for TreeSnapshot {
@@ -174,6 +180,8 @@ impl From<&Tree> for TreeSnapshot {
             nodes,
             label: tree.label.clone(),
             tags,
+            mount: tree.mount,
+            mounts: tree.mounts.clone(),
         }
     }
 }
@@ -183,6 +191,7 @@ impl From<TreeSnapshot> for Tree {
         if snap.nodes.is_empty() {
             return Tree::new(Node::default());
         }
+        let (mount, mounts) = (snap.mount, snap.mounts);
         let slots = snap
             .nodes
             .iter()
@@ -201,11 +210,14 @@ impl From<TreeSnapshot> for Tree {
             .into_iter()
             .map(|(node, tags)| (node, SmallVec::from_vec(tags)))
             .collect();
-        Tree::restore(snap.label, slots, root, stored, tags)
+        let mut tree = Tree::restore(snap.label, slots, root, stored, tags);
+        tree.mount = mount;
+        tree.mounts = mounts;
+        tree
     }
 }
 
-/// One file as a block stores it. Every file it refers to, itself
+/// One tree as a block stores it. Every tree it refers to, itself
 /// included, is an index into the block's `paths`, so the block does not
 /// change when other files move in the tree list.
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
@@ -217,7 +229,8 @@ struct StoredFile {
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 struct Block {
-    paths: Vec<String>,
+    /// Each tree as its file's path and its position in the file.
+    paths: Vec<(String, u32)>,
     files: Vec<StoredFile>,
 }
 
@@ -238,7 +251,7 @@ struct Shared {
 
 /// Bump when any snapshot struct changes shape; an older file then fails
 /// with a clear message instead of a decode error.
-pub const SNAPSHOT_VERSION: u32 = 23;
+pub const SNAPSHOT_VERSION: u32 = 24;
 
 const FILES_PER_BLOCK: usize = 64;
 
@@ -451,9 +464,12 @@ impl State {
     }
 
     fn block(&self, files: &[u32]) -> Block {
-        let label = |fi: &u32| self.trees[*fi as usize].label.as_str();
+        let label = |fi: &u32| {
+            let tree = &self.trees[*fi as usize];
+            (tree.label.as_str(), tree.mount.map_or(0, |m| m.pos))
+        };
         let mut files = files.to_vec();
-        files.sort_unstable_by(|a, b| label(a).cmp(label(b)));
+        files.sort_unstable_by_key(label);
         let members: FxHashSet<u32> = files.iter().copied().collect();
         let by_file = |edges: &[Edge]| {
             let mut out: FxHashMap<u32, Vec<Edge>> = FxHashMap::default();
@@ -477,7 +493,7 @@ impl State {
             .copied()
             .chain(stored.iter().flat_map(references))
             .collect();
-        paths.sort_unstable_by(|a, b| label(a).cmp(label(b)));
+        paths.sort_unstable_by_key(label);
         paths.dedup();
         let local: FxHashMap<u32, u32> = paths
             .iter()
@@ -489,7 +505,13 @@ impl State {
                 .expect("a block's paths hold every file it refers to");
         }
         Block {
-            paths: paths.iter().map(|fi| label(fi).to_string()).collect(),
+            paths: paths
+                .iter()
+                .map(|fi| {
+                    let (path, pos) = label(fi);
+                    (path.to_string(), pos)
+                })
+                .collect(),
             files: stored,
         }
     }
@@ -508,17 +530,16 @@ impl State {
             .limits(Limits::UNLIMITED)
             .build()
             .map_err(io::Error::other)?;
-        let position: FxHashMap<&str, u32> = index
-            .labels
-            .iter()
-            .enumerate()
-            .map(|(fi, label)| {
-                (
-                    label.as_str(),
-                    u32::try_from(fi).expect("file index exceeds u32"),
-                )
-            })
-            .collect();
+        let mut position: FxHashMap<(&str, u32), u32> = FxHashMap::default();
+        let mut pos = 0;
+        for (fi, label) in index.labels.iter().enumerate() {
+            pos = match fi > 0 && index.labels[fi - 1] == *label {
+                true => pos + 1,
+                false => 0,
+            };
+            let fi = u32::try_from(fi).expect("file index exceeds u32");
+            position.insert((label.as_str(), pos), fi);
+        }
         let dir = blocks_dir(path);
         let blocks: Vec<Block> = index
             .blocks
@@ -530,12 +551,15 @@ impl State {
             let global: Vec<u32> = block
                 .paths
                 .iter()
-                .map(|label| {
-                    position.get(label.as_str()).copied().ok_or_else(|| {
-                        invalid(format!(
-                            "snapshot block names {label}, which the index does not list"
-                        ))
-                    })
+                .map(|(label, pos)| {
+                    position
+                        .get(&(label.as_str(), *pos))
+                        .copied()
+                        .ok_or_else(|| {
+                            invalid(format!(
+                                "snapshot block names {label}, which the index does not list"
+                            ))
+                        })
                 })
                 .collect::<io::Result<_>>()?;
             for mut file in block.files {
@@ -547,7 +571,11 @@ impl State {
                         ))
                     },
                 )?;
-                let fi = *position.get(file.tree.label.as_str()).ok_or_else(|| {
+                let key = (
+                    file.tree.label.as_str(),
+                    file.tree.mount.map_or(0, |m| m.pos),
+                );
+                let fi = *position.get(&key).ok_or_else(|| {
                     invalid(format!(
                         "snapshot block holds {}, which the index does not list",
                         file.tree.label

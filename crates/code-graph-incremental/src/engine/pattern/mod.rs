@@ -13,7 +13,11 @@ pub use build::{Data, Shapes, pattern, template};
 pub use matching::{anchor, anchor_kinds, binds_kinds, matches};
 pub use template::build;
 
-pub type Cap = SmallVec<[u32; 1]>;
+/// A capture's matched nodes.
+pub type Cap = SmallVec<[crate::engine::Loc; 1]>;
+
+/// A template's captured nodes, all in the tree it builds in.
+pub type Nodes = SmallVec<[u32; 1]>;
 
 #[derive(Clone)]
 pub struct Slots {
