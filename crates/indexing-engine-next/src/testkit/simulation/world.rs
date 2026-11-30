@@ -15,12 +15,13 @@ use crate::api::lane::LaneId;
 use crate::ports::observer::{TaskEvent, TaskStep};
 use crate::ports::queue::{TaskMessage, TaskProgress};
 use crate::ports::store::Revision;
-use crate::protocol::lease::{HolderId, Lease};
+use crate::protocol::lease::{Fence, HolderId, Lease};
 use crate::testkit::events::MemoryEventStream;
 use crate::testkit::ledger::MemoryLedger;
 
 pub(super) const TICK: Duration = Duration::from_secs(20);
 pub(super) const ACK_WAIT_TICKS: u64 = 2;
+pub(super) const WIPE_GAP_TICKS: u64 = 2;
 const MAX_CALLS_PER_TICK: u64 = 10_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +63,8 @@ pub(super) struct World {
     pub(super) covers: Vec<TaskId>,
     pub(super) started: BTreeSet<TaskId>,
     pub(super) lost_in_wipe: BTreeSet<TaskId>,
+    pub(super) stored_fence: Fence,
+    pub(super) lease_opens_at: u64,
     pub(super) faults_left: FaultBudget,
     pub(super) planner_crash_armed: bool,
     pub(super) submits: usize,
@@ -78,6 +81,7 @@ pub(super) struct ProcessState {
     pub(super) held: Option<usize>,
     pub(super) seen: Revision,
     pub(super) renew_at: u64,
+    pub(super) fence: Fence,
     pub(super) stall: Stall,
     pub(super) renewal_fails: bool,
 }
@@ -143,6 +147,8 @@ impl SharedWorld {
             covers: Vec::new(),
             started: BTreeSet::new(),
             lost_in_wipe: BTreeSet::new(),
+            stored_fence: Fence::default(),
+            lease_opens_at: 0,
             faults_left: faults,
             planner_crash_armed: false,
             submits,
@@ -181,8 +187,23 @@ impl SharedWorld {
     pub(super) async fn begin_step(&self, actor: Actor, kind: StepKind) -> SystemTime {
         self.yield_randomly().await;
         self.wait_while_stalled(actor, kind).await;
+        self.wait_until_leases_open(actor).await;
         self.stop_unless_allowed(actor).await;
         self.lock().local_time(actor)
+    }
+
+    async fn wait_until_leases_open(&self, actor: Actor) {
+        let Actor::Process { index, .. } = actor else {
+            return;
+        };
+        let opens_at = {
+            let world = self.lock();
+            let leasing = world.processes[index].phase == Phase::Leasing;
+            leasing.then(|| world.start_of_tick(world.lease_opens_at))
+        };
+        if let Some(opens_at) = opens_at {
+            tokio::time::sleep_until(opens_at).await;
+        }
     }
 
     pub(super) async fn stop_unless_allowed(&self, actor: Actor) {
@@ -347,6 +368,7 @@ impl World {
                 process.phase = Phase::Leased;
                 process.seen = hold.seen_revision();
                 process.renew_at = ticks_at(hold.renew_at());
+                process.fence = hold.fence();
                 self.record_step("AcquireLease", format!("(p{})", index + 1));
             }
             (Actor::Process { index, .. }, TaskStep::GivenBack { .. }) => {
@@ -395,7 +417,8 @@ impl World {
         }
     }
 
-    pub(super) fn finish_work(&mut self, process: usize) {
+    pub(super) fn finish_work(&mut self, process: usize, fence: Fence) {
+        self.stored_fence = self.stored_fence.max(fence);
         self.processes[process].phase = Phase::Done;
         self.record_step("Work", format!("(p{})", process + 1));
     }
@@ -508,7 +531,23 @@ impl World {
         if !self.covers.iter().all(|task| self.is_covered(*task)) {
             return Some("EverySubmitCovered");
         }
+        let overtaken = (0..self.processes.len()).any(|process| {
+            self.processes[process].phase.is_running()
+                && self.holds_current_lease(process)
+                && self.stored_fence > self.processes[process].fence
+        });
+        if overtaken {
+            return Some("CurrentHolderWins");
+        }
         None
+    }
+
+    pub(super) fn lose_nats_state(&mut self) {
+        self.lease.wipe();
+        self.pending.wipe();
+        self.progress.clear();
+        self.broker.wipe();
+        self.lease_opens_at = self.now_tick() + WIPE_GAP_TICKS;
     }
 
     fn is_pending(&self, task: TaskId) -> bool {
@@ -534,6 +573,7 @@ impl ProcessState {
             held: None,
             seen: Revision(0),
             renew_at: 0,
+            fence: Fence::default(),
             stall: Stall::Awake,
             renewal_fails: false,
         }
@@ -545,6 +585,13 @@ impl Phase {
         match self {
             Phase::Leased | Phase::Running | Phase::Done => true,
             Phase::Idle | Phase::Leasing => false,
+        }
+    }
+
+    pub(super) fn is_running(self) -> bool {
+        match self {
+            Phase::Running | Phase::Done => true,
+            Phase::Idle | Phase::Leasing | Phase::Leased => false,
         }
     }
 

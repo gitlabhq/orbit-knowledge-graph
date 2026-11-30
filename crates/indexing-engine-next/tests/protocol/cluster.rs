@@ -19,6 +19,7 @@ const TTL: u32 = 3;
 const SKEW_MARGIN: u32 = 1;
 const ACK_WAIT: u64 = 2;
 const GIVE_BACK_DELAY: u64 = 1;
+const WIPE_GAP: u64 = 2;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Bounds {
@@ -195,6 +196,7 @@ impl Step {
 struct LastHold {
     seen: u64,
     renew_at: u64,
+    fence: u64,
 }
 
 #[derive(Clone)]
@@ -222,6 +224,8 @@ struct Cluster {
     covers: Vec<TaskId>,
     started: BTreeSet<TaskId>,
     lost_in_wipe: BTreeSet<TaskId>,
+    stored_fence: u64,
+    lease_opens_at: u64,
 }
 
 impl Cluster {
@@ -256,6 +260,8 @@ impl Cluster {
             covers: Vec::new(),
             started: BTreeSet::new(),
             lost_in_wipe: BTreeSet::new(),
+            stored_fence: 0,
+            lease_opens_at: 0,
         }
     }
 
@@ -332,11 +338,11 @@ impl Cluster {
                     let free = claim
                         .lease_if_free(&self.rules, &self.lease_entry(), self.local_now(h))
                         .is_some();
-                    actions.push(if free {
-                        Action::AcquireLease(h)
-                    } else {
-                        Action::GiveBack(h)
-                    });
+                    if !free {
+                        actions.push(Action::GiveBack(h));
+                    } else if self.clock.ticks() >= self.lease_opens_at {
+                        actions.push(Action::AcquireLease(h));
+                    }
                 }
                 Step::Leased(_) => actions.push(Action::StartTask(h)),
                 Step::Running(_) => actions.push(Action::Work(h)),
@@ -501,7 +507,10 @@ impl Cluster {
     fn work(&mut self, h: usize) {
         let step = std::mem::replace(&mut self.holders[h].step, Step::Idle);
         self.holders[h].step = match step {
-            Step::Running(hold) => Step::Done(hold),
+            Step::Running(hold) => {
+                self.stored_fence = self.stored_fence.max(hold.fence().as_u64());
+                Step::Done(hold)
+            }
             other => other,
         };
     }
@@ -523,6 +532,7 @@ impl Cluster {
 
     fn wipe_nats(&mut self) {
         self.faults.wipes -= 1;
+        self.lease_opens_at = self.clock.ticks() + WIPE_GAP;
         self.lease.wipe();
         self.pending.wipe();
         self.broker.wipe();
@@ -544,6 +554,7 @@ impl Cluster {
                 holder.last_hold = LastHold {
                     seen: hold.seen_revision().0,
                     renew_at: self.clock.ticks_at(hold.renew_at()),
+                    fence: hold.fence().as_u64(),
                 };
             }
         }
@@ -570,6 +581,23 @@ impl Cluster {
         });
         if let Some(task) = lost {
             return Err(format!("EverySubmitCovered: task {task:?} is lost"));
+        }
+
+        let entry = self.lease_entry();
+        let current_run = self.holders.iter().find_map(|holder| match &holder.step {
+            Step::Running(hold) | Step::Done(hold) if hold.still_holds(&entry) => Some(hold),
+            Step::Idle | Step::Leasing(_) | Step::Leased(_) | Step::Running(_) | Step::Done(_) => {
+                None
+            }
+        });
+        if let Some(hold) = current_run
+            && self.stored_fence > hold.fence().as_u64()
+        {
+            return Err(format!(
+                "CurrentHolderWins: stored {} above the fence {:?} of the holder",
+                self.stored_fence,
+                hold.fence()
+            ));
         }
 
         Ok(())

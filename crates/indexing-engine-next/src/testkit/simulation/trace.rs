@@ -5,7 +5,9 @@ use super::MessageState;
 use crate::api::TaskId;
 use crate::protocol::lease::Lease;
 
-use super::world::{ACK_WAIT_TICKS, ProcessState, Stall, StepOrder, World, ticks_at};
+use super::world::{
+    ACK_WAIT_TICKS, ProcessState, Stall, StepOrder, TICK, WIPE_GAP_TICKS, World, ticks_at,
+};
 use super::{Simulation, SimulationReport};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,19 +83,27 @@ impl World {
                 "lostInWipe",
                 self.format_id_set(self.lost_in_wipe.iter().copied()),
             ),
+            (
+                "fence",
+                self.format_per_pod(|process| process.fence.as_u64().to_string()),
+            ),
+            ("storedFence", self.stored_fence.as_u64().to_string()),
+            ("leaseOpensAt", self.lease_opens_at.to_string()),
         ]
     }
 
     fn format_lease(&self) -> String {
-        let (holder, expires_at) = match self.lease.get() {
+        let (holder, expires_at, lease_fence) = match self.lease.get() {
             Some(Lease::Held(held)) => (
                 format_pod_option(self.find_lease_holder()),
                 ticks_at(held.expires_at),
+                held.fence.as_u64(),
             ),
-            Some(Lease::Released { .. }) | None => ("\"NoPod\"".to_owned(), 0),
+            Some(Lease::Released { fence }) => ("\"NoPod\"".to_owned(), 0, fence.as_u64()),
+            None => ("\"NoPod\"".to_owned(), 0, 0),
         };
         format!(
-            "{{ holder: {holder}, expiresAt: {expires_at}, rev: {} }}",
+            "{{ holder: {holder}, expiresAt: {expires_at}, rev: {}, fence: {lease_fence} }}",
             self.lease.revision().0
         )
     }
@@ -241,6 +251,9 @@ impl Simulation {
             ("MaxLosses", self.faults.losses.to_string()),
             ("StartClearsOnlyOwnPending", "true".to_owned()),
             ("SubmitRepublishesFoundPending", "true".to_owned()),
+            ("ReleaseKeepsFence", "true".to_owned()),
+            ("FenceUnit", TICK.as_millis().to_string()),
+            ("WipeGap", WIPE_GAP_TICKS.to_string()),
         ];
         let constants: Vec<String> = constants
             .iter()

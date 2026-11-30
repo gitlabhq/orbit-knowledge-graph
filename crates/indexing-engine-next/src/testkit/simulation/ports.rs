@@ -220,10 +220,12 @@ impl VersionedStore<WorkerKey, TaskMessage> for SimulatedPorts {
     async fn delete(&self, _key: &WorkerKey, expected: Revision) -> anyhow::Result<DeleteOutcome> {
         self.world.interleave_inside_step(self.actor).await;
         let mut world = self.world.lock();
+        let cleared = world.pending.get().map(|message| message.task);
         if put_versioned(&mut world.pending, expected, None).is_none() {
             world.count("PendingConflict");
             return Ok(DeleteOutcome::Conflict);
         }
+        world.started.extend(cleared);
         Ok(DeleteOutcome::Deleted)
     }
 }

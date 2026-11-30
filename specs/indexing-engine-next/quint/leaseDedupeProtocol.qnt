@@ -1,7 +1,9 @@
-// ADR 023 lease and pending-dedupe protocol: one pending task per key, and every acked submit runs.
+// ADR 023 lease and pending-dedupe protocol: one pending task per key, every acked submit runs, and
+// the write of the current lease holder wins over every earlier write.
 // why: NATS is the broker and the key-value store. It can wipe all its state, deliver a message
-// twice, or lose one. Workers write rows versioned by their source, so a rare overlap of two runs
-// of one key is harmless.
+// twice, or lose one. A stalled run can still write after its lease expired, so each run writes
+// with the fence of its lease, and the database keeps the highest fence. The database survives a
+// wipe. A wipe and the restart of NATS take WipeGap, and no pod takes a lease before that.
 module leaseDedupeProtocol {
   const Pods: Set[str]
   const NoPod: str
@@ -20,8 +22,11 @@ module leaseDedupeProtocol {
   const MaxLosses: int
   const StartClearsOnlyOwnPending: bool
   const SubmitRepublishesFoundPending: bool
+  const ReleaseKeepsFence: bool
+  const FenceUnit: int
+  const WipeGap: int
 
-  type Lease = { holder: str, expiresAt: int, rev: int }
+  type Lease = { holder: str, expiresAt: int, rev: int, fence: int }
   type Copy = { id: int, state: str, deadline: int, pod: str }
   type Planner = { phase: str, id: int }
 
@@ -53,6 +58,9 @@ module leaseDedupeProtocol {
   var duplicatesLeft: int
   var lossesLeft: int
   var lostInWipe: Set[int]
+  var fence: str -> int
+  var storedFence: int
+  var leaseOpensAt: int
 
   pure def LoseCopy(cp: Copy): Copy =
     if (LiveStates.contains(cp.state)) cp.with("state", "lost") else cp
@@ -73,6 +81,9 @@ module leaseDedupeProtocol {
 
   def Awake(p: str): bool = not(stalled.get(p))
 
+  def NextFence(p: str): int =
+    if (Local(p) * FenceUnit > lease.fence) Local(p) * FenceUnit else lease.fence + 1
+
   def heldIndex(p: str): int = held.get(p) - 1
 
   action DropRun(p: str): bool = all {
@@ -82,7 +93,7 @@ module leaseDedupeProtocol {
 
   action unchangedPodVars = all {
     pc' = pc, held' = held, seenRev' = seenRev,
-    renewAt' = renewAt, stalled' = stalled,
+    renewAt' = renewAt, stalled' = stalled, fence' = fence,
   }
 
   action unchangedPlannerVars = all {
@@ -93,6 +104,7 @@ module leaseDedupeProtocol {
   action unchangedNatsVars = all {
     wipesLeft' = wipesLeft,
     duplicatesLeft' = duplicatesLeft, lossesLeft' = lossesLeft, lostInWipe' = lostInWipe,
+    leaseOpensAt' = leaseOpensAt,
   }
 
   action init = nondet offsets = oneOf(Pods.setOfMaps(Offsets)) initWith(offsets)
@@ -100,7 +112,7 @@ module leaseDedupeProtocol {
   action initWith(offsets: str -> int): bool = all {
     now' = 0,
     offset' = offsets,
-    lease' = { holder: NoPod, expiresAt: 0, rev: 0 },
+    lease' = { holder: NoPod, expiresAt: 0, rev: 0, fence: 0 },
     pending' = NoId,
     nextId' = 1,
     copies' = [],
@@ -119,6 +131,9 @@ module leaseDedupeProtocol {
     duplicatesLeft' = MaxDuplicates,
     lossesLeft' = MaxLosses,
     lostInWipe' = Set(),
+    fence' = Pods.mapBy(p => 0),
+    storedFence' = 0,
+    leaseOpensAt' = 0,
   }
 
   action Tick = all {
@@ -126,7 +141,7 @@ module leaseDedupeProtocol {
     Pods.forall(p => (HoldingPhases.contains(pc.get(p)) and Awake(p)) implies Local(p) < renewAt.get(p)),
     now' = now + 1,
     offset' = offset, lease' = lease, copies' = copies, started' = started,
-    stallsLeft' = stallsLeft, crashesLeft' = crashesLeft,
+    stallsLeft' = stallsLeft, crashesLeft' = crashesLeft, storedFence' = storedFence,
     unchangedPodVars, unchangedPlannerVars, unchangedNatsVars,
   }
 
@@ -147,7 +162,7 @@ module leaseDedupeProtocol {
       pending' = pending, nextId' = nextId, planner' = planner,
     },
     now' = now, offset' = offset, lease' = lease, copies' = copies, started' = started,
-    stallsLeft' = stallsLeft, crashesLeft' = crashesLeft,
+    stallsLeft' = stallsLeft, crashesLeft' = crashesLeft, storedFence' = storedFence,
     unchangedPodVars, unchangedNatsVars,
   }
 
@@ -160,6 +175,7 @@ module leaseDedupeProtocol {
     planner' = { phase: "idle", id: NoId },
     now' = now, offset' = offset, lease' = lease, pending' = pending, nextId' = nextId,
     started' = started, stallsLeft' = stallsLeft, crashesLeft' = crashesLeft,
+    storedFence' = storedFence,
     unchangedPodVars, unchangedNatsVars,
   }
 
@@ -170,6 +186,7 @@ module leaseDedupeProtocol {
     planner' = { phase: "idle", id: NoId },
     now' = now, offset' = offset, lease' = lease, pending' = pending, nextId' = nextId,
     copies' = copies, submitted' = submitted, cover' = cover, started' = started, stallsLeft' = stallsLeft,
+    storedFence' = storedFence,
     unchangedPodVars, unchangedNatsVars,
   }
 
@@ -181,8 +198,8 @@ module leaseDedupeProtocol {
     pc' = pc.set(p, "leasing"),
     held' = held.set(p, c + 1),
     now' = now, offset' = offset, lease' = lease, started' = started,
-    stallsLeft' = stallsLeft, crashesLeft' = crashesLeft,
-    seenRev' = seenRev, renewAt' = renewAt, stalled' = stalled,
+    stallsLeft' = stallsLeft, crashesLeft' = crashesLeft, storedFence' = storedFence,
+    seenRev' = seenRev, renewAt' = renewAt, stalled' = stalled, fence' = fence,
     unchangedPlannerVars, unchangedNatsVars,
   }
 
@@ -191,7 +208,7 @@ module leaseDedupeProtocol {
     now >= copies[c].deadline,
     copies' = copies.replaceAt(c, copies[c].with("state", "ready").with("pod", NoPod)),
     now' = now, offset' = offset, lease' = lease, started' = started,
-    stallsLeft' = stallsLeft, crashesLeft' = crashesLeft,
+    stallsLeft' = stallsLeft, crashesLeft' = crashesLeft, storedFence' = storedFence,
     unchangedPodVars, unchangedPlannerVars, unchangedNatsVars,
   }
 
@@ -199,12 +216,14 @@ module leaseDedupeProtocol {
     pc.get(p) == "leasing",
     Awake(p),
     LeaseAcquirable(p),
-    lease' = { holder: p, expiresAt: Local(p) + Ttl, rev: lease.rev + 1 },
+    now >= leaseOpensAt,
+    lease' = { holder: p, expiresAt: Local(p) + Ttl, rev: lease.rev + 1, fence: NextFence(p) },
     seenRev' = seenRev.set(p, lease.rev + 1),
     renewAt' = renewAt.set(p, Local(p) + RenewEvery),
+    fence' = fence.set(p, NextFence(p)),
     pc' = pc.set(p, "leased"),
     now' = now, offset' = offset, copies' = copies, started' = started,
-    stallsLeft' = stallsLeft, crashesLeft' = crashesLeft,
+    stallsLeft' = stallsLeft, crashesLeft' = crashesLeft, storedFence' = storedFence,
     held' = held, stalled' = stalled,
     unchangedPlannerVars, unchangedNatsVars,
   }
@@ -220,8 +239,8 @@ module leaseDedupeProtocol {
               else copies,
     DropRun(p),
     now' = now, offset' = offset, lease' = lease, started' = started,
-    stallsLeft' = stallsLeft, crashesLeft' = crashesLeft,
-    seenRev' = seenRev, renewAt' = renewAt, stalled' = stalled,
+    stallsLeft' = stallsLeft, crashesLeft' = crashesLeft, storedFence' = storedFence,
+    seenRev' = seenRev, renewAt' = renewAt, stalled' = stalled, fence' = fence,
     unchangedPlannerVars, unchangedNatsVars,
   }
 
@@ -234,7 +253,8 @@ module leaseDedupeProtocol {
     now' = now, offset' = offset, lease' = lease, nextId' = nextId, copies' = copies,
     planner' = planner, submitted' = submitted, cover' = cover,
     stallsLeft' = stallsLeft, crashesLeft' = crashesLeft,
-    held' = held, seenRev' = seenRev, renewAt' = renewAt, stalled' = stalled,
+    held' = held, seenRev' = seenRev, renewAt' = renewAt, stalled' = stalled, fence' = fence,
+    storedFence' = storedFence,
     unchangedNatsVars,
   }
 
@@ -243,7 +263,7 @@ module leaseDedupeProtocol {
     Awake(p),
     Local(p) >= renewAt.get(p),
     if (HoldsCurrentLease(p)) all {
-      lease' = { holder: p, expiresAt: Local(p) + Ttl, rev: lease.rev + 1 },
+      lease' = { holder: p, expiresAt: Local(p) + Ttl, rev: lease.rev + 1, fence: lease.fence },
       seenRev' = seenRev.set(p, lease.rev + 1),
       renewAt' = renewAt.set(p, Local(p) + RenewEvery),
       copies' = if (copies[heldIndex(p)].state == "inflight" and copies[heldIndex(p)].pod == p)
@@ -255,7 +275,7 @@ module leaseDedupeProtocol {
       lease' = lease, seenRev' = seenRev, renewAt' = renewAt, copies' = copies,
     },
     now' = now, offset' = offset, started' = started, stallsLeft' = stallsLeft, crashesLeft' = crashesLeft,
-    stalled' = stalled,
+    stalled' = stalled, fence' = fence, storedFence' = storedFence,
     unchangedPlannerVars, unchangedNatsVars,
   }
 
@@ -267,8 +287,8 @@ module leaseDedupeProtocol {
     crashesLeft' = crashesLeft - 1,
     DropRun(p),
     now' = now, offset' = offset, lease' = lease, copies' = copies, started' = started,
-    stallsLeft' = stallsLeft,
-    seenRev' = seenRev, renewAt' = renewAt, stalled' = stalled,
+    stallsLeft' = stallsLeft, storedFence' = storedFence,
+    seenRev' = seenRev, renewAt' = renewAt, stalled' = stalled, fence' = fence,
     unchangedPlannerVars, unchangedNatsVars,
   }
 
@@ -276,9 +296,10 @@ module leaseDedupeProtocol {
     pc.get(p) == "running",
     Awake(p),
     pc' = pc.set(p, "done"),
+    storedFence' = if (fence.get(p) > storedFence) fence.get(p) else storedFence,
     now' = now, offset' = offset, lease' = lease, copies' = copies, started' = started,
     stallsLeft' = stallsLeft, crashesLeft' = crashesLeft,
-    held' = held, seenRev' = seenRev, renewAt' = renewAt, stalled' = stalled,
+    held' = held, seenRev' = seenRev, renewAt' = renewAt, stalled' = stalled, fence' = fence,
     unchangedPlannerVars, unchangedNatsVars,
   }
 
@@ -287,10 +308,14 @@ module leaseDedupeProtocol {
     Awake(p),
     copies' = if (copies[heldIndex(p)].state == "lost") copies
               else copies.replaceAt(heldIndex(p), copies[heldIndex(p)].with("state", "acked")),
-    lease' = if (HoldsCurrentLease(p)) { holder: NoPod, expiresAt: 0, rev: lease.rev + 1 } else lease,
+    lease' = if (HoldsCurrentLease(p)) {
+               holder: NoPod, expiresAt: 0, rev: lease.rev + 1,
+               fence: if (ReleaseKeepsFence) lease.fence else 0,
+             } else lease,
     DropRun(p),
     now' = now, offset' = offset, started' = started, stallsLeft' = stallsLeft, crashesLeft' = crashesLeft,
-    seenRev' = seenRev, renewAt' = renewAt, stalled' = stalled,
+    storedFence' = storedFence,
+    seenRev' = seenRev, renewAt' = renewAt, stalled' = stalled, fence' = fence,
     unchangedPlannerVars, unchangedNatsVars,
   }
 
@@ -301,7 +326,8 @@ module leaseDedupeProtocol {
     stallsLeft' = stallsLeft - 1,
     stalled' = stalled.set(p, true),
     now' = now, offset' = offset, lease' = lease, copies' = copies, started' = started, crashesLeft' = crashesLeft,
-    pc' = pc, held' = held, seenRev' = seenRev, renewAt' = renewAt,
+    pc' = pc, held' = held, seenRev' = seenRev, renewAt' = renewAt, fence' = fence,
+    storedFence' = storedFence,
     unchangedPlannerVars, unchangedNatsVars,
   }
 
@@ -310,7 +336,8 @@ module leaseDedupeProtocol {
     stalled' = stalled.set(p, false),
     now' = now, offset' = offset, lease' = lease, copies' = copies, started' = started,
     stallsLeft' = stallsLeft, crashesLeft' = crashesLeft,
-    pc' = pc, held' = held, seenRev' = seenRev, renewAt' = renewAt,
+    pc' = pc, held' = held, seenRev' = seenRev, renewAt' = renewAt, fence' = fence,
+    storedFence' = storedFence,
     unchangedPlannerVars, unchangedNatsVars,
   }
 
@@ -321,7 +348,7 @@ module leaseDedupeProtocol {
     DropRun(p),
     stalled' = stalled.set(p, false),
     now' = now, offset' = offset, lease' = lease, copies' = copies, started' = started, stallsLeft' = stallsLeft,
-    seenRev' = seenRev, renewAt' = renewAt,
+    seenRev' = seenRev, renewAt' = renewAt, fence' = fence, storedFence' = storedFence,
     unchangedPlannerVars, unchangedNatsVars,
   }
 
@@ -330,13 +357,14 @@ module leaseDedupeProtocol {
   action NatsWipe = all {
     wipesLeft > 0,
     wipesLeft' = wipesLeft - 1,
-    lease' = { holder: NoPod, expiresAt: 0, rev: 0 },
+    lease' = { holder: NoPod, expiresAt: 0, rev: 0, fence: 0 },
+    leaseOpensAt' = now + WipeGap,
     pending' = NoId,
     copies' = copies.foldl([], (acc, cp) => acc.append(LoseCopy(cp))),
     lostInWipe' = lostInWipe.union(Ids.filter(id => id < nextId and not(IsDone(id)))),
     now' = now, offset' = offset, nextId' = nextId, planner' = planner, submitted' = submitted,
     cover' = cover, started' = started, stallsLeft' = stallsLeft, crashesLeft' = crashesLeft,
-    duplicatesLeft' = duplicatesLeft, lossesLeft' = lossesLeft,
+    duplicatesLeft' = duplicatesLeft, lossesLeft' = lossesLeft, storedFence' = storedFence,
     unchangedPodVars,
   }
 
@@ -348,6 +376,7 @@ module leaseDedupeProtocol {
     now' = now, offset' = offset, lease' = lease, started' = started,
     stallsLeft' = stallsLeft, crashesLeft' = crashesLeft,
     wipesLeft' = wipesLeft, lossesLeft' = lossesLeft, lostInWipe' = lostInWipe,
+    leaseOpensAt' = leaseOpensAt, storedFence' = storedFence,
     unchangedPodVars, unchangedPlannerVars,
   }
 
@@ -359,6 +388,7 @@ module leaseDedupeProtocol {
     now' = now, offset' = offset, lease' = lease, started' = started,
     stallsLeft' = stallsLeft, crashesLeft' = crashesLeft,
     wipesLeft' = wipesLeft, duplicatesLeft' = duplicatesLeft, lostInWipe' = lostInWipe,
+    leaseOpensAt' = leaseOpensAt, storedFence' = storedFence,
     unchangedPodVars, unchangedPlannerVars,
   }
 
@@ -395,7 +425,7 @@ module leaseDedupeProtocol {
   val vars = (
     now, offset, lease, pending, nextId, copies, planner, submitted, cover, started, pc, held,
     seenRev, renewAt, stalled, stallsLeft, crashesLeft, wipesLeft, duplicatesLeft, lossesLeft,
-    lostInWipe,
+    lostInWipe, fence, storedFence, leaseOpensAt,
   )
 
   val TypeOK = and {
@@ -404,6 +434,7 @@ module leaseDedupeProtocol {
     pending == NoId or Ids.contains(pending),
     started.subseteq(Ids),
     Pods.forall(p => Set("idle", "leasing").union(HoldingPhases).contains(pc.get(p))),
+    lease.fence >= 0 and storedFence >= 0,
   }
 
   val NoOverlap = Pods.filter(p => RunPhases.contains(pc.get(p))).size() <= 1
@@ -424,4 +455,8 @@ module leaseDedupeProtocol {
 
   val EverySubmitCovered =
     1.to(MaxEvents).filter(e => e <= submitted).forall(e => Covered(cover.get(e)))
+
+  val CurrentHolderWins = Pods.forall(p =>
+    (RunPhases.contains(pc.get(p)) and HoldsCurrentLease(p)) implies storedFence <= fence.get(p)
+  )
 }

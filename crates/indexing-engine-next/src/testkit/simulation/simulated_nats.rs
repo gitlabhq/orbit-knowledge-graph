@@ -40,11 +40,7 @@ impl SimulatedNats {
     }
 
     pub fn wipe(&self) {
-        let mut world = self.world.lock();
-        world.lease.wipe();
-        world.pending.wipe();
-        world.progress.clear();
-        world.broker.wipe();
+        self.world.lock().lose_nats_state();
     }
 
     pub async fn wait_whole_ticks_in(&self, duration: Duration) {

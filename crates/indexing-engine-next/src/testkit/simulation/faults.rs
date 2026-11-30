@@ -192,10 +192,7 @@ impl World {
             return;
         }
         self.faults_left.wipes -= 1;
-        self.lease.wipe();
-        self.pending.wipe();
-        self.progress.clear();
-        self.broker.wipe();
+        self.lose_nats_state();
         let not_done: Vec<TaskId> = self
             .ids
             .iter()

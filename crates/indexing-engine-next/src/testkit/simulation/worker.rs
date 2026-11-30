@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::payload::Key;
 use crate::api::worker::{Exclusive, Outcome, TaskContext, TaskError, Worker};
+use crate::protocol::lease::Fence;
 
 use super::world::{Actor, SharedWorld, StepKind, TICK};
 
@@ -44,12 +45,12 @@ impl Worker for SimulatedWrite {
 
     async fn run(
         &self,
-        _ctx: &TaskContext<Exclusive>,
+        ctx: &TaskContext<Exclusive>,
         _input: WriteInput,
     ) -> Result<Outcome<()>, TaskError> {
         let work_ticks = self.store.draw_work_ticks();
         tokio::time::sleep(TICK * work_ticks).await;
-        self.store.finish_work().await;
+        self.store.finish_work(ctx.fence()).await;
         Ok(Outcome::done(()))
     }
 }
@@ -60,8 +61,8 @@ impl SimulatedStore {
         u32::try_from(work).unwrap_or(0)
     }
 
-    async fn finish_work(&self) {
+    async fn finish_work(&self, fence: Fence) {
         self.world.begin_step(self.actor, StepKind::Work).await;
-        self.world.lock().finish_work(self.process);
+        self.world.lock().finish_work(self.process, fence);
     }
 }
