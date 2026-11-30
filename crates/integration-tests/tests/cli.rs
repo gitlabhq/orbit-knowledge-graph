@@ -119,14 +119,14 @@ fn concurrent_readers() {
 }
 
 #[test]
-fn search_hook_recognizes_the_separate_manifest() {
+fn gitlab_hook_recognizes_the_separate_manifest() {
     use std::io::Write;
 
     let data_dir = tempfile::TempDir::new().unwrap();
     let repo = create_test_repo();
     let invoke = || {
         let mut child = orbit_cmd()
-            .args(["hook-guard", "search"])
+            .args(["hook-guard", "search", "--gitlab"])
             .env("ORBIT_DATA_DIR", data_dir.path())
             .env("ORBIT_TELEMETRY_DISABLED", "1")
             .stdin(std::process::Stdio::piped())
@@ -138,8 +138,8 @@ fn search_hook_recognizes_the_separate_manifest() {
             "{}",
             json!({
                 "cwd": repo.path,
-                "tool_name": "Grep",
-                "tool_input": {"pattern": "hello"}
+                "tool_name": "Bash",
+                "tool_input": {"command": "glab mr view 42"}
             })
         )
         .unwrap();
@@ -1491,8 +1491,7 @@ fn grep_lists_matching_lines_with_their_definitions() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout
-            .contains("src/utils.py\n3-» Function read_file:3-4\n4:    return open(path).read()\n"),
+        stdout.contains("src/utils.py:4:    return open(path).read()  » read_file\n"),
         "{stdout}"
     );
     let repo_arg = repo.path.to_str().unwrap();
@@ -1514,9 +1513,13 @@ fn grep_lists_matching_lines_with_their_definitions() {
         (
             "grep",
             "App|read_file|READ_FILE",
-            "src/utils.py\n3-» Function read_file:3-4\n3:def read_file(path):\n",
+            "src/utils.py:3:def read_file(path):  » read_file\n",
         ),
-        ("grep", "App|missing_symbol", " (App 1, missing_symbol 0)\n"),
+        (
+            "grep",
+            "App|missing_symbol",
+            "» no matches for missing_symbol\n",
+        ),
         ("context", "src/utils.py:3-4", "3|def read_file(path):"),
         (
             "context",
@@ -1535,8 +1538,8 @@ fn grep_lists_matching_lines_with_their_definitions() {
     }
     let (out, err, ok) = run_cmd(&["grep", "open", "src/main.py", "--repo", repo_arg], dd);
     assert!(
-        ok && out.contains("» 0 matching lines in src/main.py; showing matches in src\n")
-            && out.contains("src/utils.py\n"),
+        !ok && out
+            == "» 0 matching lines in src/main.py; 1 in 1 files of src, most in src/utils.py\n",
         "{err}\n{out}"
     );
     let (out, err, ok) = run_cmd(
@@ -1585,7 +1588,7 @@ fn grep_only_suggests_tracked_files_for_a_missing_path() {
 }
 
 #[test]
-fn grep_marks_hits_inside_test_code() {
+fn grep_names_the_owner_and_marks_test_code() {
     let data = tempfile::TempDir::new().unwrap();
     let repo_dir = tempfile::TempDir::new().unwrap();
     let repo = repo_dir.path();
@@ -1609,6 +1612,14 @@ fn grep_marks_hits_inside_test_code() {
                 "        ping();\n",
                 "    }\n",
                 "}\n",
+                "\n",
+                "pub struct Server;\n",
+                "\n",
+                "impl Server {\n",
+                "    pub fn start(&self) {\n",
+                "        ping();\n",
+                "    }\n",
+                "}\n",
             ),
         )],
     );
@@ -1616,9 +1627,10 @@ fn grep_marks_hits_inside_test_code() {
     let (out, err, ok) = run_cmd(&["grep", "ping", "--repo", repo_arg], data.path());
     assert!(ok, "{err}\n{out}");
     for expected in [
-        "1-» Function serve:1-3\n2:    ping();\n",
-        "6-» Function fake:6-8 [test]\n7:    ping();\n",
-        "12-» Function helper:12-14 [test]\n13:        ping();\n",
+        "src/lib.rs:2:    ping();  » serve\n",
+        "src/lib.rs:7:    ping();  » fake [test]\n",
+        "src/lib.rs:13:        ping();  » helper [test]\n",
+        "src/lib.rs:21:        ping();  » Server::start\n",
     ] {
         assert!(out.contains(expected), "{expected:?} missing from\n{out}");
     }

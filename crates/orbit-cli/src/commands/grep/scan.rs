@@ -230,14 +230,18 @@ mod tests {
             before: 1,
             ..Options::default()
         };
-        let found = matcher(&[Term::parse("mark_in_sync")], &options).unwrap();
+        let found = matcher(&[Term::parse("mark_in_sync").fold()], &options).unwrap();
         let hits = scan(repo.path(), &[], &found, &options).unwrap();
         let lines: Vec<(&str, usize, bool)> = hits
             .iter()
             .map(|h| (h.file.as_str(), h.line, h.context))
             .collect();
         assert_eq!(lines, [("src/a.rs", 1, true), ("src/a.rs", 2, false)]);
-        let exact = matcher(&[Term::parse("mark_in_sync").fixed()], &options).unwrap();
+        let exact = matcher(&[Term::parse("mark_in_sync")], &options).unwrap();
         assert!(scan(repo.path(), &[], &exact, &options).unwrap().is_empty());
+        let smart = matcher(&[Term::parse("markinsync")], &options).unwrap();
+        assert_eq!(scan(repo.path(), &[], &smart, &options).unwrap().len(), 2);
+        let cased = matcher(&[Term::parse("MarkInSync")], &options).unwrap();
+        assert!(scan(repo.path(), &[], &cased, &options).unwrap().is_empty());
     }
 }

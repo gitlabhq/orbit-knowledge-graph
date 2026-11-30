@@ -6,7 +6,6 @@ use grep_matcher::Matcher;
 
 use super::{Options, Output};
 
-use super::defs::Def;
 use super::rank::{is_code, is_test, names, ranked};
 use super::scan::Hit;
 use super::term::{Term, matcher};
@@ -14,29 +13,50 @@ use super::term::{Term, matcher};
 const NOTE: &str = "» ";
 const LOOKUP_MAX_DEFINITIONS: usize = 3;
 const LOOKUP_LINES: usize = 80;
-const EDITED_MARK: &str = " (edited since index)";
-const FILE_INDEX_MIN: usize = 20;
-const FILE_INDEX_DIRECTORIES: usize = 30;
-const OUTSIDE: &str = "outside indexed definitions";
-const STALE: &str = "edited since index; definitions not shown";
 const TEST_MARK: &str = " [test]";
 const MAX_LINES: usize = 200;
+const CAPPED_DIRECTORIES: usize = 3;
 
-#[derive(PartialEq)]
-enum Scope<'a> {
-    Start,
-    Def(&'a Def),
-    Imports(usize),
-    Outside,
-    Stale,
+fn annotation(hit: &Hit) -> String {
+    let label = match (&hit.def, hit.imports.is_empty()) {
+        (Some(def), _) => Some(match &def.owner {
+            Some(owner) => format!("{owner}::{}", def.name),
+            None => def.name.clone(),
+        }),
+        (None, false) => Some(format!("imports {}", hit.imports.join(", "))),
+        (None, true) => None,
+    };
+    let test = is_test(&hit.file) || hit.def.as_ref().is_some_and(|def| def.in_tests);
+    let mark = if test { TEST_MARK } else { "" };
+    match label {
+        Some(label) => format!("  {NOTE}{label}{mark}"),
+        None if test => format!("  {NOTE}{}", mark.trim_start()),
+        None => String::new(),
+    }
 }
 
-fn definition_note(def: &Def) -> String {
-    let mark = if def.in_tests { TEST_MARK } else { "" };
-    match def.end > def.start {
-        true => format!("{} {}:{}-{}{mark}", def.kind, def.name, def.start, def.end),
-        false => format!("{} {}{mark}", def.kind, def.name),
+fn capped_note(rest: &[&Hit]) -> String {
+    let mut by_dir: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut files: BTreeSet<&str> = BTreeSet::new();
+    for hit in rest {
+        files.insert(hit.file.as_str());
+        let dir = hit.file.rsplit_once('/').map_or(".", |(dir, _)| dir);
+        *by_dir.entry(dir).or_default() += 1;
     }
+    let mut dirs: Vec<(&str, usize)> = by_dir.into_iter().collect();
+    dirs.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let most: Vec<String> = dirs
+        .iter()
+        .take(CAPPED_DIRECTORIES)
+        .map(|(dir, count)| format!("{dir}/ {count}"))
+        .collect();
+    format!(
+        "{NOTE}output capped at {MAX_LINES} matching lines; {} more in {} files, most in {}; \
+         narrow with a path, -g, -t, or def:, or list files with -l\n",
+        rest.len(),
+        files.len(),
+        most.join(", ")
+    )
 }
 
 fn defined(hits: &[&Hit]) -> String {
@@ -54,10 +74,8 @@ fn defined(hits: &[&Hit]) -> String {
 }
 
 pub(super) fn render(
-    header: &str,
     hits: &[Hit],
     alternatives: &[Term],
-    edited: &BTreeSet<String>,
     options: &Options,
     lookup: Option<&str>,
 ) -> Result<String> {
@@ -103,184 +121,59 @@ pub(super) fn render(
         .flat_map(|(_, list)| list.iter().copied())
         .filter(|h| !h.context)
         .collect();
-    let per_term = match alternatives.len() > 1 && !shown.is_empty() && !options.invert {
-        true => {
-            let counts = alternatives
+    if alternatives.len() > 1 && !shown.is_empty() && !options.invert {
+        let mut missing = Vec::new();
+        for term in alternatives {
+            let only = matcher(std::slice::from_ref(term), options)?;
+            if !shown
                 .iter()
-                .map(|term| {
-                    let only = matcher(std::slice::from_ref(term), options)?;
-                    let lines = shown
-                        .iter()
-                        .filter(|h| only.is_match(h.text.as_bytes()).unwrap_or(false))
-                        .count();
-                    Ok(format!("{} {lines}", term.raw))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            format!(" ({})", counts.join(", "))
+                .any(|h| only.is_match(h.text.as_bytes()).unwrap_or(false))
+            {
+                missing.push(term.raw.as_str());
+            }
         }
-        false => String::new(),
-    };
-    out.push_str(&format!(
-        "{header}: {} lines in {} files{per_term}\n",
-        shown.len(),
-        rows.len()
-    ));
+        if !missing.is_empty() {
+            out.push_str(&format!("{NOTE}no matches for {}\n", missing.join(", ")));
+        }
+    }
     if let Some(body) = lookup {
         out.push_str(body);
         out.push('\n');
     }
-    if rows.len() > FILE_INDEX_MIN {
-        out.push_str(&file_index(&rows, matched));
-    }
+    let context = options.before > 0 || options.after > 0;
+    let lines: Vec<&Hit> = rows
+        .iter()
+        .flat_map(|(_, list)| list.iter().copied())
+        .collect();
     let mut printed = 0;
-    for (index, (file, list)) in rows.iter().enumerate() {
-        if printed >= MAX_LINES {
-            let hidden: usize = rows[index..].iter().map(|(_, list)| matched(list)).sum();
-            out.push_str(&format!(
-                "\n{NOTE}output capped: {hidden} more lines in {} more files; narrow with a path, \
-                 -g, -t, or def:, or list files with -l\n",
-                rows.len() - index
-            ));
+    let mut previous: Option<&Hit> = None;
+    for (index, hit) in lines.iter().enumerate() {
+        if printed == MAX_LINES && !hit.context {
+            let rest: Vec<&Hit> = lines[index..]
+                .iter()
+                .copied()
+                .filter(|h| !h.context)
+                .collect();
+            out.push_str(&capped_note(&rest));
             break;
         }
-        if index > 0 {
-            out.push('\n');
+        let gap = previous.is_some_and(|last| last.file != hit.file || hit.line > last.line + 1);
+        if context && gap {
+            out.push_str("--\n");
         }
-        let stale = edited.contains(file);
-        let mark = if stale { EDITED_MARK } else { "" };
-        let test = if is_test(file) { TEST_MARK } else { "" };
-        out.push_str(&format!("{file}{test}{mark}\n"));
-        printed += matched(list);
-        let code = is_code(file);
-        let mut scope = Scope::Start;
-        let mut previous: Option<usize> = None;
-        for hit in list {
-            let adjacent = previous.is_some_and(|line| hit.line == line + 1);
-            if previous.is_some_and(|line| hit.line > line + 1)
-                && (options.before > 0 || options.after > 0)
-            {
-                out.push_str("--\n");
-            }
-            previous = Some(hit.line);
-            let next = match (&hit.def, hit.imports.is_empty()) {
-                _ if stale => Scope::Stale,
-                (Some(def), _) => Scope::Def(def),
-                (None, false) => Scope::Imports(hit.line),
-                (None, true) if scope == Scope::Start && !code => Scope::Start,
-                (None, true) => Scope::Outside,
-            };
-            if next != scope {
-                match &next {
-                    Scope::Def(def) => {
-                        out.push_str(&format!("{}-{NOTE}{}\n", def.start, definition_note(def)))
-                    }
-                    Scope::Imports(_) => out.push_str(&format!(
-                        "{}-{NOTE}imports {}\n",
-                        hit.line,
-                        hit.imports.join(", ")
-                    )),
-                    Scope::Outside if !(matches!(scope, Scope::Imports(_)) && adjacent) => {
-                        out.push_str(&format!("{}-{NOTE}{OUTSIDE}\n", hit.line))
-                    }
-                    Scope::Stale => out.push_str(&format!("{}-{NOTE}{STALE}\n", hit.line)),
-                    _ => {}
-                }
-            }
-            scope = next;
-            let text = match options.max_columns.is_some_and(|max| hit.text.len() > max) {
-                true => "[Omitted long line]",
-                false => hit.text.as_str(),
-            };
-            let sep = if hit.context { '-' } else { ':' };
-            out.push_str(&format!("{}{sep}{text}\n", hit.line));
-        }
+        previous = Some(hit);
+        let text = match options.max_columns.is_some_and(|max| hit.text.len() > max) {
+            true => "[Omitted long line]",
+            false => hit.text.as_str(),
+        };
+        let (sep, note) = match hit.context {
+            true => ('-', String::new()),
+            false => (':', annotation(hit)),
+        };
+        out.push_str(&format!("{}{sep}{}{sep}{text}{note}\n", hit.file, hit.line));
+        printed += usize::from(!hit.context);
     }
     Ok(out)
-}
-
-fn file_index(rows: &[(String, Vec<&Hit>)], matched: impl Fn(&[&Hit]) -> usize) -> String {
-    let mut dirs: Vec<(&str, Vec<(&str, usize)>)> = Vec::new();
-    for (file, list) in rows {
-        let (dir, name) = file.rsplit_once('/').unwrap_or(("", file.as_str()));
-        match dirs.iter_mut().find(|(d, _)| *d == dir) {
-            Some((_, names)) => names.push((name, matched(list))),
-            None => dirs.push((dir, vec![(name, matched(list))])),
-        }
-    }
-    let mut out = format!(
-        "{NOTE}{} files by directory, matching lines per file:\n",
-        rows.len()
-    );
-    let lines = index_lines(&dirs);
-    let more = lines.len().saturating_sub(FILE_INDEX_DIRECTORIES);
-    let rest: usize = lines
-        .iter()
-        .skip(FILE_INDEX_DIRECTORIES)
-        .map(|(_, files)| files)
-        .sum();
-    for (line, _) in lines.into_iter().take(FILE_INDEX_DIRECTORIES) {
-        out.push_str(&format!("{NOTE}  {line}\n"));
-    }
-    if more > 0 {
-        out.push_str(&format!(
-            "{NOTE}  +{more} more directories with {rest} files\n"
-        ));
-    }
-    out
-}
-
-const SIBLING_MIN: usize = 3;
-
-fn index_lines(dirs: &[(&str, Vec<(&str, usize)>)]) -> Vec<(String, usize)> {
-    let parent = |dir: &str| {
-        dir.rsplit_once('/')
-            .map_or("", |(parent, _)| parent)
-            .to_string()
-    };
-    let mut siblings: BTreeMap<(String, &str), Vec<usize>> = BTreeMap::new();
-    for (dir, names) in dirs {
-        if let [(name, count)] = names.as_slice() {
-            siblings
-                .entry((parent(dir), *name))
-                .or_default()
-                .push(*count);
-        }
-    }
-    let mut shared = BTreeSet::new();
-    let mut lines = Vec::new();
-    for (dir, names) in dirs {
-        if let [(name, _)] = names.as_slice() {
-            let key = (parent(dir), *name);
-            let counts = &siblings[&key];
-            if counts.len() >= SIBLING_MIN {
-                if shared.insert(key.clone()) {
-                    let dir = match key.0.is_empty() {
-                        true => "*/".to_string(),
-                        false => format!("{}/*/", key.0),
-                    };
-                    let total: usize = counts.iter().sum();
-                    lines.push((
-                        format!(
-                            "{dir} {name} in {} directories, {total} lines",
-                            counts.len()
-                        ),
-                        counts.len(),
-                    ));
-                }
-                continue;
-            }
-        }
-        let dir = match dir.is_empty() {
-            true => ".".to_string(),
-            false => format!("{dir}/"),
-        };
-        let files: Vec<String> = names
-            .iter()
-            .map(|(name, count)| format!("{name} {count}"))
-            .collect();
-        lines.push((format!("{dir} {}", files.join(", ")), names.len()));
-    }
-    lines
 }
 
 pub(super) fn lookup(
@@ -341,19 +234,8 @@ pub(super) fn lookup(
 
 #[cfg(test)]
 mod tests {
+    use super::super::defs::Def;
     use super::*;
-
-    #[test]
-    fn sibling_directories_with_the_same_lone_file_share_a_line() {
-        let dirs: Vec<(&str, Vec<(&str, usize)>)> = ["a/x", "a/y", "a/z"]
-            .into_iter()
-            .map(|dir| (dir, vec![("c.ts", 1)]))
-            .collect();
-        assert_eq!(
-            index_lines(&dirs),
-            vec![("a/*/ c.ts in 3 directories, 3 lines".to_string(), 3)]
-        );
-    }
 
     fn hit(file: &str, line: usize, text: &str, def: Option<(&str, usize, usize)>) -> Hit {
         let def = def.map(|(name, start, end)| Def {
@@ -363,121 +245,110 @@ mod tests {
             id: start as i64,
             kind: "Function".into(),
             in_tests: false,
+            owner: None,
         });
-        let (file, text) = (file.into(), text.into());
         Hit {
-            file,
+            file: file.into(),
             line,
-            text,
+            text: text.into(),
             def,
             imports: Vec::new(),
             context: false,
         }
     }
 
-    fn render_with(hits: &[Hit], terms: &[Term], options: &Options, edited: &[&str]) -> String {
-        let edited = edited.iter().map(|f| f.to_string()).collect();
-        render("grep", hits, terms, &edited, options, None).unwrap()
+    fn show(hits: &[Hit], terms: &[Term], options: &Options) -> String {
+        render(hits, terms, options, None).unwrap()
     }
 
-    fn show(hits: &[Hit], terms: &[Term], output: Output, edited: &[&str]) -> String {
-        let options = Options {
-            output,
-            ..Options::default()
-        };
-        render_with(hits, terms, &options, edited)
-    }
-
-    fn import(file: &str, line: usize, text: &str, label: &str) -> Hit {
-        let mut hit = hit(file, line, text, None);
-        hit.imports = vec![label.into()];
-        hit
+    fn lines() -> Options {
+        Options::default()
     }
 
     #[test]
-    fn matches_print_under_file_headings_with_graph_lines() {
+    fn each_match_is_one_rg_line_with_its_definition_after_it() {
+        let mut import = hit("src/a.rs", 1, "use go::{", None);
+        import.imports = vec!["go (go::go) → src/go.rs:4".into()];
+        let mut method = hit("src/a.rs", 12, "go();", Some(("walk", 11, 14)));
+        if let Some(def) = method.def.as_mut() {
+            def.owner = Some("Walker".into());
+        }
         let hits = [
             hit("data.json", 1, "\"go\": 0,", None),
-            import("src/a.rs", 1, "use go::{", "go (go::go) → src/go.rs:4"),
-            hit("src/a.rs", 2, "    go,", None),
+            import,
             hit("src/a.rs", 3, "go();", Some(("run", 3, 9))),
-            hit("src/a.rs", 4, "go();", Some(("run", 3, 9))),
-            hit("src/a.rs", 12, "go();", Some(("walk", 11, 14))),
+            method,
             hit("src/a.rs", 20, "go();", None),
-            import("src/a.rs", 30, "use go::stop;", "stop (go::stop)"),
-            hit("src/a.rs", 40, "go();", None),
-            hit("src/b.rs", 2, "fn go() {}", None),
         ];
         let terms = [Term::parse("go"), Term::parse("nope")];
         assert_eq!(
-            show(&hits, &terms, Output::Lines, &["src/b.rs"]),
-            "grep: 10 lines in 3 files (go 10, nope 0)
-src/a.rs
-1-» imports go (go::go) → src/go.rs:4
-1:use go::{
-2:    go,
-3-» Function run:3-9
-3:go();
-4:go();
-11-» Function walk:11-14
-12:go();
-20-» outside indexed definitions
-20:go();
-30-» imports stop (go::stop)
-30:use go::stop;
-40-» outside indexed definitions
-40:go();
-
-src/b.rs (edited since index)
-2-» edited since index; definitions not shown
-2:fn go() {}
-
-data.json
-1:\"go\": 0,
+            show(&hits, &terms, &lines()),
+            "» no matches for nope
+src/a.rs:1:use go::{  » imports go (go::go) → src/go.rs:4
+src/a.rs:3:go();  » run
+src/a.rs:12:go();  » Walker::walk
+src/a.rs:20:go();
+data.json:1:\"go\": 0,
 "
         );
-        assert_eq!(
-            show(&hits, &terms, Output::Count, &[]),
-            "src/a.rs:8\nsrc/b.rs:1\ndata.json:1\n"
-        );
+        let count = Options {
+            output: Output::Count,
+            ..Options::default()
+        };
+        assert_eq!(show(&hits, &terms, &count), "src/a.rs:4\ndata.json:1\n");
     }
 
     #[test]
-    fn test_code_is_marked_on_its_file_and_definition_lines() {
-        let mut in_module = hit("src/a.rs", 5, "go();", Some(("helper", 4, 6)));
-        if let Some(def) = in_module.def.as_mut() {
+    fn test_code_is_marked_on_each_of_its_lines() {
+        let mut helper = hit("src/a.rs", 5, "go();", Some(("helper", 4, 6)));
+        if let Some(def) = helper.def.as_mut() {
             def.in_tests = true;
         }
         let hits = [
             hit("src/a.rs", 2, "go();", Some(("run", 1, 3))),
-            in_module,
-            hit("tests/a_test.rs", 1, "go();", Some(("case", 1, 2))),
+            helper,
+            hit("tests/a_test.rs", 1, "go();", None),
         ];
         assert_eq!(
-            show(&hits, &[Term::parse("go")], Output::Lines, &[]),
-            "grep: 3 lines in 2 files
-src/a.rs
-1-» Function run:1-3
-2:go();
-4-» Function helper:4-6 [test]
-5:go();
-
-tests/a_test.rs [test]
-1-» Function case:1-2
-1:go();
+            show(&hits, &[Term::parse("go")], &lines()),
+            "src/a.rs:2:go();  » run
+src/a.rs:5:go();  » helper [test]
+tests/a_test.rs:1:go();  » [test]
 "
         );
     }
 
     #[test]
-    fn line_output_stops_after_the_cap_and_says_what_it_hid() {
+    fn context_lines_use_rg_separators() {
+        let mut before = hit("src/a.rs", 1, "let x = 1;", Some(("run", 1, 9)));
+        before.context = true;
+        let hits = [
+            before,
+            hit("src/a.rs", 2, "go();", Some(("run", 1, 9))),
+            hit("src/b.rs", 7, "go();", None),
+        ];
+        let options = Options {
+            before: 1,
+            ..Options::default()
+        };
+        assert_eq!(
+            show(&hits, &[Term::parse("go")], &options),
+            "src/a.rs-1-let x = 1;\nsrc/a.rs:2:go();  » run\n--\nsrc/b.rs:7:go();\n"
+        );
+    }
+
+    #[test]
+    fn line_output_stops_after_the_cap_and_says_where_the_rest_is() {
         let hits: Vec<Hit> = (0..MAX_LINES + 10)
-            .map(|n| hit(&format!("src/f{n:03}.rs"), 1, "go();", Some(("run", 1, 2))))
+            .map(|n| hit(&format!("src/m{}/f{n:03}.rs", n % 2), 1, "go();", None))
             .collect();
-        let out = show(&hits, &[Term::parse("go")], Output::Lines, &[]);
-        assert_eq!(out.matches("\n1:go();").count(), MAX_LINES);
+        let out = show(&hits, &[Term::parse("go")], &lines());
+        assert_eq!(out.matches(":1:go();\n").count(), MAX_LINES);
         assert!(
-            out.ends_with("» output capped: 10 more lines in 10 more files; narrow with a path, -g, -t, or def:, or list files with -l\n"),
+            out.ends_with(
+                "» output capped at 200 matching lines; 10 more in 10 files, most in src/m0/ 5, \
+                 src/m1/ 5; narrow with a path, -g, -t, or def:, or list files with -l\n"
+            ),
             "{out}"
         );
     }

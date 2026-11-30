@@ -10,7 +10,7 @@ pub(super) struct Term {
     pub(super) raw: String,
     regex: Option<(regex::Regex, regex::Regex)>,
     pub(super) assign: Option<regex::Regex>,
-    fixed: bool,
+    folded: bool,
 }
 
 impl Term {
@@ -34,7 +34,7 @@ impl Term {
             raw: raw.to_string(),
             regex,
             assign,
-            fixed: false,
+            folded: false,
         }
     }
 
@@ -43,26 +43,28 @@ impl Term {
             raw: self.raw.clone(),
             regex: None,
             assign: assignment(&self.raw),
-            fixed: false,
+            folded: false,
         }
     }
 
-    pub(super) fn fixed(&self) -> Self {
+    pub(super) fn fold(&self) -> Self {
         Self {
-            fixed: true,
-            ..self.literal()
+            raw: self.raw.clone(),
+            regex: self.regex.clone(),
+            assign: self.assign.clone(),
+            folded: !self.is_regex(),
         }
     }
 
     fn pattern(&self) -> String {
-        match self.regex {
-            Some(_) => self.raw.clone(),
-            None if self.fixed || compact(&self.raw).is_empty() => regex::escape(&self.raw),
-            None => compact(&self.raw)
+        match (&self.regex, self.folded) {
+            (Some(_), _) => self.raw.clone(),
+            (None, true) if !compact(&self.raw).is_empty() => compact(&self.raw)
                 .chars()
                 .map(|c| regex::escape(&c.to_string()))
                 .collect::<Vec<_>>()
                 .join("[-_\\t ]*"),
+            (None, _) => regex::escape(&self.raw),
         }
     }
 
@@ -94,8 +96,10 @@ pub(super) fn matcher(alternatives: &[Term], options: &Options) -> Result<RegexM
         .map(|term| format!("(?:{})", term.pattern()))
         .collect::<Vec<_>>()
         .join("|");
+    let ignore_case = options.ignore_case || alternatives.iter().any(|term| term.folded);
     Ok(RegexMatcherBuilder::new()
-        .case_insensitive(true)
+        .case_insensitive(ignore_case)
+        .case_smart(!ignore_case)
         .word(options.word)
         .line_terminator(Some(b'\n'))
         .build(&pattern)?)

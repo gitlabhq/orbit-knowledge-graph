@@ -16,6 +16,7 @@ pub(super) struct Def {
     pub(super) id: i64,
     pub(super) kind: String,
     pub(super) in_tests: bool,
+    pub(super) owner: Option<String>,
 }
 
 type ImportsByLine = HashMap<(String, usize), Vec<(String, String)>>;
@@ -23,6 +24,8 @@ type ImportsByLine = HashMap<(String, usize), Vec<(String, String)>>;
 const DEF_FILES_PER_QUERY: usize = 500;
 
 const TEST_MODULES: &[&str] = &["test", "tests"];
+
+const OWNER_KINDS: &[&str] = &["class", "enum", "impl", "interface", "struct", "trait"];
 
 static TEST_ATTRIBUTE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
     regex::Regex::new(
@@ -57,7 +60,7 @@ impl Candidate {
     }
 }
 
-fn mark_test_scopes(repo: &std::path::Path, by_file: &mut HashMap<String, Vec<Candidate>>) {
+fn annotate_scopes(repo: &std::path::Path, by_file: &mut HashMap<String, Vec<Candidate>>) {
     for (file, candidates) in by_file.iter_mut() {
         let content = std::fs::read_to_string(repo.join(file)).unwrap_or_default();
         let source: Vec<&str> = content.lines().collect();
@@ -66,10 +69,22 @@ fn mark_test_scopes(repo: &std::path::Path, by_file: &mut HashMap<String, Vec<Ca
             .filter(|candidate| candidate.is_test_scope(&source))
             .map(|candidate| (candidate.def.start, candidate.def.end))
             .collect();
+        let owners: Vec<(i64, usize, usize, String)> = candidates
+            .iter()
+            .filter(|candidate| OWNER_KINDS.contains(&candidate.kind.as_str()))
+            .map(|candidate| {
+                let def = &candidate.def;
+                (candidate.id, def.start, def.end, def.name.clone())
+            })
+            .collect();
         for candidate in candidates.iter_mut() {
-            candidate.def.in_tests = scopes
+            let (id, start, end) = (candidate.id, candidate.def.start, candidate.def.end);
+            candidate.def.in_tests = scopes.iter().any(|&(from, to)| from <= start && end <= to);
+            candidate.def.owner = owners
                 .iter()
-                .any(|&(start, end)| start <= candidate.def.start && candidate.def.end <= end);
+                .filter(|&&(owner, from, to, _)| owner != id && from <= start && end <= to)
+                .min_by_key(|&&(_, from, to, _)| to - from)
+                .map(|(.., name)| name.clone());
         }
     }
 }
@@ -137,13 +152,14 @@ WHERE {project} = ?1 AND {commit} = ?2 AND {fqn} NOT LIKE '%@%' AND {file} IN ({
                         id: ids[i],
                         kind: kinds_col[i].clone(),
                         in_tests: false,
+                        owner: None,
                     },
                     kind: kinds_col[i].to_lowercase(),
                     id: ids[i],
                 });
         }
     }
-    mark_test_scopes(&git.repo_path, &mut by_file);
+    annotate_scopes(&git.repo_path, &mut by_file);
     let imports = imports_by_line(client, git, &files)?;
     let wanted: Vec<String> = kinds.iter().map(|k| k.to_lowercase()).collect();
     hits.retain_mut(|hit| {

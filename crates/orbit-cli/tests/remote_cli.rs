@@ -1216,7 +1216,13 @@ fn grep_without_a_line_holding_every_word_shows_the_best_few_files() {
         String::from_utf8_lossy(&indexed.stderr)
     );
     let stdout = String::from_utf8_lossy(&orbit(&["grep", "alpha beta"]).stdout).into_owned();
-    assert!(stdout.contains("in 5 files"), "{stdout}");
+    let files: std::collections::BTreeSet<&str> = stdout
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .map(|(file, _)| file)
+        .filter(|file| file.ends_with(".py"))
+        .collect();
+    assert_eq!(files.len(), 5, "{stdout}");
     assert!(
         stdout.contains("0 lines contain \"alpha beta\"; showing the files with 2 of its 2 words"),
         "{stdout}"
@@ -1364,7 +1370,7 @@ fn grep_refreshes_an_edited_file_inline_or_detached() {
     assert!(orbit(edited.path(), &["grep", "later"], "0").contains("edited since index"));
     let landed = (0..60).any(|_| {
         std::thread::sleep(Duration::from_millis(500));
-        orbit(edited.path(), &["grep", "later"], "0").contains("Function later")
+        orbit(edited.path(), &["grep", "later"], "0").contains("  » later")
     });
     assert!(landed, "a detached refresh lands the edit");
     orbit(fresh.path(), &["workspace", "index", "."], "2000");

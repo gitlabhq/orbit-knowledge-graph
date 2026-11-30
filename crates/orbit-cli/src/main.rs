@@ -148,6 +148,13 @@ struct GrepArgs {
     )]
     fixed_strings: bool,
 
+    #[arg(
+        short = 'i',
+        long,
+        help = "Ignore case; without it, a query with an uppercase letter matches case"
+    )]
+    ignore_case: bool,
+
     #[arg(short = 'w', long, help = "Only match whole words")]
     word_regexp: bool,
 
@@ -311,6 +318,7 @@ async fn run_grep(args: GrepArgs) -> Result<()> {
     let around = args.context_lines.unwrap_or(0);
     let options = Options {
         fixed: args.fixed_strings,
+        ignore_case: args.ignore_case,
         word: args.word_regexp,
         invert: args.invert_match,
         before: args.before_context.unwrap_or(around),
@@ -331,7 +339,7 @@ async fn run_grep(args: GrepArgs) -> Result<()> {
     commands::grep::run(query, args.repo, args.db, paths, options).await
 }
 
-const GREP_NOOP_SHORTS: &str = "nrRiIEPHhsS";
+const GREP_NOOP_SHORTS: &str = "nrRIEPHhsS";
 const GREP_NOOP_LONGS: &[&str] = &[
     "binary-files",
     "color",
@@ -339,7 +347,6 @@ const GREP_NOOP_LONGS: &[&str] = &[
     "dereference-recursive",
     "extended-regexp",
     "heading",
-    "ignore-case",
     "line-number",
     "no-filename",
     "no-heading",

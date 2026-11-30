@@ -34,6 +34,7 @@ pub(crate) enum Output {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Options {
     pub(crate) fixed: bool,
+    pub(crate) ignore_case: bool,
     pub(crate) word: bool,
     pub(crate) invert: bool,
     pub(crate) before: usize,
@@ -243,12 +244,12 @@ fn local(
 
     let mut terms: Vec<term::Term> = alternatives.iter().map(|a| term::Term::parse(a)).collect();
     if options.fixed {
-        terms = terms.iter().map(term::Term::fixed).collect();
+        terms = terms.iter().map(term::Term::literal).collect();
     }
     let mut notes: Vec<String> = Vec::new();
     let scan = match query.is_some() {
         true => {
-            let matcher = term::matcher(&terms, &options).or_else(|_| {
+            let mut matcher = term::matcher(&terms, &options).or_else(|_| {
                 terms = terms.iter().map(term::Term::literal).collect();
                 term::matcher(&terms, &options)
             })?;
@@ -256,6 +257,17 @@ fn local(
             let scope = crate::workspace::repo_relative_paths(&root, &paths);
             let scope = resolve_missing(&root, scope, &mut notes);
             let mut hits = scan::scan(&root, &scope, &matcher, &options)?;
+            if !options.fixed && !options.invert && !hits.iter().any(|hit| !hit.context) {
+                let folded: Vec<term::Term> = terms.iter().map(term::Term::fold).collect();
+                let folded_matcher = term::matcher(&folded, &options)?;
+                let found = scan::scan(&root, &scope, &folded_matcher, &options)?;
+                if found.iter().any(|hit| !hit.context) {
+                    notes.push(format!(
+                        "{NOTE}0 exact matches; showing matches that ignore case, `_`, and `-`"
+                    ));
+                    (hits, terms, matcher) = (found, folded, folded_matcher);
+                }
+            }
             if !scope.is_empty()
                 && options.output == Output::Lines
                 && !options.invert
@@ -264,16 +276,31 @@ fn local(
                 let mut level = scope.clone();
                 while let Some(parents) = parents(&level) {
                     let wider = scan::scan(&root, &parents, &matcher, &options)?;
-                    if wider.iter().any(|hit| !hit.context) {
+                    let mut files: Vec<(&str, usize)> = Vec::new();
+                    for hit in wider.iter().filter(|hit| !hit.context) {
+                        match files.last_mut() {
+                            Some((file, count)) if *file == hit.file => *count += 1,
+                            _ => files.push((hit.file.as_str(), 1)),
+                        }
+                    }
+                    if !files.is_empty() {
                         let shown = match parents.is_empty() {
-                            true => "the whole repository".to_string(),
+                            true => "the repository".to_string(),
                             false => parents.join(", "),
                         };
+                        let lines: usize = files.iter().map(|(_, count)| count).sum();
+                        files.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+                        let named: Vec<&str> = files
+                            .iter()
+                            .take(ELSEWHERE_FILES)
+                            .map(|(file, _)| *file)
+                            .collect();
                         notes.push(format!(
-                            "{NOTE}0 matching lines in {}; showing matches in {shown}",
-                            scope.join(", ")
+                            "{NOTE}0 matching lines in {}; {lines} in {} files of {shown}, most in {}",
+                            scope.join(", "),
+                            files.len(),
+                            named.join(", ")
                         ));
-                        hits = wider;
                         break;
                     }
                     level = parents;
@@ -349,8 +376,7 @@ fn local(
         }
         false => None,
     };
-    let backend = LocalBackend::open(repo, db, &paths, options.no_index)?;
-    let paths = backend.paths().to_vec();
+    let backend = LocalBackend::open(repo, db, options.no_index)?;
     let kinds = resolve_kinds(&backend, &filter.kinds)?;
     if let (Some(shape), Output::Lines) = (kinds.output, options.output) {
         options.output = shape;
@@ -358,7 +384,7 @@ fn local(
     let (kinds, shown) = (kinds.definitions, kinds.shown);
 
     let mut out = std::io::stdout().lock();
-    let (Some(query), Some((mut hits, edited))) = (query, scan) else {
+    let Some((mut hits, edited)) = scan else {
         anyhow::bail!("orbit grep needs a pattern, as with rg");
     };
     let alternatives = terms;
@@ -371,38 +397,36 @@ fn local(
         &kinds,
         &edited,
     )?;
-    let mut header = format!("grep {query:?}");
-    for path in &paths {
-        header.push_str(&format!(" {path}"));
+    let stale: std::collections::BTreeSet<&str> = hits
+        .iter()
+        .map(|hit| hit.file.as_str())
+        .filter(|file| edited.contains(*file))
+        .collect();
+    if !stale.is_empty() {
+        let files: Vec<&str> = stale.into_iter().collect();
+        notes.push(format!(
+            "{NOTE}edited since index, so no definitions for {}",
+            files.join(", ")
+        ));
     }
-    if !shown.is_empty() {
-        for kind in &shown {
-            header.push_str(&format!(" {kind}:"));
-        }
-    }
-    for language in &languages {
-        header.push_str(&format!(" -t {language}"));
-    }
-    header.push_str(&format!(" @ {}", backend.header()));
-    let rendered = render::render(
-        &header,
-        &hits,
-        &alternatives,
-        &edited,
-        &options,
-        render::lookup(&backend.git().repo_path, &hits, &alternatives, &options).as_deref(),
-    )?;
-    match (options.output, rendered.split_once('\n')) {
-        (Output::Lines, Some((first, rest))) if !notes.is_empty() => {
-            write!(out, "{first}\n{}\n{rest}", notes.join("\n"))?
+    let lookup = match shown.is_empty() {
+        true => None,
+        false => render::lookup(&backend.git().repo_path, &hits, &alternatives, &options),
+    };
+    let rendered = render::render(&hits, &alternatives, &options, lookup.as_deref())?;
+    match options.output {
+        Output::Lines => {
+            for note in &notes {
+                writeln!(out, "{note}")?;
+            }
         }
         _ => {
             for note in &notes {
                 eprintln!("orbit: {}", note.trim_start_matches(NOTE));
             }
-            write!(out, "{rendered}")?
         }
     }
+    write!(out, "{rendered}")?;
     out.flush()?;
     Ok(hits.iter().any(|hit| !hit.context))
 }
@@ -411,6 +435,7 @@ const NOTE: &str = "» ";
 
 const FALLBACK_LINES: usize = 4;
 const FALLBACK_FILES: usize = 5;
+const ELSEWHERE_FILES: usize = 3;
 
 fn most_words(hits: Vec<scan::Hit>, words: &[term::Term]) -> (Vec<scan::Hit>, usize) {
     let mut by_file: std::collections::BTreeMap<String, Vec<(usize, scan::Hit)>> =
