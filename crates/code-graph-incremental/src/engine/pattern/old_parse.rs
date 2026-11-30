@@ -1,6 +1,6 @@
 use std::fmt::Display;
 
-use super::{KindFilter, Pat, Slots, Test, Text, Tpl, TplText};
+use super::{FLAGS, KindFilter, Pat, Slots, Test, Text, Tpl, TplText};
 use crate::error::LoadError;
 use crate::intern::Lang;
 
@@ -279,7 +279,7 @@ impl PatParser<'_, '_> {
                     self.s.at += 1;
                     let absent = self.s.eat("!");
                     let name = self.s.name()?;
-                    match (super::FLAGS.iter().position(|f| *f == name), absent) {
+                    match (FLAGS.iter().position(|f| *f == name), absent) {
                         (Some(bit), false) => flags |= 1 << bit,
                         (Some(bit), true) => unflags |= 1 << bit,
                         (None, _) => tags.push((self.lang.syms.intern(name), !absent)),

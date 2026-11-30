@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, HashMap};
 use smallvec::SmallVec;
 
 use super::expr::Expr;
-use super::lang::DataSpec;
 use super::pattern::{self, Cap, Pat, Slots, Tpl};
+use super::spec::DataSpec;
 use super::{Cursor, FnId, Loc, Run, Val, Vals};
 use crate::intern::Lang;
 

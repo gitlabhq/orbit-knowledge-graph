@@ -3,12 +3,16 @@ mod compile;
 mod expr;
 mod graph;
 mod host;
-pub mod lang;
 pub(crate) mod observe;
+#[cfg(test)]
+mod old;
 pub mod pattern;
 pub mod profile;
 mod program;
+mod read;
 mod run;
+pub mod spec;
+mod syntax;
 mod trace;
 mod vm;
 mod walk;

@@ -137,7 +137,7 @@ impl EngineBuilder {
         }
         let pipeline = crate::engine::Pipeline::load(
             &lang,
-            &crate::engine::lang::Sources {
+            &crate::engine::read::Sources {
                 pipeline: source.pipeline,
                 rules: source.rules,
                 libs: source.libs,

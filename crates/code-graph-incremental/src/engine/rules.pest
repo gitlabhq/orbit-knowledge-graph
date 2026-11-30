@@ -1,0 +1,76 @@
+// Every string a rule file holds. Blanks go only where a rule says `ws`.
+
+ws        = _{ (" " | "\t" | "\r" | "\n")* }
+word_char = _{ ASCII_ALPHANUMERIC | "_" }
+name      = @{ word_char+ }
+kind      = @{ (word_char | "." | "*")+ }
+quoted    =  { "\"" ~ chars ~ quote_end }
+quote_end =  { "\"" }
+chars     = @{ (!"\"" ~ ANY)* }
+data      = ${ "%" ~ name }
+optional  =  { "?" }
+negated   =  { "!" }
+close     =  { ")" }
+
+// Patterns
+p_elem      = _{ p_node | p_not | p_desc | p_var | p_cap }
+p_node      =  { "(" ~ ws ~ (quoted | data | kind) ~ optional? ~ (ws ~ p_item)* ~ ws ~ close }
+p_item      = _{ p_flag | text_prefix | text_regex | quoted | data | p_field | p_elem }
+p_flag      = ${ "#" ~ negated? ~ name }
+text_prefix =  { "\"^" ~ chars ~ quote_end }
+text_regex  = ${ "\"/" ~ regex ~ "/\"" }
+regex       = @{ (!"/\"" ~ !"\"" ~ ANY)* }
+p_field     =  { !"**" ~ kind ~ ":" ~ optional? ~ ws ~ p_elem }
+p_not       =  { "!" ~ p_elem }
+p_desc      =  { "**" ~ ("!" ~ test)? ~ "/" ~ p_elem }
+p_var       =  { "$$$" ~ name ~ (":" ~ test)? }
+p_cap       =  { "$" ~ name ~ optional? ~ (":" ~ (p_node | test))? }
+test        =  { negated? ~ (data | quoted | kind) ~ ("|" ~ (data | quoted | kind))* }
+
+// Templates
+t_elem    = _{ t_node | t_var | t_spread | t_cap | t_shape }
+t_node    =  { "(" ~ ws ~ (quoted | kind) ~ optional? ~ (ws ~ t_item)* ~ ws ~ close }
+t_item    = _{ quoted | t_text | t_field | t_elem }
+t_text    =  { "@$" ~ name ~ !"->" ~ (ws ~ "|" ~ ws ~ call)* }
+t_field   =  { kind ~ ":" ~ ws ~ t_elem }
+t_var     =  { "$$$" ~ name ~ (":" ~ test)? ~ rekind? }
+t_spread  =  { "$" ~ name ~ ws ~ "{" ~ (ws ~ t_elem)* ~ ws ~ "}" }
+t_cap     =  { "@"? ~ "$" ~ name ~ rekind? }
+rekind    =  { (leaf | "->") ~ kind }
+leaf      =  { "=>" }
+t_shape   =  { "%" ~ name ~ "(" ~ ws ~ shape_arg ~ (ws ~ "," ~ ws ~ shape_arg)* ~ ws ~ ")" }
+shape_arg = ${ variadic? ~ "$" ~ name }
+variadic  =  { "$$" }
+
+// Expressions
+expr        =  { e_pipe ~ (ws ~ "or" ~ !word_char ~ e_pipe)* }
+e_pipe      =  { ws ~ e_term ~ (ws ~ "|" ~ ws ~ call)* }
+e_term      = _{ "(" ~ expr ~ ws ~ close | capture | data | quoted | literal | number | &(module_path | name ~ "(") ~ call | name }
+capture     = ${ ("@" ~ ("$$$" | "$")? | "$$$" | "$") ~ name }
+literal     = @{ ("true" | "false" | "opaque" | "none") ~ !word_char }
+number      = @{ ASCII_DIGIT+ ~ !word_char }
+call        =  { (module_path | name) ~ ("(" ~ (ws ~ arg ~ (ws ~ "," ~ ws ~ arg)*)? ~ ws ~ close)? }
+module_path = ${ "mod." ~ name ~ "." ~ name }
+arg         = _{ lambda | named | index | expr }
+lambda      =  { name ~ ws ~ "=>" ~ expr }
+named       =  { name ~ ws ~ ":" ~ expr }
+index       =  { "'" ~ ws ~ index_text ~ ws ~ "'" ~ (ws ~ "by" ~ !word_char ~ expr)? }
+index_text  = ${ p_elem }
+
+// Whole strings
+line      = { SOI ~ ws ~ (wildcard | p_elem) ~ (ws ~ step)? ~ (ws ~ "when" ~ !word_char ~ expr)? ~ ws ~ EOI }
+wildcard  = { "_" }
+step      = { "--" ~ ws ~ name ~ (ws ~ "!" ~ lacking)? ~ ws ~ "-->" ~ ws ~ "$" ~ name }
+lacking   = { name }
+rewrite   = { SOI ~ ws ~ (&(lower ~ "(") ~ expr | build) ~ ws ~ EOI }
+lower     = _{ (ASCII_ALPHA_LOWER | "_")+ }
+build     = { (append | t_elem)? ~ (ws ~ unique)? ~ (ws ~ note)* }
+append    = { "+" ~ ws ~ t_elem ~ (ws ~ "+" ~ ws ~ t_elem)* }
+unique    = { "unique" ~ ws ~ p_elem }
+note      = { "#" ~ name ~ ("@" ~ kind)? ~ "=" ~ (&("$" | "@$") ~ expr | note_text) }
+note_text = @{ "'" ~ (!"'" ~ ANY)* ~ "'" | (!(" " | "\t" | "\r" | "\n") ~ ANY)+ }
+template  = { SOI ~ ws ~ t_elem ~ ws ~ EOI }
+value     = { SOI ~ expr ~ ws ~ EOI }
+head      = { SOI ~ ws ~ name ~ (ws ~ "(" ~ (ws ~ param ~ (ws ~ "," ~ ws ~ param)*)? ~ ws ~ ")")? ~ ws ~ EOI }
+param     = ${ "$"? ~ name }
+function  = { SOI ~ ws ~ (module_path | name) ~ ws ~ EOI }

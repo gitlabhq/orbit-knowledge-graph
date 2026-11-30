@@ -8,13 +8,7 @@ use serde_json::{Map, Value};
 
 use crate::error::LoadError;
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum DataSpec {
-    Bool(bool),
-    Num(u32),
-    Str(String),
-    List(Vec<DataSpec>),
-}
+pub use crate::engine::spec::DataSpec;
 
 /// `pattern: value`, with an optional guard written as `pattern when expr`.
 #[derive(Debug, Clone)]
@@ -64,29 +58,7 @@ pub struct LangFile {
     pub tables: BTreeMap<String, TableSpec>,
 }
 
-/// A row shape the export writes: its table, its columns in order, values
-/// only its id reads, how the id is made from those names, the table each
-/// expected column's value must be a row of, and the column whose rows a
-/// row follows.
-#[derive(Debug, Clone, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TableSpec {
-    pub table: String,
-    pub columns: Vec<String>,
-    #[serde(default)]
-    pub keys: Vec<String>,
-    pub id: Option<IdSpec>,
-    #[serde(default)]
-    pub expect: BTreeMap<String, String>,
-    pub follows: Option<String>,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct IdSpec {
-    pub seed: String,
-    pub parts: Vec<String>,
-}
+pub use crate::engine::spec::TableSpec;
 
 /// The YAML a pipeline compiles from: pipeline.yaml, the rule files every
 /// language shares, the libraries rule files import by name, and each

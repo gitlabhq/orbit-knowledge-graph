@@ -11,7 +11,7 @@ use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 use crate::driver::{Report, State};
 use crate::engine::Engine;
-use crate::engine::lang::DataSpec;
+use crate::engine::spec::DataSpec;
 use crate::engine::{Cx, Function, Loc, Module, Part, Row, RowShape, Trees, Val, Vals};
 use crate::error::{Error, LoadError};
 use crate::modules::function;

@@ -1,5 +1,7 @@
+mod build;
 mod matching;
-mod parse;
+#[cfg(test)]
+pub(crate) mod old_parse;
 mod template;
 
 #[cfg(test)]
@@ -9,13 +11,13 @@ use smallvec::SmallVec;
 
 use crate::tree::Node;
 
+pub use build::{Data, pattern, template};
 pub use matching::{anchor, anchor_kinds, binds_kinds, matches};
-pub use parse::{parse_pattern, parse_template};
 pub use template::build;
 
 pub type Cap = SmallVec<[u32; 1]>;
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Slots {
     names: Vec<Box<str>>,
     filters: Vec<KindFilter>,
@@ -133,6 +135,7 @@ impl Test {
     }
 }
 
+#[derive(Debug)]
 pub enum Text {
     Any,
     Syms(Box<[u32]>),
@@ -143,6 +146,7 @@ pub enum Text {
 /// Node flags a pattern can test with `#name`; any other `#name` is a tag.
 pub const FLAGS: [&str; 4] = ["lifted", "labelled", "named", "synth"];
 
+#[derive(Debug)]
 pub enum Pat {
     Node {
         kind: KindFilter,
@@ -174,12 +178,14 @@ pub enum Pat {
     Desc(Box<Pat>, KindFilter),
 }
 
+#[derive(Debug)]
 pub enum TplText<T> {
     None,
     Lit(u32),
     Expr { slot: u16, index: usize, expr: T },
 }
 
+#[derive(Debug)]
 pub enum Tpl<T> {
     Node {
         kind: u16,

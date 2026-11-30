@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::constants::PATH_SEP;
 use crate::driver::SourceFile;
 use crate::engine::Pipeline;
-use crate::engine::lang::DataSpec;
+use crate::engine::spec::DataSpec;
 use crate::error::LoadError;
 use crate::intern::Lang;
 use crate::tree::{Node, Tree};

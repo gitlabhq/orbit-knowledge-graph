@@ -3,11 +3,12 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use super::pattern::Slots;
+use super::spec;
 use super::{Arg, FnId, Kind, Registry, Run, Val, Vals};
 use crate::error::LoadError;
 use crate::intern::Lang;
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum Expr {
     Var(u16),
     Lit(Val),
@@ -30,11 +31,12 @@ pub enum Expr {
 }
 
 /// A `select` pattern and its key, shared by every phase so trees can keep
-/// one piece per index.
-#[derive(Clone, PartialEq)]
+/// one piece per index; indexes written alike are one.
+#[derive(Clone)]
 pub struct IndexSpec {
-    pub pattern: String,
-    pub key: Option<String>,
+    pub pattern: spec::Pattern,
+    pub key: Option<spec::Expr>,
+    pub label: (String, Option<String>),
     /// The language whose definitions the key may call.
     pub lang: Option<u8>,
 }
@@ -59,16 +61,6 @@ pub struct Scope<'a> {
 }
 
 impl Expr {
-    pub fn parse(src: &str, scope: &Scope) -> Result<Expr, LoadError> {
-        let mut p = Parser { src, at: 0, scope };
-        let expr = p.expr()?;
-        p.space();
-        match p.at == src.len() {
-            true => Ok(expr),
-            false => Err(p.error("trailing input")),
-        }
-    }
-
     /// Every module function and YAML function this expression calls, with
     /// the call's arguments.
     pub fn calls(&self, f: &mut dyn FnMut(FnId)) {
@@ -91,227 +83,124 @@ impl Expr {
     }
 }
 
-struct Parser<'s, 'a> {
-    src: &'s str,
-    at: usize,
-    scope: &'a Scope<'a>,
+fn error(what: impl Into<String>) -> LoadError {
+    LoadError(what.into())
 }
 
-impl<'s> Parser<'s, '_> {
-    fn error(&self, what: &str) -> LoadError {
-        LoadError(format!("expression {:?} at {}: {what}", self.src, self.at))
-    }
-
-    fn rest(&self) -> &'s str {
-        &self.src[self.at..]
-    }
-
-    fn space(&mut self) {
-        self.at = self.src.len() - self.rest().trim_start().len();
-    }
-
-    fn eat(&mut self, token: &str) -> bool {
-        self.space();
-        let found = self.rest().starts_with(token);
-        if found {
-            self.at += token.len();
-        }
-        found
-    }
-
-    /// `token` as a whole word, not the start of a longer name.
-    fn keyword(&mut self, token: &str) -> bool {
-        self.space();
-        let rest = self.rest();
-        let whole = rest.starts_with(token)
-            && !rest[token.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
-        if whole {
-            self.at += token.len();
-        }
-        whole
-    }
-
-    fn ident(&mut self) -> &'s str {
-        let rest = self.rest();
-        let len = rest
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .unwrap_or(rest.len());
-        self.at += len;
-        &rest[..len]
-    }
-
-    fn quoted(&mut self, quote: char) -> Result<&'s str, LoadError> {
-        let len = self
-            .rest()
-            .find(quote)
-            .ok_or_else(|| self.error("open string"))?;
-        let text = &self.rest()[..len];
-        self.at += len + 1;
-        Ok(text)
-    }
-
-    fn expr(&mut self) -> Result<Expr, LoadError> {
-        let mut expr = self.pipe()?;
-        while self.keyword("or") {
-            expr = Expr::Or(Box::new(expr), Box::new(self.pipe()?));
-        }
-        Ok(expr)
-    }
-
-    fn pipe(&mut self) -> Result<Expr, LoadError> {
-        let mut expr = self.term()?;
-        while self.eat("|") {
-            self.space();
-            expr = self.call(Some(expr))?;
-        }
-        Ok(expr)
-    }
-
-    fn var(&mut self, name: &str) -> Option<u16> {
-        self.scope.slots.borrow().get(name)
-    }
-
-    fn term(&mut self) -> Result<Expr, LoadError> {
-        self.space();
-        if self.eat("(") {
-            let inner = self.expr()?;
-            return match self.eat(")") {
-                true => Ok(inner),
-                false => Err(self.error("expected )")),
-            };
-        }
-        let text = self.eat("@");
-        if self.eat("$$$") || self.eat("$") || text {
-            let name = self.ident();
-            return self
+impl Scope<'_> {
+    pub fn expr(&self, e: &spec::Expr) -> Result<Expr, LoadError> {
+        Ok(match e {
+            spec::Expr::Capture(name) => self
                 .var(name)
                 .map(Expr::Var)
-                .ok_or_else(|| self.error("unknown capture"));
-        }
-        if self.eat("%") {
-            let name = self.ident();
-            let at = self.scope.data.get(name).copied();
-            return at.map(Expr::Data).ok_or_else(|| self.error("unknown data"));
-        }
-        if self.eat("\"") {
-            let text = self.quoted('"')?;
-            let lang = self.scope.lang;
-            return Ok(Expr::Lit(match lang.vocabulary.lookup(text) {
-                0 => Val::Sym(lang.syms.intern(text)),
-                _ => Val::Kind(lang.intern_kind(text)),
-            }));
-        }
-        let start = self.at;
-        let word = self.ident();
-        match word {
-            "true" | "false" => return Ok(Expr::Lit(Val::Bool(word == "true"))),
-            "opaque" => return Ok(Expr::Lit(Val::Opaque)),
-            "none" => return Ok(Expr::Empty),
-            _ if !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit()) => {
-                return Ok(Expr::Lit(Val::Sym(
-                    word.parse().map_err(|_| self.error("number"))?,
-                )));
-            }
-            _ => {}
-        }
-        if let Some(slot) = self.var(word) {
-            return Ok(Expr::Var(slot));
-        }
-        self.at = start;
-        self.call(None)
+                .ok_or_else(|| error(format!("unknown capture ${name}")))?,
+            spec::Expr::Name(name) => match self.var(name) {
+                Some(slot) => Expr::Var(slot),
+                None => self.call(&spec::Call {
+                    module: None,
+                    name: name.clone(),
+                    piped: None,
+                    args: Vec::new(),
+                })?,
+            },
+            spec::Expr::Data(name) => self
+                .data
+                .get(name)
+                .copied()
+                .map(Expr::Data)
+                .ok_or_else(|| error(format!("unknown data %{name}")))?,
+            spec::Expr::Str(text) => Expr::Lit(match self.lang.vocabulary.lookup(text) {
+                0 => Val::Sym(self.lang.syms.intern(text)),
+                _ => Val::Kind(self.lang.intern_kind(text)),
+            }),
+            spec::Expr::Num(n) => Expr::Lit(Val::Sym(*n)),
+            spec::Expr::Bool(b) => Expr::Lit(Val::Bool(*b)),
+            spec::Expr::Opaque => Expr::Lit(Val::Opaque),
+            spec::Expr::None => Expr::Empty,
+            spec::Expr::Call(call) => self.call(call)?,
+            spec::Expr::Or(a, b) => Expr::Or(Box::new(self.expr(a)?), Box::new(self.expr(b)?)),
+        })
     }
 
-    fn args(&mut self, piped: Option<Expr>) -> Result<Vec<Expr>, LoadError> {
-        let mut args: Vec<Expr> = piped.into_iter().collect();
-        if self.eat("(") && !self.eat(")") {
-            loop {
-                args.push(self.expr()?);
-                if self.eat(")") {
-                    break;
-                }
-                if !self.eat(",") {
-                    return Err(self.error("expected , or )"));
-                }
+    fn var(&self, name: &str) -> Option<u16> {
+        self.slots.borrow().get(name)
+    }
+
+    /// The piped value, then every argument, each an expression.
+    fn plain(&self, call: &spec::Call) -> Result<Vec<Expr>, LoadError> {
+        let mut args = Vec::new();
+        if let Some(piped) = &call.piped {
+            args.push(self.expr(piped)?);
+        }
+        for arg in &call.args {
+            match arg {
+                spec::Arg::Expr(e) => args.push(self.expr(e)?),
+                _ => return Err(error(format!("{} takes expressions", call.name))),
             }
         }
         Ok(args)
     }
 
-    fn call(&mut self, piped: Option<Expr>) -> Result<Expr, LoadError> {
-        let start = self.at;
-        let word = self.ident();
-        match word {
-            "super" => {
-                let (def, arity) = self
-                    .scope
-                    .shared
-                    .ok_or_else(|| self.error("super outside a redefinition"))?;
-                let args = self.args(piped)?;
-                return match args.len() == arity {
-                    true => Ok(Expr::Call {
-                        f: self.scope.registry.def_id(def),
-                        direct: true,
-                        args: args.into(),
-                    }),
-                    false => Err(self.error(&format!("super takes {arity} arguments"))),
-                };
-            }
-            "first" | "every" => return self.each(word, piped),
-            "union" => return Ok(Expr::Union(self.args(piped)?.into())),
-            _ => {}
-        }
-        let local = self.scope.owner.map(|l| &self.scope.locals[usize::from(l)]);
-        let def = local
-            .and_then(|l| l.get(word))
-            .or_else(|| self.scope.defs.get(word));
-        if let Some(&(def, arity)) = def {
-            let args = self.args(piped)?;
-            if args.len() != arity {
-                return Err(self.error(&format!("{word} takes {arity} arguments")));
-            }
-            return Ok(Expr::Call {
-                f: self.scope.registry.def_id(def),
-                direct: false,
-                args: args.into(),
-            });
-        }
-        self.at = start;
-        let (module, name) = match self.ident() {
-            "mod" if self.eat(".") => {
-                let module = self.ident();
-                if !self.eat(".") {
-                    return Err(self.error("expected mod.<module>.<func>"));
+    fn call(&self, call: &spec::Call) -> Result<Expr, LoadError> {
+        let word = call.name.as_str();
+        if call.module.is_none() {
+            match word {
+                "super" => {
+                    let (def, arity) = self
+                        .shared
+                        .ok_or_else(|| error("super outside a redefinition"))?;
+                    let args = self.plain(call)?;
+                    return match args.len() == arity {
+                        true => Ok(Expr::Call {
+                            f: self.registry.def_id(def),
+                            direct: true,
+                            args: args.into(),
+                        }),
+                        false => Err(error(format!("super takes {arity} arguments"))),
+                    };
                 }
-                (module, self.ident())
+                "first" | "every" => return self.each(call),
+                "union" => return Ok(Expr::Union(self.plain(call)?.into())),
+                _ => {}
             }
-            "" => return Err(self.error("expected a capture, literal or function")),
-            name => {
-                let module = self
-                    .scope
-                    .modules
-                    .iter()
-                    .find(|m| self.scope.registry.lookup(m, name).is_some())
-                    .ok_or_else(|| self.error(&format!("no definition or function {name}")))?;
-                (module.as_str(), name)
+            let local = self.owner.map(|l| &self.locals[usize::from(l)]);
+            let def = local
+                .and_then(|l| l.get(word))
+                .or_else(|| self.defs.get(word));
+            if let Some(&(def, arity)) = def {
+                let args = self.plain(call)?;
+                if args.len() != arity {
+                    return Err(error(format!("{word} takes {arity} arguments")));
+                }
+                return Ok(Expr::Call {
+                    f: self.registry.def_id(def),
+                    direct: false,
+                    args: args.into(),
+                });
             }
+        }
+        let registry = self.registry;
+        let module = match &call.module {
+            Some(module) => module.as_str(),
+            None => self
+                .modules
+                .iter()
+                .find(|m| registry.lookup(m, word).is_some())
+                .ok_or_else(|| error(format!("no definition or function {word}")))?,
         };
-        let registry = self.scope.registry;
         let id = registry
-            .lookup(module, name)
-            .ok_or_else(|| self.error(&format!("unknown function {module}.{name}")))?;
-        if !self
-            .scope
-            .modules
-            .iter()
-            .any(|m| m == registry.module_of(id))
-        {
-            return Err(self.error(&format!("module {module} is not allowed in this phase")));
+            .lookup(module, word)
+            .ok_or_else(|| error(format!("unknown function {module}.{word}")))?;
+        if !self.modules.iter().any(|m| m == registry.module_of(id)) {
+            return Err(error(format!(
+                "module {module} is not allowed in this phase"
+            )));
         }
         let f = registry.function(id);
-        if f.kind == Kind::Effect && !self.scope.effects {
-            return Err(self.error(&format!("{module}.{name} has effects")));
+        if f.kind == Kind::Effect && !self.effects {
+            return Err(error(format!("{module}.{word} has effects")));
         }
-        let mut args = self.typed_args(f.sig, piped)?;
+        let mut args = self.typed_args(f.sig, call)?;
         let rest = f.sig.last() == Some(&Arg::Rest);
         let arity = f.sig.len() + f.sig.iter().filter(|&&a| a == Arg::Region).count();
         if f.sig.last() == Some(&Arg::Set) && args.len() > arity {
@@ -319,7 +208,7 @@ impl<'s> Parser<'s, '_> {
             args.push(Expr::Union(more.into()));
         }
         if args.len() != arity && !(rest && args.len() >= arity - 1) {
-            return Err(self.error(&format!("{module}.{name} takes {} arguments", arity)));
+            return Err(error(format!("{module}.{word} takes {arity} arguments")));
         }
         Ok(Expr::Call {
             f: id,
@@ -329,200 +218,156 @@ impl<'s> Parser<'s, '_> {
     }
 
     /// A call's arguments, each read as its signature says: an expression,
-    /// an edge kind's name, a declared index's pattern, or a row shape's name
-    /// whose values follow as `name: value`, in the shape's order and empty
-    /// where not given. A pattern with no key and nothing after it is keyed
-    /// by the empty text.
-    fn typed_args(&mut self, sig: &[Arg], piped: Option<Expr>) -> Result<Vec<Expr>, LoadError> {
-        let mut args: Vec<Expr> = piped.into_iter().collect();
+    /// an edge kind's name, a declared index, or a row shape's name whose
+    /// values follow as `name: value`, in the shape's order and empty where
+    /// not given. An index that ends the call is keyed by the empty text.
+    fn typed_args(&self, sig: &[Arg], call: &spec::Call) -> Result<Vec<Expr>, LoadError> {
+        let mut args = Vec::new();
+        if let Some(piped) = &call.piped {
+            args.push(self.expr(piped)?);
+        }
         let mut named: Option<(Vec<String>, Vec<Option<Expr>>)> = None;
         let mut regions = 0;
-        if !self.eat("(") || self.eat(")") {
-            return Ok(args);
+        fn word(arg: &spec::Arg) -> Option<&str> {
+            match arg {
+                spec::Arg::Expr(spec::Expr::Name(name)) => Some(name.as_str()),
+                _ => None,
+            }
         }
-        loop {
-            let back = self.at;
-            self.space();
-            let name = self.ident();
-            match &mut named {
-                Some((names, values)) if !name.is_empty() && self.eat(":") => {
-                    let at = names
-                        .iter()
-                        .position(|n| n == name)
-                        .ok_or_else(|| self.error(&format!("the shape has no value {name}")))?;
-                    values[at] = Some(self.expr()?);
+        for (at, arg) in call.args.iter().enumerate() {
+            if let (Some((names, values)), spec::Arg::Named(name, value)) = (&mut named, arg) {
+                let at = names
+                    .iter()
+                    .position(|n| n == name)
+                    .ok_or_else(|| error(format!("the shape has no value {name}")))?;
+                values[at] = Some(self.expr(value)?);
+                continue;
+            }
+            let lang = self.lang;
+            match sig[(args.len() - regions).min(sig.len().saturating_sub(1))] {
+                Arg::Edge => {
+                    let name = word(arg).ok_or_else(|| error("expected an edge kind"))?;
+                    let kind = lang.edge_kind(name).ok_or_else(|| {
+                        error(format!("edge kind {name} is not in pipeline.yaml edges"))
+                    })?;
+                    args.push(Expr::Lit(Val::Sym(u32::from(kind.0))));
                 }
-                _ => {
-                    self.at = back;
-                    match sig[(args.len() - regions).min(sig.len().saturating_sub(1))] {
-                        Arg::Edge => {
-                            self.space();
-                            let name = self.ident();
-                            let kind = self.scope.lang.edge_kind(name).ok_or_else(|| {
-                                self.error(&format!(
-                                    "edge kind {name} is not in pipeline.yaml edges"
-                                ))
-                            })?;
-                            args.push(Expr::Lit(Val::Sym(u32::from(kind.0))));
-                        }
-                        Arg::Region => {
-                            self.space();
-                            let name = self.ident();
-                            let lang = self.scope.lang;
-                            let (of, region) = match name {
-                                "owned" | "under" => {
-                                    if !self.eat("(") {
-                                        return Err(self.error(&format!("{name}(x)")));
-                                    }
-                                    let of = self.expr()?;
-                                    if !self.eat(")") {
-                                        return Err(self.error("expected )"));
-                                    }
-                                    (of, u32::from(name == "under"))
+                Arg::Region => {
+                    let (of, region) = match arg {
+                        spec::Arg::Expr(spec::Expr::Call(spec::Call {
+                            module: None,
+                            name,
+                            piped: None,
+                            args: inner,
+                        })) if name == "owned" || name == "under" => match inner.as_slice() {
+                            [spec::Arg::Expr(of)] => (self.expr(of)?, u32::from(name == "under")),
+                            _ => return Err(error(format!("{name}(x)"))),
+                        },
+                        _ => {
+                            let name = word(arg).unwrap_or_default();
+                            match lang.tree_set(name) {
+                                Some(set) => (Expr::Empty, super::SETS + set as u32),
+                                None => {
+                                    return Err(error(format!(
+                                        "{name} is not owned(x), under(x) or a tree set"
+                                    )));
                                 }
-                                _ => match lang.tree_set(name) {
-                                    Some(set) => (Expr::Empty, super::SETS + set as u32),
-                                    None => {
-                                        return Err(self.error(&format!(
-                                            "{name} is not owned(x), under(x) or a tree set"
-                                        )));
-                                    }
-                                },
-                            };
-                            args.push(of);
-                            args.push(Expr::Lit(Val::Sym(region)));
-                            regions += 1;
-                        }
-                        Arg::EdgeKey => {
-                            self.space();
-                            let name = self.ident();
-                            let lang = self.scope.lang;
-                            let key = match name {
-                                "from" => Some(0),
-                                _ => lang
-                                    .edge_attribute(name)
-                                    .filter(|&slot| lang.edge_attributes()[slot].node)
-                                    .map(|slot| slot as u32 + 1),
-                            };
-                            let key = key.ok_or_else(|| {
-                                self.error(&format!("{name} is not from or a node edge attribute"))
-                            })?;
-                            args.push(Expr::Lit(Val::Sym(key)));
-                        }
-                        Arg::Shape => {
-                            self.space();
-                            let name = self.ident();
-                            let (id, names) = self
-                                .scope
-                                .tables
-                                .get(name)
-                                .cloned()
-                                .ok_or_else(|| self.error(&format!("no table {name}")))?;
-                            args.push(Expr::Lit(Val::Sym(u32::from(id))));
-                            let values = vec![None; names.len()];
-                            named = Some((names, values));
-                        }
-                        Arg::Pattern => {
-                            let (id, keyless) = self.index()?;
-                            args.push(Expr::Lit(Val::Sym(id)));
-                            if keyless {
-                                args.push(Expr::Lit(Val::Sym(self.scope.lang.syms.intern(""))));
-                                return Ok(args);
                             }
                         }
-                        _ => args.push(self.expr()?),
+                    };
+                    args.push(of);
+                    args.push(Expr::Lit(Val::Sym(region)));
+                    regions += 1;
+                }
+                Arg::EdgeKey => {
+                    let name = word(arg).unwrap_or_default();
+                    let key = match name {
+                        "from" => Some(0),
+                        _ => lang
+                            .edge_attribute(name)
+                            .filter(|&slot| lang.edge_attributes()[slot].node)
+                            .map(|slot| slot as u32 + 1),
+                    };
+                    let key = key.ok_or_else(|| {
+                        error(format!("{name} is not from or a node edge attribute"))
+                    })?;
+                    args.push(Expr::Lit(Val::Sym(key)));
+                }
+                Arg::Shape => {
+                    let name = word(arg).unwrap_or_default();
+                    let (id, names) = self
+                        .tables
+                        .get(name)
+                        .cloned()
+                        .ok_or_else(|| error(format!("no table {name}")))?;
+                    args.push(Expr::Lit(Val::Sym(u32::from(id))));
+                    let values = vec![None; names.len()];
+                    named = Some((names, values));
+                }
+                Arg::Pattern => {
+                    let spec::Arg::Index(index) = arg else {
+                        return Err(error("an index pattern is a quoted literal"));
+                    };
+                    let keyless = at + 1 == call.args.len();
+                    args.push(Expr::Lit(Val::Sym(self.index(index, keyless))));
+                    if keyless {
+                        args.push(Expr::Lit(Val::Sym(lang.syms.intern(""))));
                     }
                 }
-            }
-            if self.eat(")") {
-                if let Some((_, values)) = named {
-                    args.extend(values.into_iter().map(|v| v.unwrap_or(Expr::Empty)));
-                }
-                return Ok(args);
-            }
-            if !self.eat(",") {
-                return Err(self.error("expected , or )"));
+                _ => match arg {
+                    spec::Arg::Expr(e) => args.push(self.expr(e)?),
+                    _ => return Err(error(format!("{} takes expressions here", call.name))),
+                },
             }
         }
+        if let Some((_, values)) = named {
+            args.extend(values.into_iter().map(|v| v.unwrap_or(Expr::Empty)));
+        }
+        Ok(args)
     }
 
     /// `first(list, x => body)`: the first element's body that is not empty.
     /// `every(list, x => body)`: the values every element's body yields.
-    fn each(&mut self, word: &str, piped: Option<Expr>) -> Result<Expr, LoadError> {
-        if !self.eat("(") {
-            return Err(self.error(&format!("{word}(list, x => body)")));
-        }
-        let list = match piped {
-            Some(list) => list,
-            None => {
-                let list = self.expr()?;
-                if !self.eat(",") {
-                    return Err(self.error(&format!("{word}(list, x => body)")));
-                }
-                list
-            }
+    fn each(&self, call: &spec::Call) -> Result<Expr, LoadError> {
+        let shape = || error(format!("{}(list, x => body)", call.name));
+        let (list, lambda) = match (&call.piped, call.args.as_slice()) {
+            (Some(list), [lambda]) => (self.expr(list)?, lambda),
+            (None, [spec::Arg::Expr(list), lambda]) => (self.expr(list)?, lambda),
+            _ => return Err(shape()),
         };
-        self.space();
-        let name = self.ident().to_owned();
-        if !self.eat("=>") {
-            return Err(self.error("expected =>"));
-        }
-        let slot = self.scope.slots.borrow_mut().slot(&name);
-        let body = self.expr()?;
-        if !self.eat(")") {
-            return Err(self.error("expected )"));
-        }
-        Ok(match word {
+        let spec::Arg::Lambda(name, body) = lambda else {
+            return Err(shape());
+        };
+        let slot = self.slots.borrow_mut().slot(name);
+        let body = self.expr(body)?;
+        Ok(match call.name.as_str() {
             "every" => Expr::Every(Box::new(list), slot, Box::new(body)),
             _ => Expr::First(Box::new(list), slot, Box::new(body)),
         })
     }
 
-    /// `select(scope, 'pattern' [by key], key)` and `select_all(region | project, …)`.
-    /// `'pattern' [by key]`, declared once across the rules: its id, and
-    /// whether it has no key and ends the call.
-    fn index(&mut self) -> Result<(u32, bool), LoadError> {
-        self.space();
-        if !self.eat("'") {
-            return Err(self.error("an index pattern is a quoted literal"));
-        }
-        let pattern = self.quoted('\'')?.to_owned();
-        let key = match self.keyword("by") {
-            true => {
-                let from = self.at;
-                let mut depth = 0i32;
-                while let Some(c) = self.rest().chars().next() {
-                    match c {
-                        '(' => depth += 1,
-                        ')' if depth == 0 => break,
-                        ')' => depth -= 1,
-                        ',' if depth == 0 => break,
-                        _ => {}
-                    }
-                    self.at += c.len_utf8();
-                }
-                Some(self.src[from..self.at].trim().to_owned())
-            }
-            false => None,
+    /// The id of an index, declared once across the rules.
+    fn index(&self, index: &spec::Index, keyless: bool) -> u32 {
+        let (key, label) = match keyless {
+            true => (
+                Some(spec::Expr::Str(String::new())),
+                (index.label.0.clone(), Some("\"\"".to_owned())),
+            ),
+            false => (index.key.clone(), index.label.clone()),
         };
-        let keyless = self.eat(")");
-        let key = match keyless {
-            true => Some("\"\"".to_owned()),
-            false => key,
-        };
-        let spec = IndexSpec {
-            pattern,
-            key,
-            lang: self.scope.owner,
-        };
-        let mut indexes = self.scope.indexes.borrow_mut();
-        let id = match indexes.iter().position(|i| *i == spec) {
-            Some(at) => at,
-            None => {
-                indexes.push(spec);
-                indexes.len() - 1
-            }
-        };
-        Ok((id as u32, keyless))
+        let mut indexes = self.indexes.borrow_mut();
+        let found = indexes
+            .iter()
+            .position(|i| i.label == label && i.lang == self.owner);
+        let id = found.unwrap_or_else(|| {
+            indexes.push(IndexSpec {
+                pattern: index.pattern.clone(),
+                key,
+                label,
+                lang: self.owner,
+            });
+            indexes.len() - 1
+        });
+        id as u32
     }
 }

@@ -12,6 +12,35 @@ fn no_data(_: &str) -> Option<Vec<String>> {
     None
 }
 
+fn parse_pattern(src: &str, slots: &mut Slots, lang: &Lang, data: Data) -> Result<Pat, LoadError> {
+    let line = crate::engine::syntax::rule(src)?;
+    let spec = line.pattern.ok_or_else(|| LoadError("no pattern".into()))?;
+    pattern(&spec, slots, lang, data)
+}
+
+/// An expression on a capture, as `$X|f|g`.
+fn show(e: &crate::engine::spec::Expr) -> String {
+    use crate::engine::spec::Expr;
+    match e {
+        Expr::Capture(name) => format!("${name}"),
+        Expr::Call(call) => match &call.piped {
+            Some(piped) => format!("{}|{}", show(piped), call.name),
+            None => call.name.clone(),
+        },
+        other => format!("{other:?}"),
+    }
+}
+
+fn parse_template<T>(
+    src: &str,
+    slots: &Slots,
+    lang: &Lang,
+    text: &mut dyn FnMut(String) -> Result<T, LoadError>,
+) -> Result<Tpl<T>, LoadError> {
+    let spec = crate::engine::syntax::template_of(src)?;
+    template(&spec, slots, lang, &mut |e| text(show(e)))
+}
+
 fn pat(lang: &Lang, src: &str) -> (Pat, Slots) {
     let mut slots = Slots::new();
     let data = |name: &str| match name {
@@ -25,7 +54,7 @@ fn pat(lang: &Lang, src: &str) -> (Pat, Slots) {
 }
 
 fn tpl(lang: &Lang, slots: &Slots, src: &str) -> Tpl<String> {
-    parse_template(src, slots, lang, &mut |s| Ok(s.to_string())).unwrap_or_else(|e| panic!("{e}"))
+    parse_template(src, slots, lang, &mut Ok).unwrap_or_else(|e| panic!("{e}"))
 }
 
 fn caps(slots: &Slots) -> Vec<Cap> {
@@ -279,7 +308,7 @@ fn templates_build_text_fields_and_labels() {
     let tp = tpl(
         &t.lang,
         &slots,
-        r#"(__call (__callee @$M|strip=::|replace("::", "/") $M) "x" (__args $A))"#,
+        r#"(__call (__callee @$M|strip("::")|replace("::", "/") $M) "x" (__args $A))"#,
     );
     assert!(
         matches!(&tp, Tpl::Node { kids, .. } if matches!(&kids[0], Tpl::Node { labelled: true, .. }))
@@ -287,9 +316,7 @@ fn templates_build_text_fields_and_labels() {
     let built = t.build(&tp, &c, None);
     assert_eq!(
         built,
-        [
-            r#"(__call "x" (__callee "<@$M|strip=::|replace(\"::\", \"/\")>" (identifier "send")) (__args (arg "1")))"#
-        ]
+        [r#"(__call "x" (__callee "<$M|strip|replace>" (identifier "send")) (__args (arg "1")))"#]
     );
     assert_eq!(t.tree.parent(m), Some(r), "no move without mv");
     assert_eq!(t.tree.parent(a), Some(r));
@@ -299,7 +326,7 @@ fn templates_build_text_fields_and_labels() {
         r#"(x @$M | f(" ) ") (y? @$ROOT) (z? $E) (w? @$E $A))"#,
     );
     let built = t.build(&tp, &c, None);
-    assert_eq!(built, [r#"(x "<@$M | f(\" ) \")>" (y "<@$ROOT>"))"#]);
+    assert_eq!(built, [r#"(x "<$M|f>" (y "<$ROOT>"))"#]);
 }
 
 #[test]
@@ -384,10 +411,10 @@ fn malformed_sources_are_errors() {
             .unwrap_or_else(|| panic!("{src:?} parsed"))
             .0
     };
-    assert!(bad_pat("(a").contains("unclosed node"));
-    assert!(bad_pat("(a) b").contains("trailing input"));
-    assert!(bad_pat(r#"(a "x)"#).contains("unclosed quote"));
-    assert!(bad_pat("(a b)").contains("expected `b:`"));
+    assert!(bad_pat("(a").contains("unclosed `(`"));
+    assert!(bad_pat("(a) b").contains("expected the end"));
+    assert!(bad_pat(r#"(a "x)"#).contains("closing quote"));
+    assert!(bad_pat("(a b)").contains("`field:`"));
     assert!(bad_pat("(a f:? !$X)").contains("optional"));
     assert!(bad_pat(r#"(a "/(/")"#).contains("regex"));
     assert!(bad_pat("!(a)").contains("starts with a node"));
@@ -401,7 +428,7 @@ fn malformed_sources_are_errors() {
     };
     assert!(bad_tpl("(a @$Z)").contains("unknown capture $Z"));
     assert!(bad_tpl(r#"(a "x" @$A)"#).contains("one text"));
-    assert!(bad_tpl("(a @$A|f(\"x\")").contains("unclosed node"));
+    assert!(bad_tpl("(a @$A|f(\"x\")").contains("unclosed `(`"));
     assert!(bad_tpl("(a @$A|f(x").contains("unclosed `(`"));
     assert!(bad_tpl("(a @$A|)").contains("expected a function"));
     assert!(bad_tpl("$A=>k").contains("variadic"));
@@ -409,7 +436,7 @@ fn malformed_sources_are_errors() {
     let err = parse_template("(a @$A|bad)", &slots, &lang, &mut |s| {
         Err::<(), _>(LoadError(format!("rejected {s}")))
     });
-    assert_eq!(err.err().unwrap().0, "rejected @$A|bad");
+    assert_eq!(err.err().unwrap().0, "rejected $A|bad");
 }
 
 #[test]
@@ -422,5 +449,5 @@ fn template_texts_are_indexed_in_source_order() {
         &slots,
         "(a (b @$A|f) $A { (c @$ROOT) } (d \"x\" (e @$A)))",
     );
-    assert_eq!(tp.texts(), ["@$A|f", "@$ROOT", "@$A"]);
+    assert_eq!(tp.texts(), ["$A|f", "$ROOT", "$A"]);
 }
