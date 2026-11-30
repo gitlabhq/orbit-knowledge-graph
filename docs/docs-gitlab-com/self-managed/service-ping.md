@@ -30,7 +30,7 @@ Prerequisites:
 - GitLab 19.6 or later.
   The exporter reads the Service Ping settings through an API that earlier versions do not have.
   On GitLab 19.6, also turn on **Enable Registration Features** under **Admin** > **Settings** > **Metrics and profiling** > **Usage statistics**. Without it, the exporter sends no GitLab Orbit metrics. GitLab 19.7 and later do not need it.
-  <!-- TODO: name the 19.6 patch release here once gitlab-org/gitlab!273677 is backported. -->
+  <!-- TODO: name the first 19.6 patch release that carries gitlab-org/gitlab!274430, after 19.6.2, here and in the verify step. -->
 - The NATS server and the ClickHouse server that GitLab Orbit uses.
 - A ClickHouse account that can create databases and users, for the DIP migrations.
 - Outbound HTTPS from the exporter pod to `version.gitlab.com`.
