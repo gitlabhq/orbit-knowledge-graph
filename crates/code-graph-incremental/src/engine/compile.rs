@@ -9,11 +9,9 @@ use std::sync::Arc;
 use super::expr::{Expr, IndexSpec, Scope};
 use super::pattern::{self, Shapes, Slots, Tpl};
 use super::program::{
-    Cases, Def, Indexer, Match, Part, Pass, Phase, Pipeline, Roles, RowShape, Template, TreeSets,
+    Cases, Def, Indexer, Match, Pass, Phase, Pipeline, Roles, RowShape, Template, TreeSets,
 };
-use super::spec::{
-    self, DataSpec, DefBody, File, Line, Pair, Program, Rewrite, Rules, Section, TableSpec,
-};
+use super::spec::{self, DataSpec, DefBody, File, Line, Pair, Program, Rewrite, Rules, Section};
 use super::{FnId, Kind, Registration, Registry, Val, Vals};
 use crate::error::LoadError;
 use crate::intern::{Lang, TreeSet};
@@ -77,7 +75,7 @@ impl Pipeline {
             .zip(&roles)
             .find(|(m, _)| m.name == "core")
             .map_or(0, |(_, r)| r.kinds[0]);
-        let (rows, tables) = tables(&program.shared.tables)?;
+        let (rows, tables) = row_shapes(&program.shared.rows);
         let indexes = RefCell::new(Vec::new());
         let compiler = Compiler::new(&registry, program, &ids, &settings, &tables, lang, &indexes)?;
         let (defs, overrides) = compiler.defs()?;
@@ -1170,54 +1168,21 @@ fn reach(
 /// Each row shape's id and value names, by shape name.
 type Tables = HashMap<String, (u16, Vec<String>)>;
 
-/// The export's row shapes, in name order, and their names.
-fn tables(specs: &BTreeMap<String, TableSpec>) -> R<(Vec<RowShape>, Tables)> {
-    let mut rows = Vec::new();
-    let mut tables = HashMap::new();
-    for (name, spec) in specs {
-        let names: Vec<String> = spec.columns.iter().chain(&spec.keys).cloned().collect();
-        let find = |list: &[String], what: &str| {
-            list.iter()
-                .position(|n| n == what)
-                .ok_or_else(|| error(format!("table {name}: no column {what}")))
-        };
-        let id = match &spec.id {
-            None => None,
-            Some(id) => {
-                let parts = id
-                    .parts
-                    .iter()
-                    .map(|p| {
-                        let i = find(&names, p)?;
-                        Ok(match i < spec.columns.len() {
-                            true => Part::Column(i),
-                            false => Part::Value(i),
-                        })
-                    })
-                    .collect::<R<_>>()?;
-                Some((id.seed.clone(), parts))
-            }
-        };
-        let expect = spec
-            .expect
-            .iter()
-            .map(|(c, table)| Ok((find(&spec.columns, c)?, table.clone())))
-            .collect::<R<_>>()?;
-        let follows = spec
-            .follows
-            .as_deref()
-            .map(|c| find(&spec.columns, c))
-            .transpose()?;
-        tables.insert(name.clone(), (rows.len() as u16, names));
-        rows.push(RowShape {
-            table: spec.table.clone(),
-            columns: spec.columns.clone(),
-            id,
-            expect,
-            follows,
-        });
-    }
-    Ok((rows, tables))
+/// The row shapes, in name order, and their ids and value names by name.
+fn row_shapes(specs: &BTreeMap<String, Vec<String>>) -> (Vec<RowShape>, Tables) {
+    let rows: Vec<RowShape> = specs
+        .iter()
+        .map(|(name, values)| RowShape {
+            name: name.clone(),
+            values: values.clone(),
+        })
+        .collect();
+    let tables = rows
+        .iter()
+        .enumerate()
+        .map(|(at, r)| (r.name.clone(), (at as u16, r.values.clone())))
+        .collect();
+    (rows, tables)
 }
 
 /// Fails when a stage sets a tag that a later rule always overwrites: the

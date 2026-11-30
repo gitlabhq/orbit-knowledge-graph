@@ -12,8 +12,7 @@ use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use crate::driver::{Report, State};
 use crate::engine::Engine;
 use crate::engine::function;
-use crate::engine::spec::DataSpec;
-use crate::engine::{Cx, Function, Loc, Module, Part, Row, RowShape, Trees, Val, Vals};
+use crate::engine::{Cx, Function, Loc, Module, Row, Trees, Val, Vals};
 use crate::error::{Error, LoadError};
 use crate::sentinel::Sentinel;
 
@@ -193,6 +192,96 @@ impl Scope<'_> {
     }
 }
 
+/// The sink's section of the export rules: the table each row shape fills.
+const SECTION: &str = include_str!("../../../config/tables.yaml");
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Section {
+    id_prefix: Vec<String>,
+    shapes: std::collections::BTreeMap<String, ShapeSpec>,
+}
+
+/// A row shape's table; values that only its id reads, how the id is made
+/// from value names, the table each expected column's value must be a row
+/// of, and the column whose rows a row follows.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShapeSpec {
+    table: String,
+    id: Option<IdSpec>,
+    #[serde(default)]
+    keys: Vec<String>,
+    #[serde(default)]
+    expect: std::collections::BTreeMap<String, String>,
+    follows: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IdSpec {
+    seed: String,
+    parts: Vec<String>,
+}
+
+/// A row shape as the sink writes it, each name an index into a row's values.
+struct Shape {
+    table: usize,
+    columns: Vec<(usize, String)>,
+    id: Option<(String, Vec<usize>)>,
+    expect: Vec<(usize, String)>,
+    follows: Option<usize>,
+}
+
+impl Shape {
+    fn new(
+        name: &str,
+        values: &[String],
+        spec: &ShapeSpec,
+        table: usize,
+    ) -> Result<Self, LoadError> {
+        let find = |what: &str| {
+            values
+                .iter()
+                .position(|v| v == what)
+                .ok_or_else(|| LoadError(format!("row shape {name}: no value {what}")))
+        };
+        for key in &spec.keys {
+            find(key)?;
+        }
+        let id = match &spec.id {
+            None => None,
+            Some(id) => Some((
+                id.seed.clone(),
+                id.parts.iter().map(|p| find(p)).collect::<Result<_, _>>()?,
+            )),
+        };
+        Ok(Self {
+            table,
+            columns: values
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| !spec.keys.contains(v))
+                .map(|(i, v)| (i, v.clone()))
+                .collect(),
+            id,
+            expect: spec
+                .expect
+                .iter()
+                .map(|(c, t)| Ok((find(c)?, t.clone())))
+                .collect::<Result<_, LoadError>>()?,
+            follows: spec.follows.as_deref().map(find).transpose()?,
+        })
+    }
+
+    fn column(&self, name: &str) -> Option<usize> {
+        self.columns
+            .iter()
+            .find(|(_, c)| c == name)
+            .map(|&(i, _)| i)
+    }
+}
+
 struct Table {
     name: String,
     entity: String,
@@ -202,7 +291,7 @@ struct Table {
 /// The ontology's local tables as the export rules fill them.
 pub struct Tables {
     tables: Vec<Table>,
-    shapes: Vec<usize>,
+    shapes: Vec<Shape>,
     id_prefix: Vec<String>,
     envelope: Vec<String>,
     pub batch_bytes: usize,
@@ -249,7 +338,7 @@ fn check_schema(mapped: &[ColumnSpec], schema: &[ColumnSpec]) -> Result<(), Load
     Ok(())
 }
 
-fn check_shape(table: &Table, shape: &RowShape) -> Result<(), LoadError> {
+fn check_shape(table: &Table, shape: &Shape) -> Result<(), LoadError> {
     let has_id = table.specs.iter().any(|s| s.name == "id");
     if has_id != shape.id.is_some() {
         let need = if has_id { "need" } else { "take no" };
@@ -258,10 +347,10 @@ fn check_shape(table: &Table, shape: &RowShape) -> Result<(), LoadError> {
             table.name
         )));
     }
-    if let Some(name) = shape
+    if let Some((_, name)) = shape
         .columns
         .iter()
-        .find(|c| !table.specs.iter().any(|s| s.name == **c))
+        .find(|(_, c)| !table.specs.iter().any(|s| s.name == *c))
     {
         return Err(LoadError(format!(
             "export rows of '{}' set unknown column '{name}'",
@@ -316,31 +405,41 @@ impl Tables {
                 table.specs = schema.clone();
             }
         }
-        let rows = &engine.pipeline.rows;
+        let section: Section = orbit_utils::yaml::from_str(SECTION)
+            .map_err(|e| LoadError(format!("config/tables.yaml: {e}")))?;
         let index = |name: &str| {
             tables
                 .iter()
                 .position(|t| t.name == name)
                 .ok_or_else(|| LoadError(format!("export rule names unknown table '{name}'")))
         };
-        let shapes = rows
-            .iter()
-            .map(|shape| {
-                let at = index(&shape.table)?;
-                check_shape(&tables[at], shape)?;
-                for (_, table) in &shape.expect {
-                    index(table)?;
-                }
-                Ok(at)
-            })
-            .collect::<Result<Vec<_>, LoadError>>()?;
+        let rows = &engine.pipeline.rows;
+        if let Some(extra) = section
+            .shapes
+            .keys()
+            .find(|name| !rows.iter().any(|r| r.name == **name))
+        {
+            return Err(LoadError(format!(
+                "config/tables.yaml: no row shape {extra}"
+            )));
+        }
+        let shapes =
+            rows.iter()
+                .map(|row| {
+                    let spec = section.shapes.get(&row.name).ok_or_else(|| {
+                        LoadError(format!("row shape {} fills no table", row.name))
+                    })?;
+                    let shape = Shape::new(&row.name, &row.values, spec, index(&spec.table)?)?;
+                    check_shape(&tables[shape.table], &shape)?;
+                    for (_, table) in &shape.expect {
+                        index(table)?;
+                    }
+                    Ok(shape)
+                })
+                .collect::<Result<Vec<_>, LoadError>>()?;
         let mut envelope: Vec<String> = Vec::new();
         for (at, table) in tables.iter().enumerate() {
-            let rows: Vec<&RowShape> = rows
-                .iter()
-                .zip(&shapes)
-                .filter_map(|(shape, &t)| (t == at).then_some(shape))
-                .collect();
+            let rows: Vec<&Shape> = shapes.iter().filter(|s| s.table == at).collect();
             if rows.is_empty() {
                 return Err(LoadError(format!(
                     "no export rule writes table '{}'",
@@ -348,22 +447,13 @@ impl Tables {
                 )));
             }
             for spec in &table.specs {
-                let set = rows.iter().any(|r| r.columns.contains(&spec.name));
+                let set = rows.iter().any(|r| r.column(&spec.name).is_some());
                 if !set && spec.name != "id" && !envelope.contains(&spec.name) {
                     envelope.push(spec.name.clone());
                 }
             }
         }
-        let id_prefix: Vec<String> = match engine.pipeline.setting(0, "id_prefix") {
-            Some(DataSpec::List(items)) => items
-                .iter()
-                .filter_map(|i| match i {
-                    DataSpec::Str(s) => Some(s.clone()),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
+        let id_prefix = section.id_prefix;
         for name in &id_prefix {
             if !envelope.contains(name) {
                 envelope.push(name.clone());
@@ -450,6 +540,15 @@ type Ids = FxHashMap<Loc, (i64, usize, bool)>;
 impl Sink<'_> {
     fn text(&self, value: Option<Val>) -> Cow<'_, str> {
         let lang = &self.engine.lang;
+        if let Some(Val::List(id)) = value {
+            let items: Vec<Cow<'_, str>> = lang
+                .lists
+                .get(id)
+                .iter()
+                .map(|&v| self.text(Some(v)))
+                .collect();
+            return Cow::Owned(items.join(","));
+        }
         Cow::Borrowed(match value {
             Some(Val::Sym(s)) => lang.syms.resolve(s),
             Some(Val::Node(l) | Val::Type(l)) => {
@@ -458,7 +557,7 @@ impl Sink<'_> {
             Some(Val::Kind(k)) => lang.kind_name(k),
             Some(Val::Bool(true)) => "true",
             Some(Val::Bool(false)) => "false",
-            Some(Val::Opaque) | None => "",
+            Some(Val::Opaque | Val::List(_)) | None => "",
         })
     }
 
@@ -471,17 +570,15 @@ impl Sink<'_> {
         let mut out = Vec::new();
         let (entities, edges): (Vec<&Row>, Vec<&Row>) = rows
             .iter()
-            .partition(|r| self.engine.pipeline.rows[usize::from(r.shape)].id.is_some());
+            .partition(|r| self.tables.shapes[usize::from(r.shape)].id.is_some());
         let mut ids = Ids::default();
         for row in entities {
-            let shape = &self.engine.pipeline.rows[usize::from(row.shape)];
-            let at = self.tables.shapes[usize::from(row.shape)];
+            let shape = &self.tables.shapes[usize::from(row.shape)];
+            let at = shape.table;
             let (seed, parts) = shape.id.as_ref().expect("entity rows have ids");
             let parts: Vec<String> = parts
                 .iter()
-                .map(|part| match *part {
-                    Part::Column(i) | Part::Value(i) => self.text(row.values[i]).into_owned(),
-                })
+                .map(|&i| self.text(row.values[i]).into_owned())
                 .collect();
             let id = self.envelope.id(&self.tables.id_prefix, seed, &parts);
             let label = &self.trees.get(row.at.ti).label;
@@ -495,8 +592,8 @@ impl Sink<'_> {
             }
         }
         for row in edges {
-            let shape = &self.engine.pipeline.rows[usize::from(row.shape)];
-            let at = self.tables.shapes[usize::from(row.shape)];
+            let shape = &self.tables.shapes[usize::from(row.shape)];
+            let at = shape.table;
             let Some(nodes) = self.endpoints(&tables[at], shape, row, &ids) else {
                 continue;
             };
@@ -528,12 +625,12 @@ impl Sink<'_> {
     fn endpoints(
         &self,
         table: &Table,
-        shape: &RowShape,
+        shape: &Shape,
         row: &Row,
         ids: &Ids,
     ) -> Option<Vec<(usize, Loc)>> {
         let mut nodes = Vec::new();
-        for (i, name) in shape.columns.iter().enumerate() {
+        for &(i, ref name) in &shape.columns {
             let int = table
                 .specs
                 .iter()
@@ -556,13 +653,13 @@ impl Sink<'_> {
         &self,
         b: &mut BatchBuilder,
         table: &Table,
-        shape: &RowShape,
+        shape: &Shape,
         row: &Row,
         id: Option<i64>,
         ids: &Ids,
     ) -> Result<(), Error> {
         for spec in &table.specs {
-            let column = shape.columns.iter().position(|c| *c == spec.name);
+            let column = shape.column(&spec.name);
             let text;
             let value = match (self.envelope.get(&spec.name), column) {
                 (Some(value), _) => value,

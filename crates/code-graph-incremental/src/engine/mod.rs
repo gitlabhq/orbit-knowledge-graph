@@ -27,7 +27,7 @@ pub use graph::Graph;
 pub use host::{
     Arg, Call, Cx, Entry, FnId, Function, Kind, Module, Registration, Registry, SETS, register,
 };
-pub use program::{Def, Part, Phase, Pipeline, RowShape, TreeSets};
+pub use program::{Def, Phase, Pipeline, RowShape, TreeSets};
 pub use run::{GroupIds, Indexed, Out, Row, Run, WHOLE, Write};
 use run::{Input, Key, MAX_FIXPOINT_ROUNDS, Memo, SLOTS};
 pub use walk::{Ran, run_phase};
@@ -79,6 +79,8 @@ pub enum Val {
     Sym(u32),
     Kind(u16),
     Bool(bool),
+    /// A list of values as one value, by its id in `Lang::lists`.
+    List(u32),
     Opaque,
 }
 

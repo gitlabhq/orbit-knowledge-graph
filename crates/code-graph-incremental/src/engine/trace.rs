@@ -304,6 +304,7 @@ impl fmt::Display for Shown<'_> {
                 Val::Sym(s) => write!(f, "S({s})")?,
                 Val::Kind(k) => write!(f, "K({k})")?,
                 Val::Bool(b) => write!(f, "B({b})")?,
+                Val::List(id) => write!(f, "L({id})")?,
                 Val::Opaque => f.write_str("Opaque")?,
             }
         }

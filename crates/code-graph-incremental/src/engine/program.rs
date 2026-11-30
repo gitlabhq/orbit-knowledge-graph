@@ -188,21 +188,12 @@ pub(super) struct Indexer {
     pub(super) label: Box<str>,
 }
 
-/// A row shape: its table, its column names, and how its id is made. Values
-/// arrive in column order, then the values only the id reads.
+/// A row shape: its name and the names of the values a row carries, in
+/// order. What a row means is the sink's business.
 #[derive(Clone)]
 pub struct RowShape {
-    pub table: String,
-    pub columns: Vec<String>,
-    pub id: Option<(String, Vec<Part>)>,
-    pub expect: Vec<(usize, String)>,
-    pub follows: Option<usize>,
-}
-
-#[derive(Clone, Copy)]
-pub enum Part {
-    Column(usize),
-    Value(usize),
+    pub name: String,
+    pub values: Vec<String>,
 }
 
 /// A module's roles, resolved to ids.

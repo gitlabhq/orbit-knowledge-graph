@@ -39,6 +39,9 @@ static FUNCTIONS: &[Function<Core>] = &[
     function!(Inline, "nodes", [set], |cx, a| set(cx
         .nodes(&a[0])
         .map(Val::Node))),
+    function!(Inline, "list", [set], |cx, a| one(Val::List(
+        cx.lang().lists.intern(&a[0])
+    ))),
     function!(Inline, "last", [set], |_, a| {
         a[0].last().map_or_else(Vals::new, |&v| one(v))
     }),

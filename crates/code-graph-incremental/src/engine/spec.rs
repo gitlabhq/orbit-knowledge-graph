@@ -79,7 +79,8 @@ pub struct File {
     pub shapes: BTreeMap<String, Shape>,
     pub defs: Vec<Def>,
     pub phases: BTreeMap<String, Vec<Section>>,
-    pub tables: BTreeMap<String, TableSpec>,
+    /// Row shapes by name: the names of the values a row carries, in order.
+    pub rows: BTreeMap<String, Vec<String>>,
 }
 
 /// `%name(params)`: a template whose parameters name its arguments' captures.
@@ -400,28 +401,4 @@ impl DataSpec {
             DataSpec::List(items) => items.iter().flat_map(DataSpec::texts).collect(),
         }
     }
-}
-
-/// A row shape the export writes: its table, its columns in order, values
-/// only its id reads, how the id is made from those names, the table each
-/// expected column's value must be a row of, and the column whose rows a
-/// row follows.
-#[derive(Debug, Clone, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TableSpec {
-    pub table: String,
-    pub columns: Vec<String>,
-    #[serde(default)]
-    pub keys: Vec<String>,
-    pub id: Option<IdSpec>,
-    #[serde(default)]
-    pub expect: BTreeMap<String, String>,
-    pub follows: Option<String>,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct IdSpec {
-    pub seed: String,
-    pub parts: Vec<String>,
 }

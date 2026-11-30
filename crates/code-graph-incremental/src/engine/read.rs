@@ -117,7 +117,7 @@ fn merge(into: &mut File, from: File) -> Result<(), LoadError> {
     }
     shapes(&mut into.shapes, from.shapes)?;
     into.defs.extend(from.defs);
-    into.tables.extend(from.tables);
+    into.rows.extend(from.rows);
     for (phase, sections) in from.phases {
         into.phases.entry(phase).or_default().extend(sections);
     }
@@ -251,9 +251,9 @@ impl Reader<'_> {
             shapes: scope.shapes.clone(),
             ..File::default()
         };
-        if let Some(tables) = top.remove("tables") {
-            file.tables =
-                serde_json::from_value(tables).map_err(|e| err(format!("{name}: tables: {e}")))?;
+        if let Some(rows) = top.remove("rows") {
+            file.rows =
+                serde_json::from_value(rows).map_err(|e| err(format!("{name}: rows: {e}")))?;
         }
         if let Some(defs) = top.remove("define") {
             let Value::Object(defs) = defs else {

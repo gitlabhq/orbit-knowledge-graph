@@ -67,10 +67,38 @@ pub struct Lang {
     pub fields: Interner,
     pub syms: Interner,
     pub edges: Interner,
+    pub lists: Lists,
     /// The canonical kinds pipeline.yaml declares, by name.
     pub vocabulary: Interner,
     pub edge_attributes: std::sync::OnceLock<Vec<crate::edge::EdgeAttribute>>,
     pub tree_sets: std::sync::OnceLock<Vec<TreeSet>>,
+}
+
+/// Lists of values, each interned once, so a list value stays one word.
+#[derive(Default)]
+pub struct Lists(std::sync::Mutex<ListTable>);
+
+type ListTable = (
+    rustc_hash::FxHashMap<std::sync::Arc<[crate::engine::Val]>, u32>,
+    Vec<std::sync::Arc<[crate::engine::Val]>>,
+);
+
+impl Lists {
+    pub fn intern(&self, vals: &[crate::engine::Val]) -> u32 {
+        let mut table = self.0.lock().expect("the list table is never poisoned");
+        if let Some(&id) = table.0.get(vals) {
+            return id;
+        }
+        let list: std::sync::Arc<[crate::engine::Val]> = vals.into();
+        let id = table.1.len() as u32;
+        table.1.push(list.clone());
+        table.0.insert(list, id);
+        id
+    }
+
+    pub fn get(&self, id: u32) -> std::sync::Arc<[crate::engine::Val]> {
+        self.0.lock().expect("the list table is never poisoned").1[id as usize].clone()
+    }
 }
 
 /// A set of trees phases walk and read: one tree per input file, or the

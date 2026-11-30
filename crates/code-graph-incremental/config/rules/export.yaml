@@ -1,77 +1,52 @@
 data:
-  id_prefix: [project_id, branch]
   dirs: [__dir, __root]
 
-tables:
-  directory:
-    table: gl_directory
-    id: { seed: dir, parts: [path] }
-    columns: [name, path, traversal_path]
-  file:
-    table: gl_file
-    id: { seed: file, parts: [path] }
-    columns: [extension, language, name, path, reason, size_bytes, traversal_path]
+rows:
+  directory: [name, path, traversal_path]
+  file: [extension, language, name, path, reason, size_bytes, traversal_path]
   definition:
-    table: gl_definition
-    id: { seed: def, parts: [file_path, fqn, span] }
-    keys: [span]
-    columns:
-      - definition_type
-      - end_byte
-      - end_char
-      - end_line
-      - file_path
-      - fqn
-      - front_matter_allowed_tools
-      - front_matter_category
-      - front_matter_compatibility
-      - front_matter_description
-      - front_matter_group
-      - front_matter_info
-      - front_matter_license
-      - front_matter_metadata
-      - front_matter_name
-      - front_matter_stage
-      - front_matter_title
-      - front_matter_version
-      - name
-      - start_byte
-      - start_char
-      - start_line
-      - traversal_path
+    - definition_type
+    - end_byte
+    - end_char
+    - end_line
+    - file_path
+    - fqn
+    - front_matter_allowed_tools
+    - front_matter_category
+    - front_matter_compatibility
+    - front_matter_description
+    - front_matter_group
+    - front_matter_info
+    - front_matter_license
+    - front_matter_metadata
+    - front_matter_name
+    - front_matter_stage
+    - front_matter_title
+    - front_matter_version
+    - name
+    - start_byte
+    - start_char
+    - start_line
+    - traversal_path
+    - span
   imported_symbol:
-    table: gl_imported_symbol
-    id: { seed: import, parts: [file_path, import_path, identifier_name, identifier_alias, span] }
-    keys: [span]
-    columns:
-      - end_byte
-      - end_char
-      - end_line
-      - file_path
-      - identifier_alias
-      - identifier_name
-      - import_path
-      - import_type
-      - start_byte
-      - start_char
-      - start_line
-      - traversal_path
-  contains:
-    table: gl_edge
-    follows: target_id
-    columns: [relationship_kind, source_id, source_kind, target_id, target_kind, traversal_path]
-  to_definition:
-    table: gl_edge
-    expect: { target_id: gl_definition }
-    columns: [relationship_kind, source_id, source_kind, target_id, target_kind, traversal_path]
-  to_imported_symbol:
-    table: gl_edge
-    expect: { target_id: gl_imported_symbol }
-    columns: [relationship_kind, source_id, source_kind, target_id, target_kind, traversal_path]
-  to_file:
-    table: gl_edge
-    expect: { target_id: gl_file }
-    columns: [relationship_kind, source_id, source_kind, target_id, target_kind, traversal_path]
+    - end_byte
+    - end_char
+    - end_line
+    - file_path
+    - identifier_alias
+    - identifier_name
+    - import_path
+    - import_type
+    - start_byte
+    - start_char
+    - start_line
+    - traversal_path
+    - span
+  contains: [relationship_kind, source_id, source_kind, target_id, target_kind, traversal_path]
+  to_definition: [relationship_kind, source_id, source_kind, target_id, target_kind, traversal_path]
+  to_imported_symbol: [relationship_kind, source_id, source_kind, target_id, target_kind, traversal_path]
+  to_file: [relationship_kind, source_id, source_kind, target_id, target_kind, traversal_path]
 
 define:
   dangling(ROOT):

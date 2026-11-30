@@ -300,7 +300,7 @@ impl Scope<'_> {
                         .tables
                         .get(name)
                         .cloned()
-                        .ok_or_else(|| at.error(format!("no table {name}")))?;
+                        .ok_or_else(|| at.error(format!("no row shape {name}")))?;
                     args.push(Expr::Lit(Val::Sym(u32::from(id))));
                     let values = vec![None; names.len()];
                     named = Some((names, values));
