@@ -10,7 +10,7 @@ use super::rank::{is_code, is_test, names, ranked};
 use super::scan::Hit;
 use super::term::{Term, matcher};
 
-const NOTE: &str = "» ";
+const ANNOTATION: &str = "  » ";
 const LOOKUP_MAX_DEFINITIONS: usize = 3;
 const LOOKUP_LINES: usize = 80;
 const TEST_MARK: &str = " [test]";
@@ -28,8 +28,8 @@ fn annotation(hit: &Hit) -> String {
     };
     let mark = if hit.in_tests { TEST_MARK } else { "" };
     match label {
-        Some(label) => format!("  {NOTE}{label}{mark}"),
-        None if hit.in_tests => format!("  {NOTE}{}", mark.trim_start()),
+        Some(label) => format!("{ANNOTATION}{label}{mark}"),
+        None if hit.in_tests => format!("{ANNOTATION}{}", mark.trim_start()),
         None => String::new(),
     }
 }
@@ -50,7 +50,7 @@ fn capped_note(rest: &[&Hit]) -> String {
         .map(|(dir, count)| format!("{dir}/ {count}"))
         .collect();
     format!(
-        "{NOTE}output capped at {MAX_LINES} matching lines; {} more in {} files, most in {}; \
+        "output capped at {MAX_LINES} matching lines; {} more in {} files, most in {}; \
          narrow with a path, -g, -t, or def:, or list files with -l",
         rest.len(),
         files.len(),
@@ -134,7 +134,7 @@ pub(super) fn render(
             }
         }
         if !missing.is_empty() {
-            notes.push(format!("{NOTE}no matches for {}", missing.join(", ")));
+            notes.push(format!("no matches for {}", missing.join(", ")));
         }
     }
     if let Some(body) = lookup {
@@ -306,7 +306,7 @@ mod tests {
             hit("src/a.rs", 20, "go();", None),
         ];
         let terms = [Term::parse("go"), Term::parse("nope")];
-        assert_eq!(notes(&hits, &terms, &lines()), ["» no matches for nope"]);
+        assert_eq!(notes(&hits, &terms, &lines()), ["no matches for nope"]);
         assert_eq!(
             show(&hits, &terms, &lines()),
             "src/a.rs:1:use go::{  » imports go (go::go) → src/go.rs:4
@@ -372,7 +372,7 @@ tests/a_test.rs:1:go();  » [test]
         assert_eq!(
             notes(&hits, &[Term::parse("go")], &lines()),
             [
-                "» output capped at 200 matching lines; 10 more in 10 files, most in src/m0/ 5, \
+                "output capped at 200 matching lines; 10 more in 10 files, most in src/m0/ 5, \
               src/m1/ 5; narrow with a path, -g, -t, or def:, or list files with -l"
             ]
         );

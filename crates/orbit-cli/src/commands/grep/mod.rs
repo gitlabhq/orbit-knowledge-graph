@@ -289,7 +289,7 @@ fn local(
                 let found = scan::scan(&root, &scope, &folded_matcher, &options)?;
                 if found.iter().any(|hit| !hit.context) {
                     notes.push(format!(
-                        "{NOTE}0 exact matches; showing matches that ignore case, `_`, and `-`"
+                        "0 exact matches; showing matches that ignore case, `_`, and `-`"
                     ));
                     (hits, terms, matcher) = (found, folded, folded_matcher);
                 }
@@ -344,7 +344,7 @@ fn local(
                         ),
                     };
                     notes.push(format!(
-                        "{NOTE}0 lines contain {:?}; showing the files with {most} of its {} words, \
+                        "0 lines contain {:?}; showing the files with {most} of its {} words, \
                          up to {FALLBACK_LINES} lines each with the most of them{more}",
                         alternatives.join("|"),
                         words.len()
@@ -400,7 +400,7 @@ fn local(
     if !stale.is_empty() {
         let files: Vec<&str> = stale.into_iter().collect();
         notes.push(format!(
-            "{NOTE}edited since index, so no definitions for {}",
+            "edited since index, so no definitions for {}",
             files.join(", ")
         ));
     }
@@ -417,13 +417,11 @@ fn local(
     )?;
     write!(out, "{rendered}")?;
     for note in &notes {
-        eprintln!("orbit: {}", note.trim_start_matches(NOTE));
+        eprintln!("orbit: {note}");
     }
     out.flush()?;
     Ok(hits.iter().any(|hit| !hit.context))
 }
-
-const NOTE: &str = "» ";
 
 fn stdin_is_piped() -> bool {
     #[cfg(unix)]
@@ -615,7 +613,7 @@ fn matches_above(
                 .map(|(file, _)| *file)
                 .collect();
             return Ok(Some(format!(
-                "{NOTE}0 matching lines in {}; {lines} in {} files of {shown}, most in {}",
+                "0 matching lines in {}; {lines} in {} files of {shown}, most in {}",
                 scope.join(", "),
                 files.len(),
                 named.join(", ")
@@ -683,10 +681,7 @@ fn resolve_missing(root: &Path, scope: Vec<String>, notes: &mut Vec<String>) -> 
             resolved.push(path);
             continue;
         }
-        notes.push(format!(
-            "{NOTE}{path} not found; searched {}",
-            found.join(", ")
-        ));
+        notes.push(format!("{path} not found; searched {}", found.join(", ")));
         resolved.extend(found);
     }
     resolved
