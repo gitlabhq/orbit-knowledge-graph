@@ -199,7 +199,9 @@ define:
     '(_ "/./") when in(@$ROOT, %builtins)': none
     '(__object "/./")': '$ROOT'
     '(__decorator "/./")': '$ROOT'
-  wildcards_for(ROOT, call): 'call | mod.ssa.wildcards'
+  wildcards_for(ROOT, call):
+    '_ when in("true", %late_wildcards)': none
+    '_': 'call | mod.ssa.wildcards'
   unresolved(ROOT, implicit):
     '(__call $K:__callee) when read($K)': none
     '_ when implicit_targets($ROOT, implicit)': none

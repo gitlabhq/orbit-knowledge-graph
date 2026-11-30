@@ -69,6 +69,16 @@ define:
     '_ when $ROOT | read | is_file | offered(M) | callable': none
     '_': '$ROOT | namespace_name'
   offered(module, name): 'exported(module, name) or module'
+  wildcard_miss(ROOT, object):
+    '_ when $ROOT | follow(calls, site)': none
+    '(__call (__callee (__member))) when object | unbound': '$ROOT | file_wildcards'
+    '(__call #implicit_self) when unresolved($ROOT, true)': '$ROOT | file_wildcards | callable_import("callable")'
+    '(__call (__callee "/./")) when unresolved($ROOT, false)': '$ROOT | file_wildcards'
+  file_wildcards(ROOT): >-
+    select(under(file($ROOT)), '(__import $ROOT:__name)' by $ROOT | written, "*") | unlinked_wildcard
+  unlinked_wildcard(ROOT):
+    '_ when $ROOT | follow(imports, from) | is_def': none
+    '_': '$ROOT'
   namespace_of(ROOT):
     '(__object $M:__member)': '$M | namespace_member'
     '(__object)': '$ROOT | read | is_file'
@@ -150,6 +160,14 @@ resolve:
         calls:
           - { to: 'targets($ROOT, false) | callable | elsewhere(file($ROOT))', site: $ROOT }
           - { to: '$ROOT | impl_targets | callable', site: $ROOT }
+
+  late_wildcard:
+    - '(__call (__callee %builtins))': none
+    - '(__call (__callee %providers))': none
+    - '(__call (__callee (__member $O:__object))) when in("true", %late_wildcards)':
+        fallbacks: { to: '$ROOT | wildcard_miss($O)', site: $ROOT }
+    - '(__call (__callee "/./")) when in("true", %late_wildcards)':
+        fallbacks: { to: '$ROOT | wildcard_miss($ROOT)', site: $ROOT }
 
   member:
     - '(__callee $ROOT:__member)': none

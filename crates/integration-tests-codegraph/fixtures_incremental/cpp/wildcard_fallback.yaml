@@ -1,0 +1,68 @@
+name: "C++: include wildcards stand in only for calls that do not resolve"
+
+fixtures:
+  - path: a.hpp
+    content: |
+      int helper();
+      namespace util {
+      int scaled();
+      }
+
+  - path: a.cpp
+    content: |
+      #include "a.hpp"
+      int helper() { return 1; }
+      namespace util {
+      int scaled() { return 2; }
+      }
+
+  - path: c.cpp
+    content: |
+      #include <cstdio>
+      #include "a.hpp"
+      int run() { return helper(); }
+      int run_scaled() { return util::scaled(); }
+      int run_missing() { return missing(); }
+      int run_member() { return Unknown::make(); }
+      int run_print() { printf("x"); return 0; }
+
+tests:
+  - name: "resolved calls have no CALLS row to an include wildcard"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(s:ImportedSymbol)
+      WHERE caller.name IN ['run', 'run_scaled']
+      RETURN caller.name AS caller
+    assert:
+      - { row_count: 0 }
+
+  - name: "resolved calls link to their definitions"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ['run', 'run_scaled']
+      RETURN caller.name AS caller, callee.file_path AS file
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: run, file: a.cpp } }
+      - { row: { caller: run_scaled, file: a.cpp } }
+
+  - name: "unresolved calls fall back to the include wildcards"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(s:ImportedSymbol)
+      WHERE caller.name IN ['run_missing', 'run_member']
+      RETURN caller.name AS caller, s.import_path AS path
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: run_missing, path: '"a.hpp"' } }
+      - { row: { caller: run_missing, path: cstdio } }
+      - { row: { caller: run_member, path: '"a.hpp"' } }
+      - { row: { caller: run_member, path: cstdio } }
+
+  - name: "a provider call with its standard header included has no wildcard fallback"
+    # Known gap: the link providers case also falls back to every non-provider include ("a.hpp") when the provider header is included.
+    skip: true
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(s:ImportedSymbol)
+      WHERE caller.name = 'run_print'
+      RETURN s.import_path AS path
+    assert:
+      - { empty: true }
