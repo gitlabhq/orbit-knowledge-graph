@@ -111,11 +111,13 @@ fn last_indexed_row_lookup(node: &NodeEntity, pipeline: &Pipeline) -> Option<Las
         return None;
     }
 
+    let Extract::ClickHouse(extract) = &pipeline.extract;
     let mut columns: Vec<String> = Vec::new();
     let mut projections = Vec::new();
     for source_column in edge_source_columns(pipeline) {
-        if source_column == DEFAULT_PRIMARY_KEY || columns.iter().any(|seen| seen == source_column)
-        {
+        let in_delete_row = source_column == DEFAULT_PRIMARY_KEY
+            || extract.order_by.iter().any(|key| key == source_column);
+        if in_delete_row || columns.iter().any(|seen| seen == source_column) {
             continue;
         }
         let Some(property) = node
@@ -374,6 +376,28 @@ mod tests {
         assert!(
             commit.last_indexed_row_lookup.is_none(),
             "a node keyed by more than traversal_path and id has no lookup"
+        );
+
+        let note = plans
+            .namespaced
+            .iter()
+            .find(|plan| plan.name == "Note")
+            .and_then(|plan| plan.last_indexed_row_lookup.as_ref())
+            .expect("Note edges read stored columns");
+        assert_eq!(
+            note.columns,
+            ["author_id", "project_id"],
+            "noteable_type and noteable_id are in the source key, so a delete row has them"
+        );
+
+        let diff_file = plans
+            .namespaced
+            .iter()
+            .find(|plan| plan.name == "MergeRequestDiffFile")
+            .expect("MergeRequestDiffFile plan");
+        assert!(
+            diff_file.last_indexed_row_lookup.is_none(),
+            "every edge column of a diff file is in its source key"
         );
     }
 
