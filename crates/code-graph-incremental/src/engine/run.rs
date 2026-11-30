@@ -41,27 +41,27 @@ impl<'t> Indexed<'t> {
         }
     }
 
-    /// The piece of index `id` of the file tree `fi` is in, and where the
-    /// file's own tree is.
-    pub(super) fn piece(&self, fi: u32, id: u32) -> (u32, &'t crate::tree::Piece) {
+    /// The piece of index `id` of the tree `ti` is in, and where the
+    /// group's own tree is.
+    pub(super) fn piece(&self, ti: u32, id: u32) -> (u32, &'t crate::tree::Piece) {
         let (trees, engine, phase, budget) = (self.trees, self.engine, self.phase, self.budget);
-        let fi = fi - trees.get(fi).mount.map_or(0, |m| m.pos);
+        let ti = ti - trees.get(ti).mount.map_or(0, |m| m.pos);
         let piece = trees
-            .get(fi)
+            .get(ti)
             .indexes
             .piece(phase.index_count, id as usize, || {
                 let meter = Meter::new(budget, budget);
                 let input = Input {
                     trees,
-                    fi,
-                    rules: engine.rules_of(trees, fi),
+                    ti,
+                    rules: engine.rules_of(trees, ti),
                     graph: None,
                     indexed: None,
                     meter: &meter,
                 };
                 let mut run = Run::new(input, phase, engine);
                 run.on(Event::BuildStart);
-                let root = run.cursor(Loc { fi, node: 0 });
+                let root = run.cursor(Loc { ti, node: 0 });
                 let piece = walk::piece(phase, &mut run, root, id);
                 run.on(Event::PieceEnd {
                     index: phase.index_label(id),
@@ -69,22 +69,22 @@ impl<'t> Indexed<'t> {
                 });
                 piece
             });
-        (fi, piece)
+        (ti, piece)
     }
 
     pub(super) fn family(&self, set: usize, id: u32) -> &FxHashMap<u32, Vec<Loc>> {
         self.family[set * self.phase.index_count + id as usize].get_or_init(|| {
             self.engine.on(Event::BuildStart);
             let mut map: FxHashMap<u32, Vec<Loc>> = FxHashMap::default();
-            for fi in self.trees.range(set) {
-                if self.trees.get(fi).mount.is_some() {
+            for ti in self.trees.range(set) {
+                if self.trees.get(ti).mount.is_some() {
                     continue;
                 }
-                for (&(anchor, key), nodes) in self.piece(fi, id).1 {
+                for (&(anchor, key), nodes) in self.piece(ti, id).1 {
                     if anchor == (WHOLE, WHOLE) {
                         map.entry(key)
                             .or_default()
-                            .extend(nodes.iter().map(|&(pos, node)| Loc { fi: fi + pos, node }));
+                            .extend(nodes.iter().map(|&(pos, node)| Loc { ti: ti + pos, node }));
                     }
                 }
             }
@@ -154,7 +154,7 @@ impl Table {
 pub(super) struct Input<'t> {
     pub(super) trees: Trees<'t>,
     /// The tree the run walks.
-    pub(super) fi: u32,
+    pub(super) ti: u32,
     /// The rule set the run's tree runs.
     pub(super) rules: usize,
     pub(super) graph: Option<&'t Graph>,
@@ -210,26 +210,26 @@ pub struct Run<'t> {
     pub(super) scratch: Vec<program::Scratch>,
     /// Each node's nearest ancestor that is a scope or the root, filled on use.
     pub(super) scopes: FxHashMap<Loc, Option<Loc>>,
-    /// The run's file's nodes in order across its mounted trees, built on
-    /// first use; none when the file mounts no tree.
-    pub(super) file_order: std::cell::OnceCell<FileIds>,
+    /// The run's group's nodes in order across its mounted trees, built on
+    /// first use; none when the group mounts no tree.
+    pub(super) group_order: std::cell::OnceCell<GroupIds>,
 }
 
-/// A file's nodes numbered in tree order across the trees mounted in it; a
-/// file that mounts none keeps its own node indexes.
+/// A group's nodes numbered in tree order across the trees mounted in it; a
+/// group that mounts none keeps its own node indexes.
 #[derive(Clone)]
-pub struct FileIds {
-    fi: u32,
+pub struct GroupIds {
+    ti: u32,
     order: Option<std::rc::Rc<Order>>,
 }
 
-/// A file's nodes in tree order, and each node's place in it.
+/// A group's nodes in tree order, and each node's place in it.
 struct Order {
     locs: Vec<Loc>,
     ids: FxHashMap<Loc, u32>,
 }
 
-impl FileIds {
+impl GroupIds {
     pub fn id(&self, c: crate::tree::Cursor<'_>) -> u32 {
         match &self.order {
             Some(order) => order.ids[&Loc::from(c)],
@@ -241,7 +241,7 @@ impl FileIds {
         match &self.order {
             Some(order) => order.locs[id as usize],
             None => Loc {
-                fi: self.fi,
+                ti: self.ti,
                 node: id,
             },
         }
@@ -268,16 +268,16 @@ impl<'t> Run<'t> {
             round: 0,
             scratch: Vec::new(),
             scopes: FxHashMap::default(),
-            file_order: std::cell::OnceCell::new(),
+            group_order: std::cell::OnceCell::new(),
         }
     }
 
-    /// The numbering of the run's file's nodes, built on first use.
-    pub(super) fn file_ids(&self) -> FileIds {
-        self.file_order
+    /// The numbering of the run's group's nodes, built on first use.
+    pub(super) fn group_ids(&self) -> GroupIds {
+        self.group_order
             .get_or_init(|| {
-                let fi = self.input.fi;
-                let root = self.cursor(Loc { fi, node: 0 }).file_root();
+                let ti = self.input.ti;
+                let root = self.cursor(Loc { ti, node: 0 }).host_root();
                 let order = (!root.tree().mounts.is_empty()).then(|| {
                     let locs: Vec<Loc> = root.subtree().map(Loc::from).collect();
                     let ids = locs
@@ -287,7 +287,7 @@ impl<'t> Run<'t> {
                         .collect();
                     std::rc::Rc::new(Order { locs, ids })
                 });
-                FileIds { fi, order }
+                GroupIds { ti, order }
             })
             .clone()
     }
@@ -330,7 +330,7 @@ impl<'t> Run<'t> {
     }
 
     pub(crate) fn sym_at(&self, loc: Loc) -> u32 {
-        self.input.trees.get(loc.fi).sym_of(loc.node, self.lang())
+        self.input.trees.get(loc.ti).sym_of(loc.node, self.lang())
     }
 
     /// Checks the budget now; whether the run goes on.
@@ -348,7 +348,7 @@ impl<'t> Run<'t> {
     }
 
     pub(super) fn cursor(&self, at: Loc) -> Cursor<'t> {
-        Cursor::new(self.input.trees, at.fi, at.node).metered(self.input.meter)
+        Cursor::new(self.input.trees, at.ti, at.node).metered(self.input.meter)
     }
 
     pub(super) fn stamp(&self, deps: u64) -> u64 {
@@ -424,7 +424,7 @@ impl<'t> Run<'t> {
     ) -> impl Iterator<Item = Loc> + use<'t> {
         self.graph_reads
             .borrow_mut()
-            .push((kind, from.fi, from.node));
+            .push((kind, from.ti, from.node));
         let (all, keyed): (&[Loc], &[(Loc, Loc)]) = match (self.input.graph, key) {
             (None, _) => (&[], &[]),
             (Some(g), None) => (g.targets(kind, from), &[]),
@@ -500,7 +500,7 @@ pub enum Write {
 
 impl Drop for Run<'_> {
     fn drop(&mut self) {
-        let label = &self.input.trees.get(self.input.fi).label;
+        let label = &self.input.trees.get(self.input.ti).label;
         self.on(Event::RunEnd {
             site: self.site(),
             label,

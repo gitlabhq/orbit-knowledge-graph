@@ -183,8 +183,8 @@ impl Scope<'_> {
         }
     }
 
-    fn writes(&self, entity: &str, fi: u32, label: &str) -> bool {
-        let in_only = self.only.is_none_or(|only| only.contains(&fi));
+    fn writes(&self, entity: &str, ti: u32, label: &str) -> bool {
+        let in_only = self.only.is_none_or(|only| only.contains(&ti));
         match entity {
             "Directory" => self.include_directories,
             "File" => (self.owns_file)(label) && in_only,
@@ -453,7 +453,7 @@ impl Sink<'_> {
         Cow::Borrowed(match value {
             Some(Val::Sym(s)) => lang.syms.resolve(s),
             Some(Val::Node(l) | Val::Type(l)) => {
-                lang.syms.resolve(self.trees.get(l.fi).sym_of(l.node, lang))
+                lang.syms.resolve(self.trees.get(l.ti).sym_of(l.node, lang))
             }
             Some(Val::Kind(k)) => lang.kind_name(k),
             Some(Val::Bool(true)) => "true",
@@ -484,8 +484,8 @@ impl Sink<'_> {
                 })
                 .collect();
             let id = self.envelope.id(&self.tables.id_prefix, seed, &parts);
-            let label = &self.trees.get(row.at.fi).label;
-            let written = scope.writes(&tables[at].entity, row.at.fi, label);
+            let label = &self.trees.get(row.at.ti).label;
+            let written = scope.writes(&tables[at].entity, row.at.ti, label);
             ids.insert(row.at, (id, at, written));
             if written {
                 self.row(&mut builders[at], &tables[at], shape, row, Some(id), &ids)?;
@@ -507,7 +507,7 @@ impl Sink<'_> {
                     .is_some_and(|(_, loc)| ids[loc].2),
                 None => scope
                     .only
-                    .is_none_or(|only| nodes.iter().any(|(_, loc)| only.contains(&loc.fi))),
+                    .is_none_or(|only| nodes.iter().any(|(_, loc)| only.contains(&loc.ti))),
             };
             if !written {
                 continue;

@@ -46,7 +46,7 @@ impl<'t> Cx<'_, 't, Ssa> {
             if at.sym() != 0 {
                 break self.binding(at.sym());
             }
-            let id = self.file_id(at);
+            let id = self.group_id(at);
             if let Some(&known) = self.state().chains.get(&id) {
                 break known;
             }
@@ -92,7 +92,7 @@ impl<'t> Cx<'_, 't, Ssa> {
         });
         let declares = c.has(k.declaration) && c.child_sym(k.declaration).is_none();
         let lhs = match (declares || c.has(k.qualifier), field) {
-            (true, _) => self.key(Key::Declaration(self.file_id(c), c.sym())),
+            (true, _) => self.key(Key::Declaration(self.group_id(c), c.sym())),
             (false, Some(field)) => field,
             (false, None) => self.binding(c.sym()),
         };

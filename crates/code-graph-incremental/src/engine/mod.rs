@@ -28,7 +28,7 @@ pub use host::{
     Arg, Call, Cx, Entry, FnId, Function, Kind, Module, Registration, Registry, SETS, register,
 };
 pub use program::{Def, Part, Phase, Pipeline, RowShape, TreeSets};
-pub use run::{FileIds, Indexed, Out, Row, Run, WHOLE, Write};
+pub use run::{GroupIds, Indexed, Out, Row, Run, WHOLE, Write};
 use run::{Input, Key, MAX_FIXPOINT_ROUNDS, Memo, SLOTS};
 pub use walk::{Ran, run_phase};
 
@@ -50,14 +50,14 @@ pub(crate) use macros::function;
     rkyv::Deserialize,
 )]
 pub struct Loc {
-    pub fi: u32,
+    pub ti: u32,
     pub node: u32,
 }
 
 impl Loc {
-    pub fn new(fi: usize, node: u32) -> Self {
+    pub fn new(ti: usize, node: u32) -> Self {
         Self {
-            fi: u32::try_from(fi).expect("file index exceeds u32"),
+            ti: u32::try_from(ti).expect("tree index exceeds u32"),
             node,
         }
     }
@@ -66,7 +66,7 @@ impl Loc {
 impl From<crate::tree::Cursor<'_>> for Loc {
     fn from(c: crate::tree::Cursor<'_>) -> Self {
         Self {
-            fi: c.fi(),
+            ti: c.ti(),
             node: c.index(),
         }
     }

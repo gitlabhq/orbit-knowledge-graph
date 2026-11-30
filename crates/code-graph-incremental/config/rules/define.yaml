@@ -1,4 +1,5 @@
 define:
+  file(ROOT): root($ROOT)
   is_file(ROOT):
     '_ when same($ROOT, file($ROOT))': '$ROOT'
   elsewhere(ROOT, here):

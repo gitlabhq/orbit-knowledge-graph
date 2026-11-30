@@ -117,7 +117,7 @@ pub(super) fn invoke<M: Module>(run: &mut Run<'_>, slot: u8, index: u16, args: &
 
 pub(super) fn start<M: Module>(run: &mut Run<'_>, slot: u8, root: u32) {
     let mut cx = Cx::new(run, slot);
-    let root = cx.at(root).file_root();
+    let root = cx.at(root).host_root();
     M::start(&mut cx, root);
 }
 
@@ -213,7 +213,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
     }
 
     pub fn tree(&self) -> &'t Tree {
-        self.run.input.trees.get(self.run.input.fi)
+        self.run.input.trees.get(self.run.input.ti)
     }
 
     pub fn at(&self, node: u32) -> Cursor<'t> {
@@ -224,27 +224,27 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.run.cursor(loc)
     }
 
-    /// The root of the run's file, whose subtree reaches the trees mounted in it.
-    pub fn file(&self) -> Cursor<'t> {
-        self.at(0).file_root()
+    /// The root of the run's group, whose subtree reaches the trees mounted in it.
+    pub fn host_root(&self) -> Cursor<'t> {
+        self.at(0).host_root()
     }
 
-    /// The numbering of the run's file's nodes across its mounted trees.
-    pub fn file_ids(&self) -> super::FileIds {
-        self.run.file_ids()
+    /// The numbering of the run's group's nodes across its mounted trees.
+    pub fn group_ids(&self) -> super::GroupIds {
+        self.run.group_ids()
     }
 
-    /// Node `c`'s number in the run's file, as [`Cx::file_ids`] numbers it.
-    pub fn file_id(&self, c: Cursor<'_>) -> u32 {
-        self.run.file_ids().id(c)
+    /// Node `c`'s number in the run's group, as [`Cx::group_ids`] numbers it.
+    pub fn group_id(&self, c: Cursor<'_>) -> u32 {
+        self.run.group_ids().id(c)
     }
 
-    pub fn file_loc(&self, id: u32) -> Loc {
-        self.run.file_ids().loc(id)
+    pub fn group_loc(&self, id: u32) -> Loc {
+        self.run.group_ids().loc(id)
     }
 
     pub fn file_at(&self, id: u32) -> Cursor<'t> {
-        self.run.cursor(self.file_loc(id))
+        self.run.cursor(self.group_loc(id))
     }
 
     /// `items`, ending early once the run's budget is spent; the run then
@@ -265,7 +265,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
 
     pub fn loc(&self, node: u32) -> Loc {
         Loc {
-            fi: self.run.input.fi,
+            ti: self.run.input.ti,
             node,
         }
     }
@@ -374,10 +374,10 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.run.scope_above(at)
     }
 
-    /// The piece of a declared rule index of the file tree `fi` is in, and
+    /// The piece of a declared rule index of the file tree `ti` is in, and
     /// where the file's own tree is, in a run that has them.
-    pub fn piece(&self, fi: u32, id: u32) -> Option<(u32, &'t crate::tree::Piece)> {
-        Some(self.run.input.indexed?.piece(fi, id))
+    pub fn piece(&self, ti: u32, id: u32) -> Option<(u32, &'t crate::tree::Piece)> {
+        Some(self.run.input.indexed?.piece(ti, id))
     }
 
     /// Reports a lookup of `key` in index `index` to the run's observer.

@@ -61,7 +61,7 @@ impl Graph {
             index
         });
         outgoing
-            .get(&(kind, at.fi, at.node))
+            .get(&(kind, at.ti, at.node))
             .map_or(&[], |t| t.as_slice())
     }
 
@@ -86,7 +86,7 @@ impl Graph {
             index
         });
         index
-            .get(&(kind, at.fi, at.node))
+            .get(&(kind, at.ti, at.node))
             .map_or(&[], |t| t.as_slice())
     }
 }

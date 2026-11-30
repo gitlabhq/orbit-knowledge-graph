@@ -299,8 +299,8 @@ impl fmt::Display for Shown<'_> {
                 f.write_str(",")?;
             }
             match v {
-                Val::Node(l) => write!(f, "N({}:{})", l.fi, l.node)?,
-                Val::Type(l) => write!(f, "T({}:{})", l.fi, l.node)?,
+                Val::Node(l) => write!(f, "N({}:{})", l.ti, l.node)?,
+                Val::Type(l) => write!(f, "T({}:{})", l.ti, l.node)?,
                 Val::Sym(s) => write!(f, "S({s})")?,
                 Val::Kind(k) => write!(f, "K({k})")?,
                 Val::Bool(b) => write!(f, "B({b})")?,

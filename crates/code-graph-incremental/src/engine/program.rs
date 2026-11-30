@@ -378,7 +378,7 @@ impl Scratch {
             self.vals[slot] = self.caps[slot]
                 .iter()
                 .copied()
-                .filter(|l| filter.admits(c.jump(l.fi, l.node).kind()))
+                .filter(|l| filter.admits(c.jump(l.ti, l.node).kind()))
                 .map(Val::Node)
                 .collect();
         }

@@ -54,11 +54,11 @@ impl State {
 
     /// Adds a file's trees with their own edges, which number them from 0.
     pub(crate) fn push(&mut self, trees: Vec<Tree>, edges: Vec<Edge>) {
-        let fi = u32::try_from(self.trees.len()).expect("file index exceeds u32");
+        let ti = u32::try_from(self.trees.len()).expect("tree index exceeds u32");
         self.trees.extend(trees);
         self.edges.extend(edges.into_iter().map(|e| Edge {
-            from_tree: e.from_tree + fi,
-            to_tree: e.to_tree + fi,
+            from_tree: e.from_tree + ti,
+            to_tree: e.to_tree + ti,
             ..e
         }));
     }
@@ -424,7 +424,7 @@ impl State {
         let now: FxHashSet<&str> = self.trees.iter().map(|tree| tree.label.as_str()).collect();
         let changed: FxHashSet<u32> = touched
             .iter()
-            .map(|&fi| self.trees[fi as usize].label.as_str())
+            .map(|&ti| self.trees[ti as usize].label.as_str())
             .chain(before.symmetric_difference(&now).copied())
             .map(|label| bucket(label, buckets))
             .collect();
@@ -438,12 +438,12 @@ impl State {
     /// The file indices of each non-empty bucket.
     fn blocks(&self, buckets: u32) -> Vec<(u32, Vec<u32>)> {
         let mut blocks: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
-        for (fi, tree) in self.trees.iter().enumerate() {
-            let fi = u32::try_from(fi).expect("file index exceeds u32");
+        for (ti, tree) in self.trees.iter().enumerate() {
+            let ti = u32::try_from(ti).expect("tree index exceeds u32");
             blocks
                 .entry(bucket(&tree.label, buckets))
                 .or_default()
-                .push(fi);
+                .push(ti);
         }
         blocks.into_iter().collect()
     }
@@ -464,8 +464,8 @@ impl State {
     }
 
     fn block(&self, files: &[u32]) -> Block {
-        let label = |fi: &u32| {
-            let tree = &self.trees[*fi as usize];
+        let label = |ti: &u32| {
+            let tree = &self.trees[*ti as usize];
             (tree.label.as_str(), tree.mount.map_or(0, |m| m.pos))
         };
         let mut files = files.to_vec();
@@ -482,10 +482,10 @@ impl State {
         let (mut own, mut linked) = (by_file(own), by_file(linked));
         let mut stored: Vec<StoredFile> = files
             .iter()
-            .map(|&fi| StoredFile {
-                tree: TreeSnapshot::from(&self.trees[fi as usize]),
-                edges: own.remove(&fi).unwrap_or_default(),
-                linked: linked.remove(&fi).unwrap_or_default(),
+            .map(|&ti| StoredFile {
+                tree: TreeSnapshot::from(&self.trees[ti as usize]),
+                edges: own.remove(&ti).unwrap_or_default(),
+                linked: linked.remove(&ti).unwrap_or_default(),
             })
             .collect();
         let mut paths: Vec<u32> = files
@@ -498,17 +498,17 @@ impl State {
         let local: FxHashMap<u32, u32> = paths
             .iter()
             .enumerate()
-            .map(|(i, &fi)| (fi, u32::try_from(i).expect("block index exceeds u32")))
+            .map(|(i, &ti)| (ti, u32::try_from(i).expect("block index exceeds u32")))
             .collect();
         for file in &mut stored {
-            renumber(file, |fi| local.get(&fi).copied())
+            renumber(file, |ti| local.get(&ti).copied())
                 .expect("a block's paths hold every file it refers to");
         }
         Block {
             paths: paths
                 .iter()
-                .map(|fi| {
-                    let (path, pos) = label(fi);
+                .map(|ti| {
+                    let (path, pos) = label(ti);
                     (path.to_string(), pos)
                 })
                 .collect(),
@@ -532,13 +532,13 @@ impl State {
             .map_err(io::Error::other)?;
         let mut position: FxHashMap<(&str, u32), u32> = FxHashMap::default();
         let mut pos = 0;
-        for (fi, label) in index.labels.iter().enumerate() {
-            pos = match fi > 0 && index.labels[fi - 1] == *label {
+        for (ti, label) in index.labels.iter().enumerate() {
+            pos = match ti > 0 && index.labels[ti - 1] == *label {
                 true => pos + 1,
                 false => 0,
             };
-            let fi = u32::try_from(fi).expect("file index exceeds u32");
-            position.insert((label.as_str(), pos), fi);
+            let ti = u32::try_from(ti).expect("tree index exceeds u32");
+            position.insert((label.as_str(), pos), ti);
         }
         let dir = blocks_dir(path);
         let blocks: Vec<Block> = index
@@ -575,13 +575,13 @@ impl State {
                     file.tree.label.as_str(),
                     file.tree.mount.map_or(0, |m| m.pos),
                 );
-                let fi = *position.get(&key).ok_or_else(|| {
+                let ti = *position.get(&key).ok_or_else(|| {
                     invalid(format!(
                         "snapshot block holds {}, which the index does not list",
                         file.tree.label
                     ))
                 })? as usize;
-                files[fi] = Some(file);
+                files[ti] = Some(file);
             }
         }
         let files: Vec<StoredFile> = files

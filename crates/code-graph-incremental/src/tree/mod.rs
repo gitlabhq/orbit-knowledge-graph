@@ -23,26 +23,26 @@ pub struct Tree {
     /// Where this tree hangs, when a host tree mounts it.
     pub mount: Option<Mount>,
     /// The trees mounted in this tree, as (mount point, position in the
-    /// file). A mount point is a leaf that holds the mounted tree's place
+    /// group). A mount point is a leaf that holds the mounted tree's place
     /// among its siblings.
     pub mounts: Vec<(u32, u32)>,
 }
 
-/// A mounted tree's place: the trees of one file sit together, the host
-/// file's own tree first, so positions count from it.
+/// A mounted tree's place: a group is a host tree and the trees
+/// mounted in it, side by side with the host first, so positions count from it.
 #[derive(Clone, Copy, Debug, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct Mount {
-    /// This tree's position in its file.
+    /// This tree's position in its group.
     pub pos: u32,
-    /// The host tree's position in the file.
+    /// The host tree's position in the group.
     pub host: u32,
     /// The name of the frontend that parsed it.
     pub frontend: u32,
 }
 
-/// One declared index's entries in one file's trees: the matching nodes by
-/// (anchor node, key text), each node a (position in the file, node) pair.
-/// The anchor is the scope node for a scope index and the whole file otherwise.
+/// One declared index's entries in one group's trees: the matching nodes by
+/// (anchor node, key text), each node a (position in the group, node) pair.
+/// The anchor is the scope node for a scope index and the whole group otherwise.
 pub type Piece = FxHashMap<((u32, u32), u32), Vec<(u32, u32)>>;
 
 /// This tree's piece of each declared index, built the first time a lookup
@@ -62,25 +62,25 @@ impl IndexCache {
     }
 }
 
-/// Puts a file's mounted trees in the order their roots appear in the
-/// file's tree order, `file[0]` the file's own tree.
-pub fn order_mounted(file: &mut Vec<Tree>) {
-    if file.len() < 3 {
+/// Puts a group's mounted trees in the order their roots appear in the
+/// group's tree order, `group[0]` the host tree.
+pub fn order_mounted(group: &mut Vec<Tree>) {
+    if group.len() < 3 {
         return;
     }
     let order: Vec<u32> = {
-        let parts = [&file[..]];
-        Cursor::new(Trees::Sets(&parts, 1), 0, file[0].root)
+        let parts = [&group[..]];
+        Cursor::new(Trees::Sets(&parts, 1), 0, group[0].root)
             .subtree()
-            .filter(|c| c.fi() != 0 && c.index() == c.tree().root)
-            .map(|c| c.fi())
+            .filter(|c| c.ti() != 0 && c.index() == c.tree().root)
+            .map(|c| c.ti())
             .collect()
     };
-    let mut to = vec![0u32; file.len()];
+    let mut to = vec![0u32; group.len()];
     for (new, &old) in order.iter().enumerate() {
         to[old as usize] = new as u32 + 1;
     }
-    for tree in file.iter_mut() {
+    for tree in group.iter_mut() {
         if let Some(m) = &mut tree.mount {
             m.pos = to[m.pos as usize];
             m.host = to[m.host as usize];
@@ -89,9 +89,9 @@ pub fn order_mounted(file: &mut Vec<Tree>) {
             .iter_mut()
             .for_each(|(_, p)| *p = to[*p as usize]);
     }
-    let mut old: Vec<Option<Tree>> = std::mem::take(file).into_iter().map(Some).collect();
-    file.push(old[0].take().expect("the file's own tree"));
-    file.extend(
+    let mut old: Vec<Option<Tree>> = std::mem::take(group).into_iter().map(Some).collect();
+    group.push(old[0].take().expect("the group's own tree"));
+    group.extend(
         order
             .iter()
             .map(|&o| old[o as usize].take().expect("a mounted tree")),

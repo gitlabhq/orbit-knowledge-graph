@@ -1,7 +1,7 @@
 use super::{Node, Tree};
 use crate::sentinel::Meter;
 
-/// The trees a walk reaches by file index: every tree set's trees, in the
+/// The trees a walk reaches by tree index: every tree set's trees, in the
 /// pipeline's order and numbered across the sets, and which sets it reads.
 pub enum Trees<'a> {
     One(&'a Tree),
@@ -16,40 +16,40 @@ impl Clone for Trees<'_> {
 }
 
 impl<'a> Trees<'a> {
-    pub fn get(self, fi: u32) -> &'a Tree {
+    pub fn get(self, ti: u32) -> &'a Tree {
         match self {
             Trees::One(tree) => tree,
             Trees::Sets(sets, _) => {
-                let mut at = fi as usize;
+                let mut at = ti as usize;
                 for set in sets {
                     match set.get(at) {
                         Some(tree) => return tree,
                         None => at -= set.len(),
                     }
                 }
-                panic!("file index {fi} names no tree")
+                panic!("tree index {ti} names no tree")
             }
         }
     }
 
-    /// The set tree `fi` belongs to.
-    pub fn set_of(self, fi: u32) -> usize {
+    /// The set tree `ti` belongs to.
+    pub fn set_of(self, ti: u32) -> usize {
         match self {
             Trees::One(_) => 0,
             Trees::Sets(sets, _) => {
-                let mut at = fi as usize;
+                let mut at = ti as usize;
                 for (set, trees) in sets.iter().enumerate() {
                     if at < trees.len() {
                         return set;
                     }
                     at -= trees.len();
                 }
-                panic!("file index {fi} names no tree")
+                panic!("tree index {ti} names no tree")
             }
         }
     }
 
-    /// The file indexes of set `set`'s trees, if the walk reads it.
+    /// The tree indexes of set `set`'s trees, if the walk reads it.
     pub fn range(self, set: usize) -> std::ops::Range<u32> {
         match self {
             Trees::One(_) => 0..u32::from(set == 0),
@@ -64,7 +64,7 @@ impl<'a> Trees<'a> {
 
 pub struct Cursor<'a> {
     trees: Trees<'a>,
-    fi: u32,
+    ti: u32,
     id: u32,
     /// The run's budget; iterating steps count against it and end once it is killed.
     meter: Option<&'a Meter<'a>>,
@@ -84,10 +84,10 @@ impl Clone for Cursor<'_> {
 }
 
 impl<'a> Cursor<'a> {
-    pub fn new(trees: Trees<'a>, fi: u32, id: u32) -> Self {
+    pub fn new(trees: Trees<'a>, ti: u32, id: u32) -> Self {
         Self {
             trees,
-            fi,
+            ti,
             id,
             meter: None,
         }
@@ -103,7 +103,7 @@ impl<'a> Cursor<'a> {
         self.meter.is_none_or(Meter::tick)
     }
     pub(crate) fn tree(self) -> &'a Tree {
-        self.trees.get(self.fi)
+        self.trees.get(self.ti)
     }
     pub fn node(self) -> &'a Node {
         self.tree().node(self.id)
@@ -111,8 +111,8 @@ impl<'a> Cursor<'a> {
     pub fn index(self) -> u32 {
         self.id
     }
-    pub fn fi(self) -> u32 {
-        self.fi
+    pub fn ti(self) -> u32 {
+        self.ti
     }
     pub fn tag(self, key: u32) -> Option<u32> {
         self.tree().get_tag(self.id, key)
@@ -163,10 +163,10 @@ impl<'a> Cursor<'a> {
         let tree = self.tree();
         match tree.mounts.iter().find(|&&(at, _)| at == id) {
             Some(&(_, pos)) if self.crosses() => {
-                let fi = self.fi - tree.mount.map_or(0, |m| m.pos) + pos;
+                let ti = self.ti - tree.mount.map_or(0, |m| m.pos) + pos;
                 Self {
-                    fi,
-                    id: self.trees.get(fi).root,
+                    ti,
+                    id: self.trees.get(ti).root,
                     ..self
                 }
             }
@@ -180,25 +180,25 @@ impl<'a> Cursor<'a> {
         let m = tree
             .mount
             .filter(|_| self.id == tree.root && self.crosses())?;
-        let fi = self.fi - m.pos + m.host;
-        let host = self.trees.get(fi);
+        let ti = self.ti - m.pos + m.host;
+        let host = self.trees.get(ti);
         let &(at, _) = host.mounts.iter().find(|&&(_, pos)| pos == m.pos)?;
-        Some(Self { fi, id: at, ..self })
+        Some(Self { ti, id: at, ..self })
     }
 
-    /// The root of the file the node is in: its own tree's, through mounts.
-    pub fn file_root(self) -> Self {
+    /// The root of the group the node is in: its host tree's, through mounts.
+    pub fn host_root(self) -> Self {
         let tree = self.tree();
-        let fi = self.fi - tree.mount.filter(|_| self.crosses()).map_or(0, |m| m.pos);
+        let ti = self.ti - tree.mount.filter(|_| self.crosses()).map_or(0, |m| m.pos);
         Self {
-            fi,
-            id: self.trees.get(fi).root,
+            ti,
+            id: self.trees.get(ti).root,
             ..self
         }
     }
 
     pub fn loc(self) -> (u32, u32) {
-        (self.fi, self.id)
+        (self.ti, self.id)
     }
 
     pub fn descendants(self) -> impl Iterator<Item = Self> + 'a {
@@ -217,8 +217,8 @@ impl<'a> Cursor<'a> {
             last: None,
         }
     }
-    pub fn jump(self, fi: u32, id: u32) -> Self {
-        Self { fi, id, ..self }
+    pub fn jump(self, ti: u32, id: u32) -> Self {
+        Self { ti, id, ..self }
     }
 
     pub fn descendants_pruned(

@@ -226,17 +226,17 @@ impl Engine {
         self.frontend_for(path).unwrap_or(&self.frontends[0]).rules
     }
 
-    /// The rules tree `fi` of `trees` runs: those of the frontend that parsed
+    /// The rules tree `ti` of `trees` runs: those of the frontend that parsed
     /// a mounted tree, its file's, or the family's for a tree of a whole set.
-    pub fn rules_of(&self, trees: crate::tree::Trees<'_>, fi: u32) -> usize {
-        let tree = trees.get(fi);
+    pub fn rules_of(&self, trees: crate::tree::Trees<'_>, ti: u32) -> usize {
+        let tree = trees.get(ti);
         if let Some(m) = tree.mount {
             return self
                 .frontend_named(self.lang.syms.resolve(m.frontend))
                 .unwrap_or(&self.frontends[0])
                 .rules;
         }
-        match trees.set_of(fi) == self.lang.input_set() {
+        match trees.set_of(ti) == self.lang.input_set() {
             true => self.rules_index(&tree.label),
             false => self.family_rules,
         }

@@ -53,13 +53,13 @@ impl Edge {
     }
     pub fn from_loc(&self) -> crate::engine::Loc {
         crate::engine::Loc {
-            fi: self.from_tree,
+            ti: self.from_tree,
             node: self.from_node,
         }
     }
     pub fn to_loc(&self) -> crate::engine::Loc {
         crate::engine::Loc {
-            fi: self.to_tree,
+            ti: self.to_tree,
             node: self.to_node,
         }
     }

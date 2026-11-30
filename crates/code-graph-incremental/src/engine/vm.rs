@@ -42,7 +42,7 @@ pub(super) fn call(run: &mut Run<'_>, id: FnId, args: &[Vals]) -> Vals {
 pub(super) fn fire<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, node: Loc) {
     run.on(Event::FiringStart {
         site: run.site(),
-        label: &run.input.trees.get(node.fi).label,
+        label: &run.input.trees.get(node.ti).label,
         node: node.node,
     });
     let args: Args = SmallVec::from_elem(SmallVec::from_elem(Val::Node(node), 1), 1);
