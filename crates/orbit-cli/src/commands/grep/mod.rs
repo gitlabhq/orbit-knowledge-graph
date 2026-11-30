@@ -273,38 +273,7 @@ fn local(
                 && !options.invert
                 && !hits.iter().any(|hit| !hit.context)
             {
-                let mut level = scope.clone();
-                while let Some(parents) = parents(&level) {
-                    let wider = scan::scan(&root, &parents, &matcher, &options)?;
-                    let mut files: Vec<(&str, usize)> = Vec::new();
-                    for hit in wider.iter().filter(|hit| !hit.context) {
-                        match files.last_mut() {
-                            Some((file, count)) if *file == hit.file => *count += 1,
-                            _ => files.push((hit.file.as_str(), 1)),
-                        }
-                    }
-                    if !files.is_empty() {
-                        let shown = match parents.is_empty() {
-                            true => "the repository".to_string(),
-                            false => parents.join(", "),
-                        };
-                        let lines: usize = files.iter().map(|(_, count)| count).sum();
-                        files.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-                        let named: Vec<&str> = files
-                            .iter()
-                            .take(ELSEWHERE_FILES)
-                            .map(|(file, _)| *file)
-                            .collect();
-                        notes.push(format!(
-                            "{NOTE}0 matching lines in {}; {lines} in {} files of {shown}, most in {}",
-                            scope.join(", "),
-                            files.len(),
-                            named.join(", ")
-                        ));
-                        break;
-                    }
-                    level = parents;
-                }
+                notes.extend(matches_above(&root, &scope, &matcher, &options)?);
             }
             let words: Vec<term::Term> = terms
                 .iter()
@@ -506,6 +475,46 @@ fn parents(scope: &[String]) -> Option<Vec<String>> {
         .collect();
     Some(kept)
 }
+fn matches_above(
+    root: &Path,
+    scope: &[String],
+    matcher: &grep_regex::RegexMatcher,
+    options: &Options,
+) -> Result<Option<String>> {
+    let mut level = scope.to_vec();
+    while let Some(parents) = parents(&level) {
+        let wider = scan::scan(root, &parents, matcher, options)?;
+        let mut files: Vec<(&str, usize)> = Vec::new();
+        for hit in wider.iter().filter(|hit| !hit.context) {
+            match files.last_mut() {
+                Some((file, count)) if *file == hit.file => *count += 1,
+                _ => files.push((hit.file.as_str(), 1)),
+            }
+        }
+        if !files.is_empty() {
+            let shown = match parents.is_empty() {
+                true => "the repository".to_string(),
+                false => parents.join(", "),
+            };
+            let lines: usize = files.iter().map(|(_, count)| count).sum();
+            files.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+            let named: Vec<&str> = files
+                .iter()
+                .take(ELSEWHERE_FILES)
+                .map(|(file, _)| *file)
+                .collect();
+            return Ok(Some(format!(
+                "{NOTE}0 matching lines in {}; {lines} in {} files of {shown}, most in {}",
+                scope.join(", "),
+                files.len(),
+                named.join(", ")
+            )));
+        }
+        level = parents;
+    }
+    Ok(None)
+}
+
 const PATH_CANDIDATES: usize = 3;
 
 fn resolve_missing(root: &Path, scope: Vec<String>, notes: &mut Vec<String>) -> Vec<String> {
