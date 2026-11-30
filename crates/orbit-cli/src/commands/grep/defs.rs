@@ -194,6 +194,7 @@ WHERE {project} = ?1 AND {commit} = ?2 AND {fqn} NOT LIKE '%@%' AND {file} IN ({
                         !named,
                         c.def.end <= c.def.start,
                         c.def.end - c.def.start,
+                        OWNER_KINDS.contains(&c.kind.as_str()),
                         c.def.id,
                     )
                 })
@@ -238,7 +239,6 @@ fn imports_by_line(client: &DuckDbClient, git: &GitInfo, files: &[&str]) -> Resu
             &format!(
                 "SELECT i.file_path AS file_path, CAST(i.start_line AS BIGINT) AS line,
        COALESCE(NULLIF(i.identifier_alias, ''), NULLIF(i.identifier_name, ''), i.import_path, '') AS name,
-       COALESCE(i.import_path, '') AS path,
        COALESCE(any_value(d.file_path), '') AS target_file,
        CAST(COALESCE(any_value(d.start_line), 0) AS BIGINT) AS target_line
 FROM gl_imported_symbol i
@@ -251,22 +251,18 @@ ORDER BY 1, 2, min(i.start_byte)"
             ),
             &[git.project_id.into(), git.commit_sha.clone().into()],
         )?;
-        let (paths, lines, names, imported, targets, target_lines) = (
+        let (paths, lines, names, targets, target_lines) = (
             string_column(&batches, "file_path"),
             i64_column(&batches, "line"),
             string_column(&batches, "name"),
-            string_column(&batches, "path"),
             string_column(&batches, "target_file"),
             i64_column(&batches, "target_line"),
         );
         for i in 0..paths.len() {
-            let mut label = match names[i] == imported[i] {
-                true => names[i].clone(),
-                false => format!("{} ({})", names[i], imported[i]),
-            };
-            if !targets[i].is_empty() {
-                label.push_str(&format!(" → {}:{}", targets[i], target_lines[i]));
+            if targets[i].is_empty() {
+                continue;
             }
+            let label = format!("{}:{}", targets[i], target_lines[i]);
             let entry = by_line
                 .entry((paths[i].clone(), lines[i] as usize))
                 .or_default();

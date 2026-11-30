@@ -1513,7 +1513,7 @@ fn grep_lists_matching_lines_with_their_definitions() {
         (
             "grep",
             "App|read_file|READ_FILE",
-            "src/utils.py:3:def read_file(path):  » read_file\n",
+            "src/utils.py:3:def read_file(path):\n",
         ),
         (
             "grep",
@@ -1599,34 +1599,48 @@ fn grep_names_the_owner_and_marks_test_code() {
     let repo = repo_dir.path();
     init_repo_at(
         repo,
-        &[(
-            "src/lib.rs",
-            concat!(
-                "pub fn serve() {\n",
-                "    ping();\n",
-                "}\n",
-                "\n",
-                "#[cfg(feature = \"testkit\")]\n",
-                "pub fn fake() {\n",
-                "    ping();\n",
-                "}\n",
-                "\n",
-                "#[cfg(test)]\n",
-                "mod tests {\n",
-                "    fn helper() {\n",
-                "        ping();\n",
-                "    }\n",
-                "}\n",
-                "\n",
-                "pub struct Server;\n",
-                "\n",
-                "impl Server {\n",
-                "    pub fn start(&self) {\n",
-                "        ping();\n",
-                "    }\n",
-                "}\n",
+        &[
+            (
+                "server.go",
+                concat!(
+                    "package main\n",
+                    "\n",
+                    "type Server struct{}\n",
+                    "\n",
+                    "func (s *Server) Start() {\n",
+                    "\tping()\n",
+                    "}\n",
+                ),
             ),
-        )],
+            (
+                "src/lib.rs",
+                concat!(
+                    "pub fn serve() {\n",
+                    "    ping();\n",
+                    "}\n",
+                    "\n",
+                    "#[cfg(feature = \"testkit\")]\n",
+                    "pub fn fake() {\n",
+                    "    ping();\n",
+                    "}\n",
+                    "\n",
+                    "#[cfg(test)]\n",
+                    "mod tests {\n",
+                    "    fn helper() {\n",
+                    "        ping();\n",
+                    "    }\n",
+                    "}\n",
+                    "\n",
+                    "pub struct Server;\n",
+                    "\n",
+                    "impl Server {\n",
+                    "    pub fn start(&self) {\n",
+                    "        ping();\n",
+                    "    }\n",
+                    "}\n",
+                ),
+            ),
+        ],
     );
     let repo_arg = repo.to_str().unwrap();
     let (out, err, ok) = run_cmd(&["grep", "ping", "--repo", repo_arg], data.path());
@@ -1636,6 +1650,7 @@ fn grep_names_the_owner_and_marks_test_code() {
         "src/lib.rs:7:    ping();  » fake [test]\n",
         "src/lib.rs:13:        ping();  » helper [test]\n",
         "src/lib.rs:21:        ping();  » Server::start\n",
+        "server.go:6:\tping()  » Server::Start\n",
     ] {
         assert!(out.contains(expected), "{expected:?} missing from\n{out}");
     }

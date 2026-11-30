@@ -10,7 +10,7 @@ description: >-
   Each match is one `path:line:text` line, as `rg -n` prints when piped, so head,
   grep -v, cut, and wc -l work on it. The end of the line adds what rg cannot see.
   `  » Owner::name` is the definition that holds the match, and `[test]` marks test code.
-  `  » imports ...` names where an import resolves.
+  `  » → path:line` names where an import resolves.
   Lines print in full; -m caps matches per file and -M caps line width.
   Output stops after 200 matching lines and names the directories of the rest.
   A missing path searches tracked paths with the same last segment.

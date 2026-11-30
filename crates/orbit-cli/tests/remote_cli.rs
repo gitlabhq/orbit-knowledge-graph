@@ -1377,7 +1377,7 @@ fn grep_refreshes_an_edited_file_inline_or_detached() {
     assert!(orbit(edited.path(), &["grep", "later"], "0").contains("edited since index"));
     let landed = (0..60).any(|_| {
         std::thread::sleep(Duration::from_millis(500));
-        orbit(edited.path(), &["grep", "later"], "0").contains("  » later")
+        orbit(edited.path(), &["grep", "return 2"], "0").contains("  » later")
     });
     assert!(landed, "a detached refresh lands the edit");
     orbit(fresh.path(), &["workspace", "index", "."], "2000");

@@ -16,11 +16,12 @@ const CAPPED_DIRECTORIES: usize = 3;
 
 fn annotation(hit: &Hit) -> String {
     let label = match (&hit.def, hit.imports.is_empty()) {
-        (Some(def), _) => Some(match &def.owner {
-            Some(owner) => format!("{owner}::{}", def.name),
-            None => def.name.clone(),
-        }),
-        (None, false) => Some(format!("imports {}", hit.imports.join(", "))),
+        (Some(def), _) => match &def.owner {
+            Some(owner) => Some(format!("{owner}::{}", def.name)),
+            None if def.start == hit.line && hit.text.contains(&def.name) => None,
+            None => Some(def.name.clone()),
+        },
+        (None, false) => Some(format!("→ {}", hit.imports.join(", "))),
         (None, true) => None,
     };
     let mark = if hit.in_tests { TEST_MARK } else { "" };
@@ -234,7 +235,7 @@ mod tests {
     #[test]
     fn each_match_is_one_rg_line_with_its_definition_after_it() {
         let mut import = hit("src/a.rs", 1, "use go::{", None);
-        import.imports = vec!["go (go::go) → src/go.rs:4".into()];
+        import.imports = vec!["src/go.rs:4".into()];
         let mut method = hit("src/a.rs", 12, "go();", Some(("walk", 11, 14)));
         if let Some(def) = method.def.as_mut() {
             def.owner = Some("Walker".into());
@@ -250,7 +251,7 @@ mod tests {
         assert_eq!(notes(&hits, &terms, &lines()), ["no matches for nope"]);
         assert_eq!(
             show(&hits, &terms, &lines()),
-            "src/a.rs:1:use go::{  » imports go (go::go) → src/go.rs:4
+            "src/a.rs:1:use go::{  » → src/go.rs:4
 src/a.rs:3:go();  » run
 src/a.rs:12:go();  » Walker::walk
 src/a.rs:20:go();
@@ -262,6 +263,22 @@ data.json:1:\"go\": 0,
             ..Options::default()
         };
         assert_eq!(show(&hits, &terms, &count), "src/a.rs:4\ndata.json:1\n");
+    }
+
+    #[test]
+    fn a_definition_line_names_only_what_it_does_not_show() {
+        let mut method = hit("src/a.rs", 4, "fn walk() {", Some(("walk", 4, 6)));
+        if let Some(def) = method.def.as_mut() {
+            def.owner = Some("Walker".into());
+        }
+        let hits = [
+            hit("src/a.rs", 1, "fn run() {", Some(("run", 1, 3))),
+            method,
+        ];
+        assert_eq!(
+            show(&hits, &[Term::parse("fn")], &lines()),
+            "src/a.rs:1:fn run() {\nsrc/a.rs:4:fn walk() {  » Walker::walk\n"
+        );
     }
 
     #[test]
