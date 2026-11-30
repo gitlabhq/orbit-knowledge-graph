@@ -2,12 +2,11 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "setup.schema.json",
   "title": "Orbit setup texts",
-  "description": "Every string `orbit setup` writes into an assistant's files: the managed instruction block, the two hook nudges, and the values filling {{name}} placeholders in assistant templates. Read by crates/orbit-cli/src/commands/setup/spec.rs.",
+  "description": "Every string `orbit setup` writes into an assistant's files: the managed instruction block, the GitLab hook nudge, and the values filling {{name}} placeholders in assistant templates. Read by crates/orbit-cli/src/commands/setup/spec.rs.",
   "type": "object",
   "required": [
     "instructions",
     "server_entities",
-    "nudge_search",
     "nudge_gitlab"
   ],
   "additionalProperties": false,
@@ -28,11 +27,6 @@
       "type": "string",
       "minLength": 1,
       "description": "Fills {{server_entities}} with the entities the GitLab server lists in GraphQL `orbit.schema.nodes`, as {{entities}}: one line per provider with its entities, after the instructions. Left empty when the server cannot be asked or Orbit cannot reach GitLab."
-    },
-    "nudge_search": {
-      "type": "string",
-      "minLength": 1,
-      "description": "Context the hook guard returns for a search tool call."
     },
     "template_vars": {
       "type": "object",

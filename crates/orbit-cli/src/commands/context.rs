@@ -48,6 +48,10 @@ pub(crate) async fn run(args: crate::ContextArgs) -> Result<()> {
     let nodes: Vec<&str> = ontology.node_names().collect();
     let (mut local, mut remote) = (Vec::new(), Vec::new());
     let dir = args.repo.clone().unwrap_or_else(|| ".".into());
+    if let Some(out) = read_outside(&dir, &args.target)? {
+        print!("{out}");
+        return Ok(());
+    }
     let mut client = None;
     let mut origin = None;
     let mut repo: Option<String> = None;
@@ -536,7 +540,7 @@ fn run_local(
     files.dedup();
     let refreshed = match no_index {
         true => None,
-        false => refresh(&git.repo_path, db.clone(), &files).ok(),
+        false => refresh(&git, db.clone(), &files).ok(),
     };
     let edited = match refreshed {
         Some(Freshness::Fresh) => Default::default(),
@@ -565,15 +569,14 @@ fn render_local(
     for dir in &targets.dirs {
         render_dir(&mut out, &client, &git, dir)?;
     }
-    for (path, start, requested) in &targets.ranges {
-        let (start, snapped) = snap_to_definitions(&client, &git, path, *start, *requested)?;
+    for &(ref path, start, requested) in &targets.ranges {
         let whole = targets.whole.contains(path);
         let end = match whole {
-            true => snapped.min(start + WHOLE_FILE_LINES - 1),
-            false => snapped,
+            true => requested.min(start + WHOLE_FILE_LINES - 1),
+            false => requested,
         };
         render_range(&mut out, &git, path, start, end)?;
-        if whole && end < *requested {
+        if whole && end < requested {
             let launcher = crate::commands::setup::spec::launcher();
             writeln!(
                 out,
@@ -656,6 +659,56 @@ struct Targets {
     ranges: Vec<(String, usize, usize)>,
     dirs: Vec<String>,
     missing: Vec<anyhow::Error>,
+}
+
+fn read_outside(dir: &std::path::Path, targets: &[String]) -> Result<Option<String>> {
+    let mut files = Vec::new();
+    for target in targets {
+        let (path, range) = match split_line_range(target) {
+            Some((path, start, end)) => (path, Some((start, end))),
+            None => (target.as_str(), None),
+        };
+        match dunce::canonicalize(path) {
+            Ok(full) if full.is_file() => files.push((path, full, range)),
+            _ => return Ok(None),
+        }
+    }
+
+    let root = workspace::git_toplevel(dir)
+        .ok()
+        .and_then(|root| dunce::canonicalize(root).ok());
+    let inside = |full: &std::path::Path| root.as_ref().is_some_and(|root| full.starts_with(root));
+    if files.is_empty() || files.iter().all(|(_, full, _)| inside(full)) {
+        return Ok(None);
+    }
+
+    let launcher = crate::commands::setup::spec::launcher();
+    let mut out = String::new();
+    for (path, full, range) in files {
+        let content =
+            std::fs::read_to_string(&full).with_context(|| format!("failed to read {path}"))?;
+        let lines: Vec<&str> = content.lines().collect();
+        let (start, end) = range.unwrap_or((1, lines.len().min(WHOLE_FILE_LINES)));
+        let end = end.min(lines.len());
+
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        writeln!(out, "{path}:{start}-{end}")?;
+        write_lines(&mut out, &lines, start, end)?;
+
+        if range.is_none() && lines.len() > end {
+            writeln!(
+                out,
+                "» {path} has {} lines; `{launcher} context {path}:{}-{}` reads the rest",
+                lines.len(),
+                end + 1,
+                lines.len()
+            )?;
+        }
+    }
+
+    Ok(Some(out))
 }
 
 pub(crate) fn split_line_range(target: &str) -> Option<(&str, usize, usize)> {
@@ -929,39 +982,6 @@ fn range_params(
         (start as i64).into(),
         (end as i64).into(),
     ]
-}
-
-fn snap_to_definitions(
-    client: &duckdb_client::DuckDbClient,
-    git: &workspace::GitInfo,
-    path: &str,
-    start: usize,
-    end: usize,
-) -> Result<(usize, usize)> {
-    let batches = client.query_arrow_json(
-        "SELECT start_line, end_line FROM gl_definition
-         WHERE project_id = ?1 AND commit_sha = ?2 AND file_path = ?3
-         AND start_line <= ?5 AND end_line >= ?4",
-        &range_params(git, path, start, end),
-    )?;
-    let spans: Vec<(usize, usize)> = i64_column(&batches, "start_line")
-        .into_iter()
-        .zip(i64_column(&batches, "end_line"))
-        .map(|(from, to)| (from as usize, to as usize))
-        .collect();
-    let snapped_start = spans
-        .iter()
-        .filter(|&&(from, to)| from < start && start <= to && to < end)
-        .map(|&(from, _)| from)
-        .max()
-        .unwrap_or(start);
-    let snapped_end = spans
-        .iter()
-        .filter(|&&(from, to)| start < from && from <= end && end < to)
-        .map(|&(_, to)| to)
-        .min()
-        .unwrap_or(end);
-    Ok((snapped_start, snapped_end))
 }
 
 fn render_range(

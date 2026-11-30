@@ -1,19 +1,24 @@
 name: grep
-version: 2.11.0
+version: 3.0.0
 short: Search every line in local code, tests, config, and docs
 description: >-
   Search every line in local code, tests, config, and docs, like ripgrep.
-  Matching ignores case, `_`, and `-`; quote `a|b|c` for OR alternatives.
-  Output follows rg's heading layout: each file's path once, then `line:text` for each match.
-  A `line-» Kind name:start-end` line precedes the matches inside each definition.
-  More than 20 files get a `»` index by directory first.
-  Import lines get `line-» imports ...`, and other code gets `line-» outside indexed definitions`.
+  Matching is exact and case-sensitive, as with rg; `-i` ignores case and `-S` is smart case.
+  With no exact match, it retries ignoring case, `_`, and `-`, and says so on stderr.
+  With no path and piped input, it searches stdin, as rg does. Notes go to stderr.
+  Quote `a|b|c` for OR alternatives.
+  Each match is one `path:line:text` line, as `rg -n` prints when piped, so head,
+  grep -v, cut, and wc -l work on it. The end of the line adds what rg cannot see.
+  `  » Owner::name` is the definition that holds the match, and `[test]` marks test code.
+  `  » → path:line` names where an import resolves.
   Lines print in full; -m caps matches per file and -M caps line width.
+  Output stops after 200 matching lines and names the directories of the rest.
   A missing path searches tracked paths with the same last segment.
-  A scoped search with no matches widens one directory at a time and says so.
+  A scoped search with no matches looks one directory up at a time and names
+  the files that match there, without printing their lines.
   Files that define a term come first,
-  then code, tests, and config or docs. A definition the query names prints
-  first with its source. Pass paths as with rg; rg and grep flags such as
+  then code, tests, and config or docs. With a definition kind such as `def:`,
+  a definition the query names prints first with its source. Pass paths as with rg; rg and grep flags such as
   -A, -l, -w, and -g work.
   A kind and a colon start a search for the words after it, up to the next kind:
   `orbit grep "mr:rate limit def:throttle"` runs two searches. Kinds are graph
