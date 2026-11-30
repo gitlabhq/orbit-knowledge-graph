@@ -94,13 +94,8 @@ impl TaskQueue for NatsTaskQueue {
             let task = match serde_json::from_slice::<TaskMessage>(&message.payload) {
                 Ok(task) => task,
                 Err(error) => {
-                    message
-                        .ack_with(AckKind::Term)
-                        .await
-                        .map_err(|error| anyhow!(error))?;
-                    return Err(anyhow!(
-                        "the lane {lane} held a message that is no task: {error}"
-                    ));
+                    drop_undecodable_message(lane, &message, &error).await;
+                    continue;
                 }
             };
             deliveries.push(Delivery {
@@ -141,5 +136,24 @@ impl InFlight for NatsInFlight {
             .ack_with(AckKind::Nak(Some(delay)))
             .await
             .map_err(|error| anyhow!(error))
+    }
+}
+
+async fn drop_undecodable_message(lane: &LaneId, message: &Message, error: &serde_json::Error) {
+    let error_message = format!("the lane {lane} held a message that is no task: {error}");
+    orbit_log_fields::warn!(
+        safe(TASK) = lane.worker(),
+        safe(ERROR_TYPE) = "undecodable_task",
+        expanded(ERROR_MESSAGE) = error_message.as_str(),
+        "the task queue dropped a message that is no task"
+    );
+    if let Err(error) = message.ack_with(AckKind::Term).await {
+        let error_message = format!("{error}");
+        orbit_log_fields::warn!(
+            safe(TASK) = lane.worker(),
+            safe(ERROR_TYPE) = "term_failed",
+            expanded(ERROR_MESSAGE) = error_message.as_str(),
+            "the task queue could not end a message that is no task"
+        );
     }
 }
