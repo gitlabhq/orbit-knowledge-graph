@@ -99,7 +99,7 @@ pub(super) fn matcher(alternatives: &[Term], options: &Options) -> Result<RegexM
     let ignore_case = options.ignore_case || alternatives.iter().any(|term| term.folded);
     Ok(RegexMatcherBuilder::new()
         .case_insensitive(ignore_case)
-        .case_smart(!ignore_case)
+        .case_smart(options.smart_case && !ignore_case)
         .word(options.word)
         .line_terminator(Some(b'\n'))
         .build(&pattern)?)

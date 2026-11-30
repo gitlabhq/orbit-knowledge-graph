@@ -3,8 +3,9 @@ version: 3.0.0
 short: Search every line in local code, tests, config, and docs
 description: >-
   Search every line in local code, tests, config, and docs, like ripgrep.
-  Matching is exact with smart case, as with `rg -S`; `-i` ignores case.
-  With no exact match, it retries ignoring case, `_`, and `-`, and says so.
+  Matching is exact and case-sensitive, as with rg; `-i` ignores case and `-S` is smart case.
+  With no exact match, it retries ignoring case, `_`, and `-`, and says so on stderr.
+  With no path and piped input, it searches stdin, as rg does. Notes go to stderr.
   Quote `a|b|c` for OR alternatives.
   Each match is one `path:line:text` line, as `rg -n` prints when piped, so head,
   grep -v, cut, and wc -l work on it. The end of the line adds what rg cannot see.

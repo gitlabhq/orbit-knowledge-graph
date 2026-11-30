@@ -51,7 +51,7 @@ fn capped_note(rest: &[&Hit]) -> String {
         .collect();
     format!(
         "{NOTE}output capped at {MAX_LINES} matching lines; {} more in {} files, most in {}; \
-         narrow with a path, -g, -t, or def:, or list files with -l\n",
+         narrow with a path, -g, -t, or def:, or list files with -l",
         rest.len(),
         files.len(),
         most.join(", ")
@@ -77,15 +77,17 @@ pub(super) fn render(
     alternatives: &[Term],
     options: &Options,
     lookup: Option<&str>,
+    notes: &mut Vec<String>,
 ) -> Result<String> {
     let rows = ranked(hits, alternatives, options.output == Output::Lines);
     let mut out = String::new();
     let matched = |list: &[&Hit]| list.iter().filter(|h| !h.context).count();
     match options.output {
-        Output::Quiet => return Ok(out),
+        Output::Quiet | Output::FilesWithout | Output::FileList => return Ok(out),
         Output::Files => {
+            let end = if options.null { '\0' } else { '\n' };
             for (file, _) in &rows {
-                out.push_str(&format!("{file}\n"));
+                out.push_str(&format!("{file}{end}"));
             }
             return Ok(out);
         }
@@ -132,7 +134,7 @@ pub(super) fn render(
             }
         }
         if !missing.is_empty() {
-            out.push_str(&format!("{NOTE}no matches for {}\n", missing.join(", ")));
+            notes.push(format!("{NOTE}no matches for {}", missing.join(", ")));
         }
     }
     if let Some(body) = lookup {
@@ -140,6 +142,10 @@ pub(super) fn render(
         out.push('\n');
     }
     let context = options.before > 0 || options.after > 0;
+    let only = match options.only_matching {
+        true => Some(matcher(alternatives, options)?),
+        false => None,
+    };
     let lines: Vec<&Hit> = rows
         .iter()
         .flat_map(|(_, list)| list.iter().copied())
@@ -153,7 +159,7 @@ pub(super) fn render(
                 .copied()
                 .filter(|h| !h.context)
                 .collect();
-            out.push_str(&capped_note(&rest));
+            notes.push(capped_note(&rest));
             break;
         }
         let gap = previous.is_some_and(|last| last.file != hit.file || hit.line > last.line + 1);
@@ -165,12 +171,26 @@ pub(super) fn render(
             true => "[Omitted long line]",
             false => hit.text.as_str(),
         };
+        printed += usize::from(!hit.context);
+        if let Some(only) = &only {
+            if !hit.context {
+                only.find_iter(hit.text.as_bytes(), |found| {
+                    out.push_str(&format!(
+                        "{}:{}:{}\n",
+                        hit.file,
+                        hit.line,
+                        &hit.text[found.start()..found.end()]
+                    ));
+                    true
+                })?;
+            }
+            continue;
+        }
         let (sep, note) = match hit.context {
             true => ('-', String::new()),
             false => (':', annotation(hit)),
         };
         out.push_str(&format!("{}{sep}{}{sep}{text}{note}\n", hit.file, hit.line));
-        printed += usize::from(!hit.context);
     }
     Ok(out)
 }
@@ -257,7 +277,13 @@ mod tests {
     }
 
     fn show(hits: &[Hit], terms: &[Term], options: &Options) -> String {
-        render(hits, terms, options, None).unwrap()
+        render(hits, terms, options, None, &mut Vec::new()).unwrap()
+    }
+
+    fn notes(hits: &[Hit], terms: &[Term], options: &Options) -> Vec<String> {
+        let mut notes = Vec::new();
+        render(hits, terms, options, None, &mut notes).unwrap();
+        notes
     }
 
     fn lines() -> Options {
@@ -280,10 +306,10 @@ mod tests {
             hit("src/a.rs", 20, "go();", None),
         ];
         let terms = [Term::parse("go"), Term::parse("nope")];
+        assert_eq!(notes(&hits, &terms, &lines()), ["» no matches for nope"]);
         assert_eq!(
             show(&hits, &terms, &lines()),
-            "» no matches for nope
-src/a.rs:1:use go::{  » imports go (go::go) → src/go.rs:4
+            "src/a.rs:1:use go::{  » imports go (go::go) → src/go.rs:4
 src/a.rs:3:go();  » run
 src/a.rs:12:go();  » Walker::walk
 src/a.rs:20:go();
@@ -342,13 +368,13 @@ tests/a_test.rs:1:go();  » [test]
             .map(|n| hit(&format!("src/m{}/f{n:03}.rs", n % 2), 1, "go();", None))
             .collect();
         let out = show(&hits, &[Term::parse("go")], &lines());
-        assert_eq!(out.matches(":1:go();\n").count(), MAX_LINES);
-        assert!(
-            out.ends_with(
+        assert_eq!(out.lines().count(), MAX_LINES);
+        assert_eq!(
+            notes(&hits, &[Term::parse("go")], &lines()),
+            [
                 "» output capped at 200 matching lines; 10 more in 10 files, most in src/m0/ 5, \
-                 src/m1/ 5; narrow with a path, -g, -t, or def:, or list files with -l\n"
-            ),
-            "{out}"
+              src/m1/ 5; narrow with a path, -g, -t, or def:, or list files with -l"
+            ]
         );
     }
 }

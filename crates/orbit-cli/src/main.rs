@@ -128,7 +128,7 @@ struct GrepArgs {
 
     #[arg(
         value_name = "QUERY",
-        required_unless_present = "regexp",
+        required_unless_present_any = ["regexp", "files"],
         help = "One query. Quote 'a|b|c' for OR alternatives."
     )]
     query: Option<String>,
@@ -148,12 +148,25 @@ struct GrepArgs {
     )]
     fixed_strings: bool,
 
-    #[arg(
-        short = 'i',
-        long,
-        help = "Ignore case; without it, a query with an uppercase letter matches case"
-    )]
+    #[arg(short = 'i', long, help = "Ignore case, as with `rg -i`")]
     ignore_case: bool,
+
+    #[arg(
+        short = 'S',
+        long,
+        help = "Ignore case unless the pattern has an uppercase letter, as with `rg -S`"
+    )]
+    smart_case: bool,
+
+    #[arg(short = 'o', long, help = "Print only the matched parts of each line")]
+    only_matching: bool,
+
+    #[arg(
+        short = 'n',
+        long,
+        help = "Number lines read from stdin; file matches always print their line"
+    )]
+    line_number: bool,
 
     #[arg(short = 'w', long, help = "Only match whole words")]
     word_regexp: bool,
@@ -195,6 +208,26 @@ struct GrepArgs {
 
     #[arg(short = 'l', long, help = "Print only the paths of files with matches")]
     files_with_matches: bool,
+
+    #[arg(
+        short = 'L',
+        long,
+        help = "Print only the paths of files without a match"
+    )]
+    files_without_match: bool,
+
+    #[arg(
+        long,
+        help = "List the files a search would read, as with `rg --files`"
+    )]
+    files: bool,
+
+    #[arg(
+        short = '0',
+        long,
+        help = "End each path from -l, -L, or --files with NUL"
+    )]
+    null: bool,
 
     #[arg(
         short = 'c',
@@ -304,6 +337,13 @@ async fn run_grep(args: GrepArgs) -> Result<()> {
         }
     };
     paths.extend(args.paths);
+    let query = match args.files {
+        true => {
+            paths.splice(0..0, query);
+            None
+        }
+        false => query,
+    };
     let globs = args
         .glob
         .into_iter()
@@ -319,6 +359,10 @@ async fn run_grep(args: GrepArgs) -> Result<()> {
     let options = Options {
         fixed: args.fixed_strings,
         ignore_case: args.ignore_case,
+        smart_case: args.smart_case,
+        only_matching: args.only_matching,
+        line_number: args.line_number,
+        null: args.null,
         word: args.word_regexp,
         invert: args.invert_match,
         before: args.before_context.unwrap_or(around),
@@ -328,10 +372,18 @@ async fn run_grep(args: GrepArgs) -> Result<()> {
         types: args.file_type,
         types_not: args.type_not,
         max_columns: args.max_columns,
-        output: match (args.quiet, args.files_with_matches, args.count) {
-            (true, _, _) => Output::Quiet,
-            (_, true, _) => Output::Files,
-            (_, _, true) => Output::Count,
+        output: match (
+            args.quiet,
+            args.files,
+            args.files_with_matches,
+            args.files_without_match,
+            args.count,
+        ) {
+            (true, ..) => Output::Quiet,
+            (_, true, ..) => Output::FileList,
+            (_, _, true, ..) => Output::Files,
+            (_, _, _, true, _) => Output::FilesWithout,
+            (.., true) => Output::Count,
             _ => Output::Lines,
         },
         no_index: args.no_index,
@@ -339,7 +391,7 @@ async fn run_grep(args: GrepArgs) -> Result<()> {
     commands::grep::run(query, args.repo, args.db, paths, options).await
 }
 
-const GREP_NOOP_SHORTS: &str = "nrRIEPHhsS";
+const GREP_NOOP_SHORTS: &str = "rRIEPHhs";
 const GREP_NOOP_LONGS: &[&str] = &[
     "binary-files",
     "color",
@@ -347,13 +399,11 @@ const GREP_NOOP_LONGS: &[&str] = &[
     "dereference-recursive",
     "extended-regexp",
     "heading",
-    "line-number",
     "no-filename",
     "no-heading",
     "no-messages",
     "perl-regexp",
     "recursive",
-    "smart-case",
     "with-filename",
 ];
 

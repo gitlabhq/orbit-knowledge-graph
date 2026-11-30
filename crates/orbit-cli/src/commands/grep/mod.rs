@@ -25,6 +25,8 @@ pub(crate) enum Output {
     #[default]
     Lines,
     Files,
+    FilesWithout,
+    FileList,
     Count,
     Quiet,
     FileRows,
@@ -35,6 +37,10 @@ pub(crate) enum Output {
 pub(crate) struct Options {
     pub(crate) fixed: bool,
     pub(crate) ignore_case: bool,
+    pub(crate) smart_case: bool,
+    pub(crate) only_matching: bool,
+    pub(crate) line_number: bool,
+    pub(crate) null: bool,
     pub(crate) word: bool,
     pub(crate) invert: bool,
     pub(crate) before: usize,
@@ -66,10 +72,16 @@ pub(crate) async fn run(
     mut paths: Vec<String>,
     mut options: Options,
 ) -> Result<()> {
+    if options.output == Output::FileList {
+        return list_files(repo.as_deref(), &paths, &options);
+    }
     let query = match options.fixed {
         true => query,
         false => query.map(|query| or_word(&query)),
     };
+    if let (Some(query), true) = (&query, paths.is_empty() && stdin_is_piped()) {
+        return search_stdin(query, &options);
+    }
     let sections = qualifier::apply(query, &mut options, &mut paths);
     let budget = crate::remote::grep::Budget::default();
     let mut found = false;
@@ -257,6 +269,20 @@ fn local(
             let scope = crate::workspace::repo_relative_paths(&root, &paths);
             let scope = resolve_missing(&root, scope, &mut notes);
             let mut hits = scan::scan(&root, &scope, &matcher, &options)?;
+            if options.output == Output::FilesWithout {
+                let matched: std::collections::BTreeSet<&str> = hits
+                    .iter()
+                    .filter(|hit| !hit.context)
+                    .map(|hit| hit.file.as_str())
+                    .collect();
+                let mut missing: Vec<String> = scan::files(&root, &scope, &options)?
+                    .into_iter()
+                    .filter(|file| !matched.contains(file.as_str()))
+                    .collect();
+                missing.sort();
+                print_paths(&missing, &options)?;
+                return Ok(!missing.is_empty());
+            }
             if !options.fixed && !options.invert && !hits.iter().any(|hit| !hit.context) {
                 let folded: Vec<term::Term> = terms.iter().map(term::Term::fold).collect();
                 let folded_matcher = term::matcher(&folded, &options)?;
@@ -382,25 +408,110 @@ fn local(
         true => None,
         false => render::lookup(&backend.git().repo_path, &hits, &alternatives, &options),
     };
-    let rendered = render::render(&hits, &alternatives, &options, lookup.as_deref())?;
-    match options.output {
-        Output::Lines => {
-            for note in &notes {
-                writeln!(out, "{note}")?;
-            }
-        }
-        _ => {
-            for note in &notes {
-                eprintln!("orbit: {}", note.trim_start_matches(NOTE));
-            }
-        }
-    }
+    let rendered = render::render(
+        &hits,
+        &alternatives,
+        &options,
+        lookup.as_deref(),
+        &mut notes,
+    )?;
     write!(out, "{rendered}")?;
+    for note in &notes {
+        eprintln!("orbit: {}", note.trim_start_matches(NOTE));
+    }
     out.flush()?;
     Ok(hits.iter().any(|hit| !hit.context))
 }
 
 const NOTE: &str = "» ";
+
+fn stdin_is_piped() -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        use std::os::unix::fs::FileTypeExt;
+        std::io::stdin()
+            .as_fd()
+            .try_clone_to_owned()
+            .map(std::fs::File::from)
+            .and_then(|file| file.metadata())
+            .is_ok_and(|meta| meta.file_type().is_fifo() || meta.is_file())
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+fn search_stdin(query: &str, options: &Options) -> Result<()> {
+    use grep_matcher::Matcher;
+    use std::io::Read;
+
+    let alternatives = query_alternatives(query)
+        .map_err(|_| anyhow::anyhow!("no usable search terms in query: {query:?}"))?;
+    let terms: Vec<term::Term> = alternatives
+        .iter()
+        .map(|raw| match options.fixed {
+            true => term::Term::parse(raw).literal(),
+            false => term::Term::parse(raw),
+        })
+        .collect();
+    let matcher = term::matcher(&terms, options)?;
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input)?;
+    let mut out = std::io::stdout().lock();
+    let mut matched = 0u64;
+    for (index, line) in input.lines().enumerate() {
+        if matcher.is_match(line.as_bytes())? == options.invert {
+            continue;
+        }
+        if options.max_count.is_some_and(|max| matched >= max) {
+            break;
+        }
+        matched += 1;
+        if options.output != Output::Lines {
+            continue;
+        }
+        let prefix = match options.line_number {
+            true => format!("{}:", index + 1),
+            false => String::new(),
+        };
+        match options.only_matching && !options.invert {
+            true => matcher.find_iter(line.as_bytes(), |found| {
+                writeln!(out, "{prefix}{}", &line[found.start()..found.end()]).is_ok()
+            })?,
+            false => writeln!(out, "{prefix}{line}")?,
+        }
+    }
+    if options.output == Output::Count {
+        writeln!(out, "{matched}")?;
+    }
+    match matched {
+        0 => Err(NoMatches.into()),
+        _ => Ok(()),
+    }
+}
+
+fn list_files(repo: Option<&Path>, paths: &[String], options: &Options) -> Result<()> {
+    let root = crate::workspace::git_toplevel(repo.unwrap_or(Path::new(".")))?;
+    let scope = crate::workspace::repo_relative_paths(&root, paths);
+    let mut files = scan::files(&root, &scope, options)?;
+    files.sort();
+    print_paths(&files, options)?;
+    match files.is_empty() {
+        true => Err(NoMatches.into()),
+        false => Ok(()),
+    }
+}
+
+fn print_paths(files: &[String], options: &Options) -> Result<()> {
+    let end = if options.null { '\0' } else { '\n' };
+    let mut out = std::io::stdout().lock();
+    for file in files {
+        write!(out, "{file}{end}")?;
+    }
+    Ok(out.flush()?)
+}
 
 const FALLBACK_LINES: usize = 4;
 const FALLBACK_FILES: usize = 5;

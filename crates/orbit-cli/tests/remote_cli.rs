@@ -1215,7 +1215,9 @@ fn grep_without_a_line_holding_every_word_shows_the_best_few_files() {
         "{}",
         String::from_utf8_lossy(&indexed.stderr)
     );
-    let stdout = String::from_utf8_lossy(&orbit(&["grep", "alpha beta"]).stdout).into_owned();
+    let output = orbit(&["grep", "alpha beta"]);
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     let files: std::collections::BTreeSet<&str> = stdout
         .lines()
         .filter_map(|line| line.split_once(':'))
@@ -1224,10 +1226,10 @@ fn grep_without_a_line_holding_every_word_shows_the_best_few_files() {
         .collect();
     assert_eq!(files.len(), 5, "{stdout}");
     assert!(
-        stdout.contains("0 lines contain \"alpha beta\"; showing the files with 2 of its 2 words"),
-        "{stdout}"
+        stderr.contains("0 lines contain \"alpha beta\"; showing the files with 2 of its 2 words"),
+        "{stderr}"
     );
-    assert!(stdout.contains("; 2 more files have them too"), "{stdout}");
+    assert!(stderr.contains("; 2 more files have them too"), "{stderr}");
 }
 
 #[test]
@@ -1358,7 +1360,12 @@ fn grep_refreshes_an_edited_file_inline_or_detached() {
             .env("ORBIT_REFRESH_WAIT_MS", wait)
             .output()
             .expect("run orbit binary");
-        String::from_utf8_lossy(&output.stdout).into_owned()
+        let (out, err) = (&output.stdout, &output.stderr);
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(out),
+            String::from_utf8_lossy(err)
+        )
     };
     let pause = || std::thread::sleep(Duration::from_millis(1100));
     orbit(edited.path(), &["workspace", "index", "."], "2000");
@@ -1434,7 +1441,7 @@ fn a_refresh_that_cannot_write_leaves_the_file_marked_as_edited() {
         "SELECT list(name) AS names FROM gl_definition",
     ]);
     assert!(String::from_utf8_lossy(&sql.stdout).contains("helper"));
-    let grep = String::from_utf8_lossy(&orbit(&["grep", "renamed"]).stdout).into_owned();
+    let grep = String::from_utf8_lossy(&orbit(&["grep", "renamed"]).stderr).into_owned();
     assert!(grep.contains("edited since index"), "{grep}");
 }
 

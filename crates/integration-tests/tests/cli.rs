@@ -1518,7 +1518,7 @@ fn grep_lists_matching_lines_with_their_definitions() {
         (
             "grep",
             "App|missing_symbol",
-            "» no matches for missing_symbol\n",
+            "orbit: no matches for missing_symbol\n",
         ),
         ("context", "src/utils.py:3-4", "3|def read_file(path):"),
         (
@@ -1534,12 +1534,17 @@ fn grep_lists_matching_lines_with_their_definitions() {
         ("context", "src", "Dir:  src  (2 files,"),
     ] {
         let (out, err, ok) = run_cmd(&[command, query, "--repo", repo_arg], dd);
-        assert!(ok && out.contains(expected), "{query}: {err}\n{out}");
+        assert!(
+            ok && (out.contains(expected) || err.contains(expected)),
+            "{query}: {err}\n{out}"
+        );
     }
     let (out, err, ok) = run_cmd(&["grep", "open", "src/main.py", "--repo", repo_arg], dd);
     assert!(
-        !ok && out
-            == "» 0 matching lines in src/main.py; 1 in 1 files of src, most in src/utils.py\n",
+        !ok && out.is_empty()
+            && err.contains(
+                "orbit: 0 matching lines in src/main.py; 1 in 1 files of src, most in src/utils.py\n"
+            ),
         "{err}\n{out}"
     );
     let (out, err, ok) = run_cmd(
@@ -1547,7 +1552,7 @@ fn grep_lists_matching_lines_with_their_definitions() {
         dd,
     );
     assert!(
-        ok && out.contains("» lib/utils.py not found; searched src/utils.py\n"),
+        ok && err.contains("orbit: lib/utils.py not found; searched src/utils.py\n"),
         "{err}\n{out}"
     );
     for missing in ["src.utils.read", "' OR true --", "../outside.py"] {
@@ -1582,7 +1587,7 @@ fn grep_only_suggests_tracked_files_for_a_missing_path() {
         data.path(),
     );
     assert!(
-        ok && out.contains("» lib/utils.py not found; searched src/utils.py\n"),
+        ok && err.contains("orbit: lib/utils.py not found; searched src/utils.py\n"),
         "{err}\n{out}"
     );
 }
@@ -1634,6 +1639,57 @@ fn grep_names_the_owner_and_marks_test_code() {
     ] {
         assert!(out.contains(expected), "{expected:?} missing from\n{out}");
     }
+}
+
+#[test]
+fn grep_chains_like_rg() {
+    use std::io::Write;
+
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    let repo = repo_dir.path();
+    init_repo_at(
+        repo,
+        &[
+            ("src/a.rs", "fn serve() {\n    Ping::send();\n}\n"),
+            ("src/b.rs", "fn idle() {}\n"),
+        ],
+    );
+    let repo_arg = repo.to_str().unwrap();
+    let grep = |args: &[&str]| {
+        let mut full = vec!["grep"];
+        full.extend_from_slice(args);
+        full.extend_from_slice(&["--repo", repo_arg]);
+        run_cmd(&full, data.path())
+    };
+    assert_eq!(grep(&["--files", "src"]).0, "src/a.rs\nsrc/b.rs\n");
+    assert_eq!(grep(&["-L", "Ping", "src"]).0, "src/b.rs\n");
+    assert_eq!(grep(&["-l", "--null", "Ping", "src"]).0, "src/a.rs\0");
+    assert_eq!(
+        grep(&["-o", "Ping::send", "src"]).0,
+        "src/a.rs:2:Ping::send\n"
+    );
+    assert_eq!(grep(&["-c", "ping", "src"]).0, "src/a.rs:1\n");
+    let (exact, folded, _) = grep(&["ping", "src"]);
+    assert_eq!(exact, "src/a.rs:2:    Ping::send();  » serve\n");
+    assert!(folded.contains("orbit: 0 exact matches"), "{folded}");
+
+    let mut child = orbit_cmd()
+        .args(["grep", "-n", "beta"])
+        .current_dir(repo)
+        .env("ORBIT_DATA_DIR", data.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"alpha\nbeta\n")
+        .unwrap();
+    let piped = child.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&piped.stdout), "2:beta\n");
 }
 
 #[test]
