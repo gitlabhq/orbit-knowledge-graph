@@ -576,14 +576,9 @@ fn embed(tree: &mut Tree, engine: &Engine, at: u32, name: u32, budget: &Sentinel
         },
     );
     tree.set_tag(wrapper, lang.syms.intern(REGION), name);
-    let root = tree.append(wrapper, shifted(*sub.node(sub.root), &base));
-    let mut stack = vec![(sub.root, root)];
-    while let Some((from, into)) = stack.pop() {
-        for child in sub.cursor(from).children().map(|c| c.index()) {
-            let id = tree.append(into, shifted(*sub.node(child), &base));
-            stack.push((child, id));
-        }
-    }
+    tree.graft(wrapper, Some(&sub), sub.root, |tree, into, _, node| {
+        tree.append(into, shifted(node, &base))
+    });
 }
 
 /// The tag a region node carries: the name of the frontend that built it.

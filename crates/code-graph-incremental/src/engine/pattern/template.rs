@@ -230,22 +230,11 @@ fn uses<T>(tree: &Tree, tpl: &Tpl<T>, caps: &[Cap], out: &mut Vec<u32>) {
 }
 
 fn copy(tree: &mut Tree, src: u32, parent: u32) -> u32 {
-    let root = tree.append(parent, *tree.node(src));
-    copy_tags(tree, src, root);
-    let mut pending = vec![(src, root)];
-    while let Some((from, to)) = pending.pop() {
-        let mut child = tree.first_child(from);
-        while let Some(c) = child {
-            child = tree.next_sibling(c);
-            if c == root {
-                continue;
-            }
-            let copy = tree.append(to, *tree.node(c));
-            copy_tags(tree, c, copy);
-            pending.push((c, copy));
-        }
-    }
-    root
+    tree.graft(parent, None, src, |tree, into, from, node| {
+        let id = tree.append(into, node);
+        copy_tags(tree, from, id);
+        id
+    })
 }
 
 fn copy_tags(tree: &mut Tree, from: u32, to: u32) {

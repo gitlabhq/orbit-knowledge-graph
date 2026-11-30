@@ -139,6 +139,36 @@ impl Tree {
         id
     }
 
+    /// Copies the subtree at `root` of `src`, or of this tree without `src`,
+    /// under `parent`: `place(tree, parent, from, node)` appends each node.
+    pub(crate) fn graft(
+        &mut self,
+        parent: u32,
+        src: Option<&Tree>,
+        root: u32,
+        mut place: impl FnMut(&mut Tree, u32, u32, Node) -> u32,
+    ) -> u32 {
+        let node = *src.unwrap_or(self).node(root);
+        let top = place(self, parent, root, node);
+        let (mut pending, mut kids) = (vec![(root, top)], Vec::new());
+        while let Some((from, into)) = pending.pop() {
+            let tree = src.unwrap_or(self);
+            let mut child = tree.first_child(from);
+            while let Some(c) = child {
+                child = tree.next_sibling(c);
+                // Copying into its own subtree, the copy's root is a child too.
+                if src.is_some() || c != top {
+                    kids.push((c, *tree.node(c)));
+                }
+            }
+            for (c, node) in kids.drain(..) {
+                let id = place(self, into, c, node);
+                pending.push((c, id));
+            }
+        }
+        top
+    }
+
     /// Makes the detached `child` the last child of `parent`.
     pub(crate) fn attach(&mut self, parent: u32, child: u32) {
         let last = self.nodes[parent as usize].last_child;
