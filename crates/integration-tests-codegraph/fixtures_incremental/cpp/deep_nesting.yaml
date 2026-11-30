@@ -39,8 +39,17 @@ tests:
           field: caller
           values: [inside_if, nested_if, else_if, nested_loop, nested_call, nested_try]
 
+  - name: "nested_block is defined although the parser reads its body as a brace initializer"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.name = 'nested_block'
+      RETURN d.definition_type AS type
+    assert:
+      - { row_count: 1 }
+      - { row: { type: Function } }
+
   - name: "nested_block calls its target after the nesting"
-    # Known gap: a call after ten or more bare blocks that open a function body does not link, on main too; after a first statement, 10,000 blocks link.
+    # tree-sitter-cpp parses a body opening with 10+ `{` as a declaration with an initializer_list and drops `target();` into an ERROR node.
     skip: true
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)

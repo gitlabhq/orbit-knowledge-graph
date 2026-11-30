@@ -102,6 +102,7 @@ canonicalize:
       - '(function_definition type:? $RT:type_identifier declarator: (function_declarator declarator: $Q:qualified_identifier parameters: $P) body: $B)': '(__def (__defname @$Q $Q) (__function) (__ssa_return_type? @$RT) $P $B)'
       - '(function_definition declarator: $Q:qualified_identifier body: $B)': '(__def (__defname @$Q | regex_replace("\s*\(\s*\)\s*(const)?\s*$", "") | regex_replace("\s*/\*[^*]*\*/\s*$", "") $Q) (__function) $B)'
       - '(function_definition declarator: $C:operator_cast body: $B)': '(__def (__defname @$C | regex_replace("\s*\(\s*\)\s*(const)?\s*$", "") | regex_replace("\s*/\*[^*]*\*/\s*$", "") $C) (__function) $B)'
+      - '(declaration type:? $RT:type_identifier declarator: (init_declarator declarator: (function_declarator declarator: $N:identifier parameters: $P) value: (initializer_list)))': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $P)'
       - '(declaration declarator: (function_declarator declarator: $N:identifier))': '(__defname @$N) #exports=@$N'
       - '(declaration declarator: (pointer_declarator declarator: (function_declarator declarator: $N:identifier)))': '(__defname @$N) #exports=@$N'
       - '(field_declaration type:? $RT:type_identifier declarator: (function_declarator declarator: $N:field_identifier parameters: $P))': '(__def (__defname @$N) (__method) (__ssa_return_type? @$RT) $P)'
