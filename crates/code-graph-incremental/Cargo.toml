@@ -9,6 +9,7 @@ workspace = true
 
 [features]
 pretty-print = []
+profile = []
 
 [dependencies]
 arrow = { workspace = true }
@@ -55,6 +56,10 @@ tree-sitter-ocaml = { workspace = true }
 ontology = { path = "../ontology" }
 orbit-utils = { path = "../utils", features = ["markdown"] }
 orbit-arrow = { path = "../utils/arrow" }
+
+[[test]]
+name = "trace"
+required-features = ["profile"]
 
 [dev-dependencies]
 arrow = { workspace = true, features = ["ipc"] }

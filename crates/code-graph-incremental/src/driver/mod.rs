@@ -9,7 +9,7 @@ use rayon::prelude::*;
 pub use repository::{Options, WORKER_STACK_BYTES, repository};
 pub use state::{SNAPSHOT_VERSION, SourceFile, State};
 
-use crate::engine::observe::{self, observe};
+use crate::engine::observe::Event;
 use crate::engine::{self, Engine, Phase, Row};
 use crate::error::Error;
 use crate::language::SupportLang;
@@ -132,12 +132,15 @@ fn one_file(
     phases: &[Phase],
     run: &Sentinel,
 ) -> Result<(Tree, Vec<Edge>, Option<Killed>), Killed> {
-    let mut obs = observe::open(engine, None);
-    observe!(obs, phase_start());
-    observe!(obs, file_start());
+    engine.on(Event::PhaseStart);
+    engine.on(Event::FileStart);
     let (tree, cut) = crate::frontend::parse(engine, &file.path, &file.content, run)?;
-    observe!(obs, phase_end("parse"));
-    observe!(obs, file_end("parse", &tree.label, tree.node_count()));
+    engine.on(Event::PhaseEnd("parse"));
+    engine.on(Event::FileEnd {
+        phase: "parse",
+        label: &tree.label,
+        nodes: tree.node_count(),
+    });
     let input = engine.lang.input_set();
     let mut sets = engine
         .lang

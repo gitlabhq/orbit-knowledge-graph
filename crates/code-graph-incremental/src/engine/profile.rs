@@ -3,20 +3,21 @@
 //! and merged across runs. With `CGI_PROFILE=json`, [`save`] also writes
 //! them as JSON to `CGI_PROFILE_OUT` (default `cgi-profile.json`).
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::Instant;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use serde::Serialize;
 use serde_json::json;
 
-use super::observe::Observer;
+use super::observe::{Event, Observer, Site};
 use super::program::Match;
 use super::run::{Table, fn_name};
-use super::{Engine, FnId, Key, Memo, Phase, Val, Vals, WHOLE};
-use crate::tree::{Edge, Piece};
+use super::{FnId, Key, Memo, Val, Vals, WHOLE};
+use crate::tree::Piece;
 
 pub static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("CGI_PROFILE").is_some());
 
@@ -184,7 +185,7 @@ struct Open {
 
 /// One run's counters, keyed by the memo's function id.
 #[derive(Default)]
-pub struct Profile {
+struct Counters {
     stats: FxHashMap<FnId, Stat>,
     stack: Vec<Open>,
     active: FxHashMap<Frame, u32>,
@@ -199,14 +200,9 @@ pub struct Profile {
     keys: FxHashMap<Key, (u32, u32, bool)>,
     /// Per (index, key symbol): lookups and empty lookups.
     lookups: FxHashMap<(u32, u32), (u64, u64)>,
-    /// The starts of the open driver spans.
-    phase_at: Option<Instant>,
-    file_at: Option<Instant>,
-    round_at: Option<Instant>,
-    build_at: Option<Instant>,
 }
 
-impl Profile {
+impl Counters {
     fn caller(&self) -> Option<Frame> {
         self.stack.last().map(|o| o.frame)
     }
@@ -326,7 +322,8 @@ impl Profile {
     }
 
     /// Adds the run's counters and its final memo to the totals.
-    fn merge(&mut self, engine: &Engine, phase: &Phase, file: &str, memo: &Table) {
+    fn merge(&mut self, site: Site, file: &str, memo: &Table) {
+        let (engine, phase) = (site.engine, site.phase);
         let mut held = 0;
         for (key, memo) in &memo.entries {
             let s = self.stats.entry(key.0).or_default();
@@ -422,47 +419,168 @@ fn bytes(key: &Key, memo: &Memo) -> u64 {
     (std::mem::size_of::<(Key, Memo)>() + 1 + key_heap(key) + held) as u64
 }
 
-fn since(started: Option<Instant>) -> u64 {
-    started.map_or(0, |at| at.elapsed().as_nanos() as u64)
+/// The open driver spans of one kind, by start; a span its caller left
+/// early stays below the later ones.
+#[derive(Default)]
+struct Spans(Vec<Instant>);
+
+impl Spans {
+    fn start(&mut self) {
+        self.0.push(Instant::now());
+    }
+
+    fn end(&mut self) -> u64 {
+        self.0.pop().map_or(0, |at| at.elapsed().as_nanos() as u64)
+    }
+}
+
+/// One thread's open runs, innermost last, and open driver spans.
+#[derive(Default)]
+struct Thread {
+    runs: Vec<Counters>,
+    phases: Spans,
+    files: Spans,
+    rounds: Spans,
+    builds: Spans,
+}
+
+thread_local! {
+    static THREAD: RefCell<Thread> = RefCell::default();
+}
+
+/// Collects the counters when `CGI_PROFILE` is set.
+pub(crate) struct Profile {
+    on: bool,
+}
+
+impl Profile {
+    pub(crate) fn from_env() -> Self {
+        Self { on: *ON }
+    }
 }
 
 impl Observer for Profile {
-    fn open(&mut self, id: FnId) {
-        self.open_frame(Frame::Fn(id));
+    fn on(&self, e: Event<'_>) {
+        if self.on {
+            THREAD.with_borrow_mut(|t| t.on(e));
+        }
     }
+}
 
-    fn close(&mut self, id: FnId, reruns: u32) {
-        self.record_close(id, reruns);
+impl Thread {
+    fn on(&mut self, e: Event<'_>) {
+        match e {
+            Event::RunStart => self.runs.push(Counters::default()),
+            Event::RunEnd { site, label, memo } => {
+                if let Some(mut c) = self.runs.pop() {
+                    c.merge(site, label, memo);
+                }
+            }
+            Event::PhaseStart => self.phases.start(),
+            Event::PhaseEnd(phase) => {
+                let ns = self.phases.end();
+                let mut t = total();
+                let s = t.phases.entry(phase.to_string()).or_default();
+                s.calls += 1;
+                s.total_ns += ns;
+                s.self_ns += ns;
+            }
+            Event::FileStart => self.files.start(),
+            Event::FileEnd {
+                phase,
+                label,
+                nodes,
+            } => {
+                let ns = self.files.end();
+                let mut t = total();
+                let f = t
+                    .files
+                    .entry((phase.to_string(), label.to_string()))
+                    .or_default();
+                f.ns += ns;
+                f.nodes = u64::from(nodes);
+                f.runs += 1;
+            }
+            Event::RoundStart => self.rounds.start(),
+            Event::RoundEnd {
+                phase,
+                at,
+                files,
+                now,
+                before,
+            } => {
+                let ns = self.rounds.end();
+                let mut t = total();
+                let rounds = t.rounds.entry(phase.to_string()).or_default();
+                if rounds.len() <= at {
+                    rounds.resize(at + 1, RoundStat::default());
+                }
+                let r = &mut rounds[at];
+                r.runs += 1;
+                r.files += files as u64;
+                r.added += now.difference(before).count() as u64;
+                r.dropped += before.difference(now).count() as u64;
+                r.ns += ns;
+            }
+            Event::BuildStart => self.builds.start(),
+            Event::PieceEnd { index, piece } => {
+                let ns = self.builds.end();
+                piece_end(index, piece, ns);
+            }
+            Event::FamilyEnd { index, keys } => {
+                let ns = self.builds.end();
+                let mut t = total();
+                let ix = t.indexes.entry(index.to_string()).or_default();
+                ix.families += 1;
+                ix.family_ns += ns;
+                ix.family_keys += keys as u64;
+            }
+            e => {
+                if let Some(c) = self.runs.last_mut() {
+                    c.on(e);
+                }
+            }
+        }
     }
+}
 
-    fn busy(&mut self, key: &Key, _: &Vals) {
-        self.count_hit(key, true);
-    }
+fn piece_end(index: &str, piece: &Piece, ns: u64) {
+    let entries = piece
+        .iter()
+        .filter(|((anchor, _), _)| *anchor == WHOLE)
+        .map(|(_, nodes)| nodes.len() as u64)
+        .sum::<u64>();
+    let mut t = total();
+    let ix = t.indexes.entry(index.to_string()).or_default();
+    ix.pieces += 1;
+    ix.piece_ns += ns;
+    ix.piece_entries += entries;
+}
 
-    fn hit(&mut self, key: &Key, _: &Vals, _: u64, _: u64) {
-        self.count_hit(key, false);
-    }
-
-    fn stale(&mut self, id: FnId) {
-        self.stats.entry(id).or_default().stale += 1;
-    }
-
-    fn stored(&mut self, key: &Key, memo: &Memo) {
-        self.done(key, Some(memo));
-    }
-
-    fn discarded(&mut self, key: &Key, _: &Vals) {
-        self.done(key, None);
-    }
-
-    fn swept(&mut self, id: FnId) {
-        self.stats.entry(id).or_default().swept += 1;
-    }
-
-    fn rule_open(&mut self, rule: &Match) {
-        let id = rule as *const _ as usize;
-        self.rule_src.entry(id).or_insert_with(|| rule.src.clone());
-        self.open_frame(Frame::Rule(id));
+impl Counters {
+    fn on(&mut self, e: Event<'_>) {
+        match e {
+            Event::Open(id) => self.open_frame(Frame::Fn(id)),
+            Event::Close { id, reruns } => self.record_close(id, reruns),
+            Event::Busy { key, .. } => self.count_hit(key, true),
+            Event::Hit { key, .. } => self.count_hit(key, false),
+            Event::Stale(id) => self.stats.entry(id).or_default().stale += 1,
+            Event::Stored { key, memo, .. } => self.done(key, Some(memo)),
+            Event::Discarded { key, .. } => self.done(key, None),
+            Event::Swept(id) => self.stats.entry(id).or_default().swept += 1,
+            Event::RuleOpen(rule) => {
+                let id = rule as *const _ as usize;
+                self.rule_src.entry(id).or_insert_with(|| rule.src.clone());
+                self.open_frame(Frame::Rule(id));
+            }
+            Event::RuleClose { rule, fired } => self.rule_close(rule, fired),
+            Event::Lookup { index, key, found } => {
+                let l = self.lookups.entry((index, key)).or_default();
+                l.0 += 1;
+                l.1 += u64::from(!found);
+            }
+            _ => {}
+        }
     }
 
     /// Self time is the rule's own frame's; total adds its calls and emits.
@@ -479,98 +597,6 @@ impl Observer for Profile {
         s.hits += u64::from(fired);
         s.self_ns += own;
         s.total_ns += total;
-    }
-
-    fn lookup(&mut self, index: u32, key: u32, found: bool) {
-        let l = self.lookups.entry((index, key)).or_default();
-        l.0 += 1;
-        l.1 += u64::from(!found);
-    }
-
-    fn run_end(&mut self, engine: &Engine, phase: &Phase, label: &str, memo: &Table) {
-        self.merge(engine, phase, label, memo);
-    }
-
-    fn phase_start(&mut self) {
-        self.phase_at = Some(Instant::now());
-    }
-
-    fn phase_end(&mut self, phase: &str) {
-        let ns = since(self.phase_at.take());
-        let mut t = total();
-        let s = t.phases.entry(phase.to_string()).or_default();
-        s.calls += 1;
-        s.total_ns += ns;
-        s.self_ns += ns;
-    }
-
-    fn file_start(&mut self) {
-        self.file_at = Some(Instant::now());
-    }
-
-    fn file_end(&mut self, phase: &str, label: &str, nodes: u32) {
-        let ns = since(self.file_at.take());
-        let mut t = total();
-        let f = t
-            .files
-            .entry((phase.to_string(), label.to_string()))
-            .or_default();
-        f.ns += ns;
-        f.nodes = u64::from(nodes);
-        f.runs += 1;
-    }
-
-    fn round_start(&mut self) {
-        self.round_at = Some(Instant::now());
-    }
-
-    fn round_end(
-        &mut self,
-        phase: &str,
-        at: usize,
-        files: usize,
-        now: &FxHashSet<Edge>,
-        before: &FxHashSet<Edge>,
-    ) {
-        let ns = since(self.round_at.take());
-        let mut t = total();
-        let rounds = t.rounds.entry(phase.to_string()).or_default();
-        if rounds.len() <= at {
-            rounds.resize(at + 1, RoundStat::default());
-        }
-        let r = &mut rounds[at];
-        r.runs += 1;
-        r.files += files as u64;
-        r.added += now.difference(before).count() as u64;
-        r.dropped += before.difference(now).count() as u64;
-        r.ns += ns;
-    }
-
-    fn build_start(&mut self) {
-        self.build_at = Some(Instant::now());
-    }
-
-    fn piece_end(&mut self, index: &str, piece: &Piece) {
-        let ns = since(self.build_at.take());
-        let entries = piece
-            .iter()
-            .filter(|((anchor, _), _)| *anchor == WHOLE)
-            .map(|(_, nodes)| nodes.len() as u64)
-            .sum::<u64>();
-        let mut t = total();
-        let ix = t.indexes.entry(index.to_string()).or_default();
-        ix.pieces += 1;
-        ix.piece_ns += ns;
-        ix.piece_entries += entries;
-    }
-
-    fn family_end(&mut self, index: &str, keys: usize) {
-        let ns = since(self.build_at.take());
-        let mut t = total();
-        let ix = t.indexes.entry(index.to_string()).or_default();
-        ix.families += 1;
-        ix.family_ns += ns;
-        ix.family_keys += keys as u64;
     }
 }
 

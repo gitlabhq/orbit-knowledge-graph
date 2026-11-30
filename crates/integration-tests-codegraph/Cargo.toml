@@ -29,6 +29,7 @@ tempfile = { workspace = true }
 
 [features]
 default = ["code-graph"]
+profile = ["code-graph-incremental/profile"]
 
 [[test]]
 name = "cancellation"

@@ -25,6 +25,10 @@ pub struct BudgetSpec {
 
 /// A pattern anchored at some node kinds, for one language or all.
 pub(crate) struct Match {
+    #[cfg_attr(
+        not(feature = "profile"),
+        expect(dead_code, reason = "only the profile feature reads it")
+    )]
     pub(super) src: Box<str>,
     pub(super) pat: Pat,
     pub(super) depth: u8,
@@ -158,6 +162,10 @@ pub(super) struct Pass {
 /// the first case whose pattern and guard match giving the value; a plain
 /// expression is one case that always matches.
 pub struct Def {
+    #[cfg_attr(
+        not(feature = "profile"),
+        expect(dead_code, reason = "only the profile feature reads it")
+    )]
     pub(super) name: Box<str>,
     pub(super) cases: Cases,
     pub(super) slots: usize,

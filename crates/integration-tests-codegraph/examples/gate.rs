@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "profile")]
 use code_graph_incremental::engine::profile;
 
 enum Outcome {
@@ -135,6 +136,7 @@ fn main() {
         let list: Vec<&str> = failed.iter().map(String::as_str).collect();
         std::fs::write(&save, list.join("\n") + "\n").expect("save failures");
     }
+    #[cfg(feature = "profile")]
     if *profile::ON {
         eprintln!("{}", profile::report());
         match profile::save() {

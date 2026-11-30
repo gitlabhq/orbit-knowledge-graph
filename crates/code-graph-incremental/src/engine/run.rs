@@ -5,7 +5,7 @@ use std::any::Any;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use super::observe::{Observer, observe};
+use super::observe::{Event, Site};
 use super::*;
 use crate::sentinel::{Killed, Meter, Sentinel};
 use crate::tree::Edge;
@@ -57,18 +57,20 @@ impl<'t> Indexed<'t> {
                     meter: &meter,
                 };
                 let mut run = Run::new(input, phase, engine);
-                observe!(run.obs, build_start());
+                run.on(Event::BuildStart);
                 let root = run.cursor(Loc { fi, node: 0 });
                 let piece = walk::piece(phase, &mut run, root, id);
-                observe!(run.obs, piece_end(phase.index_label(id), &piece));
+                run.on(Event::PieceEnd {
+                    index: phase.index_label(id),
+                    piece: &piece,
+                });
                 piece
             })
     }
 
     pub(super) fn family(&self, set: usize, id: u32) -> &FxHashMap<u32, Vec<Loc>> {
         self.family[set * self.phase.index_count + id as usize].get_or_init(|| {
-            let mut obs = observe::open(self.engine, None);
-            observe!(obs, build_start());
+            self.engine.on(Event::BuildStart);
             let mut map: FxHashMap<u32, Vec<Loc>> = FxHashMap::default();
             for fi in self.trees.range(set) {
                 for (&(anchor, key), nodes) in self.piece(fi, id) {
@@ -79,7 +81,10 @@ impl<'t> Indexed<'t> {
                     }
                 }
             }
-            observe!(obs, family_end(self.phase.index_label(id), map.len()));
+            self.engine.on(Event::FamilyEnd {
+                index: self.phase.index_label(id),
+                keys: map.len(),
+            });
             map
         })
     }
@@ -194,7 +199,6 @@ pub struct Run<'t> {
     pub(super) reinvoking: FxHashSet<Key>,
     /// Bumped each time a cycle head reruns, retiring results of the last round.
     pub(super) round: u64,
-    pub(super) obs: Option<Box<dyn Observer + 't>>,
     /// Case scratch spaces kept for reuse.
     pub(super) scratch: Vec<program::Scratch>,
     /// Each node's nearest ancestor that is a scope or the root, filled on use.
@@ -204,6 +208,7 @@ pub struct Run<'t> {
 impl<'t> Run<'t> {
     pub(super) fn new(input: Input<'t>, phase: &'t Phase, engine: &'t Engine) -> Self {
         let registry = &engine.pipeline.registry;
+        engine.on(Event::RunStart);
         Self {
             input,
             phase,
@@ -218,9 +223,19 @@ impl<'t> Run<'t> {
             cycle_reads: FxHashSet::default(),
             reinvoking: FxHashSet::default(),
             round: 0,
-            obs: observe::open(engine, Some(phase)),
             scratch: Vec::new(),
             scopes: FxHashMap::default(),
+        }
+    }
+
+    pub(super) fn on(&self, e: Event<'_>) {
+        self.engine.on(e);
+    }
+
+    pub(super) fn site(&self) -> Site<'t> {
+        Site {
+            engine: self.engine,
+            phase: self.phase,
         }
     }
 
@@ -292,11 +307,11 @@ impl<'t> Run<'t> {
         if table.entries.len() < 1024 || table.entries.len() < 2 * table.swept {
             return;
         }
-        let (epochs, round, obs) = (&self.epochs, self.round, &mut self.obs);
+        let (epochs, round, engine) = (&self.epochs, self.round, self.engine);
         table.entries.retain(|key, memo| {
             let keep = memo.fresh(epochs, round);
             if !keep {
-                observe!(*obs, swept(key.0));
+                engine.on(Event::Swept(key.0));
             }
             keep
         });
@@ -378,6 +393,7 @@ impl<'t> Run<'t> {
     }
 }
 
+#[cfg(feature = "profile")]
 pub(super) fn fn_name(engine: &Engine, phase: &Phase, id: FnId) -> String {
     let registry = &engine.pipeline.registry;
     match registry.def_of(id) {
@@ -421,9 +437,10 @@ pub enum Write {
 impl Drop for Run<'_> {
     fn drop(&mut self) {
         let label = &self.input.trees.get(self.input.fi).label;
-        observe!(
-            self.obs,
-            run_end(self.engine, self.phase, label, &self.memo)
-        );
+        self.on(Event::RunEnd {
+            site: self.site(),
+            label,
+            memo: &self.memo,
+        });
     }
 }

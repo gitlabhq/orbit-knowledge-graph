@@ -20,6 +20,7 @@ pub struct Engine {
     pub family_rules: usize,
     pub limits: Limits,
     pub pipeline: crate::engine::Pipeline,
+    pub(crate) observer: crate::engine::observe::Active,
 }
 
 /// A mounted frontend, the rules the trees it parses run, and whether it
@@ -175,11 +176,16 @@ impl EngineBuilder {
             family_rules,
             lang,
             limits: self.limits,
+            observer: crate::engine::observe::active(),
         })
     }
 }
 
 impl Engine {
+    pub(crate) fn on(&self, e: crate::engine::observe::Event<'_>) {
+        crate::engine::observe::Observer::on(&self.observer, e);
+    }
+
     pub fn builder() -> EngineBuilder {
         EngineBuilder {
             frontends: Vec::new(),

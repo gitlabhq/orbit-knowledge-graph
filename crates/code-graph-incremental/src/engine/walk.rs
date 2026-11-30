@@ -8,7 +8,7 @@ use smallvec::SmallVec;
 use u32;
 
 use super::graph::End;
-use super::observe::{self, observe};
+use super::observe::Event;
 use super::pattern::{self, Cap, Pat};
 use super::program::{Pass, Phase, Scratch, Template};
 use super::{Cursor, Graph, Indexed, Input, Loc, Out, Run, Tree, Trees, WHOLE, Write, vm};
@@ -37,8 +37,7 @@ pub fn run_phase(
     budget: &Sentinel,
 ) -> Result<Ran, Killed> {
     budget.check()?;
-    let mut obs = observe::open(engine, None);
-    observe!(obs, phase_start());
+    engine.on(Event::PhaseStart);
     let scope = scope_budget(phase, engine, budget);
     let known: FxHashSet<Edge> = base.iter().copied().collect();
     let walk: Vec<u32> = {
@@ -63,8 +62,7 @@ pub fn run_phase(
     };
     let mut round = 0;
     settle(|| {
-        let mut obs = observe::open(engine, None);
-        observe!(obs, round_start());
+        engine.on(Event::RoundStart);
         let at: Vec<u32> = pending.iter().map(|&i| walk[i]).collect();
         let done = match phase.shared() {
             true => {
@@ -93,7 +91,13 @@ pub fn run_phase(
             .symmetric_difference(&before)
             .flat_map(|e| super::graph::ends(engine.lang.edge_attributes(), e))
             .collect();
-        observe!(obs, round_end(&phase.name, round, at.len(), &now, &before));
+        engine.on(Event::RoundEnd {
+            phase: &phase.name,
+            at: round,
+            files: at.len(),
+            now: &now,
+            before: &before,
+        });
         round += 1;
         last = found;
         pending = (0..walk.len())
@@ -112,7 +116,7 @@ pub fn run_phase(
     for run in runs.into_iter().flatten() {
         out.rows.extend(run.out.rows);
     }
-    observe!(obs, phase_end(&phase.name));
+    engine.on(Event::PhaseEnd(&phase.name));
     Ok(Ran { out, stopped })
 }
 
@@ -279,8 +283,7 @@ fn walk_tree<'p, T>(
     meter: &Meter<'_>,
     mut walk: impl FnMut(&mut T, &mut Walk<'p>) -> Result<(), Killed>,
 ) -> Result<(), Killed> {
-    let mut obs = observe::open(engine, None);
-    observe!(obs, file_start());
+    engine.on(Event::FileStart);
     let mut done = FxHashSet::default();
     loop {
         let pending: Vec<_> = regions(get(tree).root().metered(meter), engine, own)
@@ -307,7 +310,11 @@ fn walk_tree<'p, T>(
         return Err(killed);
     }
     let tree = get(tree);
-    observe!(obs, file_end(&phase.name, &tree.label, tree.node_count()));
+    engine.on(Event::FileEnd {
+        phase: &phase.name,
+        label: &tree.label,
+        nodes: tree.node_count(),
+    });
     Ok(())
 }
 

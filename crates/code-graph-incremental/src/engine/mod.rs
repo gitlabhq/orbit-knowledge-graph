@@ -5,12 +5,14 @@ mod graph;
 mod host;
 pub(crate) mod observe;
 pub mod pattern;
+#[cfg(feature = "profile")]
 pub mod profile;
 mod program;
 mod read;
 mod run;
 pub mod spec;
 mod syntax;
+#[cfg(feature = "profile")]
 mod trace;
 mod vm;
 mod walk;

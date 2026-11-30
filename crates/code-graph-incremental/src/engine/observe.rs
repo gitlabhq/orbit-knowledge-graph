@@ -1,104 +1,184 @@
-//! The events of the rule evaluator and the driver, and the observers that take
-//! them: the profiler (`CGI_PROFILE`) and the trace (`CGI_TRACE`). A run or
-//! a driver span holds an observer only when one is on, so a hook site
-//! costs one branch and formats, allocates and times nothing otherwise.
+//! The events of the rule evaluator and the driver, and the observer that
+//! takes them. The default build observes with `()`, so every hook compiles
+//! away; the `profile` feature observes with the profiler (`CGI_PROFILE`) and
+//! the trace (`CGI_TRACE`).
 
 use rustc_hash::FxHashSet;
 
 use super::program::{Cases, Match};
 use super::run::Table;
-use super::{Engine, FnId, Key, Kind, Memo, Phase, Vals, profile, trace};
+use super::{Engine, FnId, Key, Kind, Memo, Phase, Vals};
 use crate::tree::{Edge, Piece};
 
-macro_rules! events {
-    ($($(#[$doc:meta])* fn $name:ident(&mut self $(, $arg:ident: $ty:ty)*);)*) => {
-        /// Takes the events of a run or a driver span; each is a no-op by default.
-        pub(crate) trait Observer {
-            $($(#[$doc])* fn $name(&mut self $(, $arg: $ty)*) { $(let _ = $arg;)* })*
-        }
-
-        impl Observer for Vec<Box<dyn Observer + '_>> {
-            $(fn $name(&mut self $(, $arg: $ty)*) {
-                for o in self.iter_mut() {
-                    o.$name($($arg),*);
-                }
-            })*
-        }
-    };
+pub(crate) trait Observer: Sync {
+    fn on(&self, e: Event<'_>) {
+        let _ = e;
+    }
 }
 
-events! {
+impl Observer for () {}
+
+impl<A: Observer, B: Observer> Observer for (A, B) {
+    fn on(&self, e: Event<'_>) {
+        self.0.on(e);
+        self.1.on(e);
+    }
+}
+
+/// The observer this build runs with.
+#[cfg(not(feature = "profile"))]
+pub(crate) type Active = ();
+#[cfg(feature = "profile")]
+pub(crate) type Active = (super::profile::Profile, super::trace::Trace);
+
+#[cfg(not(feature = "profile"))]
+pub(crate) fn active() -> Active {}
+
+#[cfg(feature = "profile")]
+pub(crate) fn active() -> Active {
+    (
+        super::profile::Profile::from_env(),
+        super::trace::Trace::from_env(),
+    )
+}
+
+/// The engine and phase of the run an event comes from, to name its functions.
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(feature = "profile"),
+    expect(dead_code, reason = "only the profile feature reads events")
+)]
+pub(crate) struct Site<'a> {
+    pub engine: &'a Engine,
+    pub phase: &'a Phase,
+}
+
+/// A run's events come between its `RunStart` and `RunEnd`, on one thread.
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(feature = "profile"),
+    expect(dead_code, reason = "only the profile feature reads events")
+)]
+pub(crate) enum Event<'a> {
+    RunStart,
+    RunEnd {
+        site: Site<'a>,
+        label: &'a str,
+        memo: &'a Table,
+    },
     /// The evaluator starts firing the cases of node `node` in the file `label`.
-    fn firing_start(&mut self, label: &str, node: u32);
-    fn firing_end(&mut self);
+    FiringStart {
+        site: Site<'a>,
+        label: &'a str,
+        node: u32,
+    },
+    FiringEnd,
     /// A call the evaluator computes, a definition's or a module function's, starts.
-    fn open(&mut self, id: FnId);
-    fn close(&mut self, id: FnId, reruns: u32);
+    Open(FnId),
+    Close {
+        id: FnId,
+        reruns: u32,
+    },
     /// An inline or effect module function returned `found`.
-    fn native(&mut self, id: FnId, kind: Kind, args: &[Vals], found: &Vals);
+    Native {
+        site: Site<'a>,
+        id: FnId,
+        kind: Kind,
+        args: &'a [Vals],
+        found: &'a Vals,
+    },
     /// A call reached a call of the same key still running.
-    fn busy(&mut self, key: &Key, partial: &Vals);
-    fn hit(&mut self, key: &Key, vals: &Vals, deps: u64, stamp: u64);
-    fn stale(&mut self, id: FnId);
-    fn miss(&mut self, key: &Key);
+    Busy {
+        site: Site<'a>,
+        key: &'a Key,
+        partial: &'a Vals,
+    },
+    Hit {
+        site: Site<'a>,
+        key: &'a Key,
+        vals: &'a Vals,
+        deps: u64,
+        stamp: u64,
+    },
+    Stale(FnId),
+    Miss {
+        site: Site<'a>,
+        key: &'a Key,
+    },
     /// A cycle head's value grew, so its body runs again.
-    fn rerun(&mut self, key: &Key, found: &Vals);
-    fn stored(&mut self, key: &Key, memo: &Memo);
+    Rerun {
+        site: Site<'a>,
+        key: &'a Key,
+        found: &'a Vals,
+    },
+    Stored {
+        site: Site<'a>,
+        key: &'a Key,
+        memo: &'a Memo,
+    },
     /// A result dropped because its call wrote the tree.
-    fn discarded(&mut self, key: &Key, found: &Vals);
-    fn swept(&mut self, id: FnId);
-    /// One attempt of a case with a pattern starts; `rule_close` ends it.
-    fn rule_open(&mut self, rule: &Match);
-    fn rule_close(&mut self, rule: &Match, fired: bool);
+    Discarded {
+        site: Site<'a>,
+        key: &'a Key,
+        found: &'a Vals,
+    },
+    Swept(FnId),
+    /// One attempt of a case with a pattern starts; `RuleClose` ends it.
+    RuleOpen(&'a Match),
+    RuleClose {
+        rule: &'a Match,
+        fired: bool,
+    },
     /// Whether case `at` of `list` matched its node.
-    fn case(&mut self, cases: &Cases, list: &[u16], at: usize, matched: bool);
-    fn guard(&mut self, at: usize, holds: &Vals);
-    fn value(&mut self, cases: &Cases, list: &[u16], at: usize, found: &Vals);
+    Case {
+        cases: &'a Cases,
+        list: &'a [u16],
+        at: usize,
+        matched: bool,
+    },
+    Guard {
+        at: usize,
+        holds: &'a Vals,
+    },
+    Value {
+        cases: &'a Cases,
+        list: &'a [u16],
+        at: usize,
+        found: &'a Vals,
+    },
     /// A module looked up `key` in declared index `index`.
-    fn lookup(&mut self, index: u32, key: u32, found: bool);
-    fn emit(&mut self, edge: &Edge);
-    /// The run of `phase` over `label` ends with `memo`.
-    fn run_end(&mut self, engine: &Engine, phase: &Phase, label: &str, memo: &Table);
-    fn phase_start(&mut self);
-    fn phase_end(&mut self, phase: &str);
-    fn file_start(&mut self);
+    Lookup {
+        index: u32,
+        key: u32,
+        found: bool,
+    },
+    Emit(&'a Edge),
+    PhaseStart,
+    PhaseEnd(&'a str),
+    FileStart,
     /// A phase is done with a file, which has `nodes` nodes after it.
-    fn file_end(&mut self, phase: &str, label: &str, nodes: u32);
-    fn round_start(&mut self);
+    FileEnd {
+        phase: &'a str,
+        label: &'a str,
+        nodes: u32,
+    },
+    RoundStart,
     /// Round `at` of a shared phase walked `files` and found `now`, against the last round's `before`.
-    fn round_end(&mut self, phase: &str, at: usize, files: usize, now: &FxHashSet<Edge>, before: &FxHashSet<Edge>);
+    RoundEnd {
+        phase: &'a str,
+        at: usize,
+        files: usize,
+        now: &'a FxHashSet<Edge>,
+        before: &'a FxHashSet<Edge>,
+    },
     /// An index piece or family directory starts building.
-    fn build_start(&mut self);
-    fn piece_end(&mut self, index: &str, piece: &Piece);
-    fn family_end(&mut self, index: &str, keys: usize);
-}
-
-/// Calls `$event` on the observer in `$at`, if any; the arguments are
-/// evaluated only then.
-macro_rules! observe {
-    ($at:expr, $event:ident($($arg:expr),* $(,)?)) => {
-        if let Some(o) = &mut $at {
-            o.$event($($arg),*);
-        }
-    };
-}
-pub(crate) use observe;
-
-/// The observers that are on for a run of `phase`, or for a driver span
-/// when `phase` is `None`.
-pub(crate) fn open<'t>(
-    engine: &'t Engine,
-    phase: Option<&'t Phase>,
-) -> Option<Box<dyn Observer + 't>> {
-    let mut on: Vec<Box<dyn Observer + 't>> = Vec::new();
-    if *profile::ON {
-        on.push(Box::<profile::Profile>::default());
-    }
-    if let Some(phase) = phase.filter(|_| trace::on()) {
-        on.push(Box::new(trace::Trace::new(engine, phase)));
-    }
-    match on.len() {
-        0 | 1 => on.pop(),
-        _ => Some(Box::new(on)),
-    }
+    BuildStart,
+    PieceEnd {
+        index: &'a str,
+        piece: &'a Piece,
+    },
+    FamilyEnd {
+        index: &'a str,
+        keys: usize,
+    },
 }

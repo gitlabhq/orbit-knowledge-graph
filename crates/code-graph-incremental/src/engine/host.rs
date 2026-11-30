@@ -5,7 +5,7 @@ use std::marker::PhantomData;
 
 use rustc_hash::FxHashMap;
 
-use super::observe::observe;
+use super::observe::Event;
 use super::*;
 use crate::sentinel::Killed;
 use crate::tree::{Edge, EdgeKind};
@@ -320,7 +320,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
     }
 
     pub fn emit(&mut self, edge: Edge) {
-        observe!(self.run.obs, emit(&edge));
+        self.run.on(Event::Emit(&edge));
         self.run.out.edges.push(edge);
         let (count, cap) = (
             self.run.out.edges.len(),
@@ -358,7 +358,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
 
     /// Reports a lookup of `key` in index `index` to the run's observer.
     pub fn observe_lookup(&mut self, index: u32, key: u32, found: bool) {
-        observe!(self.run.obs, lookup(index, key, found));
+        self.run.on(Event::Lookup { index, key, found });
     }
 
     /// A declared rule index's whole-tree matches across the family, by key.

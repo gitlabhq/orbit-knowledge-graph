@@ -64,6 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         },
     )?;
+    #[cfg(feature = "profile")]
     if std::env::var_os("CGI_PROFILE").is_some() {
         eprintln!("{}", code_graph_incremental::engine::profile::report());
         if let Some(path) = code_graph_incremental::engine::profile::save()? {

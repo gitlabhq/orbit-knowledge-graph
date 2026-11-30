@@ -6,7 +6,7 @@
 use smallvec::SmallVec;
 
 use super::expr::Expr;
-use super::observe::observe;
+use super::observe::Event;
 use super::program::{Cases, Scratch};
 use super::{Arg, Distinct, FnId, Kind, Loc, MAX_FIXPOINT_ROUNDS, Memo, Run, Val, Vals};
 use crate::constants::{RED_ZONE, STACK_SEGMENT};
@@ -41,13 +41,14 @@ pub(super) fn call(run: &mut Run<'_>, id: FnId, args: &[Vals]) -> Vals {
 
 /// Fires `cases` at `node`: each group's first case that holds.
 pub(super) fn fire<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, node: Loc) {
-    observe!(
-        run.obs,
-        firing_start(&run.input.trees.get(node.fi).label, node.node)
-    );
+    run.on(Event::FiringStart {
+        site: run.site(),
+        label: &run.input.trees.get(node.fi).label,
+        node: node.node,
+    });
     let args: Args = SmallVec::from_elem(SmallVec::from_elem(Val::Node(node), 1), 1);
     try_cases(run, cases, slots, &args);
-    observe!(run.obs, firing_end());
+    run.on(Event::FiringEnd);
 }
 
 fn value<'t>(run: &mut Run<'t>, expr: &'t Expr, env: &mut [Vals]) -> Vals {
@@ -162,10 +163,19 @@ fn cached(run: &mut Run<'_>, callee: FnId, args: Args) -> Vals {
         None => {
             let f = run.registry().function(callee);
             if matches!(f.kind, Kind::Effect | Kind::Inline) {
-                observe!(run.obs, open(callee));
+                run.on(Event::Open(callee));
                 let found = invoke(run, callee, &args);
-                observe!(run.obs, native(callee, f.kind, &args, &found));
-                observe!(run.obs, close(callee, 0));
+                run.on(Event::Native {
+                    site: run.site(),
+                    id: callee,
+                    kind: f.kind,
+                    args: &args,
+                    found: &found,
+                });
+                run.on(Event::Close {
+                    id: callee,
+                    reruns: 0,
+                });
                 return found;
             }
             run.key(callee, f, &args)
@@ -180,7 +190,11 @@ fn cached(run: &mut Run<'_>, callee: FnId, args: Args) -> Vals {
     match run.memo.entries.get(&key) {
         Some(Memo::Busy(partial)) => {
             let partial = partial.clone();
-            observe!(run.obs, busy(&key, &partial));
+            run.on(Event::Busy {
+                site: run.site(),
+                key: &key,
+                partial: &partial,
+            });
             run.cycle_reads.insert(key);
             run.used |= deps;
             return partial;
@@ -194,7 +208,13 @@ fn cached(run: &mut Run<'_>, callee: FnId, args: Args) -> Vals {
             },
         ) if memo.fresh(&run.epochs, run.round) => {
             let vals = vals.clone();
-            observe!(run.obs, hit(&key, &vals, *deps, *stamp));
+            run.on(Event::Hit {
+                site: run.site(),
+                key: &key,
+                vals: &vals,
+                deps: *deps,
+                stamp: *stamp,
+            });
             run.used |= *deps;
             if let Some((_, read)) = within {
                 let read = read.clone();
@@ -202,12 +222,15 @@ fn cached(run: &mut Run<'_>, callee: FnId, args: Args) -> Vals {
             }
             return vals;
         }
-        Some(Memo::Done { .. }) => observe!(run.obs, stale(key.0)),
+        Some(Memo::Done { .. }) => run.on(Event::Stale(key.0)),
         None => {}
     }
     run.sweep();
-    observe!(run.obs, miss(&key));
-    observe!(run.obs, open(key.0));
+    run.on(Event::Miss {
+        site: run.site(),
+        key: &key,
+    });
+    run.on(Event::Open(key.0));
     run.memo
         .entries
         .insert(key.clone(), Memo::Busy(Vals::new()));
@@ -227,7 +250,11 @@ fn cached(run: &mut Run<'_>, callee: FnId, args: Args) -> Vals {
             && let Some(Memo::Busy(partial)) = run.memo.entries.get(&key)
             && !(found.len() == partial.len() && found.iter().all(|v| partial.contains(v)))
         {
-            observe!(run.obs, rerun(&key, &found));
+            run.on(Event::Rerun {
+                site: run.site(),
+                key: &key,
+                found: &found,
+            });
             run.memo.entries.insert(key.clone(), Memo::Busy(found));
             run.round += 1;
             rounds += 1;
@@ -235,11 +262,18 @@ fn cached(run: &mut Run<'_>, callee: FnId, args: Args) -> Vals {
         }
         break found;
     };
-    observe!(run.obs, close(key.0, rounds));
+    run.on(Event::Close {
+        id: key.0,
+        reruns: rounds,
+    });
     let read: Vec<_> = run.cycle_reads.iter().cloned().collect();
     run.cycle_reads.extend(outer);
     if written != run.written {
-        observe!(run.obs, discarded(&key, &found));
+        run.on(Event::Discarded {
+            site: run.site(),
+            key: &key,
+            found: &found,
+        });
         run.memo.remove(&key);
     } else {
         let stamp = run.stamp(run.used);
@@ -250,7 +284,11 @@ fn cached(run: &mut Run<'_>, callee: FnId, args: Args) -> Vals {
             stamp,
             within,
         };
-        observe!(run.obs, stored(&key, &memo));
+        run.on(Event::Stored {
+            site: run.site(),
+            key: &key,
+            memo: &memo,
+        });
         run.memo.entries.insert(key, memo);
     }
     run.used |= used;
@@ -311,7 +349,7 @@ fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals
             continue;
         }
         if let Some(m) = pat {
-            observe!(run.obs, rule_open(m));
+            run.on(Event::RuleOpen(m));
         }
         let matched = match (pat, node) {
             (Some(m), Some(h)) => {
@@ -328,7 +366,12 @@ fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals
                 true
             }
         };
-        observe!(run.obs, case(cases, list, at, matched));
+        run.on(Event::Case {
+            cases,
+            list,
+            at,
+            matched,
+        });
         if !matched {
             attempted(run, cases, case, false);
             at += 1;
@@ -339,7 +382,7 @@ fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals
         }
         if let Some(g) = guard {
             let holds = value(run, g, &mut w.vals);
-            observe!(run.obs, guard(at, &holds));
+            run.on(Event::Guard { at, holds: &holds });
             if !super::truthy(&holds) {
                 attempted(run, cases, case, false);
                 at += 1;
@@ -347,7 +390,12 @@ fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals
             }
         }
         let found = value(run, then, &mut w.vals);
-        observe!(run.obs, value(cases, list, at, &found));
+        run.on(Event::Value {
+            cases,
+            list,
+            at,
+            found: &found,
+        });
         attempted(run, cases, case, true);
         out = match out.is_empty() {
             true => found,
@@ -376,7 +424,7 @@ fn invoke(run: &mut Run<'_>, id: FnId, args: &[Vals]) -> Vals {
 /// Ends one attempt of case `case`.
 fn attempted(run: &mut Run<'_>, cases: &Cases, case: u16, fired: bool) {
     if let Some(m) = &cases.items[usize::from(case)].0 {
-        observe!(run.obs, rule_close(m, fired));
+        run.on(Event::RuleClose { rule: m, fired });
     }
 }
 
