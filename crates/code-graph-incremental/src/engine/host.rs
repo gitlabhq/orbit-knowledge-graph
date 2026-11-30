@@ -341,14 +341,6 @@ impl Links {
             }
         }
     }
-
-    pub fn kind(&self, registry: &Registry, id: FnId) -> Kind {
-        let f = registry.function(self.to[usize::from(id.0)]);
-        match (f.kind, self.deps[usize::from(id.0)]) {
-            (Kind::Pure, deps) if deps != 0 => Kind::Flow,
-            (kind, _) => kind,
-        }
-    }
 }
 
 /// A mounted module list and its functions, numbered in module order.
@@ -514,11 +506,6 @@ impl<'r, 't, M: Module, S: Store> Cx<'r, 't, M, S> {
     }
 
     pub fn state(&mut self) -> &mut M::State {
-        debug_assert!(
-            self.run.reading & (1u64 << self.slot) != 0,
-            "{} state read by a function whose uses do not reach it",
-            M::NAME
-        );
         self.run.used |= 1u64 << self.slot;
         self.slot_state()
     }
@@ -565,10 +552,6 @@ impl<'r, 't, M: Module, S: Store> Cx<'r, 't, M, S> {
         self.call(FnId(first + index as u16), args)
     }
 
-    pub fn call1(&mut self, id: FnId, arg: Val) -> Vals {
-        self.call(id, &[one(arg)])
-    }
-
     pub fn emit(&mut self, edge: Edge) {
         observe!(self.run.obs, emit(&edge));
         self.run.edges.push(edge);
@@ -597,14 +580,6 @@ impl<'r, 't, M: Module, S: Store> Cx<'r, 't, M, S> {
     /// A declared rule index's whole-tree matches across the family, by key.
     pub fn family(&self, set: usize, id: u32) -> Option<&'t FxHashMap<u32, Vec<Loc>>> {
         Some(self.run.input.indexed?.family(set, id))
-    }
-
-    pub fn emitted(&self) -> usize {
-        self.run.edges.len()
-    }
-
-    pub fn edges_since(&mut self, from: usize) -> &mut [Edge] {
-        &mut self.run.edges[from..]
     }
 
     pub fn check(&self) -> Result<(), Killed> {

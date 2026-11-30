@@ -72,14 +72,12 @@ languages:
     extensions: [java]
     grammar: tree-sitter-java
     fqn_separator: "."
-    package_markers: [package-info.java]
 
   javascript:
     extensions: [js, jsx, mjs, cjs]
     aliases: [js, javascript]
     grammar: tree-sitter-typescript-tsx
     fqn_separator: "::"
-    package_markers: [package.json]
     index_names: [index]
 
   kotlin:
@@ -114,9 +112,7 @@ languages:
     aliases: [py, python]
     grammar: tree-sitter-python
     fqn_separator: "."
-    package_markers: ["__init__.py", "__init__.pyi"]
     index_names: ["__init__"]
-    source_root: package_marker_climb
 
   ruby:
     extensions: [rb]
@@ -145,7 +141,6 @@ languages:
     aliases: [ts, typescript]
     grammar: tree-sitter-typescript
     fqn_separator: "::"
-    package_markers: [package.json]
     index_names: [index]
 
   vue:
@@ -159,7 +154,6 @@ languages:
     aliases: [tsx]
     grammar: tree-sitter-typescript-tsx
     fqn_separator: "::"
-    package_markers: [package.json]
     index_names: [index]
 
   zig:

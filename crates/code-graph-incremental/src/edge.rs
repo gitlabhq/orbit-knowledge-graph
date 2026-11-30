@@ -78,7 +78,4 @@ impl Edge {
             node: self.to_node,
         }
     }
-    pub fn local(from: u32, to: u32, kind: EdgeKind) -> Self {
-        Self::new(0, from, 0, to, kind)
-    }
 }

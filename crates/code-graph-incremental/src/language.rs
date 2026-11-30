@@ -43,15 +43,11 @@ pub struct LangEntry {
     grammar: String,
     #[serde(default)]
     fqn_separator: Option<String>,
-    #[serde(default, rename = "package_markers")]
-    _package_markers: Vec<String>,
     #[serde(default)]
     index_names: Vec<String>,
     /// Languages whose code the language's files carry, parsed in place.
     #[serde(default)]
     embeds: Vec<SupportLang>,
-    #[serde(default, rename = "source_root")]
-    _source_root: Option<String>,
 }
 
 /// Case-insensitive file-name rules for languages whose files often carry no
@@ -211,7 +207,6 @@ pub fn lang_yaml(lang_id: SupportLang) -> Option<&'static str> {
             "langs/graphql.yaml",
             include_str!("../langs/graphql.yaml"),
         )),
-        _ => None,
     }
 }
 

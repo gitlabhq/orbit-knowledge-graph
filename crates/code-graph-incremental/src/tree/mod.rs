@@ -78,13 +78,6 @@ impl<S: Storage> Tree<S> {
         }
     }
 
-    pub fn clear_tags(&mut self, node: u32, keys: &[u32]) {
-        self.indexes.clear();
-        if let Some(tags) = self.tags.get_mut(&node) {
-            tags.retain(|tag| !keys.contains(&tag.key));
-        }
-    }
-
     pub fn get_tag(&self, node: u32, key: u32) -> Option<u32> {
         self.tags
             .get(&node)

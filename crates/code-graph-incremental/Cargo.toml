@@ -16,9 +16,7 @@ pretty-print = []
 [dependencies]
 arrow = { workspace = true }
 cpu-time = { workspace = true }
-either = { workspace = true }
 globset = { workspace = true }
-indexmap = { workspace = true, features = ["serde"] }
 indextree = { workspace = true }
 itertools = { workspace = true }
 lasso = { workspace = true, features = ["multi-threaded", "ahasher"] }

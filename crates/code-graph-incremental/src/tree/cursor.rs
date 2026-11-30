@@ -167,15 +167,6 @@ impl<'a, S: Storage> Cursor<'a, S> {
         });
     }
 
-    pub fn fold_tree<A>(
-        self,
-        mut value: A,
-        mut visitor: impl FnMut(&mut A, Self, &mut Walk<'a, S>),
-    ) -> A {
-        self.for_each(|node, walk| visitor(&mut value, node, walk));
-        value
-    }
-
     pub fn descendants_pruned(
         self,
         prune: impl Fn(Self) -> bool + 'a,
@@ -190,16 +181,6 @@ impl<'a, S: Storage> Cursor<'a, S> {
         })
     }
 
-    pub fn ascend<R>(self, mut visitor: impl FnMut(Self) -> Step<R>) -> Option<R> {
-        self.ancestors().find_map(|node| match visitor(node) {
-            Step::Out(value) => Some(value),
-            Step::Into | Step::Over => None,
-        })
-    }
-
-    pub fn any_desc(self, pred: impl Fn(Self) -> bool) -> bool {
-        self.descendants().any(pred)
-    }
     pub fn enclosing(self, pred: impl Fn(Self) -> bool) -> Option<Self> {
         self.ancestors().find(|&node| pred(node))
     }

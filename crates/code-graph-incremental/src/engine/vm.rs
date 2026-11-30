@@ -44,7 +44,6 @@ pub(super) struct Pending {
     used: u64,
     written: u64,
     outer: FxHashSet<Key>,
-    reading: u64,
     rounds: u32,
 }
 
@@ -419,15 +418,10 @@ impl<'e, S: Store> Vm<'e, S> {
                 let id = links.to[usize::from(id.0)];
                 let f = run.registry().function(id);
                 if matches!(f.kind, Kind::Effect | Kind::Inline) {
-                    let reading = match f.kind {
-                        Kind::Effect => std::mem::replace(&mut run.reading, u64::MAX),
-                        _ => run.reading,
-                    };
                     observe!(run.obs, open(id));
                     let found = invoke(run, id, &args);
                     observe!(run.obs, native(id, f.kind, &args, &found));
                     observe!(run.obs, close(id, 0));
-                    run.reading = reading;
                     self.values.push(found);
                     return;
                 }
@@ -483,7 +477,6 @@ impl<'e, S: Store> Vm<'e, S> {
         let pending = Pending {
             written: run.written,
             outer: std::mem::take(&mut run.cycle_reads),
-            reading: std::mem::replace(&mut run.reading, deps),
             used: std::mem::take(&mut run.used),
             key,
             callee,
@@ -606,7 +599,6 @@ impl<'e, S: Store> Vm<'e, S> {
             observe!(run.obs, stored(&p.key, &memo));
             run.memo.entries.insert(p.key, memo);
         }
-        run.reading = p.reading;
         run.used |= p.used;
         self.values.push(found);
     }

@@ -142,7 +142,6 @@ pub struct Run<'t, S: Store = Compact> {
     pub(super) states: Box<[Box<dyn Any>]>,
     pub(super) epochs: Box<[u64]>,
     pub(super) written: u64,
-    pub(super) reading: u64,
     /// The state slots the innermost unfinished call has read; its result's dependencies.
     pub(super) used: u64,
     pub(super) memo: Table,
@@ -172,7 +171,6 @@ impl<'t, S: Store> Run<'t, S> {
             states: registry.modules.iter().map(|m| (m.state)()).collect(),
             epochs: vec![0; registry.modules.len()].into(),
             written: 0,
-            reading: u64::MAX,
             used: 0,
             memo: Table::default(),
             cycle_reads: FxHashSet::default(),
