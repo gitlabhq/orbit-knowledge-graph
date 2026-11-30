@@ -8,7 +8,7 @@ use smallvec::SmallVec;
 use super::expr::Expr;
 use super::observe::observe;
 use super::program::{Cases, Scratch};
-use super::{Arg, Cursor, Distinct, FnId, Kind, Loc, MAX_FIXPOINT_ROUNDS, Memo, Run, Val, Vals};
+use super::{Arg, Distinct, FnId, Kind, Loc, MAX_FIXPOINT_ROUNDS, Memo, Run, Val, Vals};
 use crate::constants::{RED_ZONE, STACK_SEGMENT};
 
 type Args = SmallVec<[Vals; 3]>;
@@ -104,7 +104,7 @@ fn each<'t>(
     let mut acc: Option<Vals> = None;
     let mut union = Distinct::default();
     for &v in list {
-        if run.killed.is_some() {
+        if run.killed() {
             return Vals::new();
         }
         let found = body(run, v);
@@ -217,7 +217,7 @@ fn cached(run: &mut Run<'_>, callee: FnId, args: Args) -> Vals {
     let mut rounds = 0;
     let found = loop {
         let found = stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || body(run, callee, &args));
-        if run.killed.is_some() {
+        if run.killed() {
             return Vals::new();
         }
         let heads = run.cycle_reads.remove(&key);
@@ -273,7 +273,7 @@ fn body(run: &mut Run<'_>, callee: FnId, args: &[Vals]) -> Vals {
 /// group, the first whose pattern matches and whose guard holds gives its value.
 fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals]) -> Vals {
     let node = args.first().and_then(|a| a.first()).and_then(|v| v.loc());
-    let kind = node.map(|h| Cursor::new(run.input.trees, h.fi, h.node).kind());
+    let kind = node.map(|h| run.cursor(h).kind());
     let list = kind
         .and_then(|k| cases.by_kind.get(&k))
         .unwrap_or(&cases.any);
@@ -315,7 +315,7 @@ fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals
         }
         let matched = match (pat, node) {
             (Some(m), Some(h)) => {
-                w.matches(run, m, Cursor::new(run.input.trees, h.fi, h.node), &bound)
+                w.matches(run, m, run.cursor(h), &bound)
                     && m.edge.is_none_or(|(kind, lacking)| {
                         !edge_targets(run, kind, lacking, &w.vals[0]).is_empty()
                     })

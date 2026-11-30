@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 
 use regex::Regex;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::engine::{Cursor, Cx, Function, Module, Val, Vals, one, yes};
 use crate::intern::Lang;
@@ -76,25 +76,24 @@ static FUNCTIONS: &[Function<Text>] = &[
         mapped.map_or_else(Vals::new, |m| one(Val::Sym(cx.lang().syms.intern(&m))))
     }),
     function!(Pure, "longest_first", [set], |cx, a| {
-        let mut vals: Vec<(usize, Val)> = a[0]
-            .iter()
+        let mut vals: Vec<(usize, Val)> = cx
+            .each(&a[0])
             .map(|&v| (text(cx, v).map_or(0, str::len), v))
             .collect();
         vals.sort_by_key(|&(len, _)| std::cmp::Reverse(len));
         vals.into_iter().map(|(_, v)| v).collect()
     }),
     function!(Pure, "in", [set, set], |cx, a| {
-        let texts: Vec<u32> = a[1].iter().filter_map(|&v| cx.text(v)).collect();
-        yes(a[0]
-            .iter()
+        let texts: FxHashSet<u32> = cx.each(&a[1]).filter_map(|&v| cx.text(v)).collect();
+        yes(cx
+            .each(&a[0])
             .filter_map(|&v| cx.text(v))
             .any(|t| texts.contains(&t)))
     }),
     function!(Pure, "concat", [set, one, set], |cx, a| {
         let o = opts(cx, a);
         let first = |at: usize| {
-            a[at]
-                .iter()
+            cx.each(&a[at])
                 .find_map(|&v| text(cx, v).filter(|s| !s.is_empty()))
         };
         sym(o.lang, &concat(first(0), o.lit(1), first(2)))
@@ -156,7 +155,7 @@ fn lit(lang: &Lang, v: Val) -> &str {
 /// since a text function's parameters are texts; copied only when needed.
 fn params<'a>(cx: &Cx<'_, '_, Text>, a: &'a [Vals]) -> Cow<'a, [Vals]> {
     let node = |v: &Val| matches!(v, Val::Node(_) | Val::Type(_));
-    if !a.iter().skip(1).any(|vals| vals.iter().any(node)) {
+    if !a.iter().skip(1).any(|vals| cx.each(vals).any(node)) {
         return Cow::Borrowed(a);
     }
     let text = |v: Val| match node(&v) {
@@ -165,7 +164,7 @@ fn params<'a>(cx: &Cx<'_, '_, Text>, a: &'a [Vals]) -> Cow<'a, [Vals]> {
     };
     let rest = a[1..]
         .iter()
-        .map(|vals| vals.iter().map(|&v| text(v)).collect());
+        .map(|vals| cx.each(vals).map(|&v| text(v)).collect());
     Cow::Owned(std::iter::once(a[0].clone()).chain(rest).collect())
 }
 

@@ -14,7 +14,7 @@ pub mod shared;
 pub mod tree;
 
 pub use shared::error::{Error, LoadError};
-pub use shared::sentinel::{Killed, Limits, Sentinel};
+pub use shared::sentinel::{Killed, Limits, Meter, Sentinel};
 pub use shared::{error, sentinel};
 
 pub use backend::tables::{Envelope, Scalar, export};

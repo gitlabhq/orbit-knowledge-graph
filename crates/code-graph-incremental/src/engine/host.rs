@@ -240,11 +240,27 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
     }
 
     pub fn at(&self, node: u32) -> Cursor<'t> {
-        Cursor::new(self.run.input.trees, self.run.input.fi, node)
+        self.run.cursor(self.loc(node))
     }
 
     pub fn jump(&self, loc: Loc) -> Cursor<'t> {
-        Cursor::new(self.run.input.trees, loc.fi, loc.node)
+        self.run.cursor(loc)
+    }
+
+    /// `items`, ending early once the run's budget is spent; the run then
+    /// unwinds and discards what the call returns.
+    pub fn each<I: IntoIterator>(&self, items: I) -> impl Iterator<Item = I::Item> + use<'t, M, I> {
+        self.run.input.meter.each(items)
+    }
+
+    /// The nodes among `vals`, ending early like `each`.
+    pub fn nodes<'v>(&self, vals: &'v Vals) -> impl Iterator<Item = Loc> + use<'v, 't, M> {
+        self.each(vals).filter_map(|v| v.loc())
+    }
+
+    /// Counts one step of a native work list; whether the run goes on.
+    pub fn tick(&self) -> bool {
+        self.run.tick()
     }
 
     pub fn loc(&self, node: u32) -> Loc {
@@ -338,6 +354,17 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
     pub fn emit(&mut self, edge: Edge) {
         observe!(self.run.obs, emit(&edge));
         self.run.out.edges.push(edge);
+        let (count, cap) = (
+            self.run.out.edges.len(),
+            self.run.engine.limits.max_file_edges,
+        );
+        if cap != 0 && count > cap {
+            let path = &self.tree().label;
+            self.run
+                .input
+                .meter
+                .kill(Killed::limit("edges", path, count, cap));
+        }
     }
 
     /// Emits a row; like a state write, it keeps the calls around it from being cached.
@@ -369,13 +396,5 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
     /// A declared rule index's whole-tree matches across the family, by key.
     pub fn family(&self, set: usize, id: u32) -> Option<&'t FxHashMap<u32, Vec<Loc>>> {
         Some(self.run.input.indexed?.family(set, id))
-    }
-
-    pub fn check(&self) -> Result<(), Killed> {
-        self.run.check()
-    }
-
-    pub fn kill(&mut self, killed: Killed) {
-        self.run.killed.get_or_insert(killed);
     }
 }

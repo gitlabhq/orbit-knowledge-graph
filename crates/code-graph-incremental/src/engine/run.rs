@@ -7,14 +7,11 @@ use smallvec::SmallVec;
 
 use super::observe::{Observer, observe};
 use super::*;
-use crate::sentinel::{Killed, Sentinel};
+use crate::sentinel::{Killed, Meter, Sentinel};
 use crate::tree::Edge;
 
 /// The anchor under which a piece files every match of a tree.
 pub const WHOLE: u32 = u32::MAX;
-
-/// Calls and case tries between budget checks; a check reads the clock.
-const CHECK_EVERY: u32 = 4096;
 
 /// What a run needs to build index pieces on demand, and the run's
 /// family-wide directory of each index, merged from the files' pieces.
@@ -50,18 +47,19 @@ impl<'t> Indexed<'t> {
             .get(fi)
             .indexes
             .piece(phase.index_count, id as usize, || {
+                let meter = Meter::new(budget, budget);
                 let input = Input {
                     trees,
                     fi,
                     rules: engine.rules_of(trees, fi),
                     graph: None,
                     indexed: None,
-                    budget,
-                    file: budget,
+                    meter: &meter,
                 };
                 let mut run = Run::new(input, phase, engine);
                 observe!(run.obs, build_start());
-                let piece = walk::piece(phase, &mut run, Cursor::new(trees, fi, 0), id);
+                let root = run.cursor(Loc { fi, node: 0 });
+                let piece = walk::piece(phase, &mut run, root, id);
                 observe!(run.obs, piece_end(phase.index_label(id), &piece));
                 piece
             })
@@ -126,8 +124,7 @@ pub(super) struct Input<'t> {
     pub(super) rules: usize,
     pub(super) graph: Option<&'t Graph>,
     pub(super) indexed: Option<&'t Indexed<'t>>,
-    pub(super) budget: &'t Sentinel,
-    pub(super) file: &'t Sentinel,
+    pub(super) meter: &'t Meter<'t>,
 }
 
 /// A row a rule wrote at `at`: the values of its shape's columns, then the
@@ -160,7 +157,6 @@ pub struct Run<'t> {
     pub(super) input: Input<'t>,
     pub(super) phase: &'t Phase,
     pub(super) engine: &'t Engine,
-    pub(super) killed: Option<Killed>,
     /// The graph ends the run looked edges up by.
     pub(super) graph_reads: std::cell::RefCell<Vec<super::graph::End>>,
     pub(super) out: Out,
@@ -178,8 +174,6 @@ pub struct Run<'t> {
     pub(super) obs: Option<Box<dyn Observer + 't>>,
     /// Case scratch spaces kept for reuse.
     pub(super) scratch: Vec<program::Scratch>,
-    /// Calls and case tries since the run started; every `CHECK_EVERY`th reads the clock.
-    ticks: u32,
     /// Each node's nearest ancestor that is a scope or the root, filled on use.
     pub(super) scopes: FxHashMap<Loc, Option<Loc>>,
 }
@@ -191,7 +185,6 @@ impl<'t> Run<'t> {
             input,
             phase,
             engine,
-            killed: None,
             graph_reads: Default::default(),
             out: Out::default(),
             states: registry.modules.iter().map(|m| (m.state)()).collect(),
@@ -204,7 +197,6 @@ impl<'t> Run<'t> {
             round: 0,
             obs: observe::open(engine, Some(phase)),
             scratch: Vec::new(),
-            ticks: 0,
             scopes: FxHashMap::default(),
         }
     }
@@ -225,23 +217,6 @@ impl<'t> Run<'t> {
         &self.engine.lang
     }
 
-    pub(super) fn check(&self) -> Result<(), Killed> {
-        self.input
-            .budget
-            .check()
-            .and_then(|()| self.input.file.check())?;
-        match self.engine.limits.max_file_edges {
-            0 => Ok(()),
-            cap if self.out.edges.len() <= cap => Ok(()),
-            cap => Err(Killed::limit(
-                "edges",
-                &self.input.trees.get(self.input.fi).label,
-                self.out.edges.len(),
-                cap,
-            )),
-        }
-    }
-
     /// A node's text as a symbol: its own symbol, or its source text.
     /// A value's text: a symbol as is, or a node's own text.
     pub(crate) fn text_of(&self, val: Val) -> Option<u32> {
@@ -256,22 +231,22 @@ impl<'t> Run<'t> {
         self.input.trees.get(loc.fi).sym_of(loc.node, self.lang())
     }
 
-    pub(super) fn step(&mut self) -> bool {
-        if self.killed.is_none()
-            && let Err(killed) = self.check()
-        {
-            self.killed = Some(killed);
-        }
-        self.killed.is_none()
+    /// Checks the budget now; whether the run goes on.
+    pub(super) fn step(&self) -> bool {
+        self.input.meter.check()
     }
 
     /// Counts a call or case try; whether the run goes on.
-    pub(super) fn tick(&mut self) -> bool {
-        self.ticks = self.ticks.wrapping_add(1);
-        match self.ticks % CHECK_EVERY {
-            0 => self.step(),
-            _ => self.killed.is_none(),
-        }
+    pub(super) fn tick(&self) -> bool {
+        self.input.meter.tick()
+    }
+
+    pub(super) fn killed(&self) -> bool {
+        self.input.meter.killed()
+    }
+
+    pub(super) fn cursor(&self, at: Loc) -> Cursor<'t> {
+        Cursor::new(self.input.trees, at.fi, at.node).metered(self.input.meter)
     }
 
     pub(super) fn stamp(&self, deps: u64) -> u64 {
@@ -330,14 +305,14 @@ impl<'t> Run<'t> {
     /// Finishes the phase's modules; what the run emitted, edges without
     /// repeats, unless it was stopped.
     pub(super) fn end(&mut self) -> Result<Out, Killed> {
-        if let Some(killed) = self.killed.take() {
+        if let Some(killed) = self.input.meter.take() {
             return Err(killed);
         }
         let (phase, registry) = (self.phase, self.registry());
         for &slot in phase.modules.iter().rev() {
             (registry.module(slot).finish)(self, slot);
         }
-        if let Some(killed) = self.killed.take() {
+        if let Some(killed) = self.input.meter.take() {
             return Err(killed);
         }
         let mut seen = FxHashSet::default();
@@ -348,7 +323,7 @@ impl<'t> Run<'t> {
     pub(super) fn scope_above(&mut self, at: Loc) -> Option<Loc> {
         let kinds = &self.phase.enclosing;
         let mut path = Vec::new();
-        let mut c = Cursor::new(self.input.trees, at.fi, at.node);
+        let mut c = self.cursor(at);
         let found = loop {
             if let Some(&known) = self.scopes.get(&Loc::from(c)) {
                 break known;

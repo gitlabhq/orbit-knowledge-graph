@@ -1,6 +1,7 @@
 use std::ops::ControlFlow;
 
 use super::{Edge, Node, Tree};
+use crate::sentinel::Meter;
 
 pub enum Step<R> {
     Into,
@@ -73,6 +74,8 @@ pub struct Cursor<'a> {
     trees: Trees<'a>,
     fi: u32,
     id: u32,
+    /// The run's budget; iterating steps count against it and end once it is killed.
+    meter: Option<&'a Meter<'a>>,
 }
 
 impl Copy for Cursor<'_> {}
@@ -84,7 +87,22 @@ impl Clone for Cursor<'_> {
 
 impl<'a> Cursor<'a> {
     pub fn new(trees: Trees<'a>, fi: u32, id: u32) -> Self {
-        Self { trees, fi, id }
+        Self {
+            trees,
+            fi,
+            id,
+            meter: None,
+        }
+    }
+    pub fn metered(self, meter: &'a Meter<'a>) -> Self {
+        Self {
+            meter: Some(meter),
+            ..self
+        }
+    }
+    #[inline]
+    fn go(self) -> bool {
+        self.meter.is_none_or(Meter::tick)
     }
     pub(crate) fn tree(self) -> &'a Tree {
         self.trees.get(self.fi)
@@ -118,6 +136,7 @@ impl<'a> Cursor<'a> {
         std::iter::successors(self.tree().first_child(self.id), move |&id| {
             self.tree().next_sibling(id)
         })
+        .take_while(move |_| self.go())
         .map(move |id| self.at(id))
     }
 
@@ -125,28 +144,29 @@ impl<'a> Cursor<'a> {
         std::iter::successors(self.tree().last_child(self.id), move |&id| {
             self.tree().previous_sibling(id)
         })
+        .take_while(move |_| self.go())
         .map(move |id| self.at(id))
+    }
+
+    fn first_child(self) -> Option<Self> {
+        self.tree().first_child(self.id).map(|id| self.at(id))
     }
 
     pub fn descendants(self) -> impl Iterator<Item = Self> + 'a {
         self.walk()
     }
     pub fn ancestors(self) -> impl Iterator<Item = Self> + 'a {
-        std::iter::successors(self.parent(), |node| node.parent())
+        std::iter::successors(self.parent(), |node| node.parent()).take_while(|node| node.go())
     }
     pub fn walk(self) -> Walk<'a> {
         Walk {
             root: self,
-            next: self.children().next(),
+            next: self.first_child(),
             last: None,
         }
     }
     pub fn jump(self, fi: u32, id: u32) -> Self {
-        Self {
-            trees: self.trees,
-            fi,
-            id,
-        }
+        Self { fi, id, ..self }
     }
 
     pub fn descend<R>(self, mut visitor: impl FnMut(Self) -> Step<R>) -> Option<R> {
@@ -195,8 +215,8 @@ pub struct Walk<'a> {
 impl<'a> Iterator for Walk<'a> {
     type Item = Cursor<'a>;
     fn next(&mut self) -> Option<Self::Item> {
-        let node = self.next?;
-        self.next = node.children().next().or_else(|| self.after(node));
+        let node = self.next.filter(|node| node.go())?;
+        self.next = node.first_child().or_else(|| self.after(node));
         self.last = Some(node);
         Some(node)
     }

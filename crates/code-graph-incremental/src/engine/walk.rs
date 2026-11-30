@@ -14,7 +14,7 @@ use super::program::{Pass, Phase, Scratch, Template, order};
 use super::{Cursor, Graph, Indexed, Input, Loc, Out, Run, Tree, Trees, WHOLE, Write, vm};
 use crate::engine::Engine;
 use crate::intern::Lang;
-use crate::sentinel::{Killed, Sentinel};
+use crate::sentinel::{Killed, Meter, Sentinel};
 use crate::tree::Edge;
 
 /// What a phase wrote, and the stop of the tree a budget stopped, if one did.
@@ -158,6 +158,7 @@ fn walk_shared(
         .map(|&fi| {
             let mut tree = trees.get(fi);
             let file = tree_budget(phase, engine, &tree.label);
+            let meter = Meter::new(scope, &file);
             let mut done = FileRun::default();
             let own = engine.rules_of(trees, fi);
             walk_tree(
@@ -166,6 +167,7 @@ fn walk_shared(
                 own,
                 &mut tree,
                 |t| t,
+                &meter,
                 |_, walk| {
                     while !walk.ended() {
                         let input = Input {
@@ -174,8 +176,7 @@ fn walk_shared(
                             rules: walk.rules,
                             graph: Some(graph),
                             indexed: Some(&indexed),
-                            budget: scope,
-                            file: &file,
+                            meter: &meter,
                         };
                         let mut run = Run::new(input, phase, engine);
                         run.start_modules();
@@ -208,6 +209,7 @@ fn walk_own(
         .enumerate()
         .map(|(at, tree)| {
             let file = tree_budget(phase, engine, &tree.label);
+            let meter = Meter::new(scope, &file);
             let own = engine.rules_of(Trees::Sets(&view(before, tree, after), reads), start);
             let mut done = FileRun::default();
             walk_tree(
@@ -216,6 +218,7 @@ fn walk_own(
                 own,
                 tree,
                 |t| t,
+                &meter,
                 |tree, walk| {
                     while !walk.ended() {
                         let writes = {
@@ -228,8 +231,7 @@ fn walk_own(
                                 rules: walk.rules,
                                 graph: None,
                                 indexed: Some(&indexed),
-                                budget: scope,
-                                file: &file,
+                                meter: &meter,
                             };
                             let mut run = Run::new(input, phase, engine);
                             run.start_modules();
@@ -274,13 +276,14 @@ fn walk_tree<'p, T>(
     own: usize,
     tree: &mut T,
     get: fn(&T) -> &Tree,
+    meter: &Meter<'_>,
     mut walk: impl FnMut(&mut T, &mut Walk<'p>) -> Result<(), Killed>,
 ) -> Result<(), Killed> {
     let mut obs = observe::open(engine, None);
     observe!(obs, file_start());
     let (mut done, mut host) = (FxHashSet::default(), true);
     loop {
-        let pending: Vec<_> = regions(get(tree), engine, own)
+        let pending: Vec<_> = regions(get(tree).root().metered(meter), engine, own)
             .into_iter()
             .enumerate()
             .filter(|(at, (root, _))| match at {
@@ -305,6 +308,9 @@ fn walk_tree<'p, T>(
             }
         }
     }
+    if let Some(killed) = meter.take() {
+        return Err(killed);
+    }
     let tree = get(tree);
     observe!(obs, file_end(&phase.name, &tree.label, tree.len()));
     Ok(())
@@ -312,11 +318,11 @@ fn walk_tree<'p, T>(
 
 /// A tree's regions: the tree itself under its own rules, then each region
 /// node under the rules of the frontend that built it, in source order.
-fn regions(tree: &Tree, engine: &Engine, own: usize) -> Vec<(u32, usize)> {
+fn regions(root: Cursor<'_>, engine: &Engine, own: usize) -> Vec<(u32, usize)> {
     let lang = &engine.lang;
     let (kind, key) = (lang.tree_kinds().region, lang.syms.intern(REGION));
     let mut out = vec![(HOST, own)];
-    for c in tree.root().descendants().filter(|c| c.kind() == kind) {
+    for c in root.descendants().filter(|c| c.kind() == kind) {
         let found = c
             .tag(key)
             .and_then(|name| engine.frontend_named(lang.syms.resolve(name)));
@@ -332,13 +338,12 @@ const HOST: u32 = u32::MAX;
 
 /// The nodes of `region` in walk order: those whose nearest region at or
 /// above them is it.
-fn region_nodes(tree: &Tree, regions: &[(u32, usize)], region: u32, post: bool) -> Vec<u32> {
-    let nodes = order(tree, post);
+fn region_nodes(root: Cursor<'_>, regions: &[(u32, usize)], region: u32, post: bool) -> Vec<u32> {
+    let nodes = order(root, post);
     if regions.len() == 1 {
         return nodes;
     }
     let roots: FxHashSet<u32> = regions.iter().map(|(r, _)| *r).collect();
-    let root = tree.root();
     let mut of: FxHashMap<u32, u32> = FxHashMap::default();
     of.insert(root.index(), HOST);
     for c in root.descendants() {
@@ -409,9 +414,14 @@ fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>, engine: &Engine) 
             return Vec::new();
         }
         if !walk.loaded {
-            let tree = run.input.trees.get(run.input.fi);
-            let regions = regions(tree, engine, walk.rules);
-            walk.nodes = region_nodes(tree, &regions, walk.region, walk.pass().post);
+            let root = run
+                .input
+                .trees
+                .get(run.input.fi)
+                .root()
+                .metered(run.input.meter);
+            let regions = regions(root, engine, walk.rules);
+            walk.nodes = region_nodes(root, &regions, walk.region, walk.pass().post);
             (walk.at, walk.loaded) = (0, true);
             continue;
         }

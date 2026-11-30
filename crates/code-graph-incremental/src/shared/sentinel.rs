@@ -2,6 +2,7 @@
 //! returns `Killed` and the caller unwinds.
 
 use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 use cpu_time::ThreadTime;
@@ -220,6 +221,70 @@ impl Sentinel {
             });
         }
         Ok(())
+    }
+}
+
+/// Steps between clock reads of a `Meter`.
+const CHECK_EVERY: u32 = 4096;
+
+/// One run's budget as its loops see it: every step counts, every
+/// `CHECK_EVERY`th checks the sentinels, and the first kill sticks.
+pub struct Meter<'a> {
+    budget: &'a Sentinel,
+    file: &'a Sentinel,
+    ticks: Cell<u32>,
+    killed: RefCell<Option<Killed>>,
+}
+
+impl<'a> Meter<'a> {
+    pub fn new(budget: &'a Sentinel, file: &'a Sentinel) -> Self {
+        Self {
+            budget,
+            file,
+            ticks: Cell::new(0),
+            killed: RefCell::new(None),
+        }
+    }
+
+    /// Counts a step; whether the run goes on.
+    #[inline]
+    pub fn tick(&self) -> bool {
+        let ticks = self.ticks.get().wrapping_add(1);
+        self.ticks.set(ticks);
+        match ticks % CHECK_EVERY {
+            0 => self.check(),
+            _ => !self.killed(),
+        }
+    }
+
+    /// Checks the sentinels now; whether the run goes on.
+    pub fn check(&self) -> bool {
+        if !self.killed()
+            && let Err(killed) = self.budget.check().and_then(|()| self.file.check())
+        {
+            self.kill(killed);
+        }
+        !self.killed()
+    }
+
+    pub fn kill(&self, killed: Killed) {
+        self.killed.borrow_mut().get_or_insert(killed);
+    }
+
+    pub fn killed(&self) -> bool {
+        self.killed.borrow().is_some()
+    }
+
+    pub fn take(&self) -> Option<Killed> {
+        self.killed.take()
+    }
+
+    /// `items`, ending early once the run is killed.
+    pub fn each<I: IntoIterator>(
+        &self,
+        items: I,
+    ) -> impl Iterator<Item = I::Item> + use<'_, 'a, I> {
+        items.into_iter().take_while(move |_| self.tick())
     }
 }
 

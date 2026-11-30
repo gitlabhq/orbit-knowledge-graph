@@ -8,7 +8,7 @@ use smallvec::SmallVec;
 use super::expr::Expr;
 use super::lang::DataSpec;
 use super::pattern::{self, Cap, Pat, Slots, Tpl};
-use super::{Cursor, FnId, Loc, Run, Tree, Val, Vals};
+use super::{Cursor, FnId, Loc, Run, Val, Vals};
 use crate::intern::Lang;
 
 /// The budgets of a phase, by `Limits` field name: one per tree, and one for
@@ -391,8 +391,7 @@ impl Scratch {
 }
 
 /// The nodes of a tree in source order, or children first.
-pub(super) fn order(tree: &Tree, post: bool) -> Vec<u32> {
-    let root = tree.root();
+pub(super) fn order(root: Cursor<'_>, post: bool) -> Vec<u32> {
     let mut all: Vec<u32> = std::iter::once(root.index())
         .chain(root.descendants().map(|c| c.index()))
         .collect();

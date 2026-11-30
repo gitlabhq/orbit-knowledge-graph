@@ -213,8 +213,7 @@ impl<'t> Cx<'_, 't, Ssa> {
         let mut reset = FxHashSet::default();
         let mut aliases = SmallVec::<[(u32, u32); 4]>::new();
         while let Some((target, sources)) = copies.pop() {
-            if let Err(killed) = self.check() {
-                self.kill(killed);
+            if !self.tick() {
                 return;
             }
             if sources.is_empty() && !self.state().fields.contains_key(&target) {
