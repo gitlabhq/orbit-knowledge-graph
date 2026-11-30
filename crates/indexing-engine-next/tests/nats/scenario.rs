@@ -11,7 +11,7 @@ use tokio::task::JoinHandle;
 use crate::server::{connect_to_empty_nats, delete_every_stream};
 use indexing_engine_next::lease::{HolderId, LeaseRules};
 use indexing_engine_next::nats::{NatsSettings, NatsTransport};
-use indexing_engine_next::{Engine, Outcome, TaskContext, TaskError, Worker};
+use indexing_engine_next::{Engine, Exclusive, Outcome, TaskContext, TaskError, Worker};
 use indexing_engine_next::{EngineConfig, EngineEvent, LaneConfig, Observer, TaskStep};
 use indexing_engine_next::{Key, NonZeroDuration, Tenant};
 use indexing_engine_next::{Lane, LaneId};
@@ -47,7 +47,7 @@ struct Pod {
 #[async_trait]
 impl Worker for SlowWrite {
     const NAME: &'static str = "scenario.write";
-    const EXCLUSIVE: bool = true;
+    type Access = Exclusive;
     type Input = WriteInput;
     type Output = ();
 
@@ -55,7 +55,11 @@ impl Worker for SlowWrite {
         Key::new("scenario", input.key)
     }
 
-    async fn run(&self, _ctx: &TaskContext, _input: WriteInput) -> Result<Outcome<()>, TaskError> {
+    async fn run(
+        &self,
+        _ctx: &TaskContext<Exclusive>,
+        _input: WriteInput,
+    ) -> Result<Outcome<()>, TaskError> {
         tokio::time::sleep(Duration::from_millis(300)).await;
         Ok(Outcome::done(()))
     }

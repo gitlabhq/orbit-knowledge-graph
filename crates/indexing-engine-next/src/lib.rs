@@ -34,4 +34,6 @@ pub use payload::{Key, Payload, Tenant};
 pub use planner::{PlanContext, PlanError, Planner, Submit};
 pub use reconciler::{ReconcileContext, ReconcileError, Reconciler};
 pub use trigger::{DoneTrigger, EventBatch, Fired, Trigger};
-pub use worker::{Outcome, Permit, PoolRequest, TaskContext, TaskError, Worker};
+pub use worker::{
+    Access, Exclusive, Outcome, Permit, PoolRequest, Shared, TaskContext, TaskError, Worker,
+};

@@ -12,7 +12,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use crate::builder::{Engine, ErasedPlanner};
+use crate::builder::{Engine, ErasedPlanner, RegisteredWorker};
 use crate::config::LaneConfig;
 use crate::disposition::{Attempt, Disposition};
 use crate::lane::{Lane, LaneId};
@@ -178,7 +178,8 @@ impl KitRuntime {
                 state.count_busy_slots(task) < self.find_lane_config(task).slots.get()
             })
             .filter(|(_, task)| {
-                !self.engine.registry.is_exclusive(task.input.worker)
+                let worker = self.engine.registry.find_worker(task.input.worker);
+                !matches!(worker, Some(RegisteredWorker::Exclusive(_)))
                     || !state.running_keys.contains(&task.worker_key())
             })
             .min_by_key(|(_, task)| state.compute_ready_at(task))
@@ -219,8 +220,19 @@ impl KitRuntime {
             let error = anyhow!("no module registered the worker {}", task.input.worker);
             return Attempt::Failed(TaskError::permanent(error));
         };
-        let ctx = TaskContext::new(Arc::clone(&self.pools));
-        match tokio::time::timeout(lane.timeout, worker.run(&ctx, &task.input.bytes)).await {
+        let pools = Arc::clone(&self.pools);
+        let input = &task.input.bytes;
+        let run = async move {
+            match worker {
+                RegisteredWorker::Exclusive(worker) => {
+                    worker.run(&TaskContext::new(pools), input).await
+                }
+                RegisteredWorker::Shared(worker) => {
+                    worker.run(&TaskContext::new(pools), input).await
+                }
+            }
+        };
+        match tokio::time::timeout(lane.timeout, run).await {
             Ok(Ok(outcome)) => Attempt::Finished(outcome),
             Ok(Err(error)) => Attempt::Failed(error),
             Err(_) => Attempt::TimedOut,

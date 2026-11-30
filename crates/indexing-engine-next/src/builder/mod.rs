@@ -11,7 +11,7 @@ use crate::worker::Worker;
 
 pub use validate::BuildError;
 
-pub(crate) use registry::{ErasedPlanner, ErasedWorker, Registry};
+pub(crate) use registry::{ErasedPlanner, ErasedWorker, RegisteredWorker, Registry};
 
 use registry::{PlannerEntry, ReconcilerEntry, WorkerEntry};
 
