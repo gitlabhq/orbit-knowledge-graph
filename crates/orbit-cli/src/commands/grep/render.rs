@@ -26,11 +26,10 @@ fn annotation(hit: &Hit) -> String {
         (None, false) => Some(format!("imports {}", hit.imports.join(", "))),
         (None, true) => None,
     };
-    let test = is_test(&hit.file) || hit.def.as_ref().is_some_and(|def| def.in_tests);
-    let mark = if test { TEST_MARK } else { "" };
+    let mark = if hit.in_tests { TEST_MARK } else { "" };
     match label {
         Some(label) => format!("  {NOTE}{label}{mark}"),
-        None if test => format!("  {NOTE}{}", mark.trim_start()),
+        None if hit.in_tests => format!("  {NOTE}{}", mark.trim_start()),
         None => String::new(),
     }
 }
@@ -244,7 +243,6 @@ mod tests {
             end,
             id: start as i64,
             kind: "Function".into(),
-            in_tests: false,
             owner: None,
         });
         Hit {
@@ -253,6 +251,7 @@ mod tests {
             text: text.into(),
             def,
             imports: Vec::new(),
+            in_tests: false,
             context: false,
         }
     }
@@ -301,13 +300,13 @@ data.json:1:\"go\": 0,
     #[test]
     fn test_code_is_marked_on_each_of_its_lines() {
         let mut helper = hit("src/a.rs", 5, "go();", Some(("helper", 4, 6)));
-        if let Some(def) = helper.def.as_mut() {
-            def.in_tests = true;
-        }
+        helper.in_tests = true;
+        let mut case = hit("tests/a_test.rs", 1, "go();", None);
+        case.in_tests = true;
         let hits = [
             hit("src/a.rs", 2, "go();", Some(("run", 1, 3))),
             helper,
-            hit("tests/a_test.rs", 1, "go();", None),
+            case,
         ];
         assert_eq!(
             show(&hits, &[Term::parse("go")], &lines()),

@@ -4,6 +4,7 @@ use anyhow::Result;
 use duckdb_client::search::NodeHydrator;
 use duckdb_client::{DuckDbClient, i64_column, sql_lit, string_column};
 
+use super::rank::is_test;
 use super::scan::Hit;
 use super::term::Term;
 use crate::workspace::GitInfo;
@@ -15,7 +16,6 @@ pub(super) struct Def {
     pub(super) end: usize,
     pub(super) id: i64,
     pub(super) kind: String,
-    pub(super) in_tests: bool,
     pub(super) owner: Option<String>,
 }
 
@@ -34,21 +34,24 @@ static TEST_ATTRIBUTE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::
     .expect("valid test attribute regex")
 });
 
-struct Candidate {
-    def: Def,
+struct Row {
+    name: String,
     kind: String,
     id: i64,
+    start: usize,
+    end: usize,
 }
 
-impl Candidate {
-    fn contains(&self, line: usize) -> bool {
-        self.def.start <= line && line <= self.def.end
+impl Row {
+    fn encloses(&self, other: &Row) -> bool {
+        self.id != other.id && self.start <= other.start && other.end <= self.end
     }
 
     fn is_test_scope(&self, source: &[&str]) -> bool {
-        let test_module = self.kind == "module" && TEST_MODULES.contains(&self.def.name.as_str());
+        let test_module =
+            self.kind.eq_ignore_ascii_case("module") && TEST_MODULES.contains(&self.name.as_str());
         let mut attributes = source
-            .get(..self.def.start.saturating_sub(1))
+            .get(..self.start.saturating_sub(1))
             .unwrap_or_default()
             .iter()
             .rev()
@@ -60,33 +63,53 @@ impl Candidate {
     }
 }
 
-fn annotate_scopes(repo: &std::path::Path, by_file: &mut HashMap<String, Vec<Candidate>>) {
-    for (file, candidates) in by_file.iter_mut() {
-        let content = std::fs::read_to_string(repo.join(file)).unwrap_or_default();
-        let source: Vec<&str> = content.lines().collect();
-        let scopes: Vec<(usize, usize)> = candidates
-            .iter()
-            .filter(|candidate| candidate.is_test_scope(&source))
-            .map(|candidate| (candidate.def.start, candidate.def.end))
-            .collect();
-        let owners: Vec<(i64, usize, usize, String)> = candidates
-            .iter()
-            .filter(|candidate| OWNER_KINDS.contains(&candidate.kind.as_str()))
-            .map(|candidate| {
-                let def = &candidate.def;
-                (candidate.id, def.start, def.end, def.name.clone())
-            })
-            .collect();
-        for candidate in candidates.iter_mut() {
-            let (id, start, end) = (candidate.id, candidate.def.start, candidate.def.end);
-            candidate.def.in_tests = scopes.iter().any(|&(from, to)| from <= start && end <= to);
-            candidate.def.owner = owners
-                .iter()
-                .filter(|&&(owner, from, to, _)| owner != id && from <= start && end <= to)
-                .min_by_key(|&&(_, from, to, _)| to - from)
-                .map(|(.., name)| name.clone());
-        }
+struct Candidate {
+    def: Def,
+    kind: String,
+    in_tests: bool,
+}
+
+impl Candidate {
+    fn contains(&self, line: usize) -> bool {
+        self.def.start <= line && line <= self.def.end
     }
+}
+
+fn candidates(repo: &std::path::Path, file: &str, rows: &[Row]) -> Vec<Candidate> {
+    let content = std::fs::read_to_string(repo.join(file)).unwrap_or_default();
+    let source: Vec<&str> = content.lines().collect();
+    let tests: Vec<&Row> = rows
+        .iter()
+        .filter(|row| row.is_test_scope(&source))
+        .collect();
+    let owners: Vec<&Row> = rows
+        .iter()
+        .filter(|row| {
+            OWNER_KINDS
+                .iter()
+                .any(|kind| row.kind.eq_ignore_ascii_case(kind))
+        })
+        .collect();
+    rows.iter()
+        .map(|row| Candidate {
+            def: Def {
+                name: row.name.clone(),
+                start: row.start,
+                end: row.end,
+                id: row.id,
+                kind: row.kind.clone(),
+                owner: owners
+                    .iter()
+                    .filter(|owner| owner.encloses(row))
+                    .min_by_key(|owner| owner.end - owner.start)
+                    .map(|owner| owner.name.clone()),
+            },
+            kind: row.kind.to_lowercase(),
+            in_tests: tests
+                .iter()
+                .any(|test| test.id == row.id || test.encloses(row)),
+        })
+        .collect()
 }
 
 pub(super) fn attach_definitions(
@@ -104,7 +127,7 @@ pub(super) fn attach_definitions(
         .filter(|file| !edited.contains(*file))
         .collect();
     files.dedup();
-    let mut by_file: HashMap<String, Vec<Candidate>> = HashMap::new();
+    let mut rows: HashMap<String, Vec<Row>> = HashMap::new();
     for chunk in files.chunks(DEF_FILES_PER_QUERY) {
         let batches = client.query_arrow_json(
             &format!(
@@ -141,25 +164,19 @@ WHERE {project} = ?1 AND {commit} = ?2 AND {fqn} NOT LIKE '%@%' AND {file} IN ({
             i64_column(&batches, "def_end"),
         );
         for i in 0..paths.len() {
-            by_file
-                .entry(paths[i].clone())
-                .or_default()
-                .push(Candidate {
-                    def: Def {
-                        name: names[i].clone(),
-                        start: starts[i] as usize,
-                        end: ends[i] as usize,
-                        id: ids[i],
-                        kind: kinds_col[i].clone(),
-                        in_tests: false,
-                        owner: None,
-                    },
-                    kind: kinds_col[i].to_lowercase(),
-                    id: ids[i],
-                });
+            rows.entry(paths[i].clone()).or_default().push(Row {
+                name: names[i].clone(),
+                kind: kinds_col[i].clone(),
+                id: ids[i],
+                start: starts[i] as usize,
+                end: ends[i] as usize,
+            });
         }
     }
-    annotate_scopes(&git.repo_path, &mut by_file);
+    let by_file: HashMap<String, Vec<Candidate>> = rows
+        .iter()
+        .map(|(file, rows)| (file.clone(), candidates(&git.repo_path, file, rows)))
+        .collect();
     let imports = imports_by_line(client, git, &files)?;
     let wanted: Vec<String> = kinds.iter().map(|k| k.to_lowercase()).collect();
     hits.retain_mut(|hit| {
@@ -173,12 +190,13 @@ WHERE {project} = ?1 AND {commit} = ?2 AND {fqn} NOT LIKE '%@%' AND {file} IN ({
                         !named,
                         c.def.end <= c.def.start,
                         c.def.end - c.def.start,
-                        c.id,
+                        c.def.id,
                     )
                 })
         });
         let keep =
             hit.context || wanted.is_empty() || best.is_some_and(|c| wanted.contains(&c.kind));
+        hit.in_tests = is_test(&hit.file) || best.is_some_and(|c| c.in_tests);
         hit.def = best.map(|c| c.def.clone());
         if hit.def.is_none()
             && let Some(symbols) = imports.get(&(hit.file.clone(), hit.line))
