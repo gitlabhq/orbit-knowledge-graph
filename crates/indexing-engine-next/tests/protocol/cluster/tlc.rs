@@ -123,12 +123,14 @@ pub(super) fn state_lines(cluster: &Cluster) -> Vec<String> {
         format!("{{{}}}", ids.join(", "))
     };
 
-    let (holder, expires_at) = match cluster.lease.get() {
+    let (holder, expires_at, lease_fence) = match cluster.lease.get() {
         Some(Lease::Held(held)) => (
             held.holder.as_str().to_string(),
             cluster.clock.ticks_at(held.expires_at),
+            held.fence.as_u64(),
         ),
-        Some(Lease::Released { .. }) | None => ("NoPod".to_string(), 0),
+        Some(Lease::Released { fence }) => ("NoPod".to_string(), 0, fence.as_u64()),
+        None => ("NoPod".to_string(), 0, 0),
     };
     let copies: Vec<String> = cluster
         .broker
@@ -166,7 +168,7 @@ pub(super) fn state_lines(cluster: &Cluster) -> Vec<String> {
         (
             "lease",
             format!(
-                "[holder |-> {holder}, expiresAt |-> {expires_at}, rev |-> {}]",
+                "[holder |-> {holder}, expiresAt |-> {expires_at}, rev |-> {}, fence |-> {lease_fence}]",
                 cluster.lease.revision().0
             ),
         ),
@@ -211,6 +213,12 @@ pub(super) fn state_lines(cluster: &Cluster) -> Vec<String> {
         ("duplicatesLeft", cluster.faults.duplicates.to_string()),
         ("lossesLeft", cluster.faults.losses.to_string()),
         ("lostInWipe", ids(&mut cluster.lost_in_wipe.iter())),
+        (
+            "fence",
+            per_holder(&|holder| holder.last_hold.fence.to_string()),
+        ),
+        ("storedFence", cluster.stored_fence.to_string()),
+        ("leaseOpensAt", cluster.lease_opens_at.to_string()),
     ]);
 
     values

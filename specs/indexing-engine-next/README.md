@@ -4,7 +4,7 @@
 
 This folder holds the spec of the lease and dedupe protocol of ADR 023. We write it in Quint, a typed language that reads like code, and CI compiles it to TLA+. TLC checks every order of events in the spec, with pod faults and NATS faults. It also checks that every acked submit ends done once faults stop. A second check proves that the Rust code has the same state graph as the spec in 4 small clusters. A third check runs the real runner in a seeded simulator. Quint replays each run: every step must be the same action in the spec, and the state after it must match. A fourth check runs real pods on a NATS server through a crash and a wipe. For each key, TLC must find a behavior of the spec that explains every step at the time it happened.
 
-TLC found 2 races in the dedupe rules, a NATS fault that loses work, and one gap after a wipe. Two fixes close the races, and we keep 2 cases open on purpose. The spec has no fence: workers write rows versioned by their source, so a rare overlap of two runs is harmless. The code matches the spec in 2.5 million states and 6 million steps.
+TLC found 2 races in the dedupe rules, a NATS fault that loses work, and one gap after a wipe. Two fixes close the races, and we keep 2 cases open on purpose. Each run writes with the fence of its lease, and the database keeps the highest fence, so a late write of an older run loses to the current holder. The code matches the spec in 3.1 million states and 6.7 million steps.
 
 ## What we built
 
@@ -17,7 +17,7 @@ TLC found 2 races in the dedupe rules, a NATS fault that loses work, and one gap
        ▼                      ▼                      ▼                       ▼
 ┌───────────────┐ ┌───────────────────┐ ┌────────────────────┐ ┌──────────────────────┐
 │ model check   │ │ counterexamples   │ │ code check         │ │ trace check          │
-│ every order   │ │ 8 configs that    │ │ the protocol code  │ │ every step of 600    │
+│ every order   │ │ 6 configs that    │ │ the protocol code  │ │ every step of 600    │
 │ of events,    │ │ must break a rule │ │ and the spec have  │ │ simulated runs of    │
 │ + liveness    │ │                   │ │ the same graph     │ │ the real runner      │
 └───────────────┘ └───────────────────┘ └─────────▲──────────┘ └──────────▲───────────┘
@@ -37,7 +37,7 @@ TLC found 2 races in the dedupe rules, a NATS fault that loses work, and one gap
 | `quint/leaseDedupeProtocol.qnt` | The spec: the state, the actions and the rules |
 | `LeaseDedupe.cfg`, `LeaseDedupe_ThreePods.cfg` | The model checks with 2 and 3 pods |
 | `quint/leaseDedupeLiveness.qnt`, `liveness/` | The liveness check and its 4 configs |
-| `counterexamples/`, `liveness/counterexamples/` | 8 configs that must break a rule |
+| `counterexamples/`, `liveness/counterexamples/` | 6 configs that must break a rule |
 | `code-check/` | The 4 small clusters of the code check |
 | `src/lease/rules.rs` in the crate | The lease rules as code with no IO. The runner calls them. |
 | `src/testkit/simulation/` in the crate | A simulated tick clock, key-value store and broker, with the ports on one seeded world |
@@ -49,12 +49,13 @@ TLC found 2 races in the dedupe rules, a NATS fault that loses work, and one gap
 
 ## Why
 
-We want two rules to hold, whatever happens to pods and to NATS:
+We want three rules to hold, whatever happens to pods and to NATS:
 
 - At most one task of a key waits in the queue. This is the pending task.
 - Every acked submit runs once faults stop. This is the liveness check.
+- Nothing in the database is above the fence of the current lease holder, so its writes win. This is `CurrentHolderWins`.
 
-The lease keeps two runs of one key apart most of the time. A stall or a wipe can still let two runs overlap. We accept that, because workers write rows versioned by their source: the newest data wins, whichever run writes last.
+The lease keeps two runs of one key apart most of the time. A stall or a wipe can still let two runs overlap. So each run gets a fence from its lease: the larger of the local time in milliseconds and the last fence plus one. A release keeps the fence in the lease value, and the database keeps the highest fence that it saw. A late write of an older run then loses.
 
 Pods stall, crash and see different clocks. NATS redelivers, delivers twice, loses messages and gets wiped. Tests that we write by hand rarely hit the bad orders of events. A model checker tries all of them.
 
@@ -84,8 +85,9 @@ What it doesn't prove:
 - The port contracts check the NATS behaviors that the spec relies on, but not all of them. NATS must not lose an acked message, so we run it with 3 replicas. A negative ack of a message that NATS already delivered again is the worst case of the give-back, and the spec allows it without a contract.
 - A wipe and a duplicate together give too many states to compare as graphs.
 - Each pod has one slot, so the model can't show one pod with two runs of a key. A unit test covers the holder check for that case, before and after a wipe.
-- The spec doesn't check writes. A flow must write rows versioned by their source. A flow that versions rows by the time of the write can lose newer rows to a late run, until the next run of the key.
-- A pod reads the lease and writes it in one step. In NATS, a wipe can come between the read and the write, and the revisions start again at 1. A stale write can then take the lease beside another run. We accept that rare overlap for the same reason.
+- The spec models the database as the highest fence that it saw. A flow must write its rows with the fence as the version, or with a source version. A row that a newer run deleted can come back with a late write, until the next run of the key.
+- After a wipe, the fence starts again from the local clock. A wipe and the restart of NATS must take longer than the clock skew between pods. The spec models that as `WipeGap`: no pod takes a lease until `WipeGap` after a wipe. The NATS trace check sets it to 0, because it observes no fence.
+- A pod reads the lease and writes it in one step. In NATS, a wipe can come between the read and the write, and the revisions start again at 1. A stale write can then take the lease beside another run, with a fence from its read before the wipe. We accept that rare overlap.
 - The spec drops a republish while the task has a live copy. NATS drops a message ID only for 2 min after the first publish. A later republish stores a second copy, and the spec covers that only as its duplicate fault, at most once.
 - The liveness check needs faults to stop at some point. A cluster that keeps failing forever makes no progress, and no protocol can fix that.
 - The recovery campaign, the sweeps and the reconcilers aren't in the spec. The spec hands their work to them and stops there.
@@ -157,6 +159,7 @@ TLC checks these rules in every state:
 |---|---|
 | `AtMostOnePending` | Only the pending task waits in the queue |
 | `EverySubmitCovered` | Every acked submit has a task that started, a live message, or a publish in progress |
+| `CurrentHolderWins` | Nothing in the database is above the fence of the pod that holds the current lease |
 
 The liveness check adds 2 properties:
 
@@ -167,10 +170,10 @@ The liveness check adds 2 properties:
 
 | Liveness config | Faults before they stop | States |
 |---|---|---|
-| `Liveness` | 1 stall, 1 crash | 111,752 |
-| `Liveness_TwoTasks` | 2 tasks, 1 crash | 1,632,294 |
-| `Liveness_NatsWipe` | 1 stall, 1 crash, 1 wipe | 559,872 |
-| `Liveness_Duplicate` | 1 crash, 1 duplicate | 2,701,442 |
+| `Liveness` | 1 stall, 1 crash | 158,164 |
+| `Liveness_TwoTasks` | 2 tasks, 1 crash | 2,384,422 |
+| `Liveness_NatsWipe` | 1 stall, 1 crash, 1 wipe | 450,068 |
+| `Liveness_Duplicate` | 1 crash, 1 duplicate | 4,016,374 |
 
 ### Faults
 
@@ -182,7 +185,7 @@ The liveness check adds 2 properties:
 | Planner crash | The planner stops between the pending write and the publish |
 | Clock skew | A pod's clock runs 1 unit ahead |
 | Redelivery | The broker delivers a message again after the ack wait |
-| NATS wipe | The key-value store and the broker lose all their state |
+| NATS wipe | The key-value store and the broker lose all their state. No pod takes a lease until the restart ends. |
 | Duplicate | The broker delivers a second copy of a message |
 | Lost message | The broker loses a message |
 
@@ -192,10 +195,10 @@ All 4 clusters have 2 pods:
 
 | Cluster | Faults | States | Steps |
 |---|---|---|---|
-| `no_nats_faults` | 1 stall, 1 crash | 80,708 | 184,608 |
-| `two_tasks` | 2 tasks, 1 crash | 820,990 | 1,708,614 |
-| `nats_wipe` | 1 stall, 1 crash, 1 wipe | 540,782 | 1,328,456 |
-| `duplicate` | 1 stall, 1 crash, 1 duplicate | 1,087,588 | 2,789,916 |
+| `no_nats_faults` | 1 stall, 1 crash | 110,070 | 232,162 |
+| `two_tasks` | 2 tasks, 1 crash | 1,078,356 | 2,106,004 |
+| `nats_wipe` | 1 stall, 1 crash, 1 wipe | 422,914 | 883,802 |
+| `duplicate` | 1 stall, 1 crash, 1 duplicate | 1,444,666 | 3,463,916 |
 
 ### Counterexamples
 
@@ -206,6 +209,8 @@ Each config switches one fix off, or adds one fault, and must break a rule:
 | `AsWritten_DoublePending` | `AtMostOnePending` | A redelivered task starts and clears a newer pending task. |
 | `AsWritten_LostSubmit` | `EverySubmitCovered` | The planner crashes after the pending write and before the publish. Every later submit of the key is dropped. |
 | `NatsLosesMessage` | `EverySubmitCovered` | NATS loses an acked message, and nothing brings it back. |
+| `Fence_ReleaseForgetsFence` | `CurrentHolderWins` | A release deletes the fence. The next holder has a clock that runs behind, and its fence is below the row of the run before it. |
+| `Fence_NoWipeGap` | `CurrentHolderWins` | A pod takes a lease at once after a wipe. Its clock runs behind, and its fence is below the row of the run before the wipe. |
 | `liveness/counterexamples/AsWritten_LostSubmit` | `EverySubmitIsDone` | Without F3, a stranded pending task swallows a submit, and its task never runs. |
 
 ## Run it
@@ -254,7 +259,7 @@ crash strands the pending entry     →  F3  a submit republishes the found task
 1. F2, a pending entry that the task owns. The entry holds the task ID, and a start clears it only if it still holds that ID.
 2. F3, a republish. A submit that finds a pending entry publishes that task again, with the task ID as the message ID.
 
-TLC also found that a stalled pod can write after a newer run, and that a wipe sends the revisions back to 1. A fence fixes both (F1 and F4 in earlier versions), but it costs a generation in NATS and a rule for every flow. Rows versioned by their source make those late writes harmless, so we dropped the fence.
+TLC also found that a stalled pod can write after a newer run, and that a wipe sends the revisions back to 1. An earlier version fenced writes with the lease revision and a NATS generation (F1 and F4). The fence now comes from the lease clock. It needs no generation, and it stays above every older fence after a wipe, as long as the wipe takes longer than the clock skew. Without the gap, or with a release that forgets the fence, TLC finds a late write that wins.
 
 The liveness check found one more gap. A task that started before a wipe loses its message. If its pod then crashes, nothing runs it again. So a wipe hands every task that isn't done to the recovery campaign, not only the pending ones. The recovery campaign of ADR 023 must replan those keys.
 

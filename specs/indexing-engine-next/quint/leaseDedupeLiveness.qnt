@@ -20,6 +20,9 @@ module leaseDedupeLiveness {
   const MaxLosses: int
   const StartClearsOnlyOwnPending: bool
   const SubmitRepublishesFoundPending: bool
+  const ReleaseKeepsFence: bool
+  const FenceUnit: int
+  const WipeGap: int
 
   import leaseDedupeProtocol(
     Pods = Pods,
@@ -39,16 +42,20 @@ module leaseDedupeLiveness {
     MaxLosses = MaxLosses,
     StartClearsOnlyOwnPending = StartClearsOnlyOwnPending,
     SubmitRepublishesFoundPending = SubmitRepublishesFoundPending,
+    ReleaseKeepsFence = ReleaseKeepsFence,
+    FenceUnit = FenceUnit,
+    WipeGap = WipeGap,
   ) as P from "./leaseDedupeProtocol"
 
   var quiet: bool
 
-  val Horizon = MaxTime + 1 + Ttl + SkewMargin + AckWait
+  val Horizon = MaxTime + 1 + Ttl + SkewMargin + AckWait + WipeGap
 
   val allVars = (
     P::now, P::offset, P::lease, P::pending, P::nextId, P::copies, P::planner, P::submitted,
     P::cover, P::started, P::pc, P::held, P::seenRev, P::renewAt, P::stalled, P::stallsLeft,
-    P::crashesLeft, P::wipesLeft, P::duplicatesLeft, P::lossesLeft, P::lostInWipe, quiet,
+    P::crashesLeft, P::wipesLeft, P::duplicatesLeft, P::lossesLeft, P::lostInWipe, P::fence,
+    P::storedFence, P::leaseOpensAt, quiet,
   )
 
   action PodEngineStep(p: str): bool = any {
@@ -89,7 +96,8 @@ module leaseDedupeLiveness {
     P::pc' = P::pc, P::held' = P::held, P::seenRev' = P::seenRev,
     P::renewAt' = P::renewAt, P::stalled' = P::stalled, P::wipesLeft' = P::wipesLeft,
     P::duplicatesLeft' = P::duplicatesLeft, P::lossesLeft' = P::lossesLeft,
-    P::lostInWipe' = P::lostInWipe,
+    P::lostInWipe' = P::lostInWipe, P::fence' = P::fence, P::storedFence' = P::storedFence,
+    P::leaseOpensAt' = P::leaseOpensAt,
   }
 
   action init = all { P::init, quiet' = false }
