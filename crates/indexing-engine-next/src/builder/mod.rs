@@ -18,7 +18,7 @@ use registry::{PlannerEntry, ReconcilerEntry, WorkerEntry};
 pub struct Engine {
     pub(crate) registry: Arc<Registry>,
     pub(crate) config: EngineConfig,
-    pub(crate) observers: Vec<Arc<dyn Observer>>,
+    pub(crate) observer: Arc<dyn Observer>,
 }
 
 #[derive(Clone, Default)]
@@ -34,12 +34,6 @@ pub struct EngineBuilder {
 impl Engine {
     pub fn builder() -> EngineBuilder {
         EngineBuilder::default()
-    }
-
-    pub(crate) fn build_observer(&self) -> Arc<dyn Observer> {
-        let mut observers: Vec<Arc<dyn Observer>> = vec![Arc::new(LogObserver)];
-        observers.extend(self.observers.iter().cloned());
-        Arc::new(Observers::new(observers))
     }
 }
 
@@ -87,10 +81,12 @@ impl EngineBuilder {
         validate::reject_tables_with_two_writers(&self)?;
         let registry =
             Registry::from_entries(self.workers, self.planners, self.reconcilers, self.pools);
+        let mut observers: Vec<Arc<dyn Observer>> = vec![Arc::new(LogObserver)];
+        observers.extend(self.observers);
         Ok(Engine {
             registry: Arc::new(registry),
             config: self.config,
-            observers: self.observers,
+            observer: Arc::new(Observers::new(observers)),
         })
     }
 }

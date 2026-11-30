@@ -39,7 +39,7 @@ impl Engine {
 }
 
 async fn serve_lanes(engine: &Engine, ports: Ports, holder: HolderId, rules: LeaseRules) {
-    let observer = engine.build_observer();
+    let observer = Arc::clone(&engine.observer);
     let pools = Pools::new(
         engine.registry.list_registered_pools().clone(),
         engine.config.pools.clone(),

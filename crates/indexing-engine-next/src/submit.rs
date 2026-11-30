@@ -21,7 +21,7 @@ impl Engine {
             bail!("no module registered the worker {}", W::NAME);
         }
         let message = TaskMessage::from_input(tenant, TaskInput::encode::<W>(input)?, lane);
-        submit_task(ports, self.build_observer().as_ref(), message).await
+        submit_task(ports, self.observer.as_ref(), message).await
     }
 }
 
