@@ -78,6 +78,7 @@ engine-nats:
         - crates/indexing-engine-next/src/**/*
         - crates/indexing-engine-next/tests/nats/**/*
         - crates/indexing-engine-next/Cargo.toml
+        - .gitlab/ci/indexing-engine-spec.yml
         - Cargo.lock
         - mise.toml
   script:
