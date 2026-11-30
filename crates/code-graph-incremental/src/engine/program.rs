@@ -24,7 +24,7 @@ pub struct BudgetSpec {
 }
 
 /// A pattern anchored at some node kinds, for one language or all.
-pub(super) struct Match {
+pub(crate) struct Match {
     pub(super) src: Box<str>,
     pub(super) pat: Pat,
     pub(super) depth: u8,
@@ -69,7 +69,7 @@ pub(super) type Case = (Option<Match>, Option<Expr>, Expr);
 /// lists, per kind, the cases a node of that kind tries in order: the kind's
 /// own merged with `any`, the cases for every kind. At a node, each group's
 /// first case that holds fires, and a stopping case ends the node.
-pub(super) struct Cases {
+pub(crate) struct Cases {
     pub(super) items: Vec<Case>,
     groups: Vec<u16>,
     pub(super) width: usize,

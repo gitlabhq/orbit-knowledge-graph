@@ -179,7 +179,7 @@ fn select<S: Store>(cx: &mut Cx<'_, '_, Core, S>, a: &[Vals]) -> Vals {
         for &k in &a[3] {
             let Some(key) = cx.text(k) else { continue };
             let found = cx.family(set as usize, id).and_then(|f| f.get(&key));
-            cx.profile_lookup(id, key, found.is_some_and(|f| !f.is_empty()));
+            cx.observe_lookup(id, key, found.is_some_and(|f| !f.is_empty()));
             for &found in found.into_iter().flatten() {
                 out.push(Val::Node(found));
             }
@@ -194,7 +194,7 @@ fn select<S: Store>(cx: &mut Cx<'_, '_, Core, S>, a: &[Vals]) -> Vals {
         for &k in &a[3] {
             let Some(key) = cx.text(k) else { continue };
             let found = piece.get(&(anchor, key));
-            cx.profile_lookup(id, key, found.is_some_and(|f| !f.is_empty()));
+            cx.observe_lookup(id, key, found.is_some_and(|f| !f.is_empty()));
             for &node in found.into_iter().flatten() {
                 let inside = anchor != WHOLE
                     || at.node == 0

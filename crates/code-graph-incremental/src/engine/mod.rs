@@ -4,6 +4,7 @@ mod expr;
 mod graph;
 mod host;
 pub mod lang;
+pub(crate) mod observe;
 pub mod pattern;
 pub mod profile;
 mod program;

@@ -6,14 +6,17 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::{LazyLock, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 use serde_json::json;
 
-use super::{FnId, Key, Memo, Run, Store, Val, Vals, WHOLE};
-use crate::tree::{Edge, Piece, Storage, Tree};
+use super::observe::Observer;
+use super::program::Match;
+use super::run::{Table, fn_name};
+use super::{Engine, FnId, Key, Memo, Phase, Val, Vals, WHOLE};
+use crate::tree::{Edge, Piece};
 
 pub static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("CGI_PROFILE").is_some());
 
@@ -182,7 +185,7 @@ struct Open {
 /// One run's counters, keyed by the memo's function id.
 #[derive(Default)]
 pub struct Profile {
-    pub stats: FxHashMap<FnId, Stat>,
+    stats: FxHashMap<FnId, Stat>,
     stack: Vec<Open>,
     active: FxHashMap<Frame, u32>,
     active_edges: FxHashMap<(Option<Frame>, Frame), u32>,
@@ -196,6 +199,11 @@ pub struct Profile {
     keys: FxHashMap<Key, (u32, u32, bool)>,
     /// Per (index, key symbol): lookups and empty lookups.
     lookups: FxHashMap<(u32, u32), (u64, u64)>,
+    /// The starts of the open driver spans.
+    phase_at: Option<Instant>,
+    file_at: Option<Instant>,
+    round_at: Option<Instant>,
+    build_at: Option<Instant>,
 }
 
 impl Profile {
@@ -203,7 +211,7 @@ impl Profile {
         self.stack.last().map(|o| o.frame)
     }
 
-    pub(super) fn hit(&mut self, key: &Key, busy: bool) {
+    fn count_hit(&mut self, key: &Key, busy: bool) {
         self.edges
             .entry((self.caller(), Frame::Fn(key.0)))
             .or_default()
@@ -221,16 +229,8 @@ impl Profile {
         }
     }
 
-    pub(super) fn stale(&mut self, id: FnId) {
-        self.stats.entry(id).or_default().stale += 1;
-    }
-
-    pub(super) fn swept(&mut self, id: FnId) {
-        self.stats.entry(id).or_default().swept += 1;
-    }
-
     /// A computed result: kept as `memo`, or dropped when `None`.
-    pub(super) fn done(&mut self, key: &Key, memo: Option<&Memo>) {
+    fn done(&mut self, key: &Key, memo: Option<&Memo>) {
         let s = self.stats.entry(key.0).or_default();
         match memo {
             Some(memo) => {
@@ -247,13 +247,7 @@ impl Profile {
         k.0 += 1;
     }
 
-    pub(super) fn lookup(&mut self, index: u32, key: u32, found: bool) {
-        let l = self.lookups.entry((index, key)).or_default();
-        l.0 += 1;
-        l.1 += u64::from(!found);
-    }
-
-    fn open(&mut self, frame: Frame) -> Instant {
+    fn open_frame(&mut self, frame: Frame) {
         let caller = self.caller();
         let edge = self.edges.entry((caller, frame)).or_default();
         edge.calls += 1;
@@ -268,24 +262,22 @@ impl Profile {
                 self.nodes.len() as u32 - 1
             }),
         };
-        let start = Instant::now();
         self.stack.push(Open {
             frame,
             node,
-            start,
+            start: Instant::now(),
             inner: 0,
             inner_fns: 0,
         });
-        start
     }
 
     /// Closes `frame` and any frame a stopped run left open above it; its
     /// total and self ns, and whether it was the outermost open call.
-    fn close(&mut self, frame: Frame) -> Option<(u64, u64, u64, bool)> {
+    fn close_frame(&mut self, frame: Frame) -> Option<(u64, u64, u64, bool)> {
         let at = self.stack.iter().rposition(|o| o.frame == frame)?;
         while self.stack.len() > at + 1 {
             let open = self.stack.last().map(|o| o.frame)?;
-            self.close(open);
+            self.close_frame(open);
         }
         let open = self.stack.pop()?;
         let total = open.start.elapsed().as_nanos() as u64;
@@ -320,12 +312,8 @@ impl Profile {
         Some((total, total.saturating_sub(open.inner_fns), own, outermost))
     }
 
-    pub fn enter(&mut self, id: FnId) -> Instant {
-        self.open(Frame::Fn(id))
-    }
-
-    pub fn leave(&mut self, id: FnId, _start: Instant, reruns: u32) {
-        let Some((total, own, _, outermost)) = self.close(Frame::Fn(id)) else {
+    fn record_close(&mut self, id: FnId, reruns: u32) {
+        let Some((total, own, _, outermost)) = self.close_frame(Frame::Fn(id)) else {
             return;
         };
         let s = self.stats.entry(id).or_default();
@@ -337,33 +325,10 @@ impl Profile {
         s.self_ns += own;
     }
 
-    /// Opens one attempt of the rule or case `id`, written `src`.
-    pub(super) fn enter_rule(&mut self, id: usize, src: &str) {
-        self.rule_src.entry(id).or_insert_with(|| src.into());
-        self.open(Frame::Rule(id));
-    }
-
-    /// Closes one attempt of a rule; its own ns, not counting any frame under it.
-    pub(super) fn leave_rule(&mut self, id: usize) -> u64 {
-        self.close(Frame::Rule(id)).map_or(0, |(_, _, own, _)| own)
-    }
-
-    /// One attempt of a rule: self time is its own frame's, total adds its calls and emits.
-    pub fn rule(&mut self, id: usize, src: &str, fired: bool, own_ns: u64, total: Duration) {
-        let (_, s) = self
-            .rules
-            .entry(id)
-            .or_insert_with(|| (src.into(), Stat::default()));
-        s.calls += 1;
-        s.hits += u64::from(fired);
-        s.self_ns += own_ns;
-        s.total_ns += total.as_nanos() as u64;
-    }
-
     /// Adds the run's counters and its final memo to the totals.
-    pub(super) fn merge<S: Store>(mut self, run: &Run<'_, S>) {
+    fn merge(&mut self, engine: &Engine, phase: &Phase, file: &str, memo: &Table) {
         let mut held = 0;
-        for (key, memo) in &run.memo.entries {
+        for (key, memo) in &memo.entries {
             let s = self.stats.entry(key.0).or_default();
             s.entries += 1;
             if let Memo::Done { vals, .. } = memo {
@@ -378,10 +343,10 @@ impl Profile {
         }
         let rule_src = &self.rule_src;
         let name = |frame: Frame| match frame {
-            Frame::Fn(id) => run.fn_name(id),
+            Frame::Fn(id) => fn_name(engine, phase, id),
             Frame::Rule(id) => format!("rule {}", cut(rule_src.get(&id).map_or("", |s| s), 60)),
         };
-        let root = format!("[{}]", run.phase.name);
+        let root = format!("[{}]", phase.name);
         let mut paths: Vec<String> = Vec::with_capacity(self.nodes.len());
         let mut folded: Vec<(usize, u64)> = Vec::new();
         for (at, &(parent, frame, own)) in self.nodes.iter().enumerate() {
@@ -396,7 +361,10 @@ impl Profile {
             *t.folded.entry(std::mem::take(&mut paths[at])).or_default() += own;
         }
         for (id, stat) in self.stats.drain() {
-            t.fns.entry(run.fn_name(id)).or_default().add(&stat);
+            t.fns
+                .entry(fn_name(engine, phase, id))
+                .or_default()
+                .add(&stat);
         }
         for (_, (src, stat)) in self.rules.drain() {
             t.rules.entry(src.into()).or_default().add(&stat);
@@ -406,20 +374,20 @@ impl Profile {
             t.edges.entry((from, name(to))).or_default().add(&edge);
         }
         for ((index, key), (lookups, empty)) in self.lookups.drain() {
-            let label = run.phase.index_label(index).to_string();
+            let label = phase.index_label(index).to_string();
             let ix = t.indexes.entry(label.clone()).or_default();
             ix.lookups += lookups;
             ix.empty += empty;
-            let text = run.lang().syms.resolve(key).to_string();
+            let text = engine.lang.syms.resolve(key).to_string();
             let k = t.keys.entry((label, text)).or_default();
             k.0 += lookups;
             k.1 += empty;
         }
         if held > 0 {
             t.tables.push(MemoTable {
-                phase: run.phase.name.clone(),
-                file: run.input.trees.get(run.input.fi).label.clone(),
-                entries: run.memo.entries.len() as u64,
+                phase: phase.name.clone(),
+                file: file.to_string(),
+                entries: memo.entries.len() as u64,
                 bytes: held,
             });
             if t.tables.len() > 2 * TOP {
@@ -454,101 +422,156 @@ fn bytes(key: &Key, memo: &Memo) -> u64 {
     (std::mem::size_of::<(Key, Memo)>() + 1 + key_heap(key) + held) as u64
 }
 
-/// A start time when profiling.
-pub fn start() -> Option<Instant> {
-    ON.then(Instant::now)
+fn since(started: Option<Instant>) -> u64 {
+    started.map_or(0, |at| at.elapsed().as_nanos() as u64)
 }
 
-fn since(started: Instant) -> u64 {
-    started.elapsed().as_nanos() as u64
-}
-
-/// Wall time of one phase over one unit of work.
-pub fn phase(name: &str, started: Option<Instant>) {
-    let Some(started) = started else {
-        return;
-    };
-    let ns = since(started);
-    let mut t = total();
-    let s = t.phases.entry(name.to_string()).or_default();
-    s.calls += 1;
-    s.total_ns += ns;
-    s.self_ns += ns;
-}
-
-/// Wall time of one phase over one file, and the file's node count after it.
-pub fn file<S: Storage>(phase: &str, tree: &Tree<S>, started: Option<Instant>) {
-    let Some(started) = started else {
-        return;
-    };
-    let ns = since(started);
-    let nodes = u64::from(tree.len());
-    let mut t = total();
-    let f = t
-        .files
-        .entry((phase.to_string(), tree.label.clone()))
-        .or_default();
-    f.ns += ns;
-    f.nodes = nodes;
-    f.runs += 1;
-}
-
-/// One build of a tree's piece of index `label`.
-pub(super) fn piece(label: &str, started: Option<Instant>, piece: &Piece) {
-    let Some(started) = started else {
-        return;
-    };
-    let ns = since(started);
-    let entries = piece
-        .iter()
-        .filter(|((anchor, _), _)| *anchor == WHOLE)
-        .map(|(_, nodes)| nodes.len() as u64)
-        .sum::<u64>();
-    let mut t = total();
-    let ix = t.indexes.entry(label.to_string()).or_default();
-    ix.pieces += 1;
-    ix.piece_ns += ns;
-    ix.piece_entries += entries;
-}
-
-/// One build of index `label`'s family directory from its trees' pieces.
-pub(super) fn family(label: &str, started: Option<Instant>, keys: usize) {
-    let Some(started) = started else {
-        return;
-    };
-    let ns = since(started);
-    let mut t = total();
-    let ix = t.indexes.entry(label.to_string()).or_default();
-    ix.families += 1;
-    ix.family_ns += ns;
-    ix.family_keys += keys as u64;
-}
-
-/// Round `at` of a shared phase: the files it walked and the edges it found,
-/// against the last round's.
-pub(super) fn round(
-    phase: &str,
-    at: usize,
-    files: usize,
-    now: &FxHashSet<Edge>,
-    before: &FxHashSet<Edge>,
-    started: Option<Instant>,
-) {
-    let Some(started) = started else {
-        return;
-    };
-    let ns = since(started);
-    let mut t = total();
-    let rounds = t.rounds.entry(phase.to_string()).or_default();
-    if rounds.len() <= at {
-        rounds.resize(at + 1, RoundStat::default());
+impl Observer for Profile {
+    fn open(&mut self, id: FnId) {
+        self.open_frame(Frame::Fn(id));
     }
-    let r = &mut rounds[at];
-    r.runs += 1;
-    r.files += files as u64;
-    r.added += now.difference(before).count() as u64;
-    r.dropped += before.difference(now).count() as u64;
-    r.ns += ns;
+
+    fn close(&mut self, id: FnId, reruns: u32) {
+        self.record_close(id, reruns);
+    }
+
+    fn busy(&mut self, key: &Key, _: &Vals) {
+        self.count_hit(key, true);
+    }
+
+    fn hit(&mut self, key: &Key, _: &Vals, _: u64, _: u64) {
+        self.count_hit(key, false);
+    }
+
+    fn stale(&mut self, id: FnId) {
+        self.stats.entry(id).or_default().stale += 1;
+    }
+
+    fn stored(&mut self, key: &Key, memo: &Memo) {
+        self.done(key, Some(memo));
+    }
+
+    fn discarded(&mut self, key: &Key, _: &Vals) {
+        self.done(key, None);
+    }
+
+    fn swept(&mut self, id: FnId) {
+        self.stats.entry(id).or_default().swept += 1;
+    }
+
+    fn rule_open(&mut self, rule: &Match) {
+        let id = rule as *const _ as usize;
+        self.rule_src.entry(id).or_insert_with(|| rule.src.clone());
+        self.open_frame(Frame::Rule(id));
+    }
+
+    /// Self time is the rule's own frame's; total adds its calls and emits.
+    fn rule_close(&mut self, rule: &Match, fired: bool) {
+        let id = rule as *const _ as usize;
+        let (total, own) = self
+            .close_frame(Frame::Rule(id))
+            .map_or((0, 0), |(total, _, own, _)| (total, own));
+        let (_, s) = self
+            .rules
+            .entry(id)
+            .or_insert_with(|| (rule.src.clone(), Stat::default()));
+        s.calls += 1;
+        s.hits += u64::from(fired);
+        s.self_ns += own;
+        s.total_ns += total;
+    }
+
+    fn lookup(&mut self, index: u32, key: u32, found: bool) {
+        let l = self.lookups.entry((index, key)).or_default();
+        l.0 += 1;
+        l.1 += u64::from(!found);
+    }
+
+    fn run_end(&mut self, engine: &Engine, phase: &Phase, label: &str, memo: &Table) {
+        self.merge(engine, phase, label, memo);
+    }
+
+    fn phase_start(&mut self) {
+        self.phase_at = Some(Instant::now());
+    }
+
+    fn phase_end(&mut self, phase: &str) {
+        let ns = since(self.phase_at.take());
+        let mut t = total();
+        let s = t.phases.entry(phase.to_string()).or_default();
+        s.calls += 1;
+        s.total_ns += ns;
+        s.self_ns += ns;
+    }
+
+    fn file_start(&mut self) {
+        self.file_at = Some(Instant::now());
+    }
+
+    fn file_end(&mut self, phase: &str, label: &str, nodes: u32) {
+        let ns = since(self.file_at.take());
+        let mut t = total();
+        let f = t
+            .files
+            .entry((phase.to_string(), label.to_string()))
+            .or_default();
+        f.ns += ns;
+        f.nodes = u64::from(nodes);
+        f.runs += 1;
+    }
+
+    fn round_start(&mut self) {
+        self.round_at = Some(Instant::now());
+    }
+
+    fn round_end(
+        &mut self,
+        phase: &str,
+        at: usize,
+        files: usize,
+        now: &FxHashSet<Edge>,
+        before: &FxHashSet<Edge>,
+    ) {
+        let ns = since(self.round_at.take());
+        let mut t = total();
+        let rounds = t.rounds.entry(phase.to_string()).or_default();
+        if rounds.len() <= at {
+            rounds.resize(at + 1, RoundStat::default());
+        }
+        let r = &mut rounds[at];
+        r.runs += 1;
+        r.files += files as u64;
+        r.added += now.difference(before).count() as u64;
+        r.dropped += before.difference(now).count() as u64;
+        r.ns += ns;
+    }
+
+    fn build_start(&mut self) {
+        self.build_at = Some(Instant::now());
+    }
+
+    fn piece_end(&mut self, index: &str, piece: &Piece) {
+        let ns = since(self.build_at.take());
+        let entries = piece
+            .iter()
+            .filter(|((anchor, _), _)| *anchor == WHOLE)
+            .map(|(_, nodes)| nodes.len() as u64)
+            .sum::<u64>();
+        let mut t = total();
+        let ix = t.indexes.entry(index.to_string()).or_default();
+        ix.pieces += 1;
+        ix.piece_ns += ns;
+        ix.piece_entries += entries;
+    }
+
+    fn family_end(&mut self, index: &str, keys: usize) {
+        let ns = since(self.build_at.take());
+        let mut t = total();
+        let ix = t.indexes.entry(index.to_string()).or_default();
+        ix.families += 1;
+        ix.family_ns += ns;
+        ix.family_keys += keys as u64;
+    }
 }
 
 fn ms(ns: u64) -> f64 {

@@ -5,6 +5,7 @@ use std::any::Any;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
+use super::observe::{Observer, observe};
 use super::*;
 use crate::sentinel::{Killed, Sentinel};
 use crate::tree::{Compact, Edge};
@@ -46,7 +47,6 @@ impl<'t, S: Store> Indexed<'t, S> {
             .get(fi)
             .indexes
             .piece(phase.index_count, id as usize, || {
-                let started = profile::start();
                 let input = Input {
                     trees,
                     fi,
@@ -57,15 +57,17 @@ impl<'t, S: Store> Indexed<'t, S> {
                     file: budget,
                 };
                 let mut run = Run::new(input, phase, engine);
+                observe!(run.obs, build_start());
                 let piece = walk::piece(phase, &mut run, Cursor::new(trees, fi, 0), id);
-                profile::piece(phase.index_label(id), started, &piece);
+                observe!(run.obs, piece_end(phase.index_label(id), &piece));
                 piece
             })
     }
 
     pub(super) fn family(&self, set: usize, id: u32) -> &FxHashMap<u32, Vec<Loc>> {
         self.family[set * self.phase.index_count + id as usize].get_or_init(|| {
-            let started = profile::start();
+            let mut obs = observe::open(self.engine, None);
+            observe!(obs, build_start());
             let mut map: FxHashMap<u32, Vec<Loc>> = FxHashMap::default();
             for fi in self.trees.range(set) {
                 for (&(anchor, key), nodes) in self.piece(fi, id) {
@@ -76,7 +78,7 @@ impl<'t, S: Store> Indexed<'t, S> {
                     }
                 }
             }
-            profile::family(self.phase.index_label(id), started, map.len());
+            observe!(obs, family_end(self.phase.index_label(id), map.len()));
             map
         })
     }
@@ -85,13 +87,13 @@ impl<'t, S: Store> Indexed<'t, S> {
 /// Module state slots; a dependency set is a `u64` mask over them.
 pub(super) const SLOTS: usize = 64;
 
-pub(super) type Key = (FnId, SmallVec<[Val; 4]>);
+pub(crate) type Key = (FnId, SmallVec<[Val; 4]>);
 
 /// A bound on reruns of one cycle; sets only grow, so a cycle over finite
 /// trees converges well before it.
 pub(super) const MAX_FIXPOINT_ROUNDS: u32 = 64;
 
-pub(super) enum Memo {
+pub(crate) enum Memo {
     Busy(Vals),
     /// A result; `within` holds, for a result that read unfinished calls, the
     /// fixpoint round it belongs to and those calls.
@@ -107,7 +109,7 @@ pub(super) enum Memo {
 /// state written; sweeps run when the table doubles, so stale entries cost
 /// amortized constant time.
 #[derive(Default)]
-pub(super) struct Table {
+pub(crate) struct Table {
     pub(super) entries: FxHashMap<Key, Memo>,
     pub(super) swept: usize,
 }
@@ -149,9 +151,7 @@ pub struct Run<'t, S: Store = Compact> {
     pub(super) reinvoking: FxHashSet<Key>,
     /// Bumped each time a cycle head reruns, retiring results of the last round.
     pub(super) round: u64,
-    pub(super) profile: Option<Box<profile::Profile>>,
-    /// The recorder of a firing `CGI_TRACE` selects, while it runs.
-    pub(super) trace: Option<Box<trace::Trace<'t>>>,
+    pub(super) obs: Option<Box<dyn Observer + 't>>,
     /// The evaluator's stacks, reused by each evaluation of this run.
     pub(super) vm: Option<vm::Vm<'t, S>>,
     /// Each node's nearest ancestor that is a scope or the root, filled on use.
@@ -178,8 +178,7 @@ impl<'t, S: Store> Run<'t, S> {
             cycle_reads: FxHashSet::default(),
             reinvoking: FxHashSet::default(),
             round: 0,
-            profile: profile::ON.then(Box::default),
-            trace: None,
+            obs: observe::open(engine, Some(phase)),
             vm: None,
             scopes: FxHashMap::default(),
         }
@@ -267,7 +266,7 @@ impl<'t, S: Store> Run<'t, S> {
         if table.entries.len() < 1024 || table.entries.len() < 2 * table.swept {
             return;
         }
-        let (epochs, profile) = (&self.epochs, &mut self.profile);
+        let (epochs, obs) = (&self.epochs, &mut self.obs);
         table.entries.retain(|key, memo| {
             let keep = match memo {
                 Memo::Busy(_) => true,
@@ -278,8 +277,8 @@ impl<'t, S: Store> Run<'t, S> {
                     ..
                 } => within.is_none() && stamp(epochs, *deps) == *at,
             };
-            if let (false, Some(p)) = (keep, profile.as_mut()) {
-                p.swept(key.0);
+            if !keep {
+                observe!(*obs, swept(key.0));
             }
             keep
         });
@@ -326,23 +325,6 @@ impl<'t, S: Store> Run<'t, S> {
         Ok((std::mem::take(&mut self.edges), outputs))
     }
 
-    pub(crate) fn profiling(&self) -> bool {
-        self.profile.is_some()
-    }
-
-    pub(crate) fn profile_rule(
-        &mut self,
-        id: usize,
-        src: &str,
-        fired: bool,
-        own_ns: u64,
-        total: std::time::Duration,
-    ) {
-        if let Some(p) = &mut self.profile {
-            p.rule(id, src, fired, own_ns, total);
-        }
-    }
-
     pub(super) fn scope_above(&mut self, at: Loc) -> Option<Loc> {
         let kinds = &self.phase.enclosing;
         let mut path = Vec::new();
@@ -364,10 +346,6 @@ impl<'t, S: Store> Run<'t, S> {
             self.scopes.insert(node, found);
         }
         found
-    }
-
-    pub(super) fn fn_name(&self, id: FnId) -> String {
-        fn_name(self.engine, self.phase, id)
     }
 }
 
@@ -413,8 +391,10 @@ pub enum Write {
 
 impl<S: Store> Drop for Run<'_, S> {
     fn drop(&mut self) {
-        if let Some(p) = self.profile.take() {
-            p.merge(self);
-        }
+        let label = &self.input.trees.get(self.input.fi).label;
+        observe!(
+            self.obs,
+            run_end(self.engine, self.phase, label, &self.memo)
+        );
     }
 }

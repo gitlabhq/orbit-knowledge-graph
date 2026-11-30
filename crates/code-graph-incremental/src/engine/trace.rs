@@ -12,9 +12,11 @@ use std::sync::{LazyLock, Mutex};
 use rustc_hash::FxHashMap;
 
 use super::expr::Expr;
+use super::observe::Observer;
+use super::program::Cases;
 use super::run::fn_name;
-use super::vm::{Callee, Frame, Step, Task, Trying, Vm};
-use super::{Engine, FnId, Key, Kind, Loc, Memo, Phase, Run, Store, Val, Vals};
+use super::vm::{Callee, Stacks, Step, Task, Top};
+use super::{Engine, FnId, Key, Kind, Memo, Phase, Val, Vals};
 use crate::tree::Edge;
 
 struct Selector {
@@ -63,58 +65,35 @@ struct Sink {
 
 static SINK: LazyLock<Mutex<Sink>> = LazyLock::new(Mutex::default);
 
-/// One firing's record, buffered until the firing ends.
+/// Whether `CGI_TRACE` selects any firing.
+pub(super) fn on() -> bool {
+    !SELECTORS.is_empty()
+}
+
+/// Records the firings `CGI_TRACE` selects in one run, one at a time; a
+/// firing nested in a recorded one is part of its record.
 pub(super) struct Trace<'t> {
     engine: &'t Engine,
     phase: &'t Phase,
-    firing: String,
-    out: String,
+    depth: u32,
+    /// The firing being recorded, its record so far, and its depth.
+    firing: Option<(String, String, u32)>,
 }
 
-/// Starts recording the firing at `node` when `CGI_TRACE` selects it and
-/// no outer firing is being recorded; whether it started.
-pub(super) fn begin<S: Store>(run: &mut Run<'_, S>, node: Loc) -> bool {
-    if SELECTORS.is_empty() || run.trace.is_some() {
-        return false;
+impl<'t> Trace<'t> {
+    pub(super) fn new(engine: &'t Engine, phase: &'t Phase) -> Self {
+        Self {
+            engine,
+            phase,
+            depth: 0,
+            firing: None,
+        }
     }
-    let label = &run.input.trees.get(node.fi).label;
-    let phase = &run.phase.name;
-    if !SELECTORS.iter().any(|s| s.selects(phase, label, node.node)) {
-        return false;
-    }
-    run.trace = Some(Box::new(Trace {
-        engine: run.engine,
-        phase: run.phase,
-        firing: format!("{phase}:{label}:{}", node.node),
-        out: String::new(),
-    }));
-    true
-}
 
-/// Appends the firing's record to the output file.
-pub(super) fn end<S: Store>(run: &mut Run<'_, S>) {
-    let Some(t) = run.trace.take() else {
-        return;
-    };
-    let mut sink = SINK.lock().unwrap_or_else(|e| e.into_inner());
-    let n = sink.firings.entry(t.firing.clone()).or_default();
-    *n += 1;
-    let text = format!(
-        "TRACE ==== fire {} (firing {n})\n{}TRACE ==== end\n",
-        t.firing, t.out
-    );
-    let file = sink.file.get_or_insert_with(|| {
-        let path = std::env::var_os("CGI_TRACE_OUT").unwrap_or_else(|| "cgi-trace.txt".into());
-        std::fs::File::create(&path)
-            .unwrap_or_else(|e| panic!("CGI_TRACE_OUT {}: {e}", path.display()))
-    });
-    file.write_all(text.as_bytes())
-        .unwrap_or_else(|e| panic!("CGI_TRACE_OUT: {e}"));
-}
-
-impl Trace<'_> {
     fn line(&mut self, args: fmt::Arguments) {
-        let _ = writeln!(self.out, "TRACE {args}");
+        if let Some((_, out, _)) = &mut self.firing {
+            let _ = writeln!(out, "TRACE {args}");
+        }
     }
 
     fn name(&self, id: FnId) -> String {
@@ -151,9 +130,49 @@ impl Trace<'_> {
             Expr::Edges(k, _) => format!("Edges({})", k.0),
         }
     }
+}
 
-    /// The task the VM popped at step `steps`, and its stacks before it runs.
-    pub(super) fn step<S: Store>(&mut self, steps: u32, task: &Task, vm: &Vm<S>) {
+/// Each event returns at once unless a firing is being recorded.
+macro_rules! recording {
+    ($self:ident) => {
+        if $self.firing.is_none() {
+            return;
+        }
+    };
+}
+
+impl Observer for Trace<'_> {
+    fn firing_start(&mut self, label: &str, node: u32) {
+        self.depth += 1;
+        let phase = &self.phase.name;
+        if self.firing.is_none() && SELECTORS.iter().any(|s| s.selects(phase, label, node)) {
+            self.firing = Some((format!("{phase}:{label}:{node}"), String::new(), self.depth));
+        }
+    }
+
+    fn firing_end(&mut self) {
+        self.depth -= 1;
+        if self.firing.as_ref().is_none_or(|f| f.2 <= self.depth) {
+            return;
+        }
+        let Some((firing, out, _)) = self.firing.take() else {
+            return;
+        };
+        let mut sink = SINK.lock().unwrap_or_else(|e| e.into_inner());
+        let n = sink.firings.entry(firing.clone()).or_default();
+        *n += 1;
+        let text = format!("TRACE ==== fire {firing} (firing {n})\n{out}TRACE ==== end\n");
+        let file = sink.file.get_or_insert_with(|| {
+            let path = std::env::var_os("CGI_TRACE_OUT").unwrap_or_else(|| "cgi-trace.txt".into());
+            std::fs::File::create(&path)
+                .unwrap_or_else(|e| panic!("CGI_TRACE_OUT {}: {e}", path.display()))
+        });
+        file.write_all(text.as_bytes())
+            .unwrap_or_else(|e| panic!("CGI_TRACE_OUT: {e}"));
+    }
+
+    fn step(&mut self, steps: u32, task: &Task<'_>, stacks: &Stacks<'_>) {
+        recording!(self);
         let popped = match task {
             Task::Eval(e, env) => format!("Eval({}, E{env})", self.expr(e)),
             Task::Union(n) => format!("Union({n})"),
@@ -163,33 +182,34 @@ impl Trace<'_> {
             Task::PopEnv => "PopEnv".into(),
             Task::Resume => "Resume".into(),
         };
-        let top = match vm.frames.last() {
+        let top = match stacks.top {
             None => "-".into(),
-            Some(Frame::Loop { at, .. }) => format!("Loop(at {at})"),
-            Some(Frame::Each {
-                callee, next, list, ..
-            }) => format!("Each({} {next}/{})", self.callee(*callee), list.len()),
-            Some(Frame::Finish(p)) => format!("Finish({})", self.callee(p.callee)),
-            Some(Frame::Cases(t)) => {
-                let step = match t.step {
+            Some(Top::Loop(at)) => format!("Loop(at {at})"),
+            Some(Top::Each(callee, next, len)) => {
+                format!("Each({} {next}/{len})", self.callee(callee))
+            }
+            Some(Top::Finish(callee)) => format!("Finish({})", self.callee(callee)),
+            Some(Top::Cases(at, step)) => {
+                let step = match step {
                     Step::Next => "Next",
                     Step::Guard => "Guard",
                     Step::Value => "Value",
                 };
-                format!("Cases(at {}, {step})", t.at)
+                format!("Cases(at {at}, {step})")
             }
         };
-        let values: Vec<String> = vm.values.iter().map(|v| Shown(v).to_string()).collect();
+        let values: Vec<String> = stacks.values.iter().map(|v| Shown(v).to_string()).collect();
         self.line(format_args!(
             "step {steps} | pop {popped} | tasks {} | frames {} top {top} | envs {} | values {}",
-            vm.tasks.len(),
-            vm.frames.len(),
-            vm.envs.len(),
+            stacks.tasks,
+            stacks.frames,
+            stacks.envs,
             values.join(" ")
         ));
     }
 
-    pub(super) fn native(&mut self, id: FnId, kind: Kind, args: &[Vals], found: &Vals) {
+    fn native(&mut self, id: FnId, kind: Kind, args: &[Vals], found: &Vals) {
+        recording!(self);
         let args: Vec<String> = args.iter().map(|a| Shown(a).to_string()).collect();
         let name = self.name(id);
         self.line(format_args!(
@@ -199,12 +219,14 @@ impl Trace<'_> {
         ));
     }
 
-    pub(super) fn busy(&mut self, key: &Key, partial: &Vals) {
+    fn busy(&mut self, key: &Key, partial: &Vals) {
+        recording!(self);
         let key = self.key(key);
         self.line(format_args!("  call {key} BUSY partial {}", Shown(partial)));
     }
 
-    pub(super) fn hit(&mut self, key: &Key, vals: &Vals, deps: u64, stamp: u64) {
+    fn hit(&mut self, key: &Key, vals: &Vals, deps: u64, stamp: u64) {
+        recording!(self);
         let key = self.key(key);
         self.line(format_args!(
             "  call {key} HIT {} (deps {deps:#x} stamp {stamp})",
@@ -212,12 +234,14 @@ impl Trace<'_> {
         ));
     }
 
-    pub(super) fn miss(&mut self, key: &Key) {
+    fn miss(&mut self, key: &Key) {
+        recording!(self);
         let key = self.key(key);
         self.line(format_args!("  call {key} MISS: insert Busy([]), run body"));
     }
 
-    pub(super) fn rerun(&mut self, key: &Key, found: &Vals) {
+    fn rerun(&mut self, key: &Key, found: &Vals) {
+        recording!(self);
         let key = self.key(key);
         self.line(format_args!(
             "  finish {key} CYCLE RERUN with partial {}",
@@ -225,7 +249,8 @@ impl Trace<'_> {
         ));
     }
 
-    pub(super) fn discard(&mut self, key: &Key, found: &Vals) {
+    fn discarded(&mut self, key: &Key, found: &Vals) {
+        recording!(self);
         let key = self.key(key);
         self.line(format_args!(
             "  finish {key} DISCARD (state written) {}",
@@ -233,7 +258,8 @@ impl Trace<'_> {
         ));
     }
 
-    pub(super) fn done(&mut self, key: &Key, memo: &Memo) {
+    fn stored(&mut self, key: &Key, memo: &Memo) {
+        recording!(self);
         let Memo::Done {
             vals,
             deps,
@@ -254,23 +280,23 @@ impl Trace<'_> {
         ));
     }
 
-    /// Whether the case at `t.at` matched its node.
-    pub(super) fn case<S: Store>(&mut self, t: &Trying<S>, matched: bool) {
-        let at = t.list[t.at];
-        let group = t.cases.group(at);
-        match &t.cases.items[usize::from(at)].0 {
+    fn case(&mut self, cases: &Cases, list: &[u16], at: usize, matched: bool) {
+        recording!(self);
+        let group = cases.group(list[at]);
+        match &cases.items[usize::from(list[at])].0 {
             Some(m) => {
                 let matched = if matched { "MATCH" } else { "no match" };
                 self.line(format_args!(
-                    "  case #{} group {group} {matched} : {}",
-                    t.at, m.src
+                    "  case #{at} group {group} {matched} : {}",
+                    m.src
                 ));
             }
-            None => self.line(format_args!("  case #{} group {group} '_' : MATCH", t.at)),
+            None => self.line(format_args!("  case #{at} group {group} '_' : MATCH")),
         }
     }
 
-    pub(super) fn guard(&mut self, at: usize, holds: &Vals) {
+    fn guard(&mut self, at: usize, holds: &Vals) {
+        recording!(self);
         let verdict = if super::truthy(holds) {
             "holds"
         } else {
@@ -282,16 +308,17 @@ impl Trace<'_> {
         ));
     }
 
-    pub(super) fn value<S: Store>(&mut self, t: &Trying<S>, found: &Vals) {
-        let group = t.cases.group(t.list[t.at]);
+    fn value(&mut self, cases: &Cases, list: &[u16], at: usize, found: &Vals) {
+        recording!(self);
+        let group = cases.group(list[at]);
         self.line(format_args!(
-            "  value of case #{} -> {} (group {group} fired)",
-            t.at,
+            "  value of case #{at} -> {} (group {group} fired)",
             Shown(found)
         ));
     }
 
-    pub(super) fn emit(&mut self, edge: &Edge) {
+    fn emit(&mut self, edge: &Edge) {
+        recording!(self);
         self.line(format_args!(
             "  EMIT edge kind {} from {}:{} to {}:{} attrs {:?}",
             edge.kind.0, edge.from_tree, edge.from_node, edge.to_tree, edge.to_node, edge.attrs

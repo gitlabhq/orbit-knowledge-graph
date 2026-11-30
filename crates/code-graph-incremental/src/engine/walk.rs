@@ -9,6 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use super::graph::End;
+use super::observe::{self, observe};
 use super::pattern::{self, Cap, Pat};
 use super::program::{Pass, Phase, Scratch, Template, order};
 use super::{
@@ -192,7 +193,8 @@ pub fn run_shared(
     };
     let mut round = 0;
     settle(|| {
-        let started = super::profile::start();
+        let mut obs = observe::open(engine, None);
+        observe!(obs, round_start());
         let graph = Graph::new(&engine.lang, base.iter().chain(&last));
         let at: Vec<u32> = pending.iter().map(|&i| walk[i]).collect();
         let done = match run_files(phase, trees, &at, &graph, engine, budget) {
@@ -215,7 +217,7 @@ pub fn run_shared(
             .symmetric_difference(&before)
             .flat_map(|e| super::graph::ends(engine.lang.edge_attributes(), e))
             .collect();
-        super::profile::round(&phase.name, round, at.len(), &now, &before, started);
+        observe!(obs, round_end(&phase.name, round, at.len(), &now, &before));
         round += 1;
         last = found;
         pending = (0..walk.len())
@@ -268,7 +270,8 @@ fn run_files(
     let indexed = Indexed::new(phase, trees, engine, &scope);
     walk.par_iter()
         .map(|&fi| {
-            let started = super::profile::start();
+            let mut obs = observe::open(engine, None);
+            observe!(obs, file_start());
             let tree = trees.get(fi);
             let file = tree_budget(phase, engine, &tree.label);
             let own = engine.rules_of(trees, fi);
@@ -308,7 +311,7 @@ fn run_files(
                     done.reads.extend(run.graph_reads.take());
                 }
             }
-            super::profile::file(&phase.name, tree, started);
+            observe!(obs, file_end(&phase.name, &tree.label, tree.len()));
             Ok(done)
         })
         .collect()

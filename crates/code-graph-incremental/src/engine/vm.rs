@@ -4,16 +4,15 @@
 //! looked up or computed, and a cycle through it reruns its body until its
 //! value stops growing.
 
-use std::time::Instant;
-
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
 use super::expr::Expr;
+use super::observe::observe;
 use super::program::{Cases, Def, DefImpl, Scratch};
 use super::{
     Arg, Cursor, Distinct, FnId, Key, Kind, Loc, MAX_FIXPOINT_ROUNDS, Memo, Run, Store, Val, Vals,
-    trace, truthy,
+    truthy,
 };
 use crate::constants::{RED_ZONE, STACK_SEGMENT};
 
@@ -21,7 +20,7 @@ type Args = SmallVec<[Vals; 3]>;
 
 /// What a call runs: a definition, or a module function by its id.
 #[derive(Clone, Copy)]
-pub(super) enum Callee {
+pub(crate) enum Callee {
     Def(u16),
     Native(FnId),
 }
@@ -47,7 +46,6 @@ pub(super) struct Pending {
     outer: FxHashSet<Key>,
     reading: u64,
     rounds: u32,
-    started: Option<Instant>,
 }
 
 /// Where a set of cases stands: the candidates for its argument, the next to
@@ -65,11 +63,10 @@ pub(super) struct Trying<'e, S: Store> {
     pub(super) step: Step,
     fired: SmallVec<[u16; 4]>,
     out: Vals,
-    started: Option<Instant>,
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Step {
+pub(crate) enum Step {
     Next,
     Guard,
     Value,
@@ -77,7 +74,7 @@ pub(super) enum Step {
 
 /// One step to take; small, so the task stack moves little. Work that keeps
 /// state across steps waits on the frame stack and resumes from there.
-pub(super) enum Task<'e> {
+pub(crate) enum Task<'e> {
     Eval(&'e Expr, usize),
     Union(usize),
     Call(Callee, usize),
@@ -116,6 +113,25 @@ pub(super) enum Frame<'e, S: Store> {
     },
     Finish(Pending),
     Cases(Trying<'e, S>),
+}
+
+/// The VM's stacks as an observer sees them before a task runs.
+pub(crate) struct Stacks<'a> {
+    pub(super) tasks: usize,
+    pub(super) frames: usize,
+    pub(super) envs: usize,
+    pub(super) values: &'a [Vals],
+    pub(super) top: Option<Top>,
+}
+
+/// The top frame: a loop's position, a spread call's next value and count,
+/// a call awaiting its value, or a case set's position and step.
+#[derive(Clone, Copy)]
+pub(crate) enum Top {
+    Loop(usize),
+    Each(Callee, usize, usize),
+    Finish(Callee),
+    Cases(usize, Step),
 }
 
 /// Tasks between budget checks; a check reads the clock.
@@ -178,14 +194,15 @@ pub(super) fn call<S: Store>(run: &mut Run<'_, S>, id: FnId, args: &[Vals]) -> V
 
 /// Fires `cases` at `node`: each group's first case that holds.
 pub(super) fn fire<'t, S: Store>(run: &mut Run<'t, S>, cases: &'t Cases, slots: usize, node: Loc) {
-    let traced = trace::begin(run, node);
+    observe!(
+        run.obs,
+        firing_start(&run.input.trees.get(node.fi).label, node.node)
+    );
     on_vm(run, |m, run| {
         let args = SmallVec::from_elem(SmallVec::from_elem(Val::Node(node), 1), 1);
         m.try_cases(run, cases, slots, args);
     });
-    if traced {
-        trace::end(run);
-    }
+    observe!(run.obs, firing_end());
 }
 
 impl<'e, S: Store> Vm<'e, S> {
@@ -203,9 +220,7 @@ impl<'e, S: Store> Vm<'e, S> {
                 self.values.clear();
                 return Vals::new();
             }
-            if let Some(t) = &mut run.trace {
-                t.step(steps, &task, self);
-            }
+            observe!(run.obs, step(steps, &task, &self.stacks()));
             self.step(run, fns, task);
         }
         self.values.pop().unwrap_or_default()
@@ -408,14 +423,10 @@ impl<'e, S: Store> Vm<'e, S> {
                         Kind::Effect => std::mem::replace(&mut run.reading, u64::MAX),
                         _ => run.reading,
                     };
-                    let started = run.profile.as_mut().map(|p| p.enter(id));
+                    observe!(run.obs, open(id));
                     let found = invoke(run, id, &args);
-                    if let Some(t) = &mut run.trace {
-                        t.native(id, f.kind, &args, &found);
-                    }
-                    if let (Some(p), Some(start)) = (&mut run.profile, started) {
-                        p.leave(id, start, 0);
-                    }
+                    observe!(run.obs, native(id, f.kind, &args, &found));
+                    observe!(run.obs, close(id, 0));
                     run.reading = reading;
                     self.values.push(found);
                     return;
@@ -436,12 +447,7 @@ impl<'e, S: Store> Vm<'e, S> {
         match run.memo.entries.get(&key) {
             Some(Memo::Busy(partial)) => {
                 let partial = partial.clone();
-                if let Some(t) = &mut run.trace {
-                    t.busy(&key, &partial);
-                }
-                if let Some(p) = &mut run.profile {
-                    p.hit(&key, true);
-                }
+                observe!(run.obs, busy(&key, &partial));
                 run.cycle_reads.insert(key);
                 run.used |= deps;
                 self.values.push(partial);
@@ -456,12 +462,7 @@ impl<'e, S: Store> Vm<'e, S> {
                 && within.as_ref().is_none_or(|(round, _)| *round == run.round) =>
             {
                 let vals = vals.clone();
-                if let Some(t) = &mut run.trace {
-                    t.hit(&key, &vals, *deps, *stamp);
-                }
-                if let Some(p) = &mut run.profile {
-                    p.hit(&key, false);
-                }
+                observe!(run.obs, hit(&key, &vals, *deps, *stamp));
                 run.used |= *deps;
                 if let Some((_, read)) = within {
                     let read = read.clone();
@@ -470,22 +471,16 @@ impl<'e, S: Store> Vm<'e, S> {
                 self.values.push(vals);
                 return;
             }
-            Some(Memo::Done { .. }) => {
-                if let Some(p) = &mut run.profile {
-                    p.stale(key.0);
-                }
-            }
+            Some(Memo::Done { .. }) => observe!(run.obs, stale(key.0)),
             None => {}
         }
-        if let Some(t) = &mut run.trace {
-            t.miss(&key);
-        }
         run.sweep();
+        observe!(run.obs, miss(&key));
+        observe!(run.obs, open(key.0));
         run.memo
             .entries
             .insert(key.clone(), Memo::Busy(Vals::new()));
         let pending = Pending {
-            started: run.profile.as_mut().map(|p| p.enter(key.0)),
             written: run.written,
             outer: std::mem::take(&mut run.cycle_reads),
             reading: std::mem::replace(&mut run.reading, deps),
@@ -571,7 +566,6 @@ impl<'e, S: Store> Vm<'e, S> {
             step: Step::Next,
             fired: SmallVec::new(),
             out: Vals::new(),
-            started: None,
         }));
     }
 
@@ -585,9 +579,7 @@ impl<'e, S: Store> Vm<'e, S> {
                 let same =
                     found.len() == partial.len() && found.iter().all(|v| partial.contains(v));
                 if !same {
-                    if let Some(t) = &mut run.trace {
-                        t.rerun(&p.key, &found);
-                    }
+                    observe!(run.obs, rerun(&p.key, &found));
                     run.memo.entries.insert(p.key.clone(), Memo::Busy(found));
                     run.round += 1;
                     p.rounds += 1;
@@ -596,19 +588,12 @@ impl<'e, S: Store> Vm<'e, S> {
                 }
             }
         }
-        if let (Some(prof), Some(start)) = (&mut run.profile, p.started) {
-            prof.leave(p.key.0, start, p.rounds);
-        }
+        observe!(run.obs, close(p.key.0, p.rounds));
         let read: Vec<Key> = run.cycle_reads.iter().cloned().collect();
         run.cycle_reads.extend(p.outer);
         if p.written != run.written {
-            if let Some(t) = &mut run.trace {
-                t.discard(&p.key, &found);
-            }
+            observe!(run.obs, discarded(&p.key, &found));
             run.memo.entries.remove(&p.key);
-            if let Some(prof) = &mut run.profile {
-                prof.done(&p.key, None);
-            }
         } else {
             let stamp = run.stamp(run.used);
             let within = (!read.is_empty()).then(|| (run.round, read));
@@ -618,12 +603,7 @@ impl<'e, S: Store> Vm<'e, S> {
                 stamp,
                 within,
             };
-            if let Some(prof) = &mut run.profile {
-                prof.done(&p.key, Some(&memo));
-            }
-            if let Some(t) = &mut run.trace {
-                t.done(&p.key, &memo);
-            }
+            observe!(run.obs, stored(&p.key, &memo));
             run.memo.entries.insert(p.key, memo);
         }
         run.reading = p.reading;
@@ -637,9 +617,7 @@ impl<'e, S: Store> Vm<'e, S> {
         match t.step {
             Step::Guard => {
                 let holds = self.values.pop().unwrap_or_default();
-                if let Some(tr) = &mut run.trace {
-                    tr.guard(t.at, &holds);
-                }
+                observe!(run.obs, guard(t.at, &holds));
                 if truthy(&holds) {
                     self.value(t);
                     return;
@@ -650,9 +628,7 @@ impl<'e, S: Store> Vm<'e, S> {
             }
             Step::Value => {
                 let found = self.values.pop().unwrap_or_default();
-                if let Some(tr) = &mut run.trace {
-                    tr.value(&t, &found);
-                }
+                observe!(run.obs, value(t.cases, t.list, t.at, &found));
                 self.pop_env();
                 attempted(run, &t, true);
                 match t.out.is_empty() {
@@ -680,9 +656,8 @@ impl<'e, S: Store> Vm<'e, S> {
                 t.at += 1;
                 continue;
             }
-            t.started = run.profiling().then(Instant::now);
-            if let (Some(p), Some(m)) = (&mut run.profile, pat) {
-                p.enter_rule(m as *const _ as usize, &m.src);
+            if let Some(m) = pat {
+                observe!(run.obs, rule_open(m));
             }
             let matched = match (pat, t.args[0].first().and_then(|v| v.loc())) {
                 (Some(m), Some(h)) => {
@@ -697,9 +672,7 @@ impl<'e, S: Store> Vm<'e, S> {
                     true
                 }
             };
-            if let Some(tr) = &mut run.trace {
-                tr.case(&t, matched);
-            }
+            observe!(run.obs, case(t.cases, t.list, t.at, matched));
             if !matched {
                 attempted(run, &t, false);
                 t.at += 1;
@@ -758,6 +731,24 @@ impl<'e, S: Store> Vm<'e, S> {
     fn frame(&mut self, frame: Frame<'e, S>) {
         self.frames.push(frame);
         self.tasks.push(Task::Resume);
+    }
+
+    fn stacks(&self) -> Stacks<'_> {
+        let top = self.frames.last().map(|f| match f {
+            Frame::Loop { at, .. } => Top::Loop(*at),
+            Frame::Each {
+                callee, next, list, ..
+            } => Top::Each(*callee, *next, list.len()),
+            Frame::Finish(p) => Top::Finish(p.callee),
+            Frame::Cases(t) => Top::Cases(t.at, t.step),
+        });
+        Stacks {
+            tasks: self.tasks.len(),
+            frames: self.frames.len(),
+            envs: self.envs.len(),
+            values: &self.values,
+            top,
+        }
     }
 
     fn take(&mut self, n: usize) -> Args {
@@ -829,17 +820,11 @@ fn invoke<S: Store>(run: &mut Run<'_, S>, id: FnId, args: &[Vals]) -> Vals {
     (hooks.invoke)(run, f.slot, f.index, args)
 }
 
-/// Profiles one attempt of the case at `t.at`.
+/// Ends one attempt of the case at `t.at`.
 fn attempted<S: Store>(run: &mut Run<'_, S>, t: &Trying<'_, S>, fired: bool) {
-    let (Some(started), Some(m)) = (t.started, &t.cases.items[usize::from(t.list[t.at])].0) else {
-        return;
-    };
-    let own = run
-        .profile
-        .as_mut()
-        .map_or(0, |p| p.leave_rule(m as *const _ as usize));
-    let total = started.elapsed();
-    run.profile_rule(m as *const _ as usize, &m.src, fired, own, total);
+    if let Some(m) = &t.cases.items[usize::from(t.list[t.at])].0 {
+        observe!(run.obs, rule_close(m, fired));
+    }
 }
 
 fn is_leaf(expr: &Expr) -> bool {

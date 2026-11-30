@@ -11,6 +11,7 @@ pub use state::{SNAPSHOT_VERSION, SourceFile, State};
 
 use smallvec::SmallVec;
 
+use crate::engine::observe::{self, observe};
 use crate::engine::{self, Around, Engine, Outputs, Phase, TreeSets, Trees};
 use crate::error::Error;
 use crate::language::SupportLang;
@@ -132,19 +133,24 @@ fn one_file(
     phases: &[Phase],
     run: &Sentinel,
 ) -> Result<(Tree<Compact>, Vec<Edge>, Option<Killed>), Killed> {
-    let started = engine::profile::start();
+    let mut obs = observe::open(engine, None);
+    observe!(obs, phase_start());
+    observe!(obs, file_start());
     let (tree, cut) = crate::frontend::parse(engine, &file.path, &file.content, run)?;
-    engine::profile::phase("parse", started);
-    engine::profile::file("parse", &tree, started);
+    observe!(obs, phase_end("parse"));
+    observe!(obs, file_end("parse", &tree.label, tree.len()));
     let mut edges = Vec::new();
     let mut at = Stage::new(tree, canonical);
     for phase in phases {
-        let started = engine::profile::start();
+        observe!(obs, phase_start());
+        observe!(obs, file_start());
         let around = Around::alone(engine.lang.input_set());
         let (found, _) = at.run(phase, around, None, engine, run)?;
         edges.extend(found);
-        engine::profile::phase(&phase.name, started);
-        at.profile(&phase.name, started);
+        observe!(obs, phase_end(&phase.name));
+        if let Some((label, nodes)) = at.size() {
+            observe!(obs, file_end(&phase.name, label, nodes));
+        }
     }
     Ok((at.into_compact(engine), edges, cut))
 }
@@ -191,11 +197,12 @@ impl Stage {
         }
     }
 
-    fn profile(&self, phase: &str, started: Option<Instant>) {
+    /// The tree's label and node count, unless it is between storages.
+    fn size(&self) -> Option<(&str, u32)> {
         match &self.tree {
-            Storage::Mutable(tree) => engine::profile::file(phase, tree, started),
-            Storage::Compact(tree) => engine::profile::file(phase, tree, started),
-            Storage::Moving => {}
+            Storage::Mutable(tree) => Some((&tree.label, tree.len())),
+            Storage::Compact(tree) => Some((&tree.label, tree.len())),
+            Storage::Moving => None,
         }
     }
 
@@ -269,7 +276,8 @@ pub fn finish(
         .collect();
     for phase in rest {
         run.check()?;
-        let started = engine::profile::start();
+        let mut obs = observe::open(engine, None);
+        observe!(obs, phase_start());
         let seen = TreeSets(phase.walks.0 | phase.reads.0);
         let walked = phase.walks.iter().next().expect("a phase walks a tree set");
         let alone = (!phase.shared() && walked != input).then(|| whole[walked].take());
@@ -316,9 +324,10 @@ pub fn finish(
                 .trees
                 .par_iter_mut()
                 .map(|tree| {
-                    let started = engine::profile::start();
+                    let mut obs = observe::open(engine, None);
+                    observe!(obs, file_start());
                     let done = engine::run_tree(phase, tree, around, None, engine, run);
-                    engine::profile::file(&phase.name, tree, started);
+                    observe!(obs, file_end(&phase.name, &tree.label, tree.len()));
                     done
                 })
                 .collect::<Result<Vec<_>, Killed>>()?;
@@ -329,7 +338,7 @@ pub fn finish(
                     .extend(edges.into_iter().map(|e| e.in_file(fi as u32)));
             }
         }
-        engine::profile::phase(&phase.name, started);
+        observe!(obs, phase_end(&phase.name));
     }
     state.sets = whole
         .into_iter()
