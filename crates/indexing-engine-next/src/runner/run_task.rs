@@ -80,9 +80,10 @@ impl Runner {
     async fn finish_task(&self, delivery: &Delivery, hold: Option<&Hold>, outcome: EncodedOutcome) {
         let message = &delivery.message;
         for child in outcome.children {
-            let child =
-                TaskMessage::from_input(message.tenant.clone(), child, message.lane.clone());
-            if let Err(error) = submit_task(&self.ports, self.observer.as_ref(), child).await {
+            let tenant = message.tenant.clone();
+            let lane = message.lane.clone();
+            let submitted = submit_task(&self.ports, self.observer.as_ref(), tenant, child, lane);
+            if let Err(error) = submitted.await {
                 return self
                     .abandon_run(message, "child_submit_failed", error)
                     .await;

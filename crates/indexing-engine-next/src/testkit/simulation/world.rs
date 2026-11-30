@@ -315,7 +315,7 @@ impl World {
                 let id = self.find_spec_id(task);
                 self.record_step("Publish", format!(", task {id}"));
             }
-            (Actor::Process { index, .. }, TaskStep::Delivered) => {
+            (Actor::Process { index, .. }, TaskStep::Delivered { .. }) => {
                 self.processes[index].phase = Phase::Leasing;
                 let copy = self.processes[index].held.map_or(0, |copy| copy + 1);
                 let id = self.find_spec_id(task);

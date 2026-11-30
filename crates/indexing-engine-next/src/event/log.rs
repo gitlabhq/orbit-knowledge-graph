@@ -1,4 +1,4 @@
-use super::{EngineEvent, LaneEvent, LaneStep, Observer, TaskEvent};
+use super::{EngineEvent, LaneEvent, LaneStep, Observer, TaskEvent, TaskStep};
 
 pub(crate) struct LogObserver;
 
@@ -15,8 +15,8 @@ fn log_task_event(event: &TaskEvent) {
     let task_id = event.task.id.as_uuid().to_string();
     let worker = event.task.worker.as_str();
     let step = event.step.name();
-    match event.step.failure() {
-        Some(failure) => orbit_log_fields::warn!(
+    match (&event.step, event.step.failure()) {
+        (_, Some(failure)) => orbit_log_fields::warn!(
             safe(TASK_ID) = task_id.as_str(),
             safe(TASK) = worker,
             safe(PHASE) = step,
@@ -24,7 +24,14 @@ fn log_task_event(event: &TaskEvent) {
             expanded(ERROR_MESSAGE) = failure.message.as_str(),
             "a task step of the engine failed"
         ),
-        None => orbit_log_fields::debug!(
+        (TaskStep::Delivered { waited }, None) => orbit_log_fields::debug!(
+            safe(TASK_ID) = task_id.as_str(),
+            safe(TASK) = worker,
+            safe(PHASE) = step,
+            safe(DURATION_S) = waited.as_secs_f64(),
+            "a lane delivered a task after it waited since its submit"
+        ),
+        (_, None) => orbit_log_fields::debug!(
             safe(TASK_ID) = task_id.as_str(),
             safe(TASK) = worker,
             safe(PHASE) = step,

@@ -8,7 +8,9 @@ use indexing_engine_next::ports::Ports;
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::task::WorkerKey;
 use indexing_engine_next::testkit::simulation::SimulatedNats;
-use indexing_engine_next::{Engine, EngineConfig, LaneConfig, LaneId};
+use indexing_engine_next::{
+    Engine, EngineConfig, EngineEvent, LaneConfig, LaneId, Observer, TaskStep,
+};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
@@ -30,10 +32,14 @@ struct RecordRun {
     fences: Arc<Mutex<Vec<Fence>>>,
 }
 
+#[derive(Clone, Default)]
+struct RecordWaits(Arc<Mutex<Vec<Duration>>>);
+
 struct Cluster {
     nats: SimulatedNats,
     engine: Arc<Engine>,
     runs: RecordRun,
+    waits: RecordWaits,
 }
 
 #[async_trait]
@@ -58,15 +64,31 @@ impl Worker for RecordRun {
     }
 }
 
+impl Observer for RecordWaits {
+    fn observe(&self, event: &EngineEvent) {
+        if let EngineEvent::Task(event) = event
+            && let TaskStep::Delivered { waited } = event.step
+        {
+            self.0.lock().push(waited);
+        }
+    }
+}
+
 impl Cluster {
     fn start_one_pod() -> Self {
         let nats = SimulatedNats::default();
         let runs = RecordRun::default();
-        let engine = Arc::new(build_engine(&runs));
+        let waits = RecordWaits::default();
+        let engine = Arc::new(build_engine(&runs, &waits));
         let serving = Arc::clone(&engine);
         let ports = nats.ports();
         tokio::spawn(async move { serving.serve(ports, HolderId::new("p1"), RULES).await });
-        Self { nats, engine, runs }
+        Self {
+            nats,
+            engine,
+            runs,
+            waits,
+        }
     }
 
     async fn submit(&self, work: Duration) {
@@ -93,16 +115,17 @@ impl Cluster {
     }
 }
 
-fn build_engine(runs: &RecordRun) -> Engine {
+fn build_engine(runs: &RecordRun, waits: &RecordWaits) -> Engine {
     let lane = LaneId::new(RecordRun::NAME, Lane::DEFAULT);
     let slots = NonZeroU32::new(1).unwrap_or(NonZeroU32::MIN);
     let config =
         EngineConfig::default().with_lane(lane, LaneConfig::new(slots, Duration::from_secs(600)));
-    let runs = runs.clone();
+    let (runs, waits) = (runs.clone(), waits.clone());
     Engine::builder()
         .config(config)
         .module(|module| {
             module.worker(runs);
+            module.observer(waits);
         })
         .build()
         .expect("the engine builds")
@@ -160,4 +183,22 @@ async fn a_run_fences_above_the_last_released_fence_and_releases_its_own() {
 
     assert_eq!(fences, [Fence::new(u64::MAX / 2 + 1)]);
     assert_eq!(after.value, Some(Lease::Released { fence: fences[0] }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_delivered_task_reports_how_long_it_waited_since_its_submit() {
+    let cluster = Cluster::start_one_pod();
+
+    cluster.submit(3 * TICK).await;
+    cluster.nats.wait_whole_ticks_in(TICK).await;
+    cluster.submit(Duration::ZERO).await;
+    cluster.wait_for_runs(2).await;
+
+    let waits = cluster.waits.0.lock().clone();
+    assert_eq!(waits.len(), 2, "each run is delivered once: {waits:?}");
+    assert!(waits[0] < TICK, "the first run starts at once: {waits:?}");
+    assert!(
+        waits[1] >= 2 * TICK,
+        "the second run waits for the slot: {waits:?}"
+    );
 }

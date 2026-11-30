@@ -36,7 +36,7 @@ pub struct TaskIdentity {
 pub enum TaskStep {
     Submitted { already_pending: bool },
     Published,
-    Delivered,
+    Delivered { waited: Duration },
     LeaseAcquired(Hold),
     GivenBack { delay: Duration },
     Started { cleared_pending: bool },
@@ -77,7 +77,7 @@ impl TaskStep {
         match self {
             TaskStep::Submitted { .. } => "submitted",
             TaskStep::Published => "published",
-            TaskStep::Delivered => "delivered",
+            TaskStep::Delivered { .. } => "delivered",
             TaskStep::LeaseAcquired(_) => "lease_acquired",
             TaskStep::GivenBack { .. } => "given_back",
             TaskStep::Started { .. } => "started",
@@ -97,7 +97,7 @@ impl TaskStep {
             | TaskStep::PortCallFailed(failure) => Some(failure),
             TaskStep::Submitted { .. }
             | TaskStep::Published
-            | TaskStep::Delivered
+            | TaskStep::Delivered { .. }
             | TaskStep::LeaseAcquired(_)
             | TaskStep::GivenBack { .. }
             | TaskStep::Started { .. }

@@ -395,6 +395,7 @@ fn task_message(id: u128) -> TaskMessage {
         worker: WORKER.to_owned(),
         key: Key::new("contract", id),
         lane: Lane::DEFAULT,
+        submitted_at: UNIX_EPOCH + Duration::from_secs(1),
         input: b"{\"id\":1}".to_vec(),
     }
 }
