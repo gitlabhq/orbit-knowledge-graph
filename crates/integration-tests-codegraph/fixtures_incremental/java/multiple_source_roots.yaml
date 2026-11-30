@@ -1,0 +1,98 @@
+name: "Java: several source roots per module and duplicate package names"
+
+fixtures:
+  - path: settings.gradle
+    content: |
+      include 'core', 'app'
+
+  - path: core/src/main/java/org/sample/core/Codec.java
+    content: |
+      package org.sample.core;
+
+      public class Codec {
+          public static void encode() {}
+      }
+
+  - path: core/src/test/java/org/sample/core/CodecTest.java
+    content: |
+      package org.sample.core;
+
+      public class CodecTest {
+          public void roundTrip() { Codec.encode(); Fixtures.sample(); }
+      }
+
+  - path: core/src/testFixtures/java/org/sample/core/Fixtures.java
+    content: |
+      package org.sample.core;
+
+      public class Fixtures {
+          public static void sample() {}
+      }
+
+  - path: core/build/generated/sources/annotationProcessor/java/main/org/sample/core/Codec_Gen.java
+    content: |
+      package org.sample.core;
+
+      public class Codec_Gen {
+          public static void make() {}
+      }
+
+  - path: app/src/main/java/org/sample/app/Main.java
+    content: |
+      package org.sample.app;
+
+      import org.sample.core.Codec;
+      import org.sample.core.Codec_Gen;
+      import org.sample.app.util.Strings;
+
+      public class Main {
+          public void run() { Codec.encode(); Codec_Gen.make(); Strings.trim(); }
+      }
+
+  - path: app/src/main/java/org/sample/app/util/Strings.java
+    content: |
+      package org.sample.app.util;
+
+      public class Strings {
+          public static void trim() {}
+      }
+
+  - path: legacy/src/org/sample/app/util/Strings.java
+    content: |
+      package org.sample.app.util;
+
+      public class Strings {
+          public static void trim() {}
+      }
+
+tests:
+  - name: "Same-package classes in sibling source roots resolve without an import"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'roundTrip'
+      RETURN target.fqn AS fqn, target.file_path AS file
+    assert:
+      - { row_count: 2 }
+      - { row: { fqn: "org.sample.core.Codec.encode", file: "core/src/main/java/org/sample/core/Codec.java" } }
+      - { row: { fqn: "org.sample.core.Fixtures.sample", file: "core/src/testFixtures/java/org/sample/core/Fixtures.java" } }
+
+  - name: "Imports across modules reach main and generated source roots"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'run' AND target.name IN ['encode', 'make']
+      RETURN target.file_path AS file
+    assert:
+      - { row_count: 2 }
+      - { row: { file: "core/src/main/java/org/sample/core/Codec.java" } }
+      - { row: { file: "core/build/generated/sources/annotationProcessor/java/main/org/sample/core/Codec_Gen.java" } }
+
+  - name: "A duplicate FQN in an unrelated legacy tree does not add a second target"
+    # Unsupported: a class FQN declared under two source roots links to both; no rule ranks the importer's own Gradle module first.
+    skip: true
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'run' AND target.name = 'trim'
+      RETURN target.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: "app/src/main/java/org/sample/app/util/Strings.java" } }

@@ -1,0 +1,61 @@
+name: "TypeScript: paths through a three-level extends chain and a nested override"
+
+pipeline: js
+
+fixtures:
+  - path: config/tsconfig.root.json
+    content: |
+      { "compilerOptions": { "baseUrl": "..", "paths": { "~core/*": ["libs/core/*"] } } }
+
+  - path: config/tsconfig.mid.json
+    content: |
+      { "extends": "./tsconfig.root.json", "compilerOptions": { "strict": true } }
+
+  - path: apps/site/tsconfig.json
+    content: |
+      { "extends": "../../config/tsconfig.mid.json" }
+
+  - path: apps/admin/tsconfig.json
+    content: |
+      {
+        // nested config overrides paths entirely
+        "extends": "../../config/tsconfig.mid.json",
+        "compilerOptions": { "baseUrl": ".", "paths": { "~core/*": ["vendor/core/*"] } },
+      }
+
+  - path: libs/core/log.ts
+    content: |
+      export function log() {}
+
+  - path: apps/admin/vendor/core/log.ts
+    content: |
+      export function log() {}
+
+  - path: apps/site/src/page.ts
+    content: |
+      import { log } from '~core/log';
+      export function page() { log(); }
+
+  - path: apps/admin/src/page.ts
+    content: |
+      import { log } from '~core/log';
+      export function adminPage() { log(); }
+
+tests:
+  - name: "Inherited paths resolve against the baseUrl of the config that declares them"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'page'
+      RETURN target.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: "libs/core/log.ts" } }
+
+  - name: "A nested config's own paths replace the inherited ones"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'adminPage'
+      RETURN target.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: "apps/admin/vendor/core/log.ts" } }

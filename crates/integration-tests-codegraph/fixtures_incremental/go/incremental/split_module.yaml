@@ -1,0 +1,71 @@
+name: "Go: splitting a directory into its own module and changing the module path"
+
+fixtures:
+  - path: go.mod
+    content: |
+      module example.com/mono
+
+      go 1.22
+
+  - path: pkg/store/store.go
+    content: |
+      package store
+
+      func Open() {}
+
+  - path: cmd/main.go
+    content: |
+      package main
+
+      import (
+      	"example.com/mono/pkg/store"
+      	"example.com/store"
+      )
+
+      func main() { store.Open() }
+
+tests:
+  - name: "The root module path resolves the package"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'main'
+      RETURN target.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: "pkg/store/store.go" } }
+
+steps:
+  - name: rename the root module so the import path goes stale
+    snapshot: true
+    modify:
+      - path: go.mod
+        content: |
+          module example.com/renamed
+
+          go 1.22
+    tests:
+      - name: "A stale module path drops the call"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+          WHERE caller.name = 'main'
+          RETURN target.file_path AS file
+        assert:
+          - { row_count: 0 }
+
+  - name: give the directory its own module named like the second import
+    snapshot: true
+    add:
+      - path: pkg/store/go.mod
+        content: |
+          module example.com/store
+
+          go 1.22
+    tests:
+      - name: "The new nested module resolves the untouched importer"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+          WHERE caller.name = 'main'
+          RETURN target.file_path AS file
+        assert:
+          - { row_count: 1 }
+          - { row: { file: "pkg/store/store.go" } }

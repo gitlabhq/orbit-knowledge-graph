@@ -1,0 +1,103 @@
+name: "Rust: moving a workspace member and adding a nested crate"
+
+fixtures:
+  - path: Cargo.toml
+    content: |
+      [workspace]
+      members = ["crates/*"]
+
+  - path: crates/codec/Cargo.toml
+    content: |
+      [package]
+      name = "codec"
+      version = "0.1.0"
+      edition = "2021"
+
+  - path: crates/codec/src/lib.rs
+    content: |
+      pub fn encode() {}
+
+  - path: crates/app/Cargo.toml
+    content: |
+      [package]
+      name = "app"
+      version = "0.1.0"
+      edition = "2021"
+
+      [dependencies]
+      codec = { path = "../codec" }
+
+  - path: crates/app/src/main.rs
+    content: |
+      use codec::encode;
+
+      fn run() { encode(); }
+
+      fn direct() { codec::encode(); }
+
+tests:
+  - name: "The path dependency resolves"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'run'
+      RETURN target.file_path AS file, target.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+      - { row: { file: "crates/codec/src/lib.rs", fqn: "codec::encode" } }
+
+  - name: "A path call through the extern prelude resolves without a use"
+    # Unsupported: `dep::f()` with no `use` lowers to a member call on an unknown object; only crate/super/std paths become imports.
+    skip: true
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'direct'
+      RETURN target.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: "crates/codec/src/lib.rs" } }
+
+steps:
+  - name: move the codec crate to a deeper directory
+    snapshot: true
+    remove: [crates/codec/Cargo.toml, crates/codec/src/lib.rs]
+    add:
+      - path: crates/wire/codec/Cargo.toml
+        content: |
+          [package]
+          name = "codec"
+          version = "0.1.0"
+          edition = "2021"
+      - path: crates/wire/codec/src/lib.rs
+        content: |
+          pub fn encode() {}
+    tests:
+      - name: "The untouched caller follows the moved crate"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+          WHERE caller.name = 'run'
+          RETURN target.file_path AS file, target.fqn AS fqn
+        assert:
+          - { row_count: 1 }
+          - { row: { file: "crates/wire/codec/src/lib.rs", fqn: "codec::encode" } }
+
+  - name: add a nested crate inside the moved crate's directory
+    snapshot: true
+    add:
+      - path: crates/wire/codec/fuzz/Cargo.toml
+        content: |
+          [package]
+          name = "codec-fuzz"
+          version = "0.1.0"
+          edition = "2021"
+      - path: crates/wire/codec/fuzz/src/lib.rs
+        content: |
+          pub fn encode() {}
+    tests:
+      - name: "The nested crate keeps its own crate name"
+        query: |
+          MATCH (d:Definition) WHERE d.name = 'encode'
+          RETURN d.file_path AS file, d.fqn AS fqn
+        assert:
+          - { row_count: 2 }
+          - { row: { file: "crates/wire/codec/src/lib.rs", fqn: "codec::encode" } }
+          - { row: { file: "crates/wire/codec/fuzz/src/lib.rs", fqn: "codec_fuzz::encode" } }

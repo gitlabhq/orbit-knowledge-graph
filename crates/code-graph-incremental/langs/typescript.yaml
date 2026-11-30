@@ -69,7 +69,7 @@ define:
     '_ when $ROOT | follow(imports, from) | tag("non_callable")': '$ROOT'
 
   modules(ROOT):
-    '_ when ts_alias($ROOT)': 'first(ts_targets($ROOT), p => files(p))'
+    '_ when ts_alias($ROOT)': 'first(ts_targets($ROOT), p => locate("roots", p))'
     '(_ (__source_path "^."))': 'file_at($ROOT | tag("resolved_source"))'
     '_': 'files($ROOT | tag("resolved_source"))'
   ts_aliases(ROOT): "union(governing($ROOT) | config_aliases, select(project, '(__alias)')) | longest_first"
@@ -237,9 +237,9 @@ canonicalize:
       - '(__import (__source_path "/^[^./:][^:]*$/"))': '#alias_scope=bare_import'
       - '(__import_type (__source_path "/^[^./:][^:]*$/"))': '#alias_scope=bare_import'
       - '(__import)': '#resolved_source=$ROOT | child("__source_path")'
-      - '(__import (__source_path "^."))': '#resolved_source=$ROOT | tag_up("file_dir") | concat("/", $ROOT | child("__source_path")) | regex_replace("(^|/)\./", "$1") | regex_loop("(^|/)([^/]*[^/.][^/]*|\.{3,})/\.\./", "$1") | regex_replace("/$", "") | regex_replace("^/", "")'
+      - '(__import (__source_path "^."))': '#resolved_source=$ROOT | tag_up("file_dir") | concat("/", $ROOT | child("__source_path")) | regex_replace("^/*", "/") | regex_replace("/*$", "/") | regex_replace("(^|/)\./", "$1") | regex_loop("(^|/)([^/]*[^/.][^/]*|\.{3,})/\.\./", "$1") | regex_replace("^/$", "/index") | regex_replace("/$", "") | regex_replace("^/", "")'
       - '(__import_type)': '#resolved_source=$ROOT | child("__source_path")'
-      - '(__import_type (__source_path "^."))': '#resolved_source=$ROOT | tag_up("file_dir") | concat("/", $ROOT | child("__source_path")) | regex_replace("(^|/)\./", "$1") | regex_loop("(^|/)([^/]*[^/.][^/]*|\.{3,})/\.\./", "$1") | regex_replace("/$", "") | regex_replace("^/", "")'
+      - '(__import_type (__source_path "^."))': '#resolved_source=$ROOT | tag_up("file_dir") | concat("/", $ROOT | child("__source_path")) | regex_replace("^/*", "/") | regex_replace("/*$", "/") | regex_replace("(^|/)\./", "$1") | regex_loop("(^|/)([^/]*[^/.][^/]*|\.{3,})/\.\./", "$1") | regex_replace("^/$", "/index") | regex_replace("/$", "") | regex_replace("^/", "")'
 
 project:
   - stage: manifests

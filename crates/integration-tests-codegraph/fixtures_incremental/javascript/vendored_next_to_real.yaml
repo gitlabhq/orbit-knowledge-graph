@@ -1,0 +1,53 @@
+name: "JavaScript: vendored and generated dirs next to real code"
+
+pipeline: js
+
+fixtures:
+  - path: package.json
+    content: |
+      { "name": "app" }
+
+  - path: lib/parse.js
+    content: |
+      export function parse() {}
+
+  - path: vendor/lib/parse.js
+    content: |
+      export function parse() {}
+
+  - path: third_party/lib/parse.js
+    content: |
+      export function parse() {}
+
+  - path: node_modules/lib/package.json
+    content: |
+      { "name": "lib", "main": "dist/index.js" }
+
+  - path: node_modules/lib/dist/index.js
+    content: |
+      export function parse() {}
+
+  - path: generated/api/client.js
+    content: |
+      export function call() {}
+
+  - path: src/main.js
+    content: |
+      import { parse as local } from '../lib/parse';
+      import { parse as dep } from 'lib';
+      import { parse as vendored } from '../vendor/lib/parse';
+      import { call } from '../generated/api/client';
+      export function main() { local(); dep(); vendored(); call(); }
+
+tests:
+  - name: "Relative, package and vendored imports each reach their own copy"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'main'
+      RETURN target.file_path AS file
+    assert:
+      - { row_count: 4 }
+      - { row: { file: "lib/parse.js" } }
+      - { row: { file: "node_modules/lib/dist/index.js" } }
+      - { row: { file: "vendor/lib/parse.js" } }
+      - { row: { file: "generated/api/client.js" } }

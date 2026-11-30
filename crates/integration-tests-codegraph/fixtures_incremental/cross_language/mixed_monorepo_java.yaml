@@ -1,0 +1,142 @@
+name: "Mixed-ecosystem monorepo (java) with nested manifests and repeated file names"
+
+pipeline: java
+
+fixtures:
+  - path: package.json
+    content: |
+      { "name": "monorepo", "private": true, "workspaces": ["web/*"] }
+
+  - path: web/ui/package.json
+    content: |
+      { "name": "@acme/ui", "main": "./src/index.ts" }
+
+  - path: web/ui/src/index.ts
+    content: |
+      export { format } from './utils';
+
+  - path: web/ui/src/utils.ts
+    content: |
+      export function format() {}
+
+  - path: web/app/package.json
+    content: |
+      { "name": "@acme/app" }
+
+  - path: web/app/src/utils.ts
+    content: |
+      export function format() {}
+
+  - path: web/app/src/index.ts
+    content: |
+      import { format } from '@acme/ui';
+      import { format as local } from './utils';
+      export function render() { format(); local(); }
+
+  - path: py/pyproject.toml
+    content: |
+      [project]
+      name = "acme-tools"
+
+  - path: py/src/acme_tools/__init__.py
+    content: ""
+
+  - path: py/src/acme_tools/utils.py
+    content: |
+      def format():
+          pass
+
+  - path: py/src/acme_tools/cli.py
+    content: |
+      from acme_tools.utils import format
+
+      def main():
+          format()
+
+  - path: go/go.mod
+    content: |
+      module example.com/acme
+
+      go 1.22
+
+  - path: go/utils/utils.go
+    content: |
+      package utils
+
+      func Format() {}
+
+  - path: go/cmd/main.go
+    content: |
+      package main
+
+      import "example.com/acme/utils"
+
+      func main() { utils.Format() }
+
+  - path: rs/Cargo.toml
+    content: |
+      [workspace]
+      members = ["core", "cli"]
+
+  - path: rs/core/Cargo.toml
+    content: |
+      [package]
+      name = "acme-core"
+      version = "0.1.0"
+      edition = "2021"
+
+  - path: rs/core/src/lib.rs
+    content: |
+      pub mod utils;
+
+  - path: rs/core/src/utils.rs
+    content: |
+      pub fn format() {}
+
+  - path: rs/cli/Cargo.toml
+    content: |
+      [package]
+      name = "acme-cli"
+      version = "0.1.0"
+      edition = "2021"
+
+      [dependencies]
+      acme-core = { path = "../core" }
+
+  - path: rs/cli/src/main.rs
+    content: |
+      use acme_core::utils::format;
+
+      fn run() { format(); }
+
+  - path: jvm/settings.gradle
+    content: |
+      include 'lib'
+
+  - path: jvm/lib/src/main/java/com/acme/utils/Format.java
+    content: |
+      package com.acme.utils;
+
+      public class Format {
+          public static void apply() {}
+      }
+
+  - path: jvm/lib/src/main/java/com/acme/app/Main.java
+    content: |
+      package com.acme.app;
+
+      import com.acme.utils.Format;
+
+      public class Main {
+          public void run() { Format.apply(); }
+      }
+
+tests:
+  - name: "Java source root nested under a Gradle subproject resolves the import"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'run' AND caller.file_path ENDS WITH 'Main.java'
+      RETURN target.file_path AS file, target.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+      - { row: { file: "jvm/lib/src/main/java/com/acme/utils/Format.java", fqn: "com.acme.utils.Format.apply" } }

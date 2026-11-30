@@ -1,0 +1,53 @@
+name: "TypeScript: dotted, hyphenated, unicode, spaced and keyword paths"
+
+pipeline: js
+
+fixtures:
+  - path: src/my.module/v1.2/index.ts
+    content: |
+      export function dotted() {}
+
+  - path: src/kebab-case-dir/some-file.ts
+    content: |
+      export function kebab() {}
+
+  - path: src/données/café.ts
+    content: |
+      export function unicode() {}
+
+  - path: src/with space/file name.ts
+    content: |
+      export function spaced() {}
+
+  - path: src/class/function.ts
+    content: |
+      export function keyword() {}
+
+  - path: src/typescript/python.ts
+    content: |
+      export function langNamed() {}
+
+  - path: src/main.ts
+    content: |
+      import { dotted } from './my.module/v1.2';
+      import { kebab } from './kebab-case-dir/some-file';
+      import { unicode } from './données/café';
+      import { spaced } from './with space/file name';
+      import { keyword } from './class/function';
+      import { langNamed } from './typescript/python';
+      export function main() { dotted(); kebab(); unicode(); spaced(); keyword(); langNamed(); }
+
+tests:
+  - name: "Every odd path resolves to exactly its own file"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'main'
+      RETURN target.name AS name, target.file_path AS file
+    assert:
+      - { row_count: 6 }
+      - { row: { name: dotted, file: "src/my.module/v1.2/index.ts" } }
+      - { row: { name: kebab, file: "src/kebab-case-dir/some-file.ts" } }
+      - { row: { name: unicode, file: "src/données/café.ts" } }
+      - { row: { name: spaced, file: "src/with space/file name.ts" } }
+      - { row: { name: keyword, file: "src/class/function.ts" } }
+      - { row: { name: langNamed, file: "src/typescript/python.ts" } }

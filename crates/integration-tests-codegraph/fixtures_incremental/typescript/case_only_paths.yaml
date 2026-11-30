@@ -1,0 +1,31 @@
+name: "TypeScript: directories and files that differ only in case"
+
+pipeline: js
+
+fixtures:
+  - path: src/Case/Thing.ts
+    content: |
+      export function upper() {}
+
+  - path: src/case/thing.ts
+    content: |
+      export function lower() {}
+
+  - path: src/main.ts
+    content: |
+      import { upper } from './Case/Thing';
+      import { lower } from './case/thing';
+      export function main() { upper(); lower(); }
+
+tests:
+  - name: "Case-only siblings stay distinct files"
+    # Harness gap: fixtures are written to the host filesystem, and on case-insensitive macOS the second file overwrites the first.
+    skip: true
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(target:Definition)
+      WHERE caller.name = 'main'
+      RETURN target.name AS name, target.file_path AS file
+    assert:
+      - { row_count: 2 }
+      - { row: { name: upper, file: "src/Case/Thing.ts" } }
+      - { row: { name: lower, file: "src/case/thing.ts" } }
