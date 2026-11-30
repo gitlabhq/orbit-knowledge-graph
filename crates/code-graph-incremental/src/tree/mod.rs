@@ -17,6 +17,8 @@ pub use print::pretty_print;
 #[derive(Clone)]
 pub struct Tree {
     pub(crate) nodes: Vec<Entry>,
+    free: Vec<u32>,
+    retired: Vec<u32>,
     pub(crate) root: u32,
     pub label: String,
     pub tags: FxHashMap<u32, SmallVec<[Tag; 2]>>,

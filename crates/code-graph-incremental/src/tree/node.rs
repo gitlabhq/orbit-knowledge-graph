@@ -141,4 +141,23 @@ mod tests {
         tree.freeze(&Lang::new());
         assert_eq!(tree.tags.keys().collect::<Vec<_>>(), Vec::<&u32>::new());
     }
+
+    #[test]
+    fn a_node_in_a_reused_slot_has_no_tags_of_the_removed_node() {
+        let mut tree = Tree::new(node(1, 10));
+        let removed = tree.append(tree.root, node(2, 20));
+        tree.set_tag(removed, 7, 70);
+        tree.remove_subtree(removed);
+        assert_ne!(
+            tree.new_node(node(3, 30)),
+            removed,
+            "not reusable before recycle"
+        );
+        tree.recycle();
+        let reused = tree.append(tree.root, node(4, 40));
+        assert_eq!(reused, removed);
+        assert_eq!(tree.get_tag(reused, 7), None);
+        assert_eq!(tree.node(reused).kind, 4);
+        assert_eq!(tree.cursor(reused).parent().unwrap().index(), 0);
+    }
 }

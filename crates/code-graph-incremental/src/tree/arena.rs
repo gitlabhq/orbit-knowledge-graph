@@ -45,6 +45,8 @@ impl Tree {
         nodes.push(Entry::new(root_node));
         Self {
             nodes,
+            free: Vec::new(),
+            retired: Vec::new(),
             root: 0,
             label: String::new(),
             tags: FxHashMap::default(),
@@ -73,6 +75,9 @@ impl Tree {
         for &(id, node, _) in &stored {
             tree.nodes[id as usize] = Entry::new(node);
         }
+        tree.free = (0..slots as u32)
+            .filter(|&id| tree.is_removed(id))
+            .collect();
         for &(id, _, parent) in &stored {
             if parent != NONE {
                 tree.attach(parent, id);
@@ -115,8 +120,17 @@ impl Tree {
 
     /// A node under no parent, to attach later.
     pub(crate) fn new_node(&mut self, node: Node) -> u32 {
+        if let Some(id) = self.free.pop() {
+            self.nodes[id as usize] = Entry::new(node);
+            return id;
+        }
         self.nodes.push(Entry::new(node));
         self.nodes.len() as u32 - 1
+    }
+
+    /// Makes the slots removed so far reusable. A caller holding ids across removals calls this once it drops them.
+    pub(crate) fn recycle(&mut self) {
+        self.free.append(&mut self.retired);
     }
 
     pub fn append(&mut self, parent: u32, node: Node) -> u32 {
@@ -184,6 +198,7 @@ impl Tree {
             }
             self.tags.remove(&at);
             self.nodes[at as usize] = Entry::removed(at);
+            self.retired.push(at);
         }
     }
 
@@ -241,6 +256,8 @@ impl Tree {
             .into_iter()
             .filter_map(|(id, tags)| link(map[id as usize]).map(|id| (id, tags)))
             .collect();
+        self.free.clear();
+        self.retired.clear();
         self.root = 0;
         self.indexes.clear();
     }

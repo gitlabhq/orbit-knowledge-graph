@@ -238,6 +238,7 @@ fn walk_own(
                             walk.replaced |= commit(tree, walk.pass(), engine, &file, writes);
                         }
                     }
+                    tree.recycle();
                     Ok(())
                 },
             )?;
