@@ -102,6 +102,8 @@ stages:
         replace: '(__struct_lit @$T $B)'
       - match: '(unary_expression operand: $O:__struct_lit)'
         replace: '$O'
+      - match: '(type_assertion_expression operand: $X type: $T:type_identifier)'
+        replace: '(__struct_lit @$T $X)'
 
       - match: '(parameter_declaration name: $A:identifier name: $B:identifier type: $T:type_identifier)'
         replace: '(parameter_declaration (__binding @$A (__ssa_typed @$T)) (__binding @$B (__ssa_typed @$T)))'

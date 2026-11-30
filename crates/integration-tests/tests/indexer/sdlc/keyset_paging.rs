@@ -1,4 +1,4 @@
-use arrow::array::Int64Array;
+use arrow::array::{Int64Array, UInt64Array};
 use integration_testkit::t;
 use orbit_arrow::ArrowUtils;
 
@@ -109,5 +109,75 @@ pub async fn agent_sessions_restart_when_the_saved_cursor_has_the_old_sort_key_a
         indexed_session_ids(ctx).await,
         expected_ids(),
         "a cursor that no longer fits the sort key must restart the window, not panic"
+    );
+}
+
+const WIDE_PAGE_SIZE: u64 = 12_000;
+const WIDE_PARTS: u64 = 4;
+const WIDE_ROWS_PER_PART: u64 = 30_000;
+
+async fn seed_wide_findings_in_overlapping_parts(ctx: &TestContext) {
+    ctx.execute("SYSTEM STOP MERGES siphon_security_findings")
+        .await;
+    for part in 0..WIDE_PARTS {
+        ctx.execute(&format!(
+            "INSERT INTO siphon_security_findings \
+             (id, scan_id, scanner_id, severity, uuid, finding_data, project_id, traversal_path, \
+              _siphon_replicated_at, _siphon_watermark) \
+             SELECT number * {WIDE_PARTS} + {part}, 1, 1, 5, generateUUIDv4(), \
+                    concat('{{\"name\":\"n\",\"description\":\"', repeat('d', 2000), '\"}}'), \
+                    1000, '1/100/1000/', '2024-01-15 11:00:00', '2024-01-15 11:00:00' \
+             FROM numbers({WIDE_ROWS_PER_PART})"
+        ))
+        .await;
+    }
+}
+
+async fn u64_values(ctx: &TestContext, sql: &str, columns: &[&str]) -> Vec<u64> {
+    let result = ctx.query(sql).await;
+    columns
+        .iter()
+        .map(|column| {
+            ArrowUtils::get_column_by_name::<UInt64Array>(&result[0], column)
+                .unwrap_or_else(|| panic!("{column} column"))
+                .value(0)
+        })
+        .collect()
+}
+
+pub async fn finding_pages_read_wide_columns_only_for_the_returned_rows(ctx: &TestContext) {
+    seed_wide_findings_in_overlapping_parts(ctx).await;
+
+    entity_handler_with_batch_size(ctx, "Finding", WIDE_PAGE_SIZE)
+        .await
+        .handle(handler_context(), namespace_envelope(1, 100))
+        .await
+        .expect("Finding handler should succeed");
+
+    let indexed = u64_values(
+        ctx,
+        &format!("SELECT uniqExact(id) AS ids FROM {}", t("gl_finding")),
+        &["ids"],
+    )
+    .await;
+    assert_eq!(indexed, vec![WIDE_PARTS * WIDE_ROWS_PER_PART]);
+
+    ctx.execute("SYSTEM FLUSH LOGS").await;
+    let pages = u64_values(
+        ctx,
+        "SELECT count() AS pages, sum(read_bytes) AS read_bytes, sum(result_bytes) AS result_bytes \
+         FROM system.query_log \
+         WHERE type = 'QueryFinish' AND current_database = currentDatabase() \
+           AND query LIKE '%FROM siphon_security_findings%LIMIT%' AND result_rows > 0",
+        &["pages", "read_bytes", "result_bytes"],
+    )
+    .await;
+    let [page_count, read_bytes, result_bytes] = pages[..] else {
+        panic!("three page statistics");
+    };
+    assert_eq!(page_count, WIDE_PARTS * WIDE_ROWS_PER_PART / WIDE_PAGE_SIZE);
+    assert!(
+        read_bytes < 3 * result_bytes,
+        "pages read {read_bytes} bytes to return {result_bytes} bytes"
     );
 }
