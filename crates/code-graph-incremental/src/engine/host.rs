@@ -54,6 +54,8 @@ pub trait Module: Sized + 'static {
     const KINDS: &'static [&'static str] = &[];
     /// The tags the module reads, by role, bound the same way.
     const TAGS: &'static [&'static str] = &[];
+    /// The rule definitions the module calls by name.
+    const DEFS: &'static [&'static str] = &[];
 }
 
 pub type Call<M> = for<'r, 't> fn(&mut Cx<'r, 't, M>, &[Vals]) -> Vals;
@@ -62,8 +64,6 @@ pub struct Function<M: Module> {
     pub name: &'static str,
     pub sig: &'static [Arg],
     pub kind: Kind,
-    /// Required, not implemented: each phase binds a provider to it.
-    pub required: bool,
     pub call: Call<M>,
 }
 
@@ -76,6 +76,7 @@ pub struct Registration {
     pub(super) finish: fn(&mut Run<'_>, u8),
     pub(crate) kinds: &'static [&'static str],
     pub(crate) tags: &'static [&'static str],
+    pub(crate) defs: &'static [&'static str],
 }
 
 pub const fn register<M: Module>() -> Registration {
@@ -88,6 +89,7 @@ pub const fn register<M: Module>() -> Registration {
         finish: finish::<M>,
         kinds: M::KINDS,
         tags: M::TAGS,
+        defs: M::DEFS,
     }
 }
 
@@ -105,7 +107,6 @@ pub(super) fn describe<M: Module>(slot: u8) -> Vec<Entry> {
             name: f.name,
             sig: f.sig,
             kind: f.kind,
-            required: f.required,
         })
         .collect()
 }
@@ -130,7 +131,6 @@ pub struct Entry {
     pub name: &'static str,
     pub sig: &'static [Arg],
     pub kind: Kind,
-    pub required: bool,
 }
 
 impl Entry {
@@ -148,24 +148,16 @@ pub struct FnId(pub(super) u16);
 pub struct Registry {
     pub(super) modules: &'static [Registration],
     pub(super) table: Vec<Entry>,
-    /// Each module's first function id.
-    pub(super) starts: Vec<u16>,
 }
 
 impl Registry {
     pub fn new(modules: &'static [Registration]) -> Self {
         assert!(modules.len() <= SLOTS);
         let mut table = Vec::new();
-        let mut starts = Vec::with_capacity(modules.len());
         for (slot, m) in modules.iter().enumerate() {
-            starts.push(table.len() as u16);
             table.extend((m.describe)(slot as u8));
         }
-        Self {
-            modules,
-            table,
-            starts,
-        }
+        Self { modules, table }
     }
 
     pub fn lookup(&self, module: &str, name: &str) -> Option<FnId> {
@@ -206,12 +198,6 @@ impl Registry {
     /// The definition `id` names, if it names one.
     pub(super) fn def_of(&self, id: FnId) -> Option<usize> {
         usize::from(id.0).checked_sub(self.len())
-    }
-
-    pub fn required<'a>(&'a self, module: &'a str) -> impl Iterator<Item = FnId> + 'a {
-        (0..self.len() as u16)
-            .map(FnId)
-            .filter(move |&id| self.function(id).required && self.module_of(id) == module)
     }
 }
 
@@ -341,14 +327,14 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
             .expect("each slot holds its module's state")
     }
 
-    /// Calls the module's own function `name`.
-    pub fn call_own(&mut self, name: &str, args: &[Vals]) -> Vals {
-        let index = M::functions()
+    /// Calls the rule definition `name`, one of the module's `DEFS`.
+    pub fn def(&mut self, name: &str, args: &[Vals]) -> Vals {
+        let at = M::DEFS
             .iter()
-            .position(|f| f.name == name)
-            .unwrap_or_else(|| panic!("{} declares no function {name}", M::NAME));
-        let first = self.run.registry().starts[usize::from(self.slot)];
-        self.run.call(FnId(first + index as u16), args)
+            .position(|d| *d == name)
+            .unwrap_or_else(|| panic!("{} declares no definition {name}", M::NAME));
+        let id = self.run.engine.pipeline.hooks[usize::from(self.slot)][at];
+        self.run.call(id, args)
     }
 
     pub fn emit(&mut self, edge: Edge) {

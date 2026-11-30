@@ -55,7 +55,7 @@ phases:
   - { name: normalize, walks: [files], order: children_first, budget: { label: rewrite, tree: file_rewrite_ms, skip: skip_timeout_walk } }
   - name: link
     walks: [files]
-    bind: { names.read: ssa.flow, ssa.value_of: value_of, ssa.valued: valued, ssa.source: source }
+    define: { read: mod.ssa.flow }
     budget: { tree: file_link_ms, skip: skip_timeout_ssa }
   - { name: project, walks: [project], order: children_first }
   - name: resolve
@@ -63,6 +63,6 @@ phases:
     reads: [files, project]
     until: stable
     budget: { scope: cross_file_resolve_ms }
-    bind: { names.read: resolved }
+    define: { read: resolved }
   - { name: display, walks: [files], reads: [project] }
   - { name: export, walks: [files, project], reads: [files, project] }

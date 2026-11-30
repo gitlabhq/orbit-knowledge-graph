@@ -1,5 +1,4 @@
 pub mod core;
-pub mod names;
 pub mod ssa;
 pub mod text;
 
@@ -8,7 +7,6 @@ use crate::engine::{Cursor, Cx, Module, Registration, Vals, register};
 /// The default catalog: every module an `Engine` mounts unless told otherwise.
 pub static ALL: &[Registration] = &[
     register::<core::Core>(),
-    register::<names::Names>(),
     register::<ssa::Ssa>(),
     register::<text::Text>(),
     crate::engine::register::<crate::backend::tables::Rows>(),
@@ -23,15 +21,6 @@ fn top_level(root: Cursor<'_>, source_file: u16) -> impl Iterator<Item = Cursor<
 }
 
 macro_rules! function {
-    (required $kind:ident, $name:literal, [$($arg:ident),*]) => {
-        $crate::engine::Function {
-            name: $name,
-            sig: &[$(function!(@arg $arg)),*],
-            kind: $crate::engine::Kind::$kind,
-            required: true,
-            call: |_, _| unreachable!("each phase binds a provider to a required function"),
-        }
-    };
     (
         $kind:ident, $name:literal, [$($arg:ident),*],
         $body:expr
@@ -40,7 +29,6 @@ macro_rules! function {
             name: $name,
             sig: &[$(function!(@arg $arg)),*],
             kind: $crate::engine::Kind::$kind,
-            required: false,
             call: $body,
         }
     };

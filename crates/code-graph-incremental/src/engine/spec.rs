@@ -49,10 +49,28 @@ pub struct Phase {
     pub order: Option<String>,
     #[serde(default)]
     pub until: Option<String>,
+    /// Definitions the phase gives, each a function or another definition.
     #[serde(default)]
-    pub bind: BTreeMap<String, String>,
+    pub define: BTreeMap<String, Function>,
     #[serde(default)]
     pub budget: BudgetSpec,
+}
+
+/// `mod.module.function`, or a definition's name.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub struct Function {
+    pub module: Option<String>,
+    pub name: String,
+}
+
+impl TryFrom<String> for Function {
+    type Error = crate::error::LoadError;
+
+    fn try_from(src: String) -> Result<Self, Self::Error> {
+        let (module, name) = super::syntax::function(&src)?;
+        Ok(Self { module, name })
+    }
 }
 
 #[derive(Debug, Clone, Default)]

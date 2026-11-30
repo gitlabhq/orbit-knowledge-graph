@@ -79,17 +79,17 @@ impl<'t> Cx<'_, 't, Ssa> {
                 from,
             } => {
                 let values = match values {
-                    Some(node) => self.required("value_of", node),
+                    Some(node) => self.def_at("value_of", node),
                     None => Vals::new(),
                 };
                 let from =
-                    from.and_then(|n| self.required("source", n).first().and_then(|v| v.loc()));
+                    from.and_then(|n| self.def_at("source", n).first().and_then(|v| v.loc()));
                 self.bind(self.at(target), &values, from.map(|l| self.jump(l)));
             }
             Act::Arm(arm) => {
-                if !self.required("valued", arm).is_empty() {
-                    let values = self.required("value_of", arm);
-                    let from = self.required("source", arm).first().and_then(|v| v.loc());
+                if !self.def_at("valued", arm).is_empty() {
+                    let values = self.def_at("value_of", arm);
+                    let from = self.def_at("source", arm).first().and_then(|v| v.loc());
                     self.yields(&values, from.map(|l| self.jump(l)));
                 }
                 self.join();
@@ -97,9 +97,9 @@ impl<'t> Cx<'_, 't, Ssa> {
         }
     }
 
-    fn required(&mut self, name: &str, node: u32) -> Vals {
+    fn def_at(&mut self, name: &str, node: u32) -> Vals {
         let at = Val::Node(self.loc(node));
-        self.call_own(name, &[one(at)])
+        self.def(name, &[one(at)])
     }
 
     fn record(&mut self, c: Cursor<'t>) {
@@ -284,7 +284,7 @@ impl<'t> Cx<'_, 't, Ssa> {
             if c.sym_opt().is_some() {
                 let target = Val::Node(self.loc(c.index()));
                 let from = c.child(k.rhs).and_then(|r| {
-                    self.required("source", r.index())
+                    self.def_at("source", r.index())
                         .first()
                         .and_then(|v| v.loc())
                 });

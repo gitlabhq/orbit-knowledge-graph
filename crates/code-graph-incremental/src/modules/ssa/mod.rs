@@ -104,6 +104,7 @@ impl Module for Ssa {
 
     const KINDS: &'static [&'static str] = Kinds::NAMES;
     const TAGS: &'static [&'static str] = Tags::NAMES;
+    const DEFS: &'static [&'static str] = &["value_of", "valued", "source"];
 
     fn start<'t>(cx: &mut Cx<'_, 't, Self>, root: Cursor<'t>) {
         let wildcard = cx.lang().syms.intern(WILDCARD);
@@ -125,9 +126,6 @@ impl Module for Ssa {
 }
 
 static FUNCTIONS: &[Function<Ssa>] = &[
-    function!(required Flow, "value_of", [one]),
-    function!(required Flow, "valued", [one]),
-    function!(required Flow, "source", [one]),
     function!(Flow, "flow", [one], |cx, a| {
         let c = node(cx, a, 0);
         if c.sym_opt().is_none() {

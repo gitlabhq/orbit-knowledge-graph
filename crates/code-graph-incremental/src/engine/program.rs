@@ -309,6 +309,8 @@ pub struct Pipeline {
     pub phases: Vec<Phase>,
     pub rows: Vec<RowShape>,
     pub(super) settings: Vec<BTreeMap<String, DataSpec>>,
+    /// Per module: the definitions its `DEFS` name.
+    pub(super) hooks: Vec<Vec<FnId>>,
 }
 
 impl Pipeline {
