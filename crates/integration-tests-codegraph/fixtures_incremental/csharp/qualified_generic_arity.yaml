@@ -1,0 +1,102 @@
+name: "C#: qualified and nullable generic use sites keep their arity"
+
+fixtures:
+  - path: Geo/C.cs
+    content: |
+      namespace Geo
+      {
+          public partial class C
+          {
+              public void M2() {}
+          }
+          public partial class C<T>
+          {
+              public void M1() {}
+          }
+      }
+
+  - path: App/Runner.cs
+    content: |
+      namespace App
+      {
+          public class Qualified
+          {
+              private Geo.C<int> g;
+              private Geo.C p;
+              public void Run()
+              {
+                  g.M1();
+                  p.M2();
+              }
+          }
+          public class Nullable
+          {
+              private Geo.C<int>? g;
+              public void Run()
+              {
+                  g.M1();
+              }
+          }
+          public class Local
+          {
+              public void Run()
+              {
+                  Geo.C<int> q = null;
+                  q.M1();
+              }
+          }
+          public class Created
+          {
+              public void Run()
+              {
+                  new Geo.C().M2();
+                  new Geo.C<int>().M1();
+                  new Geo.C<int>().M2();
+                  new global::Geo.C().M1();
+              }
+          }
+      }
+
+  - path: App/Using.cs
+    content: |
+      using Geo;
+      namespace App
+      {
+          public class NullableUsing
+          {
+              private C<int>? g;
+              private C? p;
+              public void Run()
+              {
+                  g.M1();
+                  p.M2();
+              }
+          }
+      }
+
+tests:
+  - name: "each use site reaches only the part with its arity"
+    query: |
+      MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
+      WHERE caller.name = 'Run' AND callee.definition_type = 'Method'
+      RETURN caller.fqn AS caller, callee.fqn AS callee
+    assert:
+      - { row_count: 8 }
+      - { row: { caller: App.Qualified.Run, callee: Geo.C.M1 } }
+      - { row: { caller: App.Qualified.Run, callee: Geo.C.M2 } }
+      - { row: { caller: App.Nullable.Run, callee: Geo.C.M1 } }
+      - { row: { caller: App.Local.Run, callee: Geo.C.M1 } }
+      - { row: { caller: App.Created.Run, callee: Geo.C.M1 } }
+      - { row: { caller: App.Created.Run, callee: Geo.C.M2 } }
+      - { row: { caller: App.NullableUsing.Run, callee: Geo.C.M1 } }
+      - { row: { caller: App.NullableUsing.Run, callee: Geo.C.M2 } }
+
+  - name: "a qualified creation reaches only the part with its arity"
+    query: |
+      MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
+      WHERE caller.fqn = 'App.Created.Run' AND callee.definition_type = 'Class'
+      RETURN callee.start_line AS line
+    assert:
+      - { row_count: 4 }
+      - { row: { line: 3 } }
+      - { row: { line: 7 } }
