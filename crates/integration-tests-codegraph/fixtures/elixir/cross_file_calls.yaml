@@ -85,9 +85,8 @@ tests:
       - { row_count: 1 }
 
   - name: "Exactly 4 Calls edges total — no spurious edges"
-    known_gap: "reason not recorded"
     query: |
-      MATCH (caller:Definition)-[e:CALLS]->(:Definition)
+      MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
       RETURN count(caller) AS n
     assert:
       - { count_equals: { field: n, value: 4 } }
