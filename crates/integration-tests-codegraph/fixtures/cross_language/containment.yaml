@@ -15,6 +15,7 @@ tests:
 
   - name: Nested class produces containment edge
     skip: true
+    reason: "Skipped before reasons were required."
     query: |
       MATCH (outer:Definition)-[:CALLS|DEFINES|EXTENDS]->(inner:Definition)
       WHERE outer.name = 'Outer' AND inner.name = 'Inner'

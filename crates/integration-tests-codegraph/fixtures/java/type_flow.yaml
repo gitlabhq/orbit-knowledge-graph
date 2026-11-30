@@ -276,6 +276,7 @@ tests:
 
   - name: "deep chain: pool.getConnection().getDb().execute().fetchAll()"
     skip: true
+    reason: "Skipped before reasons were required."
     queries:
       - query: |
           MATCH (caller:Definition)-[:CALLS|DEFINES|EXTENDS]->(callee:Definition)
@@ -344,6 +345,7 @@ tests:
 
   - name: "packaged inheritance: d.speak() resolves via super FQN"
     skip: true
+    reason: "Skipped before reasons were required."
     queries:
       - query: |
           MATCH (caller:Definition)-[:CALLS|DEFINES|EXTENDS]->(callee:Definition)

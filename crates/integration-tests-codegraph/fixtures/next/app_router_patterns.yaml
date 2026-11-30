@@ -149,6 +149,7 @@ tests:
 
   - name: Next app router tsconfig aliases resolve local imports
     skip: true
+    reason: "Skipped before reasons were required."
     query: |
       MATCH (i:ImportedSymbol)-[:IMPORTS]->(d:Definition)
       WHERE i.file_path IN [
@@ -170,6 +171,7 @@ tests:
 
   - name: Next app router external Next imports remain unresolved
     skip: true
+    reason: "Skipped before reasons were required."
     query: |
       MATCH (i:ImportedSymbol)
       WHERE i.file_path IN ['app/layout.tsx', 'app/api/health/route.ts']

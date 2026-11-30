@@ -69,8 +69,8 @@ tests:
       - { row_count: 0 }
 
   - name: "a call in a nested-name namespace definition links to the nested body's function"
-    # Known gap: `namespace outer::util` has the defname "outer::util", which other_parts does not pair with util inside outer.
-    skip: true
+    expect: fail
+    reason: '`namespace outer::util` has the defname "outer::util", which other_parts does not pair with util inside outer.'
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.name = 'inner' AND caller.file_path = 'nested/main.cpp'

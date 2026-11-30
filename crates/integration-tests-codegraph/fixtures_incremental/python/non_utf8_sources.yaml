@@ -43,8 +43,8 @@ tests:
       - { row_count: 6 }
 
   - name: "Definitions and calls around a bad comment still index"
-    # Needs engine change: decode source with from_utf8_lossy in driver::sources so invalid bytes no longer drop the whole file.
-    skip: true
+    expect: fail
+    reason: "decode source with from_utf8_lossy in driver::sources so invalid bytes no longer drop the whole file."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.file_path = 'comment_bad.py'
@@ -54,8 +54,8 @@ tests:
       - { row: { caller: caller, callee: kept } }
 
   - name: "Definitions and calls around a bad string literal still index"
-    # Needs engine change: decode source with from_utf8_lossy in driver::sources so invalid bytes no longer drop the whole file.
-    skip: true
+    expect: fail
+    reason: "decode source with from_utf8_lossy in driver::sources so invalid bytes no longer drop the whole file."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.file_path = 'string_bad.py'
@@ -65,8 +65,8 @@ tests:
       - { row: { caller: user, callee: label } }
 
   - name: "A Latin-1 identifier does not hide the definitions after it"
-    # Needs engine change: decode source with from_utf8_lossy in driver::sources so invalid bytes no longer drop the whole file.
-    skip: true
+    expect: fail
+    reason: "decode source with from_utf8_lossy in driver::sources so invalid bytes no longer drop the whole file."
     query: |
       MATCH (d:Definition) WHERE d.file_path = 'latin1_name.py' AND d.name = 'after'
       RETURN d.name AS name
@@ -74,8 +74,8 @@ tests:
       - { row_count: 1 }
 
   - name: "A file cut inside a multi-byte sequence keeps its definitions"
-    # Needs engine change: decode source with from_utf8_lossy in driver::sources so invalid bytes no longer drop the whole file.
-    skip: true
+    expect: fail
+    reason: "decode source with from_utf8_lossy in driver::sources so invalid bytes no longer drop the whole file."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.file_path = 'truncated.py'
@@ -103,8 +103,8 @@ tests:
       - { row_count: 0 }
 
   - name: "A non-UTF-8 path is listed as non_utf8_path"
-    # Needs harness change: fixture paths are UTF-8 strings and the Directory source rejects non-UTF-8 names; only archive sources list them.
     skip: true
+    reason: "fixture paths are UTF-8 strings and the Directory source rejects non-UTF-8 names; only archive sources list them."
     query: |
       MATCH (f:File) WHERE f.reason = 'non_utf8_path' RETURN f.path AS path
     assert:

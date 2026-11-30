@@ -25,8 +25,8 @@ tests:
       - { row: { reason: fault_file_read } }
 
   - name: "Definitions and calls around bad bytes in a comment and a string still index"
-    # Needs engine change: decode source with from_utf8_lossy in driver::sources so invalid bytes no longer drop the whole file.
-    skip: true
+    expect: fail
+    reason: "decode source with from_utf8_lossy in driver::sources so invalid bytes no longer drop the whole file."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.file_path = 'bad.go'

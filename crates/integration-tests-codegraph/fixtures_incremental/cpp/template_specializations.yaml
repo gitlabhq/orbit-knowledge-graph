@@ -96,8 +96,8 @@ tests:
       - { row_count: 0 }
 
   - name: "a dependent qualified call links to the primary template's member"
-    # Known gap: Codec<T>::encode looks up the scope text "Codec<T>", which names no definition.
-    skip: true
+    expect: fail
+    reason: 'Codec<T>::encode looks up the scope text "Codec<T>", which names no definition.'
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.name = 'convert'
@@ -107,8 +107,8 @@ tests:
       - { row: { callee: "traits::Codec::encode" } }
 
   - name: "the CRTP downcast call links to the derived step"
-    # Static indexers do not instantiate templates; static_cast<Derived*>(this)->step() has no concrete receiver type.
-    skip: true
+    expect: fail
+    reason: "Static indexers do not instantiate templates; static_cast<Derived*>(this)->step() has no concrete receiver type."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.name = 'run' AND callee.name = 'step'

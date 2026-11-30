@@ -58,8 +58,8 @@ tests:
       - { row: { caller: run_member, path: cstdio } }
 
   - name: "a provider call with its standard header included has no wildcard fallback"
-    # Known gap: the link providers case also falls back to every non-provider include ("a.hpp") when the provider header is included.
-    skip: true
+    expect: fail
+    reason: 'the link providers case also falls back to every non-provider include ("a.hpp") when the provider header is included.'
     query: |
       MATCH (caller:Definition)-[:CALLS]->(s:ImportedSymbol)
       WHERE caller.name = 'run_print'

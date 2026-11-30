@@ -148,6 +148,10 @@ pub struct TestCase {
     #[serde(default)]
     pub skip: bool,
     #[serde(default)]
+    pub expect: Expect,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
     pub debug: bool,
     #[serde(default)]
     pub query: Option<String>,
@@ -175,6 +179,14 @@ impl TestCase {
 pub struct QueryBlock {
     pub query: String,
     pub assert: Vec<Assert>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Expect {
+    #[default]
+    Pass,
+    Fail,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]

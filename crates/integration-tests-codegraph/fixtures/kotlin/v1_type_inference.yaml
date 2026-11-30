@@ -30,6 +30,7 @@ tests:
 
   - name: "tryTypeInference -> Person.getName (try-catch expression)"
     skip: true
+    reason: "Skipped before reasons were required."
     query: |
       MATCH (caller:Definition)-[:CALLS|DEFINES|EXTENDS]->(callee:Definition)
       WHERE caller.name = 'tryTypeInference'

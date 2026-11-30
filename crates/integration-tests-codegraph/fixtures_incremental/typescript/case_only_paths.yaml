@@ -19,8 +19,8 @@ fixtures:
 
 tests:
   - name: "Case-only siblings stay distinct files"
-    # Needs harness change: fixtures are written to the case-insensitive macOS filesystem, so the second file overwrites the first.
     skip: true
+    reason: "fixtures are written to the case-insensitive macOS filesystem, so the second file overwrites the first."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(target:Definition)
       WHERE caller.name = 'main'

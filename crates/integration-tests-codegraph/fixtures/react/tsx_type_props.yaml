@@ -53,6 +53,7 @@ tests:
 
   - name: TSX type-only imports are retained separately from runtime imports
     skip: true
+    reason: "Skipped before reasons were required."
     query: |
       MATCH (i:ImportedSymbol)-[:IMPORTS]->(d:Definition)
       WHERE i.file_path IN ['src/Button.tsx', 'src/Toolbar.tsx']

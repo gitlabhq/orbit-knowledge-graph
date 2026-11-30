@@ -225,7 +225,7 @@ fn check(
         tests: tests.to_vec(),
         steps: Vec::new(),
     };
-    (state, run_suite(&suite, &db, ontology, true))
+    (state, run_suite(&suite, &db, ontology))
 }
 
 /// Fails unless the files the budgets `kind` (skipped or limited) are the

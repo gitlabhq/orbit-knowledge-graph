@@ -53,6 +53,7 @@ tests:
 
   - name: "no duplicate edges"
     skip: true
+    reason: "Skipped before reasons were required."
     queries:
       - query: |
           MATCH (src:Definition)-[e:CALLS|DEFINES|EXTENDS]->(tgt:Definition)

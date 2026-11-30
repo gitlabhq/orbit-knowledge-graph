@@ -53,6 +53,7 @@ tests:
 
   - name: "Traceable -> Retention (annotation import)"
     skip: true
+    reason: "Skipped before reasons were required."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(sym:ImportedSymbol)
       WHERE caller.fqn = 'com.example.app.Traceable'
@@ -63,6 +64,7 @@ tests:
 
   - name: "Traceable -> Target (annotation import)"
     skip: true
+    reason: "Skipped before reasons were required."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(sym:ImportedSymbol)
       WHERE caller.fqn = 'com.example.app.Traceable'

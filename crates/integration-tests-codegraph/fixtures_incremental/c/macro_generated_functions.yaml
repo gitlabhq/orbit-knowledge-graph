@@ -63,8 +63,8 @@ tests:
           values: [pick]
 
   - name: "a call through a function-like macro reaches the function its body calls"
-    # Static indexers do not expand macros; WRAP(1) is a call to the macro, not to helper.
-    skip: true
+    expect: fail
+    reason: "Static indexers do not expand macros; WRAP(1) is a call to the macro, not to helper."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.name = 'run' AND callee.name = 'helper'

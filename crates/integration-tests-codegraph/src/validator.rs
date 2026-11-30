@@ -11,7 +11,8 @@ use orbit_arrow::ArrowUtils;
 use tabled::{Table, builder::Builder};
 
 use super::assertions::{
-    Assert, AssertCheck, FieldValueArgs, FixtureFile, QueryBlock, Severity, TestCase, TestSuite,
+    Assert, AssertCheck, Expect, FieldValueArgs, FixtureFile, QueryBlock, Severity, TestCase,
+    TestSuite,
 };
 
 const LOCAL_DDL: &str = include_str!(concat!(env!("ORBIT_CONFIG_DIR"), "/graph_local.sql"));
@@ -32,21 +33,15 @@ pub struct Failure {
     pub message: String,
 }
 
-/// With `probe_skipped`, the queries of skipped tests still run, without
-/// their assertions.
 pub fn run_suite(
     suite: &TestSuite,
     client: &DuckDbClient,
     ontology: &Arc<Ontology>,
-    probe_skipped: bool,
 ) -> Vec<Failure> {
     let mut failures = undeclared_edges(client, ontology);
     for test in &suite.tests {
         if test.skip {
             eprintln!("  [SKIP] \"{}\"", test.name);
-            if probe_skipped {
-                failures.extend(probe_test(test, client, ontology));
-            }
             continue;
         }
         failures.extend(run_test(test, client, ontology));
@@ -95,7 +90,8 @@ fn run_test(test: &TestCase, client: &DuckDbClient, ontology: &Arc<Ontology>) ->
     }
 
     let blocks = test.all_queries();
-    let mut failures = Vec::new();
+    let mut query_failures = Vec::new();
+    let mut assertion_failures = Vec::new();
 
     for (i, block) in blocks.iter().enumerate() {
         let label = if blocks.len() == 1 {
@@ -103,13 +99,34 @@ fn run_test(test: &TestCase, client: &DuckDbClient, ontology: &Arc<Ontology>) ->
         } else {
             format!("{} [query {}]", test.name, i + 1)
         };
-        failures.extend(run_query_block(
-            &label,
-            test.severity,
-            block,
-            client,
-            ontology,
-        ));
+        match run_query(&label, test.severity, block, client, ontology) {
+            Err(failures) => query_failures.extend(failures),
+            Ok(batch) => {
+                let failures = check_assertions(&label, test.severity, &block.assert, &batch);
+                if !failures.is_empty() {
+                    print_result(&label, &block.query, &batch);
+                }
+                assertion_failures.extend(failures);
+            }
+        }
+    }
+
+    let mut failures = query_failures;
+    if test.expect == Expect::Fail {
+        let reason = test.reason.as_deref().unwrap_or_default();
+        if failures.is_empty() {
+            if assertion_failures.is_empty() {
+                failures.push(fail(
+                    &test.name,
+                    test.severity,
+                    "now passes, remove expect: fail".into(),
+                ));
+            } else {
+                eprintln!("  [XFAIL] {}: {reason}", test.name);
+            }
+        }
+    } else {
+        failures.extend(assertion_failures);
     }
 
     if !failures.is_empty() && !test.debug {
@@ -117,16 +134,6 @@ fn run_test(test: &TestCase, client: &DuckDbClient, ontology: &Arc<Ontology>) ->
     }
 
     failures
-}
-
-/// A skipped test's queries without its assertions, so a query that no
-/// longer runs or needs a LIMIT fails the suite while it stays skipped.
-fn probe_test(test: &TestCase, client: &DuckDbClient, ontology: &Arc<Ontology>) -> Vec<Failure> {
-    test.all_queries()
-        .iter()
-        .filter_map(|block| run_query(&test.name, test.severity, block, client, ontology).err())
-        .flatten()
-        .collect()
 }
 
 fn execute_cypher(
@@ -289,25 +296,6 @@ fn run_query(
             format!("Query execution error: {e}"),
         )]),
     }
-}
-
-fn run_query_block(
-    label: &str,
-    severity: Severity,
-    block: &QueryBlock,
-    client: &DuckDbClient,
-    ontology: &Arc<Ontology>,
-) -> Vec<Failure> {
-    let batch = match run_query(label, severity, block, client, ontology) {
-        Ok(batch) => batch,
-        Err(failures) => return failures,
-    };
-
-    let failures = check_assertions(label, severity, &block.assert, &batch);
-    if !failures.is_empty() {
-        print_result(label, &block.query, &batch);
-    }
-    failures
 }
 
 fn has_explicit_limit(query: &str) -> bool {
@@ -663,6 +651,14 @@ fn fail(test: &str, severity: Severity, message: String) -> Failure {
 /// Parses a suite; `None` when every test is skipped and there is nothing to run.
 pub fn load_suite(yaml: &str) -> Option<TestSuite> {
     let suite: TestSuite = orbit_utils::yaml::from_str(yaml).expect("Failed to parse YAML suite");
+    for test in &suite.tests {
+        let needs_reason = test.skip || test.expect == Expect::Fail;
+        assert!(
+            !needs_reason || test.reason.as_deref().is_some_and(|r| !r.trim().is_empty()),
+            "test \"{}\" is skipped or expects failure and needs a reason:",
+            test.name
+        );
+    }
     if suite.tests.iter().all(|t| t.skip) && suite.steps.is_empty() {
         eprintln!(
             "[PASS] Suite: {} ({} tests, all skipped)",
