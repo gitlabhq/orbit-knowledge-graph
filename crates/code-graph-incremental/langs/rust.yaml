@@ -236,6 +236,8 @@ stages:
         replace: '(__binding @$N $N (__declaration) (__rhs $V))'
       - match: '(let_declaration pattern: $N value: $V:__obj)'
         replace: '(__binding @$N $N (__declaration) (__rhs $V))'
+      - match: '(let_declaration pattern: $N value: (reference_expression value: $V:identifier))'
+        replace: '(__binding @$N $N (__declaration) (__rhs @$V $V))'
       - match: '(let_declaration pattern: $N value: $V)'
         replace: '(__binding @$N $N (__declaration) (__rhs @$V $V))'
       - match: '(let_declaration pattern: $N)'
