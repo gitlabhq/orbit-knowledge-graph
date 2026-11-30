@@ -227,7 +227,6 @@ health-check = { path = "crates/health-check" }
 gitlab-client = { path = "crates/gitlab-client" }
 orbit-cli-graphql = { path = "crates/orbit-cli/graphql" }
 
-indextree = "4.9"
 lasso = "0.7"
 pest_meta = "2.9.1"
 smol_str = "0.3"

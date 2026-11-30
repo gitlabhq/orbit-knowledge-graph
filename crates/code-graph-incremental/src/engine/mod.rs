@@ -15,61 +15,18 @@ mod walk;
 
 use smallvec::SmallVec;
 
-use crate::tree::{Compact, Mutable, Node, Storage};
 pub use builder::{Engine, EngineBuilder, Mounted, PipelineSource};
 pub use graph::Graph;
 pub use host::{
-    Arg, Call, Calls, Cx, Derive, Entry, FnId, Function, Hooks, KeyPart, Kind, Links, Module,
-    Registration, Registry, SETS, register,
+    Arg, Call, Cx, Entry, FnId, Function, KeyPart, Kind, Links, Module, Registration, Registry,
+    SETS, register,
 };
 pub use program::{Def, Part, Phase, Pipeline, RowShape, TreeSets};
 pub use run::{Indexed, Out, Row, Run, WHOLE, Write};
 use run::{Input, Key, MAX_FIXPOINT_ROUNDS, Memo, SLOTS};
 pub use walk::{Around, Ran, run_shared, run_tree, scope_budget};
 
-pub type Tree<S = Compact> = crate::tree::Tree<S>;
-pub type Cursor<'a, S = Compact> = crate::tree::Cursor<'a, S>;
-pub type Trees<'a, S = Compact> = crate::tree::Trees<'a, S>;
-
-/// A tree storage the engine runs over. Each module function is compiled
-/// once per storage, so a call dispatches statically.
-pub trait Store: Storage<Node = Node> + Sized + 'static {
-    fn call<M: Module>(f: &Function<M>) -> Call<M, Self>;
-    fn hooks(r: &Registration) -> &Hooks<Self>;
-    fn derive(d: &Derive) -> fn(Cursor<'_, Self>) -> u32;
-    /// The tree as one templates can build in, if this storage allows it.
-    fn writable(tree: &mut Tree<Self>) -> Option<&mut Tree<Mutable>>;
-}
-
-impl Store for Compact {
-    fn call<M: Module>(f: &Function<M>) -> Call<M, Self> {
-        f.call.compact
-    }
-    fn hooks(r: &Registration) -> &Hooks<Self> {
-        &r.compact
-    }
-    fn derive(d: &Derive) -> fn(Cursor<'_, Self>) -> u32 {
-        d.compact
-    }
-    fn writable(_: &mut Tree<Self>) -> Option<&mut Tree<Mutable>> {
-        None
-    }
-}
-
-impl Store for Mutable {
-    fn call<M: Module>(f: &Function<M>) -> Call<M, Self> {
-        f.call.mutable
-    }
-    fn hooks(r: &Registration) -> &Hooks<Self> {
-        &r.mutable
-    }
-    fn derive(d: &Derive) -> fn(Cursor<'_, Self>) -> u32 {
-        d.mutable
-    }
-    fn writable(tree: &mut Tree<Self>) -> Option<&mut Tree<Mutable>> {
-        Some(tree)
-    }
-}
+pub use crate::tree::{Cursor, Tree, Trees};
 
 #[derive(
     Clone,
@@ -99,8 +56,8 @@ impl Loc {
     }
 }
 
-impl<S: crate::tree::Storage> From<crate::tree::Cursor<'_, S>> for Loc {
-    fn from(c: crate::tree::Cursor<'_, S>) -> Self {
+impl From<crate::tree::Cursor<'_>> for Loc {
+    fn from(c: crate::tree::Cursor<'_>) -> Self {
         Self {
             fi: c.fi(),
             node: c.index(),

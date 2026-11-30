@@ -2,9 +2,7 @@
 //! and declared indexes, and the writes a rule makes. Literal arguments
 //! (edge kinds, index, row shape and template ids) arrive as numbers.
 
-use crate::engine::{
-    Cx, Distinct, Function, Loc, Module, SETS, Store, Val, Vals, WHOLE, Write, one,
-};
+use crate::engine::{Cx, Distinct, Function, Loc, Module, SETS, Val, Vals, WHOLE, Write, one};
 use crate::modules::function;
 use crate::tree::{Edge, EdgeKind};
 
@@ -57,8 +55,11 @@ static FUNCTIONS: &[Function<Core>] = &[
         }
         out.into_vals()
     }),
-    function!(Inline, "file", [set], |_, a| {
-        set(nodes(&a[0]).map(|at| Val::Node(Loc { fi: at.fi, node: 0 })))
+    function!(Inline, "file", [set], |cx, a| {
+        set(nodes(&a[0]).map(|at| {
+            let node = cx.jump(at).tree().root().index();
+            Val::Node(Loc { fi: at.fi, node })
+        }))
     }),
     function!(Inline, "scope", [set], |cx, a| {
         let mut out = Distinct::default();
@@ -172,7 +173,7 @@ static FUNCTIONS: &[Function<Core>] = &[
 
 /// The matches of index `a[2]` for keys `a[3]`: owned by a node of `a[0]`,
 /// under one, or in the trees of a set the walk reads, as region `a[1]` says.
-fn select<S: Store>(cx: &mut Cx<'_, '_, Core, S>, a: &[Vals]) -> Vals {
+fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
     let (region, id) = (number(&a[1]), number(&a[2]));
     let mut out = Distinct::default();
     if let Some(set) = region.checked_sub(SETS) {
@@ -234,7 +235,7 @@ fn edge_kind(vals: &Vals) -> EdgeKind {
 }
 
 /// The first symbol of a set: a symbol, or a node's own text.
-fn first_sym<S: Store>(cx: &Cx<'_, '_, Core, S>, vals: &Vals) -> Option<u32> {
+fn first_sym(cx: &Cx<'_, '_, Core>, vals: &Vals) -> Option<u32> {
     vals.iter().find_map(|&v| match v {
         Val::Sym(_) | Val::Node(_) => cx.text(v),
         _ => None,

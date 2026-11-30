@@ -2,9 +2,9 @@ use std::rc::Rc;
 
 use super::{BlockId, Frame, Key, Kinds, Ssa, Value};
 use crate::constants::PATH_SEP;
-use crate::engine::{Cursor, Cx, Store, Vals};
+use crate::engine::{Cursor, Cx, Vals};
 
-impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
+impl<'t> Cx<'_, 't, Ssa> {
     pub(super) fn key(&mut self, key: Key) -> u32 {
         if key == Key::Name(0) {
             return 0;
@@ -30,7 +30,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
         }
     }
 
-    fn declare(&mut self, node: Cursor<'_, S>, name: u32) -> u32 {
+    fn declare(&mut self, node: Cursor<'_>, name: u32) -> u32 {
         let k = self.state().k;
         let binding = match node.child_sym(k.declaration) {
             Some(_) => self.binding(name),
@@ -40,7 +40,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
         binding
     }
 
-    pub(super) fn define(&mut self, node: Cursor<'_, S>, name: u32, value: Value) {
+    pub(super) fn define(&mut self, node: Cursor<'_>, name: u32, value: Value) {
         let binding = self.declare(node, name);
         let s = self.write();
         s.graph.write_variable(binding, s.cur, value.clone());
@@ -76,7 +76,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
 
     pub(super) fn scope(
         &mut self,
-        scope: Cursor<'t, S>,
+        scope: Cursor<'t>,
         label: Option<u32>,
         hoisted: bool,
         resume: Option<BlockId>,
@@ -93,7 +93,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
         if label == 0 {
             return;
         }
-        let boundary = move |n: Cursor<'_, S>| {
+        let boundary = move |n: Cursor<'_>| {
             n.is(k.def) || n.is(k.lambda) || (n.is(k.scope) && n.sym() == label)
         };
         let mut declarations: Vec<_> = scope
@@ -127,7 +127,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
         }
     }
 
-    pub(super) fn predeclare(&mut self, scope: Cursor<'t, S>) {
+    pub(super) fn predeclare(&mut self, scope: Cursor<'t>) {
         let k = self.state().k;
         for def in scope
             .children()
@@ -137,7 +137,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
         }
     }
 
-    fn declare_def(&mut self, def: Cursor<'t, S>) {
+    fn declare_def(&mut self, def: Cursor<'t>) {
         let k = self.state().k;
         let Some(name) = def.child_sym(k.defname) else {
             return;
@@ -151,7 +151,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
         }
     }
 
-    pub(super) fn enter_def(&mut self, def: Cursor<'t, S>, scoped: Option<Option<u32>>) {
+    pub(super) fn enter_def(&mut self, def: Cursor<'t>, scoped: Option<Option<u32>>) {
         let k = self.state().k;
         if def.child_sym(k.defname).is_none() {
             return;
@@ -165,7 +165,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
         }
     }
 
-    pub(super) fn bind_import(&mut self, import: Cursor<'t, S>, shadows: bool, type_only: u32) {
+    pub(super) fn bind_import(&mut self, import: Cursor<'t>, shadows: bool, type_only: u32) {
         let k = self.state().k;
         if !self.write().bound.insert(import.index()) {
             return;
@@ -207,7 +207,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
         }
     }
 
-    fn inline_module(&mut self, import: Cursor<'t, S>) -> Option<Cursor<'t, S>> {
+    fn inline_module(&mut self, import: Cursor<'t>) -> Option<Cursor<'t>> {
         let k = self.state().k;
         let syms = &self.lang().syms;
         let path = import
@@ -230,7 +230,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
         Some(module)
     }
 
-    fn bind_from_def(&mut self, module: Cursor<'t, S>, name: Cursor<'t, S>, local: u32) -> bool {
+    fn bind_from_def(&mut self, module: Cursor<'t>, name: Cursor<'t>, local: u32) -> bool {
         let k = self.state().k;
         let targets: Vec<(u32, u32)> = match name.sym() == self.state().wildcard {
             true => module
@@ -295,7 +295,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
         Vec::new()
     }
 
-    pub(super) fn read(&mut self, c: Cursor<'t, S>) -> Vals {
+    pub(super) fn read(&mut self, c: Cursor<'t>) -> Vals {
         let k = self.state().k;
         if c.has(k.qualifier) {
             let found = self.lookup_static(c.sym());
@@ -314,7 +314,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
     }
 }
 
-fn child_def<S: Store>(k: Kinds, module: Cursor<'_, S>, name: u32) -> Option<Cursor<'_, S>> {
+fn child_def(k: Kinds, module: Cursor<'_>, name: u32) -> Option<Cursor<'_>> {
     module
         .children()
         .find(|d| d.is(k.def) && d.child_sym(k.defname) == Some(name))

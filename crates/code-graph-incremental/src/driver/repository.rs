@@ -80,7 +80,7 @@ pub fn repository<E: std::fmt::Display>(
                         orbit_utils::vfs::Decision::List(reason) => format!("skip_{reason}"),
                         _ => String::new(),
                     };
-                    crate::tree::Tree::unparsed(&engine.lang, &file.path, file.size, &reason).into()
+                    crate::tree::Tree::unparsed(&engine.lang, &file.path, file.size, &reason)
                 })
                 .collect();
             let mut tables =

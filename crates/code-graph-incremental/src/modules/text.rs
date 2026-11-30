@@ -4,10 +4,9 @@ use std::cell::RefCell;
 use regex::Regex;
 use rustc_hash::FxHashMap;
 
-use crate::engine::{Cursor, Cx, Function, Module, Store, Val, Vals, one, yes};
+use crate::engine::{Cursor, Cx, Function, Module, Val, Vals, one, yes};
 use crate::intern::Lang;
 use crate::modules::function;
-use crate::tree::{Node, Storage};
 
 pub struct Text;
 
@@ -155,7 +154,7 @@ fn lit(lang: &Lang, v: Val) -> &str {
 
 /// The call's arguments with each node after the first read as its text,
 /// since a text function's parameters are texts; copied only when needed.
-fn params<'a, S: Store>(cx: &Cx<'_, '_, Text, S>, a: &'a [Vals]) -> Cow<'a, [Vals]> {
+fn params<'a>(cx: &Cx<'_, '_, Text>, a: &'a [Vals]) -> Cow<'a, [Vals]> {
     let node = |v: &Val| matches!(v, Val::Node(_) | Val::Type(_));
     if !a.iter().skip(1).any(|vals| vals.iter().any(node)) {
         return Cow::Borrowed(a);
@@ -170,14 +169,14 @@ fn params<'a, S: Store>(cx: &Cx<'_, '_, Text, S>, a: &'a [Vals]) -> Cow<'a, [Val
     Cow::Owned(std::iter::once(a[0].clone()).chain(rest).collect())
 }
 
-fn opts<'t: 's, 's, S: Store>(cx: &Cx<'_, 't, Text, S>, args: &'s [Vals]) -> Opts<'s> {
+fn opts<'t: 's, 's>(cx: &Cx<'_, 't, Text>, args: &'s [Vals]) -> Opts<'s> {
     Opts {
         lang: cx.lang(),
         args,
     }
 }
 
-fn text<'t, S: Store>(cx: &Cx<'_, 't, Text, S>, v: Val) -> Option<&'t str> {
+fn text<'t>(cx: &Cx<'_, 't, Text>, v: Val) -> Option<&'t str> {
     let lang = cx.lang();
     match v {
         Val::Node(_) | Val::Type(_) => Some(cx.text(v).map_or("", |s| lang.syms.resolve(s))),
@@ -195,7 +194,7 @@ fn sym(lang: &Lang, s: &str) -> Vals {
 
 type Edit = for<'s> fn(&'s str, &Opts<'s>) -> Cow<'s, str>;
 
-fn edit<S: Store>(cx: &Cx<'_, '_, Text, S>, a: &[Vals], f: Edit) -> Vals {
+fn edit(cx: &Cx<'_, '_, Text>, a: &[Vals], f: Edit) -> Vals {
     let lang = cx.lang();
     let args = params(cx, a);
     let o = Opts { lang, args: &args };
@@ -205,10 +204,10 @@ fn edit<S: Store>(cx: &Cx<'_, '_, Text, S>, a: &[Vals], f: Edit) -> Vals {
     }
 }
 
-fn at<'t, S: Store>(
-    cx: &Cx<'_, 't, Text, S>,
+fn at<'t>(
+    cx: &Cx<'_, 't, Text>,
     a: &[Vals],
-    f: impl FnOnce(Cursor<'t, S>, &Opts) -> Option<Val>,
+    f: impl FnOnce(Cursor<'t>, &Opts) -> Option<Val>,
 ) -> Vals {
     let Some(loc) = a[0][0].loc() else {
         return Vals::new();
@@ -351,9 +350,9 @@ fn concat(a: Option<&str>, sep: &str, b: Option<&str>) -> String {
     }
 }
 
-fn field<S: Storage<Node = Node>>(c: Cursor<'_, S>, o: &Opts) -> Option<Val> {
+fn field(c: Cursor<'_>, o: &Opts) -> Option<Val> {
     let field = o.field(1);
-    let sym = |c: Cursor<'_, S>| c.tree().sym_at(c.index(), o.lang);
+    let sym = |c: Cursor<'_>| c.tree().sym_of(c.index(), o.lang);
     let found = c
         .children()
         .find(|k| k.node().field == field)
@@ -361,11 +360,11 @@ fn field<S: Storage<Node = Node>>(c: Cursor<'_, S>, o: &Opts) -> Option<Val> {
     Some(Val::Sym(if found != 0 { found } else { sym(c) }))
 }
 
-fn tag<S: Storage<Node = Node>>(c: Cursor<'_, S>, o: &Opts) -> Option<Val> {
+fn tag(c: Cursor<'_>, o: &Opts) -> Option<Val> {
     c.tag(o.key(1)).map(Val::Sym)
 }
 
-fn position<S: Storage<Node = Node>>(c: Cursor<'_, S>, o: &Opts) -> Option<Val> {
+fn position(c: Cursor<'_>, o: &Opts) -> Option<Val> {
     let n = match o.lit(1) {
         "start_line" => c.start_row() + 1,
         "end_line" => c.end_row() + 1,
@@ -375,7 +374,7 @@ fn position<S: Storage<Node = Node>>(c: Cursor<'_, S>, o: &Opts) -> Option<Val> 
         "end_col" => c.end_col() + 1,
         "id" => c.index(),
         "sibling" => {
-            let storage = &c.tree().storage;
+            let storage = c.tree();
             std::iter::successors(storage.previous_sibling(c.index()), |&id| {
                 storage.previous_sibling(id)
             })
@@ -388,7 +387,7 @@ fn position<S: Storage<Node = Node>>(c: Cursor<'_, S>, o: &Opts) -> Option<Val> 
     number(o, n)
 }
 
-fn kind_name<S: Storage<Node = Node>>(c: Cursor<'_, S>, o: &Opts) -> Option<Val> {
+fn kind_name(c: Cursor<'_>, o: &Opts) -> Option<Val> {
     Some(Val::Sym(
         o.lang.syms.intern(o.lang.kind_name(c.node().kind)),
     ))
@@ -405,7 +404,7 @@ fn text_val(o: &Opts, s: &str) -> Option<Val> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tree::{Mutable, Tree};
+    use crate::tree::{Node, Tree};
 
     fn args(lang: &Lang, lits: &[&str]) -> Vec<Vals> {
         std::iter::once(Vals::new())
@@ -501,14 +500,7 @@ mod tests {
         assert_eq!(concat(None, "::", None), "");
     }
 
-    fn node(
-        tree: &mut Tree<Mutable>,
-        lang: &Lang,
-        parent: indextree::NodeId,
-        kind: &str,
-        field: &str,
-        text: &str,
-    ) -> indextree::NodeId {
+    fn node(tree: &mut Tree, lang: &Lang, parent: u32, kind: &str, field: &str, text: &str) -> u32 {
         let n = Node {
             kind: lang.intern_kind(kind),
             field: if field.is_empty() {
@@ -545,14 +537,14 @@ mod tests {
         let path = node(&mut tree, &lang, target, "path", "path", "p");
         node(&mut tree, &lang, path, "leaf", "", "L");
         let fqn = lang.syms.intern("fqn");
-        tree.set_tag(Tree::to_raw(class), fqn, lang.syms.intern("pkg.C"));
-        tree.set_tag(Tree::to_raw(target), fqn, lang.syms.intern("pkg.C.m"));
-        let c = tree.cursor(Tree::to_raw(target));
+        tree.set_tag(class, fqn, lang.syms.intern("pkg.C"));
+        tree.set_tag(target, fqn, lang.syms.intern("pkg.C.m"));
+        let c = tree.cursor(target);
         let text = |v: Option<Val>| match v {
             Some(Val::Sym(s)) => lang.syms.resolve(s).to_string(),
             other => format!("{other:?}"),
         };
-        let call = |f: fn(Cursor<'_, Mutable>, &Opts) -> Option<Val>, lits: &[&str]| {
+        let call = |f: fn(Cursor<'_>, &Opts) -> Option<Val>, lits: &[&str]| {
             let a = args(&lang, lits);
             text(f(
                 c,

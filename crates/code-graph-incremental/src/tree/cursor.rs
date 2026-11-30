@@ -1,6 +1,6 @@
 use std::ops::ControlFlow;
 
-use super::{Edge, Mutable, Node, Storage, Tree};
+use super::{Edge, Node, Tree};
 
 pub enum Step<R> {
     Into,
@@ -10,20 +10,20 @@ pub enum Step<R> {
 
 /// The trees a walk reaches by file index: every tree set's trees, in the
 /// pipeline's order and numbered across the sets, and which sets it reads.
-pub enum Trees<'a, S: Storage = Mutable> {
-    One(&'a Tree<S>),
-    Sets(&'a [&'a [Tree<S>]], u64),
+pub enum Trees<'a> {
+    One(&'a Tree),
+    Sets(&'a [&'a [Tree]], u64),
 }
 
-impl<S: Storage> Copy for Trees<'_, S> {}
-impl<S: Storage> Clone for Trees<'_, S> {
+impl Copy for Trees<'_> {}
+impl Clone for Trees<'_> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<'a, S: Storage> Trees<'a, S> {
-    pub fn get(self, fi: u32) -> &'a Tree<S> {
+impl<'a> Trees<'a> {
+    pub fn get(self, fi: u32) -> &'a Tree {
         match self {
             Trees::One(tree) => tree,
             Trees::Sets(sets, _) => {
@@ -69,28 +69,28 @@ impl<'a, S: Storage> Trees<'a, S> {
     }
 }
 
-pub struct Cursor<'a, S: Storage = Mutable> {
-    trees: Trees<'a, S>,
+pub struct Cursor<'a> {
+    trees: Trees<'a>,
     fi: u32,
     id: u32,
 }
 
-impl<S: Storage> Copy for Cursor<'_, S> {}
-impl<S: Storage> Clone for Cursor<'_, S> {
+impl Copy for Cursor<'_> {}
+impl Clone for Cursor<'_> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<'a, S: Storage> Cursor<'a, S> {
-    pub fn new(trees: Trees<'a, S>, fi: u32, id: u32) -> Self {
+impl<'a> Cursor<'a> {
+    pub fn new(trees: Trees<'a>, fi: u32, id: u32) -> Self {
         Self { trees, fi, id }
     }
-    pub(crate) fn tree(self) -> &'a Tree<S> {
+    pub(crate) fn tree(self) -> &'a Tree {
         self.trees.get(self.fi)
     }
-    pub fn node(self) -> &'a S::Node {
-        self.tree().storage.node(self.id)
+    pub fn node(self) -> &'a Node {
+        self.tree().node(self.id)
     }
     fn at(self, id: u32) -> Self {
         Self { id, ..self }
@@ -111,19 +111,19 @@ impl<'a, S: Storage> Cursor<'a, S> {
         self.descendants().count() as u32 + 1
     }
     pub fn parent(self) -> Option<Self> {
-        self.tree().storage.parent(self.id).map(|id| self.at(id))
+        self.tree().parent(self.id).map(|id| self.at(id))
     }
 
     pub fn children(self) -> impl Iterator<Item = Self> + 'a {
-        std::iter::successors(self.tree().storage.first_child(self.id), move |&id| {
-            self.tree().storage.next_sibling(id)
+        std::iter::successors(self.tree().first_child(self.id), move |&id| {
+            self.tree().next_sibling(id)
         })
         .map(move |id| self.at(id))
     }
 
     pub fn children_rev(self) -> impl Iterator<Item = Self> + 'a {
-        std::iter::successors(self.tree().storage.last_child(self.id), move |&id| {
-            self.tree().storage.previous_sibling(id)
+        std::iter::successors(self.tree().last_child(self.id), move |&id| {
+            self.tree().previous_sibling(id)
         })
         .map(move |id| self.at(id))
     }
@@ -134,7 +134,7 @@ impl<'a, S: Storage> Cursor<'a, S> {
     pub fn ancestors(self) -> impl Iterator<Item = Self> + 'a {
         std::iter::successors(self.parent(), |node| node.parent())
     }
-    pub fn walk(self) -> Walk<'a, S> {
+    pub fn walk(self) -> Walk<'a> {
         Walk {
             root: self,
             next: self.children().next(),
@@ -160,7 +160,7 @@ impl<'a, S: Storage> Cursor<'a, S> {
         })
     }
 
-    pub fn for_each(self, mut visitor: impl FnMut(Self, &mut Walk<'a, S>)) {
+    pub fn for_each(self, mut visitor: impl FnMut(Self, &mut Walk<'a>)) {
         self.walk().run(|node, walk| {
             visitor(node, walk);
             ControlFlow::<()>::Continue(())
@@ -186,14 +186,14 @@ impl<'a, S: Storage> Cursor<'a, S> {
     }
 }
 
-pub struct Walk<'a, S: Storage = Mutable> {
-    root: Cursor<'a, S>,
-    next: Option<Cursor<'a, S>>,
-    last: Option<Cursor<'a, S>>,
+pub struct Walk<'a> {
+    root: Cursor<'a>,
+    next: Option<Cursor<'a>>,
+    last: Option<Cursor<'a>>,
 }
 
-impl<'a, S: Storage> Iterator for Walk<'a, S> {
-    type Item = Cursor<'a, S>;
+impl<'a> Iterator for Walk<'a> {
+    type Item = Cursor<'a>;
     fn next(&mut self) -> Option<Self::Item> {
         let node = self.next?;
         self.next = node.children().next().or_else(|| self.after(node));
@@ -202,10 +202,10 @@ impl<'a, S: Storage> Iterator for Walk<'a, S> {
     }
 }
 
-impl<'a, S: Storage> Walk<'a, S> {
-    fn after(&self, mut node: Cursor<'a, S>) -> Option<Cursor<'a, S>> {
+impl<'a> Walk<'a> {
+    fn after(&self, mut node: Cursor<'a>) -> Option<Cursor<'a>> {
         while node.id != self.root.id {
-            if let Some(id) = node.tree().storage.next_sibling(node.id) {
+            if let Some(id) = node.tree().next_sibling(node.id) {
                 return Some(node.at(id));
             }
             node = node.parent()?;
@@ -221,7 +221,7 @@ impl<'a, S: Storage> Walk<'a, S> {
 
     pub fn run<B>(
         mut self,
-        mut visitor: impl FnMut(Cursor<'a, S>, &mut Self) -> ControlFlow<B>,
+        mut visitor: impl FnMut(Cursor<'a>, &mut Self) -> ControlFlow<B>,
     ) -> Option<B> {
         while let Some(node) = self.next() {
             if let ControlFlow::Break(value) = visitor(node, &mut self) {
@@ -232,12 +232,12 @@ impl<'a, S: Storage> Walk<'a, S> {
     }
 }
 
-impl<S: Storage> Tree<S> {
-    pub fn cursor(&self, id: u32) -> Cursor<'_, S> {
+impl Tree {
+    pub fn cursor(&self, id: u32) -> Cursor<'_> {
         Cursor::new(Trees::One(self), 0, id)
     }
-    pub fn root(&self) -> Cursor<'_, S> {
-        self.cursor(S::index(self.root))
+    pub fn root(&self) -> Cursor<'_> {
+        self.cursor(self.root)
     }
     pub fn len(&self) -> u32 {
         self.root().size()
@@ -247,7 +247,7 @@ impl<S: Storage> Tree<S> {
     }
 }
 
-impl<'a, S: Storage<Node = Node>> Cursor<'a, S> {
+impl<'a> Cursor<'a> {
     pub fn kind(self) -> u16 {
         self.node().kind
     }

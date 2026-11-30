@@ -1,8 +1,8 @@
 use std::path::Path;
 
-use code_graph_incremental::tree::{Compact, EdgeKind};
-type Cursor<'a> = code_graph_incremental::tree::Cursor<'a, Compact>;
 use code_graph_incremental::language::SupportLang;
+use code_graph_incremental::tree::Cursor;
+use code_graph_incremental::tree::EdgeKind;
 use code_graph_incremental::{Engine, Limits, Sentinel, State, driver};
 mod common;
 

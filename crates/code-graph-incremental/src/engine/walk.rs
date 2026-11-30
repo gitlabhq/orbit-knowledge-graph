@@ -3,37 +3,37 @@
 //! phase ends, tree writes before the next node, since the walk reads the
 //! tree it writes.
 
-use indextree::NodeId;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
+use u32;
 
 use super::graph::End;
 use super::observe::{self, observe};
 use super::pattern::{self, Cap, Pat};
 use super::program::{Pass, Phase, Scratch, Template, order};
-use super::{Cursor, Graph, Indexed, Input, Loc, Out, Run, Store, Tree, Trees, WHOLE, Write, vm};
+use super::{Cursor, Graph, Indexed, Input, Loc, Out, Run, Tree, Trees, WHOLE, Write, vm};
 use crate::engine::Engine;
 use crate::intern::Lang;
 use crate::sentinel::{Killed, Sentinel};
-use crate::tree::{Edge, Mutable, Storage};
+use crate::tree::Edge;
 
 /// The trees a walk over one tree reads: each set's trees, the walked tree's
 /// set, and the sets the phase reads.
-pub struct Around<'a, S: Store> {
-    pub sets: &'a [&'a [Tree<S>]],
+pub struct Around<'a> {
+    pub sets: &'a [&'a [Tree]],
     pub set: usize,
     pub reads: u64,
 }
 
-impl<S: Store> Copy for Around<'_, S> {}
-impl<S: Store> Clone for Around<'_, S> {
+impl Copy for Around<'_> {}
+impl Clone for Around<'_> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<S: Store> Around<'_, S> {
+impl Around<'_> {
     /// A tree in set `set` that reads no other tree.
     pub fn alone(set: usize) -> Self {
         Around {
@@ -44,10 +44,10 @@ impl<S: Store> Around<'_, S> {
     }
 }
 
-pub fn run_tree<S: Store>(
+pub fn run_tree(
     phase: &Phase,
-    tree: &mut Tree<S>,
-    around: Around<'_, S>,
+    tree: &mut Tree,
+    around: Around<'_>,
     rules: Option<usize>,
     engine: &Engine,
     budget: &Sentinel,
@@ -110,7 +110,7 @@ pub fn run_tree<S: Store>(
 
 /// A tree's regions: the tree itself under its own rules, then each region
 /// node under the rules of the frontend that built it, in source order.
-fn regions<S: Store>(tree: &Tree<S>, engine: &Engine, own: usize) -> Vec<(u32, usize)> {
+fn regions(tree: &Tree, engine: &Engine, own: usize) -> Vec<(u32, usize)> {
     let lang = &engine.lang;
     let (kind, key) = (lang.tree_kinds().region, lang.syms.intern(REGION));
     let mut out = vec![(HOST, own)];
@@ -130,12 +130,7 @@ const HOST: u32 = u32::MAX;
 
 /// The nodes of `region` in walk order: those whose nearest region at or
 /// above them is it.
-fn region_nodes<S: Store>(
-    tree: &Tree<S>,
-    regions: &[(u32, usize)],
-    region: u32,
-    post: bool,
-) -> Vec<u32> {
+fn region_nodes(tree: &Tree, regions: &[(u32, usize)], region: u32, post: bool) -> Vec<u32> {
     let nodes = order(tree, post);
     if regions.len() == 1 {
         return nodes;
@@ -309,22 +304,22 @@ fn run_files(
 }
 
 /// What a walk over one tree reads besides the tree.
-struct On<'a, S: Store> {
+struct On<'a> {
     phase: &'a Phase,
     rules: usize,
     /// The region the walk covers: the tree's root or a region node.
     region: u32,
     engine: &'a Engine,
-    around: Around<'a, S>,
+    around: Around<'a>,
     budget: &'a Sentinel,
     file: &'a Sentinel,
 }
 
-impl<S: Store> On<'_, S> {
+impl On<'_> {
     /// One walk of a pass over the tree; whether it replaced a node. A run
     /// reads the tree until a node writes it; the writes commit, and a new
     /// run goes on from the next node.
-    fn walk(&self, pass: &Pass, tree: &mut Tree<S>, out: &mut Out) -> Result<bool, Killed> {
+    fn walk(&self, pass: &Pass, tree: &mut Tree, out: &mut Out) -> Result<bool, Killed> {
         let regions = regions(tree, self.engine, self.rules);
         let nodes = region_nodes(tree, &regions, self.region, pass.post);
         let (mut at, mut replaced) = (0, false);
@@ -332,7 +327,7 @@ impl<S: Store> On<'_, S> {
             let writes = {
                 let at_set = self.around.set;
                 let count = self.engine.lang.tree_sets().len().max(at_set + 1);
-                let mut parts: SmallVec<[&[Tree<S>]; 4]> = (0..count)
+                let mut parts: SmallVec<[&[Tree]; 4]> = (0..count)
                     .map(|set| self.around.sets.get(set).copied().unwrap_or(&[]))
                     .collect();
                 parts[at_set] = std::slice::from_ref(&*tree);
@@ -363,21 +358,14 @@ impl<S: Store> On<'_, S> {
 
 /// Fires the pass at `nodes` from `at` until a node writes the tree or the
 /// run stops; returns where to go on from.
-fn fire_from<'t, S: Store>(
-    run: &mut Run<'t, S>,
-    pass: &'t Pass,
-    nodes: &[u32],
-    mut at: usize,
-) -> usize {
+fn fire_from<'t>(run: &mut Run<'t>, pass: &'t Pass, nodes: &[u32], mut at: usize) -> usize {
     while let Some(&node) = nodes.get(at) {
         at += 1;
         if !run.step() {
             return nodes.len();
         }
         let tree = run.input.trees.get(run.input.fi);
-        if tree.storage.is_removed(tree.storage.id(node))
-            || !pass.cases.tries(tree.storage.node(node).kind)
-        {
+        if tree.is_removed(node) || !pass.cases.tries(tree.node(node).kind) {
             continue;
         }
         let fi = run.input.fi;
@@ -391,27 +379,24 @@ fn fire_from<'t, S: Store>(
 
 /// Applies one node's tree writes in order; whether a build replaced it.
 /// Builds read their case's captures before any write lands.
-fn commit<S: Store>(
-    tree: &mut Tree<S>,
+fn commit(
+    tree: &mut Tree,
     pass: &Pass,
     engine: &Engine,
     budget: &Sentinel,
     writes: Vec<Write>,
 ) -> bool {
     let lang = &engine.lang;
-    let mut caps: Vec<Vec<Cap<NodeId>>> = writes
+    let mut caps: Vec<Vec<Cap>> = writes
         .iter()
         .filter_map(|w| match w {
-            Write::Build { template, at, .. } => {
-                let tree = S::writable(tree).expect("a phase that builds runs on mutable trees");
-                Some(captures(
-                    tree,
-                    lang,
-                    pass,
-                    &pass.templates[usize::from(*template)],
-                    *at,
-                ))
-            }
+            Write::Build { template, at, .. } => Some(captures(
+                tree,
+                lang,
+                pass,
+                &pass.templates[usize::from(*template)],
+                *at,
+            )),
             Write::Tag { .. } | Write::Parse { .. } => None,
         })
         .collect::<Vec<_>>();
@@ -423,14 +408,12 @@ fn commit<S: Store>(
                 tree.set_tag(at, key, val);
             }
             Write::Parse { at, frontend } => {
-                let tree = S::writable(tree).expect("a phase that parses runs on mutable trees");
                 tree.indexes.clear();
                 embed(tree, engine, at, frontend, budget);
             }
             Write::Build { template, at, syms } => {
                 let t = &pass.templates[usize::from(template)];
                 let caps = caps.pop().unwrap_or_default();
-                let tree = S::writable(tree).expect("a phase that builds runs on mutable trees");
                 tree.indexes.clear();
                 if build(tree, lang, t, at, &caps, &syms) {
                     return true;
@@ -446,7 +429,7 @@ const MAX_REGIONS: usize = 8;
 
 /// Parses node `at`'s text with the frontend `name` names and grafts its tree
 /// under the node, inside a region node tagged with the name.
-fn embed(tree: &mut Tree<Mutable>, engine: &Engine, at: u32, name: u32, budget: &Sentinel) {
+fn embed(tree: &mut Tree, engine: &Engine, at: u32, name: u32, budget: &Sentinel) {
     let lang = &engine.lang;
     let region = lang.tree_kinds().region;
     let cursor = tree.cursor(at);
@@ -460,7 +443,7 @@ fn embed(tree: &mut Tree<Mutable>, engine: &Engine, at: u32, name: u32, budget: 
     if depth >= MAX_REGIONS {
         return;
     }
-    let target = tree.storage.id(at);
+    let target = at;
     let base = *tree.node(target);
     let text = tree.source[base.start as usize..base.end as usize].to_owned();
     let label = tree.label.clone();
@@ -479,11 +462,11 @@ fn embed(tree: &mut Tree<Mutable>, engine: &Engine, at: u32, name: u32, budget: 
             ..base
         },
     );
-    tree.set_tag(Tree::to_raw(wrapper), lang.syms.intern(REGION), name);
+    tree.set_tag(wrapper, lang.syms.intern(REGION), name);
     let root = tree.append(wrapper, shifted(*sub.node(sub.root), &base));
     let mut stack = vec![(sub.root, root)];
     while let Some((from, into)) = stack.pop() {
-        for child in from.children(&sub.storage.0) {
+        for child in sub.cursor(from).children().map(|c| c.index()) {
             let id = tree.append(into, shifted(*sub.node(child), &base));
             stack.push((child, id));
         }
@@ -509,13 +492,7 @@ fn shifted(mut node: crate::tree::Node, base: &crate::tree::Node) -> crate::tree
 }
 
 /// The captures of a template's case at `at`, slot 0 holding the node.
-fn captures(
-    tree: &Tree<Mutable>,
-    lang: &Lang,
-    pass: &Pass,
-    t: &Template,
-    at: u32,
-) -> Vec<Cap<NodeId>> {
+fn captures(tree: &Tree, lang: &Lang, pass: &Pass, t: &Template, at: u32) -> Vec<Cap> {
     let mut caps = Vec::new();
     if let Some(m) = &pass.cases.items[usize::from(t.case)].0 {
         m.capture(lang, tree.cursor(at), &mut caps, &[]);
@@ -523,7 +500,7 @@ fn captures(
     if caps.is_empty() {
         caps.push(SmallVec::new());
     }
-    caps[0] = SmallVec::from_elem(tree.storage.id(at), 1);
+    caps[0] = SmallVec::from_elem(at, 1);
     caps
 }
 
@@ -531,41 +508,39 @@ fn captures(
 /// appended under the node, or in its place unless `unique` finds a sibling
 /// with the same key. Whether it replaced the node.
 fn build(
-    tree: &mut Tree<Mutable>,
+    tree: &mut Tree,
     lang: &Lang,
     t: &Template,
     at: u32,
-    caps: &[Cap<NodeId>],
+    caps: &[Cap],
     syms: &[Option<u32>],
 ) -> bool {
     let texts: Vec<u32> = syms[t.tags.len()..]
         .iter()
         .map(|s| s.unwrap_or(0))
         .collect();
-    let target = tree.storage.id(at);
+    let target = at;
     if !t.replace {
         pattern::build(tree, lang, target, &t.tpl, caps, None, &mut |i, _| texts[i]);
         return false;
     }
     let mv = t.unique.is_none().then_some(target);
-    let holder = tree.storage.0.new_node(crate::tree::Node::default());
+    let holder = tree.new_node(crate::tree::Node::default());
     let built = pattern::build(tree, lang, holder, &t.tpl, caps, mv, &mut |i, _| texts[i]);
     for &n in &built {
-        n.detach(&mut tree.storage.0);
+        tree.detach(n);
     }
-    holder.remove(&mut tree.storage.0);
+    tree.remove_subtree(holder);
     if let Some(unique) = &t.unique
         && taken(tree, lang, target, built.first().copied(), unique)
     {
-        built
-            .into_iter()
-            .for_each(|n| n.remove_subtree(&mut tree.storage.0));
+        built.into_iter().for_each(|n| tree.remove_subtree(n));
         return false;
     }
     let first = built.first().copied();
     tree.replace(target, built);
     if let Some(root) = first {
-        let root = first_of_kind(tree, Tree::to_raw(root), t.tag_on.unwrap_or(0));
+        let root = first_of_kind(tree, root, t.tag_on.unwrap_or(0));
         for (&key, val) in t.tags.iter().zip(syms) {
             if let Some(val) = val {
                 tree.set_tag(root, key, *val);
@@ -577,7 +552,7 @@ fn build(
 
 /// The first node of `kind` at or under `at` in source order; `at` itself
 /// for kind 0 or when there is none.
-fn first_of_kind<S: Store>(tree: &Tree<S>, at: u32, kind: u16) -> u32 {
+fn first_of_kind(tree: &Tree, at: u32, kind: u16) -> u32 {
     if kind == 0 {
         return at;
     }
@@ -590,10 +565,10 @@ fn first_of_kind<S: Store>(tree: &Tree<S>, at: u32, kind: u16) -> u32 {
 /// Whether a sibling of `target` matching `unique` has the built node's key:
 /// the text of the node `$ROOT` holds, `depth` levels under the matched node.
 fn taken(
-    tree: &Tree<Mutable>,
+    tree: &Tree,
     lang: &Lang,
-    target: NodeId,
-    built: Option<NodeId>,
+    target: u32,
+    built: Option<u32>,
     unique: &(Pat, u8, u16, usize),
 ) -> bool {
     let (pat, depth, kind, slots) = unique;
@@ -605,33 +580,26 @@ fn taken(
         keyed_under(tree, at, *depth, *kind, &mut keyed);
         keyed
     };
-    let wanted: Vec<_> = key(Tree::to_raw(built))
+    let wanted: Vec<_> = key(built)
         .into_iter()
         .map(|k| tree.cursor(k).sym_opt())
         .collect();
-    let mut caps: Vec<Cap<NodeId>> = vec![SmallVec::new(); *slots];
-    target.parent(&tree.storage.0).is_some_and(|parent| {
-        parent
-            .children(&tree.storage.0)
+    let mut caps: Vec<Cap> = vec![SmallVec::new(); *slots];
+    tree.parent(target).is_some_and(|parent| {
+        tree.cursor(parent)
+            .children()
+            .map(|c| c.index())
             .filter(|&c| c != target)
             .any(|c| {
-                key(Tree::to_raw(c)).into_iter().any(|k| {
+                key(c).into_iter().any(|k| {
                     wanted.contains(&tree.cursor(k).sym_opt())
-                        && pattern::matches(
-                            tree,
-                            lang,
-                            c,
-                            Some(tree.storage.id(k)),
-                            pat,
-                            &mut caps,
-                            &[],
-                        )
+                        && pattern::matches(tree, lang, c, Some(k), pat, &mut caps, &[])
                 })
             })
     })
 }
 
-fn keyed_under(tree: &Tree<Mutable>, at: u32, depth: u8, kind: u16, out: &mut Vec<u32>) {
+fn keyed_under(tree: &Tree, at: u32, depth: u8, kind: u16, out: &mut Vec<u32>) {
     if depth == 0 {
         if tree.cursor(at).kind() == kind {
             out.push(at);
@@ -645,16 +613,16 @@ fn keyed_under(tree: &Tree<Mutable>, at: u32, depth: u8, kind: u16, out: &mut Ve
 
 /// One tree's piece of the declared index `id`: each match filed under its
 /// innermost enclosing scope and under the whole tree.
-pub(super) fn piece<'t, S: Store>(
+pub(super) fn piece<'t>(
     phase: &'t Phase,
-    run: &mut Run<'t, S>,
-    root: Cursor<'_, S>,
+    run: &mut Run<'t>,
+    root: Cursor<'_>,
     id: u32,
 ) -> crate::tree::Piece {
     let mut out = crate::tree::Piece::default();
     let mine: Vec<_> = phase.indexers.iter().filter(|i| i.id == id).collect();
     let slots = mine.iter().map(|i| i.at.slots.len()).max().unwrap_or(1);
-    let mut w = Scratch::<S>::new(slots);
+    let mut w = Scratch::new(slots);
     for c in std::iter::once(root).chain(root.descendants()) {
         for indexer in mine
             .iter()

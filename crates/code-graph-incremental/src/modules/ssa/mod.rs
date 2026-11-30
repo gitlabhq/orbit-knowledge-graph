@@ -9,7 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::constants::WILDCARD;
-use crate::engine::{Cursor, Cx, Function, Module, Store, Val, Vals, of, yes};
+use crate::engine::{Cursor, Cx, Function, Module, Val, Vals, of, yes};
 use crate::modules::{function, node};
 pub use graph::{BlockId, SsaEngine, Value};
 
@@ -105,7 +105,7 @@ impl Module for Ssa {
     const KINDS: &'static [&'static str] = Kinds::NAMES;
     const TAGS: &'static [&'static str] = Tags::NAMES;
 
-    fn start<'t, S: Store>(cx: &mut Cx<'_, 't, Self, S>, root: Cursor<'t, S>) {
+    fn start<'t>(cx: &mut Cx<'_, 't, Self>, root: Cursor<'t>) {
         let wildcard = cx.lang().syms.intern(WILDCARD);
         let label = root.sym();
         let (k, t) = (Kinds::bound(cx.kinds()), Tags::bound(cx.tags()));
@@ -121,7 +121,7 @@ impl Module for Ssa {
         }
     }
 
-    fn finish<S: Store>(_: &mut Cx<'_, '_, Self, S>) {}
+    fn finish(_: &mut Cx<'_, '_, Self>) {}
 }
 
 static FUNCTIONS: &[Function<Ssa>] = &[
@@ -175,7 +175,7 @@ static FUNCTIONS: &[Function<Ssa>] = &[
     }),
 ];
 
-impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
+impl<'t> Cx<'_, 't, Ssa> {
     fn vals(&self, values: &[Value]) -> Vals {
         values
             .iter()
@@ -190,7 +190,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
             .collect()
     }
 
-    fn fork(&mut self, sink: Option<Cursor<'t, S>>) {
+    fn fork(&mut self, sink: Option<Cursor<'t>>) {
         let k = self.state().k;
         let s = self.write();
         let sink = match sink {
@@ -215,7 +215,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
         });
     }
 
-    fn yields(&mut self, values: &[Val], from: Option<Cursor<'t, S>>) {
+    fn yields(&mut self, values: &[Val], from: Option<Cursor<'t>>) {
         let sink = self.state().frames.iter().rev().find_map(|f| match f {
             Frame::Branch { sink, .. } => Some(*sink),
             _ => None,
@@ -235,7 +235,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
         }
     }
 
-    fn loop_header(&mut self, c: Cursor<'t, S>) {
+    fn loop_header(&mut self, c: Cursor<'t>) {
         if self.state().loop_ends.is_empty() {
             let (ends, assigned) = loop_spans(self.state().k, self.tree().root());
             let s = self.write();
@@ -284,7 +284,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
         }
     }
 
-    fn defer(&mut self, call: Cursor<'t, S>) {
+    fn defer(&mut self, call: Cursor<'t>) {
         let k = self.state().k;
         let Some(callee) = call.child(k.callee) else {
             return;
@@ -311,7 +311,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
         }
     }
 
-    fn deferred(&mut self, call: Cursor<'t, S>) -> Vals {
+    fn deferred(&mut self, call: Cursor<'t>) -> Vals {
         let Some(pending) = self.state().pending.get(&call.index()).cloned() else {
             return Vals::new();
         };
@@ -333,7 +333,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
         self.vals(&found)
     }
 
-    fn pending(&mut self, callee: Cursor<'t, S>) -> Option<Value> {
+    fn pending(&mut self, callee: Cursor<'t>) -> Option<Value> {
         if let Some(slot) = self.field_slot(callee) {
             return Some(self.read_value(slot));
         }
@@ -341,10 +341,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
     }
 }
 
-fn loop_spans<S: Store>(
-    k: Kinds,
-    root: Cursor<'_, S>,
-) -> (FxHashMap<u32, u32>, FxHashMap<u32, Vec<u32>>) {
+fn loop_spans(k: Kinds, root: Cursor<'_>) -> (FxHashMap<u32, u32>, FxHashMap<u32, Vec<u32>>) {
     let (mut ends, mut assigned) = (FxHashMap::default(), FxHashMap::<u32, Vec<u32>>::default());
     let mut stack = vec![(root, false)];
     let mut last = root.index();
@@ -381,14 +378,14 @@ fn is_name_text(text: &str) -> bool {
             .any(|c| c.is_whitespace() || "()[]{}<>*&,;'\"=+/%^|~".contains(c))
 }
 
-fn is_class<S: Store>(k: Kinds, c: Cursor<'_, S>) -> bool {
+fn is_class(k: Kinds, c: Cursor<'_>) -> bool {
     let class_like = k.class_like();
     c.children()
         .any(|n| class_like.iter().any(|&kind| n.is(kind)))
 }
 
 /// The last named child that is not a side effect and stands for its parent.
-fn tail_child<S: Store>(k: Kinds, node: Cursor<'_, S>) -> Option<Cursor<'_, S>> {
+fn tail_child(k: Kinds, node: Cursor<'_>) -> Option<Cursor<'_>> {
     node.children()
         .filter(|c| c.named() && !c.is(k.side_effect))
         .last()

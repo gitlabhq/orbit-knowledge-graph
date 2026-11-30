@@ -8,25 +8,25 @@ use smallvec::SmallVec;
 use super::observe::{Observer, observe};
 use super::*;
 use crate::sentinel::{Killed, Sentinel};
-use crate::tree::{Compact, Edge};
+use crate::tree::Edge;
 
 /// The anchor under which a piece files every match of a tree.
 pub const WHOLE: u32 = u32::MAX;
 
 /// What a run needs to build index pieces on demand, and the run's
 /// family-wide directory of each index, merged from the files' pieces.
-pub struct Indexed<'t, S: Store> {
+pub struct Indexed<'t> {
     pub(super) phase: &'t Phase,
-    pub(super) trees: Trees<'t, S>,
+    pub(super) trees: Trees<'t>,
     pub(super) engine: &'t Engine,
     pub(super) budget: &'t Sentinel,
     pub(super) family: Box<[std::sync::OnceLock<FxHashMap<u32, Vec<Loc>>>]>,
 }
 
-impl<'t, S: Store> Indexed<'t, S> {
+impl<'t> Indexed<'t> {
     pub(super) fn new(
         phase: &'t Phase,
-        trees: Trees<'t, S>,
+        trees: Trees<'t>,
         engine: &'t Engine,
         budget: &'t Sentinel,
     ) -> Self {
@@ -115,14 +115,14 @@ pub(crate) struct Table {
 }
 
 /// What a run reads besides its phase and engine.
-pub(super) struct Input<'t, S: Store> {
-    pub(super) trees: Trees<'t, S>,
+pub(super) struct Input<'t> {
+    pub(super) trees: Trees<'t>,
     /// The tree the run walks.
     pub(super) fi: u32,
     /// The rule set the run's tree runs.
     pub(super) rules: usize,
     pub(super) graph: Option<&'t Graph>,
-    pub(super) indexed: Option<&'t Indexed<'t, S>>,
+    pub(super) indexed: Option<&'t Indexed<'t>>,
     pub(super) budget: &'t Sentinel,
     pub(super) file: &'t Sentinel,
 }
@@ -153,8 +153,8 @@ impl Out {
 
 /// One phase run over one tree: navigation, the budget, the edges written,
 /// one state slot per module, and the memo.
-pub struct Run<'t, S: Store = Compact> {
-    pub(super) input: Input<'t, S>,
+pub struct Run<'t> {
+    pub(super) input: Input<'t>,
     pub(super) phase: &'t Phase,
     pub(super) engine: &'t Engine,
     pub(super) killed: Option<Killed>,
@@ -174,13 +174,13 @@ pub struct Run<'t, S: Store = Compact> {
     pub(super) round: u64,
     pub(super) obs: Option<Box<dyn Observer + 't>>,
     /// The evaluator's stacks, reused by each evaluation of this run.
-    pub(super) vm: Option<vm::Vm<'t, S>>,
+    pub(super) vm: Option<vm::Vm<'t>>,
     /// Each node's nearest ancestor that is a scope or the root, filled on use.
     pub(super) scopes: FxHashMap<Loc, Option<Loc>>,
 }
 
-impl<'t, S: Store> Run<'t, S> {
-    pub(super) fn new(input: Input<'t, S>, phase: &'t Phase, engine: &'t Engine) -> Self {
+impl<'t> Run<'t> {
+    pub(super) fn new(input: Input<'t>, phase: &'t Phase, engine: &'t Engine) -> Self {
         let registry = &engine.pipeline.registry;
         Self {
             input,
@@ -239,7 +239,7 @@ impl<'t, S: Store> Run<'t, S> {
     }
 
     pub(crate) fn sym_at(&self, loc: Loc) -> u32 {
-        self.input.trees.get(loc.fi).sym_at(loc.node, self.lang())
+        self.input.trees.get(loc.fi).sym_of(loc.node, self.lang())
     }
 
     pub(super) fn step(&mut self) -> bool {
@@ -269,12 +269,6 @@ impl<'t, S: Store> Run<'t, S> {
         for part in f.key {
             match *part {
                 KeyPart::Arg(at) => arg(&mut key, usize::from(at)),
-                KeyPart::Of(at, derive) => {
-                    let loc = args[usize::from(at)].first().and_then(|v| v.loc());
-                    let derived = loc
-                        .map(|l| S::derive(&derive)(Cursor::new(self.input.trees, l.fi, l.node)));
-                    key.push(Val::Sym(derived.unwrap_or(u32::MAX)));
-                }
             }
         }
         (id, key)
@@ -314,7 +308,7 @@ impl<'t, S: Store> Run<'t, S> {
     pub(super) fn start_modules(&mut self) {
         let (phase, registry) = (self.phase, self.registry());
         for &slot in &phase.modules {
-            (S::hooks(registry.module(slot)).start)(self, slot, 0);
+            (registry.module(slot).start)(self, slot, 0);
         }
     }
 
@@ -326,7 +320,7 @@ impl<'t, S: Store> Run<'t, S> {
         }
         let (phase, registry) = (self.phase, self.registry());
         for &slot in phase.modules.iter().rev() {
-            (S::hooks(registry.module(slot)).finish)(self, slot);
+            (registry.module(slot).finish)(self, slot);
         }
         if let Some(killed) = self.killed.take() {
             return Err(killed);
@@ -400,7 +394,7 @@ pub enum Write {
     },
 }
 
-impl<S: Store> Drop for Run<'_, S> {
+impl Drop for Run<'_> {
     fn drop(&mut self) {
         let label = &self.input.trees.get(self.input.fi).label;
         observe!(

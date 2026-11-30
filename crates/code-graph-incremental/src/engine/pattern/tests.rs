@@ -1,12 +1,12 @@
-use indextree::NodeId;
 use smallvec::SmallVec;
+use u32;
 
 use super::*;
 use crate::error::LoadError;
 use crate::frontend::treesitter::parse;
 use crate::intern::Lang;
 use crate::language::SupportLang;
-use crate::tree::{Node, Storage, Tree};
+use crate::tree::{Node, Tree};
 
 fn no_data(_: &str) -> Option<Vec<String>> {
     None
@@ -28,7 +28,7 @@ fn tpl(lang: &Lang, slots: &Slots, src: &str) -> Tpl<String> {
     parse_template(src, slots, lang, &mut |s| Ok(s.to_string())).unwrap_or_else(|e| panic!("{e}"))
 }
 
-fn caps<I>(slots: &Slots) -> Vec<Cap<I>> {
+fn caps(slots: &Slots) -> Vec<Cap> {
     (0..slots.len()).map(|_| SmallVec::new()).collect()
 }
 
@@ -48,15 +48,15 @@ impl T {
         Self { lang, tree }
     }
 
-    fn root(&self) -> NodeId {
+    fn root(&self) -> u32 {
         self.tree.root
     }
 
-    fn add(&mut self, parent: NodeId, kind: &str, text: &str) -> NodeId {
+    fn add(&mut self, parent: u32, kind: &str, text: &str) -> u32 {
         self.add_field(parent, "", kind, text)
     }
 
-    fn add_field(&mut self, parent: NodeId, field: &str, kind: &str, text: &str) -> NodeId {
+    fn add_field(&mut self, parent: u32, field: &str, kind: &str, text: &str) -> u32 {
         let node = Node {
             kind: self.lang.intern_kind(kind.trim_matches('"')),
             field: if field.is_empty() {
@@ -75,32 +75,27 @@ impl T {
         self.tree.append(parent, node)
     }
 
-    fn matches(&self, src: &str, at: NodeId) -> Option<Vec<Cap<NodeId>>> {
+    fn matches(&self, src: &str, at: u32) -> Option<Vec<Cap>> {
         let (p, slots) = pat(&self.lang, src);
         let mut c = caps(&slots);
         matches(&self.tree, &self.lang, at, None, &p, &mut c, &[]).then_some(c)
     }
 
-    fn show(&self, id: NodeId) -> String {
+    fn show(&self, id: u32) -> String {
         let n = self.tree.node(id);
         let mut out = format!("({}", self.lang.kind_name(n.kind));
         if n.sym != 0 {
             out += &format!(" {:?}", self.lang.syms.resolve(n.sym));
         }
-        for kid in id.children(&self.tree.storage.0) {
+        for kid in self.tree.cursor(id).children().map(|c| c.index()) {
             out += " ";
             out += &self.show(kid);
         }
         out + ")"
     }
 
-    fn build(
-        &mut self,
-        tpl: &Tpl<String>,
-        caps: &[Cap<NodeId>],
-        mv: Option<NodeId>,
-    ) -> Vec<String> {
-        let holder = self.tree.storage.0.new_node(Node::default());
+    fn build(&mut self, tpl: &Tpl<String>, caps: &[Cap], mv: Option<u32>) -> Vec<String> {
+        let holder = self.tree.new_node(Node::default());
         let lang = &self.lang;
         let built = build(
             &mut self.tree,
@@ -260,7 +255,7 @@ fn matches_a_parsed_python_tree() {
         "(class_definition name: $N superclasses: (argument_list $$$S:identifier) body: $B)",
     );
     let mut c = caps(&slots);
-    let id = tree.storage.id(class.index());
+    let id = class.index();
     assert!(matches(&tree, &lang, id, None, &p, &mut c, &[]));
     assert_eq!(tree.text(c[1][0], &lang), "A");
     let names: Vec<_> = c[2].iter().map(|&s| tree.text(s, &lang)).collect();
@@ -296,8 +291,8 @@ fn templates_build_text_fields_and_labels() {
             r#"(__call "x" (__callee "<@$M|strip=::|replace(\"::\", \"/\")>" (identifier "send")) (__args (arg "1")))"#
         ]
     );
-    assert_eq!(m.parent(&t.tree.storage.0), Some(r), "no move without mv");
-    assert_eq!(a.parent(&t.tree.storage.0), Some(r));
+    assert_eq!(t.tree.parent(m), Some(r), "no move without mv");
+    assert_eq!(t.tree.parent(a), Some(r));
     let tp = tpl(
         &t.lang,
         &slots,
@@ -320,7 +315,7 @@ fn templates_move_once_used_captures_and_copy_the_rest() {
         assert!(matches(&t.tree, &t.lang, target, None, &p, &mut c, &[]));
         let tp = tpl(&t.lang, &slots, src);
         let built = t.build(&tp, &c, Some(target));
-        let parent = |id: NodeId| id.parent(&t.tree.storage.0) == Some(target);
+        let parent = |id: u32| t.tree.parent(id) == Some(target);
         (built, parent(name), parent(body))
     };
     let (built, name_stays, body_stays) = setup("(__def $N $N (__body $B))");

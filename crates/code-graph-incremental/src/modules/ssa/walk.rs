@@ -7,7 +7,7 @@
 use smallvec::SmallVec;
 
 use super::Ssa;
-use crate::engine::{Cursor, Cx, Store, Val, Vals, one};
+use crate::engine::{Cursor, Cx, Val, Vals, one};
 
 /// What runs when the walk leaves a node, or between a node's first child
 /// group and the rest.
@@ -28,7 +28,7 @@ enum Step {
     Do(Act),
 }
 
-impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
+impl<'t> Cx<'_, 't, Ssa> {
     /// Walks the tree once; later reads answer from what it recorded.
     pub(super) fn walked(&mut self) {
         if self.state().walked || self.state().walking {
@@ -102,7 +102,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
         self.call_own(name, &[one(at)])
     }
 
-    fn record(&mut self, c: Cursor<'t, S>) {
+    fn record(&mut self, c: Cursor<'t>) {
         let k = self.state().k;
         if c.sym_opt().is_some() && !self.state().read_outside.contains(&c.index()) {
             let found = self.read(c);
@@ -114,14 +114,14 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
         }
     }
 
-    fn visit(&mut self, c: Cursor<'t, S>, stack: &mut Vec<Step>) {
+    fn visit(&mut self, c: Cursor<'t>, stack: &mut Vec<Step>) {
         let (k, t) = (self.state().k, self.state().t);
         self.record(c);
         let mut exits: SmallVec<[Act; 2]> = SmallVec::new();
         let mut children: Option<Vec<Vec<u32>>> = None;
         let mut between: Option<Act> = None;
         let nodes =
-            |it: &mut dyn Iterator<Item = Cursor<'t, S>>| it.map(|n| n.index()).collect::<Vec<_>>();
+            |it: &mut dyn Iterator<Item = Cursor<'t>>| it.map(|n| n.index()).collect::<Vec<_>>();
         let named = c.is(k.def) && c.child_sym(k.defname).is_some();
 
         if c.is(k.import) || c.is(k.import_type) {
@@ -230,7 +230,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
         }
 
         if let Some(groups) = &children {
-            let visited = |n: Cursor<'t, S>| groups.iter().flatten().any(|&g| g == n.index());
+            let visited = |n: Cursor<'t>| groups.iter().flatten().any(|&g| g == n.index());
             let mut skipped: Vec<_> = c.children().filter(|&k| !visited(k)).collect();
             while let Some(n) = skipped.pop() {
                 self.record(n);
@@ -255,7 +255,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
 
     /// A call that is not a dispatch through a receiver; `defer` decides
     /// whether its callee or its receiver waits for later assignments.
-    fn deferrable(&mut self, call: Cursor<'t, S>) -> bool {
+    fn deferrable(&mut self, call: Cursor<'t>) -> bool {
         let k = self.state().k;
         call.child(k.callee)
             .is_some_and(|callee| !callee.child(k.member).is_some_and(|m| m.has(k.dispatch)))
@@ -264,7 +264,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
     /// What a binding writes and in which order its children are visited.
     fn binding_order(
         &mut self,
-        c: Cursor<'t, S>,
+        c: Cursor<'t>,
         exits: &mut SmallVec<[Act; 2]>,
     ) -> Option<Vec<Vec<u32>>> {
         let k = self.state().k;

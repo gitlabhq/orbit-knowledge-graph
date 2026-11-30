@@ -8,7 +8,7 @@ use smallvec::SmallVec;
 use super::expr::Expr;
 use super::lang::DataSpec;
 use super::pattern::{self, Cap, Pat, Slots, Tpl};
-use super::{Cursor, FnId, Loc, Run, Store, Tree, Val, Vals};
+use super::{Cursor, FnId, Loc, Run, Tree, Val, Vals};
 use crate::intern::Lang;
 
 /// The budgets of a phase, by `Limits` field name: one per tree, and one for
@@ -36,11 +36,11 @@ pub(crate) struct Match {
 
 impl Match {
     /// Whether the pattern matches at `c`, filling `caps` with its captures.
-    pub(super) fn capture<S: Store>(
+    pub(super) fn capture(
         &self,
         lang: &Lang,
-        c: Cursor<'_, S>,
-        caps: &mut Vec<Cap<S::Id>>,
+        c: Cursor<'_>,
+        caps: &mut Vec<Cap>,
         bound: &[(u16, u16)],
     ) -> bool {
         let n = self.slots.len();
@@ -49,13 +49,13 @@ impl Match {
         }
         caps[..n].iter_mut().for_each(|cap| cap.clear());
         let tree = c.tree();
-        let id = tree.storage.id(c.index());
+        let id = c.index();
         match self.depth {
             0 => pattern::matches(tree, lang, id, None, &self.pat, caps, bound),
             depth => (0..depth)
                 .try_fold(c, |node, _| node.parent())
                 .is_some_and(|top| {
-                    let top = tree.storage.id(top.index());
+                    let top = top.index();
                     pattern::matches(tree, lang, top, Some(id), &self.pat, caps, bound)
                 }),
         }
@@ -344,12 +344,12 @@ impl Pipeline {
 }
 
 /// A case's captures, and the slot values the rules read them as.
-pub(super) struct Scratch<S: Store> {
-    caps: Vec<Cap<S::Id>>,
+pub(super) struct Scratch {
+    caps: Vec<Cap>,
     pub(super) vals: Vec<Vals>,
 }
 
-impl<S: Store> Scratch<S> {
+impl Scratch {
     /// Ready for `slots` captures, every one empty, keeping its buffers.
     pub(super) fn reset(&mut self, slots: usize) {
         if self.vals.len() < slots {
@@ -369,9 +369,9 @@ impl<S: Store> Scratch<S> {
     /// the captured nodes its kind test admits.
     pub(super) fn matches(
         &mut self,
-        run: &Run<S>,
+        run: &Run<'_>,
         at: &Match,
-        c: Cursor<'_, S>,
+        c: Cursor<'_>,
         bound: &[(u16, u16)],
     ) -> bool {
         if at.lang.is_some_and(|l| usize::from(l) != run.input.rules)
@@ -389,7 +389,7 @@ impl<S: Store> Scratch<S> {
             let filter = at.slots.filter(slot as u16);
             self.vals[slot] = self.caps[slot]
                 .iter()
-                .map(|&id| S::index(id))
+                .copied()
                 .filter(|&node| filter.admits(c.jump(fi, node).kind()))
                 .map(|node| Val::Node(Loc { fi, node }))
                 .collect();
@@ -399,7 +399,7 @@ impl<S: Store> Scratch<S> {
 }
 
 /// The nodes of a tree in source order, or children first.
-pub(super) fn order<S: Store>(tree: &Tree<S>, post: bool) -> Vec<u32> {
+pub(super) fn order(tree: &Tree, post: bool) -> Vec<u32> {
     let root = tree.root();
     let mut all: Vec<u32> = std::iter::once(root.index())
         .chain(root.descendants().map(|c| c.index()))

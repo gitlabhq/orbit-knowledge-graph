@@ -1,25 +1,23 @@
+mod arena;
 mod cursor;
 mod node;
 #[cfg(feature = "pretty-print")]
 mod print;
-mod storage;
 
-use indextree::Arena;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 pub use crate::edge::{EDGE_ATTRIBUTES, Edge, EdgeAttribute, EdgeKind};
+use arena::Entry;
 pub use cursor::{Cursor, Step, Trees, Walk};
 pub use node::{Node, Tag};
 #[cfg(feature = "pretty-print")]
 pub use print::pretty_print;
-pub(crate) use storage::Entry as CompactNode;
-pub use storage::{Compact, Mutable, Storage};
 
 #[derive(Clone)]
-pub struct Tree<S: Storage = Mutable> {
-    pub storage: S,
-    pub(crate) root: S::Id,
+pub struct Tree {
+    pub(crate) nodes: Vec<Entry>,
+    pub(crate) root: u32,
     pub label: String,
     pub tags: FxHashMap<u32, SmallVec<[Tag; 2]>>,
     pub source: std::sync::Arc<str>,
@@ -48,26 +46,7 @@ impl IndexCache {
     }
 }
 
-impl<N> Tree<Mutable<N>> {
-    pub fn with_capacity(capacity: usize, root_node: N) -> Self {
-        let mut arena = Arena::with_capacity(capacity);
-        let root = arena.new_node(root_node);
-        Self {
-            storage: Mutable(arena),
-            root,
-            label: String::new(),
-            tags: FxHashMap::default(),
-            source: std::sync::Arc::from(""),
-            indexes: Default::default(),
-        }
-    }
-
-    pub fn new(root_node: N) -> Self {
-        Self::with_capacity(1, root_node)
-    }
-}
-
-impl<S: Storage> Tree<S> {
+impl Tree {
     pub fn set_tag(&mut self, node: u32, key: u32, val: u32) {
         self.indexes.clear();
         let tags = self.tags.entry(node).or_default();

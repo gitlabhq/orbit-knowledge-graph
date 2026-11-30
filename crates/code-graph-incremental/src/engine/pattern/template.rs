@@ -1,24 +1,24 @@
-use indextree::NodeId;
+use u32;
 
 use super::{Cap, Tpl, TplText};
 use crate::intern::Lang;
-use crate::tree::{Mutable, Node, Tree};
+use crate::tree::{Node, Tree};
 
 pub fn build<T>(
-    tree: &mut Tree<Mutable>,
+    tree: &mut Tree,
     lang: &Lang,
-    parent: NodeId,
+    parent: u32,
     tpl: &Tpl<T>,
-    caps: &[Cap<NodeId>],
-    mv: Option<NodeId>,
+    caps: &[Cap],
+    mv: Option<u32>,
     text: &mut dyn FnMut(usize, &T) -> u32,
-) -> Vec<NodeId> {
+) -> Vec<u32> {
     let span = caps
         .first()
         .and_then(|root| root.first())
         .map_or_else(Node::default, |&root| *tree.node(root));
     let movable = mv.map_or_else(Vec::new, |target| movable(tree, tpl, caps, target));
-    let last = tree.storage.0[parent].last_child();
+    let last = tree.last_child(parent);
     let mut b = Builder {
         tree,
         lang,
@@ -28,25 +28,25 @@ pub fn build<T>(
         movable,
     };
     b.tpl(tpl, parent);
-    let arena = &b.tree.storage.0;
+    let tree = &*b.tree;
     let first = match last {
-        Some(last) => arena[last].next_sibling(),
-        None => arena[parent].first_child(),
+        Some(last) => tree.next_sibling(last),
+        None => tree.first_child(parent),
     };
-    std::iter::successors(first, |&id| arena[id].next_sibling()).collect()
+    std::iter::successors(first, |&id| tree.next_sibling(id)).collect()
 }
 
 struct Builder<'a, T> {
     tree: &'a mut Tree,
     lang: &'a Lang,
-    caps: &'a [Cap<NodeId>],
+    caps: &'a [Cap],
     text: &'a mut dyn FnMut(usize, &T) -> u32,
     span: Node,
-    movable: Vec<NodeId>,
+    movable: Vec<u32>,
 }
 
 impl<T> Builder<'_, T> {
-    fn tpl(&mut self, tpl: &Tpl<T>, parent: NodeId) {
+    fn tpl(&mut self, tpl: &Tpl<T>, parent: u32) {
         let caps = self.caps;
         match tpl {
             Tpl::Cap {
@@ -156,26 +156,25 @@ impl<T> Builder<'_, T> {
         }
     }
 
-    fn rekind(&mut self, id: NodeId, kind: u16) {
+    fn rekind(&mut self, id: u32, kind: u16) {
         let sym = self.tree.sym_of(id, self.lang);
         let n = self.tree.node_mut(id);
         n.kind = kind;
         n.sym = sym;
     }
 
-    fn place(&mut self, src: NodeId, parent: NodeId) -> NodeId {
+    fn place(&mut self, src: u32, parent: u32) -> u32 {
         if self.movable.binary_search(&src).is_err() {
             return copy(self.tree, src, parent);
         }
-        let arena = &mut self.tree.storage.0;
-        src.detach(arena);
-        parent.append(src, arena);
+        self.tree.detach(src);
+        self.tree.attach(parent, src);
         src
     }
 }
 
 /// Moving a capture that holds, or sits inside, another used capture would tear that one apart.
-fn movable<T>(tree: &Tree, tpl: &Tpl<T>, caps: &[Cap<NodeId>], target: NodeId) -> Vec<NodeId> {
+fn movable<T>(tree: &Tree, tpl: &Tpl<T>, caps: &[Cap], target: u32) -> Vec<u32> {
     let mut used = Vec::new();
     uses(tree, tpl, caps, &mut used);
     used.sort_unstable();
@@ -186,10 +185,9 @@ fn movable<T>(tree: &Tree, tpl: &Tpl<T>, caps: &[Cap<NodeId>], target: NodeId) -
             blocked[i - 1] = true;
         }
     }
-    let arena = &tree.storage.0;
     for i in 0..used.len() {
         let mut inside = false;
-        let mut up = arena[used[i]].parent();
+        let mut up = tree.parent(used[i]);
         while let Some(a) = up {
             if let Ok(j) = used.binary_search(&a) {
                 blocked[i] = true;
@@ -199,7 +197,7 @@ fn movable<T>(tree: &Tree, tpl: &Tpl<T>, caps: &[Cap<NodeId>], target: NodeId) -
                 inside = true;
                 break;
             }
-            up = arena[a].parent();
+            up = tree.parent(a);
         }
         blocked[i] |= !inside;
     }
@@ -209,7 +207,7 @@ fn movable<T>(tree: &Tree, tpl: &Tpl<T>, caps: &[Cap<NodeId>], target: NodeId) -
         .collect()
 }
 
-fn uses<T>(tree: &Tree, tpl: &Tpl<T>, caps: &[Cap<NodeId>], out: &mut Vec<NodeId>) {
+fn uses<T>(tree: &Tree, tpl: &Tpl<T>, caps: &[Cap], out: &mut Vec<u32>) {
     match tpl {
         Tpl::Cap { slot, .. } => out.extend(caps[*slot as usize].first()),
         Tpl::Var {
@@ -231,14 +229,14 @@ fn uses<T>(tree: &Tree, tpl: &Tpl<T>, caps: &[Cap<NodeId>], out: &mut Vec<NodeId
     }
 }
 
-fn copy(tree: &mut Tree, src: NodeId, parent: NodeId) -> NodeId {
+fn copy(tree: &mut Tree, src: u32, parent: u32) -> u32 {
     let root = tree.append(parent, *tree.node(src));
     copy_tags(tree, src, root);
     let mut pending = vec![(src, root)];
     while let Some((from, to)) = pending.pop() {
-        let mut child = tree.storage.0[from].first_child();
+        let mut child = tree.first_child(from);
         while let Some(c) = child {
-            child = tree.storage.0[c].next_sibling();
+            child = tree.next_sibling(c);
             if c == root {
                 continue;
             }
@@ -250,9 +248,9 @@ fn copy(tree: &mut Tree, src: NodeId, parent: NodeId) -> NodeId {
     root
 }
 
-fn copy_tags(tree: &mut Tree, from: NodeId, to: NodeId) {
-    if let Some(tags) = tree.tags.get(&Tree::to_raw(from)) {
+fn copy_tags(tree: &mut Tree, from: u32, to: u32) {
+    if let Some(tags) = tree.tags.get(&from) {
         let tags = tags.clone();
-        tree.tags.insert(Tree::to_raw(to), tags);
+        tree.tags.insert(to, tags);
     }
 }

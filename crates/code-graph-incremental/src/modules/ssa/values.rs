@@ -4,22 +4,22 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::{SmallVec, smallvec};
 
 use super::{Key, Kinds, Ssa, Value};
-use crate::engine::{Cursor, Cx, Store, Val};
+use crate::engine::{Cursor, Cx, Val};
 
 type Fields = FxHashMap<u32, u32>;
 
-fn member_of<S: Store>(k: Kinds, node: Cursor<'_, S>) -> Option<Cursor<'_, S>> {
+fn member_of(k: Kinds, node: Cursor<'_>) -> Option<Cursor<'_>> {
     Some(node)
         .filter(|n| n.is(k.member))
         .or_else(|| node.child(k.member))
         .or_else(|| node.child(k.ivar))
 }
 
-fn object_of<S: Store>(k: Kinds, member: Cursor<'_, S>) -> Option<Cursor<'_, S>> {
+fn object_of(k: Kinds, member: Cursor<'_>) -> Option<Cursor<'_>> {
     member.child(k.object).filter(|o| !o.has(k.qualifier))
 }
 
-fn tail_sym<S: Store>(k: Kinds, node: Cursor<'_, S>) -> u32 {
+fn tail_sym(k: Kinds, node: Cursor<'_>) -> u32 {
     match super::tail_child(k, node) {
         Some(c) if c.size() > 1 => tail_sym(k, c),
         Some(c) => c.sym(),
@@ -27,8 +27,8 @@ fn tail_sym<S: Store>(k: Kinds, node: Cursor<'_, S>) -> u32 {
     }
 }
 
-impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
-    fn member_binding(&mut self, node: Cursor<'_, S>) -> Option<(u32, u32)> {
+impl<'t> Cx<'_, 't, Ssa> {
+    fn member_binding(&mut self, node: Cursor<'_>) -> Option<(u32, u32)> {
         let k = self.state().k;
         let member = member_of(k, node)?;
         let root = self.object_binding(object_of(k, member)?);
@@ -38,7 +38,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
 
     /// The binding a chain object stands for, or 0: its name's binding, or
     /// the field its inner member reads off the object below it.
-    fn object_binding(&mut self, object: Cursor<'_, S>) -> u32 {
+    fn object_binding(&mut self, object: Cursor<'_>) -> u32 {
         let k = self.state().k;
         let mut path = SmallVec::<[(u32, u32); 4]>::new();
         let mut at = object;
@@ -72,12 +72,12 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
         root
     }
 
-    pub(super) fn field_slot(&mut self, node: Cursor<'_, S>) -> Option<u32> {
+    pub(super) fn field_slot(&mut self, node: Cursor<'_>) -> Option<u32> {
         let (root, field) = self.member_binding(node)?;
         self.state().fields.get(&root)?.get(&field).copied()
     }
 
-    pub(super) fn target(&mut self, c: Cursor<'t, S>) -> Option<u32> {
+    pub(super) fn target(&mut self, c: Cursor<'t>) -> Option<u32> {
         let k = self.state().k;
         let field = self.member_binding(c).map(|(root, field)| {
             let key = self.key(Key::Field(root, field));
@@ -112,7 +112,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
         }
     }
 
-    fn held(&mut self, node: Cursor<'t, S>) -> Value {
+    fn held(&mut self, node: Cursor<'t>) -> Value {
         let k = self.state().k;
         if let Some(slot) = self.field_slot(node) {
             return self.read_value(slot);
@@ -130,12 +130,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
         }
     }
 
-    pub(super) fn bind(
-        &mut self,
-        target: Cursor<'t, S>,
-        values: &[Val],
-        from: Option<Cursor<'t, S>>,
-    ) {
+    pub(super) fn bind(&mut self, target: Cursor<'t>, values: &[Val], from: Option<Cursor<'t>>) {
         let k = self.state().k;
         let Some(lhs) = self.target(target) else {
             return;
@@ -181,7 +176,7 @@ impl<'t, S: Store> Cx<'_, 't, Ssa, S> {
         }
     }
 
-    fn bind_fields(&mut self, lhs: u32, from: Cursor<'t, S>) {
+    fn bind_fields(&mut self, lhs: u32, from: Cursor<'t>) {
         let k = self.state().k;
         let sources: Fields = if from.is(k.obj) || from.is(k.args) {
             from.children_of(k.config_field)

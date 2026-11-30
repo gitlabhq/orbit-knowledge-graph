@@ -1,35 +1,35 @@
 use super::{Cap, KindFilter, Pat, Text};
 use crate::intern::Lang;
-use crate::tree::{Node, Storage, Tree};
+use crate::tree::{Node, Tree};
 
 /// `$ROOT` is pinned to `anchor`, or to `id` without one, and bound to it on a match.
-pub fn matches<S: Storage<Node = Node>>(
-    t: &Tree<S>,
+pub fn matches(
+    t: &Tree,
     lang: &Lang,
-    id: S::Id,
-    anchor: Option<S::Id>,
+    id: u32,
+    anchor: Option<u32>,
     p: &Pat,
-    caps: &mut [Cap<S::Id>],
+    caps: &mut [Cap],
     bound: &[(u16, u16)],
 ) -> bool {
     caps.iter_mut().for_each(Cap::clear);
     let root = anchor.unwrap_or(id);
     let mut path = smallvec::SmallVec::new();
     if anchor.is_some() {
-        let mut at = Some(S::index(root));
-        while let Some(node) = at.filter(|&n| n != S::index(id)) {
+        let mut at = Some(root);
+        while let Some(node) = at.filter(|&n| n != id) {
             path.push(node);
-            at = t.storage.parent(node);
+            at = t.parent(node);
         }
     }
     let m = Matcher {
         t,
         lang,
-        root: S::index(root),
+        root,
         path,
         bound,
     };
-    if !m.at(S::index(id), p, caps) {
+    if !m.at(id, p, caps) {
         return false;
     }
     caps[0].clear();
@@ -66,8 +66,8 @@ pub fn anchor_kinds(p: &Pat) -> Option<(u8, &KindFilter)> {
     root(p, 0).or_else(|| Some((0, own(Some(p))?)))
 }
 
-struct Matcher<'a, S: Storage> {
-    t: &'a Tree<S>,
+struct Matcher<'a> {
+    t: &'a Tree,
     lang: &'a Lang,
     root: u32,
     /// The anchor and its ancestors below the matched node: a kid pattern
@@ -77,9 +77,9 @@ struct Matcher<'a, S: Storage> {
     bound: &'a [(u16, u16)],
 }
 
-impl<S: Storage<Node = Node>> Matcher<'_, S> {
-    fn at(&self, raw: u32, p: &Pat, caps: &mut [Cap<S::Id>]) -> bool {
-        let n = self.t.storage.node(raw);
+impl Matcher<'_> {
+    fn at(&self, raw: u32, p: &Pat, caps: &mut [Cap]) -> bool {
+        let n = self.t.node(raw);
         match p {
             Pat::Node {
                 kind,
@@ -121,7 +121,7 @@ impl<S: Storage<Node = Node>> Matcher<'_, S> {
                 }
                 let cap = &mut caps[*slot as usize];
                 cap.clear();
-                cap.push(self.t.storage.id(raw));
+                cap.push(raw);
                 true
             }
             Pat::Var { .. } | Pat::Not(_) | Pat::Desc(..) => false,
@@ -144,16 +144,16 @@ impl<S: Storage<Node = Node>> Matcher<'_, S> {
             Text::Any => true,
             Text::Syms(set) if n.sym != 0 => set.contains(&n.sym),
             Text::Syms(set) => {
-                let text = self.t.text_at(raw, self.lang);
+                let text = self.t.text(raw, self.lang);
                 set.iter().any(|&s| syms.resolve(s) == text)
             }
-            Text::Prefix(prefix) => self.t.text_at(raw, self.lang).starts_with(&**prefix),
-            Text::Regex(re) => re.is_match(self.t.text_at(raw, self.lang)),
+            Text::Prefix(prefix) => self.t.text(raw, self.lang).starts_with(&**prefix),
+            Text::Regex(re) => re.is_match(self.t.text(raw, self.lang)),
         }
     }
 
-    fn kids(&self, raw: u32, kids: &[Pat], caps: &mut [Cap<S::Id>]) -> bool {
-        let storage = &self.t.storage;
+    fn kids(&self, raw: u32, kids: &[Pat], caps: &mut [Cap]) -> bool {
+        let storage = self.t;
         let mut next = storage.first_child(raw);
         for (k, kid) in kids.iter().enumerate() {
             match kid {
@@ -168,7 +168,7 @@ impl<S: Storage<Node = Node>> Matcher<'_, S> {
                         }
                         let n = storage.node(child);
                         if (*field == 0 || *field == n.field) && test.admits(n) {
-                            caps[*slot as usize].push(storage.id(child));
+                            caps[*slot as usize].push(child);
                         }
                         next = storage.next_sibling(child);
                     }
@@ -231,13 +231,13 @@ impl<S: Storage<Node = Node>> Matcher<'_, S> {
     }
 }
 
-impl<S: Storage<Node = Node>> Matcher<'_, S> {
+impl Matcher<'_> {
     fn reaches(&self, mut from: Option<u32>, to: u32) -> bool {
         while let Some(n) = from {
             if n == to {
                 return true;
             }
-            from = self.t.storage.next_sibling(n);
+            from = self.t.next_sibling(n);
         }
         false
     }
@@ -253,7 +253,7 @@ fn holds_root(p: &Pat) -> bool {
     }
 }
 
-fn clear<I>(p: &Pat, caps: &mut [Cap<I>]) {
+fn clear(p: &Pat, caps: &mut [Cap]) {
     match p {
         Pat::Cap { slot, guard, .. } => {
             caps[*slot as usize].clear();

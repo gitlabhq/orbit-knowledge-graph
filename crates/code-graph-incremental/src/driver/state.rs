@@ -13,7 +13,7 @@ use crate::engine::Engine;
 use crate::intern::{Interner, Lang};
 use crate::language::SupportLang;
 use crate::sentinel::Limits;
-use crate::tree::{Compact, CompactNode, Edge, Node, Tag, Tree};
+use crate::tree::{Edge, Node, Tag, Tree};
 
 pub struct SourceFile {
     pub path: String,
@@ -27,7 +27,7 @@ impl From<(String, String)> for SourceFile {
 }
 
 pub struct State {
-    pub trees: Vec<Tree<Compact>>,
+    pub trees: Vec<Tree>,
     pub edges: Vec<Edge>,
     /// Where the edges of the phases after the per-file ones start; each run
     /// writes those again, so a reindex drops them first.
@@ -36,7 +36,7 @@ pub struct State {
     pub configs: Vec<SourceFile>,
     /// Per tree set, the trees of the last run's whole sets; rebuilt by every
     /// run, so snapshots leave them out.
-    pub sets: Vec<Vec<Tree<Compact>>>,
+    pub sets: Vec<Vec<Tree>>,
 }
 
 impl State {
@@ -52,7 +52,7 @@ impl State {
 
     /// Every tree set's trees, in the pipeline's order: the files in the set
     /// they parse into, and the last run's trees in the others.
-    pub fn parts(&self, input: usize) -> Vec<&[Tree<Compact>]> {
+    pub fn parts(&self, input: usize) -> Vec<&[Tree]> {
         let count = self.sets.len().max(input + 1);
         (0..count)
             .map(|set| match set == input {
@@ -63,7 +63,7 @@ impl State {
     }
 
     /// Adds a tree with its own edges, which name it as tree 0.
-    pub(crate) fn push(&mut self, tree: Tree<Compact>, edges: Vec<Edge>) {
+    pub(crate) fn push(&mut self, tree: Tree, edges: Vec<Edge>) {
         let fi = u32::try_from(self.trees.len()).expect("file index exceeds u32");
         self.trees.push(tree);
         self.edges.extend(edges.into_iter().map(|e| e.in_file(fi)));
@@ -184,8 +184,8 @@ pub struct TreeSnapshot {
     pub tags: Vec<(u32, Vec<Tag>)>,
 }
 
-impl From<&Tree<Compact>> for TreeSnapshot {
-    fn from(tree: &Tree<Compact>) -> Self {
+impl From<&Tree> for TreeSnapshot {
+    fn from(tree: &Tree) -> Self {
         let mut nodes = Vec::with_capacity(tree.len() as usize);
         for id in std::iter::once(tree.root()).chain(tree.root().descendants()) {
             let n = id.node();
@@ -222,10 +222,10 @@ impl From<&Tree<Compact>> for TreeSnapshot {
     }
 }
 
-impl From<TreeSnapshot> for Tree<Compact> {
+impl From<TreeSnapshot> for Tree {
     fn from(snap: TreeSnapshot) -> Self {
         if snap.nodes.is_empty() {
-            return Tree::new(Node::default()).into();
+            return Tree::new(Node::default());
         }
         let slots = snap
             .nodes
@@ -235,12 +235,11 @@ impl From<TreeSnapshot> for Tree<Compact> {
             .unwrap_or(0)
             + 1;
         let root = snap.nodes[0].id;
-        let mut arena: Vec<_> = (0..slots)
-            .map(|id| CompactNode::new(Node::default(), id as u32))
-            .collect();
-        for sn in &snap.nodes {
-            arena[sn.id as usize] = CompactNode::new(
-                Node {
+        let stored = snap
+            .nodes
+            .into_iter()
+            .map(|sn| {
+                let node = Node {
                     kind: sn.kind,
                     field: sn.field,
                     sym: sn.sym,
@@ -254,27 +253,16 @@ impl From<TreeSnapshot> for Tree<Compact> {
                     named: sn.named,
                     lifted: sn.lifted,
                     labelled: sn.labelled,
-                },
-                sn.parent,
-            );
-        }
-        for sn in snap.nodes {
-            if sn.parent != NONE {
-                CompactNode::link(&mut arena, sn.parent, sn.id);
-            }
-        }
-        Self {
-            storage: Compact(arena),
-            root,
-            label: snap.label,
-            tags: snap
-                .tags
-                .into_iter()
-                .map(|(node, tags)| (node, SmallVec::from_vec(tags)))
-                .collect(),
-            source: std::sync::Arc::from(""),
-            indexes: Default::default(),
-        }
+                };
+                (sn.id, node, sn.parent)
+            })
+            .collect();
+        let tags = snap
+            .tags
+            .into_iter()
+            .map(|(node, tags)| (node, SmallVec::from_vec(tags)))
+            .collect();
+        Tree::restore(snap.label, slots, root, stored, tags)
     }
 }
 

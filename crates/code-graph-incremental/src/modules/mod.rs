@@ -3,7 +3,7 @@ pub mod names;
 pub mod ssa;
 pub mod text;
 
-use crate::engine::{Cursor, Cx, Module, Registration, Store, Vals, register};
+use crate::engine::{Cursor, Cx, Module, Registration, Vals, register};
 
 /// The default catalog: every module an `Engine` mounts unless told otherwise.
 pub static ALL: &[Registration] = &[
@@ -14,14 +14,11 @@ pub static ALL: &[Registration] = &[
     crate::engine::register::<crate::backend::tables::Rows>(),
 ];
 
-fn node<'t, M: Module, S: Store>(cx: &Cx<'_, 't, M, S>, args: &[Vals], at: usize) -> Cursor<'t, S> {
+fn node<'t, M: Module>(cx: &Cx<'_, 't, M>, args: &[Vals], at: usize) -> Cursor<'t> {
     cx.jump(args[at][0].loc().expect("this argument is a node"))
 }
 
-fn top_level<S: Store>(
-    root: Cursor<'_, S>,
-    source_file: u16,
-) -> impl Iterator<Item = Cursor<'_, S>> {
+fn top_level(root: Cursor<'_>, source_file: u16) -> impl Iterator<Item = Cursor<'_>> {
     std::iter::once(root).chain(root.children().filter(move |c| c.is(source_file)))
 }
 
@@ -34,10 +31,7 @@ macro_rules! function {
             key: &[],
             uses: &[],
             required: true,
-            call: $crate::engine::Calls {
-                compact: |_, _| unreachable!("each phase binds a provider to a required function"),
-                mutable: |_, _| unreachable!("each phase binds a provider to a required function"),
-            },
+            call: |_, _| unreachable!("each phase binds a provider to a required function"),
         }
     };
     (
@@ -53,10 +47,7 @@ macro_rules! function {
             key: &[$($($key),*)?],
             uses: &[$($(($module, $used)),*)?],
             required: false,
-            call: $crate::engine::Calls {
-                compact: $body,
-                mutable: $body,
-            },
+            call: $body,
         }
     };
     (@arg one) => { $crate::engine::Arg::One };

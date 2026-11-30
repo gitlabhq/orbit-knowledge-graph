@@ -1,9 +1,7 @@
 use std::path::Path;
 
-use code_graph_incremental::tree::Compact;
-type Tree = code_graph_incremental::tree::Tree<Compact>;
-type Cursor<'a> = code_graph_incremental::tree::Cursor<'a, Compact>;
 use code_graph_incremental::language::SupportLang;
+use code_graph_incremental::tree::{Cursor, Tree};
 use code_graph_incremental::{Engine, Killed, Limits, Sentinel, driver};
 mod common;
 

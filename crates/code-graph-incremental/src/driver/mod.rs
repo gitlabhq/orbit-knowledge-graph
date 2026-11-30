@@ -12,11 +12,11 @@ pub use state::{SNAPSHOT_VERSION, SourceFile, State};
 use smallvec::SmallVec;
 
 use crate::engine::observe::{self, observe};
-use crate::engine::{self, Around, Engine, Out, Phase, Row, TreeSets, Trees};
+use crate::engine::{self, Around, Engine, Phase, Row, TreeSets, Trees};
 use crate::error::Error;
 use crate::language::SupportLang;
 use crate::sentinel::{Killed, Sentinel};
-use crate::tree::{Compact, Edge, Mutable, Tree};
+use crate::tree::{Edge, Tree};
 
 #[derive(Default)]
 pub struct Report {
@@ -132,7 +132,7 @@ fn one_file(
     file: &SourceFile,
     phases: &[Phase],
     run: &Sentinel,
-) -> Result<(Tree<Compact>, Vec<Edge>, Option<Killed>), Killed> {
+) -> Result<(Tree, Vec<Edge>, Option<Killed>), Killed> {
     let mut obs = observe::open(engine, None);
     observe!(obs, phase_start());
     observe!(obs, file_start());
@@ -140,103 +140,31 @@ fn one_file(
     observe!(obs, phase_end("parse"));
     observe!(obs, file_end("parse", &tree.label, tree.len()));
     let mut edges = Vec::new();
-    let mut at = Stage::new(tree, canonical);
-    for phase in phases {
+    let mut tree = tree;
+    let frozen = phases
+        .iter()
+        .position(|p| !p.builds())
+        .unwrap_or(phases.len());
+    for (at, phase) in phases.iter().enumerate() {
+        if at == frozen {
+            canonical(engine, &mut tree);
+        }
         observe!(obs, phase_start());
         observe!(obs, file_start());
         let around = Around::alone(engine.lang.input_set());
-        edges.extend(at.run(phase, around, None, engine, run)?.edges);
+        edges.extend(engine::run_tree(phase, &mut tree, around, None, engine, run)?.edges);
         observe!(obs, phase_end(&phase.name));
-        if let Some((label, nodes)) = at.size() {
-            observe!(obs, file_end(&phase.name, label, nodes));
-        }
+        observe!(obs, file_end(&phase.name, &tree.label, tree.len()));
     }
-    Ok((at.into_compact(engine), edges, cut))
-}
-
-struct Stage {
-    tree: Storage,
-    freeze: fn(&Engine, Tree<Mutable>) -> Tree<Compact>,
-}
-
-enum Storage {
-    Mutable(Tree<Mutable>),
-    Compact(Tree<Compact>),
-    Moving,
-}
-
-impl Stage {
-    fn new(tree: Tree<Mutable>, freeze: fn(&Engine, Tree<Mutable>) -> Tree<Compact>) -> Self {
-        Self {
-            tree: Storage::Mutable(tree),
-            freeze,
-        }
+    if frozen == phases.len() {
+        canonical(engine, &mut tree);
     }
-
-    /// Runs `phase` on the tree, Mutable while the phases so far build it;
-    /// a phase that builds reads no other tree.
-    fn run(
-        &mut self,
-        phase: &Phase,
-        around: Around<'_, Compact>,
-        rules: Option<usize>,
-        engine: &Engine,
-        budget: &Sentinel,
-    ) -> Result<Out, Killed> {
-        if !phase.builds() {
-            let tree = self.compact(engine);
-            return engine::run_tree(phase, tree, around, rules, engine, budget);
-        }
-        match &mut self.tree {
-            Storage::Mutable(tree) => {
-                let around = Around::alone(around.set);
-                engine::run_tree(phase, tree, around, rules, engine, budget)
-            }
-            _ => unreachable!("the pipeline builds a tree only before it turns Compact"),
-        }
-    }
-
-    /// The tree's label and node count, unless it is between storages.
-    fn size(&self) -> Option<(&str, u32)> {
-        match &self.tree {
-            Storage::Mutable(tree) => Some((&tree.label, tree.len())),
-            Storage::Compact(tree) => Some((&tree.label, tree.len())),
-            Storage::Moving => None,
-        }
-    }
-
-    fn compacted(&self) -> &Tree<Compact> {
-        match &self.tree {
-            Storage::Compact(tree) => tree,
-            _ => unreachable!("a stage a phase reads is Compact"),
-        }
-    }
-
-    fn compact(&mut self, engine: &Engine) -> &mut Tree<Compact> {
-        if let Storage::Mutable(_) = self.tree {
-            let Storage::Mutable(tree) = std::mem::replace(&mut self.tree, Storage::Moving) else {
-                unreachable!()
-            };
-            self.tree = Storage::Compact((self.freeze)(engine, tree));
-        }
-        match &mut self.tree {
-            Storage::Compact(tree) => tree,
-            _ => unreachable!("a stage is Mutable or Compact between phases"),
-        }
-    }
-
-    fn into_compact(mut self, engine: &Engine) -> Tree<Compact> {
-        self.compact(engine);
-        match self.tree {
-            Storage::Compact(tree) => tree,
-            _ => unreachable!("compact leaves a Compact tree"),
-        }
-    }
+    Ok((tree, edges, cut))
 }
 
 /// Keeps only canonical nodes with their text frozen into symbols, and drops
 /// the source.
-fn canonical(engine: &Engine, mut tree: Tree<Mutable>) -> Tree<Compact> {
+fn canonical(engine: &Engine, tree: &mut Tree) {
     let root = tree.root;
     tree.node_mut(root).kind = engine.lang.tree_kinds().source_file;
     tree.prune(&engine.lang);
@@ -245,7 +173,7 @@ fn canonical(engine: &Engine, mut tree: Tree<Mutable>) -> Tree<Compact> {
         tree.node_mut(id).sym = sym;
     }
     tree.source = std::sync::Arc::from("");
-    tree.compact_and_remap()
+    tree.compact();
 }
 
 pub fn finish(
@@ -263,28 +191,28 @@ pub fn finish(
         .map(|tree| tree.label.as_str())
         .chain(state.configs.iter().map(|file| file.path.as_str()))
         .collect();
-    let mut whole: Vec<Option<Stage>> = engine
+    let mut whole: Vec<Option<Tree>> = engine
         .sets
         .iter()
         .map(|frontend| {
-            let built = frontend
-                .as_ref()?
-                .build(&paths, &state.configs, &engine.lang);
-            Some(Stage::new(built, |_, tree| tree.compact_and_remap()))
+            Some(
+                frontend
+                    .as_ref()?
+                    .build(&paths, &state.configs, &engine.lang),
+            )
         })
         .collect();
-    for phase in rest {
+    let frozen = rest.iter().position(|p| !p.builds()).unwrap_or(rest.len());
+    for (at, phase) in rest.iter().enumerate() {
+        if at == frozen {
+            whole.iter_mut().flatten().for_each(Tree::compact);
+        }
         run.check()?;
         let mut obs = observe::open(engine, None);
         observe!(obs, phase_start());
         let seen = TreeSets(phase.walks.0 | phase.reads.0);
         let walked = phase.walks.iter().next().expect("a phase walks a tree set");
         let alone = (!phase.shared() && walked != input).then(|| whole[walked].take());
-        for set in seen.iter() {
-            if let Some(stage) = whole.get_mut(set).and_then(Option::as_mut) {
-                stage.compact(engine);
-            }
-        }
         if phase.shared() {
             let parts = parts(&state.trees, &whole, input);
             let trees = Trees::Sets(&parts, seen.0);
@@ -297,7 +225,7 @@ pub fn finish(
             report.skipped.extend(ran.stopped);
             report.rows.extend(ran.out.rows);
             state.edges.extend(ran.out.edges);
-        } else if let Some(mut stage) = alone.flatten() {
+        } else if let Some(mut tree) = alone.flatten() {
             let fi = first_index(engine, state, walked);
             {
                 let parts = parts(&state.trees, &whole, input);
@@ -307,13 +235,13 @@ pub fn finish(
                     reads: phase.reads.0,
                 };
                 let rules = Some(engine.family_rules);
-                let out = stage.run(phase, around, rules, engine, run)?;
+                let out = engine::run_tree(phase, &mut tree, around, rules, engine, run)?;
                 report.rows.extend(out.rows);
                 state
                     .edges
                     .extend(out.edges.into_iter().map(|e| e.in_file(fi)));
             }
-            whole[walked] = Some(stage);
+            whole[walked] = Some(tree);
         } else {
             let parts = parts(&[], &whole, input);
             let around = Around {
@@ -341,29 +269,26 @@ pub fn finish(
         }
         observe!(obs, phase_end(&phase.name));
     }
+    whole.iter_mut().flatten().for_each(Tree::compact);
     state.sets = whole
         .into_iter()
-        .map(|stage| {
-            stage
-                .map(|s| vec![s.into_compact(engine)])
-                .unwrap_or_default()
-        })
+        .map(|tree| tree.into_iter().collect())
         .collect();
     Ok(())
 }
 
 /// Each tree set's trees, the files in the set they parse into.
 fn parts<'a>(
-    files: &'a [Tree<Compact>],
-    whole: &'a [Option<Stage>],
+    files: &'a [Tree],
+    whole: &'a [Option<Tree>],
     input: usize,
-) -> SmallVec<[&'a [Tree<Compact>]; 4]> {
+) -> SmallVec<[&'a [Tree]; 4]> {
     whole
         .iter()
         .enumerate()
-        .map(|(set, stage)| match (set == input, stage) {
+        .map(|(set, tree)| match (set == input, tree) {
             (true, _) => files,
-            (false, Some(stage)) => std::slice::from_ref(stage.compacted()),
+            (false, Some(tree)) => std::slice::from_ref(tree),
             (false, None) => &[][..],
         })
         .collect()
@@ -469,6 +394,6 @@ fn unparsed(
         };
         state
             .trees
-            .push(Tree::unparsed(&engine.lang, path, file.size, &reason).into());
+            .push(Tree::unparsed(&engine.lang, path, file.size, &reason));
     }
 }

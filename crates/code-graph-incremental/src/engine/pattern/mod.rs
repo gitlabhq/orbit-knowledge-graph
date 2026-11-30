@@ -13,7 +13,7 @@ pub use matching::{anchor, anchor_kinds, binds_kinds, matches};
 pub use parse::{parse_pattern, parse_template};
 pub use template::build;
 
-pub type Cap<I> = SmallVec<[I; 1]>;
+pub type Cap = SmallVec<[u32; 1]>;
 
 #[derive(Clone)]
 pub struct Slots {

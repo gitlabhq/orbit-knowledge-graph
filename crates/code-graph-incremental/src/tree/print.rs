@@ -9,7 +9,7 @@ const GREEN: &str = "\x1b[32m";
 const SYMBOL_BYTES: usize = 50;
 
 pub fn pretty_print<S: super::Storage<Node = super::Node>>(
-    tree: &super::Tree<S>,
+    tree: &super::Tree,
     lang: &Lang,
     color: bool,
 ) -> String {
@@ -35,8 +35,8 @@ pub fn pretty_print<S: super::Storage<Node = super::Node>>(
 }
 
 fn push_children<'t, S: super::Storage<Node = super::Node>>(
-    stack: &mut Vec<(Cursor<'t, S>, bool, usize)>,
-    node: Cursor<'t, S>,
+    stack: &mut Vec<(Cursor<'t>, bool, usize)>,
+    node: Cursor<'t>,
     depth: usize,
 ) {
     let children: Vec<_> = node.children().collect();
@@ -51,7 +51,7 @@ fn push_children<'t, S: super::Storage<Node = super::Node>>(
 }
 
 fn label<S: super::Storage<Node = super::Node>>(
-    cursor: Cursor<'_, S>,
+    cursor: Cursor<'_>,
     lang: &Lang,
     color: bool,
 ) -> String {
@@ -90,7 +90,7 @@ mod tests {
     use crate::language::SupportLang;
 
     fn termtree_print<S: super::super::Storage<Node = super::super::Node>>(
-        cursor: Cursor<'_, S>,
+        cursor: Cursor<'_>,
         lang: &Lang,
         color: bool,
     ) -> termtree::Tree<String> {

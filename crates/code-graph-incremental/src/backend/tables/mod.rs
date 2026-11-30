@@ -12,7 +12,7 @@ use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use crate::driver::{Report, State};
 use crate::engine::Engine;
 use crate::engine::lang::DataSpec;
-use crate::engine::{Cx, Function, Loc, Module, Part, Row, RowShape, Store, Trees, Val, Vals};
+use crate::engine::{Cx, Function, Loc, Module, Part, Row, RowShape, Trees, Val, Vals};
 use crate::error::{Error, LoadError};
 use crate::modules::function;
 use crate::sentinel::Sentinel;
@@ -38,7 +38,7 @@ static FUNCTIONS: &[Function<Rows>] = &[function!(Effect, "row", [shape, set, re
 
 /// One row per combination of the column values; a column with no value is
 /// empty.
-fn write_rows<S: Store>(cx: &mut Cx<'_, '_, Rows, S>, a: &[Vals]) {
+fn write_rows(cx: &mut Cx<'_, '_, Rows>, a: &[Vals]) {
     let Some(at) = a[1].first().and_then(|v| v.loc()) else {
         return;
     };
@@ -411,7 +411,7 @@ pub fn export_directories(
     let mut state = State::new(&engine);
     state.trees = paths
         .iter()
-        .map(|path| Tree::unparsed(&engine.lang, path, 0, "").into())
+        .map(|path| Tree::unparsed(&engine.lang, path, 0, ""))
         .collect();
     let mut report = Report::default();
     crate::driver::finish(&engine, &mut state, &Sentinel::disabled(), &mut report)?;
@@ -440,7 +440,7 @@ impl Sink<'_> {
         Cow::Borrowed(match value {
             Some(Val::Sym(s)) => lang.syms.resolve(s),
             Some(Val::Node(l) | Val::Type(l)) => {
-                lang.syms.resolve(self.trees.get(l.fi).sym_at(l.node, lang))
+                lang.syms.resolve(self.trees.get(l.fi).sym_of(l.node, lang))
             }
             Some(Val::Kind(k)) => lang.kind_name(k),
             Some(Val::Bool(true)) => "true",

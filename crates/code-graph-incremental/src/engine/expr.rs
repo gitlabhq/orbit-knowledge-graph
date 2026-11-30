@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use super::pattern::Slots;
-use super::{Arg, FnId, Kind, Registry, Run, Store, Val, Vals};
+use super::{Arg, FnId, Kind, Registry, Run, Val, Vals};
 use crate::error::LoadError;
 use crate::intern::Lang;
 
@@ -90,7 +90,7 @@ impl Expr {
         }
     }
 
-    pub fn eval<'t, S: Store>(&'t self, cx: &mut Run<'t, S>, caps: &[Vals]) -> Vals {
+    pub fn eval<'t>(&'t self, cx: &mut Run<'t>, caps: &[Vals]) -> Vals {
         super::vm::eval(cx, self, caps)
     }
 }

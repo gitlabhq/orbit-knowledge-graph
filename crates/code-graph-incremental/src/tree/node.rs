@@ -1,6 +1,4 @@
-use indextree::NodeId;
-
-use super::{Mutable, Storage, Tree};
+use super::Tree;
 use crate::intern::Lang;
 
 #[derive(Clone, Copy, Debug, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
@@ -26,9 +24,9 @@ pub struct Node {
     pub(crate) labelled: bool,
 }
 
-impl<S: Storage<Node = Node>> Tree<S> {
-    pub(crate) fn text_at<'a>(&'a self, id: u32, lang: &'a Lang) -> &'a str {
-        let node = self.storage.node(id);
+impl Tree {
+    pub fn text<'a>(&'a self, id: u32, lang: &'a Lang) -> &'a str {
+        let node = self.node(id);
         if node.sym != 0 {
             return lang.syms.resolve(node.sym);
         }
@@ -40,19 +38,17 @@ impl<S: Storage<Node = Node>> Tree<S> {
             .unwrap_or("")
     }
 
-    pub(crate) fn sym_at(&self, id: u32, lang: &Lang) -> u32 {
-        let node = self.storage.node(id);
+    pub fn sym_of(&self, id: u32, lang: &Lang) -> u32 {
+        let node = self.node(id);
         if node.sym != 0 {
             return node.sym;
         }
-        match self.text_at(id, lang) {
+        match self.text(id, lang) {
             "" => 0,
             text => lang.syms.intern(text),
         }
     }
-}
 
-impl Tree {
     pub fn unparsed(lang: &Lang, path: &str, size: u64, reason: &str) -> Self {
         let mut tree = Self::new(Node {
             kind: lang.tree_kinds().source_file,
@@ -68,34 +64,18 @@ impl Tree {
         tree
     }
 
-    pub fn text<'a>(&'a self, id: NodeId, lang: &'a Lang) -> &'a str {
-        self.text_at(Self::to_raw(id), lang)
-    }
-    pub fn sym_of(&self, id: NodeId, lang: &Lang) -> u32 {
-        self.sym_at(Self::to_raw(id), lang)
-    }
-    pub(crate) fn to_raw(id: NodeId) -> u32 {
-        Mutable::<Node>::index(id)
-    }
-    pub(crate) fn node(&self, id: NodeId) -> &Node {
-        self.storage.0[id].get()
-    }
-    pub(crate) fn node_mut(&mut self, id: NodeId) -> &mut Node {
-        self.storage.0[id].get_mut()
-    }
     pub fn prune(&mut self, lang: &Lang) {
         for id in self.preorder().into_iter().skip(1) {
             if !lang.in_vocabulary(self.node(id).kind) {
-                let children: Vec<_> = id.children(&self.storage.0).collect();
+                let children: Vec<_> = self.cursor(id).children().map(|c| c.index()).collect();
                 for child in children {
                     if lang.in_vocabulary(self.node(child).kind) {
                         self.node_mut(child).lifted = true;
                     }
-                    child.detach(&mut self.storage.0);
-                    id.insert_before(child, &mut self.storage.0);
+                    self.detach(child);
+                    self.insert_before(id, child);
                 }
-                self.tags.remove(&Self::to_raw(id));
-                id.remove(&mut self.storage.0);
+                self.remove_subtree(id);
             } else {
                 self.node_mut(id).field = 0;
             }
@@ -123,11 +103,10 @@ mod tests {
         let dropped = tree.append(tree.root, node(3, 30));
         let b = tree.append(tree.root, node(4, 40));
         let under_dropped = tree.append(dropped, node(5, 50));
-        tree.set_tag(Tree::to_raw(a), 7, 70);
-        tree.set_tag(Tree::to_raw(b), 8, 80);
-        tree.set_tag(Tree::to_raw(under_dropped), 9, 90);
-        under_dropped.remove_subtree(&mut tree.storage.0);
-        dropped.remove(&mut tree.storage.0);
+        tree.set_tag(a, 7, 70);
+        tree.set_tag(b, 8, 80);
+        tree.set_tag(under_dropped, 9, 90);
+        tree.remove_subtree(dropped);
         tree.compact();
         let kids: Vec<_> = tree
             .root()
@@ -135,23 +114,22 @@ mod tests {
             .map(|c| (c.kind(), c.sym(), c.index()))
             .collect();
         assert_eq!(kids, [(2, 20, 1), (4, 40, 2)]);
-        assert_eq!(tree.storage.0.len(), 3);
+        assert_eq!(tree.nodes.len(), 3);
         assert_eq!(tree.get_tag(1, 7), Some(70));
         assert_eq!(tree.get_tag(2, 8), Some(80));
         assert_eq!(tree.tags.len(), 2, "the removed node's tag is gone");
     }
 
     #[test]
-    fn a_node_in_a_reused_slot_has_no_tags_of_the_removed_node() {
+    fn a_replaced_node_leaves_no_tags_behind() {
         let mut tree = Tree::new(node(1, 10));
         let replaced = tree.append(tree.root, node(2, 20));
-        tree.set_tag(Tree::to_raw(replaced), 7, 70);
-        let replacement = tree.storage.0.new_node(node(3, 30));
+        tree.set_tag(replaced, 7, 70);
+        let replacement = tree.new_node(node(3, 30));
         tree.replace(replaced, vec![replacement]);
-        let reused = tree.append(tree.root, node(4, 40));
-        assert_eq!(Tree::to_raw(reused), Tree::to_raw(replaced));
-        assert_eq!(tree.get_tag(Tree::to_raw(reused), 7), None);
-        tree.set_tag(Tree::to_raw(reused), 8, 80);
+        assert!(tree.is_removed(replaced));
+        assert_eq!(tree.get_tag(replaced, 7), None);
+        assert_eq!(tree.cursor(replacement).parent().unwrap().index(), 0);
         tree.prune(&Lang::new());
         assert_eq!(tree.tags.keys().collect::<Vec<_>>(), Vec::<&u32>::new());
     }

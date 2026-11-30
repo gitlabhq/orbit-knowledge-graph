@@ -222,11 +222,7 @@ impl Engine {
 
     /// The rules tree `fi` of `trees` runs: its file's, or the family's for a
     /// tree of a whole set.
-    pub fn rules_of<S: crate::tree::Storage>(
-        &self,
-        trees: crate::tree::Trees<'_, S>,
-        fi: u32,
-    ) -> usize {
+    pub fn rules_of(&self, trees: crate::tree::Trees<'_>, fi: u32) -> usize {
         match trees.set_of(fi) == self.lang.input_set() {
             true => self.rules_index(&trees.get(fi).label),
             false => self.family_rules,

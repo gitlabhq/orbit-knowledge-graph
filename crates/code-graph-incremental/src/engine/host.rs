@@ -8,7 +8,7 @@ use rustc_hash::FxHashMap;
 use super::observe::observe;
 use super::*;
 use crate::sentinel::Killed;
-use crate::tree::{Compact, Edge, EdgeKind, Mutable};
+use crate::tree::{Edge, EdgeKind};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -43,26 +43,18 @@ pub enum Arg {
     Rest,
 }
 
-/// One part of a cache key: an argument, or a value derived from a node
-/// argument. Calls with equal keys must have equal results.
+/// One part of a cache key. Calls with equal keys must have equal results.
 #[derive(Clone, Copy)]
 pub enum KeyPart {
     Arg(u8),
-    Of(u8, Derive),
-}
-
-#[derive(Clone, Copy)]
-pub struct Derive {
-    pub compact: fn(Cursor<'_, Compact>) -> u32,
-    pub mutable: fn(Cursor<'_, Mutable>) -> u32,
 }
 
 pub trait Module: Sized + 'static {
     const NAME: &'static str;
     type State: Default + 'static;
     fn functions() -> &'static [Function<Self>];
-    fn start<'t, S: Store>(_cx: &mut Cx<'_, 't, Self, S>, _root: Cursor<'t, S>) {}
-    fn finish<S: Store>(_cx: &mut Cx<'_, '_, Self, S>) {}
+    fn start<'t>(_cx: &mut Cx<'_, 't, Self>, _root: Cursor<'t>) {}
+    fn finish(_cx: &mut Cx<'_, '_, Self>) {}
     /// The node kinds the module recognizes, by role; pipeline.yaml binds each
     /// role to a kind of the vocabulary.
     const KINDS: &'static [&'static str] = &[];
@@ -70,12 +62,7 @@ pub trait Module: Sized + 'static {
     const TAGS: &'static [&'static str] = &[];
 }
 
-pub type Call<M, S> = for<'r, 't> fn(&mut Cx<'r, 't, M, S>, &[Vals]) -> Vals;
-
-pub struct Calls<M: Module> {
-    pub compact: Call<M, Compact>,
-    pub mutable: Call<M, Mutable>,
-}
+pub type Call<M> = for<'r, 't> fn(&mut Cx<'r, 't, M>, &[Vals]) -> Vals;
 
 pub struct Function<M: Module> {
     pub name: &'static str,
@@ -87,21 +74,16 @@ pub struct Function<M: Module> {
     pub uses: &'static [(&'static str, &'static str)],
     /// Required, not implemented: each phase binds a provider to it.
     pub required: bool,
-    pub call: Calls<M>,
-}
-
-pub struct Hooks<S: Store> {
-    pub(super) invoke: fn(&mut Run<S>, u8, u16, &[Vals]) -> Vals,
-    pub(super) start: fn(&mut Run<S>, u8, u32),
-    pub(super) finish: fn(&mut Run<S>, u8),
+    pub call: Call<M>,
 }
 
 pub struct Registration {
     pub(super) name: &'static str,
     pub(super) state: fn() -> Box<dyn Any>,
     pub(super) describe: fn(u8) -> Vec<Entry>,
-    pub(super) compact: Hooks<Compact>,
-    pub(super) mutable: Hooks<Mutable>,
+    pub(super) invoke: fn(&mut Run<'_>, u8, u16, &[Vals]) -> Vals,
+    pub(super) start: fn(&mut Run<'_>, u8, u32),
+    pub(super) finish: fn(&mut Run<'_>, u8),
     pub(crate) kinds: &'static [&'static str],
     pub(crate) tags: &'static [&'static str],
 }
@@ -111,16 +93,9 @@ pub const fn register<M: Module>() -> Registration {
         name: M::NAME,
         state: new_state::<M>,
         describe: describe::<M>,
-        compact: Hooks {
-            invoke: invoke::<M, Compact>,
-            start: start::<M, Compact>,
-            finish: finish::<M, Compact>,
-        },
-        mutable: Hooks {
-            invoke: invoke::<M, Mutable>,
-            start: start::<M, Mutable>,
-            finish: finish::<M, Mutable>,
-        },
+        invoke: invoke::<M>,
+        start: start::<M>,
+        finish: finish::<M>,
         kinds: M::KINDS,
         tags: M::TAGS,
     }
@@ -147,22 +122,17 @@ pub(super) fn describe<M: Module>(slot: u8) -> Vec<Entry> {
         .collect()
 }
 
-pub(super) fn invoke<M: Module, S: Store>(
-    run: &mut Run<S>,
-    slot: u8,
-    index: u16,
-    args: &[Vals],
-) -> Vals {
-    (S::call(&M::functions()[usize::from(index)]))(&mut Cx::new(run, slot), args)
+pub(super) fn invoke<M: Module>(run: &mut Run<'_>, slot: u8, index: u16, args: &[Vals]) -> Vals {
+    (M::functions()[usize::from(index)].call)(&mut Cx::new(run, slot), args)
 }
 
-pub(super) fn start<M: Module, S: Store>(run: &mut Run<S>, slot: u8, root: u32) {
+pub(super) fn start<M: Module>(run: &mut Run<'_>, slot: u8, root: u32) {
     let mut cx = Cx::new(run, slot);
     let root = cx.at(root);
     M::start(&mut cx, root);
 }
 
-pub(super) fn finish<M: Module, S: Store>(run: &mut Run<S>, slot: u8) {
+pub(super) fn finish<M: Module>(run: &mut Run<'_>, slot: u8) {
     M::finish(&mut Cx::new(run, slot));
 }
 
@@ -347,14 +317,14 @@ impl Links {
 }
 
 /// the engine, edges, and the budget.
-pub struct Cx<'r, 't, M: Module, S: Store = Compact> {
-    pub(super) run: &'r mut Run<'t, S>,
+pub struct Cx<'r, 't, M: Module> {
+    pub(super) run: &'r mut Run<'t>,
     pub(super) slot: u8,
     pub(super) module: PhantomData<fn() -> M>,
 }
 
-impl<'r, 't, M: Module, S: Store> Cx<'r, 't, M, S> {
-    pub(super) fn new(run: &'r mut Run<'t, S>, slot: u8) -> Self {
+impl<'r, 't, M: Module> Cx<'r, 't, M> {
+    pub(super) fn new(run: &'r mut Run<'t>, slot: u8) -> Self {
         Self {
             run,
             slot,
@@ -366,15 +336,15 @@ impl<'r, 't, M: Module, S: Store> Cx<'r, 't, M, S> {
         self.run.input.fi
     }
 
-    pub fn tree(&self) -> &'t Tree<S> {
+    pub fn tree(&self) -> &'t Tree {
         self.run.input.trees.get(self.run.input.fi)
     }
 
-    pub fn at(&self, node: u32) -> Cursor<'t, S> {
+    pub fn at(&self, node: u32) -> Cursor<'t> {
         Cursor::new(self.run.input.trees, self.run.input.fi, node)
     }
 
-    pub fn jump(&self, loc: Loc) -> Cursor<'t, S> {
+    pub fn jump(&self, loc: Loc) -> Cursor<'t> {
         Cursor::new(self.run.input.trees, loc.fi, loc.node)
     }
 

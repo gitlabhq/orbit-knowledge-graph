@@ -11,8 +11,7 @@ use super::expr::Expr;
 use super::observe::observe;
 use super::program::{Cases, Def, DefImpl, Scratch};
 use super::{
-    Arg, Cursor, Distinct, FnId, Key, Kind, Loc, MAX_FIXPOINT_ROUNDS, Memo, Run, Store, Val, Vals,
-    truthy,
+    Arg, Cursor, Distinct, FnId, Key, Kind, Loc, MAX_FIXPOINT_ROUNDS, Memo, Run, Val, Vals, truthy,
 };
 use crate::constants::{RED_ZONE, STACK_SEGMENT};
 
@@ -26,7 +25,7 @@ pub(crate) enum Callee {
 }
 
 /// The definition the running language calls by a shared definition's id.
-fn redefined<S: Store>(run: &Run<'_, S>, def: u16) -> u16 {
+fn redefined(run: &Run<'_>, def: u16) -> u16 {
     run.phase
         .overrides
         .get(run.input.rules)
@@ -50,14 +49,14 @@ pub(super) struct Pending {
 /// Where a set of cases stands: the candidates for its argument, the next to
 /// try, whether a guard or a value is being evaluated, the groups that have
 /// fired and the union of their values.
-pub(super) struct Trying<'e, S: Store> {
+pub(super) struct Trying<'e> {
     pub(super) list: &'e [u16],
     pub(super) cases: &'e Cases,
     pub(super) at: usize,
     args: Args,
     /// The kinds the call binds each parameter to, as (slot, kind).
     bound: SmallVec<[(u16, u16); 2]>,
-    w: Scratch<S>,
+    w: Scratch,
     env: usize,
     pub(super) step: Step,
     fired: SmallVec<[u16; 4]>,
@@ -90,7 +89,7 @@ pub(crate) enum Task<'e> {
 }
 
 /// Work in progress across steps, in the order its `Resume` tasks were queued.
-pub(super) enum Frame<'e, S: Store> {
+pub(super) enum Frame<'e> {
     Loop {
         every: bool,
         slot: usize,
@@ -111,7 +110,7 @@ pub(super) enum Frame<'e, S: Store> {
         out: Distinct,
     },
     Finish(Pending),
-    Cases(Trying<'e, S>),
+    Cases(Trying<'e>),
 }
 
 /// The VM's stacks as an observer sees them before a task runs.
@@ -138,17 +137,17 @@ const BUDGET_EVERY: u32 = 4096;
 
 /// The stacks of one evaluation; a run keeps one set and reuses it, and a
 /// call back into the rules from module code takes a fresh set.
-pub(super) struct Vm<'e, S: Store> {
+pub(super) struct Vm<'e> {
     pub(super) tasks: Vec<Task<'e>>,
-    pub(super) frames: Vec<Frame<'e, S>>,
+    pub(super) frames: Vec<Frame<'e>>,
     pub(super) values: Vec<Vals>,
     pub(super) envs: Vec<Vec<Vals>>,
     /// Slot vectors and case scratch spaces kept for reuse.
     spare: Vec<Vec<Vals>>,
-    scratch: Vec<Scratch<S>>,
+    scratch: Vec<Scratch>,
 }
 
-impl<S: Store> Default for Vm<'_, S> {
+impl Default for Vm<'_> {
     fn default() -> Self {
         Self {
             tasks: Vec::new(),
@@ -163,10 +162,7 @@ impl<S: Store> Default for Vm<'_, S> {
 
 /// Runs `start` on the run's vm, or on a fresh one when module code
 /// calls back in while the run's is busy; the value it leaves.
-fn on_vm<'t, S: Store>(
-    run: &mut Run<'t, S>,
-    start: impl FnOnce(&mut Vm<'t, S>, &mut Run<'t, S>),
-) -> Vals {
+fn on_vm<'t>(run: &mut Run<'t>, start: impl FnOnce(&mut Vm<'t>, &mut Run<'t>)) -> Vals {
     let mut m = run.vm.take().unwrap_or_default();
     start(&mut m, run);
     let found = m.run(run);
@@ -176,7 +172,7 @@ fn on_vm<'t, S: Store>(
 }
 
 /// The value of `expr` with `caps` as its slots.
-pub(super) fn eval<'t, S: Store>(run: &mut Run<'t, S>, expr: &'t Expr, caps: &[Vals]) -> Vals {
+pub(super) fn eval<'t>(run: &mut Run<'t>, expr: &'t Expr, caps: &[Vals]) -> Vals {
     on_vm(run, |m, _| {
         let env = m.env(caps.iter().cloned());
         m.tasks.push(Task::Eval(expr, env));
@@ -184,7 +180,7 @@ pub(super) fn eval<'t, S: Store>(run: &mut Run<'t, S>, expr: &'t Expr, caps: &[V
 }
 
 /// The value of a call to module function `id`, as module code makes it.
-pub(super) fn call<S: Store>(run: &mut Run<'_, S>, id: FnId, args: &[Vals]) -> Vals {
+pub(super) fn call(run: &mut Run<'_>, id: FnId, args: &[Vals]) -> Vals {
     on_vm(run, |m, run| {
         let fns = &run.phase.defs;
         m.call(run, fns, Callee::Native(id), args.iter().cloned().collect())
@@ -192,7 +188,7 @@ pub(super) fn call<S: Store>(run: &mut Run<'_, S>, id: FnId, args: &[Vals]) -> V
 }
 
 /// Fires `cases` at `node`: each group's first case that holds.
-pub(super) fn fire<'t, S: Store>(run: &mut Run<'t, S>, cases: &'t Cases, slots: usize, node: Loc) {
+pub(super) fn fire<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, node: Loc) {
     observe!(
         run.obs,
         firing_start(&run.input.trees.get(node.fi).label, node.node)
@@ -204,8 +200,8 @@ pub(super) fn fire<'t, S: Store>(run: &mut Run<'t, S>, cases: &'t Cases, slots: 
     observe!(run.obs, firing_end());
 }
 
-impl<'e, S: Store> Vm<'e, S> {
-    fn run<'t>(&mut self, run: &mut Run<'t, S>) -> Vals
+impl<'e> Vm<'e> {
+    fn run<'t>(&mut self, run: &mut Run<'t>) -> Vals
     where
         't: 'e,
     {
@@ -225,7 +221,7 @@ impl<'e, S: Store> Vm<'e, S> {
         self.values.pop().unwrap_or_default()
     }
 
-    fn step<'t>(&mut self, run: &mut Run<'t, S>, fns: &'e [Def], task: Task<'e>) {
+    fn step<'t>(&mut self, run: &mut Run<'t>, fns: &'e [Def], task: Task<'e>) {
         match task {
             Task::Eval(expr, env) => self.eval(run, fns, expr, env),
             Task::Union(n) => {
@@ -272,7 +268,7 @@ impl<'e, S: Store> Vm<'e, S> {
 
     /// Continues the frame on top of the frame stack, in place while it has
     /// more to do.
-    fn resume<'t>(&mut self, run: &mut Run<'t, S>, fns: &'e [Def]) {
+    fn resume<'t>(&mut self, run: &mut Run<'t>, fns: &'e [Def]) {
         match self.frames.last() {
             Some(Frame::Loop { .. }) => self.resume_loop(),
             Some(Frame::Each { .. }) => self.resume_each(run, fns),
@@ -341,7 +337,7 @@ impl<'e, S: Store> Vm<'e, S> {
 
     /// Makes the next of a spread call's calls, after adding the last one's
     /// values.
-    fn resume_each<'t>(&mut self, run: &mut Run<'t, S>, fns: &'e [Def]) {
+    fn resume_each<'t>(&mut self, run: &mut Run<'t>, fns: &'e [Def]) {
         let Some(Frame::Each {
             callee,
             args,
@@ -371,7 +367,7 @@ impl<'e, S: Store> Vm<'e, S> {
 
     /// Calls `callee`, once per value of the first argument it takes one
     /// value of but was given another number of.
-    fn spread<'t>(&mut self, run: &mut Run<'t, S>, fns: &'e [Def], callee: Callee, args: Args) {
+    fn spread<'t>(&mut self, run: &mut Run<'t>, fns: &'e [Def], callee: Callee, args: Args) {
         let at = match callee {
             Callee::Def(_) => (args.first().is_some_and(|a| a.len() != 1)).then_some(0),
             Callee::Native(id) => run
@@ -399,7 +395,7 @@ impl<'e, S: Store> Vm<'e, S> {
 
     /// Queues a call, or pushes its value: a bound function's provider, an
     /// uncached function's value, or a cached call's.
-    fn call<'t>(&mut self, run: &mut Run<'t, S>, fns: &'e [Def], callee: Callee, args: Args) {
+    fn call<'t>(&mut self, run: &mut Run<'t>, fns: &'e [Def], callee: Callee, args: Args) {
         let (key, deps, callee) = match callee {
             Callee::Def(def) => {
                 let d = &fns[usize::from(def)];
@@ -488,7 +484,7 @@ impl<'e, S: Store> Vm<'e, S> {
 
     /// Queues a call's body, then the frame that takes its value; a module
     /// function's body runs at once.
-    fn body<'t>(&mut self, run: &mut Run<'t, S>, fns: &'e [Def], pending: Pending) {
+    fn body<'t>(&mut self, run: &mut Run<'t>, fns: &'e [Def], pending: Pending) {
         let def = match pending.callee {
             Callee::Native(id) => {
                 let args = pending.args.clone();
@@ -523,7 +519,7 @@ impl<'e, S: Store> Vm<'e, S> {
     }
 
     /// Queues trying `cases` on `args`, whose first set holds one value.
-    fn try_cases<'t>(&mut self, run: &mut Run<'t, S>, cases: &'e Cases, slots: usize, args: Args) {
+    fn try_cases<'t>(&mut self, run: &mut Run<'t>, cases: &'e Cases, slots: usize, args: Args) {
         let node = args[0].first().and_then(|v| v.loc());
         let kind = node.map(|h| Cursor::new(run.input.trees, h.fi, h.node).kind());
         let list = kind
@@ -564,7 +560,7 @@ impl<'e, S: Store> Vm<'e, S> {
 
     /// Takes a body's value: runs the body again while a cycle through this
     /// call is still growing, then caches the value and hands it on.
-    fn finish<'t>(&mut self, run: &mut Run<'t, S>, fns: &'e [Def], mut p: Pending) {
+    fn finish<'t>(&mut self, run: &mut Run<'t>, fns: &'e [Def], mut p: Pending) {
         let found = self.values.pop().unwrap_or_default();
         let heads = run.cycle_reads.remove(&p.key);
         if heads && run.cycle_reads.is_empty() && p.rounds < MAX_FIXPOINT_ROUNDS {
@@ -605,7 +601,7 @@ impl<'e, S: Store> Vm<'e, S> {
 
     /// Tries cases in order: in each group, the first whose pattern matches
     /// and whose guard holds gives its value.
-    fn cases<'t>(&mut self, run: &mut Run<'t, S>, mut t: Trying<'e, S>) {
+    fn cases<'t>(&mut self, run: &mut Run<'t>, mut t: Trying<'e>) {
         match t.step {
             Step::Guard => {
                 let holds = self.values.pop().unwrap_or_default();
@@ -691,7 +687,7 @@ impl<'e, S: Store> Vm<'e, S> {
         self.values.push(t.out);
     }
 
-    fn value(&mut self, mut t: Trying<'e, S>) {
+    fn value(&mut self, mut t: Trying<'e>) {
         let (_, _, value) = &t.cases.items[usize::from(t.list[t.at])];
         let env = t.env;
         t.step = Step::Value;
@@ -720,7 +716,7 @@ impl<'e, S: Store> Vm<'e, S> {
         }
     }
 
-    fn frame(&mut self, frame: Frame<'e, S>) {
+    fn frame(&mut self, frame: Frame<'e>) {
         self.frames.push(frame);
         self.tasks.push(Task::Resume);
     }
@@ -748,7 +744,7 @@ impl<'e, S: Store> Vm<'e, S> {
         self.values.drain(at..).collect()
     }
 
-    fn eval<'t>(&mut self, run: &mut Run<'t, S>, fns: &'e [Def], expr: &'e Expr, env: usize) {
+    fn eval<'t>(&mut self, run: &mut Run<'t>, fns: &'e [Def], expr: &'e Expr, env: usize) {
         if let Some(found) = self.leaf(run, expr, env) {
             self.values.push(found);
             return;
@@ -793,7 +789,7 @@ impl<'e, S: Store> Vm<'e, S> {
     }
 
     /// The value of an expression that needs no further steps.
-    fn leaf<'t>(&self, run: &Run<'t, S>, expr: &Expr, env: usize) -> Option<Vals> {
+    fn leaf<'t>(&self, run: &Run<'t>, expr: &Expr, env: usize) -> Option<Vals> {
         Some(match expr {
             Expr::Var(slot) => self.envs[env][usize::from(*slot)].clone(),
             Expr::Lit(val) => SmallVec::from_elem(*val, 1),
@@ -806,14 +802,13 @@ impl<'e, S: Store> Vm<'e, S> {
 }
 
 /// Runs module function `id` natively.
-fn invoke<S: Store>(run: &mut Run<'_, S>, id: FnId, args: &[Vals]) -> Vals {
+fn invoke(run: &mut Run<'_>, id: FnId, args: &[Vals]) -> Vals {
     let f = run.registry().function(id);
-    let hooks = S::hooks(run.registry().module(f.slot));
-    (hooks.invoke)(run, f.slot, f.index, args)
+    (run.registry().module(f.slot).invoke)(run, f.slot, f.index, args)
 }
 
 /// Ends one attempt of the case at `t.at`.
-fn attempted<S: Store>(run: &mut Run<'_, S>, t: &Trying<'_, S>, fired: bool) {
+fn attempted(run: &mut Run<'_>, t: &Trying<'_>, fired: bool) {
     if let Some(m) = &t.cases.items[usize::from(t.list[t.at])].0 {
         observe!(run.obs, rule_close(m, fired));
     }
@@ -826,8 +821,8 @@ fn is_leaf(expr: &Expr) -> bool {
     )
 }
 
-fn edge_targets<S: Store>(
-    run: &Run<'_, S>,
+fn edge_targets(
+    run: &Run<'_>,
     kind: crate::tree::EdgeKind,
     lacking: Option<u8>,
     roots: &Vals,

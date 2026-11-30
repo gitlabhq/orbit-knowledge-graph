@@ -171,13 +171,7 @@ impl ProjectTree {
     }
 }
 
-fn inline_config(
-    content: &str,
-    format: &ParseFormat,
-    parent: indextree::NodeId,
-    tree: &mut Tree,
-    lang: &Lang,
-) {
+fn inline_config(content: &str, format: &ParseFormat, parent: u32, tree: &mut Tree, lang: &Lang) {
     match format {
         ParseFormat::Raw(re) => {
             for cap in re.captures_iter(content) {
@@ -294,12 +288,7 @@ fn toml_to_json(v: toml::Value) -> serde_json::Value {
     }
 }
 
-fn emit_json_value(
-    val: &serde_json::Value,
-    parent: indextree::NodeId,
-    tree: &mut Tree,
-    lang: &Lang,
-) {
+fn emit_json_value(val: &serde_json::Value, parent: u32, tree: &mut Tree, lang: &Lang) {
     match val {
         serde_json::Value::Object(map) => {
             let obj = tree.append(
