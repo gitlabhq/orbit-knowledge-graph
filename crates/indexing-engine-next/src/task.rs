@@ -18,6 +18,7 @@ pub struct TaskMessage {
     pub worker: String,
     pub key: Key,
     pub lane: Lane,
+    pub submitted_at: SystemTime,
     #[serde(with = "embedded_json")]
     pub input: Vec<u8>,
 }
@@ -59,15 +60,27 @@ impl TaskId {
 }
 
 impl TaskMessage {
-    pub(crate) fn from_input(tenant: Tenant, input: TaskInput, lane: Lane) -> Self {
+    pub(crate) fn from_input(
+        tenant: Tenant,
+        input: TaskInput,
+        lane: Lane,
+        submitted_at: SystemTime,
+    ) -> Self {
         Self {
             task: TaskId::new(Uuid::now_v7()),
             tenant,
             worker: input.worker.to_owned(),
             key: input.key,
             lane,
+            submitted_at,
             input: input.bytes,
         }
+    }
+
+    pub(crate) fn waited_until(&self, started_at: SystemTime) -> Duration {
+        started_at
+            .duration_since(self.submitted_at)
+            .unwrap_or_default()
     }
 
     pub(crate) fn build_event(&self, at: SystemTime, step: TaskStep) -> EngineEvent {
