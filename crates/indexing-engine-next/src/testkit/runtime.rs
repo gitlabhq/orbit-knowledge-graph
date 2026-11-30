@@ -323,7 +323,7 @@ impl ReconcileBackend for KitRuntime {
 
 impl KitState {
     fn issue_fence(&mut self) -> Fence {
-        self.last_fence = Fence::new(self.last_fence.as_u64() + 1);
+        self.last_fence = Fence::new(self.last_fence.as_micros() + 1);
         self.last_fence
     }
 

@@ -47,17 +47,17 @@ impl Fence {
         Self(value)
     }
 
-    pub fn as_u64(self) -> u64 {
+    pub fn as_micros(self) -> u64 {
         self.0
     }
 
     fn next_at(self, local_now: SystemTime) -> Self {
-        let millis = local_now
+        let micros = local_now
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
-            .as_millis();
-        let millis = u64::try_from(millis).unwrap_or(u64::MAX);
-        Self(millis.max(self.0.saturating_add(1)))
+            .as_micros();
+        let micros = u64::try_from(micros).unwrap_or(u64::MAX);
+        Self(micros.max(self.0.saturating_add(1)))
     }
 }
 

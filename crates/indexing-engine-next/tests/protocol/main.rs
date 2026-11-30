@@ -126,7 +126,7 @@ fn an_expired_lease_is_free_only_after_the_skew_margin() {
         Some(HeldLease {
             holder: holder("p2"),
             expires_at: at(165),
-            fence: Fence::new(105_000),
+            fence: Fence::new(105_000_000),
         })
     );
 }
@@ -141,22 +141,22 @@ fn a_key_with_no_lease_gets_its_fence_from_the_local_clock() {
 
     let lease = claim.lease_if_free(&RULES, &empty, at(10));
 
-    assert_eq!(fence_of(lease), Some(Fence::new(10_000)));
+    assert_eq!(fence_of(lease), Some(Fence::new(10_000_000)));
 }
 
 #[test]
 fn a_fence_rises_above_the_last_one_when_the_local_clock_is_behind() {
     let claim = Claim::new(holder("p2"), task(1));
 
-    let after_release = claim.lease_if_free(&RULES, &released(Fence::new(50_000), 4), at(10));
+    let after_release = claim.lease_if_free(&RULES, &released(Fence::new(50_000_000), 4), at(10));
     let after_expiry = claim.lease_if_free(
         &RULES,
-        &held_with_fence("p1", 100, Fence::new(200_000), 4),
+        &held_with_fence("p1", 100, Fence::new(200_000_000), 4),
         at(105),
     );
 
-    assert_eq!(fence_of(after_release), Some(Fence::new(50_001)));
-    assert_eq!(fence_of(after_expiry), Some(Fence::new(200_001)));
+    assert_eq!(fence_of(after_release), Some(Fence::new(50_000_001)));
+    assert_eq!(fence_of(after_expiry), Some(Fence::new(200_000_001)));
 }
 
 #[test]
@@ -172,7 +172,7 @@ fn a_renewal_and_a_release_keep_the_fence_of_the_run() {
         panic!("the holder of the current lease renews it");
     };
 
-    assert_eq!(hold.fence(), Fence::new(10_000));
+    assert_eq!(hold.fence(), Fence::new(10_000_000));
     assert_eq!(renewed.fence, hold.fence());
     assert_eq!(
         hold.build_release(),
@@ -231,7 +231,7 @@ fn a_renewal_is_lost_once_the_same_holder_took_the_lease_again_for_another_run()
     );
     assert!(!hold.still_holds(&held_by("p1", 200, 6)));
 
-    let after_wipe = held_with_fence("p1", 200, Fence::new(90_000), 4);
+    let after_wipe = held_with_fence("p1", 200, Fence::new(90_000_000), 4);
     assert_eq!(
         hold.build_renewal(&RULES, &after_wipe, at(90)),
         Renewal::Lost
