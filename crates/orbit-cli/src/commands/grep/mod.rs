@@ -270,14 +270,15 @@ fn local(
     })?;
     let mut notes: Vec<String> = Vec::new();
     let root = crate::workspace::git_toplevel(repo.as_deref().unwrap_or(Path::new(".")))?;
+    let git = crate::workspace::git_info(&root)?;
     let scope = find::scope(&root, &paths, &mut notes);
     let find::Found {
         mut hits,
         terms,
         edited,
-    } = find::find(&root, &scope, terms, &options, db.clone(), &mut notes)?;
+    } = find::find(&root, &git, &scope, terms, &options, db.clone(), &mut notes)?;
 
-    let backend = LocalBackend::open(repo, db, options.no_index)?;
+    let backend = LocalBackend::open(git, db, options.no_index)?;
     let kinds = resolve_kinds(&backend, &filter.kinds)?;
     if let (Some(shape), Output::Lines) = (kinds.output, options.output) {
         options.output = shape;

@@ -536,7 +536,7 @@ fn run_local(
     files.dedup();
     let refreshed = match no_index {
         true => None,
-        false => refresh(&git.repo_path, db.clone(), &files).ok(),
+        false => refresh(&git, db.clone(), &files).ok(),
     };
     let edited = match refreshed {
         Some(Freshness::Fresh) => Default::default(),

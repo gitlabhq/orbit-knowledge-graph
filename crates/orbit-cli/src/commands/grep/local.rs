@@ -11,10 +11,14 @@ pub(super) struct LocalBackend {
 }
 
 impl LocalBackend {
-    pub(super) fn open(repo: Option<PathBuf>, db: Option<PathBuf>, no_index: bool) -> Result<Self> {
+    pub(super) fn open(
+        git: workspace::GitInfo,
+        db: Option<PathBuf>,
+        no_index: bool,
+    ) -> Result<Self> {
         let workspace::IndexedRepo { git, client } = match no_index {
-            true => workspace::open_indexed_without_indexing(repo, db)?,
-            false => workspace::open_indexed(repo, db)?,
+            true => workspace::open_indexed_without_indexing_for(git, db)?,
+            false => workspace::open_indexed_for(git, db)?,
         };
         Ok(Self { client, git })
     }

@@ -8,6 +8,7 @@ use super::rank::is_test;
 use super::scan::{self, Hit};
 use super::term::{self, Term};
 use super::{Options, Output};
+use crate::workspace::GitInfo;
 
 const PATH_CANDIDATES: usize = 3;
 const FALLBACK_LINES: usize = 4;
@@ -28,6 +29,7 @@ pub(super) struct Found {
 
 pub(super) fn find(
     root: &Path,
+    git: &GitInfo,
     scope: &[String],
     terms: Vec<Term>,
     options: &Options,
@@ -57,7 +59,7 @@ pub(super) fn find(
         notes.push(best.note);
         (hits, terms) = (best.hits, best.words);
     }
-    let edited = edited_files(root, db, &hits, options);
+    let edited = edited_files(root, git, db, &hits, options);
     Ok(Found {
         hits,
         terms,
@@ -71,6 +73,7 @@ fn matches(hits: &[Hit]) -> bool {
 
 fn edited_files(
     root: &Path,
+    git: &GitInfo,
     db: Option<PathBuf>,
     hits: &[Hit],
     options: &Options,
@@ -82,7 +85,7 @@ fn edited_files(
     files.dedup();
     let refreshed = match options.no_index {
         true => None,
-        false => refresh(root, db, &files).ok(),
+        false => refresh(git, db, &files).ok(),
     };
     match refreshed {
         Some(Freshness::Fresh | Freshness::Refreshed) => Default::default(),
