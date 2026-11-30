@@ -11,7 +11,7 @@ use super::graph::End;
 use super::observe::{self, observe};
 use super::pattern::{self, Cap, Pat};
 use super::program::{Pass, Phase, Scratch, Template, order};
-use super::{Cursor, Graph, Indexed, Input, Loc, Out, Run, Tree, Trees, WHOLE, Write, eval};
+use super::{Cursor, Graph, Indexed, Input, Loc, Out, Run, Tree, Trees, WHOLE, Write, vm};
 use crate::engine::Engine;
 use crate::intern::Lang;
 use crate::sentinel::{Killed, Sentinel};
@@ -441,7 +441,7 @@ fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>, engine: &Engine) 
             continue;
         }
         let fi = run.input.fi;
-        eval::fire(run, &pass.cases, pass.slots, Loc { fi, node });
+        vm::fire(run, &pass.cases, pass.slots, Loc { fi, node });
         if !run.out.writes.is_empty() {
             return std::mem::take(&mut run.out.writes);
         }

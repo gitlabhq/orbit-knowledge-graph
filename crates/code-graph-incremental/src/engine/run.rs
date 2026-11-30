@@ -316,7 +316,7 @@ impl<'t> Run<'t> {
     /// A module function's result, cached; it stays valid until a state the
     /// function can read is written.
     pub(super) fn call(&mut self, id: FnId, args: &[Vals]) -> Vals {
-        eval::call(self, id, args)
+        vm::call(self, id, args)
     }
 
     /// Starts the phase's modules on the run's tree.

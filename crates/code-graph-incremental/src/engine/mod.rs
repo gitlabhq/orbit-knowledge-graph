@@ -1,6 +1,5 @@
 mod builder;
 mod compile;
-mod eval;
 mod expr;
 mod graph;
 mod host;
@@ -11,6 +10,7 @@ pub mod profile;
 mod program;
 mod run;
 mod trace;
+mod vm;
 mod walk;
 
 use smallvec::SmallVec;
