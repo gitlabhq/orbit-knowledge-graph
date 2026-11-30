@@ -1,0 +1,61 @@
+name: "Kotlin: a nullable type is typed like its non-null type"
+
+fixtures:
+  - path: com/example/App.kt
+    content: |
+      package com.example
+
+      class Client {
+          fun get() {}
+      }
+
+      fun find(): Client? = null
+
+      fun safeCall(x: Client?) {
+          x?.get()
+      }
+
+      fun notNullCall(x: Client?) {
+          x!!.get()
+      }
+
+      fun notNullLocal(x: Client?) {
+          val c = x!!
+          c.get()
+      }
+
+      fun nullableReturn() {
+          val c = find()
+          c?.get()
+      }
+
+      fun nullableLocal() {
+          val c: Client? = find()
+          c?.get()
+      }
+
+      fun anyParam(x: Any?) {
+          x?.get()
+      }
+
+tests:
+  - name: "a nullable parameter, return type or local is typed"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["safeCall", "notNullCall", "notNullLocal", "nullableReturn", "nullableLocal"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 5 }
+      - { row: { caller: safeCall, owner: Client } }
+      - { row: { caller: notNullCall, owner: Client } }
+      - { row: { caller: notNullLocal, owner: Client } }
+      - { row: { caller: nullableReturn, owner: Client } }
+      - { row: { caller: nullableLocal, owner: Client } }
+
+  - name: "Control: a nullable type with no such method is not linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "anyParam" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }

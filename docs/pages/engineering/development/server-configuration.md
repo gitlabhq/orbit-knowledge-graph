@@ -52,7 +52,7 @@ skips the rules a single mode applies at startup, such as the billing collector 
 | `nats.tls_ca_cert_path` | CA certificate (PEM). Any TLS path turns on TLS. |
 | `nats.tls_cert_path`, `nats.tls_key_path` | Client certificate and key for mTLS. Set both. |
 | `nats.connection_timeout_secs`, `nats.request_timeout_secs` | Connection and request timeouts |
-| `nats.consumer_name` | Durable consumer name. Unset gives an ephemeral consumer. |
+| `nats.consumer_name` | Durable consumer name, `gkg-indexer` by default. `null` gives an ephemeral consumer. |
 | `nats.ack_wait_secs` | Time before NATS sends an unacknowledged message again |
 | `nats.max_deliver` | Maximum deliveries of one message. Unset means no limit. |
 | `nats.batch_size` | Messages fetched per batch |
@@ -61,8 +61,18 @@ skips the rules a single mode applies at startup, such as the billing collector 
 | `nats.auto_create_streams` | Create the streams at startup |
 | `nats.stream_replicas` | Replicas per stream. |
 | `nats.stream_max_age_secs`, `nats.stream_max_bytes`, `nats.stream_max_messages` | Stream limits |
-| `nats.consumer_inactive_threshold_secs` | Idle time before NATS deletes a versioned durable consumer |
+| `nats.consumer_inactive_threshold_secs` | Idle time before NATS deletes an indexer consumer, durable or ephemeral |
 | `nats.release_gc_idle_threshold_secs` | Idle time before a dispatcher deletes the streams of another release |
+
+Earlier releases left `nats.consumer_name` unset, so an indexer outside the Helm chart created
+ephemeral consumers. An upgrade is not affected, because each release uses its own stream. The old
+consumer blocks the indexer only on the same release, for example after you set
+`nats.consumer_name` on an indexer that ran without it. Images built without the `GKG_VERSION`
+build argument all use the release `dev`, so they are affected too. The indexer then fails with
+`filtered consumer not unique on workqueue stream` until NATS deletes the old consumer, after
+`nats.consumer_inactive_threshold_secs`. To skip the wait, find the old consumer with
+`nats consumer ls GKG_INDEXER_V<release>` and delete it with
+`nats consumer rm GKG_INDEXER_V<release> <consumer>`.
 
 The indexing stream is `GKG_INDEXER_V<release>`. To inspect it, see [NATS](../runbooks/nats.md).
 
