@@ -269,8 +269,9 @@ To verify the setup:
    In `dry-run` mode the log shows the JSON payload for each closed weekly window, followed by `dry run complete`.
    A window closes on Monday at 00:00 UTC, so the first payload appears after the first Monday that follows your first event.
    Until then, the log shows `nothing to send`.
-   If Service Ping or **Include optional data in Service Ping** is off in GitLab, the log shows `nothing to send, the Service Ping settings allow no metrics`, because every GitLab Orbit metric is optional.
+   If **Include optional data in Service Ping** is off in GitLab, the log shows `nothing to send, the Service Ping settings allow no metrics`, because every GitLab Orbit metric is optional.
    On GitLab 19.6, the log shows the same line while **Enable Registration Features** is off.
+   If Service Ping itself is off, `dry-run` still prints the payloads and `run` logs `not posting, Service Ping is disabled; the window stays pending`.
    To change it, see [Usage statistics](https://docs.gitlab.com/administration/settings/usage_statistics/).
 
 ## Upgrade
