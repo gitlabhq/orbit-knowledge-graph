@@ -9,10 +9,10 @@ use async_nats::jetstream::{self, ErrorCode};
 use super::NatsSettings;
 use crate::lane::LaneId;
 
-const TASK_STREAM: &str = "engine_tasks";
+const TASK_STREAM: &str = "ORBIT_ENGINE_TASKS";
 const TASK_SUBJECTS: &str = "orbit.engine.task.>";
-const STATE_BUCKET: &str = "engine_state";
-const STATE_STREAM: &str = "KV_engine_state";
+const STATE_BUCKET: &str = "orbit_engine_state";
+const STATE_STREAM: &str = "KV_orbit_engine_state";
 
 pub(super) struct OpenResources {
     pub(super) stream: Stream,
@@ -64,7 +64,7 @@ pub(super) fn lane_subject(lane: &LaneId) -> String {
 }
 
 pub(super) fn consumer_name(lane: &LaneId) -> String {
-    format!("{}_{}", lane.worker(), lane.lane()).replace('.', "_")
+    format!("engine-{}-{}", lane.worker().replace('.', "-"), lane.lane())
 }
 
 pub(super) async fn wait_until_streams_change(

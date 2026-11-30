@@ -59,7 +59,7 @@ fn a_name_must_be_lowercase_parts_joined_by_dots() {
         "parse..big",
         ".parse",
         "parse*",
-        "parse_big",
+        "parse-big",
     ] {
         let built = Engine::builder()
             .module(|engine| {

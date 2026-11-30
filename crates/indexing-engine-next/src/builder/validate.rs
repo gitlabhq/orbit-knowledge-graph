@@ -7,7 +7,7 @@ use crate::trigger::Trigger;
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum BuildError {
     #[error(
-        "the {kind} name {name:?} must be parts of lowercase letters, digits or - joined by dots"
+        "the {kind} name {name:?} must be parts of lowercase letters, digits or _ joined by dots"
     )]
     InvalidName { kind: &'static str, name: String },
     #[error("two of the registered {kind}s have the name {name}")]
