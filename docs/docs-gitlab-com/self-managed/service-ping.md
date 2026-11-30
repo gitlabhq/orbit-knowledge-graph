@@ -271,7 +271,9 @@ To verify the setup:
    Until then, the log shows `nothing to send`.
    If **Include optional data in Service Ping** is off in GitLab, the log shows `nothing to send, the Service Ping settings allow no metrics`, because every GitLab Orbit metric is optional.
    On GitLab 19.6, the log shows the same line while **Enable Registration Features** is off.
-   If Service Ping itself is off, `dry-run` still prints the payloads and `run` logs `not posting, Service Ping is disabled; the window stays pending`.
+   If Service Ping itself is off, `dry-run` still prints the payloads, except on GitLab 19.6.
+   `run` sends nothing and keeps each new window as `held`.
+   The exporter never sends a held window, even after you turn Service Ping back on.
    To change it, see [Usage statistics](https://docs.gitlab.com/administration/settings/usage_statistics/).
 
 ## Upgrade
