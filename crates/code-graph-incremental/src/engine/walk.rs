@@ -795,8 +795,7 @@ fn tree_budget(phase: &Phase, engine: &Engine, label: &str) -> Sentinel {
         .budget
         .tree
         .as_deref()
-        .and_then(|name| engine.limits.ms(name))
-        .unwrap_or(u64::MAX);
+        .map_or(u64::MAX, |name| engine.limits.ms(name));
     Sentinel::new(phase.label, label, ms).on_thread_cpu()
 }
 
@@ -806,7 +805,6 @@ pub fn scope_budget(phase: &Phase, engine: &Engine, run: &Sentinel) -> Sentinel 
         .budget
         .scope
         .as_deref()
-        .and_then(|name| engine.limits.ms(name))
-        .unwrap_or(u64::MAX);
+        .map_or(u64::MAX, |name| engine.limits.ms(name));
     run.child(phase.label, "", ms)
 }

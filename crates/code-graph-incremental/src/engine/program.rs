@@ -19,8 +19,6 @@ pub struct BudgetSpec {
     pub label: Option<String>,
     pub tree: Option<String>,
     pub scope: Option<String>,
-    /// The reason a file this phase stops is reported with.
-    pub skip: Option<String>,
 }
 
 /// A pattern anchored at some node kinds, for one language or all.
@@ -331,14 +329,6 @@ impl Pipeline {
             .position(|p| !p.per_file())
             .unwrap_or(self.phases.len());
         self.phases.split_at(at)
-    }
-
-    /// The skip reason a file gets when the phase with this budget label stops it.
-    pub fn skip_reason(&self, label: &str) -> Option<&str> {
-        self.phases
-            .iter()
-            .find(|p| p.label == label)
-            .and_then(|p| p.budget.skip.as_deref())
     }
 }
 

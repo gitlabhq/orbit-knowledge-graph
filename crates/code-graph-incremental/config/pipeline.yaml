@@ -50,12 +50,12 @@ modules:
     tags: { scoped: scoped, hoisted: hoisted, lifted: lifted, implicit_self: implicit_self, type_only: type_only, weak: weak, outer: outer }
 
 phases:
-  - { name: canonicalize, walks: [files], order: children_first, budget: { label: rewrite, tree: file_rewrite_ms, skip: skip_timeout_walk } }
-  - { name: normalize, walks: [files], order: children_first, budget: { label: rewrite, tree: file_rewrite_ms, skip: skip_timeout_walk } }
+  - { name: canonicalize, walks: [files], order: children_first, budget: { label: rewrite, tree: file_rewrite_ms } }
+  - { name: normalize, walks: [files], order: children_first, budget: { label: rewrite, tree: file_rewrite_ms } }
   - name: link
     walks: [files]
     define: { read: mod.ssa.flow }
-    budget: { tree: file_link_ms, skip: skip_timeout_ssa }
+    budget: { tree: file_link_ms }
   - { name: project, walks: [project], order: children_first }
   - name: resolve
     walks: [files]

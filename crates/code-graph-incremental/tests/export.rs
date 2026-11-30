@@ -383,10 +383,7 @@ fn cross_file_timeout_still_exports_every_family() {
     let report = driver::repository(
         common::walk(repo.path()),
         driver::Options {
-            limits: Limits {
-                cross_file_resolve_ms: 0,
-                ..Limits::UNLIMITED
-            },
+            limits: Limits::UNLIMITED.with("cross_file_resolve_ms", 0),
             ..options()
         },
         &envelope(),

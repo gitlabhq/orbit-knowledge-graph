@@ -38,12 +38,12 @@ fn per_file_budgets_count_thread_cpu_time_not_time_asleep() {
     let repo = tempfile::tempdir().unwrap();
     write_all(repo.path(), &[("main.py", MAIN), ("utils.py", UTILS)]);
     let engine = Engine::family(SupportLang::Python)
-        .limits(Limits {
-            file_parse_ms: BUDGET_MS,
-            file_rewrite_ms: BUDGET_MS,
-            file_link_ms: BUDGET_MS,
-            ..Limits::UNLIMITED
-        })
+        .limits(
+            Limits::UNLIMITED
+                .with("file_parse_ms", BUDGET_MS)
+                .with("file_rewrite_ms", BUDGET_MS)
+                .with("file_link_ms", BUDGET_MS),
+        )
         .build()
         .unwrap();
 
@@ -143,18 +143,15 @@ fn degenerate(lang: SupportLang, scale: usize) -> Vec<(&'static str, String)> {
     }
 }
 
-/// A phase's per-file budget in `Limits`.
-type Budget = fn(&mut Limits) -> &mut u64;
-
 /// Each degenerate file, at three times its fixture size, runs past a tiny
 /// rewrite budget, and some at fixture size past a tiny link budget; every
 /// kill lands within `MARGIN` of thread CPU time. A loop that stops checking
 /// the budget overshoots the margin on the larger inputs.
 #[test]
 fn degenerate_files_are_killed_soon_after_their_budget() {
-    let phases: [(&str, usize, Budget); 2] = [
-        ("rewrite", 3, |l| &mut l.file_rewrite_ms),
-        ("link", 1, |l| &mut l.file_link_ms),
+    let phases: [(&str, usize, &str); 2] = [
+        ("rewrite", 3, "file_rewrite_ms"),
+        ("link", 1, "file_link_ms"),
     ];
     for lang in [
         SupportLang::Python,
@@ -168,8 +165,7 @@ fn degenerate_files_are_killed_soon_after_their_budget() {
                 std::fs::write(repo.path().join(path), content).unwrap();
             }
             let vfs = common::walk(repo.path());
-            let mut limits = Limits::UNLIMITED;
-            *budget(&mut limits) = TINY_MS;
+            let limits = Limits::UNLIMITED.with(budget, TINY_MS);
             let engine = Engine::family(lang).limits(limits).build().unwrap();
 
             let (_, report) = driver::index(&engine, &vfs, &Sentinel::disabled()).unwrap();
@@ -245,10 +241,7 @@ fn a_native_set_product_is_killed_soon_after_its_budget() {
                 Some(PRODUCT_RULES),
             )
             .modules(CORE)
-            .limits(Limits {
-                file_link_ms: TINY_MS,
-                ..Limits::UNLIMITED
-            })
+            .limits(Limits::UNLIMITED.with("file_link_ms", TINY_MS))
             .build()
             .unwrap();
         let repo = tempfile::tempdir().unwrap();

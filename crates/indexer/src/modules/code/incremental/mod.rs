@@ -23,20 +23,31 @@ mod tests;
 pub type Repository = Arc<Vfs<()>>;
 
 pub(super) fn limits(config: &CodeIndexingPipelineConfig) -> code_graph_incremental::Limits {
-    let budget = |ms: u64| if ms == 0 { u64::MAX } else { ms };
     code_graph_incremental::Limits {
+        budgets: budgets(&[
+            ("file_parse_ms", config.per_file_parse_timeout_ms),
+            ("file_rewrite_ms", config.per_file_walk_timeout_ms),
+            ("file_link_ms", config.per_file_ssa_timeout_ms),
+            ("file_resolve_ms", config.per_file_timeout_ms),
+            (
+                "cross_file_resolve_ms",
+                config.cross_file_resolve_timeout_ms,
+            ),
+        ]),
         max_files: config.max_files,
-        file_parse_ms: budget(config.per_file_parse_timeout_ms),
-        file_rewrite_ms: budget(config.per_file_walk_timeout_ms),
-        file_link_ms: budget(config.per_file_ssa_timeout_ms),
-        file_resolve_ms: budget(config.per_file_timeout_ms),
-        cross_file_resolve_ms: budget(config.cross_file_resolve_timeout_ms),
         max_tree_depth: config.max_tree_depth,
         max_cross_file_names: config.max_cross_file_names,
         max_manifest_bytes: config.max_manifest_bytes,
         max_file_edges: config.max_file_edges,
-        ..code_graph_incremental::Limits::UNLIMITED
     }
+}
+
+/// The configured budgets by name, leaving out the zeros that mean unbounded.
+fn budgets(ms: &[(&str, u64)]) -> std::collections::BTreeMap<String, u64> {
+    ms.iter()
+        .filter(|(_, ms)| *ms != 0)
+        .map(|&(name, ms)| (name.to_string(), ms))
+        .collect()
 }
 
 pub(super) async fn load(

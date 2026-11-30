@@ -8,15 +8,12 @@ use std::time::{Duration, Instant};
 
 use cpu_time::ThreadTime;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limits {
+    /// Budgets in milliseconds by the names pipeline.yaml gives them; a
+    /// name without an entry is unbounded.
+    pub budgets: std::collections::BTreeMap<String, u64>,
     pub max_files: usize,
-    pub cross_file_resolve_ms: u64,
-    pub file_parse_ms: u64,
-    pub file_rewrite_ms: u64,
-    pub file_link_ms: u64,
-    pub file_resolve_ms: u64,
-    pub total_ms: u64,
     pub max_tree_depth: usize,
     pub max_cross_file_names: usize,
     pub max_manifest_bytes: u64,
@@ -24,34 +21,24 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// A budget in milliseconds by its field name, as `pipeline.yaml` names it.
-    pub fn ms(&self, name: &str) -> Option<u64> {
-        Some(match name {
-            "cross_file_resolve_ms" => self.cross_file_resolve_ms,
-            "file_parse_ms" => self.file_parse_ms,
-            "file_rewrite_ms" => self.file_rewrite_ms,
-            "file_link_ms" => self.file_link_ms,
-            "file_resolve_ms" => self.file_resolve_ms,
-            "total_ms" => self.total_ms,
-            _ => return None,
-        })
-    }
-}
-
-impl Limits {
     pub const UNLIMITED: Self = Self {
+        budgets: std::collections::BTreeMap::new(),
         max_files: 0,
-        cross_file_resolve_ms: u64::MAX,
-        file_parse_ms: u64::MAX,
-        file_rewrite_ms: u64::MAX,
-        file_link_ms: u64::MAX,
-        file_resolve_ms: u64::MAX,
-        total_ms: u64::MAX,
         max_tree_depth: 0,
         max_cross_file_names: 0,
         max_manifest_bytes: 0,
         max_file_edges: 0,
     };
+
+    /// The budget `name` names, in milliseconds.
+    pub fn ms(&self, name: &str) -> u64 {
+        self.budgets.get(name).copied().unwrap_or(u64::MAX)
+    }
+
+    pub fn with(mut self, name: &str, ms: u64) -> Self {
+        self.budgets.insert(name.to_string(), ms);
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

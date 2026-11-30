@@ -150,7 +150,7 @@ pub fn parse(
         .unwrap_or(&engine.frontends[0])
         .frontend;
     let budget = run
-        .child(PARSE, path, engine.limits.file_parse_ms)
+        .child(PARSE, path, engine.limits.ms("file_parse_ms"))
         .on_thread_cpu();
     budget.check()?;
     frontend.parse(source, path, &engine.lang, &engine.limits, &budget)

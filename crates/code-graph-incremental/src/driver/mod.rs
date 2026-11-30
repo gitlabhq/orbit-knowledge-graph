@@ -311,14 +311,7 @@ fn unparsed(
         let reason = match file.decision() {
             orbit_utils::vfs::Decision::List(reason) => format!("skip_{reason}"),
             _ => match skipped.get(path) {
-                Some(&"parse") => "skip_timeout_parse".into(),
-                Some(&"stack") => "skip_stack_limit".into(),
-                Some(&"edges") => "skip_too_many_edges".into(),
-                Some(label) => engine
-                    .pipeline
-                    .skip_reason(label)
-                    .unwrap_or("skip_timeout_sentinel")
-                    .into(),
+                Some(&label) => skip_word(label).into(),
                 None if report.unread_files.iter().any(|p| p == path) => "fault_file_read".into(),
                 None => String::new(),
             },
@@ -368,4 +361,16 @@ pub(crate) fn stub(lang: &crate::intern::Lang, path: &str, size: u64, reason: &s
         tree.set_tag(0, lang.syms.intern("reason"), lang.syms.intern(reason));
     }
     tree
+}
+
+/// The `File` row's reason for a file a budget or cap stopped, by the stop's label.
+fn skip_word(label: &str) -> &'static str {
+    match label {
+        "parse" => "skip_timeout_parse",
+        "stack" => "skip_stack_limit",
+        "edges" => "skip_too_many_edges",
+        "rewrite" => "skip_timeout_walk",
+        "link" => "skip_timeout_ssa",
+        _ => "skip_timeout_sentinel",
+    }
 }

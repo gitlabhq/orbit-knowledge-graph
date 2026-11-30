@@ -70,11 +70,10 @@ fn suite_limits(suite: &TestSuite) -> Limits {
     let total_ms = std::env::var("CGI_GATE_MS")
         .ok()
         .and_then(|ms| ms.parse().ok())
-        .unwrap_or(limits.total_ms);
+        .unwrap_or(limits.ms("total_ms"));
     Limits {
         max_tree_depth: suite.max_tree_depth.unwrap_or(limits.max_tree_depth),
-        total_ms,
-        ..limits
+        ..limits.with("total_ms", total_ms)
     }
 }
 
@@ -86,20 +85,29 @@ fn default_limits() -> Limits {
         .handlers
         .code_indexing_task
         .pipeline;
-    let budget = |ms: u64| if ms == 0 { u64::MAX } else { ms };
-    Limits {
+    let mut limits = Limits {
         max_files: pipeline.max_files,
-        file_parse_ms: budget(pipeline.per_file_parse_timeout_ms),
-        file_rewrite_ms: budget(pipeline.per_file_walk_timeout_ms),
-        file_link_ms: budget(pipeline.per_file_ssa_timeout_ms),
-        file_resolve_ms: budget(pipeline.per_file_timeout_ms),
-        cross_file_resolve_ms: budget(pipeline.cross_file_resolve_timeout_ms),
         max_tree_depth: pipeline.max_tree_depth,
         max_cross_file_names: pipeline.max_cross_file_names,
         max_manifest_bytes: pipeline.max_manifest_bytes,
         max_file_edges: pipeline.max_file_edges,
         ..Limits::UNLIMITED
+    };
+    for (name, ms) in [
+        ("file_parse_ms", pipeline.per_file_parse_timeout_ms),
+        ("file_rewrite_ms", pipeline.per_file_walk_timeout_ms),
+        ("file_link_ms", pipeline.per_file_ssa_timeout_ms),
+        ("file_resolve_ms", pipeline.per_file_timeout_ms),
+        (
+            "cross_file_resolve_ms",
+            pipeline.cross_file_resolve_timeout_ms,
+        ),
+    ] {
+        if ms != 0 {
+            limits.budgets.insert(name.to_string(), ms);
+        }
     }
+    limits
 }
 
 pub fn run_incremental_suite(yaml: &str) {
@@ -140,7 +148,7 @@ fn index_and_check(yaml: &str) {
         )
         .expect("load fixtures"),
     );
-    let run = || Sentinel::new("run", "", engine.limits.total_ms);
+    let run = || Sentinel::new("run", "", engine.limits.ms("total_ms"));
     let graph =
         driver::index(&engine, &repository, &run()).expect("suite exceeded the total budget");
     let (mut state, mut failures) = check(
@@ -178,7 +186,7 @@ fn index_and_check(yaml: &str) {
             )
             .expect("load changed fixtures"),
         );
-        let run = Sentinel::new("run", "", engine.limits.total_ms);
+        let run = Sentinel::new("run", "", engine.limits.ms("total_ms"));
         let graph = driver::reindex(&engine, &changes, state, &step.remove, &run)
             .expect("suite exceeded the total budget");
         let (next, step_failures) = check(&engine, graph, &ontology, &step.tests, &[], &[]);

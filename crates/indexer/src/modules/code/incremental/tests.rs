@@ -252,10 +252,7 @@ async fn a_deep_relative_import_stays_inside_the_rewrite_budget() {
         ".".repeat(60_000)
     );
     let files: &[(&str, &[u8])] = &[("root/main.py", deep.as_bytes())];
-    let limits = code_graph_incremental::Limits {
-        file_rewrite_ms: 2_000,
-        ..code_graph_incremental::Limits::UNLIMITED
-    };
+    let limits = code_graph_incremental::Limits::UNLIMITED.with("file_rewrite_ms", 2_000);
     let timings = timings_for(files, limits).await;
     assert_eq!(timings.skipped_paths, Vec::<String>::new());
     assert_eq!(timings.languages, [("python".to_owned(), 1)]);
@@ -288,11 +285,8 @@ async fn the_cross_file_budget_stops_package_reexports() {
         "namespace Big;",
         "public class NAME {}\n",
     );
-    let limits = code_graph_incremental::Limits {
-        cross_file_resolve_ms: 1,
-        ..code_graph_incremental::Limits::UNLIMITED
-    };
-    let timings = timings_for(&as_files(&files), limits).await;
+    let limits = code_graph_incremental::Limits::UNLIMITED.with("cross_file_resolve_ms", 1);
+    let timings = timings_for(&as_files(&files), limits.clone()).await;
     assert_eq!(timings.skipped_paths, [""]);
     assert_eq!(timings.skipped_reasons, ["timeout_cross_file"]);
     assert_eq!(timings.skipped_families, [Some("csharp".to_owned())]);
@@ -311,7 +305,7 @@ async fn cross_file_resolution_stops_at_the_name_limit() {
         max_cross_file_names: 10_000,
         ..code_graph_incremental::Limits::UNLIMITED
     };
-    let timings = timings_for(&as_files(&files), limits).await;
+    let timings = timings_for(&as_files(&files), limits.clone()).await;
     assert_eq!(timings.skipped_paths, [""]);
     assert_eq!(timings.skipped_reasons, ["too_many_names"]);
     assert_eq!(timings.skipped_families, [Some("csharp".to_owned())]);
@@ -320,16 +314,13 @@ async fn cross_file_resolution_stops_at_the_name_limit() {
 
 #[tokio::test]
 async fn a_package_shared_by_many_files_resolves_inside_the_cross_file_budget() {
-    let limits = code_graph_incremental::Limits {
-        cross_file_resolve_ms: 60_000,
-        ..code_graph_incremental::Limits::UNLIMITED
-    };
+    let limits = code_graph_incremental::Limits::UNLIMITED.with("cross_file_resolve_ms", 60_000);
     for (path, header, class) in [
         ("Big/F{}.cs", "namespace Big;", "public class NAME {}\n"),
         ("big/F{}.scala", "package big", "class NAME\n"),
     ] {
         let files = one_package(300, path, header, class);
-        let timings = timings_for(&as_files(&files), limits).await;
+        let timings = timings_for(&as_files(&files), limits.clone()).await;
         assert_eq!(timings.skipped_paths, Vec::<String>::new(), "{path}");
         assert_eq!(timings.languages.len(), 1, "{path}");
         assert_eq!(timings.languages[0].1, 300, "{path}");
@@ -344,10 +335,7 @@ async fn a_read_inside_deeply_nested_loops_links_inside_the_budget() {
         "}\n".repeat(2_000)
     );
     let files: &[(&str, &[u8])] = &[("root/loops.js", nested.as_bytes())];
-    let limits = code_graph_incremental::Limits {
-        file_link_ms: 5_000,
-        ..code_graph_incremental::Limits::UNLIMITED
-    };
+    let limits = code_graph_incremental::Limits::UNLIMITED.with("file_link_ms", 5_000);
     let timings = timings_for(files, limits).await;
     assert_eq!(timings.skipped_paths, Vec::<String>::new());
 }
@@ -381,7 +369,10 @@ async fn a_file_with_more_edges_than_the_limit_is_skipped() {
         max_file_edges: 1_000,
         ..code_graph_incremental::Limits::UNLIMITED
     };
-    assert_eq!(timings_for(files, limits).await.skipped_paths, ["wide.js"]);
+    assert_eq!(
+        timings_for(files, limits.clone()).await.skipped_paths,
+        ["wide.js"]
+    );
     let unlimited = timings_for(files, code_graph_incremental::Limits::UNLIMITED).await;
     assert!(unlimited.skipped_paths.is_empty());
     let timings = timings_for(files, limits).await;
@@ -394,10 +385,7 @@ async fn language_timings_exclude_files_killed_by_the_parse_budget() {
         ("root/a.js", b"function a() {}\n"),
         ("root/b.js", b"function b() {}\n"),
     ];
-    let limits = code_graph_incremental::Limits {
-        file_parse_ms: 0,
-        ..code_graph_incremental::Limits::UNLIMITED
-    };
+    let limits = code_graph_incremental::Limits::UNLIMITED.with("file_parse_ms", 0);
     let timings = timings_for(files, limits).await;
     assert_eq!(timings.errors, 0);
     assert_eq!(timings.skipped_paths, ["a.js", "b.js"]);
@@ -411,10 +399,7 @@ async fn language_timings_keep_files_killed_by_the_resolve_budget() {
         ("root/a.js", b"function a() {}\n"),
         ("root/b.js", b"function b() {}\n"),
     ];
-    let limits = code_graph_incremental::Limits {
-        file_resolve_ms: 0,
-        ..code_graph_incremental::Limits::UNLIMITED
-    };
+    let limits = code_graph_incremental::Limits::UNLIMITED.with("file_resolve_ms", 0);
     let timings = timings_for(files, limits).await;
     assert_eq!(timings.errors, 0);
     assert_eq!(timings.skipped_paths, ["a.js", "b.js"]);
@@ -738,11 +723,11 @@ fn engine_limits_come_from_the_server_config_and_zero_means_no_limit() {
     let mapped = limits(&configured);
     assert_eq!(
         [
-            mapped.file_parse_ms,
-            mapped.file_rewrite_ms,
-            mapped.file_link_ms,
-            mapped.file_resolve_ms,
-            mapped.cross_file_resolve_ms,
+            mapped.ms("file_parse_ms"),
+            mapped.ms("file_rewrite_ms"),
+            mapped.ms("file_link_ms"),
+            mapped.ms("file_resolve_ms"),
+            mapped.ms("cross_file_resolve_ms"),
         ],
         [
             configured.per_file_parse_timeout_ms,

@@ -55,7 +55,10 @@ impl Project<'_> {
                 }
                 let read_at = std::time::SystemTime::now();
                 let mut engine = Engine::family(family).build()?;
-                engine.limits.total_ms = self.budget_ms;
+                engine
+                    .limits
+                    .budgets
+                    .insert("total_ms".into(), self.budget_ms);
                 let (state, report) = self.indexing(&engine, paths)?.index(&engine)?;
                 let snapshot = self.snapshot_path(family);
                 staged.push(stage(family, &engine, &state, &snapshot, None, read_at)?);
@@ -206,7 +209,7 @@ impl Project<'_> {
         let cancel = self.cancel.clone();
         Ok(Indexing {
             repository: input::paths(&self.git.repo_path, paths)?,
-            run: Sentinel::new("run", "", engine.limits.total_ms)
+            run: Sentinel::new("run", "", engine.limits.ms("total_ms"))
                 .with_cancellation(Arc::new(move || cancel.load(Ordering::Relaxed))),
             bars: self.progress.map(|bars| bars.family(files)),
         })
@@ -518,7 +521,7 @@ impl Reader<'_> {
                 (engine, state)
             }
         };
-        engine.limits.total_ms = budget_ms;
+        engine.limits.budgets.insert("total_ms".into(), budget_ms);
         let before = state.trees.len();
         let known: FxHashSet<&str> = state.trees.iter().map(|tree| tree.label.as_str()).collect();
         let added = paths.iter().any(|path| !known.contains(path.as_str()));

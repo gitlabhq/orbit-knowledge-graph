@@ -133,10 +133,7 @@ fn every_file_gets_a_tree_and_unparsed_ones_carry_their_reason() {
 fn a_killed_file_keeps_a_row_tagged_with_the_timeout() {
     let repo = tempfile::tempdir().unwrap();
     write_all(repo.path(), &[("main.py", MAIN.as_bytes())]);
-    let engine = python_env(Limits {
-        file_rewrite_ms: 0,
-        ..Limits::UNLIMITED
-    });
+    let engine = python_env(Limits::UNLIMITED.with("file_rewrite_ms", 0));
 
     let state = link_repo(&engine, repo.path());
 
@@ -172,10 +169,7 @@ fn link_one(
         .stack_size(driver::WORKER_STACK_BYTES)
         .spawn(move || {
             let engine = Engine::family(language)
-                .limits(Limits {
-                    file_link_ms,
-                    ..Limits::UNLIMITED
-                })
+                .limits(Limits::UNLIMITED.with("file_link_ms", file_link_ms))
                 .build()
                 .unwrap();
             let repo = tempfile::tempdir().unwrap();

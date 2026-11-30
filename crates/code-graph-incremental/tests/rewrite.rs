@@ -127,10 +127,7 @@ fn imports_and_calls_become_canonical_nodes() {
 fn a_file_over_the_rewrite_budget_is_skipped_and_reported() {
     let repo = tempfile::tempdir().unwrap();
     std::fs::write(repo.path().join("main.py"), MAIN).unwrap();
-    let engine = python_env(Limits {
-        file_rewrite_ms: 0,
-        ..Limits::UNLIMITED
-    });
+    let engine = python_env(Limits::UNLIMITED.with("file_rewrite_ms", 0));
 
     let (items, skipped) = rewrite_repo(&engine, repo.path());
 

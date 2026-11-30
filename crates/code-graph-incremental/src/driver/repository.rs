@@ -36,9 +36,10 @@ pub fn repository<E: std::fmt::Display>(
     let failed = Arc::new(AtomicBool::new(false));
     let cancelled = options.cancelled.clone();
     let failure = failed.clone();
-    let run = Sentinel::new("run", "", limits.total_ms).with_cancellation(Arc::new(move || {
-        failure.load(Ordering::Relaxed) || cancelled()
-    }));
+    let run =
+        Sentinel::new("run", "", limits.ms("total_ms")).with_cancellation(Arc::new(move || {
+            failure.load(Ordering::Relaxed) || cancelled()
+        }));
     run.check()?;
     let emit = |batches| -> Result<(), Error> {
         run.check()?;
@@ -111,7 +112,8 @@ pub fn repository<E: std::fmt::Display>(
             let idle = options.concurrent_families.max(1) - running;
             for ((family, (language, file_count)), sender) in pending.by_ref().take(idle) {
                 running += 1;
-                let (run, repository, owns, emit) = (&run, &repository, &owns, &emit);
+                let (run, repository, owns, emit, limits) =
+                    (&run, &repository, &owns, &emit, &limits);
                 let phase_started = options.phase_started.clone();
                 let family_threads = if file_count <= options.small_family_files {
                     (worker_threads / 4).max(2).min(worker_threads)
@@ -122,7 +124,8 @@ pub fn repository<E: std::fmt::Display>(
                     let outcome = run.check().map_err(Error::from).and_then(|()| {
                         on_worker_pool(family, family_threads, || {
                             let (report, batches) = {
-                                let engine = Engine::family(language).limits(limits).build()?;
+                                let engine =
+                                    Engine::family(language).limits(limits.clone()).build()?;
                                 phase_started(family, "index", file_count);
                                 let (graph, mut report) = super::index(&engine, repository, run)?;
                                 report.unread_files.retain(|path| owns(family, path));
