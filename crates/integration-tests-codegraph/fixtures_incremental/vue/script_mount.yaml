@@ -23,6 +23,10 @@ fixtures:
       import ChildBadge from './child_badge.vue';
       export function helper() { return new ChildBadge(); }
 
+  - path: app/other.ts
+    content: |
+      export const other = 1;
+
 tests:
   - name: "script definitions take the SFC's file path"
     query: |
@@ -60,3 +64,68 @@ tests:
     assert:
       - { row_count: 1 }
       - { row: { file: "app/child_badge.vue", callee: "ChildBadge" } }
+
+steps:
+  - name: edit the script body and an unrelated file
+    snapshot: true
+    modify:
+      - path: app/child_badge.vue
+        content: |
+          <script>
+          import { helper } from './util';
+          export class Helper {
+            open() {
+              const value = helper();
+              return value;
+            }
+          }
+
+          export default {
+            name: 'ChildBadge',
+            mounted() { this.open(); },
+          };
+          </script>
+      - path: app/other.ts
+        content: |
+          export const other = 2;
+    tests:
+      - name: "script definitions keep fqns and file path after reindex"
+        query: |
+          MATCH (f:File)-[:DEFINES]->(d:Definition)
+          WHERE f.path = 'app/child_badge.vue'
+          RETURN d.fqn AS fqn
+        assert:
+          - { row: { fqn: "Helper::open" } }
+          - { row: { fqn: "ChildBadge::mounted" } }
+      - name: "the relative import still resolves"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+          WHERE caller.file_path = 'app/child_badge.vue' AND callee.file_path = 'app/util.ts'
+          RETURN caller.fqn AS caller, callee.fqn AS callee
+        assert:
+          - { row_count: 1 }
+          - { row: { caller: "Helper::open", callee: "helper" } }
+
+  - name: edit only the unrelated file, so the SFC loads from the snapshot
+    snapshot: true
+    modify:
+      - path: app/other.ts
+        content: |
+          export const other = 3;
+    tests:
+      - name: "snapshot-loaded SFC still defines its script definitions"
+        query: |
+          MATCH (f:File)-[:DEFINES]->(d:Definition)
+          WHERE f.path = 'app/child_badge.vue'
+          RETURN d.fqn AS fqn
+        assert:
+          - { row: { fqn: "Helper::open" } }
+          - { row: { fqn: "ChildBadge" } }
+      - name: "imports into and out of the snapshot-loaded SFC still resolve"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+          WHERE caller.file_path IN ['app/child_badge.vue', 'app/util.ts']
+          RETURN caller.fqn AS caller, callee.fqn AS callee
+        assert:
+          - { row: { caller: "Helper::open", callee: "helper" } }
+          - { row: { caller: "helper", callee: "ChildBadge" } }
