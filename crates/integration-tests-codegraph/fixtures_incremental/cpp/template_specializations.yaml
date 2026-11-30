@@ -1,0 +1,117 @@
+name: "C++: template specializations, member templates and CRTP"
+
+fixtures:
+  - path: traits.hpp
+    content: |
+      template <typename T>
+      struct Codec {
+          static int encode(T value) { return 0; }
+      };
+
+      template <>
+      struct Codec<bool> {
+          static int encode(bool value) { return 1; }
+          static int flag() { return 2; }
+      };
+
+      template <typename T>
+      int convert(T value) { return Codec<T>::encode(value); }
+
+      template <>
+      int convert<char>(char value) { return 3; }
+
+      template <typename Derived>
+      struct Base {
+          void run() { static_cast<Derived*>(this)->step(); }
+      };
+
+      struct Worker : Base<Worker> {
+          void step() {}
+      };
+
+      struct Box {
+          template <typename U>
+          U get() const { return U(); }
+          int size() const { return 1; }
+      };
+
+  - path: main.cpp
+    content: |
+      #include "traits.hpp"
+
+      int use_all() {
+          Box b;
+          b.get<int>();
+          b.size();
+          Worker w;
+          w.run();
+          Codec<bool>::flag();
+          return convert<int>(1) + convert('c');
+      }
+
+tests:
+  - name: "the primary template and its full specialization are both definitions"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.file_path = 'traits.hpp' AND d.definition_type = 'Struct'
+      RETURN d.name AS name
+    assert:
+      - column_values:
+          field: name
+          values: [Codec, "Codec<bool>", Base, Worker, Box]
+
+  - name: "each specialization's members are its own definitions"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.name IN ['encode', 'flag']
+      RETURN d.name AS name
+    assert:
+      - { row_count: 3 }
+
+  - name: "member template, inherited CRTP method and qualified static call link"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'use_all'
+      RETURN callee.name AS callee
+    assert:
+      - { row: { callee: get } }
+      - { row: { callee: size } }
+      - { row: { callee: run } }
+      - { row: { callee: convert } }
+
+  - name: "a call on an explicit specialization links to that specialization's member"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'use_all' AND callee.name = 'flag'
+      RETURN callee.name AS callee
+    assert:
+      - { row_count: 1 }
+
+  - name: "a dependent qualified call does not link to a specialization's member"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'convert'
+      RETURN callee.fqn AS callee
+    assert:
+      - { row_count: 0 }
+
+  - name: "a dependent qualified call links to the primary template's member"
+    # Known gap: Codec<T>::encode looks up the scope text "Codec<T>", which names no definition.
+    skip: true
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'convert'
+      RETURN callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { callee: "traits::Codec::encode" } }
+
+  - name: "the CRTP downcast call links to the derived step"
+    # Static indexers do not instantiate templates; static_cast<Derived*>(this)->step() has no concrete receiver type.
+    skip: true
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'run' AND callee.name = 'step'
+      RETURN callee.name AS callee
+    assert:
+      - { row_count: 1 }

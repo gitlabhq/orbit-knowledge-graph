@@ -31,6 +31,10 @@ data:
     isupper, isxdigit, tolower, toupper]
 
 define:
+  specialization_name(ROOT):
+    '$P:(struct_specifier name: $ROOT)': '$P'
+    '$P:(class_specifier name: $ROOT)': '$P'
+    '$P:(qualified_identifier scope: $ROOT)': '$P'
   reopened_target(ROOT):
     '(__call $K:__callee) when read($K)': none
     '(__call $K:__callee)': >-
@@ -69,6 +73,7 @@ canonicalize:
       - '(return_statement $$$V)': '(__ssa_return $$$V)'
       - '(field_expression argument: (this) field: $F:field_identifier)': '(__ivar @$F)'
       - '(base_class_clause $$$S:type_identifier)': '(base_class_clause $$$S=>__supertype)'
+      - '(template_type) when specialization_name($ROOT)': '(type_identifier @$ROOT)'
       - '(template_type name: $T:type_identifier)': '(type_identifier @$T)'
       - '(parameter_declaration type: $T:type_identifier declarator: $N:identifier)': '%typed_param($N, $T)'
       - '(parameter_declaration type: $T:type_identifier declarator: (reference_declarator $N:identifier))': '%typed_param($N, $T)'
@@ -89,6 +94,7 @@ canonicalize:
       - '(call_expression function: (qualified_identifier scope: $S:namespace_identifier name: (qualified_identifier scope: $T:namespace_identifier name: (qualified_identifier scope: $U:namespace_identifier name: $N:identifier))) arguments: $A)': '(__call (__callee (__member @$N (__object (__member @$U (__object %member_text($T, $S)))))) $A)'
       - '(call_expression function: (qualified_identifier scope: $S:namespace_identifier name: (qualified_identifier scope: $T:namespace_identifier name: $N:identifier)) arguments: $A)': '(__call (__callee (__member @$N (__object %member_text($T, $S)))) $A)'
       - '(call_expression function: (qualified_identifier scope: $S:namespace_identifier name: $N:identifier) arguments: $A)': '(__call (__callee %member_text($N, $S)) $A)'
+      - '(call_expression function: (qualified_identifier scope: $S:type_identifier name: $N:identifier) arguments: $A)': '(__call (__callee %member_text($N, $S)) $A)'
       - '(call_expression function: (template_function name: $N:identifier) arguments: $A)': '%call($N, $A)'
       - '(call_expression function: $F:identifier arguments: $A)': '%call($F, $A)'
       - '(new_expression type: $T:type_identifier arguments:? $A)': '%call($T, $A)'
