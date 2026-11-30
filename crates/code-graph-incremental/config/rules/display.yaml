@@ -1,0 +1,4 @@
+display:
+  - stage: language
+    rewrite:
+      - '$M:__source_file': '#language=$M | tag("language") or @$M | split_last(".")'
