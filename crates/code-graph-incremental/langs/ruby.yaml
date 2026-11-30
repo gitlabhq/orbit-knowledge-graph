@@ -32,6 +32,8 @@ data:
   blocks: [block, do_block]
 
 define:
+  receiver_source(ROOT):
+    '$P:(__source $ROOT)': '$P'
   modules(ROOT):
     '(__import)': 'super(ROOT) or file(select(files, ''(__source_file (__def $N:__defname))'' by $N | regex_replace("([a-z0-9])([A-Z])", "${1}_${2}") | lowercase, $ROOT | tag("resolved_source") | split_first("/")))'
   receiver_imports(ROOT):
@@ -152,6 +154,7 @@ canonicalize:
     rewrite:
       - '(identifier)': '(__call (__callee @$ROOT)) #implicit_self=true'
       - '(constant)': '(__call (__callee @$ROOT))'
+      - '(scope_resolution) when receiver_source($ROOT)': '(__call (__callee (__member @$ROOT | split_last("::") (__object @$ROOT | strip("::") | regex_replace("::[^:]+$", "")))))'
       - '(scope_resolution) when @$ROOT | regex_match("^(::)?[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*::[A-Z][A-Z0-9_]*$")': '(rb_ref (__import (__source @$ROOT | regex_replace("(::)?[^:]+$", "")) (__source_path @$ROOT | regex_replace("::[^:]+$", "") | strip("::") | replace("::", "/") | regex_replace("([a-z0-9])([A-Z])", "${1}_${2}") | lowercase) (__name @$ROOT | split_last("::"))) (__call (__callee @$ROOT | split_last("::")))) #import_type@__import=Autoload'
       - '(scope_resolution)': '(__call (__callee (__member @$ROOT | split_last("::") (__object @$ROOT | strip("::") | regex_replace("::[^:]+$", "")))))'
   - stage: ssa-cleanup
