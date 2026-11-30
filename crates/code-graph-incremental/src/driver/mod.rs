@@ -323,7 +323,7 @@ fn unparsed(
                 None => String::new(),
             },
         };
-        let mut tree = Tree::unparsed(&engine.lang, path, file.size, &reason);
+        let mut tree = crate::driver::stub(&engine.lang, path, file.size, &reason);
         tag_language(&mut tree, &engine.lang);
         state.trees.push(tree);
     }
@@ -351,4 +351,21 @@ fn tag_language(tree: &mut Tree, lang: &crate::intern::Lang) {
         let (key, val) = (lang.syms.intern("language"), lang.syms.intern(language));
         tree.set_tag(tree.root().index(), key, val);
     }
+}
+
+/// The tree of a file the engine did not parse: a bare `__source_file` root
+/// named by its path, tagged with the reason when there is one.
+pub(crate) fn stub(lang: &crate::intern::Lang, path: &str, size: u64, reason: &str) -> Tree {
+    let mut tree = Tree::new(crate::tree::Node {
+        kind: lang.intern_kind("__source_file"),
+        named: true,
+        sym: lang.syms.intern(path),
+        end: size as u32,
+        ..Default::default()
+    });
+    tree.label = path.to_string();
+    if !reason.is_empty() {
+        tree.set_tag(0, lang.syms.intern("reason"), lang.syms.intern(reason));
+    }
+    tree
 }

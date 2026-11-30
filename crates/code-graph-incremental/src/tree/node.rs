@@ -49,21 +49,6 @@ impl Tree {
         }
     }
 
-    pub fn unparsed(lang: &Lang, path: &str, size: u64, reason: &str) -> Self {
-        let mut tree = Self::new(Node {
-            kind: lang.tree_kinds().source_file,
-            named: true,
-            sym: lang.syms.intern(path),
-            end: size as u32,
-            ..Default::default()
-        });
-        tree.label = path.to_string();
-        if !reason.is_empty() {
-            tree.set_tag(0, lang.syms.intern("reason"), lang.syms.intern(reason));
-        }
-        tree
-    }
-
     /// Keeps only the vocabulary's nodes with their text frozen into
     /// symbols, and drops the source.
     pub fn freeze(&mut self, lang: &Lang) {

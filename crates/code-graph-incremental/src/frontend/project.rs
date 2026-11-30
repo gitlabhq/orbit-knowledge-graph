@@ -119,7 +119,7 @@ impl SetFrontend for ProjectTree {
                 kids
             })
             .collect();
-        let mut tree = Tree::new(leaf(lang.tree_kinds().root, 0));
+        let mut tree = Tree::new(leaf(lang.intern_kind("__root"), 0));
         let mut path: Vec<&str> = Vec::new();
         let mut stack = vec![(0, tree.root, 0)];
         while let Some((dir, parent, next)) = stack.pop() {
@@ -128,11 +128,10 @@ impl SetFrontend for ProjectTree {
                 continue;
             };
             stack.push((dir, parent, next + 1));
-            let tk = lang.tree_kinds();
             let node = tree.append(
                 parent,
                 leaf(
-                    if is_file { tk.file } else { tk.dir },
+                    lang.intern_kind(if is_file { "__file" } else { "__dir" }),
                     lang.syms.intern(segment),
                 ),
             );
@@ -176,11 +175,11 @@ fn inline_config(content: &str, format: &ParseFormat, parent: u32, tree: &mut Tr
                 let val_str = val.as_str().strip_prefix("./").unwrap_or(val.as_str());
                 let field = tree.append(
                     parent,
-                    leaf(lang.tree_kinds().field, lang.syms.intern(key.as_str())),
+                    leaf(lang.intern_kind("__field"), lang.syms.intern(key.as_str())),
                 );
                 tree.append(
                     field,
-                    leaf(lang.tree_kinds().str, lang.syms.intern(val_str)),
+                    leaf(lang.intern_kind("__str"), lang.syms.intern(val_str)),
                 );
             }
         }
@@ -277,32 +276,35 @@ fn toml_to_json(v: toml::Value) -> serde_json::Value {
 fn emit_json_value(val: &serde_json::Value, parent: u32, tree: &mut Tree, lang: &Lang) {
     match val {
         serde_json::Value::Object(map) => {
-            let obj = tree.append(parent, leaf(lang.tree_kinds().obj, 0));
+            let obj = tree.append(parent, leaf(lang.intern_kind("__obj"), 0));
             for (key, child) in map {
-                let field = tree.append(obj, leaf(lang.tree_kinds().field, lang.syms.intern(key)));
+                let field = tree.append(
+                    obj,
+                    leaf(lang.intern_kind("__field"), lang.syms.intern(key)),
+                );
                 emit_json_value(child, field, tree, lang);
             }
         }
         serde_json::Value::Array(arr) => {
-            let arr_node = tree.append(parent, leaf(lang.tree_kinds().arr, 0));
+            let arr_node = tree.append(parent, leaf(lang.intern_kind("__arr"), 0));
             for child in arr {
                 emit_json_value(child, arr_node, tree, lang);
             }
         }
         serde_json::Value::String(s) => {
-            tree.append(parent, leaf(lang.tree_kinds().str, lang.syms.intern(s)));
+            tree.append(parent, leaf(lang.intern_kind("__str"), lang.syms.intern(s)));
         }
         serde_json::Value::Number(n) => {
             tree.append(
                 parent,
-                leaf(lang.tree_kinds().num, lang.syms.intern(&n.to_string())),
+                leaf(lang.intern_kind("__num"), lang.syms.intern(&n.to_string())),
             );
         }
         serde_json::Value::Bool(b) => {
             tree.append(
                 parent,
                 leaf(
-                    lang.tree_kinds().bool,
+                    lang.intern_kind("__bool"),
                     lang.syms.intern(if *b { "true" } else { "false" }),
                 ),
             );

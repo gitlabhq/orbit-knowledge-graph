@@ -8,7 +8,6 @@ pub mod frontend;
 pub mod intern;
 pub mod language;
 pub mod modules;
-mod roles;
 pub mod sentinel;
 pub mod tree;
 

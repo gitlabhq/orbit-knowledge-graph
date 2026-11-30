@@ -69,8 +69,6 @@ pub struct Lang {
     pub edges: Interner,
     /// The canonical kinds pipeline.yaml declares, by name.
     pub vocabulary: Interner,
-    /// The kinds the engine's own tree builders use, bound in pipeline.yaml.
-    pub tree: std::sync::OnceLock<crate::tree::TreeKinds>,
     pub edge_attributes: std::sync::OnceLock<Vec<crate::edge::EdgeAttribute>>,
     pub tree_sets: std::sync::OnceLock<Vec<TreeSet>>,
 }
@@ -96,10 +94,6 @@ impl Lang {
         self.kinds
             .try_resolve(u32::from(kind))
             .is_some_and(|name| self.vocabulary.lookup(name) != 0)
-    }
-
-    pub fn tree_kinds(&self) -> crate::tree::TreeKinds {
-        self.tree.get().copied().unwrap_or_default()
     }
 
     pub fn intern_field(&self, s: &str) -> u16 {

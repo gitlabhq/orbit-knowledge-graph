@@ -573,7 +573,7 @@ fn mount(file: &mut Vec<Tree>, k: usize, engine: &Engine, at: u32, name: u32, bu
     let host = &file[k];
     let base = *host.node(at);
     let point = crate::tree::Node {
-        kind: lang.tree_kinds().mount,
+        kind: engine.pipeline.mount,
         named: true,
         sym: 0,
         ..base

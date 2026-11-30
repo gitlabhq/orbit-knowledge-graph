@@ -314,6 +314,8 @@ pub struct Pipeline {
     pub(super) settings: Vec<BTreeMap<String, DataSpec>>,
     /// Per module: the definitions its `DEFS` name.
     pub(super) hooks: Vec<Vec<FnId>>,
+    /// The kind of the leaf a mounted tree hangs from, bound to core's `mount` role.
+    pub(crate) mount: u16,
 }
 
 impl Pipeline {

@@ -16,7 +16,6 @@ use crate::engine::{Cx, Function, Loc, Module, Part, Row, RowShape, Trees, Val, 
 use crate::error::{Error, LoadError};
 use crate::modules::function;
 use crate::sentinel::Sentinel;
-use crate::tree::Tree;
 
 /// The rows backend: rules write rows with `row(shape, node, column: value,
 /// ...)`, and each run keeps them until the export takes them.
@@ -416,7 +415,7 @@ pub fn export_directories(
     export_unparsed(tables, envelope, &scope, |engine, state| {
         state.trees = paths
             .iter()
-            .map(|path| Tree::unparsed(&engine.lang, path, 0, ""))
+            .map(|path| crate::driver::stub(&engine.lang, path, 0, ""))
             .collect();
     })
 }

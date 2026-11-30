@@ -1,5 +1,4 @@
 /// Declares a table of role ids and the role names pipeline.yaml binds.
-#[macro_export]
 macro_rules! roles {
     ($name:ident: $id:ty { $($role:ident),* $(,)? }) => {
         #[derive(Clone, Copy, Default)]

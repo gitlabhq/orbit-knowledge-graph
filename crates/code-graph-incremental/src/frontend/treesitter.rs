@@ -67,7 +67,7 @@ fn from_tree_sitter(
     let mut cursor = ts_root.walk();
 
     let kind = match ts_root.is_error() {
-        true => lang.tree_kinds().source_file,
+        true => lang.intern_kind("__source_file"),
         false => kind_map
             .get(ts_root.kind_id() as usize)
             .copied()

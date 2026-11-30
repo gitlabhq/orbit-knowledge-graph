@@ -54,8 +54,6 @@ impl Pipeline {
             lang.vocabulary.intern(kind);
             lang.intern_kind(kind);
         }
-        let tree = bind_roles(spec, lang, "tree", crate::tree::TreeKinds::NAMES, &[])?;
-        let _ = lang.tree.set(crate::tree::TreeKinds::bound(&tree.kinds));
         let names: BTreeSet<&String> = std::iter::once(&program.shared)
             .chain(program.langs.iter().flatten())
             .flat_map(|f| f.data.keys())
@@ -73,6 +71,12 @@ impl Pipeline {
             .iter()
             .map(|m| bind_roles(spec, lang, m.name, m.kinds, m.tags))
             .collect::<R<Vec<_>>>()?;
+        let mount = registry
+            .modules
+            .iter()
+            .zip(&roles)
+            .find(|(m, _)| m.name == "core")
+            .map_or(0, |(_, r)| r.kinds[0]);
         let (rows, tables) = tables(&program.shared.tables)?;
         let indexes = RefCell::new(Vec::new());
         let compiler = Compiler::new(&registry, program, &ids, &settings, &tables, lang, &indexes)?;
@@ -100,6 +104,7 @@ impl Pipeline {
             rows,
             settings,
             hooks,
+            mount,
         };
         let (_, rest) = pipeline.split();
         let input = lang.input_set();

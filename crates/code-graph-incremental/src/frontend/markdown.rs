@@ -63,7 +63,7 @@ pub fn parse(source: &str, lang: &Lang, label: &str) -> Tree {
             id,
             node(lang.intern_kind("section_key"), segment, start, end),
         );
-        tree.append(id, node(lang.tree_kinds().anchor, anchor, start, end));
+        tree.append(id, node(lang.intern_kind("__anchor"), anchor, start, end));
         ids.push(id);
     }
     for fence in fences(source) {
@@ -86,7 +86,7 @@ pub fn parse(source: &str, lang: &Lang, label: &str) -> Tree {
         let link = tree.append(
             tree.root,
             node(
-                lang.tree_kinds().link,
+                lang.intern_kind("__link"),
                 lang.syms.intern(&target.path),
                 end,
                 end,
@@ -96,7 +96,7 @@ pub fn parse(source: &str, lang: &Lang, label: &str) -> Tree {
             tree.append(
                 link,
                 node(
-                    lang.tree_kinds().anchor,
+                    lang.intern_kind("__anchor"),
                     lang.syms.intern(&anchor),
                     end,
                     end,

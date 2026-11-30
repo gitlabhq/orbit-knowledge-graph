@@ -1,4 +1,6 @@
 pub mod graph;
+#[macro_use]
+mod roles;
 mod names;
 mod values;
 mod walk;
@@ -42,9 +44,9 @@ enum Pending {
 
 type Undo = Vec<(u32, Option<(u32, usize)>)>;
 
-crate::roles!(Kinds: u16 {
+roles!(Kinds: u16 {
     source_file, declaration, def, rhs, member, defname, binding, qualifier, alias, ssa_branch, import_type, call, ssa_arm, import, ssa_loop, ssa_hint, object, ivar, side_effect, scope, obj, name, lambda, impl_block, decorator, callee, args, trait_type, supertype, struct_type, source_path, interface, enum_type, dispatch, destructure, config_field, class, arr });
-crate::roles!(Tags: u32 { scoped, hoisted, lifted, implicit_self, type_only, weak, outer });
+roles!(Tags: u32 { scoped, hoisted, lifted, implicit_self, type_only, weak, outer });
 
 impl Kinds {
     fn class_like(self) -> [u16; 6] {
