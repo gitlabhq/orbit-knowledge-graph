@@ -53,7 +53,7 @@ tests:
 
   - name: "no duplicate edges"
     skip: true
-    reason: "Skipped before reasons were required."
+    reason: "The query uses WITH, which GQL does not support."
     queries:
       - query: |
           MATCH (src:Definition)-[e:CALLS|DEFINES|EXTENDS]->(tgt:Definition)

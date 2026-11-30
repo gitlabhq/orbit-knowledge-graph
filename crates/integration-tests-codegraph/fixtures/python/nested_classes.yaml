@@ -13,7 +13,7 @@ fixtures:
 tests:
   - name: Inner class is contained in Outer
     skip: true
-    reason: "Skipped before reasons were required."
+    reason: "Node alias `outer` is a reserved DuckDB word, so the compiled SQL does not parse."
     query: |
       MATCH (outer:Definition)-[:CALLS|DEFINES|EXTENDS]->(inner:Definition)
       WHERE outer.name = 'Outer' AND inner.name = 'Inner'

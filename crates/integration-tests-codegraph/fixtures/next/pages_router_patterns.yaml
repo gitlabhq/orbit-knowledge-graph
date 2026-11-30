@@ -182,7 +182,7 @@ tests:
 
   - name: Next pages router local imports resolve
     skip: true
-    reason: "Skipped before reasons were required."
+    reason: "The query filters on ImportedSymbol.is_type_only, which no longer exists."
     query: |
       MATCH (i:ImportedSymbol)-[:IMPORTS]->(d:Definition)
       WHERE i.file_path IN ['pages/_app.tsx', 'pages/index.tsx', 'pages/api/users.ts']
@@ -197,7 +197,7 @@ tests:
 
   - name: Next pages router package type imports remain unresolved
     skip: true
-    reason: "Skipped before reasons were required."
+    reason: "The query filters on ImportedSymbol.is_type_only, which no longer exists."
     query: |
       MATCH (i:ImportedSymbol)
       WHERE i.file_path IN ['pages/_app.tsx', 'pages/api/users.ts']

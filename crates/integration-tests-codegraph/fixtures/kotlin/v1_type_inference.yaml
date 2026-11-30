@@ -29,8 +29,8 @@ tests:
   # ── K6: test_kotlin_type_inference_from_try_catch ──
 
   - name: "tryTypeInference -> Person.getName (try-catch expression)"
-    skip: true
-    reason: "Skipped before reasons were required."
+    expect: fail
+    reason: "A call on the value of a try/catch expression gets no inferred receiver type, so getName does not link."
     query: |
       MATCH (caller:Definition)-[:CALLS|DEFINES|EXTENDS]->(callee:Definition)
       WHERE caller.name = 'tryTypeInference'

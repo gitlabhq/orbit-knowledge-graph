@@ -15,7 +15,7 @@ tests:
 
   - name: Nested class produces containment edge
     skip: true
-    reason: "Skipped before reasons were required."
+    reason: "Node alias `outer` is a reserved DuckDB word, so the compiled SQL does not parse."
     query: |
       MATCH (outer:Definition)-[:CALLS|DEFINES|EXTENDS]->(inner:Definition)
       WHERE outer.name = 'Outer' AND inner.name = 'Inner'

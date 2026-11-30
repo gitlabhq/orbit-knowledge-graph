@@ -48,8 +48,6 @@ fixtures:
 
 tests:
   - name: "Module-qualified call resolves across files: Foo.greet -> Baz.hello"
-    skip: true
-    reason: "Skipped before reasons were required."
     query: |
       MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
       WHERE caller.fqn = 'Foo.greet'
@@ -87,7 +85,7 @@ tests:
 
   - name: "Exactly 4 Calls edges total — no spurious edges"
     skip: true
-    reason: "Skipped before reasons were required."
+    reason: "The query uses an anonymous node `(:Definition)`, which GQL rejects; it needs a variable."
     query: |
       MATCH (caller:Definition)-[e:CALLS]->(:Definition)
       RETURN count(caller) AS n

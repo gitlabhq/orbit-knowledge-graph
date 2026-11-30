@@ -322,7 +322,7 @@ tests:
 
   - name: Next external package imports remain external in expanded matrix
     skip: true
-    reason: "Skipped before reasons were required."
+    reason: "The query filters on ImportedSymbol.is_type_only, which no longer exists."
     query: |
       MATCH (i:ImportedSymbol)
       WHERE i.file_path IN ['src/app/api/items/[id]/route.ts', 'src/app/client-panel.tsx']
