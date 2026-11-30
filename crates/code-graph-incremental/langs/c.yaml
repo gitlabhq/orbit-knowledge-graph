@@ -66,6 +66,7 @@ canonicalize:
       - '(call_expression function: $F:identifier arguments: $A)': '%call($F, $A)'
   - stage: classify
     rewrite:
+      - '(preproc_function_def name: $N:identifier)': '(__def (__defname @$N) (__macro))'
       - '(declaration declarator: (function_declarator declarator: $N:identifier))': '(__defname @$N) #exports=@$N'
       - '(declaration declarator: (pointer_declarator declarator: (function_declarator declarator: $N:identifier)))': '(__defname @$N) #exports=@$N'
       - '(function_definition declarator: (function_declarator declarator: (parenthesized_declarator (pointer_declarator (function_declarator declarator: $N:identifier parameters: $P)))) body: $B)': '(__def (__defname @$N) (__function) $P $B)'
@@ -109,4 +110,5 @@ display:
     rewrite:
       - '(__def (__type_alias))': '#def_type=Typedef'
       - '(__def (__enum_variant))': '#def_type=EnumConstant'
+      - '(__def (__macro))': '#def_type=Macro'
   - use: display_wildcard_imports

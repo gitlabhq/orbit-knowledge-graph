@@ -1,0 +1,83 @@
+name: "C: macros that define functions make no wrong definitions or calls"
+
+fixtures:
+  - path: gen.h
+    content: |
+      #define DEFINE_GETTER(name) int get_##name(void) { return 0; }
+      #define DECLARE(name) void name(void)
+      #define CALL_TWICE(f) do { f(); f(); } while (0)
+      #define WRAP(x) helper(x)
+      #define MAX(a, b) ((a) > (b) ? (a) : (b))
+
+  - path: main.c
+    content: |
+      #include "gen.h"
+
+      int helper(int x) { return x; }
+
+      DEFINE_GETTER(width)
+      DECLARE(reset);
+
+      #if defined(FAST)
+      static int pick(int a) { return a; }
+      #else
+      static int pick(int a) { return helper(a); }
+      #endif
+
+      void run(void) {
+          get_width();
+          reset();
+          CALL_TWICE(run);
+          WRAP(1);
+          MAX(1, 2);
+          pick(3);
+      }
+
+tests:
+  - name: "functions outside the macro bodies are defined, both arms of the conditional included"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.file_path = 'main.c'
+      RETURN d.name AS name
+    assert:
+      - { row: { name: helper } }
+      - { row: { name: run } }
+      - { row: { name: pick } }
+
+  - name: "macro parameters and token-pasted names are not definitions"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.name IN ['name', 'get_', 'get_name', 'f', 'x', 'a', 'b']
+      RETURN d.name AS name, d.file_path AS file
+    assert:
+      - { row_count: 0 }
+
+  - name: "run calls only definitions that exist in the source"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'run'
+      RETURN callee.name AS callee
+    assert:
+      - column_values:
+          field: callee
+          values: [pick]
+
+  - name: "a call through a function-like macro reaches the function its body calls"
+    # Static indexers do not expand macros; WRAP(1) is a call to the macro, not to helper.
+    skip: true
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'run' AND callee.name = 'helper'
+      RETURN callee.name AS callee
+    assert:
+      - { row_count: 1 }
+
+  - name: "the macro definitions are indexed as macros"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.file_path = 'gen.h'
+      RETURN d.name AS name
+    assert:
+      - column_values:
+          field: name
+          values: [DEFINE_GETTER, DECLARE, CALL_TWICE, WRAP, MAX]
