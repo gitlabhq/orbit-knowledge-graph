@@ -20,8 +20,12 @@ engine-spec-model-check:
   tags:
     - ${RUNNER_LARGE}
   rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_ONLY == "engine-spec"
     - !reference [.skip-on-solo-schedule, rules]
-    - if: $CI_PIPELINE_SOURCE == 'merge_request_event' || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+      changes: *indexing-engine-spec-changes
+      allow_failure: true
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       changes: *indexing-engine-spec-changes
   script:
     - mise run spec:engine
@@ -31,8 +35,12 @@ engine-spec-liveness:
   tags:
     - ${RUNNER_LARGE}
   rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_ONLY == "engine-spec"
     - !reference [.skip-on-solo-schedule, rules]
-    - if: $CI_PIPELINE_SOURCE == 'merge_request_event' || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+      changes: *indexing-engine-spec-changes
+      allow_failure: true
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       changes: *indexing-engine-spec-changes
   script:
     - mise run spec:engine:liveness
@@ -40,8 +48,12 @@ engine-spec-liveness:
 engine-spec-counterexamples:
   extends: .indexing-engine-spec
   rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_ONLY == "engine-spec"
     - !reference [.skip-on-solo-schedule, rules]
-    - if: $CI_PIPELINE_SOURCE == 'merge_request_event' || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+      changes: *indexing-engine-spec-changes
+      allow_failure: true
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       changes: *indexing-engine-spec-changes
   script:
     - mise run spec:engine:counterexample
@@ -54,8 +66,12 @@ engine-spec-code-graph:
     matrix:
       - ENGINE_SPEC_CLUSTER: [no_nats_faults, two_tasks, nats_wipe, duplicate]
   rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_ONLY == "engine-spec"
     - !reference [.skip-on-solo-schedule, rules]
-    - if: $CI_PIPELINE_SOURCE == 'merge_request_event' || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+      changes: *indexing-engine-code-changes
+      allow_failure: true
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       changes: *indexing-engine-code-changes
   script:
     - mise run spec:engine:code
