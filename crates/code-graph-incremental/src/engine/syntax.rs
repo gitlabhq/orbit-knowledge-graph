@@ -45,6 +45,7 @@ fn words(expected: Rule) -> &'static str {
     match expected {
         Rule::EOI => "the end",
         Rule::close => "`)`",
+        Rule::colon => "`:`",
         Rule::quote_end => "a closing quote",
         Rule::name | Rule::param | Rule::lacking => "a name",
         Rule::kind => "a kind",
@@ -161,7 +162,7 @@ pub fn function(src: &str) -> Result<(Option<String>, String), LoadError> {
 /// A pair's parts, without the closing parentheses the grammar names for errors.
 fn inner(p: P<'_>) -> impl Iterator<Item = P<'_>> {
     p.into_inner()
-        .filter(|p| !matches!(p.as_rule(), Rule::close | Rule::quote_end))
+        .filter(|p| !matches!(p.as_rule(), Rule::close | Rule::colon | Rule::quote_end))
 }
 
 fn text(p: Option<P<'_>>) -> String {

@@ -119,7 +119,9 @@ pub enum Rules {
 pub struct Pair<V> {
     pub rule: Rule,
     pub value: V,
+    /// Where the pair is and its value as written, for reports.
     pub origin: String,
+    pub text: String,
 }
 
 /// `pattern [--kind [!attribute]--> $T] [when guard]`, or `_` for any value.

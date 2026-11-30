@@ -403,10 +403,15 @@ impl Reader<'_> {
                 continue;
             }
             let fail = |e: LoadError| err(format!("{at}: {key:?}: {}", e.0));
+            let text = match &v {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
             out.push(Pair {
                 rule: syntax::rule(&key).map_err(fail)?,
                 value: value(scope, v).map_err(fail)?,
                 origin: at.to_owned(),
+                text,
             });
         }
         Ok(out)

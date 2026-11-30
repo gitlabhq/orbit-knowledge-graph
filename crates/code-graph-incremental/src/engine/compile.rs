@@ -915,8 +915,12 @@ impl<'a> Loader<'a> {
         let mut slots = 1;
         cancelled_tags(spec, pairs)?;
         for (at, pair) in pairs.iter().enumerate() {
-            let err =
-                |e: LoadError| LoadError(format!("{}: {:?}: {}", pair.origin, pair.rule.src, e.0));
+            let err = |e: LoadError| {
+                LoadError(format!(
+                    "{}: {:?}: {:?}: {}",
+                    pair.origin, pair.rule.src, pair.text, e.0
+                ))
+            };
             let (m, guard) = self.rule(&pair.rule, Some(lang), false).map_err(err)?;
             let cell = RefCell::new(m.slots.clone());
             let built = templates.len();
@@ -1065,7 +1069,10 @@ impl<'a> Loader<'a> {
                 };
                 for owner in owners {
                     let err = |e: LoadError| {
-                        LoadError(format!("{}: {:?}: {}", pair.origin, pair.rule.src, e.0))
+                        LoadError(format!(
+                            "{}: {:?}: {:?}: {}",
+                            pair.origin, pair.rule.src, pair.text, e.0
+                        ))
                     };
                     let (mut m, guard) = self.rule(&pair.rule, owner, true).map_err(err)?;
                     let cell = RefCell::new(m.slots.clone());
@@ -1350,6 +1357,7 @@ mod tests {
                 rule: super::super::syntax::rule(rule).expect("the rule parses"),
                 value: super::super::syntax::rewrite(value).expect("the value parses"),
                 origin: "test.yaml".into(),
+                text: (*value).into(),
             })
             .collect();
         let section = Section {

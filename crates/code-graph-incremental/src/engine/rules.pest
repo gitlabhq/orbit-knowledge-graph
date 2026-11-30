@@ -11,6 +11,7 @@ data      = ${ "%" ~ name }
 optional  =  { "?" }
 negated   =  { "!" }
 close     =  { ")" }
+colon     =  { ":" }
 
 // Patterns
 p_elem      = _{ p_node | p_not | p_desc | p_var | p_cap }
@@ -20,7 +21,7 @@ p_flag      = ${ "#" ~ negated? ~ name }
 text_prefix =  { "\"^" ~ chars ~ quote_end }
 text_regex  = ${ "\"/" ~ regex ~ "/\"" }
 regex       = @{ (!"/\"" ~ !"\"" ~ ANY)* }
-p_field     =  { !"**" ~ kind ~ ":" ~ optional? ~ ws ~ p_elem }
+p_field     =  { !"**" ~ kind ~ colon ~ optional? ~ ws ~ p_elem }
 p_not       =  { "!" ~ p_elem }
 p_desc      =  { "**" ~ ("!" ~ test)? ~ "/" ~ p_elem }
 p_var       =  { "$$$" ~ name ~ (":" ~ test)? }
@@ -32,7 +33,7 @@ t_elem    = _{ t_node | t_var | t_spread | t_cap | t_shape }
 t_node    =  { "(" ~ ws ~ (quoted | kind) ~ optional? ~ (ws ~ t_item)* ~ ws ~ close }
 t_item    = _{ quoted | t_text | t_field | t_elem }
 t_text    =  { "@$" ~ name ~ !"->" ~ (ws ~ "|" ~ ws ~ call)* }
-t_field   =  { kind ~ ":" ~ ws ~ t_elem }
+t_field   =  { kind ~ colon ~ ws ~ t_elem }
 t_var     =  { "$$$" ~ name ~ (":" ~ test)? ~ rekind? }
 t_spread  =  { "$" ~ name ~ ws ~ "{" ~ (ws ~ t_elem)* ~ ws ~ "}" }
 t_cap     =  { "@"? ~ "$" ~ name ~ rekind? }

@@ -414,7 +414,7 @@ fn malformed_sources_are_errors() {
     assert!(bad_pat("(a").contains("unclosed `(`"));
     assert!(bad_pat("(a) b").contains("expected the end"));
     assert!(bad_pat(r#"(a "x)"#).contains("closing quote"));
-    assert!(bad_pat("(a b)").contains("`field:`"));
+    assert!(bad_pat("(a b)").contains("at 4: expected `:`"));
     assert!(bad_pat("(a f:? !$X)").contains("optional"));
     assert!(bad_pat(r#"(a "/(/")"#).contains("regex"));
     assert!(bad_pat("!(a)").contains("starts with a node"));
