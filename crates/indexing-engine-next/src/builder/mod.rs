@@ -4,7 +4,7 @@ mod validate;
 use std::sync::Arc;
 
 use crate::config::EngineConfig;
-use crate::event::Observer;
+use crate::event::{LogObserver, Observer, Observers};
 use crate::planner::Planner;
 use crate::reconciler::Reconciler;
 use crate::worker::Worker;
@@ -18,7 +18,7 @@ use registry::{PlannerEntry, ReconcilerEntry, WorkerEntry};
 pub struct Engine {
     pub(crate) registry: Arc<Registry>,
     pub(crate) config: EngineConfig,
-    pub(crate) observers: Vec<Arc<dyn Observer>>,
+    pub(crate) observer: Arc<dyn Observer>,
 }
 
 #[derive(Clone, Default)]
@@ -81,10 +81,12 @@ impl EngineBuilder {
         validate::reject_tables_with_two_writers(&self)?;
         let registry =
             Registry::from_entries(self.workers, self.planners, self.reconcilers, self.pools);
+        let mut observers: Vec<Arc<dyn Observer>> = vec![Arc::new(LogObserver)];
+        observers.extend(self.observers);
         Ok(Engine {
             registry: Arc::new(registry),
             config: self.config,
-            observers: self.observers,
+            observer: Arc::new(Observers::new(observers)),
         })
     }
 }
