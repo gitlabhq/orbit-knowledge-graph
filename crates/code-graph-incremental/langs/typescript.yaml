@@ -199,6 +199,7 @@ canonicalize:
       - '(interface_declaration name: $N body: $B)': '(__def (__defname @$N) (__interface) $B)'
       - '(type_alias_declaration name: $N)': '(__def (__defname @$N) (__type_alias))'
       - '(enum_declaration name: $N body: $B)': '(__def (__defname @$N) (__enum) $B)'
+      - '(internal_module name: $N:identifier body: (statement_block $$$B))': '(__def (__defname @$N) (__impl) $$$B)'
       - '(class_declaration name: $N body: $B $$$ANN:__supertype)': '(__def (__defname @$N) (__class) $$$ANN $B)'
       - '(abstract_class_declaration name: $N body: $B $$$ANN:__supertype)': '(__def (__defname @$N) (__class) $$$ANN $B) #flavor=abstract'
   - stage: lexical-scopes
@@ -225,6 +226,7 @@ canonicalize:
       - use: class_lambda_def_tags
       - '(__def (__enum_variant))': '#callable=true #value=true'
       - '(__def (__enum))': '#value=true #declares_type=true #scoped=true'
+      - '(__def (__impl))': '#value=true #scoped=true #hoisted=true'
       - use: interface_def_tags
       - '(__def (__type_alias))': '#value=true #declares_type=true'
       - '(__def (__property))': '#value=true'
@@ -284,6 +286,7 @@ display:
       - '(__def (__function))': '#def_type=Function'
       - '(__def (__method))': '#def_type=$ROOT | tag("flavor") | map("static:StaticMethod", "abstract:Method", "generator:Method") or "Method"'
       - use: type_def_types
+      - '(__def (__impl))': '#def_type=Namespace'
   - stage: module_exports
     rewrite:
       - '(__module_export)': '#file_path=$ROOT | tag_up("file_path")'

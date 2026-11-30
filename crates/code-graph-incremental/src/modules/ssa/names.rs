@@ -152,7 +152,7 @@ impl<'t> Cx<'_, 't, Ssa> {
     }
 
     pub(super) fn enter_def(&mut self, def: Cursor<'t>, scoped: Option<Option<u32>>) {
-        let k = self.state().k;
+        let (k, t) = (self.state().k, self.state().t);
         if def.child_sym(k.defname).is_none() {
             return;
         }
@@ -161,7 +161,7 @@ impl<'t> Cx<'_, 't, Ssa> {
         let parent = s.cur;
         s.cur = s.graph.add_sealed_successor(parent);
         if let Some(label) = scoped {
-            self.scope(def, label, false, Some(parent));
+            self.scope(def, label, def.has_tag(t.hoisted), Some(parent));
         }
     }
 
