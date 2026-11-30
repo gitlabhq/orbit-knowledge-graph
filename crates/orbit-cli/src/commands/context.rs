@@ -48,6 +48,10 @@ pub(crate) async fn run(args: crate::ContextArgs) -> Result<()> {
     let nodes: Vec<&str> = ontology.node_names().collect();
     let (mut local, mut remote) = (Vec::new(), Vec::new());
     let dir = args.repo.clone().unwrap_or_else(|| ".".into());
+    if let Some(out) = read_outside(&dir, &args.target)? {
+        print!("{out}");
+        return Ok(());
+    }
     let mut client = None;
     let mut origin = None;
     let mut repo: Option<String> = None;
@@ -655,6 +659,51 @@ struct Targets {
     ranges: Vec<(String, usize, usize)>,
     dirs: Vec<String>,
     missing: Vec<anyhow::Error>,
+}
+
+fn read_outside(dir: &std::path::Path, targets: &[String]) -> Result<Option<String>> {
+    let mut files = Vec::new();
+    for target in targets {
+        let (path, range) = match split_line_range(target) {
+            Some((path, start, end)) => (path, Some((start, end))),
+            None => (target.as_str(), None),
+        };
+        match dunce::canonicalize(path) {
+            Ok(full) if full.is_file() => files.push((path, full, range)),
+            _ => return Ok(None),
+        }
+    }
+    let root = workspace::git_toplevel(dir)
+        .ok()
+        .and_then(|root| dunce::canonicalize(root).ok());
+    let inside = |full: &std::path::Path| root.as_ref().is_some_and(|root| full.starts_with(root));
+    if files.is_empty() || files.iter().all(|(_, full, _)| inside(full)) {
+        return Ok(None);
+    }
+    let launcher = crate::commands::setup::spec::launcher();
+    let mut out = String::new();
+    for (path, full, range) in files {
+        let content =
+            std::fs::read_to_string(&full).with_context(|| format!("failed to read {path}"))?;
+        let lines: Vec<&str> = content.lines().collect();
+        let (start, end) = range.unwrap_or((1, lines.len().min(WHOLE_FILE_LINES)));
+        let end = end.min(lines.len());
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        writeln!(out, "{path}:{start}-{end}")?;
+        write_lines(&mut out, &lines, start, end)?;
+        if range.is_none() && lines.len() > end {
+            writeln!(
+                out,
+                "» {path} has {} lines; `{launcher} context {path}:{}-{}` reads the rest",
+                lines.len(),
+                end + 1,
+                lines.len()
+            )?;
+        }
+    }
+    Ok(Some(out))
 }
 
 pub(crate) fn split_line_range(target: &str) -> Option<(&str, usize, usize)> {

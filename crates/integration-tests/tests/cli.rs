@@ -1719,6 +1719,25 @@ fn grep_chains_like_rg() {
 }
 
 #[test]
+fn context_reads_a_file_outside_the_repository() {
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    init_repo_at(repo_dir.path(), &[("src/a.rs", "fn serve() {}\n")]);
+    let elsewhere = tempfile::TempDir::new().unwrap();
+    let notes = elsewhere.path().join("notes.txt");
+    std::fs::write(&notes, "alpha\nbeta\n").unwrap();
+    let notes_arg = notes.to_str().unwrap();
+    let repo_arg = repo_dir.path().to_str().unwrap();
+    let range = format!("{notes_arg}:2-2");
+    let (whole, err, ok) = run_cmd(&["context", notes_arg, "--repo", repo_arg], data.path());
+    assert!(ok, "{err}");
+    assert_eq!(whole, format!("{notes_arg}:1-2\n1|alpha\n2|beta\n"));
+    let (line, err, ok) = run_cmd(&["context", &range, "--repo", repo_arg], data.path());
+    assert!(ok, "{err}");
+    assert_eq!(line, format!("{notes_arg}:2-2\n2|beta\n"));
+}
+
+#[test]
 fn context_relationship_order_is_stable_across_overloads() {
     let data_dir = tempfile::TempDir::new().unwrap();
     let workspace = tempfile::TempDir::new().unwrap();
