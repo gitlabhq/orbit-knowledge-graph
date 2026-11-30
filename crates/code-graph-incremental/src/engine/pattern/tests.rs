@@ -22,7 +22,7 @@ fn parse_pattern(src: &str, slots: &mut Slots, lang: &Lang, data: Data) -> Resul
 fn show(e: &crate::engine::spec::Expr) -> String {
     use crate::engine::spec::Expr;
     match e {
-        Expr::Capture(name) => format!("${name}"),
+        Expr::Capture(name, _) => format!("${name}"),
         Expr::Call(call) => match &call.piped {
             Some(piped) => format!("{}|{}", show(piped), call.name),
             None => call.name.clone(),
@@ -38,7 +38,9 @@ fn parse_template<T>(
     text: &mut dyn FnMut(String) -> Result<T, LoadError>,
 ) -> Result<Tpl<T>, LoadError> {
     let spec = crate::engine::syntax::template_of(src)?;
-    template(&spec, slots, lang, &mut |e| text(show(e)))
+    template(&spec, slots, lang, &Default::default(), &mut |e| {
+        text(show(e))
+    })
 }
 
 fn pat(lang: &Lang, src: &str) -> (Pat, Slots) {
@@ -426,8 +428,8 @@ fn malformed_sources_are_errors() {
             .unwrap_or_else(|| panic!("{src:?} parsed"))
             .0
     };
-    assert!(bad_tpl("(a @$Z)").contains("unknown capture $Z"));
-    assert!(bad_tpl(r#"(a "x" @$A)"#).contains("one text"));
+    assert!(bad_tpl("(a @$Z)").contains("at 3: unknown capture $Z"));
+    assert!(bad_tpl(r#"(a "x" @$A)"#).contains("at 0: a node has one text"));
     assert!(bad_tpl("(a @$A|f(\"x\")").contains("unclosed `(`"));
     assert!(bad_tpl("(a @$A|f(x").contains("unclosed `(`"));
     assert!(bad_tpl("(a @$A|)").contains("expected a function"));

@@ -1,14 +1,14 @@
-//! Reads pipeline.yaml and the rule files into a `spec::Program`: imports,
-//! `use:` splices and shapes are expanded here, and every string goes
-//! through the grammar.
+//! Reads pipeline.yaml and the rule files into a `spec::Program`: imports
+//! and `use:` splices are expanded here, and every string goes through the
+//! grammar.
 
 use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Map, Value};
 
 use super::spec::{
-    DataSpec, Def, DefBody, Edge, File, Pair, Program, Rewrite, Rules, Section, Template,
-    TemplateItem, Value as GroupValue,
+    DataSpec, Def, DefBody, Edge, File, Line, Pair, Program, Rewrite, Rules, Section, Shape,
+    Value as GroupValue,
 };
 use super::syntax;
 use crate::error::LoadError;
@@ -81,6 +81,7 @@ fn family(shared: &File, langs: &[Option<File>], members: &[usize]) -> Result<Fi
                 }
             }
         }
+        shapes(&mut family.shapes, file.shapes.clone())?;
         for d in &file.defs {
             if shared.defs.iter().any(|s| s.name == d.name) {
                 continue;
@@ -114,10 +115,25 @@ fn merge(into: &mut File, from: File) -> Result<(), LoadError> {
             return Err(err(format!("data {k} is defined twice")));
         }
     }
+    shapes(&mut into.shapes, from.shapes)?;
     into.defs.extend(from.defs);
     into.tables.extend(from.tables);
     for (phase, sections) in from.phases {
         into.phases.entry(phase).or_default().extend(sections);
+    }
+    Ok(())
+}
+
+/// Files that share rules share their shapes; two shapes of one name differ only in error.
+fn shapes(
+    into: &mut BTreeMap<String, Shape>,
+    from: BTreeMap<String, Shape>,
+) -> Result<(), LoadError> {
+    for (name, shape) in from {
+        if into.get(&name).is_some_and(|old| old.src != shape.src) {
+            return Err(err(format!("shape %{name} is defined twice")));
+        }
+        into.insert(name, shape);
     }
     Ok(())
 }
@@ -127,7 +143,7 @@ fn merge(into: &mut File, from: File) -> Result<(), LoadError> {
 #[derive(Default, Clone)]
 struct Scope {
     data: BTreeMap<String, DataSpec>,
-    shapes: HashMap<String, (Vec<String>, Template)>,
+    shapes: BTreeMap<String, Shape>,
     stages: HashMap<String, Value>,
 }
 
@@ -207,8 +223,15 @@ impl Reader<'_> {
                 let Value::String(body) = body else {
                     return Err(err(format!("{name}: shape {shape} is a template string")));
                 };
-                let body = syntax::template_of(&body).map_err(at)?;
-                scope.shapes.insert(shape, (params, body));
+                let template = syntax::template_of(&body).map_err(at)?;
+                scope.shapes.insert(
+                    shape,
+                    Shape {
+                        params,
+                        body: template,
+                        src: body,
+                    },
+                );
             }
         }
         if let Some(stages) = top.remove("stages") {
@@ -225,6 +248,7 @@ impl Reader<'_> {
         let scope = self.scope(name, &mut top)?;
         let mut file = File {
             data: scope.data.clone(),
+            shapes: scope.shapes.clone(),
             ..File::default()
         };
         if let Some(tables) = top.remove("tables") {
@@ -370,7 +394,7 @@ impl Reader<'_> {
         scope: &Scope,
         list: Value,
         depth: usize,
-        value: fn(&Scope, Value) -> Result<V, LoadError>,
+        value: fn(Value) -> Result<V, LoadError>,
     ) -> Result<Vec<Pair<V>>, LoadError> {
         let Value::Array(items) = list else {
             return Err(err(format!(
@@ -409,7 +433,7 @@ impl Reader<'_> {
             };
             out.push(Pair {
                 rule: syntax::rule(&key).map_err(fail)?,
-                value: value(scope, v).map_err(fail)?,
+                value: value(v).map_err(fail)?,
                 origin: at.to_owned(),
                 text,
             });
@@ -422,76 +446,16 @@ fn is_stage(v: &Value) -> bool {
     matches!(v, Value::Object(m) if m.contains_key("stage"))
 }
 
-fn rewrite(scope: &Scope, value: Value) -> Result<Rewrite, LoadError> {
-    let Value::String(value) = value else {
-        return Err(err("a rewrite is pattern: template"));
-    };
-    match syntax::rewrite(&value)? {
-        Rewrite::Build {
-            append,
-            templates,
-            unique,
-            notes,
-        } => Ok(Rewrite::Build {
-            append,
-            templates: templates
-                .into_iter()
-                .map(|t| expand(scope, t))
-                .collect::<Result<_, _>>()?,
-            unique,
-            notes,
-        }),
-        call => Ok(call),
+fn rewrite(value: Value) -> Result<Rewrite, LoadError> {
+    match value {
+        Value::String(value) => syntax::rewrite(&value),
+        _ => Err(err("a rewrite is pattern: template")),
     }
-}
-
-/// The template with each `%shape(args)` replaced by the shape's body.
-fn expand(scope: &Scope, template: Template) -> Result<Template, LoadError> {
-    let kids = |kids: Vec<Template>| {
-        kids.into_iter()
-            .map(|k| expand(scope, k))
-            .collect::<Result<Vec<_>, _>>()
-    };
-    Ok(match template {
-        Template::Shape { name, args } => {
-            let (params, body) = scope
-                .shapes
-                .get(&name)
-                .ok_or_else(|| err(format!("unknown shape %{name}")))?;
-            if args.len() != params.len() {
-                return Err(err(format!("%{name} takes {} arguments", params.len())));
-            }
-            expand(scope, body.clone().with_args(params, &args))?
-        }
-        Template::Node {
-            kind,
-            optional,
-            items,
-        } => Template::Node {
-            kind,
-            optional,
-            items: items
-                .into_iter()
-                .map(|item| match item {
-                    TemplateItem::Kid { field, template } => Ok(TemplateItem::Kid {
-                        field,
-                        template: expand(scope, template)?,
-                    }),
-                    other => Ok(other),
-                })
-                .collect::<Result<_, LoadError>>()?,
-        },
-        Template::Spread { name, kids: k } => Template::Spread {
-            name,
-            kids: kids(k)?,
-        },
-        other => other,
-    })
 }
 
 /// A group rule's value by its shape: a map from edge kinds to targets, or
 /// expressions.
-fn group_value(_: &Scope, value: Value) -> Result<GroupValue, LoadError> {
+fn group_value(value: Value) -> Result<GroupValue, LoadError> {
     match value {
         Value::Object(map) => {
             let mut edges = Vec::new();
@@ -515,7 +479,7 @@ fn group_value(_: &Scope, value: Value) -> Result<GroupValue, LoadError> {
     }
 }
 
-fn expressions(value: Value, out: &mut Vec<super::spec::Expr>) -> Result<(), LoadError> {
+fn expressions(value: Value, out: &mut Vec<Line>) -> Result<(), LoadError> {
     match value {
         Value::String(src) => out.push(syntax::expression(&src)?),
         Value::Array(items) => {

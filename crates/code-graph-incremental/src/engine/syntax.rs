@@ -5,7 +5,7 @@ use pest::Parser;
 use pest::iterators::Pair;
 
 use super::spec::{
-    Arg, Call, Expr, Index, Item, Kind, Note, NoteValue, Pattern, Rekind, Rewrite,
+    Arg, At, Call, Expr, Index, Item, Kind, Line, Note, NoteValue, Pattern, Rekind, Rewrite,
     Rule as RuleSpec, ShapeArg, Step, Template, TemplateItem, Test, Text,
 };
 use crate::error::LoadError;
@@ -72,11 +72,12 @@ fn words(expected: Rule) -> &'static str {
 
 /// `pattern [--kind [!attribute]--> $T] [when guard]`, or `_ [when guard]`.
 pub fn rule(src: &str) -> Result<RuleSpec, LoadError> {
+    let src = src.trim();
     let mut spec = RuleSpec {
         pattern: None,
         step: None,
         when: None,
-        src: src.trim().to_owned(),
+        src: src.to_owned(),
     };
     for p in inner(parse(Rule::line, "rule", src)?) {
         match p.as_rule() {
@@ -135,9 +136,12 @@ pub fn template_of(src: &str) -> Result<Template, LoadError> {
     Ok(template(inner(top).next().expect("a template")))
 }
 
-pub fn expression(src: &str) -> Result<Expr, LoadError> {
+pub fn expression(src: &str) -> Result<Line, LoadError> {
     let top = parse(Rule::value, "expression", src)?;
-    Ok(expr(inner(top).next().expect("an expression")))
+    Ok(Line {
+        src: src.to_owned(),
+        expr: expr(inner(top).next().expect("an expression")),
+    })
 }
 
 /// `name(a, b)`: the name and its parameters.
@@ -281,10 +285,14 @@ fn rekind(p: Option<P<'_>>) -> Option<Rekind> {
     })
 }
 
+fn offset(p: &P<'_>) -> At {
+    At(p.as_span().start())
+}
+
 fn template(p: P<'_>) -> Template {
-    let at = p.as_rule();
+    let (rule, at) = (p.as_rule(), offset(&p));
     let mut parts = inner(p).peekable();
-    match at {
+    match rule {
         Rule::t_node => {
             let kind = parts.next().expect("a node has a kind");
             let kind = match kind.as_rule() {
@@ -296,11 +304,12 @@ fn template(p: P<'_>) -> Template {
                 .map(|p| match p.as_rule() {
                     Rule::quoted => TemplateItem::Literal(quoted(p)),
                     Rule::t_text => {
+                        let at = offset(&p);
                         let mut parts = inner(p);
                         let name = text(parts.next());
-                        let head = Expr::Capture(name.clone());
+                        let head = Expr::Capture(name.clone(), at);
                         let expr = parts.fold(head, |piped, p| piped_call(piped, p));
-                        TemplateItem::Text { name, expr }
+                        TemplateItem::Text { name, at, expr }
                     }
                     Rule::t_field => {
                         let mut parts = inner(p);
@@ -318,6 +327,7 @@ fn template(p: P<'_>) -> Template {
                 .collect();
             Template::Node {
                 kind,
+                at,
                 optional,
                 items,
             }
@@ -327,20 +337,24 @@ fn template(p: P<'_>) -> Template {
             let test = parts.next_if(|p| p.as_rule() == Rule::test).map(test);
             Template::Var {
                 name,
+                at,
                 test,
                 rekind: rekind(parts.next()),
             }
         }
         Rule::t_cap => Template::Cap {
             name: text(parts.next()),
+            at,
             rekind: rekind(parts.next()),
         },
         Rule::t_spread => Template::Spread {
             name: text(parts.next()),
+            at,
             kids: parts.map(template).collect(),
         },
         Rule::t_shape => Template::Shape {
             name: text(parts.next()),
+            at,
             args: parts
                 .map(|a| {
                     let mut parts = inner(a).peekable();
@@ -397,14 +411,15 @@ fn piped_call(piped: Expr, p: P<'_>) -> Expr {
 }
 
 fn term(p: P<'_>) -> Expr {
+    let at = offset(&p);
     match p.as_rule() {
         Rule::expr => expr(p),
         Rule::capture => {
             let s = p.as_str();
-            let at = s.find(|c: char| c != '@' && c != '$').unwrap_or(s.len());
-            Expr::Capture(s[at..].to_owned())
+            let name = s.find(|c: char| c != '@' && c != '$').unwrap_or(s.len());
+            Expr::Capture(s[name..].to_owned(), at)
         }
-        Rule::data => Expr::Data(text(inner(p).next())),
+        Rule::data => Expr::Data(text(inner(p).next()), at),
         Rule::quoted => Expr::Str(quoted(p)),
         Rule::literal => match p.as_str() {
             "true" => Expr::Bool(true),
@@ -415,9 +430,9 @@ fn term(p: P<'_>) -> Expr {
         Rule::number => p
             .as_str()
             .parse()
-            .map_or_else(|_| Expr::Name(p.as_str().to_owned()), Expr::Num),
+            .map_or_else(|_| Expr::Name(p.as_str().to_owned(), at), Expr::Num),
         Rule::call => call(p),
-        _ => Expr::Name(p.as_str().to_owned()),
+        _ => Expr::Name(p.as_str().to_owned(), at),
     }
 }
 
@@ -432,10 +447,12 @@ fn path(p: P<'_>) -> (Option<String>, String) {
 }
 
 fn call(p: P<'_>) -> Expr {
+    let at = offset(&p);
     let mut parts = inner(p);
     let (module, name) = path(parts.next().expect("a call names a function"));
     let args = parts.map(arg).collect();
     Expr::Call(Call {
+        at,
         module,
         name,
         piped: None,
@@ -460,11 +477,14 @@ fn arg(p: P<'_>) -> Arg {
             let at = parts.next().expect("an index has a pattern");
             let text = at.as_str().to_owned();
             let pattern = pattern(at);
-            let key = parts.next();
-            let key_text = key.as_ref().map(|k| k.as_str().trim().to_owned());
+            let key_text = parts.next().map(|k| k.as_str().trim().to_owned());
+            // Parsed again on its own, so its offsets index the key as the label shows it.
+            let key = key_text
+                .as_deref()
+                .map(|k| expression(k).expect("the key parsed once").expr);
             Arg::Index(Index {
                 pattern,
-                key: key.map(expr),
+                key,
                 label: (text, key_text),
             })
         }

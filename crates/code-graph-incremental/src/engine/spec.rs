@@ -76,9 +76,42 @@ impl TryFrom<String> for Function {
 #[derive(Debug, Clone, Default)]
 pub struct File {
     pub data: BTreeMap<String, DataSpec>,
+    pub shapes: BTreeMap<String, Shape>,
     pub defs: Vec<Def>,
     pub phases: BTreeMap<String, Vec<Section>>,
     pub tables: BTreeMap<String, TableSpec>,
+}
+
+/// `%name(params)`: a template whose parameters name its arguments' captures.
+#[derive(Debug, Clone)]
+pub struct Shape {
+    pub params: Vec<String>,
+    pub body: Template,
+    pub src: String,
+}
+
+/// An expression and the string it was parsed from, which its offsets index.
+#[derive(Debug, Clone)]
+pub struct Line {
+    pub src: String,
+    pub expr: Expr,
+}
+
+/// A byte offset into the string a value was parsed from, for errors.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct At(pub usize);
+
+// Values written alike are equal wherever they are written.
+impl PartialEq for At {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl At {
+    pub fn error(self, why: impl std::fmt::Display) -> crate::error::LoadError {
+        crate::error::LoadError(format!("at {}: {why}", self.0))
+    }
 }
 
 /// `name(params): expression`, or a map from rule to expression tried on
@@ -93,8 +126,8 @@ pub struct Def {
 
 #[derive(Debug, Clone)]
 pub enum DefBody {
-    Expr(Expr),
-    Cases(Vec<(Rule, Expr)>),
+    Expr(Line),
+    Cases(Vec<(Rule, Line)>),
 }
 
 /// A stage of rewrites, every one of which can fire, or a group of rules,
@@ -145,7 +178,7 @@ pub struct Step {
 /// A group rule's value: expressions whose union it writes, or edges.
 #[derive(Debug, Clone)]
 pub enum Value {
-    Exprs(Vec<Expr>),
+    Exprs(Vec<Line>),
     Edges(Vec<Edge>),
 }
 
@@ -153,9 +186,9 @@ pub enum Value {
 #[derive(Debug, Clone)]
 pub struct Edge {
     pub kind: String,
-    pub to: Expr,
-    pub from: Option<Expr>,
-    pub attributes: Vec<(String, Expr)>,
+    pub to: Line,
+    pub from: Option<Line>,
+    pub attributes: Vec<(String, Line)>,
 }
 
 /// A rewrite's value: an expression, or trees to build in place of the
@@ -249,25 +282,30 @@ pub enum Item {
 pub enum Template {
     Node {
         kind: String,
+        at: At,
         optional: bool,
         items: Vec<TemplateItem>,
     },
     Cap {
         name: String,
+        at: At,
         rekind: Option<Rekind>,
     },
     Var {
         name: String,
+        at: At,
         test: Option<Test>,
         rekind: Option<Rekind>,
     },
     Spread {
         name: String,
+        at: At,
         kids: Vec<Template>,
     },
-    /// `%shape(args)`, which the reader expands.
+    /// `%shape(args)`: the shape's body over the arguments' captures.
     Shape {
         name: String,
+        at: At,
         args: Vec<ShapeArg>,
     },
 }
@@ -278,6 +316,7 @@ pub enum TemplateItem {
     /// `@$name | f | ...`: the text of an expression on the capture.
     Text {
         name: String,
+        at: At,
         expr: Expr,
     },
     Kid {
@@ -301,10 +340,10 @@ pub struct ShapeArg {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
-    Capture(String),
+    Capture(String, At),
     /// A bare word: a parameter, or a call with no arguments.
-    Name(String),
-    Data(String),
+    Name(String, At),
+    Data(String, At),
     Str(String),
     Num(u32),
     Bool(bool),
@@ -317,6 +356,7 @@ pub enum Expr {
 /// `[piped |] [mod.module.]name(args)`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Call {
+    pub at: At,
     pub module: Option<String>,
     pub name: String,
     pub piped: Option<Box<Expr>>,
@@ -340,118 +380,6 @@ pub struct Index {
     pub key: Option<Expr>,
     /// The pattern and key as written, which name the index.
     pub label: (String, Option<String>),
-}
-
-impl Pattern {
-    /// Whether the pattern reads data, so it compiles once per language.
-    pub fn reads_data(&self) -> bool {
-        let test = |t: &Option<Test>| {
-            t.iter()
-                .flat_map(|t| &t.kinds)
-                .any(|k| matches!(k, Kind::Data(_)))
-        };
-        match self {
-            Pattern::Node { kind, items, .. } => {
-                matches!(kind, Kind::Data(_))
-                    || items.iter().any(|item| match item {
-                        Item::Text(Text::Data(_)) => true,
-                        Item::Kid { pattern, .. } => pattern.reads_data(),
-                        _ => false,
-                    })
-            }
-            Pattern::Cap { test: t, guard, .. } => {
-                test(t) || guard.as_ref().is_some_and(|g| g.reads_data())
-            }
-            Pattern::Var { test: t, .. } => test(t),
-            Pattern::Not(inner) => inner.reads_data(),
-            Pattern::Desc { stop, inner } => test(stop) || inner.reads_data(),
-        }
-    }
-}
-
-impl Template {
-    /// The template with each capture named by a parameter replaced by its argument.
-    pub fn with_args(self, params: &[String], args: &[ShapeArg]) -> Template {
-        let arg = |name: &str| params.iter().position(|p| p == name).map(|at| &args[at]);
-        match self {
-            Template::Node {
-                kind,
-                optional,
-                items,
-            } => Template::Node {
-                kind,
-                optional,
-                items: items
-                    .into_iter()
-                    .map(|item| match item {
-                        TemplateItem::Text { name, expr } => TemplateItem::Text {
-                            name: arg(&name).map_or(name, |a| a.name.clone()),
-                            expr: expr.with_args(params, args),
-                        },
-                        TemplateItem::Kid { field, template } => TemplateItem::Kid {
-                            field,
-                            template: template.with_args(params, args),
-                        },
-                        literal => literal,
-                    })
-                    .collect(),
-            },
-            Template::Cap { name, rekind } => match arg(&name) {
-                Some(a) if a.variadic => Template::Var {
-                    name: a.name.clone(),
-                    test: None,
-                    rekind,
-                },
-                Some(a) => Template::Cap {
-                    name: a.name.clone(),
-                    rekind,
-                },
-                None => Template::Cap { name, rekind },
-            },
-            Template::Var { name, test, rekind } => Template::Var {
-                name: arg(&name).map_or(name, |a| a.name.clone()),
-                test,
-                rekind,
-            },
-            Template::Spread { name, kids } => Template::Spread {
-                name: arg(&name).map_or(name, |a| a.name.clone()),
-                kids: kids
-                    .into_iter()
-                    .map(|k| k.with_args(params, args))
-                    .collect(),
-            },
-            shape @ Template::Shape { .. } => shape,
-        }
-    }
-}
-
-impl Expr {
-    fn with_args(self, params: &[String], args: &[ShapeArg]) -> Expr {
-        let rename = |name: String| match params.iter().position(|p| *p == name) {
-            Some(at) => args[at].name.clone(),
-            None => name,
-        };
-        let each = |e: Expr| e.with_args(params, args);
-        match self {
-            Expr::Capture(name) => Expr::Capture(rename(name)),
-            Expr::Call(call) => Expr::Call(Call {
-                piped: call.piped.map(|p| Box::new(each(*p))),
-                args: call
-                    .args
-                    .into_iter()
-                    .map(|a| match a {
-                        Arg::Expr(e) => Arg::Expr(each(e)),
-                        Arg::Lambda(x, e) => Arg::Lambda(x, each(e)),
-                        Arg::Named(n, e) => Arg::Named(n, each(e)),
-                        index => index,
-                    })
-                    .collect(),
-                ..call
-            }),
-            Expr::Or(a, b) => Expr::Or(Box::new(each(*a)), Box::new(each(*b))),
-            other => other,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

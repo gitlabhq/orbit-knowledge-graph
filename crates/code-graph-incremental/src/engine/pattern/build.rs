@@ -21,16 +21,22 @@ pub fn pattern(spec: &spec::Pattern, slots: &mut Slots, lang: &Lang, data: Data)
     }
 }
 
-/// A template over the captures of `slots`; `text` compiles each text expression.
+pub type Shapes = std::collections::BTreeMap<String, spec::Shape>;
+
+/// A template over the captures of `slots`, each `%name(args)` the body of
+/// that shape; `text` compiles each text expression.
 pub fn template<T>(
     spec: &spec::Template,
     slots: &Slots,
     lang: &Lang,
+    shapes: &Shapes,
     text: &mut dyn FnMut(&spec::Expr) -> R<T>,
 ) -> R<Tpl<T>> {
     Templates {
         slots,
         lang,
+        shapes,
+        args: Vec::new(),
         text,
         texts: 0,
     }
@@ -210,46 +216,53 @@ impl Patterns<'_> {
 struct Templates<'s, T> {
     slots: &'s Slots,
     lang: &'s Lang,
+    shapes: &'s Shapes,
+    /// Inside a shape's body: each parameter's argument.
+    args: Vec<(&'s str, &'s spec::ShapeArg)>,
     text: &'s mut dyn FnMut(&spec::Expr) -> R<T>,
     texts: usize,
 }
 
-impl<T> Templates<'_, T> {
-    fn slot(&self, name: &str) -> R<u16> {
-        self.slots
-            .get(name)
-            .ok_or_else(|| error(format!("unknown capture ${name}")))
+impl<'s, T> Templates<'s, T> {
+    /// The capture a name in the template stands for, and whether it is variadic.
+    fn arg<'n>(&self, name: &'n str) -> (&'n str, bool)
+    where
+        's: 'n,
+    {
+        match self.args.iter().find(|(param, _)| *param == name) {
+            Some((_, arg)) => (&arg.name, arg.variadic),
+            None => (name, false),
+        }
     }
 
-    fn element(&mut self, spec: &spec::Template, field: u16) -> R<Tpl<T>> {
+    fn slot(&self, name: &str, at: spec::At) -> R<u16> {
+        self.slots
+            .get(self.arg(name).0)
+            .ok_or_else(|| at.error(format_args!("unknown capture ${name}")))
+    }
+
+    fn element(&mut self, spec: &'s spec::Template, field: u16) -> R<Tpl<T>> {
         let lang = self.lang;
         Ok(match spec {
             spec::Template::Node {
                 kind,
+                at,
                 optional,
                 items,
-            } => self.node(kind, *optional, items, field)?,
+            } => self.node(kind, *at, *optional, items, field)?,
             spec::Template::Var {
                 name,
+                at,
                 test: t,
                 rekind,
-            } => {
-                let slot = self.slot(name)?;
-                let test = match t {
-                    Some(t) => test(t, lang, None)?,
-                    None => Test::any(),
-                };
-                Tpl::Var {
-                    slot,
-                    test,
-                    rekind: rekind.as_ref().map(|r| lang.intern_kind(&r.kind)),
-                    leaf: rekind.as_ref().is_some_and(|r| r.leaf),
-                }
+            } => self.var(name, *at, t.as_ref(), rekind.as_ref())?,
+            spec::Template::Cap { name, at, rekind } if self.arg(name).1 => {
+                self.var(name, *at, None, rekind.as_ref())?
             }
-            spec::Template::Cap { name, rekind } => {
-                let slot = self.slot(name)?;
+            spec::Template::Cap { name, at, rekind } => {
+                let slot = self.slot(name, *at)?;
                 if rekind.as_ref().is_some_and(|r| r.leaf) {
-                    return Err(error("`=>` needs a variadic"));
+                    return Err(at.error("`=>` needs a variadic"));
                 }
                 Tpl::Cap {
                     slot,
@@ -257,25 +270,57 @@ impl<T> Templates<'_, T> {
                     rekind: rekind.as_ref().map(|r| lang.intern_kind(&r.kind)),
                 }
             }
-            spec::Template::Spread { name, kids } => Tpl::Spread {
-                slot: self.slot(name)?,
+            spec::Template::Spread { name, at, kids } => Tpl::Spread {
+                slot: self.slot(name, *at)?,
                 kids: kids
                     .iter()
                     .map(|k| self.element(k, 0))
                     .collect::<R<Vec<_>>>()?
                     .into(),
             },
-            spec::Template::Shape { name, .. } => {
-                return Err(error(format!("unknown shape %{name}")));
+            spec::Template::Shape { name, at, args } => {
+                let shape = self
+                    .shapes
+                    .get(name)
+                    .ok_or_else(|| at.error(format_args!("unknown shape %{name}")))?;
+                if args.len() != shape.params.len() {
+                    let takes = shape.params.len();
+                    return Err(at.error(format_args!("%{name} takes {takes} arguments")));
+                }
+                let bound = shape.params.iter().map(String::as_str).zip(args).collect();
+                let outer = std::mem::replace(&mut self.args, bound);
+                let body = self.element(&shape.body, field);
+                self.args = outer;
+                body.map_err(|e| at.error(format_args!("%{name} {:?}: {}", shape.src, e.0)))?
             }
+        })
+    }
+
+    fn var(
+        &self,
+        name: &str,
+        at: spec::At,
+        t: Option<&spec::Test>,
+        rekind: Option<&spec::Rekind>,
+    ) -> R<Tpl<T>> {
+        let lang = self.lang;
+        Ok(Tpl::Var {
+            slot: self.slot(name, at)?,
+            test: match t {
+                Some(t) => test(t, lang, None).map_err(|e| at.error(e.0))?,
+                None => Test::any(),
+            },
+            rekind: rekind.map(|r| lang.intern_kind(&r.kind)),
+            leaf: rekind.is_some_and(|r| r.leaf),
         })
     }
 
     fn node(
         &mut self,
         kind: &str,
+        at: spec::At,
         optional: bool,
-        items: &[spec::TemplateItem],
+        items: &'s [spec::TemplateItem],
         field: u16,
     ) -> R<Tpl<T>> {
         let lang = self.lang;
@@ -286,15 +331,22 @@ impl<T> Templates<'_, T> {
                 spec::TemplateItem::Literal(_) | spec::TemplateItem::Text { .. }
                     if !matches!(text, TplText::None) =>
                 {
-                    return Err(error("a node has one text"));
+                    return Err(at.error("a node has one text"));
                 }
                 spec::TemplateItem::Literal(lit) => text = TplText::Lit(lang.syms.intern(lit)),
-                spec::TemplateItem::Text { name, expr } => {
-                    let slot = self.slot(name)?;
+                spec::TemplateItem::Text { name, at, expr } => {
+                    let slot = self.slot(name, *at)?;
+                    let expr = match self.args.is_empty() {
+                        true => (self.text)(expr)?,
+                        false => {
+                            let renamed = self.renamed(expr);
+                            (self.text)(&renamed)?
+                        }
+                    };
                     text = TplText::Expr {
                         slot,
                         index: self.texts,
-                        expr: (self.text)(expr)?,
+                        expr,
                     };
                     self.texts += 1;
                 }
@@ -318,6 +370,30 @@ impl<T> Templates<'_, T> {
             optional,
             labelled,
         })
+    }
+
+    /// A text expression of a shape's body, over its arguments' captures.
+    fn renamed(&self, e: &spec::Expr) -> spec::Expr {
+        let each = |e: &spec::Expr| self.renamed(e);
+        match e {
+            spec::Expr::Capture(name, at) => spec::Expr::Capture(self.arg(name).0.to_owned(), *at),
+            spec::Expr::Call(call) => spec::Expr::Call(spec::Call {
+                piped: call.piped.as_deref().map(|p| Box::new(each(p))),
+                args: call
+                    .args
+                    .iter()
+                    .map(|a| match a {
+                        spec::Arg::Expr(e) => spec::Arg::Expr(each(e)),
+                        spec::Arg::Lambda(x, e) => spec::Arg::Lambda(x.clone(), each(e)),
+                        spec::Arg::Named(n, e) => spec::Arg::Named(n.clone(), each(e)),
+                        index => index.clone(),
+                    })
+                    .collect(),
+                ..call.clone()
+            }),
+            spec::Expr::Or(a, b) => spec::Expr::Or(Box::new(each(a)), Box::new(each(b))),
+            other => other.clone(),
+        }
     }
 }
 
