@@ -76,6 +76,37 @@ impl LaneConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NonZeroDuration(Duration);
+
+impl NonZeroDuration {
+    pub const fn from_secs(secs: u64) -> Self {
+        assert!(secs > 0, "a non-zero duration must be above zero");
+        Self(Duration::from_secs(secs))
+    }
+
+    pub const fn from_millis(millis: u64) -> Self {
+        assert!(millis > 0, "a non-zero duration must be above zero");
+        Self(Duration::from_millis(millis))
+    }
+
+    pub fn new(duration: Duration) -> Option<Self> {
+        (!duration.is_zero()).then_some(Self(duration))
+    }
+
+    pub fn get(self) -> Duration {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for NonZeroDuration {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let duration = parse_duration(deserializer)?;
+        Self::new(duration)
+            .ok_or_else(|| serde::de::Error::custom("the duration must be above zero"))
+    }
+}
+
 fn default_max_age() -> Duration {
     DEFAULT_MAX_AGE
 }

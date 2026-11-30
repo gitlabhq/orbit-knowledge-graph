@@ -8,6 +8,7 @@ mod event;
 mod lane;
 pub mod lease;
 mod ledger;
+pub mod nats;
 mod payload;
 mod pending;
 mod planner;
@@ -23,7 +24,7 @@ pub mod versioned;
 mod worker;
 
 pub use builder::{BuildError, Engine, EngineBuilder};
-pub use config::{ClusterPoolConfig, EngineConfig, LaneConfig, PoolConfig};
+pub use config::{ClusterPoolConfig, EngineConfig, LaneConfig, NonZeroDuration, PoolConfig};
 pub use event::{
     EngineEvent, Failure, LaneEvent, LaneStep, Observer, TaskEvent, TaskIdentity, TaskStep,
 };
