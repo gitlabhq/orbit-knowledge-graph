@@ -436,7 +436,10 @@ impl Cluster {
         let Some(lease) = claim.lease_if_free(&self.rules, &entry, local_now) else {
             return;
         };
-        let Ok(written) = self.lease.put(entry.revision, Some(lease.clone())) else {
+        let Ok(written) = self
+            .lease
+            .put(entry.revision, Some(Lease::Held(lease.clone())))
+        else {
             return;
         };
         self.holders[h].step =
@@ -466,7 +469,8 @@ impl Cluster {
         };
         match renewal {
             Renewal::Extend(lease) => {
-                let Ok(written) = self.lease.put(entry.revision, Some(lease.clone())) else {
+                let held = Some(Lease::Held(lease.clone()));
+                let Ok(written) = self.lease.put(entry.revision, held) else {
                     return;
                 };
                 if let Some(hold) = self.holders[h].step.hold_mut() {
@@ -498,9 +502,9 @@ impl Cluster {
         let release = self
             .holds(h)
             .filter(|hold| hold.still_holds(&entry))
-            .map(Hold::seen_revision);
-        if let Some(expected) = release
-            && self.lease.put(expected, None).is_ok()
+            .map(|hold| (hold.seen_revision(), hold.build_release()));
+        if let Some((expected, released)) = release
+            && self.lease.put(expected, Some(released)).is_ok()
         {}
         self.drop_run(h);
     }

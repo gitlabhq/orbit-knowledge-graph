@@ -158,6 +158,7 @@ impl VersionedStore<Lease> for SimulatedPorts {
         self.world.interleave_inside_step(self.actor).await;
         let mut world = self.world.lock();
         if let Actor::Process { index, .. } = self.actor
+            && let Lease::Held(_) = lease
             && world.consume_renewal_failure(index)
         {
             return Err(anyhow!("the renewal did not reach the key-value store"));

@@ -6,7 +6,7 @@ use testcontainers_modules::nats::Nats;
 use uuid::Uuid;
 
 use crate::server::{connect_to_empty_nats, delete_every_stream};
-use indexing_engine_next::lease::{HolderId, Lease};
+use indexing_engine_next::lease::{Fence, HeldLease, HolderId, Lease};
 use indexing_engine_next::nats::{NatsSettings, NatsTransport};
 use indexing_engine_next::ports::Ports;
 use indexing_engine_next::task::{Delivery, TaskId, TaskMessage, WorkerKey};
@@ -381,10 +381,11 @@ fn worker_key(name: &str) -> WorkerKey {
 }
 
 fn lease(holder: &str) -> Lease {
-    Lease {
+    Lease::Held(HeldLease {
         holder: HolderId::new(holder),
         expires_at: UNIX_EPOCH + Duration::from_secs(60),
-    }
+        fence: Fence::new(60_000),
+    })
 }
 
 fn task_message(id: u128) -> TaskMessage {

@@ -6,7 +6,7 @@ use crate::clock::Clock;
 use crate::event::{Failure, Observer, TaskStep};
 use crate::ports::Ports;
 use crate::task::{InFlight, TaskMessage, WorkerKey};
-use crate::versioned::{DeleteOutcome, VersionedStore, WriteOutcome};
+use crate::versioned::{VersionedStore, WriteOutcome};
 
 pub(crate) enum Acquisition {
     Held(Hold),
@@ -111,8 +111,12 @@ impl Leases {
         if !hold.still_holds(&entry) {
             return Ok(false);
         }
-        let deleted = self.store.delete(key, hold.seen_revision()).await?;
-        Ok(matches!(deleted, DeleteOutcome::Deleted))
+        let released = hold.build_release();
+        let written = self
+            .store
+            .write(key, hold.seen_revision(), &released)
+            .await?;
+        Ok(matches!(written, WriteOutcome::Written(_)))
     }
 
     async fn take_if_free(
@@ -125,7 +129,10 @@ impl Leases {
         let Some(lease) = claim.lease_if_free(&self.rules, &entry, now) else {
             return Ok(None);
         };
-        let written = self.store.write(key, entry.revision, &lease).await?;
+        let written = self
+            .store
+            .write(key, entry.revision, &Lease::Held(lease.clone()))
+            .await?;
         let WriteOutcome::Written(written) = written else {
             return Ok(None);
         };
@@ -143,7 +150,10 @@ impl Leases {
             Renewal::Extend(lease) => lease,
             Renewal::Lost => return Ok(Extension::Lost),
         };
-        let written = self.store.write(key, hold.seen_revision(), &lease).await?;
+        let written = self
+            .store
+            .write(key, hold.seen_revision(), &Lease::Held(lease.clone()))
+            .await?;
         let WriteOutcome::Written(written) = written else {
             return Ok(Extension::Lost);
         };
