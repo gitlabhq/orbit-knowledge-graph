@@ -1585,6 +1585,46 @@ fn grep_only_suggests_tracked_files_for_a_missing_path() {
 }
 
 #[test]
+fn grep_marks_hits_inside_test_code() {
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    let repo = repo_dir.path();
+    init_repo_at(
+        repo,
+        &[(
+            "src/lib.rs",
+            concat!(
+                "pub fn serve() {\n",
+                "    ping();\n",
+                "}\n",
+                "\n",
+                "#[cfg(feature = \"testkit\")]\n",
+                "pub fn fake() {\n",
+                "    ping();\n",
+                "}\n",
+                "\n",
+                "#[cfg(test)]\n",
+                "mod tests {\n",
+                "    fn helper() {\n",
+                "        ping();\n",
+                "    }\n",
+                "}\n",
+            ),
+        )],
+    );
+    let repo_arg = repo.to_str().unwrap();
+    let (out, err, ok) = run_cmd(&["grep", "ping", "--repo", repo_arg], data.path());
+    assert!(ok, "{err}\n{out}");
+    for expected in [
+        "1-» Function serve:1-3\n2:    ping();\n",
+        "6-» Function fake:6-8 [test]\n7:    ping();\n",
+        "12-» Function helper:12-14 [test]\n13:        ping();\n",
+    ] {
+        assert!(out.contains(expected), "{expected:?} missing from\n{out}");
+    }
+}
+
+#[test]
 fn context_relationship_order_is_stable_across_overloads() {
     let data_dir = tempfile::TempDir::new().unwrap();
     let workspace = tempfile::TempDir::new().unwrap();

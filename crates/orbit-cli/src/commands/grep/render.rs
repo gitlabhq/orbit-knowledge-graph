@@ -19,6 +19,8 @@ const FILE_INDEX_MIN: usize = 20;
 const FILE_INDEX_DIRECTORIES: usize = 30;
 const OUTSIDE: &str = "outside indexed definitions";
 const STALE: &str = "edited since index; definitions not shown";
+const TEST_MARK: &str = " [test]";
+const MAX_LINES: usize = 200;
 
 #[derive(PartialEq)]
 enum Scope<'a> {
@@ -30,9 +32,10 @@ enum Scope<'a> {
 }
 
 fn definition_note(def: &Def) -> String {
+    let mark = if def.in_tests { TEST_MARK } else { "" };
     match def.end > def.start {
-        true => format!("{} {}:{}-{}", def.kind, def.name, def.start, def.end),
-        false => format!("{} {}", def.kind, def.name),
+        true => format!("{} {}:{}-{}{mark}", def.kind, def.name, def.start, def.end),
+        false => format!("{} {}{mark}", def.kind, def.name),
     }
 }
 
@@ -129,13 +132,25 @@ pub(super) fn render(
     if rows.len() > FILE_INDEX_MIN {
         out.push_str(&file_index(&rows, matched));
     }
+    let mut printed = 0;
     for (index, (file, list)) in rows.iter().enumerate() {
+        if printed >= MAX_LINES {
+            let hidden: usize = rows[index..].iter().map(|(_, list)| matched(list)).sum();
+            out.push_str(&format!(
+                "\n{NOTE}output capped: {hidden} more lines in {} more files; narrow with a path, \
+                 -g, -t, or def:, or list files with -l\n",
+                rows.len() - index
+            ));
+            break;
+        }
         if index > 0 {
             out.push('\n');
         }
         let stale = edited.contains(file);
         let mark = if stale { EDITED_MARK } else { "" };
-        out.push_str(&format!("{file}{mark}\n"));
+        let test = if is_test(file) { TEST_MARK } else { "" };
+        out.push_str(&format!("{file}{test}{mark}\n"));
+        printed += matched(list);
         let code = is_code(file);
         let mut scope = Scope::Start;
         let mut previous: Option<usize> = None;
@@ -347,6 +362,7 @@ mod tests {
             end,
             id: start as i64,
             kind: "Function".into(),
+            in_tests: false,
         });
         let (file, text) = (file.into(), text.into());
         Hit {
@@ -423,6 +439,46 @@ data.json
         assert_eq!(
             show(&hits, &terms, Output::Count, &[]),
             "src/a.rs:8\nsrc/b.rs:1\ndata.json:1\n"
+        );
+    }
+
+    #[test]
+    fn test_code_is_marked_on_its_file_and_definition_lines() {
+        let mut in_module = hit("src/a.rs", 5, "go();", Some(("helper", 4, 6)));
+        if let Some(def) = in_module.def.as_mut() {
+            def.in_tests = true;
+        }
+        let hits = [
+            hit("src/a.rs", 2, "go();", Some(("run", 1, 3))),
+            in_module,
+            hit("tests/a_test.rs", 1, "go();", Some(("case", 1, 2))),
+        ];
+        assert_eq!(
+            show(&hits, &[Term::parse("go")], Output::Lines, &[]),
+            "grep: 3 lines in 2 files
+src/a.rs
+1-» Function run:1-3
+2:go();
+4-» Function helper:4-6 [test]
+5:go();
+
+tests/a_test.rs [test]
+1-» Function case:1-2
+1:go();
+"
+        );
+    }
+
+    #[test]
+    fn line_output_stops_after_the_cap_and_says_what_it_hid() {
+        let hits: Vec<Hit> = (0..MAX_LINES + 10)
+            .map(|n| hit(&format!("src/f{n:03}.rs"), 1, "go();", Some(("run", 1, 2))))
+            .collect();
+        let out = show(&hits, &[Term::parse("go")], Output::Lines, &[]);
+        assert_eq!(out.matches("\n1:go();").count(), MAX_LINES);
+        assert!(
+            out.ends_with("» output capped: 10 more lines in 10 more files; narrow with a path, -g, -t, or def:, or list files with -l\n"),
+            "{out}"
         );
     }
 }

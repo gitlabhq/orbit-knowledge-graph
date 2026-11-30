@@ -15,16 +15,63 @@ pub(super) struct Def {
     pub(super) end: usize,
     pub(super) id: i64,
     pub(super) kind: String,
+    pub(super) in_tests: bool,
 }
 
 type ImportsByLine = HashMap<(String, usize), Vec<(String, String)>>;
 
 const DEF_FILES_PER_QUERY: usize = 500;
 
+const TEST_MODULES: &[&str] = &["test", "tests"];
+
+static TEST_ATTRIBUTE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r#"^\s*#\[(?:cfg\((?:any\()?(?:test\b|feature\s*=\s*"test)|(?:\w+::)?test\b)"#,
+    )
+    .expect("valid test attribute regex")
+});
+
 struct Candidate {
     def: Def,
     kind: String,
     id: i64,
+}
+
+impl Candidate {
+    fn contains(&self, line: usize) -> bool {
+        self.def.start <= line && line <= self.def.end
+    }
+
+    fn is_test_scope(&self, source: &[&str]) -> bool {
+        let test_module = self.kind == "module" && TEST_MODULES.contains(&self.def.name.as_str());
+        let mut attributes = source
+            .get(..self.def.start.saturating_sub(1))
+            .unwrap_or_default()
+            .iter()
+            .rev()
+            .take_while(|line| {
+                let line = line.trim_start();
+                line.starts_with("#[") || line.starts_with("///")
+            });
+        test_module || attributes.any(|line| TEST_ATTRIBUTE.is_match(line))
+    }
+}
+
+fn mark_test_scopes(repo: &std::path::Path, by_file: &mut HashMap<String, Vec<Candidate>>) {
+    for (file, candidates) in by_file.iter_mut() {
+        let content = std::fs::read_to_string(repo.join(file)).unwrap_or_default();
+        let source: Vec<&str> = content.lines().collect();
+        let scopes: Vec<(usize, usize)> = candidates
+            .iter()
+            .filter(|candidate| candidate.is_test_scope(&source))
+            .map(|candidate| (candidate.def.start, candidate.def.end))
+            .collect();
+        for candidate in candidates.iter_mut() {
+            candidate.def.in_tests = scopes
+                .iter()
+                .any(|&(start, end)| start <= candidate.def.start && candidate.def.end <= end);
+        }
+    }
 }
 
 pub(super) fn attach_definitions(
@@ -89,18 +136,20 @@ WHERE {project} = ?1 AND {commit} = ?2 AND {fqn} NOT LIKE '%@%' AND {file} IN ({
                         end: ends[i] as usize,
                         id: ids[i],
                         kind: kinds_col[i].clone(),
+                        in_tests: false,
                     },
                     kind: kinds_col[i].to_lowercase(),
                     id: ids[i],
                 });
         }
     }
+    mark_test_scopes(&git.repo_path, &mut by_file);
     let imports = imports_by_line(client, git, &files)?;
     let wanted: Vec<String> = kinds.iter().map(|k| k.to_lowercase()).collect();
     hits.retain_mut(|hit| {
         let best = by_file.get(&hit.file).and_then(|defs| {
             defs.iter()
-                .filter(|c| c.def.start <= hit.line && hit.line <= c.def.end)
+                .filter(|c| c.contains(hit.line))
                 .min_by_key(|c| {
                     let named = c.def.start == hit.line
                         && alternatives.iter().any(|a| a.names(&c.def.name));
