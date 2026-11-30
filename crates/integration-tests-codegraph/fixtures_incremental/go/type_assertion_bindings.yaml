@@ -1,0 +1,80 @@
+name: "Go: a local assigned from a type assertion takes the asserted type"
+
+fixtures:
+  - path: go.mod
+    content: |
+      module assertions
+
+      go 1.22
+
+  - path: main.go
+    content: |
+      package main
+
+      type Client struct{}
+
+      func (c *Client) Get() {}
+
+      func pool() interface{} { return nil }
+
+      func assertPointer(x interface{}) {
+      	c := x.(*Client)
+      	c.Get()
+      }
+
+      func assertValue(x interface{}) {
+      	c := x.(Client)
+      	c.Get()
+      }
+
+      func assertOk(x interface{}) {
+      	c, ok := x.(*Client)
+      	if ok {
+      		c.Get()
+      	}
+      }
+
+      func assertVar(x interface{}) {
+      	var c = x.(*Client)
+      	c.Get()
+      }
+
+      func assertCall() {
+      	c := pool().(*Client)
+      	c.Get()
+      }
+
+      func noAssert(x interface{}) {
+      	c := x
+      	c.Get()
+      }
+
+tests:
+  - name: "a local assigned from a type assertion is typed from the asserted type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["assertPointer", "assertValue", "assertOk", "assertVar", "assertCall"] AND callee.name = "Get"
+      RETURN caller.name AS caller
+    assert:
+      - { row_count: 5 }
+      - { row: { caller: assertPointer } }
+      - { row: { caller: assertValue } }
+      - { row: { caller: assertOk } }
+      - { row: { caller: assertVar } }
+      - { row: { caller: assertCall } }
+
+  - name: "the asserted expression's own calls still link"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "assertCall" AND callee.name = "pool"
+      RETURN callee.name AS callee
+    assert:
+      - { row_count: 1 }
+
+  - name: "Control: a local assigned from an interface value is not typed"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "noAssert" AND callee.name = "Get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
