@@ -119,14 +119,14 @@ fn concurrent_readers() {
 }
 
 #[test]
-fn search_hook_recognizes_the_separate_manifest() {
+fn gitlab_hook_recognizes_the_separate_manifest() {
     use std::io::Write;
 
     let data_dir = tempfile::TempDir::new().unwrap();
     let repo = create_test_repo();
     let invoke = || {
         let mut child = orbit_cmd()
-            .args(["hook-guard", "search"])
+            .args(["hook-guard", "search", "--gitlab"])
             .env("ORBIT_DATA_DIR", data_dir.path())
             .env("ORBIT_TELEMETRY_DISABLED", "1")
             .stdin(std::process::Stdio::piped())
@@ -138,8 +138,8 @@ fn search_hook_recognizes_the_separate_manifest() {
             "{}",
             json!({
                 "cwd": repo.path,
-                "tool_name": "Grep",
-                "tool_input": {"pattern": "hello"}
+                "tool_name": "Bash",
+                "tool_input": {"command": "glab mr view 42"}
             })
         )
         .unwrap();
@@ -1491,8 +1491,7 @@ fn grep_lists_matching_lines_with_their_definitions() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout
-            .contains("src/utils.py\n3-» Function read_file:3-4\n4:    return open(path).read()\n"),
+        stdout.contains("src/utils.py:4:    return open(path).read()  » read_file\n"),
         "{stdout}"
     );
     let repo_arg = repo.path.to_str().unwrap();
@@ -1514,9 +1513,13 @@ fn grep_lists_matching_lines_with_their_definitions() {
         (
             "grep",
             "App|read_file|READ_FILE",
-            "src/utils.py\n3-» Function read_file:3-4\n3:def read_file(path):\n",
+            "src/utils.py:3:def read_file(path):\n",
         ),
-        ("grep", "App|missing_symbol", " (App 1, missing_symbol 0)\n"),
+        (
+            "grep",
+            "App|missing_symbol",
+            "orbit: no matches for missing_symbol\n",
+        ),
         ("context", "src/utils.py:3-4", "3|def read_file(path):"),
         (
             "context",
@@ -1531,12 +1534,17 @@ fn grep_lists_matching_lines_with_their_definitions() {
         ("context", "src", "Dir:  src  (2 files,"),
     ] {
         let (out, err, ok) = run_cmd(&[command, query, "--repo", repo_arg], dd);
-        assert!(ok && out.contains(expected), "{query}: {err}\n{out}");
+        assert!(
+            ok && (out.contains(expected) || err.contains(expected)),
+            "{query}: {err}\n{out}"
+        );
     }
     let (out, err, ok) = run_cmd(&["grep", "open", "src/main.py", "--repo", repo_arg], dd);
     assert!(
-        ok && out.contains("» 0 matching lines in src/main.py; showing matches in src\n")
-            && out.contains("src/utils.py\n"),
+        !ok && out.is_empty()
+            && err.contains(
+                "orbit: 0 matching lines in src/main.py; 1 in 1 files of src, most in src/utils.py\n"
+            ),
         "{err}\n{out}"
     );
     let (out, err, ok) = run_cmd(
@@ -1544,7 +1552,7 @@ fn grep_lists_matching_lines_with_their_definitions() {
         dd,
     );
     assert!(
-        ok && out.contains("» lib/utils.py not found; searched src/utils.py\n"),
+        ok && err.contains("orbit: lib/utils.py not found; searched src/utils.py\n"),
         "{err}\n{out}"
     );
     for missing in ["src.utils.read", "' OR true --", "../outside.py"] {
@@ -1579,9 +1587,163 @@ fn grep_only_suggests_tracked_files_for_a_missing_path() {
         data.path(),
     );
     assert!(
-        ok && out.contains("» lib/utils.py not found; searched src/utils.py\n"),
+        ok && err.contains("orbit: lib/utils.py not found; searched src/utils.py\n"),
         "{err}\n{out}"
     );
+}
+
+#[test]
+fn grep_names_the_owner_and_marks_test_code() {
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    let repo = repo_dir.path();
+    init_repo_at(
+        repo,
+        &[
+            (
+                "server.go",
+                concat!(
+                    "package main\n",
+                    "\n",
+                    "type Server struct{}\n",
+                    "\n",
+                    "func (s *Server) Start() {\n",
+                    "\tping()\n",
+                    "}\n",
+                ),
+            ),
+            (
+                "src/lib.rs",
+                concat!(
+                    "pub fn serve() {\n",
+                    "    ping();\n",
+                    "}\n",
+                    "\n",
+                    "#[cfg(feature = \"testkit\")]\n",
+                    "pub fn fake() {\n",
+                    "    ping();\n",
+                    "}\n",
+                    "\n",
+                    "#[cfg(test)]\n",
+                    "mod tests {\n",
+                    "    fn helper() {\n",
+                    "        ping();\n",
+                    "    }\n",
+                    "}\n",
+                    "\n",
+                    "pub struct Server;\n",
+                    "\n",
+                    "impl Server {\n",
+                    "    pub fn start(&self) {\n",
+                    "        ping();\n",
+                    "    }\n",
+                    "}\n",
+                ),
+            ),
+        ],
+    );
+    let repo_arg = repo.to_str().unwrap();
+
+    let (out, err, ok) = run_cmd(&["grep", "ping", "--repo", repo_arg], data.path());
+
+    assert!(ok, "{err}\n{out}");
+    for expected in [
+        "src/lib.rs:2:    ping();  » serve\n",
+        "src/lib.rs:7:    ping();  » fake [test]\n",
+        "src/lib.rs:13:        ping();  » helper [test]\n",
+        "src/lib.rs:21:        ping();  » Server::start\n",
+        "server.go:6:\tping()  » Server::Start\n",
+    ] {
+        assert!(out.contains(expected), "{expected:?} missing from\n{out}");
+    }
+}
+
+#[test]
+fn grep_chains_like_rg() {
+    use std::io::Write;
+
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    let repo = repo_dir.path();
+    init_repo_at(
+        repo,
+        &[
+            ("src/a.rs", "fn serve() {\n    Ping::send();\n}\n"),
+            ("src/b.rs", "fn idle() {}\n"),
+        ],
+    );
+    let repo_arg = repo.to_str().unwrap();
+    let grep = |args: &[&str]| {
+        let mut full = vec!["grep"];
+        full.extend_from_slice(args);
+        full.extend_from_slice(&["--repo", repo_arg]);
+        run_cmd(&full, data.path())
+    };
+
+    assert_eq!(grep(&["--files", "src"]).0, "src/a.rs\nsrc/b.rs\n");
+    assert_eq!(grep(&["-L", "Ping", "src"]).0, "src/b.rs\n");
+    assert_eq!(grep(&["-l", "--null", "Ping", "src"]).0, "src/a.rs\0");
+    assert_eq!(
+        grep(&["-o", "Ping::send", "src"]).0,
+        "src/a.rs:2:Ping::send\n"
+    );
+    assert_eq!(grep(&["-c", "ping", "src"]).0, "src/a.rs:1\n");
+
+    let (_, dashed, _) = grep(&["-e", "-> u8", "src"]);
+    assert!(!dashed.contains("unexpected argument"), "{dashed}");
+
+    let (exact, folded, _) = grep(&["ping", "src"]);
+    assert_eq!(exact, "src/a.rs:2:    Ping::send();  » serve\n");
+    assert!(folded.contains("orbit: 0 exact matches"), "{folded}");
+
+    let elsewhere = tempfile::TempDir::new().unwrap();
+    let notes = elsewhere.path().join("notes.txt");
+    std::fs::write(&notes, "alpha\nbeta\n").unwrap();
+    let notes_arg = notes.to_str().unwrap();
+    assert_eq!(
+        grep(&["beta", notes_arg]).0,
+        format!("{notes_arg}:2:beta\n"),
+        "a path outside the repository is searched like rg"
+    );
+
+    let mut child = orbit_cmd()
+        .args(["grep", "-n", "beta"])
+        .current_dir(repo)
+        .env("ORBIT_DATA_DIR", data.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"alpha\nbeta\n")
+        .unwrap();
+    let piped = child.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&piped.stdout), "2:beta\n");
+}
+
+#[test]
+fn context_reads_a_file_outside_the_repository() {
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    init_repo_at(repo_dir.path(), &[("src/a.rs", "fn serve() {}\n")]);
+    let repo_arg = repo_dir.path().to_str().unwrap();
+
+    let elsewhere = tempfile::TempDir::new().unwrap();
+    let notes = elsewhere.path().join("notes.txt");
+    std::fs::write(&notes, "alpha\nbeta\n").unwrap();
+    let notes_arg = notes.to_str().unwrap();
+
+    let (whole, err, ok) = run_cmd(&["context", notes_arg, "--repo", repo_arg], data.path());
+    assert!(ok, "{err}");
+    assert_eq!(whole, format!("{notes_arg}:1-2\n1|alpha\n2|beta\n"));
+
+    let range = format!("{notes_arg}:2-2");
+    let (line, err, ok) = run_cmd(&["context", &range, "--repo", repo_arg], data.path());
+    assert!(ok, "{err}");
+    assert_eq!(line, format!("{notes_arg}:2-2\n2|beta\n"));
 }
 
 #[test]

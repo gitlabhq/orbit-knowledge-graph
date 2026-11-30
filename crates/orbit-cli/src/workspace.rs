@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use crate::database::{GraphReader, IncompleteRevision, schema::graph_lacks_commit};
+use crate::database::{
+    GraphReader, IncompleteRevision,
+    schema::{graph_lacks_commit, lacks_commit},
+};
 use anyhow::{Context, Result};
 use gitalisk_core::repository::gitalisk_repository::{
     CoreGitaliskRepository, FileStatusInfo, GetStatusOptions, StatusCode,
@@ -186,7 +189,15 @@ fn already_indexed(db: &Option<PathBuf>, top_level: &Path) -> Result<bool> {
 }
 
 pub fn open_indexed(repo: Option<PathBuf>, db: Option<PathBuf>) -> Result<IndexedRepo> {
-    let (git, db_path) = locate_graph(repo, &db)?;
+    let (git, _) = locate_graph(repo, &db)?;
+    open_indexed_for(git, db)
+}
+
+pub fn open_indexed_for(git: GitInfo, db: Option<PathBuf>) -> Result<IndexedRepo> {
+    let db_path = resolve_db_path(db.clone(), &git)?;
+    if let Some(client) = current_reader(&db_path, &git)? {
+        return Ok(IndexedRepo { git, client });
+    }
 
     if graph_lacks_commit(&db_path, &git.commit_sha)? {
         crate::commands::index::index_before_first_query(git.repo_path.clone(), db)
@@ -198,6 +209,7 @@ pub fn open_indexed(repo: Option<PathBuf>, db: Option<PathBuf>) -> Result<Indexe
             );
         }
     }
+
     let client = GraphReader::open(Some(db_path))?;
     Ok(IndexedRepo { git, client })
 }
@@ -206,15 +218,29 @@ pub fn open_indexed_without_indexing(
     repo: Option<PathBuf>,
     db: Option<PathBuf>,
 ) -> Result<IndexedRepo> {
-    let (git, db_path) = locate_graph(repo, &db)?;
-    anyhow::ensure!(
-        !graph_lacks_commit(&db_path, &git.commit_sha)?,
-        "commit {} has no complete index in {}; --no-index does not build one",
-        git.commit_sha,
-        db_path.display()
-    );
-    let client = GraphReader::open(Some(db_path))?;
+    let (git, _) = locate_graph(repo, &db)?;
+    open_indexed_without_indexing_for(git, db)
+}
+
+pub fn open_indexed_without_indexing_for(git: GitInfo, db: Option<PathBuf>) -> Result<IndexedRepo> {
+    let db_path = resolve_db_path(db, &git)?;
+
+    let Some(client) = current_reader(&db_path, &git)? else {
+        anyhow::bail!(
+            "commit {} has no complete index in {}; --no-index does not build one",
+            git.commit_sha,
+            db_path.display()
+        );
+    };
     Ok(IndexedRepo { git, client })
+}
+
+fn current_reader(db_path: &Path, git: &GitInfo) -> Result<Option<GraphReader>> {
+    match GraphReader::open(Some(db_path.to_path_buf())) {
+        Ok(client) => Ok((!lacks_commit(&client, &git.commit_sha)?).then_some(client)),
+        Err(error) if error.is::<crate::database::WaitTimedOut>() => Err(error),
+        Err(_) => Ok(None),
+    }
 }
 
 fn locate_graph(repo: Option<PathBuf>, db: &Option<PathBuf>) -> Result<(GitInfo, PathBuf)> {

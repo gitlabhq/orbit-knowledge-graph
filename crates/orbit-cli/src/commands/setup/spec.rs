@@ -101,7 +101,6 @@ struct SetupTexts {
     #[serde(default)]
     remote: BTreeMap<String, String>,
     server_entities: String,
-    nudge_search: String,
     nudge_gitlab: String,
     #[serde(default)]
     template_vars: BTreeMap<String, String>,
@@ -185,19 +184,12 @@ pub(crate) fn hook_gitlab_arg() -> &'static str {
     }
 }
 
-static RENDERED_NUDGE_SEARCH: LazyLock<String> =
-    LazyLock::new(|| substitute_launcher(TEXTS.nudge_search.trim_end(), launcher()));
-
 pub(crate) fn instructions_text(setup_reached_gitlab: bool, no_gitlab: bool) -> String {
     if no_gitlab {
         return render_instructions(launcher(), false, &Providers::new());
     }
     let remote = SESSION.reachable || (setup_reached_gitlab && !SESSION.signed_in);
     render_instructions(launcher(), remote, &SESSION.providers)
-}
-
-pub(crate) fn search_nudge_text() -> &'static str {
-    &RENDERED_NUDGE_SEARCH
 }
 
 static RENDERED_NUDGE_GITLAB: LazyLock<String> =
@@ -679,7 +671,7 @@ mod tests {
                     &format!(
                         "MANDATORY: `{launcher} grep` must be used for search instead of grep and rg."
                     ),
-                    "Ignores case, `_`, `-`",
+                    "lines as rg plus `» Owner::fn [test]`",
                     "`a|b` OR",
                     "Batch all reads and searches you can name",
                 ] {
@@ -706,7 +698,6 @@ mod tests {
             2,
             "{local}"
         );
-        assert!(search_nudge_text().contains("MANDATORY"));
         assert!(gitlab_nudge_text().contains("`milestone:`"));
         let glab = agent_named("claude").unwrap().json_merges[0].entries[0].to_string();
         assert!(glab.contains("{{orbit}} hook-guard"), "{glab}");
