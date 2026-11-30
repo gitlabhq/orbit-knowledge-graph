@@ -232,10 +232,20 @@ impl Pipeline {
 
             let transform_start = Instant::now();
             let mut batches = std::mem::take(&mut page.batches);
-            if let Some(lookup) = &plan.last_indexed_row_lookup {
-                batches = lookup
+            if let Some(lookup) = &plan.deleted_row_lookup {
+                let fill_start = Instant::now();
+                let filled = lookup
                     .fill_deleted_rows(self.graph.as_ref(), batches)
                     .await?;
+                if filled.deleted_rows > 0 {
+                    info!(
+                        safe(ROW_COUNT) = filled.deleted_rows,
+                        safe(COUNT) = filled.graph_keys,
+                        safe(DURATION_S) = fill_start.elapsed().as_secs_f64(),
+                        "deleted rows filled from their last indexed copy"
+                    );
+                }
+                batches = filled.blocks;
             }
             let grouped = self.transform_page(transform.as_ref(), batches).await?;
             let transform_elapsed = transform_start.elapsed();
@@ -545,7 +555,7 @@ mod tests {
                 destination_table: format!("gl_{}", name.to_lowercase()),
                 dict_encode_columns: HashSet::new(),
             }]),
-            last_indexed_row_lookup: None,
+            deleted_row_lookup: None,
         }
     }
 

@@ -1,222 +1,356 @@
 use std::collections::{BTreeSet, HashMap};
 
-use arrow::array::{Array, ArrayRef, AsArray, BooleanArray};
+use arrow::array::{Array, ArrayRef, AsArray, BooleanArray, Int64Array, StringArray};
 use arrow::compute::{cast, interleave};
 use arrow::datatypes::{DataType, Int64Type};
 use arrow::record_batch::RecordBatch;
 use ontology::constants::{
     DEFAULT_PRIMARY_KEY, DELETED_COLUMN, TRAVERSAL_PATH_COLUMN, VERSION_COLUMN,
 };
+use orbit_utils::strings::quote_ident;
 use serde_json::json;
 
 use super::datalake::DatalakeQuery;
-use super::plan::LastIndexedRowLookup;
 use crate::handler::HandlerError;
 
-const GRAPH_LOOKUP_CHUNK_SIZE: usize = 10_000;
+const LAST_INDEXED_ROWS_SQL: &str = "SELECT traversal_path, id, {columns} \
+     FROM {table} \
+     WHERE traversal_path IN {paths:Array(String)} \
+     AND id IN {ids:Array(Int64)} \
+     AND _deleted = false \
+     ORDER BY traversal_path, id, _version DESC \
+     LIMIT 1 BY traversal_path, id";
 
-type NodeKey = (String, i64);
+const KEYS_PER_GRAPH_READ: usize = 10_000;
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone)]
+pub(in crate::modules::sdlc) struct StoredColumn {
+    pub source: String,
+    pub stored: String,
+}
+
+#[derive(Debug, Clone)]
+pub(in crate::modules::sdlc) struct DeletedRowLookup {
+    pub columns: Vec<String>,
+    pub sql: String,
+}
+
+pub(in crate::modules::sdlc) struct FilledPage {
+    pub blocks: Vec<RecordBatch>,
+    pub deleted_rows: usize,
+    pub graph_keys: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct NodeKey {
+    traversal_path: String,
+    id: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct RowLocation {
     block: usize,
     row: usize,
 }
 
-impl LastIndexedRowLookup {
-    pub(in crate::modules::sdlc) async fn fill_deleted_rows(
-        &self,
-        graph: &dyn DatalakeQuery,
-        page: Vec<RecordBatch>,
-    ) -> Result<Vec<RecordBatch>, HandlerError> {
-        let deleted_flags = page
-            .iter()
-            .map(read_deleted_flags)
-            .collect::<Result<Vec<_>, _>>()?;
-        if deleted_flags.iter().all(|flags| flags.true_count() == 0) {
-            return Ok(page);
+struct DeletedRow {
+    key: NodeKey,
+    location: RowLocation,
+}
+
+struct LiveRow {
+    version: i64,
+    location: RowLocation,
+}
+
+struct PageIndex {
+    deleted_rows: Vec<DeletedRow>,
+    newest_live_rows: HashMap<NodeKey, LiveRow>,
+}
+
+impl DeletedRowLookup {
+    pub fn new(node_table: &str, columns: &[StoredColumn]) -> Self {
+        let mut selected = Vec::new();
+        let mut source_names = Vec::new();
+        for column in columns {
+            selected.push(format!(
+                "{} AS {}",
+                quote_ident(&column.stored),
+                quote_ident(&column.source)
+            ));
+            source_names.push(column.source.clone());
         }
 
-        let mut deleted_rows: Vec<(RowLocation, NodeKey)> = Vec::new();
-        let mut newest_live: HashMap<NodeKey, (i64, RowLocation)> = HashMap::new();
-        for (block_index, block) in page.iter().enumerate() {
-            let (paths, ids) = read_node_keys(block)?;
-            let versions = cast_column(block, VERSION_COLUMN, &DataType::Int64)?;
-            let versions = versions.as_primitive::<Int64Type>();
+        let sql = LAST_INDEXED_ROWS_SQL
+            .replace("{table}", node_table)
+            .replace("{columns}", &selected.join(", "));
+        Self {
+            columns: source_names,
+            sql,
+        }
+    }
+
+    pub async fn fill_deleted_rows(
+        &self,
+        graph: &dyn DatalakeQuery,
+        blocks: Vec<RecordBatch>,
+    ) -> Result<FilledPage, HandlerError> {
+        if !has_deleted_rows(&blocks)? {
+            return Ok(FilledPage {
+                blocks,
+                deleted_rows: 0,
+                graph_keys: 0,
+            });
+        }
+
+        let page = PageIndex::build(&blocks)?;
+        let missing_keys = page.deleted_keys_without_live_copy();
+        let graph_blocks = self.read_last_indexed_rows(graph, &missing_keys).await?;
+        let graph_rows = index_graph_rows(&graph_blocks, blocks.len())?;
+
+        let mut sources: HashMap<RowLocation, RowLocation> = HashMap::new();
+        for deleted in &page.deleted_rows {
+            if let Some(live) = page.newest_live_rows.get(&deleted.key) {
+                sources.insert(deleted.location, live.location);
+            } else if let Some(graph_row) = graph_rows.get(&deleted.key) {
+                sources.insert(deleted.location, *graph_row);
+            }
+        }
+
+        let blocks = self.rewrite_deleted_columns(blocks, &graph_blocks, &sources)?;
+        Ok(FilledPage {
+            blocks,
+            deleted_rows: page.deleted_rows.len(),
+            graph_keys: missing_keys.len(),
+        })
+    }
+
+    async fn read_last_indexed_rows(
+        &self,
+        graph: &dyn DatalakeQuery,
+        keys: &[NodeKey],
+    ) -> Result<Vec<RecordBatch>, HandlerError> {
+        let mut blocks = Vec::new();
+        for chunk in keys.chunks(KEYS_PER_GRAPH_READ) {
+            let mut paths = BTreeSet::new();
+            let mut ids = Vec::new();
+            for key in chunk {
+                paths.insert(key.traversal_path.as_str());
+                ids.push(key.id);
+            }
+
+            let params = json!({ "paths": paths, "ids": ids });
+            let found = graph
+                .query_batches(&self.sql, params, None)
+                .await
+                .map_err(|err| fill_error(format!("reading the last indexed rows: {err}")))?;
+            blocks.extend(found);
+        }
+        Ok(blocks)
+    }
+
+    fn rewrite_deleted_columns(
+        &self,
+        blocks: Vec<RecordBatch>,
+        graph_blocks: &[RecordBatch],
+        sources: &HashMap<RowLocation, RowLocation>,
+    ) -> Result<Vec<RecordBatch>, HandlerError> {
+        if sources.is_empty() {
+            return Ok(blocks);
+        }
+
+        let mut arrays_by_column = Vec::new();
+        for column in &self.columns {
+            arrays_by_column.push(collect_column_arrays(column, &blocks, graph_blocks)?);
+        }
+
+        let mut rewritten = Vec::new();
+        for (block_index, block) in blocks.iter().enumerate() {
+            let mut picks = Vec::new();
+            let mut changed = false;
             for row in 0..block.num_rows() {
-                let key = (paths.value(row).to_string(), ids.value(row));
                 let location = RowLocation {
                     block: block_index,
                     row,
                 };
-                if deleted_flags[block_index].value(row) {
-                    deleted_rows.push((location, key));
-                    continue;
-                }
-                let version = versions.value(row);
-                if newest_live
-                    .get(&key)
-                    .is_none_or(|(newest, _)| version > *newest)
-                {
-                    newest_live.insert(key, (version, location));
+                match sources.get(&location) {
+                    Some(source) => {
+                        picks.push((source.block, source.row));
+                        changed = true;
+                    }
+                    None => picks.push((block_index, row)),
                 }
             }
+
+            if !changed {
+                rewritten.push(block.clone());
+                continue;
+            }
+            rewritten.push(replace_columns(
+                block,
+                &self.columns,
+                &arrays_by_column,
+                &picks,
+            )?);
         }
+        Ok(rewritten)
+    }
+}
 
-        let keys_without_live_row: Vec<&NodeKey> = deleted_rows
-            .iter()
-            .map(|(_, key)| key)
-            .filter(|key| !newest_live.contains_key(*key))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let graph_blocks = read_last_indexed_rows(graph, self, &keys_without_live_row).await?;
+impl PageIndex {
+    fn build(blocks: &[RecordBatch]) -> Result<Self, HandlerError> {
+        let mut index = PageIndex {
+            deleted_rows: Vec::new(),
+            newest_live_rows: HashMap::new(),
+        };
 
-        let mut graph_rows: HashMap<NodeKey, RowLocation> = HashMap::new();
-        for (block_index, block) in graph_blocks.iter().enumerate() {
-            let (paths, ids) = read_node_keys(block)?;
+        for (block_index, block) in blocks.iter().enumerate() {
+            let paths = string_column(block, TRAVERSAL_PATH_COLUMN)?;
+            let ids = int64_column(block, DEFAULT_PRIMARY_KEY)?;
+            let versions = int64_column(block, VERSION_COLUMN)?;
+            let deleted = boolean_column(block, DELETED_COLUMN)?;
+
             for row in 0..block.num_rows() {
-                graph_rows.insert(
-                    (paths.value(row).to_string(), ids.value(row)),
-                    RowLocation {
-                        block: page.len() + block_index,
-                        row,
-                    },
-                );
-            }
-        }
-
-        let mut sources_by_row: HashMap<(usize, usize), RowLocation> = HashMap::new();
-        for (location, key) in &deleted_rows {
-            let source = newest_live
-                .get(key)
-                .map(|(_, live)| *live)
-                .or_else(|| graph_rows.get(key).copied());
-            if let Some(source) = source {
-                sources_by_row.insert((location.block, location.row), source);
-            }
-        }
-        if sources_by_row.is_empty() {
-            return Ok(page);
-        }
-
-        let column_sources = self
-            .columns
-            .iter()
-            .map(|column| collect_column_sources(column, &page, &graph_blocks))
-            .collect::<Result<Vec<_>, _>>()?;
-
-        page.into_iter()
-            .enumerate()
-            .map(|(block_index, block)| {
-                if deleted_flags[block_index].true_count() == 0 {
-                    return Ok(block);
+                let key = NodeKey {
+                    traversal_path: paths.value(row).to_string(),
+                    id: ids.value(row),
+                };
+                let location = RowLocation {
+                    block: block_index,
+                    row,
+                };
+                if deleted.value(row) {
+                    index.deleted_rows.push(DeletedRow { key, location });
+                } else {
+                    index.remember_live_row(key, versions.value(row), location);
                 }
-                let indices: Vec<(usize, usize)> = (0..block.num_rows())
-                    .map(|row| {
-                        sources_by_row
-                            .get(&(block_index, row))
-                            .map_or((block_index, row), |source| (source.block, source.row))
-                    })
-                    .collect();
-                rewrite_deleted_columns(block, &self.columns, &column_sources, &indices)
-            })
-            .collect()
+            }
+        }
+        Ok(index)
+    }
+
+    fn remember_live_row(&mut self, key: NodeKey, version: i64, location: RowLocation) {
+        if let Some(known) = self.newest_live_rows.get(&key)
+            && known.version >= version
+        {
+            return;
+        }
+        self.newest_live_rows
+            .insert(key, LiveRow { version, location });
+    }
+
+    fn deleted_keys_without_live_copy(&self) -> Vec<NodeKey> {
+        let mut keys = BTreeSet::new();
+        for deleted in &self.deleted_rows {
+            if !self.newest_live_rows.contains_key(&deleted.key) {
+                keys.insert(deleted.key.clone());
+            }
+        }
+        keys.into_iter().collect()
     }
 }
 
-async fn read_last_indexed_rows(
-    graph: &dyn DatalakeQuery,
-    lookup: &LastIndexedRowLookup,
-    keys: &[&NodeKey],
-) -> Result<Vec<RecordBatch>, HandlerError> {
-    let mut blocks = Vec::new();
-    for chunk in keys.chunks(GRAPH_LOOKUP_CHUNK_SIZE) {
-        let paths: BTreeSet<&str> = chunk.iter().map(|(path, _)| path.as_str()).collect();
-        let ids: Vec<i64> = chunk.iter().map(|(_, id)| *id).collect();
-        let params = json!({ "paths": paths, "ids": ids });
-        let found = graph
-            .query_batches(&lookup.sql, params, None)
-            .await
-            .map_err(|err| {
-                HandlerError::Processing(format!(
-                    "reading the last live node rows from the graph: {err}"
-                ))
-            })?;
-        blocks.extend(found);
+fn has_deleted_rows(blocks: &[RecordBatch]) -> Result<bool, HandlerError> {
+    for block in blocks {
+        if boolean_column(block, DELETED_COLUMN)?.true_count() > 0 {
+            return Ok(true);
+        }
     }
-    Ok(blocks)
+    Ok(false)
 }
 
-fn collect_column_sources(
+fn index_graph_rows(
+    graph_blocks: &[RecordBatch],
+    first_block_index: usize,
+) -> Result<HashMap<NodeKey, RowLocation>, HandlerError> {
+    let mut rows = HashMap::new();
+    for (offset, block) in graph_blocks.iter().enumerate() {
+        let paths = string_column(block, TRAVERSAL_PATH_COLUMN)?;
+        let ids = int64_column(block, DEFAULT_PRIMARY_KEY)?;
+        for row in 0..block.num_rows() {
+            let key = NodeKey {
+                traversal_path: paths.value(row).to_string(),
+                id: ids.value(row),
+            };
+            let location = RowLocation {
+                block: first_block_index + offset,
+                row,
+            };
+            rows.insert(key, location);
+        }
+    }
+    Ok(rows)
+}
+
+fn collect_column_arrays(
     column: &str,
-    page: &[RecordBatch],
+    blocks: &[RecordBatch],
     graph_blocks: &[RecordBatch],
 ) -> Result<Vec<ArrayRef>, HandlerError> {
-    let mut sources = page
-        .iter()
-        .map(|block| page_column(block, column))
-        .collect::<Result<Vec<_>, _>>()?;
-    let Some(data_type) = sources.first().map(|source| source.data_type().clone()) else {
-        return Ok(sources);
+    let mut arrays = Vec::new();
+    for block in blocks {
+        arrays.push(column_array(block, column)?);
+    }
+    let Some(page_type) = arrays.first().map(|array| array.data_type().clone()) else {
+        return Ok(arrays);
     };
     for block in graph_blocks {
-        sources.push(cast_column(block, column, &data_type)?);
+        let graph_array = column_array(block, column)?;
+        arrays.push(cast(graph_array.as_ref(), &page_type).map_err(arrow_error)?);
     }
-    Ok(sources)
+    Ok(arrays)
 }
 
-fn rewrite_deleted_columns(
-    block: RecordBatch,
+fn replace_columns(
+    block: &RecordBatch,
     columns: &[String],
-    column_sources: &[Vec<ArrayRef>],
-    indices: &[(usize, usize)],
+    arrays_by_column: &[Vec<ArrayRef>],
+    picks: &[(usize, usize)],
 ) -> Result<RecordBatch, HandlerError> {
     let schema = block.schema();
     let mut arrays = block.columns().to_vec();
-    for (column, sources) in columns.iter().zip(column_sources) {
+    for (column, column_arrays) in columns.iter().zip(arrays_by_column) {
         let position = schema.index_of(column).map_err(arrow_error)?;
-        let sources: Vec<&dyn Array> = sources.iter().map(AsRef::as_ref).collect();
-        arrays[position] = interleave(&sources, indices).map_err(arrow_error)?;
+        let mut inputs: Vec<&dyn Array> = Vec::new();
+        for array in column_arrays {
+            inputs.push(array.as_ref());
+        }
+        arrays[position] = interleave(&inputs, picks).map_err(arrow_error)?;
     }
     RecordBatch::try_new(schema, arrays).map_err(arrow_error)
 }
 
-fn read_deleted_flags(block: &RecordBatch) -> Result<BooleanArray, HandlerError> {
-    Ok(cast_column(block, DELETED_COLUMN, &DataType::Boolean)?
-        .as_boolean()
-        .clone())
+fn string_column(block: &RecordBatch, column: &str) -> Result<StringArray, HandlerError> {
+    let array =
+        cast(column_array(block, column)?.as_ref(), &DataType::Utf8).map_err(arrow_error)?;
+    Ok(array.as_string::<i32>().clone())
 }
 
-fn read_node_keys(
-    block: &RecordBatch,
-) -> Result<(arrow::array::StringArray, arrow::array::Int64Array), HandlerError> {
-    let paths = cast_column(block, TRAVERSAL_PATH_COLUMN, &DataType::Utf8)?;
-    let ids = cast_column(block, DEFAULT_PRIMARY_KEY, &DataType::Int64)?;
-    Ok((
-        paths.as_string::<i32>().clone(),
-        ids.as_primitive::<Int64Type>().clone(),
-    ))
+fn int64_column(block: &RecordBatch, column: &str) -> Result<Int64Array, HandlerError> {
+    let array =
+        cast(column_array(block, column)?.as_ref(), &DataType::Int64).map_err(arrow_error)?;
+    Ok(array.as_primitive::<Int64Type>().clone())
 }
 
-fn cast_column(
-    block: &RecordBatch,
-    column: &str,
-    data_type: &DataType,
-) -> Result<ArrayRef, HandlerError> {
-    cast(page_column(block, column)?.as_ref(), data_type).map_err(arrow_error)
+fn boolean_column(block: &RecordBatch, column: &str) -> Result<BooleanArray, HandlerError> {
+    let array =
+        cast(column_array(block, column)?.as_ref(), &DataType::Boolean).map_err(arrow_error)?;
+    Ok(array.as_boolean().clone())
 }
 
-fn page_column(block: &RecordBatch, column: &str) -> Result<ArrayRef, HandlerError> {
-    block.column_by_name(column).cloned().ok_or_else(|| {
-        HandlerError::Processing(format!(
-            "filling deleted rows: block has no column '{column}'"
-        ))
-    })
+fn column_array(block: &RecordBatch, column: &str) -> Result<ArrayRef, HandlerError> {
+    match block.column_by_name(column) {
+        Some(array) => Ok(array.clone()),
+        None => Err(fill_error(format!("block has no column '{column}'"))),
+    }
 }
 
 fn arrow_error(err: arrow::error::ArrowError) -> HandlerError {
-    HandlerError::Processing(format!("filling deleted rows: {err}"))
+    fill_error(err.to_string())
+}
+
+fn fill_error(message: String) -> HandlerError {
+    HandlerError::Processing(format!("filling deleted rows: {message}"))
 }
 
 #[cfg(test)]
@@ -255,11 +389,20 @@ mod tests {
         }
     }
 
-    fn lookup() -> LastIndexedRowLookup {
-        LastIndexedRowLookup {
-            columns: vec!["project_id".to_string(), "stage_id".to_string()],
-            sql: "SELECT 1".to_string(),
-        }
+    fn lookup() -> DeletedRowLookup {
+        DeletedRowLookup::new(
+            "gl_job",
+            &[
+                StoredColumn {
+                    source: "project_id".to_string(),
+                    stored: "project_id".to_string(),
+                },
+                StoredColumn {
+                    source: "stage_id".to_string(),
+                    stored: "stage_id".to_string(),
+                },
+            ],
+        )
     }
 
     struct JobRow {
@@ -344,7 +487,7 @@ mod tests {
     }
 
     fn endpoints(block: &RecordBatch) -> Vec<(i64, i64, Option<i64>)> {
-        let (_, ids) = read_node_keys(block).expect("keys");
+        let ids = int64_column(block, "id").expect("id");
         let projects = block
             .column_by_name("project_id")
             .expect("project_id")
@@ -376,7 +519,11 @@ mod tests {
             .await
             .expect("fills from the page");
 
-        assert_eq!(endpoints(&filled[1]), [(5, 7, Some(3)), (6, 7, Some(3))]);
+        assert_eq!(
+            endpoints(&filled.blocks[1]),
+            [(5, 7, Some(3)), (6, 7, Some(3))]
+        );
+        assert_eq!((filled.deleted_rows, filled.graph_keys), (1, 0));
     }
 
     #[tokio::test]
@@ -389,7 +536,8 @@ mod tests {
             .await
             .expect("fills from the graph");
 
-        assert_eq!(endpoints(&filled[0]), [(5, 7, Some(3))]);
+        assert_eq!(endpoints(&filled.blocks[0]), [(5, 7, Some(3))]);
+        assert_eq!((filled.deleted_rows, filled.graph_keys), (1, 1));
     }
 
     #[tokio::test]
@@ -401,7 +549,7 @@ mod tests {
             .await
             .expect("fills nothing");
 
-        assert_eq!(endpoints(&filled[0]), [(5, 0, None)]);
+        assert_eq!(endpoints(&filled.blocks[0]), [(5, 0, None)]);
     }
 
     #[tokio::test]
@@ -413,7 +561,8 @@ mod tests {
             .await
             .expect("returns the page as it is");
 
-        assert_eq!(endpoints(&filled[0]), [(5, 7, Some(3))]);
+        assert_eq!(endpoints(&filled.blocks[0]), [(5, 7, Some(3))]);
+        assert_eq!((filled.deleted_rows, filled.graph_keys), (0, 0));
     }
 
     #[tokio::test]

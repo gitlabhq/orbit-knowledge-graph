@@ -1,17 +1,15 @@
 use std::collections::HashMap;
 
-use ontology::constants::{
-    DEFAULT_PRIMARY_KEY, DELETED_COLUMN, TRAVERSAL_PATH_COLUMN, VERSION_COLUMN,
-};
+use ontology::constants::{DEFAULT_PRIMARY_KEY, TRAVERSAL_PATH_COLUMN};
 use ontology::{
     EtlScope, Extract, ExtractQuery, NodeEntity, NodeRefKind, Ontology, Pipeline, Transform,
 };
 use orbit_migrations::version::{SCHEMA_VERSION, prefixed_table_name};
-use orbit_utils::strings::quote_ident;
 
 use super::extract::{ClickHouseExtractDeclaration, ExtractSpec, compile_extract_spec};
 use super::transform;
-use super::{LastIndexedRowLookup, Plan, Plans, TransformDeclaration, TransformSpec};
+use super::{Plan, Plans, TransformDeclaration, TransformSpec};
+use crate::modules::sdlc::deleted_rows::{DeletedRowLookup, StoredColumn};
 
 pub(in crate::modules::sdlc) struct Sizing<'a> {
     pub global_batch_size: u64,
@@ -102,68 +100,64 @@ fn build_node_plan(
         spec,
         transform,
         sizing,
-        last_indexed_row_lookup(node, pipeline),
+        deleted_row_lookup(node, pipeline),
     ))
 }
 
-fn last_indexed_row_lookup(node: &NodeEntity, pipeline: &Pipeline) -> Option<LastIndexedRowLookup> {
+fn deleted_row_lookup(node: &NodeEntity, pipeline: &Pipeline) -> Option<DeletedRowLookup> {
     if node.sort_key != [TRAVERSAL_PATH_COLUMN, DEFAULT_PRIMARY_KEY] {
         return None;
     }
 
-    let Extract::ClickHouse(extract) = &pipeline.extract;
-    let mut columns: Vec<String> = Vec::new();
-    let mut projections = Vec::new();
-    for source_column in edge_source_columns(pipeline) {
-        let in_delete_row = source_column == DEFAULT_PRIMARY_KEY
-            || extract.order_by.iter().any(|key| key == source_column);
-        if in_delete_row || columns.iter().any(|seen| seen == source_column) {
-            continue;
-        }
-        let Some(property) = node
-            .fields
-            .iter()
-            .find(|field| field.column_name() == Some(source_column))
-        else {
-            continue;
-        };
-        projections.push(format!(
-            "{} AS {}",
-            quote_ident(&property.name),
-            quote_ident(source_column)
-        ));
-        columns.push(source_column.to_string());
-    }
+    let columns = stored_columns_missing_from_delete_rows(node, pipeline);
     if columns.is_empty() {
         return None;
     }
 
     let table = prefixed_table_name(&node.destination_table, *SCHEMA_VERSION);
-    let sql = format!(
-        "SELECT {TRAVERSAL_PATH_COLUMN}, {DEFAULT_PRIMARY_KEY}, {projections} FROM {table} \
-         WHERE {TRAVERSAL_PATH_COLUMN} IN {{paths:Array(String)}} \
-         AND {DEFAULT_PRIMARY_KEY} IN {{ids:Array(Int64)}} \
-         AND {DELETED_COLUMN} = false \
-         ORDER BY {TRAVERSAL_PATH_COLUMN}, {DEFAULT_PRIMARY_KEY}, {VERSION_COLUMN} DESC \
-         LIMIT 1 BY {TRAVERSAL_PATH_COLUMN}, {DEFAULT_PRIMARY_KEY}",
-        projections = projections.join(", ")
-    );
-    Some(LastIndexedRowLookup { columns, sql })
+    Some(DeletedRowLookup::new(&table, &columns))
 }
 
-fn edge_source_columns(pipeline: &Pipeline) -> impl Iterator<Item = &str> {
-    pipeline.transform.edges().iter().flat_map(|edge| {
-        [&edge.source, &edge.target]
-            .into_iter()
-            .flat_map(|endpoint| {
-                let kind_column = match &endpoint.kind {
-                    NodeRefKind::Literal(_) => None,
-                    NodeRefKind::Derived { column, .. } => Some(column.as_str()),
-                };
-                std::iter::once(endpoint.field.as_str()).chain(kind_column)
-            })
-            .chain(edge.array_field.as_deref())
-    })
+fn stored_columns_missing_from_delete_rows(
+    node: &NodeEntity,
+    pipeline: &Pipeline,
+) -> Vec<StoredColumn> {
+    let Extract::ClickHouse(extract) = &pipeline.extract;
+    let mut columns: Vec<StoredColumn> = Vec::new();
+
+    for source in columns_read_by_edges(pipeline) {
+        if source == DEFAULT_PRIMARY_KEY || extract.order_by.contains(&source) {
+            continue;
+        }
+        if columns.iter().any(|column| column.source == source) {
+            continue;
+        }
+        let Some(property) = node
+            .fields
+            .iter()
+            .find(|field| field.column_name() == Some(source.as_str()))
+        else {
+            continue;
+        };
+        columns.push(StoredColumn {
+            source,
+            stored: property.name.clone(),
+        });
+    }
+    columns
+}
+
+fn columns_read_by_edges(pipeline: &Pipeline) -> Vec<String> {
+    let mut columns = Vec::new();
+    for edge in pipeline.transform.edges() {
+        for endpoint in [&edge.source, &edge.target] {
+            columns.push(endpoint.field.clone());
+            if let NodeRefKind::Derived { column, .. } = &endpoint.kind {
+                columns.push(column.clone());
+            }
+        }
+    }
+    columns
 }
 
 fn build_edge_plan(
@@ -241,7 +235,7 @@ fn assemble(
     spec: ExtractSpec,
     transform: TransformSpec,
     sizing: &Sizing<'_>,
-    last_indexed_row_lookup: Option<LastIndexedRowLookup>,
+    deleted_row_lookup: Option<DeletedRowLookup>,
 ) -> Plan {
     let Extract::ClickHouse(extract) = &pipeline.extract;
     Plan {
@@ -254,7 +248,7 @@ fn assemble(
         sort_key: extract.order_by.clone(),
         batch_size: sizing.resolve(&pipeline.name, pipeline.scope),
         transform,
-        last_indexed_row_lookup,
+        deleted_row_lookup,
     }
 }
 
@@ -330,75 +324,47 @@ mod tests {
         .expect("plans should build")
     }
 
+    fn deleted_row_lookup_of<'a>(plans: &'a Plans, name: &str) -> Option<&'a DeletedRowLookup> {
+        let plan = plans
+            .namespaced
+            .iter()
+            .find(|plan| plan.name == name)
+            .expect("plan exists");
+        plan.deleted_row_lookup.as_ref()
+    }
+
     #[test]
-    fn node_plans_read_the_edge_columns_of_a_deleted_row_from_its_last_indexed_row() {
+    fn a_job_delete_row_reads_its_edge_columns_from_the_last_indexed_job() {
         let plans = plans(&test_ontology(), 100);
-        let job = plans
-            .namespaced
-            .iter()
-            .find(|plan| plan.name == "Job")
-            .expect("Job plan");
-        let lookup = job
-            .last_indexed_row_lookup
-            .as_ref()
-            .expect("Job edges read stored columns");
+        let lookup = deleted_row_lookup_of(&plans, "Job").expect("Job has a lookup");
+        let table = prefixed_table_name("gl_job", *SCHEMA_VERSION);
 
         assert_eq!(
-            lookup.columns,
-            [
-                "project_id",
-                "stage_id",
-                "user_id",
-                "commit_id",
-                "runner_id",
-                "upstream_pipeline_id",
-                "auto_canceled_by_id"
-            ]
+            normalize(&lookup.sql),
+            normalize(&format!(
+                r#"SELECT traversal_path, id, "project_id" AS "project_id", "stage_id" AS "stage_id",
+                     "user_id" AS "user_id", "pipeline_id" AS "commit_id", "runner_id" AS "runner_id",
+                     "upstream_pipeline_id" AS "upstream_pipeline_id",
+                     "auto_canceled_by_id" AS "auto_canceled_by_id"
+                   FROM {table}
+                   WHERE traversal_path IN {{paths:Array(String)}}
+                   AND id IN {{ids:Array(Int64)}}
+                   AND _deleted = false
+                   ORDER BY traversal_path, id, _version DESC
+                   LIMIT 1 BY traversal_path, id"#
+            ))
         );
-        assert!(
-            lookup.sql.contains(r#""pipeline_id" AS "commit_id""#),
-            "sql: {}",
-            lookup.sql
-        );
-        assert!(
-            lookup
-                .sql
-                .contains(&prefixed_table_name("gl_job", *SCHEMA_VERSION)),
-            "sql: {}",
-            lookup.sql
-        );
+    }
 
-        let commit = plans
-            .namespaced
-            .iter()
-            .find(|plan| plan.name == "Commit")
-            .expect("Commit plan");
-        assert!(
-            commit.last_indexed_row_lookup.is_none(),
-            "a node keyed by more than traversal_path and id has no lookup"
-        );
+    #[test]
+    fn a_delete_row_lookup_skips_the_columns_that_the_delete_row_already_has() {
+        let plans = plans(&test_ontology(), 100);
 
-        let note = plans
-            .namespaced
-            .iter()
-            .find(|plan| plan.name == "Note")
-            .and_then(|plan| plan.last_indexed_row_lookup.as_ref())
-            .expect("Note edges read stored columns");
-        assert_eq!(
-            note.columns,
-            ["author_id", "project_id"],
-            "noteable_type and noteable_id are in the source key, so a delete row has them"
-        );
+        let note = deleted_row_lookup_of(&plans, "Note").expect("Note has a lookup");
+        assert_eq!(note.columns, ["author_id", "project_id"]);
 
-        let diff_file = plans
-            .namespaced
-            .iter()
-            .find(|plan| plan.name == "MergeRequestDiffFile")
-            .expect("MergeRequestDiffFile plan");
-        assert!(
-            diff_file.last_indexed_row_lookup.is_none(),
-            "every edge column of a diff file is in its source key"
-        );
+        assert!(deleted_row_lookup_of(&plans, "MergeRequestDiffFile").is_none());
+        assert!(deleted_row_lookup_of(&plans, "Commit").is_none());
     }
 
     fn normalize(sql: &str) -> String {
@@ -553,7 +519,7 @@ mod tests {
             sort_key: vec![],
             batch_size: 1,
             transform: TransformSpec::DataFusion(vec![]),
-            last_indexed_row_lookup: None,
+            deleted_row_lookup: None,
         }
         };
         set.insert(plan("dup")).expect("first insert");

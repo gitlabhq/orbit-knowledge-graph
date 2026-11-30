@@ -21,6 +21,7 @@ use ontology::sql_template;
 use orbit_arrow::ArrowUtils;
 use serde_json::Value;
 
+use super::deleted_rows::DeletedRowLookup;
 use super::partitioning::PartitionAssignment;
 use crate::checkpoint::Checkpoint;
 use crate::clickhouse::TIMESTAMP_FORMAT;
@@ -262,13 +263,7 @@ pub(in crate::modules::sdlc) struct Plan {
     pub sort_key: Vec<String>,
     pub batch_size: u64,
     pub transform: TransformSpec,
-    pub last_indexed_row_lookup: Option<LastIndexedRowLookup>,
-}
-
-#[derive(Debug, Clone)]
-pub(in crate::modules::sdlc) struct LastIndexedRowLookup {
-    pub columns: Vec<String>,
-    pub sql: String,
+    pub deleted_row_lookup: Option<DeletedRowLookup>,
 }
 
 #[derive(Clone)]
@@ -442,7 +437,7 @@ mod tests {
             sort_key,
             batch_size,
             transform: TransformSpec::DataFusion(vec![]),
-            last_indexed_row_lookup: None,
+            deleted_row_lookup: None,
         }
     }
 
