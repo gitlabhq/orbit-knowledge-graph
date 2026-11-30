@@ -104,3 +104,24 @@ pub(super) fn matcher(alternatives: &[Term], options: &Options) -> Result<RegexM
         .line_terminator(Some(b'\n'))
         .build(&pattern)?)
 }
+
+pub(super) fn parse_query(query: &str, fixed: bool) -> Option<Vec<Term>> {
+    let alternatives = orbit_search::query_alternatives(query).ok()?;
+    let terms = alternatives.iter().map(|raw| Term::parse(raw));
+    Some(match fixed {
+        true => terms.map(|term| term.literal()).collect(),
+        false => terms.collect(),
+    })
+}
+
+pub(super) fn matcher_or_literal(
+    terms: Vec<Term>,
+    options: &Options,
+) -> Result<(Vec<Term>, RegexMatcher)> {
+    if let Ok(matcher) = matcher(&terms, options) {
+        return Ok((terms, matcher));
+    }
+    let literal: Vec<Term> = terms.iter().map(Term::literal).collect();
+    let matcher = matcher(&literal, options)?;
+    Ok((literal, matcher))
+}

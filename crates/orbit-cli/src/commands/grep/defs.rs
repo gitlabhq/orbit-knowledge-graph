@@ -1,12 +1,14 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
 
 use anyhow::Result;
 use duckdb_client::search::NodeHydrator;
 use duckdb_client::{DuckDbClient, i64_column, sql_lit, string_column};
 
-use super::rank::is_test;
+use super::rank::{is_code, is_test, names};
 use super::scan::Hit;
 use super::term::Term;
+use super::{Options, Output};
 use crate::workspace::GitInfo;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +24,8 @@ pub(super) struct Def {
 type ImportsByLine = HashMap<(String, usize), Vec<(String, String)>>;
 
 const DEF_FILES_PER_QUERY: usize = 500;
+const LOOKUP_MAX_DEFINITIONS: usize = 3;
+const LOOKUP_LINES: usize = 80;
 
 const TEST_MODULES: &[&str] = &["test", "tests"];
 
@@ -272,4 +276,60 @@ ORDER BY 1, 2, min(i.start_byte)"
         }
     }
     Ok(by_line)
+}
+
+pub(super) fn lookup(
+    repo: &Path,
+    hits: &[Hit],
+    alternatives: &[Term],
+    options: &Options,
+) -> Option<String> {
+    if options.invert || options.output != Output::Lines || options.before > 0 || options.after > 0
+    {
+        return None;
+    }
+    alternatives.iter().find_map(|term| {
+        if term.is_regex() {
+            return None;
+        }
+        let only = std::slice::from_ref(term);
+        let mut seen = HashSet::new();
+        let named: Vec<&Hit> = hits
+            .iter()
+            .filter(|h| !h.context && names(h, only))
+            .filter(|h| h.def.as_ref().is_some_and(|d| seen.insert(d.id)))
+            .collect();
+        if named.len() > LOOKUP_MAX_DEFINITIONS {
+            return None;
+        }
+        let hit = named
+            .iter()
+            .min_by_key(|h| (!is_code(&h.file), is_test(&h.file)))?;
+        let def = hit.def.as_ref()?;
+        let content = std::fs::read_to_string(repo.join(&hit.file)).ok()?;
+        let lines: Vec<&str> = content.lines().collect();
+        let end = def.end.min(lines.len()).min(def.start + LOOKUP_LINES - 1);
+        let others = match named.len() {
+            1 => String::new(),
+            n => format!(" (1 of {n}; the others are in the rows below)"),
+        };
+        let mut out = format!(
+            "{} {} — {}:{}-{}{others}",
+            def.kind, def.name, hit.file, def.start, def.end
+        );
+        out.push('\n');
+        for number in def.start..=end {
+            out.push_str(&format!("  {number}|{}\n", lines.get(number - 1)?));
+        }
+        if def.end > end {
+            out.push_str(&format!(
+                "  rest: {} context {}:{}-{}\n",
+                crate::commands::setup::spec::launcher(),
+                hit.file,
+                end + 1,
+                def.end
+            ));
+        }
+        Some(out)
+    })
 }
