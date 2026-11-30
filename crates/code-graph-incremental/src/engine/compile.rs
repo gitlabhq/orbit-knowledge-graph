@@ -41,50 +41,51 @@ impl Pipeline {
         for edge in &spec.edges {
             lang.edges.intern(edge);
         }
-        let _ = lang.edge_attributes.set(edge_attributes(&spec)?);
-        let _ = lang.tree_sets.set(declared_tree_sets(&spec)?);
+        let _ = lang.edge_attributes.set(edge_attributes(spec)?);
+        let _ = lang.tree_sets.set(declared_tree_sets(spec)?);
         for kind in &spec.kinds {
             lang.vocabulary.intern(kind);
             lang.intern_kind(kind);
         }
         let tree = bind_roles(spec, lang, "tree", crate::tree::TreeKinds::NAMES, &[])?;
         let _ = lang.tree.set(crate::tree::TreeKinds::bound(&tree.kinds));
-        let files = program;
-        let names: HashMap<String, u16> = files
-            .shared
-            .data
-            .keys()
-            .enumerate()
-            .map(|(at, name)| (name.clone(), at as u16))
+        let all: std::collections::BTreeSet<&String> = std::iter::once(&program.shared)
+            .chain(program.langs.iter().flatten())
+            .flat_map(|f| f.data.keys())
             .collect();
-        let values = data_values(&files, lang)?;
+        let names: HashMap<String, u16> = all
+            .iter()
+            .enumerate()
+            .map(|(at, &name)| (name.clone(), at as u16))
+            .collect();
+        let values = data_values(&merged_data(program), &all, lang);
         let enclosing: Vec<u16> = spec.scopes.iter().map(|k| lang.intern_kind(k)).collect();
         let roles = roles(&registry, spec, lang)?;
-        let (rows, tables) = tables(&files.shared.tables)?;
+        let (rows, tables) = tables(&program.shared.tables)?;
         let indexes = RefCell::new(Vec::new());
-        let loader = Loader::new(&registry, &files, &names, &tables, lang, &indexes)?;
-        let (defs, overrides) = loader.defs(&files)?;
+        let loader = Loader::new(&registry, program, &names, &tables, lang, &indexes)?;
+        let (defs, overrides) = loader.defs(program)?;
         let defs: std::sync::Arc<[Def]> = defs.into();
         let hooks = loader.hooks()?;
         let mut phases = spec
             .phases
             .iter()
             .map(|p| {
-                let mut phase = compile_phase(&loader, p, &files, &defs, &overrides, &hooks)?;
+                let mut phase = compile_phase(&loader, p, program, &defs, &overrides, &hooks)?;
                 phase.data = values.clone();
                 phase.enclosing = enclosing.clone();
                 phase.roles = roles.clone();
                 Ok(phase)
             })
             .collect::<Result<Vec<_>, LoadError>>()?;
-        let indexers: std::sync::Arc<[Indexer]> = indexers(&loader, &files)?.into();
+        let indexers: std::sync::Arc<[Indexer]> = indexers(&loader, program)?.into();
         drop(loader);
         let indexes = indexes.into_inner();
         for phase in &mut phases {
             phase.index_count = indexes.len();
             phase.indexers = indexers.clone();
         }
-        let settings = merged_data(&files);
+        let settings = merged_data(program);
         let pipeline = Self {
             registry,
             phases,
@@ -162,35 +163,26 @@ fn bind_roles(
     Ok(Roles { kinds, tags })
 }
 
-fn data_values(files: &Program, lang: &Lang) -> Result<Vec<Vec<Vals>>, LoadError> {
-    files
-        .langs
+/// Each language's data values, in `names` order; empty where neither the
+/// language nor the shared rules give one.
+fn data_values(
+    merged: &[BTreeMap<String, DataSpec>],
+    names: &std::collections::BTreeSet<&String>,
+    lang: &Lang,
+) -> Vec<Vec<Vals>> {
+    merged
         .iter()
-        .map(|file| {
-            let own = file.as_ref().map(|f| &f.data);
-            if let Some(name) = own
-                .into_iter()
-                .flat_map(BTreeMap::keys)
-                .find(|n| !files.shared.data.contains_key(*n))
-            {
-                return Err(LoadError(format!(
-                    "data {name} is not declared in the shared rules"
-                )));
-            }
-            Ok(files
-                .shared
-                .data
+        .map(|data| {
+            names
                 .iter()
-                .map(|(name, shared)| {
+                .map(|&name| {
                     let mut vals = Vals::new();
-                    data_vals(
-                        own.and_then(|d| d.get(name)).unwrap_or(shared),
-                        lang,
-                        &mut vals,
-                    );
+                    if let Some(spec) = data.get(name) {
+                        data_vals(spec, lang, &mut vals);
+                    }
                     vals
                 })
-                .collect())
+                .collect()
         })
         .collect()
 }
@@ -754,9 +746,12 @@ impl<'a> Loader<'a> {
             None => self.data,
         };
         let data = |name: &str| {
-            let spec = values.get(name)?;
+            let spec = values.get(name);
+            if spec.is_none() && !self.names.contains_key(name) {
+                return None;
+            }
             let mut out = Vec::new();
-            data_texts(spec, &mut out);
+            spec.iter().for_each(|spec| data_texts(spec, &mut out));
             Some(out)
         };
         let pat = pattern::pattern(pattern, &mut slots, self.lang, &data)?;
@@ -1040,7 +1035,7 @@ impl<'a> Loader<'a> {
         langs: &[&Vec<Section>],
         post: bool,
     ) -> Result<Pass, LoadError> {
-        let mut groups: Vec<(&str, Vec<(Option<u8>, &Pair<spec::Value>)>)> = Vec::new();
+        let mut groups: Vec<(&str, Vec<_>)> = Vec::new();
         let staged = langs
             .iter()
             .enumerate()
