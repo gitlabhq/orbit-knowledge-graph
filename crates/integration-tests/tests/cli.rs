@@ -1643,7 +1643,9 @@ fn grep_names_the_owner_and_marks_test_code() {
         ],
     );
     let repo_arg = repo.to_str().unwrap();
+
     let (out, err, ok) = run_cmd(&["grep", "ping", "--repo", repo_arg], data.path());
+
     assert!(ok, "{err}\n{out}");
     for expected in [
         "src/lib.rs:2:    ping();  » serve\n",
@@ -1677,6 +1679,7 @@ fn grep_chains_like_rg() {
         full.extend_from_slice(&["--repo", repo_arg]);
         run_cmd(&full, data.path())
     };
+
     assert_eq!(grep(&["--files", "src"]).0, "src/a.rs\nsrc/b.rs\n");
     assert_eq!(grep(&["-L", "Ping", "src"]).0, "src/b.rs\n");
     assert_eq!(grep(&["-l", "--null", "Ping", "src"]).0, "src/a.rs\0");
@@ -1685,8 +1688,14 @@ fn grep_chains_like_rg() {
         "src/a.rs:2:Ping::send\n"
     );
     assert_eq!(grep(&["-c", "ping", "src"]).0, "src/a.rs:1\n");
+
     let (_, dashed, _) = grep(&["-e", "-> u8", "src"]);
     assert!(!dashed.contains("unexpected argument"), "{dashed}");
+
+    let (exact, folded, _) = grep(&["ping", "src"]);
+    assert_eq!(exact, "src/a.rs:2:    Ping::send();  » serve\n");
+    assert!(folded.contains("orbit: 0 exact matches"), "{folded}");
+
     let elsewhere = tempfile::TempDir::new().unwrap();
     let notes = elsewhere.path().join("notes.txt");
     std::fs::write(&notes, "alpha\nbeta\n").unwrap();
@@ -1696,9 +1705,6 @@ fn grep_chains_like_rg() {
         format!("{notes_arg}:2:beta\n"),
         "a path outside the repository is searched like rg"
     );
-    let (exact, folded, _) = grep(&["ping", "src"]);
-    assert_eq!(exact, "src/a.rs:2:    Ping::send();  » serve\n");
-    assert!(folded.contains("orbit: 0 exact matches"), "{folded}");
 
     let mut child = orbit_cmd()
         .args(["grep", "-n", "beta"])
@@ -1723,15 +1729,18 @@ fn context_reads_a_file_outside_the_repository() {
     let data = tempfile::TempDir::new().unwrap();
     let repo_dir = tempfile::TempDir::new().unwrap();
     init_repo_at(repo_dir.path(), &[("src/a.rs", "fn serve() {}\n")]);
+    let repo_arg = repo_dir.path().to_str().unwrap();
+
     let elsewhere = tempfile::TempDir::new().unwrap();
     let notes = elsewhere.path().join("notes.txt");
     std::fs::write(&notes, "alpha\nbeta\n").unwrap();
     let notes_arg = notes.to_str().unwrap();
-    let repo_arg = repo_dir.path().to_str().unwrap();
-    let range = format!("{notes_arg}:2-2");
+
     let (whole, err, ok) = run_cmd(&["context", notes_arg, "--repo", repo_arg], data.path());
     assert!(ok, "{err}");
     assert_eq!(whole, format!("{notes_arg}:1-2\n1|alpha\n2|beta\n"));
+
+    let range = format!("{notes_arg}:2-2");
     let (line, err, ok) = run_cmd(&["context", &range, "--repo", repo_arg], data.path());
     assert!(ok, "{err}");
     assert_eq!(line, format!("{notes_arg}:2-2\n2|beta\n"));

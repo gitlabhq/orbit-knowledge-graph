@@ -10,6 +10,7 @@ pub(super) fn is_piped() -> bool {
     {
         use std::os::fd::AsFd;
         use std::os::unix::fs::FileTypeExt;
+
         std::io::stdin()
             .as_fd()
             .try_clone_to_owned()
@@ -27,6 +28,7 @@ pub(super) fn search(query: &str, options: &Options) -> Result<()> {
     let matcher = term::matcher_for(query, options)?;
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input)?;
+
     let mut out = std::io::stdout().lock();
     let mut matched = 0u64;
     for (index, line) in input.lines().enumerate() {
@@ -40,6 +42,7 @@ pub(super) fn search(query: &str, options: &Options) -> Result<()> {
         if options.output != Output::Lines {
             continue;
         }
+
         let prefix = match options.line_number {
             true => format!("{}:", index + 1),
             false => String::new(),
@@ -51,6 +54,7 @@ pub(super) fn search(query: &str, options: &Options) -> Result<()> {
             false => writeln!(out, "{prefix}{line}")?,
         }
     }
+
     if options.output == Output::Count {
         writeln!(out, "{matched}")?;
     }

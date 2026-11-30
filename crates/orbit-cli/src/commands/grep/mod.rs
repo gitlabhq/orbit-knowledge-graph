@@ -85,6 +85,7 @@ pub(crate) async fn run(
         true => query,
         false => query.map(|query| or_word(&query)),
     };
+
     match (options.listing, &query) {
         (Some(Listing::Files), _) => return listing::list(repo.as_deref(), &paths, &options),
         (Some(Listing::WithoutMatch), Some(query)) => {
@@ -98,6 +99,7 @@ pub(crate) async fn run(
     if let (Some(query), true) = (&query, paths.is_empty() && stdin::is_piped()) {
         return stdin::search(query, &options);
     }
+
     let sections = qualifier::apply(query, &mut options, &mut paths);
     let budget = crate::remote::grep::Budget::default();
     let mut found = false;
@@ -128,6 +130,7 @@ pub(crate) async fn run(
             Err(error) => return Err(error),
         }
     }
+
     match found {
         true => Ok(()),
         false => Err(NoMatches.into()),
@@ -149,6 +152,7 @@ async fn search(
     {
         return outside::search(query, &paths, &options);
     }
+
     let root = crate::workspace::git_toplevel(repo.as_deref().unwrap_or(Path::new("."))).ok();
     let exists = |path: &str| {
         Path::new(path).exists() || root.as_ref().is_some_and(|root| root.join(path).exists())
@@ -265,6 +269,7 @@ fn local(
 ) -> Result<bool> {
     let languages = kind::languages(&mut filter.kinds);
     options.types.extend(languages);
+
     let Some(query) = query else {
         anyhow::bail!("orbit grep needs a pattern, as with rg");
     };
@@ -275,6 +280,7 @@ fn local(
             crate::commands::setup::spec::launcher()
         )
     })?;
+
     let mut notes: Vec<String> = Vec::new();
     let root = crate::workspace::git_toplevel(repo.as_deref().unwrap_or(Path::new(".")))?;
     let git = crate::workspace::git_info(&root)?;
@@ -290,6 +296,7 @@ fn local(
     if let (Some(shape), Output::Lines) = (kinds.output, options.output) {
         options.output = shape;
     }
+
     hits.sort_by(|a, b| a.file.cmp(&b.file).then(a.line.cmp(&b.line)));
     defs::attach_definitions(
         backend.client(),
@@ -299,6 +306,7 @@ fn local(
         &kinds.definitions,
         &edited,
     )?;
+
     let stale: BTreeSet<&str> = hits
         .iter()
         .map(|hit| hit.file.as_str())
@@ -311,18 +319,25 @@ fn local(
             files.join(", ")
         ));
     }
+
     let lookup = match kinds.shown.is_empty() {
         true => None,
         false => defs::lookup(&backend.git().repo_path, &hits, &terms, &options),
     };
     let rendered = render::render(&hits, &terms, &options, lookup.as_deref(), &mut notes)?;
+    emit(&rendered, &notes)?;
+    Ok(hits.iter().any(|hit| !hit.context))
+}
+
+fn emit(rendered: &str, notes: &[String]) -> Result<()> {
     let mut out = std::io::stdout().lock();
     write!(out, "{rendered}")?;
     out.flush()?;
-    for note in &notes {
+
+    for note in notes {
         eprintln!("orbit: {note}");
     }
-    Ok(hits.iter().any(|hit| !hit.context))
+    Ok(())
 }
 
 static OR_WORD: std::sync::LazyLock<regex::Regex> =

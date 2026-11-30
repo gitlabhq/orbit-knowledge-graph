@@ -39,6 +39,7 @@ pub(super) fn find(
     let (mut terms, mut matcher) = term::matcher_or_literal(terms, options)?;
     let mut hits = scan::scan(root, scope, &matcher, options)?;
     let recover = !options.invert && options.output == Output::Lines;
+
     if !options.fixed && !options.invert && !matches(&hits) {
         let folded: Vec<Term> = terms.iter().map(Term::fold).collect();
         let folded_matcher = term::matcher(&folded, options)?;
@@ -48,9 +49,11 @@ pub(super) fn find(
             (hits, terms, matcher) = (found, folded, folded_matcher);
         }
     }
+
     if recover && !scope.is_empty() && !matches(&hits) {
         notes.extend(matches_above(root, scope, &matcher, options)?);
     }
+
     if recover
         && !options.fixed
         && !matches(&hits)
@@ -59,6 +62,7 @@ pub(super) fn find(
         notes.push(best.note);
         (hits, terms) = (best.hits, best.words);
     }
+
     let edited = edited_files(root, git, db, &hits, options);
     Ok(Found {
         hits,
@@ -83,6 +87,7 @@ fn edited_files(
     let mut files: Vec<&str> = hits.iter().map(|hit| hit.file.as_str()).collect();
     files.sort();
     files.dedup();
+
     let refreshed = match options.no_index {
         true => None,
         false => refresh(git, db, &files).ok(),
@@ -110,16 +115,19 @@ fn best_word_files(
     if words.len() <= terms.len() {
         return Ok(None);
     }
+
     let any = scan::scan(root, scope, &term::matcher(&words, options)?, options)?;
     let mut found: HashMap<&str, BTreeSet<usize>> = HashMap::new();
     for hit in any.iter().filter(|hit| !hit.context) {
         let matched = found.entry(hit.file.as_str()).or_default();
         matched.extend((0..words.len()).filter(|&w| words[w].mentions(&hit.text)));
     }
+
     let most = found.values().map(BTreeSet::len).max().unwrap_or(0);
     if most < 2 {
         return Ok(None);
     }
+
     let keep: HashSet<String> = found
         .iter()
         .filter(|(_, matched)| matched.len() == most)
@@ -131,6 +139,7 @@ fn best_word_files(
             .collect(),
         &words,
     );
+
     let more = match files.saturating_sub(FALLBACK_FILES) {
         0 => String::new(),
         more => format!("; {more} more files have them too, so add a word or a path to narrow it"),
@@ -158,6 +167,7 @@ fn most_words(hits: Vec<Hit>, words: &[Term]) -> (Vec<Hit>, usize) {
             .or_default()
             .push((count, hit));
     }
+
     let files = by_file.len();
     let mut ranked: Vec<(usize, usize, Vec<Hit>)> = by_file
         .into_values()
@@ -174,6 +184,7 @@ fn most_words(hits: Vec<Hit>, words: &[Term]) -> (Vec<Hit>, usize) {
             (best, at_best, lines)
         })
         .collect();
+
     ranked.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
     let kept = ranked
         .into_iter()
@@ -187,6 +198,7 @@ fn parents(scope: &[String]) -> Option<Vec<String>> {
     if scope.is_empty() {
         return None;
     }
+
     let mut up: Vec<String> = scope
         .iter()
         .filter_map(|path| {
@@ -198,6 +210,7 @@ fn parents(scope: &[String]) -> Option<Vec<String>> {
     if up.len() < scope.len() {
         return Some(Vec::new());
     }
+
     up.sort();
     up.dedup();
     let kept: Vec<String> = up
@@ -227,6 +240,7 @@ fn matches_above(
                 _ => files.push((hit.file.as_str(), 1)),
             }
         }
+
         if !files.is_empty() {
             let shown = match parents.is_empty() {
                 true => "the repository".to_string(),
@@ -246,6 +260,7 @@ fn matches_above(
                 named.join(", ")
             )));
         }
+
         level = parents;
     }
     Ok(None)
@@ -262,10 +277,12 @@ pub(super) fn scope(root: &Path, paths: &[String], notes: &mut Vec<String>) -> V
                 .unwrap_or(path)
         })
         .collect();
+
     let missing = |path: &String| !path.contains(['*', '?', '[']) && !root.join(path).exists();
     if !scope.iter().any(missing) {
         return scope;
     }
+
     let tracked: Vec<String> = crate::workspace::repository_at(root)
         .index_files()
         .unwrap_or_default()
@@ -273,12 +290,14 @@ pub(super) fn scope(root: &Path, paths: &[String], notes: &mut Vec<String>) -> V
         .filter(|file| file.tracked)
         .map(|file| file.path.to_string_lossy().into_owned())
         .collect();
+
     let mut resolved = Vec::new();
     for path in scope {
         if !missing(&path) {
             resolved.push(path);
             continue;
         }
+
         let segments: Vec<&str> = path
             .split('/')
             .filter(|s| !s.is_empty() && *s != ".")
@@ -287,6 +306,7 @@ pub(super) fn scope(root: &Path, paths: &[String], notes: &mut Vec<String>) -> V
             resolved.push(path);
             continue;
         };
+
         let mut found: Vec<String> = tracked
             .iter()
             .filter_map(|file| {
@@ -297,6 +317,7 @@ pub(super) fn scope(root: &Path, paths: &[String], notes: &mut Vec<String>) -> V
             .collect();
         found.sort();
         found.dedup();
+
         let shared = |candidate: &str| {
             let parts: Vec<&str> = candidate.split('/').collect();
             segments.iter().filter(|s| parts.contains(s)).count()
@@ -307,6 +328,7 @@ pub(super) fn scope(root: &Path, paths: &[String], notes: &mut Vec<String>) -> V
             resolved.push(path);
             continue;
         }
+
         notes.push(format!("{path} not found; searched {}", found.join(", ")));
         resolved.extend(found);
     }

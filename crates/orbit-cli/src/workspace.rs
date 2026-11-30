@@ -198,6 +198,7 @@ pub fn open_indexed_for(git: GitInfo, db: Option<PathBuf>) -> Result<IndexedRepo
     if let Some(client) = current_reader(&db_path, &git)? {
         return Ok(IndexedRepo { git, client });
     }
+
     if graph_lacks_commit(&db_path, &git.commit_sha)? {
         crate::commands::index::index_before_first_query(git.repo_path.clone(), db)
             .context("failed to index the repository")?;
@@ -208,6 +209,7 @@ pub fn open_indexed_for(git: GitInfo, db: Option<PathBuf>) -> Result<IndexedRepo
             );
         }
     }
+
     let client = GraphReader::open(Some(db_path))?;
     Ok(IndexedRepo { git, client })
 }
@@ -222,6 +224,7 @@ pub fn open_indexed_without_indexing(
 
 pub fn open_indexed_without_indexing_for(git: GitInfo, db: Option<PathBuf>) -> Result<IndexedRepo> {
     let db_path = resolve_db_path(db, &git)?;
+
     let Some(client) = current_reader(&db_path, &git)? else {
         anyhow::bail!(
             "commit {} has no complete index in {}; --no-index does not build one",

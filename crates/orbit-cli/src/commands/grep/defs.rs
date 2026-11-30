@@ -54,6 +54,7 @@ impl Row {
     fn is_test_scope(&self, source: &[&str]) -> bool {
         let test_module =
             self.kind.eq_ignore_ascii_case("module") && TEST_MODULES.contains(&self.name.as_str());
+
         let mut attributes = source
             .get(..self.start.saturating_sub(1))
             .unwrap_or_default()
@@ -82,6 +83,7 @@ impl Candidate {
 fn candidates(repo: &std::path::Path, file: &str, rows: &[Row]) -> Vec<Candidate> {
     let content = std::fs::read_to_string(repo.join(file)).unwrap_or_default();
     let source: Vec<&str> = content.lines().collect();
+
     let tests: Vec<&Row> = rows
         .iter()
         .filter(|row| row.is_test_scope(&source))
@@ -94,6 +96,7 @@ fn candidates(repo: &std::path::Path, file: &str, rows: &[Row]) -> Vec<Candidate
                 .any(|kind| row.kind.eq_ignore_ascii_case(kind))
         })
         .collect();
+
     rows.iter()
         .map(|row| Candidate {
             def: Def {
@@ -131,6 +134,7 @@ pub(super) fn attach_definitions(
         .filter(|file| !edited.contains(*file))
         .collect();
     files.dedup();
+
     let mut rows: HashMap<String, Vec<Row>> = HashMap::new();
     for chunk in files.chunks(DEF_FILES_PER_QUERY) {
         let batches = client.query_arrow_json(
@@ -157,6 +161,7 @@ WHERE {project} = ?1 AND {commit} = ?2 AND {fqn} NOT LIKE '%@%' AND {file} IN ({
             ),
             &[git.project_id.into(), git.commit_sha.clone().into()],
         )?;
+
         let (paths, names, kinds_col) = (
             string_column(&batches, "file_path"),
             string_column(&batches, "name"),
@@ -167,6 +172,7 @@ WHERE {project} = ?1 AND {commit} = ?2 AND {fqn} NOT LIKE '%@%' AND {file} IN ({
             i64_column(&batches, "def_start"),
             i64_column(&batches, "def_end"),
         );
+
         for i in 0..paths.len() {
             rows.entry(paths[i].clone()).or_default().push(Row {
                 name: names[i].clone(),
@@ -177,12 +183,14 @@ WHERE {project} = ?1 AND {commit} = ?2 AND {fqn} NOT LIKE '%@%' AND {file} IN ({
             });
         }
     }
+
     let by_file: HashMap<String, Vec<Candidate>> = rows
         .iter()
         .map(|(file, rows)| (file.clone(), candidates(&git.repo_path, file, rows)))
         .collect();
     let imports = imports_by_line(client, git, &files)?;
     let wanted: Vec<String> = kinds.iter().map(|k| k.to_lowercase()).collect();
+
     hits.retain_mut(|hit| {
         let best = by_file.get(&hit.file).and_then(|defs| {
             defs.iter()
@@ -199,10 +207,12 @@ WHERE {project} = ?1 AND {commit} = ?2 AND {fqn} NOT LIKE '%@%' AND {file} IN ({
                     )
                 })
         });
+
         let keep =
             hit.context || wanted.is_empty() || best.is_some_and(|c| wanted.contains(&c.kind));
         hit.in_tests = is_test(&hit.file) || best.is_some_and(|c| c.in_tests);
         hit.def = best.map(|c| c.def.clone());
+
         if hit.def.is_none()
             && let Some(symbols) = imports.get(&(hit.file.clone(), hit.line))
         {
@@ -218,6 +228,7 @@ WHERE {project} = ?1 AND {commit} = ?2 AND {fqn} NOT LIKE '%@%' AND {file} IN ({
         }
         keep
     });
+
     let matched: std::collections::HashSet<String> = hits
         .iter()
         .filter(|hit| !hit.context)
@@ -258,10 +269,12 @@ ORDER BY 1, 2, min(i.start_byte)"
             string_column(&batches, "target_file"),
             i64_column(&batches, "target_line"),
         );
+
         for i in 0..paths.len() {
             if targets[i].is_empty() {
                 continue;
             }
+
             let label = format!("{}:{}", targets[i], target_lines[i]);
             let entry = by_line
                 .entry((paths[i].clone(), lines[i] as usize))
@@ -284,10 +297,12 @@ pub(super) fn lookup(
     {
         return None;
     }
+
     alternatives.iter().find_map(|term| {
         if term.is_regex() {
             return None;
         }
+
         let only = std::slice::from_ref(term);
         let mut seen = HashSet::new();
         let named: Vec<&Hit> = hits
@@ -298,10 +313,12 @@ pub(super) fn lookup(
         if named.len() > LOOKUP_MAX_DEFINITIONS {
             return None;
         }
+
         let hit = named
             .iter()
             .min_by_key(|h| (!is_code(&h.file), is_test(&h.file)))?;
         let def = hit.def.as_ref()?;
+
         let content = std::fs::read_to_string(repo.join(&hit.file)).ok()?;
         let lines: Vec<&str> = content.lines().collect();
         let end = def.end.min(lines.len()).min(def.start + LOOKUP_LINES - 1);
@@ -309,6 +326,7 @@ pub(super) fn lookup(
             1 => String::new(),
             n => format!(" (1 of {n}; the others are in the rows below)"),
         };
+
         let mut out = format!(
             "{} {} — {}:{}-{}{others}",
             def.kind, def.name, hit.file, def.start, def.end
@@ -317,6 +335,7 @@ pub(super) fn lookup(
         for number in def.start..=end {
             out.push_str(&format!("  {number}|{}\n", lines.get(number - 1)?));
         }
+
         if def.end > end {
             out.push_str(&format!(
                 "  rest: {} context {}:{}-{}\n",

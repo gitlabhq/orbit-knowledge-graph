@@ -24,6 +24,7 @@ fn annotation(hit: &Hit) -> String {
         (None, false) => Some(format!("→ {}", hit.imports.join(", "))),
         (None, true) => None,
     };
+
     let mark = if hit.in_tests { TEST_MARK } else { "" };
     match label {
         Some(label) => format!("{ANNOTATION}{label}{mark}"),
@@ -40,6 +41,7 @@ fn capped_note(rest: &[&Hit]) -> String {
         let dir = hit.file.rsplit_once('/').map_or(".", |(dir, _)| dir);
         *by_dir.entry(dir).or_default() += 1;
     }
+
     let mut dirs: Vec<(&str, usize)> = by_dir.into_iter().collect();
     dirs.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
     let most: Vec<String> = dirs
@@ -47,6 +49,7 @@ fn capped_note(rest: &[&Hit]) -> String {
         .take(CAPPED_DIRECTORIES)
         .map(|(dir, count)| format!("{dir}/ {count}"))
         .collect();
+
     format!(
         "output capped at {MAX_LINES} matching lines; {} more in {} files, most in {}; \
          narrow with a path, -g, -t, or def:, or list files with -l",
@@ -64,6 +67,7 @@ fn defined(hits: &[&Hit]) -> String {
             labels.push(label);
         }
     }
+
     match labels.is_empty() {
         true => String::new(),
         false => format!(" │ {}", labels.join(", ")),
@@ -80,6 +84,7 @@ pub(super) fn render(
     let rows = ranked(hits, alternatives, options.output == Output::Lines);
     let mut out = String::new();
     let matched = |list: &[&Hit]| list.iter().filter(|h| !h.context).count();
+
     match options.output {
         Output::Quiet => return Ok(out),
         Output::Files => {
@@ -115,6 +120,7 @@ pub(super) fn render(
         }
         Output::Lines => {}
     }
+
     let shown: Vec<&Hit> = rows
         .iter()
         .flat_map(|(_, list)| list.iter().copied())
@@ -135,10 +141,12 @@ pub(super) fn render(
             notes.push(format!("no matches for {}", missing.join(", ")));
         }
     }
+
     if let Some(body) = lookup {
         out.push_str(body);
         out.push('\n');
     }
+
     let context = options.before > 0 || options.after > 0;
     let only = match options.only_matching {
         true => Some(matcher(alternatives, options)?),
@@ -148,6 +156,7 @@ pub(super) fn render(
         .iter()
         .flat_map(|(_, list)| list.iter().copied())
         .collect();
+
     let mut printed = 0;
     let mut previous: Option<&Hit> = None;
     for (index, hit) in lines.iter().enumerate() {
@@ -160,16 +169,19 @@ pub(super) fn render(
             notes.push(capped_note(&rest));
             break;
         }
+
         let gap = previous.is_some_and(|last| last.file != hit.file || hit.line > last.line + 1);
         if context && gap {
             out.push_str("--\n");
         }
         previous = Some(hit);
+
         let text = match options.max_columns.is_some_and(|max| hit.text.len() > max) {
             true => "[Omitted long line]",
             false => hit.text.as_str(),
         };
         printed += usize::from(!hit.context);
+
         if let Some(only) = &only {
             if !hit.context {
                 only.find_iter(hit.text.as_bytes(), |found| {
@@ -184,6 +196,7 @@ pub(super) fn render(
             }
             continue;
         }
+
         let (sep, note) = match hit.context {
             true => ('-', String::new()),
             false => (':', annotation(hit)),
@@ -240,6 +253,7 @@ mod tests {
         if let Some(def) = method.def.as_mut() {
             def.owner = Some("Walker".into());
         }
+
         let hits = [
             hit("data.json", 1, "\"go\": 0,", None),
             import,
@@ -248,6 +262,7 @@ mod tests {
             hit("src/a.rs", 20, "go();", None),
         ];
         let terms = [Term::parse("go"), Term::parse("nope")];
+
         assert_eq!(notes(&hits, &terms, &lines()), ["no matches for nope"]);
         assert_eq!(
             show(&hits, &terms, &lines()),
@@ -258,6 +273,7 @@ src/a.rs:20:go();
 data.json:1:\"go\": 0,
 "
         );
+
         let count = Options {
             output: Output::Count,
             ..Options::default()
@@ -275,6 +291,7 @@ data.json:1:\"go\": 0,
             hit("src/a.rs", 1, "fn run() {", Some(("run", 1, 3))),
             method,
         ];
+
         assert_eq!(
             show(&hits, &[Term::parse("fn")], &lines()),
             "src/a.rs:1:fn run() {\nsrc/a.rs:4:fn walk() {  » Walker::walk\n"
@@ -292,6 +309,7 @@ data.json:1:\"go\": 0,
             helper,
             case,
         ];
+
         assert_eq!(
             show(&hits, &[Term::parse("go")], &lines()),
             "src/a.rs:2:go();  » run
@@ -314,6 +332,7 @@ tests/a_test.rs:1:go();  » [test]
             before: 1,
             ..Options::default()
         };
+
         assert_eq!(
             show(&hits, &[Term::parse("go")], &options),
             "src/a.rs-1-let x = 1;\nsrc/a.rs:2:go();  » run\n--\nsrc/b.rs:7:go();\n"
@@ -325,6 +344,7 @@ tests/a_test.rs:1:go();  » [test]
         let hits: Vec<Hit> = (0..MAX_LINES + 10)
             .map(|n| hit(&format!("src/m{}/f{n:03}.rs", n % 2), 1, "go();", None))
             .collect();
+
         let out = show(&hits, &[Term::parse("go")], &lines());
         assert_eq!(out.lines().count(), MAX_LINES);
         assert_eq!(

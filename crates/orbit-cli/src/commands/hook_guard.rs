@@ -188,6 +188,7 @@ mod tests {
                 json!({"cwd": env!("CARGO_MANIFEST_DIR"), "tool_input": {"command": command}});
             assert!(respond(Kind::Search, &call, true).is_none(), "{command}");
         }
+
         let tool = json!({"tool_name": "Grep", "tool_input": {"pattern": "fn main"}});
         assert!(respond(Kind::Search, &tool, true).is_none());
     }
@@ -199,6 +200,7 @@ mod tests {
                 json!({"cwd": env!("CARGO_MANIFEST_DIR"), "tool_input": {"command": command}});
             respond(Kind::Search, &call, true).is_some()
         };
+
         for command in [
             "glab mr view 42",
             "glab issue list --label bug",
@@ -209,6 +211,7 @@ mod tests {
         ] {
             assert!(nudged(command), "{command}");
         }
+
         for command in [
             "glab mr create --fill",
             "glab mr note 42 -m hi",
@@ -222,6 +225,7 @@ mod tests {
         ] {
             assert!(!nudged(command), "{command}");
         }
+
         let call = json!({"tool_input": {"command": "glab mr view 42"}});
         assert!(respond(Kind::Search, &call, false).is_none());
     }

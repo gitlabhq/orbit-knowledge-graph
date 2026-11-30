@@ -673,6 +673,7 @@ fn read_outside(dir: &std::path::Path, targets: &[String]) -> Result<Option<Stri
             _ => return Ok(None),
         }
     }
+
     let root = workspace::git_toplevel(dir)
         .ok()
         .and_then(|root| dunce::canonicalize(root).ok());
@@ -680,6 +681,7 @@ fn read_outside(dir: &std::path::Path, targets: &[String]) -> Result<Option<Stri
     if files.is_empty() || files.iter().all(|(_, full, _)| inside(full)) {
         return Ok(None);
     }
+
     let launcher = crate::commands::setup::spec::launcher();
     let mut out = String::new();
     for (path, full, range) in files {
@@ -688,11 +690,13 @@ fn read_outside(dir: &std::path::Path, targets: &[String]) -> Result<Option<Stri
         let lines: Vec<&str> = content.lines().collect();
         let (start, end) = range.unwrap_or((1, lines.len().min(WHOLE_FILE_LINES)));
         let end = end.min(lines.len());
+
         if !out.is_empty() {
             out.push('\n');
         }
         writeln!(out, "{path}:{start}-{end}")?;
         write_lines(&mut out, &lines, start, end)?;
+
         if range.is_none() && lines.len() > end {
             writeln!(
                 out,
@@ -703,6 +707,7 @@ fn read_outside(dir: &std::path::Path, targets: &[String]) -> Result<Option<Stri
             )?;
         }
     }
+
     Ok(Some(out))
 }
 
