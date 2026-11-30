@@ -3,30 +3,32 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use super::Runner;
-use crate::builder::ErasedWorker;
+use crate::builder::{ErasedWorker, RegisteredWorker};
 use crate::event::{Failure, TaskStep};
 use crate::lease::{Acquisition, Hold};
 use crate::submit::submit_task;
 use crate::task::{Delivery, TaskMessage};
-use crate::worker::{EncodedOutcome, TaskContext};
+use crate::worker::{EncodedOutcome, Exclusive, Shared, TaskContext};
 
 impl Runner {
     pub(super) async fn run_delivered_task(self: Arc<Self>, delivery: Delivery) {
-        let worker_name = &delivery.message.worker;
-        let Some(worker) = self.registry.find_worker(worker_name).cloned() else {
+        let Some(worker) = self.registry.find_worker(&delivery.message.worker).cloned() else {
             let error = "no module registered the worker of a delivered task";
             return self
                 .abandon_run(&delivery.message, "unknown_worker", error)
                 .await;
         };
-        if self.registry.is_exclusive(worker_name) {
-            self.run_with_lease(worker.as_ref(), delivery).await;
-        } else {
-            self.run_without_lease(worker.as_ref(), delivery).await;
+        match worker {
+            RegisteredWorker::Exclusive(worker) => {
+                self.run_with_lease(worker.as_ref(), delivery).await;
+            }
+            RegisteredWorker::Shared(worker) => {
+                self.run_without_lease(worker.as_ref(), delivery).await;
+            }
         }
     }
 
-    async fn run_with_lease(&self, worker: &dyn ErasedWorker, delivery: Delivery) {
+    async fn run_with_lease(&self, worker: &dyn ErasedWorker<Exclusive>, delivery: Delivery) {
         let message = &delivery.message;
         let in_flight = delivery.in_flight.as_ref();
 
@@ -54,7 +56,7 @@ impl Runner {
         }
     }
 
-    async fn run_without_lease(&self, worker: &dyn ErasedWorker, delivery: Delivery) {
+    async fn run_without_lease(&self, worker: &dyn ErasedWorker<Shared>, delivery: Delivery) {
         let message = &delivery.message;
         if let Err(error) = self.start_task(message).await {
             return self.abandon_run(message, "start_failed", error).await;
