@@ -20,7 +20,9 @@ Service Ping never sends the raw events, which stay in your ClickHouse database.
 
 ## Prerequisites
 
-- GitLab 19.6 or later. <!-- TODO: name the first GitLab version with gitlab-org/gitlab!273677 (19.7, or the 19.6 patch release if it is backported). Before it, the exporter sends no Orbit metrics unless Enable Registration Features is on. -->
+- GitLab 19.6 or later.
+  On GitLab 19.6, also turn on **Enable Registration Features** under **Admin** > **Settings** > **Metrics and profiling** > **Usage statistics**. Without it, the exporter sends no GitLab Orbit metrics. GitLab 19.7 and later do not need it.
+  <!-- TODO: name the first 19.6 patch release that carries gitlab-org/gitlab!274430, after 19.6.2. -->
 - GitLab Orbit 1.3.0 or later, with Helm chart 7.1.0 or later.
 - The Data Insights Platform and the Service Ping exporter, installed as described in [Set up Service Ping for GitLab Orbit](service-ping.md).
 
@@ -29,10 +31,10 @@ Service Ping never sends the raw events, which stay in your ClickHouse database.
 ```mermaid
 flowchart LR
     accTitle: GitLab Orbit usage data flow
-    accDescr: The GitLab Orbit webserver and indexer send events to the Data Insights Platform, which stores them in ClickHouse. Every week, the Service Ping exporter reads the Service Ping settings from GitLab and counts the stored events. If the settings allow sending, the exporter sends the counts to version.gitlab.com. Otherwise, the exporter sends nothing.
+    accDescr: The GitLab Orbit webserver, indexer, and dispatcher send events to the Data Insights Platform, which stores them in ClickHouse. Every week, the Service Ping exporter reads the Service Ping settings from GitLab and counts the stored events. If the settings allow sending, the exporter sends the counts to version.gitlab.com. Otherwise, the exporter sends nothing.
 
     subgraph Yours["Your infrastructure"]
-        Orbit[GitLab Orbit webserver and indexer]
+        Orbit[GitLab Orbit webserver, indexer, and dispatcher]
         DIP[Data Insights Platform]
         CH[(ClickHouse)]
         Exporter[Service Ping exporter]
@@ -66,7 +68,7 @@ When your Service Ping settings allow it, the exporter sends one payload a week 
 By default, it runs on Monday at 03:00 UTC.
 The payload contains:
 
-- 7-day and 28-day counts, such as the number of queries from each entry point, the number of indexing runs, and the number of distinct users and projects.
+- 7-day and 28-day counts, such as the number of queries from each entry point, the number of indexing runs, and the number of distinct users, projects, and top-level groups.
 - The end of the period that the counts cover, and the time the payload was built.
 - The GitLab Orbit version set in the exporter's `component.version` value, and your GitLab version.
 - Your GitLab instance's IDs and host name.
@@ -137,9 +139,6 @@ A week that waits for a UUID is sent if GitLab reports one in the 35 days after 
 
 If your license requires Service Ping, GitLab reports **Enable Service Ping** as on, whatever the setting says.
 To stop GitLab Orbit from sending on such a license, turn off **Include optional data in Service Ping**.
-
-<!-- TODO: The rows match the exporter code and the current text of ADR 003
-(serviceping-exporter!3). Confirm them when ADR 003 merges. -->
 
 To change these settings, see [Usage statistics](https://docs.gitlab.com/administration/settings/usage_statistics/).
 
