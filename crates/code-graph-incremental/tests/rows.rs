@@ -1,5 +1,5 @@
 use code_graph_incremental::backend::tables::Rows;
-use code_graph_incremental::engine::core::Core;
+use code_graph_incremental::engine::modules::core::Core;
 use code_graph_incremental::engine::{PipelineSource, Registration, Val, register};
 use code_graph_incremental::language::SupportLang;
 use code_graph_incremental::{Engine, Sentinel, driver, frontend};

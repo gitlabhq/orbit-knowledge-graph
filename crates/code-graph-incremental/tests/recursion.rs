@@ -1,4 +1,4 @@
-use code_graph_incremental::engine::core::Core;
+use code_graph_incremental::engine::modules::core::Core;
 use code_graph_incremental::engine::{PipelineSource, Registration, register};
 use code_graph_incremental::language::SupportLang;
 use code_graph_incremental::{Engine, Limits, Sentinel, driver, frontend};

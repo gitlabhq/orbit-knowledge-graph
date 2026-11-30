@@ -1,10 +1,10 @@
 mod builder;
 mod compile;
-pub mod core;
 mod expr;
 mod graph;
 mod host;
 mod macros;
+pub mod modules;
 pub(crate) mod observe;
 pub mod pattern;
 #[cfg(feature = "profile")]
@@ -14,7 +14,6 @@ mod read;
 mod run;
 pub mod spec;
 mod syntax;
-pub mod text;
 #[cfg(feature = "profile")]
 mod trace;
 mod vm;
