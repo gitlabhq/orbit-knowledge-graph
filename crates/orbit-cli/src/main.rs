@@ -327,7 +327,7 @@ struct GrepArgs {
 }
 
 async fn run_grep(args: GrepArgs) -> Result<()> {
-    use commands::grep::{Options, Output};
+    use commands::grep::{Listing, Options, Output};
     let mut paths = Vec::new();
     let query = match args.regexp.is_empty() {
         true => args.query,
@@ -372,19 +372,16 @@ async fn run_grep(args: GrepArgs) -> Result<()> {
         types: args.file_type,
         types_not: args.type_not,
         max_columns: args.max_columns,
-        output: match (
-            args.quiet,
-            args.files,
-            args.files_with_matches,
-            args.files_without_match,
-            args.count,
-        ) {
-            (true, ..) => Output::Quiet,
-            (_, true, ..) => Output::FileList,
-            (_, _, true, ..) => Output::Files,
-            (_, _, _, true, _) => Output::FilesWithout,
-            (.., true) => Output::Count,
+        output: match (args.quiet, args.files_with_matches, args.count) {
+            (true, _, _) => Output::Quiet,
+            (_, true, _) => Output::Files,
+            (_, _, true) => Output::Count,
             _ => Output::Lines,
+        },
+        listing: match (args.files, args.files_without_match) {
+            (true, _) => Some(Listing::Files),
+            (_, true) => Some(Listing::WithoutMatch),
+            _ => None,
         },
         no_index: args.no_index,
     };

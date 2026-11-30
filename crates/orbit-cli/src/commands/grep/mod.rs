@@ -28,12 +28,16 @@ pub(crate) enum Output {
     #[default]
     Lines,
     Files,
-    FilesWithout,
-    FileList,
     Count,
     Quiet,
     FileRows,
     Directories,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Listing {
+    Files,
+    WithoutMatch,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -54,6 +58,7 @@ pub(crate) struct Options {
     pub(crate) types_not: Vec<String>,
     pub(crate) max_columns: Option<usize>,
     pub(crate) output: Output,
+    pub(crate) listing: Option<Listing>,
     pub(crate) no_index: bool,
 }
 
@@ -75,18 +80,22 @@ pub(crate) async fn run(
     mut paths: Vec<String>,
     mut options: Options,
 ) -> Result<()> {
-    if options.output == Output::FileList {
-        return listing::list(repo.as_deref(), &paths, &options);
-    }
     let query = match options.fixed {
         true => query,
         false => query.map(|query| or_word(&query)),
     };
+    match (options.listing, &query) {
+        (Some(Listing::Files), _) => return listing::list(repo.as_deref(), &paths, &options),
+        (Some(Listing::WithoutMatch), Some(query)) => {
+            return listing::without_match(repo.as_deref(), &paths, query, &options);
+        }
+        (Some(Listing::WithoutMatch), None) => {
+            anyhow::bail!("orbit grep needs a pattern, as with rg")
+        }
+        (None, _) => {}
+    }
     if let (Some(query), true) = (&query, paths.is_empty() && stdin::is_piped()) {
         return stdin::search(query, &options);
-    }
-    if let (Some(query), Output::FilesWithout) = (&query, options.output) {
-        return listing::without_match(repo.as_deref(), &paths, query, &options);
     }
     let sections = qualifier::apply(query, &mut options, &mut paths);
     let budget = crate::remote::grep::Budget::default();

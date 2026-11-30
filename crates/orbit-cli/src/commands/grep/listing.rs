@@ -19,9 +19,7 @@ pub(super) fn without_match(
     query: &str,
     options: &Options,
 ) -> Result<()> {
-    let terms = term::parse_query(query, options.fixed)
-        .ok_or_else(|| anyhow::anyhow!("no usable search terms in query: {query:?}"))?;
-    let (_, matcher) = term::matcher_or_literal(terms, options)?;
+    let matcher = term::matcher_for(query, options)?;
     let root = crate::workspace::git_toplevel(repo.unwrap_or(Path::new(".")))?;
     let mut notes = Vec::new();
     let scope = find::scope(&root, paths, &mut notes);

@@ -24,9 +24,7 @@ pub(super) fn is_piped() -> bool {
 }
 
 pub(super) fn search(query: &str, options: &Options) -> Result<()> {
-    let terms = term::parse_query(query, options.fixed)
-        .ok_or_else(|| anyhow::anyhow!("no usable search terms in query: {query:?}"))?;
-    let (_, matcher) = term::matcher_or_literal(terms, options)?;
+    let matcher = term::matcher_for(query, options)?;
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input)?;
     let mut out = std::io::stdout().lock();

@@ -114,6 +114,12 @@ pub(super) fn parse_query(query: &str, fixed: bool) -> Option<Vec<Term>> {
     })
 }
 
+pub(super) fn matcher_for(query: &str, options: &Options) -> Result<RegexMatcher> {
+    let terms = parse_query(query, options.fixed)
+        .ok_or_else(|| anyhow::anyhow!("no usable search terms in query: {query:?}"))?;
+    Ok(matcher_or_literal(terms, options)?.1)
+}
+
 pub(super) fn matcher_or_literal(
     terms: Vec<Term>,
     options: &Options,

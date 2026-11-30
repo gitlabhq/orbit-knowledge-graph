@@ -80,7 +80,7 @@ pub(super) fn render(
     let mut out = String::new();
     let matched = |list: &[&Hit]| list.iter().filter(|h| !h.context).count();
     match options.output {
-        Output::Quiet | Output::FilesWithout | Output::FileList => return Ok(out),
+        Output::Quiet => return Ok(out),
         Output::Files => {
             let end = if options.null { '\0' } else { '\n' };
             for (file, _) in &rows {
