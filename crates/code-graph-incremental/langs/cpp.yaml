@@ -30,6 +30,18 @@ data:
     isupper, isxdigit, tolower, toupper]
 
 define:
+  reopened_target(ROOT):
+    '(__call $K:__callee) when read($K)': none
+    '(__call $K:__callee)': >-
+      first(enclose($ROOT), s => select(owned(reopened(s) | seen_from($ROOT)), '(__def $N:__defname)', @$K))
+  reopened(ROOT):
+    '(__def) when in($ROOT | tag("flavor"), "namespace")': 'other_parts($ROOT)'
+  seen_from(ROOT, at):
+    '_ when same(file($ROOT), translation_unit(at))': '$ROOT'
+  translation_unit(at): >-
+    union(file(at), included(at), select(files, '(__source_file)' by $ROOT | stem, included(at) | stem))
+  included(at): >-
+    select(under(file(at)), '(__import $ROOT:__name)' by $ROOT | written, "*") | follow(imports, from)
   impl_pair(ROOT, owner):
     '_ when in($owner | tag("flavor"), "namespace")': '$ROOT'
     '_': 'super(ROOT, owner)'
@@ -39,6 +51,11 @@ define:
       or select(owned(minus(select(files, '(__source_file)' by $ROOT | stem, module | stem), module)), '(__def $N:__defname)', name)
       or select(owned(select(files, '(__source_file)' by $ROOT | regex_replace("^(.*/)?([^/]*)[.](c|cc|cpp|cxx|m)$", "$2"), module | stem | split_last("/"))), '(__def $N:__defname)', name)
     '_': 'super(module, name)'
+
+resolve:
+  reopened_namespace:
+    - '(__call (__callee "/./"))':
+        calls: { to: '$ROOT | reopened_target | callable', site: $ROOT }
 
 canonicalize:
   - stage: imports

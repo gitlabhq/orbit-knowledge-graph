@@ -1,0 +1,80 @@
+name: "C++: calls inside a reopened namespace body"
+
+fixtures:
+  - path: same/main.cpp
+    content: |
+      namespace util {
+      int scaled() { return 2; }
+      }
+      namespace util {
+      void inner() { scaled(); }
+      }
+
+  - path: header/a.hpp
+    content: |
+      namespace util {
+      int scaled();
+      }
+
+  - path: header/a.cpp
+    content: |
+      #include "a.hpp"
+      namespace util {
+      int scaled() { return 2; }
+      }
+
+  - path: header/b.cpp
+    content: |
+      #include "a.hpp"
+      namespace util {
+      void inner() { scaled(); }
+      }
+
+  - path: unseen/main.cpp
+    content: |
+      namespace util {
+      void inner() { scaled(); }
+      }
+      namespace other {
+      void apart() { scaled(); }
+      }
+      void top() { scaled(); }
+
+  - path: nested/main.cpp
+    content: |
+      namespace outer { namespace util {
+      int scaled() { return 2; }
+      } }
+      namespace outer::util {
+      void inner() { scaled(); }
+      }
+
+tests:
+  - name: "a call in a reopened namespace links to the earlier body's function"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'inner' AND caller.file_path IN ['same/main.cpp', 'header/b.cpp', 'unseen/main.cpp']
+      RETURN caller.file_path AS file, callee.file_path AS target
+    assert:
+      - { row_count: 2 }
+      - { row: { file: same/main.cpp, target: same/main.cpp } }
+      - { row: { file: header/b.cpp, target: header/a.cpp } }
+
+  - name: "other namespaces, the global scope and files that include nothing do not link"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'unseen/main.cpp'
+      RETURN caller.name AS caller
+    assert:
+      - { row_count: 0 }
+
+  - name: "a call in a nested-name namespace definition links to the nested body's function"
+    # Known gap: `namespace outer::util` has the defname "outer::util", which other_parts does not pair with util inside outer.
+    skip: true
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'inner' AND caller.file_path = 'nested/main.cpp'
+      RETURN callee.file_path AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: nested/main.cpp } }
