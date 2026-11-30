@@ -1685,6 +1685,17 @@ fn grep_chains_like_rg() {
         "src/a.rs:2:Ping::send\n"
     );
     assert_eq!(grep(&["-c", "ping", "src"]).0, "src/a.rs:1\n");
+    let (_, dashed, _) = grep(&["-e", "-> u8", "src"]);
+    assert!(!dashed.contains("unexpected argument"), "{dashed}");
+    let elsewhere = tempfile::TempDir::new().unwrap();
+    let notes = elsewhere.path().join("notes.txt");
+    std::fs::write(&notes, "alpha\nbeta\n").unwrap();
+    let notes_arg = notes.to_str().unwrap();
+    assert_eq!(
+        grep(&["beta", notes_arg]).0,
+        format!("{notes_arg}:2:beta\n"),
+        "a path outside the repository is searched like rg"
+    );
     let (exact, folded, _) = grep(&["ping", "src"]);
     assert_eq!(exact, "src/a.rs:2:    Ping::send();  » serve\n");
     assert!(folded.contains("orbit: 0 exact matches"), "{folded}");

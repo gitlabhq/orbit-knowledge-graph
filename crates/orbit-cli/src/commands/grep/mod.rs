@@ -3,6 +3,7 @@ mod find;
 mod kind;
 mod listing;
 mod local;
+mod outside;
 mod qualifier;
 mod rank;
 mod remote;
@@ -142,6 +143,12 @@ async fn search(
     options: Options,
     budget: &crate::remote::grep::Budget,
 ) -> Result<()> {
+    if let Some(query) = &query
+        && filter.kinds.is_empty()
+        && outside::applies(repo.as_deref(), &paths)
+    {
+        return outside::search(query, &paths, &options);
+    }
     let root = crate::workspace::git_toplevel(repo.as_deref().unwrap_or(Path::new("."))).ok();
     let exists = |path: &str| {
         Path::new(path).exists() || root.as_ref().is_some_and(|root| root.join(path).exists())

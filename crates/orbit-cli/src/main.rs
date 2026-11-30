@@ -137,6 +137,7 @@ struct GrepArgs {
         short = 'e',
         long,
         value_name = "PATTERN",
+        allow_hyphen_values = true,
         help = "A pattern to search for, as with `rg -e`; repeatable. QUERY is then read as a path"
     )]
     regexp: Vec<String>,

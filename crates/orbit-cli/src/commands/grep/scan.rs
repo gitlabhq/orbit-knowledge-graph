@@ -62,7 +62,14 @@ impl Sink for Collect<'_> {
 const READERS: usize = 8;
 
 fn walker(repo: &Path, scope: &Scope, options: &Options) -> Result<ignore::WalkBuilder> {
-    let roots = scope.roots(repo);
+    builder(&scope.roots(repo), repo, options)
+}
+
+fn builder(
+    roots: &[std::path::PathBuf],
+    base: &Path,
+    options: &Options,
+) -> Result<ignore::WalkBuilder> {
     let mut walk = ignore::WalkBuilder::new(&roots[0]);
     for root in &roots[1..] {
         walk.add(root);
@@ -72,7 +79,7 @@ fn walker(repo: &Path, scope: &Scope, options: &Options) -> Result<ignore::WalkB
         .require_git(false)
         .filter_entry(|entry| entry.file_name() != ".git");
     if !options.globs.is_empty() {
-        let mut globs = ignore::overrides::OverrideBuilder::new(repo);
+        let mut globs = ignore::overrides::OverrideBuilder::new(base);
         for glob in &options.globs {
             globs
                 .add(glob)
@@ -127,9 +134,37 @@ pub(super) fn scan(
     options: &Options,
 ) -> Result<Vec<Hit>> {
     let scope = Scope::new(repo, paths)?;
-    let scope = &scope;
+    let walk = walker(repo, &scope, options)?;
+    Ok(search(walk, matcher, options, |entry| {
+        scoped_file(repo, &scope, entry)
+    }))
+}
+
+pub(super) fn scan_paths(
+    paths: &[String],
+    matcher: &RegexMatcher,
+    options: &Options,
+) -> Result<Vec<Hit>> {
+    let roots: Vec<std::path::PathBuf> = match paths.is_empty() {
+        true => vec![".".into()],
+        false => paths.iter().map(std::path::PathBuf::from).collect(),
+    };
+    let walk = builder(&roots, &std::env::current_dir()?, options)?;
+    Ok(search(walk, matcher, options, |entry| {
+        entry.file_type().filter(|kind| kind.is_file())?;
+        Some(entry.path().to_string_lossy().into_owned())
+    }))
+}
+
+fn search(
+    walk: ignore::WalkBuilder,
+    matcher: &RegexMatcher,
+    options: &Options,
+    label: impl Fn(&ignore::DirEntry) -> Option<String> + Sync,
+) -> Vec<Hit> {
     let found = Mutex::new(Vec::new());
-    walker(repo, scope, options)?.build_parallel().run(|| {
+    let label = &label;
+    walk.build_parallel().run(|| {
         let mut searcher = SearcherBuilder::new()
             .binary_detection(BinaryDetection::quit(0))
             .line_number(true)
@@ -139,13 +174,10 @@ pub(super) fn scan(
             .build();
         let found = &found;
         Box::new(move |entry| {
-            let Some(file) = entry.ok().and_then(|entry| {
-                let file = scoped_file(repo, scope, &entry)?;
-                Some((file, entry))
-            }) else {
+            let Some((file, entry)) = entry.ok().and_then(|entry| Some((label(&entry)?, entry)))
+            else {
                 return ignore::WalkState::Continue;
             };
-            let (file, entry) = file;
             let mut sink = Collect {
                 file: &file,
                 hits: Vec::new(),
@@ -159,7 +191,7 @@ pub(super) fn scan(
             ignore::WalkState::Continue
         })
     });
-    Ok(found.into_inner().unwrap())
+    found.into_inner().unwrap()
 }
 
 struct Scope {
