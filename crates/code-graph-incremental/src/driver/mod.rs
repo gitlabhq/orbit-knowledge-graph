@@ -12,7 +12,7 @@ pub use state::{SNAPSHOT_VERSION, SourceFile, State};
 use smallvec::SmallVec;
 
 use crate::engine::observe::{self, observe};
-use crate::engine::{self, Around, Engine, Outputs, Phase, TreeSets, Trees};
+use crate::engine::{self, Around, Engine, Out, Phase, Row, TreeSets, Trees};
 use crate::error::Error;
 use crate::language::SupportLang;
 use crate::sentinel::{Killed, Sentinel};
@@ -24,7 +24,7 @@ pub struct Report {
     pub limited: Vec<Killed>,
     pub unread_files: Vec<String>,
     pub files: HashMap<String, FileStats>,
-    pub outputs: Outputs,
+    pub rows: Vec<Row>,
 }
 
 pub struct FileStats {
@@ -145,8 +145,7 @@ fn one_file(
         observe!(obs, phase_start());
         observe!(obs, file_start());
         let around = Around::alone(engine.lang.input_set());
-        let (found, _) = at.run(phase, around, None, engine, run)?;
-        edges.extend(found);
+        edges.extend(at.run(phase, around, None, engine, run)?.edges);
         observe!(obs, phase_end(&phase.name));
         if let Some((label, nodes)) = at.size() {
             observe!(obs, file_end(&phase.name, label, nodes));
@@ -183,7 +182,7 @@ impl Stage {
         rules: Option<usize>,
         engine: &Engine,
         budget: &Sentinel,
-    ) -> Result<(Vec<Edge>, engine::Outputs), Killed> {
+    ) -> Result<Out, Killed> {
         if !phase.builds() {
             let tree = self.compact(engine);
             return engine::run_tree(phase, tree, around, rules, engine, budget);
@@ -296,8 +295,8 @@ pub fn finish(
                 .collect();
             let ran = engine::run_shared(phase, trees, &walk, &state.edges, engine, run)?;
             report.skipped.extend(ran.stopped);
-            report.outputs.merge(ran.outputs);
-            state.edges.extend(ran.edges);
+            report.rows.extend(ran.out.rows);
+            state.edges.extend(ran.out.edges);
         } else if let Some(mut stage) = alone.flatten() {
             let fi = first_index(engine, state, walked);
             {
@@ -308,9 +307,11 @@ pub fn finish(
                     reads: phase.reads.0,
                 };
                 let rules = Some(engine.family_rules);
-                let (edges, outputs) = stage.run(phase, around, rules, engine, run)?;
-                report.outputs.merge(outputs);
-                state.edges.extend(edges.into_iter().map(|e| e.in_file(fi)));
+                let out = stage.run(phase, around, rules, engine, run)?;
+                report.rows.extend(out.rows);
+                state
+                    .edges
+                    .extend(out.edges.into_iter().map(|e| e.in_file(fi)));
             }
             whole[walked] = Some(stage);
         } else {
@@ -331,11 +332,11 @@ pub fn finish(
                     done
                 })
                 .collect::<Result<Vec<_>, Killed>>()?;
-            for (fi, (edges, outputs)) in done.into_iter().enumerate() {
-                report.outputs.merge(outputs);
+            for (fi, out) in done.into_iter().enumerate() {
+                report.rows.extend(out.rows);
                 state
                     .edges
-                    .extend(edges.into_iter().map(|e| e.in_file(fi as u32)));
+                    .extend(out.edges.into_iter().map(|e| e.in_file(fi as u32)));
             }
         }
         observe!(obs, phase_end(&phase.name));

@@ -96,68 +96,7 @@ pub struct Hooks<S: Store> {
     pub(super) finish: fn(&mut Run<S>, u8),
 }
 
-/// A module that keeps what rules write to it until the engine collects it:
-/// its output from each run, merged across a phase's runs.
-pub trait Backend: Module {
-    type Output: Default + Send + 'static;
-    fn take(state: &mut Self::State) -> Self::Output;
-    fn merge(into: &mut Self::Output, from: Self::Output);
-}
-
-pub(super) type Output = Box<dyn Any + Send>;
-
-/// How the engine collects a backend's output, untyped.
-#[derive(Clone, Copy)]
-pub(super) struct Collect {
-    pub(super) take: fn(&mut dyn Any) -> Output,
-    pub(super) merge: fn(&mut Output, Output),
-}
-
-/// What a phase's runs left in each mounted backend.
-#[derive(Default)]
-pub struct Outputs(pub(super) Vec<(&'static str, Collect, Output)>);
-
-impl Outputs {
-    pub fn merge(&mut self, from: Outputs) {
-        for (name, collect, output) in from.0 {
-            match self.0.iter_mut().find(|(n, _, _)| *n == name) {
-                Some((_, collect, into)) => (collect.merge)(into, output),
-                None => self.0.push((name, collect, output)),
-            }
-        }
-    }
-
-    pub fn get<B: Backend>(&self) -> Option<&B::Output> {
-        self.0
-            .iter()
-            .find(|(n, _, _)| *n == B::NAME)
-            .map(|(_, _, output)| {
-                output
-                    .downcast_ref::<B::Output>()
-                    .expect("a backend's output has its type")
-            })
-    }
-}
-
-pub(super) fn take_output<B: Backend>(state: &mut dyn Any) -> Output {
-    let state = state
-        .downcast_mut::<B::State>()
-        .expect("each slot holds its module's state");
-    Box::new(B::take(state))
-}
-
-pub(super) fn merge_output<B: Backend>(into: &mut Output, from: Output) {
-    let into = into
-        .downcast_mut::<B::Output>()
-        .expect("a backend's output has its type");
-    let from = *from
-        .downcast::<B::Output>()
-        .expect("a backend's output has its type");
-    B::merge(into, from);
-}
-
 pub struct Registration {
-    pub(super) collect: Option<Collect>,
     pub(super) name: &'static str,
     pub(super) state: fn() -> Box<dyn Any>,
     pub(super) describe: fn(u8) -> Vec<Entry>,
@@ -167,20 +106,8 @@ pub struct Registration {
     pub(crate) tags: &'static [&'static str],
 }
 
-/// Mounts backend `B`: a module whose output the engine collects.
-pub const fn register_backend<B: Backend>() -> Registration {
-    Registration {
-        collect: Some(Collect {
-            take: take_output::<B>,
-            merge: merge_output::<B>,
-        }),
-        ..register::<B>()
-    }
-}
-
 pub const fn register<M: Module>() -> Registration {
     Registration {
-        collect: None,
         name: M::NAME,
         state: new_state::<M>,
         describe: describe::<M>,
@@ -554,12 +481,18 @@ impl<'r, 't, M: Module, S: Store> Cx<'r, 't, M, S> {
 
     pub fn emit(&mut self, edge: Edge) {
         observe!(self.run.obs, emit(&edge));
-        self.run.edges.push(edge);
+        self.run.out.edges.push(edge);
+    }
+
+    /// Emits a row; like a state write, it keeps the calls around it from being cached.
+    pub fn emit_row(&mut self, row: Row) {
+        self.run.written += 1;
+        self.run.out.rows.push(row);
     }
 
     /// Writes the run's tree once the node being fired is done.
     pub fn write_tree(&mut self, write: Write) {
-        self.run.writes.push(write);
+        self.run.out.writes.push(write);
     }
 
     /// The innermost scope above `at`, or none at the root.

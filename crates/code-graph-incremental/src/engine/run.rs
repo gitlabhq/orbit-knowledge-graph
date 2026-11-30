@@ -127,6 +127,30 @@ pub(super) struct Input<'t, S: Store> {
     pub(super) file: &'t Sentinel,
 }
 
+/// A row a rule wrote at `at`: the values of its shape's columns, then the
+/// values only its id reads.
+pub struct Row {
+    pub shape: u16,
+    pub at: Loc,
+    pub values: Box<[Option<Val>]>,
+}
+
+/// What rules emit: edges and rows land when the phase ends, tree writes
+/// once the node being fired is done.
+#[derive(Default)]
+pub struct Out {
+    pub edges: Vec<Edge>,
+    pub rows: Vec<Row>,
+    pub(super) writes: Vec<Write>,
+}
+
+impl Out {
+    pub fn extend(&mut self, from: Out) {
+        self.edges.extend(from.edges);
+        self.rows.extend(from.rows);
+    }
+}
+
 /// One phase run over one tree: navigation, the budget, the edges written,
 /// one state slot per module, and the memo.
 pub struct Run<'t, S: Store = Compact> {
@@ -136,9 +160,7 @@ pub struct Run<'t, S: Store = Compact> {
     pub(super) killed: Option<Killed>,
     /// The graph ends the run looked edges up by.
     pub(super) graph_reads: std::cell::RefCell<Vec<super::graph::End>>,
-    pub(super) edges: Vec<Edge>,
-    /// The tree writes of the node being fired, applied once it is done.
-    pub(super) writes: Vec<Write>,
+    pub(super) out: Out,
     pub(super) states: Box<[Box<dyn Any>]>,
     pub(super) epochs: Box<[u64]>,
     pub(super) written: u64,
@@ -166,8 +188,7 @@ impl<'t, S: Store> Run<'t, S> {
             engine,
             killed: None,
             graph_reads: Default::default(),
-            edges: Vec::new(),
-            writes: Vec::new(),
+            out: Out::default(),
             states: registry.modules.iter().map(|m| (m.state)()).collect(),
             epochs: vec![0; registry.modules.len()].into(),
             written: 0,
@@ -197,11 +218,11 @@ impl<'t, S: Store> Run<'t, S> {
             .and_then(|()| self.input.file.check())?;
         match self.engine.limits.max_file_edges {
             0 => Ok(()),
-            cap if self.edges.len() <= cap => Ok(()),
+            cap if self.out.edges.len() <= cap => Ok(()),
             cap => Err(Killed::limit(
                 "edges",
                 &self.input.trees.get(self.input.fi).label,
-                self.edges.len(),
+                self.out.edges.len(),
                 cap,
             )),
         }
@@ -297,9 +318,9 @@ impl<'t, S: Store> Run<'t, S> {
         }
     }
 
-    /// Finishes the phase's modules; the edges the run wrote, without
-    /// repeats, and its backends' outputs, unless it was stopped.
-    pub(super) fn end(&mut self) -> Result<(Vec<Edge>, Outputs), Killed> {
+    /// Finishes the phase's modules; what the run emitted, edges without
+    /// repeats, unless it was stopped.
+    pub(super) fn end(&mut self) -> Result<Out, Killed> {
         if let Some(killed) = self.killed.take() {
             return Err(killed);
         }
@@ -311,16 +332,8 @@ impl<'t, S: Store> Run<'t, S> {
             return Err(killed);
         }
         let mut seen = FxHashSet::default();
-        self.edges.retain(|e| seen.insert(*e));
-        let mut outputs = Outputs::default();
-        for &slot in &phase.modules {
-            let module = registry.module(slot);
-            if let Some(collect) = module.collect {
-                let output = (collect.take)(self.states[usize::from(slot)].as_mut());
-                outputs.0.push((module.name, collect, output));
-            }
-        }
-        Ok((std::mem::take(&mut self.edges), outputs))
+        self.out.edges.retain(|e| seen.insert(*e));
+        Ok(std::mem::take(&mut self.out))
     }
 
     pub(super) fn scope_above(&mut self, at: Loc) -> Option<Loc> {

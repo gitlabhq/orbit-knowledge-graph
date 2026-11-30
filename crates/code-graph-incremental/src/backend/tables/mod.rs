@@ -12,44 +12,19 @@ use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use crate::driver::{Report, State};
 use crate::engine::Engine;
 use crate::engine::lang::DataSpec;
-use crate::engine::{Cx, Function, Loc, Module, Part, RowShape, Store, Trees, Val, Vals};
+use crate::engine::{Cx, Function, Loc, Module, Part, Row, RowShape, Store, Trees, Val, Vals};
 use crate::error::{Error, LoadError};
 use crate::modules::function;
 use crate::sentinel::Sentinel;
 use crate::tree::Tree;
 
-/// A row a rule wrote at `at`: the values of its shape's columns, then the
-/// values only its id reads.
-pub struct Row {
-    pub shape: u16,
-    pub at: Loc,
-    pub values: Box<[Option<Val>]>,
-}
-
 /// The rows backend: rules write rows with `row(shape, node, column: value,
 /// ...)`, and each run keeps them until the export takes them.
 pub struct Rows;
 
-#[derive(Default)]
-pub struct Written {
-    pub rows: Vec<Row>,
-}
-
-impl crate::engine::Backend for Rows {
-    type Output = Vec<Row>;
-
-    fn take(state: &mut Written) -> Vec<Row> {
-        std::mem::take(&mut state.rows)
-    }
-
-    fn merge(into: &mut Vec<Row>, from: Vec<Row>) {
-        into.extend(from);
-    }
-}
-
 impl Module for Rows {
     const NAME: &'static str = "tables";
-    type State = Written;
+    type State = ();
 
     fn functions() -> &'static [Function<Self>] {
         FUNCTIONS
@@ -72,7 +47,6 @@ fn write_rows<S: Store>(cx: &mut Cx<'_, '_, Rows, S>, a: &[Vals]) {
     };
     let cols = &a[2..];
     let total: usize = cols.iter().map(|v| v.len().max(1)).product();
-    let rows = &mut cx.write().rows;
     for mut n in 0..total {
         let values = cols
             .iter()
@@ -83,7 +57,7 @@ fn write_rows<S: Store>(cx: &mut Cx<'_, '_, Rows, S>, a: &[Vals]) {
                 value
             })
             .collect();
-        rows.push(Row {
+        cx.emit_row(Row {
             shape: shape as u16,
             at,
             values,
@@ -423,7 +397,7 @@ pub fn export(
         tables,
         envelope,
     }
-    .write(scope, report.outputs.get::<Rows>().map_or(&[], |rows| rows))
+    .write(scope, &report.rows)
 }
 
 /// The directories that hold `paths`, and the edges between them.

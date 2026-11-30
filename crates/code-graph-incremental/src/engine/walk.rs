@@ -12,9 +12,7 @@ use super::graph::End;
 use super::observe::{self, observe};
 use super::pattern::{self, Cap, Pat};
 use super::program::{Pass, Phase, Scratch, Template, order};
-use super::{
-    Cursor, Graph, Indexed, Input, Loc, Outputs, Run, Store, Tree, Trees, WHOLE, Write, vm,
-};
+use super::{Cursor, Graph, Indexed, Input, Loc, Out, Run, Store, Tree, Trees, WHOLE, Write, vm};
 use crate::engine::Engine;
 use crate::intern::Lang;
 use crate::sentinel::{Killed, Sentinel};
@@ -53,10 +51,10 @@ pub fn run_tree<S: Store>(
     rules: Option<usize>,
     engine: &Engine,
     budget: &Sentinel,
-) -> Result<(Vec<Edge>, Outputs), Killed> {
+) -> Result<Out, Killed> {
     let file = tree_budget(phase, engine, &tree.label);
     let own = rules.unwrap_or_else(|| engine.rules_index(&tree.label));
-    let (mut edges, mut outputs) = (Vec::new(), Outputs::default());
+    let mut out = Out::default();
     let mut done = FxHashSet::default();
     let mut host = true;
     loop {
@@ -96,7 +94,7 @@ pub fn run_tree<S: Store>(
                 };
                 for pass in passes {
                     settle(|| {
-                        if !(on.walk(pass, tree, &mut edges, &mut outputs)? && pass.repeat) {
+                        if !(on.walk(pass, tree, &mut out)? && pass.repeat) {
                             return Ok(false);
                         }
                         budget.check()?;
@@ -107,7 +105,7 @@ pub fn run_tree<S: Store>(
             }
         }
     }
-    Ok((edges, outputs))
+    Ok(out)
 }
 
 /// A tree's regions: the tree itself under its own rules, then each region
@@ -165,8 +163,7 @@ fn region_nodes<S: Store>(
 
 #[derive(Default)]
 pub struct Ran {
-    pub edges: Vec<Edge>,
-    pub outputs: Outputs,
+    pub out: Out,
     pub stopped: Option<Killed>,
 }
 
@@ -187,7 +184,7 @@ pub fn run_shared(
         let mut seen = FxHashSet::default();
         runs.iter()
             .flatten()
-            .flat_map(|run| run.edges.iter().copied())
+            .flat_map(|run| run.out.edges.iter().copied())
             .filter(|e| !known.contains(e) && seen.insert(*e))
             .collect::<Vec<Edge>>()
     };
@@ -229,16 +226,14 @@ pub fn run_shared(
             .collect();
         Ok(phase.until_stable && !pending.is_empty())
     })?;
-    let edges = found_in(&runs);
-    let mut outputs = Outputs::default();
+    let mut out = Out {
+        edges: found_in(&runs),
+        ..Out::default()
+    };
     for run in runs.into_iter().flatten() {
-        outputs.merge(run.outputs);
+        out.rows.extend(run.out.rows);
     }
-    Ok(Ran {
-        edges,
-        outputs,
-        stopped,
-    })
+    Ok(Ran { out, stopped })
 }
 
 /// Runs `round` until it reports no change, or the fixpoint bound.
@@ -253,8 +248,7 @@ fn settle<E>(mut round: impl FnMut() -> Result<bool, E>) -> Result<(), E> {
 
 /// What one file's run of a phase wrote, and the graph ends it read.
 struct FileRun {
-    edges: Vec<Edge>,
-    outputs: Outputs,
+    out: Out,
     reads: FxHashSet<End>,
 }
 
@@ -277,8 +271,7 @@ fn run_files(
             let own = engine.rules_of(trees, fi);
             let regions = regions(tree, engine, own);
             let mut done = FileRun {
-                edges: Vec::new(),
-                outputs: Outputs::default(),
+                out: Out::default(),
                 reads: FxHashSet::default(),
             };
             for &(region, rules) in &regions {
@@ -305,9 +298,7 @@ fn run_files(
                         let nodes = region_nodes(tree, &regions, region, pass.post);
                         fire_from(&mut run, pass, &nodes, 0);
                     }
-                    let (edges, outputs) = run.end()?;
-                    done.edges.extend(edges);
-                    done.outputs.merge(outputs);
+                    done.out.extend(run.end()?);
                     done.reads.extend(run.graph_reads.take());
                 }
             }
@@ -333,13 +324,7 @@ impl<S: Store> On<'_, S> {
     /// One walk of a pass over the tree; whether it replaced a node. A run
     /// reads the tree until a node writes it; the writes commit, and a new
     /// run goes on from the next node.
-    fn walk(
-        &self,
-        pass: &Pass,
-        tree: &mut Tree<S>,
-        edges: &mut Vec<Edge>,
-        outputs: &mut Outputs,
-    ) -> Result<bool, Killed> {
+    fn walk(&self, pass: &Pass, tree: &mut Tree<S>, out: &mut Out) -> Result<bool, Killed> {
         let regions = regions(tree, self.engine, self.rules);
         let nodes = region_nodes(tree, &regions, self.region, pass.post);
         let (mut at, mut replaced) = (0, false);
@@ -366,10 +351,8 @@ impl<S: Store> On<'_, S> {
                 let mut run = Run::new(input, self.phase, self.engine);
                 run.start_modules();
                 at = fire_from(&mut run, pass, &nodes, at);
-                let writes = std::mem::take(&mut run.writes);
-                let (written, out) = run.end()?;
-                edges.extend(written);
-                outputs.merge(out);
+                let writes = std::mem::take(&mut run.out.writes);
+                out.extend(run.end()?);
                 writes
             };
             replaced |= commit(tree, pass, self.engine, self.file, writes);
@@ -399,7 +382,7 @@ fn fire_from<'t, S: Store>(
         }
         let fi = run.input.fi;
         vm::fire(run, &pass.cases, pass.slots, Loc { fi, node });
-        if !run.writes.is_empty() {
+        if !run.out.writes.is_empty() {
             break;
         }
     }
