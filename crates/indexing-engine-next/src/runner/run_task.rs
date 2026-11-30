@@ -72,7 +72,11 @@ impl Runner {
     async fn start_task(&self, message: &TaskMessage) -> anyhow::Result<SystemTime> {
         let now = self.ports.clock.now().await;
         let cleared_pending = self.ports.pending.clear_if_still_pending(message).await?;
-        let started = TaskStep::Started { cleared_pending };
+        let waited = message.waited_until(now);
+        let started = TaskStep::Started {
+            cleared_pending,
+            waited,
+        };
         self.observer.observe(&message.build_event(now, started));
         Ok(now)
     }
@@ -80,9 +84,10 @@ impl Runner {
     async fn finish_task(&self, delivery: &Delivery, hold: Option<&Hold>, outcome: EncodedOutcome) {
         let message = &delivery.message;
         for child in outcome.children {
-            let child =
-                TaskMessage::from_input(message.tenant.clone(), child, message.lane.clone());
-            if let Err(error) = submit_task(&self.ports, self.observer.as_ref(), child).await {
+            let tenant = message.tenant.clone();
+            let lane = message.lane.clone();
+            let submitted = submit_task(&self.ports, self.observer.as_ref(), tenant, child, lane);
+            if let Err(error) = submitted.await {
                 return self
                     .abandon_run(message, "child_submit_failed", error)
                     .await;

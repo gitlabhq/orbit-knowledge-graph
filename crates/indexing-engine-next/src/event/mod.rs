@@ -34,16 +34,25 @@ pub struct TaskIdentity {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TaskStep {
-    Submitted { already_pending: bool },
+    Submitted {
+        already_pending: bool,
+    },
     Published,
     Delivered,
     LeaseAcquired(Hold),
-    GivenBack { delay: Duration },
-    Started { cleared_pending: bool },
+    GivenBack {
+        delay: Duration,
+    },
+    Started {
+        cleared_pending: bool,
+        waited: Duration,
+    },
     Renewed(Hold),
     RenewalLost,
     RenewalFailed(Failure),
-    Finished { released_lease: bool },
+    Finished {
+        released_lease: bool,
+    },
     Abandoned(Failure),
     PortCallFailed(Failure),
 }

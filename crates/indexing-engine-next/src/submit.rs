@@ -20,17 +20,20 @@ impl Engine {
         if self.registry.find_worker(W::NAME).is_none() {
             bail!("no module registered the worker {}", W::NAME);
         }
-        let message = TaskMessage::from_input(tenant, TaskInput::encode::<W>(input)?, lane);
-        submit_task(ports, self.observer.as_ref(), message).await
+        let input = TaskInput::encode::<W>(input)?;
+        submit_task(ports, self.observer.as_ref(), tenant, input, lane).await
     }
 }
 
 pub(crate) async fn submit_task(
     ports: &Ports,
     observer: &dyn Observer,
-    message: TaskMessage,
+    tenant: Tenant,
+    input: TaskInput,
+    lane: Lane,
 ) -> anyhow::Result<TaskId> {
     let now = ports.clock.now().await;
+    let message = TaskMessage::from_input(tenant, input, lane, now);
     let (to_publish, already_pending) = match ports.pending.add_unless_pending(message).await? {
         PendingTask::Added(message) => (message, false),
         PendingTask::AlreadyPending(old) => (old, true),
