@@ -40,11 +40,6 @@ pub struct LangEntry {
     file_names: Option<FileNames>,
     #[serde(default)]
     aliases: Vec<String>,
-    grammar: String,
-    #[serde(default)]
-    fqn_separator: Option<String>,
-    #[serde(default)]
-    index_names: Vec<String>,
     /// Languages whose code the language's files carry, parsed in place.
     #[serde(default)]
     embeds: Vec<SupportLang>,
@@ -107,107 +102,19 @@ static LANG_CONFIG: std::sync::LazyLock<LangConfig> = std::sync::LazyLock::new(|
     orbit_utils::yaml::from_str(yaml).expect("failed to parse languages.yaml")
 });
 
-pub fn lang_yaml(lang_id: SupportLang) -> Option<&'static str> {
-    match lang_id {
-        SupportLang::Python => Some(crate::config::source(
-            "langs/python.yaml",
-            include_str!("../langs/python.yaml"),
-        )),
-        SupportLang::TypeScript | SupportLang::Tsx | SupportLang::JavaScript => {
-            Some(crate::config::source(
-                "langs/typescript.yaml",
-                include_str!("../langs/typescript.yaml"),
-            ))
-        }
-        SupportLang::Rust => Some(crate::config::source(
-            "langs/rust.yaml",
-            include_str!("../langs/rust.yaml"),
-        )),
-        SupportLang::Go => Some(crate::config::source(
-            "langs/go.yaml",
-            include_str!("../langs/go.yaml"),
-        )),
-        SupportLang::Php => Some(crate::config::source(
-            "langs/php.yaml",
-            include_str!("../langs/php.yaml"),
-        )),
-        SupportLang::Java => Some(crate::config::source(
-            "langs/java.yaml",
-            include_str!("../langs/java.yaml"),
-        )),
-        SupportLang::Kotlin => Some(crate::config::source(
-            "langs/kotlin.yaml",
-            include_str!("../langs/kotlin.yaml"),
-        )),
-        SupportLang::Ruby => Some(crate::config::source(
-            "langs/ruby.yaml",
-            include_str!("../langs/ruby.yaml"),
-        )),
-        SupportLang::CSharp => Some(crate::config::source(
-            "langs/csharp.yaml",
-            include_str!("../langs/csharp.yaml"),
-        )),
-        SupportLang::C => Some(crate::config::source(
-            "langs/c.yaml",
-            include_str!("../langs/c.yaml"),
-        )),
-        SupportLang::Cpp => Some(crate::config::source(
-            "langs/cpp.yaml",
-            include_str!("../langs/cpp.yaml"),
-        )),
-        SupportLang::Scala => Some(crate::config::source(
-            "langs/scala.yaml",
-            include_str!("../langs/scala.yaml"),
-        )),
-        SupportLang::Bash => Some(crate::config::source(
-            "langs/bash.yaml",
-            include_str!("../langs/bash.yaml"),
-        )),
-        SupportLang::Dockerfile => Some(crate::config::source(
-            "langs/dockerfile.yaml",
-            include_str!("../langs/dockerfile.yaml"),
-        )),
-        SupportLang::Elixir => Some(crate::config::source(
-            "langs/elixir.yaml",
-            include_str!("../langs/elixir.yaml"),
-        )),
-        SupportLang::Lua => Some(crate::config::source(
-            "langs/lua.yaml",
-            include_str!("../langs/lua.yaml"),
-        )),
-        SupportLang::Swift => Some(crate::config::source(
-            "langs/swift.yaml",
-            include_str!("../langs/swift.yaml"),
-        )),
-        SupportLang::Haskell => Some(crate::config::source(
-            "langs/haskell.yaml",
-            include_str!("../langs/haskell.yaml"),
-        )),
-        SupportLang::OCaml => Some(crate::config::source(
-            "langs/ocaml.yaml",
-            include_str!("../langs/ocaml.yaml"),
-        )),
-        SupportLang::Hcl => Some(crate::config::source(
-            "langs/hcl.yaml",
-            include_str!("../langs/hcl.yaml"),
-        )),
-        SupportLang::Zig => Some(crate::config::source(
-            "langs/zig.yaml",
-            include_str!("../langs/zig.yaml"),
-        )),
-        SupportLang::Markdown => Some(crate::config::source(
-            "langs/markdown.yaml",
-            include_str!("../langs/markdown.yaml"),
-        )),
-        SupportLang::Vue => Some(crate::config::source(
-            "langs/vue.yaml",
-            include_str!("../langs/vue.yaml"),
-        )),
-        SupportLang::GraphQl => Some(crate::config::source(
-            "langs/graphql.yaml",
-            include_str!("../langs/graphql.yaml"),
-        )),
-    }
+/// The language's rule file: its own, or else the first its family has.
+pub fn lang_yaml(language: SupportLang) -> &'static str {
+    let rules = crate::config::sources("langs", crate::config::LANGS);
+    let named = |lang: SupportLang| {
+        let name: &str = lang.into();
+        rules
+            .iter()
+            .find(|(file, _)| *file == name)
+            .map(|(_, text)| *text)
+    };
+    named(language)
+        .or_else(|| language.family_members().into_iter().find_map(named))
+        .unwrap_or_else(|| panic!("no rule file for {language:?}"))
 }
 
 impl SupportLang {
@@ -245,12 +152,6 @@ impl SupportLang {
             .map_or_else(|| self.into(), |(name, _)| name.as_str())
     }
 
-    /// Whether a rule file exists for the language; a grammar alone only
-    /// lists files.
-    pub fn has_rules(self) -> bool {
-        lang_yaml(self).is_some()
-    }
-
     /// The language that stands for a family name (`js_ts`, `rust`): the
     /// family's first member, or the language itself.
     pub fn from_family(name: &str) -> Option<Self> {
@@ -270,22 +171,6 @@ impl SupportLang {
             .map_or_else(|| vec![self], |f| f.members.clone())
     }
 
-    /// The grammar package `config/languages.yaml` names for the language.
-    pub fn grammar(self) -> &'static str {
-        &LANG_CONFIG.languages[&self].grammar
-    }
-
-    pub fn fqn_separator(&self) -> &'static str {
-        LANG_CONFIG.languages[self]
-            .fqn_separator
-            .as_deref()
-            .unwrap_or(".")
-    }
-
-    pub fn index_names(&self) -> &[String] {
-        &LANG_CONFIG.languages[self].index_names
-    }
-
     /// Resolve a language from a user-provided string like "js", "python", "rs", "typescript".
     /// Checks aliases first (from languages.yaml), then falls back to extension matching.
     pub fn from_alias(s: &str) -> Option<Self> {
@@ -297,33 +182,7 @@ impl SupportLang {
         }
         Self::from_extension(&lower)
     }
-
-    /// Strip this language's file extension from a path. Returns the stem if any
-    /// extension matched, or the original path unchanged.
-    pub fn strip_extension<'a>(&self, path: &'a str) -> &'a str {
-        for ext in &LANG_CONFIG.languages[self].extensions {
-            let dotted = DOTTED_EXTENSIONS.get(ext.as_str());
-            if let Some(dot_ext) = dotted
-                && let Some(stem) = path.strip_suffix(dot_ext)
-            {
-                return stem;
-            }
-        }
-        path
-    }
 }
-
-/// Pre-computed ".ext" strings for each extension in the config.
-static DOTTED_EXTENSIONS: std::sync::LazyLock<std::collections::HashMap<&'static str, String>> =
-    std::sync::LazyLock::new(|| {
-        let mut m = std::collections::HashMap::new();
-        for entry in LANG_CONFIG.languages.values() {
-            for ext in &entry.extensions {
-                m.entry(ext.as_str()).or_insert_with(|| format!(".{ext}"));
-            }
-        }
-        m
-    });
 
 impl crate::engine::Engine {
     /// The code-indexing engine for a language's family: a frontend per
@@ -348,11 +207,17 @@ impl crate::engine::Engine {
                 .pipeline(source)
                 .set_frontend("project", project),
             |builder, member| {
-                builder.frontend(crate::frontend::for_language(member), lang_yaml(member))
+                builder.frontend(
+                    crate::frontend::for_language(member),
+                    Some(lang_yaml(member)),
+                )
             },
         );
         embedded.into_iter().fold(builder, |builder, language| {
-            builder.embedded(crate::frontend::for_language(language), lang_yaml(language))
+            builder.embedded(
+                crate::frontend::for_language(language),
+                Some(lang_yaml(language)),
+            )
         })
     }
 }

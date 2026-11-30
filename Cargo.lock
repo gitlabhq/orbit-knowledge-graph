@@ -1493,7 +1493,6 @@ dependencies = [
  "arrow",
  "cpu-time",
  "globset",
- "itertools 0.14.0",
  "lasso",
  "ontology",
  "orbit-arrow",

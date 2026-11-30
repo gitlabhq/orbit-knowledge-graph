@@ -71,30 +71,18 @@ pub fn repository<E: std::fmt::Display>(
     if families.is_empty() {
         on_worker_pool("none", 1, || {
             (options.phase_started)("none", "export", repository.usage().files);
-            let engine = Engine::family(SupportLang::Markdown).build()?;
-            let mut state = super::State::new(&engine);
-            state.trees = repository
-                .files()
-                .map(|file| {
-                    let reason = match file.decision() {
-                        orbit_utils::vfs::Decision::List(reason) => format!("skip_{reason}"),
-                        _ => String::new(),
-                    };
-                    crate::tree::Tree::unparsed(&engine.lang, &file.path, file.size, &reason)
-                })
-                .collect();
-            let mut tables =
-                crate::backend::tables::Tables::load(&engine, ontology, export_config)?;
-            tables.batch_bytes = options.batch_bytes;
-            let mut report = Report::default();
-            super::finish(&engine, &mut state, &run, &mut report)?;
-            emit(crate::backend::tables::export(
-                &engine,
-                &state,
-                &report,
-                &tables,
+            let tables = |engine: &Engine| {
+                let mut tables =
+                    crate::backend::tables::Tables::load(engine, ontology, export_config)?;
+                tables.batch_bytes = options.batch_bytes;
+                Ok(tables)
+            };
+            let scope = crate::backend::tables::Scope::all();
+            emit(crate::backend::tables::export_unparsed(
+                tables,
                 envelope,
-                &crate::backend::tables::Scope::all(),
+                &scope,
+                |engine, state| super::unparsed(engine, &repository, state, &Report::default()),
             )?)
         })?;
         return Ok(result);
@@ -195,7 +183,7 @@ fn on_worker_pool<T: Send>(
             .num_threads(threads)
             .stack_size(WORKER_STACK_BYTES)
             .build()
-            .map_err(|error| LoadError::new(error.to_string()))?
+            .map_err(|error| LoadError(error.to_string()))?
             .install(work)
     }))
     .unwrap_or_else(|payload| {

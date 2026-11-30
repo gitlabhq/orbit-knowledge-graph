@@ -1,8 +1,6 @@
 mod arena;
 mod cursor;
 mod node;
-#[cfg(feature = "pretty-print")]
-mod print;
 
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -11,8 +9,6 @@ pub use crate::edge::{EDGE_ATTRIBUTES, Edge, EdgeAttribute, EdgeKind};
 use arena::Entry;
 pub use cursor::{Cursor, Trees};
 pub use node::{Node, Tag};
-#[cfg(feature = "pretty-print")]
-pub use print::pretty_print;
 
 #[derive(Clone)]
 pub struct Tree {

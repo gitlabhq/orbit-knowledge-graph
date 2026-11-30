@@ -1,7 +1,7 @@
 use lasso::{Key, Spur, ThreadedRodeo};
 
 pub struct Interner {
-    pub(crate) rodeo: ThreadedRodeo,
+    rodeo: ThreadedRodeo,
     id: u64,
 }
 
@@ -20,22 +20,6 @@ impl Interner {
     /// Distinct per interner, so caches keyed on interned ids never mix two.
     pub(crate) fn id(&self) -> u64 {
         self.id
-    }
-}
-
-impl Clone for Interner {
-    fn clone(&self) -> Self {
-        let new = Self::default();
-        let mut pairs: Vec<(usize, &str)> = self
-            .rodeo
-            .iter()
-            .map(|(k, v)| (k.into_usize(), v))
-            .collect();
-        pairs.sort_by_key(|(k, _)| *k);
-        for (_, s) in pairs {
-            new.rodeo.get_or_intern(s);
-        }
-        new
     }
 }
 
@@ -58,23 +42,26 @@ impl Interner {
         self.rodeo.try_resolve(&spur)
     }
 
+    /// Every interned string, in id order.
+    pub fn names(&self) -> Vec<String> {
+        let mut pairs: Vec<(usize, &str)> = self
+            .rodeo
+            .iter()
+            .map(|(k, v)| (k.into_usize(), v))
+            .collect();
+        pairs.sort_by_key(|(k, _)| *k);
+        pairs.into_iter().map(|(_, v)| v.to_string()).collect()
+    }
+
     pub fn lookup(&self, s: &str) -> u32 {
         self.rodeo
             .get(s)
             .map(|spur| spur.into_usize() as u32 + 1)
             .unwrap_or(0)
     }
-
-    pub fn len(&self) -> u32 {
-        self.rodeo.len() as u32
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
 }
 
-#[derive(Default, Clone)]
+#[derive(Default)]
 pub struct Lang {
     pub kinds: Interner,
     pub fields: Interner,
@@ -97,10 +84,6 @@ pub struct TreeSet {
 }
 
 impl Lang {
-    pub fn new() -> Lang {
-        Lang::default()
-    }
-
     pub fn intern_kind(&self, s: &str) -> u16 {
         self.kinds.intern(s) as u16
     }
@@ -137,10 +120,6 @@ impl Lang {
             0 => None,
             id => Some(crate::edge::EdgeKind(id as u16)),
         }
-    }
-
-    pub fn edge_name(&self, kind: crate::edge::EdgeKind) -> &str {
-        self.edges.resolve(u32::from(kind.0))
     }
 
     pub fn edge_attributes(&self) -> &[crate::edge::EdgeAttribute] {

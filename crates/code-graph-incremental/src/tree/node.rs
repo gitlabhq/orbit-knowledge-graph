@@ -7,7 +7,7 @@ pub struct Tag {
     pub val: u32,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct Node {
     pub(crate) kind: u16,
     pub(crate) field: u16,
@@ -140,7 +140,7 @@ mod tests {
         assert!(tree.is_removed(replaced));
         assert_eq!(tree.get_tag(replaced, 7), None);
         assert_eq!(tree.cursor(replacement).parent().unwrap().index(), 0);
-        tree.freeze(&Lang::new());
+        tree.freeze(&Lang::default());
         assert_eq!(tree.tags.keys().collect::<Vec<_>>(), Vec::<&u32>::new());
     }
 

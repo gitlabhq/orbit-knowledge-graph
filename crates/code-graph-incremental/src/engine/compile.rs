@@ -197,15 +197,6 @@ fn data_values(
         .collect()
 }
 
-fn data_texts(spec: &DataSpec, out: &mut Vec<String>) {
-    match spec {
-        DataSpec::Bool(b) => out.push(b.to_string()),
-        DataSpec::Num(n) => out.push(n.to_string()),
-        DataSpec::Str(s) => out.push(s.clone()),
-        DataSpec::List(items) => items.iter().for_each(|i| data_texts(i, out)),
-    }
-}
-
 fn edge_attributes(spec: &spec::Pipeline) -> R<Vec<EdgeAttribute>> {
     if spec.edge_attributes.len() > EDGE_ATTRIBUTES {
         return Err(error(format!(
@@ -467,9 +458,7 @@ impl<'a> Compiler<'a> {
             if spec.is_none() && !self.data.contains_key(name) {
                 return None;
             }
-            let mut out = Vec::new();
-            spec.iter().for_each(|spec| data_texts(spec, &mut out));
-            Some(out)
+            Some(spec.map(DataSpec::texts).unwrap_or_default())
         };
         let mut slots = Slots::params(params);
         let pat = pattern::pattern(pattern, &mut slots, self.lang, &data)?;

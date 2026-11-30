@@ -2,7 +2,11 @@ use std::{env, fs, path::Path};
 
 fn main() {
     let mut code = String::new();
-    for (table, dir) in [("RULES", "config/rules"), ("LIBS", "config/lib")] {
+    for (table, dir) in [
+        ("RULES", "config/rules"),
+        ("LIBS", "config/lib"),
+        ("LANGS", "langs"),
+    ] {
         println!("cargo:rerun-if-changed={dir}");
         let mut names: Vec<String> = fs::read_dir(dir)
             .unwrap_or_else(|e| panic!("{dir}: {e}"))

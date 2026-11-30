@@ -390,6 +390,18 @@ pub enum DataSpec {
     List(Vec<DataSpec>),
 }
 
+impl DataSpec {
+    /// Every scalar as text, lists flattened in order.
+    pub fn texts(&self) -> Vec<String> {
+        match self {
+            DataSpec::Bool(b) => vec![b.to_string()],
+            DataSpec::Num(n) => vec![n.to_string()],
+            DataSpec::Str(s) => vec![s.clone()],
+            DataSpec::List(items) => items.iter().flat_map(DataSpec::texts).collect(),
+        }
+    }
+}
+
 /// A row shape the export writes: its table, its columns in order, values
 /// only its id reads, how the id is made from those names, the table each
 /// expected column's value must be a row of, and the column whose rows a

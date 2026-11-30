@@ -6,33 +6,54 @@ use crate::sentinel::{Killed, Stop};
 use crate::tree::{Node, Tree};
 
 fn grammar(lang: SupportLang) -> tree_sitter::Language {
-    match lang.grammar() {
-        "tree-sitter-bash" => tree_sitter_bash::LANGUAGE.into(),
-        "tree-sitter-c" => tree_sitter_c::LANGUAGE.into(),
-        "tree-sitter-containerfile" => tree_sitter_containerfile::LANGUAGE.into(),
-        "tree-sitter-cpp" => tree_sitter_cpp::LANGUAGE.into(),
-        "tree-sitter-c-sharp" => tree_sitter_c_sharp::LANGUAGE.into(),
-        "tree-sitter-elixir" => tree_sitter_elixir::LANGUAGE.into(),
-        "tree-sitter-go" => tree_sitter_go::LANGUAGE.into(),
-        "tree-sitter-hcl" => tree_sitter_hcl::LANGUAGE.into(),
-        "tree-sitter-java" => tree_sitter_java::LANGUAGE.into(),
-        "tree-sitter-kotlin-sg" => tree_sitter_kotlin::LANGUAGE.into(),
-        "tree-sitter-lua" => tree_sitter_lua::LANGUAGE.into(),
-        "tree-sitter-php" => tree_sitter_php::LANGUAGE_PHP.into(),
-        "tree-sitter-python" => tree_sitter_python::LANGUAGE.into(),
-        "tree-sitter-ruby" => tree_sitter_ruby::LANGUAGE.into(),
-        "tree-sitter-rust" => tree_sitter_rust::LANGUAGE.into(),
-        "tree-sitter-scala" => tree_sitter_scala::LANGUAGE.into(),
-        "tree-sitter-swift" => tree_sitter_swift::LANGUAGE.into(),
-        "tree-sitter-typescript" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-        "tree-sitter-typescript-tsx" => tree_sitter_typescript::LANGUAGE_TSX.into(),
-        "tree-sitter-haskell" => tree_sitter_haskell::LANGUAGE.into(),
-        "tree-sitter-ocaml" => tree_sitter_ocaml::LANGUAGE_OCAML.into(),
-        "tree-sitter-zig" => tree_sitter_zig::LANGUAGE.into(),
-        other => panic!("unknown grammar: {other}"),
+    match lang {
+        SupportLang::Bash => tree_sitter_bash::LANGUAGE.into(),
+        SupportLang::C => tree_sitter_c::LANGUAGE.into(),
+        SupportLang::Dockerfile => tree_sitter_containerfile::LANGUAGE.into(),
+        SupportLang::Cpp => tree_sitter_cpp::LANGUAGE.into(),
+        SupportLang::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
+        SupportLang::Elixir => tree_sitter_elixir::LANGUAGE.into(),
+        SupportLang::Go => tree_sitter_go::LANGUAGE.into(),
+        SupportLang::Hcl => tree_sitter_hcl::LANGUAGE.into(),
+        SupportLang::Java => tree_sitter_java::LANGUAGE.into(),
+        SupportLang::Kotlin => tree_sitter_kotlin::LANGUAGE.into(),
+        SupportLang::Lua => tree_sitter_lua::LANGUAGE.into(),
+        SupportLang::Php => tree_sitter_php::LANGUAGE_PHP.into(),
+        SupportLang::Python => tree_sitter_python::LANGUAGE.into(),
+        SupportLang::Ruby => tree_sitter_ruby::LANGUAGE.into(),
+        SupportLang::Rust => tree_sitter_rust::LANGUAGE.into(),
+        SupportLang::Scala => tree_sitter_scala::LANGUAGE.into(),
+        SupportLang::Swift => tree_sitter_swift::LANGUAGE.into(),
+        SupportLang::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        SupportLang::Tsx | SupportLang::JavaScript => tree_sitter_typescript::LANGUAGE_TSX.into(),
+        SupportLang::Haskell => tree_sitter_haskell::LANGUAGE.into(),
+        SupportLang::OCaml => tree_sitter_ocaml::LANGUAGE_OCAML.into(),
+        SupportLang::Zig => tree_sitter_zig::LANGUAGE.into(),
+        SupportLang::Markdown | SupportLang::Vue | SupportLang::GraphQl => {
+            unreachable!("{lang:?} has a hand-written reader")
+        }
     }
 }
 
+fn node(ts: tree_sitter::Node, kind: u16, field: u16, sym: u32) -> Node {
+    let (sp, ep) = (ts.start_position(), ts.end_position());
+    Node {
+        kind,
+        field,
+        named: ts.is_named(),
+        sym,
+        start: ts.start_byte() as u32,
+        end: ts.end_byte() as u32,
+        start_row: sp.row as u32,
+        start_col: sp.column as u32,
+        end_row: ep.row as u32,
+        end_col: ep.column as u32,
+        ..Default::default()
+    }
+}
+
+/// The tree, and the source's real depth when it passed `max_depth` and the
+/// nodes below the cut were left out.
 fn from_tree_sitter(
     source: &str,
     ts_tree: &tree_sitter::Tree,
@@ -41,110 +62,65 @@ fn from_tree_sitter(
     field_map: &[u16],
     label: &str,
     max_depth: usize,
-) -> (Tree, bool) {
+) -> (Tree, Option<usize>) {
     let ts_root = ts_tree.root_node();
     let mut cursor = ts_root.walk();
 
     let kind = match ts_root.is_error() {
         true => lang.tree_kinds().source_file,
         false => kind_map
-            .get(cursor.node().kind_id() as usize)
+            .get(ts_root.kind_id() as usize)
             .copied()
             .unwrap_or(0),
     };
-    let sp = cursor.node().start_position();
-    let ep = cursor.node().end_position();
     let root_sym = if !label.is_empty() {
         lang.syms.intern(label)
-    } else if cursor.node().is_named() {
-        let text = &source[cursor.node().start_byte()..cursor.node().end_byte()];
-        lang.syms.intern(text)
+    } else if ts_root.is_named() {
+        lang.syms
+            .intern(&source[ts_root.start_byte()..ts_root.end_byte()])
     } else {
         0
     };
-
-    let mut tree = Tree::with_capacity(
+    let mut tree = Tree::for_source(
         ts_root.descendant_count(),
-        Node {
-            kind,
-            field: 0,
-            named: cursor.node().is_named(),
-            synth: false,
-            sym: root_sym,
-            start: cursor.node().start_byte() as u32,
-            end: cursor.node().end_byte() as u32,
-            start_row: sp.row as u32,
-            start_col: sp.column as u32,
-            end_row: ep.row as u32,
-            end_col: ep.column as u32,
-            lifted: false,
-            labelled: false,
-        },
+        node(ts_root, kind, 0, root_sym),
+        label,
+        source,
     );
-    tree.label = label.to_string();
-    tree.source = std::sync::Arc::from(source);
 
-    let root_nid = tree.root;
-    let mut parent_stack = vec![(root_nid, ts_root.kind_id(), 1)];
-
+    let mut parent_stack = vec![(Some(tree.root), ts_root.kind_id(), 1)];
     if !cursor.goto_first_child() {
-        return (tree, false);
+        return (tree, None);
     }
-    let mut truncated = false;
+    let (mut deepest, mut truncated) = (1, false);
 
     loop {
         let ts = cursor.node();
-        let kind = kind_map.get(ts.kind_id() as usize).copied().unwrap_or(0);
-        let field = cursor
-            .field_id()
-            .map_or(0, |f| field_map.get(f.get() as usize).copied().unwrap_or(0));
-        let sp = ts.start_position();
-        let ep = ts.end_position();
-
         let (parent, parent_kind, parent_depth) =
             *parent_stack.last().expect("root is pushed before the walk");
-        let nid = tree.append(
-            parent,
-            Node {
-                kind,
-                field,
-                named: ts.is_named(),
-                synth: false,
-                sym: 0,
-                start: ts.start_byte() as u32,
-                end: ts.end_byte() as u32,
-                start_row: sp.row as u32,
-                start_col: sp.column as u32,
-                end_row: ep.row as u32,
-                end_col: ep.column as u32,
-                lifted: false,
-                labelled: false,
-            },
-        );
+        let nid = parent.map(|parent| {
+            let kind = kind_map.get(ts.kind_id() as usize).copied().unwrap_or(0);
+            let field = cursor
+                .field_id()
+                .map_or(0, |f| field_map.get(f.get() as usize).copied().unwrap_or(0));
+            tree.append(parent, node(ts, kind, field, 0))
+        });
 
         let chained = ts.kind_id() == parent_kind && cursor.field_name() == Some("left");
         if cursor.goto_first_child() {
             let depth = parent_depth + usize::from(!chained);
-            if max_depth == 0 || depth <= max_depth {
-                parent_stack.push((nid, ts.kind_id(), depth));
-                continue;
-            }
-            cursor.goto_parent();
-            truncated = true;
-        }
-
-        if cursor.goto_next_sibling() {
+            deepest = deepest.max(depth);
+            let kept = max_depth == 0 || depth <= max_depth;
+            truncated |= !kept;
+            parent_stack.push((nid.filter(|_| kept), ts.kind_id(), depth));
             continue;
         }
 
-        loop {
+        while !cursor.goto_next_sibling() {
             if !cursor.goto_parent() {
-                return (tree, truncated);
+                return (tree, truncated.then_some(deepest));
             }
             parent_stack.pop();
-            if cursor.goto_next_sibling() {
-                break;
-            }
         }
     }
 }
@@ -186,24 +162,18 @@ thread_local! {
     });
 }
 
-/// `None` from tree-sitter means its own timeout or cancellation tripped.
-pub fn parse(
+#[cfg(test)]
+pub(crate) fn parse(
     source: &str,
-    support_lang: SupportLang,
+    language: SupportLang,
     lang: &Lang,
     label: &str,
 ) -> Result<Tree, Killed> {
-    parse_with_sentinel(
-        source,
-        support_lang,
-        lang,
-        label,
-        &crate::sentinel::Sentinel::disabled(),
-        0,
-    )
-    .map(|(tree, _)| tree)
+    let sentinel = crate::sentinel::Sentinel::disabled();
+    parse_with_sentinel(source, language, lang, label, &sentinel, 0).map(|(tree, _)| tree)
 }
 
+/// `None` from tree-sitter means its own timeout or cancellation tripped.
 pub fn parse_with_sentinel(
     source: &str,
     support_lang: SupportLang,
@@ -240,43 +210,17 @@ pub fn parse_with_sentinel(
                 stopped.unwrap_or_else(|| Killed::stopped("parse", label, Stop::Failed))
             })?;
         sentinel.check()?;
-        let (tree, truncated) = from_tree_sitter(
+        let (tree, depth) = from_tree_sitter(
             source, &ts_tree, lang, &c.kinds, &c.fields, label, max_depth,
         );
         sentinel.check()?;
-        let cut = truncated.then(|| Killed::limit("depth", label, depth_of(&ts_tree), max_depth));
+        let cut = depth.map(|depth| Killed::limit("depth", label, depth, max_depth));
         Ok((tree, cut))
     })
 }
 
 const MAX_STALL: usize = 100_000;
 const PARSE_STACK_RESERVE: usize = 256 * 1024;
-
-fn depth_of(tree: &tree_sitter::Tree) -> usize {
-    let mut cursor = tree.walk();
-    let mut stack = vec![(cursor.node().kind_id(), 1)];
-    if !cursor.goto_first_child() {
-        return 1;
-    }
-    let mut deepest = 1;
-    loop {
-        let kind = cursor.node().kind_id();
-        let &(parent_kind, parent_depth) = stack.last().expect("the root is on the stack");
-        let chained = kind == parent_kind && cursor.field_name() == Some("left");
-        if cursor.goto_first_child() {
-            let depth = parent_depth + usize::from(!chained);
-            deepest = deepest.max(depth);
-            stack.push((kind, depth));
-            continue;
-        }
-        while !cursor.goto_next_sibling() {
-            if !cursor.goto_parent() {
-                return deepest;
-            }
-            stack.pop();
-        }
-    }
-}
 
 fn parse_guard() -> impl FnMut(usize) -> ControlFlow<(&'static str, Stop)> {
     let (mut last_offset, mut stalled) = (usize::MAX, 0);

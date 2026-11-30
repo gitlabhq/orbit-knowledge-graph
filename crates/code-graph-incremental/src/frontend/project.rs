@@ -2,10 +2,8 @@
 //! files a frontend reads by name. The project tree is the first: a tree of
 //! directories and files, with each named manifest's contents inlined.
 
-use itertools::Itertools;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::constants::PATH_SEP;
 use crate::driver::SourceFile;
 use crate::engine::Pipeline;
 use crate::engine::spec::DataSpec;
@@ -16,8 +14,6 @@ use crate::tree::{Node, Tree};
 /// Builds a whole tree set's tree from every input path and the files it
 /// reads, in the pipeline's kinds.
 pub trait SetFrontend: Send + Sync {
-    fn name(&self) -> &str;
-
     /// Reads the frontend's settings from the compiled pipeline, under the
     /// family's rules.
     fn load(&mut self, _pipeline: &Pipeline, _rules: usize) -> Result<(), LoadError> {
@@ -57,14 +53,11 @@ pub struct ProjectTree {
 }
 
 impl SetFrontend for ProjectTree {
-    fn name(&self) -> &str {
-        "project"
-    }
-
     fn load(&mut self, pipeline: &Pipeline, rules: usize) -> Result<(), LoadError> {
         if let Some(DataSpec::List(entries)) = pipeline.setting(rules, "parse_files") {
             for entry in entries {
-                let fields = texts(Some(entry));
+                let texts = entry.texts();
+                let fields: Vec<&str> = texts.iter().map(String::as_str).collect();
                 let (name, format) = match fields.as_slice() {
                     [name, "json"] => (*name, ParseFormat::Json),
                     [name, "jsonc"] => (*name, ParseFormat::Jsonc),
@@ -92,7 +85,7 @@ impl SetFrontend for ProjectTree {
     }
 
     fn reads(&self, path: &str) -> bool {
-        self.parse_file(path.rsplit(PATH_SEP).next().unwrap_or(path))
+        self.parse_file(path.rsplit('/').next().unwrap_or(path))
             .is_some()
     }
 
@@ -104,7 +97,7 @@ impl SetFrontend for ProjectTree {
         let mut kids: Vec<FxHashSet<(&str, bool)>> = vec![FxHashSet::default()];
         let mut dirs: FxHashMap<(usize, &str), usize> = FxHashMap::default();
         for &path in paths {
-            let parts: Vec<&str> = path.split(PATH_SEP).filter(|p| !p.is_empty()).collect();
+            let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
             let mut dir = 0;
             for (i, &part) in parts.iter().enumerate() {
                 let is_file = i == parts.len() - 1;
@@ -126,11 +119,7 @@ impl SetFrontend for ProjectTree {
                 kids
             })
             .collect();
-        let mut tree = Tree::new(Node {
-            kind: lang.tree_kinds().root,
-            named: true,
-            ..Default::default()
-        });
+        let mut tree = Tree::new(leaf(lang.tree_kinds().root, 0));
         let mut path: Vec<&str> = Vec::new();
         let mut stack = vec![(0, tree.root, 0)];
         while let Some((dir, parent, next)) = stack.pop() {
@@ -142,12 +131,10 @@ impl SetFrontend for ProjectTree {
             let tk = lang.tree_kinds();
             let node = tree.append(
                 parent,
-                Node {
-                    kind: if is_file { tk.file } else { tk.dir },
-                    named: true,
-                    sym: lang.syms.intern(segment),
-                    ..Default::default()
-                },
+                leaf(
+                    if is_file { tk.file } else { tk.dir },
+                    lang.syms.intern(segment),
+                ),
             );
             if !is_file {
                 path.push(segment);
@@ -155,7 +142,7 @@ impl SetFrontend for ProjectTree {
                 continue;
             }
             if let Some(spec) = self.parse_file(segment) {
-                let full = path.iter().chain([&segment]).join(PATH_SEP);
+                let full = [path.as_slice(), &[segment]].concat().join("/");
                 if let Some(content) = contents.get(full.as_str()) {
                     inline_config(content, &spec.format, node, &mut tree, lang);
                 }
@@ -171,6 +158,15 @@ impl ProjectTree {
     }
 }
 
+fn leaf(kind: u16, sym: u32) -> Node {
+    Node {
+        kind,
+        named: true,
+        sym,
+        ..Default::default()
+    }
+}
+
 fn inline_config(content: &str, format: &ParseFormat, parent: u32, tree: &mut Tree, lang: &Lang) {
     match format {
         ParseFormat::Raw(re) => {
@@ -180,21 +176,11 @@ fn inline_config(content: &str, format: &ParseFormat, parent: u32, tree: &mut Tr
                 let val_str = val.as_str().strip_prefix("./").unwrap_or(val.as_str());
                 let field = tree.append(
                     parent,
-                    Node {
-                        kind: lang.tree_kinds().field,
-                        named: true,
-                        sym: lang.syms.intern(key.as_str()),
-                        ..Default::default()
-                    },
+                    leaf(lang.tree_kinds().field, lang.syms.intern(key.as_str())),
                 );
                 tree.append(
                     field,
-                    Node {
-                        kind: lang.tree_kinds().str,
-                        named: true,
-                        sym: lang.syms.intern(val_str),
-                        ..Default::default()
-                    },
+                    leaf(lang.tree_kinds().str, lang.syms.intern(val_str)),
                 );
             }
         }
@@ -291,71 +277,34 @@ fn toml_to_json(v: toml::Value) -> serde_json::Value {
 fn emit_json_value(val: &serde_json::Value, parent: u32, tree: &mut Tree, lang: &Lang) {
     match val {
         serde_json::Value::Object(map) => {
-            let obj = tree.append(
-                parent,
-                Node {
-                    kind: lang.tree_kinds().obj,
-                    named: true,
-                    ..Default::default()
-                },
-            );
+            let obj = tree.append(parent, leaf(lang.tree_kinds().obj, 0));
             for (key, child) in map {
-                let field = tree.append(
-                    obj,
-                    Node {
-                        kind: lang.tree_kinds().field,
-                        named: true,
-                        sym: lang.syms.intern(key),
-                        ..Default::default()
-                    },
-                );
+                let field = tree.append(obj, leaf(lang.tree_kinds().field, lang.syms.intern(key)));
                 emit_json_value(child, field, tree, lang);
             }
         }
         serde_json::Value::Array(arr) => {
-            let arr_node = tree.append(
-                parent,
-                Node {
-                    kind: lang.tree_kinds().arr,
-                    named: true,
-                    ..Default::default()
-                },
-            );
+            let arr_node = tree.append(parent, leaf(lang.tree_kinds().arr, 0));
             for child in arr {
                 emit_json_value(child, arr_node, tree, lang);
             }
         }
         serde_json::Value::String(s) => {
-            tree.append(
-                parent,
-                Node {
-                    kind: lang.tree_kinds().str,
-                    named: true,
-                    sym: lang.syms.intern(s),
-                    ..Default::default()
-                },
-            );
+            tree.append(parent, leaf(lang.tree_kinds().str, lang.syms.intern(s)));
         }
         serde_json::Value::Number(n) => {
             tree.append(
                 parent,
-                Node {
-                    kind: lang.tree_kinds().num,
-                    named: true,
-                    sym: lang.syms.intern(&n.to_string()),
-                    ..Default::default()
-                },
+                leaf(lang.tree_kinds().num, lang.syms.intern(&n.to_string())),
             );
         }
         serde_json::Value::Bool(b) => {
             tree.append(
                 parent,
-                Node {
-                    kind: lang.tree_kinds().bool,
-                    named: true,
-                    sym: lang.syms.intern(if *b { "true" } else { "false" }),
-                    ..Default::default()
-                },
+                leaf(
+                    lang.tree_kinds().bool,
+                    lang.syms.intern(if *b { "true" } else { "false" }),
+                ),
             );
         }
         serde_json::Value::Null => {}
@@ -372,7 +321,7 @@ mod tests {
         let nodes = std::thread::Builder::new()
             .stack_size(256 * 1024)
             .spawn(move || {
-                let lang = Lang::new();
+                let lang = Lang::default();
                 ProjectTree::default()
                     .build(&[path.as_str()], &[], &lang)
                     .node_count()
@@ -388,13 +337,5 @@ mod tests {
         let src = "{\n  // note\n  \"a\": \"x // y\", /* b */ \"b\": [1, 2,],\n}";
         let value: serde_json::Value = serde_json::from_str(&strict_json(src)).unwrap();
         assert_eq!(value, serde_json::json!({"a": "x // y", "b": [1, 2]}));
-    }
-}
-
-fn texts(spec: Option<&DataSpec>) -> Vec<&str> {
-    match spec {
-        Some(DataSpec::Str(s)) => vec![s.as_str()],
-        Some(DataSpec::List(items)) => items.iter().flat_map(|i| texts(Some(i))).collect(),
-        _ => Vec::new(),
     }
 }

@@ -4,7 +4,6 @@
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use lasso::Key;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -26,6 +25,7 @@ impl From<(String, String)> for SourceFile {
     }
 }
 
+#[derive(Default)]
 pub struct State {
     pub trees: Vec<Tree>,
     pub edges: Vec<Edge>,
@@ -40,16 +40,6 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(_: &Engine) -> Self {
-        Self {
-            trees: Vec::new(),
-            edges: Vec::new(),
-            linked_from: 0,
-            configs: Vec::new(),
-            sets: Vec::new(),
-        }
-    }
-
     /// Every tree set's trees, in the pipeline's order: the files in the set
     /// they parse into, and the last run's trees in the others.
     pub fn parts(&self, input: usize) -> Vec<&[Tree]> {
@@ -103,15 +93,7 @@ pub struct InternerSnapshot {
 
 impl From<&Interner> for InternerSnapshot {
     fn from(i: &Interner) -> Self {
-        let mut pairs: Vec<(usize, String)> = i
-            .rodeo
-            .iter()
-            .map(|(k, v)| (k.into_usize(), v.to_string()))
-            .collect();
-        pairs.sort_by_key(|(k, _)| *k);
-        InternerSnapshot {
-            names: pairs.into_iter().map(|(_, v)| v).collect(),
-        }
+        InternerSnapshot { names: i.names() }
     }
 }
 
@@ -161,19 +143,7 @@ const NONE: u32 = u32::MAX;
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct SnapshotNode {
     pub id: u32,
-    pub kind: u16,
-    pub field: u16,
-    pub sym: u32,
-    pub start: u32,
-    pub end: u32,
-    pub start_row: u32,
-    pub start_col: u32,
-    pub end_row: u32,
-    pub end_col: u32,
-    pub synth: bool,
-    pub named: bool,
-    pub lifted: bool,
-    pub labelled: bool,
+    pub node: Node,
     pub parent: u32,
 }
 
@@ -188,24 +158,10 @@ impl From<&Tree> for TreeSnapshot {
     fn from(tree: &Tree) -> Self {
         let mut nodes = Vec::with_capacity(tree.node_count() as usize);
         for id in tree.root().subtree() {
-            let n = id.node();
-            let parent = id.parent().map_or(NONE, |p| p.index());
             nodes.push(SnapshotNode {
                 id: id.index(),
-                kind: n.kind,
-                field: n.field,
-                sym: n.sym,
-                start: n.start,
-                end: n.end,
-                start_row: n.start_row,
-                start_col: n.start_col,
-                end_row: n.end_row,
-                end_col: n.end_col,
-                synth: n.synth,
-                named: n.named,
-                lifted: n.lifted,
-                labelled: n.labelled,
-                parent,
+                node: *id.node(),
+                parent: id.parent().map_or(NONE, |p| p.index()),
             });
         }
         let mut tags: Vec<(u32, Vec<Tag>)> = tree
@@ -238,24 +194,7 @@ impl From<TreeSnapshot> for Tree {
         let stored = snap
             .nodes
             .into_iter()
-            .map(|sn| {
-                let node = Node {
-                    kind: sn.kind,
-                    field: sn.field,
-                    sym: sn.sym,
-                    start: sn.start,
-                    end: sn.end,
-                    start_row: sn.start_row,
-                    start_col: sn.start_col,
-                    end_row: sn.end_row,
-                    end_col: sn.end_col,
-                    synth: sn.synth,
-                    named: sn.named,
-                    lifted: sn.lifted,
-                    labelled: sn.labelled,
-                };
-                (sn.id, node, sn.parent)
-            })
+            .map(|sn| (sn.id, sn.node, sn.parent))
             .collect();
         let tags = snap
             .tags
@@ -299,7 +238,7 @@ struct Shared {
 
 /// Bump when any snapshot struct changes shape; an older file then fails
 /// with a clear message instead of a decode error.
-pub const SNAPSHOT_VERSION: u32 = 22;
+pub const SNAPSHOT_VERSION: u32 = 23;
 
 const FILES_PER_BLOCK: usize = 64;
 

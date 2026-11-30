@@ -60,12 +60,6 @@ impl Edge {
     pub fn to_fi(&self) -> usize {
         self.to_tree as usize
     }
-    pub fn from(&self) -> (u32, u32) {
-        (self.from_tree, self.from_node)
-    }
-    pub fn to(&self) -> (u32, u32) {
-        (self.to_tree, self.to_node)
-    }
     pub fn from_loc(&self) -> crate::engine::Loc {
         crate::engine::Loc {
             fi: self.from_tree,

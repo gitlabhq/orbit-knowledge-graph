@@ -100,13 +100,8 @@ fn every_configured_language_parses_when_classified_for_parsing() {
         let parsed = parse_repo(&engine, repo.path());
 
         let labels: Vec<_> = parsed.iter().map(|tree| tree.label.as_str()).collect();
-        match lang.has_rules() {
-            true => {
-                assert_eq!(labels, [path.as_str()], "{lang:?}");
-                assert!(parsed[0].root().descendants().count() > 0, "{lang:?}");
-            }
-            _ => assert!(labels.is_empty(), "{lang:?} is not classified for parsing"),
-        }
+        assert_eq!(labels, [path.as_str()], "{lang:?}");
+        assert!(parsed[0].root().descendants().count() > 0, "{lang:?}");
     }
 }
 
@@ -219,20 +214,6 @@ fn a_family_parses_each_member_with_its_own_grammar() {
     assert_eq!(labels, ["Service.kt", "User.java"]);
     for tree in &parsed {
         assert_eq!(error_nodes(tree, &engine), 0, "{}", tree.label);
-    }
-}
-
-#[test]
-fn languages_in_one_family_share_a_qualified_name_separator() {
-    for (lang, _) in all_languages() {
-        for member in lang.family_members() {
-            assert_eq!(
-                member.fqn_separator(),
-                lang.fqn_separator(),
-                "{member:?} and {lang:?} are both {:?}",
-                lang.family()
-            );
-        }
     }
 }
 

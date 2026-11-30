@@ -1,6 +1,5 @@
 # Languages that resolve against each other index together: one run over
 # the family, each file parsed and rewritten by its own language, one graph.
-# Members share a qualified-name separator.
 families:
   c_family:
     members: [c, cpp]
@@ -13,21 +12,16 @@ languages:
   bash:
     extensions: [sh, bash, zsh]
     aliases: [bash, shell]
-    grammar: tree-sitter-bash
 
   c:
     extensions: [c, h]
-    grammar: tree-sitter-c
 
   cpp:
     extensions: [cpp, cc, cxx, hpp, hh, hxx]
     aliases: [cpp, c++]
-    grammar: tree-sitter-cpp
 
   csharp:
     extensions: [cs]
-    grammar: tree-sitter-c-sharp
-    fqn_separator: "."
 
   dockerfile:
     extensions: [dockerfile, containerfile]
@@ -39,123 +33,78 @@ languages:
         tt, erb, template, tmpl, tpl, j2, jinja, jinja2, in, diff, patch, md, txt, bak, orig, dockerignore, yml, yaml, json, toml, lock,
       ]
     aliases: [docker, containerfile]
-    grammar: tree-sitter-containerfile
 
   elixir:
     extensions: [ex, exs]
-    grammar: tree-sitter-elixir
-    fqn_separator: "."
 
   go:
     extensions: [go]
     aliases: [go, golang]
-    grammar: tree-sitter-go
-    fqn_separator: "."
 
   graphql:
     extensions: [graphql, gql]
     aliases: [graphql, gql]
-    grammar: graphql
-    fqn_separator: "::"
 
   haskell:
     extensions: [hs]
     aliases: [hs, haskell]
-    grammar: tree-sitter-haskell
-    fqn_separator: "."
 
   hcl:
     extensions: [tf, tfvars, hcl]
-    grammar: tree-sitter-hcl
 
   java:
     extensions: [java]
-    grammar: tree-sitter-java
-    fqn_separator: "."
 
   javascript:
     extensions: [js, jsx, mjs, cjs]
     aliases: [js, javascript]
-    grammar: tree-sitter-typescript-tsx
-    fqn_separator: "::"
-    index_names: [index]
 
   kotlin:
     extensions: [kt, kts]
-    grammar: tree-sitter-kotlin-sg
-    fqn_separator: "."
 
   lua:
     extensions: [lua]
-    grammar: tree-sitter-lua
 
   markdown:
     extensions: [md, markdown]
     aliases: [md, markdown]
-    grammar: comrak
     embeds: [python, typescript, javascript, rust, go, java, ruby, bash]
-    fqn_separator: "#"
 
   ocaml:
     extensions: [ml, mli]
     aliases: [ml, ocaml]
-    grammar: tree-sitter-ocaml
-    fqn_separator: "."
 
   php:
     extensions: [php, phtml]
-    grammar: tree-sitter-php
-    fqn_separator: "\\"
 
   python:
     extensions: [py, pyi]
     aliases: [py, python]
-    grammar: tree-sitter-python
-    fqn_separator: "."
-    index_names: ["__init__"]
 
   ruby:
     extensions: [rb]
-    grammar: tree-sitter-ruby
-    fqn_separator: "::"
 
   rust:
     extensions: [rs]
     aliases: [rs, rust]
-    grammar: tree-sitter-rust
-    fqn_separator: "::"
-    index_names: [mod, lib, main]
 
   scala:
     extensions: [scala, sc]
-    grammar: tree-sitter-scala
-    fqn_separator: "."
 
   swift:
     extensions: [swift]
-    grammar: tree-sitter-swift
-    fqn_separator: "."
 
   typescript:
     extensions: [ts, mts, cts]
     aliases: [ts, typescript]
-    grammar: tree-sitter-typescript
-    fqn_separator: "::"
-    index_names: [index]
 
   vue:
     extensions: [vue]
     aliases: [vue]
-    grammar: vue-sfc
-    fqn_separator: "::"
 
   tsx:
     extensions: [tsx]
     aliases: [tsx]
-    grammar: tree-sitter-typescript-tsx
-    fqn_separator: "::"
-    index_names: [index]
 
   zig:
     extensions: [zig]
-    grammar: tree-sitter-zig

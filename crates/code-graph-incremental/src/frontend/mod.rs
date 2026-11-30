@@ -11,15 +11,14 @@ use crate::engine::Engine;
 use crate::intern::Lang;
 use crate::language::SupportLang;
 use crate::sentinel::{Killed, Limits, Sentinel};
-use crate::tree::Tree;
+use crate::tree::{Node, Tree};
+use orbit_utils::markdown::LineIndex;
 
 /// The parse budget's label, which reports name a parse timeout by.
 const PARSE: &str = "parse";
 
 /// Turns one source file into a tree whose kinds are the pipeline's.
 pub trait Frontend: Send + Sync {
-    fn name(&self) -> &str;
-
     /// Whether this frontend reads the file at `path`.
     fn accepts(&self, path: &str) -> bool;
 
@@ -44,10 +43,6 @@ pub struct TreeSitter {
 }
 
 impl Frontend for TreeSitter {
-    fn name(&self) -> &str {
-        self.language.grammar()
-    }
-
     fn accepts(&self, path: &str) -> bool {
         SupportLang::from_path(path) == Some(self.language)
     }
@@ -69,20 +64,19 @@ impl Frontend for TreeSitter {
     }
 }
 
-/// The hand-written markdown reader.
-pub struct Markdown;
+/// A hand-written reader: markdown, Vue or GraphQL.
+pub struct Reader {
+    pub language: SupportLang,
+    read: fn(&str, &Lang, &str) -> Tree,
+}
 
-impl Frontend for Markdown {
-    fn name(&self) -> &str {
-        "markdown"
-    }
-
+impl Frontend for Reader {
     fn accepts(&self, path: &str) -> bool {
-        SupportLang::from_path(path) == Some(SupportLang::Markdown)
+        SupportLang::from_path(path) == Some(self.language)
     }
 
     fn is_named(&self, name: &str) -> bool {
-        SupportLang::from_alias(name) == Some(SupportLang::Markdown)
+        SupportLang::from_alias(name) == Some(self.language)
     }
 
     fn parse(
@@ -93,78 +87,52 @@ impl Frontend for Markdown {
         _: &Limits,
         budget: &Sentinel,
     ) -> Result<(Tree, Option<Killed>), Killed> {
-        let tree = markdown::parse(source, lang, path);
+        let tree = (self.read)(source, lang, path);
         budget.check()?;
         Ok((tree, None))
     }
 }
 
-/// The Vue single-file component reader.
-pub struct Vue;
-
-impl Frontend for Vue {
-    fn name(&self) -> &str {
-        "vue"
-    }
-
-    fn accepts(&self, path: &str) -> bool {
-        SupportLang::from_path(path) == Some(SupportLang::Vue)
-    }
-
-    fn is_named(&self, name: &str) -> bool {
-        SupportLang::from_alias(name) == Some(SupportLang::Vue)
-    }
-
-    fn parse(
-        &self,
-        source: &str,
-        path: &str,
-        lang: &Lang,
-        _: &Limits,
-        budget: &Sentinel,
-    ) -> Result<(Tree, Option<Killed>), Killed> {
-        let tree = vue::parse(source, lang, path);
-        budget.check()?;
-        Ok((tree, None))
-    }
-}
-
-/// The GraphQL document reader.
-pub struct GraphQl;
-
-impl Frontend for GraphQl {
-    fn name(&self) -> &str {
-        "graphql"
-    }
-
-    fn accepts(&self, path: &str) -> bool {
-        SupportLang::from_path(path) == Some(SupportLang::GraphQl)
-    }
-
-    fn is_named(&self, name: &str) -> bool {
-        SupportLang::from_alias(name) == Some(SupportLang::GraphQl)
-    }
-
-    fn parse(
-        &self,
-        source: &str,
-        path: &str,
-        lang: &Lang,
-        _: &Limits,
-        budget: &Sentinel,
-    ) -> Result<(Tree, Option<Killed>), Killed> {
-        let tree = graphql::parse(source, lang, path);
-        budget.check()?;
-        Ok((tree, None))
+/// A named node over `source[start..end]`, positioned by `lines`.
+pub(crate) fn spanned(
+    lines: &LineIndex,
+    source: &str,
+    kind: u16,
+    sym: u32,
+    start: usize,
+    end: usize,
+) -> Node {
+    let (start_row, start_col) = lines.position(start);
+    let (end_row, end_col) = lines.end_position(source, end);
+    Node {
+        kind,
+        named: true,
+        sym,
+        start: start as u32,
+        end: end as u32,
+        start_row: start_row as u32,
+        start_col: start_col as u32,
+        end_row: end_row as u32,
+        end_col: end_col as u32,
+        ..Default::default()
     }
 }
 
 /// The frontend a language's files parse with.
 pub fn for_language(language: SupportLang) -> Box<dyn Frontend> {
     match language {
-        SupportLang::Markdown => Box::new(Markdown),
-        SupportLang::Vue => Box::new(Vue),
-        SupportLang::GraphQl => Box::new(GraphQl),
+        SupportLang::Markdown => Box::new(Reader {
+            language,
+            read: markdown::parse,
+        }),
+        SupportLang::Vue => Box::new(Reader {
+            language,
+            read: vue::parse,
+        }),
+        SupportLang::GraphQl => Box::new(Reader {
+            language,
+            read: graphql::parse,
+        }),
         language => Box::new(TreeSitter { language }),
     }
 }

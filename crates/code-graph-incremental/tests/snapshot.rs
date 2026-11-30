@@ -95,12 +95,7 @@ fn a_snapshot_round_trips_the_graph() {
             (after.label.as_str(), after.node_count())
         );
     }
-    for (before, after) in state.edges.iter().zip(&loaded.edges) {
-        assert_eq!(
-            (before.from(), before.to(), before.kind),
-            (after.from(), after.to(), after.kind)
-        );
-    }
+    assert_eq!(state.edges, loaded.edges);
 }
 
 /// The rules compiled against a restored interner must agree with the ids in

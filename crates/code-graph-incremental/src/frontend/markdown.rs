@@ -1,26 +1,11 @@
 use orbit_utils::markdown::{self, FRONT_MATTER_FIELDS, FRONT_MATTER_NAME, LineIndex};
 
 use crate::intern::Lang;
-use crate::tree::{Node, Tree};
+use crate::tree::Tree;
 
 pub fn parse(source: &str, lang: &Lang, label: &str) -> Tree {
     let lines = LineIndex::new(source);
-    let node = |kind: u16, sym: u32, start: usize, end: usize| {
-        let (start_row, start_col) = lines.position(start);
-        let (end_row, end_col) = lines.end_position(source, end);
-        Node {
-            kind,
-            named: true,
-            sym,
-            start: start as u32,
-            end: end as u32,
-            start_row: start_row as u32,
-            start_col: start_col as u32,
-            end_row: end_row as u32,
-            end_col: end_col as u32,
-            ..Default::default()
-        }
-    };
+    let node = |kind, sym, start, end| super::spanned(&lines, source, kind, sym, start, end);
     let document = markdown::parse(source);
     let sections = document.sections;
     let targets: Vec<_> = document
@@ -35,7 +20,7 @@ pub fn parse(source: &str, lang: &Lang, label: &str) -> Tree {
             .filter(|value| !value.is_empty())
             .count()
     });
-    let mut tree = Tree::with_capacity(
+    let mut tree = Tree::for_source(
         1 + front_matter_nodes + 4 * sections.len() + 2 * targets.len(),
         node(
             lang.intern_kind("document"),
@@ -43,9 +28,9 @@ pub fn parse(source: &str, lang: &Lang, label: &str) -> Tree {
             0,
             source.len(),
         ),
+        label,
+        source,
     );
-    tree.label = label.to_string();
-    tree.source = std::sync::Arc::from(source);
 
     if let Some(block) = document.front_matter {
         let (start, end) = (block.start, block.end);

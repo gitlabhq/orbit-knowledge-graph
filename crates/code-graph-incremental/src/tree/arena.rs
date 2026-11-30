@@ -59,6 +59,14 @@ impl Tree {
         Self::with_capacity(1, root_node)
     }
 
+    /// A parsed file's tree: its root over `source`, labelled with its path.
+    pub fn for_source(capacity: usize, root_node: Node, label: &str, source: &str) -> Self {
+        let mut tree = Self::with_capacity(capacity, root_node);
+        tree.label = label.to_string();
+        tree.source = std::sync::Arc::from(source);
+        tree
+    }
+
     /// A tree from stored nodes as (id, node, parent); a slot no node names is removed.
     pub(crate) fn restore(
         label: String,

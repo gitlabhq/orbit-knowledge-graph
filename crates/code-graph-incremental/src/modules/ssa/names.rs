@@ -1,7 +1,6 @@
 use std::rc::Rc;
 
 use super::{BlockId, Frame, Key, Kinds, Ssa, Value};
-use crate::constants::PATH_SEP;
 use crate::engine::{Cursor, Cx, Vals};
 
 impl<'t> Cx<'_, 't, Ssa> {
@@ -213,7 +212,7 @@ impl<'t> Cx<'_, 't, Ssa> {
         let path = import
             .child_sym(k.source_path)
             .map_or("", |p| syms.resolve(p));
-        let mut segments = path.split(PATH_SEP).filter(|s| !s.is_empty());
+        let mut segments = path.split('/').filter(|s| !s.is_empty());
         let Some(first) = segments.next() else {
             return Some(self.tree().root());
         };

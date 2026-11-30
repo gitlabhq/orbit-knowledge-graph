@@ -8,7 +8,6 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use crate::constants::WILDCARD;
 use crate::engine::{Cursor, Cx, Function, Module, Val, Vals, of, yes};
 use crate::modules::{function, node};
 pub use graph::{BlockId, SsaEngine, Value};
@@ -107,7 +106,7 @@ impl Module for Ssa {
     const DEFS: &'static [&'static str] = &["value_of", "valued", "source"];
 
     fn start<'t>(cx: &mut Cx<'_, 't, Self>, root: Cursor<'t>) {
-        let wildcard = cx.lang().syms.intern(WILDCARD);
+        let wildcard = cx.lang().syms.intern("*");
         let label = root.sym();
         let (k, t) = (Kinds::bound(cx.kinds()), Tags::bound(cx.tags()));
         let s = cx.write();

@@ -9,7 +9,6 @@ use super::expr::Expr;
 use super::observe::Event;
 use super::program::{Cases, Scratch};
 use super::{Arg, Distinct, FnId, Kind, Loc, MAX_FIXPOINT_ROUNDS, Memo, Run, Val, Vals};
-use crate::constants::{RED_ZONE, STACK_SEGMENT};
 
 type Args = SmallVec<[Vals; 3]>;
 
@@ -239,7 +238,7 @@ fn cached(run: &mut Run<'_>, callee: FnId, args: Args) -> Vals {
     let used = std::mem::take(&mut run.used);
     let mut rounds = 0;
     let found = loop {
-        let found = stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || body(run, callee, &args));
+        let found = stacker::maybe_grow(128 * 1024, 4 * 1024 * 1024, || body(run, callee, &args));
         if run.killed() {
             return Vals::new();
         }

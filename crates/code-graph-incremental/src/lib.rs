@@ -1,21 +1,19 @@
-#[macro_use]
-mod roles;
 pub mod backend;
 pub mod config;
-pub mod constants;
 pub mod driver;
 pub mod edge;
 pub mod engine;
+pub mod error;
 pub mod frontend;
 pub mod intern;
 pub mod language;
 pub mod modules;
-pub mod shared;
+mod roles;
+pub mod sentinel;
 pub mod tree;
 
-pub use shared::error::{Error, LoadError};
-pub use shared::sentinel::{Killed, Limits, Meter, Sentinel};
-pub use shared::{error, sentinel};
+pub use error::{Error, LoadError};
+pub use sentinel::{Killed, Limits, Meter, Sentinel};
 
 pub use backend::tables::{Envelope, Scalar, export};
 pub use driver::{Report, State};

@@ -38,9 +38,7 @@ pub fn candidates(
 ) -> impl Iterator<Item = &orbit_utils::vfs::File<'static, ()>> {
     repository
         .files()
-        .filter(|file| {
-            file.keeps() && SupportLang::from_path(&file.path).is_some_and(SupportLang::has_rules)
-        })
+        .filter(|file| file.keeps() && SupportLang::from_path(&file.path).is_some())
         .take(if max_files == 0 {
             usize::MAX
         } else {
@@ -56,7 +54,7 @@ pub fn index(
 ) -> Result<(State, Report), Error> {
     let mut report = Report::default();
     let (files, configs) = sources(engine, repository, &mut report);
-    let mut state = State::new(engine);
+    let mut state = State::default();
     state.configs = configs;
     insert(engine, &mut state, &files, run, &mut report)?;
     unparsed(engine, repository, &mut state, &report);

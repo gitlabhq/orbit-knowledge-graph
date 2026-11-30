@@ -410,7 +410,7 @@ mod tests {
     }
 
     fn run(f: Edit, s: &str, lits: &[&str]) -> String {
-        let lang = Lang::new();
+        let lang = Lang::default();
         let args = args(&lang, lits);
         f(
             s,
@@ -447,7 +447,7 @@ mod tests {
             "abc",
             "a bad regex edits nothing"
         );
-        let lang = Lang::new();
+        let lang = Lang::default();
         let a = args(&lang, &["^a.c$"]);
         let o = Opts {
             lang: &lang,
@@ -459,7 +459,7 @@ mod tests {
 
     #[test]
     fn paths_and_lookups() {
-        let lang = Lang::new();
+        let lang = Lang::default();
         let mut a = args(&lang, &["::"]);
         a.extend([one(Val::Sym(2)), one(Val::Sym(8))]);
         let o = Opts {
@@ -518,7 +518,7 @@ mod tests {
 
     #[test]
     fn node_functions() {
-        let lang = Lang::new();
+        let lang = Lang::default();
         let mut tree = Tree::new(Node {
             kind: lang.intern_kind("file"),
             sym: lang.syms.intern("root"),

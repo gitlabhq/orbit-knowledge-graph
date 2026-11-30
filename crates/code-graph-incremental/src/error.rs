@@ -4,12 +4,6 @@ use crate::sentinel::Killed;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadError(pub String);
 
-impl LoadError {
-    pub fn new(msg: impl Into<String>) -> Self {
-        Self(msg.into())
-    }
-}
-
 impl std::fmt::Display for LoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)

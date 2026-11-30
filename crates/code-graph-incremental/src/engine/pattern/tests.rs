@@ -70,7 +70,7 @@ struct T {
 
 impl T {
     fn new(kind: &str) -> Self {
-        let lang = Lang::new();
+        let lang = Lang::default();
         let tree = Tree::new(Node {
             kind: lang.intern_kind(kind),
             named: true,
@@ -277,7 +277,7 @@ fn anchored_patterns_pin_root() {
 
 #[test]
 fn matches_a_parsed_python_tree() {
-    let lang = Lang::new();
+    let lang = Lang::default();
     let src = "class A(B, C):\n    x = 1\n";
     let tree = parse(src, SupportLang::Python, &lang, "a.py").unwrap();
     let class = tree.root().children().next().unwrap();
@@ -406,7 +406,7 @@ fn templates_rekind_leaf_and_spread() {
 
 #[test]
 fn malformed_sources_are_errors() {
-    let lang = Lang::new();
+    let lang = Lang::default();
     let bad_pat = |src: &str| {
         parse_pattern(src, &mut Slots::new(), &lang, &no_data)
             .err()
@@ -443,7 +443,7 @@ fn malformed_sources_are_errors() {
 
 #[test]
 fn template_texts_are_indexed_in_source_order() {
-    let lang = Lang::new();
+    let lang = Lang::default();
     let mut slots = Slots::new();
     slots.slot("A");
     let tp = tpl(

@@ -272,9 +272,7 @@ pub(super) fn changed_since_snapshot(
     files
         .iter()
         .filter(|file| {
-            let Some(language) =
-                SupportLang::from_path(file).filter(|language| language.has_rules())
-            else {
+            let Some(language) = SupportLang::from_path(file) else {
                 return false;
             };
             let snapshot = modified(&snapshot_file(state_dir, language));
@@ -372,7 +370,7 @@ pub(super) fn refresh_changes(
         candidates
             .iter()
             .filter(|path| !indexed.contains(**path) && repo.join(path).is_file())
-            .filter(|path| SupportLang::from_path(path).is_some_and(|lang| lang.has_rules()))
+            .filter(|path| SupportLang::from_path(path).is_some())
             .map(|path| path.to_string()),
     );
     changed.sort();
@@ -516,7 +514,7 @@ impl Reader<'_> {
                 .with_context(|| format!("failed to load {}", snapshot.display()))?,
             false => {
                 let engine = Engine::family(family).build()?;
-                let state = State::new(&engine);
+                let state = State::default();
                 (engine, state)
             }
         };

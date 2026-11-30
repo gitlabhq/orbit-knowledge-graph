@@ -137,7 +137,7 @@ impl<'a> Envelope<'a> {
         for name in &tables.envelope {
             if self.get(name).is_none() {
                 let given: Vec<&str> = self.values.iter().map(|(n, _)| *n).collect();
-                return Err(LoadError::new(format!(
+                return Err(LoadError(format!(
                     "export refers to envelope value '{name}' but the caller gave {given:?}"
                 ))
                 .into());
@@ -209,6 +209,14 @@ pub struct Tables {
     pub batch_bytes: usize,
 }
 
+fn column(name: &str, data_type: DataType, nullable: bool) -> ColumnSpec {
+    ColumnSpec {
+        name: name.to_string(),
+        col_type: column_type(data_type),
+        nullable,
+    }
+}
+
 fn column_type(data_type: DataType) -> ColumnType {
     match data_type {
         DataType::Int => ColumnType::Int,
@@ -221,7 +229,7 @@ fn column_type(data_type: DataType) -> ColumnType {
 fn check_schema(mapped: &[ColumnSpec], schema: &[ColumnSpec]) -> Result<(), LoadError> {
     let names: FxHashSet<_> = schema.iter().map(|spec| &spec.name).collect();
     if names.len() != schema.len() {
-        return Err(LoadError::new("duplicate export schema column"));
+        return Err(LoadError("duplicate export schema column".to_string()));
     }
     for column in mapped {
         if !schema.iter().any(|spec| {
@@ -233,7 +241,7 @@ fn check_schema(mapped: &[ColumnSpec], schema: &[ColumnSpec]) -> Result<(), Load
                         (ColumnType::Str, ColumnType::DictStr)
                     ))
         }) {
-            return Err(LoadError::new(format!(
+            return Err(LoadError(format!(
                 "incompatible export schema column '{}'",
                 column.name
             )));
@@ -246,7 +254,7 @@ fn check_shape(table: &Table, shape: &RowShape) -> Result<(), LoadError> {
     let has_id = table.specs.iter().any(|s| s.name == "id");
     if has_id != shape.id.is_some() {
         let need = if has_id { "need" } else { "take no" };
-        return Err(LoadError::new(format!(
+        return Err(LoadError(format!(
             "export rows of '{}' {need} an id",
             table.name
         )));
@@ -256,7 +264,7 @@ fn check_shape(table: &Table, shape: &RowShape) -> Result<(), LoadError> {
         .iter()
         .find(|c| !table.specs.iter().any(|s| s.name == **c))
     {
-        return Err(LoadError::new(format!(
+        return Err(LoadError(format!(
             "export rows of '{}' set unknown column '{name}'",
             table.name
         )));
@@ -276,18 +284,14 @@ impl Tables {
         for name in ontology.local_entity_names() {
             let table = ontology
                 .get_node(name)
-                .ok_or_else(|| LoadError::new(format!("ontology has no node '{name}'")))?
+                .ok_or_else(|| LoadError(format!("ontology has no node '{name}'")))?
                 .destination_table
                 .clone();
             let specs = ontology
                 .local_entity_fields(name)
-                .ok_or_else(|| LoadError::new(format!("'{name}' is not a local entity")))?
+                .ok_or_else(|| LoadError(format!("'{name}' is not a local entity")))?
                 .iter()
-                .map(|f| ColumnSpec {
-                    name: f.name.clone(),
-                    col_type: column_type(f.data_type),
-                    nullable: f.nullable,
-                })
+                .map(|f| column(&f.name, f.data_type, f.nullable))
                 .collect();
             tables.push(Table {
                 name: table,
@@ -298,17 +302,13 @@ impl Tables {
         tables.push(Table {
             name: ontology
                 .local_edge_table_name()
-                .ok_or_else(|| LoadError::new("ontology has no local edge table"))?
+                .ok_or_else(|| LoadError("ontology has no local edge table".to_string()))?
                 .to_string(),
             entity: String::new(),
             specs: ontology
                 .local_edge_columns()
                 .iter()
-                .map(|c| ColumnSpec {
-                    name: c.name.clone(),
-                    col_type: column_type(c.data_type),
-                    nullable: false,
-                })
+                .map(|c| column(&c.name, c.data_type, false))
                 .collect(),
         });
         for table in &mut tables {
@@ -322,7 +322,7 @@ impl Tables {
             tables
                 .iter()
                 .position(|t| t.name == name)
-                .ok_or_else(|| LoadError::new(format!("export rule names unknown table '{name}'")))
+                .ok_or_else(|| LoadError(format!("export rule names unknown table '{name}'")))
         };
         let shapes = rows
             .iter()
@@ -343,7 +343,7 @@ impl Tables {
                 .filter_map(|(shape, &t)| (t == at).then_some(shape))
                 .collect();
             if rows.is_empty() {
-                return Err(LoadError::new(format!(
+                return Err(LoadError(format!(
                     "no export rule writes table '{}'",
                     table.name
                 )));
@@ -406,22 +406,36 @@ pub fn export_directories(
     ontology: &Ontology,
     envelope: &Envelope,
 ) -> Result<Vec<(String, RecordBatch)>, Error> {
-    let engine = Engine::family(crate::language::SupportLang::Markdown).build()?;
-    let tables = Tables::load(&engine, ontology, &ExportConfig::default())?;
-    let mut state = State::new(&engine);
-    state.trees = paths
-        .iter()
-        .map(|path| Tree::unparsed(&engine.lang, path, 0, ""))
-        .collect();
-    let mut report = Report::default();
-    crate::driver::finish(&engine, &mut state, &Sentinel::disabled(), &mut report)?;
     let none = FxHashSet::default();
     let scope = Scope {
         include_directories: true,
         owns_file: &|_| false,
         only: Some(&none),
     };
-    export(&engine, &state, &report, &tables, envelope, &scope)
+    let tables = |engine: &Engine| Tables::load(engine, ontology, &ExportConfig::default());
+    export_unparsed(tables, envelope, &scope, |engine, state| {
+        state.trees = paths
+            .iter()
+            .map(|path| Tree::unparsed(&engine.lang, path, 0, ""))
+            .collect();
+    })
+}
+
+/// Exports the trees `fill` puts in an empty state through the project
+/// phases alone, for input no language family indexes.
+pub(crate) fn export_unparsed(
+    tables: impl FnOnce(&Engine) -> Result<Tables, LoadError>,
+    envelope: &Envelope,
+    scope: &Scope,
+    fill: impl FnOnce(&Engine, &mut State),
+) -> Result<Vec<(String, RecordBatch)>, Error> {
+    let engine = Engine::family(crate::language::SupportLang::Markdown).build()?;
+    let tables = tables(&engine)?;
+    let mut state = State::default();
+    fill(&engine, &mut state);
+    let mut report = Report::default();
+    crate::driver::finish(&engine, &mut state, &Sentinel::disabled(), &mut report)?;
+    export(&engine, &state, &report, &tables, envelope, scope)
 }
 
 struct Sink<'a> {
@@ -558,7 +572,7 @@ impl Sink<'_> {
                     (ColumnType::Int | ColumnType::TimestampMicros, value) => {
                         let found = self.text(value);
                         Scalar::Int(found.parse().map_err(|_| {
-                            LoadError::new(format!(
+                            LoadError(format!(
                                 "export column {}.{} is not a number: {found:?}",
                                 table.name, spec.name
                             ))
@@ -572,7 +586,7 @@ impl Sink<'_> {
                 },
                 (None, None) if spec.name == "id" => Scalar::Int(id.unwrap_or_default()),
                 (None, None) => {
-                    return Err(LoadError::new(format!(
+                    return Err(LoadError(format!(
                         "export column {}.{} has no value",
                         table.name, spec.name
                     ))
