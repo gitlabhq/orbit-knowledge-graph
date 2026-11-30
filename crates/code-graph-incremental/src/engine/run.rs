@@ -150,6 +150,8 @@ pub struct Run<'t, S: Store = Compact> {
     /// Bumped each time a cycle head reruns, retiring results of the last round.
     pub(super) round: u64,
     pub(super) profile: Option<Box<profile::Profile>>,
+    /// The recorder of a firing `CGI_TRACE` selects, while it runs.
+    pub(super) trace: Option<Box<trace::Trace<'t>>>,
     /// The evaluator's stacks, reused by each evaluation of this run.
     pub(super) vm: Option<vm::Vm<'t, S>>,
     /// Each node's nearest ancestor that is a scope or the root, filled on use.
@@ -177,6 +179,7 @@ impl<'t, S: Store> Run<'t, S> {
             reinvoking: FxHashSet::default(),
             round: 0,
             profile: profile::ON.then(Box::default),
+            trace: None,
             vm: None,
             scopes: FxHashMap::default(),
         }
@@ -364,18 +367,18 @@ impl<'t, S: Store> Run<'t, S> {
     }
 
     pub(super) fn fn_name(&self, id: FnId) -> String {
-        let registry = self.registry();
-        match registry.table.get(usize::from(id.0)) {
-            Some(f) => format!("{}.{}", registry.module(f.slot).name, f.name),
-            None => self
-                .phase
-                .defs
-                .get(usize::from(u16::MAX - id.0))
-                .map_or_else(
-                    || format!("def #{}", u16::MAX - id.0),
-                    |d| d.name.to_string(),
-                ),
-        }
+        fn_name(self.engine, self.phase, id)
+    }
+}
+
+pub(super) fn fn_name(engine: &Engine, phase: &Phase, id: FnId) -> String {
+    let registry = &engine.pipeline.registry;
+    match registry.table.get(usize::from(id.0)) {
+        Some(f) => format!("{}.{}", registry.module(f.slot).name, f.name),
+        None => phase.defs.get(usize::from(u16::MAX - id.0)).map_or_else(
+            || format!("def #{}", u16::MAX - id.0),
+            |d| d.name.to_string(),
+        ),
     }
 }
 

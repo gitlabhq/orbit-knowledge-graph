@@ -8,6 +8,7 @@ pub mod pattern;
 pub mod profile;
 mod program;
 mod run;
+mod trace;
 mod vm;
 mod walk;
 

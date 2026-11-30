@@ -13,7 +13,7 @@ use super::expr::Expr;
 use super::program::{Cases, Def, DefImpl, Scratch};
 use super::{
     Arg, Cursor, Distinct, FnId, Key, Kind, Loc, MAX_FIXPOINT_ROUNDS, Memo, Run, Store, Val, Vals,
-    truthy,
+    trace, truthy,
 };
 use crate::constants::{RED_ZONE, STACK_SEGMENT};
 
@@ -21,7 +21,7 @@ type Args = SmallVec<[Vals; 3]>;
 
 /// What a call runs: a definition, or a module function by its id.
 #[derive(Clone, Copy)]
-enum Callee {
+pub(super) enum Callee {
     Def(u16),
     Native(FnId),
 }
@@ -37,9 +37,9 @@ fn redefined<S: Store>(run: &Run<'_, S>, def: u16) -> u16 {
 
 /// A cached call whose body is running: what the fixpoint and the cache
 /// need once its value arrives.
-struct Pending {
+pub(super) struct Pending {
     key: Key,
-    callee: Callee,
+    pub(super) callee: Callee,
     args: Args,
     /// The outer call's state reads so far; this call's own reads start empty.
     used: u64,
@@ -53,23 +53,23 @@ struct Pending {
 /// Where a set of cases stands: the candidates for its argument, the next to
 /// try, whether a guard or a value is being evaluated, the groups that have
 /// fired and the union of their values.
-struct Trying<'e, S: Store> {
-    list: &'e [u16],
-    cases: &'e Cases,
-    at: usize,
+pub(super) struct Trying<'e, S: Store> {
+    pub(super) list: &'e [u16],
+    pub(super) cases: &'e Cases,
+    pub(super) at: usize,
     args: Args,
     /// The kinds the call binds each parameter to, as (slot, kind).
     bound: SmallVec<[(u16, u16); 2]>,
     w: Scratch<S>,
     env: usize,
-    step: Step,
+    pub(super) step: Step,
     fired: SmallVec<[u16; 4]>,
     out: Vals,
     started: Option<Instant>,
 }
 
 #[derive(Clone, Copy)]
-enum Step {
+pub(super) enum Step {
     Next,
     Guard,
     Value,
@@ -77,7 +77,7 @@ enum Step {
 
 /// One step to take; small, so the task stack moves little. Work that keeps
 /// state across steps waits on the frame stack and resumes from there.
-enum Task<'e> {
+pub(super) enum Task<'e> {
     Eval(&'e Expr, usize),
     Union(usize),
     Call(Callee, usize),
@@ -94,7 +94,7 @@ enum Task<'e> {
 }
 
 /// Work in progress across steps, in the order its `Resume` tasks were queued.
-enum Frame<'e, S: Store> {
+pub(super) enum Frame<'e, S: Store> {
     Loop {
         every: bool,
         slot: usize,
@@ -124,10 +124,10 @@ const BUDGET_EVERY: u32 = 4096;
 /// The stacks of one evaluation; a run keeps one set and reuses it, and a
 /// call back into the rules from module code takes a fresh set.
 pub(super) struct Vm<'e, S: Store> {
-    tasks: Vec<Task<'e>>,
-    frames: Vec<Frame<'e, S>>,
-    values: Vec<Vals>,
-    envs: Vec<Vec<Vals>>,
+    pub(super) tasks: Vec<Task<'e>>,
+    pub(super) frames: Vec<Frame<'e, S>>,
+    pub(super) values: Vec<Vals>,
+    pub(super) envs: Vec<Vec<Vals>>,
     /// Slot vectors and case scratch spaces kept for reuse.
     spare: Vec<Vec<Vals>>,
     scratch: Vec<Scratch<S>>,
@@ -178,10 +178,14 @@ pub(super) fn call<S: Store>(run: &mut Run<'_, S>, id: FnId, args: &[Vals]) -> V
 
 /// Fires `cases` at `node`: each group's first case that holds.
 pub(super) fn fire<'t, S: Store>(run: &mut Run<'t, S>, cases: &'t Cases, slots: usize, node: Loc) {
+    let traced = trace::begin(run, node);
     on_vm(run, |m, run| {
         let args = SmallVec::from_elem(SmallVec::from_elem(Val::Node(node), 1), 1);
         m.try_cases(run, cases, slots, args);
     });
+    if traced {
+        trace::end(run);
+    }
 }
 
 impl<'e, S: Store> Vm<'e, S> {
@@ -198,6 +202,9 @@ impl<'e, S: Store> Vm<'e, S> {
                 self.frames.clear();
                 self.values.clear();
                 return Vals::new();
+            }
+            if let Some(t) = &mut run.trace {
+                t.step(steps, &task, self);
             }
             self.step(run, fns, task);
         }
@@ -403,6 +410,9 @@ impl<'e, S: Store> Vm<'e, S> {
                     };
                     let started = run.profile.as_mut().map(|p| p.enter(id));
                     let found = invoke(run, id, &args);
+                    if let Some(t) = &mut run.trace {
+                        t.native(id, f.kind, &args, &found);
+                    }
                     if let (Some(p), Some(start)) = (&mut run.profile, started) {
                         p.leave(id, start, 0);
                     }
@@ -426,6 +436,9 @@ impl<'e, S: Store> Vm<'e, S> {
         match run.memo.entries.get(&key) {
             Some(Memo::Busy(partial)) => {
                 let partial = partial.clone();
+                if let Some(t) = &mut run.trace {
+                    t.busy(&key, &partial);
+                }
                 if let Some(p) = &mut run.profile {
                     p.hit(&key, true);
                 }
@@ -443,6 +456,9 @@ impl<'e, S: Store> Vm<'e, S> {
                 && within.as_ref().is_none_or(|(round, _)| *round == run.round) =>
             {
                 let vals = vals.clone();
+                if let Some(t) = &mut run.trace {
+                    t.hit(&key, &vals, *deps, *stamp);
+                }
                 if let Some(p) = &mut run.profile {
                     p.hit(&key, false);
                 }
@@ -460,6 +476,9 @@ impl<'e, S: Store> Vm<'e, S> {
                 }
             }
             None => {}
+        }
+        if let Some(t) = &mut run.trace {
+            t.miss(&key);
         }
         run.sweep();
         run.memo
@@ -566,6 +585,9 @@ impl<'e, S: Store> Vm<'e, S> {
                 let same =
                     found.len() == partial.len() && found.iter().all(|v| partial.contains(v));
                 if !same {
+                    if let Some(t) = &mut run.trace {
+                        t.rerun(&p.key, &found);
+                    }
                     run.memo.entries.insert(p.key.clone(), Memo::Busy(found));
                     run.round += 1;
                     p.rounds += 1;
@@ -580,6 +602,9 @@ impl<'e, S: Store> Vm<'e, S> {
         let read: Vec<Key> = run.cycle_reads.iter().cloned().collect();
         run.cycle_reads.extend(p.outer);
         if p.written != run.written {
+            if let Some(t) = &mut run.trace {
+                t.discard(&p.key, &found);
+            }
             run.memo.entries.remove(&p.key);
             if let Some(prof) = &mut run.profile {
                 prof.done(&p.key, None);
@@ -596,6 +621,9 @@ impl<'e, S: Store> Vm<'e, S> {
             if let Some(prof) = &mut run.profile {
                 prof.done(&p.key, Some(&memo));
             }
+            if let Some(t) = &mut run.trace {
+                t.done(&p.key, &memo);
+            }
             run.memo.entries.insert(p.key, memo);
         }
         run.reading = p.reading;
@@ -608,7 +636,11 @@ impl<'e, S: Store> Vm<'e, S> {
     fn cases<'t>(&mut self, run: &mut Run<'t, S>, mut t: Trying<'e, S>) {
         match t.step {
             Step::Guard => {
-                if truthy(&self.values.pop().unwrap_or_default()) {
+                let holds = self.values.pop().unwrap_or_default();
+                if let Some(tr) = &mut run.trace {
+                    tr.guard(t.at, &holds);
+                }
+                if truthy(&holds) {
                     self.value(t);
                     return;
                 }
@@ -618,6 +650,9 @@ impl<'e, S: Store> Vm<'e, S> {
             }
             Step::Value => {
                 let found = self.values.pop().unwrap_or_default();
+                if let Some(tr) = &mut run.trace {
+                    tr.value(&t, &found);
+                }
                 self.pop_env();
                 attempted(run, &t, true);
                 match t.out.is_empty() {
@@ -662,6 +697,9 @@ impl<'e, S: Store> Vm<'e, S> {
                     true
                 }
             };
+            if let Some(tr) = &mut run.trace {
+                tr.case(&t, matched);
+            }
             if !matched {
                 attempted(run, &t, false);
                 t.at += 1;

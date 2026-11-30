@@ -569,6 +569,9 @@ impl<'r, 't, M: Module, S: Store> Cx<'r, 't, M, S> {
     }
 
     pub fn emit(&mut self, edge: Edge) {
+        if let Some(t) = &mut self.run.trace {
+            t.emit(&edge);
+        }
         self.run.edges.push(edge);
     }
 
