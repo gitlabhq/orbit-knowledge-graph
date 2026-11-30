@@ -2,12 +2,12 @@ mod queue;
 mod resources;
 mod store;
 
-use std::sync::Arc;
-use std::time::Duration;
-
 use async_nats::jetstream;
+use serde::Deserialize;
+use std::sync::Arc;
 
 use crate::clock::SystemClock;
+use crate::config::NonZeroDuration;
 use crate::lease::Lease;
 use crate::ports::Ports;
 use crate::task::TaskMessage;
@@ -15,12 +15,14 @@ use queue::NatsTaskQueue;
 use resources::{OpenResources, open_resources};
 use store::NatsVersionedStore;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NatsSettings {
     pub replicas: usize,
-    pub ack_wait: Duration,
-    pub idle_poll: Duration,
-    pub stream_check: Duration,
+    pub ack_wait: NonZeroDuration,
+    pub idle_poll: NonZeroDuration,
+    pub fetch_expires: NonZeroDuration,
+    pub stream_check: NonZeroDuration,
 }
 
 pub struct NatsTransport {
@@ -31,9 +33,10 @@ impl Default for NatsSettings {
     fn default() -> Self {
         Self {
             replicas: 1,
-            ack_wait: Duration::from_secs(60),
-            idle_poll: Duration::from_secs(1),
-            stream_check: Duration::from_secs(5),
+            ack_wait: NonZeroDuration::from_secs(60),
+            idle_poll: NonZeroDuration::from_secs(1),
+            fetch_expires: NonZeroDuration::from_secs(1),
+            stream_check: NonZeroDuration::from_secs(5),
         }
     }
 }

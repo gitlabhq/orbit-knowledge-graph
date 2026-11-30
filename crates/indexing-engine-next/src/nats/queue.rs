@@ -21,6 +21,7 @@ pub(super) struct NatsTaskQueue {
     opened: OpenedStreams,
     ack_wait: Duration,
     idle_poll: Duration,
+    fetch_expires: Duration,
     stream_check: Duration,
     consumers: Mutex<HashMap<LaneId, PullConsumer>>,
 }
@@ -40,9 +41,10 @@ impl NatsTaskQueue {
             jetstream,
             stream,
             opened,
-            ack_wait: settings.ack_wait,
-            idle_poll: settings.idle_poll,
-            stream_check: settings.stream_check,
+            ack_wait: settings.ack_wait.get(),
+            idle_poll: settings.idle_poll.get(),
+            fetch_expires: settings.fetch_expires.get(),
+            stream_check: settings.stream_check.get(),
             consumers: Mutex::new(HashMap::new()),
         }
     }
@@ -85,6 +87,7 @@ impl TaskQueue for NatsTaskQueue {
         let mut batch = consumer
             .fetch()
             .max_messages(max)
+            .expires(self.fetch_expires)
             .messages()
             .await
             .map_err(|error| anyhow!(error))?;

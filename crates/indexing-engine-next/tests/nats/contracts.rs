@@ -14,15 +14,16 @@ use indexing_engine_next::testkit::simulation::SimulatedNats;
 use indexing_engine_next::versioned::{
     DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome,
 };
-use indexing_engine_next::{Key, Tenant};
+use indexing_engine_next::{Key, NonZeroDuration, Tenant};
 use indexing_engine_next::{Lane, LaneId};
 
 const WORKER: &str = "contract.worker";
 const SETTINGS: NatsSettings = NatsSettings {
     replicas: 1,
-    ack_wait: Duration::from_secs(2),
-    idle_poll: Duration::from_millis(50),
-    stream_check: Duration::from_millis(200),
+    ack_wait: NonZeroDuration::from_secs(2),
+    idle_poll: NonZeroDuration::from_millis(50),
+    fetch_expires: NonZeroDuration::from_millis(200),
+    stream_check: NonZeroDuration::from_millis(200),
 };
 
 enum Harness {
@@ -59,7 +60,7 @@ impl Harness {
     fn ack_wait(&self) -> Duration {
         match self {
             Self::Simulated(world) => world.ack_wait(),
-            Self::Nats(_) => SETTINGS.ack_wait,
+            Self::Nats(_) => SETTINGS.ack_wait.get(),
         }
     }
 

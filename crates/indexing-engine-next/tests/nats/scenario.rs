@@ -13,7 +13,7 @@ use indexing_engine_next::lease::{HolderId, LeaseRules};
 use indexing_engine_next::nats::{NatsSettings, NatsTransport};
 use indexing_engine_next::{Engine, Outcome, TaskContext, TaskError, Worker};
 use indexing_engine_next::{EngineConfig, EngineEvent, LaneConfig, Observer, TaskStep};
-use indexing_engine_next::{Key, Tenant};
+use indexing_engine_next::{Key, NonZeroDuration, Tenant};
 use indexing_engine_next::{Lane, LaneId};
 
 const KEYS: u32 = 6;
@@ -24,9 +24,10 @@ const RULES: LeaseRules = LeaseRules {
 };
 const SETTINGS: NatsSettings = NatsSettings {
     replicas: 1,
-    ack_wait: Duration::from_millis(1500),
-    idle_poll: Duration::from_millis(50),
-    stream_check: Duration::from_millis(200),
+    ack_wait: NonZeroDuration::from_millis(1500),
+    idle_poll: NonZeroDuration::from_millis(50),
+    fetch_expires: NonZeroDuration::from_millis(200),
+    stream_check: NonZeroDuration::from_millis(200),
 };
 
 #[derive(Serialize, Deserialize)]
