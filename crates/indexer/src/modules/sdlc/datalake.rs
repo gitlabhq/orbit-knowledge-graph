@@ -87,6 +87,11 @@ pub(crate) trait DatalakeQuery: Send + Sync {
 
 const RETRY_PREFERRED_BLOCK_SIZE_BYTES: &str = "1000000";
 
+const LAZY_MATERIALIZATION_SETTINGS: [(&str, &str); 2] = [
+    ("query_plan_optimize_lazy_materialization", "1"),
+    ("query_plan_max_limit_for_lazy_materialization", "0"),
+];
+
 pub(crate) type DatalakeClient = Arc<ArrowClickHouseClient>;
 
 pub(crate) struct Datalake {
@@ -150,10 +155,10 @@ impl DatalakeQuery for Datalake {
         params: Value,
         max_block_size: Option<u64>,
     ) -> Result<FetchedPage, DatalakeError> {
-        let mut query = self.build_query(sql, params);
+        let mut query = self
+            .build_query(sql, params)
+            .with_settings(LAZY_MATERIALIZATION_SETTINGS);
         if max_block_size.is_some() {
-            // Retry after a datalake failure (the Arrow 2GB overflow): byte-cap
-            // blocks so the retry is safe regardless of row width.
             query = query.with_setting(
                 "preferred_block_size_bytes",
                 RETRY_PREFERRED_BLOCK_SIZE_BYTES,
