@@ -262,6 +262,13 @@ pub(in crate::modules::sdlc) struct Plan {
     pub sort_key: Vec<String>,
     pub batch_size: u64,
     pub transform: TransformSpec,
+    pub key_only_delete_lookup: Option<KeyOnlyDeleteLookup>,
+}
+
+#[derive(Debug, Clone)]
+pub(in crate::modules::sdlc) struct KeyOnlyDeleteLookup {
+    pub columns: Vec<String>,
+    pub sql: String,
 }
 
 #[derive(Clone)]
@@ -435,6 +442,7 @@ mod tests {
             sort_key,
             batch_size,
             transform: TransformSpec::DataFusion(vec![]),
+            key_only_delete_lookup: None,
         }
     }
 

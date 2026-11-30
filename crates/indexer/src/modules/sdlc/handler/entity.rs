@@ -535,6 +535,7 @@ mod tests {
         let datalake: Arc<dyn DatalakeQuery> = Arc::new(EmptyDatalake);
         let pipeline = Arc::new(Pipeline::new(
             Arc::clone(&datalake),
+            Arc::clone(&datalake),
             Arc::clone(&checkpoint_store),
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,

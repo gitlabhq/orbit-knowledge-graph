@@ -232,6 +232,7 @@ pipelines:
       tables: [siphon_p_ci_pipelines, siphon_ci_pipeline_metadata]
       order_by: [traversal_path, id, partition_id]
       query: pipeline.sql.j2
+      key_only_deletes: true
     transform:
       type: datafusion
       edges:

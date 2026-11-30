@@ -105,6 +105,7 @@ pipelines:
       tables: [siphon_p_ci_stages]
       order_by: [traversal_path, id, partition_id]
       query: generated
+      key_only_deletes: true
     transform:
       type: datafusion
       edges:

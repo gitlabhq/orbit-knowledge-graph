@@ -1834,6 +1834,7 @@ mod tests {
                     query: crate::etl::ExtractQuery::Generated { filter: None },
                     lookups: vec![],
                     partition_count: None,
+                    key_only_deletes: false,
                 }),
                 transform: Transform::Rust("system_notes".to_string()),
             }],
@@ -2027,6 +2028,7 @@ mod tests {
                 query: crate::etl::ExtractQuery::Generated { filter: None },
                 lookups: vec![],
                 partition_count: None,
+                key_only_deletes: false,
             }),
             transform: Transform::DataFusion { edges },
         }

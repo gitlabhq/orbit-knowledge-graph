@@ -35,6 +35,7 @@ pub struct ClickHouseExtract {
     pub query: ExtractQuery,
     pub lookups: Vec<ClickHouseExtractLookup>,
     pub partition_count: Option<u32>,
+    pub key_only_deletes: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

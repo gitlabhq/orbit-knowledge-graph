@@ -82,6 +82,8 @@ struct ExtractYaml {
     lookups: Vec<ExtractLookupYaml>,
     #[serde(default)]
     partition_count: Option<u32>,
+    #[serde(default)]
+    key_only_deletes: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -493,6 +495,7 @@ impl NodeYaml {
             }
         }
         validate_generated_node_transform_source_fields(&name, &fields, &pipelines)?;
+        validate_key_only_delete_pipelines(&name, &fields, &sort_key, &pipelines)?;
         let has_traversal_path = fields
             .iter()
             .any(|f| f.name == crate::constants::TRAVERSAL_PATH_COLUMN);
@@ -593,6 +596,54 @@ fn validate_generated_node_transform_source_fields(
     Ok(())
 }
 
+fn validate_key_only_delete_pipelines(
+    node_name: &str,
+    fields: &[Field],
+    sort_key: &[String],
+    pipelines: &[Pipeline],
+) -> Result<(), OntologyError> {
+    for pipeline in pipelines {
+        let Extract::ClickHouse(extract) = &pipeline.extract;
+        if !extract.key_only_deletes {
+            continue;
+        }
+        let reject = |reason: String| {
+            OntologyError::Validation(format!(
+                "node '{node_name}' pipeline '{}' sets extract.key_only_deletes, but {reason}",
+                pipeline.name
+            ))
+        };
+        if sort_key != [TRAVERSAL_PATH_COLUMN, DEFAULT_PRIMARY_KEY] {
+            return Err(reject(
+                "its sort key is not [traversal_path, id]".to_string(),
+            ));
+        }
+        for edge in pipeline.transform.edges() {
+            if edge.array_field.is_some() {
+                return Err(reject(format!("edge '{}' reads an array", edge.label)));
+            }
+            for endpoint in [&edge.source, &edge.target] {
+                if let NodeRefKind::Derived { .. } = endpoint.kind {
+                    return Err(reject(format!(
+                        "edge '{}' reads its node kind from a column",
+                        edge.label
+                    )));
+                }
+                if !fields
+                    .iter()
+                    .any(|field| field.column_name() == Some(endpoint.field.as_str()))
+                {
+                    return Err(reject(format!(
+                        "edge '{}' endpoint '{}' is not stored as a node property",
+                        edge.label, endpoint.field
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) struct PipelineOptions<'a> {
     pub yaml_path: &'a str,
     pub allow_rust_transform: bool,
@@ -616,6 +667,11 @@ impl PipelineYaml {
         if !extract.fields.is_empty() {
             return Err(OntologyError::Validation(format!(
                 "entity '{entity_name}' pipeline '{name}': extract.fields is only supported for edge pipelines"
+            )));
+        }
+        if extract.key_only_deletes && options.is_derived {
+            return Err(OntologyError::Validation(format!(
+                "entity '{entity_name}' pipeline '{name}': extract.key_only_deletes needs a node row to restore from, so derived entities cannot set it"
             )));
         }
         let transform = transform.into_transform()?;
@@ -649,6 +705,11 @@ impl PipelineYaml {
             extract,
             transform,
         } = self;
+        if extract.key_only_deletes {
+            return Err(OntologyError::Validation(format!(
+                "edge '{relationship_kind}' pipeline '{name}': extract.key_only_deletes needs a node row to restore from, so edge pipelines cannot set it"
+            )));
+        }
         let transform = transform.into_transform()?;
         let edge_count = match &transform {
             Transform::DataFusion { edges } => edges.len(),
@@ -762,6 +823,7 @@ fn build_pipeline<R: ReadOntologyFile>(b: BuildPipeline<'_, R>) -> Result<Pipeli
                 .map(ExtractLookupYaml::into_lookup)
                 .collect(),
             partition_count: b.extract.partition_count,
+            key_only_deletes: b.extract.key_only_deletes,
         }),
     };
     Ok(Pipeline {
@@ -1222,6 +1284,44 @@ mod tests {
             result.is_ok(),
             "should accept valid depends_on: {:?}",
             result.err()
+        );
+    }
+
+    #[test]
+    fn node_rejects_key_only_deletes_without_a_traversal_path_and_id_sort_key() {
+        let result = parse_test_node(
+            r#"
+            node_type: entity
+            domain: test
+            destination_table: gl_test
+            properties:
+              id:
+                type: int64
+                source: id
+              project_id:
+                type: int64
+                source: project_id
+            pipelines:
+              - name: TestNode
+                extract:
+                  type: clickhouse
+                  tables: [source_table]
+                  order_by: [id]
+                  query: generated
+                  key_only_deletes: true
+                transform:
+                  type: datafusion
+                  edges:
+                    - from: { field: id, kind: TestNode }
+                      to: { field: project_id, kind: Project }
+                      label: IN_PROJECT
+            "#,
+        );
+        let err = result.expect_err("key_only_deletes needs the [traversal_path, id] sort key");
+        assert!(
+            err.to_string()
+                .contains("its sort key is not [traversal_path, id]"),
+            "got: {err}"
         );
     }
 

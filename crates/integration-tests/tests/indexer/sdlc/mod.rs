@@ -1,4 +1,5 @@
 mod first_pass;
+mod key_only_deletes;
 mod keyset_paging;
 mod partitioning;
 
@@ -47,6 +48,15 @@ async fn keyset_paging() {
         keyset_paging::agent_sessions_resume_from_a_saved_cursor,
         keyset_paging::agent_sessions_restart_when_the_saved_cursor_has_the_old_sort_key_arity,
         keyset_paging::finding_pages_read_wide_columns_only_for_the_returned_rows,
+    );
+}
+
+#[tokio::test]
+async fn key_only_delete_indexing() {
+    let ctx = TestContext::new(&[SIPHON_SCHEMA_SQL, *GRAPH_SCHEMA_SQL]).await;
+    run_subtests!(
+        &ctx,
+        key_only_deletes::key_only_job_deletes_remove_the_edges_of_every_deleted_job,
     );
 }
 

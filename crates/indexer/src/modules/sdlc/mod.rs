@@ -1,6 +1,7 @@
 mod datalake;
 mod error;
 mod handler;
+mod key_only_deletes;
 mod metrics;
 pub(crate) mod observer;
 mod paging;
@@ -90,7 +91,7 @@ pub async fn register_handlers(
 
     let datalake: Arc<dyn DatalakeQuery> = Arc::new(Datalake::new(datalake_client));
     let checkpoint_store: Arc<dyn crate::checkpoint::CheckpointStore> =
-        Arc::new(ClickHouseCheckpointStore::new(graph_client));
+        Arc::new(ClickHouseCheckpointStore::new(Arc::clone(&graph_client)));
     let metrics = SdlcMetrics::new();
 
     let partition_strategies = partitioning::build_strategies(ontology, partition_min_rows);
@@ -113,8 +114,10 @@ pub async fn register_handlers(
     );
     let transform_registry = Arc::new(transform_registry);
 
+    let graph: Arc<dyn DatalakeQuery> = Arc::new(Datalake::new(Arc::clone(&graph_client)));
     let pipeline = Arc::new(Pipeline::new(
         Arc::clone(&datalake),
+        graph,
         Arc::clone(&checkpoint_store),
         metrics.clone(),
         config.engine.datalake_retry.clone(),

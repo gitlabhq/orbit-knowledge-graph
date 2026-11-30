@@ -1829,6 +1829,10 @@
           "type": "integer",
           "minimum": 2,
           "description": "Splits this pipeline's initial SDLC load into N parallel partitions. Omit for single-threaded load."
+        },
+        "key_only_deletes": {
+          "type": "boolean",
+          "description": "The source writes delete rows that hold only the sort key. Before the transform, the indexer copies the edge endpoint columns of each delete row from the newest live row of the same key in the page, or else from the node row in the graph."
         }
       },
       "required": [

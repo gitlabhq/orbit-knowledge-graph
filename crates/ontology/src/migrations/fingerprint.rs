@@ -198,6 +198,7 @@ fn remove_runtime_extract_fields(value: &mut serde_json::Value) {
             continue;
         };
         extract.remove("partition_count");
+        extract.remove("key_only_deletes");
     }
 }
 

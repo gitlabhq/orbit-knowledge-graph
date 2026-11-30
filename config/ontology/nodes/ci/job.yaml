@@ -305,6 +305,7 @@ pipelines:
       order_by: [traversal_path, id, partition_id]
       query: job.sql.j2
       partition_count: 5
+      key_only_deletes: true
     transform:
       type: datafusion
       edges:
