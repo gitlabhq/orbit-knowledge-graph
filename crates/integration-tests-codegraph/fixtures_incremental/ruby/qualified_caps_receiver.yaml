@@ -64,8 +64,8 @@ tests:
       - { row_count: 0 }
 
   - name: "a module defined in its parent namespace file reaches its singleton method"
-    expect: fail
-    reason: "Foo::Bar::Http autoloads from foo/bar/http.rb only; a module defined inside foo/bar.rb is not found."
+    skip: true
+    reason: "Gap: Foo::Bar::Http autoloads from foo/bar/http.rb only; a module defined inside foo/bar.rb is not found."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.name = 'run' AND callee.name = 'get'

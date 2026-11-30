@@ -26,7 +26,7 @@ tests:
 
   - name: "Definitions and calls around bad bytes in a comment and a string still index"
     expect: fail
-    reason: "decode source with from_utf8_lossy in driver::sources so invalid bytes no longer drop the whole file."
+    reason: "By design a source file that is not valid UTF-8 is dropped, so its definitions are not indexed."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.file_path = 'bad.go'

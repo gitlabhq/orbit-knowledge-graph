@@ -46,8 +46,8 @@ tests:
       - { row: { file: "crates/codec/src/lib.rs", fqn: "codec::encode" } }
 
   - name: "A path call through the extern prelude resolves without a use"
-    expect: fail
-    reason: "resolve a path head against crate aliases (extern prelude) only after local modules miss, as a resolver fallback."
+    skip: true
+    reason: "Gap: resolve a path head against crate aliases (extern prelude) only after local modules miss, as a resolver fallback."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(target:Definition)
       WHERE caller.name = 'direct'

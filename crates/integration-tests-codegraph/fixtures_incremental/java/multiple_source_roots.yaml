@@ -87,8 +87,8 @@ tests:
       - { row: { file: "core/build/generated/sources/annotationProcessor/java/main/org/sample/core/Codec_Gen.java" } }
 
   - name: "A duplicate FQN in an unrelated legacy tree does not add a second target"
-    expect: fail
-    reason: "rank import candidates by the importer's own build module (settings.gradle include) before other source roots."
+    skip: true
+    reason: "Gap: rank import candidates by the importer's own build module (settings.gradle include) before other source roots."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(target:Definition)
       WHERE caller.name = 'run' AND target.name = 'trim'

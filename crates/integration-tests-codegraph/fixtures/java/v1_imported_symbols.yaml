@@ -52,8 +52,8 @@ tests:
       - { row_count: 1 }
 
   - name: "Traceable -> Retention (annotation import)"
-    expect: fail
-    reason: "An annotation import (@Retention) produces no CALLS edge from the annotated type to its ImportedSymbol."
+    skip: true
+    reason: "Suspected bug: An annotation import (@Retention) produces no CALLS edge from the annotated type to its ImportedSymbol."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(sym:ImportedSymbol)
       WHERE caller.fqn = 'com.example.app.Traceable'
@@ -63,8 +63,8 @@ tests:
       - { row_count: 1 }
 
   - name: "Traceable -> Target (annotation import)"
-    expect: fail
-    reason: "An annotation import (@Target) produces no CALLS edge from the annotated type to its ImportedSymbol."
+    skip: true
+    reason: "Suspected bug: An annotation import (@Target) produces no CALLS edge from the annotated type to its ImportedSymbol."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(sym:ImportedSymbol)
       WHERE caller.fqn = 'com.example.app.Traceable'

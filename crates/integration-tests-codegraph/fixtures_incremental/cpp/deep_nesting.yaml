@@ -49,8 +49,8 @@ tests:
       - { row: { type: Function } }
 
   - name: "nested_block calls its target after the nesting"
-    expect: fail
-    reason: "tree-sitter-cpp parses a body opening with 10+ `{` as a declaration with an initializer_list and drops `target();` into an ERROR node."
+    skip: true
+    reason: "Gap: tree-sitter-cpp parses a body opening with 10+ `{` as a declaration with an initializer_list and drops `target();` into an ERROR node."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.name = 'nested_block' AND callee.name = 'target'

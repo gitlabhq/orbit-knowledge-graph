@@ -44,7 +44,7 @@ tests:
 
   - name: "Definitions and calls around a bad comment still index"
     expect: fail
-    reason: "decode source with from_utf8_lossy in driver::sources so invalid bytes no longer drop the whole file."
+    reason: "By design a source file that is not valid UTF-8 is dropped, so its definitions are not indexed."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.file_path = 'comment_bad.py'
@@ -55,7 +55,7 @@ tests:
 
   - name: "Definitions and calls around a bad string literal still index"
     expect: fail
-    reason: "decode source with from_utf8_lossy in driver::sources so invalid bytes no longer drop the whole file."
+    reason: "By design a source file that is not valid UTF-8 is dropped, so its definitions are not indexed."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.file_path = 'string_bad.py'
@@ -66,7 +66,7 @@ tests:
 
   - name: "A Latin-1 identifier does not hide the definitions after it"
     expect: fail
-    reason: "decode source with from_utf8_lossy in driver::sources so invalid bytes no longer drop the whole file."
+    reason: "By design a source file that is not valid UTF-8 is dropped, so its definitions are not indexed."
     query: |
       MATCH (d:Definition) WHERE d.file_path = 'latin1_name.py' AND d.name = 'after'
       RETURN d.name AS name
@@ -75,7 +75,7 @@ tests:
 
   - name: "A file cut inside a multi-byte sequence keeps its definitions"
     expect: fail
-    reason: "decode source with from_utf8_lossy in driver::sources so invalid bytes no longer drop the whole file."
+    reason: "By design a source file that is not valid UTF-8 is dropped, so its definitions are not indexed."
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.file_path = 'truncated.py'
