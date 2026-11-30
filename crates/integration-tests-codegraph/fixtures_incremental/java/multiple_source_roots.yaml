@@ -87,7 +87,7 @@ tests:
       - { row: { file: "core/build/generated/sources/annotationProcessor/java/main/org/sample/core/Codec_Gen.java" } }
 
   - name: "A duplicate FQN in an unrelated legacy tree does not add a second target"
-    # Unsupported: a class FQN declared under two source roots links to both; no rule ranks the importer's own Gradle module first.
+    # Needs engine change: rank import candidates by the importer's own build module (settings.gradle include) before other source roots.
     skip: true
     query: |
       MATCH (caller:Definition)-[:CALLS]->(target:Definition)

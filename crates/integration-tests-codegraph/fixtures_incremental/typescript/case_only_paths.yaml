@@ -19,7 +19,7 @@ fixtures:
 
 tests:
   - name: "Case-only siblings stay distinct files"
-    # Harness gap: fixtures are written to the host filesystem, and on case-insensitive macOS the second file overwrites the first.
+    # Needs harness change: fixtures are written to the case-insensitive macOS filesystem, so the second file overwrites the first.
     skip: true
     query: |
       MATCH (caller:Definition)-[:CALLS]->(target:Definition)

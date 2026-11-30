@@ -46,7 +46,7 @@ tests:
       - { row: { file: "crates/codec/src/lib.rs", fqn: "codec::encode" } }
 
   - name: "A path call through the extern prelude resolves without a use"
-    # Unsupported: `dep::f()` with no `use` lowers to a member call on an unknown object; only crate/super/std paths become imports.
+    # Needs engine change: resolve a path head against crate aliases (extern prelude) only after local modules miss, as a resolver fallback.
     skip: true
     query: |
       MATCH (caller:Definition)-[:CALLS]->(target:Definition)
