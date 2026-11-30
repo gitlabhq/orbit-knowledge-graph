@@ -235,12 +235,11 @@ tests:
 
   # ── global: no duplicate edges anywhere in the file ────────
   - name: "no duplicate edges in entire file"
-    known_gap: "reason not recorded"
     queries:
       - query: |
           MATCH (src:Definition)-[e:CALLS|DEFINES|EXTENDS]->(tgt:Definition)
-          WITH src.name AS caller, tgt.name AS callee, count(src) AS cnt
-          WHERE cnt > 1
-          RETURN caller, callee, cnt
+          RETURN src.name AS caller, tgt.name AS callee, count(src) AS cnt
+          ORDER BY cnt DESC
+          LIMIT 1
         assert:
-          - { empty: true }
+          - { not: true, count_gte: { field: cnt, value: 2 } }
