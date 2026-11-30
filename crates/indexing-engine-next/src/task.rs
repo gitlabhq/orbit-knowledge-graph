@@ -77,8 +77,8 @@ impl TaskMessage {
         }
     }
 
-    pub(crate) fn waited_until(&self, delivered_at: SystemTime) -> Duration {
-        delivered_at
+    pub(crate) fn waited_until(&self, started_at: SystemTime) -> Duration {
+        started_at
             .duration_since(self.submitted_at)
             .unwrap_or_default()
     }

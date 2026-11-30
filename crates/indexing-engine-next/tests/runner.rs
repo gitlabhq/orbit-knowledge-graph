@@ -201,7 +201,7 @@ async fn a_started_task_reports_how_long_it_waited_since_its_submit() {
     cluster.wait_for_runs(2).await;
 
     let waits = cluster.waits.waits.lock().clone();
-    assert_eq!(waits.len(), 2, "each run is delivered once: {waits:?}");
+    assert_eq!(waits.len(), 2, "each run reports one wait: {waits:?}");
     assert!(waits[0] < TICK, "the first run starts at once: {waits:?}");
     assert!(
         waits[1] >= 2 * TICK,
