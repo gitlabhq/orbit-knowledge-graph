@@ -116,6 +116,7 @@ async fn check_every_contract(mut harness: Harness) {
     )
     .await;
     a_task_with_a_live_copy_is_published_once(&ports).await;
+    a_lane_delivers_only_its_own_tasks(&ports).await;
     a_delivered_task_waits_for_its_ack_and_stays_gone_after_the_ack_wait(&harness).await;
     an_unacked_task_comes_back_after_the_ack_wait(&harness).await;
     a_negative_ack_brings_the_task_back_after_its_delay(&harness).await;
@@ -187,6 +188,34 @@ async fn a_task_with_a_live_copy_is_published_once(ports: &Ports) {
         .ack()
         .await
         .expect("the queue takes the ack");
+}
+
+async fn a_lane_delivers_only_its_own_tasks(ports: &Ports) {
+    let live = task_message(30);
+    let backfill = TaskMessage {
+        lane: Lane::BACKFILL,
+        ..task_message(31)
+    };
+    for message in [&live, &backfill] {
+        ports
+            .queue
+            .publish(message.clone())
+            .await
+            .expect("the queue takes the task");
+    }
+
+    let on_live = pull_within(ports, &lane_of(&live), Duration::from_secs(1)).await;
+    let on_backfill = pull_within(ports, &lane_of(&backfill), Duration::from_secs(1)).await;
+
+    assert_eq!(task_ids(&on_live), [live.task]);
+    assert_eq!(task_ids(&on_backfill), [backfill.task]);
+    for delivery in on_live.iter().chain(&on_backfill) {
+        delivery
+            .in_flight
+            .ack()
+            .await
+            .expect("the queue takes the ack");
+    }
 }
 
 async fn a_delivered_task_waits_for_its_ack_and_stays_gone_after_the_ack_wait(harness: &Harness) {

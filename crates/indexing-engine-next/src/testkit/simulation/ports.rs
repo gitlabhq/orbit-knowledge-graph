@@ -76,7 +76,7 @@ impl TaskQueue for SimulatedPorts {
         Ok(())
     }
 
-    async fn pull(&self, _lane: &LaneId, max: usize) -> anyhow::Result<Vec<Delivery>> {
+    async fn pull(&self, lane: &LaneId, max: usize) -> anyhow::Result<Vec<Delivery>> {
         self.world.stop_unless_allowed(self.actor).await;
         let Actor::Process {
             index: consumer, ..
@@ -85,7 +85,7 @@ impl TaskQueue for SimulatedPorts {
             return Ok(Vec::new());
         };
         let mut world = self.world.lock();
-        let mut ready: Vec<usize> = world.broker.ready_messages().collect();
+        let mut ready = world.find_ready_messages_on(lane);
         let mut deliveries = Vec::new();
         while deliveries.len() < max && !ready.is_empty() {
             let pick = world.rng.random_range(0..ready.len());
