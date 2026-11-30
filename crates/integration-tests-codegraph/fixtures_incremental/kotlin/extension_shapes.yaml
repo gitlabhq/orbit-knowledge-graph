@@ -1,0 +1,66 @@
+name: "Kotlin: extension functions on generic, nullable and imported receivers"
+
+fixtures:
+  - path: src/main/kotlin/ext/Strings.kt
+    content: |
+      package ext
+
+      class Box(val label: String) {
+          fun open(): String = label
+      }
+
+      fun String?.orBlank(): String = this ?: ""
+
+      fun <T> List<T>.second(): T = this[1]
+
+      fun Box.open(): String = "extension"
+
+      fun Box.peek(): String = label
+
+      val Box.size: Int
+          get() = label.length
+
+  - path: src/main/kotlin/app/Main.kt
+    content: |
+      package app
+
+      import ext.Box
+      import ext.orBlank
+      import ext.second
+      import ext.peek
+
+      fun run(name: String?, items: List<Int>) {
+          name.orBlank()
+          items.second()
+          val box = Box("b")
+          box.open()
+          box.peek()
+      }
+
+tests:
+  - name: "extensions on nullable, generic and class receivers link from call sites"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'run'
+      RETURN callee.name AS callee, callee.definition_type AS type
+    assert:
+      - { row: { callee: orBlank } }
+      - { row: { callee: second } }
+      - { row: { callee: peek } }
+
+  - name: "a member wins over an extension with the same name"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'run' AND callee.name = 'open'
+      RETURN callee.fqn AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { callee: ext.Box.open } }
+
+  - name: "an extension property is a definition"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.name = 'size' AND d.file_path = 'src/main/kotlin/ext/Strings.kt'
+      RETURN d.name AS name
+    assert:
+      - { row_count: 1 }

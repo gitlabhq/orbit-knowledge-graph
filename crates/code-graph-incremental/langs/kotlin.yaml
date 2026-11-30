@@ -26,9 +26,26 @@ data:
   impl_calls: ['true']
 
 define:
+  file_at(path): >-
+    super(path)
+    or file(select(files, '(__source_file $P:__package (__def (__impl) (__def $ROOT:__defname)))' by package_path($P) | concat("/", $ROOT), path))
+  exported(module, name): 'not_extension_owner(super(module, name)) or super(module, name)'
+  not_extension_owner(ROOT):
+    '(__def (__impl) !(__class))': none
+    '_': '$ROOT'
+  imported_extension(ROOT, M, O):
+    '_ when $O | type | member($M)': none
+    '_': "select(under(file($ROOT)), '(__import $ROOT:__name)' by local_name($ROOT), @$M) | follow(imports, from) | extension_function"
+  extension_function(ROOT):
+    '$P:(__def (__impl) !(__class) $ROOT)': '$ROOT'
   callable(ROOT):
     '(__def (__property))': 'plain($ROOT)'
     '_': 'super($ROOT)'
+
+resolve:
+  imported_extension:
+    - '(__call (__callee $M:(__member $O:__object)))':
+        calls: { to: '$ROOT | imported_extension($M, $O) | elsewhere(file($ROOT))', site: $ROOT }
 
 canonicalize:
   - stage: imports
@@ -52,6 +69,8 @@ canonicalize:
       - '(user_type $O:type_identifier $I:type_identifier $T:type_identifier)': '(__member @$T (__object %member_text($I, $O)))'
       - '(user_type $O:type_identifier $T:type_identifier)': '%member_text($T, $O)'
       - '(user_type $T:type_identifier)': '(type_identifier @$T)'
+      - '(user_type $T:type_identifier (type_arguments))': '(type_identifier @$T)'
+      - '(nullable_type $T:type_identifier)': '(type_identifier @$T)'
       - '(annotation (constructor_invocation $T:__member $A:value_arguments))': '(__decorator $T $A)'
       - '(annotation $T:__member)': '(__decorator $T)'
       - '(annotation (constructor_invocation $T:type_identifier $A:value_arguments))': '(__decorator @$T $A)'
