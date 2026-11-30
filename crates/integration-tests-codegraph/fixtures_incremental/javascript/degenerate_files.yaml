@@ -1,0 +1,100 @@
+name: "JavaScript: minified, generated, empty, BOM, binary and literal-heavy files"
+
+fixtures:
+  - path: vendor/bundle.js
+    content:
+      - "function main(x){return f0(x)}"
+      - { repeat: 4000, text: "function f{i}(a){return g{i}(a)}function g{i}(b){return b+{i}}" }
+
+  - path: src/app.js
+    content: |
+      import { helper } from "./util.js";
+
+      export function start() {
+        return helper(1);
+      }
+
+  - path: src/util.js
+    content: |
+      export function helper(x) {
+        return x;
+      }
+
+  - path: src/empty.js
+    content: ""
+
+  - path: src/bom.js
+    content: "\uFEFFexport function marked() {\n  return 1;\n}\nexport function caller() {\n  return marked();\n}\n"
+
+  - path: src/blob.js
+    content: "function hidden(){}\u0000\u0001\u0002"
+
+  - path: src/table.js
+    content:
+      - "export const TABLE = ["
+      - { repeat: 50000, text: "{i}, " }
+      - "];\nexport function lookup(i) { return TABLE[i]; }\nexport function use() { return lookup(2); }\n"
+
+  - path: src/nested.js
+    content:
+      - "export const deep = "
+      - { repeat: 3000, text: "[" }
+      - { repeat: 3000, text: "]" }
+      - ";\nexport function after() { return 1; }\nexport function calls_after() { return after(); }\n"
+
+tests:
+  - name: "every file has a row; only the binary file is skipped"
+    query: |
+      MATCH (f:File) RETURN f.path AS path, f.reason AS reason
+    assert:
+      - { row_count: 8 }
+      - { row: { path: src/blob.js, reason: skip_binary } }
+      - { row: { path: vendor/bundle.js, reason: "" } }
+      - { row: { path: src/empty.js, reason: "" } }
+
+  - name: "the ordinary files link next to the degenerate ones"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path <> 'vendor/bundle.js'
+      RETURN caller.name AS caller, callee.name AS callee, callee.file_path AS file
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: start, callee: helper, file: src/util.js } }
+      - { row: { caller: caller, callee: marked, file: src/bom.js } }
+      - { row: { caller: use, callee: lookup, file: src/table.js } }
+      - { row: { caller: calls_after, callee: after, file: src/nested.js } }
+
+  - name: "a byte order mark is not part of the first definition"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.file_path = 'src/bom.js'
+      RETURN d.name AS name, d.start_line AS line
+    assert:
+      - { row_count: 2 }
+      - { row: { name: marked, line: 1 } }
+
+  - name: "the empty and binary files define nothing"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.file_path IN ['src/empty.js', 'src/blob.js']
+      RETURN d.name AS name
+    assert:
+      - { row_count: 0 }
+
+  - name: "each call on the 248 KB line links to its own target"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'vendor/bundle.js'
+      RETURN count(caller) AS n
+    assert:
+      - { row_count: 1 }
+      - { row: { n: 4001 } }
+
+  - name: "the last function on the line links to its pair only"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'f3999'
+      RETURN callee.name AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { callee: g3999 } }

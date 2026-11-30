@@ -1,0 +1,95 @@
+name: "Python: generated tables, long lines, BOM, CRLF and empty files"
+
+fixtures:
+  - path: pkg/__init__.py
+    content: ""
+
+  - path: pkg/table.py
+    content:
+      - "TABLE = {\n"
+      - { repeat: 20000, text: "    'k{i}': {i},\n" }
+      - "}\n\ndef lookup(key):\n    return TABLE[key]\n"
+
+  - path: pkg/long_line.py
+    content:
+      - "def total():\n    return 0"
+      - { repeat: 20000, text: " + lookup('k{i}')" }
+      - "\n\nfrom pkg.table import lookup\n"
+
+  - path: pkg/bom.py
+    content: "\uFEFFdef marked():\n    return 1\n\ndef caller():\n    return marked()\n"
+
+  - path: pkg/crlf.py
+    content: "def first():\r\n    return 1\r\n\r\ndef second():\r\n    return first()\r\n"
+
+  - path: pkg/dispatch.py
+    content:
+      - "from pkg.table import lookup\n\n"
+      - { repeat: 2000, text: "def handler_{i}():\n    return lookup('k{i}')\n\n" }
+      - "def dispatch(n):\n"
+      - { repeat: 2000, text: "    if n == {i}:\n        return handler_{i}()\n" }
+      - "    return None\n"
+
+tests:
+  - name: "every file is indexed"
+    query: |
+      MATCH (f:File) RETURN f.path AS path, f.reason AS reason
+    assert:
+      - { row_count: 6 }
+      - { row: { path: pkg/table.py, reason: "" } }
+      - { row: { path: pkg/long_line.py, reason: "" } }
+
+  - name: "the generated table makes no definitions of its own"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.file_path = 'pkg/table.py'
+      RETURN d.name AS name
+    assert:
+      - { row_count: 1 }
+      - { row: { name: lookup } }
+
+  - name: "every call in a 340 KB expression links to the imported function"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'total' AND callee.fqn = 'pkg.table.lookup'
+      RETURN count(callee) AS n
+    assert:
+      - { row: { n: 20000 } }
+
+  - name: "a byte order mark and CRLF line ends keep names and lines"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.file_path IN ['pkg/bom.py', 'pkg/crlf.py']
+      RETURN d.name AS name, d.start_line AS line
+    assert:
+      - { row_count: 4 }
+      - { row: { name: marked, line: 1 } }
+      - { row: { name: caller, line: 4 } }
+      - { row: { name: first, line: 1 } }
+      - { row: { name: second, line: 4 } }
+
+  - name: "BOM and CRLF files link their calls"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ['caller', 'second']
+      RETURN caller.name AS caller, callee.name AS callee
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: caller, callee: marked } }
+      - { row: { caller: second, callee: first } }
+
+  - name: "a generated 2,000-arm dispatcher links each arm to its own handler"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'dispatch'
+      RETURN count(callee) AS n
+    assert:
+      - { row: { n: 2000 } }
+
+  - name: "each generated handler links to the table lookup"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.name = 'lookup' AND caller.file_path = 'pkg/dispatch.py'
+      RETURN count(caller) AS n
+    assert:
+      - { row: { n: 2000 } }
