@@ -167,19 +167,22 @@ fn walk_shared(
                 &mut tree,
                 |t| t,
                 |_, walk| {
-                    let input = Input {
-                        trees,
-                        fi,
-                        rules: walk.rules,
-                        graph: Some(graph),
-                        indexed: Some(&indexed),
-                        budget: scope,
-                        file: &file,
-                    };
-                    let mut run = Run::new(input, phase, engine);
-                    run.start_modules();
-                    segment(&mut run, walk, engine);
-                    done.add(&mut run)
+                    while !walk.ended() {
+                        let input = Input {
+                            trees,
+                            fi,
+                            rules: walk.rules,
+                            graph: Some(graph),
+                            indexed: Some(&indexed),
+                            budget: scope,
+                            file: &file,
+                        };
+                        let mut run = Run::new(input, phase, engine);
+                        run.start_modules();
+                        segment(&mut run, walk, engine);
+                        done.add(&mut run)?;
+                    }
+                    Ok(())
                 },
             )?;
             Ok(done)
@@ -397,9 +400,9 @@ impl<'p> Walk<'p> {
     }
 }
 
-/// Fires the walk's passes from where it is until a node writes the tree or
-/// the walk ends; the writes. A repeating pass walks again while it replaces
-/// nodes.
+/// Fires the walk from where it is until a node writes the tree, the pass
+/// ends or the walk ends; the writes. A repeating pass walks again while it
+/// replaces nodes.
 fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>, engine: &Engine) -> Vec<Write> {
     loop {
         if walk.ended() {
@@ -415,12 +418,15 @@ fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>, engine: &Engine) 
         if walk.at == walk.nodes.len() {
             let again =
                 walk.replaced && walk.pass().repeat && walk.rounds + 1 < super::MAX_FIXPOINT_ROUNDS;
+            (walk.replaced, walk.loaded) = (false, false);
             match again {
                 true if !run.step() => walk.end(),
                 true => walk.rounds += 1,
-                false => (walk.pass, walk.rounds) = (walk.pass + 1, 0),
+                false => {
+                    (walk.pass, walk.rounds) = (walk.pass + 1, 0);
+                    return Vec::new();
+                }
             }
-            (walk.replaced, walk.loaded) = (false, false);
             continue;
         }
         let node = walk.nodes[walk.at];
