@@ -106,6 +106,22 @@ pub(crate) enum Memo {
     },
 }
 
+impl Memo {
+    /// Whether a lookup may serve the entry and a sweep keeps it: no state it
+    /// read was written since, and a provisional result is of the current round.
+    pub(super) fn fresh(&self, epochs: &[u64], round: u64) -> bool {
+        match self {
+            Memo::Busy(_) => true,
+            Memo::Done {
+                deps,
+                stamp: at,
+                within,
+                ..
+            } => stamp(epochs, *deps) == *at && within.as_ref().is_none_or(|(r, _)| *r == round),
+        }
+    }
+}
+
 /// Results by call. An entry that read state stays until a sweep finds that
 /// state written; sweeps run when the table doubles, so stale entries cost
 /// amortized constant time.
@@ -113,6 +129,13 @@ pub(crate) enum Memo {
 pub(crate) struct Table {
     pub(super) entries: FxHashMap<Key, Memo>,
     pub(super) swept: usize,
+}
+
+impl Table {
+    pub(super) fn remove(&mut self, key: &Key) {
+        self.entries.remove(key);
+        self.swept = self.swept.min(self.entries.len());
+    }
 }
 
 /// What a run reads besides its phase and engine.
@@ -269,17 +292,9 @@ impl<'t> Run<'t> {
         if table.entries.len() < 1024 || table.entries.len() < 2 * table.swept {
             return;
         }
-        let (epochs, obs) = (&self.epochs, &mut self.obs);
+        let (epochs, round, obs) = (&self.epochs, self.round, &mut self.obs);
         table.entries.retain(|key, memo| {
-            let keep = match memo {
-                Memo::Busy(_) => true,
-                Memo::Done {
-                    deps,
-                    stamp: at,
-                    within,
-                    ..
-                } => within.is_none() && stamp(epochs, *deps) == *at,
-            };
+            let keep = memo.fresh(epochs, round);
             if !keep {
                 observe!(*obs, swept(key.0));
             }

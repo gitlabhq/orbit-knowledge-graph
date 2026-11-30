@@ -185,14 +185,14 @@ fn cached(run: &mut Run<'_>, callee: FnId, args: Args) -> Vals {
             run.used |= deps;
             return partial;
         }
-        Some(Memo::Done {
-            vals,
-            deps,
-            stamp,
-            within,
-        }) if run.stamp(*deps) == *stamp
-            && within.as_ref().is_none_or(|(round, _)| *round == run.round) =>
-        {
+        Some(
+            memo @ Memo::Done {
+                vals,
+                deps,
+                stamp,
+                within,
+            },
+        ) if memo.fresh(&run.epochs, run.round) => {
             let vals = vals.clone();
             observe!(run.obs, hit(&key, &vals, *deps, *stamp));
             run.used |= *deps;
@@ -240,7 +240,7 @@ fn cached(run: &mut Run<'_>, callee: FnId, args: Args) -> Vals {
     run.cycle_reads.extend(outer);
     if written != run.written {
         observe!(run.obs, discarded(&key, &found));
-        run.memo.entries.remove(&key);
+        run.memo.remove(&key);
     } else {
         let stamp = run.stamp(run.used);
         let within = (!read.is_empty()).then_some((run.round, read));

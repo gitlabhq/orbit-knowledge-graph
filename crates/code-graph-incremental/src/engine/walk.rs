@@ -240,7 +240,7 @@ fn walk_own(
                             writes
                         };
                         if !writes.is_empty() {
-                            walk.replaced |= commit(tree, walk.pass(), engine, &file, writes);
+                            walk.commit(|pass| commit(tree, pass, engine, &file, writes));
                         }
                     }
                     tree.recycle();
@@ -281,16 +281,11 @@ fn walk_tree<'p, T>(
 ) -> Result<(), Killed> {
     let mut obs = observe::open(engine, None);
     observe!(obs, file_start());
-    let (mut done, mut host) = (FxHashSet::default(), true);
+    let mut done = FxHashSet::default();
     loop {
         let pending: Vec<_> = regions(get(tree).root().metered(meter), engine, own)
             .into_iter()
-            .enumerate()
-            .filter(|(at, (root, _))| match at {
-                0 => std::mem::take(&mut host),
-                _ => done.insert(*root),
-            })
-            .map(|(_, region)| region)
+            .filter(|(root, _)| done.insert(*root))
             .collect();
         if pending.is_empty() {
             break;
@@ -366,18 +361,28 @@ fn region_nodes(root: Cursor<'_>, regions: &[(u32, usize)], region: u32, post: b
         .collect()
 }
 
-/// Where a walk of passes over one region is: the pass, its nodes, the next
-/// one, and whether this walk of the pass replaced a node.
+/// A walk of passes over one region.
 struct Walk<'p> {
     region: u32,
     rules: usize,
     passes: Vec<&'p Pass>,
-    pass: usize,
-    nodes: Vec<u32>,
-    loaded: bool,
-    at: usize,
-    rounds: u32,
-    replaced: bool,
+    at: At,
+}
+
+/// Where a walk is: about to list a pass's nodes, firing them, or done.
+enum At {
+    Load {
+        pass: usize,
+        rounds: u32,
+    },
+    Firing {
+        pass: usize,
+        rounds: u32,
+        nodes: Vec<u32>,
+        at: usize,
+        replaced: bool,
+    },
+    Ended,
 }
 
 impl<'p> Walk<'p> {
@@ -386,25 +391,20 @@ impl<'p> Walk<'p> {
             region,
             rules,
             passes,
-            pass: 0,
-            nodes: Vec::new(),
-            loaded: false,
-            at: 0,
-            rounds: 0,
-            replaced: false,
+            at: At::Load { pass: 0, rounds: 0 },
         }
     }
 
-    fn pass(&self) -> &'p Pass {
-        self.passes[self.pass]
-    }
-
     fn ended(&self) -> bool {
-        self.pass == self.passes.len()
+        matches!(self.at, At::Ended)
     }
 
-    fn end(&mut self) {
-        self.pass = self.passes.len();
+    /// Applies the last segment's writes with the pass that made them;
+    /// `apply` says whether they replaced a node.
+    fn commit(&mut self, apply: impl FnOnce(&'p Pass) -> bool) {
+        if let At::Firing { pass, replaced, .. } = &mut self.at {
+            *replaced |= apply(self.passes[*pass]);
+        }
     }
 }
 
@@ -412,43 +412,72 @@ impl<'p> Walk<'p> {
 /// ends or the walk ends; the writes. A repeating pass walks again while it
 /// replaces nodes.
 fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>, engine: &Engine) -> Vec<Write> {
+    let Walk {
+        region,
+        rules,
+        passes,
+        at: state,
+    } = walk;
     loop {
-        if walk.ended() {
-            return Vec::new();
-        }
-        if !walk.loaded {
-            let root = run
-                .input
-                .trees
-                .get(run.input.fi)
-                .root()
-                .metered(run.input.meter);
-            let regions = regions(root, engine, walk.rules);
-            walk.nodes = region_nodes(root, &regions, walk.region, walk.pass().post);
-            (walk.at, walk.loaded) = (0, true);
-            continue;
-        }
-        if walk.at == walk.nodes.len() {
-            let again =
-                walk.replaced && walk.pass().repeat && walk.rounds + 1 < super::MAX_FIXPOINT_ROUNDS;
-            (walk.replaced, walk.loaded) = (false, false);
-            match again {
-                true if !run.step() => walk.end(),
-                true => walk.rounds += 1,
-                false => {
-                    (walk.pass, walk.rounds) = (walk.pass + 1, 0);
+        let (pass, node) = match state {
+            At::Ended => return Vec::new(),
+            At::Load { pass, rounds } => {
+                let (pass, rounds) = (*pass, *rounds);
+                let root = run
+                    .input
+                    .trees
+                    .get(run.input.fi)
+                    .root()
+                    .metered(run.input.meter);
+                let regions = regions(root, engine, *rules);
+                let nodes = region_nodes(root, &regions, *region, passes[pass].post);
+                *state = At::Firing {
+                    pass,
+                    rounds,
+                    nodes,
+                    at: 0,
+                    replaced: false,
+                };
+                continue;
+            }
+            At::Firing {
+                pass,
+                rounds,
+                nodes,
+                at,
+                replaced,
+            } if *at == nodes.len() => {
+                let (pass, rounds) = (*pass, *rounds);
+                let again =
+                    *replaced && passes[pass].repeat && rounds + 1 < super::MAX_FIXPOINT_ROUNDS;
+                *state = match again {
+                    true if !run.step() => At::Ended,
+                    true => At::Load {
+                        pass,
+                        rounds: rounds + 1,
+                    },
+                    false if pass + 1 == passes.len() => At::Ended,
+                    false => At::Load {
+                        pass: pass + 1,
+                        rounds: 0,
+                    },
+                };
+                if !again {
                     return Vec::new();
                 }
+                continue;
             }
-            continue;
-        }
-        let node = walk.nodes[walk.at];
-        walk.at += 1;
+            At::Firing {
+                pass, nodes, at, ..
+            } => {
+                *at += 1;
+                (passes[*pass], nodes[*at - 1])
+            }
+        };
         if !run.step() {
-            walk.end();
+            *state = At::Ended;
             return Vec::new();
         }
-        let pass = walk.pass();
         let tree = run.input.trees.get(run.input.fi);
         if tree.is_removed(node) || !pass.cases.tries(tree.node(node).kind) {
             continue;
