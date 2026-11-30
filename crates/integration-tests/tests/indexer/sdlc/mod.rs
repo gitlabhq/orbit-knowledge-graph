@@ -46,6 +46,7 @@ async fn keyset_paging() {
         keyset_paging::agent_sessions_page_by_sort_key_without_skips_or_duplicates,
         keyset_paging::agent_sessions_resume_from_a_saved_cursor,
         keyset_paging::agent_sessions_restart_when_the_saved_cursor_has_the_old_sort_key_arity,
+        keyset_paging::finding_pages_read_wide_columns_only_for_the_returned_rows,
     );
 }
 
