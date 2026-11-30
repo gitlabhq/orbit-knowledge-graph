@@ -24,12 +24,12 @@ fn log_task_event(event: &TaskEvent) {
             expanded(ERROR_MESSAGE) = failure.message.as_str(),
             "a task step of the engine failed"
         ),
-        (TaskStep::Delivered { waited }, None) => orbit_log_fields::debug!(
+        (TaskStep::Started { waited, .. }, None) => orbit_log_fields::debug!(
             safe(TASK_ID) = task_id.as_str(),
             safe(TASK) = worker,
             safe(PHASE) = step,
-            safe(DURATION_S) = waited.as_secs_f64(),
-            "a lane delivered a task after it waited since its submit"
+            safe(WAIT_DURATION_S) = waited.as_secs_f64(),
+            "a task started after it waited since its submit"
         ),
         (_, None) => orbit_log_fields::debug!(
             safe(TASK_ID) = task_id.as_str(),

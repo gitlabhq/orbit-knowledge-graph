@@ -72,7 +72,11 @@ impl Runner {
     async fn start_task(&self, message: &TaskMessage) -> anyhow::Result<SystemTime> {
         let now = self.ports.clock.now().await;
         let cleared_pending = self.ports.pending.clear_if_still_pending(message).await?;
-        let started = TaskStep::Started { cleared_pending };
+        let waited = message.waited_until(now);
+        let started = TaskStep::Started {
+            cleared_pending,
+            waited,
+        };
         self.observer.observe(&message.build_event(now, started));
         Ok(now)
     }

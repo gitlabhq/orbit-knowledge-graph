@@ -171,6 +171,7 @@ pub mod safe {
         EXTRACT_DURATION_S = "extract_duration_s";
         TRANSFORM_DURATION_S = "transform_duration_s";
         WRITE_DURATION_S = "write_duration_s";
+        WAIT_DURATION_S = "wait_duration_s";
         TIMEOUT_S = "timeout_s";
         RETRY_DELAY_S = "retry_delay_s";
         EXPIRES_AT = "expires_at";

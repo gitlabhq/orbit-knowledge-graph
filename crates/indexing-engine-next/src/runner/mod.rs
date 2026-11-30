@@ -98,10 +98,7 @@ async fn serve_lane(runner: Arc<Runner>, lane: LaneId, slots: NonZeroU32) {
         }
 
         for delivery in deliveries {
-            let waited = delivery.message.waited_until(now);
-            let delivered = delivery
-                .message
-                .build_event(now, TaskStep::Delivered { waited });
+            let delivered = delivery.message.build_event(now, TaskStep::Delivered);
             runner.observer.observe(&delivered);
             runs.spawn(Arc::clone(&runner).run_delivered_task(delivery));
         }
