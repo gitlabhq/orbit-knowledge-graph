@@ -437,8 +437,6 @@ module leaseDedupeProtocol {
     lease.fence >= 0 and storedFence >= 0,
   }
 
-  val NoOverlap = Pods.filter(p => RunPhases.contains(pc.get(p))).size() <= 1
-
   // why: after a wipe, the recovery campaign of ADR 023 owns every task from before the wipe. A
   // submit in flight during the wipe can leave one extra pending task, and the key runs once more.
   val PendingIds =
