@@ -15,7 +15,7 @@ use super::expr::Expr;
 use super::observe::Observer;
 use super::program::Cases;
 use super::run::fn_name;
-use super::vm::{Callee, Stacks, Step, Task, Top};
+use super::vm::{Stacks, Step, Task, Top};
 use super::{Engine, FnId, Key, Kind, Memo, Phase, Val, Vals};
 use crate::tree::Edge;
 
@@ -100,17 +100,6 @@ impl<'t> Trace<'t> {
         fn_name(self.engine, self.phase, id)
     }
 
-    fn def(&self, def: u16) -> String {
-        self.name(FnId(u16::MAX - def))
-    }
-
-    fn callee(&self, callee: Callee) -> String {
-        match callee {
-            Callee::Def(d) => format!("def {}", self.def(d)),
-            Callee::Native(id) => self.name(id),
-        }
-    }
-
     fn key(&self, key: &Key) -> String {
         format!("({} #{}, {})", self.name(key.0), key.0.0, Shown(&key.1))
     }
@@ -122,8 +111,7 @@ impl<'t> Trace<'t> {
             Expr::Empty => "Empty".into(),
             Expr::Data(d) => format!("Data({d})"),
             Expr::Union(p) => format!("Union/{}", p.len()),
-            Expr::Def(d, p) | Expr::Super(d, p) => format!("Def {}/{}", self.def(*d), p.len()),
-            Expr::Call(id, p) => format!("Call {}/{}", self.name(*id), p.len()),
+            Expr::Call { f, args, .. } => format!("Call {}/{}", self.name(*f), args.len()),
             Expr::Or(..) => "Or".into(),
             Expr::First(..) => "First".into(),
             Expr::Every(..) => "Every".into(),
@@ -176,7 +164,7 @@ impl Observer for Trace<'_> {
         let popped = match task {
             Task::Eval(e, env) => format!("Eval({}, E{env})", self.expr(e)),
             Task::Union(n) => format!("Union({n})"),
-            Task::Call(c, n) => format!("Call({}, {n})", self.callee(*c)),
+            Task::Call(c, n) => format!("Call({}, {n})", self.name(*c)),
             Task::Or(e, env) => format!("Or({}, E{env})", self.expr(e)),
             Task::LoopStart { every, .. } => format!("LoopStart(every={every})"),
             Task::PopEnv => "PopEnv".into(),
@@ -186,9 +174,9 @@ impl Observer for Trace<'_> {
             None => "-".into(),
             Some(Top::Loop(at)) => format!("Loop(at {at})"),
             Some(Top::Each(callee, next, len)) => {
-                format!("Each({} {next}/{len})", self.callee(callee))
+                format!("Each({} {next}/{len})", self.name(callee))
             }
-            Some(Top::Finish(callee)) => format!("Finish({})", self.callee(callee)),
+            Some(Top::Finish(callee)) => format!("Finish({})", self.name(callee)),
             Some(Top::Cases(at, step)) => {
                 let step = match step {
                     Step::Next => "Next",

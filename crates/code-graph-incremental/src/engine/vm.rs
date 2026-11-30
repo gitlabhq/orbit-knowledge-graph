@@ -17,27 +17,11 @@ use crate::constants::{RED_ZONE, STACK_SEGMENT};
 
 type Args = SmallVec<[Vals; 3]>;
 
-/// What a call runs: a definition, or a module function by its id.
-#[derive(Clone, Copy)]
-pub(crate) enum Callee {
-    Def(u16),
-    Native(FnId),
-}
-
-/// The definition the running language calls by a shared definition's id.
-fn redefined(run: &Run<'_>, def: u16) -> u16 {
-    run.phase
-        .overrides
-        .get(run.input.rules)
-        .and_then(|o| o.get(&def).copied())
-        .unwrap_or(def)
-}
-
 /// A cached call whose body is running: what the fixpoint and the cache
 /// need once its value arrives.
 pub(super) struct Pending {
     key: Key,
-    pub(super) callee: Callee,
+    pub(super) callee: FnId,
     args: Args,
     /// The outer call's state reads so far; this call's own reads start empty.
     used: u64,
@@ -75,7 +59,7 @@ pub(crate) enum Step {
 pub(crate) enum Task<'e> {
     Eval(&'e Expr, usize),
     Union(usize),
-    Call(Callee, usize),
+    Call(FnId, usize),
     Or(&'e Expr, usize),
     LoopStart {
         every: bool,
@@ -102,7 +86,7 @@ pub(super) enum Frame<'e> {
     },
     /// A call made once per value of argument `at`, its values unioned.
     Each {
-        callee: Callee,
+        callee: FnId,
         args: Args,
         at: usize,
         list: Vals,
@@ -127,8 +111,8 @@ pub(crate) struct Stacks<'a> {
 #[derive(Clone, Copy)]
 pub(crate) enum Top {
     Loop(usize),
-    Each(Callee, usize, usize),
-    Finish(Callee),
+    Each(FnId, usize, usize),
+    Finish(FnId),
     Cases(usize, Step),
 }
 
@@ -183,7 +167,8 @@ pub(super) fn eval<'t>(run: &mut Run<'t>, expr: &'t Expr, caps: &[Vals]) -> Vals
 pub(super) fn call(run: &mut Run<'_>, id: FnId, args: &[Vals]) -> Vals {
     on_vm(run, |m, run| {
         let fns = &run.phase.defs;
-        m.call(run, fns, Callee::Native(id), args.iter().cloned().collect())
+        let id = run.shadow(id);
+        m.call(run, fns, id, args.iter().cloned().collect())
     })
 }
 
@@ -367,12 +352,12 @@ impl<'e> Vm<'e> {
 
     /// Calls `callee`, once per value of the first argument it takes one
     /// value of but was given another number of.
-    fn spread<'t>(&mut self, run: &mut Run<'t>, fns: &'e [Def], callee: Callee, args: Args) {
-        let at = match callee {
-            Callee::Def(_) => (args.first().is_some_and(|a| a.len() != 1)).then_some(0),
-            Callee::Native(id) => run
-                .registry()
-                .function(id)
+    fn spread<'t>(&mut self, run: &mut Run<'t>, fns: &'e [Def], callee: FnId, args: Args) {
+        let registry = run.registry();
+        let at = match registry.def_of(callee) {
+            Some(_) => (args.first().is_some_and(|a| a.len() != 1)).then_some(0),
+            None => registry
+                .function(callee)
                 .sig
                 .iter()
                 .zip(&args)
@@ -395,44 +380,30 @@ impl<'e> Vm<'e> {
 
     /// Queues a call, or pushes its value: a bound function's provider, an
     /// uncached function's value, or a cached call's.
-    fn call<'t>(&mut self, run: &mut Run<'t>, fns: &'e [Def], callee: Callee, args: Args) {
-        let (key, deps, callee) = match callee {
-            Callee::Def(def) => {
-                let d = &fns[usize::from(def)];
-                (
-                    (FnId(u16::MAX - def), d.key(&args)),
-                    run.phase.def_deps[usize::from(def)],
-                    Callee::Def(def),
-                )
-            }
-            Callee::Native(id) => {
-                let links = &run.phase.links;
-                if let Some(def) = links.defs[usize::from(id.0)] {
-                    return self.call(run, fns, Callee::Def(redefined(run, def)), args);
-                }
-                let deps = links.deps[usize::from(id.0)];
-                let id = links.to[usize::from(id.0)];
-                let f = run.registry().function(id);
+    fn call<'t>(&mut self, run: &mut Run<'t>, fns: &'e [Def], callee: FnId, args: Args) {
+        let deps = run.phase.deps[usize::from(callee.0)];
+        let key = match run.registry().def_of(callee) {
+            Some(def) => (callee, fns[def].key(&args)),
+            None => {
+                let f = run.registry().function(callee);
                 if matches!(f.kind, Kind::Effect | Kind::Inline) {
-                    observe!(run.obs, open(id));
-                    let found = invoke(run, id, &args);
-                    observe!(run.obs, native(id, f.kind, &args, &found));
-                    observe!(run.obs, close(id, 0));
+                    observe!(run.obs, open(callee));
+                    let found = invoke(run, callee, &args);
+                    observe!(run.obs, native(callee, f.kind, &args, &found));
+                    observe!(run.obs, close(callee, 0));
                     self.values.push(found);
                     return;
                 }
-                (run.key(id, f, &args), deps, Callee::Native(id))
+                run.key(callee, f, &args)
             }
         };
         // A module answers a reentrant call once from its own state (a lazy walk so far), not a cycle partial.
         let busy = matches!(run.memo.entries.get(&key), Some(Memo::Busy(_)));
-        if let (true, Callee::Native(id)) = (busy, &callee) {
-            if run.reinvoking.insert(key.clone()) {
-                let found = invoke(run, *id, &args);
-                run.reinvoking.remove(&key);
-                self.values.push(found);
-                return;
-            }
+        if busy && run.registry().def_of(callee).is_none() && run.reinvoking.insert(key.clone()) {
+            let found = invoke(run, callee, &args);
+            run.reinvoking.remove(&key);
+            self.values.push(found);
+            return;
         }
         match run.memo.entries.get(&key) {
             Some(Memo::Busy(partial)) => {
@@ -485,17 +456,15 @@ impl<'e> Vm<'e> {
     /// Queues a call's body, then the frame that takes its value; a module
     /// function's body runs at once.
     fn body<'t>(&mut self, run: &mut Run<'t>, fns: &'e [Def], pending: Pending) {
-        let def = match pending.callee {
-            Callee::Native(id) => {
-                let args = pending.args.clone();
-                self.frame(Frame::Finish(pending));
-                let found = stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || invoke(run, id, &args));
-                self.values.push(found);
-                return;
-            }
-            Callee::Def(def) => def,
+        let id = pending.callee;
+        let Some(def) = run.registry().def_of(id) else {
+            let args = pending.args.clone();
+            self.frame(Frame::Finish(pending));
+            let found = stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || invoke(run, id, &args));
+            self.values.push(found);
+            return;
         };
-        let d = &fns[usize::from(def)];
+        let d = &fns[def];
         match &d.body {
             DefImpl::Expr(expr) => {
                 let blank = d.slots.max(d.params).saturating_sub(pending.args.len());
@@ -751,12 +720,13 @@ impl<'e> Vm<'e> {
         }
         let (then, parts) = match expr {
             Expr::Union(parts) => (Task::Union(parts.len()), parts),
-            Expr::Call(id, parts) => (Task::Call(Callee::Native(*id), parts.len()), parts),
-            Expr::Def(def, parts) => (
-                Task::Call(Callee::Def(redefined(run, *def)), parts.len()),
-                parts,
-            ),
-            Expr::Super(def, parts) => (Task::Call(Callee::Def(*def), parts.len()), parts),
+            Expr::Call { f, direct, args } => {
+                let f = match direct {
+                    true => *f,
+                    false => run.shadow(*f),
+                };
+                (Task::Call(f, args.len()), args)
+            }
             Expr::Or(a, b) => {
                 self.tasks.push(Task::Or(b, env));
                 self.tasks.push(Task::Eval(a, env));

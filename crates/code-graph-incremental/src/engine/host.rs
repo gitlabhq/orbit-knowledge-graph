@@ -62,8 +62,6 @@ pub struct Function<M: Module> {
     pub name: &'static str,
     pub sig: &'static [Arg],
     pub kind: Kind,
-    /// The functions this one calls, as `(module, function)`.
-    pub uses: &'static [(&'static str, &'static str)],
     /// Required, not implemented: each phase binds a provider to it.
     pub required: bool,
     pub call: Call<M>,
@@ -107,7 +105,6 @@ pub(super) fn describe<M: Module>(slot: u8) -> Vec<Entry> {
             name: f.name,
             sig: f.sig,
             kind: f.kind,
-            uses: f.uses,
             required: f.required,
         })
         .collect()
@@ -133,7 +130,6 @@ pub struct Entry {
     pub name: &'static str,
     pub sig: &'static [Arg],
     pub kind: Kind,
-    pub(super) uses: &'static [(&'static str, &'static str)],
     pub required: bool,
 }
 
@@ -144,91 +140,9 @@ impl Entry {
     }
 }
 
+/// A callable function: a module function, or a definition after them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct FnId(pub(super) u16);
-
-/// What a phase resolves once at load: the function each call runs, with
-/// abstract functions replaced by their providers, and the states each
-/// function can read through its calls. Any state read makes it Flow.
-/// How a phase wires required functions: to another module's function, or
-/// to a YAML definition.
-pub struct Links {
-    pub(super) to: Vec<FnId>,
-    pub(super) defs: Vec<Option<u16>>,
-    pub(super) deps: Vec<u64>,
-}
-
-impl Links {
-    pub fn load(
-        registry: &Registry,
-        binds: &[(FnId, FnId)],
-        defs: &[(FnId, u16)],
-    ) -> Result<Self, crate::error::LoadError> {
-        let ids = || (0..registry.len() as u16).map(FnId);
-        let to: Vec<FnId> = ids()
-            .map(|id| {
-                binds
-                    .iter()
-                    .find_map(|&(of, to)| (of == id).then_some(to))
-                    .unwrap_or(id)
-            })
-            .collect();
-        let mut uses = Vec::with_capacity(registry.len());
-        for id in ids() {
-            let f = registry.function(id);
-            let mut called = Vec::new();
-            for &(module, name) in f.uses {
-                if module != registry.module_of(id) {
-                    return Err(crate::error::LoadError(format!(
-                        "{}.{} uses {module}.{name}: a module calls only its own functions",
-                        registry.module_of(id),
-                        f.name
-                    )));
-                }
-                let used = registry.lookup(module, name).ok_or_else(|| {
-                    crate::error::LoadError(format!("{} uses unknown {module}.{name}", f.name))
-                })?;
-                called.push(to[usize::from(used.0)]);
-            }
-            uses.push(called);
-        }
-        let own = |id: FnId| match registry.function(id) {
-            f if f.kind == Kind::Flow && !f.required => 1u64 << f.slot,
-            _ => 0,
-        };
-        let every = 1u64
-            .checked_shl(registry.modules.len() as u32)
-            .map_or(u64::MAX, |bit| bit - 1);
-        let mut deps: Vec<u64> = ids()
-            .map(|id| match defs.iter().any(|&(of, _)| of == id) {
-                true => every,
-                false => own(id),
-            })
-            .collect();
-        let defs = ids()
-            .map(|id| defs.iter().find_map(|&(of, d)| (of == id).then_some(d)))
-            .collect();
-        loop {
-            let mut changed = false;
-            for id in ids() {
-                let i = usize::from(id.0);
-                let through = to[i];
-                let reached = uses[usize::from(through.0)]
-                    .iter()
-                    .fold(deps[usize::from(through.0)], |acc, u| {
-                        acc | deps[usize::from(u.0)]
-                    });
-                if reached != deps[i] {
-                    deps[i] = reached;
-                    changed = true;
-                }
-            }
-            if !changed {
-                return Ok(Self { to, defs, deps });
-            }
-        }
-    }
-}
 
 /// A mounted module list and its functions, numbered in module order.
 pub struct Registry {
@@ -284,25 +198,20 @@ impl Registry {
         self.table.len()
     }
 
+    /// The id of definition `def`; definitions follow the module functions.
+    pub(super) fn def_id(&self, def: u16) -> FnId {
+        FnId(self.len() as u16 + def)
+    }
+
+    /// The definition `id` names, if it names one.
+    pub(super) fn def_of(&self, id: FnId) -> Option<usize> {
+        usize::from(id.0).checked_sub(self.len())
+    }
+
     pub fn required<'a>(&'a self, module: &'a str) -> impl Iterator<Item = FnId> + 'a {
         (0..self.len() as u16)
             .map(FnId)
             .filter(move |&id| self.function(id).required && self.module_of(id) == module)
-    }
-}
-
-impl Links {
-    pub(crate) fn deps_of(&self, id: FnId) -> u64 {
-        self.deps[usize::from(id.0)]
-    }
-
-    pub(crate) fn to(&self, id: FnId) -> FnId {
-        self.to[usize::from(id.0)]
-    }
-
-    /// The definition a required function is bound to, if it is.
-    pub(crate) fn def_of(&self, id: FnId) -> Option<u16> {
-        self.defs[usize::from(id.0)]
     }
 }
 
@@ -416,19 +325,6 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
             .expect("each slot holds its module's state")
     }
 
-    pub fn call(&mut self, id: FnId, args: &[Vals]) -> Vals {
-        let registry = self.run.registry();
-        assert_eq!(
-            registry.function(id).slot,
-            self.slot,
-            "{} called {}.{}: a module calls only its own functions",
-            M::NAME,
-            registry.module_of(id),
-            registry.function(id).name
-        );
-        self.run.call(id, args)
-    }
-
     /// Calls the module's own function `name`.
     pub fn call_own(&mut self, name: &str, args: &[Vals]) -> Vals {
         let index = M::functions()
@@ -436,7 +332,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
             .position(|f| f.name == name)
             .unwrap_or_else(|| panic!("{} declares no function {name}", M::NAME));
         let first = self.run.registry().starts[usize::from(self.slot)];
-        self.call(FnId(first + index as u16), args)
+        self.run.call(FnId(first + index as u16), args)
     }
 
     pub fn emit(&mut self, edge: Edge) {

@@ -207,6 +207,14 @@ impl<'t> Run<'t> {
         &self.engine.pipeline.registry
     }
 
+    /// The function a call of `id` runs in this phase and the tree's language.
+    pub(super) fn shadow(&self, id: FnId) -> FnId {
+        self.phase.shadows[self.input.rules]
+            .get(&id)
+            .copied()
+            .unwrap_or(id)
+    }
+
     pub(super) fn lang(&self) -> &'t crate::intern::Lang {
         &self.engine.lang
     }
@@ -348,12 +356,12 @@ impl<'t> Run<'t> {
 
 pub(super) fn fn_name(engine: &Engine, phase: &Phase, id: FnId) -> String {
     let registry = &engine.pipeline.registry;
-    match registry.table.get(usize::from(id.0)) {
-        Some(f) => format!("{}.{}", registry.module(f.slot).name, f.name),
-        None => phase.defs.get(usize::from(u16::MAX - id.0)).map_or_else(
-            || format!("def #{}", u16::MAX - id.0),
-            |d| d.name.to_string(),
-        ),
+    match registry.def_of(id) {
+        Some(def) => phase.defs[def].name.to_string(),
+        None => {
+            let f = registry.function(id);
+            format!("{}.{}", registry.module(f.slot).name, f.name)
+        }
     }
 }
 

@@ -97,7 +97,7 @@ impl Pipeline {
         let indexes = RefCell::new(Vec::new());
         let loader = Loader::new(&registry, &files, &names, &tables, lang, &indexes)?;
         let (defs, overrides) = loader.defs(&files)?;
-        let (defs, overrides): (std::sync::Arc<[Def]>, _) = (defs.into(), overrides.into());
+        let defs: std::sync::Arc<[Def]> = defs.into();
         let mut phases = spec
             .phases
             .iter()
@@ -372,13 +372,11 @@ fn compile_phase(
     spec: &PhaseSpec,
     files: &RuleFiles,
     defs: &std::sync::Arc<[Def]>,
-    overrides: &std::sync::Arc<[HashMap<u16, u16>]>,
+    overrides: &[HashMap<FnId, FnId>],
 ) -> Result<Phase, LoadError> {
     let registry = loader.registry;
     let (post, until_stable) = walk_of(spec)?;
-    let (binds, def_binds) = binds(registry, spec, &files.shared.defs)?;
-    let links = super::Links::load(registry, &binds, &def_binds)?;
-    let def_deps = def_deps(defs, &links);
+    let binds = binds(registry, spec, &files.shared.defs)?;
     let stages_of = |rules: Option<&Vec<StageSpec>>| rules.cloned().unwrap_or_default();
     let shared = stages_of(files.shared.phases.get(&spec.name));
     let langs: Vec<Vec<StageSpec>> = files
@@ -429,13 +427,18 @@ fn compile_phase(
             )
         }
     };
-    let used = modules_reached(registry, &links, &passes, defs);
-    let bound: Vec<FnId> = binds
-        .iter()
-        .map(|b| b.0)
-        .chain(def_binds.iter().map(|b| b.0))
-        .collect();
-    check_binds(registry, spec, &bound, &used)?;
+    let shadows = shadows(&binds, overrides);
+    let (deps, modules) = reach(registry, defs, &shadows, &passes);
+    for &slot in &modules {
+        let module = registry.module(slot).name;
+        if let Some(id) = registry.required(module).find(|id| !binds.contains_key(id)) {
+            return Err(LoadError(format!(
+                "phase {}: {module}.{} needs a bind",
+                spec.name,
+                registry.function(id).name
+            )));
+        }
+    }
     let label = spec
         .budget
         .label
@@ -449,12 +452,11 @@ fn compile_phase(
         reads: tree_sets(loader.lang, spec, &spec.reads)?,
         input: loader.lang.input_set(),
         until_stable,
-        modules: used,
-        links,
+        modules,
         data: Vec::new(),
         defs: defs.clone(),
-        def_deps,
-        overrides: overrides.clone(),
+        deps,
+        shadows,
         index_count: 0,
         enclosing: Vec::new(),
         roles: Vec::new(),
@@ -466,42 +468,78 @@ fn compile_phase(
     .and_then(|phase| check_walks(&phase).map(|()| phase))
 }
 
-/// Each definition's dependencies under a phase's binds: the states of every
-/// module function it can reach through other definitions.
-fn def_deps(defs: &[Def], links: &super::Links) -> Vec<u64> {
-    let calls: Vec<Vec<Result<FnId, u16>>> = defs
+/// Per language, then for trees of no language: each redefined definition's
+/// redefinition, and each bound function's provider, a definition's own
+/// redefinition where the language has one.
+fn shadows(
+    binds: &HashMap<FnId, FnId>,
+    overrides: &[HashMap<FnId, FnId>],
+) -> Vec<HashMap<FnId, FnId>> {
+    let none = HashMap::new();
+    overrides
         .iter()
-        .map(|def| {
-            let mut used = Vec::new();
-            def.calls(&mut |c, _| used.push(c));
-            used
+        .chain(std::iter::once(&none))
+        .map(|own| {
+            let mut shadow = own.clone();
+            shadow.extend(
+                binds
+                    .iter()
+                    .map(|(&of, &to)| (of, own.get(&to).copied().unwrap_or(to))),
+            );
+            shadow
         })
-        .collect();
-    let mut deps: Vec<u64> = calls
-        .iter()
-        .map(|used| {
-            used.iter()
-                .filter_map(|c| c.ok())
-                .fold(0, |acc, id| acc | links.deps_of(id))
+        .collect()
+}
+
+/// Per function, the module states it can read through its calls and
+/// shadows; and the modules the phase's passes reach, in slot order.
+fn reach(
+    registry: &Registry,
+    defs: &[Def],
+    shadows: &[HashMap<FnId, FnId>],
+    passes: &[Pass],
+) -> (Vec<u64>, Vec<u8>) {
+    let count = registry.len() + defs.len();
+    let mut calls: Vec<Vec<FnId>> = vec![Vec::new(); count];
+    for (at, def) in defs.iter().enumerate() {
+        def.calls(&mut |c| calls[registry.len() + at].push(c));
+    }
+    for (&of, &to) in shadows.iter().flatten() {
+        calls[usize::from(of.0)].push(to);
+    }
+    let mut reach: Vec<(u64, u64)> = (0..count)
+        .map(|at| match registry.table.get(at) {
+            Some(f) if !f.required => {
+                let bit = 1u64 << f.slot;
+                (bit, if f.kind == Kind::Flow { bit } else { 0 })
+            }
+            _ => (0, 0),
         })
         .collect();
     loop {
         let mut changed = false;
-        for (at, used) in calls.iter().enumerate() {
-            for &c in used {
-                if let Err(def) = c {
-                    let add = deps[usize::from(def)];
-                    if deps[at] | add != deps[at] {
-                        deps[at] |= add;
-                        changed = true;
-                    }
-                }
+        for at in 0..count {
+            let found = calls[at].iter().fold(reach[at], |(any, flow), c| {
+                let (a, f) = reach[usize::from(c.0)];
+                (any | a, flow | f)
+            });
+            if found != reach[at] {
+                reach[at] = found;
+                changed = true;
             }
         }
         if !changed {
-            return deps;
+            break;
         }
     }
+    let mut used = 0u64;
+    for pass in passes {
+        pass.cases.calls(&mut |c| used |= reach[usize::from(c.0)].0);
+    }
+    let modules = (0..registry.modules.len() as u8)
+        .filter(|&slot| used & (1 << slot) != 0)
+        .collect();
+    (reach.into_iter().map(|(_, flow)| flow).collect(), modules)
 }
 
 /// Every declared index, compiled for every language. Compiling a key can
@@ -541,11 +579,13 @@ fn indexers(loader: &Loader, files: &RuleFiles) -> Result<Vec<Indexer>, LoadErro
     Ok(out)
 }
 
-type Binds = (Vec<(FnId, FnId)>, Vec<(FnId, u16)>);
-
 /// `module.function: provider`, where the provider is another module's
 /// function or the name of a definition.
-fn binds(registry: &Registry, spec: &PhaseSpec, defs: &[DefSpec]) -> Result<Binds, LoadError> {
+fn binds(
+    registry: &Registry,
+    spec: &PhaseSpec,
+    defs: &[DefSpec],
+) -> Result<HashMap<FnId, FnId>, LoadError> {
     let id = |path: &str| {
         let (module, name) = path
             .split_once('.')
@@ -554,7 +594,7 @@ fn binds(registry: &Registry, spec: &PhaseSpec, defs: &[DefSpec]) -> Result<Bind
             .lookup(module, name)
             .ok_or_else(|| LoadError(format!("bind {path}: unknown")))
     };
-    let (mut binds, mut to_defs) = (Vec::new(), Vec::new());
+    let mut binds = HashMap::new();
     for (of, to) in &spec.bind {
         let of = id(of)?;
         let declared = registry.function(of);
@@ -564,111 +604,45 @@ fn binds(registry: &Registry, spec: &PhaseSpec, defs: &[DefSpec]) -> Result<Bind
                 declared.name
             )));
         }
-        if !to.contains('.') {
-            let at = defs
-                .iter()
-                .position(|d| &d.name == to)
-                .ok_or_else(|| LoadError(format!("bind {}: no definition {to}", declared.name)))?;
-            if defs[at].params.len() != declared.sig.len() {
-                return Err(LoadError(format!(
-                    "bind {}: {to} takes {} parameters",
-                    declared.name,
-                    defs[at].params.len()
-                )));
-            }
-            to_defs.push((of, at as u16));
-            continue;
-        }
-        let to = id(to)?;
-        let provider = registry.function(to);
-        if provider.required {
-            return Err(LoadError(format!(
-                "bind {}: binds to a required function",
-                declared.name
-            )));
-        }
-        let kinds = matches!(
-            (declared.kind, provider.kind),
-            (Kind::Flow, Kind::Flow | Kind::Pure) | (Kind::Pure, Kind::Pure)
-        );
-        if declared.sig != provider.sig || !kinds {
-            return Err(LoadError(format!(
-                "bind {}: signatures differ",
-                declared.name
-            )));
-        }
-        binds.push((of, to));
-    }
-    Ok((binds, to_defs))
-}
-
-/// The modules a phase's rules call, directly or through the definitions
-/// they reach.
-fn modules_reached(
-    registry: &Registry,
-    links: &super::Links,
-    passes: &[Pass],
-    defs: &[Def],
-) -> Vec<u8> {
-    let mut used: Vec<u8> = Vec::new();
-    reached(links, passes, defs, &mut |id, _| {
-        let slot = registry.function(id).slot;
-        if !used.contains(&slot) {
-            used.push(slot);
-        }
-    });
-    used.sort_unstable();
-    used
-}
-
-/// Every module function call a phase's passes can reach, through bound
-/// functions and definitions, with its arguments.
-fn reached<'a>(
-    links: &super::Links,
-    passes: &'a [Pass],
-    defs: &'a [Def],
-    f: &mut dyn FnMut(FnId, &'a [Expr]),
-) {
-    let mut calls: Vec<(Result<FnId, u16>, &'a [Expr])> = Vec::new();
-    for pass in passes {
-        pass.cases.calls(&mut |c, args| calls.push((c, args)));
-    }
-    let mut seen = vec![false; defs.len()];
-    while let Some((c, args)) = calls.pop() {
-        match c {
-            Ok(id) => match links.def_of(id) {
-                Some(def) => calls.push((Err(def), args)),
-                None => f(links.to(id), args),
-            },
-            Err(def) => {
-                let def = usize::from(def);
-                if def < defs.len() && !seen[def] {
-                    seen[def] = true;
-                    defs[def].calls(&mut |c, args| calls.push((c, args)));
+        let provider = match to.contains('.') {
+            false => {
+                let at = defs.iter().position(|d| &d.name == to).ok_or_else(|| {
+                    LoadError(format!("bind {}: no definition {to}", declared.name))
+                })?;
+                if defs[at].params.len() != declared.sig.len() {
+                    return Err(LoadError(format!(
+                        "bind {}: {to} takes {} parameters",
+                        declared.name,
+                        defs[at].params.len()
+                    )));
                 }
+                registry.def_id(at as u16)
             }
-        }
+            true => {
+                let to = id(to)?;
+                let provider = registry.function(to);
+                if provider.required {
+                    return Err(LoadError(format!(
+                        "bind {}: binds to a required function",
+                        declared.name
+                    )));
+                }
+                let kinds = matches!(
+                    (declared.kind, provider.kind),
+                    (Kind::Flow, Kind::Flow | Kind::Pure) | (Kind::Pure, Kind::Pure)
+                );
+                if declared.sig != provider.sig || !kinds {
+                    return Err(LoadError(format!(
+                        "bind {}: signatures differ",
+                        declared.name
+                    )));
+                }
+                to
+            }
+        };
+        binds.insert(of, provider);
     }
-}
-
-/// Every module a phase calls has its required functions bound.
-fn check_binds(
-    registry: &Registry,
-    spec: &PhaseSpec,
-    bound: &[FnId],
-    used: &[u8],
-) -> Result<(), LoadError> {
-    for &slot in used {
-        let module = registry.module(slot).name;
-        if let Some(id) = registry.required(module).find(|id| !bound.contains(id)) {
-            return Err(LoadError(format!(
-                "phase {}: {module}.{} needs a bind",
-                spec.name,
-                registry.function(id).name
-            )));
-        }
-    }
-    Ok(())
+    Ok(binds)
 }
 
 /// What compiling one phase's rules reads: the modules, the phase's binds,
@@ -761,7 +735,11 @@ impl<'a> Loader<'a> {
             .registry
             .lookup("core", name)
             .expect("the core module declares the rule writes");
-        Expr::Call(id, args.into())
+        Expr::Call {
+            f: id,
+            direct: false,
+            args: args.into(),
+        }
     }
 
     fn parse(
@@ -843,7 +821,7 @@ impl<'a> Loader<'a> {
     /// The shared definitions, then each language's own, in the order
     /// `new` numbered them; and per language, which shared definition its
     /// own replaces.
-    fn defs(&self, files: &RuleFiles) -> Result<(Vec<Def>, Vec<HashMap<u16, u16>>), LoadError> {
+    fn defs(&self, files: &RuleFiles) -> Result<(Vec<Def>, Vec<HashMap<FnId, FnId>>), LoadError> {
         let mut defs = Vec::new();
         for d in &files.shared.defs {
             defs.push(self.def(d, None, None)?);
@@ -863,7 +841,10 @@ impl<'a> Loader<'a> {
                     )));
                 }
                 defs.push(self.def(d, Some(at as u8), Some((shared, arity)))?);
-                own.insert(shared, (defs.len() - 1) as u16);
+                own.insert(
+                    self.registry.def_id(shared),
+                    self.registry.def_id((defs.len() - 1) as u16),
+                );
             }
             overrides.push(own);
         }

@@ -119,7 +119,7 @@ impl Cases {
         !self.by_kind.get(&kind).unwrap_or(&self.any).is_empty()
     }
 
-    pub(super) fn calls<'a>(&'a self, f: &mut dyn FnMut(Result<FnId, u16>, &'a [Expr])) {
+    pub(super) fn calls(&self, f: &mut dyn FnMut(FnId)) {
         for (_, guard, value) in &self.items {
             if let Some(g) = guard {
                 g.calls(f);
@@ -178,7 +178,7 @@ impl Def {
         key
     }
 
-    pub(super) fn calls<'a>(&'a self, f: &mut dyn FnMut(Result<FnId, u16>, &'a [Expr])) {
+    pub(super) fn calls(&self, f: &mut dyn FnMut(FnId)) {
         match &self.body {
             DefImpl::Expr(e) => e.calls(f),
             DefImpl::Cases(cases) => cases.calls(f),
@@ -229,14 +229,14 @@ pub struct Phase {
     /// Reruns over the family until its edges stop changing.
     pub until_stable: bool,
     pub(super) modules: Vec<u8>,
-    pub(super) links: super::Links,
     pub(super) data: Vec<Vec<Vals>>,
     /// Every definition, compiled once for the pipeline and shared.
     pub(super) defs: std::sync::Arc<[Def]>,
-    /// Per definition: the module states it reaches under this phase's binds.
-    pub(super) def_deps: Vec<u64>,
-    /// Per language: a redefined definition's id to the language's own.
-    pub(super) overrides: std::sync::Arc<[HashMap<u16, u16>]>,
+    /// Per function: the module states it can read through its calls and shadows.
+    pub(super) deps: Vec<u64>,
+    /// Per language, then for trees of no language: the function each call runs
+    /// in place of the one it names.
+    pub(super) shadows: Vec<HashMap<FnId, FnId>>,
     pub(super) index_count: usize,
     pub(super) enclosing: Vec<u16>,
     pub(super) roles: Vec<Roles>,

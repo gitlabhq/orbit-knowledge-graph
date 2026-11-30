@@ -18,8 +18,7 @@ use smallvec::SmallVec;
 pub use builder::{Engine, EngineBuilder, Mounted, PipelineSource};
 pub use graph::Graph;
 pub use host::{
-    Arg, Call, Cx, Entry, FnId, Function, Kind, Links, Module, Registration, Registry, SETS,
-    register,
+    Arg, Call, Cx, Entry, FnId, Function, Kind, Module, Registration, Registry, SETS, register,
 };
 pub use program::{Def, Part, Phase, Pipeline, RowShape, TreeSets};
 pub use run::{Indexed, Out, Row, Run, WHOLE, Write};

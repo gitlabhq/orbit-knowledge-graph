@@ -14,10 +14,13 @@ pub enum Expr {
     Empty,
     Data(u16),
     Union(Box<[Expr]>),
-    Def(u16, Box<[Expr]>),
-    /// A redefinition's call of the shared definition it replaces.
-    Super(u16, Box<[Expr]>),
-    Call(FnId, Box<[Expr]>),
+    /// A call of `f`, or of what the phase and language shadow it with
+    /// unless `direct`, as a redefinition's `super` is.
+    Call {
+        f: FnId,
+        direct: bool,
+        args: Box<[Expr]>,
+    },
     Or(Box<Expr>, Box<Expr>),
     First(Box<Expr>, u16, Box<Expr>),
     /// The values every element's body yields.
@@ -68,20 +71,13 @@ impl Expr {
 
     /// Every module function and YAML function this expression calls, with
     /// the call's arguments.
-    pub fn calls<'a>(&'a self, f: &mut dyn FnMut(Result<FnId, u16>, &'a [Expr])) {
-        let each = |parts: &'a [Expr], f: &mut dyn FnMut(Result<FnId, u16>, &'a [Expr])| {
-            parts.iter().for_each(|p| p.calls(f))
-        };
+    pub fn calls(&self, f: &mut dyn FnMut(FnId)) {
         match self {
-            Expr::Call(id, args) => {
-                f(Ok(*id), args);
-                each(args, f);
+            Expr::Call { f: id, args, .. } => {
+                f(*id);
+                args.iter().for_each(|p| p.calls(f));
             }
-            Expr::Def(def, args) | Expr::Super(def, args) => {
-                f(Err(*def), args);
-                each(args, f);
-            }
-            Expr::Union(parts) => each(parts, f),
+            Expr::Union(parts) => parts.iter().for_each(|p| p.calls(f)),
             Expr::Or(a, b) | Expr::First(a, _, b) | Expr::Every(a, _, b) => {
                 a.calls(f);
                 b.calls(f);
@@ -252,7 +248,11 @@ impl<'s> Parser<'s, '_> {
                     .ok_or_else(|| self.error("super outside a redefinition"))?;
                 let args = self.args(piped)?;
                 return match args.len() == arity {
-                    true => Ok(Expr::Super(def, args.into())),
+                    true => Ok(Expr::Call {
+                        f: self.scope.registry.def_id(def),
+                        direct: true,
+                        args: args.into(),
+                    }),
                     false => Err(self.error(&format!("super takes {arity} arguments"))),
                 };
             }
@@ -269,7 +269,11 @@ impl<'s> Parser<'s, '_> {
             if args.len() != arity {
                 return Err(self.error(&format!("{word} takes {arity} arguments")));
             }
-            return Ok(Expr::Def(def, args.into()));
+            return Ok(Expr::Call {
+                f: self.scope.registry.def_id(def),
+                direct: false,
+                args: args.into(),
+            });
         }
         self.at = start;
         let (module, name) = match self.ident() {
@@ -317,7 +321,11 @@ impl<'s> Parser<'s, '_> {
         if args.len() != arity && !(rest && args.len() >= arity - 1) {
             return Err(self.error(&format!("{module}.{name} takes {} arguments", arity)));
         }
-        Ok(Expr::Call(id, args.into()))
+        Ok(Expr::Call {
+            f: id,
+            direct: false,
+            args: args.into(),
+        })
     }
 
     /// A call's arguments, each read as its signature says: an expression,
