@@ -1,12 +1,25 @@
+use crate::lease::Fence;
 use crate::worker::Worker;
 
-pub struct Exclusive;
+pub struct Exclusive {
+    fence: Fence,
+}
 
 pub struct Shared;
 
 pub trait Access: sealed::Sealed + Send + Sync + 'static {}
 
 impl Access for Exclusive {}
+
+impl Exclusive {
+    pub(crate) fn new(fence: Fence) -> Self {
+        Self { fence }
+    }
+
+    pub(crate) fn fence(&self) -> Fence {
+        self.fence
+    }
+}
 
 impl Access for Shared {}
 

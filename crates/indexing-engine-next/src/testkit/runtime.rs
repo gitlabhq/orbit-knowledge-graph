@@ -16,6 +16,7 @@ use crate::builder::{Engine, ErasedPlanner, RegisteredWorker};
 use crate::config::LaneConfig;
 use crate::disposition::{Attempt, Disposition};
 use crate::lane::{Lane, LaneId};
+use crate::lease::Fence;
 use crate::ledger::JobSummary;
 use crate::payload::{Key, TaskInput, Tenant};
 use crate::planner::{Plan, PlanError, PlannedTask};
@@ -24,7 +25,7 @@ use crate::runner::resume_if_panicked;
 use crate::testkit::ledger::{MemoryLedger, TaskSummary};
 use crate::testkit::timeline::{TaskEvent, Timeline};
 use crate::trigger::{EventBatch, Fired};
-use crate::worker::{Completion, EncodedOutcome, Pools, TaskContext, TaskError};
+use crate::worker::{Completion, EncodedOutcome, Exclusive, Pools, Shared, TaskContext, TaskError};
 
 const UNCONFIGURED_LANE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
@@ -44,6 +45,7 @@ struct KitState {
     paused_lanes: HashMap<LaneId, Instant>,
     ledger: MemoryLedger,
     timeline: Timeline,
+    last_fence: Fence,
 }
 
 struct QueuedTask {
@@ -222,13 +224,15 @@ impl KitRuntime {
         };
         let pools = Arc::clone(&self.pools);
         let input = &task.input.bytes;
+        let state = &self.state;
         let run = async move {
             match worker {
                 RegisteredWorker::Exclusive(worker) => {
-                    worker.run(&TaskContext::new(pools), input).await
+                    let access = Exclusive::new(state.lock().issue_fence());
+                    worker.run(&TaskContext::new(pools, access), input).await
                 }
                 RegisteredWorker::Shared(worker) => {
-                    worker.run(&TaskContext::new(pools), input).await
+                    worker.run(&TaskContext::new(pools, Shared), input).await
                 }
             }
         };
@@ -318,6 +322,11 @@ impl ReconcileBackend for KitRuntime {
 }
 
 impl KitState {
+    fn issue_fence(&mut self) -> Fence {
+        self.last_fence = Fence::new(self.last_fence.as_micros() + 1);
+        self.last_fence
+    }
+
     fn submit(&mut self, task: PlannedTask) {
         if self.is_pending(&task.input) {
             self.timeline
