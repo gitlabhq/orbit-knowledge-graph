@@ -13,6 +13,9 @@ use crate::tree::Edge;
 /// The anchor under which a piece files every match of a tree.
 pub const WHOLE: u32 = u32::MAX;
 
+/// Calls and case tries between budget checks; a check reads the clock.
+const CHECK_EVERY: u32 = 4096;
+
 /// What a run needs to build index pieces on demand, and the run's
 /// family-wide directory of each index, merged from the files' pieces.
 pub struct Indexed<'t> {
@@ -173,8 +176,10 @@ pub struct Run<'t> {
     /// Bumped each time a cycle head reruns, retiring results of the last round.
     pub(super) round: u64,
     pub(super) obs: Option<Box<dyn Observer + 't>>,
-    /// The evaluator's stacks, reused by each evaluation of this run.
-    pub(super) vm: Option<vm::Vm<'t>>,
+    /// Case scratch spaces kept for reuse.
+    pub(super) scratch: Vec<program::Scratch>,
+    /// Calls and case tries since the run started; every `CHECK_EVERY`th reads the clock.
+    ticks: u32,
     /// Each node's nearest ancestor that is a scope or the root, filled on use.
     pub(super) scopes: FxHashMap<Loc, Option<Loc>>,
 }
@@ -198,7 +203,8 @@ impl<'t> Run<'t> {
             reinvoking: FxHashSet::default(),
             round: 0,
             obs: observe::open(engine, Some(phase)),
-            vm: None,
+            scratch: Vec::new(),
+            ticks: 0,
             scopes: FxHashMap::default(),
         }
     }
@@ -259,6 +265,15 @@ impl<'t> Run<'t> {
         self.killed.is_none()
     }
 
+    /// Counts a call or case try; whether the run goes on.
+    pub(super) fn tick(&mut self) -> bool {
+        self.ticks = self.ticks.wrapping_add(1);
+        match self.ticks % CHECK_EVERY {
+            0 => self.step(),
+            _ => self.killed.is_none(),
+        }
+    }
+
     pub(super) fn stamp(&self, deps: u64) -> u64 {
         stamp(&self.epochs, deps)
     }
@@ -301,7 +316,7 @@ impl<'t> Run<'t> {
     /// A module function's result, cached; it stays valid until a state the
     /// function can read is written.
     pub(super) fn call(&mut self, id: FnId, args: &[Vals]) -> Vals {
-        vm::call(self, id, args)
+        eval::call(self, id, args)
     }
 
     /// Starts the phase's modules on the run's tree.

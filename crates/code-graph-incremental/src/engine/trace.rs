@@ -1,7 +1,7 @@
-//! A step-by-step record of the rule VM for the firings `CGI_TRACE` selects.
+//! A record of the rule evaluator for the firings `CGI_TRACE` selects.
 //! `CGI_TRACE` lists firings as `<phase>:<file label>:<node>`, comma
 //! separated, with `*` for any phase, file or node. Each selected firing's
-//! tasks, calls, memo outcomes, native calls, cases and edges are appended,
+//! calls, memo outcomes, native calls, cases and edges are appended,
 //! one firing at a time, to `CGI_TRACE_OUT` (default `cgi-trace.txt`), which
 //! the first firing of the process truncates.
 
@@ -11,11 +11,9 @@ use std::sync::{LazyLock, Mutex};
 
 use rustc_hash::FxHashMap;
 
-use super::expr::Expr;
 use super::observe::Observer;
 use super::program::Cases;
 use super::run::fn_name;
-use super::vm::{Stacks, Step, Task, Top};
 use super::{Engine, FnId, Key, Kind, Memo, Phase, Val, Vals};
 use crate::tree::Edge;
 
@@ -103,21 +101,6 @@ impl<'t> Trace<'t> {
     fn key(&self, key: &Key) -> String {
         format!("({} #{}, {})", self.name(key.0), key.0.0, Shown(&key.1))
     }
-
-    fn expr(&self, e: &Expr) -> String {
-        match e {
-            Expr::Var(s) => format!("Var({s})"),
-            Expr::Lit(v) => format!("Lit{}", Shown(&[*v])),
-            Expr::Empty => "Empty".into(),
-            Expr::Data(d) => format!("Data({d})"),
-            Expr::Union(p) => format!("Union/{}", p.len()),
-            Expr::Call { f, args, .. } => format!("Call {}/{}", self.name(*f), args.len()),
-            Expr::Or(..) => "Or".into(),
-            Expr::First(..) => "First".into(),
-            Expr::Every(..) => "Every".into(),
-            Expr::Edges(k, _) => format!("Edges({})", k.0),
-        }
-    }
 }
 
 /// Each event returns at once unless a firing is being recorded.
@@ -157,43 +140,6 @@ impl Observer for Trace<'_> {
         });
         file.write_all(text.as_bytes())
             .unwrap_or_else(|e| panic!("CGI_TRACE_OUT: {e}"));
-    }
-
-    fn step(&mut self, steps: u32, task: &Task<'_>, stacks: &Stacks<'_>) {
-        recording!(self);
-        let popped = match task {
-            Task::Eval(e, env) => format!("Eval({}, E{env})", self.expr(e)),
-            Task::Union(n) => format!("Union({n})"),
-            Task::Call(c, n) => format!("Call({}, {n})", self.name(*c)),
-            Task::Or(e, env) => format!("Or({}, E{env})", self.expr(e)),
-            Task::LoopStart { every, .. } => format!("LoopStart(every={every})"),
-            Task::PopEnv => "PopEnv".into(),
-            Task::Resume => "Resume".into(),
-        };
-        let top = match stacks.top {
-            None => "-".into(),
-            Some(Top::Loop(at)) => format!("Loop(at {at})"),
-            Some(Top::Each(callee, next, len)) => {
-                format!("Each({} {next}/{len})", self.name(callee))
-            }
-            Some(Top::Finish(callee)) => format!("Finish({})", self.name(callee)),
-            Some(Top::Cases(at, step)) => {
-                let step = match step {
-                    Step::Next => "Next",
-                    Step::Guard => "Guard",
-                    Step::Value => "Value",
-                };
-                format!("Cases(at {at}, {step})")
-            }
-        };
-        let values: Vec<String> = stacks.values.iter().map(|v| Shown(v).to_string()).collect();
-        self.line(format_args!(
-            "step {steps} | pop {popped} | tasks {} | frames {} top {top} | envs {} | values {}",
-            stacks.tasks,
-            stacks.frames,
-            stacks.envs,
-            values.join(" ")
-        ));
     }
 
     fn native(&mut self, id: FnId, kind: Kind, args: &[Vals], found: &Vals) {

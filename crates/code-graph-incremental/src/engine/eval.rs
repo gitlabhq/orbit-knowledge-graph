@@ -1,0 +1,406 @@
+//! The rule evaluator: expressions evaluate recursively on the native stack.
+//! A cached call, to a definition or a module function, grows the stack when
+//! it runs low, and a cycle through it reruns its body until its value stops
+//! growing.
+
+use smallvec::SmallVec;
+
+use super::expr::Expr;
+use super::observe::observe;
+use super::program::{Cases, Scratch};
+use super::{Arg, Cursor, Distinct, FnId, Kind, Loc, MAX_FIXPOINT_ROUNDS, Memo, Run, Val, Vals};
+use crate::constants::{RED_ZONE, STACK_SEGMENT};
+
+type Args = SmallVec<[Vals; 3]>;
+
+/// How a loop combines its bodies' values.
+#[derive(Clone, Copy)]
+enum Combine {
+    /// The first value that is not empty.
+    First,
+    /// The values every body yields.
+    Every,
+    Union,
+}
+
+/// The value of `expr` with `caps` as its slots.
+pub(super) fn eval<'t>(run: &mut Run<'t>, expr: &'t Expr, caps: &[Vals]) -> Vals {
+    let mut w = run.scratch.pop().unwrap_or_else(|| Scratch::new(0));
+    w.vals.clear();
+    w.vals.extend_from_slice(caps);
+    let found = value(run, expr, &mut w.vals);
+    run.scratch.push(w);
+    found
+}
+
+/// The value of a call to module function `id`, as module code makes it.
+pub(super) fn call(run: &mut Run<'_>, id: FnId, args: &[Vals]) -> Vals {
+    let id = run.shadow(id);
+    cached(run, id, args.iter().cloned().collect())
+}
+
+/// Fires `cases` at `node`: each group's first case that holds.
+pub(super) fn fire<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, node: Loc) {
+    observe!(
+        run.obs,
+        firing_start(&run.input.trees.get(node.fi).label, node.node)
+    );
+    let args: Args = SmallVec::from_elem(SmallVec::from_elem(Val::Node(node), 1), 1);
+    try_cases(run, cases, slots, &args);
+    observe!(run.obs, firing_end());
+}
+
+fn value<'t>(run: &mut Run<'t>, expr: &'t Expr, env: &mut [Vals]) -> Vals {
+    match expr {
+        Expr::Var(slot) => env[usize::from(*slot)].clone(),
+        Expr::Lit(val) => SmallVec::from_elem(*val, 1),
+        Expr::Empty => Vals::new(),
+        Expr::Data(at) => run.phase.data[run.input.rules][usize::from(*at)].clone(),
+        Expr::Edges(kind, lacking) => edge_targets(run, *kind, *lacking, &env[0]),
+        Expr::Union(parts) => {
+            let mut out = Vals::new();
+            for part in parts.iter() {
+                out.extend(value(run, part, env));
+            }
+            out
+        }
+        Expr::Or(a, b) => match value(run, a, env) {
+            found if found.is_empty() => value(run, b, env),
+            found => found,
+        },
+        Expr::First(list, slot, body) | Expr::Every(list, slot, body) => {
+            let how = match expr {
+                Expr::Every(..) => Combine::Every,
+                _ => Combine::First,
+            };
+            let list = value(run, list, env);
+            let slot = usize::from(*slot);
+            let saved = std::mem::take(&mut env[slot]);
+            let found = each(run, &list, how, |run, v| {
+                env[slot] = SmallVec::from_elem(v, 1);
+                value(run, body, env)
+            });
+            env[slot] = saved;
+            found
+        }
+        Expr::Call { f, direct, args } => {
+            let f = match direct {
+                true => *f,
+                false => run.shadow(*f),
+            };
+            let args: Args = args.iter().map(|a| value(run, a, env)).collect();
+            spread(run, f, args)
+        }
+    }
+}
+
+/// Runs `body` on each value of `list`, combining its values as `how` says.
+fn each<'t>(
+    run: &mut Run<'t>,
+    list: &Vals,
+    how: Combine,
+    mut body: impl FnMut(&mut Run<'t>, Val) -> Vals,
+) -> Vals {
+    let mut acc: Option<Vals> = None;
+    let mut union = Distinct::default();
+    for &v in list {
+        if run.killed.is_some() {
+            return Vals::new();
+        }
+        let found = body(run, v);
+        match how {
+            Combine::First if !found.is_empty() => return found,
+            Combine::First => {}
+            Combine::Every => {
+                acc = Some(match acc.take() {
+                    None => found,
+                    Some(c) => c.into_iter().filter(|x| found.contains(x)).collect(),
+                })
+            }
+            Combine::Union => union.extend(found),
+        }
+    }
+    match how {
+        Combine::First => Vals::new(),
+        Combine::Every => acc.unwrap_or_default(),
+        Combine::Union => union.into_vals(),
+    }
+}
+
+/// Calls `callee`, once per value of the first argument it takes one value
+/// of but was given another number of.
+fn spread(run: &mut Run<'_>, callee: FnId, mut args: Args) -> Vals {
+    let registry = run.registry();
+    let at = match registry.def_of(callee) {
+        Some(_) => (args.first().is_some_and(|a| a.len() != 1)).then_some(0),
+        None => registry
+            .function(callee)
+            .sig
+            .iter()
+            .zip(&args)
+            .position(|(arg, vals)| *arg == Arg::One && vals.len() != 1),
+    };
+    let Some(at) = at else {
+        return cached(run, callee, args);
+    };
+    let list = std::mem::take(&mut args[at]);
+    each(run, &list, Combine::Union, |run, v| {
+        args[at] = SmallVec::from_elem(v, 1);
+        cached(run, callee, args.clone())
+    })
+}
+
+/// A call's value: a bound function's provider, an uncached function's value,
+/// or a cached call's, computed to a fixpoint when a cycle runs through it.
+fn cached(run: &mut Run<'_>, callee: FnId, args: Args) -> Vals {
+    if !run.tick() {
+        return Vals::new();
+    }
+    let deps = run.phase.deps[usize::from(callee.0)];
+    let key = match run.registry().def_of(callee) {
+        Some(def) => (callee, run.phase.defs[def].key(&args)),
+        None => {
+            let f = run.registry().function(callee);
+            if matches!(f.kind, Kind::Effect | Kind::Inline) {
+                observe!(run.obs, open(callee));
+                let found = invoke(run, callee, &args);
+                observe!(run.obs, native(callee, f.kind, &args, &found));
+                observe!(run.obs, close(callee, 0));
+                return found;
+            }
+            run.key(callee, f, &args)
+        }
+    };
+    let busy = matches!(run.memo.entries.get(&key), Some(Memo::Busy(_)));
+    if busy && run.registry().def_of(callee).is_none() && run.reinvoking.insert(key.clone()) {
+        let found = invoke(run, callee, &args);
+        run.reinvoking.remove(&key);
+        return found;
+    }
+    match run.memo.entries.get(&key) {
+        Some(Memo::Busy(partial)) => {
+            let partial = partial.clone();
+            observe!(run.obs, busy(&key, &partial));
+            run.cycle_reads.insert(key);
+            run.used |= deps;
+            return partial;
+        }
+        Some(Memo::Done {
+            vals,
+            deps,
+            stamp,
+            within,
+        }) if run.stamp(*deps) == *stamp
+            && within.as_ref().is_none_or(|(round, _)| *round == run.round) =>
+        {
+            let vals = vals.clone();
+            observe!(run.obs, hit(&key, &vals, *deps, *stamp));
+            run.used |= *deps;
+            if let Some((_, read)) = within {
+                let read = read.clone();
+                run.cycle_reads.extend(read);
+            }
+            return vals;
+        }
+        Some(Memo::Done { .. }) => observe!(run.obs, stale(key.0)),
+        None => {}
+    }
+    run.sweep();
+    observe!(run.obs, miss(&key));
+    observe!(run.obs, open(key.0));
+    run.memo
+        .entries
+        .insert(key.clone(), Memo::Busy(Vals::new()));
+    let written = run.written;
+    let outer = std::mem::take(&mut run.cycle_reads);
+    let used = std::mem::take(&mut run.used);
+    let mut rounds = 0;
+    let found = loop {
+        let found = stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || body(run, callee, &args));
+        if run.killed.is_some() {
+            return Vals::new();
+        }
+        let heads = run.cycle_reads.remove(&key);
+        if heads
+            && run.cycle_reads.is_empty()
+            && rounds < MAX_FIXPOINT_ROUNDS
+            && let Some(Memo::Busy(partial)) = run.memo.entries.get(&key)
+            && !(found.len() == partial.len() && found.iter().all(|v| partial.contains(v)))
+        {
+            observe!(run.obs, rerun(&key, &found));
+            run.memo.entries.insert(key.clone(), Memo::Busy(found));
+            run.round += 1;
+            rounds += 1;
+            continue;
+        }
+        break found;
+    };
+    observe!(run.obs, close(key.0, rounds));
+    let read: Vec<_> = run.cycle_reads.iter().cloned().collect();
+    run.cycle_reads.extend(outer);
+    if written != run.written {
+        observe!(run.obs, discarded(&key, &found));
+        run.memo.entries.remove(&key);
+    } else {
+        let stamp = run.stamp(run.used);
+        let within = (!read.is_empty()).then_some((run.round, read));
+        let memo = Memo::Done {
+            vals: found.clone(),
+            deps: run.used,
+            stamp,
+            within,
+        };
+        observe!(run.obs, stored(&key, &memo));
+        run.memo.entries.insert(key, memo);
+    }
+    run.used |= used;
+    found
+}
+
+/// A cached call's body: a definition's cases, or a module function.
+fn body(run: &mut Run<'_>, callee: FnId, args: &[Vals]) -> Vals {
+    let phase = run.phase;
+    match run.registry().def_of(callee) {
+        Some(def) => {
+            let d = &phase.defs[def];
+            try_cases(run, &d.cases, d.slots, args)
+        }
+        None => invoke(run, callee, args),
+    }
+}
+
+/// Tries cases in order on `args`, whose first set holds one value: in each
+/// group, the first whose pattern matches and whose guard holds gives its value.
+fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals]) -> Vals {
+    let node = args.first().and_then(|a| a.first()).and_then(|v| v.loc());
+    let kind = node.map(|h| Cursor::new(run.input.trees, h.fi, h.node).kind());
+    let list = kind
+        .and_then(|k| cases.by_kind.get(&k))
+        .unwrap_or(&cases.any);
+    let mut w = run.scratch.pop().unwrap_or_else(|| Scratch::new(0));
+    w.reset(slots.max(args.len()));
+    let lang = run.lang();
+    let bound: SmallVec<[(u16, u16); 2]> = args
+        .iter()
+        .filter(|_| cases.binds_kinds)
+        .enumerate()
+        .skip(1)
+        .flat_map(|(slot, vals)| {
+            vals.iter().filter_map(move |&v| match v {
+                Val::Kind(kind) => Some((slot as u16, kind)),
+                Val::Sym(sym) => match lang.lookup_kind(lang.syms.resolve(sym)) {
+                    0 => None,
+                    kind => Some((slot as u16, kind)),
+                },
+                _ => None,
+            })
+        })
+        .collect();
+    let mut fired: SmallVec<[u16; 4]> = SmallVec::new();
+    let mut out = Vals::new();
+    let mut at = 0;
+    while fired.len() < cases.width
+        && let Some(&case) = list.get(at)
+    {
+        if !run.tick() {
+            break;
+        }
+        let (pat, guard, then) = &cases.items[usize::from(case)];
+        if fired.contains(&cases.group(case)) {
+            at += 1;
+            continue;
+        }
+        if let Some(m) = pat {
+            observe!(run.obs, rule_open(m));
+        }
+        let matched = match (pat, node) {
+            (Some(m), Some(h)) => {
+                w.matches(run, m, Cursor::new(run.input.trees, h.fi, h.node), &bound)
+                    && m.edge.is_none_or(|(kind, lacking)| {
+                        !edge_targets(run, kind, lacking, &w.vals[0]).is_empty()
+                    })
+            }
+            (Some(_), None) => false,
+            (None, _) => {
+                if let Some(first) = args.first() {
+                    w.vals[0] = first.clone();
+                }
+                true
+            }
+        };
+        observe!(run.obs, case(cases, list, at, matched));
+        if !matched {
+            attempted(run, cases, case, false);
+            at += 1;
+            continue;
+        }
+        if args.len() > 1 {
+            w.vals[1..args.len()].clone_from_slice(&args[1..]);
+        }
+        if let Some(g) = guard {
+            let holds = value(run, g, &mut w.vals);
+            observe!(run.obs, guard(at, &holds));
+            if !super::truthy(&holds) {
+                attempted(run, cases, case, false);
+                at += 1;
+                continue;
+            }
+        }
+        let found = value(run, then, &mut w.vals);
+        observe!(run.obs, value(cases, list, at, &found));
+        attempted(run, cases, case, true);
+        out = match out.is_empty() {
+            true => found,
+            false => {
+                let mut union = Distinct::of(out);
+                union.extend(found);
+                union.into_vals()
+            }
+        };
+        fired.push(cases.group(case));
+        at = match cases.stops[usize::from(case)] {
+            true => list.len(),
+            false => at + 1,
+        };
+    }
+    run.scratch.push(w);
+    out
+}
+
+/// Runs module function `id` natively.
+fn invoke(run: &mut Run<'_>, id: FnId, args: &[Vals]) -> Vals {
+    let f = run.registry().function(id);
+    (run.registry().module(f.slot).invoke)(run, f.slot, f.index, args)
+}
+
+/// Ends one attempt of case `case`.
+fn attempted(run: &mut Run<'_>, cases: &Cases, case: u16, fired: bool) {
+    if let Some(m) = &cases.items[usize::from(case)].0 {
+        observe!(run.obs, rule_close(m, fired));
+    }
+}
+
+fn edge_targets(
+    run: &Run<'_>,
+    kind: crate::tree::EdgeKind,
+    lacking: Option<u8>,
+    roots: &Vals,
+) -> Vals {
+    let Some(graph) = run.input.graph else {
+        return Vals::new();
+    };
+    let mut out = Vals::new();
+    for at in roots.iter().filter_map(|v| v.loc()) {
+        run.graph_reads.borrow_mut().push((kind, at.fi, at.node));
+        match lacking {
+            None => out.extend(graph.targets(kind, at).iter().map(|&to| Val::Node(to))),
+            Some(slot) => out.extend(
+                graph
+                    .by_attribute(usize::from(slot), kind, at)
+                    .iter()
+                    .map(|&(_, to)| Val::Node(to)),
+            ),
+        }
+    }
+    out
+}

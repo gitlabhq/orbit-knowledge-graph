@@ -154,18 +154,13 @@ pub(super) struct Pass {
     pub(super) tag_keys: Vec<u32>,
 }
 
-/// A named expression; with cases, tried in order on each value of its first
-/// argument, the first case whose pattern and guard match giving the value.
+/// A named set of cases, tried in order on each value of its first argument,
+/// the first case whose pattern and guard match giving the value; a plain
+/// expression is one case that always matches.
 pub struct Def {
     pub(super) name: Box<str>,
-    pub(super) params: usize,
-    pub(super) body: DefImpl,
+    pub(super) cases: Cases,
     pub(super) slots: usize,
-}
-
-pub(super) enum DefImpl {
-    Expr(Expr),
-    Cases(Cases),
 }
 
 impl Def {
@@ -179,10 +174,7 @@ impl Def {
     }
 
     pub(super) fn calls(&self, f: &mut dyn FnMut(FnId)) {
-        match &self.body {
-            DefImpl::Expr(e) => e.calls(f),
-            DefImpl::Cases(cases) => cases.calls(f),
-        }
+        self.cases.calls(f);
     }
 }
 

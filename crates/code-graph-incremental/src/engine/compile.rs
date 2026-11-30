@@ -11,8 +11,8 @@ use super::expr::{Expr, IndexSpec, Scope};
 use super::lang::{DataSpec, DefBody, DefSpec, Pair, RuleFiles, StageSpec, TableSpec};
 use super::pattern::{self, Slots, Tpl};
 use super::program::{
-    BudgetSpec, Cases, Def, DefImpl, Indexer, Match, Part, Pass, Phase, Pipeline, Roles, RowShape,
-    Template, TreeSets,
+    BudgetSpec, Cases, Def, Indexer, Match, Part, Pass, Phase, Pipeline, Roles, RowShape, Template,
+    TreeSets,
 };
 use super::{FnId, Kind, Registration, Registry, Val, Vals};
 use crate::error::LoadError;
@@ -862,12 +862,15 @@ impl<'a> Loader<'a> {
             Some(_) => format!("{} ({})", d.name, d.origin).into(),
             None => d.name.clone().into(),
         };
-        let (body, slots) = match &d.body {
+        let (cases, slots) = match &d.body {
             DefBody::Expr(src) => {
                 let cell = RefCell::new(Slots::params(&d.params));
                 let expr = Expr::parse(src, &self.scope(&cell, false, shared, lang)).map_err(at)?;
                 let slots = cell.borrow().len();
-                (DefImpl::Expr(expr), slots)
+                (
+                    Cases::new(vec![(0, (None, None, expr))], vec![false]),
+                    slots.max(1),
+                )
             }
             DefBody::Cases(cases) => {
                 let mut compiled = Vec::new();
@@ -900,15 +903,10 @@ impl<'a> Loader<'a> {
                     }
                 }
                 let stops = vec![false; compiled.len()];
-                (DefImpl::Cases(Cases::new(compiled, stops)), slots)
+                (Cases::new(compiled, stops), slots)
             }
         };
-        Ok(Def {
-            name,
-            params: d.params.len(),
-            body,
-            slots,
-        })
+        Ok(Def { name, cases, slots })
     }
 
     /// A rewrite or tags stage as a pass: every pair its own group, a

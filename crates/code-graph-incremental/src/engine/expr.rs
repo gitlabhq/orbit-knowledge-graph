@@ -87,7 +87,7 @@ impl Expr {
     }
 
     pub fn eval<'t>(&'t self, cx: &mut Run<'t>, caps: &[Vals]) -> Vals {
-        super::vm::eval(cx, self, caps)
+        super::eval::eval(cx, self, caps)
     }
 }
 

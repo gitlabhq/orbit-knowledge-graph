@@ -1,4 +1,4 @@
-//! The events of the rule VM and the driver, and the observers that take
+//! The events of the rule evaluator and the driver, and the observers that take
 //! them: the profiler (`CGI_PROFILE`) and the trace (`CGI_TRACE`). A run or
 //! a driver span holds an observer only when one is on, so a hook site
 //! costs one branch and formats, allocates and times nothing otherwise.
@@ -7,7 +7,6 @@ use rustc_hash::FxHashSet;
 
 use super::program::{Cases, Match};
 use super::run::Table;
-use super::vm::{Stacks, Task};
 use super::{Engine, FnId, Key, Kind, Memo, Phase, Vals, profile, trace};
 use crate::tree::{Edge, Piece};
 
@@ -29,12 +28,10 @@ macro_rules! events {
 }
 
 events! {
-    /// The VM starts firing the cases of node `node` in the file `label`.
+    /// The evaluator starts firing the cases of node `node` in the file `label`.
     fn firing_start(&mut self, label: &str, node: u32);
     fn firing_end(&mut self);
-    /// The VM popped `task`, its `steps`th; `stacks` are as before it runs.
-    fn step(&mut self, steps: u32, task: &Task<'_>, stacks: &Stacks<'_>);
-    /// A call the VM computes, a definition's or a module function's, starts.
+    /// A call the evaluator computes, a definition's or a module function's, starts.
     fn open(&mut self, id: FnId);
     fn close(&mut self, id: FnId, reruns: u32);
     /// An inline or effect module function returned `found`.
