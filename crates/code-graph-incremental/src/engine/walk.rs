@@ -1,7 +1,6 @@
-//! Runs a phase over trees. A pass fires its cases at each node in order,
-//! and each write lands where the walk can see it: edges and rows when the
-//! phase ends, tree writes before the next node, since the walk reads the
-//! tree it writes.
+//! Runs a phase over tree sets. A pass fires its cases at each node in
+//! order; edges and rows land when a round ends, tree writes before the next
+//! node, since the walk reads the tree it writes.
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -18,47 +17,266 @@ use crate::intern::Lang;
 use crate::sentinel::{Killed, Sentinel};
 use crate::tree::Edge;
 
-/// The trees a walk over one tree reads: each set's trees, the walked tree's
-/// set, and the sets the phase reads.
-pub struct Around<'a> {
-    pub sets: &'a [&'a [Tree]],
-    pub set: usize,
-    pub reads: u64,
+/// What a phase wrote, and the stop of the tree a budget stopped, if one did.
+#[derive(Default)]
+pub struct Ran {
+    pub out: Out,
+    pub stopped: Option<Killed>,
 }
 
-impl Copy for Around<'_> {}
-impl Clone for Around<'_> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl Around<'_> {
-    /// A tree in set `set` that reads no other tree.
-    pub fn alone(set: usize) -> Self {
-        Around {
-            sets: &[],
-            set,
-            reads: 0,
-        }
-    }
-}
-
-pub fn run_tree(
+/// Runs `phase` over `sets`, one entry per tree set, each set's trees
+/// numbered after the sets before it; `base` holds the edges the trees
+/// already have. A phase whose walks read its own trees reruns, while it is
+/// `until_stable`, the trees that read an end of an edge the last round
+/// added or dropped; any other phase may write the trees it walks.
+pub fn run_phase(
     phase: &Phase,
-    tree: &mut Tree,
-    around: Around<'_>,
-    rules: Option<usize>,
+    sets: &mut [Vec<Tree>],
+    base: &[Edge],
     engine: &Engine,
     budget: &Sentinel,
-) -> Result<Out, Killed> {
-    let file = tree_budget(phase, engine, &tree.label);
-    let own = rules.unwrap_or_else(|| engine.rules_index(&tree.label));
-    let mut out = Out::default();
-    let mut done = FxHashSet::default();
-    let mut host = true;
+) -> Result<Ran, Killed> {
+    budget.check()?;
+    let mut obs = observe::open(engine, None);
+    observe!(obs, phase_start());
+    let scope = scope_budget(phase, engine, budget);
+    let known: FxHashSet<Edge> = base.iter().copied().collect();
+    let walk: Vec<u32> = {
+        let parts: SmallVec<[&[Tree]; 4]> = sets.iter().map(Vec::as_slice).collect();
+        let trees = Trees::Sets(&parts, phase.walks.0 | phase.reads.0);
+        phase
+            .walks
+            .iter()
+            .flat_map(|set| trees.range(set))
+            .collect()
+    };
+    let mut runs: Vec<Option<FileRun>> = walk.iter().map(|_| None).collect();
+    let mut pending: Vec<usize> = (0..walk.len()).collect();
+    let (mut last, mut stopped): (Vec<Edge>, _) = (Vec::new(), None);
+    let found_in = |runs: &[Option<FileRun>]| {
+        let mut seen = FxHashSet::default();
+        runs.iter()
+            .flatten()
+            .flat_map(|run| run.out.edges.iter().copied())
+            .filter(|e| !known.contains(e) && seen.insert(*e))
+            .collect::<Vec<Edge>>()
+    };
+    let mut round = 0;
+    settle(|| {
+        let mut obs = observe::open(engine, None);
+        observe!(obs, round_start());
+        let at: Vec<u32> = pending.iter().map(|&i| walk[i]).collect();
+        let done = match phase.shared() {
+            true => {
+                let graph = Graph::new(&engine.lang, base.iter().chain(&last));
+                walk_shared(phase, sets, &at, &graph, engine, &scope)
+            }
+            false => walk_own(phase, sets, engine, &scope),
+        };
+        let done = match done {
+            Ok(done) => done,
+            Err(killed) if !killed.cancelled => {
+                stopped = Some(killed);
+                return Ok(false);
+            }
+            Err(killed) => return Err(killed),
+        };
+        for (&i, run) in pending.iter().zip(done) {
+            runs[i] = Some(run);
+        }
+        let found = found_in(&runs);
+        let (now, before): (FxHashSet<Edge>, FxHashSet<Edge>) = (
+            found.iter().copied().collect(),
+            last.iter().copied().collect(),
+        );
+        let changed: FxHashSet<End> = now
+            .symmetric_difference(&before)
+            .flat_map(|e| super::graph::ends(engine.lang.edge_attributes(), e))
+            .collect();
+        observe!(obs, round_end(&phase.name, round, at.len(), &now, &before));
+        round += 1;
+        last = found;
+        pending = (0..walk.len())
+            .filter(|&i| {
+                runs[i]
+                    .as_ref()
+                    .is_some_and(|run| !run.reads.is_disjoint(&changed))
+            })
+            .collect();
+        Ok(phase.until_stable && !pending.is_empty())
+    })?;
+    let mut out = Out {
+        edges: found_in(&runs),
+        ..Out::default()
+    };
+    for run in runs.into_iter().flatten() {
+        out.rows.extend(run.out.rows);
+    }
+    observe!(obs, phase_end(&phase.name));
+    Ok(Ran { out, stopped })
+}
+
+/// Runs `round` until it reports no change, or the fixpoint bound.
+fn settle<E>(mut round: impl FnMut() -> Result<bool, E>) -> Result<(), E> {
+    for _ in 0..super::MAX_FIXPOINT_ROUNDS {
+        if !round()? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// What one tree's walk of a phase wrote, and the graph ends it read.
+#[derive(Default)]
+struct FileRun {
+    out: Out,
+    reads: FxHashSet<End>,
+}
+
+impl FileRun {
+    fn add(&mut self, run: &mut Run<'_>) -> Result<(), Killed> {
+        self.out.extend(run.end()?);
+        self.reads.extend(run.graph_reads.take());
+        Ok(())
+    }
+}
+
+/// Walks the trees `at` in place, each reading every tree of the sets the
+/// phase reads and the edges of `graph`.
+fn walk_shared(
+    phase: &Phase,
+    sets: &[Vec<Tree>],
+    at: &[u32],
+    graph: &Graph,
+    engine: &Engine,
+    scope: &Sentinel,
+) -> Result<Vec<FileRun>, Killed> {
+    let parts: SmallVec<[&[Tree]; 4]> = sets.iter().map(Vec::as_slice).collect();
+    let trees = Trees::Sets(&parts, phase.walks.0 | phase.reads.0);
+    let indexed = Indexed::new(phase, trees, engine, scope);
+    at.par_iter()
+        .map(|&fi| {
+            let mut tree = trees.get(fi);
+            let file = tree_budget(phase, engine, &tree.label);
+            let mut done = FileRun::default();
+            let own = engine.rules_of(trees, fi);
+            walk_tree(
+                phase,
+                engine,
+                own,
+                &mut tree,
+                |t| t,
+                |_, walk| {
+                    let input = Input {
+                        trees,
+                        fi,
+                        rules: walk.rules,
+                        graph: Some(graph),
+                        indexed: Some(&indexed),
+                        budget: scope,
+                        file: &file,
+                    };
+                    let mut run = Run::new(input, phase, engine);
+                    run.start_modules();
+                    segment(&mut run, walk, engine);
+                    done.add(&mut run)
+                },
+            )?;
+            Ok(done)
+        })
+        .collect()
+}
+
+/// Walks each tree of the one set the phase walks, committing its writes
+/// between segments; a tree sees itself and the sets the phase reads.
+fn walk_own(
+    phase: &Phase,
+    sets: &mut [Vec<Tree>],
+    engine: &Engine,
+    scope: &Sentinel,
+) -> Result<Vec<FileRun>, Killed> {
+    let set = phase.walks.iter().next().expect("a phase walks a tree set");
+    let (before, rest) = sets.split_at_mut(set);
+    let (mine, after) = rest.split_first_mut().expect("every tree set has an entry");
+    let (before, after) = (&*before, &*after);
+    let start: u32 = before.iter().map(|s| s.len() as u32).sum();
+    let reads = phase.reads.0 | 1 << set;
+    mine.par_iter_mut()
+        .enumerate()
+        .map(|(at, tree)| {
+            let file = tree_budget(phase, engine, &tree.label);
+            let own = engine.rules_of(Trees::Sets(&view(before, tree, after), reads), start);
+            let mut done = FileRun::default();
+            walk_tree(
+                phase,
+                engine,
+                own,
+                tree,
+                |t| t,
+                |tree, walk| {
+                    while !walk.ended() {
+                        let writes = {
+                            let parts = view(before, tree, after);
+                            let trees = Trees::Sets(&parts, reads);
+                            let indexed = Indexed::new(phase, trees, engine, scope);
+                            let input = Input {
+                                trees,
+                                fi: start,
+                                rules: walk.rules,
+                                graph: None,
+                                indexed: Some(&indexed),
+                                budget: scope,
+                                file: &file,
+                            };
+                            let mut run = Run::new(input, phase, engine);
+                            run.start_modules();
+                            let writes = segment(&mut run, walk, engine);
+                            done.add(&mut run)?;
+                            writes
+                        };
+                        if !writes.is_empty() {
+                            walk.replaced |= commit(tree, walk.pass(), engine, &file, writes);
+                        }
+                    }
+                    Ok(())
+                },
+            )?;
+            let fi = start + at as u32;
+            done.out.edges.iter_mut().for_each(|e| *e = e.in_file(fi));
+            Ok(done)
+        })
+        .collect()
+}
+
+/// Every tree set's trees, with `tree` alone in place of its own set.
+fn view<'a>(
+    before: &'a [Vec<Tree>],
+    tree: &'a Tree,
+    after: &'a [Vec<Tree>],
+) -> SmallVec<[&'a [Tree]; 4]> {
+    let mut parts: SmallVec<[&[Tree]; 4]> = before.iter().map(Vec::as_slice).collect();
+    parts.push(std::slice::from_ref(tree));
+    parts.extend(after.iter().map(Vec::as_slice));
+    parts
+}
+
+/// Runs `walk` over each of a tree's walks in order: the tree under its own
+/// rules, then each region under the passes its tree's rules run inside
+/// regions and the rules of the frontend that built it. A region a walk
+/// parses in gets its walks too.
+fn walk_tree<'p, T>(
+    phase: &'p Phase,
+    engine: &Engine,
+    own: usize,
+    tree: &mut T,
+    get: fn(&T) -> &Tree,
+    mut walk: impl FnMut(&mut T, &mut Walk<'p>) -> Result<(), Killed>,
+) -> Result<(), Killed> {
+    let mut obs = observe::open(engine, None);
+    observe!(obs, file_start());
+    let (mut done, mut host) = (FxHashSet::default(), true);
     loop {
-        let pending: Vec<_> = regions(tree, engine, own)
+        let pending: Vec<_> = regions(get(tree), engine, own)
             .into_iter()
             .enumerate()
             .filter(|(at, (root, _))| match at {
@@ -71,41 +289,21 @@ pub fn run_tree(
             break;
         }
         for (region, rules) in pending {
-            let host = region == HOST;
-            let walks = [
-                (
-                    own,
-                    phase
-                        .region_passes(own)
-                        .filter(|_| !host)
-                        .collect::<Vec<_>>(),
-                ),
+            let inside = phase.region_passes(own).filter(|_| region != HOST);
+            for (rules, passes) in [
+                (own, inside.collect()),
                 (rules, phase.passes(rules).collect()),
-            ];
-            for (rules, passes) in walks {
-                let on = On {
-                    phase,
-                    rules,
-                    region,
-                    engine,
-                    around,
-                    budget,
-                    file: &file,
-                };
-                for pass in passes {
-                    settle(|| {
-                        if !(on.walk(pass, tree, &mut out)? && pass.repeat) {
-                            return Ok(false);
-                        }
-                        budget.check()?;
-                        file.check()?;
-                        Ok(true)
-                    })?;
+            ] {
+                let passes: Vec<&Pass> = passes;
+                if !passes.is_empty() {
+                    walk(tree, &mut Walk::new(region, rules, passes))?;
                 }
             }
         }
     }
-    Ok(out)
+    let tree = get(tree);
+    observe!(obs, file_end(&phase.name, &tree.label, tree.len()));
+    Ok(())
 }
 
 /// A tree's regions: the tree itself under its own rules, then each region
@@ -156,214 +354,81 @@ fn region_nodes(tree: &Tree, regions: &[(u32, usize)], region: u32, post: bool) 
         .collect()
 }
 
-#[derive(Default)]
-pub struct Ran {
-    pub out: Out,
-    pub stopped: Option<Killed>,
-}
-
-/// read an end of an edge the last round added or dropped; the others would
-pub fn run_shared(
-    phase: &Phase,
-    trees: Trees<'_>,
-    walk: &[u32],
-    base: &[Edge],
-    engine: &Engine,
-    budget: &Sentinel,
-) -> Result<Ran, Killed> {
-    let known: FxHashSet<Edge> = base.iter().copied().collect();
-    let mut runs: Vec<Option<FileRun>> = walk.iter().map(|_| None).collect();
-    let mut pending: Vec<usize> = (0..walk.len()).collect();
-    let (mut last, mut stopped): (Vec<Edge>, _) = (Vec::new(), None);
-    let found_in = |runs: &[Option<FileRun>]| {
-        let mut seen = FxHashSet::default();
-        runs.iter()
-            .flatten()
-            .flat_map(|run| run.out.edges.iter().copied())
-            .filter(|e| !known.contains(e) && seen.insert(*e))
-            .collect::<Vec<Edge>>()
-    };
-    let mut round = 0;
-    settle(|| {
-        let mut obs = observe::open(engine, None);
-        observe!(obs, round_start());
-        let graph = Graph::new(&engine.lang, base.iter().chain(&last));
-        let at: Vec<u32> = pending.iter().map(|&i| walk[i]).collect();
-        let done = match run_files(phase, trees, &at, &graph, engine, budget) {
-            Ok(done) => done,
-            Err(killed) if !killed.cancelled => {
-                stopped = Some(killed);
-                return Ok(false);
-            }
-            Err(killed) => return Err(killed),
-        };
-        for (&i, run) in pending.iter().zip(done) {
-            runs[i] = Some(run);
-        }
-        let found = found_in(&runs);
-        let (now, before): (FxHashSet<Edge>, FxHashSet<Edge>) = (
-            found.iter().copied().collect(),
-            last.iter().copied().collect(),
-        );
-        let changed: FxHashSet<End> = now
-            .symmetric_difference(&before)
-            .flat_map(|e| super::graph::ends(engine.lang.edge_attributes(), e))
-            .collect();
-        observe!(obs, round_end(&phase.name, round, at.len(), &now, &before));
-        round += 1;
-        last = found;
-        pending = (0..walk.len())
-            .filter(|&i| {
-                runs[i]
-                    .as_ref()
-                    .is_some_and(|run| !run.reads.is_disjoint(&changed))
-            })
-            .collect();
-        Ok(phase.until_stable && !pending.is_empty())
-    })?;
-    let mut out = Out {
-        edges: found_in(&runs),
-        ..Out::default()
-    };
-    for run in runs.into_iter().flatten() {
-        out.rows.extend(run.out.rows);
-    }
-    Ok(Ran { out, stopped })
-}
-
-/// Runs `round` until it reports no change, or the fixpoint bound.
-fn settle<E>(mut round: impl FnMut() -> Result<bool, E>) -> Result<(), E> {
-    for _ in 0..super::MAX_FIXPOINT_ROUNDS {
-        if !round()? {
-            break;
-        }
-    }
-    Ok(())
-}
-
-/// What one file's run of a phase wrote, and the graph ends it read.
-struct FileRun {
-    out: Out,
-    reads: FxHashSet<End>,
-}
-
-fn run_files(
-    phase: &Phase,
-    trees: Trees<'_>,
-    walk: &[u32],
-    graph: &Graph,
-    engine: &Engine,
-    budget: &Sentinel,
-) -> Result<Vec<FileRun>, Killed> {
-    let scope = scope_budget(phase, engine, budget);
-    let indexed = Indexed::new(phase, trees, engine, &scope);
-    walk.par_iter()
-        .map(|&fi| {
-            let mut obs = observe::open(engine, None);
-            observe!(obs, file_start());
-            let tree = trees.get(fi);
-            let file = tree_budget(phase, engine, &tree.label);
-            let own = engine.rules_of(trees, fi);
-            let regions = regions(tree, engine, own);
-            let mut done = FileRun {
-                out: Out::default(),
-                reads: FxHashSet::default(),
-            };
-            for &(region, rules) in &regions {
-                let inside: Vec<_> = match region == HOST {
-                    true => Vec::new(),
-                    false => phase.region_passes(own).collect(),
-                };
-                for (rules, passes) in [(own, inside), (rules, phase.passes(rules).collect())] {
-                    if passes.is_empty() {
-                        continue;
-                    }
-                    let input = Input {
-                        trees,
-                        fi,
-                        rules,
-                        graph: Some(graph),
-                        indexed: Some(&indexed),
-                        budget: &scope,
-                        file: &file,
-                    };
-                    let mut run = Run::new(input, phase, engine);
-                    run.start_modules();
-                    for pass in passes {
-                        let nodes = region_nodes(tree, &regions, region, pass.post);
-                        fire_from(&mut run, pass, &nodes, 0);
-                    }
-                    done.out.extend(run.end()?);
-                    done.reads.extend(run.graph_reads.take());
-                }
-            }
-            observe!(obs, file_end(&phase.name, &tree.label, tree.len()));
-            Ok(done)
-        })
-        .collect()
-}
-
-/// What a walk over one tree reads besides the tree.
-struct On<'a> {
-    phase: &'a Phase,
-    rules: usize,
-    /// The region the walk covers: the tree's root or a region node.
+/// Where a walk of passes over one region is: the pass, its nodes, the next
+/// one, and whether this walk of the pass replaced a node.
+struct Walk<'p> {
     region: u32,
-    engine: &'a Engine,
-    around: Around<'a>,
-    budget: &'a Sentinel,
-    file: &'a Sentinel,
+    rules: usize,
+    passes: Vec<&'p Pass>,
+    pass: usize,
+    nodes: Vec<u32>,
+    loaded: bool,
+    at: usize,
+    rounds: u32,
+    replaced: bool,
 }
 
-impl On<'_> {
-    /// One walk of a pass over the tree; whether it replaced a node. A run
-    /// reads the tree until a node writes it; the writes commit, and a new
-    /// run goes on from the next node.
-    fn walk(&self, pass: &Pass, tree: &mut Tree, out: &mut Out) -> Result<bool, Killed> {
-        let regions = regions(tree, self.engine, self.rules);
-        let nodes = region_nodes(tree, &regions, self.region, pass.post);
-        let (mut at, mut replaced) = (0, false);
-        while at < nodes.len() {
-            let writes = {
-                let at_set = self.around.set;
-                let count = self.engine.lang.tree_sets().len().max(at_set + 1);
-                let mut parts: SmallVec<[&[Tree]; 4]> = (0..count)
-                    .map(|set| self.around.sets.get(set).copied().unwrap_or(&[]))
-                    .collect();
-                parts[at_set] = std::slice::from_ref(&*tree);
-                let fi = parts[..at_set].iter().map(|p| p.len() as u32).sum();
-                let trees = Trees::Sets(&parts, self.around.reads | 1 << at_set);
-                let indexed = Indexed::new(self.phase, trees, self.engine, self.budget);
-                let input = Input {
-                    trees,
-                    fi,
-                    rules: self.rules,
-                    graph: None,
-                    indexed: Some(&indexed),
-                    budget: self.budget,
-                    file: self.file,
-                };
-                let mut run = Run::new(input, self.phase, self.engine);
-                run.start_modules();
-                at = fire_from(&mut run, pass, &nodes, at);
-                let writes = std::mem::take(&mut run.out.writes);
-                out.extend(run.end()?);
-                writes
-            };
-            replaced |= commit(tree, pass, self.engine, self.file, writes);
+impl<'p> Walk<'p> {
+    fn new(region: u32, rules: usize, passes: Vec<&'p Pass>) -> Self {
+        Walk {
+            region,
+            rules,
+            passes,
+            pass: 0,
+            nodes: Vec::new(),
+            loaded: false,
+            at: 0,
+            rounds: 0,
+            replaced: false,
         }
-        Ok(replaced)
+    }
+
+    fn pass(&self) -> &'p Pass {
+        self.passes[self.pass]
+    }
+
+    fn ended(&self) -> bool {
+        self.pass == self.passes.len()
+    }
+
+    fn end(&mut self) {
+        self.pass = self.passes.len();
     }
 }
 
-/// Fires the pass at `nodes` from `at` until a node writes the tree or the
-/// run stops; returns where to go on from.
-fn fire_from<'t>(run: &mut Run<'t>, pass: &'t Pass, nodes: &[u32], mut at: usize) -> usize {
-    while let Some(&node) = nodes.get(at) {
-        at += 1;
-        if !run.step() {
-            return nodes.len();
+/// Fires the walk's passes from where it is until a node writes the tree or
+/// the walk ends; the writes. A repeating pass walks again while it replaces
+/// nodes.
+fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>, engine: &Engine) -> Vec<Write> {
+    loop {
+        if walk.ended() {
+            return Vec::new();
         }
+        if !walk.loaded {
+            let tree = run.input.trees.get(run.input.fi);
+            let regions = regions(tree, engine, walk.rules);
+            walk.nodes = region_nodes(tree, &regions, walk.region, walk.pass().post);
+            (walk.at, walk.loaded) = (0, true);
+            continue;
+        }
+        if walk.at == walk.nodes.len() {
+            let again =
+                walk.replaced && walk.pass().repeat && walk.rounds + 1 < super::MAX_FIXPOINT_ROUNDS;
+            match again {
+                true if !run.step() => walk.end(),
+                true => walk.rounds += 1,
+                false => (walk.pass, walk.rounds) = (walk.pass + 1, 0),
+            }
+            (walk.replaced, walk.loaded) = (false, false);
+            continue;
+        }
+        let node = walk.nodes[walk.at];
+        walk.at += 1;
+        if !run.step() {
+            walk.end();
+            return Vec::new();
+        }
+        let pass = walk.pass();
         let tree = run.input.trees.get(run.input.fi);
         if tree.is_removed(node) || !pass.cases.tries(tree.node(node).kind) {
             continue;
@@ -371,10 +436,9 @@ fn fire_from<'t>(run: &mut Run<'t>, pass: &'t Pass, nodes: &[u32], mut at: usize
         let fi = run.input.fi;
         vm::fire(run, &pass.cases, pass.slots, Loc { fi, node });
         if !run.out.writes.is_empty() {
-            break;
+            return std::mem::take(&mut run.out.writes);
         }
     }
-    at
 }
 
 /// Applies one node's tree writes in order; whether a build replaced it.

@@ -64,7 +64,9 @@ impl Tree {
         tree
     }
 
-    pub fn prune(&mut self, lang: &Lang) {
+    /// Keeps only the vocabulary's nodes with their text frozen into
+    /// symbols, and drops the source.
+    pub fn freeze(&mut self, lang: &Lang) {
         for id in self.preorder().into_iter().skip(1) {
             if !lang.in_vocabulary(self.node(id).kind) {
                 let children: Vec<_> = self.cursor(id).children().map(|c| c.index()).collect();
@@ -80,6 +82,12 @@ impl Tree {
                 self.node_mut(id).field = 0;
             }
         }
+        for id in self.preorder() {
+            let sym = self.sym_of(id, lang);
+            self.node_mut(id).sym = sym;
+        }
+        self.source = std::sync::Arc::from("");
+        self.compact();
     }
 }
 
@@ -130,7 +138,7 @@ mod tests {
         assert!(tree.is_removed(replaced));
         assert_eq!(tree.get_tag(replaced, 7), None);
         assert_eq!(tree.cursor(replacement).parent().unwrap().index(), 0);
-        tree.prune(&Lang::new());
+        tree.freeze(&Lang::new());
         assert_eq!(tree.tags.keys().collect::<Vec<_>>(), Vec::<&u32>::new());
     }
 }

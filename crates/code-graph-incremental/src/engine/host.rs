@@ -43,12 +43,6 @@ pub enum Arg {
     Rest,
 }
 
-/// One part of a cache key. Calls with equal keys must have equal results.
-#[derive(Clone, Copy)]
-pub enum KeyPart {
-    Arg(u8),
-}
-
 pub trait Module: Sized + 'static {
     const NAME: &'static str;
     type State: Default + 'static;
@@ -68,8 +62,6 @@ pub struct Function<M: Module> {
     pub name: &'static str,
     pub sig: &'static [Arg],
     pub kind: Kind,
-    /// The cache key; every argument when empty.
-    pub key: &'static [KeyPart],
     /// The functions this one calls, as `(module, function)`.
     pub uses: &'static [(&'static str, &'static str)],
     /// Required, not implemented: each phase binds a provider to it.
@@ -115,7 +107,6 @@ pub(super) fn describe<M: Module>(slot: u8) -> Vec<Entry> {
             name: f.name,
             sig: f.sig,
             kind: f.kind,
-            key: f.key,
             uses: f.uses,
             required: f.required,
         })
@@ -142,7 +133,6 @@ pub struct Entry {
     pub name: &'static str,
     pub sig: &'static [Arg],
     pub kind: Kind,
-    pub(super) key: &'static [KeyPart],
     pub(super) uses: &'static [(&'static str, &'static str)],
     pub required: bool,
 }

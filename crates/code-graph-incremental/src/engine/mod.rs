@@ -18,13 +18,13 @@ use smallvec::SmallVec;
 pub use builder::{Engine, EngineBuilder, Mounted, PipelineSource};
 pub use graph::Graph;
 pub use host::{
-    Arg, Call, Cx, Entry, FnId, Function, KeyPart, Kind, Links, Module, Registration, Registry,
-    SETS, register,
+    Arg, Call, Cx, Entry, FnId, Function, Kind, Links, Module, Registration, Registry, SETS,
+    register,
 };
 pub use program::{Def, Part, Phase, Pipeline, RowShape, TreeSets};
 pub use run::{Indexed, Out, Row, Run, WHOLE, Write};
 use run::{Input, Key, MAX_FIXPOINT_ROUNDS, Memo, SLOTS};
-pub use walk::{Around, Ran, run_shared, run_tree, scope_budget};
+pub use walk::{Ran, run_phase};
 
 pub use crate::tree::{Cursor, Tree, Trees};
 

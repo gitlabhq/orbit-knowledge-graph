@@ -9,10 +9,8 @@ use rayon::prelude::*;
 pub use repository::{Options, WORKER_STACK_BYTES, repository};
 pub use state::{SNAPSHOT_VERSION, SourceFile, State};
 
-use smallvec::SmallVec;
-
 use crate::engine::observe::{self, observe};
-use crate::engine::{self, Around, Engine, Phase, Row, TreeSets, Trees};
+use crate::engine::{self, Engine, Phase, Row};
 use crate::error::Error;
 use crate::language::SupportLang;
 use crate::sentinel::{Killed, Sentinel};
@@ -140,41 +138,39 @@ fn one_file(
     let (tree, cut) = crate::frontend::parse(engine, &file.path, &file.content, run)?;
     observe!(obs, phase_end("parse"));
     observe!(obs, file_end("parse", &tree.label, tree.len()));
-    let mut edges = Vec::new();
-    let mut tree = tree;
-    let frozen = phases
+    let input = engine.lang.input_set();
+    let mut sets = engine
+        .lang
+        .tree_sets()
         .iter()
-        .position(|p| !p.builds())
-        .unwrap_or(phases.len());
-    for (at, phase) in phases.iter().enumerate() {
-        if at == frozen {
-            canonical(engine, &mut tree);
+        .map(|_| Vec::new())
+        .collect::<Vec<_>>();
+    sets[input].push(tree);
+    let mut edges = Vec::new();
+    let (builds, rest) = phases.split_at(frozen(phases));
+    let mut walk = |phases: &[Phase], sets: &mut [Vec<Tree>]| {
+        for phase in phases {
+            let ran = engine::run_phase(phase, sets, &[], engine, run)?;
+            if let Some(killed) = ran.stopped {
+                return Err(killed);
+            }
+            edges.extend(ran.out.edges);
         }
-        observe!(obs, phase_start());
-        observe!(obs, file_start());
-        let around = Around::alone(engine.lang.input_set());
-        edges.extend(engine::run_tree(phase, &mut tree, around, None, engine, run)?.edges);
-        observe!(obs, phase_end(&phase.name));
-        observe!(obs, file_end(&phase.name, &tree.label, tree.len()));
-    }
-    if frozen == phases.len() {
-        canonical(engine, &mut tree);
-    }
+        Ok(())
+    };
+    walk(builds, &mut sets)?;
+    sets[input][0].freeze(&engine.lang);
+    walk(rest, &mut sets)?;
+    let tree = sets[input].pop().expect("the file's tree");
     Ok((tree, edges, cut))
 }
 
-/// Keeps only canonical nodes with their text frozen into symbols, and drops
-/// the source.
-fn canonical(engine: &Engine, tree: &mut Tree) {
-    let root = tree.root;
-    tree.node_mut(root).kind = engine.lang.tree_kinds().source_file;
-    tree.prune(&engine.lang);
-    for id in tree.preorder() {
-        let sym = tree.sym_of(id, &engine.lang);
-        tree.node_mut(id).sym = sym;
-    }
-    tree.source = std::sync::Arc::from("");
-    tree.compact();
+/// Where `phases` stop building trees: the trees freeze before that phase.
+fn frozen(phases: &[Phase]) -> usize {
+    phases
+        .iter()
+        .position(|p| !p.builds())
+        .unwrap_or(phases.len())
 }
 
 pub fn finish(
@@ -192,7 +188,7 @@ pub fn finish(
         .map(|tree| tree.label.as_str())
         .chain(state.configs.iter().map(|file| file.path.as_str()))
         .collect();
-    let mut whole: Vec<Option<Tree>> = engine
+    let built: Vec<Option<Tree>> = engine
         .sets
         .iter()
         .map(|frontend| {
@@ -203,107 +199,32 @@ pub fn finish(
             )
         })
         .collect();
-    let frozen = rest.iter().position(|p| !p.builds()).unwrap_or(rest.len());
-    for (at, phase) in rest.iter().enumerate() {
-        if at == frozen {
-            whole.iter_mut().flatten().for_each(Tree::compact);
-        }
-        run.check()?;
-        let mut obs = observe::open(engine, None);
-        observe!(obs, phase_start());
-        let seen = TreeSets(phase.walks.0 | phase.reads.0);
-        let walked = phase.walks.iter().next().expect("a phase walks a tree set");
-        let alone = (!phase.shared() && walked != input).then(|| whole[walked].take());
-        if phase.shared() {
-            let parts = parts(&state.trees, &whole, input);
-            let trees = Trees::Sets(&parts, seen.0);
-            let walk: Vec<u32> = phase
-                .walks
-                .iter()
-                .flat_map(|set| trees.range(set))
-                .collect();
-            let ran = engine::run_shared(phase, trees, &walk, &state.edges, engine, run)?;
+    let mut sets: Vec<Vec<Tree>> = built
+        .into_iter()
+        .enumerate()
+        .map(|(set, tree)| match set == input {
+            true => std::mem::take(&mut state.trees),
+            false => tree.into_iter().collect(),
+        })
+        .collect();
+    let (builds, after) = rest.split_at(frozen(rest));
+    let mut walk = |phases: &[Phase], sets: &mut [Vec<Tree>]| -> Result<(), Error> {
+        for phase in phases {
+            let ran = engine::run_phase(phase, sets, &state.edges, engine, run)?;
             report.skipped.extend(ran.stopped);
             report.rows.extend(ran.out.rows);
             state.edges.extend(ran.out.edges);
-        } else if let Some(mut tree) = alone.flatten() {
-            let fi = first_index(engine, state, walked);
-            {
-                let parts = parts(&state.trees, &whole, input);
-                let around = Around {
-                    sets: &parts,
-                    set: walked,
-                    reads: phase.reads.0,
-                };
-                let rules = Some(engine.family_rules);
-                let out = engine::run_tree(phase, &mut tree, around, rules, engine, run)?;
-                report.rows.extend(out.rows);
-                state
-                    .edges
-                    .extend(out.edges.into_iter().map(|e| e.in_file(fi)));
-            }
-            whole[walked] = Some(tree);
-        } else {
-            let parts = parts(&[], &whole, input);
-            let around = Around {
-                sets: &parts,
-                set: input,
-                reads: phase.reads.0,
-            };
-            let done = state
-                .trees
-                .par_iter_mut()
-                .map(|tree| {
-                    let mut obs = observe::open(engine, None);
-                    observe!(obs, file_start());
-                    let done = engine::run_tree(phase, tree, around, None, engine, run);
-                    observe!(obs, file_end(&phase.name, &tree.label, tree.len()));
-                    done
-                })
-                .collect::<Result<Vec<_>, Killed>>()?;
-            for (fi, out) in done.into_iter().enumerate() {
-                report.rows.extend(out.rows);
-                state
-                    .edges
-                    .extend(out.edges.into_iter().map(|e| e.in_file(fi as u32)));
-            }
         }
-        observe!(obs, phase_end(&phase.name));
+        Ok(())
+    };
+    walk(builds, &mut sets)?;
+    for (_, trees) in sets.iter_mut().enumerate().filter(|(set, _)| *set != input) {
+        trees.iter_mut().for_each(Tree::compact);
     }
-    whole.iter_mut().flatten().for_each(Tree::compact);
-    state.sets = whole
-        .into_iter()
-        .map(|tree| tree.into_iter().collect())
-        .collect();
+    walk(after, &mut sets)?;
+    state.trees = std::mem::take(&mut sets[input]);
+    state.sets = sets;
     Ok(())
-}
-
-/// Each tree set's trees, the files in the set they parse into.
-fn parts<'a>(
-    files: &'a [Tree],
-    whole: &'a [Option<Tree>],
-    input: usize,
-) -> SmallVec<[&'a [Tree]; 4]> {
-    whole
-        .iter()
-        .enumerate()
-        .map(|(set, tree)| match (set == input, tree) {
-            (true, _) => files,
-            (false, Some(tree)) => std::slice::from_ref(tree),
-            (false, None) => &[][..],
-        })
-        .collect()
-}
-
-/// The file index of the first tree of set `set`, every set's trees numbered
-/// in order.
-fn first_index(engine: &Engine, state: &State, set: usize) -> u32 {
-    (0..set)
-        .map(|at| match &engine.sets[at] {
-            Some(_) => 1,
-            None => state.trees.len() as u32,
-        })
-        .sum()
 }
 
 /// The family's source files and manifests, read; unreadable ones are reported.

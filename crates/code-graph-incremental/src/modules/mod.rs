@@ -28,7 +28,6 @@ macro_rules! function {
             name: $name,
             sig: &[$(function!(@arg $arg)),*],
             kind: $crate::engine::Kind::$kind,
-            key: &[],
             uses: &[],
             required: true,
             call: |_, _| unreachable!("each phase binds a provider to a required function"),
@@ -36,7 +35,6 @@ macro_rules! function {
     };
     (
         $kind:ident, $name:literal, [$($arg:ident),*],
-        $(@key [$($key:expr),*],)?
         $(@uses [$($module:literal . $used:literal),*],)?
         $body:expr
     ) => {
@@ -44,7 +42,6 @@ macro_rules! function {
             name: $name,
             sig: &[$(function!(@arg $arg)),*],
             kind: $crate::engine::Kind::$kind,
-            key: &[$($($key),*)?],
             uses: &[$($(($module, $used)),*)?],
             required: false,
             call: $body,

@@ -257,19 +257,11 @@ impl<'t> Run<'t> {
 
     pub(super) fn key(&self, id: FnId, f: &Entry, args: &[Vals]) -> Key {
         let mut key = SmallVec::new();
-        let arg = |key: &mut SmallVec<[Val; 4]>, at: usize| {
+        for (at, arg) in args.iter().enumerate() {
             if matches!(f.arg(at), Arg::Set | Arg::Rest) {
-                key.push(Val::Sym(args[at].len() as u32));
+                key.push(Val::Sym(arg.len() as u32));
             }
-            key.extend_from_slice(&args[at]);
-        };
-        if f.key.is_empty() {
-            (0..args.len()).for_each(|at| arg(&mut key, at));
-        }
-        for part in f.key {
-            match *part {
-                KeyPart::Arg(at) => arg(&mut key, usize::from(at)),
-            }
+            key.extend_from_slice(arg);
         }
         (id, key)
     }
