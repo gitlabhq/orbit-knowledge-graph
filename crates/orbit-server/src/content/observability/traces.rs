@@ -18,7 +18,7 @@ const JOB_ID_ATTRIBUTE: &str = "cicd.pipeline.task.run.id";
 const WINDOW_LEAD: i64 = 3_600;
 const WINDOW_TRAIL: i64 = 86_400;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum TraceLookup {
     PipelineTraceId,
     PipelineTraceDuration,
@@ -256,16 +256,48 @@ mod tests {
         }
     }
 
+    fn observability_lookups_in_the_ontology() -> Vec<String> {
+        let ontology = ontology::Ontology::load_embedded().expect("embedded ontology must load");
+        ontology
+            .nodes()
+            .flat_map(|node| &node.fields)
+            .filter_map(|field| match &field.source {
+                ontology::FieldSource::Virtual(source)
+                    if source.service == super::super::SERVICE_NAME =>
+                {
+                    Some(source.lookup.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
-    fn every_declared_lookup_name_maps_to_a_variant() {
-        for name in [
-            PIPELINE_TRACE_ID,
-            PIPELINE_TRACE_DURATION,
-            PIPELINE_TRACE_ERROR_COUNT,
-            JOB_SPAN_ID,
-            JOB_SPAN_DURATION,
-        ] {
+    fn every_observability_lookup_in_the_ontology_maps_to_a_variant() {
+        let lookups = observability_lookups_in_the_ontology();
+
+        assert!(!lookups.is_empty());
+        for name in &lookups {
             assert!(TraceLookup::from_name(name).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn every_variant_is_declared_in_the_ontology() {
+        let declared: std::collections::HashSet<TraceLookup> =
+            observability_lookups_in_the_ontology()
+                .iter()
+                .filter_map(|name| TraceLookup::from_name(name))
+                .collect();
+
+        for lookup in [
+            TraceLookup::PipelineTraceId,
+            TraceLookup::PipelineTraceDuration,
+            TraceLookup::PipelineTraceErrorCount,
+            TraceLookup::JobSpanId,
+            TraceLookup::JobSpanDuration,
+        ] {
+            assert!(declared.contains(&lookup), "{lookup:?}");
         }
     }
 

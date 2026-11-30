@@ -76,6 +76,8 @@ stages:
         replace: '(__member @$T (__object @$O $O))'
       - match: '(user_type $T:type_identifier)'
         replace: '(type_identifier @$T)'
+      - match: '(nullable_type $T:type_identifier)'
+        replace: '$T'
 
       - match: '(annotation (constructor_invocation $T:__member $A:value_arguments))'
         replace: '(__decorator $T $A)'
@@ -127,6 +129,8 @@ stages:
         replace: '(__call (__callee (__member "plus" (__object @$L $L))) (__args $R))'
       - match: '(additive_expression $L ("+") $R)'
         replace: '(__call (__callee (__member "plus" (__object $L))) (__args $R))'
+      - match: '(postfix_expression $E ("!!"))'
+        replace: '$E'
       - match: '(navigation_expression $O:__ivar (navigation_suffix $M:simple_identifier))'
         replace: '(__member @$M (__object $O))'
       - match: '(navigation_expression $O:__member (navigation_suffix $M:simple_identifier))'
