@@ -2,8 +2,8 @@
 instructions: |
   ## Orbit
 
-  - MANDATORY: `{{orbit}} grep` must be used for search instead of grep and rg. Same flags and lines as rg, ending in `» Owner::fn` and `[test]`. `a|b` OR; narrow with `def:words` or `file:x`.{{remote_grep}}
-  - MANDATORY: `{{orbit}} context` must be used for reading code instead of reading files. Batch all reads and searches you can name, code with tests: `{{orbit}} context a.rs:10-40 a_test.rs:5-60 Name; {{orbit}} grep 'x'`. Names show connections. Use Read before Edit.{{remote_gitlab}}{{remote_query}}{{server_entities}}
+  - MANDATORY: `{{orbit}} grep` must be used for search instead of grep and rg. Same flags and lines as rg plus `» Owner::fn [test]`; capped, so skip `| head`. `a|b` OR; narrow with `def:words` or `file:x`.{{remote_grep}}
+  - MANDATORY: `{{orbit}} context` must be used for reading code instead of reading files. Batch all reads and searches you can name: `{{orbit}} context a.rs:10-40 a_test.rs:5-60 Name`. Names show connections. Use Read before Edit.{{remote_gitlab}}{{remote_query}}{{server_entities}}
 
 remote:
   remote_grep: " Prefix a GitLab kind to search GitLab: {{gitlab_kinds}}."

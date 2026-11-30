@@ -671,7 +671,7 @@ mod tests {
                     &format!(
                         "MANDATORY: `{launcher} grep` must be used for search instead of grep and rg."
                     ),
-                    "lines as rg, ending in `» Owner::fn` and `[test]`",
+                    "lines as rg plus `» Owner::fn [test]`",
                     "`a|b` OR",
                     "Batch all reads and searches you can name",
                 ] {
