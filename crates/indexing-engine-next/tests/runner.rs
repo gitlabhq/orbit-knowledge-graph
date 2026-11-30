@@ -3,9 +3,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use indexing_engine_next::lease::{Fence, HolderId, LeaseRules};
+use indexing_engine_next::lease::{Fence, HolderId, Lease, LeaseRules};
 use indexing_engine_next::ports::Ports;
 use indexing_engine_next::prelude::*;
+use indexing_engine_next::task::WorkerKey;
 use indexing_engine_next::testkit::simulation::SimulatedNats;
 use indexing_engine_next::{Engine, EngineConfig, LaneConfig, LaneId};
 use parking_lot::Mutex;
@@ -124,4 +125,39 @@ async fn each_run_of_a_key_gets_a_higher_fence_even_after_a_wipe() {
         fences.windows(2).all(|pair| pair[0] < pair[1]),
         "the fences {fences:?} must rise from run to run"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_fences_above_the_last_released_fence_and_releases_its_own() {
+    let cluster = Cluster::start_one_pod();
+    let ports = cluster.nats.ports();
+    let key = WorkerKey {
+        worker: RecordRun::NAME.to_owned(),
+        key: Key::new("runner", 1),
+    };
+    let ahead_of_every_clock = Fence::new(u64::MAX / 2);
+    let empty = ports
+        .leases
+        .read(&key)
+        .await
+        .expect("the store reads the key");
+    let seeded = Lease::Released {
+        fence: ahead_of_every_clock,
+    };
+    ports
+        .leases
+        .write(&key, empty.revision, &seeded)
+        .await
+        .expect("the store takes the released lease");
+
+    cluster.submit(Duration::ZERO).await;
+    let fences = cluster.wait_for_runs(1).await;
+    let after = ports
+        .leases
+        .read(&key)
+        .await
+        .expect("the store reads the key");
+
+    assert_eq!(fences, [Fence::new(u64::MAX / 2 + 1)]);
+    assert_eq!(after.value, Some(Lease::Released { fence: fences[0] }));
 }
