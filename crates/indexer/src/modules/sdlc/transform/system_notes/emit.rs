@@ -311,12 +311,13 @@ mod tests {
 
     #[test]
     fn requested_changes_ignores_references_in_the_body() {
-        let row = row_for(
+        let mut row = row_for(
             Action::RequestedChanges,
             "requested changes, see !456",
             NoteableKind::MergeRequest,
             1000,
         );
+        row.references = parse::extract(Action::CrossReference, "mentioned in !456");
         let edges = build_edges(&[row], always_resolve(456, "1/2/"));
         assert_eq!(edges.len(), 1);
         assert_eq!(edges[0].relationship_kind, "REQUESTED_CHANGES");
