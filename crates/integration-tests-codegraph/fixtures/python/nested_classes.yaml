@@ -12,12 +12,10 @@ fixtures:
 
 tests:
   - name: Inner class is contained in Outer
-    skip: true
-    reason: "Node alias `outer` is a reserved DuckDB word, so the compiled SQL does not parse."
     query: |
-      MATCH (outer:Definition)-[:CALLS|DEFINES|EXTENDS]->(inner:Definition)
-      WHERE outer.name = 'Outer' AND inner.name = 'Inner'
-      RETURN outer.fqn AS parent, inner.fqn AS child
+      MATCH (cls:Definition)-[:CALLS|DEFINES|EXTENDS]->(nested:Definition)
+      WHERE cls.name = 'Outer' AND nested.name = 'Inner'
+      RETURN cls.fqn AS parent, nested.fqn AS child
     assert:
       - { row_count: 1 }
       - { row: { parent: "main.Outer", child: "main.Outer.Inner" } }

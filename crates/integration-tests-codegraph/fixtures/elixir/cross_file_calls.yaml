@@ -84,10 +84,8 @@ tests:
       - { row_count: 1 }
 
   - name: "Exactly 4 Calls edges total — no spurious edges"
-    skip: true
-    reason: "The query uses an anonymous node `(:Definition)`, which GQL rejects; it needs a variable."
     query: |
-      MATCH (caller:Definition)-[e:CALLS]->(:Definition)
+      MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
       RETURN count(caller) AS n
     assert:
       - { count_equals: { field: n, value: 4 } }
