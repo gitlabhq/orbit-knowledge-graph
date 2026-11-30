@@ -62,8 +62,11 @@ impl Fence {
 }
 
 impl Versioned<Lease> {
-    fn is_held_by(&self, holder: &HolderId, revision: Revision) -> bool {
+    fn is_held_by(&self, holder: &HolderId, fence: Fence, revision: Revision) -> bool {
         self.revision == revision
-            && matches!(&self.value, Some(Lease::Held(held)) if held.holder == *holder)
+            && matches!(
+                &self.value,
+                Some(Lease::Held(held)) if held.holder == *holder && held.fence == fence
+            )
     }
 }

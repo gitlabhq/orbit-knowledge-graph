@@ -190,7 +190,8 @@ fn a_renewal_moves_the_revision_that_the_holder_saw() {
         .unwrap();
     let mut hold = claim.into_hold(&RULES, &lease, Revision(4), at(10));
 
-    let renewal = hold.build_renewal(&RULES, &held_by("p1", 70, 4), at(30));
+    let current = held_with_fence("p1", 70, hold.fence(), 4);
+    let renewal = hold.build_renewal(&RULES, &current, at(30));
     let Renewal::Extend(renewed) = renewal else {
         panic!("the holder of the current lease renews it");
     };
@@ -213,7 +214,7 @@ fn a_renewal_is_lost_once_another_holder_took_the_lease() {
         Renewal::Lost
     );
     assert!(!hold.still_holds(&held_by("p2", 200, 5)));
-    assert!(hold.still_holds(&held_by("p1", 70, 4)));
+    assert!(hold.still_holds(&held_with_fence("p1", 70, hold.fence(), 4)));
 }
 
 #[test]
@@ -229,6 +230,13 @@ fn a_renewal_is_lost_once_the_same_holder_took_the_lease_again_for_another_run()
         Renewal::Lost
     );
     assert!(!hold.still_holds(&held_by("p1", 200, 6)));
+
+    let after_wipe = held_with_fence("p1", 200, Fence::new(90_000), 4);
+    assert_eq!(
+        hold.build_renewal(&RULES, &after_wipe, at(90)),
+        Renewal::Lost
+    );
+    assert!(!hold.still_holds(&after_wipe));
 }
 
 #[test]

@@ -109,7 +109,7 @@ impl Hold {
     }
 
     pub fn still_holds(&self, entry: &Versioned<Lease>) -> bool {
-        entry.is_held_by(&self.holder, self.seen)
+        entry.is_held_by(&self.holder, self.fence, self.seen)
     }
 
     pub fn task(&self) -> TaskId {
