@@ -10,6 +10,7 @@ use tokio::time::Instant;
 
 use super::{FaultBudget, SimulatedBroker, SimulatedKeyValue};
 use crate::event::{TaskEvent, TaskStep};
+use crate::lane::LaneId;
 use crate::lease::Lease;
 use crate::task::{TaskId, TaskMessage};
 use crate::versioned::Revision;
@@ -257,6 +258,18 @@ impl World {
     pub(super) fn publish(&mut self, message: &TaskMessage) {
         self.payloads.insert(message.task, message.clone());
         self.broker.publish(message.task);
+    }
+
+    pub(super) fn find_ready_messages_on(&self, lane: &LaneId) -> Vec<usize> {
+        self.broker
+            .ready_messages()
+            .filter(|message| {
+                let task = self.broker.messages()[*message].task;
+                self.payloads.get(&task).is_some_and(|payload| {
+                    payload.worker == lane.worker() && payload.lane == *lane.lane()
+                })
+            })
+            .collect()
     }
 
     pub(super) fn deliver(&mut self, process: usize, message: usize) -> Option<TaskMessage> {

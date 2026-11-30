@@ -25,7 +25,7 @@ impl Lane {
     pub const fn new(name: &'static str) -> Self {
         assert!(
             is_valid_part(name),
-            "a lane name is one part of lowercase letters, digits, - or _"
+            "a lane name is one part of lowercase letters, digits or _"
         );
         Self(Cow::Borrowed(name))
     }
@@ -90,8 +90,7 @@ const fn is_valid_part(part: &str) -> bool {
     let mut index = 0;
     while index < bytes.len() {
         let byte = bytes[index];
-        let allowed =
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_';
+        let allowed = byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_';
         if !allowed {
             return false;
         }

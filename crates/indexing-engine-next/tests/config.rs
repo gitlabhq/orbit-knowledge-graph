@@ -2,6 +2,7 @@ mod support;
 
 use std::time::Duration;
 
+use indexing_engine_next::nats::NatsSettings;
 use indexing_engine_next::{ClusterPoolConfig, EngineConfig, Lane, LaneConfig, LaneId, PoolConfig};
 use support::nonzero;
 
@@ -133,4 +134,24 @@ fn a_slot_count_or_a_pool_size_of_zero_is_rejected() {
             "{error}"
         );
     }
+}
+
+#[test]
+fn the_nats_settings_read_their_waits_and_reject_a_zero_wait() {
+    let json = r#"{ "replicas": 3, "ack_wait": "60s", "idle_poll": "1s", "fetch_expires": "1s", "stream_check": "5s" }"#;
+    let zero_poll = json.replace(r#""idle_poll": "1s""#, r#""idle_poll": "0s""#);
+
+    let settings: NatsSettings = serde_json::from_str(json).expect("the settings parse");
+    let error = serde_json::from_str::<NatsSettings>(&zero_poll)
+        .unwrap_err()
+        .to_string();
+
+    assert_eq!(
+        settings,
+        NatsSettings {
+            replicas: 3,
+            ..NatsSettings::default()
+        }
+    );
+    assert!(error.contains("above zero"), "{error}");
 }
