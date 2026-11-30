@@ -320,6 +320,25 @@ impl<'t> Run<'t> {
         Ok(std::mem::take(&mut self.out))
     }
 
+    /// The targets of `from`'s edges of `kind`, or of those lacking attribute
+    /// `key`, in the graph so far; records the read.
+    pub(super) fn edge_targets(
+        &self,
+        kind: crate::tree::EdgeKind,
+        key: Option<u8>,
+        from: Loc,
+    ) -> impl Iterator<Item = Loc> + use<'t> {
+        self.graph_reads
+            .borrow_mut()
+            .push((kind, from.fi, from.node));
+        let (all, keyed): (&[Loc], &[(Loc, Loc)]) = match (self.input.graph, key) {
+            (None, _) => (&[], &[]),
+            (Some(g), None) => (g.targets(kind, from), &[]),
+            (Some(g), Some(slot)) => (&[], g.by_attribute(usize::from(slot), kind, from)),
+        };
+        all.iter().copied().chain(keyed.iter().map(|&(_, to)| to))
+    }
+
     pub(super) fn scope_above(&mut self, at: Loc) -> Option<Loc> {
         let kinds = &self.phase.enclosing;
         let mut path = Vec::new();

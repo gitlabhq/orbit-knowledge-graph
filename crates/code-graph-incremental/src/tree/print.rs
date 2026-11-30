@@ -137,6 +137,6 @@ mod tests {
                 .join()
                 .unwrap()
         });
-        assert_eq!(lines, tree.len() as usize);
+        assert_eq!(lines, tree.node_count() as usize);
     }
 }

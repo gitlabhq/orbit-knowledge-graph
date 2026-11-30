@@ -38,7 +38,7 @@ fn nodes<'a>(engine: &Engine, tree: &'a Tree, kind: &str) -> impl Iterator<Item 
 
 fn name_of(engine: &Engine, node: Cursor) -> String {
     let sym = node
-        .child_sym_of_kind(engine.lang.lookup_kind("__name"))
+        .child_sym(engine.lang.lookup_kind("__name"))
         .unwrap_or(0);
     engine.lang.syms.resolve(sym).to_string()
 }

@@ -10,7 +10,7 @@ use u32;
 use super::graph::End;
 use super::observe::{self, observe};
 use super::pattern::{self, Cap, Pat};
-use super::program::{Pass, Phase, Scratch, Template, order};
+use super::program::{Pass, Phase, Scratch, Template};
 use super::{Cursor, Graph, Indexed, Input, Loc, Out, Run, Tree, Trees, WHOLE, Write, vm};
 use crate::engine::Engine;
 use crate::intern::Lang;
@@ -312,7 +312,7 @@ fn walk_tree<'p, T>(
         return Err(killed);
     }
     let tree = get(tree);
-    observe!(obs, file_end(&phase.name, &tree.label, tree.len()));
+    observe!(obs, file_end(&phase.name, &tree.label, tree.node_count()));
     Ok(())
 }
 
@@ -339,7 +339,10 @@ const HOST: u32 = u32::MAX;
 /// The nodes of `region` in walk order: those whose nearest region at or
 /// above them is it.
 fn region_nodes(root: Cursor<'_>, regions: &[(u32, usize)], region: u32, post: bool) -> Vec<u32> {
-    let nodes = order(root, post);
+    let mut nodes: Vec<u32> = root.subtree().map(|c| c.index()).collect();
+    if post {
+        nodes.reverse();
+    }
     if regions.len() == 1 {
         return nodes;
     }
@@ -637,8 +640,8 @@ fn first_of_kind(tree: &Tree, at: u32, kind: u16) -> u32 {
     if kind == 0 {
         return at;
     }
-    std::iter::once(tree.cursor(at))
-        .chain(tree.cursor(at).descendants())
+    tree.cursor(at)
+        .subtree()
         .find(|n| n.kind() == kind)
         .map_or(at, |n| n.index())
 }
@@ -704,7 +707,7 @@ pub(super) fn piece<'t>(
     let mine: Vec<_> = phase.indexers.iter().filter(|i| i.id == id).collect();
     let slots = mine.iter().map(|i| i.at.slots.len()).max().unwrap_or(1);
     let mut w = Scratch::new(slots);
-    for c in std::iter::once(root).chain(root.descendants()) {
+    for c in root.subtree() {
         for indexer in mine
             .iter()
             .filter(|i| i.at.kinds.iter().any(|&k| k == 0 || k == c.kind()))
@@ -712,10 +715,7 @@ pub(super) fn piece<'t>(
             if !w.matches(run, &indexer.at, c, &[]) {
                 continue;
             }
-            let owner = c
-                .ancestors()
-                .find(|a| phase.enclosing.contains(&a.kind()) || a.parent().is_none())
-                .map_or(c.index(), |a| a.index());
+            let owner = run.scope_above(Loc::from(c)).map_or(c.index(), |l| l.node);
             for key in indexer
                 .key
                 .eval(run, &w.vals)

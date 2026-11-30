@@ -88,17 +88,12 @@ static FUNCTIONS: &[Function<Core>] = &[
             .collect()
     }),
     function!(Inline, "follow", [set, edge, edge_key], |cx, a| {
-        let (kind, key) = (edge_kind(&a[1]), number(&a[2]) as usize);
+        let kind = edge_kind(&a[1]);
+        let key = (number(&a[2]) as u8).checked_sub(1);
         let mut out = Distinct::default();
         for at in cx.nodes(&a[0]) {
-            match key {
-                0 => cx
-                    .each(cx.targets(kind, at))
-                    .for_each(|&to| out.push(Val::Node(to))),
-                key => cx
-                    .each(cx.by_attribute(key - 1, kind, at))
-                    .for_each(|&(_, to)| out.push(Val::Node(to))),
-            }
+            cx.each(cx.edge_targets(kind, key, at))
+                .for_each(|to| out.push(Val::Node(to)));
         }
         out.into_vals()
     }),

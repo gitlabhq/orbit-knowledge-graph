@@ -137,7 +137,7 @@ fn one_file(
     observe!(obs, file_start());
     let (tree, cut) = crate::frontend::parse(engine, &file.path, &file.content, run)?;
     observe!(obs, phase_end("parse"));
-    observe!(obs, file_end("parse", &tree.label, tree.len()));
+    observe!(obs, file_end("parse", &tree.label, tree.node_count()));
     let input = engine.lang.input_set();
     let mut sets = engine
         .lang

@@ -391,14 +391,3 @@ impl Scratch {
         true
     }
 }
-
-/// The nodes of a tree in source order, or children first.
-pub(super) fn order(root: Cursor<'_>, post: bool) -> Vec<u32> {
-    let mut all: Vec<u32> = std::iter::once(root.index())
-        .chain(root.descendants().map(|c| c.index()))
-        .collect();
-    if post {
-        all.reverse();
-    }
-    all
-}

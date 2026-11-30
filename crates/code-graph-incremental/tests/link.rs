@@ -40,7 +40,7 @@ fn python_env(limits: Limits) -> Engine {
 
 fn label(engine: &Engine, node: Cursor) -> String {
     let sym = node
-        .child_sym_of_kind(engine.lang.lookup_kind("__defname"))
+        .child_sym(engine.lang.lookup_kind("__defname"))
         .or(node.sym_opt())
         .unwrap_or(0);
     engine.lang.syms.resolve(sym).to_string()

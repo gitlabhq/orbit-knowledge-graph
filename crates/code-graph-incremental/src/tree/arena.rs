@@ -224,15 +224,9 @@ impl Tree {
         self.remove_subtree(target);
     }
 
-    pub(crate) fn preorder(&self) -> Vec<u32> {
-        std::iter::once(self.root)
-            .chain(self.root().descendants().map(|c| c.index()))
-            .collect()
-    }
-
     /// Drops removed slots and numbers the nodes in preorder.
     pub fn compact(&mut self) {
-        let order = self.preorder();
+        let order: Vec<u32> = self.root().subtree().map(|c| c.index()).collect();
         let mut map = vec![NONE; self.nodes.len()];
         for (new, &old) in order.iter().enumerate() {
             map[old as usize] = new as u32;

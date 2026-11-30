@@ -14,8 +14,6 @@ impl Module for Text {
     const NAME: &'static str = "text";
     type State = ();
 
-    const KINDS: &'static [&'static str] = &["dir"];
-
     fn functions() -> &'static [Function<Self>] {
         FUNCTIONS
     }

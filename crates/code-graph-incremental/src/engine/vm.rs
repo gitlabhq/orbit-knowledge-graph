@@ -386,21 +386,9 @@ fn edge_targets(
     lacking: Option<u8>,
     roots: &Vals,
 ) -> Vals {
-    let Some(graph) = run.input.graph else {
-        return Vals::new();
-    };
     let mut out = Vals::new();
     for at in roots.iter().filter_map(|v| v.loc()) {
-        run.graph_reads.borrow_mut().push((kind, at.fi, at.node));
-        match lacking {
-            None => out.extend(graph.targets(kind, at).iter().map(|&to| Val::Node(to))),
-            Some(slot) => out.extend(
-                graph
-                    .by_attribute(usize::from(slot), kind, at)
-                    .iter()
-                    .map(|&(_, to)| Val::Node(to)),
-            ),
-        }
+        out.extend(run.edge_targets(kind, lacking, at).map(Val::Node));
     }
     out
 }

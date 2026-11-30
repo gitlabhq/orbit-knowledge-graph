@@ -67,7 +67,8 @@ impl Tree {
     /// Keeps only the vocabulary's nodes with their text frozen into
     /// symbols, and drops the source.
     pub fn freeze(&mut self, lang: &Lang) {
-        for id in self.preorder().into_iter().skip(1) {
+        let order: Vec<u32> = self.root().descendants().map(|c| c.index()).collect();
+        for id in order {
             if !lang.in_vocabulary(self.node(id).kind) {
                 let children: Vec<_> = self.cursor(id).children().map(|c| c.index()).collect();
                 for child in children {
@@ -82,7 +83,8 @@ impl Tree {
                 self.node_mut(id).field = 0;
             }
         }
-        for id in self.preorder() {
+        let order: Vec<u32> = self.root().subtree().map(|c| c.index()).collect();
+        for id in order {
             let sym = self.sym_of(id, lang);
             self.node_mut(id).sym = sym;
         }

@@ -186,8 +186,8 @@ pub struct TreeSnapshot {
 
 impl From<&Tree> for TreeSnapshot {
     fn from(tree: &Tree) -> Self {
-        let mut nodes = Vec::with_capacity(tree.len() as usize);
-        for id in std::iter::once(tree.root()).chain(tree.root().descendants()) {
+        let mut nodes = Vec::with_capacity(tree.node_count() as usize);
+        for id in tree.root().subtree() {
             let n = id.node();
             let parent = id.parent().map_or(NONE, |p| p.index());
             nodes.push(SnapshotNode {

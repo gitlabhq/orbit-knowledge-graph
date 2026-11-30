@@ -1,13 +1,5 @@
-use std::ops::ControlFlow;
-
-use super::{Edge, Node, Tree};
+use super::{Node, Tree};
 use crate::sentinel::Meter;
-
-pub enum Step<R> {
-    Into,
-    Over,
-    Out(R),
-}
 
 /// The trees a walk reaches by file index: every tree set's trees, in the
 /// pipeline's order and numbered across the sets, and which sets it reads.
@@ -161,10 +153,13 @@ impl<'a> Cursor<'a> {
     pub fn descendants(self) -> impl Iterator<Item = Self> + 'a {
         self.walk()
     }
+    pub fn subtree(self) -> impl Iterator<Item = Self> + 'a {
+        std::iter::once(self).chain(self.walk())
+    }
     pub fn ancestors(self) -> impl Iterator<Item = Self> + 'a {
         std::iter::successors(self.parent(), |node| node.parent()).take_while(|node| node.go())
     }
-    pub fn walk(self) -> Walk<'a> {
+    fn walk(self) -> Walk<'a> {
         Walk {
             root: self,
             next: self.first_child(),
@@ -173,24 +168,6 @@ impl<'a> Cursor<'a> {
     }
     pub fn jump(self, fi: u32, id: u32) -> Self {
         Self { fi, id, ..self }
-    }
-
-    pub fn descend<R>(self, mut visitor: impl FnMut(Self) -> Step<R>) -> Option<R> {
-        self.walk().run(|node, walk| match visitor(node) {
-            Step::Out(value) => ControlFlow::Break(value),
-            Step::Over => {
-                walk.skip_subtree();
-                ControlFlow::Continue(())
-            }
-            Step::Into => ControlFlow::Continue(()),
-        })
-    }
-
-    pub fn for_each(self, mut visitor: impl FnMut(Self, &mut Walk<'a>)) {
-        self.walk().run(|node, walk| {
-            visitor(node, walk);
-            ControlFlow::<()>::Continue(())
-        });
     }
 
     pub fn descendants_pruned(
@@ -206,13 +183,9 @@ impl<'a> Cursor<'a> {
             Some(node)
         })
     }
-
-    pub fn enclosing(self, pred: impl Fn(Self) -> bool) -> Option<Self> {
-        self.ancestors().find(|&node| pred(node))
-    }
 }
 
-pub struct Walk<'a> {
+struct Walk<'a> {
     root: Cursor<'a>,
     next: Option<Cursor<'a>>,
     last: Option<Cursor<'a>>,
@@ -239,22 +212,10 @@ impl<'a> Walk<'a> {
         None
     }
 
-    pub fn skip_subtree(&mut self) {
+    fn skip_subtree(&mut self) {
         if let Some(node) = self.last.take() {
             self.next = self.after(node);
         }
-    }
-
-    pub fn run<B>(
-        mut self,
-        mut visitor: impl FnMut(Cursor<'a>, &mut Self) -> ControlFlow<B>,
-    ) -> Option<B> {
-        while let Some(node) = self.next() {
-            if let ControlFlow::Break(value) = visitor(node, &mut self) {
-                return Some(value);
-            }
-        }
-        None
     }
 }
 
@@ -265,11 +226,8 @@ impl Tree {
     pub fn root(&self) -> Cursor<'_> {
         self.cursor(self.root)
     }
-    pub fn len(&self) -> u32 {
+    pub fn node_count(&self) -> u32 {
         self.root().size()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
     }
 }
 
@@ -316,18 +274,10 @@ impl<'a> Cursor<'a> {
     pub fn end_col(self) -> u32 {
         self.node().end_col
     }
-    pub fn child_sym_of_kind(self, kind: u16) -> Option<u32> {
-        self.children()
-            .find(|node| node.kind() == kind)
-            .and_then(|node| node.sym_opt())
-    }
     pub fn children_of(self, kind: impl Into<u16>) -> impl Iterator<Item = Self> + 'a {
         let kind = kind.into();
         self.children()
             .filter(move |node| node.is(kind) && node.sym_opt().is_some())
-    }
-    pub fn follow(self, edge: &Edge) -> Self {
-        self.jump(edge.to_tree, edge.to_node)
     }
     pub fn child(self, kind: impl Into<u16>) -> Option<Self> {
         let kind = kind.into();

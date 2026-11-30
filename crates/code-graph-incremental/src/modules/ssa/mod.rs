@@ -350,7 +350,7 @@ fn loop_spans(k: Kinds, root: Cursor<'_>) -> (FxHashMap<u32, u32>, FxHashMap<u32
         }
         last = node.index();
         if node.is(k.import) || node.is(k.import_type) {
-            for name in std::iter::once(node).chain(node.descendants()) {
+            for name in node.subtree() {
                 assigned.entry(name.sym()).or_default().push(last);
             }
             continue;

@@ -375,7 +375,7 @@ mod tests {
                 let lang = Lang::new();
                 ProjectTree::default()
                     .build(&[path.as_str()], &[], &lang)
-                    .len()
+                    .node_count()
             })
             .unwrap()
             .join()

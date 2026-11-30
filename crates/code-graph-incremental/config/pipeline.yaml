@@ -6,8 +6,7 @@ kinds: [__def, __defname, __ssa_return_type, __supertype, __decorator, __callabl
 modules:
   tree:
     kinds: { source_file: __source_file, root: __root, dir: __dir, file: __file, field: __field, str: __str, num: __num, bool: __bool, obj: __obj, arr: __arr, anchor: __anchor, link: __link, region: __region }
-  text:
-    kinds: { dir: __dir }
+  text: {}
   ssa:
     kinds:
       source_file: __source_file

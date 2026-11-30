@@ -91,8 +91,8 @@ fn a_snapshot_round_trips_the_graph() {
     assert_eq!(loaded.edges.len(), state.edges.len());
     for (before, after) in state.trees.iter().zip(&loaded.trees) {
         assert_eq!(
-            (before.label.as_str(), before.len()),
-            (after.label.as_str(), after.len())
+            (before.label.as_str(), before.node_count()),
+            (after.label.as_str(), after.node_count())
         );
     }
     for (before, after) in state.edges.iter().zip(&loaded.edges) {

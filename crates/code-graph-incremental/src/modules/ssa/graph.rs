@@ -66,7 +66,6 @@ pub struct SsaEngine {
     frames: Vec<Frame>,
     written: FxHashSet<u32>,
     unsealed: usize,
-    writes: usize,
 }
 
 impl SsaEngine {
@@ -81,7 +80,6 @@ impl SsaEngine {
             frames: Vec::new(),
             written: FxHashSet::default(),
             unsealed: 0,
-            writes: 0,
         }
     }
 
@@ -148,35 +146,13 @@ impl SsaEngine {
         self.add_sealed_successor(header)
     }
 
-    pub fn writes(&self) -> usize {
-        self.writes
-    }
-
     pub fn has_variable_in_block(&self, variable: u32, block: BlockId) -> bool {
         self.current_def
             .get(&variable)
             .is_some_and(|blocks| blocks.contains_key(&block))
     }
 
-    pub fn is_defined(&self, variable: u32, block: BlockId) -> bool {
-        let Some(defs) = self.current_def.get(&variable) else {
-            return false;
-        };
-        let mut seen = FxHashSet::default();
-        let mut stack = vec![block];
-        while let Some(b) = stack.pop() {
-            if defs.contains_key(&b) {
-                return true;
-            }
-            if seen.insert(b) {
-                stack.extend(self.blocks[b.0 as usize].predecessors.iter().copied());
-            }
-        }
-        false
-    }
-
     pub fn write_variable(&mut self, variable: u32, block: BlockId, value: Value) {
-        self.writes += 1;
         self.written.insert(variable);
         self.current_def
             .entry(variable)

@@ -176,11 +176,6 @@ impl Registry {
         self.modules[usize::from(self.function(id).slot)].name
     }
 
-    pub fn slot_of(&self, module: &str) -> Option<u8> {
-        let at = self.modules.iter().position(|m| m.name == module)?;
-        Some(at as u8)
-    }
-
     pub fn module(&self, slot: u8) -> &'static Registration {
         &self.modules[usize::from(slot)]
     }
@@ -215,10 +210,6 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
             slot,
             module: PhantomData,
         }
-    }
-
-    pub fn fi(&self) -> u32 {
-        self.run.input.fi
     }
 
     pub fn tree(&self) -> &'t Tree {
@@ -283,24 +274,15 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.run.text_of(val)
     }
 
-    /// The targets of `from`'s edges of `kind` in the graph so far.
-    pub fn targets(&self, kind: EdgeKind, from: Loc) -> &'t [Loc] {
-        self.run
-            .graph_reads
-            .borrow_mut()
-            .push((kind, from.fi, from.node));
-        self.run.input.graph.map_or(&[], |g| g.targets(kind, from))
-    }
-
-    pub fn by_attribute(&self, slot: usize, kind: EdgeKind, at: Loc) -> &'t [(Loc, Loc)] {
-        self.run
-            .graph_reads
-            .borrow_mut()
-            .push((kind, at.fi, at.node));
-        self.run
-            .input
-            .graph
-            .map_or(&[], |g| g.by_attribute(slot, kind, at))
+    /// The targets of `from`'s edges of `kind`, or of those lacking attribute
+    /// `key`, in the graph so far.
+    pub fn edge_targets(
+        &self,
+        kind: EdgeKind,
+        key: Option<u8>,
+        from: Loc,
+    ) -> impl Iterator<Item = Loc> + use<'t, M> {
+        self.run.edge_targets(kind, key, from)
     }
 
     pub fn state(&mut self) -> &mut M::State {
