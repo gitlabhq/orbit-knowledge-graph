@@ -76,5 +76,9 @@ engine-nats:
     - if: $CI_PIPELINE_SOURCE == 'merge_request_event' || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       changes:
         - crates/indexing-engine-next/src/**/*
+        - crates/indexing-engine-next/tests/nats/**/*
+        - crates/indexing-engine-next/Cargo.toml
+        - Cargo.lock
+        - mise.toml
   script:
     - mise run test:engine:nats
