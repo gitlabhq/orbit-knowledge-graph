@@ -1,6 +1,7 @@
-import: [canonical, display, roots, shapes, statements]
+import: [canonical, display, shapes, statements]
 
 data:
+  source_roots: [kotlin, src]
   kotlin_symbols: [require, requireNotNull, check, checkNotNull, error, TODO, lazy, run, with, repeat,
     arrayOf, assert, arrayOfNulls, booleanArrayOf, byteArrayOf, charArrayOf, doubleArrayOf, floatArrayOf,
     intArrayOf, longArrayOf, shortArrayOf, runCatching, synchronized, Pair, Triple, Result, Unit, Any,
@@ -157,31 +158,15 @@ canonicalize:
   - use: tag_file_dir
   - use: resolve_paths
 
-project:
-  - stage: roots
-    rewrite:
-      - '(__dir "kotlin" $$$REST)': '(__dir "kotlin" (__source_root) $$$REST)'
-      - use: src_root
-
 display:
   - stage: fqn
     rewrite:
-      - '$M:__source_file': '#entity=File #fqn=$M | child("__package") #file_path=@$M #language=@$M | split_last(".") | map("kt:kotlin", "kts:kotlin")'
+      - '$M:__source_file': '#entity=File #fqn=$M | child("__package") #file_path=@$M'
       - '(__def (__impl) !(__class))': '#entity=Definition #file_path=$ROOT | tag_up("file_path")'
       - '(__def !(__impl))': '#entity=Definition #fqn=$ROOT | tag_up("fqn") | concat(".", $ROOT | child("__defname")) | keep_last(".", 64, 4096) #file_path=$ROOT | tag_up("file_path")'
       - '(__def (__class) (__impl))': '#entity=Definition #fqn=$ROOT | tag_up("fqn") | concat(".", $ROOT | child("__defname")) | keep_last(".", 64, 4096) #file_path=$ROOT | tag_up("file_path")'
-  - stage: def_type
+  - use: def_types
+  - stage: def_type_names
     rewrite:
-      - use: function_def_types
       - '(__def (__class))': '#def_type=$ROOT | tag("flavor") | map("data:DataClass", "object:Object") or "Class"'
-      - '(__def (__struct))': '#def_type=Struct'
-      - '(__def (__interface))': '#def_type=Interface'
-      - '(__def (__enum))': '#def_type=Enum'
-      - '(__def (__enum_variant))': '#def_type=EnumVariant'
-      - '(__def (__trait))': '#def_type=Trait'
-      - '(__def (__impl) !(__class))': '#def_type=Impl'
-      - use: value_def_types
-      - '(__def (__field_def))': '#def_type=Field'
-      - '(__def (__property))': '#def_type=Property'
-      - '(__def (__type_alias))': '#def_type=TypeAlias'
   - use: display_wildcard_imports

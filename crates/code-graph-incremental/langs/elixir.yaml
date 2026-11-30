@@ -1,6 +1,7 @@
 import: [canonical, display, shapes]
 
 data:
+  source_roots: [lib, test]
   callable_kinds: [__function, __method, __lambda, __enum_variant]
   builtins: [abs, apply, binary_part, bit_size, byte_size, ceil, div, elem, exit, floor, hd, inspect,
     is_atom, is_binary, is_bitstring, is_boolean, is_float, is_function, is_integer, is_list, is_map,
@@ -79,16 +80,10 @@ canonicalize:
       - '(__import)': '#weak=true'
       - '(__import_type)': '#weak=true'
 
-project:
-  - stage: roots
-    rewrite:
-      - '(__dir "lib" $$$REST)': '(__dir "lib" (__source_root) $$$REST)'
-      - '(__dir "test" $$$REST)': '(__dir "test" (__source_root) $$$REST)'
-
 display:
   - stage: fqn
     rewrite:
-      - '$M:__source_file': '#entity=File #file_path=@$M #language=@$M | split_last(".") | map("ex:elixir", "exs:elixir")'
+      - '$M:__source_file': '#entity=File #file_path=@$M'
       - use: def_fqn_dotted_except_impl
   - use: def_types
   - stage: def_type_names

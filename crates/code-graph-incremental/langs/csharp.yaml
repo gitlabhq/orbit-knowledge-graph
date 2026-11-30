@@ -1,6 +1,7 @@
-import: [canonical, display, roots, shapes, statements]
+import: [canonical, display, shapes, statements]
 
 data:
+  source_roots: [src]
   value_kinds: [__class, __struct, __trait, __enum, __enum_variant, __field_def, __property, __constant,
     __static_constant, __variable, __type_alias, __interface, __method]
   stdlib: [System, System/Math, System/Console]
@@ -11,7 +12,6 @@ data:
   - [System/Console, Beep, Clear, OpenStandardError, OpenStandardInput, OpenStandardOutput, Read, ReadKey,
     ReadLine, ResetColor, SetBufferSize, SetCursorPosition, SetError, SetIn, SetOut, SetWindowPosition,
     SetWindowSize, Write, WriteLine]
-  merge_same_named_types: true
   throws: [throw_statement, throw_expression]
   wrapped_types: [generic_name, nullable_type]
   typed_params: [parameter, catch_declaration]
@@ -129,15 +129,10 @@ canonicalize:
   - use: tag_file_dir
   - use: resolve_paths
 
-project:
-  - stage: roots
-    rewrite:
-      - use: src_root
-
 display:
   - stage: fqn
     rewrite:
-      - '$M:__source_file': '#entity=File #fqn=$M | child("__package") #file_path=@$M #language=@$M | split_last(".") | map("cs:csharp")'
+      - '$M:__source_file': '#entity=File #fqn=$M | child("__package") #file_path=@$M'
       - use: def_fqn_dotted
   - use: def_types
   - stage: def_type_names

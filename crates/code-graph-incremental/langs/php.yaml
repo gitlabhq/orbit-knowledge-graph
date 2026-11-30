@@ -1,6 +1,7 @@
-import: [canonical, display, roots, shapes]
+import: [canonical, display, shapes]
 
 data:
+  source_roots: [src, app, lib]
   builtins: [abs, array_filter, array_keys, array_map, array_merge, array_pop, array_push, array_reduce,
     array_reverse, array_search, array_shift, array_slice, array_unique, array_values, boolval, call_user_func,
     call_user_func_array, ceil, class_exists, count, date, defined, dirname, explode, extension_loaded,
@@ -130,17 +131,10 @@ canonicalize:
   - use: tag_file_dir
   - use: resolve_paths
 
-project:
-  - stage: roots
-    rewrite:
-      - use: src_root
-      - '(__dir "app" $$$REST)': '(__dir "app" (__source_root) $$$REST)'
-      - '(__dir "lib" $$$REST)': '(__dir "lib" (__source_root) $$$REST)'
-
 display:
   - stage: fqn
     rewrite:
-      - '$M:__source_file': '#entity=File #fqn=$M | child("__package") #file_path=@$M #language=@$M | split_last(".") | map("php:php", "phtml:php")'
+      - '$M:__source_file': '#entity=File #fqn=$M | child("__package") #file_path=@$M'
       - '(__def)': '#entity=Definition #fqn=$ROOT | tag_up("fqn") | concat("\", $ROOT | child("__defname")) | keep_last("\", 64, 4096) #file_path=$ROOT | tag_up("file_path")'
   - stage: member_fqn
     rewrite:

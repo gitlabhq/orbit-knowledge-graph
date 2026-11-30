@@ -1,6 +1,7 @@
-import: [canonical, display, roots, shapes]
+import: [canonical, display, shapes]
 
 data:
+  source_roots: [src, lua, lib]
   builtins: [assert, collectgarbage, dofile, error, getmetatable, ipairs, load, loadfile, next, pairs,
     pcall, print, rawequal, rawget, rawlen, rawset, require, select, setmetatable, tonumber, tostring,
     type, warn, xpcall]
@@ -60,17 +61,10 @@ canonicalize:
   - use: tag_file_dir
   - use: resolve_paths
 
-project:
-  - stage: roots
-    rewrite:
-      - use: src_root
-      - '(__dir "lua" $$$REST)': '(__dir "lua" (__source_root) $$$REST)'
-      - '(__dir "lib" $$$REST)': '(__dir "lib" (__source_root) $$$REST)'
-
 display:
   - stage: fqn
     rewrite:
-      - '$M:__source_file': '#entity=File #file_path=@$M #language=@$M | split_last(".") | map("lua:lua")'
+      - '$M:__source_file': '#entity=File #file_path=@$M'
       - '(__def (__impl))': '#fqn=$ROOT | tag_up("fqn") | concat(".", $ROOT | child("__defname")) | keep_last(".", 64, 4096)'
       - use: def_fqn_dotted_except_impl
   - use: def_types

@@ -1,7 +1,6 @@
 data:
   id_prefix: [project_id, branch]
   dirs: [__dir, __root]
-  imports: [__import, __import_type]
 
 tables:
   directory:
@@ -89,7 +88,7 @@ define:
     '(__def $N:__defname)': '$N'
     '_': '$ROOT'
   import_of(ROOT):
-    '$I:(%imports $ROOT:__name)': '$I'
+    '$I:(%import_kinds $ROOT:__name)': '$I'
     '_': '$ROOT'
 
 export:
@@ -131,9 +130,9 @@ export:
           front_matter_category: $ROOT | child("__front_matter_category"),
           traversal_path: "",
           span: $ROOT | position("span"))
-    - '(__module_export (%imports $ROOT:__name))': none
-    - '(__module_export $ROOT:%imports)': none
-    - '(%imports $ROOT:(__name "/./"))': >-
+    - '(__module_export (%import_kinds $ROOT:__name))': none
+    - '(__module_export $ROOT:%import_kinds)': none
+    - '(%import_kinds $ROOT:(__name "/./"))': >-
         row(imported_symbol, $ROOT,
           file_path: $ROOT | import_of | tag_up("file_path"),
           import_type: $ROOT | tag("import_type") or $ROOT | tag_up("import_type") or "NamedImport",
@@ -148,7 +147,7 @@ export:
           end_char: $ROOT | import_of | position("end_col"),
           traversal_path: "",
           span: $ROOT | import_of | position("span"))
-    - '(%imports !(__name "/./"))': >-
+    - '(%import_kinds !(__name "/./"))': >-
         row(imported_symbol, $ROOT,
           file_path: $ROOT | import_of | tag_up("file_path"),
           import_type: $ROOT | tag("import_type") or $ROOT | tag_up("import_type") or "NamedImport",
@@ -173,12 +172,12 @@ export:
     - '(__def)': >-
         row(contains, $ROOT, source_id: $ROOT | file, source_kind: "File", relationship_kind: "DEFINES",
           target_id: $ROOT, target_kind: "Definition", traversal_path: "")
-    - '(__module_export (%imports $ROOT:__name))': none
-    - '(__module_export $ROOT:%imports)': none
-    - '(%imports $ROOT:(__name "/./"))': >-
+    - '(__module_export (%import_kinds $ROOT:__name))': none
+    - '(__module_export $ROOT:%import_kinds)': none
+    - '(%import_kinds $ROOT:(__name "/./"))': >-
         row(contains, $ROOT, source_id: $ROOT | file, source_kind: "File", relationship_kind: "IMPORTS",
           target_id: $ROOT, target_kind: "ImportedSymbol", traversal_path: "")
-    - '(%imports !(__name "/./"))': >-
+    - '(%import_kinds !(__name "/./"))': >-
         row(contains, $ROOT, source_id: $ROOT | file, source_kind: "File", relationship_kind: "IMPORTS",
           target_id: $ROOT, target_kind: "ImportedSymbol", traversal_path: "")
   calls:
@@ -188,12 +187,12 @@ export:
     - '(__source_file) --calls--> $T': >-
           row(to_definition, $ROOT, source_id: $ROOT, source_kind: "File", relationship_kind: "CALLS",
             target_id: $T, target_kind: "Definition", traversal_path: "")
-    - '(__module_export (%imports $ROOT:__name))': none
-    - '(__module_export $ROOT:%imports)': none
-    - '(%imports $ROOT:(__name "/./")) --calls--> $T': >-
+    - '(__module_export (%import_kinds $ROOT:__name))': none
+    - '(__module_export $ROOT:%import_kinds)': none
+    - '(%import_kinds $ROOT:(__name "/./")) --calls--> $T': >-
           row(to_definition, $ROOT, source_id: $ROOT, source_kind: "ImportedSymbol", relationship_kind: "CALLS",
             target_id: $T, target_kind: "Definition", traversal_path: "")
-    - '(%imports !(__name "/./")) --calls--> $T': >-
+    - '(%import_kinds !(__name "/./")) --calls--> $T': >-
           row(to_definition, $ROOT, source_id: $ROOT, source_kind: "ImportedSymbol", relationship_kind: "CALLS",
             target_id: $T, target_kind: "Definition", traversal_path: "")
   defines:
@@ -221,11 +220,11 @@ export:
             row(to_definition, $ROOT, source_id: $ROOT, source_kind: "File", relationship_kind: "IMPORTS",
               target_id: $T, target_kind: "Definition", traversal_path: "")
   imports:
-    - '(__module_export (%imports $ROOT:__name))': none
-    - '(__module_export $ROOT:%imports)': none
-    - '(%imports $ROOT:(__name "/./")) --imports--> $T': >-
+    - '(__module_export (%import_kinds $ROOT:__name))': none
+    - '(__module_export $ROOT:%import_kinds)': none
+    - '(%import_kinds $ROOT:(__name "/./")) --imports--> $T': >-
           row(to_definition, $ROOT, source_id: $ROOT, source_kind: "ImportedSymbol", relationship_kind: "IMPORTS",
             target_id: $T, target_kind: "Definition", traversal_path: "")
-    - '(%imports !(__name "/./")) --imports--> $T': >-
+    - '(%import_kinds !(__name "/./")) --imports--> $T': >-
           row(to_definition, $ROOT, source_id: $ROOT, source_kind: "ImportedSymbol", relationship_kind: "IMPORTS",
             target_id: $T, target_kind: "Definition", traversal_path: "")

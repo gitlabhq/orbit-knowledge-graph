@@ -38,7 +38,7 @@ canonicalize:
 display:
   - stage: fqn
     rewrite:
-      - '$M:__source_file': '#entity=File #fqn=@$M | stem | split_last("/") #file_path=@$M #language=@$M | split_last(".") | map("sh:bash", "bash:bash", "zsh:bash")'
+      - '$M:__source_file': '#entity=File #fqn=@$M | stem | split_last("/") #file_path=@$M'
       - use: def_fqn_dotted_except_impl
   - use: def_types
   - stage: imports

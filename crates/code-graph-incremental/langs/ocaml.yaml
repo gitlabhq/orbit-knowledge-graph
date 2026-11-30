@@ -23,6 +23,6 @@ canonicalize:
 display:
   - stage: fqn
     rewrite:
-      - '$M:__source_file': '#entity=File #file_path=@$M #language=ocaml'
+      - '$M:__source_file': '#entity=File #file_path=@$M'
       - use: def_fqn_dotted
   - use: def_types

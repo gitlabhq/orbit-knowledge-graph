@@ -1,6 +1,7 @@
 import: [canonical, display, shapes]
 
 data:
+  source_roots: [models, concerns, services, controllers, workers, helpers, policies, finders, jobs, mailers, lib, app]
   callable_kinds: [__function, __method, __class, __lambda, __enum_variant, __property]
   builtins: [abort, at_exit, autoload, binding, 'block_given?', caller, caller_locations, catch, chomp,
     chop, eval, exec, exit, exit!, fail, fork, format, gets, global_variables, 'iterator?', lambda, load,
@@ -18,7 +19,6 @@ data:
   providers:
   - [kernel, '%builtins']
   - [pp, pp, pretty_inspect]
-  frameworks: [rails]
   module_hooks: [included, prepended]
   class_attributes: [class_attribute, mattr_accessor, mattr_reader, mattr_writer, cattr_accessor, cattr_reader,
     cattr_writer]
@@ -181,26 +181,10 @@ canonicalize:
       - '(__import)': '#weak=true'
       - '(__import_type)': '#weak=true'
 
-project:
-  - stage: roots
-    rewrite:
-      - '(__dir "models" $$$REST)': '(__dir "models" (__source_root) $$$REST)'
-      - '(__dir "concerns" $$$REST)': '(__dir "concerns" (__source_root) $$$REST)'
-      - '(__dir "services" $$$REST)': '(__dir "services" (__source_root) $$$REST)'
-      - '(__dir "controllers" $$$REST)': '(__dir "controllers" (__source_root) $$$REST)'
-      - '(__dir "workers" $$$REST)': '(__dir "workers" (__source_root) $$$REST)'
-      - '(__dir "helpers" $$$REST)': '(__dir "helpers" (__source_root) $$$REST)'
-      - '(__dir "policies" $$$REST)': '(__dir "policies" (__source_root) $$$REST)'
-      - '(__dir "finders" $$$REST)': '(__dir "finders" (__source_root) $$$REST)'
-      - '(__dir "jobs" $$$REST)': '(__dir "jobs" (__source_root) $$$REST)'
-      - '(__dir "mailers" $$$REST)': '(__dir "mailers" (__source_root) $$$REST)'
-      - '(__dir "lib" $$$REST)': '(__dir "lib" (__source_root) $$$REST)'
-      - '(__dir "app" $$$REST)': '(__dir "app" (__source_root) $$$REST)'
-
 display:
   - stage: fqn
     rewrite:
-      - '$M:__source_file': '#entity=File #file_path=@$M #language=@$M | split_last(".") | map("rb:ruby")'
+      - '$M:__source_file': '#entity=File #file_path=@$M'
       - use: def_fqn_colons
   - use: def_types
   - stage: def_type_names

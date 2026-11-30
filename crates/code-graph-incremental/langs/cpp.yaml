@@ -1,6 +1,7 @@
-import: [c_family, canonical, display, roots, shapes, statements]
+import: [c_family, canonical, display, shapes, statements]
 
 data:
+  source_roots: [src, include]
   late_wildcards: ['true']
   callable_kinds: [__function, __method, __class, __lambda, __enum_variant, __struct]
   stdlib: [cstdio, cstdlib, cstring, cassert, cmath, cctype, algorithm, any, array, atomic, barrier, bit,
@@ -161,16 +162,10 @@ canonicalize:
   - use: tag_file_dir
   - use: resolve_paths
 
-project:
-  - stage: roots
-    rewrite:
-      - use: src_root
-      - '(__dir "include" $$$REST)': '(__dir "include" (__source_root) $$$REST)'
-
 display:
   - stage: fqn
     rewrite:
-      - '$M:__source_file': '#entity=File #fqn=@$M | stem | split_last("/") #file_path=@$M #language=@$M | split_last(".") | map("cpp:cpp", "cc:cpp", "cxx:cpp", "hpp:cpp", "hh:cpp", "hxx:cpp")'
+      - '$M:__source_file': '#entity=File #fqn=@$M | stem | split_last("/") #file_path=@$M'
       - '(__def (__impl))': '#fqn=$ROOT | tag_up("fqn") | concat("::", $ROOT | child("__defname")) | keep_last("::", 64, 4096)'
       - use: def_fqn_colons_except_impl
   - use: def_types

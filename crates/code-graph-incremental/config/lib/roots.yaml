@@ -1,3 +1,0 @@
-stages:
-  src_root:
-    - '(__dir "src" $$$REST)': '(__dir "src" (__source_root) $$$REST)'

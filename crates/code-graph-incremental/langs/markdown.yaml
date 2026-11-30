@@ -18,7 +18,7 @@ canonicalize:
 display:
   - stage: fqn
     rewrite:
-      - '$M:__source_file': '#entity=File #fqn=@$M | stem | split_last("/") | replace("\", "\\") | replace("#", "\#") #file_path=@$M #language=markdown'
+      - '$M:__source_file': '#entity=File #fqn=@$M | stem | split_last("/") | replace("\", "\\") | replace("#", "\#") #file_path=@$M'
       - '(__def)': '#entity=Definition #fqn=$ROOT | tag_up("fqn") | concat("#", $ROOT | child("__fqn_segment")) #file_path=$ROOT | tag_up("file_path")'
   - stage: def_type
     rewrite:

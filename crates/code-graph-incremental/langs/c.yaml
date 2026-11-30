@@ -1,6 +1,7 @@
-import: [c_family, canonical, display, roots, shapes]
+import: [c_family, canonical, display, shapes]
 
 data:
+  source_roots: [src, include]
   stdlib: [assert.h, ctype.h, math.h, stdio.h, stdlib.h, string.h, time.h, fenv.h, locale.h, setjmp.h,
     signal.h, inttypes.h, complex.h, errno.h, float.h, iso646.h, limits.h, stdalign.h, stdarg.h, stdatomic.h,
     stdbit.h, stdbool.h, stdckdint.h, stddef.h, stdint.h, stdnoreturn.h, tgmath.h, threads.h, uchar.h,
@@ -94,16 +95,10 @@ canonicalize:
   - use: tag_file_dir
   - use: resolve_paths
 
-project:
-  - stage: roots
-    rewrite:
-      - use: src_root
-      - '(__dir "include" $$$REST)': '(__dir "include" (__source_root) $$$REST)'
-
 display:
   - stage: fqn
     rewrite:
-      - '$M:__source_file': '#entity=File #fqn=@$M | stem | split_last("/") #file_path=@$M #language=@$M | split_last(".") | map("c:c", "h:c")'
+      - '$M:__source_file': '#entity=File #fqn=@$M | stem | split_last("/") #file_path=@$M'
       - use: def_fqn_colons_except_impl
   - use: def_types
   - stage: def_type_names

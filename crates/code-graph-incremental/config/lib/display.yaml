@@ -2,32 +2,19 @@ stages:
   def_types:
     - stage: def_type
       rewrite:
-        - '(__def (__function))': '#def_type=Function'
-        - '(__def (__method))': '#def_type=Method'
-        - '(__def (__class))': '#def_type=Class'
-        - '(__def (__struct))': '#def_type=Struct'
-        - '(__def (__interface))': '#def_type=Interface'
-        - '(__def (__enum))': '#def_type=Enum'
-        - '(__def (__enum_variant))': '#def_type=EnumVariant'
-        - '(__def (__trait))': '#def_type=Trait'
-        - '(__def (__impl))': '#def_type=Impl'
-        - '(__def (__variable))': '#def_type=Variable'
-        - '(__def (__constant))': '#def_type=Constant'
+        - use: function_def_types
+        - use: type_def_types
         - '(__def (__static_constant))': '#def_type=Static'
-        - '(__def (__lambda))': '#def_type=Lambda'
-        - '(__def (__field_def))': '#def_type=Field'
-        - '(__def (__property))': '#def_type=Property'
-        - '(__def (__type_alias))': '#def_type=TypeAlias'
   display_wildcard_imports:
     - stage: imports
       rewrite:
-        - '(__import)': '#entity=ImportedSymbol #file_path=$ROOT | tag_up("file_path") #source_path=$ROOT | child("__source")'
+        - use: import_entity
         - '(__name "*")': '#import_type=WildcardImport'
-        - '(__name (__alias))': '#import_type=AliasedImport'
+        - use: aliased_import_type
   display_imports:
     - stage: imports
       rewrite:
-        - '(__import)': '#entity=ImportedSymbol #file_path=$ROOT | tag_up("file_path") #source_path=$ROOT | child("__source")'
+        - use: import_entity
   def_fqn_dotted_except_impl:
     - '(__def !(__impl))': '#entity=Definition #fqn=$ROOT | tag_up("fqn") | concat(".", $ROOT | child("__defname")) | keep_last(".", 64, 4096) #file_path=$ROOT | tag_up("file_path")'
     - '(__def (__impl))': '#entity=Definition #file_path=$ROOT | tag_up("file_path")'

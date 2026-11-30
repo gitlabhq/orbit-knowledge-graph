@@ -54,8 +54,10 @@ pub fn index(
 ) -> Result<(State, Report), Error> {
     let mut report = Report::default();
     let (files, configs) = sources(engine, repository, &mut report);
-    let mut state = State::default();
-    state.configs = configs;
+    let mut state = State {
+        configs,
+        ..State::default()
+    };
     insert(engine, &mut state, &files, run, &mut report)?;
     unparsed(engine, repository, &mut state, &report);
     finish(engine, &mut state, run, &mut report)?;
@@ -161,6 +163,7 @@ fn one_file(
     };
     walk(builds, &mut sets)?;
     sets[input][0].freeze(&engine.lang);
+    tag_language(&mut sets[input][0], &engine.lang);
     walk(rest, &mut sets)?;
     let tree = sets[input].pop().expect("the file's tree");
     Ok((tree, edges, cut))
@@ -315,8 +318,17 @@ fn unparsed(
                 None => String::new(),
             },
         };
-        state
-            .trees
-            .push(Tree::unparsed(&engine.lang, path, file.size, &reason));
+        let mut tree = Tree::unparsed(&engine.lang, path, file.size, &reason);
+        tag_language(&mut tree, &engine.lang);
+        state.trees.push(tree);
+    }
+}
+
+/// Tags the root with its path's language, after the build phases that may replace the root.
+fn tag_language(tree: &mut Tree, lang: &crate::intern::Lang) {
+    if let Some(language) = SupportLang::from_path(&tree.label) {
+        let language: &str = language.into();
+        let (key, val) = (lang.syms.intern("language"), lang.syms.intern(language));
+        tree.set_tag(tree.root().index(), key, val);
     }
 }

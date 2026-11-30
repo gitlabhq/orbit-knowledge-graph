@@ -236,12 +236,9 @@ canonicalize:
   - use: tag_file_dir
   - stage: resolve-paths
     rewrite:
-      - '(__import (__source_path "/^[^./:][^:]*$/"))': '#alias_scope=bare_import'
-      - '(__import_type (__source_path "/^[^./:][^:]*$/"))': '#alias_scope=bare_import'
-      - '(__import)': '#resolved_source=$ROOT | child("__source_path")'
-      - '(__import (__source_path "^."))': '#resolved_source=$ROOT | tag_up("file_dir") | concat("/", $ROOT | child("__source_path")) | regex_replace("^/*", "/") | regex_replace("/*$", "/") | regex_replace("(^|/)\./", "$1") | regex_loop("(^|/)([^/]*[^/.][^/]*|\.{3,})/\.\./", "$1") | regex_replace("^/$", "/index") | regex_replace("/$", "") | regex_replace("^/", "")'
-      - '(__import_type)': '#resolved_source=$ROOT | child("__source_path")'
-      - '(__import_type (__source_path "^."))': '#resolved_source=$ROOT | tag_up("file_dir") | concat("/", $ROOT | child("__source_path")) | regex_replace("^/*", "/") | regex_replace("/*$", "/") | regex_replace("(^|/)\./", "$1") | regex_loop("(^|/)([^/]*[^/.][^/]*|\.{3,})/\.\./", "$1") | regex_replace("^/$", "/index") | regex_replace("/$", "") | regex_replace("^/", "")'
+      - '(%import_kinds (__source_path "/^[^./:][^:]*$/"))': '#alias_scope=bare_import'
+      - '(%import_kinds)': '#resolved_source=$ROOT | child("__source_path")'
+      - '(%import_kinds (__source_path "^."))': '#resolved_source=$ROOT | tag_up("file_dir") | concat("/", $ROOT | child("__source_path")) | regex_replace("^/*", "/") | regex_replace("/*$", "/") | regex_replace("(^|/)\./", "$1") | regex_loop("(^|/)([^/]*[^/.][^/]*|\.{3,})/\.\./", "$1") | regex_replace("^/$", "/index") | regex_replace("/$", "") | regex_replace("^/", "")'
 
 project:
   - stage: manifests
@@ -277,7 +274,7 @@ project:
 display:
   - stage: fqn
     rewrite:
-      - '$M:__source_file': '#entity=File #file_path=@$M #language=@$M | split_last(".") | map("ts:typescript", "tsx:tsx", "js:javascript", "jsx:javascript", "mjs:javascript", "cjs:javascript")'
+      - '$M:__source_file': '#entity=File #file_path=@$M'
       - use: def_fqn_colons
       - '(__def #fqn_scope)': '#fqn=$ROOT | tag("fqn_scope") | concat("::", $ROOT | child("__defname"))'
   - stage: def_type
@@ -293,8 +290,7 @@ display:
       - '(__def #module_default)': '#fqn=$ROOT | tag_up("file_path") | concat("::", "default")'
   - stage: imports
     rewrite:
-      - use: import_entity
-      - '(__import_type)': '#entity=ImportedSymbol #file_path=$ROOT | tag_up("file_path") #source_path=$ROOT | child("__source")'
+      - '(%import_kinds)': '#entity=ImportedSymbol #file_path=$ROOT | tag_up("file_path") #source_path=$ROOT | child("__source")'
       - '(__name)': '#import_type=$ROOT | tag("import_type") or "NamedImport"'
       - '(__name "default")': '#import_type=$ROOT | tag("import_type") or "DefaultImport"'
       - '(__name "*")': '#import_type=$ROOT | tag("import_type") or "WildcardImport"'

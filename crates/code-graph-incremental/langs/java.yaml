@@ -1,6 +1,7 @@
-import: [canonical, display, roots, shapes, statements]
+import: [canonical, display, shapes, statements]
 
 data:
+  source_roots: [java, src]
   builtins: [AssertionError, Boolean, Byte, Character, Class, ClassCastException, ClassNotFoundException,
     Double, Enum, Error, Exception, Float, IllegalArgumentException, IllegalStateException, IndexOutOfBoundsException,
     Integer, Long, NullPointerException, Number, Object, RuntimeException, SecurityException, Short, String,
@@ -145,16 +146,10 @@ canonicalize:
   - use: tag_file_dir
   - use: resolve_paths
 
-project:
-  - stage: roots
-    rewrite:
-      - '(__dir "java" $$$REST)': '(__dir "java" (__source_root) $$$REST)'
-      - use: src_root
-
 display:
   - stage: fqn
     rewrite:
-      - '$M:__source_file': '#entity=File #fqn=$M | child("__package") #file_path=@$M #language=@$M | split_last(".") | map("java:java")'
+      - '$M:__source_file': '#entity=File #fqn=$M | child("__package") #file_path=@$M'
       - use: def_fqn_dotted
   - use: def_types
   - stage: def_type_names

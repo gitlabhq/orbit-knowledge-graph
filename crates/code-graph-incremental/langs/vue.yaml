@@ -42,4 +42,4 @@ canonicalize:
 display:
   - stage: fqn
     rewrite:
-      - '$M:__source_file': '#entity=File #file_path=@$M #language=vue'
+      - '$M:__source_file': '#entity=File #file_path=@$M'

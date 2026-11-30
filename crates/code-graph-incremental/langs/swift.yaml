@@ -1,6 +1,7 @@
-import: [canonical, display, roots, shapes, statements]
+import: [canonical, display, shapes, statements]
 
 data:
+  source_roots: [Sources, src]
   builtins: [abs, assert, assertionFailure, debugPrint, dump, fatalError, getVaList, isKnownUniquelyReferenced,
     max, min, numericCast, precondition, preconditionFailure, print, readLine, repeatElement, sequence,
     stride, swap, type, unsafeBitCast, unsafeDowncast, withExtendedLifetime, withUnsafeBytes, withUnsafeMutableBytes,
@@ -76,16 +77,10 @@ canonicalize:
   - use: tag_file_dir
   - use: resolve_paths
 
-project:
-  - stage: roots
-    rewrite:
-      - '(__dir "Sources" $$$REST)': '(__dir "Sources" (__source_root) $$$REST)'
-      - use: src_root
-
 display:
   - stage: fqn
     rewrite:
-      - '$M:__source_file': '#entity=File #file_path=@$M #language=@$M | split_last(".") | map("swift:swift")'
+      - '$M:__source_file': '#entity=File #file_path=@$M'
       - use: def_fqn_dotted_except_impl
   - use: def_types
   - stage: def_type_names

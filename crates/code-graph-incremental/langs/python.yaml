@@ -1,6 +1,7 @@
-import: [canonical, display, roots, shapes]
+import: [canonical, display, shapes]
 
 data:
+  source_roots: [src]
   value_kinds: [__class, __struct, __trait, __enum, __enum_variant, __field_def, __property, __constant,
     __static_constant, __variable, __type_alias, __interface, __function, __method]
   builtins: [__import__, abs, aiter, all, anext, any, ascii, bin, bool, breakpoint, bytearray, bytes,
@@ -150,14 +151,11 @@ project:
   - stage: roots
     rewrite:
       - '(%project_dirs !(__package) !(__source_root) (__dir (__package)))': '+ (__source_root)'
-  - stage: src_dirs
-    rewrite:
-      - use: src_root
 
 display:
   - stage: fqn
     rewrite:
-      - '$M:__source_file': '#entity=File #fqn=@$M | stem | collapse_index("__init__") | replace("/", ".") #file_path=@$M #language=@$M | split_last(".") | map("py:python", "pyi:python")'
+      - '$M:__source_file': '#entity=File #fqn=@$M | stem | collapse_index("__init__") | replace("/", ".") #file_path=@$M'
       - use: def_fqn_dotted
   - stage: def_type
     rewrite:
