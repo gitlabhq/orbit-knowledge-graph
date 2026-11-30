@@ -12,18 +12,26 @@ use crate::lane::LaneId;
 const TASK_STREAM: &str = "engine_tasks";
 const TASK_SUBJECTS: &str = "orbit.engine.task.>";
 const STATE_BUCKET: &str = "engine_state";
+const STATE_STREAM: &str = "KV_engine_state";
 
 pub(super) struct OpenResources {
     pub(super) stream: Stream,
     pub(super) bucket: kv::Store,
+    pub(super) opened: OpenedStreams,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct OpenedStreams {
+    tasks_created_at: i128,
+    state_created_at: i128,
 }
 
 pub(super) async fn open_resources(
     jetstream: &jetstream::Context,
     settings: &NatsSettings,
 ) -> anyhow::Result<OpenResources> {
-    let stream = jetstream
-        .get_or_create_stream(stream::Config {
+    jetstream
+        .create_or_update_stream(stream::Config {
             name: TASK_STREAM.to_owned(),
             subjects: vec![TASK_SUBJECTS.to_owned()],
             retention: RetentionPolicy::WorkQueue,
@@ -31,15 +39,24 @@ pub(super) async fn open_resources(
             ..Default::default()
         })
         .await?;
+    let stream = jetstream.get_stream(TASK_STREAM).await?;
     let bucket = jetstream
-        .create_key_value(kv::Config {
+        .create_or_update_key_value(kv::Config {
             bucket: STATE_BUCKET.to_owned(),
             history: 1,
             num_replicas: settings.replicas,
             ..Default::default()
         })
         .await?;
-    Ok(OpenResources { stream, bucket })
+    let opened = OpenedStreams {
+        tasks_created_at: stream.cached_info().created.unix_timestamp_nanos(),
+        state_created_at: bucket.stream.cached_info().created.unix_timestamp_nanos(),
+    };
+    Ok(OpenResources {
+        stream,
+        bucket,
+        opened,
+    })
 }
 
 pub(super) fn lane_subject(lane: &LaneId) -> String {
@@ -50,21 +67,50 @@ pub(super) fn consumer_name(lane: &LaneId) -> String {
     format!("{}_{}", lane.worker(), lane.lane()).replace('.', "_")
 }
 
-pub(super) async fn wait_until_stream_is_gone(
+pub(super) async fn wait_until_streams_change(
     jetstream: &jetstream::Context,
+    opened: OpenedStreams,
     every: Duration,
 ) -> anyhow::Error {
     loop {
         tokio::time::sleep(every).await;
-        let Err(error) = jetstream.get_stream(TASK_STREAM).await else {
-            continue;
-        };
-        if let GetStreamErrorKind::JetStream(error) = error.kind()
-            && error.error_code() == ErrorCode::STREAM_NOT_FOUND
-        {
-            return anyhow!(
-                "the task stream of NATS is gone, so this process stops and a restart creates it again"
-            );
+        match read_opened_streams(jetstream).await {
+            Ok(Some(current)) if current == opened => continue,
+            Ok(Some(_)) | Ok(None) => {
+                return anyhow!(
+                    "NATS lost the streams that this process opened, so it stops and a restart opens them again"
+                );
+            }
+            Err(_) => continue,
         }
+    }
+}
+
+async fn read_opened_streams(
+    jetstream: &jetstream::Context,
+) -> anyhow::Result<Option<OpenedStreams>> {
+    let Some(tasks) = find_stream(jetstream, TASK_STREAM).await? else {
+        return Ok(None);
+    };
+    let Some(state) = find_stream(jetstream, STATE_STREAM).await? else {
+        return Ok(None);
+    };
+    Ok(Some(OpenedStreams {
+        tasks_created_at: tasks.cached_info().created.unix_timestamp_nanos(),
+        state_created_at: state.cached_info().created.unix_timestamp_nanos(),
+    }))
+}
+
+async fn find_stream(jetstream: &jetstream::Context, name: &str) -> anyhow::Result<Option<Stream>> {
+    match jetstream.get_stream(name).await {
+        Ok(stream) => Ok(Some(stream)),
+        Err(error) => match error.kind() {
+            GetStreamErrorKind::JetStream(source)
+                if source.error_code() == ErrorCode::STREAM_NOT_FOUND =>
+            {
+                Ok(None)
+            }
+            _ => Err(error.into()),
+        },
     }
 }

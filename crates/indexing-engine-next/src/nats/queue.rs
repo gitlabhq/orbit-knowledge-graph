@@ -11,13 +11,14 @@ use futures::StreamExt;
 use parking_lot::Mutex;
 
 use super::NatsSettings;
-use super::resources::{consumer_name, lane_subject, wait_until_stream_is_gone};
+use super::resources::{OpenedStreams, consumer_name, lane_subject, wait_until_streams_change};
 use crate::lane::LaneId;
 use crate::task::{Delivery, InFlight, TaskMessage, TaskQueue};
 
 pub(super) struct NatsTaskQueue {
     jetstream: jetstream::Context,
     stream: Stream,
+    opened: OpenedStreams,
     ack_wait: Duration,
     idle_poll: Duration,
     stream_check: Duration,
@@ -32,11 +33,13 @@ impl NatsTaskQueue {
     pub(super) fn new(
         jetstream: jetstream::Context,
         stream: Stream,
+        opened: OpenedStreams,
         settings: &NatsSettings,
     ) -> Self {
         Self {
             jetstream,
             stream,
+            opened,
             ack_wait: settings.ack_wait,
             idle_poll: settings.idle_poll,
             stream_check: settings.stream_check,
@@ -56,7 +59,7 @@ impl NatsTaskQueue {
             ack_wait: self.ack_wait,
             ..Default::default()
         };
-        let consumer = self.stream.get_or_create_consumer(&durable, config).await?;
+        let consumer = self.stream.create_consumer(config).await?;
         self.consumers.lock().insert(lane.clone(), consumer.clone());
         Ok(consumer)
     }
@@ -113,7 +116,7 @@ impl TaskQueue for NatsTaskQueue {
     }
 
     async fn wait_until_closed(&self) -> anyhow::Error {
-        wait_until_stream_is_gone(&self.jetstream, self.stream_check).await
+        wait_until_streams_change(&self.jetstream, self.opened, self.stream_check).await
     }
 }
 

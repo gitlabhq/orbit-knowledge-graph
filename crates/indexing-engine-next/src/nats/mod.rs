@@ -41,8 +41,12 @@ impl Default for NatsSettings {
 impl NatsTransport {
     pub async fn open(client: async_nats::Client, settings: NatsSettings) -> anyhow::Result<Self> {
         let jetstream = jetstream::new(client);
-        let OpenResources { stream, bucket } = open_resources(&jetstream, &settings).await?;
-        let queue = NatsTaskQueue::new(jetstream, stream, &settings);
+        let OpenResources {
+            stream,
+            bucket,
+            opened,
+        } = open_resources(&jetstream, &settings).await?;
+        let queue = NatsTaskQueue::new(jetstream, stream, opened, &settings);
         let ports = Ports {
             clock: Arc::new(SystemClock),
             queue: Arc::new(queue),

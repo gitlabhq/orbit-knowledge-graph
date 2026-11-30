@@ -131,11 +131,14 @@ async fn every_task_finishes_after_a_pod_crash_and_after_a_nats_wipe() {
     finished.wait_for_every_key().await;
 
     delete_every_stream(&client).await;
-    let stopped = second.wait_until_it_stops().await;
-    assert!(stopped.is_err(), "a pod stops once its task stream is gone");
-
     finished.clear();
     let (_third, transport) = Pod::start(&client, "p3", &finished).await;
+    let stopped = second.wait_until_it_stops().await;
+    assert!(
+        stopped.is_err(),
+        "a pod stops once NATS lost its streams, even when another pod opened them again first"
+    );
+
     submit_every_key(&planner, &transport).await;
     finished.wait_for_every_key().await;
 }
