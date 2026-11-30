@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::payload::Key;
-use crate::worker::{Outcome, TaskContext, TaskError, Worker};
+use crate::worker::{Exclusive, Outcome, TaskContext, TaskError, Worker};
 
 use super::world::{Actor, SharedWorld, StepKind, TICK};
 
@@ -34,7 +34,7 @@ impl SimulatedWrite {
 #[async_trait]
 impl Worker for SimulatedWrite {
     const NAME: &'static str = "simulation.write";
-    const EXCLUSIVE: bool = true;
+    type Access = Exclusive;
     type Input = WriteInput;
     type Output = ();
 
@@ -42,7 +42,11 @@ impl Worker for SimulatedWrite {
         Key::new("simulation", 1)
     }
 
-    async fn run(&self, _ctx: &TaskContext, _input: WriteInput) -> Result<Outcome<()>, TaskError> {
+    async fn run(
+        &self,
+        _ctx: &TaskContext<Exclusive>,
+        _input: WriteInput,
+    ) -> Result<Outcome<()>, TaskError> {
         let work_ticks = self.store.draw_work_ticks();
         tokio::time::sleep(TICK * work_ticks).await;
         self.store.finish_work().await;

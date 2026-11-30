@@ -15,8 +15,8 @@ pub const HOUR: Duration = Duration::from_secs(60 * 60);
 
 pub const BIG: Lane = Lane::new("big");
 
-pub type TestWorker = ScriptedWorker<false>;
-pub type ExclusiveWorker = ScriptedWorker<true>;
+pub type TestWorker = ScriptedWorker<Shared>;
+pub type ExclusiveWorker = ScriptedWorker<Exclusive>;
 
 pub type TestPlanner = TaskPlanner<TestWorker>;
 pub type ExclusivePlanner = TaskPlanner<ExclusiveWorker>;
@@ -31,9 +31,13 @@ pub enum Run {
     HoldPool(&'static str, Duration),
 }
 
-#[derive(Default)]
-pub struct ScriptedWorker<const IS_EXCLUSIVE: bool> {
+pub struct ScriptedWorker<A> {
     runs: Mutex<HashMap<u64, VecDeque<Run>>>,
+    access: PhantomData<fn() -> A>,
+}
+
+pub trait ScriptedAccess: Access {
+    const WORKER_NAME: &'static str;
 }
 
 pub struct TaskPlanner<W> {
@@ -85,7 +89,24 @@ pub fn sweep() -> Fired {
     }
 }
 
-impl<const IS_EXCLUSIVE: bool> ScriptedWorker<IS_EXCLUSIVE> {
+impl ScriptedAccess for Shared {
+    const WORKER_NAME: &'static str = "test.worker";
+}
+
+impl ScriptedAccess for Exclusive {
+    const WORKER_NAME: &'static str = "exclusive.worker";
+}
+
+impl<A> Default for ScriptedWorker<A> {
+    fn default() -> Self {
+        Self {
+            runs: Mutex::default(),
+            access: PhantomData,
+        }
+    }
+}
+
+impl<A> ScriptedWorker<A> {
     pub fn runs(self, task: u64, runs: impl IntoIterator<Item = Run>) -> Self {
         self.runs.lock().entry(task).or_default().extend(runs);
         self
@@ -150,13 +171,9 @@ impl ReplanReconciler {
 }
 
 #[async_trait]
-impl<const IS_EXCLUSIVE: bool> Worker for ScriptedWorker<IS_EXCLUSIVE> {
-    const NAME: &'static str = if IS_EXCLUSIVE {
-        "exclusive.worker"
-    } else {
-        "test.worker"
-    };
-    const EXCLUSIVE: bool = IS_EXCLUSIVE;
+impl<A: ScriptedAccess> Worker for ScriptedWorker<A> {
+    const NAME: &'static str = A::WORKER_NAME;
+    type Access = A;
     type Input = u64;
     type Output = u64;
 
@@ -164,7 +181,7 @@ impl<const IS_EXCLUSIVE: bool> Worker for ScriptedWorker<IS_EXCLUSIVE> {
         task_key(*task)
     }
 
-    async fn run(&self, ctx: &TaskContext, task: u64) -> Result<Outcome<u64>, TaskError> {
+    async fn run(&self, ctx: &TaskContext<A>, task: u64) -> Result<Outcome<u64>, TaskError> {
         match self.take_next_run(task) {
             Run::Done => Ok(Outcome::done(task)),
             Run::DoneWithRows(label, count) => Ok(Outcome::done(task).rows(label, count)),
@@ -225,6 +242,7 @@ impl<W: Worker<Input = u64>> Planner for TaskPlanner<W> {
 #[async_trait]
 impl Worker for DownstreamWorker {
     const NAME: &'static str = "downstream.worker";
+    type Access = Shared;
     type Input = u64;
     type Output = ();
 
@@ -232,7 +250,7 @@ impl Worker for DownstreamWorker {
         task_key(*task)
     }
 
-    async fn run(&self, _: &TaskContext, _: u64) -> Result<Outcome<()>, TaskError> {
+    async fn run(&self, _: &TaskContext<Shared>, _: u64) -> Result<Outcome<()>, TaskError> {
         Ok(Outcome::done(()))
     }
 }

@@ -32,7 +32,7 @@ struct QuietQueue {
 #[async_trait]
 impl Worker for NoopWorker {
     const NAME: &'static str = "serve.noop";
-    const EXCLUSIVE: bool = false;
+    type Access = Shared;
     type Input = u64;
     type Output = ();
 
@@ -40,7 +40,7 @@ impl Worker for NoopWorker {
         Key::new("serve", input)
     }
 
-    async fn run(&self, _ctx: &TaskContext, _input: u64) -> Result<Outcome<()>, TaskError> {
+    async fn run(&self, _ctx: &TaskContext<Shared>, _input: u64) -> Result<Outcome<()>, TaskError> {
         Ok(Outcome::done(()))
     }
 }
