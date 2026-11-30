@@ -49,7 +49,13 @@ fn the_config_reads_lanes_and_pools_as_helm_writes_them() {
 
 #[test]
 fn a_config_lane_must_look_like_worker_slash_lane() {
-    for id in ["default", "/default", "code.index/", "code.index/big/extra"] {
+    for id in [
+        "default",
+        "/default",
+        "code.index/",
+        "code.index/big/extra",
+        "code/index.big",
+    ] {
         let json = format!(r#"{{ "lanes": {{ "{id}": {{ "slots": 1, "timeout": "1m" }} }} }}"#);
 
         let error = serde_json::from_str::<EngineConfig>(&json)

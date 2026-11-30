@@ -15,7 +15,7 @@ pub struct LaneId {
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-#[error("the lane {0:?} must look like <worker>/<lane>")]
+#[error("the lane {0:?} must look like <worker>/<lane>, with no dot in the lane")]
 pub struct InvalidLaneId(String);
 
 impl Lane {
@@ -23,6 +23,10 @@ impl Lane {
     pub const BACKFILL: Lane = Lane::new("backfill");
 
     pub const fn new(name: &'static str) -> Self {
+        assert!(
+            is_valid_part(name),
+            "a lane name is one part of lowercase letters, digits, - or _"
+        );
         Self(Cow::Borrowed(name))
     }
 }
@@ -62,7 +66,7 @@ impl FromStr for LaneId {
     fn from_str(id: &str) -> Result<Self, Self::Err> {
         let invalid = || InvalidLaneId(id.to_owned());
         let (worker, lane) = id.split_once('/').ok_or_else(invalid)?;
-        if !is_valid_name(worker) || !is_valid_name(lane) {
+        if !is_valid_name(worker) || !is_valid_part(lane) {
             return Err(invalid());
         }
         Ok(Self::new(worker, Lane(Cow::Owned(lane.to_owned()))))
@@ -78,10 +82,20 @@ impl TryFrom<String> for LaneId {
 }
 
 pub(crate) fn is_valid_name(name: &str) -> bool {
-    name.split('.').all(|part| {
-        !part.is_empty()
-            && part
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
-    })
+    name.split('.').all(is_valid_part)
+}
+
+const fn is_valid_part(part: &str) -> bool {
+    let bytes = part.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        let allowed =
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_';
+        if !allowed {
+            return false;
+        }
+        index += 1;
+    }
+    !bytes.is_empty()
 }
