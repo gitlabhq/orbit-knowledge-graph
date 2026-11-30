@@ -4,6 +4,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
+use indexing_engine_next::lease::Lease;
 use indexing_engine_next::task::TaskId;
 use indexing_engine_next::testkit::simulation::MessageState;
 
@@ -53,11 +54,11 @@ pub(super) fn state_lines(cluster: &Cluster) -> Vec<String> {
     };
 
     let (holder, expires_at) = match cluster.lease.get() {
-        Some(lease) => (
-            lease.holder.as_str().to_string(),
-            cluster.clock.ticks_at(lease.expires_at),
+        Some(Lease::Held(held)) => (
+            held.holder.as_str().to_string(),
+            cluster.clock.ticks_at(held.expires_at),
         ),
-        None => ("NoPod".to_string(), 0),
+        Some(Lease::Released { .. }) | None => ("NoPod".to_string(), 0),
     };
     let copies: Vec<String> = cluster
         .broker

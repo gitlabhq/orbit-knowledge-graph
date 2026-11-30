@@ -3,11 +3,11 @@ mod error;
 mod outcome;
 mod pool;
 
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use crate::lease::Fence;
 use crate::payload::{Key, Payload};
 
 pub use access::{Access, Exclusive, Shared};
@@ -37,18 +37,21 @@ pub trait Worker: Send + Sync + 'static {
 
 pub struct TaskContext<A: Access> {
     pools: Arc<Pools>,
-    access: PhantomData<A>,
+    access: A,
 }
 
 impl<A: Access> TaskContext<A> {
-    pub(crate) fn new(pools: Arc<Pools>) -> Self {
-        Self {
-            pools,
-            access: PhantomData,
-        }
+    pub(crate) fn new(pools: Arc<Pools>, access: A) -> Self {
+        Self { pools, access }
     }
 
     pub fn pool(&self, name: &str) -> PoolRequest<'_> {
         PoolRequest::new(&self.pools, name)
+    }
+}
+
+impl TaskContext<Exclusive> {
+    pub fn fence(&self) -> Fence {
+        self.access.fence()
     }
 }
