@@ -1,8 +1,10 @@
 mod builder;
 mod compile;
+pub mod core;
 mod expr;
 mod graph;
 mod host;
+mod macros;
 pub(crate) mod observe;
 pub mod pattern;
 #[cfg(feature = "profile")]
@@ -12,6 +14,7 @@ mod read;
 mod run;
 pub mod spec;
 mod syntax;
+pub mod text;
 #[cfg(feature = "profile")]
 mod trace;
 mod vm;
@@ -30,6 +33,7 @@ use run::{Input, Key, MAX_FIXPOINT_ROUNDS, Memo, SLOTS};
 pub use walk::{Ran, run_phase};
 
 pub use crate::tree::{Cursor, Tree, Trees};
+pub(crate) use macros::function;
 
 #[derive(
     Clone,

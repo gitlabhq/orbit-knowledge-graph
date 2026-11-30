@@ -2,9 +2,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use code_graph_incremental::engine::core::Core;
 use code_graph_incremental::engine::{PipelineSource, Registration, register};
 use code_graph_incremental::language::SupportLang;
-use code_graph_incremental::modules::core::Core;
 use code_graph_incremental::{Engine, Killed, Limits, Sentinel, driver, frontend};
 mod common;
 

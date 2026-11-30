@@ -11,10 +11,10 @@ use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 use crate::driver::{Report, State};
 use crate::engine::Engine;
+use crate::engine::function;
 use crate::engine::spec::DataSpec;
 use crate::engine::{Cx, Function, Loc, Module, Part, Row, RowShape, Trees, Val, Vals};
 use crate::error::{Error, LoadError};
-use crate::modules::function;
 use crate::sentinel::Sentinel;
 
 /// The rows backend: rules write rows with `row(shape, node, column: value,

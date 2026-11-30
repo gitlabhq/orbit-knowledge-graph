@@ -4,9 +4,9 @@ use std::cell::RefCell;
 use regex::Regex;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::engine::function;
 use crate::engine::{Cursor, Cx, Function, Module, Val, Vals, one, yes};
 use crate::intern::Lang;
-use crate::modules::function;
 
 pub struct Text;
 

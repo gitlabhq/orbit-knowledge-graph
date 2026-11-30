@@ -10,8 +10,8 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
+use crate::engine::function;
 use crate::engine::{Cursor, Cx, Function, Module, Val, Vals, of, yes};
-use crate::modules::{function, node};
 pub use graph::{BlockId, SsaEngine, Value};
 
 pub struct Ssa;
@@ -118,7 +118,7 @@ impl Module for Ssa {
         s.graph.seal_block(s.cur);
         s.wildcard = wildcard;
         s.scopes = vec![(label, Vec::new())];
-        for scope in crate::modules::top_level(root, k.source_file) {
+        for scope in top_level(root, k.source_file) {
             cx.predeclare(scope);
         }
     }
@@ -398,4 +398,12 @@ fn tail_child(k: Kinds, node: Cursor<'_>) -> Option<Cursor<'_>> {
         .filter(|c| c.named() && !c.is(k.side_effect))
         .last()
         .filter(|c| !(node.labelled() && c.lifted()))
+}
+
+fn node<'t, M: Module>(cx: &Cx<'_, 't, M>, args: &[Vals], at: usize) -> Cursor<'t> {
+    cx.jump(args[at][0].loc().expect("this argument is a node"))
+}
+
+fn top_level(root: Cursor<'_>, source_file: u16) -> impl Iterator<Item = Cursor<'_>> {
+    std::iter::once(root).chain(root.children().filter(move |c| c.is(source_file)))
 }
