@@ -2,8 +2,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use code_graph_incremental::engine::{PipelineSource, Registration, register};
 use code_graph_incremental::language::SupportLang;
-use code_graph_incremental::{Engine, Killed, Limits, Sentinel, driver};
+use code_graph_incremental::modules::core::Core;
+use code_graph_incremental::{Engine, Killed, Limits, Sentinel, driver, frontend};
 mod common;
 
 const MAIN: &str = "\
@@ -190,6 +192,78 @@ fn degenerate_files_are_killed_soon_after_their_budget() {
             }
         }
     }
+}
+
+const PRODUCT_PIPELINE: &str = "
+scopes: []
+edges: [calls]
+tree_sets: { files: per_file }
+kinds: [__name, __source_file, __root, __dir, __file, __field, __str, __num, __bool, __obj, __arr, __anchor, __link, __region]
+modules:
+  tree:
+    kinds: { source_file: __source_file, root: __root, dir: __dir, file: __file, field: __field, str: __str, num: __num, bool: __bool, obj: __obj, arr: __arr, anchor: __anchor, link: __link, region: __region }
+phases:
+  - { name: mark, walks: [files] }
+  - { name: product, walks: [files], budget: { label: link, tree: file_link_ms } }
+";
+
+const PRODUCT_RULES: &str = "
+mark:
+  - stage: mark
+    rewrite:
+      - '(identifier)': '(__name @$ROOT)'
+      - '(array $$$C)': '(__arr $$$C)'
+product:
+  product:
+    - '(__name)':
+        calls: { from: 'ancestors($ROOT)', to: 'ancestors($ROOT)' }
+";
+
+static CORE: &[Registration] = &[register::<Core>()];
+
+/// One native call iterates a value-set product: `edge` over the ~1,000
+/// ancestors of a name under 1,000 nested arrays, times the same set. The
+/// sets cost one call each to build, so only the checks inside value-set
+/// iteration stop the product; without them it emits a million edges and
+/// finishes unkilled.
+#[test]
+fn a_native_set_product_is_killed_soon_after_its_budget() {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .stack_size(driver::WORKER_STACK_BYTES)
+        .build()
+        .unwrap();
+    let report = pool.install(|| {
+        let engine = Engine::builder()
+            .pipeline(PipelineSource {
+                pipeline: PRODUCT_PIPELINE,
+                rules: &[],
+                libs: &[],
+            })
+            .frontend(
+                frontend::for_language(SupportLang::JavaScript),
+                Some(PRODUCT_RULES),
+            )
+            .modules(CORE)
+            .limits(Limits {
+                file_link_ms: TINY_MS,
+                ..Limits::UNLIMITED
+            })
+            .build()
+            .unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let depth = 1_000;
+        let source = format!("x = {}y{};\n", "[".repeat(depth), "]".repeat(depth));
+        std::fs::write(repo.path().join("deep.js"), source).unwrap();
+        driver::index(&engine, &common::walk(repo.path()), &Sentinel::disabled())
+            .unwrap()
+            .1
+    });
+    let [killed] = report.skipped.as_slice() else {
+        panic!("one kill expected: {:?}", report.skipped);
+    };
+    assert_eq!(killed.label, "link", "{killed}");
+    assert!(killed.elapsed < MARGIN, "{killed}");
 }
 
 fn write_all(root: &Path, files: &[(&str, &str)]) {

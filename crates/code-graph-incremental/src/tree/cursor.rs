@@ -78,6 +78,12 @@ pub struct Cursor<'a> {
     meter: Option<&'a Meter<'a>>,
 }
 
+/// Cursors cross threads once trees are shared between workers.
+const _: fn() = || {
+    fn shared<T: Send + Sync>() {}
+    shared::<Cursor<'_>>();
+};
+
 impl Copy for Cursor<'_> {}
 impl Clone for Cursor<'_> {
     fn clone(&self) -> Self {

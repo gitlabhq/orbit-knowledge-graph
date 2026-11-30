@@ -2,7 +2,8 @@
 //! returns `Killed` and the caller unwinds.
 
 use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use cpu_time::ThreadTime;
@@ -229,11 +230,13 @@ const CHECK_EVERY: u32 = 4096;
 
 /// One run's budget as its loops see it: every step counts, every
 /// `CHECK_EVERY`th checks the sentinels, and the first kill sticks.
+/// Atomic so cursors holding it stay `Send` and `Sync`.
 pub struct Meter<'a> {
     budget: &'a Sentinel,
     file: &'a Sentinel,
-    ticks: Cell<u32>,
-    killed: RefCell<Option<Killed>>,
+    ticks: AtomicU32,
+    stopped: AtomicBool,
+    killed: Mutex<Option<Killed>>,
 }
 
 impl<'a> Meter<'a> {
@@ -241,16 +244,17 @@ impl<'a> Meter<'a> {
         Self {
             budget,
             file,
-            ticks: Cell::new(0),
-            killed: RefCell::new(None),
+            ticks: AtomicU32::new(0),
+            stopped: AtomicBool::new(false),
+            killed: Mutex::new(None),
         }
     }
 
     /// Counts a step; whether the run goes on.
     #[inline]
     pub fn tick(&self) -> bool {
-        let ticks = self.ticks.get().wrapping_add(1);
-        self.ticks.set(ticks);
+        let ticks = self.ticks.load(Relaxed).wrapping_add(1);
+        self.ticks.store(ticks, Relaxed);
         match ticks % CHECK_EVERY {
             0 => self.check(),
             _ => !self.killed(),
@@ -268,15 +272,24 @@ impl<'a> Meter<'a> {
     }
 
     pub fn kill(&self, killed: Killed) {
-        self.killed.borrow_mut().get_or_insert(killed);
+        self.lock().get_or_insert(killed);
+        self.stopped.store(true, Relaxed);
     }
 
+    #[inline]
     pub fn killed(&self) -> bool {
-        self.killed.borrow().is_some()
+        self.stopped.load(Relaxed)
     }
 
     pub fn take(&self) -> Option<Killed> {
-        self.killed.take()
+        self.stopped.store(false, Relaxed);
+        self.lock().take()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Killed>> {
+        self.killed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// `items`, ending early once the run is killed.
