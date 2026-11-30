@@ -28,7 +28,7 @@ fn log_task_event(event: &TaskEvent) {
             safe(TASK_ID) = task_id.as_str(),
             safe(TASK) = worker,
             safe(PHASE) = step,
-            safe(WAIT_DURATION_S) = waited.as_secs_f64(),
+            safe(DURATION_S) = waited.as_secs_f64(),
             "a task started after it waited since its submit"
         ),
         (_, None) => orbit_log_fields::debug!(
