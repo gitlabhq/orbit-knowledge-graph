@@ -4,8 +4,6 @@ mod expr;
 mod graph;
 mod host;
 pub(crate) mod observe;
-#[cfg(test)]
-mod old;
 pub mod pattern;
 pub mod profile;
 mod program;

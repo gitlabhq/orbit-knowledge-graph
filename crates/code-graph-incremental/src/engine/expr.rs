@@ -8,7 +8,7 @@ use super::{Arg, FnId, Kind, Registry, Run, Val, Vals};
 use crate::error::LoadError;
 use crate::intern::Lang;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum Expr {
     Var(u16),
     Lit(Val),
