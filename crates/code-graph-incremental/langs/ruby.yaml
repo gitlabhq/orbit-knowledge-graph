@@ -60,7 +60,7 @@ canonicalize:
       - '(call receiver: !$RECEIVER method: (identifier "def_delegator") arguments: (argument_list (simple_symbol) (simple_symbol) $A:simple_symbol))': '(rb_synth (rb_method @$A))'
       - '(call receiver: !$RECEIVER method: (identifier "def_delegator") arguments: (argument_list (simple_symbol) $S:simple_symbol))': '(rb_synth (rb_method @$S))'
       - '(call receiver: !$RECEIVER method: (identifier "define_method") arguments: (argument_list $S:simple_symbol) block:? $B)': '(rb_synth (rb_method @$S $B))'
-      - '(call receiver: !$RECEIVER method: (identifier "define_method") arguments: (argument_list (string $S:string_content)) block:? $B)': '(rb_synth (rb_method @$S $B))'
+      - '(call receiver: !$RECEIVER method: (identifier "define_method") arguments: (argument_list (string !(interpolation) $S:string_content)) block:? $B)': '(rb_synth (rb_method @$S $B))'
       - '(alias name: $N:simple_symbol alias: $O:simple_symbol)': '(rb_synth (rb_method @$N (__call (__callee (__ivar @$O | strip(":"))))))'
       - '(call receiver: !$RECEIVER method: (identifier %plural_associations) arguments: (argument_list $S:simple_symbol))': '(rb_synth (rb_method @$S))'
       - '(call receiver: !$RECEIVER method: (identifier "has_one") arguments: (argument_list $S:simple_symbol))': '(rb_synth (rb_method @$S))'

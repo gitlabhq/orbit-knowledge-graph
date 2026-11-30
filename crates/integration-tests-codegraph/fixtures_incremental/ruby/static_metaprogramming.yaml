@@ -1,0 +1,151 @@
+name: "Ruby: static metaprogramming makes the literal names and nothing else"
+
+fixtures:
+  - path: app/models/concerns/trackable.rb
+    content: |
+      module Trackable
+        extend ActiveSupport::Concern
+
+        included do
+          before_save :touch_tracker
+        end
+
+        class_methods do
+          def tracked_columns
+            []
+          end
+        end
+
+        def touch_tracker
+          true
+        end
+      end
+
+  - path: app/models/author.rb
+    content: |
+      class Author < ApplicationRecord
+        def display
+          "author"
+        end
+      end
+
+  - path: app/models/post.rb
+    content: |
+      class Post < ApplicationRecord
+        include Trackable
+
+        belongs_to :author, class_name: "Author", optional: true
+        has_many :comments, dependent: :destroy
+        has_many :tags, through: :taggings
+        scope :visible, -> { where(hidden: false) }
+        attr_reader :slug, :title
+        attr_writer :draft
+        attr_accessor :cached
+
+        define_method(:preview) { title }
+        define_method("summary") { slug }
+
+        %w[red green].each do |color|
+          define_method("#{color}?") { color }
+          define_method("paint_#{color}") { color }
+        end
+
+        def show
+          preview
+          summary
+          author
+          comments
+          tags
+          visible
+          touch_tracker
+          red?
+          paint_red
+          slug
+        end
+      end
+
+  - path: app/models/ghost.rb
+    content: |
+      class Ghost
+        def method_missing(name, *args)
+          name.to_s.start_with?("find_") ? finder(name) : super
+        end
+
+        def respond_to_missing?(name, include_private = false)
+          name.to_s.start_with?("find_") || super
+        end
+
+        def finder(name)
+          name
+        end
+
+        def haunt(key)
+          find_by_name
+          send("lookup_#{key}")
+          public_send(key)
+          instance_variable_get("@#{key}")
+          self.class.const_get(key.capitalize)
+          eval("finder(1)")
+        end
+      end
+
+tests:
+  - name: "literal DSL declarations define methods on the class"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.file_path = 'app/models/post.rb' AND d.name <> 'Post' AND d.name <> 'show'
+      RETURN d.name AS name
+    assert:
+      - column_values:
+          field: name
+          values: [author, comments, tags, visible, slug, title, draft, cached, preview, summary]
+
+  - name: "interpolated define_method names make no definition"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.name IN ['?', 'paint_', 'red?', 'green?', 'paint_red', 'paint_green']
+      RETURN d.name AS name
+    assert:
+      - { row_count: 0 }
+
+  - name: "show links to each literal generated method"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'show'
+      RETURN callee.name AS callee, callee.file_path AS file
+    assert:
+      - { row: { callee: preview, file: app/models/post.rb } }
+      - { row: { callee: summary, file: app/models/post.rb } }
+      - { row: { callee: author, file: app/models/post.rb } }
+      - { row: { callee: comments, file: app/models/post.rb } }
+      - { row: { callee: tags, file: app/models/post.rb } }
+      - { row: { callee: visible, file: app/models/post.rb } }
+      - { row: { callee: slug, file: app/models/post.rb } }
+      - { row: { callee: touch_tracker, file: app/models/concerns/trackable.rb } }
+
+  - name: "class_methods blocks define methods of the concern"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.name = 'tracked_columns'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+      - { row: { fqn: "Trackable::tracked_columns" } }
+
+  - name: "dynamic names, eval and method_missing make no call edges to definitions"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'haunt'
+      RETURN callee.name AS callee
+    assert:
+      - { row_count: 0 }
+
+  - name: "method_missing and respond_to_missing? are methods of the class"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.file_path = 'app/models/ghost.rb'
+      RETURN d.name AS name
+    assert:
+      - column_values:
+          field: name
+          values: [Ghost, method_missing, "respond_to_missing?", finder, haunt]
