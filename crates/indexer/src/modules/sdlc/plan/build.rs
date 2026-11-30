@@ -1,10 +1,17 @@
 use std::collections::HashMap;
 
-use ontology::{EtlScope, Extract, ExtractQuery, NodeEntity, Ontology, Pipeline, Transform};
+use ontology::constants::{
+    DEFAULT_PRIMARY_KEY, DELETED_COLUMN, TRAVERSAL_PATH_COLUMN, VERSION_COLUMN,
+};
+use ontology::{
+    EtlScope, Extract, ExtractQuery, NodeEntity, NodeRefKind, Ontology, Pipeline, Transform,
+};
+use orbit_migrations::version::{SCHEMA_VERSION, prefixed_table_name};
+use orbit_utils::strings::quote_ident;
 
 use super::extract::{ClickHouseExtractDeclaration, ExtractSpec, compile_extract_spec};
 use super::transform;
-use super::{Plan, Plans, TransformDeclaration, TransformSpec};
+use super::{LastIndexedRowLookup, Plan, Plans, TransformDeclaration, TransformSpec};
 
 pub(in crate::modules::sdlc) struct Sizing<'a> {
     pub global_batch_size: u64,
@@ -95,7 +102,66 @@ fn build_node_plan(
         spec,
         transform,
         sizing,
+        last_indexed_row_lookup(node, pipeline),
     ))
+}
+
+fn last_indexed_row_lookup(node: &NodeEntity, pipeline: &Pipeline) -> Option<LastIndexedRowLookup> {
+    if node.sort_key != [TRAVERSAL_PATH_COLUMN, DEFAULT_PRIMARY_KEY] {
+        return None;
+    }
+
+    let mut columns: Vec<String> = Vec::new();
+    let mut projections = Vec::new();
+    for source_column in edge_source_columns(pipeline) {
+        if source_column == DEFAULT_PRIMARY_KEY || columns.iter().any(|seen| seen == source_column)
+        {
+            continue;
+        }
+        let Some(property) = node
+            .fields
+            .iter()
+            .find(|field| field.column_name() == Some(source_column))
+        else {
+            continue;
+        };
+        projections.push(format!(
+            "{} AS {}",
+            quote_ident(&property.name),
+            quote_ident(source_column)
+        ));
+        columns.push(source_column.to_string());
+    }
+    if columns.is_empty() {
+        return None;
+    }
+
+    let table = prefixed_table_name(&node.destination_table, *SCHEMA_VERSION);
+    let sql = format!(
+        "SELECT {TRAVERSAL_PATH_COLUMN}, {DEFAULT_PRIMARY_KEY}, {projections} FROM {table} \
+         WHERE {TRAVERSAL_PATH_COLUMN} IN {{paths:Array(String)}} \
+         AND {DEFAULT_PRIMARY_KEY} IN {{ids:Array(Int64)}} \
+         AND {DELETED_COLUMN} = false \
+         ORDER BY {TRAVERSAL_PATH_COLUMN}, {DEFAULT_PRIMARY_KEY}, {VERSION_COLUMN} DESC \
+         LIMIT 1 BY {TRAVERSAL_PATH_COLUMN}, {DEFAULT_PRIMARY_KEY}",
+        projections = projections.join(", ")
+    );
+    Some(LastIndexedRowLookup { columns, sql })
+}
+
+fn edge_source_columns(pipeline: &Pipeline) -> impl Iterator<Item = &str> {
+    pipeline.transform.edges().iter().flat_map(|edge| {
+        [&edge.source, &edge.target]
+            .into_iter()
+            .flat_map(|endpoint| {
+                let kind_column = match &endpoint.kind {
+                    NodeRefKind::Literal(_) => None,
+                    NodeRefKind::Derived { column, .. } => Some(column.as_str()),
+                };
+                std::iter::once(endpoint.field.as_str()).chain(kind_column)
+            })
+            .chain(edge.array_field.as_deref())
+    })
 }
 
 fn build_edge_plan(
@@ -133,6 +199,7 @@ fn build_edge_plan(
         spec,
         transform,
         sizing,
+        None,
     ))
 }
 
@@ -162,6 +229,7 @@ fn build_derived_plan(
         spec,
         transform,
         sizing,
+        None,
     ))
 }
 
@@ -171,6 +239,7 @@ fn assemble(
     spec: ExtractSpec,
     transform: TransformSpec,
     sizing: &Sizing<'_>,
+    last_indexed_row_lookup: Option<LastIndexedRowLookup>,
 ) -> Plan {
     let Extract::ClickHouse(extract) = &pipeline.extract;
     Plan {
@@ -183,6 +252,7 @@ fn assemble(
         sort_key: extract.order_by.clone(),
         batch_size: sizing.resolve(&pipeline.name, pipeline.scope),
         transform,
+        last_indexed_row_lookup,
     }
 }
 
@@ -256,6 +326,55 @@ mod tests {
             },
         )
         .expect("plans should build")
+    }
+
+    #[test]
+    fn node_plans_read_the_edge_columns_of_a_deleted_row_from_its_last_indexed_row() {
+        let plans = plans(&test_ontology(), 100);
+        let job = plans
+            .namespaced
+            .iter()
+            .find(|plan| plan.name == "Job")
+            .expect("Job plan");
+        let lookup = job
+            .last_indexed_row_lookup
+            .as_ref()
+            .expect("Job edges read stored columns");
+
+        assert_eq!(
+            lookup.columns,
+            [
+                "project_id",
+                "stage_id",
+                "user_id",
+                "commit_id",
+                "runner_id",
+                "upstream_pipeline_id",
+                "auto_canceled_by_id"
+            ]
+        );
+        assert!(
+            lookup.sql.contains(r#""pipeline_id" AS "commit_id""#),
+            "sql: {}",
+            lookup.sql
+        );
+        assert!(
+            lookup
+                .sql
+                .contains(&prefixed_table_name("gl_job", *SCHEMA_VERSION)),
+            "sql: {}",
+            lookup.sql
+        );
+
+        let commit = plans
+            .namespaced
+            .iter()
+            .find(|plan| plan.name == "Commit")
+            .expect("Commit plan");
+        assert!(
+            commit.last_indexed_row_lookup.is_none(),
+            "a node keyed by more than traversal_path and id has no lookup"
+        );
     }
 
     fn normalize(sql: &str) -> String {
@@ -410,6 +529,7 @@ mod tests {
             sort_key: vec![],
             batch_size: 1,
             transform: TransformSpec::DataFusion(vec![]),
+            last_indexed_row_lookup: None,
         }
         };
         set.insert(plan("dup")).expect("first insert");

@@ -128,6 +128,7 @@ pub(in crate::modules::sdlc) struct PipelineContext {
 
 pub(in crate::modules::sdlc) struct Pipeline {
     datalake: Arc<dyn DatalakeQuery>,
+    graph: Arc<dyn DatalakeQuery>,
     checkpoint_store: Arc<dyn CheckpointStore>,
     metrics: SdlcMetrics,
     retry_config: DatalakeRetryConfig,
@@ -137,6 +138,7 @@ pub(in crate::modules::sdlc) struct Pipeline {
 impl Pipeline {
     pub fn new(
         datalake: Arc<dyn DatalakeQuery>,
+        graph: Arc<dyn DatalakeQuery>,
         checkpoint_store: Arc<dyn CheckpointStore>,
         metrics: SdlcMetrics,
         retry_config: DatalakeRetryConfig,
@@ -144,6 +146,7 @@ impl Pipeline {
     ) -> Self {
         Self {
             datalake,
+            graph,
             checkpoint_store,
             metrics,
             retry_config,
@@ -228,9 +231,13 @@ impl Pipeline {
             );
 
             let transform_start = Instant::now();
-            let grouped = self
-                .transform_page(transform.as_ref(), std::mem::take(&mut page.batches))
-                .await?;
+            let mut batches = std::mem::take(&mut page.batches);
+            if let Some(lookup) = &plan.last_indexed_row_lookup {
+                batches = lookup
+                    .fill_deleted_rows(self.graph.as_ref(), batches)
+                    .await?;
+            }
+            let grouped = self.transform_page(transform.as_ref(), batches).await?;
             let transform_elapsed = transform_start.elapsed();
             self.metrics
                 .record_transform_duration(transform_elapsed.as_secs_f64());
@@ -538,6 +545,7 @@ mod tests {
                 destination_table: format!("gl_{}", name.to_lowercase()),
                 dict_encode_columns: HashSet::new(),
             }]),
+            last_indexed_row_lookup: None,
         }
     }
 
@@ -711,6 +719,7 @@ mod tests {
     async fn empty_datalake_completes_without_error() {
         let pipeline = Pipeline::new(
             Arc::new(EmptyDatalake),
+            Arc::new(EmptyDatalake),
             Arc::new(RecordingCheckpointStore::new()),
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
@@ -741,6 +750,7 @@ mod tests {
                 call_count: Mutex::new(0),
                 batch_size: 10,
             }),
+            Arc::new(EmptyDatalake),
             store.clone(),
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
@@ -789,6 +799,7 @@ mod tests {
                 call_count: Mutex::new(0),
                 batch_size: 10,
             }),
+            Arc::new(EmptyDatalake),
             store.clone(),
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
@@ -847,6 +858,7 @@ mod tests {
                 call_count: Mutex::new(0),
                 batch_size: 100_000,
             }),
+            Arc::new(EmptyDatalake),
             store.clone(),
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
@@ -875,6 +887,7 @@ mod tests {
     async fn datalake_failure_surfaces_as_error() {
         let pipeline = Pipeline::new(
             Arc::new(FailingDatalake),
+            Arc::new(EmptyDatalake),
             Arc::new(RecordingCheckpointStore::new()),
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
@@ -951,6 +964,7 @@ mod tests {
         )]));
         let pipeline = Pipeline::new(
             datalake.clone(),
+            Arc::new(EmptyDatalake),
             Arc::new(RecordingCheckpointStore::new()),
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
@@ -980,6 +994,7 @@ mod tests {
         )]));
         let pipeline = Pipeline::new(
             datalake.clone(),
+            Arc::new(EmptyDatalake),
             Arc::new(RecordingCheckpointStore::new()),
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
@@ -1015,6 +1030,7 @@ mod tests {
         ])]));
         let pipeline = Pipeline::new(
             datalake.clone(),
+            Arc::new(EmptyDatalake),
             Arc::new(RecordingCheckpointStore::new()),
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
@@ -1051,6 +1067,7 @@ mod tests {
         ]));
         let pipeline = Pipeline::new(
             datalake.clone(),
+            Arc::new(EmptyDatalake),
             Arc::new(RecordingCheckpointStore::new()),
             test_metrics(),
             DatalakeRetryConfig {
@@ -1091,6 +1108,7 @@ mod tests {
         ]));
         let pipeline = Pipeline::new(
             datalake.clone(),
+            Arc::new(EmptyDatalake),
             Arc::new(RecordingCheckpointStore::new()),
             test_metrics(),
             DatalakeRetryConfig {
@@ -1172,6 +1190,7 @@ mod tests {
         });
         let pipeline = Pipeline::new(
             datalake.clone(),
+            Arc::new(EmptyDatalake),
             Arc::new(RecordingCheckpointStore::new()),
             test_metrics(),
             DatalakeRetryConfig {
@@ -1210,6 +1229,7 @@ mod tests {
         stored.record_page(test_watermark(), None, vec!["5".to_string()]);
 
         let pipeline = Pipeline::new(
+            Arc::new(EmptyDatalake),
             Arc::new(EmptyDatalake),
             Arc::new(RecordingCheckpointStore::new()),
             test_metrics(),
@@ -1290,6 +1310,7 @@ mod tests {
         });
         let pipeline = Pipeline::new(
             datalake,
+            Arc::new(EmptyDatalake),
             Arc::new(RecordingCheckpointStore::new()),
             test_metrics(),
             AppConfig::embedded_defaults().engine.datalake_retry,
