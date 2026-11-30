@@ -711,12 +711,16 @@ mod tests {
                 let rendered = render_instructions(launcher, remote, &Providers::new());
                 assert!(rendered.contains(expected), "{launcher}: {rendered}");
                 assert!(!rendered.contains("{{"), "{launcher}: {rendered}");
-                assert!(!rendered.contains("MANDATORY"), "{launcher}: {rendered}");
+                assert_eq!(
+                    rendered.matches("MANDATORY").count(),
+                    if remote { 2 } else { 0 },
+                    "{launcher}: {rendered}"
+                );
                 for phrase in [
                     &format!("`{launcher} grep 'words'` searches every provider below"),
                     "`provider:entity:words`",
                     "\n- code (local code): Definition, Directory, File",
-                    "Run it first on the task's key words",
+                    "Run it first on key words",
                     "Ignores case, `_`, `-`",
                     "`a|b` OR",
                     "Batch the reads and searches you can name",
@@ -729,7 +733,7 @@ mod tests {
                     "{launcher}: {rendered}"
                 );
                 assert!(
-                    rendered.contains("rather than glab and glab api") == remote,
+                    rendered.contains("instead of glab and glab api") == remote,
                     "{launcher}"
                 );
                 assert_eq!(
@@ -760,7 +764,7 @@ mod tests {
         );
         assert!(!search_nudge_text().contains("MANDATORY"));
         assert!(search_nudge_text().contains("every connected provider"));
-        assert!(!gitlab_nudge_text().contains("MANDATORY"));
+        assert!(gitlab_nudge_text().contains("MANDATORY"));
         assert!(search_nudge_text().contains("`gitlab:mergerequest:words`"));
         assert!(gitlab_nudge_text().contains("`gitlab:mergerequest:words`"));
         let glab = agent_named("claude").unwrap().json_merges[0].entries[0].to_string();
