@@ -273,8 +273,8 @@ To verify the setup:
    On GitLab 19.6, the log shows the same line while **Enable Registration Features** is off.
    If Service Ping itself is off, `dry-run` still prints the payloads, except on GitLab 19.6.
    `run` sends nothing and keeps each new window as `held`.
-   The exporter never sends a held window, even after you turn Service Ping back on.
-   To change it, see [Usage statistics](https://docs.gitlab.com/administration/settings/usage_statistics/).
+   The exporter never sends a held window, even after you turn Service Ping back on, so make sure Service Ping is on before you set `command: run`.
+   To change the Service Ping settings, see [Usage statistics](https://docs.gitlab.com/administration/settings/usage_statistics/).
 
 ## Upgrade
 
