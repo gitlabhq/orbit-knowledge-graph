@@ -180,14 +180,14 @@ Each config switches one fix off, or adds one fault, and must break a rule:
 
 `ENGINE_SPEC_CLUSTER=two_tasks mise run spec:engine:code` checks one cluster. The mise tasks download a pinned `tla2tools.jar` into `target/` and install the Java version that they pin.
 
-In CI, the jobs live in `.gitlab/ci/indexing-engine-spec.yml`. The model check, the liveness check and the counterexamples run when the spec changes. The code check runs one job for each cluster, in parallel, when the spec, the protocol code or the simulator changes. These checks never block an MR. They block the pipeline of the default branch, and a schedule with `SCHEDULE_ONLY=engine-spec` runs them every night. The `unit-test` job runs the tests of the crate on every pipeline, the protocol and simulator tests included.
+In CI, the jobs live in `.gitlab/ci/indexing-engine-spec.yml`. The model check, the liveness check and the counterexamples run when the spec changes. The code check runs one job for each cluster, in parallel, when the spec, the protocol code or the simulator changes. These checks never block an MR, so the formal work stays off the merge path. A failure shows as a warning on the MR, and it fails the pipeline of the default branch. A pipeline schedule with `SCHEDULE_ONLY=engine-spec` can also run them every night. The `unit-test` job runs the tests of the crate on every pipeline and blocks the MR. It covers the protocol rule tests and the rules on every state of the first cluster. It doesn't cover the match of the code and the spec. So a change that only drifts from the spec merges with a warning.
 
 ## When you change something
 
-- A rule in the spec: change the protocol code in the same MR. The code check fails until both match.
-- A rule in the code: the code check fails and shows the states that differ. Change the spec too, or fix the code.
+- A rule in the spec: change the protocol code in the same MR. The code check warns until both match.
+- A rule in the code: the code check warns and shows the states that differ. Change the spec too, or fix the code. Don't merge on that warning.
 - A new variable in the spec: add it to `state_lines` in `tests/protocol/cluster/tlc.rs`.
-- A new action in the spec: add it to the `Action` enum and to the cluster. Until then, the spec has steps that the code lacks, and the code check fails.
+- A new action in the spec: add it to the `Action` enum and to the cluster. Until then, the spec has steps that the code lacks, and the code check warns.
 - A new fault: add a budget to `FaultBudget`, an action to the spec and to the cluster, and a counterexample if it breaks a rule.
 
 ## Results
