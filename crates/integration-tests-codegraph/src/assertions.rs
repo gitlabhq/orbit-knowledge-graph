@@ -4,10 +4,44 @@ use std::collections::HashMap;
 use std::fmt;
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(try_from = "RawFixtureFile")]
 pub struct FixtureFile {
     pub path: String,
-    #[serde(deserialize_with = "joined_parts")]
-    pub content: String,
+    pub content: Vec<u8>,
+}
+
+#[derive(Deserialize)]
+struct RawFixtureFile {
+    path: String,
+    #[serde(default, deserialize_with = "optional_joined_parts")]
+    content: Option<String>,
+    content_base64: Option<String>,
+}
+
+impl TryFrom<RawFixtureFile> for FixtureFile {
+    type Error = String;
+
+    fn try_from(raw: RawFixtureFile) -> Result<Self, String> {
+        let content = match (raw.content, raw.content_base64) {
+            (Some(text), None) => text.into_bytes(),
+            (None, Some(encoded)) => {
+                use base64::Engine as _;
+                base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .map_err(|e| format!("{}: invalid content_base64: {e}", raw.path))?
+            }
+            _ => {
+                return Err(format!(
+                    "{}: set exactly one of content and content_base64",
+                    raw.path
+                ));
+            }
+        };
+        Ok(Self {
+            path: raw.path,
+            content,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -22,6 +56,12 @@ enum Content {
 enum Part {
     Text(String),
     Repeat { repeat: usize, text: String },
+}
+
+fn optional_joined_parts<'de, D: de::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    joined_parts(deserializer).map(Some)
 }
 
 fn joined_parts<'de, D: de::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {

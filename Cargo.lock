@@ -3590,6 +3590,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arrow",
+ "base64 0.22.1",
  "code-graph",
  "code-graph-incremental",
  "compiler",

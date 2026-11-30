@@ -80,6 +80,7 @@ pub fn reindex(
     let gone: std::collections::HashSet<&str> = removed
         .iter()
         .map(String::as_str)
+        .chain(report.unread_files.iter().map(String::as_str))
         .chain(files.iter().map(|f| f.path.as_str()))
         .chain(configs.iter().map(|f| f.path.as_str()))
         .collect();

@@ -1,0 +1,36 @@
+name: "Go: a source with invalid UTF-8 bytes"
+
+fixtures:
+  - path: ok.go
+    content: |
+      package main
+
+      func other() int { return 3 }
+
+  - path: bad.go
+    content_base64: cGFja2FnZSBtYWluCgovLyD+/wpmdW5jIGtlcHQoKSBzdHJpbmcgeyByZXR1cm4gIukiIH0KCmZ1bmMgY2FsbGVyKCkgc3RyaW5nIHsgcmV0dXJuIGtlcHQoKSB9Cg==
+
+tests:
+  - name: "The valid file is unaffected and the bad one adds no definitions"
+    query: |
+      MATCH (d:Definition) RETURN d.name AS name
+    assert:
+      - { row_count: 1 }
+      - { row: { name: other } }
+
+  - name: "The bad file is a read fault"
+    query: |
+      MATCH (f:File) WHERE f.path = 'bad.go' RETURN f.reason AS reason
+    assert:
+      - { row: { reason: fault_file_read } }
+
+  - name: "Definitions and calls around bad bytes in a comment and a string still index"
+    # Needs engine change: decode source with from_utf8_lossy in driver::sources so invalid bytes no longer drop the whole file.
+    skip: true
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'bad.go'
+      RETURN caller.name AS caller, callee.name AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: caller, callee: kept } }

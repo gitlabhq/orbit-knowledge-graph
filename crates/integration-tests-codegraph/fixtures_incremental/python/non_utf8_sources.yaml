@@ -1,0 +1,165 @@
+name: "Python: sources that are not valid UTF-8"
+
+fixtures:
+  - path: ok.py
+    content: |
+      def other():
+          return 3
+
+  - path: comment_bad.py
+    content_base64: ZGVmIGtlcHQoKToKICAgIHJldHVybiAxICAjIGNhZukg//4KCmRlZiBjYWxsZXIoKToKICAgIHJldHVybiBrZXB0KCkK
+
+  - path: string_bad.py
+    content_base64: ZGVmIGxhYmVsKCk6CiAgICByZXR1cm4gImNhZukgwyIKCmRlZiB1c2VyKCk6CiAgICByZXR1cm4gbGFiZWwoKQo=
+
+  - path: latin1_name.py
+    content_base64: ZGVmIGNhZukoKToKICAgIHJldHVybiAxCgpkZWYgYWZ0ZXIoKToKICAgIHJldHVybiAyCg==
+
+  - path: utf16.py
+    content_base64: //5kAGUAZgAgAGgAaQBkAGQAZQBuACgAKQA6AAoAIAAgACAAIAByAGUAdAB1AHIAbgAgADEACgA=
+
+  - path: truncated.py
+    content_base64: ZGVmIGtlcHQoKToKICAgIHJldHVybiAxCgpkZWYgY2FsbGVyKCk6CiAgICByZXR1cm4ga2VwdCgpCgojIGNhZsM=
+
+tests:
+  - name: "Valid files are unaffected"
+    query: |
+      MATCH (d:Definition) WHERE d.file_path = 'ok.py'
+      RETURN d.name AS name
+    assert:
+      - { row_count: 1 }
+      - { row: { name: other } }
+
+  - name: "Only the valid file exports definitions"
+    query: |
+      MATCH (d:Definition) RETURN d.name AS name, d.file_path AS file
+    assert:
+      - { row_count: 1 }
+
+  - name: "Every file gets a row"
+    query: |
+      MATCH (f:File) RETURN f.path AS path
+    assert:
+      - { row_count: 6 }
+
+  - name: "Definitions and calls around a bad comment still index"
+    # Needs engine change: decode source with from_utf8_lossy in driver::sources so invalid bytes no longer drop the whole file.
+    skip: true
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'comment_bad.py'
+      RETURN caller.name AS caller, callee.name AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: caller, callee: kept } }
+
+  - name: "Definitions and calls around a bad string literal still index"
+    # Needs engine change: decode source with from_utf8_lossy in driver::sources so invalid bytes no longer drop the whole file.
+    skip: true
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'string_bad.py'
+      RETURN caller.name AS caller, callee.name AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: user, callee: label } }
+
+  - name: "A Latin-1 identifier does not hide the definitions after it"
+    # Needs engine change: decode source with from_utf8_lossy in driver::sources so invalid bytes no longer drop the whole file.
+    skip: true
+    query: |
+      MATCH (d:Definition) WHERE d.file_path = 'latin1_name.py' AND d.name = 'after'
+      RETURN d.name AS name
+    assert:
+      - { row_count: 1 }
+
+  - name: "A file cut inside a multi-byte sequence keeps its definitions"
+    # Needs engine change: decode source with from_utf8_lossy in driver::sources so invalid bytes no longer drop the whole file.
+    skip: true
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'truncated.py'
+      RETURN caller.name AS caller, callee.name AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { caller: caller, callee: kept } }
+
+  - name: "Invalid UTF-8 is a read fault and UTF-16 is detected as binary"
+    query: |
+      MATCH (f:File) RETURN f.path AS path, f.reason AS reason ORDER BY path
+    assert:
+      - { row_count: 6 }
+      - { row: { path: comment_bad.py, reason: fault_file_read } }
+      - { row: { path: latin1_name.py, reason: fault_file_read } }
+      - { row: { path: string_bad.py, reason: fault_file_read } }
+      - { row: { path: truncated.py, reason: fault_file_read } }
+      - { row: { path: utf16.py, reason: skip_binary } }
+
+  - name: "UTF-16 content defines nothing"
+    query: |
+      MATCH (d:Definition) WHERE d.file_path = 'utf16.py'
+      RETURN d.name AS name
+    assert:
+      - { row_count: 0 }
+
+  - name: "A non-UTF-8 path is listed as non_utf8_path"
+    # Needs harness change: fixture paths are UTF-8 strings and the Directory source rejects non-UTF-8 names; only archive sources list them.
+    skip: true
+    query: |
+      MATCH (f:File) WHERE f.reason = 'non_utf8_path' RETURN f.path AS path
+    assert:
+      - { row_count: 1 }
+
+steps:
+  - name: a valid file becomes invalid
+    snapshot: true
+    modify:
+      - path: ok.py
+        content_base64: ZGVmIG90aGVyKCk6CiAgICByZXR1cm4gIuki
+    tests:
+      - name: "The file is listed as unreadable and its definition is gone"
+        query: |
+          MATCH (f:File) WHERE f.path = 'ok.py'
+          RETURN f.reason AS reason
+        assert:
+          - { row_count: 1 }
+          - { row: { reason: fault_file_read } }
+
+      - name: "No stale definition survives and the other files keep their rows"
+        query: |
+          MATCH (f:File) RETURN f.path AS path
+        assert:
+          - { row_count: 6 }
+
+      - name: "No definitions remain"
+        query: |
+          MATCH (d:Definition) RETURN d.name AS name
+        assert:
+          - { row_count: 0 }
+
+  - name: the file becomes valid again
+    snapshot: true
+    modify:
+      - path: ok.py
+        content: |
+          def other():
+              return 4
+
+          def added():
+              return other()
+    tests:
+      - name: "Its definitions and calls return"
+        query: |
+          MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+          WHERE caller.file_path = 'ok.py'
+          RETURN caller.name AS caller, callee.name AS callee
+        assert:
+          - { row_count: 1 }
+          - { row: { caller: added, callee: other } }
+
+      - name: "The file has no fault reason"
+        query: |
+          MATCH (f:File) WHERE f.path = 'ok.py'
+          RETURN f.reason AS reason
+        assert:
+          - { row: { reason: "" } }
