@@ -71,6 +71,7 @@ impl<'a> Exporter<'a> {
         state: &State,
         report: &Report,
         stats: bool,
+        owns: &dyn Fn(&str) -> bool,
     ) -> Result<FamilyOutput> {
         let plan = ExportPlan::from_config(&env.export_config, self.ontology, &env.lang)?;
         let tables = code_graph_incremental::export::export(
@@ -80,7 +81,7 @@ impl<'a> Exporter<'a> {
             &plan,
             &envelope(self.git),
             true,
-            &|_| true,
+            owns,
             &code_graph_incremental::Sentinel::disabled(),
         )?;
         self.insert(tables)?;
@@ -166,6 +167,19 @@ fn slowest_files(report: &Report, count: usize) -> Vec<SlowFile> {
         .collect()
 }
 
+fn has_file_column(batch: &RecordBatch) -> bool {
+    ["file_path", "path"]
+        .iter()
+        .any(|name| batch.schema().column_with_name(name).is_some())
+}
+
+fn file_column(batch: &RecordBatch) -> &'static str {
+    ["file_path", "path"]
+        .into_iter()
+        .find(|name| batch.schema().column_with_name(name).is_some())
+        .unwrap_or("path")
+}
+
 fn int_column<'a>(batch: &'a RecordBatch, name: &str) -> Result<&'a Int64Array> {
     ArrowUtils::get_column_by_name(batch, name)
         .ok_or_else(|| anyhow::anyhow!("export batch has no Int64 column {name}"))
@@ -189,6 +203,7 @@ pub(super) fn replacement(
     env: &Env,
     state: &State,
     files: &FxHashSet<String>,
+    placeholders: &FxHashSet<String>,
 ) -> Result<Replacement> {
     let envelope = envelope(git);
     let plan = ExportPlan::from_config(&env.export_config, ontology, &env.lang)?;
@@ -225,12 +240,10 @@ pub(super) fn replacement(
         if Some(table.as_str()) == directories {
             continue;
         }
-        let Some(column) = ["file_path", "path"]
-            .into_iter()
-            .find(|name| batch.schema().column_with_name(name).is_some())
-        else {
+        if !has_file_column(&batch) {
             continue;
-        };
+        }
+        let column = file_column(&batch);
         let paths = string_column(&batch, column)?;
         let keep: BooleanArray = (0..batch.num_rows())
             .map(|row| Some(files.contains(paths.value(row))))
@@ -238,17 +251,35 @@ pub(super) fn replacement(
         rows.push((table, arrow::compute::filter_record_batch(&batch, &keep)?));
     }
     let mut ids = FxHashSet::default();
-    for (_, batch) in &rows {
-        ids.extend(int_column(batch, "id")?.values().iter().copied());
+    let mut placeholder_ids = FxHashSet::default();
+    for (_, batch) in &mut rows {
+        let column = file_column(batch);
+        let paths = string_column(batch, column)?;
+        let owned: BooleanArray = (0..batch.num_rows())
+            .map(|row| Some(!placeholders.contains(paths.value(row))))
+            .collect();
+        let row_ids = int_column(batch, "id")?;
+        for (row, owned) in owned.iter().enumerate() {
+            match owned {
+                Some(true) => ids.insert(row_ids.value(row)),
+                _ => placeholder_ids.insert(row_ids.value(row)),
+            };
+        }
+        *batch = arrow::compute::filter_record_batch(batch, &owned)?;
     }
     let edges = edges
         .into_iter()
         .map(|batch| {
             let sources = int_column(&batch, "source_id")?;
             let targets = int_column(&batch, "target_id")?;
+            let kinds = string_column(&batch, "relationship_kind")?;
             let keep: BooleanArray = (0..batch.num_rows())
                 .map(|row| {
-                    Some(ids.contains(&sources.value(row)) || ids.contains(&targets.value(row)))
+                    let owned =
+                        ids.contains(&sources.value(row)) || ids.contains(&targets.value(row));
+                    let links_into_placeholder = kinds.value(row) == "IMPORTS"
+                        && placeholder_ids.contains(&targets.value(row));
+                    Some(owned || links_into_placeholder)
                 })
                 .collect();
             Ok(arrow::compute::filter_record_batch(&batch, &keep)?)
@@ -256,7 +287,11 @@ pub(super) fn replacement(
         .collect::<Result<_>>()?;
     Ok(Replacement {
         edge_table: edge_table.to_string(),
-        files: files.iter().cloned().collect(),
+        files: files
+            .iter()
+            .filter(|path| !placeholders.contains(*path))
+            .cloned()
+            .collect(),
         rows,
         edges,
     })
@@ -288,12 +323,16 @@ pub(super) fn apply_refresh(
     ontology: &ontology::Ontology,
     refresh: &super::state::Refresh,
 ) -> Result<()> {
-    for replacement in refresh
+    let replacements: Vec<&Replacement> = refresh
         .families
         .iter()
         .filter_map(|family| family.replacement.as_ref())
-    {
-        apply(writer, ontology, replacement)?;
+        .collect();
+    for replacement in &replacements {
+        writer.delete_files(ontology, &replacement.files)?;
+    }
+    for replacement in &replacements {
+        insert(writer, replacement)?;
     }
     if let Some(rows) = &refresh.directories {
         writer.delete_directories(ontology)?;
@@ -304,12 +343,7 @@ pub(super) fn apply_refresh(
     Ok(())
 }
 
-fn apply(
-    writer: &GraphWriter,
-    ontology: &ontology::Ontology,
-    replacement: &Replacement,
-) -> Result<()> {
-    writer.delete_files(ontology, &replacement.files)?;
+fn insert(writer: &GraphWriter, replacement: &Replacement) -> Result<()> {
     for (table, batch) in &replacement.rows {
         writer.insert_batch(table, batch)?;
     }

@@ -2,6 +2,8 @@ use std::collections::BTreeSet;
 
 #[path = "cli/background_index.rs"]
 mod background_index;
+#[path = "cli/markdown_links.rs"]
+mod markdown_links;
 #[path = "cli/revisions.rs"]
 mod revisions;
 #[path = "cli/schema_rebuild.rs"]

@@ -33,13 +33,13 @@ pub(super) struct Project<'a> {
 impl Project<'_> {
     pub(super) fn index_all(&self) -> Result<Vec<FamilyOutput>> {
         let repository = input::directory(&self.git.repo_path)?;
-        let families = input::split(&repository, None);
-        let owner = families.values().next().map(|(family, _)| *family);
+        let families = input::split(&repository, None, &[]);
+        let owner = families.values().next().map(|group| group.language);
         let names: Vec<String> = families.keys().map(|name| name.to_string()).collect();
         self.begin_progress(
             families
                 .values()
-                .map(|(family, paths)| (family.family(), Some(paths.len()))),
+                .map(|group| (group.language.family(), Some(group.paths.len()))),
         );
         std::fs::create_dir_all(&self.state_dir)?;
         let mut staged = Vec::new();
@@ -47,7 +47,8 @@ impl Project<'_> {
             self.writer.clear(self.ontology)?;
             let mut exporter = Exporter::new(self.git, self.writer, self.ontology);
             let mut outputs = Vec::new();
-            for (family, paths) in families.into_values() {
+            for group in families.into_values() {
+                let (family, paths) = (group.language, group.paths);
                 if self.cancelled() {
                     return Err(tui::cancelled("Indexing cancelled."));
                 }
@@ -64,6 +65,7 @@ impl Project<'_> {
                     &displayed.state,
                     &context.report,
                     self.stats,
+                    &|path| !group.placeholders.contains(path),
                 )?);
             }
             Ok(outputs)
@@ -106,7 +108,7 @@ impl Project<'_> {
         names.sort_unstable();
         names.dedup();
         self.begin_progress(names.iter().map(|name| {
-            let files = work.get(name).map(|(_, paths, _)| paths.len());
+            let files = work.get(name).map(|work| work.paths.len());
             (*name, files)
         }));
         let refresh = reader.read(work, self.budget_ms, &|| self.cancelled())?;
@@ -401,7 +403,23 @@ pub(super) struct Reader<'a> {
     pub context: &'a ContextFor<'a>,
 }
 
-type FamilyWork = (SupportLang, Vec<String>, Vec<String>);
+pub(super) struct FamilyWork {
+    language: SupportLang,
+    paths: Vec<String>,
+    removed: Vec<String>,
+    placeholders: FxHashSet<String>,
+}
+
+impl FamilyWork {
+    fn new(language: SupportLang) -> Self {
+        Self {
+            language,
+            paths: Vec::new(),
+            removed: Vec::new(),
+            placeholders: FxHashSet::default(),
+        }
+    }
+}
 
 impl Reader<'_> {
     pub(super) fn work(
@@ -411,17 +429,34 @@ impl Reader<'_> {
     ) -> Result<BTreeMap<&'static str, FamilyWork>> {
         let repository = input::paths(&self.git.repo_path, changed)?;
         let mut work: BTreeMap<&'static str, FamilyWork> = BTreeMap::new();
-        for (family, paths) in input::split(&repository, self.owner).into_values() {
-            work.entry(family.family())
-                .or_insert((family, Vec::new(), Vec::new()))
-                .1 = paths;
+        for (name, group) in input::split(&repository, self.owner, self.families) {
+            let entry = work
+                .entry(name)
+                .or_insert_with(|| FamilyWork::new(group.language));
+            entry.paths = group.paths;
+            entry.placeholders = group.placeholders;
         }
-        for (name, paths) in input::split_removed(removed, self.owner, self.families) {
-            if let Some(family) = SupportLang::from_family(name) {
-                work.entry(name)
-                    .or_insert((family, Vec::new(), Vec::new()))
-                    .2 = paths;
+        let gone: FxHashSet<&String> = removed.iter().collect();
+        let indexed: FxHashSet<&String> = self.saved_files.values().flatten().collect();
+        for entry in work.values_mut() {
+            if self.families.contains(&entry.language) || !input::links_to_any_file(entry.language)
+            {
+                continue;
             }
+            let present: FxHashSet<String> = entry.paths.iter().cloned().collect();
+            for path in &indexed {
+                if !present.contains(*path) && !gone.contains(*path) {
+                    entry.placeholders.insert((*path).clone());
+                    entry.paths.push((*path).clone());
+                }
+            }
+        }
+        for (name, group) in input::split_removed(removed, self.owner, self.families) {
+            let entry = work
+                .entry(name)
+                .or_insert_with(|| FamilyWork::new(group.language));
+            entry.removed = group.paths;
+            entry.placeholders.extend(group.placeholders);
         }
         Ok(work)
     }
@@ -436,10 +471,11 @@ impl Reader<'_> {
         let mut refreshed: Vec<Refreshed> = Vec::new();
         let mut labels: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
         let mut labels_changed = false;
-        for (family, paths, removed) in work.into_values() {
+        for work in work.into_values() {
+            let family = work.language;
             let read = match cancelled() {
                 true => Err(tui::cancelled("Indexing cancelled.")),
-                false => self.read_family(family, paths, removed, budget_ms, read_at),
+                false => self.read_family(work, budget_ms, read_at),
             };
             match read {
                 Ok((family_refreshed, family_labels, changed)) => {
@@ -465,12 +501,16 @@ impl Reader<'_> {
 
     fn read_family(
         &self,
-        family: SupportLang,
-        paths: Vec<String>,
-        removed: Vec<String>,
+        work: FamilyWork,
         budget_ms: u64,
         read_at: std::time::SystemTime,
     ) -> Result<(Refreshed, Vec<String>, bool)> {
+        let FamilyWork {
+            language: family,
+            paths,
+            removed,
+            placeholders,
+        } = work;
         let snapshot = snapshot_file(self.state_dir, family);
         let (mut env, state) = match self.families.contains(&family) {
             true => State::load(&snapshot, family)
@@ -497,7 +537,8 @@ impl Reader<'_> {
             .map(|tree| tree.label.to_string())
             .chain(removed)
             .collect();
-        let replacement = output::replacement(self.git, self.ontology, &env, &state, &files)?;
+        let replacement =
+            output::replacement(self.git, self.ontology, &env, &state, &files, &placeholders)?;
         let mut staged = stage(&env, &state, &snapshot, Some(&touched), read_at)?;
         staged.replacement = Some(replacement);
         staged.output =

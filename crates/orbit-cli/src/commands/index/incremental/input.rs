@@ -6,6 +6,7 @@ use anyhow::Result;
 use code_graph_incremental::treesitter::SupportLang;
 use orbit_utils::vfs::{Limits, Options, Vfs, sources::Diff};
 use orbit_utils::vfs_policies::CodePolicy;
+use rustc_hash::FxHashSet;
 
 use crate::workspace;
 
@@ -45,10 +46,21 @@ fn load(source: impl orbit_utils::vfs::Source) -> Result<Repository> {
     )?))
 }
 
+pub(super) struct Group {
+    pub language: SupportLang,
+    pub paths: Vec<String>,
+    pub placeholders: FxHashSet<String>,
+}
+
+pub(super) fn links_to_any_file(family: SupportLang) -> bool {
+    family.family() == SupportLang::Markdown.family()
+}
+
 pub(super) fn split(
     repository: &Vfs<()>,
     owner: Option<SupportLang>,
-) -> BTreeMap<&'static str, (SupportLang, Vec<String>)> {
+    known: &[SupportLang],
+) -> BTreeMap<&'static str, Group> {
     let mut families: BTreeMap<&'static str, (SupportLang, Vec<String>)> = BTreeMap::new();
     let mut unparsed = Vec::new();
     for file in repository.files() {
@@ -82,7 +94,37 @@ pub(super) fn split(
             .1
             .append(&mut unparsed);
     }
+    for language in known {
+        if links_to_any_file(*language) {
+            families
+                .entry(language.family())
+                .or_insert_with(|| (*language, Vec::new()));
+        }
+    }
     families
+        .into_iter()
+        .map(|(name, (language, mut paths))| {
+            let mut placeholders = FxHashSet::default();
+            if links_to_any_file(language) {
+                let owned: FxHashSet<&str> = paths.iter().map(String::as_str).collect();
+                let others: Vec<String> = repository
+                    .files()
+                    .map(|file| file.path.to_string())
+                    .filter(|path| !owned.contains(path.as_str()))
+                    .collect();
+                placeholders.extend(others.iter().cloned());
+                paths.extend(others);
+            }
+            (
+                name,
+                Group {
+                    language,
+                    paths,
+                    placeholders,
+                },
+            )
+        })
+        .collect()
 }
 
 fn manifests(family: SupportLang) -> Vec<String> {
@@ -126,28 +168,60 @@ pub(super) fn split_removed(
     paths: Vec<String>,
     owner: Option<SupportLang>,
     families: &[SupportLang],
-) -> BTreeMap<&'static str, Vec<String>> {
+) -> BTreeMap<&'static str, Group> {
     let readers: Vec<_> = families
         .iter()
         .filter(|family| Some(**family) != owner)
         .map(|family| (family.family(), manifests(*family)))
         .collect();
     let mut removed: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
-    for path in paths {
-        if let Some(language) = parsed_language(&path) {
-            removed.entry(language.family()).or_default().push(path);
+    for path in &paths {
+        if let Some(language) = parsed_language(path) {
+            removed
+                .entry(language.family())
+                .or_default()
+                .push(path.clone());
             continue;
         }
         for (family, names) in &readers {
-            if names.iter().any(|name| file_name(&path) == name) {
+            if names.iter().any(|name| file_name(path) == name) {
                 removed.entry(family).or_default().push(path.clone());
             }
         }
         if let Some(owner) = owner {
-            removed.entry(owner.family()).or_default().push(path);
+            removed
+                .entry(owner.family())
+                .or_default()
+                .push(path.clone());
         }
     }
-    removed
+    let mut groups: BTreeMap<&'static str, Group> = removed
+        .into_iter()
+        .filter_map(|(name, paths)| {
+            let language = SupportLang::from_family(name)?;
+            Some((
+                name,
+                Group {
+                    language,
+                    paths,
+                    placeholders: FxHashSet::default(),
+                },
+            ))
+        })
+        .collect();
+    for language in families.iter().filter(|family| links_to_any_file(**family)) {
+        let group = groups.entry(language.family()).or_insert_with(|| Group {
+            language: *language,
+            paths: Vec::new(),
+            placeholders: FxHashSet::default(),
+        });
+        let owned: FxHashSet<String> = group.paths.iter().cloned().collect();
+        for path in paths.iter().filter(|path| !owned.contains(*path)) {
+            group.paths.push(path.clone());
+            group.placeholders.insert(path.clone());
+        }
+    }
+    groups
 }
 
 fn parsed_language(path: &str) -> Option<SupportLang> {
