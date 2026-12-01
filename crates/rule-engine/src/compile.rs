@@ -114,12 +114,6 @@ impl Pipeline {
     pub(crate) fn validate(&self, symbols: &Symbols) -> R<()> {
         self.phases.iter().try_for_each(check_walks)?;
         let (own, rest) = self.split();
-        let grouped = |phase: &Phase| {
-            let at = self.phases.iter().position(|p| std::ptr::eq(p, phase));
-            self.groups
-                .iter()
-                .any(|g| at.is_some_and(|at| g.phases.contains(&at)))
-        };
         for (at, group) in self.groups.iter().enumerate() {
             if let Some(other) = self.groups[..at]
                 .iter()
@@ -128,6 +122,15 @@ impl Pipeline {
                 return Err(error(format!(
                     "groups {} and {} share a phase",
                     other.name, group.name
+                )));
+            }
+            if let Some(builds) = self.phases[group.phases.clone()]
+                .iter()
+                .find(|p| p.builds())
+            {
+                return Err(error(format!(
+                    "group {} loops phase {}, which builds trees; a refreeze renumbers their nodes",
+                    group.name, builds.name
                 )));
             }
             if group.phases.start < own.len() {
@@ -139,7 +142,7 @@ impl Pipeline {
         }
         for phases in [own, rest] {
             let at = Pipeline::frozen(phases);
-            if let Some(late) = phases[at..].iter().find(|p| p.builds() && !grouped(p)) {
+            if let Some(late) = phases[at..].iter().find(|p| p.builds()) {
                 return Err(error(format!(
                     "phase {} builds or parses trees after phase {} froze them",
                     late.name, phases[at].name
