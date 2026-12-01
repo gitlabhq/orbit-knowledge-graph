@@ -24,16 +24,13 @@ struct WordFiles {
 pub(super) struct Found {
     pub(super) hits: Vec<Hit>,
     pub(super) terms: Vec<Term>,
-    pub(super) edited: BTreeSet<String>,
 }
 
 pub(super) fn find(
     root: &Path,
-    git: &GitInfo,
     scope: &[String],
     terms: Vec<Term>,
     options: &Options,
-    db: Option<PathBuf>,
     notes: &mut Vec<String>,
 ) -> Result<Found> {
     let (mut terms, mut matcher) = term::matcher_or_literal(terms, options)?;
@@ -63,28 +60,23 @@ pub(super) fn find(
         (hits, terms) = (best.hits, best.words);
     }
 
-    let edited = edited_files(root, git, db, &hits, options);
-    Ok(Found {
-        hits,
-        terms,
-        edited,
-    })
+    Ok(Found { hits, terms })
 }
 
 fn matches(hits: &[Hit]) -> bool {
     hits.iter().any(|hit| !hit.context)
 }
 
-fn edited_files(
+pub(super) fn edited_files<'a>(
     root: &Path,
     git: &GitInfo,
     db: Option<PathBuf>,
-    hits: &[Hit],
+    hits: impl Iterator<Item = &'a Hit>,
     options: &Options,
 ) -> BTreeSet<String> {
     use crate::commands::index::incremental::{Freshness, refresh};
 
-    let mut files: Vec<&str> = hits.iter().map(|hit| hit.file.as_str()).collect();
+    let mut files: Vec<&str> = hits.map(|hit| hit.file.as_str()).collect();
     files.sort();
     files.dedup();
 

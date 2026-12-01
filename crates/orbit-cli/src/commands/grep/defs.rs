@@ -200,7 +200,7 @@ WHERE {project} = ?1 AND {commit} = ?2 AND {fqn} NOT LIKE '%@%' AND {file} IN ({
                         && alternatives.iter().any(|a| a.names(&c.def.name));
                     (
                         !named,
-                        c.def.end <= c.def.start,
+                        c.def.end < c.def.start,
                         c.def.end - c.def.start,
                         OWNER_KINDS.contains(&c.kind.as_str()),
                         c.def.id,
@@ -293,7 +293,11 @@ pub(super) fn lookup(
     alternatives: &[Term],
     options: &Options,
 ) -> Option<String> {
-    if options.invert || options.output != Output::Lines || options.before > 0 || options.after > 0
+    if options.invert
+        || options.output != Output::Lines
+        || options.before > 0
+        || options.after > 0
+        || options.function_context
     {
         return None;
     }

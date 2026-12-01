@@ -1,5 +1,5 @@
 name: grep
-version: 3.0.0
+version: 3.1.0
 short: Search every line in local code, tests, config, and docs
 description: >-
   Search every line in local code, tests, config, and docs, like ripgrep.
@@ -10,6 +10,8 @@ description: >-
   Each match is one `path:line:text` line, as `rg -n` prints when piped, so head,
   grep -v, cut, and wc -l work on it. The end of the line adds what rg cannot see.
   `  » Owner::name` is the definition that holds the match, and `[test]` marks test code.
+  `→ Type::callee` names the definition a searched call resolves to.
+  `-W` prints the function around each match, as `git grep -W` does.
   `  » → path:line` names where an import resolves.
   Lines print in full; -m caps matches per file and -M caps line width.
   Output stops after 200 matching lines and names the directories of the rest.

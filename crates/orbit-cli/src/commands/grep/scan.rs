@@ -17,6 +17,7 @@ pub(super) struct Hit {
     pub(super) text: String,
     pub(super) def: Option<Def>,
     pub(super) imports: Vec<String>,
+    pub(super) calls: Vec<String>,
     pub(super) in_tests: bool,
     pub(super) context: bool,
 }
@@ -38,6 +39,7 @@ impl Collect<'_> {
                 .to_string(),
             def: None,
             imports: Vec::new(),
+            calls: Vec::new(),
             in_tests: false,
             context,
         });
