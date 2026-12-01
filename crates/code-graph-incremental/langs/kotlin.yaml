@@ -5,7 +5,9 @@ applies: { language: kotlin }
 imports: [canonical, display_fragments, shapes, statements]
 
 data:
-  source_roots: [kotlin, src]
+  source_roots:
+    extend: true
+    items: [kotlin, src]
   kotlin_symbols: [require, requireNotNull, check, checkNotNull, error, TODO, lazy, run, with, repeat,
     arrayOf, assert, arrayOfNulls, booleanArrayOf, byteArrayOf, charArrayOf, doubleArrayOf, floatArrayOf,
     intArrayOf, longArrayOf, shortArrayOf, runCatching, synchronized, Pair, Triple, Result, Unit, Any,
@@ -16,18 +18,28 @@ data:
     emptyMap, setOfNotNull, listOfNotNull, linkedMapOf, linkedSetOf, hashMapOf, hashSetOf, buildList,
     buildMap, buildSet]
   sequences_symbols: [sequenceOf, emptySequence]
-  builtins: ['%kotlin_symbols', '%io_symbols', '%collections_symbols', '%sequences_symbols']
-  stdlib: [javax, jdk, kotlin/io, kotlin/collections, kotlin/sequences, kotlin/math]
-  external: [java, kotlin]
+  builtins:
+    extend: true
+    items: ['%kotlin_symbols', '%io_symbols', '%collections_symbols', '%sequences_symbols']
+  stdlib:
+    extend: true
+    items: [javax, jdk, kotlin/io, kotlin/collections, kotlin/sequences, kotlin/math]
+  external:
+    extend: true
+    items: [java, kotlin]
   providers:
-  - [kotlin, '%kotlin_symbols']
-  - [kotlin/io, '%io_symbols']
-  - [kotlin/collections, '%collections_symbols']
-  - [kotlin/sequences, '%sequences_symbols']
-  - [kotlin/math, abs, acos, acosh, asin, asinh, atan, atan2, atanh, cbrt, ceil, cos, cosh, exp, expm1,
-    floor, hypot, ln, ln1p, log, log10, log2, max, min, round, sign, sin, sinh, sqrt, tan, tanh, truncate]
+    extend: true
+    items:
+    - [kotlin, '%kotlin_symbols']
+    - [kotlin/io, '%io_symbols']
+    - [kotlin/collections, '%collections_symbols']
+    - [kotlin/sequences, '%sequences_symbols']
+    - [kotlin/math, abs, acos, acosh, asin, asinh, atan, atan2, atanh, cbrt, ceil, cos, cosh, exp, expm1,
+      floor, hypot, ln, ln1p, log, log10, log2, max, min, round, sign, sin, sinh, sqrt, tan, tanh, truncate]
   params: [class_parameter, parameter]
-  loops: [for_statement, while_statement, do_while_statement]
+  loops:
+    extend: true
+    items: [for_statement, while_statement, do_while_statement]
   impl_calls: ['true']
 
 define:

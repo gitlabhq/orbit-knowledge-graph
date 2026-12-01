@@ -10,7 +10,7 @@ pub struct Program {
     pub pipeline: Pipeline,
     /// The modules that apply to every tree, composed.
     pub shared: Set,
-    /// Each rule set, then the family's: every member's together.
+    /// Each rule set, then the one for the trees of whole sets.
     pub sets: Vec<Set>,
 }
 

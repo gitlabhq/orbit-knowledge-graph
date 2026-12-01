@@ -1362,14 +1362,31 @@ stages:
     }
 
     #[test]
-    fn two_family_members_defining_one_new_name_fail_to_load() {
+    fn two_languages_of_one_engine_defining_one_name_fail_to_load() {
         let first = "define:\n  shout(ROOT): '$ROOT'\n";
         let second = "define:\n  shout(ROOT): '$ROOT | read'\n";
         let error = load_error(&[first, second]);
         assert!(
-            error.contains("another family member defines it too"),
+            error.contains("define shout: one defines it already"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn languages_of_one_engine_join_list_data_only_when_it_says_extend() {
+        let roots = |extend: bool| {
+            let value = match extend {
+                true => "{ extend: true, items: [src] }",
+                false => "[src]",
+            };
+            format!("data:\n  source_roots: {value}\n")
+        };
+        let error = load_error(&[&roots(false), &roots(false)]);
+        assert!(
+            error.contains("data source_roots: one and two set it in one layer"),
+            "{error}"
+        );
+        load_langs(&[&roots(true), &roots(true)]).expect("extended lists join");
     }
 
     #[test]

@@ -15,7 +15,7 @@ use crate::tree::{Node, Tree};
 /// reads, in the pipeline's kinds.
 pub trait SetFrontend: Send + Sync {
     /// Reads the frontend's settings from the compiled pipeline, under the
-    /// family's rules.
+    /// whole sets' rules.
     fn load(&mut self, _pipeline: &Pipeline, _rules: usize) -> Result<(), LoadError> {
         Ok(())
     }

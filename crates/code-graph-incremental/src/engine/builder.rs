@@ -1,4 +1,4 @@
-//! An engine: the pipeline compiled over every family member's rules in one
+//! An engine: the pipeline compiled over every frontend's rule set in one
 //! interner, its mounted frontends, and the budgets. Built once and shared
 //! between runs.
 
@@ -15,9 +15,9 @@ pub struct Engine {
     /// Per tree set, the frontend that builds its trees; none for the set
     /// input files parse into.
     pub sets: Vec<Option<Box<dyn SetFrontend>>>,
-    /// The rule set of trees that span the family: every member's modules
-    /// together.
-    pub family_rules: usize,
+    /// The rule set of the trees of whole sets: the modules of every
+    /// language the engine reads.
+    pub whole_rules: usize,
     pub limits: Limits,
     pub pipeline: crate::engine::Pipeline,
     pub(crate) observer: crate::engine::observe::Active,
@@ -130,7 +130,7 @@ impl EngineBuilder {
             frontends: &languages,
         })?;
         let program_hash = program_hash(&source, &languages);
-        let family_rules = program.sets.len() - 1;
+        let whole_rules = program.sets.len() - 1;
         let pipeline = crate::engine::Pipeline::build(&lang, &program, self.modules)?;
         let frontends: Vec<Mounted> = self
             .frontends
@@ -149,7 +149,7 @@ impl EngineBuilder {
                 .tree_set(name)
                 .filter(|&set| !lang.tree_sets()[set].per_file)
                 .ok_or_else(|| LoadError(format!("{name} is not a whole tree set")))?;
-            frontend.load(&pipeline, family_rules)?;
+            frontend.load(&pipeline, whole_rules)?;
             sets[set] = Some(frontend);
         }
         if let Some(missing) = lang
@@ -167,7 +167,7 @@ impl EngineBuilder {
             frontends,
             pipeline,
             sets,
-            family_rules,
+            whole_rules,
             lang,
             limits: self.limits,
             observer: crate::engine::observe::active(),
@@ -222,7 +222,7 @@ impl Engine {
     }
 
     /// The rules tree `ti` of `trees` runs: those of the frontend that parsed
-    /// a mounted tree, its file's, or the family's for a tree of a whole set.
+    /// a mounted tree, its file's, or the whole sets' for a tree of a whole set.
     pub fn rules_of(&self, trees: crate::tree::Trees<'_>, ti: u32) -> usize {
         let tree = trees.get(ti);
         if let Some(m) = tree.mount {
@@ -233,7 +233,7 @@ impl Engine {
         }
         match trees.set_of(ti) == self.lang.input_set() {
             true => self.rules_index(&tree.label),
-            false => self.family_rules,
+            false => self.whole_rules,
         }
     }
 }

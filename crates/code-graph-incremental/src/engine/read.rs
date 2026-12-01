@@ -27,8 +27,9 @@ pub struct Sources<'a> {
     pub frontends: &'a [(Option<&'a str>, bool)],
 }
 
-/// The program, and per frontend the rule set its trees run. The family's
-/// rule set, for trees that span the frontends, is the last.
+/// The program, and per frontend the rule set its trees run. The last rule
+/// set is for the trees of whole sets: the modules of every language the
+/// frontends read.
 pub fn program(sources: &Sources) -> R<(Program, Vec<usize>)> {
     let pipeline: Pipeline = orbit_utils::yaml::from_str(sources.pipeline)?;
     let modules = sources
@@ -45,51 +46,59 @@ pub fn program(sources: &Sources) -> R<(Program, Vec<usize>)> {
             )));
         }
     }
+    for m in &modules {
+        if let Some(phase) = m
+            .stages
+            .keys()
+            .find(|k| !pipeline.phases.iter().any(|p| p.name == **k))
+        {
+            return Err(err(format!("{}: stages: no phase {phase}", m.path)));
+        }
+    }
     let mut loader = Loader {
         modules,
         by_name,
         scopes: HashMap::new(),
     };
-    let shared_roots: Vec<usize> = (0..loader.modules.len())
-        .filter(|&at| loader.modules[at].applies == Applies::All)
-        .collect();
-    let shared_order = loader.linearize(&shared_roots)?;
-    let shared = loader.compose(&shared_order, &[], false)?;
+    let walking = |per_file: bool| -> Vec<&str> {
+        let sets: Vec<&String> = pipeline
+            .tree_sets
+            .iter()
+            .filter(|(_, kind)| (kind.as_str() == "per_file") == per_file)
+            .map(|(name, _)| name)
+            .collect();
+        pipeline
+            .phases
+            .iter()
+            .filter(|p| p.walks.iter().any(|w| sets.contains(&w)))
+            .map(|p| p.name.as_str())
+            .collect()
+    };
+    let (files, whole) = (walking(true), walking(false));
+    let all: Vec<&str> = pipeline.phases.iter().map(|p| p.name.as_str()).collect();
+    let shared_order = loader.linearize(&loader.roots(|a| *a == Applies::All))?;
+    let shared = loader.compose(&shared_order, &[], &all)?;
     let (mut orders, mut sets, mut of_frontend) = (Vec::new(), Vec::new(), Vec::new());
     for (language, _) in sources.frontends {
-        let roots: Vec<usize> = (0..loader.modules.len())
-            .filter(|&at| loader.modules[at].applies.selects(*language))
-            .collect();
-        let order = loader.linearize(&roots)?;
+        let order = loader.linearize(&loader.roots(|a| a.selects(*language)))?;
         let at = match orders.iter().position(|o| *o == order) {
             Some(at) => at,
             None => {
-                sets.push(loader.compose(&order, &shared_order, false)?);
+                sets.push(loader.compose(&order, &shared_order, &files)?);
                 orders.push(order);
                 orders.len() - 1
             }
         };
         of_frontend.push(at);
     }
-    let mut members: Vec<usize> = of_frontend
+    let read: Vec<Option<&str>> = sources
+        .frontends
         .iter()
-        .zip(sources.frontends)
-        .filter(|(_, (_, reads))| *reads)
-        .map(|(&at, _)| at)
+        .filter(|(_, reads)| *reads)
+        .map(|(language, _)| *language)
         .collect();
-    members.sort_unstable();
-    members.dedup();
-    let mut order = shared_order.clone();
-    for &at in &members {
-        for &m in &orders[at] {
-            if !order.contains(&m) {
-                order.push(m);
-            }
-        }
-    }
-    let mut family = loader.compose(&order, &shared_order, true)?;
-    family.data = union_data(members.iter().map(|&at| &sets[at].data));
-    sets.push(family);
+    let order = loader.linearize(&loader.roots(|a| read.iter().any(|l| a.selects(*l))))?;
+    sets.push(loader.compose(&order, &shared_order, &whole)?);
     Ok((
         Program {
             pipeline,
@@ -98,32 +107,6 @@ pub fn program(sources: &Sources) -> R<(Program, Vec<usize>)> {
         },
         of_frontend,
     ))
-}
-
-/// The family's data: each member's, lists joined without repeats, a
-/// scalar the first member's.
-fn union_data<'a>(
-    members: impl Iterator<Item = &'a BTreeMap<String, DataSpec>>,
-) -> BTreeMap<String, DataSpec> {
-    let mut out: BTreeMap<String, DataSpec> = BTreeMap::new();
-    for data in members {
-        for (name, value) in data {
-            match (out.get_mut(name), value) {
-                (Some(DataSpec::List(items)), DataSpec::List(more)) => {
-                    for item in more {
-                        if !items.contains(item) {
-                            items.push(item.clone());
-                        }
-                    }
-                }
-                (Some(_), _) => {}
-                (None, _) => {
-                    out.insert(name.clone(), value.clone());
-                }
-            }
-        }
-    }
-    out
 }
 
 fn err(msg: impl Into<String>) -> LoadError {
@@ -266,6 +249,12 @@ struct Loader {
 }
 
 impl Loader {
+    fn roots(&self, select: impl Fn(&Applies) -> bool) -> Vec<usize> {
+        (0..self.modules.len())
+            .filter(|&at| select(&self.modules[at].applies))
+            .collect()
+    }
+
     fn named(&self, from: usize, name: &str) -> R<usize> {
         self.by_name.get(name).copied().ok_or_else(|| {
             err(format!(
@@ -371,11 +360,10 @@ impl Loader {
         Ok(scope)
     }
 
-    /// The rule set of `order`: the data and stages of all its modules, and
-    /// the definitions of those not in `shared`. The family joins its
-    /// members, so there a repeated stage replaces nothing and a member's
-    /// redefinition of a shared definition is left out.
-    fn compose(&mut self, order: &[usize], shared: &[usize], family: bool) -> R<Set> {
+    /// The rule set of `order`: the data of all its modules, their stages
+    /// in the phases that walk its trees, and the definitions of those not
+    /// in `shared`.
+    fn compose(&mut self, order: &[usize], shared: &[usize], phases: &[&str]) -> R<Set> {
         let mut set = Set::default();
         let mut data_from: HashMap<String, usize> = HashMap::new();
         let mut def_from: HashMap<String, usize> = HashMap::new();
@@ -392,7 +380,7 @@ impl Loader {
             }
             for (k, raw) in &module.data {
                 let extend = datum(raw)?.1;
-                if let Some(&other) = data_from.get(k).filter(|_| !family) {
+                if let Some(&other) = data_from.get(k) {
                     let prior = &self.modules[other];
                     if prior.rank == module.rank && !extend {
                         return Err(err(format!(
@@ -403,7 +391,13 @@ impl Loader {
                 }
                 data_from.insert(k.clone(), m);
                 match (extend, set.data.get_mut(k), scope.data[k].clone()) {
-                    (true, Some(DataSpec::List(items)), DataSpec::List(more)) => items.extend(more),
+                    (true, Some(DataSpec::List(items)), DataSpec::List(more)) => {
+                        for item in more {
+                            if !items.contains(&item) {
+                                items.push(item);
+                            }
+                        }
+                    }
                     (true, Some(_), _) => {
                         return Err(err(format!(
                             "{}: data {k}: extend joins two lists",
@@ -423,13 +417,6 @@ impl Loader {
             for (head, body) in &module.defines {
                 let def = define(module, head, body)?;
                 match def_from.get(&def.name).copied() {
-                    Some(other) if family && shared.contains(&other) => continue,
-                    Some(_) if family => {
-                        return Err(err(format!(
-                            "{}: define {}: another family member defines it too",
-                            def.origin, def.name
-                        )));
-                    }
                     Some(other) if !def.replaces && !calls_super(&def.body) => {
                         return Err(err(format!(
                             "{}: define {}: {} defines it already; say `override {}` to replace it",
@@ -450,17 +437,12 @@ impl Loader {
                 }
             }
             for (phase, section) in &module.stages {
+                if !phases.contains(&phase.as_str()) {
+                    continue;
+                }
                 let stages = sections(module, &scope, phase, section.clone())?;
                 let list = set.phases.entry(phase.clone()).or_default();
-                place(
-                    list,
-                    stages,
-                    &scope.shapes,
-                    is_shared,
-                    phase,
-                    module,
-                    family,
-                )?;
+                place(list, stages, &scope.shapes, is_shared, phase, module)?;
             }
         }
         Ok(set)
@@ -477,7 +459,6 @@ fn place(
     shared: bool,
     phase: &str,
     module: &Module,
-    family: bool,
 ) -> R<()> {
     let mut previous: Option<usize> = None;
     for stage in stages {
@@ -485,7 +466,7 @@ fn place(
         let fail = |why: String| err(format!("{}: {phase}: stage {name}: {why}", module.path));
         let existing = list.iter().position(|p| p.section.name == name);
         match existing {
-            Some(at) if !family && !stage.replaces => {
+            Some(at) if !stage.replaces => {
                 let other = &list[at].section.module;
                 return Err(fail(match stage.section.rules {
                     Rules::Group(_) => format!("{other} has a group of this name"),

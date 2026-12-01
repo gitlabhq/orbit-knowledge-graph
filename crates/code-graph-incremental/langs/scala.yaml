@@ -5,20 +5,32 @@ applies: { language: scala }
 imports: [canonical, display_fragments, shapes, statements]
 
 data:
-  source_roots: [scala, src]
+  source_roots:
+    extend: true
+    items: [scala, src]
   value_kinds: [__class, __struct, __trait, __enum, __enum_variant, __field_def, __property, __constant,
     __static_constant, __variable, __type_alias, __interface, __function]
-  builtins: [assert, assume, classOf, identity, implicitly, locally, print, printf, println, require,
-    summon, synchronized, valueOf]
-  stdlib: [scala, javax, jdk, scala/Predef, scala/math]
-  external: [java]
+  builtins:
+    extend: true
+    items: [assert, assume, classOf, identity, implicitly, locally, print, printf, println, require,
+      summon, synchronized, valueOf]
+  stdlib:
+    extend: true
+    items: [scala, javax, jdk, scala/Predef, scala/math]
+  external:
+    extend: true
+    items: [java]
   providers:
-  - [scala/Predef, '%builtins']
-  - [scala/math, abs, acos, asin, atan, atan2, cbrt, ceil, cos, cosh, exp, expm1, floor, hypot, log, log10,
-    log1p, max, min, pow, random, rint, round, signum, sin, sinh, sqrt, tan, tanh, toDegrees, toRadians,
-    ulp]
+    extend: true
+    items:
+    - [scala/Predef, '%builtins']
+    - [scala/math, abs, acos, asin, atan, atan2, cbrt, ceil, cos, cosh, exp, expm1, floor, hypot, log, log10,
+      log1p, max, min, pow, random, rint, round, signum, sin, sinh, sqrt, tan, tanh, toDegrees, toRadians,
+      ulp]
   value_defs: [val_definition, var_definition]
-  loops: [for_expression, while_expression]
+  loops:
+    extend: true
+    items: [for_expression, while_expression]
   classes: [class_definition, object_definition]
 
 stages:
