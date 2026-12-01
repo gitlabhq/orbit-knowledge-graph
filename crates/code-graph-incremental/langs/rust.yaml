@@ -307,6 +307,8 @@ stages:
       - match: '(function_item name: $N type_parameters:? (type_parameters $$$TP) parameters: (parameters $$$P:__binding) return_type:? $R body: $B $$$ANN:__visibility)'
         replace: '(__def (__defname @$N) (__function) (__ssa_return_type? @$R $R) $$$ANN $$$TP $$$P $B)'
 
+      - match: '(field_declaration name: $N type: $T)'
+        replace: '(__def (__defname @$N) (__field_def) (__binding (__ivar @$N) (__ssa_typed @$T $T)))'
       - match: '(field_declaration name: $N)'
         replace: '(__def (__defname @$N) (__field_def))'
       - match: '(ordered_field_declaration_list $$$T:primitive_type|type_identifier|generic_type|reference_type|scoped_type_identifier|tuple_type|array_type|pointer_type|dynamic_type|function_type|unit_type)'
