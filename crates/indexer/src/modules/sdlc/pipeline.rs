@@ -213,7 +213,9 @@ impl Pipeline {
                 .last()
                 .expect("non-empty page has a last block");
             cursor = cursor.advance(last_block, &plan.sort_key)?;
-            let has_more = rows_in_page >= base_query.batch_size() || page.truncated;
+            let has_more = rows_in_page >= base_query.batch_size()
+                || page.truncated
+                || base_query.reads_by_page_key();
             base_query.set_batch_size(next_page_limit(
                 base_query.batch_size(),
                 plan_limit,
@@ -631,10 +633,10 @@ mod tests {
             let mut count = self.call_count.lock().unwrap();
             *count += 1;
 
-            let rows = if *count == 1 {
-                self.batch_size
-            } else {
-                self.batch_size / 2
+            let rows = match *count {
+                1 => self.batch_size,
+                2 => self.batch_size / 2,
+                _ => return Ok(Vec::new()),
             };
 
             let first = rows / 2;
@@ -1076,7 +1078,7 @@ mod tests {
         let observed = datalake.observed_block_sizes();
         assert_eq!(
             observed,
-            vec![None, Some(8_000), Some(4_000), Some(2_000)],
+            vec![None, Some(8_000), Some(4_000), Some(2_000), None],
             "block size should halve on each retry; observed: {observed:?}"
         );
     }
@@ -1115,7 +1117,7 @@ mod tests {
         let observed = datalake.observed_block_sizes();
         assert_eq!(
             observed,
-            vec![None, Some(4_096), Some(2_048), Some(2_048)],
+            vec![None, Some(4_096), Some(2_048), Some(2_048), None],
             "halving should clamp at the configured floor; observed: {observed:?}"
         );
     }
@@ -1148,11 +1150,17 @@ mod tests {
             _params: Value,
             max_block_size: Option<u64>,
         ) -> Result<Vec<RecordBatch>, DatalakeError> {
-            self.calls.lock().unwrap().push(max_block_size);
+            let mut calls = self.calls.lock().unwrap();
+            let served = calls
+                .iter()
+                .any(|size| matches!(size, Some(size) if *size <= self.recover_at_block_size));
+            calls.push(max_block_size);
 
             let small_enough =
                 matches!(max_block_size, Some(size) if size <= self.recover_at_block_size);
-            if small_enough {
+            if served {
+                Ok(Vec::new())
+            } else if small_enough {
                 Ok(vec![test_batch_range(1, 5)])
             } else {
                 Err(DatalakeError::Query(
@@ -1199,7 +1207,7 @@ mod tests {
         );
         assert_eq!(
             datalake.observed_block_sizes(),
-            vec![None, Some(1_024)],
+            vec![None, Some(1_024), None],
             "an Arrow overflow skips gradual halving and drops to the floor block size"
         );
     }

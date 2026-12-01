@@ -270,7 +270,8 @@ pub(in crate::modules::sdlc) struct PreparedQuery {
     filters: Vec<String>,
     params: serde_json::Map<String, Value>,
     batch_size: u64,
-    page_keys: Vec<String>,
+    sort_key: Vec<String>,
+    page_scan: Option<String>,
 }
 
 impl Plan {
@@ -280,11 +281,8 @@ impl Plan {
             filters: Vec::new(),
             params: serde_json::Map::new(),
             batch_size: self.batch_size,
-            page_keys: if self.extract_template.limits_outermost_select() {
-                self.sort_key.clone()
-            } else {
-                Vec::new()
-            },
+            sort_key: self.sort_key.clone(),
+            page_scan: self.extract_template.page_scan().map(str::to_string),
         }
     }
 }
@@ -304,19 +302,20 @@ impl PreparedQuery {
 
     pub fn to_sql(&self) -> Result<String, HandlerError> {
         let filters: String = self.filters.iter().map(|f| format!(" AND ({f})")).collect();
-        let page = self.render(&filters)?;
-        if self.page_keys.is_empty() {
-            return Ok(page);
-        }
-        let keys = self.page_keys.join(", ");
-        self.render(&format!(
-            "{filters} AND ({keys}) IN (SELECT {keys} FROM ({page}))"
-        ))
+        let Some(scan) = &self.page_scan else {
+            return self.render(&self.template, &filters);
+        };
+        let keys = self.sort_key.join(", ");
+        let page = self.render(scan, &filters)?;
+        self.render(
+            &self.template,
+            &format!("{filters} AND ({keys}) IN (SELECT {keys} FROM ({page}))"),
+        )
     }
 
-    fn render(&self, filters: &str) -> Result<String, HandlerError> {
+    fn render(&self, template: &str, filters: &str) -> Result<String, HandlerError> {
         sql_template::render(
-            &self.template,
+            template,
             sql_template::context! {
                 filters => filters,
                 batch_size => self.batch_size,
@@ -327,6 +326,10 @@ impl PreparedQuery {
 
     pub fn params(&self) -> Value {
         Value::Object(self.params.clone())
+    }
+
+    pub fn reads_by_page_key(&self) -> bool {
+        self.page_scan.is_some()
     }
 
     pub fn batch_size(&self) -> u64 {
@@ -629,6 +632,34 @@ mod tests {
         }
         .condition();
         assert_eq!(sql, "(((id < '500')))");
+    }
+
+    #[test]
+    fn keyed_page_selects_its_keys_from_the_plain_page() {
+        let mut plan = test_plan(vec!["traversal_path", "id"], 1000);
+        let keyed = plan.prepare().to_sql().expect("renders extract SQL");
+        plan.extract_template = ExtractTemplate::new(
+            "SELECT s.id, s._siphon_replicated_at AS _version, s._siphon_deleted AS _deleted \
+             FROM source_table s JOIN other o ON o.id = s.id \
+             WHERE 1=1 {{filters}} ORDER BY traversal_path, id LIMIT {{batch_size}}"
+                .to_string(),
+        )
+        .expect("valid template");
+        let joined = plan.prepare();
+
+        assert!(
+            keyed.contains(
+                "AND (traversal_path, id) IN (SELECT traversal_path, id FROM (SELECT id, name"
+            ),
+            "sql: {keyed}"
+        );
+        assert!(!joined.reads_by_page_key());
+        assert!(
+            !joined
+                .to_sql()
+                .expect("renders extract SQL")
+                .contains(" IN (SELECT")
+        );
     }
 
     #[test]

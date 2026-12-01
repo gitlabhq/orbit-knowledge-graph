@@ -763,7 +763,7 @@ mod tests {
     }
 
     #[test]
-    fn pages_that_limit_the_outermost_select_read_wide_columns_by_page_key() {
+    fn single_table_page_scans_read_wide_columns_by_page_key() {
         let plans = plans(&test_ontology(), 1_000_000);
         let keyed = |name: &str| {
             let plan = plans
@@ -773,12 +773,21 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} plan"));
             let keys = plan.sort_key.join(", ");
             render_namespaced(plan, &TraversalPath::new_unchecked("1/2/"))
-                .contains(&format!("AND ({keys}) IN (SELECT {keys} FROM (SELECT"))
+                .contains(&format!("AND ({keys}) IN (SELECT {keys} FROM ("))
         };
-        assert!(keyed("Finding"));
-        assert!(keyed("Job"));
-        assert!(!keyed("MergeRequestDiffFile"));
-        assert!(!keyed("Pipeline"));
+        for name in [
+            "Finding",
+            "Job",
+            "AgentSession",
+            "PackageFile",
+            "Pipeline",
+            "MergeRequestDiffFile",
+        ] {
+            assert!(keyed(name), "{name} should read its page by key");
+        }
+        for name in ["Group", "Project", "Commit"] {
+            assert!(!keyed(name), "{name} should read its page as one query");
+        }
     }
 
     #[test]

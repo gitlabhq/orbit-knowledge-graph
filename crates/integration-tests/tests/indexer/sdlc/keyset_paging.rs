@@ -147,14 +147,18 @@ async fn u64_values(ctx: &TestContext, sql: &str, columns: &[&str]) -> Vec<u64> 
         .collect()
 }
 
-pub async fn finding_pages_read_wide_columns_only_for_the_returned_rows(ctx: &TestContext) {
+async fn index_wide_findings(ctx: &TestContext) {
     seed_wide_findings_in_overlapping_parts(ctx).await;
-
     entity_handler_with_batch_size(ctx, "Finding", WIDE_PAGE_SIZE)
         .await
         .handle(handler_context(), namespace_envelope(1, 100))
         .await
         .expect("Finding handler should succeed");
+    ctx.execute("SYSTEM FLUSH LOGS").await;
+}
+
+pub async fn finding_pages_read_wide_columns_only_for_the_returned_rows(ctx: &TestContext) {
+    index_wide_findings(ctx).await;
 
     let indexed = u64_values(
         ctx,
@@ -164,13 +168,13 @@ pub async fn finding_pages_read_wide_columns_only_for_the_returned_rows(ctx: &Te
     .await;
     assert_eq!(indexed, vec![WIDE_PARTS * WIDE_ROWS_PER_PART]);
 
-    ctx.execute("SYSTEM FLUSH LOGS").await;
     let pages = u64_values(
         ctx,
         "SELECT count() AS pages, sum(read_bytes) AS read_bytes, sum(result_bytes) AS result_bytes \
          FROM system.query_log \
          WHERE type = 'QueryFinish' AND current_database = currentDatabase() \
-           AND query LIKE '%FROM siphon_security_findings%LIMIT%' AND result_rows > 0",
+           AND query LIKE '%FROM siphon_security_findings%LIMIT%' \
+           AND query NOT LIKE '%system.query_log%' AND result_rows > 0",
         &["pages", "read_bytes", "result_bytes"],
     )
     .await;
@@ -182,16 +186,17 @@ pub async fn finding_pages_read_wide_columns_only_for_the_returned_rows(ctx: &Te
         read_bytes < 3 * result_bytes,
         "pages read {read_bytes} bytes to return {result_bytes} bytes"
     );
-
-    assert_page_honors_block_size(ctx).await;
 }
 
-async fn assert_page_honors_block_size(ctx: &TestContext) {
+pub async fn finding_pages_honor_max_block_size(ctx: &TestContext) {
+    index_wide_findings(ctx).await;
+
     let logged = ctx
         .query(
             "SELECT query, toJSONString(Settings) AS settings, result_rows FROM system.query_log \
              WHERE type = 'QueryFinish' AND current_database = currentDatabase() \
-               AND query LIKE '%FROM siphon_security_findings%LIMIT%' AND result_rows > 0 \
+               AND query LIKE '%FROM siphon_security_findings%LIMIT%' \
+               AND query NOT LIKE '%system.query_log%' AND result_rows > 0 \
              ORDER BY result_rows DESC LIMIT 1",
         )
         .await;
