@@ -99,10 +99,9 @@ impl AnalyticsTracker for SnowplowAnalyticsTracker {
             Err(e) => e,
         };
         match self.failure_log.record_failure(std::time::Instant::now()) {
-            FailureAction::LogFirst { suppressed } => orbit_log_fields::error!(
+            FailureAction::LogFirst => orbit_log_fields::error!(
                 safe(ERROR_TYPE) = e.kind(),
                 expanded(ERROR_MESSAGE) = %e,
-                safe(SUPPRESSED) = suppressed,
                 "failed to track analytics event; repeated failures are summarised at most once per 60s"
             ),
             FailureAction::Suppress => orbit_log_fields::debug!(
