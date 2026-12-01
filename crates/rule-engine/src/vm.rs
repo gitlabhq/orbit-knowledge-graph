@@ -279,7 +279,8 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
         run.memo.remove(&key);
     } else {
         let stamp = run.stamp(run.used);
-        let within = (!read.is_empty()).then_some((run.round, read));
+        let provisional = !read.is_empty();
+        let within = provisional.then_some((run.round, read));
         let memo = Memo::Done {
             vals: found.clone(),
             deps: run.used,
@@ -293,7 +294,9 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
             memo: &memo,
         });
         run.memo.entries.insert(key.clone(), memo);
-        if let Cache::Lru(bound) = cache {
+        if let Cache::Lru(bound) = cache
+            && !provisional
+        {
             run.memo.bound(key, bound);
         }
     }

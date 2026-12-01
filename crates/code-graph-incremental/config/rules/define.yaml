@@ -186,19 +186,13 @@ define:
     '(__ssa_return)': '$ROOT'
     '_': 'last_named($ROOT) | stands_under($ROOT) | tail or $ROOT'
   last_named(ROOT):
-    cache: off
-    body:
-      '(_ $$$K)': 'last($K | named_kid)'
+    '(_ $$$K)': 'last($K | named_kid)'
   named_kid(ROOT):
-    cache: off
-    body:
-      '(__side_effect)': none
-      '(_ #named)': '$ROOT'
+    '(__side_effect)': none
+    '(_ #named)': '$ROOT'
   stands_under(ROOT, parent):
-    cache: off
-    body:
-      '(_ #lifted) when labelled(parent)': none
-      '_': '$ROOT'
+    '(_ #lifted) when labelled(parent)': none
+    '_': '$ROOT'
   labelled(ROOT):
     '(_ #labelled)': '$ROOT'
   targets(ROOT, implicit):

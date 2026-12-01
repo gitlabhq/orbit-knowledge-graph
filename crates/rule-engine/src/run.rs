@@ -194,18 +194,17 @@ impl Table {
         self.swept = self.swept.min(self.entries.len());
     }
 
-    /// Queues a stored result of a callee bounded to `bound` results and
-    /// evicts past the bound: a result hit since its last pass, or one that
-    /// read an unfinished cycle, gets another pass.
+    /// Queues a settled result of a callee bounded to `bound` results and
+    /// evicts past the bound, CLOCK order: a result hit since its last pass
+    /// gets another. Provisional results of an unfinished cycle never queue;
+    /// they hold for their round only.
     pub(super) fn bound(&mut self, key: Key, bound: u32) {
         let clock = self.clocks.entry(key.0).or_default();
         clock.push_back(key);
-        let mut passes = 2 * clock.len();
-        while clock.len() > bound as usize && passes > 0 {
-            passes -= 1;
+        while clock.len() > bound as usize {
             let Some(key) = clock.pop_front() else { break };
             match self.entries.get(&key) {
-                Some(Memo::Done { hit, within, .. }) if hit.get() || within.is_some() => {
+                Some(Memo::Done { hit, .. }) if hit.get() => {
                     hit.set(false);
                     clock.push_back(key);
                 }
