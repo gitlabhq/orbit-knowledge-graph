@@ -21,7 +21,7 @@ git -C "$repo" -c user.name=smoke -c user.email=smoke@example.com commit -qm ini
 "$orbit" version
 "$orbit" workspace index "$repo"
 grep_output=$(cd "$repo" && "$orbit" grep helper)
-grep -q 'Function helper — app\.py:1-2' <<<"$grep_output"
+grep -q '^app\.py:1:def helper():' <<<"$grep_output"
 context_output=$(cd "$repo" && "$orbit" context app.py)
 grep -q '^1|def helper():' <<<"$context_output"
 
