@@ -115,8 +115,8 @@ async fn two_runs_of_an_exclusive_key_never_overlap_but_other_keys_run_beside_it
             "1s exclusive.worker/default task:2 started attempt 1",
             "1s exclusive.worker/default task:2 done",
             "5s exclusive.worker/default task:1 done",
-            "5s exclusive.worker/default task:1 started attempt 1",
-            "5s exclusive.worker/default task:1 done",
+            "21s exclusive.worker/default task:1 started attempt 1",
+            "21s exclusive.worker/default task:1 done",
         ]
     );
 }

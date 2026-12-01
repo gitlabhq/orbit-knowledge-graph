@@ -175,7 +175,7 @@ description = "Run container tests (requires the Colima `gkg` profile: `colima s
 
 [tasks."test:engine:nats"]
 description = "Run the NATS adapters of the indexing engine against NATS: the port contracts, then a pod crash and a wipe (ENGINE_TEST_NATS_URL reuses a running server)"
-run = "cargo test -p indexing-engine-next --test nats -- --ignored --test-threads=1"
+run = "cargo test -p indexing-engine-next --test nats_containers -- --test-threads=1"
 
 [tasks."test:integration:server"]
 run = "./scripts/dev/run-container-tests.sh --all-features --test server_containers -j 4 --no-fail-fast --retries 0 -E 'test(data_correctness) | test(graph_formatter)'"

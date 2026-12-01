@@ -90,7 +90,7 @@ async fn a_pool_that_no_module_registered_is_a_permanent_error() {
         [
             "0s test.worker/default task:1 submitted",
             "0s test.worker/default task:1 started attempt 1",
-            "0s test.worker/default task:1 permanent error, dead-letter as permanent: no module registered the pool missing",
+            "0s test.worker/default task:1 permanent, dead-letter as permanent: no module registered the pool missing",
         ]
     );
 }
@@ -108,7 +108,7 @@ async fn a_pool_with_no_size_in_the_config_of_the_pod_is_a_permanent_error() {
         [
             "0s test.worker/default task:1 submitted",
             "0s test.worker/default task:1 started attempt 1",
-            "0s test.worker/default task:1 permanent error, dead-letter as permanent: the config of this pod gives no size to the pool parse",
+            "0s test.worker/default task:1 permanent, dead-letter as permanent: the config of this pod gives no size to the pool parse",
         ]
     );
 }

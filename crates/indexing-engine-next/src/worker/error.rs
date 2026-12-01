@@ -36,16 +36,6 @@ impl TaskError {
         Self(TaskErrorKind::Incompatible { reason })
     }
 
-    pub(crate) fn describe(&self) -> &'static str {
-        match self.0 {
-            TaskErrorKind::Failed(_) => "failed",
-            TaskErrorKind::Permanent(_) => "permanent error",
-            TaskErrorKind::Defer { .. } => "deferred",
-            TaskErrorKind::Throttle { .. } => "throttled",
-            TaskErrorKind::Incompatible { .. } => "incompatible",
-        }
-    }
-
     pub(crate) fn kind(&self) -> &'static str {
         match self.0 {
             TaskErrorKind::Failed(_) => "failed",
