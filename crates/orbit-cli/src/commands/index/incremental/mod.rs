@@ -285,22 +285,7 @@ pub(crate) fn index(path: PathBuf, options: Options) -> Result<Vec<IndexOutput>>
             working: workspace::git_working_changes(&git.repo_path)?,
         };
         let cancelled = || options.cancel.load(Ordering::Relaxed);
-        let output = match snapshot {
-            true => project.index_changed().or_else(|error| match cancelled() {
-                true => Err(error),
-                false => {
-                    orbit_log_fields::warn!(
-                        safe(ERROR_TYPE) = "incremental_index",
-                        expanded(ERROR_MESSAGE) = %format_args!("{error:#}"),
-                        "incremental index failed; falling back to full index"
-                    );
-                    project.index_all()
-                }
-            }),
-            false => project.index_all(),
-        }
-        .and_then(|output| writer.complete(&git.commit_sha).map(|()| output));
-        let output = match output {
+        let output = match project.run(snapshot) {
             Ok(output) => output,
             Err(error) => {
                 let error = match cancelled() {
@@ -505,13 +490,8 @@ pub(crate) fn refresh_now(repo: PathBuf, db: Option<PathBuf>, files: Vec<String>
         .and_then(|writer| {
             writer.in_transaction(|| output::apply_refresh(&writer, &ontology, &refresh))
         });
-    match written {
-        Ok(()) => state::commit_snapshots(&refresh.families),
-        Err(error) => {
-            state::discard_snapshots(&refresh.families);
-            Err(error)
-        }
-    }
+    written?;
+    state::commit(refresh.families.into_iter().map(|family| family.snapshot))
 }
 
 #[cfg(test)]

@@ -286,11 +286,7 @@ pub(super) fn apply_refresh(
     ontology: &ontology::Ontology,
     refresh: &super::state::Refresh,
 ) -> Result<()> {
-    for replacement in refresh
-        .families
-        .iter()
-        .filter_map(|family| family.replacement.as_ref())
-    {
+    for replacement in refresh.families.iter().map(|family| &family.replacement) {
         apply(writer, ontology, replacement)?;
     }
     if let Some(rows) = &refresh.directories {

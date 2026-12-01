@@ -65,26 +65,23 @@ impl State {
 
     /// Writes the blocks beside the snapshot at `path` and the index to
     /// `staged`; the snapshot at `path` stays as it was until
-    /// [`State::commit_staged`] puts the staged one in its place. With
-    /// `touched`, the files that changed since the graph was loaded from
-    /// `path`, a block with none of them keeps its stored bytes.
+    /// [`Staged::commit`] puts the staged one in its place. With `touched`,
+    /// the files that changed since the graph was loaded from `path`, a
+    /// block with none of them keeps its stored bytes.
     pub fn stage(
         &self,
         engine: &Engine,
         path: &Path,
         staged: &Path,
         touched: Option<&FxHashSet<u32>>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Staged> {
+        let staged = Staged {
+            index: staged.to_path_buf(),
+            live: path.to_path_buf(),
+        };
         let (store, name) = Dir::at(path);
-        self.write(engine, &store, &file_name(staged), &name, touched)
-    }
-
-    /// Puts the index staged for `path` in place and removes the blocks the
-    /// old one alone referred to.
-    pub fn commit_staged(staged: &Path, path: &Path) -> io::Result<()> {
-        let (store, name) = Dir::at(path);
-        store.rename(&file_name(staged), &name)?;
-        Session::sweep(&store, &[&name])
+        self.write(engine, &store, &file_name(&staged.index), &name, touched)?;
+        Ok(staged)
     }
 
     fn write(
@@ -130,6 +127,45 @@ impl State {
             sets: Vec::new(),
         };
         Ok((engine, state))
+    }
+}
+
+/// A snapshot written beside the live one. [`Staged::commit`] puts it in
+/// place; dropping it removes the staged index and the blocks only it
+/// refers to.
+#[must_use]
+pub struct Staged {
+    index: PathBuf,
+    live: PathBuf,
+}
+
+impl Staged {
+    /// The staged index file.
+    pub fn path(&self) -> &Path {
+        &self.index
+    }
+
+    /// Puts the staged index in place and removes the blocks the old one
+    /// alone referred to.
+    pub fn commit(mut self) -> io::Result<()> {
+        let (store, name) = Dir::at(&self.live);
+        store.rename(&file_name(&self.index), &name)?;
+        self.index = PathBuf::new();
+        Session::sweep(&store, &[&name])
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if self.index.as_os_str().is_empty() {
+            return;
+        }
+        let (store, name) = Dir::at(&self.live);
+        let _ = std::fs::remove_file(&self.index);
+        let _ = match store.has(&name) {
+            true => Session::sweep(&store, &[&name]),
+            false => std::fs::remove_dir_all(&store.blocks),
+        };
     }
 }
 

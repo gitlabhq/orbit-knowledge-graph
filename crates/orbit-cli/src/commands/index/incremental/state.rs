@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context as _, Result};
 use arrow::record_batch::RecordBatch;
+use code_graph_incremental::driver::Staged;
 use code_graph_incremental::driver::{self, Report};
 use code_graph_incremental::language::SupportLang;
 use code_graph_incremental::{Budget, Engine, Sentinel, State};
@@ -31,9 +32,31 @@ pub(super) struct Project<'a> {
 }
 
 impl Project<'_> {
+    /// Indexes the changed files when a snapshot allows it, else every file,
+    /// and marks the commit indexed.
+    pub(super) fn run(&self, incremental: bool) -> Result<Vec<FamilyOutput>> {
+        match incremental {
+            true => self
+                .index_changed()
+                .or_else(|error| match self.cancelled() {
+                    true => Err(error),
+                    false => {
+                        orbit_log_fields::warn!(
+                            safe(ERROR_TYPE) = "incremental_index",
+                            expanded(ERROR_MESSAGE) = %format_args!("{error:#}"),
+                            "incremental index failed; falling back to full index"
+                        );
+                        self.index_all()
+                    }
+                }),
+            false => self.index_all(),
+        }
+        .and_then(|output| self.writer.complete(&self.git.commit_sha).map(|()| output))
+    }
+
     /// Indexes every file and rewrites the whole graph. The snapshots go in
     /// place once the rows are written.
-    pub(super) fn index_all(&self) -> Result<Vec<FamilyOutput>> {
+    fn index_all(&self) -> Result<Vec<FamilyOutput>> {
         let repository = input::directory(&self.git.repo_path)?;
         let families = input::split(&repository, None);
         let owner = families.values().next().map(|(family, _)| *family);
@@ -61,17 +84,17 @@ impl Project<'_> {
                     .insert("total_ms".into(), Budget::Millis(self.budget_ms));
                 let (state, report) = self.indexing(&engine, paths)?.index(&engine)?;
                 let snapshot = self.snapshot_path(family);
-                staged.push(stage(family, &engine, &state, &snapshot, None, read_at)?);
+                staged.push(stage(&engine, &state, &snapshot, read_at)?);
                 outputs.push(exporter.write(family, &engine, &state, &report, self.stats)?);
             }
             Ok(outputs)
         });
-        self.finish(written, &staged, &names, owner)
+        self.finish(written, staged, &names, owner)
     }
 
     /// Reads the files changed since the last run and replaces only their
     /// rows, the same way a refresh does.
-    pub(super) fn index_changed(&self) -> Result<Vec<FamilyOutput>> {
+    fn index_changed(&self) -> Result<Vec<FamilyOutput>> {
         let saved = self.load_state()?;
         let owner = saved.owner.as_deref().and_then(SupportLang::from_family);
         let families = saved
@@ -127,29 +150,23 @@ impl Project<'_> {
             })
             .collect();
         let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
-        self.finish(written.map(|()| outputs), &refresh.families, &names, owner)
+        let staged = refresh.families.into_iter().map(|family| family.snapshot);
+        self.finish(written.map(|()| outputs), staged, &names, owner)
     }
 
-    /// Puts the staged snapshots in place once the rows are written, and
-    /// drops them when they are not.
+    /// Puts the staged snapshots in place once the rows are written; a
+    /// failed write drops them.
     fn finish<T>(
         &self,
         written: Result<T>,
-        staged: &[Refreshed],
+        staged: impl IntoIterator<Item = Staged>,
         families: &[String],
         owner: Option<SupportLang>,
     ) -> Result<T> {
-        match written {
-            Ok(value) => {
-                commit_snapshots(staged)?;
-                self.save_state(families, owner)?;
-                Ok(value)
-            }
-            Err(error) => {
-                discard_snapshots(staged);
-                Err(error)
-            }
-        }
+        let value = written?;
+        commit(staged)?;
+        self.save_state(families, owner)?;
+        Ok(value)
     }
 
     fn begin_progress<'f>(&self, families: impl Iterator<Item = (&'f str, Option<usize>)>) {
@@ -289,10 +306,9 @@ pub(super) fn changed_since_snapshot(
 /// A family's new rows, and its snapshot written beside the live one until the rows are applied.
 pub(super) struct Refreshed {
     pub family: SupportLang,
-    pub replacement: Option<Replacement>,
+    pub replacement: Replacement,
     pub output: FamilyOutput,
-    pending: PathBuf,
-    snapshot: PathBuf,
+    pub snapshot: Staged,
 }
 
 /// What a refresh writes: each family's rows, and the directories again
@@ -309,48 +325,26 @@ fn pending_file(snapshot: &std::path::Path) -> PathBuf {
 }
 
 /// Writes the snapshot of `state` beside the live one at `snapshot`.
-/// `touched` names the files that changed since that one was read; without
-/// it every block is written.
 fn stage(
-    family: SupportLang,
     engine: &Engine,
     state: &State,
     snapshot: &std::path::Path,
-    touched: Option<&FxHashSet<u32>>,
     read_at: std::time::SystemTime,
-) -> Result<Refreshed> {
-    let pending = pending_file(snapshot);
-    let staged = state
-        .stage(engine, snapshot, &pending, touched)
-        .map_err(anyhow::Error::from)
-        .and_then(|()| set_read_time(&pending, read_at));
-    if let Err(error) = staged {
-        let _ = std::fs::remove_file(&pending);
-        return Err(error);
-    }
-    Ok(Refreshed {
-        family,
-        replacement: None,
-        output: output::family_output(family, state.session.trees.len(), &Report::default(), false),
-        pending,
-        snapshot: snapshot.to_path_buf(),
-    })
+) -> Result<Staged> {
+    let staged = state.stage(engine, snapshot, &pending_file(snapshot), None)?;
+    set_read_time(staged.path(), read_at)?;
+    Ok(staged)
 }
 
-/// Puts each pending snapshot in place. The rename keeps the read time that freshness compares against.
-pub(super) fn commit_snapshots(refreshed: &[Refreshed]) -> Result<()> {
-    for family in refreshed {
-        State::commit_staged(&family.pending, &family.snapshot)
-            .with_context(|| format!("failed to save {}", family.snapshot.display()))?;
+/// Puts each staged snapshot in place. The rename keeps the read time that freshness compares against.
+pub(super) fn commit(staged: impl IntoIterator<Item = Staged>) -> Result<()> {
+    for staged in staged {
+        let path = staged.path().display().to_string();
+        staged
+            .commit()
+            .with_context(|| format!("failed to save the snapshot staged at {path}"))?;
     }
     Ok(())
-}
-
-/// Drops the pending snapshots, so the edited files still count as changed after a failed write.
-pub(super) fn discard_snapshots(refreshed: &[Refreshed]) {
-    for family in refreshed {
-        let _ = std::fs::remove_file(&family.pending);
-    }
 }
 
 /// The working-tree files a refresh must read and remove: edited since
@@ -462,7 +456,7 @@ impl Reader<'_> {
 
     /// Reads each family's files, builds their new rows, and stages each
     /// snapshot beside the live one. Nothing is in place until the rows are
-    /// written and [`commit_snapshots`] runs.
+    /// written and [`commit`] runs.
     pub(super) fn read(
         &self,
         work: BTreeMap<&'static str, FamilyWork>,
@@ -478,17 +472,10 @@ impl Reader<'_> {
                 true => Err(tui::cancelled("Indexing cancelled.")),
                 false => self.read_family(family, paths, removed, budget_ms, read_at),
             };
-            match read {
-                Ok((family_refreshed, family_labels, changed)) => {
-                    labels_changed |= changed;
-                    labels.insert(family.family(), family_labels);
-                    refreshed.push(family_refreshed);
-                }
-                Err(error) => {
-                    discard_snapshots(&refreshed);
-                    return Err(error);
-                }
-            }
+            let (family_refreshed, family_labels, changed) = read?;
+            labels_changed |= changed;
+            labels.insert(family.family(), family_labels);
+            refreshed.push(family_refreshed);
         }
         let directories = match labels_changed {
             false => None,
@@ -545,11 +532,17 @@ impl Reader<'_> {
         let files: FxHashSet<String> = labels.iter().cloned().chain(removed).collect();
         let replacement =
             output::replacement(self.git, self.ontology, &engine, &state, &report, &files)?;
-        let mut staged = stage(family, &engine, &state, &snapshot, None, read_at)?;
-        staged.replacement = Some(replacement);
-        staged.output =
-            output::family_output(family, state.session.trees.len(), &report, self.stats);
-        Ok((staged, labels, added || state.session.trees.len() != before))
+        let refreshed = Refreshed {
+            family,
+            replacement,
+            output: output::family_output(family, state.session.trees.len(), &report, self.stats),
+            snapshot: stage(&engine, &state, &snapshot, read_at)?,
+        };
+        Ok((
+            refreshed,
+            labels,
+            added || state.session.trees.len() != before,
+        ))
     }
 
     /// The directory rows of every family's files: those just read, and the

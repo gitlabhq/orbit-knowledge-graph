@@ -258,8 +258,11 @@ fn reindex_and_stage(
     let (state, _) =
         driver::reindex(&engine, &changes, loaded, &removed, &Sentinel::disabled()).unwrap();
     let staged = snapshot.with_extension("staged");
-    state.stage(&engine, snapshot, &staged, None).unwrap();
-    State::commit_staged(&staged, snapshot).unwrap();
+    state
+        .stage(&engine, snapshot, &staged, None)
+        .unwrap()
+        .commit()
+        .unwrap();
     (engine, state)
 }
 
@@ -359,8 +362,9 @@ fn a_save_after_a_one_file_change_writes_only_that_file_s_block() {
     let staged = snapshot.with_extension("staged");
     state
         .stage(&engine, &snapshot, &staged, Some(&touched))
+        .unwrap()
+        .commit()
         .unwrap();
-    State::commit_staged(&staged, &snapshot).unwrap();
 
     let after = blocks();
     assert!(before.len() >= 4, "{} blocks", before.len());
@@ -368,4 +372,42 @@ fn a_save_after_a_one_file_change_writes_only_that_file_s_block() {
     assert_eq!(after.len(), before.len());
     let (_, reloaded) = State::load(&snapshot, SupportLang::Python).unwrap();
     assert_eq!(files(&reloaded), files(&state));
+}
+
+#[test]
+fn a_dropped_stage_leaves_the_live_snapshot_and_its_blocks_as_they_were() {
+    let repo = tempfile::tempdir().unwrap();
+    write(repo.path(), &[("a.py", "def f():\n    pass\n")]);
+    let engine = Engine::family(SupportLang::Python).build().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let snapshot = dir.path().join("graph.bin");
+    index(&engine, repo.path())
+        .save(&engine, &snapshot)
+        .unwrap();
+    let listing = || walkdir(dir.path());
+    let before = listing();
+
+    let (engine, loaded) = State::load(&snapshot, SupportLang::Python).unwrap();
+    let changed = write(repo.path(), &[("a.py", "def g():\n    pass\n")]);
+    let state = reindex(&engine, loaded, repo.path(), changed, &[]);
+    let staged = state
+        .stage(&engine, &snapshot, &snapshot.with_extension("staged"), None)
+        .unwrap();
+    assert_ne!(listing(), before);
+    drop(staged);
+
+    assert_eq!(listing(), before);
+}
+
+fn walkdir(dir: &std::path::Path) -> HashSet<std::path::PathBuf> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .flat_map(|entry| {
+            let path = entry.unwrap().path();
+            match path.is_dir() {
+                true => walkdir(&path),
+                false => HashSet::from([path]),
+            }
+        })
+        .collect()
 }
