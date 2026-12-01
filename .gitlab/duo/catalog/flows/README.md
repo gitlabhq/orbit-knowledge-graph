@@ -24,7 +24,7 @@ After a change here, update the catalog item from the file.
 | `FLOW_USER` (docs-review) | `45034278`, `ai-docs-review-gitlab-org` |
 | `WRITE_USER` (docs-review) | `ai-docs-write-gitlab-org_510eee` |
 | `MIN_IMPORTANCE` (docs-review) | `4`: post importance 4 and 5, and blockers |
-| `REVIEW_PATHS` (docs-review) | `docs/docs-gitlab-com/,docs/navigation.yaml`. Add `docs/pages/engineering/` for a light review of engineering pages. |
+| `REVIEW_PATHS` (docs-review) | `docs/docs-gitlab-com/,docs/navigation.yaml`. Add `docs/pages/engineering/` for a light review of engineering pages: claims against the code, links and anchors, and missing runbook steps only. |
 | Catalog item `docs-write` | 1020976, private. Trigger: **Mention**. |
 | Catalog item `docs-review` | 1021372, private. Triggers: **Mention** and **Assign reviewer**. |
 
