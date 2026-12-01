@@ -169,9 +169,9 @@ stages:
     late_wildcard:
       - '(__call (__callee %builtins))': none
       - '(__call (__callee %providers))': none
-      - '(__call (__callee (__member $O:__object))) when in("true", %late_wildcards)':
+      - '(__call (__callee (__member $O:__object))) when %late_wildcards':
           fallbacks: { to: '$ROOT | wildcard_miss($O)', site: $ROOT }
-      - '(__call (__callee "/./")) when in("true", %late_wildcards)':
+      - '(__call (__callee "/./")) when %late_wildcards':
           fallbacks: { to: '$ROOT | wildcard_miss($ROOT)', site: $ROOT }
 
     member:

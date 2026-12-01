@@ -40,7 +40,7 @@ data:
   loops:
     extend: true
     items: [for_statement, while_statement, do_while_statement]
-  impl_calls: ['true']
+  impl_calls: true
 
 define:
   file_at(path): >-

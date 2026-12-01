@@ -14,5 +14,5 @@ data:
   stdlib: []
   external: []
   providers: []
-  impl_calls: []
-  late_wildcards: []
+  impl_calls: false
+  late_wildcards: false

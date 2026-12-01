@@ -39,7 +39,7 @@ stages:
           imports:
             - { to: '$ROOT | mod.ssa.wildcards | callable_import("callable") | sourced(%providers, true)', site: $ROOT, resolution: reference }
             - { to: '$ROOT | mod.ssa.wildcards | callable_import("callable") | sourced(%providers, false)', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
-      - '(__call #implicit_self (__callee "/./")) when in("true", %late_wildcards)': none
+      - '(__call #implicit_self (__callee "/./")) when %late_wildcards': none
       - '(__call #implicit_self (__callee "/./")) when unresolved($ROOT, true)':
           imports: { to: '$ROOT | mod.ssa.wildcards | callable_import("callable")', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
       - '(__call #implicit_self (__callee "/./"))': none
@@ -78,7 +78,7 @@ stages:
           imports:
             - { to: '$ROOT | mod.ssa.wildcards | sourced(%providers, true)', site: $ROOT, resolution: reference }
             - { to: '$ROOT | mod.ssa.wildcards | sourced(%providers, false)', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
-      - '(__call (__callee "/./")) when in("true", %late_wildcards)': none
+      - '(__call (__callee "/./")) when %late_wildcards': none
       - '(__call (__callee "/./")) when unresolved($ROOT, false)':
           imports: { to: '$ROOT | mod.ssa.wildcards', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
 
