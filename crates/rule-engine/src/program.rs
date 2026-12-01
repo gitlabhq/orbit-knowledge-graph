@@ -228,7 +228,6 @@ pub struct Phase {
     /// Per scope, then for trees of no scope: the function each call runs
     /// in place of the one it names.
     pub(super) shadows: Vec<HashMap<Id<Entry>, Id<Entry>>>,
-    pub(super) index_count: usize,
     pub(super) enclosing: Vec<u16>,
     pub(super) roles: Vec<Roles>,
     pub(super) indexers: std::sync::Arc<[Indexer]>,
@@ -314,6 +313,8 @@ pub struct Pipeline {
     pub(crate) registry: crate::host::Registry,
     pub phases: Vec<Phase>,
     pub groups: Vec<Group>,
+    /// The number of declared indexes, the same for every phase.
+    pub(super) index_count: usize,
     pub rows: Vec<RowShape>,
     pub(super) settings: Vec<BTreeMap<String, DataSpec>>,
     /// Per module: the definitions its `DEFS` name.

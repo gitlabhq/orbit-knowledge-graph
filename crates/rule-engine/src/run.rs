@@ -44,10 +44,10 @@ impl<'t> Indexed<'t> {
             trees,
             engine,
             budget,
-            set_index: (0..phase.index_count * engine.symbols.tree_sets().len())
+            set_index: (0..engine.pipeline.index_count * engine.symbols.tree_sets().len())
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
-            tails: (0..phase.index_count * engine.symbols.tree_sets().len())
+            tails: (0..engine.pipeline.index_count * engine.symbols.tree_sets().len())
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
         }
@@ -63,7 +63,7 @@ impl<'t> Indexed<'t> {
         let (trees, engine, phase, budget) = (self.trees, self.engine, self.phase, self.budget);
         let ti = Id::new(ti.get() - trees.get(ti).mount.map_or(0, |m| m.pos));
         let piece = trees.indexes(ti).unwrap_or(&self.building).piece(
-            phase.index_count,
+            engine.pipeline.index_count,
             id.index(),
             || {
                 let meter = Meter::new(budget, budget);
@@ -91,25 +91,27 @@ impl<'t> Indexed<'t> {
         set: Id<crate::intern::TreeSet>,
         id: crate::Id<crate::expr::IndexSpec>,
     ) -> &FxHashMap<u32, Vec<Loc>> {
-        self.set_index[set.index() * self.phase.index_count + id.index()].get_or_init(|| {
-            let mut map: FxHashMap<u32, Vec<Loc>> = FxHashMap::default();
-            for ti in self.trees.range(set).map(Id::new) {
-                if self.trees.get(ti).mount.is_some() {
-                    continue;
-                }
-                for (&(anchor, key), nodes) in self.piece(ti, id).1 {
-                    if anchor == (WHOLE, Id::new(WHOLE)) {
-                        map.entry(key)
-                            .or_default()
-                            .extend(nodes.iter().map(|&(pos, node)| Loc {
-                                ti: Id::new(ti.get() + pos),
-                                node,
-                            }));
+        self.set_index[set.index() * self.engine.pipeline.index_count + id.index()].get_or_init(
+            || {
+                let mut map: FxHashMap<u32, Vec<Loc>> = FxHashMap::default();
+                for ti in self.trees.range(set).map(Id::new) {
+                    if self.trees.get(ti).mount.is_some() {
+                        continue;
+                    }
+                    for (&(anchor, key), nodes) in self.piece(ti, id).1 {
+                        if anchor == (WHOLE, Id::new(WHOLE)) {
+                            map.entry(key)
+                                .or_default()
+                                .extend(nodes.iter().map(|&(pos, node)| Loc {
+                                    ti: Id::new(ti.get() + pos),
+                                    node,
+                                }));
+                        }
                     }
                 }
-            }
-            map
-        })
+                map
+            },
+        )
     }
 
     /// The set index's keys by tail: for a key `a/b/c`, `b/c` to `a` and
@@ -119,7 +121,7 @@ impl<'t> Indexed<'t> {
         set: Id<crate::intern::TreeSet>,
         id: crate::Id<crate::expr::IndexSpec>,
     ) -> &FxHashMap<u32, Vec<u32>> {
-        self.tails[set.index() * self.phase.index_count + id.index()].get_or_init(|| {
+        self.tails[set.index() * self.engine.pipeline.index_count + id.index()].get_or_init(|| {
             let syms = &self.engine.symbols.syms;
             let mut keys: Vec<u32> = self.set_index(set, id).keys().copied().collect();
             keys.sort_unstable();

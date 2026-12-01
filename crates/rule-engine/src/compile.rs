@@ -98,7 +98,6 @@ impl Pipeline {
             phase.data = values.clone();
             phase.enclosing = enclosing.clone();
             phase.roles = roles.clone();
-            phase.index_count = index_count;
             phase.indexers = indexers.clone();
         }
         let groups = spec
@@ -110,6 +109,7 @@ impl Pipeline {
             registry,
             phases,
             groups,
+            index_count,
             rows,
             settings,
             hooks,
@@ -792,7 +792,6 @@ impl<'a> Compiler<'a> {
             defs: defs.clone(),
             deps,
             shadows,
-            index_count: 0,
             enclosing: Vec::new(),
             roles: Vec::new(),
             indexers: Vec::new().into(),
