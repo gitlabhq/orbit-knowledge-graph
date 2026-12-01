@@ -77,7 +77,12 @@ impl<'a> Exporter<'a> {
             &Scope::all(),
         )?;
         self.insert(tables)?;
-        Ok(family_output(family, state.trees.len(), report, stats))
+        Ok(family_output(
+            family,
+            state.session.trees.len(),
+            report,
+            stats,
+        ))
     }
 
     fn insert(&mut self, tables: Vec<(String, RecordBatch)>) -> Result<()> {
@@ -194,6 +199,7 @@ pub(super) fn replacement(
     let mut rows = Vec::new();
     let mut edges = Vec::new();
     let only: FxHashSet<u32> = state
+        .session
         .trees
         .iter()
         .enumerate()

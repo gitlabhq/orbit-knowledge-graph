@@ -331,7 +331,7 @@ fn stage(
     Ok(Refreshed {
         family,
         replacement: None,
-        output: output::family_output(family, state.trees.len(), &Report::default(), false),
+        output: output::family_output(family, state.session.trees.len(), &Report::default(), false),
         pending,
         snapshot: snapshot.to_path_buf(),
     })
@@ -522,20 +522,31 @@ impl Reader<'_> {
             }
         };
         engine.limits.budgets.insert("total_ms".into(), budget_ms);
-        let before = state.trees.len();
-        let known: FxHashSet<&str> = state.trees.iter().map(|tree| tree.label.as_str()).collect();
+        let before = state.session.trees.len();
+        let known: FxHashSet<&str> = state
+            .session
+            .trees
+            .iter()
+            .map(|tree| tree.label.as_str())
+            .collect();
         let added = paths.iter().any(|path| !known.contains(path.as_str()));
         drop(known);
         let (state, report) = (self.indexing)(&engine, paths)?.reindex(&engine, state, &removed)?;
-        let labels: Vec<String> = state.trees.iter().map(|tree| tree.label.clone()).collect();
+        let labels: Vec<String> = state
+            .session
+            .trees
+            .iter()
+            .map(|tree| tree.label.clone())
+            .collect();
         // Every phase after the per-file ones runs on every tree, so any file's rows can change.
         let files: FxHashSet<String> = labels.iter().cloned().chain(removed).collect();
         let replacement =
             output::replacement(self.git, self.ontology, &engine, &state, &report, &files)?;
         let mut staged = stage(family, &engine, &state, &snapshot, None, read_at)?;
         staged.replacement = Some(replacement);
-        staged.output = output::family_output(family, state.trees.len(), &report, self.stats);
-        Ok((staged, labels, added || state.trees.len() != before))
+        staged.output =
+            output::family_output(family, state.session.trees.len(), &report, self.stats);
+        Ok((staged, labels, added || state.session.trees.len() != before))
     }
 
     /// The directory rows of every family's files: those just read, and the

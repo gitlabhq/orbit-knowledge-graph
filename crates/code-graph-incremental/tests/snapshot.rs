@@ -54,11 +54,17 @@ fn save_and_load(engine: &Engine, state: &State) -> (Engine, State) {
 }
 
 fn files(state: &State) -> HashSet<String> {
-    state.trees.iter().map(|t| t.label.clone()).collect()
+    state
+        .session
+        .trees
+        .iter()
+        .map(|t| t.label.clone())
+        .collect()
 }
 
 fn def_names(state: &State, engine: &Engine) -> Vec<String> {
     let mut names: Vec<String> = state
+        .session
         .trees
         .iter()
         .flat_map(|t| t.root().descendants())
@@ -72,6 +78,7 @@ fn def_names(state: &State, engine: &Engine) -> Vec<String> {
 
 fn cross_file_edges(state: &State) -> usize {
     state
+        .session
         .edges
         .iter()
         .filter(|e| e.from_tree != e.to_tree)
@@ -88,14 +95,14 @@ fn a_snapshot_round_trips_the_graph() {
     let (_, loaded) = save_and_load(&engine, &state);
 
     assert_eq!(files(&loaded), files(&state));
-    assert_eq!(loaded.edges.len(), state.edges.len());
-    for (before, after) in state.trees.iter().zip(&loaded.trees) {
+    assert_eq!(loaded.session.edges.len(), state.session.edges.len());
+    for (before, after) in state.session.trees.iter().zip(&loaded.session.trees) {
         assert_eq!(
             (before.label.as_str(), before.node_count()),
             (after.label.as_str(), after.node_count())
         );
     }
-    assert_eq!(state.edges, loaded.edges);
+    assert_eq!(state.session.edges, loaded.session.edges);
 }
 
 /// The rules compiled against a restored interner must agree with the ids in
@@ -137,6 +144,7 @@ fn removed_files_leave_the_graph_and_dependents_are_revisited() {
     assert_eq!(cross_file_edges(&updated), 0, "nothing left to resolve to");
     assert!(
         updated
+            .session
             .edges
             .iter()
             .all(|e| e.from_fi() == 0 && e.to_fi() == 0)
@@ -179,7 +187,7 @@ fn saving_after_a_one_file_edit_rewrites_one_block() {
     assert_eq!(before.difference(&after).count(), 1);
     assert_eq!(after.difference(&before).count(), 1);
     let (_, reloaded) = State::load(&snapshot, SupportLang::Python).unwrap();
-    assert_eq!(reloaded.trees.len(), 300);
+    assert_eq!(reloaded.session.trees.len(), 300);
 }
 
 #[test]
@@ -257,13 +265,14 @@ fn reindex_and_stage(
 
 fn links(engine: &Engine, state: &State) -> HashSet<(String, String)> {
     state
+        .session
         .edges
         .iter()
         .filter(|edge| Some(edge.kind) == engine.lang.edge_kind("links"))
         .map(|edge| {
             (
-                state.trees[edge.from_tree as usize].label.clone(),
-                state.trees[edge.to_tree as usize].label.clone(),
+                state.session.trees[edge.from_tree as usize].label.clone(),
+                state.session.trees[edge.to_tree as usize].label.clone(),
             )
         })
         .collect()
@@ -309,4 +318,54 @@ fn link_targets_removed_or_added_in_another_block_update_the_source_block() {
     let (_, reloaded) = State::load(&snapshot, SupportLang::Markdown).unwrap();
     assert!(links(&engine, &state).contains(&("index.md".to_string(), added.clone())));
     assert_eq!(links(&engine, &reloaded), links(&engine, &state));
+}
+
+#[test]
+fn a_save_after_a_one_file_change_writes_only_that_file_s_block() {
+    let sources: Vec<(String, String)> = (0..300)
+        .map(|i| (format!("m{i}.py"), format!("def f{i}():\n    pass\n")))
+        .collect();
+    let sources: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|(path, content)| (path.as_str(), content.as_str()))
+        .collect();
+    let repo = tempfile::tempdir().unwrap();
+    write(repo.path(), &sources);
+    let engine = Engine::family(SupportLang::Python).build().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let snapshot = dir.path().join("graph.bin");
+    index(&engine, repo.path())
+        .save(&engine, &snapshot)
+        .unwrap();
+    let blocks = || -> HashSet<std::path::PathBuf> {
+        std::fs::read_dir(dir.path().join("graph.blocks"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect()
+    };
+    let before = blocks();
+
+    let (engine, loaded) = State::load(&snapshot, SupportLang::Python).unwrap();
+    let changed = write(repo.path(), &[("m7.py", "def g():\n    pass\n")]);
+    let state = reindex(&engine, loaded, repo.path(), changed, &[]);
+    let touched = state
+        .session
+        .trees
+        .iter()
+        .position(|t| t.label == "m7.py")
+        .map(|ti| ti as u32)
+        .into_iter()
+        .collect();
+    let staged = snapshot.with_extension("staged");
+    state
+        .stage(&engine, &snapshot, &staged, Some(&touched))
+        .unwrap();
+    State::commit_staged(&staged, &snapshot).unwrap();
+
+    let after = blocks();
+    assert!(before.len() >= 4, "{} blocks", before.len());
+    assert_eq!(after.difference(&before).count(), 1);
+    assert_eq!(after.len(), before.len());
+    let (_, reloaded) = State::load(&snapshot, SupportLang::Python).unwrap();
+    assert_eq!(files(&reloaded), files(&state));
 }

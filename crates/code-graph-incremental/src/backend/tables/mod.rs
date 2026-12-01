@@ -503,7 +503,7 @@ pub fn export_directories(
     };
     let tables = |engine: &Engine| Tables::load(engine, ontology, &ExportConfig::default());
     export_unparsed(tables, envelope, &scope, |engine, state| {
-        state.trees = paths
+        state.session.trees = paths
             .iter()
             .map(|path| crate::driver::stub(&engine.lang, path, 0, ""))
             .collect();

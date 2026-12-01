@@ -71,8 +71,8 @@ fn unread_sources_and_manifests_remain_in_the_graph_and_report() {
         state.configs.is_empty(),
         "unread manifests must not become SourceFile inputs"
     );
-    assert_eq!(state.trees.len(), 2);
-    for tree in state.trees {
+    assert_eq!(state.session.trees.len(), 2);
+    for tree in state.session.trees {
         let reason = tree.root().tag(engine.lang.syms.lookup("reason")).unwrap();
         assert_eq!(engine.lang.syms.resolve(reason), "fault_file_read");
     }

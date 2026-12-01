@@ -48,14 +48,15 @@ fn label(engine: &Engine, node: Cursor) -> String {
 
 fn edges(engine: &Engine, state: &State, kind: EdgeKind) -> Vec<(String, String)> {
     let mut found: Vec<_> = state
+        .session
         .edges
         .iter()
         .filter(|e| e.kind == kind)
         .map(|e| {
-            let tree = &state.trees[e.from_fi()];
+            let tree = &state.session.trees[e.from_fi()];
             (
                 label(engine, tree.cursor(e.from_node)),
-                label(engine, state.trees[e.to_fi()].cursor(e.to_node)),
+                label(engine, state.session.trees[e.to_fi()].cursor(e.to_node)),
             )
         })
         .collect();
@@ -75,7 +76,7 @@ fn linking_a_file_yields_its_local_edges() {
 
     let state = link_repo(&engine, repo.path());
 
-    assert!(state.edges.iter().all(|e| e.from_fi() == e.to_fi()));
+    assert!(state.session.edges.iter().all(|e| e.from_fi() == e.to_fi()));
     assert_eq!(
         edges(&engine, &state, engine.lang.edge_kind("defines").unwrap()),
         [pair("Greeter", "greet")]
@@ -109,6 +110,7 @@ fn every_file_gets_a_tree_and_unparsed_ones_carry_their_reason() {
 
     let reason_key = engine.lang.syms.lookup("reason");
     let mut rows: Vec<(String, usize, Option<&str>)> = state
+        .session
         .trees
         .iter()
         .map(|t| {
@@ -138,7 +140,7 @@ fn a_killed_file_keeps_a_row_tagged_with_the_timeout() {
     let state = link_repo(&engine, repo.path());
 
     let reason_key = engine.lang.syms.lookup("reason");
-    let tree = &state.trees[0];
+    let tree = &state.session.trees[0];
     assert_eq!(tree.label, "main.py");
     assert_eq!(tree.root().descendants().count(), 0);
     assert_eq!(
@@ -151,7 +153,7 @@ fn a_killed_file_keeps_a_row_tagged_with_the_timeout() {
             .map(|v| engine.lang.syms.resolve(v)),
         Some("skip_timeout_walk")
     );
-    assert!(state.edges.is_empty());
+    assert!(state.session.edges.is_empty());
 }
 
 fn link_nested(source: String, file_link_ms: u64) -> Result<(), String> {

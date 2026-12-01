@@ -21,6 +21,9 @@ pub struct Engine {
     pub limits: Limits,
     pub pipeline: crate::engine::Pipeline,
     pub(crate) observer: crate::engine::observe::Active,
+    /// A hash of the rule sources, so a snapshot is read only by the
+    /// program that wrote it.
+    pub program_hash: u64,
 }
 
 /// A mounted frontend, the rules the trees it parses run, and whether it
@@ -136,6 +139,7 @@ impl EngineBuilder {
                 reads_files,
             });
         }
+        let program_hash = program_hash(&source, &langs);
         let pipeline = crate::engine::Pipeline::load(
             &lang,
             &crate::engine::read::Sources {
@@ -177,6 +181,7 @@ impl EngineBuilder {
             lang,
             limits: self.limits,
             observer: crate::engine::observe::active(),
+            program_hash,
         })
     }
 }
@@ -252,4 +257,23 @@ fn file_rules(frontends: &[Mounted]) -> Vec<usize> {
     }
     rules.sort_unstable();
     rules
+}
+
+fn program_hash(source: &PipelineSource, langs: &[Option<&str>]) -> u64 {
+    let texts = [source.pipeline]
+        .into_iter()
+        .chain(
+            source
+                .rules
+                .iter()
+                .chain(source.libs)
+                .flat_map(|(n, y)| [*n, *y]),
+        )
+        .chain(langs.iter().map(|y| y.unwrap_or("")));
+    let mut bytes = Vec::new();
+    for text in texts {
+        bytes.extend_from_slice(text.as_bytes());
+        bytes.push(0);
+    }
+    twox_hash::XxHash3_64::oneshot(&bytes)
 }

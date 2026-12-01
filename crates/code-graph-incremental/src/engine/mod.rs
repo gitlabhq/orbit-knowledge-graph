@@ -12,6 +12,7 @@ pub mod profile;
 mod program;
 mod read;
 mod run;
+pub mod session;
 pub mod spec;
 mod syntax;
 #[cfg(feature = "profile")]

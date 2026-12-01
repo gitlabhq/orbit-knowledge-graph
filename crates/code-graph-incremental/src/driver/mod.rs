@@ -118,7 +118,7 @@ fn insert(
         match result {
             Ok((trees, edges, cut)) => {
                 report.limited.extend(cut);
-                state.push(trees, edges);
+                state.session.push(trees, edges);
             }
             Err(killed) => report.skipped.push(killed),
         }
@@ -190,8 +190,9 @@ pub fn finish(
 ) -> Result<(), Error> {
     let (_, rest) = engine.pipeline.split();
     let input = engine.lang.input_set();
-    state.linked_from = state.edges.len();
+    state.session.linked_from = state.session.edges.len();
     let paths: Vec<&str> = state
+        .session
         .trees
         .iter()
         .map(|tree| tree.label.as_str())
@@ -212,17 +213,17 @@ pub fn finish(
         .into_iter()
         .enumerate()
         .map(|(set, tree)| match set == input {
-            true => std::mem::take(&mut state.trees),
+            true => std::mem::take(&mut state.session.trees),
             false => tree.into_iter().collect(),
         })
         .collect();
     let (builds, after) = rest.split_at(frozen(rest));
     let mut walk = |phases: &[Phase], sets: &mut [Vec<Tree>]| -> Result<(), Error> {
         for phase in phases {
-            let ran = engine::run_phase(phase, sets, &state.edges, engine, run)?;
+            let ran = engine::run_phase(phase, sets, &state.session.edges, engine, run)?;
             report.skipped.extend(ran.stopped);
             report.rows.extend(ran.out.rows);
-            state.edges.extend(ran.out.edges);
+            state.session.edges.extend(ran.out.edges);
         }
         Ok(())
     };
@@ -231,7 +232,7 @@ pub fn finish(
         trees.iter_mut().for_each(Tree::compact);
     }
     walk(after, &mut sets)?;
-    state.trees = std::mem::take(&mut sets[input]);
+    state.session.trees = std::mem::take(&mut sets[input]);
     state.sets = sets;
     Ok(())
 }
@@ -296,8 +297,12 @@ fn unparsed(
     state: &mut State,
     report: &Report,
 ) {
-    let parsed: std::collections::HashSet<String> =
-        state.trees.iter().map(|t| t.label.clone()).collect();
+    let parsed: std::collections::HashSet<String> = state
+        .session
+        .trees
+        .iter()
+        .map(|t| t.label.clone())
+        .collect();
     let skipped: HashMap<&str, &str> = report
         .skipped
         .iter()
@@ -318,7 +323,7 @@ fn unparsed(
         };
         let mut tree = crate::driver::stub(&engine.lang, path, file.size, &reason);
         tag_language(&mut tree, &engine.lang);
-        state.trees.push(tree);
+        state.session.trees.push(tree);
     }
 }
 

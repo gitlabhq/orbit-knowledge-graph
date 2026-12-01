@@ -21,7 +21,7 @@ def run():
 fn rewrite_repo(engine: &Engine, root: &Path) -> (Vec<Tree>, Vec<Killed>) {
     let (state, report) =
         driver::index(engine, &common::walk(root), &Sentinel::disabled()).unwrap();
-    (state.trees, report.skipped)
+    (state.session.trees, report.skipped)
 }
 
 fn python_env(limits: Limits) -> Engine {

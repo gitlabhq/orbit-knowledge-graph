@@ -682,6 +682,7 @@ fn exporting_some_trees_matches_the_full_export_of_those_files() {
     let (state, report) =
         driver::index(&engine, &common::walk(repo.path()), &Sentinel::disabled()).unwrap();
     let main = state
+        .session
         .trees
         .iter()
         .position(|tree| tree.label == "main.py")
