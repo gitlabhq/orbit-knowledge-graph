@@ -42,8 +42,15 @@ impl Pipeline {
         for edge in &spec.edges {
             symbols.edges.intern(edge);
         }
-        let _ = symbols.edge_attributes.set(edge_attributes(spec)?);
-        let _ = symbols.tree_sets.set(declared_tree_sets(spec)?);
+        let declared = Error("these symbols already serve another engine".into());
+        symbols
+            .edge_attributes
+            .set(edge_attributes(spec)?)
+            .map_err(|_| declared.clone())?;
+        symbols
+            .tree_sets
+            .set(declared_tree_sets(spec)?)
+            .map_err(|_| declared)?;
         for kind in &spec.kinds {
             symbols.vocabulary.intern(kind);
             symbols.intern_kind(kind);

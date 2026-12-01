@@ -145,11 +145,15 @@ impl Symbols {
     }
 
     pub fn edge_attributes(&self) -> &[crate::edge::EdgeAttribute] {
-        self.edge_attributes.get().map_or(&[], Vec::as_slice)
+        self.edge_attributes
+            .get()
+            .expect("an engine's build declares the edge attributes")
     }
 
     pub fn tree_sets(&self) -> &[TreeSet] {
-        self.tree_sets.get().map_or(&[], Vec::as_slice)
+        self.tree_sets
+            .get()
+            .expect("an engine's build declares the tree sets")
     }
 
     pub fn tree_set(&self, name: &str) -> Option<crate::Id<TreeSet>> {
