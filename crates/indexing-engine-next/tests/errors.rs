@@ -3,21 +3,21 @@ mod support;
 use anyhow::anyhow;
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::Testkit;
-use indexing_engine_next::{EngineConfig, LaneConfig, LaneId};
+use indexing_engine_next::{LaneConfig, LaneId};
 use std::time::Duration;
 
 use support::{
     BIG, ExclusivePlanner, ExclusiveWorker, HOUR, MINUTE, Run, SECOND, TestPlanner, TestWorker,
-    events, nonzero, task_key, tenant, with_big_lanes,
+    big_lane, events, nonzero, task_key, tenant,
 };
 
 fn store_did_not_answer() -> Run {
     Run::Error(anyhow!("the store did not answer").into())
 }
 
-fn test_flow(config: EngineConfig, worker: TestWorker) -> Testkit {
+fn test_flow(worker: TestWorker) -> Testkit {
     Testkit::new()
-        .config(with_big_lanes(config, &["test.worker"]))
+        .lane::<TestWorker>(BIG, big_lane())
         .module(|engine| {
             engine
                 .worker(worker)
@@ -25,14 +25,10 @@ fn test_flow(config: EngineConfig, worker: TestWorker) -> Testkit {
         })
 }
 
-fn with_default_lane(lane: LaneConfig) -> EngineConfig {
-    EngineConfig::default().with_lane(LaneId::new("test.worker", Lane::DEFAULT), lane)
-}
-
 #[tokio::test(start_paused = true)]
 async fn an_error_retries_after_1s_10s_1m_and_5m_then_dead_letters_and_fails_its_job() {
     let worker = TestWorker::default().runs(1, (0..5).map(|_| store_did_not_answer()));
-    let kit = test_flow(EngineConfig::default(), worker);
+    let kit = test_flow(worker);
 
     kit.fire::<TestPlanner>(events([1])).await;
     kit.run_until_idle().await;
@@ -60,7 +56,7 @@ async fn an_error_retries_after_1s_10s_1m_and_5m_then_dead_letters_and_fails_its
 #[tokio::test(start_paused = true)]
 async fn a_retry_that_succeeds_finishes_the_task() {
     let worker = TestWorker::default().runs(1, [store_did_not_answer(), Run::Done]);
-    let kit = test_flow(EngineConfig::default(), worker);
+    let kit = test_flow(worker);
 
     kit.fire::<TestPlanner>(events([1])).await;
     kit.run_until_idle().await;
@@ -81,7 +77,7 @@ async fn a_retry_that_succeeds_finishes_the_task() {
 async fn a_permanent_error_dead_letters_at_once_and_fails_its_job() {
     let corrupt = TaskError::permanent(anyhow!("the input is corrupt"));
     let worker = TestWorker::default().runs(1, [Run::Error(corrupt)]);
-    let kit = test_flow(EngineConfig::default(), worker);
+    let kit = test_flow(worker);
 
     kit.fire::<TestPlanner>(events([1])).await;
     kit.run_until_idle().await;
@@ -102,7 +98,7 @@ async fn a_permanent_error_dead_letters_at_once_and_fails_its_job() {
 async fn a_deferred_task_comes_back_after_its_delay_and_uses_no_attempt() {
     let not_ready = || Run::Error(TaskError::defer(30 * SECOND, "not_ready"));
     let worker = TestWorker::default().runs(1, [not_ready(), not_ready()]);
-    let kit = test_flow(EngineConfig::default(), worker);
+    let kit = test_flow(worker);
 
     kit.fire::<TestPlanner>(events([1])).await;
     kit.run_until_idle().await;
@@ -125,7 +121,7 @@ async fn a_deferred_task_comes_back_after_its_delay_and_uses_no_attempt() {
 async fn a_throttle_pauses_only_its_own_lane_until_the_delay_ends_and_uses_no_attempt() {
     let store_busy = TaskError::throttle(MINUTE, "store_busy");
     let worker = TestWorker::default().runs(1, [Run::Error(store_busy)]);
-    let kit = test_flow(EngineConfig::default(), worker);
+    let kit = test_flow(worker);
 
     kit.fire::<TestPlanner>(events([1, 2, 3])).await;
     kit.run_until_idle().await;
@@ -152,7 +148,7 @@ async fn a_throttle_pauses_only_its_own_lane_until_the_delay_ends_and_uses_no_at
 async fn an_incompatible_task_is_redelivered_and_uses_no_attempt() {
     let new_format = TaskError::incompatible("new_input_format");
     let worker = TestWorker::default().runs(1, [Run::Error(new_format)]);
-    let kit = test_flow(EngineConfig::default(), worker);
+    let kit = test_flow(worker);
 
     kit.fire::<TestPlanner>(events([1])).await;
     kit.run_until_idle().await;
@@ -171,10 +167,9 @@ async fn an_incompatible_task_is_redelivered_and_uses_no_attempt() {
 
 #[tokio::test(start_paused = true)]
 async fn a_timed_out_task_moves_to_its_on_timeout_lane_and_uses_an_attempt() {
-    let lane = LaneConfig::new(nonzero(1), SECOND)
-        .on_timeout(LaneId::new("test.worker", Lane::new("big")));
+    let lane = LaneConfig::new(nonzero(1), SECOND).on_timeout(LaneId::new(TestWorker::NAME, BIG));
     let worker = TestWorker::default().runs(1, [Run::Sleep(5 * SECOND)]);
-    let kit = test_flow(with_default_lane(lane), worker);
+    let kit = test_flow(worker).lane::<TestWorker>(Lane::DEFAULT, lane);
 
     kit.fire::<TestPlanner>(events([1])).await;
     kit.run_until_idle().await;
@@ -193,16 +188,15 @@ async fn a_timed_out_task_moves_to_its_on_timeout_lane_and_uses_an_attempt() {
 
 #[tokio::test(start_paused = true)]
 async fn a_timed_out_exclusive_task_keeps_its_attempts_on_its_on_timeout_lane() {
-    let lane = LaneConfig::new(nonzero(1), SECOND)
-        .on_timeout(LaneId::new("exclusive.worker", Lane::new("big")));
+    let lane =
+        LaneConfig::new(nonzero(1), SECOND).on_timeout(LaneId::new(ExclusiveWorker::NAME, BIG));
     let worker = ExclusiveWorker::default().runs(
         1,
         [Run::Sleep(5 * SECOND), store_did_not_answer(), Run::Done],
     );
-    let config =
-        EngineConfig::default().with_lane(LaneId::new("exclusive.worker", Lane::DEFAULT), lane);
     let kit = Testkit::new()
-        .config(with_big_lanes(config, &["exclusive.worker"]))
+        .lane::<ExclusiveWorker>(Lane::DEFAULT, lane)
+        .lane::<ExclusiveWorker>(BIG, big_lane())
         .module(|engine| {
             engine.worker(worker).planner(ExclusivePlanner::default());
         });
@@ -226,10 +220,10 @@ async fn a_timed_out_exclusive_task_keeps_its_attempts_on_its_on_timeout_lane() 
 
 #[tokio::test(start_paused = true)]
 async fn a_cycle_of_timeout_lanes_ends_in_a_dead_letter() {
-    let lane =
-        LaneConfig::new(nonzero(1), SECOND).on_timeout(LaneId::new("test.worker", Lane::DEFAULT));
+    let lane = LaneConfig::new(nonzero(1), SECOND)
+        .on_timeout(LaneId::new(TestWorker::NAME, Lane::DEFAULT));
     let worker = TestWorker::default().runs(1, (0..5).map(|_| Run::Sleep(5 * SECOND)));
-    let kit = test_flow(with_default_lane(lane), worker);
+    let kit = test_flow(worker).lane::<TestWorker>(Lane::DEFAULT, lane);
 
     kit.fire::<TestPlanner>(events([1])).await;
     kit.run_until_idle().await;
@@ -252,7 +246,7 @@ async fn a_cycle_of_timeout_lanes_ends_in_a_dead_letter() {
 async fn a_task_delivered_too_often_dead_letters_as_poison() {
     let not_ready = || Run::Error(TaskError::defer(Duration::from_millis(1), "not_ready"));
     let worker = TestWorker::default().runs(1, (0..1_001).map(|_| not_ready()));
-    let kit = test_flow(EngineConfig::default(), worker);
+    let kit = test_flow(worker);
 
     kit.fire::<TestPlanner>(events([1])).await;
     kit.run_until_idle().await;
@@ -276,13 +270,10 @@ async fn a_task_delivered_too_often_dead_letters_as_poison() {
 
 #[tokio::test(start_paused = true)]
 async fn an_endless_throttle_pauses_the_lane_for_at_most_its_max_age() {
-    let lane = LaneConfig {
-        max_age: HOUR,
-        ..LaneConfig::new(nonzero(1), MINUTE)
-    };
+    let lane = LaneConfig::new(nonzero(1), MINUTE).max_age(HOUR);
     let gone = TaskError::throttle(Duration::MAX, "store_gone");
     let worker = TestWorker::default().runs(1, [Run::Error(gone), Run::Done]);
-    let kit = test_flow(with_default_lane(lane), worker);
+    let kit = test_flow(worker).lane::<TestWorker>(Lane::DEFAULT, lane);
 
     kit.fire::<TestPlanner>(events([1])).await;
     kit.run_until_idle().await;
@@ -303,7 +294,7 @@ async fn an_endless_throttle_pauses_the_lane_for_at_most_its_max_age() {
 async fn a_shared_run_longer_than_the_ack_wait_runs_once() {
     let lane = LaneConfig::new(nonzero(2), HOUR);
     let worker = TestWorker::default().runs(1, [Run::Sleep(10 * MINUTE)]);
-    let kit = test_flow(with_default_lane(lane), worker);
+    let kit = test_flow(worker).lane::<TestWorker>(Lane::DEFAULT, lane);
 
     kit.fire::<TestPlanner>(events([1])).await;
     kit.run_until_idle().await;
@@ -322,7 +313,7 @@ async fn a_shared_run_longer_than_the_ack_wait_runs_once() {
 async fn a_timed_out_task_with_no_on_timeout_lane_retries_and_uses_an_attempt() {
     let lane = LaneConfig::new(nonzero(1), SECOND);
     let worker = TestWorker::default().runs(1, [Run::Sleep(5 * SECOND)]);
-    let kit = test_flow(with_default_lane(lane), worker);
+    let kit = test_flow(worker).lane::<TestWorker>(Lane::DEFAULT, lane);
 
     kit.fire::<TestPlanner>(events([1])).await;
     kit.run_until_idle().await;
@@ -341,13 +332,10 @@ async fn a_timed_out_task_with_no_on_timeout_lane_retries_and_uses_an_attempt() 
 
 #[tokio::test(start_paused = true)]
 async fn a_task_older_than_its_max_age_dead_letters_as_expired() {
-    let lane = LaneConfig {
-        max_age: HOUR,
-        ..LaneConfig::new(nonzero(1), MINUTE)
-    };
+    let lane = LaneConfig::new(nonzero(1), MINUTE).max_age(HOUR);
     let not_ready = || Run::Error(TaskError::defer(20 * MINUTE, "not_ready"));
     let worker = TestWorker::default().runs(1, (0..4).map(|_| not_ready()));
-    let kit = test_flow(with_default_lane(lane), worker);
+    let kit = test_flow(worker).lane::<TestWorker>(Lane::DEFAULT, lane);
 
     kit.fire::<TestPlanner>(events([1])).await;
     kit.run_until_idle().await;
@@ -370,15 +358,12 @@ async fn a_task_older_than_its_max_age_dead_letters_as_expired() {
 
 #[tokio::test(start_paused = true)]
 async fn the_age_of_a_task_counts_from_its_first_start_not_from_its_submit() {
-    let lane = LaneConfig {
-        max_age: HOUR,
-        ..LaneConfig::new(nonzero(1), 3 * HOUR)
-    };
+    let lane = LaneConfig::new(nonzero(1), 3 * HOUR).max_age(HOUR);
     let not_ready = TaskError::defer(MINUTE, "not_ready");
     let worker = TestWorker::default()
         .runs(1, [Run::Sleep(2 * HOUR)])
         .runs(2, [Run::Error(not_ready)]);
-    let kit = test_flow(with_default_lane(lane), worker);
+    let kit = test_flow(worker).lane::<TestWorker>(Lane::DEFAULT, lane);
 
     kit.fire::<TestPlanner>(events([1, 2])).await;
     kit.run_until_idle().await;

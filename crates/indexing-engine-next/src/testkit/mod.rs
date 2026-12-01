@@ -12,12 +12,13 @@ use async_trait::async_trait;
 use tokio::runtime::{Handle, RuntimeFlavor};
 
 use crate::builder::{Engine, EngineBuilder, ErasedPlanner};
-use crate::config::{EngineConfig, LaneConfig};
-use crate::lane::Lane;
+use crate::config::{EngineConfig, LaneConfig, PoolConfig};
+use crate::lane::{Lane, LaneId};
 use crate::lease::{HolderId, LeaseRules};
 use crate::ledger::JobSummary;
 use crate::payload::{Key, Tenant};
 use crate::planner::{Plan, PlanError, Planner};
+use crate::ports::Ports;
 use crate::reconciler::{ReconcileBackend, ReconcileContext, Reconciler};
 use crate::trigger::{EventBatch, Fired};
 use crate::worker::Worker;
@@ -34,9 +35,13 @@ const RULES: LeaseRules = LeaseRules {
     skew_margin: Duration::from_secs(5),
 };
 
+type WrapPorts = Arc<dyn Fn(Ports) -> Ports + Send + Sync>;
+
 #[derive(Default)]
 pub struct Testkit {
     builder: EngineBuilder,
+    config: EngineConfig,
+    wrap_ports: Option<WrapPorts>,
     pod: OnceLock<Arc<KitPod>>,
 }
 
@@ -46,6 +51,7 @@ pub struct PlannedTasks {
 
 struct KitPod {
     engine: Arc<Engine>,
+    ports: Ports,
     memory: MemoryPorts,
     timeline: Arc<Timeline>,
 }
@@ -55,13 +61,23 @@ impl Testkit {
         Self::default()
     }
 
-    pub fn config(mut self, config: EngineConfig) -> Self {
-        self.builder = self.builder.config(config);
+    pub fn module(mut self, register: impl FnOnce(&mut EngineBuilder)) -> Self {
+        self.builder = self.builder.module(register);
         self
     }
 
-    pub fn module(mut self, register: impl FnOnce(&mut EngineBuilder)) -> Self {
-        self.builder = self.builder.module(register);
+    pub fn lane<W: Worker>(mut self, lane: Lane, config: LaneConfig) -> Self {
+        self.config = self.config.with_lane(LaneId::new(W::NAME, lane), config);
+        self
+    }
+
+    pub fn pool(mut self, name: &str, config: PoolConfig) -> Self {
+        self.config = self.config.with_pool(name, config);
+        self
+    }
+
+    pub fn wrap_ports(mut self, wrap: impl Fn(Ports) -> Ports + Send + Sync + 'static) -> Self {
+        self.wrap_ports = Some(Arc::new(wrap));
         self
     }
 
@@ -74,9 +90,14 @@ impl Testkit {
     }
 
     pub async fn fire<P: Planner>(&self, fired: Fired) {
-        if let Err(error) = self.get_or_start_pod().fire(P::NAME, fired).await {
+        if let Err(error) = self.try_fire::<P>(fired).await {
             panic!("the planner {} failed: {error}", P::NAME);
         }
+    }
+
+    pub async fn try_fire<P: Planner>(&self, fired: Fired) -> Result<(), PlanError> {
+        self.get_or_start_pod().fire(P::NAME, fired).await?;
+        Ok(())
     }
 
     pub async fn campaign<P: Planner>(&self, tag: &str) {
@@ -105,6 +126,14 @@ impl Testkit {
         self.get_or_start_pod().run_until_idle().await;
     }
 
+    pub fn ports(&self) -> Ports {
+        self.get_or_start_pod().ports.clone()
+    }
+
+    pub fn wipe(&self) {
+        self.get_or_start_pod().memory.wipe();
+    }
+
     pub fn timeline(&self) -> Vec<String> {
         self.get_or_start_pod().timeline.list_lines()
     }
@@ -122,9 +151,13 @@ impl Testkit {
         self.pod.get_or_init(|| {
             let timeline = Arc::new(Timeline::default());
             let observer = Arc::clone(&timeline);
-            let builder = self.builder.clone().module(|engine| {
-                engine.observer(observer);
-            });
+            let builder = self
+                .builder
+                .clone()
+                .config(self.config.clone())
+                .module(|engine| {
+                    engine.observer(observer);
+                });
             let unconfigured = LaneConfig::new(NonZeroU32::MIN, UNCONFIGURED_LANE_TIMEOUT);
             let built = builder.fill_worker_lanes(&unconfigured).build();
             let engine = match built {
@@ -133,14 +166,19 @@ impl Testkit {
             };
 
             let memory = MemoryPorts::default();
+            let ports = match &self.wrap_ports {
+                Some(wrap) => wrap(memory.ports()),
+                None => memory.ports(),
+            };
             let serving = Arc::clone(&engine);
-            let ports = memory.ports();
+            let served = ports.clone();
             tokio::spawn(
-                async move { serving.serve(ports, HolderId::new("testkit"), RULES).await },
+                async move { serving.serve(served, HolderId::new("testkit"), RULES).await },
             );
 
             Arc::new(KitPod {
                 engine,
+                ports,
                 memory,
                 timeline,
             })
@@ -158,9 +196,8 @@ impl KitPod {
 
     async fn fire(&self, planner: &str, fired: Fired) -> Result<Option<String>, PlanError> {
         let planner = self.find_planner(planner);
-        let ports = self.memory.ports();
         self.engine
-            .fire_planner(&ports, planner.as_ref(), fired)
+            .fire_planner(&self.ports, planner.as_ref(), fired)
             .await
     }
 
@@ -197,11 +234,12 @@ impl KitPod {
 
     async fn wake_planners_on_done_events(&self) -> bool {
         let events = self.memory.take_done_events();
-        let ports = self.memory.ports();
         for event in &events {
             for planner in self.engine.registry.find_planners_waiting_on(&event.worker) {
                 let fired = Fired::Events(EventBatch::done(event.clone()));
-                let fired = self.engine.fire_planner(&ports, planner.as_ref(), fired);
+                let fired = self
+                    .engine
+                    .fire_planner(&self.ports, planner.as_ref(), fired);
                 if let Err(error) = fired.await {
                     panic!(
                         "a planner failed on a done event of {}: {error}",
