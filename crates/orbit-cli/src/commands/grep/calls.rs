@@ -29,14 +29,19 @@ WHERE e.relationship_kind = 'CALLS' AND e.source_kind = 'Definition'
   AND e.target_kind = 'Definition' AND d.project_id = ?1 AND d.commit_sha = ?2
   AND e.source_id IN (SELECT unnest(string_split(?3, ','))::BIGINT)";
 
-static CALLED_NAME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(r"([A-Za-z_][A-Za-z0-9_]*)\s*(?:::<[^()]*>\s*)?\(")
-        .expect("valid called name regex")
+const MEMBER: &str = r"(?:\.|&\.|::|->)\s*";
+const CALL_ARGUMENTS: &str = r"\s*(?:::<[^()]*>\s*)?\(";
+
+static IDENTIFIER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"[A-Za-z_][A-Za-z0-9_]*\b[?!]?").expect("valid identifier regex")
 });
 
-static QUALIFIED_NAME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*(?:(?:::|\.|#)[A-Za-z_][A-Za-z0-9_]*)+$")
-        .expect("valid qualified name regex")
+static ESCAPE: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"\\(.)").expect("valid escape regex"));
+
+static NAME_CHAIN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"[A-Za-z_][A-Za-z0-9_]*(?:(?:::|\.|#)[A-Za-z_][A-Za-z0-9_]*[?!]?)+")
+        .expect("valid name chain regex")
 });
 
 const SUMMARY_MIN_MATCHES: usize = 10;
@@ -48,29 +53,51 @@ static FQN_SEPARATOR: std::sync::LazyLock<regex::Regex> =
 pub(super) struct Qualified {
     labels: Vec<String>,
     sites: Option<RegexMatcher>,
+    call_shaped: Option<regex::Regex>,
 }
 
 impl Qualified {
     pub(super) fn from_terms(terms: &[Term]) -> Result<Self> {
-        let labels: Vec<String> = terms
-            .iter()
-            .map(|term| term.raw.as_str())
-            .filter(|raw| QUALIFIED_NAME.is_match(raw))
-            .map(short_label)
-            .collect();
+        let mut labels: Vec<String> = Vec::new();
+        for term in terms {
+            let unescaped = ESCAPE.replace_all(&term.raw, |found: &regex::Captures| {
+                match found.get(1).map(|c| c.as_str()) {
+                    Some(c) if "bBsSwWdDAzZ<>".contains(c) => " ".to_string(),
+                    Some(c) => c.to_string(),
+                    None => String::new(),
+                }
+            });
+            for chain in NAME_CHAIN.find_iter(&unescaped) {
+                let parts: Vec<&str> = FQN_SEPARATOR.split(chain.as_str()).collect();
+                let [.., owner, method] = parts[..] else {
+                    continue;
+                };
+                let label = format!("{owner}::{method}");
+                if owner.starts_with(|c: char| c.is_ascii_uppercase()) && !labels.contains(&label) {
+                    labels.push(label);
+                }
+            }
+        }
 
-        let names: BTreeSet<&str> = labels
+        let names: BTreeSet<String> = labels
             .iter()
             .filter_map(|label| label.rsplit("::").next())
+            .map(name_pattern)
             .collect();
-        let sites = match names.is_empty() {
-            true => None,
-            false => Some(RegexMatcher::new_line_matcher(&format!(
-                r"\b(?:{})\s*(?:::<[^()]*>\s*)?\(",
-                names.into_iter().collect::<Vec<_>>().join("|")
-            ))?),
-        };
-        Ok(Self { labels, sites })
+        if names.is_empty() {
+            return Ok(Self {
+                labels,
+                sites: None,
+                call_shaped: None,
+            });
+        }
+
+        let any_name = format!("(?:{})", names.into_iter().collect::<Vec<_>>().join("|"));
+        Ok(Self {
+            labels,
+            sites: Some(RegexMatcher::new_line_matcher(&word_pattern(&any_name))?),
+            call_shaped: Some(regex::Regex::new(&call_pattern(&any_name))?),
+        })
     }
 
     pub(super) fn call_sites(
@@ -114,7 +141,11 @@ impl Qualified {
             let mentions_target = text.is_match(hit.text.as_bytes()).unwrap_or(false);
             let keep = hit.context || names_target || defines_target || mentions_target;
 
-            unresolved += usize::from(!keep && hit.calls.is_empty());
+            let call_shaped = self
+                .call_shaped
+                .as_ref()
+                .is_some_and(|call| call.is_match(&hit.text));
+            unresolved += usize::from(!keep && hit.calls.is_empty() && call_shaped);
             keep
         });
 
@@ -150,7 +181,7 @@ pub(super) fn summary(hits: &[Hit]) -> Option<String> {
         .take(SUMMARY_TYPES)
         .map(|(label, count)| format!("{label} ({count})"))
         .collect();
-    let labeled: usize = ranked.iter().map(|(_, count)| count).sum();
+    let labeled = matched.iter().filter(|hit| !hit.calls.is_empty()).count();
     Some(format!(
         "{labeled} of {} matching lines call a resolved type: {}; grep 'Type::method' lists the calls to one",
         matched.len(),
@@ -191,15 +222,14 @@ pub(super) fn attach_calls(
             })?;
         }
 
-        for called in CALLED_NAME.captures_iter(&hit.text) {
-            let Some(name) = called.get(1) else {
-                continue;
-            };
+        for name in IDENTIFIER.find_iter(&hit.text) {
             let searched = matched
                 .iter()
                 .any(|span| span.start < name.end() && name.start() < span.end);
             let declared = hit.line == def.start && name.as_str() == def.name;
-            if !searched || declared {
+            let constant = name.as_str().starts_with(|c: char| c.is_ascii_uppercase())
+                && !hit.text[name.end()..].trim_start().starts_with('(');
+            if !searched || declared || constant {
                 continue;
             }
 
@@ -265,6 +295,23 @@ fn callees_by_source(
     Ok(by_source)
 }
 
+fn call_pattern(name: &str) -> String {
+    format!(r"{MEMBER}({name})(?:{CALL_ARGUMENTS})?|(?:^|[^A-Za-z0-9_$.:])({name}){CALL_ARGUMENTS}")
+}
+
+fn word_pattern(name: &str) -> String {
+    format!(r"(?:^|[^A-Za-z0-9_$])({name})")
+}
+
+fn name_pattern(name: &str) -> String {
+    let base = name.trim_end_matches(['?', '!']);
+    format!(
+        r"{}\b{}",
+        regex::escape(base),
+        regex::escape(&name[base.len()..])
+    )
+}
+
 fn read_lines(path: &Path) -> Vec<String> {
     std::fs::read_to_string(path)
         .unwrap_or_default()
@@ -274,10 +321,7 @@ fn read_lines(path: &Path) -> Vec<String> {
 }
 
 fn receivers(source: &[String], start: usize, end: usize, name: &str) -> BTreeSet<String> {
-    let Ok(call) = regex::Regex::new(&format!(
-        r"(?:^|[^A-Za-z0-9_$])({})\s*(?:::<[^()]*>\s*)?\(",
-        regex::escape(name)
-    )) else {
+    let Ok(call) = regex::Regex::new(&word_pattern(&name_pattern(name))) else {
         return BTreeSet::new();
     };
 

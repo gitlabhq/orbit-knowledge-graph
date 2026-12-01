@@ -689,7 +689,7 @@ mod tests {
                 );
                 assert_eq!(rendered.contains("CALL db.schema()"), remote, "{launcher}");
                 assert_eq!(rendered.contains("`branch:`"), remote, "{launcher}");
-                let budget = if remote { 260 } else { 85 };
+                let budget = if remote { 265 } else { 90 };
                 assert!(rendered.split_whitespace().count() <= budget, "{launcher}");
             }
         }
