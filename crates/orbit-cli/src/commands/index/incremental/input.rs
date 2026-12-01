@@ -132,9 +132,9 @@ pub(super) fn owned_files<'a>(
     owner: Option<SupportLang>,
     labels: impl Iterator<Item = &'a str>,
 ) -> usize {
-    let owned = |label: &str| {
-        Some(family) == owner
-            || parsed_language(label).is_some_and(|language| language.family() == family.family())
+    let owned = |label: &str| match parsed_language(label) {
+        Some(language) => language.family() == family.family(),
+        None => Some(family) == owner,
     };
     match links_to_any_file(family) {
         true => labels.filter(|label| owned(label)).count(),

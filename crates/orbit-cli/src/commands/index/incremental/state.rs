@@ -109,9 +109,12 @@ impl Project<'_> {
         names.sort_unstable();
         names.dedup();
         self.begin_progress(names.iter().map(|name| {
-            let files = work
-                .get(name)
-                .map(|work| work.paths.len() - work.placeholders.len());
+            let files = work.get(name).map(|work| {
+                work.paths
+                    .iter()
+                    .filter(|path| !work.placeholders.contains(*path))
+                    .count()
+            });
             (*name, files)
         }));
         let refresh = reader.read(work, self.budget_ms, &|| self.cancelled())?;
