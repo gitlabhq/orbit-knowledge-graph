@@ -251,25 +251,18 @@ glab orbit grep read_file
 The output is similar to:
 
 ```plaintext
-grep "read_file" @ 6e979595: 3 lines in 2 files
 Function read_file — src/utils.py:1-2
   1|def read_file(path):
   2|    return open(path).read()
 
-src/utils.py
-1-» Function read_file:1-2
-1:def read_file(path):
-
-src/main.py
-1-» imports read_file (utils) → src/utils.py:1
-1:from utils import read_file
-8-» Method run:8-10
-10:        read_file("x")
+src/utils.py:1:def read_file(path):
+src/main.py:1:from utils import read_file  » → src/utils.py:1
+src/main.py:10:        read_file("x")  » App::run
 ```
 
 - If the term names a definition, its source prints first.
-  Then each file prints its path once, with `line:text` for each match.
-  A `line-» Kind name:start-end` line comes before the matches inside each definition, and import lines show where the name comes from.
+  Each match then prints as `path:line:text`, like `rg`, followed by `»` and the enclosing definition.
+  Import lines show where the name comes from.
 - Plain words ignore case, `_`, and `-`, so `read_file` also matches `ReadFile`. Quote `a|b` to match either word.
   Patterns with regular expression characters are regular expressions. For an exact string, use `-F`.
 - Common `rg` options such as `-A`, `-B`, `-C`, `-w`, `-l`, `-c`, `-g`, and `-t` work.
@@ -279,11 +272,10 @@ src/main.py
   `grep` skips the mark when the enclosing function has more than one called definition of that name in the graph.
   It also skips the mark when calls of that name use different receivers.
   To list the calls to one method, search `Type::method` or `Type.method`.
-  `grep` leaves out calls with no resolved type, and prints how many to `stderr`.
+  In a `Type::method` search, `grep` leaves out calls with no resolved type and prints how many to `stderr`. Search the bare name to see them.
 - When the matches include up to five function or method definitions, `grep` prints the resolved callers of each to `stderr`.
   With more than five, it prints no callers, so narrow the search to one name to see them.
-- `-W` prints the function around each match. For a function longer than 60 lines, it prints 10 lines on each side of the match.
-  `-W` expands the first 10 functions only, and prints a note to `stderr` for the rest.
+- `-W` prints the function around each match. For a long function, it prints only the lines near the match.
 - `grep` and `context` index files that you edited after the last index.
   If indexing an edited file takes longer than two seconds or fails, `grep` marks the file `(edited since index)`
   and does not show its definitions. For more information, see [troubleshooting](troubleshooting.md#files-marked-edited-since-index).
