@@ -12,6 +12,7 @@ use super::{Fired, TimerKey, Trigger};
 pub(crate) struct TimerSource {
     planner_name: &'static str,
     planner: Arc<dyn ErasedPlanner>,
+    timer: &'static str,
     key: TimerKey,
     every: Duration,
 }
@@ -29,6 +30,7 @@ pub(crate) fn list_timer_sources(registry: &Registry, config: &EngineConfig) -> 
             sources.push(TimerSource {
                 planner_name: entry.name,
                 planner: Arc::clone(&entry.planner),
+                timer,
                 key: TimerKey {
                     planner: entry.name.to_owned(),
                     timer: (*timer).to_owned(),
@@ -77,7 +79,7 @@ impl Engine {
 
     async fn fire_timer(&self, ports: &Ports, source: &TimerSource) {
         let fired = self
-            .fire_planner(ports, source.planner.as_ref(), Fired::Timer)
+            .fire_planner(ports, source.planner.as_ref(), Fired::Timer(source.timer))
             .await;
         if let Err(error) = fired {
             let failed = TriggerStep::PlanFailed {

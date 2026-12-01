@@ -35,7 +35,7 @@ impl Planner for RefreshPlanner {
 
     async fn plan(&self, ctx: &mut PlanContext, fired: Fired) -> Result<(), PlanError> {
         match fired {
-            Fired::Timer => {
+            Fired::Timer(_) => {
                 let failed =
                     self.failures_left
                         .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
@@ -47,6 +47,28 @@ impl Planner for RefreshPlanner {
                 let fire = self.fires.fetch_add(1, Ordering::SeqCst) + 1;
                 ctx.submit::<TestWorker>(tenant(), fire as u64);
             }
+            Fired::Events(_) | Fired::Manual { .. } | Fired::Sweep { .. } => {}
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Default)]
+struct TwoTimersPlanner {
+    fired: Arc<parking_lot::Mutex<Vec<&'static str>>>,
+}
+
+#[async_trait]
+impl Planner for TwoTimersPlanner {
+    const NAME: &'static str = "two.timers.planner";
+
+    fn triggers() -> Vec<Trigger> {
+        vec![Trigger::Timer("refresh"), Trigger::Timer("cleanup")]
+    }
+
+    async fn plan(&self, _: &mut PlanContext, fired: Fired) -> Result<(), PlanError> {
+        match fired {
+            Fired::Timer(timer) => self.fired.lock().push(timer),
             Fired::Events(_) | Fired::Manual { .. } | Fired::Sweep { .. } => {}
         }
         Ok(())
@@ -156,6 +178,25 @@ async fn a_timer_keeps_firing_after_its_interval_grows() {
     tokio::time::sleep(HOUR).await;
 
     assert_eq!(fires.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_planner_with_two_timers_knows_which_one_fired() {
+    let planner = TwoTimersPlanner::default();
+    let fired = Arc::clone(&planner.fired);
+    let kit = Testkit::new()
+        .timer("refresh", every_minute())
+        .timer("cleanup", every_secs(2 * 60))
+        .module(|engine| {
+            engine.planner(planner);
+        });
+
+    kit.run_until_idle().await;
+    tokio::time::sleep(2 * MINUTE + SECOND).await;
+
+    let mut fired = fired.lock().clone();
+    fired.sort_unstable();
+    assert_eq!(fired, ["cleanup", "refresh", "refresh"]);
 }
 
 #[test]

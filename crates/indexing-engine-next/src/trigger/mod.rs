@@ -42,7 +42,7 @@ pub enum Fired {
     Events(EventBatch),
     Manual { tenant: Tenant, keys: Vec<Key> },
     Sweep { cursor: Option<String>, tag: String },
-    Timer,
+    Timer(&'static str),
 }
 
 #[derive(Debug)]

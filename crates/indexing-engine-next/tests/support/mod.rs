@@ -238,7 +238,7 @@ impl<W: Worker<Input = u64>> Planner for TaskPlanner<W> {
                 ctx.continue_from(next_page);
                 page
             }
-            Fired::Timer => return Ok(()),
+            Fired::Timer(_) => return Ok(()),
         };
         for task in tasks {
             let submit = ctx.submit::<W>(tenant(), task);
@@ -284,7 +284,7 @@ impl Planner for DownstreamPlanner {
                     }
                 }
             }
-            Fired::Manual { .. } | Fired::Sweep { .. } | Fired::Timer => {}
+            Fired::Manual { .. } | Fired::Sweep { .. } | Fired::Timer(_) => {}
         }
         Ok(())
     }

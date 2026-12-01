@@ -139,7 +139,7 @@ async fn a_key_from_a_field_that_is_not_sent_fails() {
         engine.worker(KeyedByPath).planner(RepositoryPlanner);
     });
 
-    kit.check_conformance::<RepositoryPlanner, KeyedByPath>(Fired::Timer)
+    kit.check_conformance::<RepositoryPlanner, KeyedByPath>(Fired::Timer("sample"))
         .await;
 }
 
@@ -150,7 +150,7 @@ async fn an_input_that_loses_a_field_fails() {
         engine.worker(ForgetsPlannedAt).planner(PlannedAtPlanner);
     });
 
-    kit.check_conformance::<PlannedAtPlanner, ForgetsPlannedAt>(Fired::Timer)
+    kit.check_conformance::<PlannedAtPlanner, ForgetsPlannedAt>(Fired::Timer("sample"))
         .await;
 }
 
@@ -248,6 +248,6 @@ async fn an_input_with_a_map_passes() {
         engine.worker(CountsLabels).planner(LabelsPlanner);
     });
 
-    kit.check_conformance::<LabelsPlanner, CountsLabels>(Fired::Timer)
+    kit.check_conformance::<LabelsPlanner, CountsLabels>(Fired::Timer("sample"))
         .await;
 }

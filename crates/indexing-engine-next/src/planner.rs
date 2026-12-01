@@ -72,7 +72,7 @@ impl PlanContext {
             Fired::Events(batch) => Routing::Live {
                 source_lane: batch.source_lane().cloned().unwrap_or(Lane::DEFAULT),
             },
-            Fired::Manual { .. } | Fired::Timer => Routing::Live {
+            Fired::Manual { .. } | Fired::Timer(_) => Routing::Live {
                 source_lane: Lane::DEFAULT,
             },
         };
