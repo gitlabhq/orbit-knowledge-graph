@@ -406,4 +406,14 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
     ) -> Option<&'t FxHashMap<u32, Vec<Loc>>> {
         Some(self.run.input.indexed?.set_index(set, id))
     }
+
+    /// A declared rule index's keys across a tree set, by their tails after
+    /// a `/`, to the parts before.
+    pub fn tails(
+        &self,
+        set: Id<crate::intern::TreeSet>,
+        id: Id<crate::expr::IndexSpec>,
+    ) -> Option<&'t FxHashMap<u32, Vec<u32>>> {
+        Some(self.run.input.indexed?.tails(set, id))
+    }
 }

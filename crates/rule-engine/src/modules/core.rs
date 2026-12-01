@@ -103,6 +103,7 @@ static FUNCTIONS: &[Function<Core>] = &[
     function!(Inline, "select", [region, pattern, set], |cx, a| select(
         cx, a
     )),
+    function!(Pure, "leads", [region, pattern, set], |cx, a| leads(cx, a)),
     function!(Effect, "edge", [edge, set, set, rest], |cx, a| {
         let kind = edge_kind(&a[0]);
         let attrs: Vec<(usize, u32)> = cx
@@ -225,6 +226,23 @@ fn selected(
     let vals = out.into_vals();
     cx.observe_select(index, scanned as u32, vals.len() as u32);
     vals
+}
+
+/// For each key `t`, the `p` of every set index key `p/t`.
+fn leads(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
+    let (region, id) = (number(&a[1]), Id::new(number(&a[2])));
+    let mut out = Distinct::default();
+    let Some(set) = region.checked_sub(SETS) else {
+        return out.into_vals();
+    };
+    for &k in cx.each(&a[3]) {
+        let Some(tail) = cx.text(k) else { continue };
+        let found = cx.tails(Id::new(set), id).and_then(|t| t.get(&tail));
+        for &lead in found.into_iter().flatten() {
+            out.push(Val::Sym(lead));
+        }
+    }
+    out.into_vals()
 }
 
 const UNDER: u32 = 1;

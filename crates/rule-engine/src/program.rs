@@ -164,6 +164,7 @@ pub struct Def {
     pub(super) name: Box<str>,
     pub(super) cases: Cases,
     pub(super) slots: usize,
+    pub(super) cache: super::spec::Cache,
 }
 
 impl Def {

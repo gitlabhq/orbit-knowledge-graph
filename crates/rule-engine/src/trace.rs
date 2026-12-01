@@ -232,6 +232,7 @@ fn record(r: &mut Recording, e: Event<'_>) {
                     deps,
                     stamp,
                     within,
+                    ..
                 },
         } => {
             let within = match within {

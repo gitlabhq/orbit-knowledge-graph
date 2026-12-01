@@ -46,14 +46,18 @@ define:
   override single_role(ROOT):
     '(__def (__property))': '$ROOT'
   written(ROOT):
-    '(__name "default" #cjs_require)': '"%require"'
-    '_': 'super(ROOT)'
+    cache: off
+    body:
+      '(__name "default" #cjs_require)': '"%require"'
+      '_': 'super(ROOT)'
 
   exported(module, name):
-    '_ when in(name, "%require")': >-
-      select(owned(module), '(__def $N:__default_export)', "default")
-      or select(owned(module), '(__module_export (__default_export))' by $ROOT | child("__default_export"), "default") | target_of
-    '_': 'super(module, name)'
+    cache: lru(16384)
+    body:
+      '_ when in(name, "%require")': >-
+        select(owned(module), '(__def $N:__default_export)', "default")
+        or select(owned(module), '(__module_export (__default_export))' by $ROOT | child("__default_export"), "default") | target_of
+      '_': 'super(module, name)'
 
   namespace_miss(ROOT, M):
     '_ when absent_from($ROOT | read | is_file, M)': none
@@ -63,9 +67,11 @@ define:
     '_ when select(under($ROOT), ''(__module_export (__import (__name "*")))'' by "x", "x")': none
     '_ when select(under($ROOT), ''(__module_export)'' by "x", "x") or select(under($ROOT), ''(__def #esm)'' by "x", "x")': '$ROOT'
 
-  override declared_in(name, at): >-
-    first(enclose(at), s => select(owned(s), '(__def $N:__defname)', name)
-      or select(owned(s), '(__binding (__declaration))' by $ROOT, name))
+  override declared_in(name, at):
+    cache: off
+    body: >-
+      first(enclose(at), s => select(owned(s), '(__def $N:__defname)', name)
+        or select(owned(s), '(__binding (__declaration))' by $ROOT, name))
 
   object_field(ROOT, M):
     '(__def (__variable) $B:__binding)': >-

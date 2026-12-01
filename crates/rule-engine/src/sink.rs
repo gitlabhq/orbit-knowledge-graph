@@ -29,7 +29,7 @@ const STREAMS: [(&str, &str); 8] = [
     ),
     (
         "counters",
-        "tree\tphase\tdefinition\tcalls\thits\tmisses\tcycles\tstored\tnever_reused\tbytes\tself_ms",
+        "tree\tphase\tdefinition\tcalls\thits\tmisses\tcycles\tstored\tnever_reused\tbytes\tself_ms\tdist_64\tdist_1k\tdist_16k\tdist_more",
     ),
     (
         "calls",

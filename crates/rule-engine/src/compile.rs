@@ -610,6 +610,7 @@ impl<'a> Compiler<'a> {
                 name: name.as_str().into(),
                 cases: Cases::new(Vec::new(), Vec::new()),
                 slots: (*arity).max(1),
+                cache: super::spec::Cache::Off,
             });
             latest.insert(name, ((defs.len() - 1) as u16, *arity));
         }
@@ -701,6 +702,7 @@ impl<'a> Compiler<'a> {
             name,
             cases: Cases::new(compiled, stops),
             slots,
+            cache: d.cache,
         })
     }
 

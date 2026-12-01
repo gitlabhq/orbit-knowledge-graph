@@ -1,6 +1,6 @@
 //! One phase run over one tree: navigation, the budget, edges written, module state, and the memo.
 
-use std::any::Any;
+use std::{any::Any, cell::Cell, collections::VecDeque};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -26,6 +26,9 @@ pub struct Indexed<'t> {
     pub(super) engine: &'t Engine,
     pub(super) budget: &'t Sentinel,
     pub(super) set_index: Box<[std::sync::OnceLock<FxHashMap<u32, Vec<Loc>>>]>,
+    /// Per set index, each key's tails after a `/`, to the leading parts
+    /// before it.
+    tails: Box<[std::sync::OnceLock<FxHashMap<u32, Vec<u32>>>]>,
 }
 
 impl<'t> Indexed<'t> {
@@ -42,6 +45,9 @@ impl<'t> Indexed<'t> {
             engine,
             budget,
             set_index: (0..phase.index_count * engine.symbols.tree_sets().len())
+                .map(|_| std::sync::OnceLock::new())
+                .collect(),
+            tails: (0..phase.index_count * engine.symbols.tree_sets().len())
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
         }
@@ -105,6 +111,31 @@ impl<'t> Indexed<'t> {
             map
         })
     }
+
+    /// The set index's keys by tail: for a key `a/b/c`, `b/c` to `a` and
+    /// `c` to `a/b`, leading parts in key order.
+    pub(super) fn tails(
+        &self,
+        set: Id<crate::intern::TreeSet>,
+        id: crate::Id<crate::expr::IndexSpec>,
+    ) -> &FxHashMap<u32, Vec<u32>> {
+        self.tails[set.index() * self.phase.index_count + id.index()].get_or_init(|| {
+            let syms = &self.engine.symbols.syms;
+            let mut keys: Vec<u32> = self.set_index(set, id).keys().copied().collect();
+            keys.sort_unstable();
+            let mut map: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+            for key in keys {
+                let text = syms.resolve(key).to_string();
+                for (at, _) in text.match_indices('/') {
+                    let lead = syms.intern(&text[..at]);
+                    map.entry(syms.intern(&text[at + 1..]))
+                        .or_default()
+                        .push(lead);
+                }
+            }
+            map
+        })
+    }
 }
 
 /// Module state slots; a dependency set is a `u64` mask over them.
@@ -117,7 +148,6 @@ pub(crate) type Key = (Id<Entry>, SmallVec<[Val; 4]>);
 pub(super) const MAX_FIXPOINT_ROUNDS: u32 = 64;
 
 pub(crate) enum Memo {
-    Busy(Vals),
     /// A result; `within` holds, for a result that read unfinished calls, the
     /// fixpoint round it belongs to and those calls.
     Done {
@@ -125,6 +155,7 @@ pub(crate) enum Memo {
         deps: u64,
         stamp: u64,
         within: Option<(u64, Vec<Key>)>,
+        hit: Cell<bool>,
     },
 }
 
@@ -133,7 +164,6 @@ impl Memo {
     /// read was written since, and a provisional result is of the current round.
     pub(super) fn fresh(&self, epochs: &[u64], round: u64) -> bool {
         match self {
-            Memo::Busy(_) => true,
             Memo::Done {
                 deps,
                 stamp: at,
@@ -144,18 +174,46 @@ impl Memo {
     }
 }
 
-/// Results by call. An entry that read state stays until a sweep finds that
+/// Results by call, kept as each definition's `cache:` says, and the calls
+/// in progress with their partial results, which guard cycles whether or not
+/// the callee caches. An entry that read state stays until a sweep finds that
 /// state written; sweeps run when the table doubles, so stale entries cost
 /// amortized constant time.
 #[derive(Default)]
 pub(crate) struct Table {
     pub(super) entries: FxHashMap<Key, Memo>,
+    pub(super) open: FxHashMap<Key, Vals>,
     pub(super) swept: usize,
+    /// Per bounded callee, its stored keys in CLOCK order.
+    clocks: FxHashMap<Id<Entry>, VecDeque<Key>>,
 }
 
 impl Table {
     pub(super) fn remove(&mut self, key: &Key) {
         self.entries.remove(key);
+        self.swept = self.swept.min(self.entries.len());
+    }
+
+    /// Queues a settled result of a callee bounded to `bound` results and
+    /// evicts past the bound, CLOCK order: a result hit since its last pass
+    /// gets another. Provisional results of an unfinished cycle never queue;
+    /// they hold for their round only.
+    pub(super) fn bound(&mut self, key: Key, bound: u32) {
+        let clock = self.clocks.entry(key.0).or_default();
+        clock.push_back(key);
+        while clock.len() > bound as usize {
+            let Some(key) = clock.pop_front() else { break };
+            match self.entries.get(&key) {
+                Some(Memo::Done { hit, .. }) if hit.get() => {
+                    hit.set(false);
+                    clock.push_back(key);
+                }
+                Some(_) => {
+                    self.entries.remove(&key);
+                }
+                None => {}
+            }
+        }
         self.swept = self.swept.min(self.entries.len());
     }
 }

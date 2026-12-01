@@ -3,11 +3,14 @@
 //! it runs low, and a cycle through it reruns its body until its value stops
 //! growing.
 
+use std::cell::Cell;
+
 use smallvec::SmallVec;
 
 use super::expr::Expr;
 use super::observe::Event;
 use super::program::{Cases, Scratch};
+use super::spec::Cache;
 use super::{Arg, Distinct, Entry, Id, Kind, Loc, MAX_FIXPOINT_ROUNDS, Memo, Run, Val, Vals};
 
 type Args = SmallVec<[Vals; 3]>;
@@ -177,32 +180,33 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
             run.key(callee, f, &args)
         }
     };
-    let busy = matches!(run.memo.entries.get(&key), Some(Memo::Busy(_)));
-    if busy && run.registry().def_of(callee).is_none() && run.reinvoking.insert(key.clone()) {
-        let found = invoke(run, callee, &args);
-        run.reinvoking.remove(&key);
-        return found;
+    if let Some(partial) = run.memo.open.get(&key) {
+        if run.registry().def_of(callee).is_none() && run.reinvoking.insert(key.clone()) {
+            let found = invoke(run, callee, &args);
+            run.reinvoking.remove(&key);
+            return found;
+        }
+        let partial = partial.clone();
+        run.on(Event::Busy {
+            site: run.site(),
+            key: &key,
+            partial: &partial,
+        });
+        run.cycle_reads.insert(key);
+        run.used |= deps;
+        return partial;
     }
     match run.memo.entries.get(&key) {
-        Some(Memo::Busy(partial)) => {
-            let partial = partial.clone();
-            run.on(Event::Busy {
-                site: run.site(),
-                key: &key,
-                partial: &partial,
-            });
-            run.cycle_reads.insert(key);
-            run.used |= deps;
-            return partial;
-        }
         Some(
             memo @ Memo::Done {
                 vals,
                 deps,
                 stamp,
                 within,
+                hit,
             },
         ) if memo.fresh(&run.epochs, run.round) => {
+            hit.set(true);
             let vals = vals.clone();
             run.on(Event::Hit {
                 site: run.site(),
@@ -218,7 +222,7 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
             }
             return vals;
         }
-        Some(Memo::Done { .. }) | None => {}
+        Some(_) | None => {}
     }
     run.sweep();
     run.on(Event::Miss {
@@ -226,9 +230,7 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
         key: &key,
     });
     run.on(Event::Open(key.0));
-    run.memo
-        .entries
-        .insert(key.clone(), Memo::Busy(Vals::new()));
+    run.memo.open.insert(key.clone(), Vals::new());
     let written = run.written;
     let outer = std::mem::take(&mut run.cycle_reads);
     let used = std::mem::take(&mut run.used);
@@ -236,13 +238,14 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
     let found = loop {
         let found = stacker::maybe_grow(128 * 1024, 4 * 1024 * 1024, || body(run, callee, &args));
         if run.killed() {
+            run.memo.open.remove(&key);
             return Vals::new();
         }
         let heads = run.cycle_reads.remove(&key);
         if heads
             && run.cycle_reads.is_empty()
             && rounds < MAX_FIXPOINT_ROUNDS
-            && let Some(Memo::Busy(partial)) = run.memo.entries.get(&key)
+            && let Some(partial) = run.memo.open.get(&key)
             && !(found.len() == partial.len() && found.iter().all(|v| partial.contains(v)))
         {
             run.on(Event::Rerun {
@@ -250,16 +253,21 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
                 key: &key,
                 found: &found,
             });
-            run.memo.entries.insert(key.clone(), Memo::Busy(found));
+            run.memo.open.insert(key.clone(), found);
             run.round += 1;
             rounds += 1;
             continue;
         }
         break found;
     };
+    run.memo.open.remove(&key);
     run.on(Event::Close(key.0));
     let read: Vec<_> = run.cycle_reads.iter().cloned().collect();
     run.cycle_reads.extend(outer);
+    let cache = match run.registry().def_of(callee) {
+        Some(def) => run.phase.defs[def].cache,
+        None => Cache::On,
+    };
     if written != run.written {
         run.on(Event::Discarded {
             site: run.site(),
@@ -267,21 +275,30 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
             found: &found,
         });
         run.memo.remove(&key);
+    } else if cache == Cache::Off {
+        run.memo.remove(&key);
     } else {
         let stamp = run.stamp(run.used);
-        let within = (!read.is_empty()).then_some((run.round, read));
+        let provisional = !read.is_empty();
+        let within = provisional.then_some((run.round, read));
         let memo = Memo::Done {
             vals: found.clone(),
             deps: run.used,
             stamp,
             within,
+            hit: Cell::new(false),
         };
         run.on(Event::Stored {
             site: run.site(),
             key: &key,
             memo: &memo,
         });
-        run.memo.entries.insert(key, memo);
+        run.memo.entries.insert(key.clone(), memo);
+        if let Cache::Lru(bound) = cache
+            && !provisional
+        {
+            run.memo.bound(key, bound);
+        }
     }
     run.used |= used;
     found
