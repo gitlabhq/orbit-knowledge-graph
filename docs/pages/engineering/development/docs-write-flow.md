@@ -11,7 +11,7 @@ docs-write marks the docs MR ready, assigns the feature MR author, and requests 
 them and the docs reviewers. It never merges or approves anything. During rollout its only trigger is
 **Mention**. Triggers for created, ready, and drifted feature MRs come later.
 
-Status: design v2, live in this project with the **Mention** trigger only. The first live run
+Status: design v2, live in this project. docs-write runs on **Mention** only, and docs-review on **Mention** and **Assign reviewer**. The first live run
 was on December 1, 2026 ([results](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/work_items/1494#note_4366973883)).
 Open bugs and untested changes are in [Known limits](#known-limits). Plan, decisions, and every result are in
 [#1494](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/work_items/1494).
@@ -175,7 +175,7 @@ A mention on a feature MR that changed `grep` output opened docs MR
 | Review chain | Each docs-review summary started the next docs-write run with no person. docs-review started only when a person requested it, because GitLab dropped docs-write's review request. docs-write now mentions docs-review instead. |
 | Threads | Three fix cycles fixed 5 threads from a person, Duo Code Review, and the feature author. A decision thread stayed open. |
 | Merge order | `docs-write-merge-order-check` failed until the feature MR merged, then passed. |
-| Handoff | The MR was marked ready and handed to the feature author. The docs reviewers were not added (see [Known limits](#known-limits)). |
+| Handoff | The MR was marked ready, with review requested from the feature author. A person assigned the author and added the docs reviewers (see [Known limits](#known-limits)). |
 | A person's docs MR | docs-review posted one summary and no threads, and pushed nothing. |
 
 Quality: on the first head, docs-review posted nothing, while Duo Code Review found an accuracy
@@ -223,8 +223,9 @@ the human docs for two features. They did not know which was which.
 
 ## Known limits
 
-- Inside a run, the flow's role lookup returns no role for anyone. Threads from Developer+
-  members reach a fixer only when the person is a docs MR reviewer. The handoff does not add
+- Inside a run, the flow's role lookup returns no role for anyone. So a Developer+ member's
+  thread reaches a fixer only when that person is trusted another way. Docs MR reviewers and
+  feature MR authors and reviewers are trusted by ID. The handoff does not add
   the docs reviewers either: add them by hand until the fix lands.
 - Not verified live yet: docs-write's mention of docs-review, the `docs-factory` label, the
   feature author assignment at handoff, and the skip of a person's docs-review mention.
