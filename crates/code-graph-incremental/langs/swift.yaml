@@ -88,7 +88,7 @@ stages:
       before: language
       rewrite:
         - '$M:__source_file': '#entity=File #file_path=@$M'
-        - use: def_fqn_dotted_except_impl
+        - use: def_fqn_except_impl
     - use: def_types
     - stage: def_type_names
       rewrite:

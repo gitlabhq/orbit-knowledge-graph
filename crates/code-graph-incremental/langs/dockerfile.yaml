@@ -76,7 +76,7 @@ stages:
       before: language
       rewrite:
         - '$M:__source_file': '#entity=File #fqn=@$M | stem | split_last("/") #file_path=@$M #language=@$M | split_last("/") | regex_replace("(?i)^(.*)\.(tt|erb|template|tmpl|tpl|j2|jinja|jinja2|in|diff|patch|md|txt|bak|orig|dockerignore|yml|yaml|json|toml|lock)$", "_.${2}") | regex_replace("(?i)^((docker|container)file(\..*)?|.*\.(docker|container)file)$", "dockerfile.dockerfile") | split_last(".")'
-        - use: def_fqn_dotted_except_impl
+        - use: def_fqn_except_impl
     - use: def_types
     - stage: imports
       rewrite:

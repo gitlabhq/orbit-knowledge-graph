@@ -3,6 +3,11 @@ module:
   layer: shared
 
 fragments:
+  def_fqn:
+    - '(__def)': '#entity=Definition #fqn=$ROOT | tag_up("fqn") | concat(%fqn_separator, $ROOT | child("__defname")) | keep_last(%fqn_separator, 64, 4096) #file_path=$ROOT | tag_up("file_path")'
+  def_fqn_except_impl:
+    - '(__def !(__impl))': '#entity=Definition #fqn=$ROOT | tag_up("fqn") | concat(%fqn_separator, $ROOT | child("__defname")) | keep_last(%fqn_separator, 64, 4096) #file_path=$ROOT | tag_up("file_path")'
+    - '(__def (__impl))': '#entity=Definition #file_path=$ROOT | tag_up("file_path")'
   def_types:
     - stage: def_type
       rewrite:
@@ -19,9 +24,6 @@ fragments:
     - stage: imports
       rewrite:
         - use: import_entity
-  def_fqn_dotted_except_impl:
-    - '(__def !(__impl))': '#entity=Definition #fqn=$ROOT | tag_up("fqn") | concat(".", $ROOT | child("__defname")) | keep_last(".", 64, 4096) #file_path=$ROOT | tag_up("file_path")'
-    - '(__def (__impl))': '#entity=Definition #file_path=$ROOT | tag_up("file_path")'
   type_def_types:
     - '(__def (__class))': '#def_type=Class'
     - '(__def (__struct))': '#def_type=Struct'
@@ -40,13 +42,6 @@ fragments:
     - '(__import)': '#entity=ImportedSymbol #file_path=$ROOT | tag_up("file_path") #source_path=$ROOT | child("__source")'
   aliased_import_type:
     - '(__name (__alias))': '#import_type=AliasedImport'
-  def_fqn_colons_except_impl:
-    - '(__def !(__impl))': '#entity=Definition #fqn=$ROOT | tag_up("fqn") | concat("::", $ROOT | child("__defname")) | keep_last("::", 64, 4096) #file_path=$ROOT | tag_up("file_path")'
-    - '(__def (__impl))': '#entity=Definition #file_path=$ROOT | tag_up("file_path")'
-  def_fqn_dotted:
-    - '(__def)': '#entity=Definition #fqn=$ROOT | tag_up("fqn") | concat(".", $ROOT | child("__defname")) | keep_last(".", 64, 4096) #file_path=$ROOT | tag_up("file_path")'
-  def_fqn_colons:
-    - '(__def)': '#entity=Definition #fqn=$ROOT | tag_up("fqn") | concat("::", $ROOT | child("__defname")) | keep_last("::", 64, 4096) #file_path=$ROOT | tag_up("file_path")'
   value_def_types:
     - '(__def (__variable))': '#def_type=Variable'
     - '(__def (__constant))': '#def_type=Constant'

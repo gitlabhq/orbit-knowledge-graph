@@ -6,6 +6,7 @@ module:
   files: { extensions: [rb] }
 
 data:
+  fqn_separator: '::'
   source_roots: [models, concerns, services, controllers, workers, helpers, policies, finders, jobs, mailers, lib, app]
   callable_kinds: [__function, __method, __class, __lambda, __enum_variant, __property]
   builtins: [abort, at_exit, autoload, binding, 'block_given?', caller, caller_locations, catch, chomp,
@@ -190,7 +191,7 @@ stages:
       before: language
       rewrite:
         - '$M:__source_file': '#entity=File #file_path=@$M'
-        - use: def_fqn_colons
+        - use: def_fqn
     - use: def_types
     - stage: def_type_names
       rewrite:

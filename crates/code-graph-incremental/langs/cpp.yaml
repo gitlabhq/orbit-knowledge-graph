@@ -178,8 +178,8 @@ stages:
       before: language
       rewrite:
         - '$M:__source_file': '#entity=File #fqn=@$M | stem | split_last("/") #file_path=@$M'
-        - '(__def (__impl))': '#fqn=$ROOT | tag_up("fqn") | concat("::", $ROOT | child("__defname")) | keep_last("::", 64, 4096)'
-        - use: def_fqn_colons_except_impl
+        - '(__def (__impl))': '#fqn=$ROOT | tag_up("fqn") | concat(%fqn_separator, $ROOT | child("__defname")) | keep_last(%fqn_separator, 64, 4096)'
+        - use: def_fqn_except_impl
     - use: def_types
     - stage: def_type_names
       rewrite:

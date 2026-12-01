@@ -3,6 +3,9 @@ module:
   layer: shared
   imports: [shapes]
 
+data:
+  fqn_separator: '::'
+
 fragments:
   c_statements:
     - '(declaration declarator: (init_declarator declarator: $N:identifier value: $V:__call))': '(__binding @$N (__declaration) (__rhs $V))'

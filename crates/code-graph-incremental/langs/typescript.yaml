@@ -6,6 +6,7 @@ module:
   files: { extensions: [ts, mts, cts], aliases: [ts, typescript] }
 
 data:
+  fqn_separator: '::'
   util_symbols: [callbackify, debuglog, deprecate, format, formatWithOptions, inspect, isDeepStrictEqual,
     parseArgs, promisify, stripVTControlCharacters, styleText]
   fs_symbols: [access, appendFile, chmod, chown, close, copyFile, cp, existsSync, fstat, link, lstat,
@@ -281,8 +282,8 @@ stages:
       before: language
       rewrite:
         - '$M:__source_file': '#entity=File #file_path=@$M'
-        - use: def_fqn_colons
-        - '(__def #fqn_scope)': '#fqn=$ROOT | tag("fqn_scope") | concat("::", $ROOT | child("__defname"))'
+        - use: def_fqn
+        - '(__def #fqn_scope)': '#fqn=$ROOT | tag("fqn_scope") | concat(%fqn_separator, $ROOT | child("__defname"))'
     - stage: def_type
       rewrite:
         - '(__def)': '#definition_span=true'
