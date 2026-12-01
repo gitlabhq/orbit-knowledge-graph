@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context as _, Result};
 use arrow::record_batch::RecordBatch;
 use code_graph_incremental::State;
-use code_graph_incremental::driver::Staged;
 use code_graph_incremental::driver::{self, Report};
 use code_graph_incremental::language::SupportLang;
+use rule_engine::dir::Staged;
 use rule_engine::{Engine, sentinel::Budget, sentinel::Sentinel};
 use rustc_hash::FxHashSet;
 

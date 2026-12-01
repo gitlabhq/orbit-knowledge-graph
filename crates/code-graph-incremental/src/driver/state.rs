@@ -3,13 +3,14 @@
 //! carried as the client's bytes of its index.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rustc_hash::FxHashSet;
 
 use crate::language::SupportLang;
 use rule_engine::Engine;
-use rule_engine::session::{BLOCK, Opened, Session, Store};
+use rule_engine::dir::{DirStore, Staged};
+use rule_engine::session::{Opened, Session};
 use rule_engine::tree::{Part, Tree};
 
 pub use rule_engine::session::SNAPSHOT_VERSION;
@@ -57,16 +58,11 @@ impl State {
     /// Saves the graph as the index file at `path` plus its blocks in a
     /// directory beside it, and removes the blocks nothing refers to.
     pub fn save(&self, engine: &Engine, path: &Path) -> io::Result<()> {
-        let (store, name) = Dir::at(path);
-        self.write(engine, &store, &name, &name, None)?;
-        Session::sweep(&store, &[&name])
+        self.session.save(engine, path, &self.client()?)
     }
 
-    /// Writes the blocks beside the snapshot at `path` and the index to
-    /// `staged`; the snapshot at `path` stays as it was until
-    /// [`Staged::commit`] puts the staged one in its place. With `touched`,
-    /// the files that changed since the graph was loaded from `path`, a
-    /// block with none of them keeps its stored bytes.
+    /// Stages the graph beside the snapshot at `path`, as
+    /// [`Session::stage`] does.
     pub fn stage(
         &self,
         engine: &Engine,
@@ -74,43 +70,29 @@ impl State {
         staged: &Path,
         touched: Option<&FxHashSet<rule_engine::Id<rule_engine::tree::Tree>>>,
     ) -> io::Result<Staged> {
-        let staged = Staged {
-            index: staged.to_path_buf(),
-            live: path.to_path_buf(),
-        };
-        let (store, name) = Dir::at(path);
-        self.write(engine, &store, &file_name(&staged.index), &name, touched)?;
-        Ok(staged)
+        self.session
+            .stage(engine, path, staged, touched, &self.client()?)
     }
 
-    fn write(
-        &self,
-        engine: &Engine,
-        store: &Dir,
-        name: &str,
-        since: &str,
-        touched: Option<&FxHashSet<rule_engine::Id<rule_engine::tree::Tree>>>,
-    ) -> io::Result<()> {
+    /// The manifests, as the client's bytes of the index.
+    fn client(&self) -> io::Result<rkyv::util::AlignedVec> {
         let configs: Vec<(String, String)> = self
             .configs
             .iter()
             .map(|c| (c.path.clone(), c.content.clone()))
             .collect();
-        let client =
-            rkyv::to_bytes::<rkyv::rancor::BoxedError>(&configs).map_err(io::Error::other)?;
-        self.session
-            .write(engine, store, name, since, touched, &client)
+        rkyv::to_bytes::<rkyv::rancor::BoxedError>(&configs).map_err(io::Error::other)
     }
 
     /// The labels of the snapshot at `path`, in tree order, without reading
     /// its blocks.
     pub fn labels(path: &Path) -> io::Result<Vec<String>> {
-        let (store, name) = Dir::at(path);
+        let (store, name) = DirStore::at(path);
         Session::labels(&store, &name)
     }
 
     pub fn load(path: &Path, lang_id: SupportLang) -> io::Result<(Engine, Self)> {
-        let (store, name) = Dir::at(path);
+        let (store, name) = DirStore::at(path);
         let mut opened = Opened::open(&store, &name)?;
         let configs: Vec<(String, String)> =
             rkyv::from_bytes::<_, rkyv::rancor::BoxedError>(&aligned(&opened.client))
@@ -128,120 +110,8 @@ impl State {
     }
 }
 
-/// A snapshot written beside the live one. [`Staged::commit`] puts it in
-/// place; dropping it removes the staged index and the blocks only it
-/// refers to.
-#[must_use]
-pub struct Staged {
-    index: PathBuf,
-    live: PathBuf,
-}
-
-impl Staged {
-    /// The staged index file.
-    pub fn path(&self) -> &Path {
-        &self.index
-    }
-
-    /// Puts the staged index in place and removes the blocks the old one
-    /// alone referred to.
-    pub fn commit(mut self) -> io::Result<()> {
-        let (store, name) = Dir::at(&self.live);
-        store.rename(&file_name(&self.index), &name)?;
-        self.index = PathBuf::new();
-        Session::sweep(&store, &[&name])
-    }
-}
-
-impl Drop for Staged {
-    fn drop(&mut self) {
-        if self.index.as_os_str().is_empty() {
-            return;
-        }
-        let (store, name) = Dir::at(&self.live);
-        let _ = std::fs::remove_file(&self.index);
-        let _ = match store.has(&name) {
-            true => Session::sweep(&store, &[&name]),
-            false => std::fs::remove_dir_all(&store.blocks),
-        };
-    }
-}
-
 fn aligned(bytes: &[u8]) -> rkyv::util::AlignedVec {
     let mut out = rkyv::util::AlignedVec::new();
     out.extend_from_slice(bytes);
     out
-}
-
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
-/// A snapshot's directory: indexes as files in it, blocks in a directory
-/// named after the live index.
-struct Dir {
-    dir: PathBuf,
-    blocks: PathBuf,
-}
-
-impl Dir {
-    fn at(path: &Path) -> (Self, String) {
-        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let store = Self {
-            dir,
-            blocks: path.with_extension("blocks"),
-        };
-        (store, file_name(path))
-    }
-
-    fn path(&self, name: &str) -> PathBuf {
-        match name.strip_prefix(BLOCK) {
-            Some(block) => self.blocks.join(format!("{block}.bin")),
-            None => self.dir.join(name),
-        }
-    }
-}
-
-impl Store for Dir {
-    fn get(&self, name: &str) -> io::Result<Vec<u8>> {
-        std::fs::read(self.path(name))
-    }
-
-    fn put(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
-        let path = self.path(name);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let temporary = path.with_extension("tmp");
-        std::fs::write(&temporary, bytes)?;
-        std::fs::rename(&temporary, path)
-    }
-
-    fn has(&self, name: &str) -> bool {
-        self.path(name).exists()
-    }
-
-    fn remove(&self, name: &str) -> io::Result<()> {
-        std::fs::remove_file(self.path(name))
-    }
-
-    fn rename(&self, from: &str, to: &str) -> io::Result<()> {
-        std::fs::rename(self.path(from), self.path(to))
-    }
-
-    fn blocks(&self) -> io::Result<Vec<String>> {
-        let Ok(entries) = std::fs::read_dir(&self.blocks) else {
-            return Ok(Vec::new());
-        };
-        let mut names = Vec::new();
-        for entry in entries {
-            let name = entry?.file_name().to_string_lossy().into_owned();
-            if let Some(block) = name.strip_suffix(".bin") {
-                names.push(format!("{BLOCK}{block}"));
-            }
-        }
-        Ok(names)
-    }
 }

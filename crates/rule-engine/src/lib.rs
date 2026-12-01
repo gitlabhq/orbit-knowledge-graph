@@ -1,6 +1,7 @@
 mod builder;
 mod compile;
 mod config;
+pub mod dir;
 pub mod edge;
 pub mod error;
 mod expr;

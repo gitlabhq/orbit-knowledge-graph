@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use rayon::prelude::*;
 
 pub use repository::{Options, WORKER_STACK_BYTES, repository};
-pub use state::{SNAPSHOT_VERSION, SourceFile, Staged, State};
+pub use state::{SNAPSHOT_VERSION, SourceFile, State};
 
 use crate::error::Error;
 use crate::language::SupportLang;
