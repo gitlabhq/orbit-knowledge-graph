@@ -30,6 +30,7 @@ pub enum Run {
     Error(TaskError),
     Sleep(Duration),
     HoldPool(&'static str, Duration),
+    DetachThenSleep(Duration),
 }
 
 pub struct ScriptedWorker<A> {
@@ -194,6 +195,11 @@ impl<A: ScriptedAccess> Worker for ScriptedWorker<A> {
             Run::Spawn(children) => Ok(Outcome::done(task).spawn::<Self>(children)),
             Run::Error(error) => Err(error),
             Run::Sleep(duration) => {
+                tokio::time::sleep(duration).await;
+                Ok(Outcome::done(task))
+            }
+            Run::DetachThenSleep(duration) => {
+                ctx.detach();
                 tokio::time::sleep(duration).await;
                 Ok(Outcome::done(task))
             }
