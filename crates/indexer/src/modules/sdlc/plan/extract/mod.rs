@@ -70,16 +70,6 @@ impl ExtractTemplate {
                 "template variables must be exactly {{{{filters}}}} and {{{{batch_size}}}}, found {undeclared:?}"
             )));
         }
-        for (marker, name) in [
-            (FILTERS_MARKER, "filters"),
-            (BATCH_SIZE_MARKER, "batch_size"),
-        ] {
-            if sql.matches(marker).count() != 1 {
-                return Err(PlanError::MalformedTemplate(format!(
-                    "template must contain exactly one {{{{{name}}}}} marker"
-                )));
-            }
-        }
         for alias in [VERSION_COLUMN, DELETED_COLUMN] {
             if !sql.contains(&format!(" AS {alias}")) {
                 return Err(PlanError::MalformedTemplate(format!(
@@ -92,6 +82,10 @@ impl ExtractTemplate {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    pub fn reads_keys_first(&self) -> bool {
+        self.0.matches(BATCH_SIZE_MARKER).count() > 1
     }
 }
 
