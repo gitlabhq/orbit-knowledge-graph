@@ -16,11 +16,11 @@ pub mod ports;
 pub mod prelude;
 mod reconciler;
 mod runner;
+mod stream;
 mod submit;
 pub mod task;
 pub mod testkit;
 mod trigger;
-mod trigger_loop;
 pub mod versioned;
 mod worker;
 
@@ -36,10 +36,8 @@ pub use next_step::NextStep;
 pub use payload::{Key, Payload, Tenant};
 pub use planner::{PlanContext, PlanError, Planner, Submit};
 pub use reconciler::{ReconcileContext, ReconcileError, Reconciler};
-pub use trigger::{
-    DoneTrigger, EventBatch, EventConsumer, EventStream, Fired, PulledEvents, SettleEvents,
-    StreamEvent, Trigger,
-};
+pub use stream::{EventConsumer, EventDelivery, EventStream, StreamEvent};
+pub use trigger::{DoneTrigger, EventBatch, Fired, Trigger};
 pub use worker::{
     Access, Exclusive, Outcome, Permit, PoolRequest, Shared, TaskContext, TaskError, Worker,
 };

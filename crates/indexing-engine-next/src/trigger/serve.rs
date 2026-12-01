@@ -7,51 +7,29 @@ use crate::lane::Lane;
 use crate::next_step::RETRY_BACKOFF;
 use crate::planner::PlanError;
 use crate::ports::Ports;
-use crate::trigger::{
-    EventBatch, EventConsumer, Fired, PulledEvents, StreamEvent, Trigger, format_done_subject,
-};
+use crate::stream::{EventConsumer, EventDelivery, StreamEvent};
 
-const DONE_BATCH: usize = 100;
+use super::{EventBatch, Fired};
+
 const PULL_RETRY: Duration = Duration::from_secs(1);
 
 pub(crate) struct EventSource {
     planner_name: &'static str,
     planner: Arc<dyn ErasedPlanner>,
     consumer: EventConsumer,
-    batch: usize,
-    linger: Duration,
 }
 
 pub(crate) fn list_event_sources(registry: &Registry) -> Vec<EventSource> {
     let mut sources = Vec::new();
     for entry in registry.list_planners() {
         for (index, trigger) in entry.triggers.iter().enumerate() {
-            let (subjects, batch, linger) = match trigger {
-                Trigger::Stream {
-                    subjects,
-                    batch,
-                    linger,
-                } => (
-                    subjects.iter().map(ToString::to_string).collect(),
-                    *batch,
-                    *linger,
-                ),
-                Trigger::Done(done) => (
-                    vec![format_done_subject(done.worker())],
-                    DONE_BATCH,
-                    Duration::ZERO,
-                ),
-                Trigger::Cron(_) => continue,
+            let Some(consumer) = trigger.event_consumer(format!("{}.{index}", entry.name)) else {
+                continue;
             };
             sources.push(EventSource {
                 planner_name: entry.name,
                 planner: Arc::clone(&entry.planner),
-                consumer: EventConsumer {
-                    name: format!("{}.{index}", entry.name),
-                    subjects,
-                },
-                batch,
-                linger,
+                consumer,
             });
         }
     }
@@ -69,30 +47,27 @@ impl Engine {
 
     async fn serve_event_source(&self, ports: &Ports, source: &EventSource) {
         loop {
-            let pulled = ports
-                .events
-                .pull(&source.consumer, source.batch, source.linger)
-                .await;
-            let pulled = match pulled {
-                Ok(pulled) => pulled,
+            match ports.events.pull(&source.consumer).await {
+                Ok(delivery) => self.plan_and_settle(ports, source, delivery).await,
                 Err(error) => {
                     let failed = TriggerStep::PullFailed(Failure::new("pull_failed", error));
                     self.observe_trigger(ports, source, failed).await;
                     ports.clock.sleep(PULL_RETRY).await;
-                    continue;
                 }
-            };
-            self.plan_and_settle(ports, source, pulled).await;
+            }
         }
     }
 
-    async fn plan_and_settle(&self, ports: &Ports, source: &EventSource, pulled: PulledEvents) {
-        let count = pulled.events.len();
-        let planned = self.plan_by_source_lane(ports, source, pulled.events).await;
+    async fn plan_and_settle(&self, ports: &Ports, source: &EventSource, delivery: EventDelivery) {
+        let count = delivery.events.len();
+        let planned = self
+            .plan_by_source_lane(ports, source, delivery.events)
+            .await;
 
-        let attempt = usize::try_from(pulled.deliveries.saturating_sub(1)).unwrap_or(usize::MAX);
+        let attempt =
+            usize::try_from(delivery.delivery_count.saturating_sub(1)).unwrap_or(usize::MAX);
         let settled = match (planned, RETRY_BACKOFF.get(attempt)) {
-            (Ok(()), _) => pulled.settle.ack().await,
+            (Ok(()), _) => delivery.in_flight.ack().await,
             (Err(error), Some(retry_after)) => {
                 let failure = Failure::new("plan_failed", error);
                 let failed = TriggerStep::PlanFailed {
@@ -100,7 +75,7 @@ impl Engine {
                     retry_after: *retry_after,
                 };
                 self.observe_trigger(ports, source, failed).await;
-                pulled.settle.nack(*retry_after).await
+                delivery.in_flight.nack(*retry_after).await
             }
             (Err(error), None) => {
                 let failure = Failure::new("plan_failed", error);
@@ -109,7 +84,7 @@ impl Engine {
                     failure,
                 };
                 self.observe_trigger(ports, source, dropped).await;
-                pulled.settle.ack().await
+                delivery.in_flight.ack().await
             }
         };
 
@@ -126,7 +101,7 @@ impl Engine {
         events: Vec<StreamEvent>,
     ) -> Result<(), PlanError> {
         for (lane, events) in group_by_source_lane(events) {
-            let fired = Fired::Events(EventBatch::from_stream(events, lane));
+            let fired = Fired::Events(EventBatch::from_lane(events, lane));
             self.fire_planner(ports, source.planner.as_ref(), fired)
                 .await?;
         }

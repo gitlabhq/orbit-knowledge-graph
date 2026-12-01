@@ -22,8 +22,8 @@ use crate::payload::{Key, Tenant};
 use crate::planner::{Plan, PlanError, Planner};
 use crate::ports::Ports;
 use crate::reconciler::{ReconcileBackend, ReconcileContext, Reconciler};
-use crate::trigger::{Fired, StreamEvent};
-use crate::trigger_loop::list_event_sources;
+use crate::stream::StreamEvent;
+use crate::trigger::{Fired, list_event_sources};
 use crate::worker::Worker;
 
 pub use ledger::{MemoryLedger, TaskSummary};

@@ -3,8 +3,8 @@ use std::sync::Arc;
 use crate::clock::Clock;
 use crate::lease::Lease;
 use crate::ledger::Ledger;
+use crate::stream::EventStream;
 use crate::task::{TaskId, TaskMessage, TaskProgress, TaskQueue, WorkerKey};
-use crate::trigger::EventStream;
 use crate::versioned::VersionedStore;
 
 #[derive(Clone)]

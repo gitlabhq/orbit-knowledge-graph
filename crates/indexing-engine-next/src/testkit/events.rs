@@ -8,7 +8,8 @@ use tokio::sync::Notify;
 use tokio::sync::futures::Notified;
 use tokio::time::Instant;
 
-use crate::trigger::{EventConsumer, EventStream, PulledEvents, SettleEvents, StreamEvent};
+use crate::stream::{EventConsumer, EventDelivery, EventStream, StreamEvent};
+use crate::task::InFlight;
 
 #[derive(Clone, Default)]
 pub struct MemoryEventStream {
@@ -40,7 +41,7 @@ struct HeldBatch {
     redeliver_at: Option<Instant>,
 }
 
-struct MemorySettle {
+struct MemoryEventsInFlight {
     shared: Arc<SharedLog>,
     consumer: String,
 }
@@ -78,8 +79,6 @@ impl MemoryEventStream {
     fn take_next_pull(
         &self,
         consumer: &EventConsumer,
-        batch: usize,
-        linger: Duration,
         first_seen: &mut Option<Instant>,
     ) -> (NextPull, bool) {
         let now = Instant::now();
@@ -100,11 +99,12 @@ impl MemoryEventStream {
             return (NextPull::WaitUntil(None), registered);
         }
         let seen = *first_seen.get_or_insert(now);
-        if ready.len() < batch && now < seen + linger {
-            return (NextPull::WaitUntil(Some(seen + linger)), registered);
+        let linger_ends = seen + consumer.linger;
+        if ready.len() < consumer.batch && now < linger_ends {
+            return (NextPull::WaitUntil(Some(linger_ends)), registered);
         }
 
-        let indexes: Vec<usize> = ready.into_iter().take(batch).collect();
+        let indexes: Vec<usize> = ready.into_iter().take(consumer.batch).collect();
         log.hold_batch(&consumer.name, &indexes);
         (NextPull::Ready(log.copy_events(&indexes), 1), true)
     }
@@ -196,31 +196,25 @@ impl EventStream for MemoryEventStream {
         Ok(())
     }
 
-    async fn pull(
-        &self,
-        consumer: &EventConsumer,
-        batch: usize,
-        linger: Duration,
-    ) -> anyhow::Result<PulledEvents> {
+    async fn pull(&self, consumer: &EventConsumer) -> anyhow::Result<EventDelivery> {
         let mut first_seen = None;
         loop {
             let changed = self.shared.changed.notified();
-            let (next, state_changed) =
-                self.take_next_pull(consumer, batch, linger, &mut first_seen);
+            let (next, state_changed) = self.take_next_pull(consumer, &mut first_seen);
             if state_changed {
                 self.shared.changed.notify_waiters();
             }
 
             match next {
-                NextPull::Ready(events, deliveries) => {
-                    let settle = MemorySettle {
+                NextPull::Ready(events, delivery_count) => {
+                    let in_flight = MemoryEventsInFlight {
                         shared: Arc::clone(&self.shared),
                         consumer: consumer.name.clone(),
                     };
-                    return Ok(PulledEvents {
+                    return Ok(EventDelivery {
                         events,
-                        deliveries,
-                        settle: Box::new(settle),
+                        delivery_count,
+                        in_flight: Box::new(in_flight),
                     });
                 }
                 NextPull::WaitUntil(Some(at)) => {
@@ -236,10 +230,14 @@ impl EventStream for MemoryEventStream {
 }
 
 #[async_trait]
-impl SettleEvents for MemorySettle {
+impl InFlight for MemoryEventsInFlight {
     async fn ack(&self) -> anyhow::Result<()> {
         self.shared.log.lock().release_batch(&self.consumer);
         self.shared.changed.notify_waiters();
+        Ok(())
+    }
+
+    async fn ack_progress(&self) -> anyhow::Result<()> {
         Ok(())
     }
 
