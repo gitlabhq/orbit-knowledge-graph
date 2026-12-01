@@ -149,7 +149,6 @@ stages:
         - '(rescue_modifier body: $B handler: $H)': '(begin $B (__side_effect $H))'
         - '(begin $$$BODY $R:rescue $$$ALTS)': '(__ssa_branch (__ssa_arm $$$BODY) (__ssa_arm $R) $$$ALTS->__ssa_arm)'
         - '(body_statement $$$BODY $R:rescue $$$ALTS)': '(body_statement (__ssa_branch (__ssa_arm $$$BODY) (__ssa_arm $R) $$$ALTS->__ssa_arm))'
-        - '(%loops body: $B)': '%loop($B)'
         - '(method name: $N parameters:? $P body:? $B)': '(__def (__defname @$N) (__method) $P $B)'
         - '(singleton_method object: (self) name: $N parameters:? $P body:? $B)': '(__def (__defname @$N) (__method) $P $B) #flavor=singleton'
         - '(singleton_class value: (self) body: $B)': '(rb_singleton $B)'

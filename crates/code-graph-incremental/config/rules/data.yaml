@@ -17,3 +17,5 @@ data:
   providers: []
   impl_calls: false
   late_wildcards: false
+  loops: []
+  whole_loops: false

@@ -89,7 +89,6 @@ stages:
         - '(if_expression condition: $C consequence: $Q alternative:? $A)': '(__ssa_branch $C (__ssa_arm $Q) (__ssa_arm? $A))'
         - '(match_expression value: $V body: (case_block $$$C:case_clause))': '(__ssa_branch $V $$$C->__ssa_arm)'
         - '(try_expression body: $B $$$ALTS:catch_clause|finally_clause)': '(__ssa_branch (__ssa_arm $B) $$$ALTS->__ssa_arm)'
-        - '(%loops body: $B)': '%loop($B)'
         - '(function_definition $M?:modifiers name: $N:identifier $TP?:type_parameters parameters: $P return_type:? $RT:type_identifier body: $B)': '(__def (__defname @$N $N) (__function) (__ssa_return_type? @$RT) $M $P $B)'
         - '(function_definition $M?:modifiers name: $N:identifier $TP?:type_parameters return_type:? $RT:type_identifier body: $B)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $M $B)'
         - '(function_declaration $M?:modifiers name: $N:identifier parameters:? $P return_type:? $RT:type_identifier)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $M $P)'

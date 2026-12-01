@@ -21,6 +21,7 @@ data:
   external: [std, builtin]
   branches: [if_expression, switch_expression]
   loops: [while_statement, for_statement]
+  whole_loops: true
 
 stages:
   canonicalize:
@@ -59,7 +60,6 @@ stages:
         - '(variable_declaration (var) $N:identifier ("=") $V:identifier)': '(zig_var (__def (__defname @$N) (__variable)) (__binding @$N (__declaration) (__rhs @$V $V)))'
         - '(variable_declaration (var) $N:identifier $$$V)': '(zig_var (__def (__defname @$N) (__variable)) (__binding @$N $$$V))'
         - '(%branches $$$X)': '(__ssa_branch (__ssa_arm $$$X))'
-        - '(%loops $$$X)': '%loop($$$X)'
         - '(function_declaration name: $N:identifier $P:parameters type:? $RT:identifier body: $B:block)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $P $B)'
         - '(function_declaration name: $N:identifier $P:parameters $$$R)': '(__def (__defname @$N) (__function) $P)'
         - '(test_declaration (string $S:string_content) $B:block)': '(__def (__defname @$S) (__function) $B) #flavor=test'

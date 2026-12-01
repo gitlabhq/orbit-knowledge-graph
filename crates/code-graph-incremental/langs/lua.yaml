@@ -50,7 +50,6 @@ stages:
         - '(assignment_statement (variable_list $N:identifier) (expression_list $V:__call))': '%bind_call($N, $V)'
         - '(assignment_statement (variable_list $N:identifier) (expression_list $V))': '%bind($N, $V)'
         - '(if_statement condition: $C $$$X)': '(__ssa_branch $C (__ssa_arm $$$X))'
-        - '(%loops body: $B)': '%loop($B)'
         - '(function_declaration name: (dot_index_expression table: $T:identifier field: $F:identifier) parameters: $P body:? $B)': '(__def (__defname @$T) (__impl) (__def (__defname @$F) (__function) $P $B))'
         - '(function_declaration name: (method_index_expression table: $T:identifier method: $F:identifier) parameters: $P body:? $B)': '(__def (__defname @$T) (__impl) (__def (__defname @$F) (__method) (__binding "self" (__ssa_typed @$T)) $P $B))'
         - '(function_declaration name: $N:identifier parameters: $P body:? $B)': '(__def (__defname @$N) (__function) $P $B)'

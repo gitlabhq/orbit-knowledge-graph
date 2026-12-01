@@ -126,7 +126,6 @@ stages:
         - '(try_with_resources_statement resources: $R body: $B $$$ALTS:catch_clause|finally_clause)': '(__ssa_branch $R (__ssa_arm $B) $$$ALTS->__ssa_arm)'
         - '(enhanced_for_statement type: $T:type_identifier name: $N:identifier value: $V body: $B)': '(__ssa_loop $V (__binding @$N (__ssa_typed @$T)) $B)'
         - '(enhanced_for_statement name: $N:identifier value: $V body: $B)': '(__ssa_loop $V (__binding @$N) $B)'
-        - '(%loops body: $B)': '%loop($B)'
         - '(field_declaration type: $T:__member declarator: (variable_declarator name: $N:identifier value:? $V))': '(__def (__defname @$N) (__field_def) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee $T)))) $V)'
         - '(field_declaration type: $T:type_identifier declarator: (variable_declarator name: $N:identifier value:? $V))': '(__def (__defname @$N) (__field_def) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))) $V)'
         - '(field_declaration declarator: (variable_declarator name: $N:identifier value:? $V))': '(__def (__defname @$N) (__field_def) $V)'

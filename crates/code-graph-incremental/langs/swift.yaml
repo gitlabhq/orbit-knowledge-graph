@@ -20,6 +20,7 @@ data:
   wrapped_types: [user_type, optional_type]
   branches: [if_statement, guard_statement, switch_statement]
   loops: [for_statement, while_statement, repeat_while_statement]
+  whole_loops: true
 
 stages:
   canonicalize:
@@ -58,7 +59,6 @@ stages:
         - '(assignment target: (directly_assignable_expression $T:simple_identifier) result: $R)': '%bind($T, $R)'
         - '(control_transfer_statement (throw_keyword) $$$V)': '(__ssa_branch $$$V)'
         - '(%branches $$$X)': '(__ssa_branch (__ssa_arm $$$X))'
-        - '(%loops $$$X)': '%loop($$$X)'
         - '(enum_entry name: $N:simple_identifier $$$R)': '(__def (__defname @$N) (__enum_variant) $$$R)'
         - '(protocol_function_declaration name: $N:simple_identifier $$$P:__binding $RT?:type_identifier)': '(__def (__defname @$N) (__method) (__ssa_return_type? @$RT) $$$P)'
         - '(init_declaration $$$P:__binding body: $B:function_body)': '(__def (__defname "init") (__method) $$$P $B)'

@@ -95,7 +95,6 @@ stages:
         - '(try_statement body: $B $$$ALTS:catch_clause|finally_clause)': '(__ssa_branch (__ssa_arm $B) $$$ALTS->__ssa_arm)'
         - '(foreach_statement type: $T:identifier left: $N:identifier right: $V body: $B)': '(__ssa_loop $V (__binding @$N (__ssa_typed @$T $T)) $B)'
         - '(foreach_statement left: $N:identifier right: $V body: $B)': '(__ssa_loop $V (__binding @$N) $B)'
-        - '(%loops body: $B)': '%loop($B)'
         - '(field_declaration $$$PRE (variable_declaration type: $T:identifier (variable_declarator name: $N:identifier $$$V)))': '(__def (__defname @$N) (__field_def) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))) $$$V)'
         - '(field_declaration $$$PRE (variable_declaration (variable_declarator name: $N:identifier $$$V)))': '(__def (__defname @$N) (__field_def) $$$V)'
         - '(property_declaration $$$PRE type: $T:identifier name: $N:identifier $$$B)': '(__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))) $$$B)'

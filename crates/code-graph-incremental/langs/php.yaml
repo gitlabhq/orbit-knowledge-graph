@@ -101,7 +101,6 @@ stages:
         - '(match_expression condition: $C body: (match_block $$$ARMS:match_conditional_expression|match_default_expression))': '(__ssa_branch $C $$$ARMS->__ssa_arm)'
         - '(try_statement body: $B $$$ALTS:catch_clause|finally_clause)': '(__ssa_branch (__ssa_arm $B) $$$ALTS->__ssa_arm)'
         - '(conditional_expression condition: $C body: $B alternative: $A)': '(__ssa_branch $C (__ssa_arm $B) (__ssa_arm $A))'
-        - '(%loops body: $B)': '%loop($B)'
         - '(const_element $N:name)': '(__def (__defname @$N) (__constant))'
         - '(property_declaration type: $T:named_type (property_element name: (variable_name $N:name)))': '(__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))))'
         - '(property_declaration (property_element name: (variable_name $N:name)))': '(__def (__defname @$N) (__property))'

@@ -29,7 +29,6 @@ stages:
         - '(variable_assignment name: $N:variable_name value: $V)': '(__binding @$N | prepend("$") (__rhs @$V $V))'
         - '(if_statement $$$X)': '(__ssa_branch (__ssa_arm $$$X))'
         - '(case_statement value: $V $$$X:case_item)': '(__ssa_branch $V $$$X->__ssa_arm)'
-        - '(%loops body: $B)': '%loop($B)'
         - '(function_definition name: $N:word body: $B)': '(__def (__defname @$N) (__function) $B)'
     - stage: tag-defs
       rewrite:

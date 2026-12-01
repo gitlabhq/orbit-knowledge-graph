@@ -9,4 +9,10 @@ stages:
       rewrite:
         - '(_ #root $$$C)': '(__source_file @$ROOT $$$C)'
   normalize:
-    - '(__mount $ROOT:(__source_file $$$C))': '$$$C'
+    - stage: loops
+      rewrite:
+        - '(%loops $$$C) when %whole_loops': '(__ssa_loop $$$C)'
+        - '(%loops body: $B)': '(__ssa_loop $B)'
+    - stage: mounts
+      rewrite:
+        - '(__mount $ROOT:(__source_file $$$C))': '$$$C'
