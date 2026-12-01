@@ -10,6 +10,10 @@ pub trait Status {
     fn at(&self) -> Option<usize> {
         None
     }
+    /// Whether the machine may move from this state to `to`.
+    fn allows(&self, to: &Self) -> bool;
+    /// Whether the machine ends in this state.
+    fn terminal(&self) -> bool;
 }
 
 pub(crate) struct Machine<'e, S: Status> {
@@ -31,6 +35,28 @@ impl<'e, S: Status> Machine<'e, S> {
     }
 
     pub(crate) fn go(&mut self, to: S) {
+        debug_assert!(
+            !to.terminal(),
+            "{} {} ends through end",
+            S::MACHINE,
+            to.name()
+        );
+        self.step(to);
+    }
+
+    pub(crate) fn end(mut self, to: S) {
+        debug_assert!(to.terminal(), "{} {} does not end", S::MACHINE, to.name());
+        self.step(to);
+    }
+
+    fn step(&mut self, to: S) {
+        debug_assert!(
+            self.at.allows(&to),
+            "{} cannot move from {} to {}",
+            S::MACHINE,
+            self.at.name(),
+            to.name()
+        );
         self.engine.on(Event::Transition(Transition {
             machine: S::MACHINE,
             of: self.of,
@@ -96,6 +122,21 @@ impl Status for Phase {
             _ => None,
         }
     }
+
+    fn allows(&self, to: &Self) -> bool {
+        matches!(
+            (self, to),
+            (Phase::Start, Phase::Round { .. } | Phase::Stable)
+                | (
+                    Phase::Round { .. },
+                    Phase::Round { .. } | Phase::Stable | Phase::Capped | Phase::Killed
+                )
+        )
+    }
+
+    fn terminal(&self) -> bool {
+        matches!(self, Phase::Stable | Phase::Capped | Phase::Killed)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +161,18 @@ impl Status for Round {
         match *self {
             Round::Pending { n, .. } | Round::Walking(n) | Round::Committed(n) => Some(n),
         }
+    }
+
+    fn allows(&self, to: &Self) -> bool {
+        matches!(
+            (self, to),
+            (Round::Pending { n, .. }, Round::Walking(m)) | (Round::Walking(n), Round::Committed(m))
+                if n == m
+        )
+    }
+
+    fn terminal(&self) -> bool {
+        matches!(self, Round::Committed(_))
     }
 }
 
@@ -151,6 +204,19 @@ impl Status for Group {
             _ => None,
         }
     }
+
+    fn allows(&self, to: &Self) -> bool {
+        match (self, to) {
+            (Group::Start, Group::Pass(0)) => true,
+            (Group::Pass(n), Group::Pass(m)) => *m == n + 1,
+            (Group::Pass(_), Group::Stable | Group::Capped | Group::Killed) => true,
+            _ => false,
+        }
+    }
+
+    fn terminal(&self) -> bool {
+        matches!(self, Group::Stable | Group::Capped | Group::Killed)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,6 +235,14 @@ impl Status for Run {
             Run::Done => "done",
             Run::Failed => "failed",
         }
+    }
+
+    fn allows(&self, to: &Self) -> bool {
+        matches!((self, to), (Run::Phases, Run::Done | Run::Failed))
+    }
+
+    fn terminal(&self) -> bool {
+        matches!(self, Run::Done | Run::Failed)
     }
 }
 

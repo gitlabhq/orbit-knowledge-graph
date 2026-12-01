@@ -276,7 +276,7 @@ impl Engine {
         budget: &Sentinel,
     ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
         use crate::observe::Event;
-        let mut state = crate::machine::Machine::start(self, "parse", crate::machine::Phase::Start);
+        let state = crate::machine::Machine::start(self, "parse", crate::machine::Phase::Start);
         self.on(Event::TreeStart {
             phase: "parse",
             label: input.label,
@@ -290,7 +290,7 @@ impl Engine {
             .build(&[input], &self.symbols, &self.config, budget)
             .map_err(|killed| self.killed(killed))?;
         self.on(Event::TreeEnd);
-        state.go(crate::machine::Phase::Stable);
+        state.end(crate::machine::Phase::Stable);
         Ok((tree, cut))
     }
 

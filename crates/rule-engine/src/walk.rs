@@ -111,15 +111,15 @@ pub fn run_phase(
                     .is_some_and(|run| !run.reads.is_disjoint(&changed))
             })
             .collect();
-        round.go(machine::Round::Committed(n));
+        round.end(machine::Round::Committed(n));
         let dirty: Vec<Id<Tree>> = pending.iter().map(|&i| walk[i]).collect();
-        round.checkpoint(Checkpoint {
+        engine.on(Event::Checkpoint(Checkpoint {
             machine: "round",
             of: &phase.name,
             at: n,
             dirty: &dirty,
             edges: &last,
-        });
+        }));
         n += 1;
         if !phase.until_stable || pending.is_empty() {
             break Ok(None);
@@ -148,7 +148,7 @@ pub fn run_phase(
         },
         Err(killed) => machine::End::Killed { killed, kept: out },
     };
-    state.go(end.status());
+    state.end(end.status());
     Ok(end)
 }
 

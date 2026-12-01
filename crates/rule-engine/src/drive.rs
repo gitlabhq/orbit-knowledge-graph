@@ -34,9 +34,9 @@ impl Engine {
     /// their round cap. A kill drops them all.
     pub fn run_tree(&self, tree: Tree<Building>, run: &Sentinel) -> Result<InputRun, Killed> {
         let label = tree.label.clone();
-        let mut state = Machine::start(self, &label, machine::Run::Phases);
+        let state = Machine::start(self, &label, machine::Run::Phases);
         let ran = self.tree_phases(tree, run);
-        state.go(match ran {
+        state.end(match ran {
             Ok(_) => machine::Run::Done,
             Err(_) => machine::Run::Failed,
         });
@@ -91,9 +91,9 @@ impl Engine {
         inputs: &[Input<'_>],
         run: &Sentinel,
     ) -> Result<(Session<Grouped>, GroupRun), Killed> {
-        let mut state = Machine::start(self, "", machine::Run::Phases);
+        let state = Machine::start(self, "", machine::Run::Phases);
         let ran = self.group_phases(session, inputs, run);
-        state.go(match ran {
+        state.end(match ran {
             Ok(_) => machine::Run::Done,
             Err(_) => machine::Run::Failed,
         });
@@ -242,7 +242,7 @@ impl Engine {
             }
         };
         done.rows.append(&mut rows);
-        state.go(end);
+        state.end(end);
         Ok(())
     }
 }
