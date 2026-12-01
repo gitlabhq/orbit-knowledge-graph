@@ -84,7 +84,11 @@ pub fn run_phase(
             }
             Err(killed) => return Err(killed),
         };
-        for (&i, run) in pending.iter().zip(done) {
+        for (&i, mut run) in pending.iter().zip(done) {
+            let mut seen = FxHashSet::default();
+            run.out
+                .edges
+                .retain(|e| !known.contains(e) && seen.insert(*e));
             runs[i] = Some(run);
         }
         let found = found_in(&runs);
