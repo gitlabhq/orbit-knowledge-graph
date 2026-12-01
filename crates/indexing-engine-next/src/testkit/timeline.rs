@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::time::UNIX_EPOCH;
 
 use parking_lot::Mutex;
@@ -6,6 +7,7 @@ use tokio::sync::Notify;
 use crate::config::format_duration;
 use crate::event::{EngineEvent, Observer, TaskEvent, TaskStep};
 use crate::lane::LaneId;
+use crate::task::TaskId;
 
 #[derive(Default)]
 pub(super) struct Timeline {
@@ -17,6 +19,7 @@ pub(super) struct Timeline {
 struct TimelineState {
     lines: Vec<String>,
     open_runs: usize,
+    unreadable_progress: HashSet<TaskId>,
 }
 
 impl Timeline {
@@ -26,6 +29,10 @@ impl Timeline {
 
     pub(super) fn has_open_runs(&self) -> bool {
         self.state.lock().open_runs > 0
+    }
+
+    pub(super) fn could_not_read_progress_of(&self, task: &TaskId) -> bool {
+        self.state.lock().unreadable_progress.contains(task)
     }
 }
 
@@ -48,8 +55,12 @@ impl Observer for Timeline {
             | TaskStep::Published
             | TaskStep::LeaseAcquired(_)
             | TaskStep::Started { .. }
-            | TaskStep::Renewed(_)
-            | TaskStep::PortCallFailed(_) => {}
+            | TaskStep::Renewed(_) => {}
+            TaskStep::PortCallFailed(failure) => {
+                if failure.kind == "progress_read_failed" {
+                    state.unreadable_progress.insert(event.task.id);
+                }
+            }
         }
         if let Some(text) = describe_step(&event.step) {
             state.lines.push(format_line(event, &text));

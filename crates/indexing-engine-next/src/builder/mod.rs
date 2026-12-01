@@ -89,6 +89,7 @@ impl EngineBuilder {
     pub fn build(self) -> Result<Engine, BuildError> {
         validate::reject_invalid_or_duplicate_names(&self)?;
         validate::reject_unknown_lanes(&self)?;
+        validate::reject_lanes_older_than_max_task_age(&self)?;
         validate::reject_unregistered_pools(&self)?;
         validate::reject_done_triggers_on_unknown_workers(&self)?;
         validate::reject_tables_with_two_writers(&self)?;

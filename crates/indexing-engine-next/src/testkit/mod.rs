@@ -130,6 +130,13 @@ impl Testkit {
         self.get_or_start_pod().ports.clone()
     }
 
+    pub fn count_progress_entries(&self) -> usize {
+        self.get_or_start_pod()
+            .memory
+            .find_tasks_with_progress()
+            .len()
+    }
+
     pub fn wipe(&self) {
         self.get_or_start_pod().memory.wipe();
     }
@@ -222,13 +229,19 @@ impl KitPod {
                 continue;
             }
             if self.memory.is_idle() && !self.timeline.has_open_runs() {
-                assert!(
-                    !self.memory.has_progress_entries(),
-                    "the engine settled every task but left a progress entry behind"
-                );
+                self.assert_no_progress_left_behind();
                 return;
             }
             changed.await;
+        }
+    }
+
+    fn assert_no_progress_left_behind(&self) {
+        for task in self.memory.find_tasks_with_progress() {
+            assert!(
+                self.timeline.could_not_read_progress_of(&task),
+                "the engine settled every task but left the progress of {task:?} behind"
+            );
         }
     }
 

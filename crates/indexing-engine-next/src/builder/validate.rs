@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use std::time::Duration;
+
 use crate::builder::EngineBuilder;
+use crate::config::{MAX_TASK_AGE, format_duration};
 use crate::lane::{LaneId, is_valid_name};
 use crate::trigger::Trigger;
 
@@ -18,6 +21,12 @@ pub enum BuildError {
         "the config lane {lane} moves timed out tasks to {on_timeout}, which is not a lane of the same worker"
     )]
     UnknownTimeoutLane { lane: LaneId, on_timeout: LaneId },
+    #[error(
+        "the config lane {lane} keeps tasks for {}, past the max task age of {}",
+        format_duration(*max_age),
+        format_duration(MAX_TASK_AGE)
+    )]
+    LaneOlderThanMaxTaskAge { lane: LaneId, max_age: Duration },
     #[error("the config sizes the pool {pool}, but no module registered it")]
     UnregisteredPool { pool: String },
     #[error("the planner {planner} waits for the worker {worker}, but no module registered it")]
@@ -55,6 +64,20 @@ pub(super) fn reject_unknown_lanes(builder: &EngineBuilder) -> Result<(), BuildE
             return Err(BuildError::UnknownTimeoutLane {
                 lane: lane.clone(),
                 on_timeout: on_timeout.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn reject_lanes_older_than_max_task_age(
+    builder: &EngineBuilder,
+) -> Result<(), BuildError> {
+    for (lane, config) in &builder.config.lanes {
+        if config.max_age > MAX_TASK_AGE {
+            return Err(BuildError::LaneOlderThanMaxTaskAge {
+                lane: lane.clone(),
+                max_age: config.max_age,
             });
         }
     }

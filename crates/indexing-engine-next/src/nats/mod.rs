@@ -7,6 +7,7 @@ use serde::Deserialize;
 use std::sync::Arc;
 
 use crate::clock::SystemClock;
+use crate::config::MAX_TASK_AGE;
 use crate::config::NonZeroDuration;
 use crate::lease::Lease;
 use crate::ledger::Ledger;
@@ -54,11 +55,15 @@ impl NatsTransport {
             bucket,
             opened,
         } = open_resources(&jetstream, &settings).await?;
+        let leases = NatsVersionedStore::new(jetstream.clone(), bucket.clone(), "lease");
+        let pending = NatsVersionedStore::new(jetstream.clone(), bucket.clone(), "pending");
+        let progress = NatsVersionedStore::new(jetstream.clone(), bucket, "progress")
+            .expiring_after(MAX_TASK_AGE);
         Ok(Self {
             queue: Arc::new(NatsTaskQueue::new(jetstream, stream, opened, &settings)),
-            leases: Arc::new(NatsVersionedStore::new(bucket.clone(), "lease")),
-            pending: Arc::new(NatsVersionedStore::new(bucket.clone(), "pending")),
-            progress: Arc::new(NatsVersionedStore::new(bucket, "progress")),
+            leases: Arc::new(leases),
+            pending: Arc::new(pending),
+            progress: Arc::new(progress),
         })
     }
 

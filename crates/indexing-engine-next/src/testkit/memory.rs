@@ -9,6 +9,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use crate::clock::Clock;
+use crate::config::MAX_TASK_AGE;
 use crate::lane::LaneId;
 use crate::ports::Ports;
 use crate::task::{Delivery, InFlight, TaskId, TaskMessage, TaskProgress, TaskQueue};
@@ -33,11 +34,17 @@ struct MemoryClock {
 
 struct MemoryStore<K, V> {
     entries: Mutex<StoreState<K, V>>,
+    expire_after: Option<Duration>,
 }
 
 struct StoreState<K, V> {
     last_revision: u64,
-    entries: HashMap<K, Versioned<V>>,
+    entries: HashMap<K, StoredEntry<V>>,
+}
+
+struct StoredEntry<V> {
+    versioned: Versioned<V>,
+    expires_at: Option<Instant>,
 }
 
 struct MemoryQueue {
@@ -82,7 +89,7 @@ impl Default for MemoryPorts {
     fn default() -> Self {
         let leases = Arc::new(MemoryStore::default());
         let pending = Arc::new(MemoryStore::default());
-        let progress = Arc::new(MemoryStore::default());
+        let progress = Arc::new(MemoryStore::expiring_after(MAX_TASK_AGE));
         let queue = Arc::new(QueueState::default());
         let ledger = Arc::new(MemoryLedger::default());
         let done = Arc::new(MemoryDoneEvents::default());
@@ -134,9 +141,15 @@ impl MemoryPorts {
         self.queue.messages.lock().clear();
     }
 
-    pub fn has_progress_entries(&self) -> bool {
+    pub fn find_tasks_with_progress(&self) -> Vec<TaskId> {
         let state = self.progress.entries.lock();
-        state.entries.values().any(|entry| entry.value.is_some())
+        let now = Instant::now();
+        state
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.read_at(now).value.is_some())
+            .map(|(task, _)| *task)
+            .collect()
     }
 
     pub fn is_idle(&self) -> bool {
@@ -173,6 +186,25 @@ impl<K, V> Default for MemoryStore<K, V> {
                 last_revision: 0,
                 entries: HashMap::new(),
             }),
+            expire_after: None,
+        }
+    }
+}
+
+impl<K, V> MemoryStore<K, V> {
+    fn expiring_after(expire_after: Duration) -> Self {
+        Self {
+            expire_after: Some(expire_after),
+            ..Self::default()
+        }
+    }
+}
+
+impl<V: Clone> StoredEntry<V> {
+    fn read_at(&self, now: Instant) -> Versioned<V> {
+        match self.expires_at {
+            Some(expires_at) if expires_at <= now => Versioned::absent(),
+            _ => self.versioned.clone(),
         }
     }
 }
@@ -187,10 +219,10 @@ impl<K: Send, V: Send> Wipe for MemoryStore<K, V> {
 
 impl<K: Eq + Hash + Clone, V: Clone> StoreState<K, V> {
     fn read(&self, key: &K) -> Versioned<V> {
-        self.entries
-            .get(key)
-            .cloned()
-            .unwrap_or_else(Versioned::absent)
+        match self.entries.get(key) {
+            Some(entry) => entry.read_at(Instant::now()),
+            None => Versioned::absent(),
+        }
     }
 
     fn replace_if_current(
@@ -198,6 +230,7 @@ impl<K: Eq + Hash + Clone, V: Clone> StoreState<K, V> {
         key: &K,
         expected: Revision,
         value: Option<V>,
+        expire_after: Option<Duration>,
     ) -> Option<Revision> {
         if self.read(key).revision != expected {
             return None;
@@ -205,8 +238,11 @@ impl<K: Eq + Hash + Clone, V: Clone> StoreState<K, V> {
 
         self.last_revision += 1;
         let revision = Revision(self.last_revision);
-        self.entries
-            .insert(key.clone(), Versioned { value, revision });
+        let entry = StoredEntry {
+            versioned: Versioned { value, revision },
+            expires_at: expire_after.map(|after| Instant::now() + after),
+        };
+        self.entries.insert(key.clone(), entry);
         Some(revision)
     }
 }
@@ -222,10 +258,12 @@ where
     }
 
     async fn write(&self, key: &K, expected: Revision, value: &V) -> anyhow::Result<WriteOutcome> {
-        let written = self
-            .entries
-            .lock()
-            .replace_if_current(key, expected, Some(value.clone()));
+        let written = self.entries.lock().replace_if_current(
+            key,
+            expected,
+            Some(value.clone()),
+            self.expire_after,
+        );
         Ok(match written {
             Some(revision) => WriteOutcome::Written(revision),
             None => WriteOutcome::Conflict,
@@ -233,7 +271,10 @@ where
     }
 
     async fn delete(&self, key: &K, expected: Revision) -> anyhow::Result<DeleteOutcome> {
-        let deleted = self.entries.lock().replace_if_current(key, expected, None);
+        let deleted = self
+            .entries
+            .lock()
+            .replace_if_current(key, expected, None, None);
         Ok(match deleted {
             Some(_) => DeleteOutcome::Deleted,
             None => DeleteOutcome::Conflict,

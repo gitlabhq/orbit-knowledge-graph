@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use indexing_engine_next::prelude::*;
-use indexing_engine_next::{BuildError, Engine, EngineConfig, LaneConfig, LaneId, PoolConfig};
+use indexing_engine_next::{
+    BuildError, Engine, EngineConfig, LaneConfig, LaneId, MAX_TASK_AGE, PoolConfig,
+};
 use support::{DownstreamPlanner, TestPlanner, TestWorker, nonzero};
 
 struct FirstStatusWriter;
@@ -121,6 +123,23 @@ fn an_on_timeout_lane_must_belong_to_the_same_worker() {
         Some(BuildError::UnknownTimeoutLane {
             lane: LaneId::new("test.worker", Lane::DEFAULT),
             on_timeout: LaneId::new("downstream.worker", Lane::new("big"))
+        })
+    );
+}
+
+#[test]
+fn a_lane_max_age_must_stay_within_the_max_task_age() {
+    let too_old = MAX_TASK_AGE + Duration::from_secs(1);
+    let config = EngineConfig::default().with_lane(
+        LaneId::new("test.worker", Lane::DEFAULT),
+        lane().max_age(too_old),
+    );
+
+    assert_eq!(
+        build_test_flow(config),
+        Some(BuildError::LaneOlderThanMaxTaskAge {
+            lane: LaneId::new("test.worker", Lane::DEFAULT),
+            max_age: too_old,
         })
     );
 }

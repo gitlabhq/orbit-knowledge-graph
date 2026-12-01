@@ -16,7 +16,7 @@ use indexing_engine_next::testkit::simulation::SimulatedNats;
 use indexing_engine_next::versioned::{
     DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome,
 };
-use indexing_engine_next::{JobId, Key, NonZeroDuration, Tenant};
+use indexing_engine_next::{JobId, Key, MAX_TASK_AGE, NonZeroDuration, Tenant};
 use indexing_engine_next::{Lane, LaneId};
 
 const WORKER: &str = "contract.worker";
@@ -144,6 +144,34 @@ async fn the_nats_bucket_forgets_a_deleted_entry() {
         .await
         .expect("NATS lists every subject");
     assert_eq!(subjects, []);
+}
+
+#[tokio::test]
+async fn the_nats_bucket_expires_a_progress_entry_after_the_max_task_age() {
+    let nats = NatsHarness::start().await;
+    let progress = build_ports(&nats.transport).progress;
+    let task = TaskId::new(Uuid::from_u128(42));
+
+    expect_written(progress.write(&task, Revision(0), &progress_of(1)).await);
+
+    let jetstream = async_nats::jetstream::new(nats.client.clone());
+    let bucket = jetstream
+        .get_stream("KV_orbit_engine_state")
+        .await
+        .expect("the state bucket exists");
+    let subject = format!(
+        "$KV.orbit_engine_state.progress.{}",
+        task.as_uuid().simple()
+    );
+    let entry = bucket
+        .get_last_raw_message_by_subject(&subject)
+        .await
+        .expect("NATS holds the progress entry");
+    let ttl = entry
+        .headers
+        .get("Nats-TTL")
+        .map(|ttl| ttl.as_str().to_owned());
+    assert_eq!(ttl, Some(MAX_TASK_AGE.as_secs().to_string()));
 }
 
 async fn check_every_contract(mut harness: Harness) {
