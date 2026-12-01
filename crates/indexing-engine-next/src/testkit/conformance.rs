@@ -64,7 +64,7 @@ impl Testkit {
         let second = self.run_manual_request::<P, W>(tenant, keys).await;
 
         for ((key, first), (_, second)) in first.iter().zip(&second) {
-            let no_change = JobSummary::new(JobStatus::Done, first.count_tasks(), BTreeMap::new());
+            let no_change = JobSummary::new(JobStatus::Done, second.count_tasks(), BTreeMap::new());
             if second != first && *second != no_change {
                 panic!(
                     "a rerun of {} for {key} gives other rows: {first:?} then {second:?}",
@@ -89,7 +89,8 @@ impl Testkit {
         let mut jobs = Vec::new();
         for key in keys {
             match self.last_job::<W>(tenant, key) {
-                Some(job) => jobs.push((key.clone(), job)),
+                Some(job) if job.is_done() => jobs.push((key.clone(), job)),
+                Some(job) => panic!("the run of {} for {key} did not finish: {job:?}", W::NAME),
                 None => panic!("the manual request for {key} ran no {} task", W::NAME),
             }
         }
@@ -128,7 +129,7 @@ fn check_input_round_trips<W: Worker>(task: &PlannedTask) {
         Ok(encoded) => encoded,
         Err(error) => panic!("an input of {} does not encode: {error}", W::NAME),
     };
-    if encoded != task.input.bytes {
+    if read_json(&encoded) != read_json(&task.input.bytes) {
         panic!(
             "an input of {} changes when it round-trips through JSON: {} then {}",
             W::NAME,
@@ -156,4 +157,8 @@ fn group_keys_by_tenant(tasks: &[PlannedTask]) -> BTreeMap<Tenant, Vec<Key>> {
         }
     }
     keys
+}
+
+fn read_json(bytes: &[u8]) -> Option<serde_json::Value> {
+    serde_json::from_slice(bytes).ok()
 }

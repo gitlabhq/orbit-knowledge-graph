@@ -3,6 +3,9 @@ mod support;
 use async_trait::async_trait;
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::Testkit;
+use std::collections::HashMap;
+
+use anyhow::anyhow;
 use serde::{Deserialize, Serialize};
 use support::{Run, TestPlanner, TestWorker, events, tenant};
 
@@ -20,7 +23,18 @@ struct ReadOnlyFieldInput {
     planned_at: u64,
 }
 
+#[derive(Serialize, Deserialize)]
+struct LabelsInput {
+    project: u64,
+    labels: HashMap<String, u64>,
+}
+
 struct KeyedByPath;
+
+struct CountsLabels;
+
+#[derive(Default)]
+struct LabelsPlanner;
 
 struct ForgetsPlannedAt;
 
@@ -155,14 +169,85 @@ async fn a_planner_that_ignores_manual_requests_fails() {
 
 #[tokio::test(start_paused = true)]
 #[should_panic(expected = "a rerun of test.worker for task:1 gives other rows")]
-async fn a_rerun_that_adds_rows_again_fails() {
-    let appends = [Run::DoneWithRows("nodes", 3), Run::DoneWithRows("nodes", 6)];
+async fn a_rerun_that_writes_other_rows_fails() {
+    let drifts = [Run::DoneWithRows("nodes", 3), Run::DoneWithRows("nodes", 6)];
     let kit = Testkit::new().module(|engine| {
         engine
-            .worker(TestWorker::default().runs(1, appends))
+            .worker(TestWorker::default().runs(1, drifts))
             .planner(TestPlanner::default().with_keys([1]));
     });
 
     kit.check_conformance::<TestPlanner, TestWorker>(events([1]))
+        .await;
+}
+
+#[async_trait]
+impl Worker for CountsLabels {
+    const NAME: &'static str = "conformance.labels";
+    type Access = Shared;
+    type Input = LabelsInput;
+    type Output = ();
+
+    fn key(input: &LabelsInput) -> Key {
+        Key::new("project", input.project)
+    }
+
+    async fn run(&self, _: &TaskContext<Shared>, _: LabelsInput) -> Result<Outcome<()>, TaskError> {
+        Ok(Outcome::done(()))
+    }
+}
+
+#[async_trait]
+impl Planner for LabelsPlanner {
+    const NAME: &'static str = "conformance.labels.planner";
+
+    fn triggers() -> Vec<Trigger> {
+        vec![Trigger::Cron("0 * * * *")]
+    }
+
+    async fn plan(&self, ctx: &mut PlanContext, _: Fired) -> Result<(), PlanError> {
+        let labels = (0..8)
+            .map(|label| (format!("label-{label}"), label))
+            .collect();
+        let input = LabelsInput { project: 1, labels };
+        ctx.submit::<CountsLabels>(tenant(), input);
+        Ok(())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fan_out_worker_whose_rerun_changes_nothing_passes() {
+    let fans_out = [Run::Spawn(vec![2]), Run::NoChange];
+    let kit = Testkit::new().module(|engine| {
+        engine
+            .worker(TestWorker::default().runs(1, fans_out))
+            .planner(TestPlanner::default().with_keys([1]));
+    });
+
+    kit.check_conformance::<TestPlanner, TestWorker>(events([1]))
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+#[should_panic(expected = "the run of test.worker for task:1 did not finish")]
+async fn a_worker_that_always_dead_letters_fails() {
+    let corrupt = || Run::Error(TaskError::permanent(anyhow!("the input is corrupt")));
+    let kit = Testkit::new().module(|engine| {
+        engine
+            .worker(TestWorker::default().runs(1, [corrupt(), corrupt()]))
+            .planner(TestPlanner::default().with_keys([1]));
+    });
+
+    kit.check_conformance::<TestPlanner, TestWorker>(events([1]))
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_input_with_a_map_passes() {
+    let kit = Testkit::new().module(|engine| {
+        engine.worker(CountsLabels).planner(LabelsPlanner);
+    });
+
+    kit.check_conformance::<LabelsPlanner, CountsLabels>(Fired::Cron)
         .await;
 }
