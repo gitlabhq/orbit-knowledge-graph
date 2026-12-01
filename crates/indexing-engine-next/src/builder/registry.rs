@@ -6,7 +6,10 @@ use async_trait::async_trait;
 use crate::planner::{Plan, PlanContext, PlanError, Planner};
 use crate::reconciler::{ReconcileContext, ReconcileError, Reconciler};
 use crate::trigger::{Fired, Trigger};
-use crate::worker::{EncodedOutcome, TaskContext, TaskError, Worker};
+use crate::worker::{
+    Access, EncodedOutcome, Exclusive, Sealed, Shared, TaskContext, TaskError, Worker,
+    WorkerVisitor,
+};
 
 pub(crate) struct Registry {
     workers: BTreeMap<&'static str, WorkerEntry>,
@@ -18,8 +21,13 @@ pub(crate) struct Registry {
 #[derive(Clone)]
 pub(crate) struct WorkerEntry {
     pub(crate) name: &'static str,
-    exclusive: bool,
-    worker: Arc<dyn ErasedWorker>,
+    worker: RegisteredWorker,
+}
+
+#[derive(Clone)]
+pub(crate) enum RegisteredWorker {
+    Exclusive(Arc<dyn ErasedWorker<Exclusive>>),
+    Shared(Arc<dyn ErasedWorker<Shared>>),
 }
 
 #[derive(Clone)]
@@ -37,8 +45,8 @@ pub(crate) struct ReconcilerEntry {
 }
 
 #[async_trait]
-pub(crate) trait ErasedWorker: Send + Sync {
-    async fn run(&self, ctx: &TaskContext, input: &[u8]) -> Result<EncodedOutcome, TaskError>;
+pub(crate) trait ErasedWorker<A: Access>: Send + Sync {
+    async fn run(&self, ctx: &TaskContext<A>, input: &[u8]) -> Result<EncodedOutcome, TaskError>;
 }
 
 #[async_trait]
@@ -75,14 +83,8 @@ impl Registry {
         }
     }
 
-    pub(crate) fn find_worker(&self, name: &str) -> Option<&Arc<dyn ErasedWorker>> {
+    pub(crate) fn find_worker(&self, name: &str) -> Option<&RegisteredWorker> {
         self.workers.get(name).map(|entry| &entry.worker)
-    }
-
-    pub(crate) fn is_exclusive(&self, worker: &str) -> bool {
-        self.workers
-            .get(worker)
-            .is_some_and(|entry| entry.exclusive)
     }
 
     pub(crate) fn find_planner(&self, name: &str) -> Option<&Arc<dyn ErasedPlanner>> {
@@ -114,9 +116,22 @@ impl WorkerEntry {
     pub(crate) fn of<W: Worker>(worker: W) -> Self {
         Self {
             name: W::NAME,
-            exclusive: W::EXCLUSIVE,
-            worker: Arc::new(worker),
+            worker: <W::Access as Sealed>::visit_worker(worker, RegisterWorker),
         }
+    }
+}
+
+struct RegisterWorker;
+
+impl WorkerVisitor for RegisterWorker {
+    type Output = RegisteredWorker;
+
+    fn visit_exclusive<W: Worker<Access = Exclusive>>(self, worker: W) -> RegisteredWorker {
+        RegisteredWorker::Exclusive(Arc::new(worker))
+    }
+
+    fn visit_shared<W: Worker<Access = Shared>>(self, worker: W) -> RegisteredWorker {
+        RegisteredWorker::Shared(Arc::new(worker))
     }
 }
 
@@ -141,8 +156,12 @@ impl ReconcilerEntry {
 }
 
 #[async_trait]
-impl<W: Worker> ErasedWorker for W {
-    async fn run(&self, ctx: &TaskContext, input: &[u8]) -> Result<EncodedOutcome, TaskError> {
+impl<W: Worker> ErasedWorker<W::Access> for W {
+    async fn run(
+        &self,
+        ctx: &TaskContext<W::Access>,
+        input: &[u8],
+    ) -> Result<EncodedOutcome, TaskError> {
         let input: W::Input = serde_json::from_slice(input).map_err(TaskError::permanent)?;
         Worker::run(self, ctx, input).await?.encode()
     }
