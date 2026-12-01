@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::Report;
 use crate::language::SupportLang;
@@ -34,12 +33,11 @@ pub fn repository<E: std::fmt::Display>(
     emit: impl Fn(Vec<(String, RecordBatch)>) -> Result<(), E> + Sync,
 ) -> Result<Report, Error> {
     let limits = options.limits;
-    let failed = Arc::new(AtomicBool::new(false));
+    let order = Arc::new(Order::default());
     let cancelled = options.cancelled.clone();
-    let failure = failed.clone();
-    let run = Sentinel::new("run", "", limits.budget("total_ms")).with_cancellation(Arc::new(
-        move || failure.load(Ordering::Relaxed) || cancelled(),
-    ));
+    let failure = order.clone();
+    let run = Sentinel::new("run", "", limits.budget("total_ms"))
+        .with_cancellation(Arc::new(move || failure.failed() || cancelled()));
     run.check()?;
     let emit = |batches| -> Result<(), Error> {
         run.check()?;
@@ -98,23 +96,22 @@ pub fn repository<E: std::fmt::Display>(
         0 => std::thread::available_parallelism().map_or(1, usize::from),
         n => n,
     };
-    let turn = (std::sync::Mutex::new(0), std::sync::Condvar::new());
     std::thread::scope(|scope| -> Result<(), Error> {
         let (sender, receiver) = std::sync::mpsc::channel();
         let mut pending = families
             .into_iter()
             .enumerate()
-            .map(|(order, family)| (order, family, sender.clone()))
+            .map(|(index, family)| (index, family, sender.clone()))
             .collect::<Vec<_>>()
             .into_iter();
         drop(sender);
         let mut running = 0;
         loop {
             let idle = options.concurrent_families.max(1) - running;
-            for (order, (family, file_count), sender) in pending.by_ref().take(idle) {
+            for (index, (family, file_count), sender) in pending.by_ref().take(idle) {
                 running += 1;
-                let (run, repository, owns, emit, limits, turn) =
-                    (&run, &repository, &owns, &emit, &limits, &turn);
+                let (run, repository, owns, emit, limits, order) =
+                    (&run, &repository, &owns, &emit, &limits, &*order);
                 let phase_started = options.phase_started.clone();
                 let family_threads = if file_count <= options.small_family_files {
                     (worker_threads / 4).max(2).min(worker_threads)
@@ -122,6 +119,7 @@ pub fn repository<E: std::fmt::Display>(
                     worker_threads
                 };
                 scope.spawn(move || {
+                    let mut turn = TurnGuard { order, ok: false };
                     let outcome = run.check().map_err(Error::from).and_then(|()| {
                         on_worker_pool(family, family_threads, || {
                             let (report, batches) = {
@@ -149,24 +147,14 @@ pub fn repository<E: std::fmt::Display>(
                                 )?;
                                 (report, batches)
                             };
-                            let (next, advanced) = turn;
-                            drop(
-                                advanced
-                                    .wait_while(
-                                        next.lock().unwrap_or_else(|e| e.into_inner()),
-                                        |next| *next < order,
-                                    )
-                                    .unwrap_or_else(|e| e.into_inner()),
-                            );
+                            order.wait(index);
                             run.check()?;
                             emit(batches)?;
                             Ok(report)
                         })
                     });
-                    if outcome.is_ok() {
-                        *turn.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
-                    }
-                    turn.1.notify_all();
+                    turn.ok = outcome.is_ok();
+                    drop(turn);
                     let _ = sender.send(outcome);
                 });
             }
@@ -176,12 +164,7 @@ pub fn repository<E: std::fmt::Display>(
             running -= 1;
             let report = match outcome {
                 Ok(report) => report,
-                Err(error) => {
-                    failed.store(true, Ordering::Relaxed);
-                    *turn.0.lock().unwrap_or_else(|e| e.into_inner()) = usize::MAX;
-                    turn.1.notify_all();
-                    return Err(error);
-                }
+                Err(error) => return Err(error),
             };
             result.skipped.extend(report.skipped);
             result.limited.extend(report.limited);
@@ -192,6 +175,67 @@ pub fn repository<E: std::fmt::Display>(
         Ok(())
     })?;
     Ok(result)
+}
+
+/// Whose turn it is to emit: families emit in order, and a failure ends
+/// every turn.
+#[derive(Default)]
+struct Order {
+    turn: std::sync::Mutex<Turn>,
+    advanced: std::sync::Condvar,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Next(usize),
+    Failed,
+}
+
+impl Default for Turn {
+    fn default() -> Self {
+        Turn::Next(0)
+    }
+}
+
+impl Order {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Turn> {
+        self.turn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn failed(&self) -> bool {
+        *self.lock() == Turn::Failed
+    }
+
+    /// Waits until it is family `index`'s turn or a family failed.
+    fn wait(&self, index: usize) {
+        drop(
+            self.advanced
+                .wait_while(
+                    self.lock(),
+                    |turn| matches!(turn, Turn::Next(n) if *n < index),
+                )
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+    }
+}
+
+/// A family's turn: dropped, it passes the turn on if the family succeeded
+/// and ends every turn otherwise.
+struct TurnGuard<'a> {
+    order: &'a Order,
+    ok: bool,
+}
+
+impl Drop for TurnGuard<'_> {
+    fn drop(&mut self) {
+        let mut turn = self.order.lock();
+        *turn = match (*turn, self.ok) {
+            (Turn::Next(n), true) => Turn::Next(n + 1),
+            _ => Turn::Failed,
+        };
+        drop(turn);
+        self.order.advanced.notify_all();
+    }
 }
 
 fn on_worker_pool<T: Send>(
