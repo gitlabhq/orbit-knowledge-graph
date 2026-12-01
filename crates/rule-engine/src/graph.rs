@@ -1,5 +1,5 @@
 //! The edges between the trees of a run: the edges written so far, kept
-//! so a phase can follow them from node to node, across files.
+//! so a phase can follow them from node to node, across trees.
 
 use std::sync::OnceLock;
 
@@ -10,7 +10,7 @@ use super::Loc;
 use crate::intern::Symbols;
 use crate::tree::{Edge, EdgeAttribute, EdgeKind};
 
-/// An edge's kind, file and node at one end.
+/// An edge's kind, tree and node at one end.
 pub type End = (
     EdgeKind,
     crate::Id<crate::tree::Tree>,

@@ -100,10 +100,10 @@ impl Engine {
         let (builds, after) = rest.split_at(Pipeline::frozen(rest));
         let mut walk = |phases: &[Phase], sets: &mut [Set]| -> Result<(), Killed> {
             for phase in phases {
-                let ran = run_phase(phase, sets, &[&session.own, &session.linked], self, run)?;
+                let ran = run_phase(phase, sets, &[&session.own, &session.group], self, run)?;
                 done.skipped.extend(ran.stopped);
                 done.rows.extend(ran.out.rows);
-                session.linked.extend(ran.out.edges);
+                session.group.extend(ran.out.edges);
             }
             Ok(())
         };

@@ -155,8 +155,8 @@ pub struct Section {
     /// The module that writes it.
     pub module: String,
     pub repeat: bool,
-    /// Runs over the trees mounted in the file, before each tree's own
-    /// rules, instead of over the file's own tree.
+    /// Runs over the trees mounted in an input's tree, before each tree's
+    /// own rules, instead of over the input's own tree.
     pub mounted: bool,
     pub rules: Rules,
 }

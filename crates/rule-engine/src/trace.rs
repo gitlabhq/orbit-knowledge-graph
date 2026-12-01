@@ -1,6 +1,6 @@
 //! A record of the rule evaluator for the firings `CGI_TRACE` selects.
 //! `CGI_TRACE` lists firings as `<phase>:<tree label>:<node>`, comma
-//! separated, with `*` for any phase, file or node. Each selected firing's
+//! separated, with `*` for any phase, label or node. Each selected firing's
 //! calls, memo outcomes, native calls, cases and edges are appended,
 //! one firing at a time, to `CGI_TRACE_OUT` (default `cgi-trace.txt`), which
 //! the first firing of the process truncates.
@@ -293,7 +293,7 @@ fn record(r: &mut Recording, e: Event<'_>) {
     }
 }
 
-/// A value set as `[N(file:node),S(sym),...]`.
+/// A value set as `[N(tree:node),S(sym),...]`.
 struct Shown<'a>(&'a [Val]);
 
 impl fmt::Display for Shown<'_> {

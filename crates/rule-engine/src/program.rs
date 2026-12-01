@@ -230,7 +230,7 @@ pub struct Phase {
     pub(super) passes: Vec<Pass>,
     /// Per scope: its passes, in order.
     pub(super) by_lang: Vec<Vec<u16>>,
-    /// Per scope: the passes it runs over the trees mounted in its files,
+    /// Per scope: the passes it runs over the trees mounted in its trees,
     /// before each tree's own.
     pub(super) mounted_by_lang: Vec<Vec<u16>>,
 }

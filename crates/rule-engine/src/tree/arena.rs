@@ -37,7 +37,7 @@ impl Entry {
     }
 }
 
-fn link(id: Id<Node>) -> Option<Id<Node>> {
+fn held(id: Id<Node>) -> Option<Id<Node>> {
     (id != NONE).then_some(id)
 }
 
@@ -62,7 +62,7 @@ impl Tree<Building> {
         Self::with_capacity(1, root_node)
     }
 
-    /// A parsed file's tree: its root over `source`, labelled with its path.
+    /// An input's tree: its root over `source`, labelled with the input's label.
     pub fn for_source(capacity: usize, root_node: Node, label: &str, source: &str) -> Self {
         let mut tree = Self::with_capacity(capacity, root_node);
         tree.label = label.to_string();
@@ -112,23 +112,23 @@ impl TreeData {
     }
 
     pub(crate) fn parent(&self, id: Id<Node>) -> Option<Id<Node>> {
-        link(self.nodes[id.index()].parent).filter(|&parent| parent != id)
+        held(self.nodes[id.index()].parent).filter(|&parent| parent != id)
     }
 
     pub(crate) fn first_child(&self, id: Id<Node>) -> Option<Id<Node>> {
-        link(self.nodes[id.index()].first_child)
+        held(self.nodes[id.index()].first_child)
     }
 
     pub(crate) fn last_child(&self, id: Id<Node>) -> Option<Id<Node>> {
-        link(self.nodes[id.index()].last_child)
+        held(self.nodes[id.index()].last_child)
     }
 
     pub(crate) fn next_sibling(&self, id: Id<Node>) -> Option<Id<Node>> {
-        link(self.nodes[id.index()].next_sibling)
+        held(self.nodes[id.index()].next_sibling)
     }
 
     pub(crate) fn previous_sibling(&self, id: Id<Node>) -> Option<Id<Node>> {
-        link(self.nodes[id.index()].previous_sibling)
+        held(self.nodes[id.index()].previous_sibling)
     }
 }
 
@@ -198,7 +198,7 @@ where
         let entry = &mut self.nodes[child.index()];
         entry.parent = parent;
         entry.previous_sibling = last;
-        match link(last) {
+        match held(last) {
             Some(last) => self.nodes[last.index()].next_sibling = child,
             None => self.nodes[parent.index()].first_child = child,
         }
@@ -214,7 +214,7 @@ where
         entry.previous_sibling = previous;
         entry.next_sibling = sibling;
         self.nodes[sibling.index()].previous_sibling = node;
-        match link(previous) {
+        match held(previous) {
             Some(previous) => self.nodes[previous.index()].next_sibling = node,
             None => self.nodes[parent.index()].first_child = node,
         }
@@ -224,11 +224,11 @@ where
         let entry = &self.nodes[id.index()];
         let (parent, previous, next) = (entry.parent, entry.previous_sibling, entry.next_sibling);
         if parent != NONE {
-            match link(previous) {
+            match held(previous) {
                 Some(previous) => self.nodes[previous.index()].next_sibling = next,
                 None => self.nodes[parent.index()].first_child = next,
             }
-            match link(next) {
+            match held(next) {
                 Some(next) => self.nodes[next.index()].previous_sibling = previous,
                 None => self.nodes[parent.index()].last_child = previous,
             }
@@ -284,7 +284,7 @@ where
         for (new, &old) in order.iter().enumerate() {
             map[old.index()] = Id::new(new as u32);
         }
-        let remap = |id: Id<Node>| link(id).map_or(NONE, |id| map[id.index()]);
+        let remap = |id: Id<Node>| held(id).map_or(NONE, |id| map[id.index()]);
         self.nodes = order
             .iter()
             .map(|&old| {
@@ -301,11 +301,11 @@ where
             .collect();
         self.tags = std::mem::take(&mut self.tags)
             .into_iter()
-            .filter_map(|(id, tags)| link(map[id.index()]).map(|id| (id, tags)))
+            .filter_map(|(id, tags)| held(map[id.index()]).map(|id| (id, tags)))
             .collect();
         self.mounts = std::mem::take(&mut self.mounts)
             .into_iter()
-            .filter_map(|(at, pos)| link(map[at.index()]).map(|at| (at, pos)))
+            .filter_map(|(at, pos)| held(map[at.index()]).map(|at| (at, pos)))
             .collect();
         self.free.clear();
         self.retired.clear();

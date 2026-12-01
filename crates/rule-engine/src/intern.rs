@@ -101,7 +101,7 @@ impl Lists {
     }
 }
 
-/// A set of trees phases walk and read: one tree per input file, or the
+/// A set of trees phases walk and read: one tree per input, or the
 /// trees a set frontend builds from the whole input.
 #[derive(Clone, Debug)]
 pub struct TreeSet {
@@ -159,7 +159,7 @@ impl Symbols {
             .map(|set| crate::Id::new(set as u32))
     }
 
-    /// The set input files parse into.
+    /// The set inputs build into.
     pub fn input_set(&self) -> crate::Id<TreeSet> {
         let set = self
             .tree_sets()

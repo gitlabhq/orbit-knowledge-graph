@@ -142,7 +142,7 @@ pub fn tag(group: &mut [Tree<Frozen>], k: usize, node: Id<Node>, key: u32, val: 
     group[k].0.data.set_tag(node, key, val);
 }
 
-/// Freezes a file's group, its own tree first and then those mounted in
+/// Freezes an input's group, its own tree first and then those mounted in
 /// it: keeps each tree's vocabulary, seats each mounted root on its mount
 /// point, and orders the mounted trees by where they sit in the group.
 pub fn freeze_group(mut group: Vec<Tree<Building>>, symbols: &crate::intern::Symbols) -> Vec<Tree> {

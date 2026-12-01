@@ -54,7 +54,7 @@ pub struct SessionData {
     pub own: Vec<Edge>,
     /// The edges the group-wide phases wrote; each run writes them again,
     /// so a reindex drops them first.
-    pub linked: Vec<Edge>,
+    pub group: Vec<Edge>,
     /// The fingerprint of each input, by label.
     fingerprints: FxHashMap<String, Fingerprint>,
 }
@@ -111,7 +111,7 @@ impl std::ops::DerefMut for Session<Reindexing> {
 impl SessionData {
     /// Every edge, the trees' own first.
     pub fn edges(&self) -> impl Iterator<Item = &Edge> {
-        self.own.iter().chain(&self.linked)
+        self.own.iter().chain(&self.group)
     }
 }
 
@@ -198,7 +198,7 @@ impl Session<Reindexing> {
             }));
         }
         self.trees.retain(|tree| keep(&tree.label));
-        self.linked.clear();
+        self.group.clear();
         self.own = std::mem::take(&mut self.own)
             .into_iter()
             .filter_map(|e| {
@@ -360,13 +360,13 @@ impl SessionData {
             }
             out
         };
-        let (mut own, mut linked) = (by_tree(&self.own), by_tree(&self.linked));
+        let (mut own, mut group) = (by_tree(&self.own), by_tree(&self.group));
         let mut stored: Vec<StoredTree> = trees
             .iter()
             .map(|&ti| StoredTree {
                 tree: TreeSnapshot::from(&*self.trees[ti.index()]),
                 edges: own.remove(&ti).unwrap_or_default(),
-                linked: linked.remove(&ti).unwrap_or_default(),
+                group: group.remove(&ti).unwrap_or_default(),
             })
             .collect();
         let mut paths: Vec<Id<Tree>> = trees
@@ -510,7 +510,7 @@ impl Opened {
             let tree = tree.ok_or_else(|| invalid(format!("snapshot has no block for {label}")))?;
             session.trees.push(tree.tree.into());
             session.own.extend(tree.edges);
-            session.linked.extend(tree.linked);
+            session.group.extend(tree.group);
         }
         Ok(Session(State {
             data: session,
@@ -650,7 +650,7 @@ impl From<TreeSnapshot> for Tree {
 struct StoredTree {
     tree: TreeSnapshot,
     edges: Vec<Edge>,
-    linked: Vec<Edge>,
+    group: Vec<Edge>,
 }
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
@@ -726,14 +726,14 @@ fn read_block(store: &dyn Store, name: &str) -> io::Result<Block> {
 fn references(tree: &StoredTree) -> impl Iterator<Item = Id<Tree>> + '_ {
     tree.edges
         .iter()
-        .chain(&tree.linked)
+        .chain(&tree.group)
         .flat_map(|e| [e.from_tree, e.to_tree])
 }
 
 /// Rewrites every tree reference in `tree` through `to`; `None` when `to`
 /// has no number for one of them.
 fn renumber(tree: &mut StoredTree, to: impl Fn(Id<Tree>) -> Option<Id<Tree>>) -> Option<()> {
-    for edge in tree.edges.iter_mut().chain(&mut tree.linked) {
+    for edge in tree.edges.iter_mut().chain(&mut tree.group) {
         edge.from_tree = to(edge.from_tree)?;
         edge.to_tree = to(edge.to_tree)?;
     }

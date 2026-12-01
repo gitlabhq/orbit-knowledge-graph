@@ -93,8 +93,8 @@ fn a_snapshot_round_trips_the_graph() {
         );
     }
     assert_eq!(
-        (&state.session.own, &state.session.linked),
-        (&loaded.session.own, &loaded.session.linked)
+        (&state.session.own, &state.session.group),
+        (&loaded.session.own, &loaded.session.group)
     );
 }
 

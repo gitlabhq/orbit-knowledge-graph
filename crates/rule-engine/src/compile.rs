@@ -223,7 +223,7 @@ fn edge_attributes(spec: &spec::Pipeline) -> R<Vec<EdgeAttribute>> {
         .collect()
 }
 
-/// The tree sets pipeline.yaml declares; exactly one is per file.
+/// The tree sets pipeline.yaml declares; exactly one is per input.
 fn declared_tree_sets(spec: &spec::Pipeline) -> R<Vec<TreeSet>> {
     let sets = spec
         .tree_sets

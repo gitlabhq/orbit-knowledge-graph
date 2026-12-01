@@ -374,8 +374,8 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.run.scope_above(at)
     }
 
-    /// The piece of a declared rule index of the file tree `ti` is in, and
-    /// where the file's own tree is, in a run that has them.
+    /// The piece of a declared rule index of the group tree `ti` is in, and
+    /// where the group's own tree is, in a run that has them.
     pub fn piece(
         &self,
         ti: Id<crate::tree::Tree>,
