@@ -1798,11 +1798,6 @@ fn grep_function_context_prints_the_function_around_each_match() {
     );
     let repo_arg = repo.to_str().unwrap();
 
-    let (_, err, ok) = run_cmd(&["grep", "ping", "--repo", repo_arg], data.path());
-
-    assert!(ok, "{err}");
-    assert!(err.contains("add -W to print the function"), "{err}");
-
     let (out, err, ok) = run_cmd(&["grep", "-W", "ping", "--repo", repo_arg], data.path());
 
     assert!(ok, "{err}\n{out}");

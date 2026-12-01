@@ -332,9 +332,8 @@ fn local(
             &terms,
         )?);
     }
-    match options.function_context {
-        true => function::expand(&backend.git().repo_path, &mut hits, &mut notes),
-        false => notes.extend(function::hint(&hits, &options)),
+    if options.function_context {
+        function::expand(&backend.git().repo_path, &mut hits, &mut notes);
     }
 
     let stale: BTreeSet<&str> = hits
