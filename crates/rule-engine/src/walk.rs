@@ -41,7 +41,7 @@ pub fn run_phase(
     budget: &Sentinel,
 ) -> Result<Ran, Killed> {
     budget.check()?;
-    engine.on(Event::PhaseStart);
+    engine.on(Event::PhaseStart(&phase.name));
     let scope = scope_budget(phase, engine, budget);
     let known: FxHashSet<Edge> = base.iter().copied().flatten().copied().collect();
     let walk: Vec<Id<Tree>> = {
@@ -67,7 +67,10 @@ pub fn run_phase(
     };
     let mut round = 0;
     settle(|| {
-        engine.on(Event::RoundStart);
+        engine.on(Event::RoundStart {
+            phase: &phase.name,
+            at: round,
+        });
         let at: Vec<Id<Tree>> = pending.iter().map(|&i| walk[i]).collect();
         let done = match phase.shared() {
             true => {
@@ -100,9 +103,6 @@ pub fn run_phase(
         engine.on(Event::RoundEnd {
             phase: &phase.name,
             at: round,
-            trees: at.len(),
-            now: &now,
-            before: &before,
         });
         round += 1;
         last = found;
@@ -145,7 +145,8 @@ struct TreeRun {
 
 impl TreeRun {
     fn add(&mut self, run: &mut Run<'_>) -> Result<(), Killed> {
-        self.out.extend(run.end()?);
+        self.out
+            .extend(run.end().map_err(|killed| run.engine.killed(killed))?);
         self.reads.extend(run.graph_reads.take());
         Ok(())
     }
@@ -179,7 +180,10 @@ fn walk_shared(
             let budget = tree_budget(phase, engine, &trees.get(top).label);
             let meter = Meter::new(scope, &budget);
             let mut done = TreeRun::default();
-            engine.on(Event::TreeStart);
+            engine.on(Event::TreeStart {
+                phase: &phase.name,
+                label: &trees.get(top).label,
+            });
             for ti in (top.get()..top.get() + len).map(Id::new) {
                 for (rules, passes) in walks(phase, engine, trees, ti) {
                     let mut walk = Walk::new(passes);
@@ -199,12 +203,7 @@ fn walk_shared(
                     }
                 }
             }
-            group_end(
-                phase,
-                engine,
-                &meter,
-                (top.get()..top.get() + len).map(|ti| trees.get(Id::new(ti))),
-            )?;
+            group_end(engine, &meter)?;
             Ok(done)
         })
         .collect()
@@ -312,7 +311,10 @@ where
     let budget = tree_budget(phase, engine, &group[0].label);
     let meter = Meter::new(scope, &budget);
     let mut done = TreeRun::default();
-    engine.on(Event::TreeStart);
+    engine.on(Event::TreeStart {
+        phase: &phase.name,
+        label: &group[0].label,
+    });
     let mut k = 0;
     while k < group.len() {
         let ti = Id::new(start + k as u32);
@@ -350,27 +352,19 @@ where
         S::walked(&mut group[k]);
         k += 1;
     }
-    group_end(phase, engine, &meter, group.iter().map(|t| &**t))?;
+    group_end(engine, &meter)?;
     Ok(done)
 }
 
 /// Ends a group's walk: the stop its budget hit, if any, else the group's event.
-fn group_end<'t>(
-    phase: &Phase,
-    engine: &Engine,
-    meter: &Meter<'_>,
-    mut trees: impl Iterator<Item = &'t TreeData>,
-) -> Result<(), Killed> {
-    if let Some(killed) = meter.take() {
-        return Err(killed);
+fn group_end(engine: &Engine, meter: &Meter<'_>) -> Result<(), Killed> {
+    match meter.take() {
+        Some(killed) => Err(engine.killed(killed)),
+        None => {
+            engine.on(Event::TreeEnd);
+            Ok(())
+        }
     }
-    let own = trees.next().expect("a group has its own tree");
-    engine.on(Event::TreeEnd {
-        phase: &phase.name,
-        label: &own.label,
-        nodes: own.node_count() + trees.map(|t| t.node_count() - 1).sum::<u32>(),
-    });
-    Ok(())
 }
 
 /// Every tree set's trees, with `group`'s trees alone in place of its own set.

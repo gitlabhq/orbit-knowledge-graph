@@ -22,6 +22,8 @@ mod rules;
 mod run;
 pub mod sentinel;
 pub mod session;
+#[cfg(feature = "profile")]
+mod sink;
 pub mod spec;
 pub mod state;
 mod syntax;

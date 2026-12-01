@@ -384,9 +384,18 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         Some(self.run.input.indexed?.piece(ti, id))
     }
 
-    /// Reports a lookup of `key` in index `index` to the run's observer.
-    pub fn observe_lookup(&mut self, index: Id<crate::expr::IndexSpec>, key: u32, found: bool) {
-        self.run.on(Event::Lookup { index, key, found });
+    /// Reports a `select` of index `index` to the run's observer.
+    pub fn observe_select(
+        &mut self,
+        index: Id<crate::expr::IndexSpec>,
+        scanned: u32,
+        matched: u32,
+    ) {
+        self.run.on(Event::Select {
+            index,
+            scanned,
+            matched,
+        });
     }
 
     /// A declared rule index's whole-tree matches across a tree set, by key.
