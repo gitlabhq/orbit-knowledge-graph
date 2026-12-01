@@ -31,16 +31,11 @@ pub struct TreeData {
     pub mounts: Vec<(Id<Node>, u32)>,
 }
 
-/// How a tree's node ids relate to its nodes.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Numbering {
-    /// Never frozen: a removed node's slot is reused.
     #[default]
     Open,
-    /// Frozen once: the ids number the nodes in preorder.
     Preorder,
-    /// Frozen again after a thaw: every id stays, removed slots stay empty
-    /// and new nodes take new slots, so the ids no longer follow preorder.
     Kept,
 }
 
@@ -269,7 +264,6 @@ fn order_mounted(group: &mut Vec<Tree<Building>>) {
 }
 
 impl TreeData {
-    /// Whether a refreeze kept the node ids, so they no longer follow preorder.
     pub fn keeps_ids(&self) -> bool {
         self.numbering == Numbering::Kept
     }

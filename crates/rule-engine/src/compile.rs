@@ -140,12 +140,6 @@ impl Pipeline {
                     group.name, builds.name
                 )));
             }
-            if group.phases.start < own.len() {
-                return Err(error(format!(
-                    "group {} loops phases that walk one tree at a time",
-                    group.name
-                )));
-            }
         }
         for phases in [own, rest] {
             let at = Pipeline::frozen(phases);

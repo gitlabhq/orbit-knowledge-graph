@@ -157,7 +157,6 @@ where
     }
 
     /// Makes the slots removed so far reusable. A caller holding ids across removals calls this once it drops them.
-    /// A tree frozen before keeps them empty, since edges may name them.
     pub(crate) fn recycle(&mut self) {
         let data = &mut **self;
         match data.numbering {

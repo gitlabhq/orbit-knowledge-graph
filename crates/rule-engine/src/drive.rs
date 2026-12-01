@@ -184,7 +184,11 @@ impl Engine {
             *set = moved;
         }
         let mut end = run_phase(phase, sets, &[&session.own, &session.group], self, run)?;
-        session.group.append(&mut end.out().edges);
+        let edges = &mut end.out().edges;
+        match phase.per_tree() {
+            true => session.own.append(edges),
+            false => session.group.append(edges),
+        }
         Ok(end)
     }
 
@@ -197,7 +201,7 @@ impl Engine {
         run: &Sentinel,
     ) -> Result<(), Killed> {
         let mut state = Machine::start(self, &group.name, machine::Group::Start);
-        let from = session.group.len();
+        let from = (session.own.len(), session.group.len());
         let mut rows = Vec::new();
         let mut n = 0;
         let mut before: FxHashSet<Edge> = FxHashSet::default();
@@ -217,15 +221,20 @@ impl Engine {
                     End::Stable(_) => {}
                 }
             }
+            let edges: Vec<Edge> = session.own[from.0..]
+                .iter()
+                .chain(&session.group[from.1..])
+                .copied()
+                .collect();
             state.checkpoint(Checkpoint {
                 machine: "group",
                 of: &group.name,
                 at: n,
                 dirty: &[],
-                edges: &session.group[from..],
+                edges: &edges,
             });
             n += 1;
-            let now: FxHashSet<Edge> = session.group[from..].iter().copied().collect();
+            let now: FxHashSet<Edge> = edges.into_iter().collect();
             let stable = now == before;
             before = now;
             match killed {
