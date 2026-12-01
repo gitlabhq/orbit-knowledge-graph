@@ -1,8 +1,9 @@
 module:
   name: typescript
   layer: languages
-  applies: { language: [javascript, typescript, tsx] }
+  applies: { language: typescript }
   imports: [canonical, display_fragments, shapes, statements]
+  files: { extensions: [ts, mts, cts], aliases: [ts, typescript] }
 
 data:
   util_symbols: [callbackify, debuglog, deprecate, format, formatWithOptions, inspect, isDeepStrictEqual,

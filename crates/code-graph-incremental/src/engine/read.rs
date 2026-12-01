@@ -204,6 +204,7 @@ impl Module {
             Some(list) => serde_json::from_value(list)
                 .map_err(|_| at("imports is a list of module names".into()))?,
         };
+        head.remove("files");
         if let Some(key) = head.keys().next() {
             return Err(at(format!("module: unknown key {key}")));
         }

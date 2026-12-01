@@ -1,0 +1,6 @@
+module:
+  name: javascript
+  layer: languages
+  applies: { language: javascript }
+  imports: [typescript]
+  files: { extensions: [js, jsx, mjs, cjs], aliases: [js, javascript] }

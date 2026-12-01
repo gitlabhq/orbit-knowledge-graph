@@ -3,6 +3,7 @@ module:
   layer: languages
   applies: { language: markdown }
   imports: [shapes]
+  files: { extensions: [md, markdown], aliases: [md, markdown], embeds: [python, typescript, javascript, rust, go, java, ruby, bash] }
 
 stages:
   canonicalize:

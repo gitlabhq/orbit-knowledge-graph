@@ -3,6 +3,7 @@ module:
   layer: languages
   applies: { language: haskell }
   imports: [canonical, display_fragments, shapes]
+  files: { extensions: [hs], aliases: [hs, haskell] }
 
 data:
   source_roots: [src]

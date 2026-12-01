@@ -1,4 +1,14 @@
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, strum::IntoStaticStr)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Hash,
+    serde::Deserialize,
+    strum::IntoStaticStr,
+    strum::EnumString,
+)]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase")]
 pub enum SupportLang {
@@ -33,7 +43,9 @@ pub enum SupportLang {
     Zig,
 }
 
+/// A language's files, from the `files:` block of its module's header.
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LangEntry {
     extensions: Vec<String>,
     #[serde(default)]
@@ -82,34 +94,58 @@ impl LangEntry {
 }
 
 #[derive(serde::Deserialize)]
-struct Family {
-    members: Vec<SupportLang>,
+struct ModuleFile {
+    module: ModuleHead,
 }
 
 #[derive(serde::Deserialize)]
-struct LangConfig {
-    #[serde(default)]
-    families: std::collections::HashMap<String, Family>,
-    languages: std::collections::HashMap<SupportLang, LangEntry>,
+struct ModuleHead {
+    name: String,
+    files: Option<LangEntry>,
 }
+
+/// Every language whose module declares `files:`, in module path order.
+static LANGUAGES: std::sync::LazyLock<Vec<(SupportLang, LangEntry)>> =
+    std::sync::LazyLock::new(|| {
+        crate::config::modules()
+            .iter()
+            .filter_map(|(path, yaml)| {
+                let file: ModuleFile = orbit_utils::yaml::from_str(yaml)
+                    .unwrap_or_else(|e| panic!("{path}: module header: {e}"));
+                let files = file.module.files?;
+                let lang = file
+                    .module
+                    .name
+                    .parse()
+                    .unwrap_or_else(|_| panic!("{path}: {} is no language", file.module.name));
+                Some((lang, files))
+            })
+            .collect()
+    });
+
+/// Groups of languages that index together, from `config/groups.yaml`.
+static GROUPS: std::sync::LazyLock<std::collections::BTreeMap<String, Vec<SupportLang>>> =
+    std::sync::LazyLock::new(|| {
+        orbit_utils::yaml::from_str(include_str!("../config/groups.yaml"))
+            .expect("failed to parse groups.yaml")
+    });
 
 pub fn all_languages() -> impl Iterator<Item = (SupportLang, &'static LangEntry)> {
-    LANG_CONFIG.languages.iter().map(|(l, e)| (*l, e))
+    LANGUAGES.iter().map(|(l, e)| (*l, e))
 }
 
-static LANG_CONFIG: std::sync::LazyLock<LangConfig> = std::sync::LazyLock::new(|| {
-    let yaml = include_str!("../config/languages.yaml");
-    orbit_utils::yaml::from_str(yaml).expect("failed to parse languages.yaml")
-});
+fn entry(lang: SupportLang) -> &'static LangEntry {
+    all_languages()
+        .find(|(l, _)| *l == lang)
+        .map(|(_, e)| e)
+        .unwrap_or_else(|| panic!("{lang:?}: no module declares its files"))
+}
 
 impl SupportLang {
     pub fn from_extension(ext: &str) -> Option<Self> {
-        for (lang, entry) in &LANG_CONFIG.languages {
-            if entry.extensions.iter().any(|e| e == ext) {
-                return Some(*lang);
-            }
-        }
-        None
+        all_languages()
+            .find(|(_, entry)| entry.extensions.iter().any(|e| e == ext))
+            .map(|(lang, _)| lang)
     }
 
     pub fn from_path(path: &str) -> Option<Self> {
@@ -120,52 +156,46 @@ impl SupportLang {
             return Some(lang);
         }
         let name = path.rsplit('/').next().unwrap_or(path);
-        LANG_CONFIG
-            .languages
-            .iter()
+        all_languages()
             .find(|(_, entry)| entry.file_names.as_ref().is_some_and(|f| f.matches(name)))
-            .map(|(lang, _)| *lang)
+            .map(|(lang, _)| lang)
     }
 
-    /// The family this language indexes with, from `families:` in
-    /// `config/languages.yaml`; a language in none stands alone under its own name.
+    /// The group this language indexes with, from `config/groups.yaml`; a
+    /// language in none stands alone under its own name.
     pub fn family(self) -> &'static str {
-        LANG_CONFIG
-            .families
+        GROUPS
             .iter()
-            .find(|(_, f)| f.members.contains(&self))
+            .find(|(_, members)| members.contains(&self))
             .map_or_else(|| self.into(), |(name, _)| name.as_str())
     }
 
-    /// The language that stands for a family name (`js_ts`, `rust`): the
-    /// family's first member, or the language itself.
+    /// The language that stands for a group name (`js_ts`, `rust`): the
+    /// group's first member, or the language itself.
     pub fn from_family(name: &str) -> Option<Self> {
-        match LANG_CONFIG.families.get(name) {
-            Some(family) => family.members.first().copied(),
+        match GROUPS.get(name) {
+            Some(members) => members.first().copied(),
             None => all_languages()
                 .map(|(lang, _)| lang)
                 .find(|lang| <&str>::from(*lang) == name),
         }
     }
 
-    /// The family's members in declared order; a standalone language alone.
+    /// The group's members in declared order; a standalone language alone.
     pub fn family_members(self) -> Vec<Self> {
-        LANG_CONFIG
-            .families
+        GROUPS
             .get(self.family())
-            .map_or_else(|| vec![self], |f| f.members.clone())
+            .map_or_else(|| vec![self], Clone::clone)
     }
 
-    /// Resolve a language from a user-provided string like "js", "python", "rs", "typescript".
-    /// Checks aliases first (from languages.yaml), then falls back to extension matching.
+    /// Resolve a language from a user-provided string like "js", "python", "rs", "typescript":
+    /// its module's aliases first, then its extensions.
     pub fn from_alias(s: &str) -> Option<Self> {
         let lower = s.to_ascii_lowercase();
-        for (lang, entry) in &LANG_CONFIG.languages {
-            if entry.aliases.iter().any(|a| a == &lower) {
-                return Some(*lang);
-            }
-        }
-        Self::from_extension(&lower)
+        all_languages()
+            .find(|(_, entry)| entry.aliases.iter().any(|a| *a == lower))
+            .map(|(lang, _)| lang)
+            .or_else(|| Self::from_extension(&lower))
     }
 }
 
@@ -183,7 +213,7 @@ impl crate::engine::Engine {
         };
         let embedded: Vec<SupportLang> = members
             .iter()
-            .flat_map(|m| LANG_CONFIG.languages[m].embeds.iter().copied())
+            .flat_map(|m| entry(*m).embeds.iter().copied())
             .filter(|l| !members.contains(l))
             .collect();
         let project = Box::new(crate::frontend::project::ProjectTree::default());

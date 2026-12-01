@@ -3,6 +3,16 @@ module:
   layer: languages
   applies: { language: dockerfile }
   imports: [canonical, display_fragments, shapes]
+  files:
+    extensions: [dockerfile, containerfile]
+    file_names:
+      exact: [dockerfile, containerfile]
+      prefixes: ["dockerfile.", "containerfile."]
+      suffixes: [".dockerfile", ".containerfile"]
+      ignored_extensions: [
+        tt, erb, template, tmpl, tpl, j2, jinja, jinja2, in, diff, patch, md, txt, bak, orig, dockerignore, yml, yaml, json, toml, lock,
+      ]
+    aliases: [docker, containerfile]
 
 data:
   callable_kinds: [__function, __method, __class, __lambda, __enum_variant, __variable]

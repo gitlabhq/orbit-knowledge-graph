@@ -3,6 +3,7 @@ module:
   layer: languages
   applies: { language: ruby }
   imports: [canonical, display_fragments, shapes]
+  files: { extensions: [rb] }
 
 data:
   source_roots: [models, concerns, services, controllers, workers, helpers, policies, finders, jobs, mailers, lib, app]

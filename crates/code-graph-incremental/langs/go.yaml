@@ -3,6 +3,7 @@ module:
   layer: languages
   applies: { language: go }
   imports: [canonical, display_fragments, shapes]
+  files: { extensions: [go], aliases: [go, golang] }
 
 data:
   builtins: [append, cap, clear, close, complex, copy, delete, imag, len, make, max, min, new, panic,

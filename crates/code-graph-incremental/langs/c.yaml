@@ -3,6 +3,7 @@ module:
   layer: languages
   applies: { language: c }
   imports: [c_family, canonical, display_fragments, shapes]
+  files: { extensions: [c, h] }
 
 data:
   source_roots:

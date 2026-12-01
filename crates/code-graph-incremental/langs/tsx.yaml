@@ -1,0 +1,6 @@
+module:
+  name: tsx
+  layer: languages
+  applies: { language: tsx }
+  imports: [typescript]
+  files: { extensions: [tsx], aliases: [tsx] }

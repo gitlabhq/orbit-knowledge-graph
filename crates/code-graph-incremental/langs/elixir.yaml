@@ -3,6 +3,7 @@ module:
   layer: languages
   applies: { language: elixir }
   imports: [canonical, display_fragments, shapes]
+  files: { extensions: [ex, exs] }
 
 data:
   source_roots: [lib, test]

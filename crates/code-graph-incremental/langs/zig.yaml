@@ -3,6 +3,7 @@ module:
   layer: languages
   applies: { language: zig }
   imports: [canonical, display_fragments, shapes]
+  files: { extensions: [zig] }
 
 data:
   source_roots: [src]

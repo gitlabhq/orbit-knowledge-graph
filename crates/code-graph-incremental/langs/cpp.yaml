@@ -3,6 +3,7 @@ module:
   layer: languages
   applies: { language: cpp }
   imports: [c_family, canonical, display_fragments, shapes, statements]
+  files: { extensions: [cpp, cc, cxx, hpp, hh, hxx], aliases: [cpp, c++] }
 
 data:
   source_roots:

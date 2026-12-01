@@ -3,6 +3,7 @@ module:
   layer: languages
   applies: { language: graphql }
   imports: [shapes]
+  files: { extensions: [graphql, gql], aliases: [graphql, gql] }
 
 stages:
   canonicalize:

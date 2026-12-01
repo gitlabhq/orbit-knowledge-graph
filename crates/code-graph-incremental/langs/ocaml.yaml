@@ -3,6 +3,7 @@ module:
   layer: languages
   applies: { language: ocaml }
   imports: [canonical, display_fragments, shapes]
+  files: { extensions: [ml, mli], aliases: [ml, ocaml] }
 
 stages:
   canonicalize:

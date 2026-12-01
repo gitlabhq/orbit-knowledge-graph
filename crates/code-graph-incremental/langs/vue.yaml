@@ -3,6 +3,7 @@ module:
   layer: languages
   applies: { language: vue }
   imports: [shapes]
+  files: { extensions: [vue], aliases: [vue] }
 
 data:
   lifecycle_hooks: [beforeCreate, created, beforeMount, mounted, beforeUpdate, updated, beforeDestroy, destroyed,
