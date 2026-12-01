@@ -123,7 +123,7 @@ To install DIP:
 1. Download the chart to get the values file:
 
    ```shell
-   helm pull data-insights-platform --version 2.10.1 --untar \
+   helm pull data-insights-platform --version 2.11.0 --untar \
      --repo https://gitlab.com/api/v4/projects/70800837/packages/helm/stable
    ```
 
@@ -132,7 +132,7 @@ To install DIP:
    ```shell
    helm upgrade --install dip data-insights-platform \
      --repo https://gitlab.com/api/v4/projects/70800837/packages/helm/stable \
-     --version 2.10.1 \
+     --version 2.11.0 \
      --namespace dip \
      --values data-insights-platform/values-orbit.yaml \
      --set single.pipeline.nats.addr=nats://nats.nats.svc.cluster.local:4222
@@ -154,10 +154,10 @@ Put your changes in your own `dip-values.yaml` and add `--values dip-values.yaml
   DIP mounts the Secret at `/etc/ssl/certs/custom`, so the paths are, for example, `/etc/ssl/certs/custom/ca.crt`, `tls.crt`, and `tls.key`.
 - A NATS server that requires a username and password is not supported. See [issue 225](https://gitlab.com/gitlab-org/analytics-section/platform-insights/core/-/work_items/225).
 - For ClickHouse over TLS, such as ClickHouse Cloud, use the secure native port, 9440 by default, and add `?secure=true` to the DSN in the `dip-clickhouse-dsn` Secret, for example `clickhouse://<dip_user>:<dip_password>@<clickhouse_host>:9440?secure=true`.
-- On a replicated ClickHouse cluster, set `single.pipeline.clickhouse.selfManaged: true`.
-  The DIP migrations then create the databases, tables, and users `ON CLUSTER '{cluster}'` with replicated table engines.
+- On a replicated ClickHouse cluster, set `single.pipeline.clickhouse.selfManaged: true` here and `migrate.selfManaged: true` in `exporter-values.yaml` in the next step.
+  The DIP migrations and the exporter's migration then create the databases, tables, and users `ON CLUSTER '{cluster}'` with replicated table engines.
   Every ClickHouse server needs ClickHouse Keeper and the `{cluster}`, `{shard}`, and `{replica}` macros.
-  Set it before the first install. If DIP already created its tables on a single node, the migrations stop and name the tables to drop first.
+  Set both before the first install. If a migration already created its tables on a single node, it stops and names the tables to drop first.
 
 For every value, see the [DIP chart README](https://gitlab.com/gitlab-org/analytics-section/platform-insights/data-insights-platform-helm-charts#rendering-the-pipeline-config-from-values).
 
