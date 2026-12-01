@@ -133,11 +133,11 @@ async fn the_nats_bucket_forgets_a_deleted_entry() {
 
     let jetstream = async_nats::jetstream::new(nats.client.clone());
     let bucket = jetstream
-        .get_stream("KV_orbit_engine_state")
+        .get_stream("KV_orbit_engine_progress")
         .await
-        .expect("the state bucket exists");
+        .expect("the progress bucket exists");
     let subjects: Vec<(String, usize)> = bucket
-        .info_with_subjects("$KV.orbit_engine_state.progress.>")
+        .info_with_subjects("$KV.orbit_engine_progress.progress.>")
         .await
         .expect("NATS lists the subjects of the bucket")
         .try_collect()
@@ -147,31 +147,20 @@ async fn the_nats_bucket_forgets_a_deleted_entry() {
 }
 
 #[tokio::test]
-async fn the_nats_bucket_expires_a_progress_entry_after_the_max_task_age() {
+async fn the_nats_progress_bucket_expires_each_entry_after_the_max_task_age() {
     let nats = NatsHarness::start().await;
-    let progress = build_ports(&nats.transport).progress;
-    let task = TaskId::new(Uuid::from_u128(42));
-
-    expect_written(progress.write(&task, Revision(0), &progress_of(1)).await);
 
     let jetstream = async_nats::jetstream::new(nats.client.clone());
-    let bucket = jetstream
-        .get_stream("KV_orbit_engine_state")
+    let mut bucket = jetstream
+        .get_stream("KV_orbit_engine_progress")
         .await
-        .expect("the state bucket exists");
-    let subject = format!(
-        "$KV.orbit_engine_state.progress.{}",
-        task.as_uuid().simple()
-    );
-    let entry = bucket
-        .get_last_raw_message_by_subject(&subject)
+        .expect("the progress bucket exists");
+    let info = bucket
+        .info()
         .await
-        .expect("NATS holds the progress entry");
-    let ttl = entry
-        .headers
-        .get("Nats-TTL")
-        .map(|ttl| ttl.as_str().to_owned());
-    assert_eq!(ttl, Some(MAX_TASK_AGE.as_secs().to_string()));
+        .expect("NATS describes the progress bucket");
+
+    assert_eq!(info.config.max_age, MAX_TASK_AGE);
 }
 
 async fn check_every_contract(mut harness: Harness) {

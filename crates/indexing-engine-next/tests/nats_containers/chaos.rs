@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use anyhow::anyhow;
 use async_trait::async_trait;
-use futures::TryStreamExt;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
@@ -152,17 +151,10 @@ async fn every_job_ends_done_after_failed_runs_a_pod_crash_and_unreadable_progre
     let (_fourth, _) = Pod::start(&client, "p4", &worker, &ledger, &failed_reads).await;
     wait_until_every_job_is_done(&ledger).await;
 
-    let entries = list_progress_entries(&client).await;
-    let without_expiry: Vec<&String> = entries
-        .iter()
-        .filter(|(_, ttl)| ttl.is_none())
-        .map(|(subject, _)| subject)
-        .collect();
     assert!(
         failed_reads.load(Ordering::SeqCst) > 0,
         "no progress read failed"
     );
-    assert_eq!(without_expiry, Vec::<&String>::new());
 }
 
 fn tenant() -> Tenant {
@@ -218,32 +210,4 @@ async fn wait_until_every_job_is_done(ledger: &MemoryLedger) {
         "not every job ended done: {:?}",
         ledger.find_tasks(FailFirstAttempt::NAME)
     );
-}
-
-async fn list_progress_entries(client: &async_nats::Client) -> Vec<(String, Option<String>)> {
-    let jetstream = async_nats::jetstream::new(client.clone());
-    let bucket = jetstream
-        .get_stream("KV_orbit_engine_state")
-        .await
-        .expect("the state bucket exists");
-    let subjects: Vec<(String, usize)> = bucket
-        .info_with_subjects("$KV.orbit_engine_state.progress.>")
-        .await
-        .expect("NATS lists the subjects of the bucket")
-        .try_collect()
-        .await
-        .expect("NATS lists every subject");
-
-    let mut entries = Vec::new();
-    for (subject, _) in subjects {
-        let Ok(entry) = bucket.get_last_raw_message_by_subject(&subject).await else {
-            continue;
-        };
-        let ttl = entry
-            .headers
-            .get("Nats-TTL")
-            .map(|ttl| ttl.as_str().to_owned());
-        entries.push((subject, ttl));
-    }
-    entries
 }

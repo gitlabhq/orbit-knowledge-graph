@@ -1,11 +1,7 @@
 use std::fmt::Write as _;
 use std::marker::PhantomData;
-use std::time::Duration;
 
-use async_nats::header::{NATS_EXPECTED_LAST_SUBJECT_SEQUENCE, NATS_MESSAGE_TTL};
-use async_nats::jetstream::context::PublishError;
-use async_nats::jetstream::kv::{self, Operation, UpdateError, UpdateErrorKind};
-use async_nats::{HeaderMap, HeaderValue, jetstream};
+use async_nats::jetstream::kv::{self, Operation, UpdateErrorKind};
 use async_trait::async_trait;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -15,10 +11,8 @@ use crate::task::{TaskId, WorkerKey};
 use crate::versioned::{DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome};
 
 pub(super) struct NatsVersionedStore<K, V> {
-    jetstream: jetstream::Context,
     bucket: kv::Store,
     prefix: &'static str,
-    expire_after: Option<Duration>,
     entry: PhantomData<fn() -> (K, V)>,
 }
 
@@ -27,52 +21,16 @@ pub(super) trait EntryName {
 }
 
 impl<K: EntryName, V> NatsVersionedStore<K, V> {
-    pub(super) fn new(
-        jetstream: jetstream::Context,
-        bucket: kv::Store,
-        prefix: &'static str,
-    ) -> Self {
+    pub(super) fn new(bucket: kv::Store, prefix: &'static str) -> Self {
         Self {
-            jetstream,
             bucket,
             prefix,
-            expire_after: None,
             entry: PhantomData,
-        }
-    }
-
-    pub(super) fn expiring_after(self, expire_after: Duration) -> Self {
-        Self {
-            expire_after: Some(expire_after),
-            ..self
         }
     }
 
     fn name(&self, key: &K) -> String {
         format!("{}.{}", self.prefix, key.entry_name())
-    }
-
-    async fn publish_if_current(
-        &self,
-        key: &K,
-        expected: Revision,
-        bytes: Vec<u8>,
-    ) -> Result<u64, PublishError> {
-        let subject = format!("{}{}", self.bucket.prefix, self.name(key));
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            NATS_EXPECTED_LAST_SUBJECT_SEQUENCE,
-            HeaderValue::from(expected.0),
-        );
-        if let Some(expire_after) = self.expire_after {
-            headers.insert(NATS_MESSAGE_TTL, HeaderValue::from(expire_after.as_secs()));
-        }
-
-        let ack = self
-            .jetstream
-            .publish_with_headers(subject, headers, bytes.into())
-            .await?;
-        Ok(ack.await?.sequence)
     }
 }
 
@@ -114,8 +72,11 @@ where
 
     async fn write(&self, key: &K, expected: Revision, value: &V) -> anyhow::Result<WriteOutcome> {
         let bytes = serde_json::to_vec(value)?;
-        let updated = self.publish_if_current(key, expected, bytes).await;
-        match updated.map_err(UpdateError::from) {
+        let updated = self
+            .bucket
+            .update(self.name(key), bytes.into(), expected.0)
+            .await;
+        match updated {
             Ok(revision) => Ok(WriteOutcome::Written(Revision(revision))),
             Err(error) if error.kind() == UpdateErrorKind::WrongLastRevision => {
                 Ok(WriteOutcome::Conflict)
