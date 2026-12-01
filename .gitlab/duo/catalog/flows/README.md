@@ -38,7 +38,7 @@ Both service accounts need the Reporter role in `team/skills`, or every run ends
 1. Otherwise a writer agent writes the change, `check.py` gates it, and the flow pushes a draft docs MR labeled `~"docs-factory"`.
 1. docs-write mentions docs-review in one note per pushed head, and the run ends.
    A flow's mention starts the other flow as a child workflow (`ai_flow_trigger_chaining`).
-   A reviewer request from a flow is dropped, and a pipeline from a flow's push starts no flow.
+   In the first live run, GitLab dropped docs-write's request for a docs-review review, and a pipeline from a flow's push starts no flow.
 1. docs-review waits up to 840 seconds for the pipeline, posts findings as threads and one summary, and mentions docs-write.
 1. docs-write fixes trusted threads in one fix cycle, pushes, and mentions docs-review again.
    At most three fix cycles per docs MR, which fits the GitLab chain depth limit of 10.
