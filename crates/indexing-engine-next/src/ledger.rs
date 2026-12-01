@@ -107,15 +107,7 @@ impl JobSummary {
 impl Ledger for LogLedger {
     async fn record(&self, entry: LedgerEntry) -> anyhow::Result<()> {
         match entry {
-            LedgerEntry::TaskSubmitted { task, worker, .. } => {
-                let task_id = task.as_uuid().to_string();
-                orbit_log_fields::debug!(
-                    safe(TASK) = worker.as_str(),
-                    safe(TASK_ID) = task_id.as_str(),
-                    safe(PHASE) = "submitted",
-                    "the engine submitted a task"
-                );
-            }
+            LedgerEntry::TaskSubmitted { .. } => {}
             LedgerEntry::TaskEnded(end) => log_task_end(&end),
         }
         Ok(())
