@@ -1,4 +1,5 @@
 mod serve;
+mod timer;
 
 use std::time::Duration;
 
@@ -16,13 +17,19 @@ const DONE_BATCH: usize = 100;
 
 #[derive(Clone, Debug)]
 pub enum Trigger {
-    Cron(&'static str),
+    Timer(&'static str),
     Stream {
         subjects: &'static [&'static str],
         batch: usize,
         linger: Duration,
     },
     Done(DoneTrigger),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TimerKey {
+    pub planner: String,
+    pub timer: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,7 +42,7 @@ pub enum Fired {
     Events(EventBatch),
     Manual { tenant: Tenant, keys: Vec<Key> },
     Sweep { cursor: Option<String>, tag: String },
-    Cron,
+    Timer,
 }
 
 #[derive(Debug)]
@@ -67,7 +74,7 @@ impl Trigger {
                 batch: DONE_BATCH,
                 linger: Duration::ZERO,
             }),
-            Trigger::Cron(_) => None,
+            Trigger::Timer(_) => None,
         }
     }
 }

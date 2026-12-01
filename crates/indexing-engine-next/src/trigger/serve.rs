@@ -9,6 +9,7 @@ use crate::planner::PlanError;
 use crate::ports::Ports;
 use crate::stream::{EventConsumer, EventDelivery, StreamEvent};
 
+use super::timer::list_timer_sources;
 use super::{EventBatch, Fired};
 
 const PULL_RETRY: Duration = Duration::from_secs(1);
@@ -38,11 +39,16 @@ pub(crate) fn list_event_sources(registry: &Registry) -> Vec<EventSource> {
 
 impl Engine {
     pub(crate) async fn serve_triggers(&self, ports: &Ports) {
-        let sources = list_event_sources(&self.registry);
-        let loops = sources
+        let events = list_event_sources(&self.registry);
+        let timers = list_timer_sources(&self.registry, &self.config);
+        let event_loops = events
             .iter()
             .map(|source| self.serve_event_source(ports, source));
-        futures::future::join_all(loops).await;
+        let timer_loops = timers.iter().map(|source| self.serve_timer(ports, source));
+        tokio::join!(
+            futures::future::join_all(event_loops),
+            futures::future::join_all(timer_loops)
+        );
     }
 
     async fn serve_event_source(&self, ports: &Ports, source: &EventSource) {
@@ -51,7 +57,8 @@ impl Engine {
                 Ok(delivery) => self.plan_and_settle(ports, source, delivery).await,
                 Err(error) => {
                     let failed = TriggerStep::PullFailed(Failure::new("pull_failed", error));
-                    self.observe_trigger(ports, source, failed).await;
+                    self.observe_trigger(ports, source.planner_name, failed)
+                        .await;
                     ports.clock.sleep(PULL_RETRY).await;
                 }
             }
@@ -74,7 +81,8 @@ impl Engine {
                     failure,
                     retry_after: *retry_after,
                 };
-                self.observe_trigger(ports, source, failed).await;
+                self.observe_trigger(ports, source.planner_name, failed)
+                    .await;
                 delivery.in_flight.nack(*retry_after).await
             }
             (Err(error), None) => {
@@ -83,14 +91,16 @@ impl Engine {
                     events: count,
                     failure,
                 };
-                self.observe_trigger(ports, source, dropped).await;
+                self.observe_trigger(ports, source.planner_name, dropped)
+                    .await;
                 delivery.in_flight.ack().await
             }
         };
 
         if let Err(error) = settled {
             let failed = TriggerStep::SettleFailed(Failure::new("settle_failed", error));
-            self.observe_trigger(ports, source, failed).await;
+            self.observe_trigger(ports, source.planner_name, failed)
+                .await;
         }
     }
 
@@ -108,10 +118,15 @@ impl Engine {
         Ok(())
     }
 
-    async fn observe_trigger(&self, ports: &Ports, source: &EventSource, step: TriggerStep) {
+    pub(super) async fn observe_trigger(
+        &self,
+        ports: &Ports,
+        planner: &'static str,
+        step: TriggerStep,
+    ) {
         let event = TriggerEvent {
             at: ports.clock.now().await,
-            planner: source.planner_name,
+            planner,
             step,
         };
         self.observer.observe(&EngineEvent::Trigger(event));

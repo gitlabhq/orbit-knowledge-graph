@@ -96,6 +96,7 @@ pub enum TriggerStep {
         failure: Failure,
     },
     SettleFailed(Failure),
+    ClaimFailed(Failure),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

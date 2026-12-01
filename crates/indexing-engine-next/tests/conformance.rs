@@ -89,7 +89,7 @@ impl Planner for RepositoryPlanner {
     const NAME: &'static str = "conformance.repository.planner";
 
     fn triggers() -> Vec<Trigger> {
-        vec![Trigger::Cron("0 * * * *")]
+        Vec::new()
     }
 
     async fn plan(&self, ctx: &mut PlanContext, _: Fired) -> Result<(), PlanError> {
@@ -107,7 +107,7 @@ impl Planner for PlannedAtPlanner {
     const NAME: &'static str = "conformance.planned_at.planner";
 
     fn triggers() -> Vec<Trigger> {
-        vec![Trigger::Cron("0 * * * *")]
+        Vec::new()
     }
 
     async fn plan(&self, ctx: &mut PlanContext, _: Fired) -> Result<(), PlanError> {
@@ -139,7 +139,7 @@ async fn a_key_from_a_field_that_is_not_sent_fails() {
         engine.worker(KeyedByPath).planner(RepositoryPlanner);
     });
 
-    kit.check_conformance::<RepositoryPlanner, KeyedByPath>(Fired::Cron)
+    kit.check_conformance::<RepositoryPlanner, KeyedByPath>(Fired::Timer)
         .await;
 }
 
@@ -150,7 +150,7 @@ async fn an_input_that_loses_a_field_fails() {
         engine.worker(ForgetsPlannedAt).planner(PlannedAtPlanner);
     });
 
-    kit.check_conformance::<PlannedAtPlanner, ForgetsPlannedAt>(Fired::Cron)
+    kit.check_conformance::<PlannedAtPlanner, ForgetsPlannedAt>(Fired::Timer)
         .await;
 }
 
@@ -202,7 +202,7 @@ impl Planner for LabelsPlanner {
     const NAME: &'static str = "conformance.labels.planner";
 
     fn triggers() -> Vec<Trigger> {
-        vec![Trigger::Cron("0 * * * *")]
+        Vec::new()
     }
 
     async fn plan(&self, ctx: &mut PlanContext, _: Fired) -> Result<(), PlanError> {
@@ -248,6 +248,6 @@ async fn an_input_with_a_map_passes() {
         engine.worker(CountsLabels).planner(LabelsPlanner);
     });
 
-    kit.check_conformance::<LabelsPlanner, CountsLabels>(Fired::Cron)
+    kit.check_conformance::<LabelsPlanner, CountsLabels>(Fired::Timer)
         .await;
 }

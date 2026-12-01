@@ -27,6 +27,7 @@ mod worker;
 pub use builder::{BuildError, Engine, EngineBuilder};
 pub use config::{
     ClusterPoolConfig, EngineConfig, LaneConfig, MAX_TASK_AGE, NonZeroDuration, PoolConfig,
+    TimerConfig,
 };
 pub use event::{
     EngineEvent, Failure, LaneEvent, LaneStep, Observer, TaskEvent, TaskIdentity, TaskStep,
@@ -39,7 +40,7 @@ pub use payload::{Key, Payload, Tenant};
 pub use planner::{PlanContext, PlanError, Planner, Submit};
 pub use reconciler::{ReconcileContext, ReconcileError, Reconciler};
 pub use stream::{EventConsumer, EventDelivery, EventStream, StreamEvent};
-pub use trigger::{DoneTrigger, EventBatch, Fired, Trigger};
+pub use trigger::{DoneTrigger, EventBatch, Fired, TimerKey, Trigger};
 pub use worker::{
     Access, Exclusive, Outcome, Permit, PoolRequest, Shared, TaskContext, TaskError, Worker,
 };

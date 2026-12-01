@@ -15,6 +15,7 @@ use crate::ports::Ports;
 use crate::task::{Delivery, InFlight, TaskId, TaskMessage, TaskProgress, TaskQueue};
 use crate::testkit::events::MemoryEventStream;
 use crate::testkit::ledger::MemoryLedger;
+use crate::trigger::TimerKey;
 use crate::versioned::{DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome};
 
 const ACK_WAIT: Duration = Duration::from_secs(30);
@@ -83,6 +84,7 @@ trait Wipe: Send + Sync {
 impl Default for MemoryPorts {
     fn default() -> Self {
         let leases = Arc::new(MemoryStore::default());
+        let timers = Arc::new(MemoryStore::default());
         let pending = Arc::new(MemoryStore::default());
         let progress = Arc::new(MemoryStore::expiring_after(MAX_TASK_AGE));
         let queue = Arc::new(QueueState::default());
@@ -100,6 +102,7 @@ impl Default for MemoryPorts {
             progress: progress.clone(),
             ledger: ledger.clone(),
             events: Arc::new(events.clone()),
+            timers: timers.clone(),
         };
         Self {
             ports,
@@ -107,7 +110,7 @@ impl Default for MemoryPorts {
             ledger,
             events,
             queue,
-            stores: vec![leases, pending, progress],
+            stores: vec![leases, pending, progress, timers],
         }
     }
 }
@@ -396,4 +399,8 @@ impl InFlight for MemoryInFlight {
         });
         Ok(())
     }
+}
+
+pub(crate) fn build_timer_store() -> Arc<dyn VersionedStore<TimerKey, u64>> {
+    Arc::new(MemoryStore::default())
 }

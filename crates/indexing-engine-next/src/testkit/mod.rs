@@ -16,7 +16,7 @@ use serde::Serialize;
 use tokio::runtime::{Handle, RuntimeFlavor};
 
 use crate::builder::{Engine, EngineBuilder, ErasedPlanner};
-use crate::config::{EngineConfig, LaneConfig, PoolConfig};
+use crate::config::{EngineConfig, LaneConfig, PoolConfig, TimerConfig};
 use crate::lane::{Lane, LaneId};
 use crate::lease::{HolderId, LeaseRules};
 use crate::ledger::JobSummary;
@@ -70,6 +70,11 @@ impl Testkit {
 
     pub fn module(mut self, register: impl FnOnce(&mut EngineBuilder)) -> Self {
         self.builder = self.builder.module(register);
+        self
+    }
+
+    pub fn timer(mut self, timer: &str, config: TimerConfig) -> Self {
+        self.config = self.config.with_timer(timer, config);
         self
     }
 

@@ -18,6 +18,14 @@ pub struct EngineConfig {
     pub pools: BTreeMap<String, PoolConfig>,
     #[serde(default)]
     pub planner: bool,
+    #[serde(default)]
+    pub timers: BTreeMap<String, TimerConfig>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimerConfig {
+    pub every: NonZeroDuration,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -52,6 +60,11 @@ pub struct ClusterPoolConfig {
 impl EngineConfig {
     pub fn with_lane(mut self, lane: LaneId, config: LaneConfig) -> Self {
         self.lanes.insert(lane, config);
+        self
+    }
+
+    pub fn with_timer(mut self, timer: impl Into<String>, config: TimerConfig) -> Self {
+        self.timers.insert(timer.into(), config);
         self
     }
 
