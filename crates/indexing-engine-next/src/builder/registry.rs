@@ -34,7 +34,7 @@ pub(crate) enum RegisteredWorker {
 pub(crate) struct PlannerEntry {
     pub(crate) name: &'static str,
     pub(crate) triggers: Vec<Trigger>,
-    planner: Arc<dyn ErasedPlanner>,
+    pub(crate) planner: Arc<dyn ErasedPlanner>,
 }
 
 #[derive(Clone)]
@@ -99,16 +99,8 @@ impl Registry {
         &self.pools
     }
 
-    pub(crate) fn find_planners_waiting_on(&self, worker: &str) -> Vec<Arc<dyn ErasedPlanner>> {
-        self.planners
-            .values()
-            .filter(|entry| {
-                entry.triggers.iter().any(
-                    |trigger| matches!(trigger, Trigger::Done(done) if done.worker() == worker),
-                )
-            })
-            .map(|entry| Arc::clone(&entry.planner))
-            .collect()
+    pub(crate) fn list_planners(&self) -> impl Iterator<Item = &PlannerEntry> {
+        self.planners.values()
     }
 }
 

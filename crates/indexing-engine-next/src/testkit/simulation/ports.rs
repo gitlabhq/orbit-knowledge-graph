@@ -40,7 +40,7 @@ pub(super) fn build_ports(world: &SharedWorld, actor: Actor) -> Ports {
         pending: ports.clone(),
         progress: ports,
         ledger: world.ledger.clone(),
-        done: world.done.clone(),
+        events: world.events.clone(),
     }
 }
 
@@ -228,7 +228,7 @@ impl Observer for SimulatedPorts {
                     world.apply_task_event(self.actor, event);
                 }
             }
-            EngineEvent::Lane(_) => {}
+            EngineEvent::Lane(_) | EngineEvent::Trigger(_) => {}
         }
     }
 }

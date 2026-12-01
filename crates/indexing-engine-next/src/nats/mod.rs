@@ -11,8 +11,8 @@ use crate::config::NonZeroDuration;
 use crate::lease::Lease;
 use crate::ledger::Ledger;
 use crate::ports::Ports;
+use crate::stream::EventStream;
 use crate::task::{TaskId, TaskMessage, TaskProgress, WorkerKey};
-use crate::trigger::DoneEvents;
 use queue::NatsTaskQueue;
 use resources::{OpenResources, open_resources};
 use store::NatsVersionedStore;
@@ -63,7 +63,7 @@ impl NatsTransport {
         })
     }
 
-    pub fn ports(&self, ledger: Arc<dyn Ledger>, done: Arc<dyn DoneEvents>) -> Ports {
+    pub fn ports(&self, ledger: Arc<dyn Ledger>, events: Arc<dyn EventStream>) -> Ports {
         Ports {
             clock: Arc::new(SystemClock),
             queue: self.queue.clone(),
@@ -71,7 +71,7 @@ impl NatsTransport {
             pending: self.pending.clone(),
             progress: self.progress.clone(),
             ledger,
-            done,
+            events,
         }
     }
 }
