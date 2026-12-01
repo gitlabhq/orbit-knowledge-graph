@@ -174,9 +174,6 @@ stages:
         - '(__def (__class))': '#declares_type=true #value=true #callable=true #scoped=true #exports=$ROOT | child("__defname")'
         - '(__def (__lambda))': '#callable=true #scoped=true'
         - '(__def (__property))': '#callable=true #value=true'
-        - '(__def (__enum_variant))': '#callable=true #value=true'
-        - '(__def (__struct))': '#value=true #declares_type=true #scoped=true'
-        - use: trait_def_tags
         - '(__def (__constant))': '#value=true #unproven=true #exports=$ROOT | child("__defname")'
     - use: tag_file_dir
     - use: resolve_paths

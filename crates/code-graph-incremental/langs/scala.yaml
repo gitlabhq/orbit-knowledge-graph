@@ -108,7 +108,6 @@ stages:
         - '(__def (__function))': '#callable=true #value=true #scoped=true'
         - '(__def (__method))': '#callable=true #value=true #scoped=true'
         - use: type_def_tags
-        - '(__def (__property))': '#value=true'
     - use: tag_file_dir
     - use: resolve_paths
 

@@ -129,9 +129,6 @@ stages:
         - use: type_def_tags
         - '(__def (__enum))': '#callable=true'
         - '(__def (__interface))': '#callable=true'
-        - use: interface_def_tags
-        - '(__def (__property))': '#value=true'
-        - '(__def (__constant))': '#value=true'
     - use: tag_file_dir
     - use: resolve_paths
 

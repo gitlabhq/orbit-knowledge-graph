@@ -171,7 +171,6 @@ stages:
         - '(__def (__property))': '#value=true #scoped=true'
         - use: function_def_tags
         - use: type_def_tags
-        - use: interface_def_tags
     - use: tag_file_dir
     - use: resolve_paths
 

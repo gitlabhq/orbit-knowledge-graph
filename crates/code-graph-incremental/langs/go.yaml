@@ -95,10 +95,6 @@ stages:
         - '(block $$$V)': '(__scope $$$V)'
         - use: function_def_tags
         - use: type_def_tags
-        - use: interface_def_tags
-        - use: alias_field_def_tags
-        - '(__def (__variable))': '#value=true'
-        - '(__def (__constant))': '#value=true'
     - use: tag_file_dir
     - use: resolve_paths
 

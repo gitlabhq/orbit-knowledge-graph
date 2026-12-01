@@ -229,15 +229,9 @@ stages:
         - '(__def (__function))': '#callable=true #scoped=function'
         - '(__def (__method))': '#callable=true #scoped=function'
         - use: class_lambda_def_tags
-        - '(__def (__enum_variant))': '#callable=true #value=true'
-        - '(__def (__enum))': '#value=true #declares_type=true #scoped=true'
         - '(__def (__impl))': '#value=true #scoped=true #hoisted=true'
-        - use: interface_def_tags
-        - '(__def (__type_alias))': '#value=true #declares_type=true'
-        - '(__def (__property))': '#value=true'
         - '(__def (__property) (arrow_function))': '#callable=true #scoped=function'
         - '(__def (__property) (function_expression))': '#callable=true'
-        - '(__def (__variable))': '#value=true'
     - use: tag_file_dir
     - stage: resolve-paths
       rewrite:

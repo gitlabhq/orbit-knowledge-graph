@@ -32,9 +32,6 @@ fragments:
     - '(__def (__impl))': '#scoped=true'
     - '(__def (__trait))': '#value=true #declares_type=true #scoped=true'
     - '(__def (__enum))': '#value=true #declares_type=true #scoped=true'
-  alias_field_def_tags:
-    - '(__def (__type_alias))': '#value=true #declares_type=true'
-    - '(__def (__field_def))': '#value=true'
   callable_struct_def_tags:
     - '(__def (__enum_variant))': '#callable=true #value=true'
     - '(__def (__struct))': '#callable=true #value=true #declares_type=true #scoped=true'

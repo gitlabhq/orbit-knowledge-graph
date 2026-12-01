@@ -63,9 +63,7 @@ stages:
         - use: function_def_tags
         - use: class_lambda_def_tags
         - '(__def (__enum_variant))': '#callable=true #value=true #scoped=true'
-        - '(__def (__struct))': '#value=true #declares_type=true #scoped=true'
         - '(__def (__variable))': '#callable=true #value=true #scoped=true'
-        - use: trait_def_tags
     - use: tag_file_dir
 
   display:

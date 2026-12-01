@@ -78,8 +78,6 @@ stages:
       rewrite:
         - use: function_def_tags
         - use: type_def_tags
-        - use: interface_def_tags
-        - '(__def (__property))': '#value=true'
     - use: tag_file_dir
     - use: resolve_paths
 

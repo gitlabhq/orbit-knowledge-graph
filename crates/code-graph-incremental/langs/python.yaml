@@ -134,8 +134,6 @@ stages:
         - '(__def (__method))': '#callable=true #value=true #scoped=function'
         - '(__def (__class))': '#callable=true #value=true #declares_type=true #scoped=true'
         - '(__def (__lambda))': '#callable=true #scoped=true'
-        - '(__def (__enum_variant))': '#callable=true #value=true'
-        - '(__def (__field_def))': '#value=true'
     - use: tag_file_dir
     - stage: tag-source-path
       rewrite:

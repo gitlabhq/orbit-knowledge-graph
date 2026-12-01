@@ -9,6 +9,23 @@ stages:
       rewrite:
         - '(_ #root $$$C)': '(__source_file @$ROOT $$$C)'
   normalize:
+    - stage: def-tags
+      rewrite:
+        - '(__def (__class))': '#value=true #declares_type=true #scoped=true'
+        - '(__def (__constant))': '#value=true'
+        - '(__def (__enum))': '#value=true #declares_type=true #scoped=true'
+        - '(__def (__enum_variant))': '#callable=true #value=true'
+        - '(__def (__field_def))': '#value=true'
+        - '(__def (__function))': '#callable=true'
+        - '(__def (__impl))': '#scoped=true'
+        - '(__def (__interface))': '#value=true #declares_type=true'
+        - '(__def (__lambda))': '#callable=true'
+        - '(__def (__method))': '#callable=true'
+        - '(__def (__property))': '#value=true'
+        - '(__def (__struct))': '#value=true #declares_type=true #scoped=true'
+        - '(__def (__trait))': '#value=true #declares_type=true #scoped=true'
+        - '(__def (__type_alias))': '#value=true #declares_type=true'
+        - '(__def (__variable))': '#value=true'
     - stage: loops
       rewrite:
         - '(%loops $$$C) when %whole_loops': '(__ssa_loop $$$C)'
