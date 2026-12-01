@@ -36,18 +36,24 @@ pub const BLOCK: &str = "block/";
 #[derive(Default)]
 pub struct Session {
     pub trees: Vec<Tree>,
-    pub edges: Vec<Edge>,
-    /// Where the edges of the phases after the per-file ones start; each run
-    /// writes those again, so a reindex drops them first.
-    pub linked_from: usize,
+    /// The edges each tree's own per-file phases wrote.
+    pub own: Vec<Edge>,
+    /// The edges the phases after the per-file ones wrote; each run writes
+    /// them again, so a reindex drops them first.
+    pub linked: Vec<Edge>,
 }
 
 impl Session {
+    /// Every edge, the trees' own first.
+    pub fn edges(&self) -> impl Iterator<Item = &Edge> {
+        self.own.iter().chain(&self.linked)
+    }
+
     /// Adds a group's trees with their own edges, which number them from 0.
     pub fn push(&mut self, trees: Vec<Tree>, edges: Vec<Edge>) {
         let ti = u32::try_from(self.trees.len()).expect("tree index exceeds u32");
         self.trees.extend(trees);
-        self.edges.extend(edges.into_iter().map(|e| Edge {
+        self.own.extend(edges.into_iter().map(|e| Edge {
             from_tree: Id::new(e.from_tree.get() + ti),
             to_tree: Id::new(e.to_tree.get() + ti),
             ..e
@@ -66,8 +72,8 @@ impl Session {
             }));
         }
         self.trees.retain(|tree| keep(&tree.label));
-        self.edges.truncate(self.linked_from);
-        self.edges = std::mem::take(&mut self.edges)
+        self.linked.clear();
+        self.own = std::mem::take(&mut self.own)
             .into_iter()
             .filter_map(|e| {
                 Some(Edge {
@@ -77,7 +83,6 @@ impl Session {
                 })
             })
             .collect();
-        self.linked_from = self.edges.len();
     }
 
     /// Writes the blocks and then the index `name`, carrying the client's
@@ -220,8 +225,7 @@ impl Session {
             }
             out
         };
-        let (own, linked) = self.edges.split_at(self.linked_from);
-        let (mut own, mut linked) = (by_tree(own), by_tree(linked));
+        let (mut own, mut linked) = (by_tree(&self.own), by_tree(&self.linked));
         let mut stored: Vec<StoredTree> = trees
             .iter()
             .map(|&ti| StoredTree {
@@ -364,15 +368,12 @@ impl Opened {
             }
         }
         let mut session = Session::default();
-        let mut linked = Vec::new();
         for (tree, label) in stored.into_iter().zip(&index.labels) {
             let tree = tree.ok_or_else(|| invalid(format!("snapshot has no block for {label}")))?;
             session.trees.push(tree.tree.into());
-            session.edges.extend(tree.edges);
-            linked.extend(tree.linked);
+            session.own.extend(tree.edges);
+            session.linked.extend(tree.linked);
         }
-        session.linked_from = session.edges.len();
-        session.edges.extend(linked);
         Ok(session)
     }
 }

@@ -50,8 +50,7 @@ fn label(engine: &Engine, node: Cursor) -> String {
 fn edges(engine: &Engine, state: &State, kind: EdgeKind) -> Vec<(String, String)> {
     let mut found: Vec<_> = state
         .session
-        .edges
-        .iter()
+        .edges()
         .filter(|e| e.kind == kind)
         .map(|e| {
             let tree = &state.session.trees[e.from_fi()];
@@ -77,7 +76,7 @@ fn linking_a_file_yields_its_local_edges() {
 
     let state = link_repo(&engine, repo.path());
 
-    assert!(state.session.edges.iter().all(|e| e.from_fi() == e.to_fi()));
+    assert!(state.session.edges().all(|e| e.from_fi() == e.to_fi()));
     assert_eq!(
         edges(&engine, &state, engine.lang.edge_kind("defines").unwrap()),
         [pair("Greeter", "greet")]
@@ -154,7 +153,7 @@ fn a_killed_file_keeps_a_row_tagged_with_the_timeout() {
             .map(|v| engine.lang.syms.resolve(v)),
         Some("skip_timeout_walk")
     );
-    assert!(state.session.edges.is_empty());
+    assert!(state.session.edges().next().is_none());
 }
 
 fn link_nested(source: String, file_link_ms: u64) -> Result<(), String> {

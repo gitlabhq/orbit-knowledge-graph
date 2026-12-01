@@ -242,7 +242,6 @@ pub fn finish(
 ) -> Result<(), Error> {
     let (_, rest) = engine.pipeline.split();
     let input = engine.lang.input_set().index();
-    state.session.linked_from = state.session.edges.len();
     let inputs: Vec<Input> = state
         .session
         .trees
@@ -278,10 +277,16 @@ pub fn finish(
     let (builds, after) = rest.split_at(engine::Pipeline::frozen(rest));
     let mut walk = |phases: &[Phase], sets: &mut [Set]| -> Result<(), Error> {
         for phase in phases {
-            let ran = engine::run_phase(phase, sets, &state.session.edges, engine, run)?;
+            let ran = engine::run_phase(
+                phase,
+                sets,
+                &[&state.session.own, &state.session.linked],
+                engine,
+                run,
+            )?;
             report.skipped.extend(ran.stopped);
             report.rows.extend(ran.out.rows);
-            state.session.edges.extend(ran.out.edges);
+            state.session.linked.extend(ran.out.edges);
         }
         Ok(())
     };

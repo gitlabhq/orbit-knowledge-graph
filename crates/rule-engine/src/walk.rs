@@ -36,14 +36,14 @@ pub struct Ran {
 pub fn run_phase(
     phase: &Phase,
     sets: &mut [Set],
-    base: &[Edge],
+    base: &[&[Edge]],
     engine: &Engine,
     budget: &Sentinel,
 ) -> Result<Ran, Killed> {
     budget.check()?;
     engine.on(Event::PhaseStart);
     let scope = scope_budget(phase, engine, budget);
-    let known: FxHashSet<Edge> = base.iter().copied().collect();
+    let known: FxHashSet<Edge> = base.iter().copied().flatten().copied().collect();
     let walk: Vec<Id<Tree>> = {
         let parts: SmallVec<[Part; 4]> = sets.iter().map(Set::part).collect();
         let trees = Trees::Sets(&parts, phase.walks.0 | phase.reads.0);
@@ -71,7 +71,7 @@ pub fn run_phase(
         let at: Vec<Id<Tree>> = pending.iter().map(|&i| walk[i]).collect();
         let done = match phase.shared() {
             true => {
-                let graph = Graph::new(&engine.lang, base.iter().chain(&last));
+                let graph = Graph::new(&engine.lang, base.iter().copied().flatten().chain(&last));
                 walk_shared(phase, sets, &at, &graph, engine, &scope)
             }
             false => walk_own(phase, sets, engine, &scope),

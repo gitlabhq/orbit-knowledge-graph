@@ -80,8 +80,7 @@ fn def_names(state: &State, engine: &Engine) -> Vec<String> {
 fn cross_file_edges(state: &State) -> usize {
     state
         .session
-        .edges
-        .iter()
+        .edges()
         .filter(|e| e.from_tree != e.to_tree)
         .count()
 }
@@ -98,14 +97,20 @@ fn a_snapshot_round_trips_the_graph() {
     let (_, loaded) = save_and_load(&engine, &state);
 
     assert_eq!(files(&loaded), files(&state));
-    assert_eq!(loaded.session.edges.len(), state.session.edges.len());
+    assert_eq!(
+        loaded.session.edges().count(),
+        state.session.edges().count()
+    );
     for (before, after) in state.session.trees.iter().zip(&loaded.session.trees) {
         assert_eq!(
             (before.label.as_str(), before.node_count()),
             (after.label.as_str(), after.node_count())
         );
     }
-    assert_eq!(state.session.edges, loaded.session.edges);
+    assert_eq!(
+        (&state.session.own, &state.session.linked),
+        (&loaded.session.own, &loaded.session.linked)
+    );
 }
 
 /// The rules compiled against a restored interner must agree with the ids in
@@ -152,8 +157,7 @@ fn removed_files_leave_the_graph_and_dependents_are_revisited() {
     assert!(
         updated
             .session
-            .edges
-            .iter()
+            .edges()
             .all(|e| e.from_fi() == 0 && e.to_fi() == 0)
     );
 }
@@ -280,8 +284,7 @@ fn reindex_and_stage(
 fn links(engine: &Engine, state: &State) -> HashSet<(String, String)> {
     state
         .session
-        .edges
-        .iter()
+        .edges()
         .filter(|edge| Some(edge.kind) == engine.lang.edge_kind("links"))
         .map(|edge| {
             (
