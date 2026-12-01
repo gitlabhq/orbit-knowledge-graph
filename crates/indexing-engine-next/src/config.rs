@@ -138,6 +138,8 @@ pub enum InvalidDuration {
     NoAmount(String),
     #[error("duration {0:?} must end in ms, s, m, h or d")]
     UnknownUnit(String),
+    #[error("duration {0:?} is too long")]
+    TooLong(String),
 }
 
 pub fn read_duration(text: &str) -> Result<Duration, InvalidDuration> {
@@ -148,14 +150,17 @@ pub fn read_duration(text: &str) -> Result<Duration, InvalidDuration> {
     let amount: u64 = amount
         .parse()
         .map_err(|_| InvalidDuration::NoAmount(text.to_owned()))?;
-    let seconds = match unit {
+    let seconds_per_unit = match unit {
         "ms" => return Ok(Duration::from_millis(amount)),
-        "s" => amount,
-        "m" => amount * 60,
-        "h" => amount * 60 * 60,
-        "d" => amount * 24 * 60 * 60,
+        "s" => 1,
+        "m" => 60,
+        "h" => 60 * 60,
+        "d" => 24 * 60 * 60,
         _ => return Err(InvalidDuration::UnknownUnit(text.to_owned())),
     };
+    let seconds = amount
+        .checked_mul(seconds_per_unit)
+        .ok_or_else(|| InvalidDuration::TooLong(text.to_owned()))?;
     Ok(Duration::from_secs(seconds))
 }
 

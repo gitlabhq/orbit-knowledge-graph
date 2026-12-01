@@ -447,6 +447,25 @@ graph:
     }
 
     #[test]
+    fn a_misspelled_engine_next_key_is_rejected() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let overlay = write_overlay(
+            dir.path(),
+            "engine-next.yaml",
+            "engine_next:\n  modules: [namespace_deletion]\n  planer: true\n",
+        );
+
+        let error = AppConfig::load_from(Some(&overlay), dir.path())
+            .unwrap_err()
+            .to_string();
+
+        assert!(
+            error.contains("- engine_next.planer: unknown field"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn a_query_type_outside_overrides_is_rejected() {
         let dir = tempfile::TempDir::new().unwrap();
         let overlay = write_overlay(
