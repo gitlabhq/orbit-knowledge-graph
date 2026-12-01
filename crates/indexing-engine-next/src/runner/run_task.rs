@@ -126,6 +126,7 @@ impl Runner {
 
         let ctx = TaskContext::new(Arc::clone(&self.pools), Shared);
         let attempt = tokio::select! {
+            biased;
             never = self.keep_in_flight(&delivery) => match never {},
             attempt = run_attempt(worker, &ctx, &message.input, lane.timeout) => attempt,
         };

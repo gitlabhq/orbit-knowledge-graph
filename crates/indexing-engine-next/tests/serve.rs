@@ -9,7 +9,7 @@ use indexing_engine_next::lease::{HolderId, LeaseRules};
 use indexing_engine_next::ports::Ports;
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::task::{Delivery, TaskMessage, TaskQueue};
-use indexing_engine_next::testkit::simulation::SimulatedNats;
+use indexing_engine_next::testkit::memory::MemoryPorts;
 use indexing_engine_next::{Engine, EngineConfig, LaneConfig, LaneId};
 
 const RULES: LeaseRules = LeaseRules {
@@ -108,7 +108,7 @@ async fn count_pulls_in_one_minute(pull_fails: bool) -> usize {
             pulls: Arc::clone(&pulls),
             pull_fails,
         }),
-        ..SimulatedNats::default().ports()
+        ..MemoryPorts::default().ports()
     };
     let engine = build_noop_engine();
 
@@ -141,11 +141,11 @@ async fn a_lane_waits_after_a_failed_pull_before_it_pulls_again() {
 
 #[tokio::test(start_paused = true)]
 async fn a_submit_fails_for_a_worker_that_no_module_registered() {
-    let nats = SimulatedNats::default();
+    let memory = MemoryPorts::default();
     let engine = Engine::builder().build().expect("an empty engine builds");
 
     let submitted = engine
-        .submit::<NoopWorker>(&nats.ports(), Tenant::new("serve"), &1, Lane::DEFAULT)
+        .submit::<NoopWorker>(&memory.ports(), Tenant::new("serve"), &1, Lane::DEFAULT)
         .await;
 
     let error = submitted.expect_err("the submit names an unregistered worker");
@@ -154,8 +154,8 @@ async fn a_submit_fails_for_a_worker_that_no_module_registered() {
 
 #[tokio::test(start_paused = true)]
 async fn serve_returns_the_error_once_the_task_queue_closes() {
-    let nats = SimulatedNats::default();
-    let ports = nats.ports();
+    let memory = MemoryPorts::default();
+    let ports = memory.ports();
     let closed = Ports {
         queue: Arc::new(ClosedQueue {
             inner: Arc::clone(&ports.queue),

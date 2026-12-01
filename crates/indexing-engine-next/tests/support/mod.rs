@@ -6,8 +6,8 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use indexing_engine_next::LaneConfig;
 use indexing_engine_next::prelude::*;
-use indexing_engine_next::{EngineConfig, LaneConfig, LaneId};
 use parking_lot::Mutex;
 
 pub const SECOND: Duration = Duration::from_secs(1);
@@ -59,12 +59,8 @@ pub struct ReplanReconciler {
     keys: Vec<u64>,
 }
 
-pub fn with_big_lanes(mut config: EngineConfig, workers: &[&str]) -> EngineConfig {
-    for worker in workers {
-        let big = LaneConfig::new(NonZeroU32::MIN, 15 * MINUTE);
-        config = config.with_lane(LaneId::new(*worker, BIG), big);
-    }
-    config
+pub fn big_lane() -> LaneConfig {
+    LaneConfig::new(NonZeroU32::MIN, 15 * MINUTE)
 }
 
 pub fn nonzero(count: u32) -> NonZeroU32 {
