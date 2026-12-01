@@ -42,7 +42,6 @@ stages:
     - stage: normalize
       rewrite:
         - '(global_declaration $$$N:variable_name)': '(global_names $$$N=>global_name)'
-        - '(program $$$C)': '%source_file($$$C)'
         - '(namespace_definition name: $N:namespace_name body: (compound_statement $$$B))': '(namespace_definition (php_pkg (__package @$N) (__module_export (__import (__source @$N) (__source_path @$N | replace("\", "/") | regex_replace("$", "/*")) (__name "*")))) $$$B)'
         - '(namespace_definition name: $N:namespace_name)': '(php_pkg (__package @$N $N) (__module_export (__import (__source @$N) (__source_path @$N | replace("\", "/") | regex_replace("$", "/*")) (__name "*"))))'
         - '(return_statement $$$V)': '(__ssa_return $$$V)'

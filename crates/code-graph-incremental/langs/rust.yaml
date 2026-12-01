@@ -55,7 +55,6 @@ stages:
     - stage: normalize
       rewrite:
         - '(foreign_mod_item body: (declaration_list $$$ITEMS:function_signature_item))': '(foreign_declarations $$$ITEMS->foreign_function)'
-        - '(source_file $$$C)': '%source_file($$$C)'
         - '(return_expression $$$VALS)': '(__ssa_return $$$VALS)'
         - '("_")': '(__binding "_")'
         - '(macro_invocation macro: (identifier %diverging_macros) $$$V)': '(__ssa_branch $$$V)'

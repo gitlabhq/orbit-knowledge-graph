@@ -51,7 +51,6 @@ stages:
         - '(import_declaration $$$P:identifier)': '(__import (__source @$ROOT | regex_replace("^import\s+", "") | regex_replace("\.[^.]+$", "")) (__source_path @$ROOT | regex_replace("^import\s+", "") | replace(".", "/")) (__name @$ROOT | split_last("."))) #import_type=Import'
     - stage: normalize
       rewrite:
-        - '(compilation_unit $$$C)': '%source_file($$$C)'
         - '(package_clause name: $N:package_identifier)': '(sc_pkg (__package @$N $N) (__module_export (__import (__source @$N) (__source_path @$N | replace(".", "/") | regex_replace("$", "/*")) (__name "*")))) #import_type@__import=Import'
         - '(return_expression $$$V)': '(__ssa_return $$$V)'
         - '(generic_type type: $T:type_identifier)': '(type_identifier @$T)'

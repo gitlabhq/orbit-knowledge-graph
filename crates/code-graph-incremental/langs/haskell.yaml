@@ -12,7 +12,6 @@ stages:
   canonicalize:
     - stage: normalize
       rewrite:
-        - '(haskell $$$C)': '%source_file($$$C)'
         - '(import module: $M:module)': '(__import (__source @$M) (__source_path @$M | replace(".", "/")) (__name "*"))'
     - stage: retag-calls
       rewrite:

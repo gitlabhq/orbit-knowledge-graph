@@ -9,7 +9,6 @@ stages:
   canonicalize:
     - stage: normalize
       rewrite:
-        - '(compilation_unit $$$C)': '%source_file($$$C)'
         - '(include_module module: $M:module_path)': '(__module_export (__import (__source @$M) (__source_path @$M | lowercase | prepend("./")) (__name "*")))'
     - stage: retag-calls
       rewrite:

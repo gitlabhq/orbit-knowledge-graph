@@ -9,7 +9,7 @@ stages:
   canonicalize:
     - stage: normalize
       rewrite:
-        - '(config_file $$$C)': '(__source_file @$ROOT $$$C (__module_export (__import (__source ".") (__source_path "./*") (__name "*"))))'
+        - '(__source_file #root)': '+ (__module_export (__import (__source ".") (__source_path "./*") (__name "*")))'
         - '(string_lit $T:template_literal)': '(hcl_label @$T)'
     - stage: retag-expressions
       rewrite:

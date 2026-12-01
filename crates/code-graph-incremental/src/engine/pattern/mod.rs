@@ -145,7 +145,9 @@ pub enum Text {
 }
 
 /// Node flags a pattern can test with `#name`; any other `#name` is a tag.
-pub const FLAGS: [&str; 4] = ["lifted", "labelled", "named", "synth"];
+/// `root` is the root of a tree no other tree mounts, `mount_root` the root
+/// of a mounted tree.
+pub const FLAGS: [&str; 6] = ["lifted", "labelled", "named", "synth", "root", "mount_root"];
 
 pub enum Pat {
     Node {

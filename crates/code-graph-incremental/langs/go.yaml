@@ -34,7 +34,6 @@ stages:
   canonicalize:
     - stage: normalize
       rewrite:
-        - '(source_file $$$C)': '%source_file($$$C)'
         - '(package_clause $P:package_identifier)': '(go_pkg (__package @$P) (__module_export (__import (__source @$P) (__source_path "./*") (__name "*"))))'
         - '(return_statement $$$VALS)': '(__ssa_return $$$VALS)'
         - '(generic_type type: $T:type_identifier)': '(type_identifier @$T)'

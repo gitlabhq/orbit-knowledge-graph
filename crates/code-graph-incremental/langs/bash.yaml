@@ -20,9 +20,6 @@ stages:
         - '(command name: (command_name (word "source")) argument: $P:word)': '%wildcard_import($P)'
         - '(command name: (command_name (word ".")) argument: $P:word)': '%wildcard_import($P)'
         - '(command name: (command_name (word "source")) argument: (string $P:string_content))': '%wildcard_import($P)'
-    - stage: normalize
-      rewrite:
-        - '(program $$$C)': '%source_file($$$C)'
     - stage: retag-calls
       rewrite:
         - '(command name: (command_name $W:word) $$$A)': '%call($W, $$$A)'

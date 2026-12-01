@@ -110,7 +110,6 @@ stages:
         - '(%call_wrappers $V:call_expression)': '$V'
         - '(jsx_self_closing_element name: (identifier "/^[a-z]/") $$$A)': '(jsx_intrinsic $$$A)'
         - '(jsx_opening_element name: (identifier "/^[a-z]/") $$$A)': '(jsx_intrinsic_open $$$A)'
-        - '(program $$$C)': '%source_file($$$C)'
         - '(required_parameter **/(accessibility_modifier) pattern: $N type: (type_annotation $T:type_identifier))': '(__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))))'
         - '(required_parameter **/(accessibility_modifier) pattern: $N)': '(__def (__defname @$N) (__property))'
         - '(required_parameter pattern: $N type: (type_annotation $T:type_identifier))': '(__binding @$N $N (__declaration) (__ssa_typed @$T))'

@@ -62,7 +62,6 @@ stages:
         - '(preproc_include path: $S:system_lib_string)': '(__import (__source @$S) (__source_path @$S | strip("<") | strip_suffix(">")) (__name "*"))'
     - stage: normalize
       rewrite:
-        - '(translation_unit $$$C)': '%source_file($$$C)'
         - '(return_statement $$$V)': '(__ssa_return $$$V)'
         - '(parameter_declaration declarator: $N:identifier)': '(__binding @$N)'
         - '(parameter_declaration declarator: (pointer_declarator declarator: $N:identifier))': '(__binding @$N)'

@@ -74,12 +74,11 @@ stages:
         - '(import_header $I:identifier)': '(__import (__source @$I | regex_replace("\.[^.]+$", "") $I) (__source_path @$I | replace(".", "/")) (__name @$I | split_last(".")))'
     - stage: attach-getters
       rewrite:
-        - '(source_file $$$A $P:property_declaration $G:getter $$$B)': '(source_file @$ROOT $$$A $P { $G } $$$B)'
+        - '(__source_file $$$A $P:property_declaration $G:getter $$$B)': '(__source_file @$ROOT $$$A $P { $G } $$$B)'
         - '(class_body $$$A $P:property_declaration $G:getter $$$B)': '(class_body $$$A $P { $G } $$$B)'
     - stage: normalize
       rewrite:
         - '(callable_reference $N:simple_identifier)': '(__call (__callee @$N))'
-        - '(source_file $$$C)': '%source_file($$$C)'
         - '(package_header $I:identifier)': '(kt_pkg (__package @$I $I) (__module_export (__import (__source @$I) (__source_path @$I | replace(".", "/") | regex_replace("$", "/*")) (__name "*"))))'
         - '(jump_expression (throw) $$$V)': '(__ssa_branch $$$V)'
         - '(null_literal)': '(__ssa_branch)'

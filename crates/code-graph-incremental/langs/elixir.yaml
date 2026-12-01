@@ -41,7 +41,6 @@ stages:
         - '(call target: (identifier "use") (arguments $A:alias $$$R))': '(__import (__source @$A | regex_replace("(^|\.)[^.]+$", "")) (__source_path @$A | replace(".", "/")) (__name @$A | split_last("."))) #import_type=Use'
     - stage: defs
       rewrite:
-        - '(source $$$C)': '%source_file($$$C)'
         - '(call target: (identifier "defmodule") (arguments $A:alias) (do_block $$$B))': '(__def (__defname @$A) (__class) $$$B)'
         - '(call target: (identifier "defprotocol") (arguments $A:alias) (do_block $$$B))': '(__def (__defname @$A) (__trait) $$$B)'
         - '(call target: (identifier "defimpl") (arguments $A:alias (keywords (pair key: (keyword) value: $T:alias))) (do_block $$$B))': '(__def (__defname @$T) (__impl) (__supertype @$A) $$$B)'

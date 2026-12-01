@@ -46,7 +46,6 @@ stages:
         - '(using_directive $Q:identifier)': '%wildcard_import($Q) #import_type=WildcardImport'
     - stage: normalize
       rewrite:
-        - '(compilation_unit $$$C)': '%source_file($$$C)'
         - '(return_statement $$$V)': '(__ssa_return $$$V)'
         - '(%throws $$$V)': '(__ssa_branch $$$V)'
         - '(type_parameter_list $$$T:type_parameter)': '(type_parameter_list @$ROOT $$$T->__binding)'

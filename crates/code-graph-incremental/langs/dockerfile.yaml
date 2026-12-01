@@ -22,9 +22,6 @@ define:
 
 stages:
   canonicalize:
-    - stage: normalize
-      rewrite:
-        - '(source_file $$$C)': '%source_file($$$C)'
     - stage: drop-self-expansions
       repeat: true
       rewrite:

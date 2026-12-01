@@ -29,7 +29,6 @@ stages:
         - '(enum_declaration $$$F:container_field)': '(enum_declaration $$$F->zig_enum_member)'
     - stage: normalize
       rewrite:
-        - '(source_file $$$C)': '%source_file($$$C)'
         - '(return_expression $$$V)': '(__ssa_return $$$V)'
         - '(parameter name: $N:identifier type: $T:identifier)': '%typed_param($N, $T)'
         - '(parameter name: $N:identifier)': '(__binding @$N)'

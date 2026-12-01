@@ -90,8 +90,17 @@ impl<'t> Matcher<'_, 't> {
                 kids,
                 ..
             } => {
-                let set = [n.lifted, n.labelled, n.named, n.synth];
-                let flagged = (0..4).all(|bit| {
+                let tree = c.tree();
+                let root = c.index() == tree.root;
+                let set = [
+                    n.lifted,
+                    n.labelled,
+                    n.named,
+                    n.synth,
+                    root && tree.mount.is_none(),
+                    root && tree.mount.is_some(),
+                ];
+                let flagged = (0..set.len()).all(|bit| {
                     (*flags & (1 << bit) == 0 || set[bit])
                         && (*unflags & (1 << bit) == 0 || !set[bit])
                 });

@@ -7,9 +7,6 @@ module:
 
 stages:
   canonicalize:
-    - stage: normalize
-      rewrite:
-        - '(document $$$C)': '%source_file($$$C)'
     - stage: classify
       rewrite:
         - '(section $N:heading $K:section_key $$$C)': '(__def (__defname @$N) (__section) (__fqn_segment @$K) $$$C)'

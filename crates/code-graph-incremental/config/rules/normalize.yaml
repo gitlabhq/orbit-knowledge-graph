@@ -4,5 +4,9 @@ module:
   applies: all
 
 stages:
+  canonicalize:
+    - stage: root
+      rewrite:
+        - '(_ #root $$$C)': '(__source_file @$ROOT $$$C)'
   normalize:
     - '(__mount $ROOT:(__source_file $$$C))': '$$$C'

@@ -59,7 +59,6 @@ stages:
   canonicalize:
     - stage: normalize
       rewrite:
-        - '(module $$$C)': '%source_file($$$C)'
         - '(return_statement $$$VALS)': '(__ssa_return $$$VALS)'
         - '(lambda $$$C)': '(__lambda $$$C)'
         - '(decorator $N:identifier)': '(__decorator @$N)'

@@ -34,7 +34,6 @@ stages:
     - stage: normalize
       rewrite:
         - '(variable_declaration (assignment_statement (variable_list $N:identifier) (expression_list $V)))': '(local_assignment (__name @$N) $V)'
-        - '(chunk $$$C)': '%source_file($$$C)'
         - '(return_statement $$$V)': '(__ssa_return $$$V)'
         - '(parameters $$$P)': '(parameters $$$P=>__binding)'
     - stage: retag-calls
