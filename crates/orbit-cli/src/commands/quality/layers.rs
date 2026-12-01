@@ -131,12 +131,6 @@ pub(crate) struct Config {
     pub shallow: ShallowConfig,
 }
 
-impl Config {
-    pub(crate) fn rule_count(&self) -> usize {
-        self.layers.len() + self.forbid.len()
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SymbolUse {
     pub rule: String,
@@ -147,9 +141,13 @@ pub(crate) struct SymbolUse {
 }
 
 fn symbol_pattern(rule: &str, pattern: &str) -> Result<regex::Regex> {
-    let body = regex::escape(pattern.trim_start_matches("::")).replace(r"\*", r"[A-Za-z0-9_:.]*");
-    regex::Regex::new(&format!(r"^(::)?{body}((::|\.).*)?$"))
-        .with_context(|| format!("forbid `{rule}`: invalid symbol `{pattern}`"))
+    let trimmed = pattern.trim_start_matches("::");
+    let body = regex::escape(trimmed).replace(r"\*", r"[A-Za-z0-9_:.]*");
+    let expr = match trimmed.ends_with("::") || trimmed.ends_with('.') {
+        true => format!(r"^(::)?{body}.+$"),
+        false => format!(r"^(::)?{body}((::|\.).*)?$"),
+    };
+    regex::Regex::new(&expr).with_context(|| format!("forbid `{rule}`: invalid symbol `{pattern}`"))
 }
 
 impl Forbid {
@@ -210,9 +208,11 @@ pub(crate) fn check_symbols<'a>(
         a.rule
             .cmp(&b.rule)
             .then(a.file.cmp(&b.file))
+            .then(a.matched.cmp(&b.matched))
             .then(a.line.cmp(&b.line))
+            .then(a.symbol.cmp(&b.symbol))
     });
-    out.dedup_by(|a, b| a.rule == b.rule && a.file == b.file);
+    out.dedup_by(|a, b| a.rule == b.rule && a.file == b.file && a.matched == b.matched);
     out
 }
 
@@ -446,6 +446,36 @@ forbid:
         );
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].file, "a.rb");
+    }
+
+    #[test]
+    fn forbid_keeps_distinct_matched_symbols_in_one_file_and_handles_trailing_separator() {
+        let config = parse_config(
+            "forbid:\n  - name: sinks\n    symbols: [\"sinks::sink_a\", \"sinks::sink_b\", \"duckdb::\"]\n",
+        )
+        .unwrap();
+        let found = check_symbols(
+            &config.forbid,
+            [
+                ("src/app.rs", "sinks::sink_a", 1),
+                ("src/app.rs", "sinks::sink_b", 2),
+                ("src/app.rs", "sinks::sink_b::extra", 5),
+                ("src/db.rs", "duckdb::Connection", 3),
+                ("src/codegen.rs", "duckdb", 1),
+            ],
+        );
+        let got: Vec<(&str, &str, &str)> = found
+            .iter()
+            .map(|u| (u.file.as_str(), u.matched.as_str(), u.symbol.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("src/app.rs", "sinks::sink_a", "sinks::sink_a"),
+                ("src/app.rs", "sinks::sink_b", "sinks::sink_b"),
+                ("src/db.rs", "duckdb::", "duckdb::Connection"),
+            ]
+        );
     }
 
     #[test]

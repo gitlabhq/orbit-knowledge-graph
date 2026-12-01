@@ -627,7 +627,7 @@ struct ListArgs {
 #[derive(Args, Debug, PartialEq)]
 #[command(
     about = "Report code quality from the local graph (nightly; needs ORBIT_NIGHTLY=1).",
-    long_about = "Report code quality from the local code graph: dependency cycles between directories (with a definition to move that would break each one, when there is one), shallow modules, coupling hotspots, and functions nothing references. Layer rules in .gitlab/orbit-quality.yml (`layers:` entries with `name`, `from`, and `deny` or `allow_only` path globs) report forbidden dependencies. With --gate, compares the change against BASE without indexing BASE and exits 3 (errors exit 1) when the commits since BASE add a layer violation, a dependency inside a cycle, or a function nothing references. Nightly: set ORBIT_NIGHTLY=1."
+    long_about = "Report code quality from the local code graph: dependency cycles between directories (with a definition to move that would break each one, when there is one), layer and forbidden-symbol rules from .gitlab/orbit-quality.yml, shallow modules, coupling hotspots, and functions nothing references. With --gate, indexes the merge base with BASE in a temporary worktree and compares the two graphs, following renames; gates only the selected rules and exits 3 (errors exit 1) when the commits since BASE add a finding. Nightly: set ORBIT_NIGHTLY=1."
 )]
 struct QualityArgs {
     /// Rules to run (repeatable). Default: all of them.
@@ -638,7 +638,7 @@ struct QualityArgs {
     #[arg(long, value_name = "BASE")]
     diff: Option<String>,
 
-    /// Exit 3 when the commits since BASE add a layer violation, a dependency inside a cycle, or a function nothing references. Compares against the files the change touched at BASE, so BASE is not indexed; renames are followed.
+    /// Exit 3 when the commits since BASE add a finding for any selected rule (layer or forbidden-symbol violation, cycle edge, shallow module, or unreferenced function). Indexes the merge base in a temporary worktree and follows renames.
     #[arg(long, requires = "diff")]
     gate: bool,
 
@@ -887,7 +887,6 @@ enum Commands {
     Sql(SqlArgs),
     #[command(hide = true)]
     List(ListArgs),
-    /// Nightly: graph-based code quality report (cycles, hotspots, unreferenced code, blast radius).
     #[command(hide = true)]
     Quality(QualityArgs),
     #[command(name = "skills", alias = "skill")]

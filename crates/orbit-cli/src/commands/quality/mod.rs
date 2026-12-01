@@ -8,7 +8,7 @@ use crate::workspace;
 
 use cycles::{confirm_moves, dependencies, file_edges};
 use dead::{DeadScope, dead_functions};
-use gate::{BaseGraph, Renames, changed_definitions, diff_ranges, gate_violations};
+use gate::{BaseGraph, Renames, changed_definitions, diff_ranges, gate_violations, resolve_commit};
 use graph::{Graph, TEST_CODE, TestCode, module_of, used_symbols};
 use hotspots::hotspots;
 use report::Report;
@@ -78,20 +78,6 @@ pub(crate) fn run(options: Options) -> Result<()> {
         params: [git.project_id.into(), git.commit_sha.clone().into()],
     };
 
-    let hunks = match &options.diff {
-        Some(base) => Some(diff_ranges(&git.repo_path, base)?),
-        None => None,
-    };
-    let changed = match &hunks {
-        Some(hunks) => Some(changed_definitions(&graph, hunks)?),
-        None => None,
-    };
-    let changed_ids: HashSet<i64> = changed.unwrap_or_default();
-    let base = match (&options.diff, options.gate) {
-        (Some(base), true) => Some(BaseGraph::index(&git.repo_path, base)?),
-        _ => None,
-    };
-
     let layer_rules = layers::load(&git.repo_path)?;
     if let Some(config) = &layer_rules {
         for pattern in &config.test_symbols {
@@ -109,79 +95,107 @@ pub(crate) fn run(options: Options) -> Result<()> {
         layers::CONFIG_PATH,
         spec::launcher()
     );
-    let has_layers = layer_rules.as_ref().is_some_and(|c| !c.layers.is_empty());
-    let wants_deps = rules.contains(&Rule::Cycles) || options.gate || has_layers;
-    let deps = match wants_deps {
+    let no_config = layers::Config::default();
+    let config = layer_rules.as_ref().unwrap_or(&no_config);
+    let check_cycles = rules.contains(&Rule::Cycles);
+    let check_layers = rules.contains(&Rule::Layers) && !config.layers.is_empty();
+    let check_forbid = rules.contains(&Rule::Layers) && !config.forbid.is_empty();
+    let check_dead = rules.contains(&Rule::Dead);
+    let check_shallow = rules.contains(&Rule::Shallow);
+    let has_gate_check =
+        check_cycles || check_layers || check_forbid || check_dead || check_shallow;
+
+    if let Some(base) = &options.diff {
+        resolve_commit(&git.repo_path, base)?;
+    }
+    let changed_ids: HashSet<i64> = match (&options.diff, options.gate && check_dead) {
+        (Some(base), true) => {
+            let hunks = diff_ranges(&git.repo_path, base)?;
+            changed_definitions(&graph, &hunks)?
+        }
+        _ => HashSet::new(),
+    };
+    let base = match (&options.diff, options.gate && has_gate_check) {
+        (Some(base), true) => Some(BaseGraph::index(&git.repo_path, base)?),
+        _ => None,
+    };
+
+    let deps = match check_cycles || check_layers {
         true => Some(dependencies(&graph, options.depth)?),
         false => None,
     };
-    let layer_violations = match (&layer_rules, &deps) {
-        (Some(config), Some(deps)) if rules.contains(&Rule::Layers) || options.gate => {
-            Some(layers::check(&config.layers, file_edges(&deps.files)))
-        }
+    let layer_violations = match (&deps, check_layers) {
+        (Some(deps), true) => Some(layers::check(&config.layers, file_edges(&deps.files))),
         _ => None,
     };
-    let symbol_uses = match &layer_rules {
-        Some(config)
-            if !config.forbid.is_empty() && (rules.contains(&Rule::Layers) || options.gate) =>
-        {
+    let symbol_uses = match check_forbid {
+        true => {
             let uses = used_symbols(&graph)?;
             Some(layers::check_symbols(
                 &config.forbid,
                 uses.iter().map(|(f, s, l)| (f.as_str(), s.as_str(), *l)),
             ))
         }
-        _ => None,
+        false => None,
     };
-    let cycles = match &deps {
-        Some(deps) => Some(confirm_moves(deps.cycles.clone(), &graph, &git.repo_path)?),
-        None => None,
+    let cycles = match (&deps, check_cycles) {
+        (Some(deps), true) => Some(confirm_moves(
+            deps.cycles.clone(),
+            &graph,
+            &git.repo_path,
+            options.depth,
+        )?),
+        _ => None,
     };
     let hotspots = match rules.contains(&Rule::Hotspots) {
         true => Some(hotspots(&graph, &git.repo_path, options.limit)?),
         false => None,
     };
-    let no_config = layers::Config::default();
-    let config = layer_rules.as_ref().unwrap_or(&no_config);
-    let dead = match (rules.contains(&Rule::Dead), options.gate) {
-        (true, _) => Some(dead_functions(
+    let dead = match check_dead {
+        true => Some(dead_functions(
             &graph,
             &git.repo_path,
             &config.dead,
             DeadScope::All,
         )?),
-        (false, true) => Some(dead_functions(
-            &graph,
-            &git.repo_path,
-            &config.dead,
-            DeadScope::Ids(&changed_ids),
-        )?),
-        (false, false) => None,
+        false => None,
     };
-
-    let shallow = match rules.contains(&Rule::Shallow) || options.gate {
-        true => Some(shallow_modules(&graph, &config.shallow, options.depth)?),
+    let shallow = match check_shallow {
+        true => Some(shallow_modules(
+            &graph,
+            &config.shallow,
+            options.depth,
+            None,
+        )?),
         false => None,
     };
 
-    let violations = match (&base, &deps) {
-        (Some(base), Some(_)) => {
+    let violations = match &base {
+        Some(base) => {
             let reader = base.open()?;
             let base_graph = Graph {
                 client: &reader,
                 params: [base.project_id.into(), base.commit_sha.clone().into()],
             };
             let renames = Renames::between(&git.repo_path, &base.commit_sha, &git.commit_sha)?;
-            let base_files: HashSet<(String, String)> = dependencies(&base_graph, options.depth)?
-                .files
-                .into_keys()
-                .map(|(from, to)| (renames.file(&from), renames.file(&to)))
-                .collect();
-            let base_modules: HashSet<(String, String)> = base_files
-                .iter()
-                .map(|(from, to)| (module_of(from, options.depth), module_of(to, options.depth)))
-                .filter(|(from, to)| from != to)
-                .collect();
+            let base_files: HashSet<(String, String)> = match check_cycles || check_layers {
+                true => dependencies(&base_graph, options.depth)?
+                    .files
+                    .into_keys()
+                    .map(|(from, to)| (renames.file(&from), renames.file(&to)))
+                    .collect(),
+                false => HashSet::new(),
+            };
+            let base_modules: HashSet<(String, String)> = match check_cycles {
+                true => base_files
+                    .iter()
+                    .map(|(from, to)| {
+                        (module_of(from, options.depth), module_of(to, options.depth))
+                    })
+                    .filter(|(from, to)| from != to)
+                    .collect(),
+                false => HashSet::new(),
+            };
             let base_uses: HashSet<(String, String, String)> = match symbol_uses {
                 Some(_) => layers::check_symbols(
                     &config.forbid,
@@ -196,9 +210,8 @@ pub(crate) fn run(options: Options) -> Result<()> {
             };
             let head_dead = dead.as_deref().unwrap_or_default();
             let names: HashSet<String> = head_dead.iter().map(|f| f.name.clone()).collect();
-            let base_dead: HashSet<(String, String)> = match names.is_empty() {
-                true => HashSet::new(),
-                false => dead_functions(
+            let base_dead: HashSet<(String, String)> = match check_dead && !names.is_empty() {
+                true => dead_functions(
                     &base_graph,
                     &git.repo_path,
                     &config.dead,
@@ -207,12 +220,17 @@ pub(crate) fn run(options: Options) -> Result<()> {
                 .into_iter()
                 .map(|f| (renames.file(&f.file), f.name))
                 .collect(),
+                false => HashSet::new(),
             };
-            let base_shallow: HashSet<(String, String)> =
-                shallow_modules(&base_graph, &config.shallow, options.depth)?
-                    .into_iter()
-                    .map(|m| (m.caller, m.module))
-                    .collect();
+            let base_shallow: HashSet<(String, String)> = match check_shallow {
+                true => {
+                    shallow_modules(&base_graph, &config.shallow, options.depth, Some(&renames))?
+                        .into_iter()
+                        .map(|m| (m.caller, m.module))
+                        .collect()
+                }
+                false => HashSet::new(),
+            };
             let mut found = gate_violations(
                 cycles.as_deref().unwrap_or_default(),
                 &base_modules,
@@ -268,21 +286,22 @@ pub(crate) fn run(options: Options) -> Result<()> {
             );
             found
         }
-        _ => Vec::new(),
+        None => Vec::new(),
     };
     let report = Report {
         repo: git.repo_path.display().to_string(),
         commit: git.short_sha().to_string(),
         base: options.diff.clone(),
         limit: options.limit,
-        cycles: cycles.filter(|_| rules.contains(&Rule::Cycles)),
-        layers: layer_violations.filter(|_| rules.contains(&Rule::Layers)),
-        layers_configured: layer_rules.as_ref().map(layers::Config::rule_count),
-        symbol_uses: symbol_uses.filter(|_| rules.contains(&Rule::Layers)),
+        cycles,
+        layers: layer_violations,
+        layers_configured: layer_rules.as_ref().map(|c| c.layers.len()),
+        symbol_uses,
+        forbid_configured: layer_rules.as_ref().map(|c| c.forbid.len()),
         hotspots,
-        shallow: shallow.filter(|_| rules.contains(&Rule::Shallow)),
+        shallow,
         shallow_share: config.shallow.max_used_share,
-        dead: dead.filter(|_| rules.contains(&Rule::Dead)),
+        dead,
         violations: options.gate.then_some(violations),
     };
     match options.format {

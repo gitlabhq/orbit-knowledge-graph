@@ -18,6 +18,7 @@ pub(super) struct Report {
     pub(super) layers: Option<Vec<layers::Violation>>,
     pub(super) layers_configured: Option<usize>,
     pub(super) symbol_uses: Option<Vec<layers::SymbolUse>>,
+    pub(super) forbid_configured: Option<usize>,
     pub(super) hotspots: Option<Vec<Hotspot>>,
     pub(super) shallow: Option<Vec<Shallow>>,
     pub(super) shallow_share: f64,
@@ -110,13 +111,19 @@ impl Report {
             }
         }
         if let Some(found) = &self.symbol_uses {
-            let _ = writeln!(out, "\nForbidden symbols: {}", found.len());
+            let rules = self.forbid_configured.unwrap_or(0);
+            let _ = writeln!(
+                out,
+                "\nForbidden symbols ({rules} rules in {}): {}",
+                layers::CONFIG_PATH,
+                found.len()
+            );
             let mut by_rule: BTreeMap<&str, Vec<&layers::SymbolUse>> = BTreeMap::new();
             for u in found {
                 by_rule.entry(u.rule.as_str()).or_default().push(u);
             }
             for (rule, list) in by_rule {
-                let _ = writeln!(out, "  {rule}: {} files", list.len());
+                let _ = writeln!(out, "  {rule}: {}", list.len());
                 for u in list.iter().take(self.limit) {
                     let _ = writeln!(out, "     {}:{}  {}", u.file, u.line, u.symbol);
                 }

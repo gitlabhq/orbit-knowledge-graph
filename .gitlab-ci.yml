@@ -995,11 +995,14 @@ orbit-quality-gate:
   variables:
     GIT_DEPTH: "0"
     ORBIT_NIGHTLY: "1"
-    ORBIT_DATA_DIR: "${CI_PROJECT_DIR}/.orbit-data"
+    ORBIT_DATA_DIR: "/tmp/orbit-quality-data"
   script:
     - cargo build -p orbit-cli --bin orbit
-    - target/debug/orbit workspace index . > /dev/null
-    - target/debug/orbit quality layers cycles shallow --diff "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --gate
+    - |
+      BASE="${CI_MERGE_REQUEST_TARGET_BRANCH_SHA:-$CI_MERGE_REQUEST_DIFF_BASE_SHA}"
+      if [ -z "$BASE" ]; then echo "No merge request diff base for this commit, so nothing to compare."; exit 0; fi
+      target/debug/orbit workspace index . > /dev/null
+      target/debug/orbit quality layers cycles shallow --diff "$BASE" --gate
     - sccache --show-stats || true
 
 integration-tests-codegraph:
