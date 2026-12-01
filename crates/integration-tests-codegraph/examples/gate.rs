@@ -6,13 +6,17 @@
 //! With `CGI_RULES_DIR` set to the crate dir of code-graph-incremental, rules
 //! and fixtures are read from disk under it, so a YAML change needs no
 //! rebuild and one binary serves every worktree with the same Rust. A suite
-//! still running after `CGI_SUITE_SECS` (10 by default) counts as a timeout.
+//! spending more than `CGI_SUITE_SECS` (10 by default) of CPU time on its
+//! thread counts as a timeout; one still running after six times that in
+//! wall time counts as hung.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
+
+use cpu_time::ThreadTime;
 
 #[cfg(feature = "profile")]
 use code_graph_incremental::engine::profile;
@@ -21,6 +25,14 @@ enum Outcome {
     Pass,
     Fail,
     Timeout,
+    Hung,
+}
+
+struct Done {
+    name: String,
+    outcome: Outcome,
+    cpu: f64,
+    wall: f64,
 }
 
 fn main() {
@@ -56,37 +68,43 @@ fn main() {
     let workers = std::thread::available_parallelism().map_or(4, usize::from);
     let queue = Arc::new(Mutex::new(suites.clone()));
     let running: Arc<Mutex<BTreeMap<String, Instant>>> = Arc::default();
-    let (done, results) = mpsc::channel::<(String, bool, f64)>();
+    let backstop = limit * 6;
+    let (done, results) = mpsc::channel::<Done>();
     let worker = {
         let (queue, running, done) = (queue.clone(), running.clone(), done.clone());
         move || {
             let (queue, running, done) = (queue.clone(), running.clone(), done.clone());
-            std::thread::spawn(move || work(&queue, &running, &done));
+            std::thread::spawn(move || work(&queue, &running, &done, limit));
         }
     };
     for _ in 0..workers {
         worker();
     }
     drop(done);
-    let mut outcomes: BTreeMap<String, (Outcome, f64)> = BTreeMap::new();
+    let mut outcomes: BTreeMap<String, Done> = BTreeMap::new();
     while outcomes.len() < suites.len() {
         match results.recv_timeout(Duration::from_millis(100)) {
-            Ok((name, ok, secs)) => {
-                let outcome = if ok { Outcome::Pass } else { Outcome::Fail };
-                outcomes.entry(name).or_insert((outcome, secs));
+            Ok(done) => {
+                outcomes.entry(done.name.clone()).or_insert(done);
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        let stuck: Vec<(String, f64)> = running
+        let hung: Vec<(String, f64)> = running
             .lock()
             .expect("running")
             .iter()
-            .filter(|(name, at)| at.elapsed() > limit && !outcomes.contains_key(*name))
+            .filter(|(name, at)| at.elapsed() > backstop && !outcomes.contains_key(*name))
             .map(|(name, at)| (name.clone(), at.elapsed().as_secs_f64()))
             .collect();
-        for (name, secs) in stuck {
-            outcomes.insert(name, (Outcome::Timeout, secs));
+        for (name, wall) in hung {
+            let done = Done {
+                name: name.clone(),
+                outcome: Outcome::Hung,
+                cpu: f64::NAN,
+                wall,
+            };
+            outcomes.insert(name, done);
             worker();
         }
     }
@@ -94,31 +112,38 @@ fn main() {
     let pick = |want: fn(&Outcome) -> bool| -> BTreeSet<String> {
         outcomes
             .iter()
-            .filter(|(_, (o, _))| want(o))
+            .filter(|(_, done)| want(&done.outcome))
             .map(|(n, _)| n.clone())
             .collect()
     };
     let failed = pick(|o| !matches!(o, Outcome::Pass));
     let timeouts = pick(|o| matches!(o, Outcome::Timeout));
+    let hung = pick(|o| matches!(o, Outcome::Hung));
     println!(
-        "{} suites: {} passing, {} failing ({} over {}s) in {:.1}s",
+        "{} suites: {} passing, {} failing ({} over {}s CPU, {} hung past {}s wall) in {:.1}s",
         suites.len(),
         suites.len() - failed.len(),
         failed.len(),
         timeouts.len(),
         limit.as_secs(),
+        hung.len(),
+        backstop.as_secs(),
         elapsed.as_secs_f64()
     );
-    let mut slow: Vec<(&String, &(Outcome, f64))> =
-        outcomes.iter().filter(|(_, (_, s))| *s >= 1.0).collect();
-    slow.sort_by(|a, b| b.1.1.total_cmp(&a.1.1));
-    for (name, (outcome, secs)) in slow.iter().take(25) {
-        let mark = match outcome {
+    let mut slow: Vec<&Done> = outcomes.values().filter(|d| d.wall >= 1.0).collect();
+    slow.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
+    println!("       cpu      wall");
+    for done in slow.iter().take(25) {
+        let mark = match done.outcome {
             Outcome::Pass => "pass",
             Outcome::Fail => "FAIL",
             Outcome::Timeout => "TIMEOUT",
+            Outcome::Hung => "HUNG",
         };
-        println!("  {secs:8.2}s {mark:7} {name}");
+        println!(
+            "  {:7.2}s {:7.2}s {mark:7} {}",
+            done.cpu, done.wall, done.name
+        );
     }
     if let Some(base) = base {
         let before: BTreeSet<String> = std::fs::read_to_string(&base)
@@ -153,7 +178,7 @@ type Running = Arc<Mutex<BTreeMap<String, Instant>>>;
 
 /// Runs queued suites one at a time on a one-thread pool, so a suite never
 /// runs another suite's work while it waits on its own.
-fn work(queue: &Queue, running: &Running, done: &mpsc::Sender<(String, bool, f64)>) {
+fn work(queue: &Queue, running: &Running, done: &mpsc::Sender<Done>, limit: Duration) {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .stack_size(code_graph_incremental::driver::WORKER_STACK_BYTES)
@@ -167,12 +192,27 @@ fn work(queue: &Queue, running: &Running, done: &mpsc::Sender<(String, bool, f64
         let at = Instant::now();
         running.lock().expect("running").insert(name.clone(), at);
         eprintln!("start {name}");
-        let run = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            pool.install(|| integration_tests_codegraph::check_incremental_suite(&yaml))
-        }));
+        let (run, cpu) = pool.install(|| {
+            let cpu = ThreadTime::now();
+            let run = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                integration_tests_codegraph::check_incremental_suite(&yaml, limit)
+            }));
+            (run, cpu.elapsed().as_secs_f64())
+        });
         running.lock().expect("running").remove(&name);
         eprintln!("end {name}");
-        let _ = done.send((name, run.is_ok(), at.elapsed().as_secs_f64()));
+        let outcome = match run {
+            Ok(Ok(())) => Outcome::Pass,
+            Ok(Err(code_graph_incremental::Error::Killed(_))) => Outcome::Timeout,
+            Ok(Err(_)) => Outcome::Fail,
+            Err(_) => Outcome::Fail,
+        };
+        let _ = done.send(Done {
+            name,
+            outcome,
+            cpu,
+            wall: at.elapsed().as_secs_f64(),
+        });
     }
 }
 

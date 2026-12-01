@@ -3,11 +3,16 @@
 //! into a fresh DuckDB, then the suite's queries.
 
 use std::sync::Arc;
+use std::time::Duration;
+
+use cpu_time::ThreadTime;
 
 use code_graph_incremental::backend::tables::{self, Scope, Tables};
 use code_graph_incremental::driver::{self, Report};
 use code_graph_incremental::language::SupportLang;
-use code_graph_incremental::{Engine, Envelope, Killed, Limits, Scalar, Sentinel, State};
+use code_graph_incremental::{
+    Budget, Engine, Envelope, Error, Killed, Limits, Scalar, Sentinel, State,
+};
 use ontology::Ontology;
 
 struct FixturePolicy;
@@ -67,17 +72,10 @@ fn suite_limits(suite: &TestSuite) -> Limits {
         Some("default") => default_limits(),
         Some(other) => panic!("suite {:?}: unknown limits {other:?}", suite.name),
     };
-    let mut limits = Limits {
+    Limits {
         max_tree_depth: suite.max_tree_depth.unwrap_or(limits.max_tree_depth),
         ..limits
-    };
-    if let Some(ms) = std::env::var("CGI_GATE_MS")
-        .ok()
-        .and_then(|ms| ms.parse().ok())
-    {
-        limits = limits.with("total_ms", ms);
     }
-    limits
 }
 
 /// The production budgets, from the embedded config/default.yaml the
@@ -118,18 +116,22 @@ pub fn run_incremental_suite(yaml: &str) {
         .stack_size(driver::WORKER_STACK_BYTES)
         .build()
         .expect("worker pool")
-        .install(|| index_and_check(yaml));
+        .install(|| index_and_check(yaml, None))
+        .expect("suite exceeded the total budget");
 }
 
-/// Runs one suite in the caller's pool; panics with the suite's failures.
-pub fn check_incremental_suite(yaml: &str) {
-    index_and_check(yaml);
+/// Runs one suite in the caller's one-thread pool, killing its indexing runs
+/// once the suite has spent `cpu` of that thread's CPU time; panics with the
+/// suite's failures.
+pub fn check_incremental_suite(yaml: &str, cpu: Duration) -> Result<(), Error> {
+    index_and_check(yaml, Some(cpu))
 }
 
-fn index_and_check(yaml: &str) {
+fn index_and_check(yaml: &str, cpu: Option<Duration>) -> Result<(), Error> {
     let Some(suite) = load_suite(yaml) else {
-        return;
+        return Ok(());
     };
+    let started = ThreadTime::now();
     let repo = tempfile::tempdir().expect("temp repository");
     let paths: Vec<String> = write_suite_files(&suite, repo.path())
         .into_iter()
@@ -151,9 +153,14 @@ fn index_and_check(yaml: &str) {
         )
         .expect("load fixtures"),
     );
-    let run = || Sentinel::new("run", "", engine.limits.budget("total_ms"));
-    let graph =
-        driver::index(&engine, &repository, &run()).expect("suite exceeded the total budget");
+    let run = |engine: &Engine| match cpu {
+        Some(cpu) => {
+            let left = cpu.saturating_sub(started.elapsed());
+            Sentinel::new("run", "", Some(Budget::Millis(left.as_millis() as u64))).on_thread_cpu()
+        }
+        None => Sentinel::new("run", "", engine.limits.budget("total_ms")),
+    };
+    let graph = driver::index(&engine, &repository, &run(&engine))?;
     let (mut state, mut failures) = check(
         &engine,
         graph,
@@ -189,14 +196,13 @@ fn index_and_check(yaml: &str) {
             )
             .expect("load changed fixtures"),
         );
-        let run = Sentinel::new("run", "", engine.limits.budget("total_ms"));
-        let graph = driver::reindex(&engine, &changes, state, &step.remove, &run)
-            .expect("suite exceeded the total budget");
+        let graph = driver::reindex(&engine, &changes, state, &step.remove, &run(&engine))?;
         let (next, step_failures) = check(&engine, graph, &ontology, &step.tests, &[], &[]);
         state = next;
         failures.extend(step_failures);
     }
     report(&suite, &failures);
+    Ok(())
 }
 
 /// Exports the graph into a fresh DuckDB and runs `tests` against it; the

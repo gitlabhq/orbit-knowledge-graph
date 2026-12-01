@@ -150,13 +150,18 @@ impl Clock {
         }
     }
 
-    fn over(&self, budget: Duration) -> Option<Duration> {
-        let wall = self.elapsed();
-        let spent = match self {
-            _ if wall <= budget => return None,
-            Self::Wall(_) => wall,
+    fn spent(&self) -> Duration {
+        match self {
+            Self::Wall(started) => started.elapsed(),
             Self::Thread(_, cpu) => ThreadTime::now().as_duration().saturating_sub(*cpu),
-        };
+        }
+    }
+
+    fn over(&self, budget: Duration) -> Option<Duration> {
+        if self.elapsed() <= budget {
+            return None;
+        }
+        let spent = self.spent();
         (spent > budget).then_some(spent)
     }
 }
@@ -206,8 +211,11 @@ impl Sentinel {
 
     pub fn child(&self, label: &'static str, path: &str, budget: Option<Budget>) -> Self {
         let mut child = Self::new(label, path, budget);
+        if matches!(self.started, Clock::Thread(..)) {
+            child = child.on_thread_cpu();
+        }
         if let Some(parent) = self.time {
-            let left = parent.saturating_sub(self.started.elapsed());
+            let left = parent.saturating_sub(self.started.spent());
             child.time = Some(child.time.map_or(left, |time| time.min(left)));
         }
         child.steps.extend(self.steps.iter().cloned());

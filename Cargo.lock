@@ -3592,6 +3592,7 @@ dependencies = [
  "code-graph",
  "code-graph-incremental",
  "compiler",
+ "cpu-time",
  "crossbeam-channel",
  "duckdb-client",
  "globset",
