@@ -41,7 +41,7 @@
 - category: contract
   reason: "These shapes must match the ones crates/orbit-cli/tests/no_index.rs pins against the real binary."
   preview: "// Output shaped like the CLI's for `parse_widget`, which lib.rs define…"
-  hash: 3e2e9abb2f3a47df
+  hash: 408cb796bfe93df2
   lines: 3
 "packages/agent-plugins/core/stats.ts":
 - category: contract

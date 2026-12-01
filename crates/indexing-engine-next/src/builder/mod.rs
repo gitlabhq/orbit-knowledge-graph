@@ -3,22 +3,23 @@ mod validate;
 
 use std::sync::Arc;
 
-use crate::config::EngineConfig;
-use crate::event::Observer;
+use crate::config::{EngineConfig, LaneConfig};
+use crate::event::{LogObserver, Observer, Observers};
+use crate::lane::{Lane, LaneId};
 use crate::planner::Planner;
 use crate::reconciler::Reconciler;
 use crate::worker::Worker;
 
 pub use validate::BuildError;
 
-pub(crate) use registry::{ErasedPlanner, ErasedWorker, Registry};
+pub(crate) use registry::{ErasedPlanner, ErasedWorker, RegisteredWorker, Registry};
 
 use registry::{PlannerEntry, ReconcilerEntry, WorkerEntry};
 
 pub struct Engine {
     pub(crate) registry: Arc<Registry>,
     pub(crate) config: EngineConfig,
-    pub(crate) observers: Vec<Arc<dyn Observer>>,
+    pub(crate) observer: Arc<dyn Observer>,
 }
 
 #[derive(Clone, Default)]
@@ -73,6 +74,18 @@ impl EngineBuilder {
         self
     }
 
+    pub(crate) fn fill_worker_lanes(mut self, lane: &LaneConfig) -> Self {
+        for entry in &self.workers {
+            for name in [Lane::DEFAULT, Lane::BACKFILL] {
+                self.config
+                    .lanes
+                    .entry(LaneId::new(entry.name, name))
+                    .or_insert_with(|| lane.clone());
+            }
+        }
+        self
+    }
+
     pub fn build(self) -> Result<Engine, BuildError> {
         validate::reject_invalid_or_duplicate_names(&self)?;
         validate::reject_unknown_lanes(&self)?;
@@ -81,10 +94,12 @@ impl EngineBuilder {
         validate::reject_tables_with_two_writers(&self)?;
         let registry =
             Registry::from_entries(self.workers, self.planners, self.reconcilers, self.pools);
+        let mut observers: Vec<Arc<dyn Observer>> = vec![Arc::new(LogObserver)];
+        observers.extend(self.observers);
         Ok(Engine {
             registry: Arc::new(registry),
             config: self.config,
-            observers: self.observers,
+            observer: Arc::new(Observers::new(observers)),
         })
     }
 }
