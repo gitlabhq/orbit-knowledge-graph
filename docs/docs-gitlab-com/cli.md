@@ -274,6 +274,12 @@ src/main.py
   Patterns with regular expression characters are regular expressions. For an exact string, use `-F`.
 - Common `rg` options such as `-A`, `-B`, `-C`, `-w`, `-l`, `-c`, `-g`, and `-t` work.
   To search definitions of one kind, start the query with the kind, such as `def:read_file` or `class:App`.
+- When the graph resolves a call on a matching line, the line ends with `→ Type::callee`, the definition that the call resolves to.
+  To list the calls to one method, search `Type::method` or `Type.method`.
+  `grep` leaves out calls with no resolved type, and prints how many to `stderr`.
+- When the matches include up to five function or method definitions, `grep` prints the resolved callers of each to `stderr`.
+- `-W` prints the function around each match. For a function longer than 60 lines, it prints 10 lines on each side of the match.
+  `-W` expands the first 10 functions only, and prints a note to `stderr` for the rest.
 - `grep` and `context` index files that you edited after the last index.
   If indexing an edited file takes longer than two seconds or fails, `grep` marks the file `(edited since index)`
   and does not show its definitions. For more information, see [troubleshooting](troubleshooting.md#files-marked-edited-since-index).
