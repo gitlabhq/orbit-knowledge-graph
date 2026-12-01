@@ -401,7 +401,7 @@ mod tests {
             target: name.to_string(),
             scope: EtlScope::Namespaced,
             extract_template: crate::modules::sdlc::plan::ExtractTemplate::new(
-                "SELECT x AS _version, y AS _deleted FROM t WHERE 1=1 {{filters}} LIMIT {batch_size:UInt64}"
+                "SELECT x AS _version, y AS _deleted FROM t WHERE 1=1 {{filters}} LIMIT {{batch_size}}"
                     .to_string(),
             )
             .unwrap(),
@@ -763,23 +763,15 @@ mod tests {
     }
 
     #[test]
-    fn single_table_page_scans_read_wide_columns_by_page_key() {
+    fn wide_extracts_read_their_page_keys_first() {
         let plans = plans(&test_ontology(), 1_000_000);
-        let keyed = |name: &str| {
-            let plan = plans
+        let plan = |name: &str| {
+            plans
                 .namespaced
                 .iter()
+                .chain(plans.global.iter())
                 .find(|p| p.name == name)
-                .unwrap_or_else(|| panic!("{name} plan"));
-            let keys = plan.sort_key.join(", ");
-            if let Some(scan) = plan.extract_template.page_scan() {
-                assert!(
-                    scan.ends_with("LIMIT {batch_size:UInt64}"),
-                    "{name}: {scan}"
-                );
-            }
-            render_namespaced(plan, &TraversalPath::new_unchecked("1/2/"))
-                .contains(&format!("AND ({keys}) IN (SELECT {keys} FROM ("))
+                .unwrap_or_else(|| panic!("{name} plan"))
         };
         for name in [
             "Finding",
@@ -788,11 +780,13 @@ mod tests {
             "PackageFile",
             "Pipeline",
             "MergeRequestDiffFile",
+            "SystemNote",
+            "User",
         ] {
-            assert!(keyed(name), "{name} should read its page by key");
+            assert!(plan(name).extract_template.reads_keys_first(), "{name}");
         }
-        for name in ["Group", "Project", "Commit"] {
-            assert!(!keyed(name), "{name} should read its page as one query");
+        for name in ["Group", "Project", "Commit", "MergeRequest"] {
+            assert!(!plan(name).extract_template.reads_keys_first(), "{name}");
         }
     }
 

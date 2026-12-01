@@ -1,10 +1,8 @@
 mod generated;
 mod lookup;
-mod page_scan;
 mod sql;
 
 use std::collections::HashSet;
-use std::ops::Range;
 
 use indexmap::IndexSet;
 use ontology::sql_template;
@@ -17,8 +15,7 @@ use super::build::PlanError;
 use lookup::PointLookupJoin;
 
 pub(super) const FILTERS_MARKER: &str = "{{filters}}";
-pub(super) const BATCH_SIZE_PARAM: &str = "batch_size";
-pub(super) const BATCH_SIZE_MARKER: &str = "{batch_size:UInt64}";
+pub(super) const BATCH_SIZE_MARKER: &str = "{{batch_size}}";
 
 #[derive(Debug)]
 pub(in crate::modules::sdlc) struct ExtractSpec {
@@ -28,10 +25,7 @@ pub(in crate::modules::sdlc) struct ExtractSpec {
 }
 
 #[derive(Debug, Clone)]
-pub(in crate::modules::sdlc) struct ExtractTemplate {
-    sql: String,
-    page_scan: Option<Range<usize>>,
-}
+pub(in crate::modules::sdlc) struct ExtractTemplate(String);
 
 pub(super) struct ClickHouseExtractDeclaration {
     pub entity: String,
@@ -67,23 +61,14 @@ impl ExtractTemplate {
     pub fn new(sql: String) -> Result<Self, PlanError> {
         let undeclared = sql_template::undeclared_variables(&sql)
             .map_err(|e| PlanError::MalformedTemplate(format!("template parse failed: {e}")))?;
-        let expected: HashSet<String> = HashSet::from([FILTERS_MARKER
-            .trim_matches(|c| c == '{' || c == '}')
-            .to_string()]);
+        let expected: HashSet<String> = [FILTERS_MARKER, BATCH_SIZE_MARKER]
+            .iter()
+            .map(|marker| marker.trim_matches(|c| c == '{' || c == '}').to_string())
+            .collect();
         if undeclared != expected {
             return Err(PlanError::MalformedTemplate(format!(
-                "template variables must be exactly {{{{filters}}}}, found {undeclared:?}"
+                "template variables must be exactly {{{{filters}}}} and {{{{batch_size}}}}, found {undeclared:?}"
             )));
-        }
-        for (marker, name) in [
-            (FILTERS_MARKER, "{{filters}}"),
-            (BATCH_SIZE_MARKER, BATCH_SIZE_MARKER),
-        ] {
-            if sql.matches(marker).count() != 1 {
-                return Err(PlanError::MalformedTemplate(format!(
-                    "template must contain exactly one {name} marker"
-                )));
-            }
         }
         for alias in [VERSION_COLUMN, DELETED_COLUMN] {
             if !sql.contains(&format!(" AS {alias}")) {
@@ -92,18 +77,15 @@ impl ExtractTemplate {
                 )));
             }
         }
-        Ok(Self {
-            page_scan: page_scan::locate(&sql),
-            sql,
-        })
+        Ok(Self(sql))
     }
 
     pub fn as_str(&self) -> &str {
-        &self.sql
+        &self.0
     }
 
-    pub fn page_scan(&self) -> Option<&str> {
-        self.page_scan.clone().map(|range| &self.sql[range])
+    pub fn reads_keys_first(&self) -> bool {
+        self.0.matches(BATCH_SIZE_MARKER).count() > 1
     }
 }
 

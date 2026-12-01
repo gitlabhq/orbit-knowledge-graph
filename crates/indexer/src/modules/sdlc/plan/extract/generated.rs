@@ -105,12 +105,22 @@ fn render_single_table_sql(
         where_clause = format!("{where_clause} AND ({filter})");
     }
 
+    keyset_page(
+        &select_columns.join(", "),
+        &declaration.table,
+        &where_clause,
+        &declaration.order_by,
+    )
+}
+
+fn keyset_page(select: &str, table: &str, where_clause: &str, order_by: &[String]) -> String {
+    let keys = order_by.join(", ");
+    let page_filter = format!("{where_clause} {{{{filters}}}}");
     format!(
-        "SELECT {} FROM {} WHERE {} {{{{filters}}}} ORDER BY {} LIMIT {{batch_size:UInt64}}",
-        select_columns.join(", "),
-        declaration.table,
-        where_clause,
-        declaration.order_by.join(", ")
+        "SELECT {select} FROM {table} WHERE {page_filter} \
+         AND ({keys}) IN (SELECT {keys} FROM {table} WHERE {page_filter} \
+         ORDER BY {keys} LIMIT {{{{batch_size}}}}) \
+         ORDER BY {keys} LIMIT {{{{batch_size}}}}"
     )
 }
 
@@ -137,9 +147,13 @@ fn render_with_lookups(
     batch_select.push(format!("{deleted} AS _deleted"));
 
     let mut ctes = vec![format!(
-        "_batch AS (SELECT\n    {}\n  FROM {source}\n  WHERE {where_clause} {{{{filters}}}}\n  ORDER BY {}\n  LIMIT {{batch_size:UInt64}})",
-        batch_select.join(",\n    "),
-        declaration.order_by.join(", "),
+        "_batch AS ({})",
+        keyset_page(
+            &batch_select.join(", "),
+            source,
+            &where_clause,
+            &declaration.order_by,
+        ),
     )];
 
     let mut final_cols: Vec<String> = batch_columns

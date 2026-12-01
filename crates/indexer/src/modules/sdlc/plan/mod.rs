@@ -3,7 +3,6 @@ pub(in crate::modules::sdlc) mod extract;
 mod transform;
 
 pub(in crate::modules::sdlc) use build::{Sizing, build_plans};
-use extract::BATCH_SIZE_MARKER;
 pub(in crate::modules::sdlc) use extract::ExtractTemplate;
 pub use transform::Transformation;
 pub(in crate::modules::sdlc) use transform::{TransformDeclaration, TransformSpec};
@@ -271,8 +270,7 @@ pub(in crate::modules::sdlc) struct PreparedQuery {
     filters: Vec<String>,
     params: serde_json::Map<String, Value>,
     batch_size: u64,
-    sort_key: Vec<String>,
-    page_scan: Option<String>,
+    reads_keys_first: bool,
 }
 
 impl Plan {
@@ -282,8 +280,7 @@ impl Plan {
             filters: Vec::new(),
             params: serde_json::Map::new(),
             batch_size: self.batch_size,
-            sort_key: self.sort_key.clone(),
-            page_scan: self.extract_template.page_scan().map(str::to_string),
+            reads_keys_first: self.extract_template.reads_keys_first(),
         }
     }
 }
@@ -302,26 +299,24 @@ impl PreparedQuery {
     }
 
     pub fn to_sql(&self) -> Result<String, HandlerError> {
-        let filters: String = self.filters.iter().map(|f| format!(" AND ({f})")).collect();
-        let Some(scan) = &self.page_scan else {
-            return self.render(&self.template, &filters);
+        let filters_sql = if self.filters.is_empty() {
+            String::new()
+        } else {
+            let joined = self
+                .filters
+                .iter()
+                .map(|f| format!("({f})"))
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            format!("AND {joined}")
         };
-        let keys = self.sort_key.join(", ");
-        let page = self.render(scan, &filters)?;
-        self.render(
-            &self.template,
-            &format!("{filters} AND ({keys}) IN (SELECT {keys} FROM ({page}))"),
-        )
-    }
-
-    fn render(&self, template: &str, filters: &str) -> Result<String, HandlerError> {
         sql_template::render(
-            template,
+            &self.template,
             sql_template::context! {
-                filters => filters,
+                filters => filters_sql,
+                batch_size => self.batch_size,
             },
         )
-        .map(|sql| sql.replace(BATCH_SIZE_MARKER, &self.batch_size.to_string()))
         .map_err(|e| HandlerError::Processing(format!("rendering extract SQL: {e}")))
     }
 
@@ -329,8 +324,8 @@ impl PreparedQuery {
         Value::Object(self.params.clone())
     }
 
-    pub fn reads_by_page_key(&self) -> bool {
-        self.page_scan.is_some()
+    pub fn reads_keys_first(&self) -> bool {
+        self.reads_keys_first
     }
 
     pub fn batch_size(&self) -> u64 {
@@ -438,7 +433,7 @@ mod tests {
                  FROM source_table \
                  WHERE 1=1 {{{{filters}}}} \
                  ORDER BY {sort_key_sql} \
-                 LIMIT {{batch_size:UInt64}}"
+                 LIMIT {{{{batch_size}}}}"
             ))
             .expect("valid template"),
             watermark_column: "_siphon_watermark".to_string(),
@@ -636,41 +631,13 @@ mod tests {
     }
 
     #[test]
-    fn keyed_page_selects_its_keys_from_the_plain_page() {
-        let mut plan = test_plan(vec!["traversal_path", "id"], 1000);
-        let keyed = plan.prepare().to_sql().expect("renders extract SQL");
-        plan.extract_template = ExtractTemplate::new(
-            "SELECT s.id, s._siphon_replicated_at AS _version, s._siphon_deleted AS _deleted \
-             FROM source_table s JOIN other o ON o.id = s.id \
-             WHERE 1=1 {{filters}} ORDER BY traversal_path, id LIMIT {batch_size:UInt64}"
-                .to_string(),
-        )
-        .expect("valid template");
-        let joined = plan.prepare();
-
-        assert!(
-            keyed.contains(
-                "AND (traversal_path, id) IN (SELECT traversal_path, id FROM (SELECT id, name"
-            ),
-            "sql: {keyed}"
-        );
-        assert!(!joined.reads_by_page_key());
-        assert!(
-            !joined
-                .to_sql()
-                .expect("renders extract SQL")
-                .contains(" IN (SELECT")
-        );
-    }
-
-    #[test]
     fn first_page_sql_replaces_template_markers() {
         let plan = test_plan(vec!["traversal_path", "id"], 1000);
         let sql = plan.prepare().to_sql().expect("renders extract SQL");
         assert!(sql.contains("ORDER BY traversal_path, id"), "sql: {sql}");
         assert!(sql.contains("LIMIT 1000"), "sql: {sql}");
         assert!(!sql.contains("{{filters}}"), "sql: {sql}");
-        assert!(!sql.contains(BATCH_SIZE_MARKER), "sql: {sql}");
+        assert!(!sql.contains("{{batch_size}}"), "sql: {sql}");
         assert!(!sql.contains("WHERE 1=1 AND"), "sql: {sql}");
     }
 
