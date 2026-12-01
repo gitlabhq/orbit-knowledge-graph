@@ -48,9 +48,6 @@ static FUNCTIONS: &[Function<Text>] = &[
             None => Vals::new(),
         }
     }),
-    on_text!("keep_last", [one, one, one, one], keep_last),
-    on_text!("stem", [one], stem),
-    on_text!("collapse_index", [one, set], collapse_index),
     on_text!("map", [one, set], map),
     function!(Pure, "map_prefix", [one, one, one], |cx, a| {
         let texts: Vec<String> = (0..3)
@@ -107,18 +104,19 @@ static FUNCTIONS: &[Function<Text>] = &[
 
 const MAX_REGEX_LOOP_PASSES: usize = 64;
 
-struct Opts<'s> {
-    lang: &'s Lang,
-    args: &'s [Vals],
+/// A text function's arguments, read as texts.
+pub struct Opts<'s> {
+    pub lang: &'s Lang,
+    pub args: &'s [Vals],
 }
 
 impl<'s> Opts<'s> {
-    fn lit(&self, at: usize) -> &'s str {
+    pub fn lit(&self, at: usize) -> &'s str {
         self.args[at].first().map_or("", |&v| lit(self.lang, v))
     }
 
     /// Unquoted numbers arrive as their own value in a `Sym`, not interned.
-    fn num(&self, at: usize) -> usize {
+    pub fn num(&self, at: usize) -> usize {
         match self.args[at].first() {
             Some(&Val::Sym(n)) => n as usize,
             _ => 0,
@@ -133,7 +131,7 @@ impl<'s> Opts<'s> {
         self.lang.syms.lookup(self.lit(at))
     }
 
-    fn set(&self, at: usize) -> impl Iterator<Item = &'s str> + use<'s> {
+    pub fn set(&self, at: usize) -> impl Iterator<Item = &'s str> + use<'s> {
         let lang = self.lang;
         self.args[at].iter().map(move |&v| lit(lang, v))
     }
@@ -151,7 +149,7 @@ fn lit(lang: &Lang, v: Val) -> &str {
 
 /// The call's arguments with each node after the first read as its text,
 /// since a text function's parameters are texts; copied only when needed.
-fn params<'a>(cx: &Cx<'_, '_, Text>, a: &'a [Vals]) -> Cow<'a, [Vals]> {
+fn params<'a, M: Module>(cx: &Cx<'_, '_, M>, a: &'a [Vals]) -> Cow<'a, [Vals]> {
     let node = |v: &Val| matches!(v, Val::Node(_) | Val::Type(_));
     if !a.iter().skip(1).any(|vals| cx.each(vals).any(node)) {
         return Cow::Borrowed(a);
@@ -173,7 +171,7 @@ fn opts<'t: 's, 's>(cx: &Cx<'_, 't, Text>, args: &'s [Vals]) -> Opts<'s> {
     }
 }
 
-fn text<'t>(cx: &Cx<'_, 't, Text>, v: Val) -> Option<&'t str> {
+fn text<'t, M: Module>(cx: &Cx<'_, 't, M>, v: Val) -> Option<&'t str> {
     let lang = cx.lang();
     match v {
         Val::Node(_) | Val::Type(_) => Some(cx.text(v).map_or("", |s| lang.syms.resolve(s))),
@@ -189,9 +187,11 @@ fn sym(lang: &Lang, s: &str) -> Vals {
     }
 }
 
-type Edit = for<'s> fn(&'s str, &Opts<'s>) -> Cow<'s, str>;
+/// An edit of a text under its call's arguments.
+pub type Edit = for<'s> fn(&'s str, &Opts<'s>) -> Cow<'s, str>;
 
-fn edit(cx: &Cx<'_, '_, Text>, a: &[Vals], f: Edit) -> Vals {
+/// The call's first argument as text, edited by `f`; nothing for no text.
+pub fn edit<M: Module>(cx: &Cx<'_, '_, M>, a: &[Vals], f: Edit) -> Vals {
     let lang = cx.lang();
     let args = params(cx, a);
     let o = Opts { lang, args: &args };
@@ -289,46 +289,6 @@ fn regex_loop<'s>(s: &'s str, o: &Opts<'s>) -> Cow<'s, str> {
 
 fn regex_match(s: &str, o: &Opts) -> bool {
     regex(o.lit(1)).is_some_and(|re| re.is_match(s))
-}
-
-fn keep_last<'s>(s: &'s str, o: &Opts<'s>) -> Cow<'s, str> {
-    let (sep, segments, bytes) = (o.lit(1), o.num(2), o.num(3));
-    if sep.is_empty() || segments == 0 {
-        return s.into();
-    }
-    let mut start = s
-        .rmatch_indices(sep)
-        .nth(segments - 1)
-        .map_or(0, |(i, _)| i + sep.len());
-    if s.len() - start > bytes {
-        let min = s.ceil_char_boundary(s.len() - bytes);
-        start = s[min..]
-            .find(sep)
-            .map(|i| min + i + sep.len())
-            .filter(|&i| i < s.len())
-            .unwrap_or(min);
-    }
-    s[start..].into()
-}
-
-fn stem<'s>(s: &'s str, _: &Opts<'s>) -> Cow<'s, str> {
-    let path = std::path::Path::new(s);
-    path.with_extension("")
-        .to_string_lossy()
-        .into_owned()
-        .into()
-}
-
-fn collapse_index<'s>(s: &'s str, o: &Opts<'s>) -> Cow<'s, str> {
-    for name in o.set(1) {
-        if let Some(dir) = s.strip_suffix(name).and_then(|p| p.strip_suffix('/')) {
-            return dir.into();
-        }
-        if s == name {
-            return "".into();
-        }
-    }
-    s.into()
 }
 
 fn map<'s>(s: &'s str, o: &Opts<'s>) -> Cow<'s, str> {
@@ -458,29 +418,8 @@ mod tests {
     }
 
     #[test]
-    fn paths_and_lookups() {
+    fn lookups() {
         let lang = Lang::default();
-        let mut a = args(&lang, &["::"]);
-        a.extend([one(Val::Sym(2)), one(Val::Sym(8))]);
-        let o = Opts {
-            lang: &lang,
-            args: &a,
-        };
-        assert_eq!(keep_last("a::b::c::d", &o), "c::d");
-        assert_eq!(keep_last("a::b::cccccccc", &o), "cccccccc");
-        assert_eq!(run(stem, "pkg/mod.py", &[]), "pkg/mod");
-        let names: Vals = ["__init__", "index"]
-            .iter()
-            .map(|n| Val::Sym(lang.syms.intern(n)))
-            .collect();
-        let a = vec![Vals::new(), names];
-        let o = Opts {
-            lang: &lang,
-            args: &a,
-        };
-        assert_eq!(collapse_index("pkg/__init__", &o), "pkg");
-        assert_eq!(collapse_index("index", &o), "");
-        assert_eq!(collapse_index("pkg/mod", &o), "pkg/mod");
         let pairs: Vals = ["rb:ruby", "+=:add_assign"]
             .iter()
             .map(|n| Val::Sym(lang.syms.intern(n)))

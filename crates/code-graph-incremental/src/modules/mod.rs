@@ -1,3 +1,4 @@
+pub mod code;
 pub mod ssa;
 
 use rule_engine::EngineBuilder;
@@ -9,5 +10,6 @@ pub fn mount(builder: EngineBuilder) -> EngineBuilder {
         .module::<Core>()
         .module::<ssa::Ssa>()
         .module::<Text>()
+        .module::<code::Code>()
         .module::<crate::backend::tables::Rows>()
 }

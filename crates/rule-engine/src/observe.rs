@@ -66,7 +66,7 @@ pub(crate) enum Event<'a> {
         label: &'a str,
         memo: &'a Table,
     },
-    /// The evaluator starts firing the cases of node `node` in the file `label`.
+    /// The evaluator starts firing the cases of node `node` in the tree `label`.
     FiringStart {
         site: Site<'a>,
         label: &'a str,
@@ -155,19 +155,19 @@ pub(crate) enum Event<'a> {
     Emit(&'a Edge),
     PhaseStart,
     PhaseEnd(&'a str),
-    FileStart,
-    /// A phase is done with a file, which has `nodes` nodes after it.
-    FileEnd {
+    TreeStart,
+    /// A phase is done with a tree, which has `nodes` nodes after it.
+    TreeEnd {
         phase: &'a str,
         label: &'a str,
         nodes: u32,
     },
     RoundStart,
-    /// Round `at` of a shared phase walked `files` and found `now`, against the last round's `before`.
+    /// Round `at` of a shared phase walked `trees` and found `now`, against the last round's `before`.
     RoundEnd {
         phase: &'a str,
         at: usize,
-        files: usize,
+        trees: usize,
         now: &'a FxHashSet<Edge>,
         before: &'a FxHashSet<Edge>,
     },

@@ -54,10 +54,10 @@ pub fn run_phase(
             .filter(|&ti| trees.get(ti).mount.is_none())
             .collect()
     };
-    let mut runs: Vec<Option<FileRun>> = walk.iter().map(|_| None).collect();
+    let mut runs: Vec<Option<TreeRun>> = walk.iter().map(|_| None).collect();
     let mut pending: Vec<usize> = (0..walk.len()).collect();
     let (mut last, mut stopped): (Vec<Edge>, _) = (Vec::new(), None);
-    let found_in = |runs: &[Option<FileRun>]| {
+    let found_in = |runs: &[Option<TreeRun>]| {
         let mut seen = FxHashSet::default();
         runs.iter()
             .flatten()
@@ -99,7 +99,7 @@ pub fn run_phase(
         engine.on(Event::RoundEnd {
             phase: &phase.name,
             at: round,
-            files: at.len(),
+            trees: at.len(),
             now: &now,
             before: &before,
         });
@@ -137,12 +137,12 @@ fn settle<E>(mut round: impl FnMut() -> Result<bool, E>) -> Result<(), E> {
 
 /// What one group's walk of a phase wrote, and the graph ends it read.
 #[derive(Default)]
-struct FileRun {
+struct TreeRun {
     out: Out,
     reads: FxHashSet<End>,
 }
 
-impl FileRun {
+impl TreeRun {
     fn add(&mut self, run: &mut Run<'_>) -> Result<(), Killed> {
         self.out.extend(run.end()?);
         self.reads.extend(run.graph_reads.take());
@@ -167,7 +167,7 @@ fn walk_shared(
     graph: &Graph,
     engine: &Engine,
     scope: &Sentinel,
-) -> Result<Vec<FileRun>, Killed> {
+) -> Result<Vec<TreeRun>, Killed> {
     let parts: SmallVec<[Part; 4]> = sets.iter().map(Set::part).collect();
     let trees = Trees::Sets(&parts, phase.walks.0 | phase.reads.0);
     let indexed = Indexed::new(phase, trees, engine, scope);
@@ -177,8 +177,8 @@ fn walk_shared(
             let len = group_len(trees, top, end);
             let budget = tree_budget(phase, engine, &trees.get(top).label);
             let meter = Meter::new(scope, &budget);
-            let mut done = FileRun::default();
-            engine.on(Event::FileStart);
+            let mut done = TreeRun::default();
+            engine.on(Event::TreeStart);
             for ti in top..top + len {
                 for (rules, passes) in walks(phase, engine, trees, ti) {
                     let mut walk = Walk::new(passes);
@@ -217,7 +217,7 @@ fn walk_own(
     sets: &mut [Set],
     engine: &Engine,
     scope: &Sentinel,
-) -> Result<Vec<FileRun>, Killed> {
+) -> Result<Vec<TreeRun>, Killed> {
     let set = phase.walks.iter().next().expect("a phase walks a tree set");
     let (before, rest) = sets.split_at_mut(set);
     let (mine, after) = rest.split_first_mut().expect("every tree set has an entry");
@@ -242,7 +242,7 @@ fn walk_set<S: Commit>(
     scope: &Sentinel,
     around: &Around<'_>,
     mine: &mut Vec<Tree<S>>,
-) -> Result<Vec<FileRun>, Killed>
+) -> Result<Vec<TreeRun>, Killed>
 where
     for<'a> Part<'a>: From<&'a [Tree<S>]>,
 {
@@ -298,7 +298,7 @@ fn walk_group<S: Commit>(
     scope: &Sentinel,
     around: &Around<'_>,
     group: &mut Vec<Tree<S>>,
-) -> Result<FileRun, Killed>
+) -> Result<TreeRun, Killed>
 where
     for<'a> Part<'a>: From<&'a [Tree<S>]>,
 {
@@ -310,8 +310,8 @@ where
     } = around;
     let budget = tree_budget(phase, engine, &group[0].label);
     let meter = Meter::new(scope, &budget);
-    let mut done = FileRun::default();
-    engine.on(Event::FileStart);
+    let mut done = TreeRun::default();
+    engine.on(Event::TreeStart);
     let mut k = 0;
     while k < group.len() {
         let ti = start + k as u32;
@@ -364,7 +364,7 @@ fn group_end<'t>(
         return Err(killed);
     }
     let own = trees.next().expect("a group has its own tree");
-    engine.on(Event::FileEnd {
+    engine.on(Event::TreeEnd {
         phase: &phase.name,
         label: &own.label,
         nodes: own.node_count() + trees.map(|t| t.node_count() - 1).sum::<u32>(),

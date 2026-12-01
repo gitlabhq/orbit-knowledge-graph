@@ -485,8 +485,8 @@ impl Thread {
                 s.total_ns += ns;
                 s.self_ns += ns;
             }
-            Event::FileStart => self.files.start(),
-            Event::FileEnd {
+            Event::TreeStart => self.files.start(),
+            Event::TreeEnd {
                 phase,
                 label,
                 nodes,
@@ -505,7 +505,7 @@ impl Thread {
             Event::RoundEnd {
                 phase,
                 at,
-                files,
+                trees,
                 now,
                 before,
             } => {
@@ -517,7 +517,7 @@ impl Thread {
                 }
                 let r = &mut rounds[at];
                 r.runs += 1;
-                r.files += files as u64;
+                r.files += trees as u64;
                 r.added += now.difference(before).count() as u64;
                 r.dropped += before.difference(now).count() as u64;
                 r.ns += ns;

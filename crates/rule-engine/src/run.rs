@@ -15,7 +15,7 @@ use crate::tree::{Building, Edge};
 pub const WHOLE: u32 = u32::MAX;
 
 /// What a run needs to build index pieces on demand, and the run's
-/// family-wide directory of each index, merged from the files' pieces. A
+/// family-wide directory of each index, merged from the trees' pieces. A
 /// frozen group's pieces live on its host tree; a building group's, which
 /// the next write ends, live here.
 pub struct Indexed<'t> {

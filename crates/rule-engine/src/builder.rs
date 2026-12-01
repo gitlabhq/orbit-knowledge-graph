@@ -246,7 +246,7 @@ impl Engine {
     ) -> Result<(Tree<Building>, Option<Killed>), Killed> {
         use crate::observe::Event;
         self.on(Event::PhaseStart);
-        self.on(Event::FileStart);
+        self.on(Event::TreeStart);
         budget.check()?;
         let source = &self
             .mounted_for(input.label)
@@ -254,7 +254,7 @@ impl Engine {
             .source;
         let (tree, cut) = source.build(&[input], &self.lang, &self.config, budget)?;
         self.on(Event::PhaseEnd("parse"));
-        self.on(Event::FileEnd {
+        self.on(Event::TreeEnd {
             phase: "parse",
             label: &tree.label,
             nodes: tree.node_count(),
