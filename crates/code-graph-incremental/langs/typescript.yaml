@@ -44,16 +44,20 @@ data:
 
 define:
   override single_role(ROOT):
-    '(__def (__property))': '$ROOT'
+    cache: on
+    body:
+      '(__def (__property))': '$ROOT'
   written(ROOT):
     '(__name "default" #cjs_require)': '"%require"'
     '_': 'super(ROOT)'
 
   exported(module, name):
-    '_ when in(name, "%require")': >-
-      select(owned(module), '(__def $N:__default_export)', "default")
-      or select(owned(module), '(__module_export (__default_export))' by $ROOT | child("__default_export"), "default") | target_of
-    '_': 'super(module, name)'
+    cache: lru(4096)
+    body:
+      '_ when in(name, "%require")': >-
+        select(owned(module), '(__def $N:__default_export)', "default")
+        or select(owned(module), '(__module_export (__default_export))' by $ROOT | child("__default_export"), "default") | target_of
+      '_': 'super(module, name)'
 
   namespace_miss(ROOT, M):
     '_ when absent_from($ROOT | read | is_file, M)': none
@@ -72,12 +76,16 @@ define:
       select(under($B), '(__field)' by $ROOT, M) | child("__binding") | child("__rhs") | resolved
 
   non_callable_import(ROOT):
-    '_ when $ROOT | follow(imports, from) | tag("non_callable")': '$ROOT'
+    cache: on
+    body:
+      '_ when $ROOT | follow(imports, from) | tag("non_callable")': '$ROOT'
 
   override modules(ROOT):
-    '_ when ts_alias($ROOT)': 'first(ts_targets($ROOT), p => locate("roots", p))'
-    '(_ (__source_path "^."))': 'file_at($ROOT | tag("resolved_source"))'
-    '_': 'files($ROOT | tag("resolved_source"))'
+    cache: on
+    body:
+      '_ when ts_alias($ROOT)': 'first(ts_targets($ROOT), p => locate("roots", p))'
+      '(_ (__source_path "^."))': 'file_at($ROOT | tag("resolved_source"))'
+      '_': 'files($ROOT | tag("resolved_source"))'
   ts_aliases(ROOT): "union(governing($ROOT) | config_aliases, select(project, '(__alias)')) | longest_first"
   ts_alias(ROOT): 'first(ts_aliases($ROOT), a => ts_matched(a, $ROOT))'
   ts_targets(ROOT): 'ts_aliases($ROOT) | ts_same_key(ts_alias($ROOT)) | ts_target($ROOT)'
@@ -90,8 +98,10 @@ define:
     '(_ !(__scope))': '$imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str"))'
 
   missing_export(ROOT):
-    '_ when $ROOT | follow(imports, from) | is_def': none
-    '_ when $ROOT | follow(imports, from)': '$ROOT'
+    cache: on
+    body:
+      '_ when $ROOT | follow(imports, from) | is_def': none
+      '_ when $ROOT | follow(imports, from)': '$ROOT'
 
 stages:
   resolve:

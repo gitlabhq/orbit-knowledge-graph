@@ -55,21 +55,29 @@ rows:
 
 define:
   dangling(ROOT):
-    '(__name "*" (__alias)) when $ROOT | follow(imports, from)': none
-    '(__name "*") when $ROOT | follow(imports, from) | is_def': none
-    '(__name "*")': '$ROOT'
-    '_ when $ROOT | follow(imports, from) | settled': none
-    '_': '$ROOT'
+    cache: on
+    body:
+      '(__name "*" (__alias)) when $ROOT | follow(imports, from)': none
+      '(__name "*") when $ROOT | follow(imports, from) | is_def': none
+      '(__name "*")': '$ROOT'
+      '_ when $ROOT | follow(imports, from) | settled': none
+      '_': '$ROOT'
   settled(ROOT):
-    '(__def #unproven)': none
-    '_': '$ROOT'
+    cache: on
+    body:
+      '(__def #unproven)': none
+      '_': '$ROOT'
   measured(ROOT):
-    '(__def #definition_span)': '$ROOT'
-    '(__def $N:__defname)': '$N'
-    '_': '$ROOT'
+    cache: on
+    body:
+      '(__def #definition_span)': '$ROOT'
+      '(__def $N:__defname)': '$N'
+      '_': '$ROOT'
   import_of(ROOT):
-    '$I:(%import_kinds $ROOT:__name)': '$I'
-    '_': '$ROOT'
+    cache: on
+    body:
+      '$I:(%import_kinds $ROOT:__name)': '$I'
+      '_': '$ROOT'
 
 stages:
   export:

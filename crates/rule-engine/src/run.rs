@@ -1,8 +1,8 @@
 //! One phase run over one tree: navigation, the budget, edges written, module state, and the memo.
 
-use std::{any::Any, cell::Cell};
+use std::{any::Any, cell::Cell, collections::VecDeque};
 
-use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use super::observe::{Event, Site};
@@ -113,7 +113,6 @@ pub(crate) type Key = (Id<Entry>, SmallVec<[Val; 4]>);
 pub(super) const MAX_FIXPOINT_ROUNDS: u32 = 64;
 
 pub(crate) enum Memo {
-    Busy(Vals),
     /// A result; `within` holds, for a result that read unfinished calls, the
     /// fixpoint round it belongs to and those calls.
     Done {
@@ -130,7 +129,6 @@ impl Memo {
     /// read was written since, and a provisional result is of the current round.
     pub(super) fn fresh(&self, epochs: &[u64], round: u64) -> bool {
         match self {
-            Memo::Busy(_) => true,
             Memo::Done {
                 deps,
                 stamp: at,
@@ -141,52 +139,47 @@ impl Memo {
     }
 }
 
-/// Results by call. A result stored under an open call is dropped when that
-/// call ends unless it was asked for again meanwhile, since the caller's own
-/// result now answers the same question; a call computed a second time keeps
-/// its result. An entry that read state stays until a sweep finds that state
-/// written; sweeps run when the table doubles, so stale entries cost
+/// Results by call, kept as each definition's `cache:` says, and the calls
+/// in progress with their partial results, which guard cycles whether or not
+/// the callee caches. An entry that read state stays until a sweep finds that
+/// state written; sweeps run when the table doubles, so stale entries cost
 /// amortized constant time.
 #[derive(Default)]
 pub(crate) struct Table {
     pub(super) entries: FxHashMap<Key, Memo>,
+    pub(super) open: FxHashMap<Key, Vals>,
     pub(super) swept: usize,
-    /// Results stored under the open calls, innermost last.
-    pending: Vec<Key>,
-    /// Open calls.
-    depth: usize,
-    /// Hashes of the calls whose results were dropped.
-    dropped: FxHashSet<u64>,
+    /// Per bounded callee, its stored keys in CLOCK order.
+    clocks: FxHashMap<Id<Entry>, VecDeque<Key>>,
 }
 
 impl Table {
-    /// Opens a call; `close` takes the mark it returns.
-    pub(super) fn open(&mut self) -> usize {
-        self.depth += 1;
-        self.pending.len()
-    }
-
-    /// Closes a call: drops the results stored under it that nothing asked
-    /// for again, then queues the call's own result, if stored, for its caller.
-    pub(super) fn close(&mut self, mark: usize, key: Key) {
-        self.depth -= 1;
-        let (entries, dropped) = (&mut self.entries, &mut self.dropped);
-        for under in self.pending.drain(mark..) {
-            if let Some(Memo::Done { hit, .. }) = entries.get(&under)
-                && !hit.get()
-                && dropped.insert(std::hash::BuildHasher::hash_one(&FxBuildHasher, &under))
-            {
-                entries.remove(&under);
-            }
-        }
-        self.swept = self.swept.min(self.entries.len());
-        if self.depth > 0 && self.entries.contains_key(&key) {
-            self.pending.push(key);
-        }
-    }
-
     pub(super) fn remove(&mut self, key: &Key) {
         self.entries.remove(key);
+        self.swept = self.swept.min(self.entries.len());
+    }
+
+    /// Queues a stored result of a callee bounded to `bound` results and
+    /// evicts past the bound: a result hit since its last pass, or one that
+    /// read an unfinished cycle, gets another pass.
+    pub(super) fn bound(&mut self, key: Key, bound: u32) {
+        let clock = self.clocks.entry(key.0).or_default();
+        clock.push_back(key);
+        let mut passes = 2 * clock.len();
+        while clock.len() > bound as usize && passes > 0 {
+            passes -= 1;
+            let Some(key) = clock.pop_front() else { break };
+            match self.entries.get(&key) {
+                Some(Memo::Done { hit, within, .. }) if hit.get() || within.is_some() => {
+                    hit.set(false);
+                    clock.push_back(key);
+                }
+                Some(_) => {
+                    self.entries.remove(&key);
+                }
+                None => {}
+            }
+        }
         self.swept = self.swept.min(self.entries.len());
     }
 }

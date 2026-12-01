@@ -40,7 +40,9 @@ define:
   receiver_source(ROOT):
     '$P:(__source $ROOT)': '$P'
   modules(ROOT):
-    '(__import)': 'super(ROOT) or file(select(files, ''(__source_file (__def $N:__defname))'' by $N | regex_replace("([a-z0-9])([A-Z])", "${1}_${2}") | lowercase, $ROOT | tag("resolved_source") | split_first("/")))'
+    cache: on
+    body:
+      '(__import)': 'super(ROOT) or file(select(files, ''(__source_file (__def $N:__defname))'' by $N | regex_replace("([a-z0-9])([A-Z])", "${1}_${2}") | lowercase, $ROOT | tag("resolved_source") | split_first("/")))'
   override receiver_imports(ROOT):
     '(__call)': '$ROOT | follow(imports, site)'
   override unbound_receiver(ROOT):

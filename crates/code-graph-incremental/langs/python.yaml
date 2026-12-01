@@ -46,12 +46,14 @@ data:
 
 define:
   override dangling(ROOT):
-    '(__name "*") when $ROOT | follow(imports, from) | is_def': none
-    '(__name "*")': '$ROOT'
-    '(__name (__ssa_hint)) when $ROOT | follow(imports, from)': none
-    '(__name (__alias)) when $ROOT | follow(imports, from)': none
-    '_ when $ROOT | follow(imports, from) | is_def': none
-    '_': '$ROOT'
+    cache: on
+    body:
+      '(__name "*") when $ROOT | follow(imports, from) | is_def': none
+      '(__name "*")': '$ROOT'
+      '(__name (__ssa_hint)) when $ROOT | follow(imports, from)': none
+      '(__name (__alias)) when $ROOT | follow(imports, from)': none
+      '_ when $ROOT | follow(imports, from) | is_def': none
+      '_': '$ROOT'
 
 stages:
   canonicalize:

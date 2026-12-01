@@ -9,8 +9,8 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use super::spec::{
-    Arg, DataSpec, Def, DefBody, Edge, Expr, Line, Pair, Pipeline, Placed, Program, Rewrite, Rules,
-    Section, Set, Shape, Value as GroupValue,
+    Arg, Cache, DataSpec, Def, DefBody, Edge, Expr, Line, Pair, Pipeline, Placed, Program, Rewrite,
+    Rules, Section, Set, Shape, Value as GroupValue,
 };
 use super::syntax;
 use crate::Error;
@@ -540,7 +540,8 @@ fn datum(v: &Value) -> R<(&Value, bool)> {
     }
 }
 
-/// `[override ]name(params): expression` or a map of cases.
+/// `[override ]name(params): expression` or a map of cases; a map may set
+/// `cache:` and `keep: tree`, with the expression or cases under `body:`.
 fn define(module: &Module, head: &str, body: &Value) -> R<Def> {
     let at = |e: Error| err(format!("{}: define {head}: {}", module.path, e.0));
     let (replaces, written) = match head.strip_prefix("override ") {
@@ -548,6 +549,24 @@ fn define(module: &Module, head: &str, body: &Value) -> R<Def> {
         None => (false, head),
     };
     let (name, params) = syntax::head(written).map_err(at)?;
+    let (body, cache) = match body {
+        Value::Object(map) if map.contains_key("body") => {
+            let unknown = map
+                .keys()
+                .find(|k| !matches!(k.as_str(), "body" | "cache" | "keep"));
+            if let Some(key) = unknown {
+                return Err(at(err(format!("unknown key {key}"))));
+            }
+            match map.get("keep") {
+                None => {}
+                Some(Value::String(keep)) if keep == "tree" => {}
+                Some(other) => return Err(at(err(format!("keep: {other} is not tree")))),
+            }
+            let cache = map.get("cache").map(cache).transpose().map_err(at)?;
+            (&map["body"], cache.unwrap_or_default())
+        }
+        _ => (body, Cache::Off),
+    };
     let body = match body {
         Value::String(expr) => DefBody::Expr(syntax::expression(expr).map_err(at)?),
         Value::Object(cases) => DefBody::Cases(
@@ -570,7 +589,30 @@ fn define(module: &Module, head: &str, body: &Value) -> R<Def> {
         body,
         origin: module.origin(),
         replaces,
+        cache,
     })
+}
+
+/// `off`, `on`, or `lru(n)` with n above zero.
+fn cache(v: &Value) -> R<Cache> {
+    let bound = |s: &str| {
+        s.strip_prefix("lru(")?
+            .strip_suffix(')')?
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|&n| n > 0)
+    };
+    match v {
+        Value::String(s) if s == "off" => Ok(Cache::Off),
+        Value::String(s) if s == "on" => Ok(Cache::On),
+        Value::Bool(false) => Ok(Cache::Off),
+        Value::Bool(true) => Ok(Cache::On),
+        Value::String(s) => bound(s)
+            .map(Cache::Lru)
+            .ok_or_else(|| err(format!("cache: {s} is not off, on or lru(n)"))),
+        other => Err(err(format!("cache: {other} is not off, on or lru(n)"))),
+    }
 }
 
 fn calls_super(body: &DefBody) -> bool {

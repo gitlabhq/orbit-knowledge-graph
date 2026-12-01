@@ -328,9 +328,8 @@ impl Counters {
         for (key, memo) in &memo.entries {
             let s = self.stats.entry(key.0).or_default();
             s.entries += 1;
-            if let Memo::Done { vals, .. } = memo {
-                s.values += vals.len() as u64;
-            }
+            let Memo::Done { vals, .. } = memo;
+            s.values += vals.len() as u64;
             held += bytes(key, memo);
         }
         for (key, &(_, reused, kept)) in &self.keys {
@@ -407,7 +406,6 @@ fn bytes(key: &Key, memo: &Memo) -> u64 {
         false => 0,
     };
     let held = match memo {
-        Memo::Busy(vals) => spilled(vals),
         Memo::Done { vals, within, .. } => {
             spilled(vals)
                 + within.as_ref().map_or(0, |(_, read)| {

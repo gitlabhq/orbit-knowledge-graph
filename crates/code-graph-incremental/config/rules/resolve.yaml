@@ -26,7 +26,9 @@ define:
   package_path(ROOT): '$ROOT | regex_replace("[.]|::|[\\\\]", "/")'
   roots(at): >-
     select(project, '(__dir $D:__source_root)') | tree_path
-  files(path): 'first(%search, place => locate(place, path))'
+  files(path):
+    cache: on
+    body: 'first(%search, place => locate(place, path))'
   locate(place, path):
     '_ when in(place, "external")': 'outside(path, %external)'
     '_ when in(place, "stdlib")': 'outside(path, %stdlib)'
@@ -34,46 +36,58 @@ define:
   outside(path, names):
     '_ when in(path | split_first("/"), names)': 'opaque'
   modules(ROOT):
-    '(__import (__source_path "/^[.]/"))': 'aliased($ROOT) or locate("roots", $ROOT | tag("resolved_source"))'
-    '_': 'aliased($ROOT) or files($ROOT | tag("resolved_source"))'
+    cache: on
+    body:
+      '(__import (__source_path "/^[.]/"))': 'aliased($ROOT) or locate("roots", $ROOT | tag("resolved_source"))'
+      '_': 'aliased($ROOT) or files($ROOT | tag("resolved_source"))'
   aliased(ROOT): >-
     first(union(governing($ROOT) | config_aliases, select(project, '(__alias)')) | longest_first,
       a => alias_files(a, $ROOT))
   governing(ROOT): 'config_file($ROOT | file_dir | inherited_tag("ts_config"))'
   config_file(path): "select(project, '(__file)' by tree_path($ROOT), path)"
-  config_aliases(ROOT): >-
-    select(under($ROOT), '(__config_alias)')
-    or $ROOT | child("__extends") | config_file | config_aliases
-    or select(under($ROOT), '(__reference)') | config_file | config_aliases
+  config_aliases(ROOT):
+    cache: on
+    body: >-
+      select(under($ROOT), '(__config_alias)')
+      or $ROOT | child("__extends") | config_file | config_aliases
+      or select(under($ROOT), '(__reference)') | config_file | config_aliases
   alias_files(ROOT, imp):
     '(_ $S:__scope) when in($S, $imp | tag("alias_scope"))': 'locate("roots", $imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str")))'
     '(_ !(__scope))': 'locate("roots", $imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str")))'
   submodule(ROOT, N): 'files($ROOT | tag("resolved_source") | concat("/", @$N))'
-  exported(module, name): >-
-    select(owned(module), '(__def $N:__defname)', name)
-    or select(under(module), '(__def $N:__defname)', name)
-    or select(owned(module), '(__def $N:__default_export)', name)
-    or select(owned(module), '(__module_export (__default_export))' by $ROOT | child("__default_export"), name) | target_of
-    or select(under(module), '(__def #exports)' by $ROOT | tag("exports"), name)
-    or select(owned(module), '(__module_export $ROOT:__name)' by local_name($ROOT), name) | target_of
-    or select(owned(module), '(%import_kinds $ROOT:(__name "*" $A:__alias))' by $A, name) | namespace_module
-    or select(owned(module), '(%import_kinds $ROOT:__name)' by local_name($ROOT), name) | reexported(name) | is_def
-    or unique(select(owned(module), '(%import_kinds $ROOT:__name)' by $ROOT | written, "*") | star_defined(name))
-    or unique(select(owned(module), '(%import_kinds $ROOT:__name)' by $ROOT | written, "*") | reexported(name) | is_def)
+  exported(module, name):
+    cache: lru(4096)
+    body: >-
+      select(owned(module), '(__def $N:__defname)', name)
+      or select(under(module), '(__def $N:__defname)', name)
+      or select(owned(module), '(__def $N:__default_export)', name)
+      or select(owned(module), '(__module_export (__default_export))' by $ROOT | child("__default_export"), name) | target_of
+      or select(under(module), '(__def #exports)' by $ROOT | tag("exports"), name)
+      or select(owned(module), '(__module_export $ROOT:__name)' by local_name($ROOT), name) | target_of
+      or select(owned(module), '(%import_kinds $ROOT:(__name "*" $A:__alias))' by $A, name) | namespace_module
+      or select(owned(module), '(%import_kinds $ROOT:__name)' by local_name($ROOT), name) | reexported(name) | is_def
+      or unique(select(owned(module), '(%import_kinds $ROOT:__name)' by $ROOT | written, "*") | star_defined(name))
+      or unique(select(owned(module), '(%import_kinds $ROOT:__name)' by $ROOT | written, "*") | reexported(name) | is_def)
   star_defined(ROOT, N):
     '$I:(%import_kinds $ROOT:(__name "*"))': 'defined($I | modules, $N)'
     '$I:(%import_kinds $ROOT:__name)': 'defined($I | modules, $N)'
-  defined(module, name): >-
-    select(owned(module), '(__def $N:__defname)', name) | is_def
-    or select(under(module), '(__def $N:__defname)', name) | is_def
+  defined(module, name):
+    cache: on
+    body: >-
+      select(owned(module), '(__def $N:__defname)', name) | is_def
+      or select(under(module), '(__def $N:__defname)', name) | is_def
   namespace_module(ROOT):
     '$I:(%import_kinds $ROOT)': '$I | modules'
-  namespace_name(ROOT): >-
-    select(under(file($ROOT)), '(%import_kinds $ROOT:(__name "*" (__alias)))' by local_name($ROOT), @$ROOT)
+  namespace_name(ROOT):
+    cache: on
+    body: >-
+      select(under(file($ROOT)), '(%import_kinds $ROOT:(__name "*" (__alias)))' by local_name($ROOT), @$ROOT)
   namespace_miss(ROOT, M):
     '_ when $ROOT | read | is_file | offered(M) | callable': none
     '_': '$ROOT | namespace_name'
-  offered(module, name): 'exported(module, name) or module'
+  offered(module, name):
+    cache: on
+    body: 'exported(module, name) or module'
   wildcard_miss(ROOT, object):
     '_ when $ROOT | follow(calls, site)': none
     '(__call (__callee (__member))) when object | unbound': '$ROOT | file_wildcards'
@@ -85,10 +99,14 @@ define:
     '_ when $ROOT | follow(imports, from) | is_def': none
     '_': '$ROOT'
   namespace_of(ROOT):
-    '(__object $M:__member)': '$M | namespace_member'
-    '(__object)': '$ROOT | read | is_file'
+    cache: on
+    body:
+      '(__object $M:__member)': '$M | namespace_member'
+      '(__object)': '$ROOT | read | is_file'
   namespace_member(ROOT):
-    '(__member $O:__object)': '$O | namespace_of | exported($ROOT) | is_file'
+    cache: on
+    body:
+      '(__member $O:__object)': '$O | namespace_of | exported($ROOT) | is_file'
   written(ROOT):
     '(_ (__ssa_hint "*"))': '"*"'
     '_': '$ROOT'
@@ -96,21 +114,29 @@ define:
     '$I:(%import_kinds $ROOT:(__name "*"))': '$I | modules | offered($N) or $I | modules | offered($ROOT)'
     '$I:(%import_kinds $ROOT:__name)': '$I | modules | offered($ROOT)'
   producing(ROOT):
-    '(__call #unwrapped)': '$ROOT | follow(calls, site) | unwrapped_return'
-    '(__call (__callee $M:__member))': '$ROOT | follow(calls, site) | returned or chained($ROOT, $M) | returned or $ROOT | type'
-    '(__call)': '$ROOT | follow(calls, site) | returned or $ROOT | type'
-    '(__binding $R:__rhs)': '$R | tail | producing or $ROOT | type'
-    '(__binding $T:__ssa_typed)': '$T | type'
-    '_': '$ROOT | type'
-  chained(ROOT, M): 'lub($ROOT, $ROOT | follow(type_flow, site) | producing) | member(M) or $ROOT | follow(type_flow, site) | producing | member(M)'
+    cache: on
+    body:
+      '(__call #unwrapped)': '$ROOT | follow(calls, site) | unwrapped_return'
+      '(__call (__callee $M:__member))': '$ROOT | follow(calls, site) | returned or chained($ROOT, $M) | returned or $ROOT | type'
+      '(__call)': '$ROOT | follow(calls, site) | returned or $ROOT | type'
+      '(__binding $R:__rhs)': '$R | tail | producing or $ROOT | type'
+      '(__binding $T:__ssa_typed)': '$T | type'
+      '_': '$ROOT | type'
+  chained(ROOT, M):
+    cache: lru(4096)
+    body: 'lub($ROOT, $ROOT | follow(type_flow, site) | producing) | member(M) or $ROOT | follow(type_flow, site) | producing | member(M)'
   annotated(ROOT):
-    '(__binding $T:__ssa_typed)': '$T | type | unique'
+    cache: on
+    body:
+      '(__binding $T:__ssa_typed)': '$T | type | unique'
   dispatched(ROOT, contract, M):
     '_ when contract_impls($ROOT, contract)': 'declared(contract_impls($ROOT, contract), M, "callable") or declared(contract, M, "callable")'
   contract_impls(ROOT, contract): '$ROOT | other_parts | implements(contract)'
   implements(ROOT, contract):
     '_ when same(supertypes($ROOT), contract)': '$ROOT'
-  linked_file(ROOT): "select(files, '(__source_file)' by $ROOT, @ROOT)"
+  linked_file(ROOT):
+    cache: on
+    body: "select(files, '(__source_file)' by $ROOT, @ROOT)"
   linked_section(ROOT, anchor): "select(under(linked_file($ROOT)), '(__def $N:__anchor)', @anchor)"
   unwrapped_return(ROOT):
     '(__def (__ssa_return_type $A:__type_arg))': '$A | type'

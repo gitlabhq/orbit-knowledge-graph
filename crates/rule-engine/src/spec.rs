@@ -139,6 +139,17 @@ pub struct Def {
     pub origin: String,
     /// Written `override name(...)`: it replaces an earlier definition.
     pub replaces: bool,
+    pub cache: Cache,
+}
+
+/// `cache: off | on | lru(n)`: whether a definition's results are kept
+/// through the tree's walk, and how many.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Cache {
+    #[default]
+    Off,
+    On,
+    Lru(u32),
 }
 
 #[derive(Debug, Clone)]

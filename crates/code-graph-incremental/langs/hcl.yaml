@@ -7,8 +7,10 @@ module:
 
 define:
   override single_role(ROOT):
-    '(__def (__impl))': '$ROOT'
-    '_': 'super(ROOT)'
+    cache: on
+    body:
+      '(__def (__impl))': '$ROOT'
+      '_': 'super(ROOT)'
 
 stages:
   canonicalize:
