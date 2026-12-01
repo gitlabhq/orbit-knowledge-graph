@@ -23,17 +23,17 @@ update this table.
 
 | Setting | Value |
 |---|---|
-| `SKILLS_REF` in both files | `3fefe7bad20454628afacb88e19e1dbc3dfac470`, the squash commit of `team/skills` MR 47 on main |
+| `SKILLS_REF` in both files | `8e2ea00361276104c20574f0f4a7474e7845e45f`, the squash commit of `team/skills` MR 48 on main |
 | `MODE` in both files | `full` |
 | `FLOW_USER` in `docs-write.yml` | `44621578`, the user ID of `ai-docs-write-gitlab-org_510eee`, the service account that authors the flow's notes. Under composite identity `GET /user` returns the person who triggered the run, so the skills need it. An ID survives a rename. |
-| `REVIEW_USER` in `docs-write.yml` | `45034278`, the user ID of `ai-docs-review-gitlab-org`, the docs-review service account. docs-write requests its review after each push, and trusts its review threads and its summary note. |
+| `REVIEW_USER` in `docs-write.yml` | `45034278`, the user ID of `ai-docs-review-gitlab-org`, the docs-review service account. docs-write mentions it after each push, and trusts its review threads and its summary note. |
 | `DOCS_REVIEWERS` in `docs-write.yml` | `fneill,z_painter`: technical writers who approve and merge the docs MRs |
 | AI Catalog item `docs-write` | Item 1020976 in this project, private, enabled. Trigger: **Mention** only during rollout. Service account `ai-docs-write-gitlab-org_510eee`, Reporter in `team/skills`. |
 | `FLOW_USER` in `docs-review.yml` | `45034278`, the user ID of `ai-docs-review-gitlab-org`, the service account that authors docs-review's notes. |
 | `WRITE_USER` in `docs-review.yml` | `ai-docs-write-gitlab-org_510eee`, the docs-write service account's username. On a docs-write MR, docs-review mentions it in the summary note, and in one note per head when a docs job failed. The mention starts the next docs-write run. |
 | `MIN_IMPORTANCE` in `docs-review.yml` | `4`: post findings at importance 4 or 5, and every blocker. Live runs showed fixers that followed wording nits made docs worse. |
 | `REVIEW_PATHS` in `docs-review.yml` | `docs/docs-gitlab-com/,docs/navigation.yaml`, the user docs. See [Engineering docs](#engineering-docs). |
-| AI Catalog item `docs-review` | Item 1021372 in this project, private, enabled. Triggers: **Mention** and **Assign reviewer**, which docs-write's review request uses. **Pipeline** is optional, for docs MRs that people push. Service account `ai-docs-review-gitlab-org`, Reporter in `team/skills`. |
+| AI Catalog item `docs-review` | Item 1021372 in this project, private, enabled. Triggers: **Mention**, which docs-write's mention after each push uses, and **Assign reviewer**, for people who request its review. **Pipeline** is optional, for docs MRs that people push. Service account `ai-docs-review-gitlab-org`, Reporter in `team/skills`. |
 
 ## How docs-write runs
 
@@ -48,11 +48,12 @@ update this table.
    refuses a branch that changes files outside the user docs, pushes one
    commit, and opens or updates the draft docs MR with the
    `~"docs-factory"` label, so every flow docs MR is one label search away. The description lists
-   what to check. Then it requests the docs-review account's review
-   (`REVIEW_USER`) and the run ends: it never waits for CI or the review.
-1. The review request starts docs-review as a chained run. GitLab starts no
-   flow for a pipeline that the flow's own push created, so the request,
-   not the pipeline, starts it. docs-review waits up to 840 seconds for the
+   what to check. Then it posts one note per pushed head that mentions the
+   docs-review account (`REVIEW_USER`), and the run ends: it never waits for
+   CI or the review.
+1. The mention starts docs-review as a chained run. GitLab starts no
+   flow for a pipeline that the flow's own push created, and drops a
+   reviewer request that a flow makes, so the mention starts it. docs-review waits up to 840 seconds for the
    head's pipeline. When it failed on a docs job, docs-review posts one note
    that mentions docs-write and asks it to fix CI. When it is green, or only
    `docs-write-merge-order-check` failed, docs-review posts its threads and
@@ -76,7 +77,7 @@ update this table.
    merges and do not hold the handoff. The flow replies once per thread. It
    resolves what it fixed once `check.py` is clean. A thread it cannot fix
    gets a reply and stays open as a reviewer decision.
-1. A fix push requests docs-review's review again and ends the run, so
+1. A fix push mentions docs-review again and ends the run, so
    docs-review reviews the new head. It posts only findings it has not
    posted before, and mentions docs-write again. The cap of three fix
    cycles counts the flow's fix pushes since its last write push. Each hop
@@ -151,7 +152,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-  T[review request from docs-write, a mention, or a person's MR pipeline] --> S[setup: no model call]
+  T[a mention from docs-write or a person, a review request, or a person's MR pipeline] --> S[setup: no model call]
   S -->|no MR in the goal| E[end]
   S -->|pipeline not green| E
   S -->|failed docs-write MR pipeline: note that mentions docs-write| E
@@ -174,19 +175,19 @@ sequenceDiagram
   participant CI as Docs MR pipeline
   participant R as docs-review
   Dev->>W: mention on the feature MR
-  W->>D: push docs, open draft docs MR, request docs-review, end the run
-  D-->>R: the review request starts a chained run
+  W->>D: push docs, open draft docs MR, mention docs-review, end the run
+  D-->>R: the mention starts a chained run
   D->>CI: pipeline on head 1
   CI-->>R: green, after setup waits for it
   R->>D: inline threads and a summary for head 1 that mentions docs-write
   D-->>W: the mention starts a new run
   W->>D: CI green, the fixer fixes the threads
-  W->>D: push head 2, reply, resolve fixed threads, request docs-review, end the run
+  W->>D: push head 2, reply, resolve fixed threads, mention docs-review, end the run
   D->>CI: pipeline on head 2
   CI-->>R: failed on a docs job, after setup waits for it
   R->>D: one note that mentions docs-write: fix CI
   D-->>W: the mention starts a new run
-  W->>D: the fixer fixes the docs job, push head 3, request docs-review, end the run
+  W->>D: the fixer fixes the docs job, push head 3, mention docs-review, end the run
   D->>CI: pipeline on head 3
   CI-->>R: green, after setup waits for it
   R->>D: only new findings, and a summary for head 3 that mentions docs-write
@@ -340,10 +341,11 @@ MR and push pipelines a day. Each one starts a session that spends 90 to 100 sec
 During rollout, the trigger is **Mention** only (`eventTypes: [0]`) with the
 docs-review service account: mention it on a docs MR to review its head.
 
-For the docs-write chain, add **Assign reviewer** (`eventTypes: [0, 2]`).
-GitLab starts no flow for a pipeline that a service account's push created,
-so docs-write requests the docs-review account's review after each push
-(`REVIEW_USER`). Its API calls send `X-Gitlab-Duo-Workflow-Id`, so GitLab
+The docs-write chain needs only **Mention**. GitLab starts no flow for a
+pipeline that a service account's push created, and drops a reviewer request
+from a flow, so docs-write mentions the docs-review account in one note per
+pushed head (`REVIEW_USER`). Add **Assign reviewer** (`eventTypes: [0, 2]`)
+so people can also request its review. Its API calls send `X-Gitlab-Duo-Workflow-Id`, so GitLab
 starts docs-review as a child of the docs-write run, acting for the person
 who started the chain (`ai_flow_trigger_chaining`, on for GitLab.com). Setup
 waits up to 840 seconds for the head's pipeline, then reviews a green one or
