@@ -1,12 +1,20 @@
 # yaml-language-server: $schema=schemas/schema-migrations.schema.json
 migrations:
-- version: 131
+- version: 133
   scope: none
   note: >-
     Observability virtual properties on Pipeline and Job. The fingerprint hashes the
     node YAML, so declaring them reads as drift, but every one is disabled and
     resolved at query time: no stored column, no DDL, no extract SQL, and every
     indexed row is byte-identical.
+- version: 132
+  scope: "*"
+  note: "REQUESTED_CHANGES is a new User to MergeRequest edge from requested_changes system notes (#1595). A new edge kind registers in schema.yaml, so this is a full rebuild."
+- version: 131
+  scope: code
+  note: >-
+    Definition drops the signature column that version 130 added. Code tables are
+    re-derived so existing rows lose it.
 - version: 130
   scope: code
   note: >-

@@ -77,7 +77,7 @@ async fn an_outcome_that_spawns_more_than_10_000_children_dead_letters_as_perman
         [
             "0s test.worker/default task:1 submitted",
             "0s test.worker/default task:1 started attempt 1",
-            "0s test.worker/default task:1 permanent error, dead-letter as permanent: an outcome spawned 10001 children, and the limit is 10000",
+            "0s test.worker/default task:1 permanent, dead-letter as permanent: an outcome spawned 10001 children, and the limit is 10000",
         ]
     );
 }
