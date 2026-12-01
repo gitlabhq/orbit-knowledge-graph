@@ -19,7 +19,7 @@ enum Extension {
 }
 
 pub(crate) struct Leases {
-    store: Arc<dyn VersionedStore<Lease>>,
+    store: Arc<dyn VersionedStore<WorkerKey, Lease>>,
     clock: Arc<dyn Clock>,
     observer: Arc<dyn Observer>,
     holder: HolderId,

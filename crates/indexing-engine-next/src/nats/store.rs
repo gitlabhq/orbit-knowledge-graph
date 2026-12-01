@@ -9,24 +9,34 @@ use serde::de::DeserializeOwned;
 use crate::task::WorkerKey;
 use crate::versioned::{DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome};
 
-pub(super) struct NatsVersionedStore<V> {
+pub(super) struct NatsVersionedStore<K, V> {
     bucket: kv::Store,
     prefix: &'static str,
-    value: PhantomData<fn() -> V>,
+    entry: PhantomData<fn() -> (K, V)>,
 }
 
-impl<V> NatsVersionedStore<V> {
+pub(super) trait EntryName {
+    fn entry_name(&self) -> String;
+}
+
+impl<K: EntryName, V> NatsVersionedStore<K, V> {
     pub(super) fn new(bucket: kv::Store, prefix: &'static str) -> Self {
         Self {
             bucket,
             prefix,
-            value: PhantomData,
+            entry: PhantomData,
         }
     }
 
-    fn name(&self, key: &WorkerKey) -> String {
-        let mut name = format!("{}.{}.", self.prefix, key.worker);
-        for byte in key.key.to_string().bytes() {
+    fn name(&self, key: &K) -> String {
+        format!("{}.{}", self.prefix, key.entry_name())
+    }
+}
+
+impl EntryName for WorkerKey {
+    fn entry_name(&self) -> String {
+        let mut name = format!("{}.", self.worker);
+        for byte in self.key.to_string().bytes() {
             let _ = write!(name, "{byte:02x}");
         }
         name
@@ -34,11 +44,12 @@ impl<V> NatsVersionedStore<V> {
 }
 
 #[async_trait]
-impl<V> VersionedStore<V> for NatsVersionedStore<V>
+impl<K, V> VersionedStore<K, V> for NatsVersionedStore<K, V>
 where
+    K: EntryName + Send + Sync,
     V: Serialize + DeserializeOwned + Send + Sync,
 {
-    async fn read(&self, key: &WorkerKey) -> anyhow::Result<Versioned<V>> {
+    async fn read(&self, key: &K) -> anyhow::Result<Versioned<V>> {
         let Some(entry) = self.bucket.entry(self.name(key)).await? else {
             return Ok(Versioned {
                 value: None,
@@ -55,12 +66,7 @@ where
         })
     }
 
-    async fn write(
-        &self,
-        key: &WorkerKey,
-        expected: Revision,
-        value: &V,
-    ) -> anyhow::Result<WriteOutcome> {
+    async fn write(&self, key: &K, expected: Revision, value: &V) -> anyhow::Result<WriteOutcome> {
         let bytes = serde_json::to_vec(value)?;
         let updated = self
             .bucket
@@ -75,7 +81,7 @@ where
         }
     }
 
-    async fn delete(&self, key: &WorkerKey, expected: Revision) -> anyhow::Result<DeleteOutcome> {
+    async fn delete(&self, key: &K, expected: Revision) -> anyhow::Result<DeleteOutcome> {
         let deleted = self
             .bucket
             .delete_expect_revision(self.name(key), Some(expected.0))

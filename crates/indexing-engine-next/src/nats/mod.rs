@@ -10,7 +10,7 @@ use crate::clock::SystemClock;
 use crate::config::NonZeroDuration;
 use crate::lease::Lease;
 use crate::ports::Ports;
-use crate::task::TaskMessage;
+use crate::task::{TaskMessage, WorkerKey};
 use queue::NatsTaskQueue;
 use resources::{OpenResources, open_resources};
 use store::NatsVersionedStore;
@@ -53,8 +53,13 @@ impl NatsTransport {
         let ports = Ports {
             clock: Arc::new(SystemClock),
             queue: Arc::new(queue),
-            leases: Arc::new(NatsVersionedStore::<Lease>::new(bucket.clone(), "lease")),
-            pending: Arc::new(NatsVersionedStore::<TaskMessage>::new(bucket, "pending")),
+            leases: Arc::new(NatsVersionedStore::<WorkerKey, Lease>::new(
+                bucket.clone(),
+                "lease",
+            )),
+            pending: Arc::new(NatsVersionedStore::<WorkerKey, TaskMessage>::new(
+                bucket, "pending",
+            )),
         };
         Ok(Self { ports })
     }

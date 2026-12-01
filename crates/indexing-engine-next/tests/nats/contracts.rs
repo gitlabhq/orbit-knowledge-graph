@@ -125,7 +125,7 @@ async fn check_every_contract(mut harness: Harness) {
 }
 
 async fn a_write_or_delete_needs_the_version_of_the_last_read<V>(
-    store: &dyn VersionedStore<V>,
+    store: &dyn VersionedStore<WorkerKey, V>,
     first: V,
     second: V,
 ) where

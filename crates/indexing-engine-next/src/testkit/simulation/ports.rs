@@ -142,7 +142,7 @@ impl InFlight for SimulatedInFlight {
 }
 
 #[async_trait]
-impl VersionedStore<Lease> for SimulatedPorts {
+impl VersionedStore<WorkerKey, Lease> for SimulatedPorts {
     async fn read(&self, _key: &WorkerKey) -> anyhow::Result<Versioned<Lease>> {
         self.world.interleave_inside_step(self.actor).await;
         let world = self.world.lock();
@@ -182,7 +182,7 @@ impl VersionedStore<Lease> for SimulatedPorts {
 }
 
 #[async_trait]
-impl VersionedStore<TaskMessage> for SimulatedPorts {
+impl VersionedStore<WorkerKey, TaskMessage> for SimulatedPorts {
     async fn read(&self, _key: &WorkerKey) -> anyhow::Result<Versioned<TaskMessage>> {
         self.world.interleave_inside_step(self.actor).await;
         let world = self.world.lock();

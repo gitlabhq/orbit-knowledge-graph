@@ -1,7 +1,5 @@
 use async_trait::async_trait;
 
-use crate::task::WorkerKey;
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Revision(pub u64);
 
@@ -22,13 +20,8 @@ pub enum DeleteOutcome {
 }
 
 #[async_trait]
-pub trait VersionedStore<V>: Send + Sync {
-    async fn read(&self, key: &WorkerKey) -> anyhow::Result<Versioned<V>>;
-    async fn write(
-        &self,
-        key: &WorkerKey,
-        expected: Revision,
-        value: &V,
-    ) -> anyhow::Result<WriteOutcome>;
-    async fn delete(&self, key: &WorkerKey, expected: Revision) -> anyhow::Result<DeleteOutcome>;
+pub trait VersionedStore<K, V>: Send + Sync {
+    async fn read(&self, key: &K) -> anyhow::Result<Versioned<V>>;
+    async fn write(&self, key: &K, expected: Revision, value: &V) -> anyhow::Result<WriteOutcome>;
+    async fn delete(&self, key: &K, expected: Revision) -> anyhow::Result<DeleteOutcome>;
 }
