@@ -1726,6 +1726,45 @@ fn grep_names_the_type_a_searched_call_resolves_to() {
 }
 
 #[test]
+fn grep_counts_the_types_that_searched_calls_resolve_to() {
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    let repo = repo_dir.path();
+    let mut source = String::from(concat!(
+        "pub struct Database;\n",
+        "impl Database {\n",
+        "    pub fn execute(&self) {}\n",
+        "}\n",
+        "pub struct Cache;\n",
+        "impl Cache {\n",
+        "    pub fn execute(&self) {}\n",
+        "}\n",
+    ));
+    for index in 0..8 {
+        source.push_str(&format!(
+            "pub fn save_{index}(database: &Database) {{\n    database.execute();\n}}\n"
+        ));
+    }
+    for index in 0..3 {
+        source.push_str(&format!(
+            "pub fn warm_{index}(cache: &Cache) {{\n    cache.execute();\n}}\n"
+        ));
+    }
+    init_repo_at(repo, &[("src/lib.rs", source.as_str())]);
+    let repo_arg = repo.to_str().unwrap();
+
+    let (out, err, ok) = run_cmd(&["grep", r"\.execute\(", "--repo", repo_arg], data.path());
+
+    assert!(ok, "{err}\n{out}");
+    assert!(
+        err.contains(
+            "11 of 11 matching lines call a resolved type: Database::execute (8), Cache::execute (3)"
+        ),
+        "{err}"
+    );
+}
+
+#[test]
 fn grep_function_context_prints_the_function_around_each_match() {
     let data = tempfile::TempDir::new().unwrap();
     let repo_dir = tempfile::TempDir::new().unwrap();

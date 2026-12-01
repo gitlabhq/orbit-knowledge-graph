@@ -39,6 +39,9 @@ static QUALIFIED_NAME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::
         .expect("valid qualified name regex")
 });
 
+const SUMMARY_MIN_MATCHES: usize = 10;
+const SUMMARY_TYPES: usize = 5;
+
 static FQN_SEPARATOR: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"::|[.#/\\]").expect("valid separator regex"));
 
@@ -128,6 +131,31 @@ impl Qualified {
             ));
         }
     }
+}
+
+pub(super) fn summary(hits: &[Hit]) -> Option<String> {
+    let matched: Vec<&Hit> = hits.iter().filter(|hit| !hit.context).collect();
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for call in matched.iter().flat_map(|hit| &hit.calls) {
+        *counts.entry(call.as_str()).or_default() += 1;
+    }
+    if matched.len() < SUMMARY_MIN_MATCHES || counts.len() < 2 {
+        return None;
+    }
+
+    let mut ranked: Vec<(&str, usize)> = counts.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let shown: Vec<String> = ranked
+        .iter()
+        .take(SUMMARY_TYPES)
+        .map(|(label, count)| format!("{label} ({count})"))
+        .collect();
+    let labeled: usize = ranked.iter().map(|(_, count)| count).sum();
+    Some(format!(
+        "{labeled} of {} matching lines call a resolved type: {}; grep 'Type::method' lists the calls to one",
+        matched.len(),
+        shown.join(", ")
+    ))
 }
 
 pub(super) fn attach_calls(
