@@ -215,8 +215,8 @@ fn families_follow_the_worker_budget_and_the_family_cap() {
     for (worker_threads, small_family_files, cap, pool) in [(3, 0, 1, 3), (8, 1, 2, 2)] {
         let finished = Arc::new(AtomicUsize::new(0));
         let arrivals = Arc::new(Mutex::new((std::collections::HashSet::new(), Vec::new())));
-        let state = Mutex::new((0, 0, 0, Vec::new()));
-        let changed = Condvar::new();
+        let state = Arc::new(Mutex::new((0, 0, 0, Vec::new())));
+        let changed = Arc::new(Condvar::new());
         driver::repository(
             common::walk(repo.path()),
             driver::Options {
@@ -242,33 +242,39 @@ fn families_follow_the_worker_budget_and_the_family_cap() {
                         finished.fetch_add(1, Ordering::SeqCst);
                     }
                 }),
-                phase_started: std::sync::Arc::new(|_, _, _| {}),
+                phase_started: Arc::new({
+                    let (state, changed) = (state.clone(), changed.clone());
+                    move |_, phase, _| {
+                        if phase != "export" {
+                            return;
+                        }
+                        let mut guard = state.lock().unwrap();
+                        let (active, arrived, peak, pools) = &mut *guard;
+                        let wave = (*arrived / cap + 1) * cap;
+                        *active += 1;
+                        *arrived += 1;
+                        *peak = (*peak).max(*active);
+                        pools.push(rayon::current_num_threads());
+                        changed.notify_all();
+                        let mut guard = changed
+                            .wait_while(guard, |(_, arrived, _, _)| {
+                                *arrived < wave.min(FAMILIES.len())
+                            })
+                            .unwrap();
+                        guard.0 -= 1;
+                        changed.notify_all();
+                    }
+                }),
                 ..options()
             },
             &envelope(),
             &ontology,
             &code_graph_incremental::backend::tables::ExportConfig::default(),
-            |_| -> Result<(), String> {
-                let mut guard = state.lock().unwrap();
-                let (active, _, peak, pools) = &mut *guard;
-                *active += 1;
-                *peak = (*peak).max(*active);
-                pools.push(rayon::current_num_threads());
-                changed.notify_all();
-                let mut guard = changed
-                    .wait_while(guard, |(active, done, _, _)| {
-                        *active < cap && *active + *done < FAMILIES.len()
-                    })
-                    .unwrap();
-                guard.0 -= 1;
-                guard.1 += 1;
-                changed.notify_all();
-                Ok(())
-            },
+            |_| -> Result<(), String> { Ok(()) },
         )
         .unwrap();
-        let (_, done, peak, pools) = state.into_inner().unwrap();
-        assert_eq!(done, FAMILIES.len());
+        let (_, arrived, peak, pools) = std::mem::take(&mut *state.lock().unwrap());
+        assert_eq!(arrived, FAMILIES.len());
         assert_eq!(peak, cap);
         assert_eq!(pools, [pool; 4]);
         let started = &arrivals.lock().unwrap().1;

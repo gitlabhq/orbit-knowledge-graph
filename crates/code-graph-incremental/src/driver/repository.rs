@@ -98,6 +98,7 @@ pub fn repository<E: std::fmt::Display>(
         0 => std::thread::available_parallelism().map_or(1, usize::from),
         n => n,
     };
+    let turn = (std::sync::Mutex::new(0), std::sync::Condvar::new());
     std::thread::scope(|scope| -> Result<(), Error> {
         let (sender, receiver) = std::sync::mpsc::channel();
         let mut pending = families
@@ -108,13 +109,12 @@ pub fn repository<E: std::fmt::Display>(
             .into_iter();
         drop(sender);
         let mut running = 0;
-        let mut ready = BTreeMap::new();
-        let mut next = 0;
         loop {
             let idle = options.concurrent_families.max(1) - running;
             for (order, (family, (language, file_count)), sender) in pending.by_ref().take(idle) {
                 running += 1;
-                let (run, repository, owns, limits) = (&run, &repository, &owns, &limits);
+                let (run, repository, owns, emit, limits, turn) =
+                    (&run, &repository, &owns, &emit, &limits, &turn);
                 let phase_started = options.phase_started.clone();
                 let family_threads = if file_count <= options.small_family_files {
                     (worker_threads / 4).max(2).min(worker_threads)
@@ -124,55 +124,69 @@ pub fn repository<E: std::fmt::Display>(
                 scope.spawn(move || {
                     let outcome = run.check().map_err(Error::from).and_then(|()| {
                         on_worker_pool(family, family_threads, || {
-                            let engine = Engine::family(language).limits(limits.clone()).build()?;
-                            phase_started(family, "index", file_count);
-                            let (graph, mut report) = super::index(&engine, repository, run)?;
-                            report.unread_files.retain(|path| owns(family, path));
-                            run.check()?;
-                            let mut tables = crate::backend::tables::Tables::load(
-                                &engine,
-                                ontology,
-                                export_config,
-                            )?;
-                            tables.batch_bytes = options.batch_bytes;
-                            phase_started(family, "export", file_count);
-                            let scope = crate::backend::tables::Scope {
-                                include_directories: family == first,
-                                owns_file: &|path| owns(family, path),
-                                only: None,
+                            let (report, batches) = {
+                                let engine =
+                                    Engine::family(language).limits(limits.clone()).build()?;
+                                phase_started(family, "index", file_count);
+                                let (graph, mut report) = super::index(&engine, repository, run)?;
+                                report.unread_files.retain(|path| owns(family, path));
+                                run.check()?;
+                                let mut tables = crate::backend::tables::Tables::load(
+                                    &engine,
+                                    ontology,
+                                    export_config,
+                                )?;
+                                tables.batch_bytes = options.batch_bytes;
+                                phase_started(family, "export", file_count);
+                                let scope = crate::backend::tables::Scope {
+                                    include_directories: family == first,
+                                    owns_file: &|path| owns(family, path),
+                                    only: None,
+                                };
+                                let batches = crate::backend::tables::export(
+                                    &engine, &graph, &report, &tables, envelope, &scope,
+                                )?;
+                                (report, batches)
                             };
-                            let batches = crate::backend::tables::export(
-                                &engine, &graph, &report, &tables, envelope, &scope,
-                            )?;
-                            Ok((report, batches))
+                            let (next, advanced) = turn;
+                            drop(
+                                advanced
+                                    .wait_while(
+                                        next.lock().unwrap_or_else(|e| e.into_inner()),
+                                        |next| *next < order,
+                                    )
+                                    .unwrap_or_else(|e| e.into_inner()),
+                            );
+                            run.check()?;
+                            emit(batches)?;
+                            Ok(report)
                         })
                     });
-                    let _ = sender.send((order, outcome));
+                    if outcome.is_ok() {
+                        *turn.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+                    }
+                    turn.1.notify_all();
+                    let _ = sender.send(outcome);
                 });
             }
-            let Ok((order, outcome)) = receiver.recv() else {
+            let Ok(outcome) = receiver.recv() else {
                 break;
             };
             running -= 1;
-            match outcome {
-                Ok(done) => ready.insert(order, done),
+            let report = match outcome {
+                Ok(report) => report,
                 Err(error) => {
                     failed.store(true, Ordering::Relaxed);
+                    *turn.0.lock().unwrap_or_else(|e| e.into_inner()) = usize::MAX;
+                    turn.1.notify_all();
                     return Err(error);
                 }
             };
-            while let Some((report, batches)) = ready.remove(&next) {
-                next += 1;
-                if let Err(error) = emit(batches) {
-                    failed.store(true, Ordering::Relaxed);
-                    return Err(error);
-                }
-                result.skipped.extend(report.skipped);
-                result.limited.extend(report.limited);
-                result.unread_files.extend(report.unread_files);
-                result.files.extend(report.files);
-                (options.family_finished)();
-            }
+            result.skipped.extend(report.skipped);
+            result.limited.extend(report.limited);
+            result.unread_files.extend(report.unread_files);
+            result.files.extend(report.files);
+            (options.family_finished)();
         }
         Ok(())
     })?;
