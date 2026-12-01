@@ -127,9 +127,9 @@ pub(super) fn state_lines(cluster: &Cluster) -> Vec<String> {
         Some(Lease::Held(held)) => (
             held.holder.as_str().to_string(),
             cluster.clock.ticks_at(held.expires_at),
-            held.fence.as_u64(),
+            held.fence.as_micros(),
         ),
-        Some(Lease::Released { fence }) => ("NoPod".to_string(), 0, fence.as_u64()),
+        Some(Lease::Released { fence }) => ("NoPod".to_string(), 0, fence.as_micros()),
         None => ("NoPod".to_string(), 0, 0),
     };
     let copies: Vec<String> = cluster

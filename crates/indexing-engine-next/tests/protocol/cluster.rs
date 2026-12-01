@@ -508,7 +508,7 @@ impl Cluster {
         let step = std::mem::replace(&mut self.holders[h].step, Step::Idle);
         self.holders[h].step = match step {
             Step::Running(hold) => {
-                self.stored_fence = self.stored_fence.max(hold.fence().as_u64());
+                self.stored_fence = self.stored_fence.max(hold.fence().as_micros());
                 Step::Done(hold)
             }
             other => other,
@@ -554,7 +554,7 @@ impl Cluster {
                 holder.last_hold = LastHold {
                     seen: hold.seen_revision().0,
                     renew_at: self.clock.ticks_at(hold.renew_at()),
-                    fence: hold.fence().as_u64(),
+                    fence: hold.fence().as_micros(),
                 };
             }
         }
@@ -591,7 +591,7 @@ impl Cluster {
             }
         });
         if let Some(hold) = current_run
-            && self.stored_fence > hold.fence().as_u64()
+            && self.stored_fence > hold.fence().as_micros()
         {
             return Err(format!(
                 "CurrentHolderWins: stored {} above the fence {:?} of the holder",
