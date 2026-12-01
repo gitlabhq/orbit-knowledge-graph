@@ -268,7 +268,7 @@ impl Scope<'_> {
                         _ => {
                             let name = word(arg).unwrap_or_default();
                             match lang.tree_set(name) {
-                                Some(set) => (Expr::Empty, super::SETS + set as u32),
+                                Some(set) => (Expr::Empty, super::SETS + set.get()),
                                 None => {
                                     return Err(at.error(format!(
                                         "{name} is not owned(x), under(x) or a tree set"

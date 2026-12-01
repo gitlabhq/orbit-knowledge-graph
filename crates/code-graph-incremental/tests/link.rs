@@ -116,7 +116,7 @@ fn every_file_gets_a_tree_and_unparsed_ones_carry_their_reason() {
         .iter()
         .map(|t| {
             let reason = t
-                .get_tag(0, reason_key)
+                .get_tag(rule_engine::Id::new(0), reason_key)
                 .map(|v| engine.lang.syms.resolve(v));
             (t.label.clone(), t.root().descendants().count(), reason)
         })
@@ -150,7 +150,7 @@ fn a_killed_file_keeps_a_row_tagged_with_the_timeout() {
         "the row spans the file"
     );
     assert_eq!(
-        tree.get_tag(0, reason_key)
+        tree.get_tag(rule_engine::Id::new(0), reason_key)
             .map(|v| engine.lang.syms.resolve(v)),
         Some("skip_timeout_walk")
     );

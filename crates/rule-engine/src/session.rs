@@ -8,13 +8,13 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use crate::Engine;
 use crate::intern::{Interner, Lang};
 use crate::tree::{Edge, Mount, Node, Tag, Tree, TreeData};
+use crate::{Engine, Id};
 
 /// Bump when any encoded struct changes shape; an older snapshot then fails
 /// with a clear message instead of a decode error.
-pub const SNAPSHOT_VERSION: u32 = 25;
+pub const SNAPSHOT_VERSION: u32 = 26;
 
 const TREES_PER_BLOCK: usize = 64;
 
@@ -48,8 +48,8 @@ impl Session {
         let ti = u32::try_from(self.trees.len()).expect("tree index exceeds u32");
         self.trees.extend(trees);
         self.edges.extend(edges.into_iter().map(|e| Edge {
-            from_tree: e.from_tree + ti,
-            to_tree: e.to_tree + ti,
+            from_tree: Id::new(e.from_tree.get() + ti),
+            to_tree: Id::new(e.to_tree.get() + ti),
             ..e
         }));
     }
@@ -57,12 +57,12 @@ impl Session {
     /// Keeps the trees whose label `keep` accepts and the per-file edges
     /// between them.
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
-        let mut to: Vec<Option<u32>> = Vec::with_capacity(self.trees.len());
+        let mut to: Vec<Option<Id<Tree>>> = Vec::with_capacity(self.trees.len());
         let mut next = 0u32;
         for tree in &self.trees {
             to.push(keep(&tree.label).then(|| {
                 next += 1;
-                next - 1
+                Id::new(next - 1)
             }));
         }
         self.trees.retain(|tree| keep(&tree.label));
@@ -90,7 +90,7 @@ impl Session {
         store: &dyn Store,
         name: &str,
         since: &str,
-        touched: Option<&FxHashSet<u32>>,
+        touched: Option<&FxHashSet<Id<Tree>>>,
         client: &[u8],
     ) -> io::Result<()> {
         let buckets = self
@@ -160,7 +160,7 @@ impl Session {
         store: &dyn Store,
         since: &str,
         buckets: u32,
-        touched: &FxHashSet<u32>,
+        touched: &FxHashSet<Id<Tree>>,
     ) -> FxHashMap<u32, String> {
         let Ok((_, previous, _)) = Opened::index(store, since) else {
             return FxHashMap::default();
@@ -172,7 +172,7 @@ impl Session {
         let now: FxHashSet<&str> = self.trees.iter().map(|tree| tree.label.as_str()).collect();
         let changed: FxHashSet<u32> = touched
             .iter()
-            .map(|&ti| self.trees[ti as usize].label.as_str())
+            .map(|&ti| self.trees[ti.index()].label.as_str())
             .chain(before.symmetric_difference(&now).copied())
             .map(|label| bucket(label, buckets))
             .collect();
@@ -184,10 +184,10 @@ impl Session {
     }
 
     /// The tree indices of each non-empty bucket.
-    fn buckets(&self, buckets: u32) -> Vec<(u32, Vec<u32>)> {
-        let mut blocks: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    fn buckets(&self, buckets: u32) -> Vec<(u32, Vec<Id<Tree>>)> {
+        let mut blocks: FxHashMap<u32, Vec<Id<Tree>>> = FxHashMap::default();
         for (ti, tree) in self.trees.iter().enumerate() {
-            let ti = u32::try_from(ti).expect("tree index exceeds u32");
+            let ti = Id::new(u32::try_from(ti).expect("tree index exceeds u32"));
             blocks
                 .entry(bucket(&tree.label, buckets))
                 .or_default()
@@ -196,7 +196,7 @@ impl Session {
         blocks.into_iter().collect()
     }
 
-    fn put_block(&self, store: &dyn Store, trees: &[u32]) -> io::Result<String> {
+    fn put_block(&self, store: &dyn Store, trees: &[Id<Tree>]) -> io::Result<String> {
         let bytes = rkyv::to_bytes::<Error>(&self.block(trees)).map_err(io::Error::other)?;
         let name = format!("{BLOCK}{:032x}", twox_hash::XxHash3_128::oneshot(&bytes));
         if !store.has(&name) {
@@ -205,16 +205,16 @@ impl Session {
         Ok(name)
     }
 
-    fn block(&self, trees: &[u32]) -> Block {
-        let label = |ti: &u32| {
-            let tree = &self.trees[*ti as usize];
+    fn block(&self, trees: &[Id<Tree>]) -> Block {
+        let label = |ti: &Id<Tree>| {
+            let tree = &self.trees[ti.index()];
             (tree.label.as_str(), tree.mount.map_or(0, |m| m.pos))
         };
         let mut trees = trees.to_vec();
         trees.sort_unstable_by_key(label);
-        let members: FxHashSet<u32> = trees.iter().copied().collect();
+        let members: FxHashSet<Id<Tree>> = trees.iter().copied().collect();
         let by_tree = |edges: &[Edge]| {
-            let mut out: FxHashMap<u32, Vec<Edge>> = FxHashMap::default();
+            let mut out: FxHashMap<Id<Tree>, Vec<Edge>> = FxHashMap::default();
             for edge in edges.iter().filter(|e| members.contains(&e.from_tree)) {
                 out.entry(edge.from_tree).or_default().push(*edge);
             }
@@ -225,22 +225,27 @@ impl Session {
         let mut stored: Vec<StoredTree> = trees
             .iter()
             .map(|&ti| StoredTree {
-                tree: TreeSnapshot::from(&*self.trees[ti as usize]),
+                tree: TreeSnapshot::from(&*self.trees[ti.index()]),
                 edges: own.remove(&ti).unwrap_or_default(),
                 linked: linked.remove(&ti).unwrap_or_default(),
             })
             .collect();
-        let mut paths: Vec<u32> = trees
+        let mut paths: Vec<Id<Tree>> = trees
             .iter()
             .copied()
             .chain(stored.iter().flat_map(references))
             .collect();
         paths.sort_unstable_by_key(label);
         paths.dedup();
-        let local: FxHashMap<u32, u32> = paths
+        let local: FxHashMap<Id<Tree>, Id<Tree>> = paths
             .iter()
             .enumerate()
-            .map(|(i, &ti)| (ti, u32::try_from(i).expect("block index exceeds u32")))
+            .map(|(i, &ti)| {
+                (
+                    ti,
+                    Id::new(u32::try_from(i).expect("block index exceeds u32")),
+                )
+            })
             .collect();
         for tree in &mut stored {
             renumber(tree, |ti| local.get(&ti).copied())
@@ -305,14 +310,14 @@ impl Opened {
             return Err(invalid("snapshot was written by a different rule program"));
         }
         let index = self.index;
-        let mut position: FxHashMap<(&str, u32), u32> = FxHashMap::default();
+        let mut position: FxHashMap<(&str, u32), Id<Tree>> = FxHashMap::default();
         let mut pos = 0;
         for (ti, label) in index.labels.iter().enumerate() {
             pos = match ti > 0 && index.labels[ti - 1] == *label {
                 true => pos + 1,
                 false => 0,
             };
-            let ti = u32::try_from(ti).expect("tree index exceeds u32");
+            let ti = Id::new(u32::try_from(ti).expect("tree index exceeds u32"));
             position.insert((label.as_str(), pos), ti);
         }
         let blocks: Vec<Block> = index
@@ -322,7 +327,7 @@ impl Opened {
             .collect::<io::Result<_>>()?;
         let mut stored: Vec<Option<StoredTree>> = (0..index.labels.len()).map(|_| None).collect();
         for block in blocks {
-            let global: Vec<u32> = block
+            let global: Vec<Id<Tree>> = block
                 .paths
                 .iter()
                 .map(|(label, pos)| {
@@ -337,7 +342,7 @@ impl Opened {
                 })
                 .collect::<io::Result<_>>()?;
             for mut tree in block.trees {
-                renumber(&mut tree, |local| global.get(local as usize).copied()).ok_or_else(
+                renumber(&mut tree, |local| global.get(local.index()).copied()).ok_or_else(
                     || {
                         invalid(format!(
                             "snapshot block for {} refers past its paths",
@@ -354,8 +359,8 @@ impl Opened {
                         "snapshot block holds {}, which the index does not list",
                         tree.tree.label
                     ))
-                })? as usize;
-                stored[ti] = Some(tree);
+                })?;
+                stored[ti.index()] = Some(tree);
             }
         }
         let mut session = Session::default();
@@ -424,22 +429,22 @@ impl From<LangSnapshot> for Lang {
     }
 }
 
-const NONE: u32 = u32::MAX;
+const NONE: Id<Node> = Id::new(u32::MAX);
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 struct SnapshotNode {
-    id: u32,
+    id: Id<Node>,
     node: Node,
-    parent: u32,
+    parent: Id<Node>,
 }
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 struct TreeSnapshot {
     nodes: Vec<SnapshotNode>,
     label: String,
-    tags: Vec<(u32, Vec<Tag>)>,
+    tags: Vec<(Id<Node>, Vec<Tag>)>,
     mount: Option<Mount>,
-    mounts: Vec<(u32, u32)>,
+    mounts: Vec<(Id<Node>, u32)>,
 }
 
 impl From<&TreeData> for TreeSnapshot {
@@ -452,7 +457,7 @@ impl From<&TreeData> for TreeSnapshot {
                 parent: id.parent().map_or(NONE, |p| p.index()),
             });
         }
-        let mut tags: Vec<(u32, Vec<Tag>)> = tree
+        let mut tags: Vec<(Id<Node>, Vec<Tag>)> = tree
             .tags
             .iter()
             .map(|(&node, tags)| (node, tags.to_vec()))
@@ -477,7 +482,7 @@ impl From<TreeSnapshot> for Tree {
         let slots = snap
             .nodes
             .iter()
-            .map(|node| node.id as usize)
+            .map(|node| node.id.index())
             .max()
             .unwrap_or(0)
             + 1;
@@ -575,7 +580,7 @@ fn read_block(store: &dyn Store, name: &str) -> io::Result<Block> {
 }
 
 /// Every tree `tree` refers to.
-fn references(tree: &StoredTree) -> impl Iterator<Item = u32> + '_ {
+fn references(tree: &StoredTree) -> impl Iterator<Item = Id<Tree>> + '_ {
     tree.edges
         .iter()
         .chain(&tree.linked)
@@ -584,7 +589,7 @@ fn references(tree: &StoredTree) -> impl Iterator<Item = u32> + '_ {
 
 /// Rewrites every tree reference in `tree` through `to`; `None` when `to`
 /// has no number for one of them.
-fn renumber(tree: &mut StoredTree, to: impl Fn(u32) -> Option<u32>) -> Option<()> {
+fn renumber(tree: &mut StoredTree, to: impl Fn(Id<Tree>) -> Option<Id<Tree>>) -> Option<()> {
     for edge in tree.edges.iter_mut().chain(&mut tree.linked) {
         edge.from_tree = to(edge.from_tree)?;
         edge.to_tree = to(edge.to_tree)?;

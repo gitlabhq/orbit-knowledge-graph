@@ -693,8 +693,9 @@ fn exporting_some_trees_matches_the_full_export_of_those_files() {
         .trees
         .iter()
         .position(|tree| tree.label == "main.py")
-        .unwrap() as u32;
-    let export = |only: Option<&rustc_hash::FxHashSet<u32>>| Exported {
+        .map(|ti| rule_engine::Id::new(ti as u32))
+        .unwrap();
+    let export = |only: Option<&rustc_hash::FxHashSet<_>>| Exported {
         tables: tables::export(
             &engine,
             &state,

@@ -260,7 +260,7 @@ fn tree_sets(lang: &Lang, spec: &spec::Phase, names: &[String]) -> R<TreeSets> {
         let set = lang
             .tree_set(name)
             .ok_or_else(|| error(format!("phase {}: unknown tree set: {name}", spec.name)))?;
-        sets.0 |= 1 << set;
+        sets.0 |= TreeSets::only(set).0;
     }
     Ok(sets)
 }
@@ -1050,7 +1050,7 @@ impl<'a> Compiler<'a> {
                 };
                 out.push(Indexer {
                     at,
-                    id: id as u32,
+                    id: Id::new(id as u32),
                     key: key_expr,
                     label: format!("{pattern} by {}", key.as_deref().unwrap_or("$1")).into(),
                 });

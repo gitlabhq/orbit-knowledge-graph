@@ -40,10 +40,10 @@ impl Selector {
         parsed.unwrap_or_else(|| panic!("CGI_TRACE: {text:?} is not <phase>:<file label>:<node>"))
     }
 
-    fn selects(&self, phase: &str, file: &str, node: u32) -> bool {
+    fn selects(&self, phase: &str, file: &str, node: crate::Id<crate::tree::Node>) -> bool {
         self.phase.as_deref().is_none_or(|p| p == phase)
             && self.file.as_deref().is_none_or(|f| f == file)
-            && self.node.is_none_or(|n| n == node)
+            && self.node.is_none_or(|n| n == node.get())
     }
 }
 

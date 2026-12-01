@@ -59,14 +59,14 @@ pub use crate::tree::{Cursor, Tree, Trees};
     rkyv::Deserialize,
 )]
 pub struct Loc {
-    pub ti: u32,
-    pub node: u32,
+    pub ti: Id<tree::Tree>,
+    pub node: Id<tree::Node>,
 }
 
 impl Loc {
-    pub fn new(ti: usize, node: u32) -> Self {
+    pub fn new(ti: usize, node: Id<tree::Node>) -> Self {
         Self {
-            ti: u32::try_from(ti).expect("tree index exceeds u32"),
+            ti: Id::new(u32::try_from(ti).expect("tree index exceeds u32")),
             node,
         }
     }

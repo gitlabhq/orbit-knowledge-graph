@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use smallvec::SmallVec;
 
-use super::expr::Expr;
+use super::expr::{Expr, IndexSpec};
 use super::pattern::{self, Cap, Pat, Slots, Tpl};
 use super::spec::DataSpec;
 use super::{Cursor, Entry, Id, Run, Val, Vals};
@@ -184,7 +184,7 @@ impl Def {
 /// A declared index compiled for one language, or for all.
 pub(super) struct Indexer {
     pub(super) at: Match,
-    pub(super) id: u32,
+    pub(super) id: Id<IndexSpec>,
     pub(super) key: Expr,
     /// The declared pattern and key, as written.
     pub(super) label: Box<str>,
@@ -211,7 +211,7 @@ pub struct Phase {
     pub budget: BudgetSpec,
     pub walks: TreeSets,
     pub reads: TreeSets,
-    pub(super) input: usize,
+    pub(super) input: Id<crate::intern::TreeSet>,
     /// Reruns over the family until its edges stop changing.
     pub until_stable: bool,
     pub(super) modules: Vec<u8>,
@@ -239,16 +239,16 @@ pub struct Phase {
 pub struct TreeSets(pub u64);
 
 impl TreeSets {
-    pub fn has(self, set: usize) -> bool {
-        self.0 & (1 << set) != 0
+    pub fn has(self, set: Id<crate::intern::TreeSet>) -> bool {
+        self.0 & (1 << set.get()) != 0
     }
 
-    pub fn only(set: usize) -> Self {
-        Self(1 << set)
+    pub fn only(set: Id<crate::intern::TreeSet>) -> Self {
+        Self(1 << set.get())
     }
 
-    pub fn iter(self) -> impl Iterator<Item = usize> {
-        (0..64).filter(move |&set| self.has(set))
+    pub fn iter(self) -> impl Iterator<Item = Id<crate::intern::TreeSet>> {
+        (0..64).map(Id::new).filter(move |&set| self.has(set))
     }
 
     fn meets(self, other: TreeSets) -> bool {
@@ -257,7 +257,7 @@ impl TreeSets {
 }
 
 impl Phase {
-    pub(super) fn index_label(&self, id: u32) -> &str {
+    pub(super) fn index_label(&self, id: Id<IndexSpec>) -> &str {
         self.indexers
             .iter()
             .find(|i| i.id == id)

@@ -57,7 +57,7 @@ fn a_row_carries_a_list_of_values_as_one_value() {
     let text = |v: Val| match v {
         Val::Sym(s) => engine.lang.syms.resolve(s).to_string(),
         Val::Node(l) => {
-            let tree = &state.session.trees[l.ti as usize];
+            let tree = &state.session.trees[l.ti.index()];
             engine
                 .lang
                 .syms

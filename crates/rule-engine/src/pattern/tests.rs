@@ -1,8 +1,8 @@
 use smallvec::SmallVec;
-use u32;
 
 use super::*;
 use crate::Error;
+use crate::Id;
 use crate::intern::Lang;
 use crate::tree::{Node, Tree};
 
@@ -77,15 +77,15 @@ impl T {
         Self { lang, tree }
     }
 
-    fn root(&self) -> u32 {
+    fn root(&self) -> Id<Node> {
         self.tree.root
     }
 
-    fn add(&mut self, parent: u32, kind: &str, text: &str) -> u32 {
+    fn add(&mut self, parent: Id<Node>, kind: &str, text: &str) -> Id<Node> {
         self.add_field(parent, "", kind, text)
     }
 
-    fn add_field(&mut self, parent: u32, field: &str, kind: &str, text: &str) -> u32 {
+    fn add_field(&mut self, parent: Id<Node>, field: &str, kind: &str, text: &str) -> Id<Node> {
         let node = Node {
             kind: self.lang.intern_kind(kind.trim_matches('"')),
             field: if field.is_empty() {
@@ -104,12 +104,18 @@ impl T {
         self.tree.append(parent, node)
     }
 
-    fn matches(&self, src: &str, at: u32) -> Option<Vec<Nodes>> {
+    fn matches(&self, src: &str, at: Id<Node>) -> Option<Vec<Nodes>> {
         let (p, slots) = pat(&self.lang, src);
         self.matched(at, None, &p, &slots)
     }
 
-    fn matched(&self, at: u32, anchor: Option<u32>, p: &Pat, slots: &Slots) -> Option<Vec<Nodes>> {
+    fn matched(
+        &self,
+        at: Id<Node>,
+        anchor: Option<Id<Node>>,
+        p: &Pat,
+        slots: &Slots,
+    ) -> Option<Vec<Nodes>> {
         let mut c = caps(slots);
         let anchor = anchor.map(|a| self.tree.cursor(a));
         matches(self.tree.cursor(at), &self.lang, anchor, p, &mut c, &[]).then(|| {
@@ -119,7 +125,7 @@ impl T {
         })
     }
 
-    fn show(&self, id: u32) -> String {
+    fn show(&self, id: Id<Node>) -> String {
         let n = self.tree.node(id);
         let mut out = format!("({}", self.lang.kind_name(n.kind));
         if n.sym != 0 {
@@ -132,7 +138,7 @@ impl T {
         out + ")"
     }
 
-    fn build(&mut self, tpl: &Tpl<String>, caps: &[Nodes], mv: Option<u32>) -> Vec<String> {
+    fn build(&mut self, tpl: &Tpl<String>, caps: &[Nodes], mv: Option<Id<Node>>) -> Vec<String> {
         let holder = self.tree.new_node(Node::default());
         let lang = &self.lang;
         let built = build(
@@ -360,7 +366,7 @@ fn templates_move_once_used_captures_and_copy_the_rest() {
         let c = t.matched(target, None, &p, &slots).unwrap();
         let tp = tpl(&t.lang, &slots, src);
         let built = t.build(&tp, &c, Some(target));
-        let parent = |id: u32| t.tree.parent(id) == Some(target);
+        let parent = |id: Id<Node>| t.tree.parent(id) == Some(target);
         (built, parent(name), parent(body))
     };
     let (built, name_stays, body_stays) = setup("(__def $N $N (__body $B))");

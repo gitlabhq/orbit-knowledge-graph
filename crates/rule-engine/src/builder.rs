@@ -193,13 +193,13 @@ impl EngineBuilder {
         for (name, mut source) in whole {
             let set = lang
                 .tree_set(&name)
-                .filter(|&set| !lang.tree_sets()[set].per_file)
+                .filter(|&set| !lang.tree_sets()[set.index()].per_file)
                 .ok_or_else(|| Error(format!("{name} is not a whole tree set")))?;
             source.load(Settings {
                 pipeline: &pipeline,
                 rules: whole_rules,
             })?;
-            sets[set] = Some(source);
+            sets[set.index()] = Some(source);
         }
         if let Some(missing) = lang
             .tree_sets()
@@ -273,8 +273,8 @@ impl Engine {
     }
 
     /// The source that builds whole tree set `set`, if it is a whole set.
-    pub fn set_source(&self, set: usize) -> Option<&dyn Source> {
-        self.sets[set].as_deref()
+    pub fn set_source(&self, set: crate::Id<crate::intern::TreeSet>) -> Option<&dyn Source> {
+        self.sets[set.index()].as_deref()
     }
 
     fn mounted_for(&self, label: &str) -> Option<&Mounted> {
@@ -297,7 +297,11 @@ impl Engine {
     /// The rules tree `ti` of `trees` runs: those of the source that built
     /// a mounted tree, its input's, or the whole sets' for a tree of a whole
     /// set.
-    pub(crate) fn rules_of(&self, trees: crate::tree::Trees<'_>, ti: u32) -> usize {
+    pub(crate) fn rules_of(
+        &self,
+        trees: crate::tree::Trees<'_>,
+        ti: crate::Id<crate::tree::Tree>,
+    ) -> usize {
         let tree = trees.get(ti);
         if let Some(m) = tree.mount {
             return self

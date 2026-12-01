@@ -70,7 +70,7 @@ pub(crate) enum Event<'a> {
     FiringStart {
         site: Site<'a>,
         label: &'a str,
-        node: u32,
+        node: crate::Id<crate::tree::Node>,
     },
     FiringEnd,
     /// A call the evaluator computes, a definition's or a module function's, starts.
@@ -148,7 +148,7 @@ pub(crate) enum Event<'a> {
     },
     /// A module looked up `key` in declared index `index`.
     Lookup {
-        index: u32,
+        index: crate::Id<crate::expr::IndexSpec>,
         key: u32,
         found: bool,
     },

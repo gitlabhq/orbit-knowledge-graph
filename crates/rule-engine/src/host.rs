@@ -72,7 +72,7 @@ pub(crate) struct Registration {
     pub(super) state: fn() -> Box<dyn Any>,
     pub(super) describe: fn(u8) -> Vec<Entry>,
     pub(super) invoke: fn(&mut Run<'_>, u8, u16, &[Vals]) -> Vals,
-    pub(super) start: fn(&mut Run<'_>, u8, u32),
+    pub(super) start: fn(&mut Run<'_>, u8, Id<crate::tree::Node>),
     pub(super) finish: fn(&mut Run<'_>, u8),
     pub(crate) kinds: &'static [&'static str],
     pub(crate) tags: &'static [&'static str],
@@ -115,7 +115,7 @@ pub(super) fn invoke<M: Module>(run: &mut Run<'_>, slot: u8, index: u16, args: &
     (M::functions()[usize::from(index)].call)(&mut Cx::new(run, slot), args)
 }
 
-pub(super) fn start<M: Module>(run: &mut Run<'_>, slot: u8, root: u32) {
+pub(super) fn start<M: Module>(run: &mut Run<'_>, slot: u8, root: Id<crate::tree::Node>) {
     let mut cx = Cx::new(run, slot);
     let root = cx.at(root).host_root();
     M::start(&mut cx, root);
@@ -212,7 +212,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.run.input.trees.get(self.run.input.ti)
     }
 
-    pub fn at(&self, node: u32) -> Cursor<'t> {
+    pub fn at(&self, node: Id<crate::tree::Node>) -> Cursor<'t> {
         self.run.cursor(self.loc(node))
     }
 
@@ -222,7 +222,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
 
     /// The root of the run's group, whose subtree reaches the trees mounted in it.
     pub fn host_root(&self) -> Cursor<'t> {
-        self.at(0).host_root()
+        self.at(Id::new(0)).host_root()
     }
 
     /// The numbering of the run's group's nodes across its mounted trees.
@@ -259,7 +259,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.run.tick()
     }
 
-    pub fn loc(&self, node: u32) -> Loc {
+    pub fn loc(&self, node: Id<crate::tree::Node>) -> Loc {
         Loc {
             ti: self.run.input.ti,
             node,
@@ -372,17 +372,25 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
 
     /// The piece of a declared rule index of the file tree `ti` is in, and
     /// where the file's own tree is, in a run that has them.
-    pub fn piece(&self, ti: u32, id: u32) -> Option<(u32, &'t crate::tree::Piece)> {
+    pub fn piece(
+        &self,
+        ti: Id<crate::tree::Tree>,
+        id: Id<crate::expr::IndexSpec>,
+    ) -> Option<(Id<crate::tree::Tree>, &'t crate::tree::Piece)> {
         Some(self.run.input.indexed?.piece(ti, id))
     }
 
     /// Reports a lookup of `key` in index `index` to the run's observer.
-    pub fn observe_lookup(&mut self, index: u32, key: u32, found: bool) {
+    pub fn observe_lookup(&mut self, index: Id<crate::expr::IndexSpec>, key: u32, found: bool) {
         self.run.on(Event::Lookup { index, key, found });
     }
 
     /// A declared rule index's whole-tree matches across the family, by key.
-    pub fn family(&self, set: usize, id: u32) -> Option<&'t FxHashMap<u32, Vec<Loc>>> {
+    pub fn family(
+        &self,
+        set: Id<crate::intern::TreeSet>,
+        id: Id<crate::expr::IndexSpec>,
+    ) -> Option<&'t FxHashMap<u32, Vec<Loc>>> {
         Some(self.run.input.indexed?.family(set, id))
     }
 }

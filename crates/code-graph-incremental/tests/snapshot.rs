@@ -285,8 +285,8 @@ fn links(engine: &Engine, state: &State) -> HashSet<(String, String)> {
         .filter(|edge| Some(edge.kind) == engine.lang.edge_kind("links"))
         .map(|edge| {
             (
-                state.session.trees[edge.from_tree as usize].label.clone(),
-                state.session.trees[edge.to_tree as usize].label.clone(),
+                state.session.trees[edge.from_tree.index()].label.clone(),
+                state.session.trees[edge.to_tree.index()].label.clone(),
             )
         })
         .collect()
@@ -371,7 +371,7 @@ fn a_save_after_a_one_file_change_writes_only_that_file_s_block() {
         .trees
         .iter()
         .position(|t| t.label == "m7.py")
-        .map(|ti| ti as u32)
+        .map(|ti| rule_engine::Id::new(ti as u32))
         .into_iter()
         .collect();
     let staged = snapshot.with_extension("staged");

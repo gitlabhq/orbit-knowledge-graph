@@ -12,12 +12,12 @@ use super::observe::Event;
 use super::pattern::{self, Cap, Nodes, Pat};
 use super::program::{Pass, Phase, Scratch, Template};
 use super::{Cursor, Edit, Graph, Indexed, Loc, Out, Reading, Run, Tag, Tree, Trees, WHOLE, vm};
-use crate::Engine;
 use crate::intern::Lang;
 use crate::sentinel::{Killed, Meter, Sentinel};
 use crate::state::{Stage, Writes};
 use crate::tree::Edge;
-use crate::tree::{Building, Frozen, Part, Set, TreeData};
+use crate::tree::{Building, Frozen, Node, Part, Set, TreeData};
+use crate::{Engine, Id};
 
 /// What a phase wrote, and the stop of the tree a budget stopped, if one did.
 #[derive(Default)]
@@ -44,13 +44,13 @@ pub fn run_phase(
     engine.on(Event::PhaseStart);
     let scope = scope_budget(phase, engine, budget);
     let known: FxHashSet<Edge> = base.iter().copied().collect();
-    let walk: Vec<u32> = {
+    let walk: Vec<Id<Tree>> = {
         let parts: SmallVec<[Part; 4]> = sets.iter().map(Set::part).collect();
         let trees = Trees::Sets(&parts, phase.walks.0 | phase.reads.0);
         phase
             .walks
             .iter()
-            .flat_map(|set| trees.range(set))
+            .flat_map(|set| trees.range(set).map(Id::new))
             .filter(|&ti| trees.get(ti).mount.is_none())
             .collect()
     };
@@ -68,7 +68,7 @@ pub fn run_phase(
     let mut round = 0;
     settle(|| {
         engine.on(Event::RoundStart);
-        let at: Vec<u32> = pending.iter().map(|&i| walk[i]).collect();
+        let at: Vec<Id<Tree>> = pending.iter().map(|&i| walk[i]).collect();
         let done = match phase.shared() {
             true => {
                 let graph = Graph::new(&engine.lang, base.iter().chain(&last));
@@ -152,9 +152,9 @@ impl TreeRun {
 
 /// The number of trees of the group whose own tree is `ti`: it and the trees
 /// mounted in it, which follow it.
-fn group_len(trees: Trees<'_>, ti: u32, end: u32) -> u32 {
-    1 + (ti + 1..end)
-        .take_while(|&t| trees.get(t).mount.is_some())
+fn group_len(trees: Trees<'_>, ti: Id<Tree>, end: u32) -> u32 {
+    1 + (ti.get() + 1..end)
+        .take_while(|&t| trees.get(Id::new(t)).mount.is_some())
         .count() as u32
 }
 
@@ -163,7 +163,7 @@ fn group_len(trees: Trees<'_>, ti: u32, end: u32) -> u32 {
 fn walk_shared(
     phase: &Phase,
     sets: &[Set],
-    at: &[u32],
+    at: &[Id<Tree>],
     graph: &Graph,
     engine: &Engine,
     scope: &Sentinel,
@@ -179,7 +179,7 @@ fn walk_shared(
             let meter = Meter::new(scope, &budget);
             let mut done = TreeRun::default();
             engine.on(Event::TreeStart);
-            for ti in top..top + len {
+            for ti in (top.get()..top.get() + len).map(Id::new) {
                 for (rules, passes) in walks(phase, engine, trees, ti) {
                     let mut walk = Walk::new(passes);
                     while !walk.ended() {
@@ -202,7 +202,7 @@ fn walk_shared(
                 phase,
                 engine,
                 &meter,
-                (top..top + len).map(|ti| trees.get(ti)),
+                (top.get()..top.get() + len).map(|ti| trees.get(Id::new(ti))),
             )?;
             Ok(done)
         })
@@ -219,7 +219,7 @@ fn walk_own(
     scope: &Sentinel,
 ) -> Result<Vec<TreeRun>, Killed> {
     let set = phase.walks.iter().next().expect("a phase walks a tree set");
-    let (before, rest) = sets.split_at_mut(set);
+    let (before, rest) = sets.split_at_mut(set.index());
     let (mine, after) = rest.split_first_mut().expect("every tree set has an entry");
     let (before, after) = (&*before, &*after);
     let start: u32 = before.iter().map(|s| s.len() as u32).sum();
@@ -227,7 +227,7 @@ fn walk_own(
         before,
         after,
         start,
-        reads: phase.reads.0 | 1 << set,
+        reads: phase.reads.0 | crate::TreeSets::only(set).0,
     };
     match mine {
         Set::Building(mine) => walk_set(phase, engine, scope, &around, mine),
@@ -271,7 +271,7 @@ where
         .zip(offsets)
         .map(|(done, offset)| {
             let mut done = done?;
-            let to = |ti: u32| ti - start + offset;
+            let to = |ti: Id<Tree>| Id::new(ti.get() - start + offset);
             done.out.edges.iter_mut().for_each(|e| {
                 e.from_tree = to(e.from_tree);
                 e.to_tree = to(e.to_tree);
@@ -314,7 +314,7 @@ where
     engine.on(Event::TreeStart);
     let mut k = 0;
     while k < group.len() {
-        let ti = start + k as u32;
+        let ti = Id::new(start + k as u32);
         let plan: Vec<(usize, Vec<&Pass>)> = {
             let parts = view(before, Part::from(&group[..]), after);
             walks(phase, engine, Trees::Sets(&parts, reads), ti)
@@ -483,12 +483,12 @@ fn walks<'p>(
     phase: &'p Phase,
     engine: &Engine,
     trees: Trees<'_>,
-    ti: u32,
+    ti: Id<Tree>,
 ) -> Vec<(usize, Vec<&'p Pass>)> {
     let own = engine.rules_of(trees, ti);
     let mut out = Vec::with_capacity(2);
     if let Some(m) = trees.get(ti).mount {
-        let host = engine.rules_of(trees, ti - m.pos);
+        let host = engine.rules_of(trees, Id::new(ti.get() - m.pos));
         out.push((host, phase.mounted_passes(host).collect()));
     }
     out.push((own, phase.passes(own).collect()));
@@ -511,7 +511,7 @@ enum At {
     Firing {
         pass: usize,
         rounds: u32,
-        nodes: Vec<u32>,
+        nodes: Vec<Id<Node>>,
         at: usize,
         replaced: bool,
     },
@@ -556,7 +556,7 @@ fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>) -> Writes<Buildin
                     .root()
                     .metered(run.input.meter);
                 let points = &run.input.trees.get(run.input.ti).mounts;
-                let mut nodes: Vec<u32> = root
+                let mut nodes: Vec<Id<Node>> = root
                     .subtree()
                     .map(|c| c.index())
                     .filter(|n| !points.iter().any(|&(at, _)| at == *n))
@@ -633,7 +633,7 @@ fn mount(
     group: &mut Vec<Tree<Building>>,
     k: usize,
     engine: &Engine,
-    at: u32,
+    at: Id<Node>,
     name: u32,
     budget: &Sentinel,
 ) {
@@ -695,7 +695,7 @@ fn shifted(mut node: crate::tree::Node, base: &crate::tree::Node) -> crate::tree
 }
 
 /// The captures of a template's case at `at`, slot 0 holding the node.
-fn captures(tree: &TreeData, lang: &Lang, pass: &Pass, t: &Template, at: u32) -> Vec<Nodes> {
+fn captures(tree: &TreeData, lang: &Lang, pass: &Pass, t: &Template, at: Id<Node>) -> Vec<Nodes> {
     let mut caps: Vec<Cap> = Vec::new();
     if let Some(m) = &pass.cases.items[usize::from(t.case)].0 {
         m.capture(lang, tree.cursor(at), &mut caps, &[]);
@@ -718,7 +718,7 @@ fn build(
     tree: &mut Tree<Building>,
     lang: &Lang,
     t: &Template,
-    at: u32,
+    at: Id<Node>,
     caps: &[Nodes],
     syms: &[Option<u32>],
 ) -> bool {
@@ -759,7 +759,7 @@ fn build(
 
 /// The first node of `kind` at or under `at` in source order; `at` itself
 /// for kind 0 or when there is none.
-fn first_of_kind(tree: &TreeData, at: u32, kind: u16) -> u32 {
+fn first_of_kind(tree: &TreeData, at: Id<Node>, kind: u16) -> Id<Node> {
     if kind == 0 {
         return at;
     }
@@ -774,15 +774,15 @@ fn first_of_kind(tree: &TreeData, at: u32, kind: u16) -> u32 {
 fn taken(
     tree: &TreeData,
     lang: &Lang,
-    target: u32,
-    built: Option<u32>,
+    target: Id<Node>,
+    built: Option<Id<Node>>,
     unique: &(Pat, u8, u16, usize),
 ) -> bool {
     let (pat, depth, kind, slots) = unique;
     let Some(built) = built else {
         return false;
     };
-    let key = |at: u32| {
+    let key = |at: Id<Node>| {
         let mut keyed = Vec::new();
         keyed_under(tree, at, *depth, *kind, &mut keyed);
         keyed
@@ -813,7 +813,7 @@ fn taken(
     })
 }
 
-fn keyed_under(tree: &TreeData, at: u32, depth: u8, kind: u16, out: &mut Vec<u32>) {
+fn keyed_under(tree: &TreeData, at: Id<Node>, depth: u8, kind: u16, out: &mut Vec<Id<Node>>) {
     if depth == 0 {
         if tree.cursor(at).kind() == kind {
             out.push(at);
@@ -832,7 +832,7 @@ pub(super) fn piece<'t>(
     phase: &'t Phase,
     run: &mut Run<'t>,
     root: Cursor<'_>,
-    id: u32,
+    id: Id<crate::expr::IndexSpec>,
 ) -> crate::tree::Piece {
     let mut out = crate::tree::Piece::default();
     let mine: Vec<_> = phase.indexers.iter().filter(|i| i.id == id).collect();
@@ -846,10 +846,10 @@ pub(super) fn piece<'t>(
             if !w.matches(run, &indexer.at, c, &[]) {
                 continue;
             }
-            let at = (c.ti() - root.ti(), c.index());
+            let at = (c.ti().get() - root.ti().get(), c.index());
             let owner = run
                 .scope_above(Loc::from(c))
-                .map_or(at, |l| (l.ti - root.ti(), l.node));
+                .map_or(at, |l| (l.ti.get() - root.ti().get(), l.node));
             for key in indexer
                 .key
                 .eval(run, &w.vals)
@@ -857,7 +857,9 @@ pub(super) fn piece<'t>(
                 .filter_map(|&k| run.text_of(k))
             {
                 out.entry((owner, key)).or_default().push(at);
-                out.entry(((WHOLE, WHOLE), key)).or_default().push(at);
+                out.entry(((WHOLE, Id::new(WHOLE)), key))
+                    .or_default()
+                    .push(at);
             }
         }
     }

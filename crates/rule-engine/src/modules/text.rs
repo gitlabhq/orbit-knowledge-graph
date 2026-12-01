@@ -329,7 +329,7 @@ fn position(c: Cursor<'_>, o: &Opts) -> Option<Val> {
         "end_byte" => c.end(),
         "start_col" => c.start_col() + 1,
         "end_col" => c.end_col() + 1,
-        "id" => c.index(),
+        "id" => c.index().get(),
         "sibling" => {
             let storage = c.tree();
             std::iter::successors(storage.previous_sibling(c.index()), |&id| {
@@ -439,11 +439,11 @@ mod tests {
     fn node(
         tree: &mut Tree<crate::tree::Building>,
         lang: &Lang,
-        parent: u32,
+        parent: crate::Id<Node>,
         kind: &str,
         field: &str,
         text: &str,
-    ) -> u32 {
+    ) -> crate::Id<Node> {
         let n = Node {
             kind: lang.intern_kind(kind),
             field: if field.is_empty() {

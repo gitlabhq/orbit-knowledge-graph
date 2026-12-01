@@ -5,6 +5,7 @@ mod node;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
+use crate::Id;
 pub use crate::edge::{EDGE_ATTRIBUTES, Edge, EdgeAttribute, EdgeKind};
 use crate::state::{Stage, State};
 use arena::Entry;
@@ -15,18 +16,18 @@ pub use node::{Node, Tag};
 #[derive(Clone)]
 pub struct TreeData {
     pub(crate) nodes: Vec<Entry>,
-    free: Vec<u32>,
-    retired: Vec<u32>,
-    pub root: u32,
+    free: Vec<Id<Node>>,
+    retired: Vec<Id<Node>>,
+    pub root: Id<Node>,
     pub label: String,
-    pub tags: FxHashMap<u32, SmallVec<[Tag; 2]>>,
+    pub tags: FxHashMap<Id<Node>, SmallVec<[Tag; 2]>>,
     pub source: std::sync::Arc<str>,
     /// Where this tree hangs, when a host tree mounts it.
     pub mount: Option<Mount>,
     /// The trees mounted in this tree, as (mount point, position in the
     /// group). A mount point is a leaf that holds the mounted tree's place
     /// among its siblings.
-    pub mounts: Vec<(u32, u32)>,
+    pub mounts: Vec<(Id<Node>, u32)>,
 }
 
 /// A tree in stage `S`: a [`Building`] tree takes every [`crate::Edit`], and
@@ -136,7 +137,7 @@ impl Set {
 
 /// Tags node `node` of `group[k]`. A group's index pieces live on its host
 /// tree, `group[0]`, so the write drops them there.
-pub fn tag(group: &mut [Tree<Frozen>], k: usize, node: u32, key: u32, val: u32) {
+pub fn tag(group: &mut [Tree<Frozen>], k: usize, node: Id<Node>, key: u32, val: u32) {
     group[0].0.stage = Frozen::default();
     group[k].0.data.set_tag(node, key, val);
 }
@@ -184,7 +185,7 @@ pub struct Mount {
 /// One declared index's entries in one group's trees: the matching nodes by
 /// (anchor node, key text), each node a (position in the group, node) pair.
 /// The anchor is the scope node for a scope index and the whole group otherwise.
-pub type Piece = FxHashMap<((u32, u32), u32), Vec<(u32, u32)>>;
+pub type Piece = FxHashMap<((u32, Id<Node>), u32), Vec<(u32, Id<Node>)>>;
 
 /// A group's piece of each declared index, built the first time a lookup
 /// needs it.
@@ -207,10 +208,10 @@ fn order_mounted(group: &mut Vec<Tree<Building>>) {
     }
     let order: Vec<u32> = {
         let parts = [Part::from(&group[..])];
-        Cursor::new(Trees::Sets(&parts, 1), 0, group[0].root)
+        Cursor::new(Trees::Sets(&parts, 1), Id::default(), group[0].root)
             .subtree()
-            .filter(|c| c.ti() != 0 && c.index() == c.tree().root)
-            .map(|c| c.ti())
+            .filter(|c| c.ti().get() != 0 && c.index() == c.tree().root)
+            .map(|c| c.ti().get())
             .collect()
     };
     let mut to = vec![0u32; group.len()];
@@ -237,7 +238,7 @@ fn order_mounted(group: &mut Vec<Tree<Building>>) {
 }
 
 impl TreeData {
-    pub fn set_tag(&mut self, node: u32, key: u32, val: u32) {
+    pub fn set_tag(&mut self, node: Id<Node>, key: u32, val: u32) {
         let tags = self.tags.entry(node).or_default();
         if let Some(tag) = tags.iter_mut().find(|tag| tag.key == key) {
             tag.val = val;
@@ -246,7 +247,7 @@ impl TreeData {
         }
     }
 
-    pub fn get_tag(&self, node: u32, key: u32) -> Option<u32> {
+    pub fn get_tag(&self, node: Id<Node>, key: u32) -> Option<u32> {
         self.tags
             .get(&node)
             .and_then(|tags| tags.iter().find(|tag| tag.key == key))

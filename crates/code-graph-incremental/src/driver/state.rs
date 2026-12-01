@@ -72,7 +72,7 @@ impl State {
         engine: &Engine,
         path: &Path,
         staged: &Path,
-        touched: Option<&FxHashSet<u32>>,
+        touched: Option<&FxHashSet<rule_engine::Id<rule_engine::tree::Tree>>>,
     ) -> io::Result<Staged> {
         let staged = Staged {
             index: staged.to_path_buf(),
@@ -89,7 +89,7 @@ impl State {
         store: &Dir,
         name: &str,
         since: &str,
-        touched: Option<&FxHashSet<u32>>,
+        touched: Option<&FxHashSet<rule_engine::Id<rule_engine::tree::Tree>>>,
     ) -> io::Result<()> {
         let configs: Vec<(String, String)> = self
             .configs

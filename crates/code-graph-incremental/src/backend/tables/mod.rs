@@ -56,7 +56,7 @@ fn write_rows(cx: &mut Cx<'_, '_, Rows>, a: &[Vals]) {
             })
             .collect();
         cx.emit_row(Row {
-            shape: shape as u16,
+            shape: rule_engine::Id::new(shape),
             at,
             values,
         });
@@ -170,7 +170,7 @@ impl<'a> Envelope<'a> {
 pub struct Scope<'a> {
     pub include_directories: bool,
     pub owns_file: &'a dyn Fn(&str) -> bool,
-    pub only: Option<&'a FxHashSet<u32>>,
+    pub only: Option<&'a FxHashSet<rule_engine::Id<rule_engine::tree::Tree>>>,
 }
 
 impl Scope<'_> {
@@ -182,7 +182,12 @@ impl Scope<'_> {
         }
     }
 
-    fn writes(&self, entity: &str, ti: u32, label: &str) -> bool {
+    fn writes(
+        &self,
+        entity: &str,
+        ti: rule_engine::Id<rule_engine::tree::Tree>,
+        label: &str,
+    ) -> bool {
         let in_only = self.only.is_none_or(|only| only.contains(&ti));
         match entity {
             "Directory" => self.include_directories,
@@ -479,7 +484,7 @@ pub fn export(
     scope: &Scope,
 ) -> Result<Vec<(String, RecordBatch)>, Error> {
     envelope.check(tables)?;
-    let parts = state.parts(engine.lang.input_set());
+    let parts = state.parts(engine.lang.input_set().index());
     let trees = Trees::Sets(&parts, u64::MAX);
     Sink {
         engine,
@@ -571,10 +576,10 @@ impl Sink<'_> {
         let mut out = Vec::new();
         let (entities, edges): (Vec<&Row>, Vec<&Row>) = rows
             .iter()
-            .partition(|r| self.tables.shapes[usize::from(r.shape)].id.is_some());
+            .partition(|r| self.tables.shapes[r.shape.index()].id.is_some());
         let mut ids = Ids::default();
         for row in entities {
-            let shape = &self.tables.shapes[usize::from(row.shape)];
+            let shape = &self.tables.shapes[row.shape.index()];
             let at = shape.table;
             let (seed, parts) = shape.id.as_ref().expect("entity rows have ids");
             let parts: Vec<String> = parts
@@ -593,7 +598,7 @@ impl Sink<'_> {
             }
         }
         for row in edges {
-            let shape = &self.tables.shapes[usize::from(row.shape)];
+            let shape = &self.tables.shapes[row.shape.index()];
             let at = shape.table;
             let Some(nodes) = self.endpoints(&tables[at], shape, row, &ids) else {
                 continue;

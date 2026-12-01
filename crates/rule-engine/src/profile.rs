@@ -199,7 +199,7 @@ struct Counters {
     /// Per key: times computed, times a kept result was reused, whether one was kept.
     keys: FxHashMap<Key, (u32, u32, bool)>,
     /// Per (index, key symbol): lookups and empty lookups.
-    lookups: FxHashMap<(u32, u32), (u64, u64)>,
+    lookups: FxHashMap<(crate::Id<crate::expr::IndexSpec>, u32), (u64, u64)>,
 }
 
 impl Counters {
@@ -547,7 +547,7 @@ impl Thread {
 fn piece_end(index: &str, piece: &Piece, ns: u64) {
     let entries = piece
         .iter()
-        .filter(|((anchor, _), _)| *anchor == (WHOLE, WHOLE))
+        .filter(|((anchor, _), _)| *anchor == (WHOLE, crate::Id::new(WHOLE)))
         .map(|(_, nodes)| nodes.len() as u64)
         .sum::<u64>();
     let mut t = total();

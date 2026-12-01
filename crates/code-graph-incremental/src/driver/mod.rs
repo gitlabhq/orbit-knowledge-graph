@@ -203,7 +203,7 @@ fn one_file(
     run: &Sentinel,
 ) -> Result<Parsed, Killed> {
     let (tree, cut) = crate::frontend::parse(engine, &file.path, &file.content, run)?;
-    let input = engine.lang.input_set();
+    let input = engine.lang.input_set().index();
     let mut sets: Vec<Set> = engine
         .lang
         .tree_sets()
@@ -241,7 +241,7 @@ pub fn finish(
     report: &mut Report,
 ) -> Result<(), Error> {
     let (_, rest) = engine.pipeline.split();
-    let input = engine.lang.input_set();
+    let input = engine.lang.input_set().index();
     state.session.linked_from = state.session.edges.len();
     let inputs: Vec<Input> = state
         .session
@@ -258,7 +258,7 @@ pub fn finish(
         .collect();
     let mut built: Vec<Option<Tree<Building>>> = Vec::new();
     for set in 0..engine.lang.tree_sets().len() {
-        let Some(source) = engine.set_source(set) else {
+        let Some(source) = engine.set_source(rule_engine::Id::new(set as u32)) else {
             built.push(None);
             continue;
         };
@@ -400,7 +400,11 @@ pub(crate) fn stub(lang: &rule_engine::intern::Lang, path: &str, size: u64, reas
     });
     tree.label = path.to_string();
     if !reason.is_empty() {
-        tree.set_tag(0, lang.syms.intern("reason"), lang.syms.intern(reason));
+        tree.set_tag(
+            rule_engine::Id::new(0),
+            lang.syms.intern("reason"),
+            lang.syms.intern(reason),
+        );
     }
     tree.freeze()
 }

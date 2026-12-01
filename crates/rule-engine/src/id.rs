@@ -1,15 +1,32 @@
 use std::marker::PhantomData;
 
 /// A dense id of a `T`: its index in the table that holds the `T`s.
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct Id<T>(u32, PhantomData<fn() -> T>);
 
 impl<T> Id<T> {
-    pub(crate) const fn new(index: u32) -> Self {
+    pub const fn new(index: u32) -> Self {
         Self(index, PhantomData)
     }
 
     pub const fn index(self) -> usize {
         self.0 as usize
+    }
+
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+impl<T> Default for Id<T> {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
+impl<T> std::fmt::Display for Id<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
     }
 }
 

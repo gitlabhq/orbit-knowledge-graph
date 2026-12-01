@@ -102,11 +102,11 @@ impl<'t> SsaCx<'_, '_, 't> {
     fn value(&self, val: Val) -> Option<Value> {
         let k = Kinds::bound(self.kinds());
         match val {
-            Val::Type(loc) => Some(Value::Type(loc.node)),
+            Val::Type(loc) => Some(Value::Type(loc.node.get())),
             Val::Node(loc) => Some(match self.jump(loc) {
-                n if n.is(k.def) => Value::LocalDef(loc.node),
-                n if n.is(k.name) => Value::ImportRef(loc.node),
-                _ => Value::Call(loc.node),
+                n if n.is(k.def) => Value::LocalDef(loc.node.get()),
+                n if n.is(k.name) => Value::ImportRef(loc.node.get()),
+                _ => Value::Call(loc.node.get()),
             }),
             Val::Opaque => Some(Value::Opaque),
             _ => None,

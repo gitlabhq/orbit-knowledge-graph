@@ -166,7 +166,7 @@ fn leaf(kind: u16, sym: u32) -> Node {
 fn inline_config(
     content: &str,
     format: &ParseFormat,
-    parent: u32,
+    parent: rule_engine::Id<rule_engine::tree::Node>,
     tree: &mut Tree<Building>,
     lang: &Lang,
 ) {
@@ -276,7 +276,12 @@ fn toml_to_json(v: toml::Value) -> serde_json::Value {
     }
 }
 
-fn emit_json_value(val: &serde_json::Value, parent: u32, tree: &mut Tree<Building>, lang: &Lang) {
+fn emit_json_value(
+    val: &serde_json::Value,
+    parent: rule_engine::Id<rule_engine::tree::Node>,
+    tree: &mut Tree<Building>,
+    lang: &Lang,
+) {
     match val {
         serde_json::Value::Object(map) => {
             let obj = tree.append(parent, leaf(lang.intern_kind("__obj"), 0));

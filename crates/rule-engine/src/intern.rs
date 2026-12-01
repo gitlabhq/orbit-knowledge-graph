@@ -152,16 +152,21 @@ impl Lang {
         self.tree_sets.get().map_or(&[], Vec::as_slice)
     }
 
-    pub fn tree_set(&self, name: &str) -> Option<usize> {
-        self.tree_sets().iter().position(|s| s.name == name)
+    pub fn tree_set(&self, name: &str) -> Option<crate::Id<TreeSet>> {
+        self.tree_sets()
+            .iter()
+            .position(|s| s.name == name)
+            .map(|set| crate::Id::new(set as u32))
     }
 
     /// The set input files parse into.
-    pub fn input_set(&self) -> usize {
-        self.tree_sets()
+    pub fn input_set(&self) -> crate::Id<TreeSet> {
+        let set = self
+            .tree_sets()
             .iter()
             .position(|s| s.per_file)
-            .expect("the pipeline declares a per-file tree set")
+            .expect("the pipeline declares a per-file tree set");
+        crate::Id::new(set as u32)
     }
 
     pub fn edge_attribute(&self, name: &str) -> Option<usize> {
