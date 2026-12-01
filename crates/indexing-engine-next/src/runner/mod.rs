@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use parking_lot::Mutex;
 
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinError, JoinSet};
 
 use crate::builder::{Engine, Registry};
@@ -74,13 +75,16 @@ async fn serve_lanes(engine: &Engine, ports: Ports, holder: HolderId, rules: Lea
 }
 
 async fn serve_lane(runner: Arc<Runner>, lane: LaneId, config: Arc<LaneConfig>) {
-    let slots = usize::try_from(config.slots.get()).unwrap_or(usize::MAX);
+    let slot_count = usize::try_from(config.slots.get()).unwrap_or(Semaphore::MAX_PERMITS);
+    let slots = Arc::new(Semaphore::new(slot_count));
     let mut runs = JoinSet::new();
     loop {
-        let free = slots.saturating_sub(runs.len());
-        if free == 0 {
-            if let Some(joined) = runs.join_next().await {
-                resume_if_panicked(joined);
+        let free = take_free_slots(&slots);
+        if free.is_empty() {
+            tokio::select! {
+                biased;
+                Some(joined) = runs.join_next() => resume_if_panicked(joined),
+                _freed = slots.acquire() => {}
             }
             continue;
         }
@@ -91,7 +95,7 @@ async fn serve_lane(runner: Arc<Runner>, lane: LaneId, config: Arc<LaneConfig>) 
             continue;
         }
 
-        let deliveries = match runner.ports.queue.pull(&lane, free).await {
+        let deliveries = match runner.ports.queue.pull(&lane, free.len()).await {
             Ok(deliveries) => deliveries,
             Err(error) => {
                 let pull_failed = LaneEvent {
@@ -114,12 +118,21 @@ async fn serve_lane(runner: Arc<Runner>, lane: LaneId, config: Arc<LaneConfig>) 
             continue;
         }
 
-        for delivery in deliveries {
+        for (delivery, slot) in deliveries.into_iter().zip(free) {
             let delivered = delivery.message.build_event(now, TaskStep::Delivered);
             runner.observer.observe(&delivered);
-            runs.spawn(Arc::clone(&runner).run_delivered_task(delivery, Arc::clone(&config)));
+            let run = Arc::clone(&runner).run_delivered_task(delivery, Arc::clone(&config), slot);
+            runs.spawn(run);
         }
     }
+}
+
+fn take_free_slots(slots: &Arc<Semaphore>) -> Vec<OwnedSemaphorePermit> {
+    let mut free = Vec::new();
+    while let Ok(slot) = Arc::clone(slots).try_acquire_owned() {
+        free.push(slot);
+    }
+    free
 }
 
 impl Runner {
