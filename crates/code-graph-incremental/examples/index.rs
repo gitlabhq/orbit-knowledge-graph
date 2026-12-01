@@ -29,14 +29,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "profile")]
     rule_engine::profile::autosave();
     let started_family = Arc::new(std::sync::Mutex::new(BTreeMap::<String, Instant>::new()));
-    let concurrent_families = std::env::var("CGI_CONCURRENT_FAMILIES")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(2);
+    let setting = |name: &str, default: usize| {
+        std::env::var(name)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(default)
+    };
     let options = driver::Options {
         limits: Config::UNLIMITED,
-        worker_threads: 0,
-        concurrent_families,
+        worker_threads: setting("CGI_WORKER_THREADS", 0),
+        concurrent_families: setting("CGI_CONCURRENT_FAMILIES", 2),
         small_family_files: 0,
         batch_bytes: orbit_arrow::BATCH_BYTES,
         cancelled: Arc::new(|| false),
