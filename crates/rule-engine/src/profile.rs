@@ -504,7 +504,7 @@ impl Profile {
                     _ => {}
                 }
                 self.transition(sink, (t.of, t.at, ""), t.machine, (t.from, t.to));
-                if t.machine == "phase" && t.from != "" && t.to != "round" {
+                if t.machine == "phase" && !t.from.is_empty() && t.to != "round" {
                     sink.write(&[], true);
                 }
             }

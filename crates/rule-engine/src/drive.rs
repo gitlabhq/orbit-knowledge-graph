@@ -1,6 +1,8 @@
 //! The two runs a client drives: one input's per-tree phases, and the
 //! group-wide phases after them over a whole session.
 
+use crate::machine::{self, Checkpoint, End, Machine};
+use crate::program::Group;
 use crate::sentinel::{Cut, Killed, Sentinel};
 use crate::session::{Reindexing, Session};
 use crate::tree::{Building, Edge, Set, Tree};
@@ -26,6 +28,21 @@ impl Engine {
         tree: Tree<Building>,
         run: &Sentinel,
     ) -> Result<(Vec<Tree>, Vec<Edge>), Killed> {
+        let label = tree.label.clone();
+        let mut state = Machine::start(self, &label, machine::Run::Phases);
+        let ran = self.tree_phases(tree, run);
+        state.go(match ran {
+            Ok(_) => machine::Run::Done,
+            Err(_) => machine::Run::Failed,
+        });
+        ran
+    }
+
+    fn tree_phases(
+        &self,
+        tree: Tree<Building>,
+        run: &Sentinel,
+    ) -> Result<(Vec<Tree>, Vec<Edge>), Killed> {
         let (own, _) = self.pipeline.split();
         let input = self.symbols.input_set().index();
         let mut sets: Vec<Set> = self
@@ -40,7 +57,7 @@ impl Engine {
         let mut walk = |phases: &[Phase], sets: &mut [Set]| {
             for phase in phases {
                 let ran = run_phase(phase, sets, &[], self, run)?;
-                if let crate::machine::End::Killed(killed) = ran.end {
+                if let End::Killed(killed) = ran.end {
                     return Err(killed);
                 }
                 edges.extend(ran.out.edges);
@@ -66,7 +83,22 @@ impl Engine {
         inputs: &[Input<'_>],
         run: &Sentinel,
     ) -> Result<GroupRun, Killed> {
-        let (_, rest) = self.pipeline.split();
+        let mut state = Machine::start(self, "", machine::Run::Phases);
+        let ran = self.group_phases(session, inputs, run);
+        state.go(match ran {
+            Ok(_) => machine::Run::Done,
+            Err(_) => machine::Run::Failed,
+        });
+        ran
+    }
+
+    fn group_phases(
+        &self,
+        session: &mut Session<Reindexing>,
+        inputs: &[Input<'_>],
+        run: &Sentinel,
+    ) -> Result<GroupRun, Killed> {
+        let (own, rest) = self.pipeline.split();
         let input = self.symbols.input_set().index();
         let mut done = GroupRun::default();
         let all: Vec<Input> = session
@@ -97,25 +129,95 @@ impl Engine {
                 false => Set::Building(tree.into_iter().collect()),
             })
             .collect();
-        let (builds, after) = rest.split_at(Pipeline::frozen(rest));
-        let mut walk = |phases: &[Phase], sets: &mut [Set]| -> Result<(), Killed> {
-            for phase in phases {
-                let ran = run_phase(phase, sets, &[&session.own, &session.group], self, run)?;
-                done.skipped.extend(ran.end.killed());
-                done.rows.extend(ran.out.rows);
-                session.group.extend(ran.out.edges);
+        let mut at = own.len();
+        while at < own.len() + rest.len() {
+            match self.pipeline.group_at(at) {
+                Some(group) => {
+                    self.run_loop(group, &mut sets, session, &mut done, run)?;
+                    at = group.phases.end;
+                }
+                None => {
+                    let ran = self.step(&self.pipeline.phases[at], &mut sets, session, run)?;
+                    done.skipped.extend(ran.end.killed());
+                    done.rows.extend(ran.out.rows);
+                    at += 1;
+                }
             }
-            Ok(())
-        };
-        walk(builds, &mut sets)?;
-        let mut sets: Vec<Set> = sets
-            .into_iter()
-            .map(|set| Set::Frozen(set.into_frozen()))
-            .collect();
-        walk(after, &mut sets)?;
+        }
         let mut sets: Vec<Vec<Tree>> = sets.into_iter().map(Set::into_frozen).collect();
         session.trees = std::mem::take(&mut sets[input]);
         done.sets = sets;
         Ok(done)
+    }
+
+    fn step(
+        &self,
+        phase: &Phase,
+        sets: &mut [Set],
+        session: &mut Session<Reindexing>,
+        run: &Sentinel,
+    ) -> Result<crate::walk::Ran, Killed> {
+        for (at, set) in sets.iter_mut().enumerate() {
+            let walked = phase.walks.has(crate::Id::new(at as u32));
+            let moved = match std::mem::replace(set, Set::Frozen(Vec::new())) {
+                Set::Frozen(trees) if phase.builds() && walked => Set::Frozen(trees).thaw(),
+                Set::Building(trees) if !phase.builds() => {
+                    Set::Frozen(Set::Building(trees).into_frozen())
+                }
+                kept => kept,
+            };
+            *set = moved;
+        }
+        let mut ran = run_phase(phase, sets, &[&session.own, &session.group], self, run)?;
+        session.group.append(&mut ran.out.edges);
+        Ok(ran)
+    }
+
+    fn run_loop(
+        &self,
+        group: &Group,
+        sets: &mut [Set],
+        session: &mut Session<Reindexing>,
+        done: &mut GroupRun,
+        run: &Sentinel,
+    ) -> Result<(), Killed> {
+        let mut state = Machine::start(self, &group.name, machine::Group::Start);
+        let from = session.group.len();
+        let mut rows = Vec::new();
+        let mut n = 0;
+        let end = loop {
+            state.go(machine::Group::Pass(n));
+            let had = session.group.len();
+            rows.clear();
+            let mut killed = None;
+            for phase in &self.pipeline.phases[group.phases.clone()] {
+                let ran = self.step(phase, sets, session, run)?;
+                rows.extend(ran.out.rows);
+                if let End::Killed(k) = ran.end {
+                    killed = Some(k);
+                    break;
+                }
+            }
+            state.checkpoint(Checkpoint {
+                machine: "group",
+                of: &group.name,
+                at: n,
+                dirty: &[],
+                edges: &session.group[from..],
+            });
+            n += 1;
+            match killed {
+                Some(k) => {
+                    done.skipped.push(k);
+                    break machine::Group::Killed;
+                }
+                None if session.group.len() == had => break machine::Group::Stable,
+                None if n == crate::MAX_FIXPOINT_ROUNDS as usize => break machine::Group::Capped,
+                None => {}
+            }
+        };
+        done.rows.append(&mut rows);
+        state.go(end);
+        Ok(())
     }
 }

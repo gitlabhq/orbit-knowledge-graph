@@ -28,6 +28,16 @@ pub struct Pipeline {
     #[serde(default)]
     pub modules: BTreeMap<String, Roles>,
     pub phases: Vec<Phase>,
+    #[serde(default)]
+    pub groups: Vec<Group>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Group {
+    pub name: String,
+    pub phases: Vec<String>,
+    pub until: String,
 }
 
 /// How pipeline.yaml fills one module's kind and tag roles.

@@ -103,6 +103,10 @@ impl Tree<Building> {
 }
 
 impl Tree<Frozen> {
+    pub fn thaw(self) -> Tree<Building> {
+        Tree(self.0.transition(Building))
+    }
+
     pub(crate) fn indexes(&self) -> &IndexCache {
         &self.0.stage.indexes
     }
@@ -124,6 +128,13 @@ impl Set {
 
     pub(crate) fn len(&self) -> usize {
         self.part().len()
+    }
+
+    pub fn thaw(self) -> Set {
+        match self {
+            Set::Frozen(trees) => Set::Building(trees.into_iter().map(Tree::thaw).collect()),
+            building => building,
+        }
     }
 
     /// The set's trees, frozen; a building set freezes as it stands.

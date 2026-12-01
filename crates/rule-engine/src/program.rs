@@ -304,9 +304,15 @@ impl Phase {
     }
 }
 
+pub struct Group {
+    pub name: String,
+    pub phases: std::ops::Range<usize>,
+}
+
 pub struct Pipeline {
     pub(crate) registry: crate::host::Registry,
     pub phases: Vec<Phase>,
+    pub groups: Vec<Group>,
     pub rows: Vec<RowShape>,
     pub(super) settings: Vec<BTreeMap<String, DataSpec>>,
     /// Per module: the definitions its `DEFS` name.
@@ -327,6 +333,10 @@ impl Pipeline {
             .iter()
             .position(|p| !p.builds())
             .unwrap_or(phases.len())
+    }
+
+    pub fn group_at(&self, phase: usize) -> Option<&Group> {
+        self.groups.iter().find(|g| g.phases.start == phase)
     }
 
     pub fn split(&self) -> (&[Phase], &[Phase]) {

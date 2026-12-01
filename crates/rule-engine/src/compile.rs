@@ -9,7 +9,7 @@ use std::sync::Arc;
 use super::expr::{Expr, IndexSpec, Scope};
 use super::pattern::{self, Shapes, Slots, Tpl};
 use super::program::{
-    Cases, Def, Indexer, Match, Pass, Phase, Pipeline, Roles, RowShape, Template, TreeSets,
+    Cases, Def, Group, Indexer, Match, Pass, Phase, Pipeline, Roles, RowShape, Template, TreeSets,
 };
 use super::spec::{self, DataSpec, DefBody, Line, Pair, Placed, Program, Rewrite, Rules, Section};
 use super::{Entry, Id, Kind, Val, Vals};
@@ -94,9 +94,15 @@ impl Pipeline {
             phase.index_count = index_count;
             phase.indexers = indexers.clone();
         }
+        let groups = spec
+            .groups
+            .iter()
+            .map(|g| group(g, &phases))
+            .collect::<R<Vec<_>>>()?;
         Ok(Self {
             registry,
             phases,
+            groups,
             rows,
             settings,
             hooks,
@@ -108,9 +114,32 @@ impl Pipeline {
     pub(crate) fn validate(&self, symbols: &Symbols) -> R<()> {
         self.phases.iter().try_for_each(check_walks)?;
         let (own, rest) = self.split();
+        let grouped = |phase: &Phase| {
+            let at = self.phases.iter().position(|p| std::ptr::eq(p, phase));
+            self.groups
+                .iter()
+                .any(|g| at.is_some_and(|at| g.phases.contains(&at)))
+        };
+        for (at, group) in self.groups.iter().enumerate() {
+            if let Some(other) = self.groups[..at]
+                .iter()
+                .find(|o| o.phases.start < group.phases.end && group.phases.start < o.phases.end)
+            {
+                return Err(error(format!(
+                    "groups {} and {} share a phase",
+                    other.name, group.name
+                )));
+            }
+            if group.phases.start < own.len() {
+                return Err(error(format!(
+                    "group {} loops phases that walk one tree at a time",
+                    group.name
+                )));
+            }
+        }
         for phases in [own, rest] {
             let at = Pipeline::frozen(phases);
-            if let Some(late) = phases[at..].iter().find(|p| p.builds()) {
+            if let Some(late) = phases[at..].iter().find(|p| p.builds() && !grouped(p)) {
                 return Err(error(format!(
                     "phase {} builds or parses trees after phase {} froze them",
                     late.name, phases[at].name
@@ -126,6 +155,39 @@ impl Pipeline {
         }
         Ok(())
     }
+}
+
+fn group(spec: &spec::Group, phases: &[Phase]) -> R<Group> {
+    if spec.until != "stable" {
+        return Err(error(format!(
+            "group {}: unknown until: {}",
+            spec.name, spec.until
+        )));
+    }
+    let at = |name: &String| {
+        phases
+            .iter()
+            .position(|p| &p.name == name)
+            .ok_or_else(|| error(format!("group {}: unknown phase: {name}", spec.name)))
+    };
+    let (Some(first), Some(last)) = (spec.phases.first(), spec.phases.last()) else {
+        return Err(error(format!("group {} loops no phases", spec.name)));
+    };
+    let (start, end) = (at(first)?, at(last)? + 1);
+    let named: Vec<&str> = phases[start..end.max(start)]
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect();
+    if named != spec.phases.iter().map(String::as_str).collect::<Vec<_>>() {
+        return Err(error(format!(
+            "group {}: its phases run next to each other in pipeline order",
+            spec.name
+        )));
+    }
+    Ok(Group {
+        name: spec.name.clone(),
+        phases: start..end,
+    })
 }
 
 /// The ids pipeline.yaml binds to one user's kind and tag roles.
