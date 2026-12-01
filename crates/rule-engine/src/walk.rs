@@ -5,7 +5,6 @@
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
-use u32;
 
 use super::graph::End;
 use super::observe::Event;
