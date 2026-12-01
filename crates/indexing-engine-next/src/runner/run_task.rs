@@ -16,7 +16,7 @@ use crate::ledger::{LedgerEntry, TaskEnd, TaskResult};
 use crate::next_step::{Attempt, FailedRun, NextStep};
 use crate::submit::submit_task;
 use crate::task::{Delivery, TaskMessage, TaskProgress};
-use crate::trigger::DoneEvent;
+use crate::trigger::{StreamEvent, format_done_subject};
 use crate::versioned::{Revision, Versioned, WriteOutcome};
 use crate::worker::{
     Access, Completion, EncodedOutcome, Exclusive, Shared, TaskContext, TaskError,
@@ -209,12 +209,12 @@ impl Runner {
 
         let result = match outcome.completion {
             Completion::Done(output) => {
-                let done = DoneEvent {
-                    worker: message.worker.clone(),
-                    output,
-                    lane: message.lane.clone(),
+                let done = StreamEvent {
+                    subject: format_done_subject(&message.worker),
+                    payload: output,
+                    lane: Some(message.lane.clone()),
                 };
-                if let Err(error) = self.ports.done.publish(done).await {
+                if let Err(error) = self.ports.events.publish(done).await {
                     return self
                         .abandon_run(message, "done_publish_failed", error)
                         .await;

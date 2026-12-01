@@ -20,6 +20,7 @@ mod submit;
 pub mod task;
 pub mod testkit;
 mod trigger;
+mod trigger_loop;
 pub mod versioned;
 mod worker;
 
@@ -27,6 +28,7 @@ pub use builder::{BuildError, Engine, EngineBuilder};
 pub use config::{ClusterPoolConfig, EngineConfig, LaneConfig, NonZeroDuration, PoolConfig};
 pub use event::{
     EngineEvent, Failure, LaneEvent, LaneStep, Observer, TaskEvent, TaskIdentity, TaskStep,
+    TriggerEvent, TriggerStep,
 };
 pub use lane::{InvalidLaneId, Lane, LaneId};
 pub use ledger::{JobId, JobSummary, Ledger, LedgerEntry, TaskEnd, TaskResult};
@@ -34,7 +36,10 @@ pub use next_step::NextStep;
 pub use payload::{Key, Payload, Tenant};
 pub use planner::{PlanContext, PlanError, Planner, Submit};
 pub use reconciler::{ReconcileContext, ReconcileError, Reconciler};
-pub use trigger::{DoneEvent, DoneEvents, DoneTrigger, EventBatch, Fired, Trigger};
+pub use trigger::{
+    DoneTrigger, EventBatch, EventConsumer, EventStream, Fired, PulledEvents, SettleEvents,
+    StreamEvent, Trigger,
+};
 pub use worker::{
     Access, Exclusive, Outcome, Permit, PoolRequest, Shared, TaskContext, TaskError, Worker,
 };

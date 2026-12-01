@@ -1,3 +1,4 @@
+pub mod events;
 mod ledger;
 pub mod memory;
 pub mod simulation;
@@ -9,6 +10,7 @@ use std::time::Duration;
 
 use anyhow::anyhow;
 use async_trait::async_trait;
+use serde::Serialize;
 use tokio::runtime::{Handle, RuntimeFlavor};
 
 use crate::builder::{Engine, EngineBuilder, ErasedPlanner};
@@ -20,7 +22,8 @@ use crate::payload::{Key, Tenant};
 use crate::planner::{Plan, PlanError, Planner};
 use crate::ports::Ports;
 use crate::reconciler::{ReconcileBackend, ReconcileContext, Reconciler};
-use crate::trigger::{EventBatch, Fired};
+use crate::trigger::{Fired, StreamEvent};
+use crate::trigger_loop::list_event_sources;
 use crate::worker::Worker;
 
 pub use ledger::{MemoryLedger, TaskSummary};
@@ -50,6 +53,7 @@ pub struct PlannedTasks {
 }
 
 struct KitPod {
+    event_sources: usize,
     engine: Arc<Engine>,
     ports: Ports,
     memory: MemoryPorts,
@@ -134,6 +138,12 @@ impl Testkit {
         self.get_or_start_pod().memory.wipe();
     }
 
+    pub async fn publish_events<T: Serialize>(&self, subject: &str, payloads: &[T]) {
+        self.get_or_start_pod()
+            .publish_events(subject, payloads)
+            .await;
+    }
+
     pub fn timeline(&self) -> Vec<String> {
         self.get_or_start_pod().timeline.list_lines()
     }
@@ -154,7 +164,10 @@ impl Testkit {
             let builder = self
                 .builder
                 .clone()
-                .config(self.config.clone())
+                .config(EngineConfig {
+                    planner: true,
+                    ..self.config.clone()
+                })
                 .module(|engine| {
                     engine.observer(observer);
                 });
@@ -177,6 +190,7 @@ impl Testkit {
             );
 
             Arc::new(KitPod {
+                event_sources: list_event_sources(&engine.registry).len(),
                 engine,
                 ports,
                 memory,
@@ -217,38 +231,45 @@ impl KitPod {
 
     async fn run_until_idle(&self) {
         loop {
-            let changed = self.timeline.changed.notified();
-            if self.wake_planners_on_done_events().await {
-                continue;
-            }
-            if self.memory.is_idle() && !self.timeline.has_open_runs() {
+            let timeline_changed = self.timeline.changed.notified();
+            let events_changed = self.memory.events().changed();
+            if self.is_idle() {
                 assert!(
                     !self.memory.has_progress_entries(),
                     "the engine settled every task but left a progress entry behind"
                 );
                 return;
             }
-            changed.await;
+            tokio::select! {
+                () = timeline_changed => {}
+                () = events_changed => {}
+            }
         }
     }
 
-    async fn wake_planners_on_done_events(&self) -> bool {
-        let events = self.memory.take_done_events();
-        for event in &events {
-            for planner in self.engine.registry.find_planners_waiting_on(&event.worker) {
-                let fired = Fired::Events(EventBatch::done(event.clone()));
-                let fired = self
-                    .engine
-                    .fire_planner(&self.ports, planner.as_ref(), fired);
-                if let Err(error) = fired.await {
-                    panic!(
-                        "a planner failed on a done event of {}: {error}",
-                        event.worker
-                    );
-                }
+    fn is_idle(&self) -> bool {
+        let events = self.memory.events();
+        events.count_consumers() == self.event_sources
+            && events.is_idle()
+            && self.memory.is_idle()
+            && !self.timeline.has_open_runs()
+    }
+
+    async fn publish_events<T: Serialize>(&self, subject: &str, payloads: &[T]) {
+        for payload in payloads {
+            let payload = match serde_json::to_vec(payload) {
+                Ok(payload) => payload,
+                Err(error) => panic!("an event for {subject} does not encode: {error}"),
+            };
+            let event = StreamEvent {
+                subject: subject.to_owned(),
+                payload,
+                lane: None,
+            };
+            if let Err(error) = self.ports.events.publish(event).await {
+                panic!("the event stream refused an event for {subject}: {error}");
             }
         }
-        !events.is_empty()
     }
 }
 

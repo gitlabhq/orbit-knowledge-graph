@@ -39,15 +39,39 @@ impl DoneTrigger {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DoneEvent {
-    pub worker: String,
-    pub output: Vec<u8>,
-    pub lane: Lane,
+pub struct StreamEvent {
+    pub subject: String,
+    pub payload: Vec<u8>,
+    pub lane: Option<Lane>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventConsumer {
+    pub name: String,
+    pub subjects: Vec<String>,
+}
+
+pub struct PulledEvents {
+    pub events: Vec<StreamEvent>,
+    pub deliveries: u64,
+    pub settle: Box<dyn SettleEvents>,
 }
 
 #[async_trait]
-pub trait DoneEvents: Send + Sync {
-    async fn publish(&self, event: DoneEvent) -> anyhow::Result<()>;
+pub trait EventStream: Send + Sync {
+    async fn publish(&self, event: StreamEvent) -> anyhow::Result<()>;
+    async fn pull(
+        &self,
+        consumer: &EventConsumer,
+        batch: usize,
+        linger: Duration,
+    ) -> anyhow::Result<PulledEvents>;
+}
+
+#[async_trait]
+pub trait SettleEvents: Send + Sync {
+    async fn ack(&self) -> anyhow::Result<()>;
+    async fn nack(&self, delay: Duration) -> anyhow::Result<()>;
 }
 
 #[derive(Debug)]
@@ -103,13 +127,17 @@ impl EventBatch {
             .collect()
     }
 
-    pub(crate) fn done(event: DoneEvent) -> Self {
+    pub(crate) fn from_stream(events: Vec<StreamEvent>, source_lane: Option<Lane>) -> Self {
+        let events = events
+            .into_iter()
+            .map(|event| Event {
+                subject: event.subject,
+                bytes: event.payload,
+            })
+            .collect();
         Self {
-            events: vec![Event {
-                subject: format_done_subject(&event.worker),
-                bytes: event.output,
-            }],
-            source_lane: Some(event.lane),
+            events,
+            source_lane,
         }
     }
 
@@ -118,6 +146,6 @@ impl EventBatch {
     }
 }
 
-fn format_done_subject(worker: &str) -> String {
+pub(crate) fn format_done_subject(worker: &str) -> String {
     format!("{DONE_SUBJECT_PREFIX}{worker}")
 }

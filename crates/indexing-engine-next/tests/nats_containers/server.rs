@@ -4,7 +4,7 @@ use futures::TryStreamExt;
 use indexing_engine_next::nats::NatsTransport;
 use indexing_engine_next::ports::Ports;
 use indexing_engine_next::testkit::MemoryLedger;
-use indexing_engine_next::testkit::memory::MemoryDoneEvents;
+use indexing_engine_next::testkit::events::MemoryEventStream;
 use testcontainers::core::ContainerPort;
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, ImageExt};
@@ -43,8 +43,8 @@ pub async fn connect_to_empty_nats() -> (async_nats::Client, Option<ContainerAsy
 
 pub fn build_ports(transport: &NatsTransport) -> Ports {
     let ledger = Arc::new(MemoryLedger::default());
-    let done = Arc::new(MemoryDoneEvents::default());
-    transport.ports(ledger, done)
+    let events = Arc::new(MemoryEventStream::default());
+    transport.ports(ledger, events)
 }
 
 pub async fn delete_every_stream(client: &async_nats::Client) {

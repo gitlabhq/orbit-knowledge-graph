@@ -1,4 +1,6 @@
-use super::{EngineEvent, LaneEvent, LaneStep, Observer, TaskEvent, TaskStep};
+use super::{
+    EngineEvent, LaneEvent, LaneStep, Observer, TaskEvent, TaskStep, TriggerEvent, TriggerStep,
+};
 
 pub(crate) struct LogObserver;
 
@@ -7,6 +9,7 @@ impl Observer for LogObserver {
         match event {
             EngineEvent::Task(event) => log_task_event(event),
             EngineEvent::Lane(event) => log_lane_event(event),
+            EngineEvent::Trigger(event) => log_trigger_event(event),
         }
     }
 }
@@ -49,4 +52,20 @@ fn log_lane_event(event: &LaneEvent) {
             "the pull of a lane failed"
         ),
     }
+}
+
+fn log_trigger_event(event: &TriggerEvent) {
+    let (phase, failure) = match &event.step {
+        TriggerStep::PullFailed(failure) => ("pull_failed", failure),
+        TriggerStep::PlanFailed { failure, .. } => ("plan_failed", failure),
+        TriggerStep::Dropped { failure, .. } => ("dropped", failure),
+        TriggerStep::SettleFailed(failure) => ("settle_failed", failure),
+    };
+    orbit_log_fields::warn!(
+        safe(TASK) = event.planner,
+        safe(PHASE) = phase,
+        safe(ERROR_TYPE) = failure.kind,
+        expanded(ERROR_MESSAGE) = failure.message.as_str(),
+        "a trigger of the engine failed"
+    );
 }

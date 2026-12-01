@@ -13,8 +13,8 @@ use crate::event::{TaskEvent, TaskStep};
 use crate::lane::LaneId;
 use crate::lease::Lease;
 use crate::task::{TaskId, TaskMessage, TaskProgress};
+use crate::testkit::events::MemoryEventStream;
 use crate::testkit::ledger::MemoryLedger;
-use crate::testkit::memory::MemoryDoneEvents;
 use crate::versioned::Revision;
 
 pub(super) const TICK: Duration = Duration::from_secs(20);
@@ -38,7 +38,7 @@ pub(super) struct SharedWorld {
     world: Arc<Mutex<World>>,
     changed: Arc<Notify>,
     pub(super) ledger: Arc<MemoryLedger>,
-    pub(super) done: Arc<MemoryDoneEvents>,
+    pub(super) events: Arc<MemoryEventStream>,
 }
 
 pub(super) struct World {
@@ -148,7 +148,7 @@ impl SharedWorld {
             world: Arc::new(Mutex::new(world)),
             changed: Arc::new(Notify::new()),
             ledger: Arc::new(MemoryLedger::default()),
-            done: Arc::new(MemoryDoneEvents::default()),
+            events: Arc::new(MemoryEventStream::default()),
         };
         shared.lock().record_initial_state();
         shared
