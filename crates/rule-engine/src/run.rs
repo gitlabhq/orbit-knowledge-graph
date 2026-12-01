@@ -333,7 +333,7 @@ impl<'t> Run<'t> {
         &self.engine.pipeline.registry
     }
 
-    /// The function a call of `id` runs in this phase and the tree's language.
+    /// The function a call of `id` runs in this phase and the tree's scope.
     pub(super) fn shadow(&self, id: Id<Entry>) -> Id<Entry> {
         self.phase.shadows[self.input.rules]
             .get(&id)

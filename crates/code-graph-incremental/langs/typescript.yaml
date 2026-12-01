@@ -1,7 +1,7 @@
 module:
   name: typescript
   layer: languages
-  applies: { language: typescript }
+  applies: { scope: typescript }
   imports: [canonical, display_fragments, shapes, statements]
   files: { extensions: [ts, mts, cts], aliases: [ts, typescript] }
 

@@ -1,7 +1,7 @@
 module:
   name: cpp
   layer: languages
-  applies: { language: cpp }
+  applies: { scope: cpp }
   imports: [c_family, canonical, display_fragments, shapes, statements]
   files: { extensions: [cpp, cc, cxx, hpp, hh, hxx], aliases: [cpp, c++] }
 

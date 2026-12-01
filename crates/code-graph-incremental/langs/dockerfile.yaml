@@ -1,7 +1,7 @@
 module:
   name: dockerfile
   layer: languages
-  applies: { language: dockerfile }
+  applies: { scope: dockerfile }
   imports: [canonical, display_fragments, shapes]
   files:
     extensions: [dockerfile, containerfile]

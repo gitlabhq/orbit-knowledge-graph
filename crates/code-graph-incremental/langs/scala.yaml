@@ -1,7 +1,7 @@
 module:
   name: scala
   layer: languages
-  applies: { language: scala }
+  applies: { scope: scala }
   imports: [canonical, display_fragments, shapes, statements]
   files: { extensions: [scala, sc] }
 

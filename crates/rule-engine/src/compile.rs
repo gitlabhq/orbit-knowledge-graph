@@ -162,8 +162,8 @@ fn bind_roles(
     Ok(Roles { kinds, tags })
 }
 
-/// Each language's data values, in `names` order; empty where neither the
-/// language nor the shared rules give one.
+/// Each scope's data values, in `names` order; empty where neither the
+/// scope nor the shared rules give one.
 fn data_values(
     merged: &[BTreeMap<String, DataSpec>],
     names: &BTreeSet<&String>,
@@ -292,7 +292,7 @@ enum Written<'p> {
     Group(&'p Pair<spec::Value>),
 }
 
-/// One case of a pass to compile: the rule, its language, and its file's shapes.
+/// One case of a pass to compile: the rule, its scope, and its file's shapes.
 type Case<'p> = (Written<'p>, Option<u8>, &'p Shapes);
 
 /// Which function stands for which.
@@ -305,7 +305,7 @@ struct Compiler<'a> {
     program: &'a Program,
     modules: Vec<String>,
     data: &'a HashMap<String, u16>,
-    /// Each language's data, the shared values overridden by its own.
+    /// Each scope's data, the shared values overridden by its own.
     values: &'a [BTreeMap<String, DataSpec>],
     defs: HashMap<String, (u16, usize)>,
     /// The definitions only phases give, and their arity.
@@ -318,7 +318,7 @@ struct Compiler<'a> {
 
 impl<'a> Compiler<'a> {
     /// Numbers the definitions: the shared ones, then those only phases
-    /// give, then each language's own.
+    /// give, then each scope's own.
     fn new(
         registry: &'a Registry,
         program: &'a Program,
@@ -418,8 +418,8 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    /// The languages a rule of `owner` compiles for: a shared pattern that
-    /// reads data compiles once per language, since each has its own.
+    /// The scopes a rule of `owner` compiles for: a shared pattern that
+    /// reads data compiles once per scope, since each has its own.
     fn owners(&self, pattern: &spec::Pattern, owner: Option<u8>) -> Vec<Option<u8>> {
         let read = Cell::new(false);
         let probe = |_: &str| {
@@ -529,8 +529,8 @@ impl<'a> Compiler<'a> {
             .collect()
     }
 
-    /// The shared definitions, then each language's own, in the order `new`
-    /// numbered them; and per language, which shared definition its own
+    /// The shared definitions, then each scope's own, in the order `new`
+    /// numbered them; and per scope, which shared definition its own
     /// replaces.
     fn defs(&self) -> R<(Vec<Def>, Vec<Shadows>)> {
         let mut defs = Vec::new();
@@ -729,10 +729,10 @@ impl<'a> Compiler<'a> {
         Ok(phase)
     }
 
-    /// One pass over `sections`, each with the language whose rules it holds
+    /// One pass over `sections`, each with the scope whose rules it holds
     /// and its file's shapes. A stage's rewrites are each their own group,
     /// and a replacing one stops its node; a group section's rules join the
-    /// group of its name, a language's before the shared ones.
+    /// group of its name, a scope's before the shared ones.
     fn pass(&self, sections: &[(&'a Section, Option<u8>, &'a Shapes)], post: bool) -> R<Pass> {
         let mut groups: Vec<(Option<&str>, Vec<Case>)> = Vec::new();
         for &(section, owner, shapes) in sections {
@@ -1034,7 +1034,7 @@ impl<'a> Compiler<'a> {
         ))
     }
 
-    /// Every declared index, compiled for every language its pattern reads
+    /// Every declared index, compiled for every scope its pattern reads
     /// data of. Compiling a key can declare no further index.
     fn indexers(&self) -> R<Vec<Indexer>> {
         let indexes = self.indexes.borrow().clone();
@@ -1071,9 +1071,9 @@ fn expr(scope: &Scope, line: &Line) -> R<Expr> {
     scope.expr(&line.expr).map_err(within(&line.src))
 }
 
-/// Per language, then for trees of no language: each redefined definition's
-/// redefinition, and each definition the phase defines, by the language's
-/// own redefinition of it where the language has one.
+/// Per scope, then for trees of no scope: each redefined definition's
+/// redefinition, and each definition the phase defines, by the scope's
+/// own redefinition of it where the scope has one.
 fn shadows(
     binds: &HashMap<Id<Entry>, Id<Entry>>,
     overrides: &[HashMap<Id<Entry>, Id<Entry>>],

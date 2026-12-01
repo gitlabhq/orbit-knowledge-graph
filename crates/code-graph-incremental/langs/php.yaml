@@ -1,7 +1,7 @@
 module:
   name: php
   layer: languages
-  applies: { language: php }
+  applies: { scope: php }
   imports: [canonical, display_fragments, shapes]
   files: { extensions: [php, phtml] }
 

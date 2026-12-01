@@ -1,7 +1,7 @@
 module:
   name: zig
   layer: languages
-  applies: { language: zig }
+  applies: { scope: zig }
   imports: [canonical, display_fragments, shapes]
   files: { extensions: [zig] }
 

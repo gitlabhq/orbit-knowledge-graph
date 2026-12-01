@@ -16,7 +16,7 @@ pub enum Expr {
     Empty,
     Data(u16),
     Union(Box<[Expr]>),
-    /// A call of `f`, or of what the phase and language shadow it with
+    /// A call of `f`, or of what the phase and scope shadow it with
     /// unless `direct`, as a redefinition's `super` is.
     Call {
         f: Id<Entry>,
@@ -38,7 +38,7 @@ pub struct IndexSpec {
     pub pattern: spec::Pattern,
     pub key: Option<spec::Expr>,
     pub label: (String, Option<String>),
-    /// The language whose definitions the key may call.
+    /// The scope whose definitions the key may call.
     pub owner: Option<u8>,
 }
 
@@ -49,15 +49,15 @@ pub struct Scope<'a> {
     pub symbols: &'a Symbols,
     pub data: &'a HashMap<String, u16>,
     pub defs: &'a HashMap<String, (u16, usize)>,
-    /// Per language: its own definitions, found before shared ones.
+    /// Per scope: its own definitions, found before shared ones.
     pub locals: &'a [HashMap<String, (u16, usize)>],
-    /// The language whose rules compile, if any.
+    /// The scope whose rules compile, if any.
     pub owner: Option<u8>,
     pub indexes: &'a RefCell<Vec<IndexSpec>>,
     /// Each row shape's id and value names, by shape name.
     pub tables: &'a HashMap<String, (u16, Vec<String>)>,
     pub effects: bool,
-    /// In a language's redefinition: the shared definition and its arity.
+    /// In a scope's redefinition: the shared definition and its arity.
     pub shared: Option<(u16, usize)>,
 }
 

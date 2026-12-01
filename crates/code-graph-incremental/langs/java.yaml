@@ -1,7 +1,7 @@
 module:
   name: java
   layer: languages
-  applies: { language: java }
+  applies: { scope: java }
   imports: [canonical, display_fragments, shapes, statements]
   files: { extensions: [java] }
 

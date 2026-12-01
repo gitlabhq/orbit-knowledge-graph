@@ -16,7 +16,7 @@ fn load_with(pipeline: &str, langs: &[&str]) -> R<Engine> {
     let mut modules = MODULES.to_vec();
     for (yaml, name) in langs.iter().zip(NAMES) {
         let head = format!(
-            "module:\n  name: {name}\n  layer: languages\n  applies: {{ language: {name} }}\n"
+            "module:\n  name: {name}\n  layer: languages\n  applies: {{ scope: {name} }}\n"
         );
         let path: &'static str = Box::leak(format!("{name}.yaml").into_boxed_str());
         modules.push((path, Box::leak((head + yaml).into_boxed_str())));

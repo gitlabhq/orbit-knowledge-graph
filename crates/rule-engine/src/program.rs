@@ -21,7 +21,7 @@ pub struct BudgetSpec {
     pub scope: Option<String>,
 }
 
-/// A pattern anchored at some node kinds, for one language or all.
+/// A pattern anchored at some node kinds, for one scope or all.
 pub(crate) struct Match {
     #[cfg_attr(
         not(feature = "profile"),
@@ -181,7 +181,7 @@ impl Def {
     }
 }
 
-/// A declared index compiled for one language, or for all.
+/// A declared index compiled for one scope, or for all.
 pub(super) struct Indexer {
     pub(super) at: Match,
     pub(super) id: Id<IndexSpec>,
@@ -220,7 +220,7 @@ pub struct Phase {
     pub(super) defs: std::sync::Arc<[Def]>,
     /// Per function: the module states it can read through its calls and shadows.
     pub(super) deps: Vec<u64>,
-    /// Per language, then for trees of no language: the function each call runs
+    /// Per scope, then for trees of no scope: the function each call runs
     /// in place of the one it names.
     pub(super) shadows: Vec<HashMap<Id<Entry>, Id<Entry>>>,
     pub(super) index_count: usize,
@@ -228,9 +228,9 @@ pub struct Phase {
     pub(super) roles: Vec<Roles>,
     pub(super) indexers: std::sync::Arc<[Indexer]>,
     pub(super) passes: Vec<Pass>,
-    /// Per language: its passes, in order.
+    /// Per scope: its passes, in order.
     pub(super) by_lang: Vec<Vec<u16>>,
-    /// Per language: the passes it runs over the trees mounted in its files,
+    /// Per scope: the passes it runs over the trees mounted in its files,
     /// before each tree's own.
     pub(super) mounted_by_lang: Vec<Vec<u16>>,
 }
@@ -308,7 +308,7 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
-    /// A language's setting as written: its own value, or the shared default.
+    /// A scope's setting as written: its own value, or the shared default.
     pub fn setting(&self, rules: usize, name: &str) -> Option<&DataSpec> {
         self.settings.get(rules)?.get(name)
     }

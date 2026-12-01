@@ -250,7 +250,7 @@ const PRODUCT_RULES: &str = "
 module:
   name: javascript
   layer: languages
-  applies: { language: javascript }
+  applies: { scope: javascript }
 stages:
   mark:
     - stage: mark

@@ -22,7 +22,7 @@ const RULES: &str = "
 module:
   name: javascript
   layer: languages
-  applies: { language: javascript }
+  applies: { scope: javascript }
 define:
   top(ROOT):
     '(program)': '$ROOT'

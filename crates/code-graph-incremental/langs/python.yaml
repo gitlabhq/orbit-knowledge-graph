@@ -1,7 +1,7 @@
 module:
   name: python
   layer: languages
-  applies: { language: python }
+  applies: { scope: python }
   imports: [canonical, display_fragments, shapes]
   files: { extensions: [py, pyi], aliases: [py, python] }
 

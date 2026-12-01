@@ -1,7 +1,7 @@
 module:
   name: elixir
   layer: languages
-  applies: { language: elixir }
+  applies: { scope: elixir }
   imports: [canonical, display_fragments, shapes]
   files: { extensions: [ex, exs] }
 
