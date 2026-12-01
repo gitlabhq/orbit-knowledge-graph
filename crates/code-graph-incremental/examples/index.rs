@@ -26,8 +26,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         repository.usage().bytes,
         started.elapsed().as_secs_f64()
     );
-    #[cfg(feature = "profile")]
-    rule_engine::profile::autosave();
     let started_family = Arc::new(std::sync::Mutex::new(BTreeMap::<String, Instant>::new()));
     let setting = |name: &str, default: usize| {
         std::env::var(name)
@@ -88,12 +86,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
     #[cfg(feature = "profile")]
-    if std::env::var_os("CGI_PROFILE").is_some() {
-        eprintln!("{}", rule_engine::profile::report());
-        if let Some(path) = rule_engine::profile::save()? {
-            eprintln!("profile: {}", path.display());
-        }
-    }
+    rule_engine::profile::flush();
     let (counts, _) = written.into_inner().map_err(|error| error.to_string())?;
     println!(
         "{}",

@@ -175,21 +175,21 @@ static FUNCTIONS: &[Function<Core>] = &[
 /// under one, or in the trees of a set the walk reads, as region `a[1]` says.
 fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
     let (region, id) = (number(&a[1]), number(&a[2]));
-    let mut out = Distinct::default();
+    let (mut out, mut scanned) = (Distinct::default(), 0);
     if let Some(set) = region.checked_sub(SETS) {
         for &k in cx.each(&a[3]) {
             let Some(key) = cx.text(k) else { continue };
             let found = cx.family(set as usize, id).and_then(|f| f.get(&key));
-            cx.observe_lookup(id, key, found.is_some_and(|f| !f.is_empty()));
+            scanned += found.map_or(0, Vec::len);
             for &found in cx.each(found.into_iter().flatten()) {
                 out.push(Val::Node(found));
             }
         }
-        return out.into_vals();
+        return selected(cx, id, scanned, out);
     }
     for at in cx.nodes(&a[0]) {
         let Some((top, piece)) = cx.piece(at.ti, id) else {
-            return out.into_vals();
+            break;
         };
         let whole = region == UNDER;
         let anchor = match whole {
@@ -199,7 +199,7 @@ fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
         for &k in cx.each(&a[3]) {
             let Some(key) = cx.text(k) else { continue };
             let found = piece.get(&(anchor, key));
-            cx.observe_lookup(id, key, found.is_some_and(|f| !f.is_empty()));
+            scanned += found.map_or(0, Vec::len);
             for &(pos, node) in cx.each(found.into_iter().flatten()) {
                 let loc = Loc {
                     ti: top + pos,
@@ -214,7 +214,13 @@ fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
             }
         }
     }
-    out.into_vals()
+    selected(cx, id, scanned, out)
+}
+
+fn selected(cx: &mut Cx<'_, '_, Core>, index: u32, scanned: usize, out: Distinct) -> Vals {
+    let vals = out.into_vals();
+    cx.observe_select(index, scanned as u32, vals.len() as u32);
+    vals
 }
 
 /// For each key `t`, the `p` of every family index key `p/t`.

@@ -174,10 +174,7 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
                     args: &args,
                     found: &found,
                 });
-                run.on(Event::Close {
-                    id: callee,
-                    reruns: 0,
-                });
+                run.on(Event::Close(callee));
                 return found;
             }
             run.key(callee, f, &args)
@@ -225,8 +222,7 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
             }
             return vals;
         }
-        Some(_) => run.on(Event::Stale(key.0)),
-        None => {}
+        Some(_) | None => {}
     }
     run.sweep();
     run.on(Event::Miss {
@@ -265,10 +261,7 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
         break found;
     };
     run.memo.open.remove(&key);
-    run.on(Event::Close {
-        id: key.0,
-        reruns: rounds,
-    });
+    run.on(Event::Close(key.0));
     let read: Vec<_> = run.cycle_reads.iter().cloned().collect();
     run.cycle_reads.extend(outer);
     let cache = match run.registry().def_of(callee) {

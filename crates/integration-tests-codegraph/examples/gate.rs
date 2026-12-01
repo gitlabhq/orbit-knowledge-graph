@@ -162,14 +162,7 @@ fn main() {
         std::fs::write(&save, list.join("\n") + "\n").expect("save failures");
     }
     #[cfg(feature = "profile")]
-    if *profile::ON {
-        eprintln!("{}", profile::report());
-        match profile::save() {
-            Ok(Some(path)) => println!("profile: {}", path.display()),
-            Ok(None) => {}
-            Err(error) => println!("profile not written: {error}"),
-        }
-    }
+    profile::flush();
     std::process::exit(0);
 }
 

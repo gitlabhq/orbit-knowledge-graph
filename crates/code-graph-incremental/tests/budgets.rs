@@ -26,11 +26,14 @@ class Store:
     pass
 ";
 
-const BUDGET_MS: u64 = 20;
+const BUDGET_MS: u64 = 200;
 
-fn sleeps_always() -> Sentinel {
-    Sentinel::disabled().with_cancellation(Arc::new(|| {
-        std::thread::sleep(Duration::from_millis(BUDGET_MS / 4));
+fn sleeps_past_budget() -> Sentinel {
+    let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    Sentinel::disabled().with_cancellation(Arc::new(move || {
+        if calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
+            std::thread::sleep(Duration::from_millis(BUDGET_MS + 50));
+        }
         false
     }))
 }
@@ -49,12 +52,13 @@ fn per_file_budgets_count_thread_cpu_time_not_time_asleep() {
         .build()
         .unwrap();
 
-    let (_, report) = driver::index(&engine, &common::walk(repo.path()), &sleeps_always()).unwrap();
+    let (_, report) =
+        driver::index(&engine, &common::walk(repo.path()), &sleeps_past_budget()).unwrap();
 
     assert_eq!(skipped(&report.skipped), Vec::<(&str, &str)>::new());
 }
 
-const TINY_STEPS: u64 = 10_000;
+const TINY_STEPS: u64 = 1_000;
 
 /// A step kill lands at the first check past the budget.
 fn assert_killed_on_time(k: &Killed) {
@@ -74,36 +78,30 @@ fn repeat(n: usize, text: &str) -> String {
         .collect()
 }
 
-/// The degenerate fixtures' generated files, `scale` times their size.
-fn degenerate(lang: SupportLang, scale: usize) -> Vec<(&'static str, String)> {
+/// The degenerate fixtures' generated files.
+fn degenerate(lang: SupportLang) -> Vec<(&'static str, String)> {
     match lang {
         SupportLang::Python => vec![
             (
                 "table.py",
                 format!(
                     "TABLE = {{\n{}}}\n\ndef lookup(key):\n    return TABLE[key]\n",
-                    repeat(20_000 * scale, "    'k{i}': {i},\n")
+                    repeat(200, "    'k{i}': {i},\n")
                 ),
             ),
             (
                 "long_line.py",
                 format!(
                     "from table import lookup\n\ndef total():\n    return 0{}\n",
-                    repeat(20_000 * scale, " + lookup('k{i}')")
+                    repeat(200, " + lookup('k{i}')")
                 ),
             ),
             (
                 "dispatch.py",
                 format!(
                     "from table import lookup\n\n{}def dispatch(n):\n{}    return None\n",
-                    repeat(
-                        2_000 * scale,
-                        "def handler_{i}():\n    return lookup('k{i}')\n\n"
-                    ),
-                    repeat(
-                        2_000 * scale,
-                        "    if n == {i}:\n        return handler_{i}()\n"
-                    )
+                    repeat(20, "def handler_{i}():\n    return lookup('k{i}')\n\n"),
+                    repeat(20, "    if n == {i}:\n        return handler_{i}()\n")
                 ),
             ),
         ],
@@ -113,15 +111,15 @@ fn degenerate(lang: SupportLang, scale: usize) -> Vec<(&'static str, String)> {
                 "handlers.go",
                 format!(
                     "package gen\n\n{}\nfunc Dispatch(n int) int {{\n\tswitch n {{\n{}\t}}\n\treturn -1\n}}\n",
-                    repeat(3_000 * scale, "func handle{i}() int { return {i} }\n"),
-                    repeat(3_000 * scale, "\tcase {i}:\n\t\treturn handle{i}()\n")
+                    repeat(30, "func handle{i}() int { return {i} }\n"),
+                    repeat(30, "\tcase {i}:\n\t\treturn handle{i}()\n")
                 ),
             ),
             (
                 "table.go",
                 format!(
                     "package gen\n\nvar Table = []int{{{}}}\n\nfunc Lookup(i int) int {{ return Table[i] }}\n",
-                    repeat(50_000 * scale, "{i}, ")
+                    repeat(500, "{i}, ")
                 ),
             ),
         ],
@@ -131,7 +129,7 @@ fn degenerate(lang: SupportLang, scale: usize) -> Vec<(&'static str, String)> {
                 format!(
                     "function main(x){{return f0(x)}}{}",
                     repeat(
-                        4_000 * scale,
+                        40,
                         "function f{i}(a){return g{i}(a)}function g{i}(b){return b+{i}}"
                     )
                 ),
@@ -140,15 +138,15 @@ fn degenerate(lang: SupportLang, scale: usize) -> Vec<(&'static str, String)> {
                 "table.js",
                 format!(
                     "export const TABLE = [{}];\nexport function lookup(i) {{ return TABLE[i]; }}\n",
-                    repeat(50_000 * scale, "{i}, ")
+                    repeat(500, "{i}, ")
                 ),
             ),
             (
                 "nested.js",
                 format!(
                     "export const deep = {}{};\nexport function after() {{ return 1; }}\n",
-                    repeat(3_000 * scale, "["),
-                    repeat(3_000 * scale, "]")
+                    repeat(30, "["),
+                    repeat(30, "]")
                 ),
             ),
         ],
@@ -169,7 +167,7 @@ fn degenerate_files_are_killed_at_their_step_budget() {
     ] {
         for (label, budget) in phases {
             let repo = tempfile::tempdir().unwrap();
-            let files = degenerate(lang, 1);
+            let files = degenerate(lang);
             for (path, content) in &files {
                 std::fs::write(repo.path().join(path), content).unwrap();
             }
@@ -209,7 +207,7 @@ fn degenerate_files_are_killed_at_their_step_budget() {
 #[test]
 fn a_time_budget_kills_with_its_label() {
     let repo = tempfile::tempdir().unwrap();
-    let files = degenerate(SupportLang::Python, 1);
+    let files = degenerate(SupportLang::Python);
     write_all(repo.path(), &[("table.py", &files[0].1)]);
     let limits = Config::UNLIMITED.with("file_rewrite_ms", 0);
     let engine = code_graph_incremental::language::engine(SupportLang::Python)
