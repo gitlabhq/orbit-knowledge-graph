@@ -1,6 +1,8 @@
 //! The two runs a client drives: one input's per-tree phases, and the
 //! group-wide phases after them over a whole session.
 
+use rustc_hash::FxHashSet;
+
 use crate::machine::{self, Checkpoint, End, Machine};
 use crate::program::Group;
 use crate::sentinel::{Cut, Killed, Sentinel};
@@ -198,9 +200,9 @@ impl Engine {
         let from = session.group.len();
         let mut rows = Vec::new();
         let mut n = 0;
+        let mut before: FxHashSet<Edge> = FxHashSet::default();
         let end = loop {
             state.go(machine::Group::Pass(n));
-            let had = session.group.len();
             rows.clear();
             let mut killed = None;
             for phase in &self.pipeline.phases[group.phases.clone()] {
@@ -223,12 +225,15 @@ impl Engine {
                 edges: &session.group[from..],
             });
             n += 1;
+            let now: FxHashSet<Edge> = session.group[from..].iter().copied().collect();
+            let stable = now == before;
+            before = now;
             match killed {
                 Some(k) => {
                     done.skipped.push(k);
                     break machine::Group::Killed;
                 }
-                None if session.group.len() == had => break machine::Group::Stable,
+                None if stable => break machine::Group::Stable,
                 None if n == crate::MAX_FIXPOINT_ROUNDS as usize => {
                     done.cuts.push(Cut::new(
                         group.name.clone(),
