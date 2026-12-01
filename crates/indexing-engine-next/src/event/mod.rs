@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::lane::{Lane, LaneId};
 use crate::lease::Hold;
+use crate::next_step::NextStep;
 use crate::payload::{Key, Tenant};
 use crate::task::TaskId;
 
@@ -53,6 +54,10 @@ pub enum TaskStep {
     Finished {
         released_lease: bool,
     },
+    Failed {
+        failure: Failure,
+        next: NextStep,
+    },
     Abandoned(Failure),
     PortCallFailed(Failure),
 }
@@ -94,6 +99,7 @@ impl TaskStep {
             TaskStep::RenewalLost => "renewal_lost",
             TaskStep::RenewalFailed(_) => "renewal_failed",
             TaskStep::Finished { .. } => "finished",
+            TaskStep::Failed { .. } => "failed",
             TaskStep::Abandoned(_) => "abandoned",
             TaskStep::PortCallFailed(_) => "port_call_failed",
         }
@@ -102,6 +108,7 @@ impl TaskStep {
     pub fn failure(&self) -> Option<&Failure> {
         match self {
             TaskStep::RenewalFailed(failure)
+            | TaskStep::Failed { failure, .. }
             | TaskStep::Abandoned(failure)
             | TaskStep::PortCallFailed(failure) => Some(failure),
             TaskStep::Submitted { .. }

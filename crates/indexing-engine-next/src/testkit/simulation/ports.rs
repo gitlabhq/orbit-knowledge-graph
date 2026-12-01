@@ -10,7 +10,7 @@ use crate::event::{EngineEvent, Observer};
 use crate::lane::LaneId;
 use crate::lease::Lease;
 use crate::ports::Ports;
-use crate::task::{Delivery, InFlight, TaskMessage, TaskQueue, WorkerKey};
+use crate::task::{Delivery, InFlight, TaskId, TaskMessage, TaskProgress, TaskQueue, WorkerKey};
 use crate::versioned::{DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome};
 
 use super::SimulatedKeyValue;
@@ -37,7 +37,8 @@ pub(super) fn build_ports(world: &SharedWorld, actor: Actor) -> Ports {
         clock: ports.clone(),
         queue: ports.clone(),
         leases: ports.clone(),
-        pending: ports,
+        pending: ports.clone(),
+        progress: ports,
     }
 }
 
@@ -93,8 +94,10 @@ impl TaskQueue for SimulatedPorts {
             let Some(payload) = world.deliver(consumer, message) else {
                 return Err(anyhow!("the broker holds a task that nobody published"));
             };
+            let redelivered = world.broker.messages()[message].deliveries > 1;
             deliveries.push(Delivery {
                 message: payload,
+                redelivered,
                 in_flight: Box::new(SimulatedInFlight {
                     world: self.world.clone(),
                     actor: self.actor,
@@ -226,6 +229,44 @@ impl Observer for SimulatedPorts {
             }
             EngineEvent::Lane(_) => {}
         }
+    }
+}
+
+#[async_trait]
+impl VersionedStore<TaskId, TaskProgress> for SimulatedPorts {
+    async fn read(&self, task: &TaskId) -> anyhow::Result<Versioned<TaskProgress>> {
+        self.world.interleave_inside_step(self.actor).await;
+        let world = self.world.lock();
+        let entry = world.progress.get(task).map(SimulatedKeyValue::entry);
+        Ok(entry.unwrap_or(Versioned {
+            value: None,
+            revision: Revision(0),
+        }))
+    }
+
+    async fn write(
+        &self,
+        task: &TaskId,
+        expected: Revision,
+        progress: &TaskProgress,
+    ) -> anyhow::Result<WriteOutcome> {
+        self.world.interleave_inside_step(self.actor).await;
+        let mut world = self.world.lock();
+        let store = world.progress.entry(*task).or_default();
+        Ok(match put_versioned(store, expected, Some(*progress)) {
+            Some(written) => WriteOutcome::Written(written),
+            None => WriteOutcome::Conflict,
+        })
+    }
+
+    async fn delete(&self, task: &TaskId, expected: Revision) -> anyhow::Result<DeleteOutcome> {
+        self.world.interleave_inside_step(self.actor).await;
+        let mut world = self.world.lock();
+        let store = world.progress.entry(*task).or_default();
+        Ok(match put_versioned(store, expected, None) {
+            Some(_) => DeleteOutcome::Deleted,
+            None => DeleteOutcome::Conflict,
+        })
     }
 }
 

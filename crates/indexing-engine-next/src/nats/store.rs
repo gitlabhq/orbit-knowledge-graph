@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::task::WorkerKey;
+use crate::task::{TaskId, WorkerKey};
 use crate::versioned::{DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome};
 
 pub(super) struct NatsVersionedStore<K, V> {
@@ -30,6 +30,12 @@ impl<K: EntryName, V> NatsVersionedStore<K, V> {
 
     fn name(&self, key: &K) -> String {
         format!("{}.{}", self.prefix, key.entry_name())
+    }
+}
+
+impl EntryName for TaskId {
+    fn entry_name(&self) -> String {
+        self.as_uuid().simple().to_string()
     }
 }
 

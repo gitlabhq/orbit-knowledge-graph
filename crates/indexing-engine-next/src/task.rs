@@ -32,6 +32,13 @@ pub struct WorkerKey {
 pub struct Delivery {
     pub message: TaskMessage,
     pub in_flight: Box<dyn InFlight>,
+    pub redelivered: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskProgress {
+    pub attempts_used: u16,
+    pub first_delivered_at: SystemTime,
 }
 
 #[async_trait]
@@ -60,6 +67,14 @@ impl TaskId {
 }
 
 impl TaskMessage {
+    pub(crate) fn move_to(&self, lane: Lane) -> Self {
+        Self {
+            task: TaskId::new(Uuid::now_v7()),
+            lane,
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn from_input(
         tenant: Tenant,
         input: TaskInput,

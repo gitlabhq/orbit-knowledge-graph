@@ -1,16 +1,20 @@
 mod run_task;
 
-use std::num::NonZeroU32;
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
+
+use parking_lot::Mutex;
 
 use tokio::task::{JoinError, JoinSet};
 
 use crate::builder::{Engine, Registry};
+use crate::config::LaneConfig;
 use crate::event::{EngineEvent, Failure, LaneEvent, LaneStep, Observer, TaskStep};
 use crate::lane::LaneId;
 use crate::lease::{HolderId, LeaseRules, Leases};
 use crate::ports::Ports;
+use crate::task::TaskMessage;
 use crate::worker::Pools;
 
 const PULL_RETRY: Duration = Duration::from_secs(1);
@@ -21,6 +25,7 @@ struct Runner {
     ports: Ports,
     observer: Arc<dyn Observer>,
     leases: Leases,
+    paused_lanes: Mutex<HashMap<LaneId, SystemTime>>,
 }
 
 impl Engine {
@@ -50,19 +55,24 @@ async fn serve_lanes(engine: &Engine, ports: Ports, holder: HolderId, rules: Lea
         leases: Leases::new(&ports, Arc::clone(&observer), holder, rules),
         ports,
         observer,
+        paused_lanes: Mutex::new(HashMap::new()),
     });
 
     let mut lanes = JoinSet::new();
     for (lane, config) in &engine.config.lanes {
-        lanes.spawn(serve_lane(Arc::clone(&runner), lane.clone(), config.slots));
+        lanes.spawn(serve_lane(
+            Arc::clone(&runner),
+            lane.clone(),
+            Arc::new(config.clone()),
+        ));
     }
     while let Some(joined) = lanes.join_next().await {
         resume_if_panicked(joined);
     }
 }
 
-async fn serve_lane(runner: Arc<Runner>, lane: LaneId, slots: NonZeroU32) {
-    let slots = usize::try_from(slots.get()).unwrap_or(usize::MAX);
+async fn serve_lane(runner: Arc<Runner>, lane: LaneId, config: Arc<LaneConfig>) {
+    let slots = usize::try_from(config.slots.get()).unwrap_or(usize::MAX);
     let mut runs = JoinSet::new();
     loop {
         let free = slots.saturating_sub(runs.len());
@@ -74,6 +84,11 @@ async fn serve_lane(runner: Arc<Runner>, lane: LaneId, slots: NonZeroU32) {
         }
 
         let now = runner.ports.clock.now().await;
+        if let Some(paused) = runner.find_pause(&lane, now) {
+            runner.ports.clock.sleep(paused).await;
+            continue;
+        }
+
         let deliveries = match runner.ports.queue.pull(&lane, free).await {
             Ok(deliveries) => deliveries,
             Err(error) => {
@@ -100,8 +115,27 @@ async fn serve_lane(runner: Arc<Runner>, lane: LaneId, slots: NonZeroU32) {
         for delivery in deliveries {
             let delivered = delivery.message.build_event(now, TaskStep::Delivered);
             runner.observer.observe(&delivered);
-            runs.spawn(Arc::clone(&runner).run_delivered_task(delivery));
+            runs.spawn(Arc::clone(&runner).run_delivered_task(delivery, Arc::clone(&config)));
         }
+    }
+}
+
+impl Runner {
+    fn pause_lane(&self, message: &TaskMessage, until: SystemTime) {
+        let lane = LaneId::new(message.worker.clone(), message.lane.clone());
+        self.paused_lanes.lock().insert(lane, until);
+    }
+
+    fn find_pause(&self, lane: &LaneId, now: SystemTime) -> Option<Duration> {
+        let mut paused_lanes = self.paused_lanes.lock();
+        let until = *paused_lanes.get(lane)?;
+
+        let left = until.duration_since(now).unwrap_or_default();
+        if left.is_zero() {
+            paused_lanes.remove(lane);
+            return None;
+        }
+        Some(left)
     }
 }
 

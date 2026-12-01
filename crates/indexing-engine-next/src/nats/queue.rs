@@ -15,6 +15,8 @@ use super::resources::{OpenedStreams, consumer_name, lane_subject, wait_until_st
 use crate::lane::LaneId;
 use crate::task::{Delivery, InFlight, TaskMessage, TaskQueue};
 
+const MAX_DELIVERIES: i64 = 1_000;
+
 pub(super) struct NatsTaskQueue {
     jetstream: jetstream::Context,
     stream: Stream,
@@ -59,6 +61,7 @@ impl NatsTaskQueue {
             filter_subject: lane_subject(lane),
             ack_policy: AckPolicy::Explicit,
             ack_wait: self.ack_wait,
+            max_deliver: MAX_DELIVERIES,
             ..Default::default()
         };
         let consumer = self.stream.create_consumer(config).await?;
@@ -101,9 +104,11 @@ impl TaskQueue for NatsTaskQueue {
                     continue;
                 }
             };
+            let redelivered = message.info().map_or(true, |info| info.delivered > 1);
             deliveries.push(Delivery {
                 message: task,
                 in_flight: Box::new(NatsInFlight { message }),
+                redelivered,
             });
         }
         Ok(deliveries)

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::clock::Clock;
 use crate::lease::Lease;
-use crate::task::{TaskMessage, TaskQueue, WorkerKey};
+use crate::task::{TaskId, TaskMessage, TaskProgress, TaskQueue, WorkerKey};
 use crate::versioned::VersionedStore;
 
 #[derive(Clone)]
@@ -11,4 +11,5 @@ pub struct Ports {
     pub queue: Arc<dyn TaskQueue>,
     pub leases: Arc<dyn VersionedStore<WorkerKey, Lease>>,
     pub pending: Arc<dyn VersionedStore<WorkerKey, TaskMessage>>,
+    pub progress: Arc<dyn VersionedStore<TaskId, TaskProgress>>,
 }

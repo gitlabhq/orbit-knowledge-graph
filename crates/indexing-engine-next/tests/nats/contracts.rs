@@ -9,7 +9,7 @@ use crate::server::{connect_to_empty_nats, delete_every_stream};
 use indexing_engine_next::lease::{Fence, HeldLease, HolderId, Lease};
 use indexing_engine_next::nats::{NatsSettings, NatsTransport};
 use indexing_engine_next::ports::Ports;
-use indexing_engine_next::task::{Delivery, TaskId, TaskMessage, WorkerKey};
+use indexing_engine_next::task::{Delivery, TaskId, TaskMessage, TaskProgress, WorkerKey};
 use indexing_engine_next::testkit::simulation::SimulatedNats;
 use indexing_engine_next::versioned::{
     DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome,
@@ -105,14 +105,23 @@ async fn check_every_contract(mut harness: Harness) {
     let ports = harness.ports();
     a_write_or_delete_needs_the_version_of_the_last_read(
         ports.leases.as_ref(),
+        worker_key("compare-and-set"),
         lease("p1"),
         lease("p2"),
     )
     .await;
     a_write_or_delete_needs_the_version_of_the_last_read(
         ports.pending.as_ref(),
+        worker_key("compare-and-set"),
         task_message(1),
         task_message(2),
+    )
+    .await;
+    a_write_or_delete_needs_the_version_of_the_last_read(
+        ports.progress.as_ref(),
+        TaskId::new(Uuid::from_u128(40)),
+        progress(1),
+        progress(2),
     )
     .await;
     a_task_with_a_live_copy_is_published_once(&ports).await;
@@ -124,14 +133,14 @@ async fn check_every_contract(mut harness: Harness) {
     a_restart_after_a_wipe_starts_from_empty_state(&mut harness).await;
 }
 
-async fn a_write_or_delete_needs_the_version_of_the_last_read<V>(
-    store: &dyn VersionedStore<WorkerKey, V>,
+async fn a_write_or_delete_needs_the_version_of_the_last_read<K, V>(
+    store: &dyn VersionedStore<K, V>,
+    key: K,
     first: V,
     second: V,
 ) where
     V: Clone + Debug + PartialEq,
 {
-    let key = worker_key("compare-and-set");
     let empty = store.read(&key).await.expect("the store reads a new key");
     assert_eq!(empty.value, None);
     let empty_revision = empty.revision;
@@ -386,6 +395,13 @@ fn lease(holder: &str) -> Lease {
         expires_at: UNIX_EPOCH + Duration::from_secs(60),
         fence: Fence::new(60_000),
     })
+}
+
+fn progress(attempts_used: u16) -> TaskProgress {
+    TaskProgress {
+        attempts_used,
+        first_delivered_at: UNIX_EPOCH + Duration::from_secs(1),
+    }
 }
 
 fn task_message(id: u128) -> TaskMessage {
