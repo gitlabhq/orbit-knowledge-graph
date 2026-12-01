@@ -153,6 +153,7 @@ impl EngineBuilder {
         let source = self
             .rules
             .ok_or_else(|| Error("an engine needs rules".into()))?;
+        let group = self.sources.iter().find_map(|(_, scope, _)| *scope);
         let (mut whole, mut per_input) = (Vec::new(), Vec::new());
         for (s, scope, reads) in self.sources {
             match s.set().map(str::to_owned) {
@@ -216,7 +217,7 @@ impl EngineBuilder {
             whole_rules,
             lang,
             config: self.config,
-            observer: crate::observe::active(),
+            observer: crate::observe::active(group.unwrap_or("")),
             program_hash: hash,
         })
     }
@@ -225,6 +226,12 @@ impl EngineBuilder {
 impl Engine {
     pub(crate) fn on(&self, e: crate::observe::Event<'_>) {
         crate::observe::Observer::on(&self.observer, e);
+    }
+
+    /// Reports `killed` to the observer and hands it back.
+    pub(crate) fn killed(&self, killed: Killed) -> Killed {
+        self.on(crate::observe::Event::Killed(&killed));
+        killed
     }
 
     pub fn builder() -> EngineBuilder {
@@ -245,20 +252,21 @@ impl Engine {
         budget: &Sentinel,
     ) -> Result<(Tree<Building>, Option<Killed>), Killed> {
         use crate::observe::Event;
-        self.on(Event::PhaseStart);
-        self.on(Event::TreeStart);
-        budget.check()?;
+        self.on(Event::PhaseStart("parse"));
+        self.on(Event::TreeStart {
+            phase: "parse",
+            label: input.label,
+        });
+        budget.check().map_err(|killed| self.killed(killed))?;
         let source = &self
             .mounted_for(input.label)
             .unwrap_or(&self.sources[0])
             .source;
-        let (tree, cut) = source.build(&[input], &self.lang, &self.config, budget)?;
+        let (tree, cut) = source
+            .build(&[input], &self.lang, &self.config, budget)
+            .map_err(|killed| self.killed(killed))?;
+        self.on(Event::TreeEnd);
         self.on(Event::PhaseEnd("parse"));
-        self.on(Event::TreeEnd {
-            phase: "parse",
-            label: &tree.label,
-            nodes: tree.node_count(),
-        });
         Ok((tree, cut))
     }
 

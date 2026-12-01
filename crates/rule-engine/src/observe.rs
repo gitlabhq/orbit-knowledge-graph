@@ -1,14 +1,12 @@
 //! The events of the rule evaluator and the driver, and the observer that
 //! takes them. The default build observes with `()`, so every hook compiles
-//! away; the `profile` feature observes with the profiler (`CGI_PROFILE`) and
-//! the trace (`CGI_TRACE`).
-
-use rustc_hash::FxHashSet;
+//! away; the `profile` feature observes with the profiler (`CGI_OBSERVE_DIR`)
+//! and the trace (`CGI_TRACE`).
 
 use super::program::{Cases, Match};
-use super::run::Table;
+use super::sentinel::Killed;
 use super::{Engine, Entry, Id, Key, Kind, Memo, Phase, Vals};
-use crate::tree::{Edge, Piece};
+use crate::tree::Edge;
 
 pub(crate) trait Observer: Sync {
     fn on(&self, e: Event<'_>) {
@@ -31,13 +29,16 @@ pub(crate) type Active = ();
 #[cfg(feature = "profile")]
 pub(crate) type Active = (super::profile::Profile, super::trace::Trace);
 
+/// The observer of an engine whose group is `group`, its first language.
 #[cfg(not(feature = "profile"))]
-pub(crate) fn active() -> Active {}
+pub(crate) fn active(group: &'static str) -> Active {
+    let _ = group;
+}
 
 #[cfg(feature = "profile")]
-pub(crate) fn active() -> Active {
+pub(crate) fn active(group: &'static str) -> Active {
     (
-        super::profile::Profile::from_env(),
+        super::profile::Profile::new(group),
         super::trace::Trace::from_env(),
     )
 }
@@ -64,7 +65,6 @@ pub(crate) enum Event<'a> {
     RunEnd {
         site: Site<'a>,
         label: &'a str,
-        memo: &'a Table,
     },
     /// The evaluator starts firing the cases of node `node` in the tree `label`.
     FiringStart {
@@ -75,10 +75,7 @@ pub(crate) enum Event<'a> {
     FiringEnd,
     /// A call the evaluator computes, a definition's or a module function's, starts.
     Open(Id<Entry>),
-    Close {
-        id: Id<Entry>,
-        reruns: u32,
-    },
+    Close(Id<Entry>),
     /// An inline or effect module function returned `found`.
     Native {
         site: Site<'a>,
@@ -100,7 +97,6 @@ pub(crate) enum Event<'a> {
         deps: u64,
         stamp: u64,
     },
-    Stale(Id<Entry>),
     Miss {
         site: Site<'a>,
         key: &'a Key,
@@ -122,7 +118,6 @@ pub(crate) enum Event<'a> {
         key: &'a Key,
         found: &'a Vals,
     },
-    Swept(Id<Entry>),
     /// One attempt of a case with a pattern starts; `RuleClose` ends it.
     RuleOpen(&'a Match),
     RuleClose {
@@ -146,39 +141,30 @@ pub(crate) enum Event<'a> {
         at: usize,
         found: &'a Vals,
     },
-    /// A module looked up `key` in declared index `index`.
-    Lookup {
+    /// A `select` of declared index `index` looked through `scanned` index
+    /// entries and returned `matched` nodes.
+    Select {
         index: u32,
-        key: u32,
-        found: bool,
+        scanned: u32,
+        matched: u32,
     },
     Emit(&'a Edge),
-    PhaseStart,
+    PhaseStart(&'a str),
     PhaseEnd(&'a str),
-    TreeStart,
-    /// A phase is done with a tree, which has `nodes` nodes after it.
-    TreeEnd {
+    /// A phase starts walking the tree `label` and those mounted in it.
+    TreeStart {
         phase: &'a str,
         label: &'a str,
-        nodes: u32,
     },
-    RoundStart,
-    /// Round `at` of a shared phase walked `trees` and found `now`, against the last round's `before`.
+    TreeEnd,
+    /// The budget stopped the tree the thread walks.
+    Killed(&'a Killed),
+    RoundStart {
+        phase: &'a str,
+        at: usize,
+    },
     RoundEnd {
         phase: &'a str,
         at: usize,
-        trees: usize,
-        now: &'a FxHashSet<Edge>,
-        before: &'a FxHashSet<Edge>,
-    },
-    /// An index piece or family directory starts building.
-    BuildStart,
-    PieceEnd {
-        index: &'a str,
-        piece: &'a Piece,
-    },
-    FamilyEnd {
-        index: &'a str,
-        keys: usize,
     },
 }

@@ -65,14 +65,8 @@ impl<'t> Indexed<'t> {
                     meter: &meter,
                 };
                 let mut run = Run::new(input, phase, engine);
-                run.on(Event::BuildStart);
                 let root = run.cursor(Loc { ti, node: 0 });
-                let piece = walk::piece(phase, &mut run, root, id);
-                run.on(Event::PieceEnd {
-                    index: phase.index_label(id),
-                    piece: &piece,
-                });
-                piece
+                walk::piece(phase, &mut run, root, id)
             },
         );
         (ti, piece)
@@ -80,7 +74,6 @@ impl<'t> Indexed<'t> {
 
     pub(super) fn family(&self, set: usize, id: u32) -> &FxHashMap<u32, Vec<Loc>> {
         self.family[set * self.phase.index_count + id as usize].get_or_init(|| {
-            self.engine.on(Event::BuildStart);
             let mut map: FxHashMap<u32, Vec<Loc>> = FxHashMap::default();
             for ti in self.trees.range(set) {
                 if self.trees.get(ti).mount.is_some() {
@@ -94,10 +87,6 @@ impl<'t> Indexed<'t> {
                     }
                 }
             }
-            self.engine.on(Event::FamilyEnd {
-                index: self.phase.index_label(id),
-                keys: map.len(),
-            });
             map
         })
     }
@@ -377,14 +366,8 @@ impl<'t> Run<'t> {
         if table.entries.len() < 1024 || table.entries.len() < 2 * table.swept {
             return;
         }
-        let (epochs, round, engine) = (&self.epochs, self.round, self.engine);
-        table.entries.retain(|key, memo| {
-            let keep = memo.fresh(epochs, round);
-            if !keep {
-                engine.on(Event::Swept(key.0));
-            }
-            keep
-        });
+        let (epochs, round) = (&self.epochs, self.round);
+        table.entries.retain(|_, memo| memo.fresh(epochs, round));
         table.swept = table.entries.len();
     }
 
@@ -514,7 +497,6 @@ impl Drop for Run<'_> {
         self.on(Event::RunEnd {
             site: self.site(),
             label,
-            memo: &self.memo,
         });
     }
 }
