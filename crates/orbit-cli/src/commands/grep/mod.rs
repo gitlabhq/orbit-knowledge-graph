@@ -1,5 +1,6 @@
 mod defs;
 mod find;
+mod function;
 mod kind;
 mod listing;
 mod local;
@@ -53,6 +54,7 @@ pub(crate) struct Options {
     pub(crate) invert: bool,
     pub(crate) before: usize,
     pub(crate) after: usize,
+    pub(crate) function_context: bool,
     pub(crate) max_count: Option<u64>,
     pub(crate) globs: Vec<String>,
     pub(crate) types: Vec<String>,
@@ -306,6 +308,15 @@ fn local(
         &kinds.definitions,
         &edited,
     )?;
+    defs::attach_calls(
+        backend.client(),
+        backend.git(),
+        &mut hits,
+        &term::matcher(&terms, &options)?,
+    )?;
+    if options.function_context {
+        function::expand(&backend.git().repo_path, &mut hits, &mut notes);
+    }
 
     let stale: BTreeSet<&str> = hits
         .iter()

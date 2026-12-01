@@ -1659,6 +1659,89 @@ fn grep_names_the_owner_and_marks_test_code() {
 }
 
 #[test]
+fn grep_names_the_type_a_searched_call_resolves_to() {
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    let repo = repo_dir.path();
+    init_repo_at(
+        repo,
+        &[(
+            "src/lib.rs",
+            concat!(
+                "pub struct Database;\n",
+                "\n",
+                "impl Database {\n",
+                "    pub fn execute(&self) {}\n",
+                "}\n",
+                "\n",
+                "pub struct Cache;\n",
+                "\n",
+                "impl Cache {\n",
+                "    pub fn execute(&self) {}\n",
+                "}\n",
+                "\n",
+                "pub fn save(database: &Database) {\n",
+                "    database.execute();\n",
+                "}\n",
+                "\n",
+                "pub fn warm(cache: &Cache) {\n",
+                "    cache.execute();\n",
+                "}\n",
+            ),
+        )],
+    );
+    let repo_arg = repo.to_str().unwrap();
+
+    let (out, err, ok) = run_cmd(&["grep", r"\.execute\(", "--repo", repo_arg], data.path());
+
+    assert!(ok, "{err}\n{out}");
+    assert_eq!(
+        out,
+        concat!(
+            "src/lib.rs:14:    database.execute();  » save → Database::execute\n",
+            "src/lib.rs:18:    cache.execute();  » warm → Cache::execute\n",
+        )
+    );
+}
+
+#[test]
+fn grep_function_context_prints_the_function_around_each_match() {
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    let repo = repo_dir.path();
+    init_repo_at(
+        repo,
+        &[(
+            "src/lib.rs",
+            concat!(
+                "pub fn first() {\n",
+                "    let value = 1;\n",
+                "    ping(value);\n",
+                "}\n",
+                "\n",
+                "pub fn second() {\n",
+                "    let other = 2;\n",
+                "}\n",
+            ),
+        )],
+    );
+    let repo_arg = repo.to_str().unwrap();
+
+    let (out, err, ok) = run_cmd(&["grep", "-W", "ping", "--repo", repo_arg], data.path());
+
+    assert!(ok, "{err}\n{out}");
+    assert_eq!(
+        out,
+        concat!(
+            "src/lib.rs-1-pub fn first() {\n",
+            "src/lib.rs-2-    let value = 1;\n",
+            "src/lib.rs:3:    ping(value);  » first\n",
+            "src/lib.rs-4-}\n",
+        )
+    );
+}
+
+#[test]
 fn grep_chains_like_rg() {
     use std::io::Write;
 
