@@ -1,12 +1,17 @@
 # yaml-language-server: $schema=schemas/schema-migrations.schema.json
 migrations:
-- version: 133
+- version: 134
   scope: none
   note: >-
     Observability virtual properties on Pipeline and Job. The fingerprint hashes the
     node YAML, so declaring them reads as drift, but every one is disabled and
     resolved at query time: no stored column, no DDL, no extract SQL, and every
     indexed row is byte-identical.
+- version: 133
+  scope: none
+  note: >-
+    Wide SDLC extracts read their page keys first through a key subquery; the rows
+    each page returns are unchanged.
 - version: 132
   scope: "*"
   note: "REQUESTED_CHANGES is a new User to MergeRequest edge from requested_changes system notes (#1595). A new edge kind registers in schema.yaml, so this is a full rebuild."

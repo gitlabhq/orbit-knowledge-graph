@@ -3441,6 +3441,7 @@ dependencies = [
  "anyhow",
  "async-nats",
  "async-trait",
+ "bolero",
  "futures",
  "orbit-log-fields",
  "parking_lot",

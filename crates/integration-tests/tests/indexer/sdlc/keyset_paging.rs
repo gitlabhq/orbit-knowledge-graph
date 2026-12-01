@@ -1,4 +1,5 @@
-use arrow::array::{Int64Array, UInt64Array};
+use arrow::array::{Int64Array, StringArray, UInt64Array};
+use futures::StreamExt;
 use integration_testkit::t;
 use orbit_arrow::ArrowUtils;
 
@@ -115,6 +116,7 @@ pub async fn agent_sessions_restart_when_the_saved_cursor_has_the_old_sort_key_a
 const WIDE_PAGE_SIZE: u64 = 12_000;
 const WIDE_PARTS: u64 = 4;
 const WIDE_ROWS_PER_PART: u64 = 30_000;
+const REPLAY_BLOCK_SIZE: u64 = 1_000;
 
 async fn seed_wide_findings_in_overlapping_parts(ctx: &TestContext) {
     ctx.execute("SYSTEM STOP MERGES siphon_security_findings")
@@ -145,14 +147,18 @@ async fn u64_values(ctx: &TestContext, sql: &str, columns: &[&str]) -> Vec<u64> 
         .collect()
 }
 
-pub async fn finding_pages_read_wide_columns_only_for_the_returned_rows(ctx: &TestContext) {
+async fn index_wide_findings(ctx: &TestContext) {
     seed_wide_findings_in_overlapping_parts(ctx).await;
-
     entity_handler_with_batch_size(ctx, "Finding", WIDE_PAGE_SIZE)
         .await
         .handle(handler_context(), namespace_envelope(1, 100))
         .await
         .expect("Finding handler should succeed");
+    ctx.execute("SYSTEM FLUSH LOGS").await;
+}
+
+pub async fn finding_pages_read_wide_columns_only_for_the_returned_rows(ctx: &TestContext) {
+    index_wide_findings(ctx).await;
 
     let indexed = u64_values(
         ctx,
@@ -162,13 +168,13 @@ pub async fn finding_pages_read_wide_columns_only_for_the_returned_rows(ctx: &Te
     .await;
     assert_eq!(indexed, vec![WIDE_PARTS * WIDE_ROWS_PER_PART]);
 
-    ctx.execute("SYSTEM FLUSH LOGS").await;
     let pages = u64_values(
         ctx,
         "SELECT count() AS pages, sum(read_bytes) AS read_bytes, sum(result_bytes) AS result_bytes \
          FROM system.query_log \
          WHERE type = 'QueryFinish' AND current_database = currentDatabase() \
-           AND query LIKE '%FROM siphon_security_findings%LIMIT%' AND result_rows > 0",
+           AND query LIKE '%FROM siphon_security_findings%LIMIT%' \
+           AND query NOT LIKE '%system.query_log%' AND result_rows > 0",
         &["pages", "read_bytes", "result_bytes"],
     )
     .await;
@@ -179,5 +185,102 @@ pub async fn finding_pages_read_wide_columns_only_for_the_returned_rows(ctx: &Te
     assert!(
         read_bytes < 3 * result_bytes,
         "pages read {read_bytes} bytes to return {result_bytes} bytes"
+    );
+}
+
+pub async fn finding_pages_honor_max_block_size(ctx: &TestContext) {
+    index_wide_findings(ctx).await;
+
+    let logged = ctx
+        .query(
+            "SELECT query, toJSONString(Settings) AS settings, result_rows FROM system.query_log \
+             WHERE type = 'QueryFinish' AND current_database = currentDatabase() \
+               AND query LIKE '%FROM siphon_security_findings%LIMIT%' \
+               AND query NOT LIKE '%system.query_log%' AND result_rows > 0 \
+             ORDER BY result_rows DESC LIMIT 1",
+        )
+        .await;
+    let text = |column| {
+        ArrowUtils::get_column_by_name::<StringArray>(&logged[0], column)
+            .unwrap_or_else(|| panic!("{column} column"))
+            .value(0)
+            .to_string()
+    };
+    let page_rows = ArrowUtils::get_column_by_name::<UInt64Array>(&logged[0], "result_rows")
+        .expect("result_rows column")
+        .value(0);
+    let settings: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&text("settings")).expect("settings JSON");
+
+    let mut stream = ctx
+        .create_client()
+        .query(&text("query"))
+        .with_settings(
+            settings
+                .into_iter()
+                .filter(|(name, _)| {
+                    !name.ends_with("block_size") && !name.ends_with("block_size_bytes")
+                })
+                .map(|(name, value)| (name, value.as_str().unwrap_or_default().to_string())),
+        )
+        .fetch_arrow_streamed(Some(REPLAY_BLOCK_SIZE))
+        .await
+        .expect("replayed page");
+    let mut rows = 0;
+    while let Some(batch) = stream.next().await {
+        let batch_rows = batch.expect("replayed batch").num_rows() as u64;
+        assert!(
+            batch_rows <= REPLAY_BLOCK_SIZE,
+            "a {page_rows}-row page returned a {batch_rows}-row block with max_block_size {REPLAY_BLOCK_SIZE}"
+        );
+        rows += batch_rows;
+    }
+    assert_eq!(rows, page_rows);
+}
+
+const ORDERED_PAGE_SIZE: u64 = 100_000;
+const ORDERED_PARTS: u64 = 12;
+const ORDERED_ROWS_PER_PART: u64 = 100_000;
+
+pub async fn finding_pages_do_not_read_ahead_in_every_part(ctx: &TestContext) {
+    ctx.execute("SYSTEM STOP MERGES siphon_security_findings")
+        .await;
+    for part in 0..ORDERED_PARTS {
+        ctx.execute(&format!(
+            "INSERT INTO siphon_security_findings \
+             (id, scan_id, scanner_id, severity, uuid, finding_data, project_id, traversal_path, \
+              _siphon_replicated_at, _siphon_watermark) \
+             SELECT number * {ORDERED_PARTS} + {part}, 1, 1, 5, generateUUIDv4(), \
+                    '{{\"name\":\"n\"}}', 1000, '1/100/1000/', '2024-01-15 11:00:00', \
+                    '2024-01-15 11:00:00' \
+             FROM numbers({ORDERED_ROWS_PER_PART})"
+        ))
+        .await;
+    }
+
+    entity_handler_with_batch_size(ctx, "Finding", ORDERED_PAGE_SIZE)
+        .await
+        .handle(handler_context(), namespace_envelope(1, 100))
+        .await
+        .expect("Finding handler should succeed");
+
+    ctx.execute("SYSTEM FLUSH LOGS").await;
+    let pages = u64_values(
+        ctx,
+        "SELECT sum(read_rows) AS rows_read, sum(result_rows) AS rows_returned \
+         FROM system.query_log \
+         WHERE type = 'QueryFinish' AND current_database = currentDatabase() \
+           AND query LIKE '%FROM siphon_security_findings%LIMIT%' \
+           AND query NOT LIKE '%system.query_log%' AND result_rows > 0",
+        &["rows_read", "rows_returned"],
+    )
+    .await;
+    let [read_rows, result_rows] = pages[..] else {
+        panic!("two page statistics");
+    };
+    assert_eq!(result_rows, ORDERED_PARTS * ORDERED_ROWS_PER_PART);
+    assert!(
+        read_rows < 8 * result_rows,
+        "pages read {read_rows} rows to return {result_rows} rows"
     );
 }
