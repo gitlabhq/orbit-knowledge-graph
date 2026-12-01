@@ -51,7 +51,6 @@ impl Project<'_> {
                 }),
             false => self.index_all(),
         }
-        .and_then(|output| self.writer.complete(&self.git.commit_sha).map(|()| output))
     }
 
     /// Indexes every file and rewrites the whole graph. The snapshots go in
@@ -154,8 +153,8 @@ impl Project<'_> {
         self.finish(written.map(|()| outputs), staged, &names, owner)
     }
 
-    /// Puts the staged snapshots in place once the rows are written; a
-    /// failed write drops them.
+    /// Puts the staged snapshots in place once the rows are written and the
+    /// commit is marked indexed; a failure before that drops them.
     fn finish<T>(
         &self,
         written: Result<T>,
@@ -164,6 +163,7 @@ impl Project<'_> {
         owner: Option<SupportLang>,
     ) -> Result<T> {
         let value = written?;
+        self.writer.complete(&self.git.commit_sha)?;
         commit(staged)?;
         self.save_state(families, owner)?;
         Ok(value)
@@ -562,5 +562,60 @@ impl Reader<'_> {
         paths.dedup();
         let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
         output::directory_rows(self.git, self.ontology, &paths)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::git;
+
+    #[test]
+    fn a_failed_complete_leaves_the_snapshots_and_the_incremental_state_where_they_were() {
+        let scratch = tempfile::TempDir::new().unwrap();
+        let repo = dunce::canonicalize(scratch.path()).unwrap().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init"]);
+        std::fs::write(repo.join("main.py"), "def f():\n    pass\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-m", "init"]);
+        let git_info = workspace::git_info(&repo).unwrap();
+        let db = scratch.path().join("graph.duckdb");
+        drop(GraphWriter::open_waiting(&db, &git_info, std::time::Duration::ZERO).unwrap());
+        let client = duckdb_client::DuckDbClient::open(&db).unwrap();
+        client
+            .execute(
+                "CREATE TABLE meta AS SELECT * FROM _orbit_meta; DROP TABLE _orbit_meta;
+                 CREATE TABLE _orbit_meta (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL,
+                     CHECK (key <> 'indexed_commit'));
+                 INSERT INTO _orbit_meta SELECT * FROM meta; DROP TABLE meta;",
+                &[],
+            )
+            .unwrap();
+        drop(client);
+        let writer = GraphWriter::open_waiting(&db, &git_info, std::time::Duration::ZERO).unwrap();
+        let manifest_path = scratch.path().join("manifest.duckdb");
+        let state_dir = scratch.path().join("state");
+        let project = Project {
+            git: &git_info,
+            writer: &writer,
+            ontology: &ontology::Ontology::load_embedded().unwrap(),
+            manifest_path: &manifest_path,
+            state_dir: state_dir.clone(),
+            budget_ms: u64::MAX,
+            stats: false,
+            cancel: &Arc::new(AtomicBool::new(false)),
+            progress: None,
+            working: workspace::GitChanges::default(),
+        };
+
+        assert!(project.run(false).is_err());
+
+        assert!(!snapshot_file(&state_dir, SupportLang::Python).exists());
+        assert!(
+            manifest::load_incremental_state(&manifest_path, git_info.project_id)
+                .unwrap()
+                .is_none()
+        );
     }
 }
