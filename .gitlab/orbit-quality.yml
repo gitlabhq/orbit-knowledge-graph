@@ -66,10 +66,9 @@ layers:
 
 
 # Data flow: which code may write the graph, run DDL, or reach a store.
+# Checks imports and resolved calls recorded in the local code graph; inline
+# cross-crate paths without an import are not yet recorded by the graph.
 forbid:
-  # indexer/src/lib.rs also calls DDL, in run_dispatcher. It stays out of
-  # only_in because the same file holds run, the indexer-mode entry point.
-  # The gate fails only on new uses, so that existing call does not fail it.
   - name: "DDL runs only in dispatcher-mode code: schema::migration and migration completion GC (crates/indexer/AGENTS.md: indexers do not run DDL)"
     symbols:
       - "orbit_migrations::execute::create_all_versioned_tables"
@@ -95,9 +94,9 @@ forbid:
     symbols:
       - "indexer::clickhouse::ClickHouseWriter"
       - "indexer::clickhouse::writer"
-      - "clickhouse_client::ArrowClickHouseClient::insert_arrow"
-      - "clickhouse_client::ArrowClickHouseClient::insert_arrow_streaming"
-      - "clickhouse_client::ArrowClickHouseClient::insert_query"
+      - "clickhouse_client::*ArrowClickHouseClient::insert_arrow"
+      - "clickhouse_client::*ArrowClickHouseClient::insert_arrow_streaming"
+      - "clickhouse_client::*ArrowClickHouseClient::insert_query"
       - "ClickHouseWriter"
     paths: ["crates/orbit-server/src/**", "crates/query-engine/**", "crates/orbit-cli/src/**"]
   - name: "query reads reach ClickHouse only through the execution and hydration stages, after security and compilation (architecture/querying/query-lifecycle.md)"
@@ -115,7 +114,7 @@ forbid:
       - "crates/orbit-server/src/pipeline/stages/authorization.rs"
       - "crates/orbit-server/src/pipeline/stages/redaction.rs"
   - name: "the query compiler does not open a store connection; it only renders SQL (architecture/querying/query-engine.md)"
-    symbols: ["clickhouse_client", "duckdb_client", "duckdb::"]
+    symbols: ["clickhouse_client", "duckdb_client", "duckdb::*"]
     paths: ["crates/query-engine/compiler/src/**"]
 
 # Functions the dead-code check leaves out: entry points and test helpers,
@@ -127,7 +126,7 @@ dead:
 # Test code beyond the shared defaults (tests/, *_test.*, and so on): by
 # path, and by definition name for test modules inside source files.
 test_paths: ["**/tests.rs", "**/testkit/**", "**/test_helpers.rs", "**/test_util*.rs", "crates/integration-testkit/**"]
-test_symbols: ["::tests?::", "::[a-z_]+_tests::", "::fencing::", "::regression::", "::build_validations::"]
+test_symbols: ["::tests?(::|$)", "::[a-z_]+_tests(::|$)", "::fencing(::|$)", "::regression(::|$)", "::build_validations(::|$)"]
 
 # A module is shallow when one caller uses this share or more of its
 # functions and types, so it hands out its internals instead of a few entry

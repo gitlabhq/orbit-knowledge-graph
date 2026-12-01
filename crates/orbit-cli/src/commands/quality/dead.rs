@@ -19,7 +19,6 @@ pub(super) struct Dead {
 
 pub(super) enum DeadScope<'a> {
     All,
-    Ids(&'a HashSet<i64>),
     Names(&'a HashSet<String>),
 }
 
@@ -37,14 +36,6 @@ pub(super) fn dead_functions(
 ) -> Result<Vec<Dead>> {
     let filter = match scope {
         DeadScope::All => String::new(),
-        DeadScope::Ids(ids) if ids.is_empty() => return Ok(Vec::new()),
-        DeadScope::Ids(ids) => format!(
-            "AND d.id IN ({})",
-            ids.iter()
-                .map(i64::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
         DeadScope::Names(names) if names.is_empty() => return Ok(Vec::new()),
         DeadScope::Names(names) => format!(
             "AND d.name IN ({})",

@@ -78,7 +78,6 @@ ORDER BY sf, sl, tf, tname",
 
     let mut edges: BTreeMap<(String, String), ModuleEdge> = BTreeMap::new();
     let mut files: BTreeMap<(String, String), FileEdge> = BTreeMap::new();
-    let mut users: HashMap<String, (String, BTreeSet<String>)> = HashMap::new();
     for i in 0..sfs.len() {
         let example = || match snames[i].as_str() {
             "" => format!("imports {}  ({}:{})", tnames[i], sfs[i], sls[i]),
@@ -110,11 +109,6 @@ ORDER BY sf, sl, tf, tname",
             });
         edge.refs += 1;
         edge.targets.insert(tnames[i].clone());
-        users
-            .entry(tnames[i].clone())
-            .or_insert_with(|| (module_of(&tfs[i], depth), BTreeSet::new()))
-            .1
-            .insert(module_of(&sfs[i], depth));
     }
 
     let nodes: Vec<String> = edges
@@ -146,11 +140,10 @@ ORDER BY sf, sl, tf, tname",
                 .cloned()
                 .collect();
             inner.sort_by(|a, b| a.refs.cmp(&b.refs).then(a.from.cmp(&b.from)));
-            let moves = cycle_moves(&inner, &users);
             Cycle {
                 modules: members.into_iter().map(String::from).collect(),
                 edges: inner,
-                moves,
+                moves: Vec::new(),
             }
         })
         .collect();
@@ -205,7 +198,52 @@ pub(super) fn confirm_moves(
     mut cycles: Vec<Cycle>,
     graph: &Graph,
     repo: &Path,
+    depth: Option<usize>,
 ) -> Result<Vec<Cycle>> {
+    let targets: BTreeSet<&str> = cycles
+        .iter()
+        .flat_map(|cycle| cycle.edges.iter())
+        .flat_map(|edge| edge.targets.iter().map(String::as_str))
+        .collect();
+    if targets.is_empty() {
+        return Ok(cycles);
+    }
+    let fqn_list = targets
+        .iter()
+        .map(|fqn| sql_lit(fqn))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let users_sql = format!(
+        "WITH {DEFINITIONS_CTE}, {CALLS_CTE}
+SELECT t.fqn AS target, t.file_path AS home, s.file_path AS caller
+FROM c JOIN d s ON s.id = c.source_id JOIN d t ON t.id = c.target_id
+WHERE t.fqn IN ({fqn_list}) AND s.id <> t.id
+UNION ALL
+SELECT t.fqn, t.file_path, i.file_path
+FROM gl_edge e
+JOIN gl_imported_symbol i ON i.id = e.source_id AND i.project_id = ?1 AND i.commit_sha = ?2
+JOIN d t ON t.id = e.target_id
+WHERE e.relationship_kind = 'IMPORTS' AND t.fqn IN ({fqn_list})"
+    );
+    let user_batches = graph.query(&users_sql)?;
+    let target_col = string_column(&user_batches, "target");
+    let home_col = string_column(&user_batches, "home");
+    let caller_col = string_column(&user_batches, "caller");
+    let mut users: HashMap<String, (String, BTreeSet<String>)> = HashMap::new();
+    for i in 0..target_col.len() {
+        let home = module_of(&home_col[i], depth);
+        let caller = module_of(&caller_col[i], depth);
+        let entry = users
+            .entry(target_col[i].clone())
+            .or_insert_with(|| (home.clone(), BTreeSet::new()));
+        if entry.0 != home {
+            entry.1.insert(home);
+        }
+        entry.1.insert(caller);
+    }
+    for cycle in &mut cycles {
+        cycle.moves = cycle_moves(&cycle.edges, &users);
+    }
     let names: HashSet<String> = cycles
         .iter()
         .flat_map(|cycle| cycle.moves.iter())

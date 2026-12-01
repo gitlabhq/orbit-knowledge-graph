@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use anyhow::Result;
 use duckdb_client::string_column;
 
+use super::gate::Renames;
 use super::graph::{CALLS_CTE, DEFINITIONS_CTE, Graph, module_of, test_code};
 use super::layers;
 
@@ -28,6 +29,7 @@ pub(super) fn shallow_modules(
     graph: &Graph,
     config: &layers::ShallowConfig,
     depth: Option<usize>,
+    renames: Option<&Renames>,
 ) -> Result<Vec<Shallow>> {
     let sql = format!(
         "WITH {DEFINITIONS_CTE}, {CALLS_CTE}
@@ -49,12 +51,20 @@ WHERE d.definition_type IN ({SURFACE_KINDS}) AND NOT {}",
     let mut surface: HashMap<String, BTreeSet<String>> = HashMap::new();
     let mut used: BTreeMap<(String, String), BTreeMap<String, String>> = BTreeMap::new();
     for i in 0..tfs.len() {
-        let module = module_of(&tfs[i], depth);
+        let tf = match renames {
+            Some(renames) => renames.file(&tfs[i]),
+            None => tfs[i].clone(),
+        };
+        let module = module_of(&tf, depth);
         if sfs[i].is_empty() {
             surface.entry(module).or_default().insert(tnames[i].clone());
             continue;
         }
-        let caller = module_of(&sfs[i], depth);
+        let sf = match renames {
+            Some(renames) => renames.file(&sfs[i]),
+            None => sfs[i].clone(),
+        };
+        let caller = module_of(&sf, depth);
         let nested =
             caller.starts_with(&format!("{module}/")) || module.starts_with(&format!("{caller}/"));
         if caller == module || nested {

@@ -34,6 +34,12 @@ pub(super) fn diff_ranges(repo: &Path, base: &str) -> Result<BTreeMap<String, Ve
     let diff = git(
         repo,
         &[
+            "-c",
+            "diff.noprefix=false",
+            "-c",
+            "diff.mnemonicPrefix=false",
+            "-c",
+            "core.quotePath=false",
             "diff",
             "-U0",
             "--no-color",
@@ -49,9 +55,18 @@ pub(super) fn diff_ranges(repo: &Path, base: &str) -> Result<BTreeMap<String, Ve
 pub(super) fn parse_diff(diff: &str) -> BTreeMap<String, Vec<(i64, i64)>> {
     let mut ranges: BTreeMap<String, Vec<(i64, i64)>> = BTreeMap::new();
     let mut file: Option<String> = None;
+    let mut in_header = false;
     for line in diff.lines() {
-        if let Some(path) = line.strip_prefix("+++ ") {
-            file = path.strip_prefix("b/").map(String::from);
+        if line.starts_with("diff --git ") {
+            in_header = true;
+            file = None;
+            continue;
+        }
+        if in_header {
+            if let Some(path) = line.strip_prefix("+++ ") {
+                file = path.strip_prefix("b/").map(String::from);
+                in_header = false;
+            }
             continue;
         }
         let (Some(file), Some(hunk)) = (&file, line.strip_prefix("@@ ")) else {
@@ -89,20 +104,10 @@ pub(super) fn changed_definitions(
         .collect::<Vec<_>>()
         .join(", ");
     let sql = format!(
-        "WITH {DEFINITIONS_CTE}, hunks(file, hs, he) AS (VALUES {values}),
-hit AS (
-  SELECT DISTINCT h.file, h.hs, h.he, d.* FROM hunks h
-  JOIN d ON d.file_path = h.file AND d.start_line <= h.he AND d.end_line >= h.hs
-)
-SELECT DISTINCT o.id, o.fqn, o.definition_type AS kind, o.file_path AS file, CAST(o.start_line AS BIGINT) AS line
-FROM hit o
-WHERE NOT EXISTS (
-  SELECT 1 FROM hit i
-  WHERE i.file = o.file AND i.hs = o.hs AND i.id <> o.id
-    AND i.start_line >= o.start_line AND i.end_line <= o.end_line
-    AND (i.start_line <> o.start_line OR i.end_line <> o.end_line)
-)
-ORDER BY file, line"
+        "WITH {DEFINITIONS_CTE}, hunks(file, hs, he) AS (VALUES {values})
+SELECT DISTINCT d.id
+FROM hunks h
+JOIN d ON d.file_path = h.file AND d.start_line <= h.he AND d.end_line >= h.hs"
     );
     let batches = graph.query(&sql)?;
     Ok(i64_column(&batches, "id").into_iter().collect())
@@ -275,6 +280,13 @@ mod tests {
 
     use super::super::cycles::ModuleEdge;
     use super::*;
+
+    #[test]
+    fn parse_diff_ignores_plus_plus_plus_inside_hunk_content() {
+        let diff = "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1,0 +2,2 @@\n+let s = \"++ /dev/null\";\n+++ /dev/null\n@@ -5,0 +8,2 @@\n+pub fn hidden_dead_fn() {}\n+let y = 1;\n";
+        let ranges = parse_diff(diff);
+        assert_eq!(ranges["x.rs"], vec![(2, 3), (8, 9)]);
+    }
 
     #[test]
     fn parse_diff_reads_added_ranges_and_skips_deleted_files() {

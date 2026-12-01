@@ -82,14 +82,25 @@ pub(super) fn used_symbols(graph: &Graph) -> Result<Vec<(String, String, i64)>> 
 SELECT i.file_path AS file, i.import_path AS symbol, CAST(min(i.start_line) AS BIGINT) AS line
 FROM gl_imported_symbol i
 WHERE i.project_id = ?1 AND i.commit_sha = ?2 AND i.import_path <> ''
+  AND NOT {imp_file_test}
+  AND NOT EXISTS (
+    SELECT 1 FROM d m
+    WHERE m.file_path = i.file_path
+      AND i.start_line BETWEEN m.start_line AND m.end_line
+      AND {in_test}
+  )
 GROUP BY i.file_path, i.import_path
 UNION ALL
 SELECT s.file_path, t.fqn, CAST(min(s.start_line) AS BIGINT)
 FROM gl_edge e JOIN d s ON s.id = e.source_id JOIN d t ON t.id = e.target_id
 WHERE e.relationship_kind IN ('CALLS', 'EXTENDS') AND e.source_kind = 'Definition' AND e.target_kind = 'Definition'
   AND s.file_path <> t.file_path
+  AND NOT {src_test}
 GROUP BY s.file_path, t.fqn
-ORDER BY file, line"
+ORDER BY file, line",
+        imp_file_test = test_code("i.file_path", "''"),
+        in_test = test_code("m.file_path", "m.fqn"),
+        src_test = test_code("s.file_path", "s.fqn"),
     );
     let batches = graph.query(&sql)?;
     let files = string_column(&batches, "file");
