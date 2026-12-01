@@ -3,6 +3,7 @@ pub(in crate::modules::sdlc) mod extract;
 mod transform;
 
 pub(in crate::modules::sdlc) use build::{Sizing, build_plans};
+use extract::BATCH_SIZE_MARKER;
 pub(in crate::modules::sdlc) use extract::ExtractTemplate;
 pub use transform::Transformation;
 pub(in crate::modules::sdlc) use transform::{TransformDeclaration, TransformSpec};
@@ -318,9 +319,9 @@ impl PreparedQuery {
             template,
             sql_template::context! {
                 filters => filters,
-                batch_size => self.batch_size,
             },
         )
+        .map(|sql| sql.replace(BATCH_SIZE_MARKER, &self.batch_size.to_string()))
         .map_err(|e| HandlerError::Processing(format!("rendering extract SQL: {e}")))
     }
 
@@ -437,7 +438,7 @@ mod tests {
                  FROM source_table \
                  WHERE 1=1 {{{{filters}}}} \
                  ORDER BY {sort_key_sql} \
-                 LIMIT {{{{batch_size}}}}"
+                 LIMIT {{batch_size:UInt64}}"
             ))
             .expect("valid template"),
             watermark_column: "_siphon_watermark".to_string(),
@@ -641,7 +642,7 @@ mod tests {
         plan.extract_template = ExtractTemplate::new(
             "SELECT s.id, s._siphon_replicated_at AS _version, s._siphon_deleted AS _deleted \
              FROM source_table s JOIN other o ON o.id = s.id \
-             WHERE 1=1 {{filters}} ORDER BY traversal_path, id LIMIT {{batch_size}}"
+             WHERE 1=1 {{filters}} ORDER BY traversal_path, id LIMIT {batch_size:UInt64}"
                 .to_string(),
         )
         .expect("valid template");
@@ -669,7 +670,7 @@ mod tests {
         assert!(sql.contains("ORDER BY traversal_path, id"), "sql: {sql}");
         assert!(sql.contains("LIMIT 1000"), "sql: {sql}");
         assert!(!sql.contains("{{filters}}"), "sql: {sql}");
-        assert!(!sql.contains("{{batch_size}}"), "sql: {sql}");
+        assert!(!sql.contains(BATCH_SIZE_MARKER), "sql: {sql}");
         assert!(!sql.contains("WHERE 1=1 AND"), "sql: {sql}");
     }
 

@@ -524,7 +524,7 @@ mod tests {
                  _siphon_deleted AS _deleted \
                  FROM source_table \
                  WHERE 1=1 {{filters}} \
-                 ORDER BY id LIMIT {{batch_size}}"
+                 ORDER BY id LIMIT {batch_size:UInt64}"
                     .to_string(),
             )
             .expect("valid template"),

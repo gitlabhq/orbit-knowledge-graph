@@ -17,7 +17,8 @@ use super::build::PlanError;
 use lookup::PointLookupJoin;
 
 pub(super) const FILTERS_MARKER: &str = "{{filters}}";
-pub(super) const BATCH_SIZE_MARKER: &str = "{{batch_size}}";
+pub(super) const BATCH_SIZE_PARAM: &str = "batch_size";
+pub(super) const BATCH_SIZE_MARKER: &str = "{batch_size:UInt64}";
 
 #[derive(Debug)]
 pub(in crate::modules::sdlc) struct ExtractSpec {
@@ -66,22 +67,21 @@ impl ExtractTemplate {
     pub fn new(sql: String) -> Result<Self, PlanError> {
         let undeclared = sql_template::undeclared_variables(&sql)
             .map_err(|e| PlanError::MalformedTemplate(format!("template parse failed: {e}")))?;
-        let expected: HashSet<String> = [FILTERS_MARKER, BATCH_SIZE_MARKER]
-            .iter()
-            .map(|marker| marker.trim_matches(|c| c == '{' || c == '}').to_string())
-            .collect();
+        let expected: HashSet<String> = HashSet::from([FILTERS_MARKER
+            .trim_matches(|c| c == '{' || c == '}')
+            .to_string()]);
         if undeclared != expected {
             return Err(PlanError::MalformedTemplate(format!(
-                "template variables must be exactly {{{{filters}}}} and {{{{batch_size}}}}, found {undeclared:?}"
+                "template variables must be exactly {{{{filters}}}}, found {undeclared:?}"
             )));
         }
         for (marker, name) in [
-            (FILTERS_MARKER, "filters"),
-            (BATCH_SIZE_MARKER, "batch_size"),
+            (FILTERS_MARKER, "{{filters}}"),
+            (BATCH_SIZE_MARKER, BATCH_SIZE_MARKER),
         ] {
             if sql.matches(marker).count() != 1 {
                 return Err(PlanError::MalformedTemplate(format!(
-                    "template must contain exactly one {{{{{name}}}}} marker"
+                    "template must contain exactly one {name} marker"
                 )));
             }
         }
