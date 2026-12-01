@@ -229,7 +229,14 @@ async fn every_requested_id_is_resolved_in_one_query() {
     .await;
 
     assert_eq!(rows.len(), 2);
-    assert_ne!(rows.get("3000"), rows.get("3001"));
+    assert_eq!(
+        rows.get("3000").map(String::as_str),
+        Some("4bf92f3577b34da6a3ce929d0e0e4736")
+    );
+    assert_eq!(
+        rows.get("3001").map(String::as_str),
+        Some("9f8e7d6c5b4a39281706f5e4d3c2b1a0")
+    );
 }
 
 #[tokio::test]
