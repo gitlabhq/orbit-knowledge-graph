@@ -6,6 +6,8 @@ mod pool;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use parking_lot::Mutex;
+use tokio::sync::OwnedSemaphorePermit;
 
 use crate::lease::Fence;
 use crate::payload::{Key, Payload};
@@ -38,15 +40,24 @@ pub trait Worker: Send + Sync + 'static {
 pub struct TaskContext<A: Access> {
     pools: Arc<Pools>,
     access: A,
+    slot: Mutex<Option<OwnedSemaphorePermit>>,
 }
 
 impl<A: Access> TaskContext<A> {
-    pub(crate) fn new(pools: Arc<Pools>, access: A) -> Self {
-        Self { pools, access }
+    pub(crate) fn new(pools: Arc<Pools>, access: A, slot: OwnedSemaphorePermit) -> Self {
+        Self {
+            pools,
+            access,
+            slot: Mutex::new(Some(slot)),
+        }
     }
 
     pub fn pool(&self, name: &str) -> PoolRequest<'_> {
         PoolRequest::new(&self.pools, name)
+    }
+
+    pub fn detach(&self) {
+        self.slot.lock().take();
     }
 }
 

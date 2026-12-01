@@ -63,6 +63,11 @@ impl NextStep {
             };
         }
 
+        let time_left = lane.max_age - age;
+        Self::decide_failure(failed, attempts_used, lane).cap_delay(time_left)
+    }
+
+    fn decide_failure(failed: FailedRun, attempts_used: u16, lane: &LaneConfig) -> Self {
         let error = match failed {
             FailedRun::TimedOut => return Self::decide_after_timeout(attempts_used, lane),
             FailedRun::DeliveredTooOften { delivery_count } => {
@@ -81,15 +86,26 @@ impl NextStep {
                 class: "permanent",
                 reason: format!("{error:#}"),
             },
-            TaskErrorKind::Defer { after, .. } => Self::Redeliver {
-                after: after.min(lane.max_age),
-            },
-            TaskErrorKind::Throttle { after, .. } => Self::PauseLane {
-                after: after.min(lane.max_age),
-            },
+            TaskErrorKind::Defer { after, .. } => Self::Redeliver { after },
+            TaskErrorKind::Throttle { after, .. } => Self::PauseLane { after },
             TaskErrorKind::Incompatible { .. } => Self::Redeliver {
                 after: INCOMPATIBLE_REDELIVERY,
             },
+        }
+    }
+
+    fn cap_delay(self, time_left: Duration) -> Self {
+        match self {
+            Self::Retry { after } => Self::Retry {
+                after: after.min(time_left),
+            },
+            Self::Redeliver { after } => Self::Redeliver {
+                after: after.min(time_left),
+            },
+            Self::PauseLane { after } => Self::PauseLane {
+                after: after.min(time_left),
+            },
+            Self::MoveLane { .. } | Self::DeadLetter { .. } => self,
         }
     }
 
