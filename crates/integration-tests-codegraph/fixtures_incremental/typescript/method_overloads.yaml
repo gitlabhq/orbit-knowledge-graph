@@ -1,0 +1,67 @@
+name: "TypeScript: method overloads and signatures outside interfaces"
+pipeline: js
+
+fixtures:
+  - path: formatter.ts
+    content: |
+      export class Formatter {
+        format(value: string): string;
+        format(value: number): string;
+        format(value: string | number): string {
+          return String(value);
+        }
+
+        render(): string {
+          return this.format(1);
+        }
+      }
+
+      export function apply(handler: { handle(value: string): void }): void {
+        handler.handle('x');
+      }
+
+      export type Callback = { run(): void };
+
+      export interface Shape {
+        area(unit: string): number;
+        area(unit: number): number;
+        get label(): string;
+        set label(value: string);
+      }
+
+tests:
+  - name: "Overload signatures do not add definitions next to the implementation"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.name = 'format'
+      RETURN d.fqn AS fqn, d.start_line AS line
+    assert:
+      - { row_count: 1 }
+      - { row: { fqn: Formatter::format, line: 4 } }
+
+  - name: "A call to an overloaded method resolves to the implementation"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'render'
+      RETURN callee.fqn AS target, callee.start_line AS line
+    assert:
+      - { row_count: 1 }
+      - { row: { target: Formatter::format, line: 4 } }
+
+  - name: "Overloads and accessor pairs in an interface are one definition each"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.name IN ['area', 'label']
+      RETURN d.fqn AS fqn, d.definition_type AS kind
+    assert:
+      - { row_count: 2 }
+      - { row: { fqn: Shape::area, kind: Method } }
+      - { row: { fqn: Shape::label, kind: Method } }
+
+  - name: "Method signatures in object types are not definitions"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.name IN ['handle', 'run']
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 0 }
