@@ -223,7 +223,14 @@ SELECT t.fqn, t.file_path, i.file_path
 FROM gl_edge e
 JOIN gl_imported_symbol i ON i.id = e.source_id AND i.project_id = ?1 AND i.commit_sha = ?2
 JOIN d t ON t.id = e.target_id
-WHERE e.relationship_kind = 'IMPORTS' AND t.fqn IN ({fqn_list})"
+WHERE e.relationship_kind = 'IMPORTS' AND t.fqn IN ({fqn_list})
+UNION ALL
+SELECT t.fqn, t.file_path, f.path
+FROM gl_edge e
+JOIN gl_file f ON f.id = e.source_id AND f.project_id = ?1 AND f.commit_sha = ?2
+JOIN d t ON t.id = e.target_id
+WHERE e.relationship_kind = 'CALLS' AND e.source_kind = 'File' AND e.target_kind = 'Definition'
+  AND t.fqn IN ({fqn_list})"
     );
     let user_batches = graph.query(&users_sql)?;
     let target_col = string_column(&user_batches, "target");

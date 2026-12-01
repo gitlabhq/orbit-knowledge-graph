@@ -9,7 +9,7 @@ use crate::workspace;
 use cycles::{confirm_moves, dependencies, file_edges};
 use dead::{DeadScope, dead_functions};
 use gate::{BaseGraph, Renames, changed_definitions, diff_ranges, gate_violations, resolve_commit};
-use graph::{Graph, TEST_CODE, TestCode, module_of, used_symbols};
+use graph::{Graph, TEST_CODE, TestCode, all_modules, module_of, used_symbols};
 use hotspots::hotspots;
 use report::Report;
 use shallow::shallow_modules;
@@ -161,12 +161,7 @@ pub(crate) fn run(options: Options) -> Result<()> {
         false => None,
     };
     let shallow = match check_shallow {
-        true => Some(shallow_modules(
-            &graph,
-            &config.shallow,
-            options.depth,
-            None,
-        )?),
+        true => Some(shallow_modules(&graph, &config.shallow, options.depth)?),
         false => None,
     };
 
@@ -178,23 +173,47 @@ pub(crate) fn run(options: Options) -> Result<()> {
                 params: [base.project_id.into(), base.commit_sha.clone().into()],
             };
             let renames = Renames::between(&git.repo_path, &base.commit_sha, &git.commit_sha)?;
-            let base_files: HashSet<(String, String)> = match check_cycles || check_layers {
-                true => dependencies(&base_graph, options.depth)?
-                    .files
-                    .into_keys()
-                    .map(|(from, to)| (renames.file(&from), renames.file(&to)))
-                    .collect(),
-                false => HashSet::new(),
+            let module_renames = match check_cycles || check_shallow {
+                true => {
+                    let base_dirs = all_modules(&base_graph, options.depth)?;
+                    let head_dirs = all_modules(&graph, options.depth)?;
+                    renames.module_map(&base_dirs, &head_dirs, options.depth)
+                }
+                false => std::collections::HashMap::new(),
             };
-            let base_modules: HashSet<(String, String)> = match check_cycles {
-                true => base_files
-                    .iter()
+            let remap_module = |module: &str| {
+                module_renames
+                    .get(module)
+                    .cloned()
+                    .unwrap_or_else(|| module.to_string())
+            };
+            let base_deps = match check_cycles || check_layers {
+                true => Some(dependencies(&base_graph, options.depth)?),
+                false => None,
+            };
+            let base_layer_violations: HashSet<(String, String, String)> =
+                match (&base_deps, check_layers) {
+                    (Some(base_deps), true) => {
+                        layers::check(&config.layers, file_edges(&base_deps.files))
+                            .into_iter()
+                            .map(|v| (v.rule, renames.file(&v.from), renames.file(&v.to)))
+                            .collect()
+                    }
+                    _ => HashSet::new(),
+                };
+            let base_modules: HashSet<(String, String)> = match (&base_deps, check_cycles) {
+                (Some(base_deps), true) => base_deps
+                    .files
+                    .keys()
                     .map(|(from, to)| {
-                        (module_of(from, options.depth), module_of(to, options.depth))
+                        (
+                            remap_module(&module_of(from, options.depth)),
+                            remap_module(&module_of(to, options.depth)),
+                        )
                     })
                     .filter(|(from, to)| from != to)
                     .collect(),
-                false => HashSet::new(),
+                _ => HashSet::new(),
             };
             let base_uses: HashSet<(String, String, String)> = match symbol_uses {
                 Some(_) => layers::check_symbols(
@@ -223,12 +242,10 @@ pub(crate) fn run(options: Options) -> Result<()> {
                 false => HashSet::new(),
             };
             let base_shallow: HashSet<(String, String)> = match check_shallow {
-                true => {
-                    shallow_modules(&base_graph, &config.shallow, options.depth, Some(&renames))?
-                        .into_iter()
-                        .map(|m| (m.caller, m.module))
-                        .collect()
-                }
+                true => shallow_modules(&base_graph, &config.shallow, options.depth)?
+                    .into_iter()
+                    .map(|m| (remap_module(&m.caller), remap_module(&m.module)))
+                    .collect(),
                 false => HashSet::new(),
             };
             let mut found = gate_violations(
@@ -261,7 +278,13 @@ pub(crate) fn run(options: Options) -> Result<()> {
                     .as_deref()
                     .unwrap_or_default()
                     .iter()
-                    .filter(|v| !base_files.contains(&(v.from.clone(), v.to.clone())))
+                    .filter(|v| {
+                        !base_layer_violations.contains(&(
+                            v.rule.clone(),
+                            v.from.clone(),
+                            v.to.clone(),
+                        ))
+                    })
                     .map(|v| {
                         format!(
                             "the change adds {} -> {}, which breaks layer `{}`: {}",

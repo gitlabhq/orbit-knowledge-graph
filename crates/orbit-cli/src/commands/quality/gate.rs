@@ -8,7 +8,7 @@ use duckdb_client::{i64_column, sql_lit};
 use super::cycles::Cycle;
 use super::dead::Dead;
 use super::git::{git, without_repo_git_env};
-use super::graph::{DEFINITIONS_CTE, Graph};
+use super::graph::{DEFINITIONS_CTE, Graph, module_of};
 use crate::workspace;
 
 pub(super) fn resolve_commit(repo: &Path, base: &str) -> Result<String> {
@@ -64,7 +64,9 @@ pub(super) fn parse_diff(diff: &str) -> BTreeMap<String, Vec<(i64, i64)>> {
         }
         if in_header {
             if let Some(path) = line.strip_prefix("+++ ") {
-                file = path.strip_prefix("b/").map(String::from);
+                file = path
+                    .strip_prefix("b/")
+                    .map(|p| p.trim_end_matches('\t').to_string());
                 in_header = false;
             }
             continue;
@@ -238,6 +240,41 @@ impl Renames {
             .cloned()
             .unwrap_or_else(|| path.to_string())
     }
+
+    pub(super) fn module_map(
+        &self,
+        base_modules: &HashSet<String>,
+        head_modules: &HashSet<String>,
+        depth: Option<usize>,
+    ) -> HashMap<String, String> {
+        let mut targets_by_old: HashMap<String, HashSet<String>> = HashMap::new();
+        for (old_file, new_file) in &self.files {
+            let old_mod = module_of(old_file, depth);
+            let new_mod = module_of(new_file, depth);
+            if old_mod != new_mod {
+                targets_by_old.entry(old_mod).or_default().insert(new_mod);
+            }
+        }
+        let mut candidates: Vec<(String, String)> = targets_by_old
+            .into_iter()
+            .filter_map(|(old_mod, mut news)| {
+                if news.len() != 1 {
+                    return None;
+                }
+                let new_mod = news.drain().next()?;
+                if head_modules.contains(&old_mod) || base_modules.contains(&new_mod) {
+                    return None;
+                }
+                Some((old_mod, new_mod))
+            })
+            .collect();
+        let mut target_counts: HashMap<String, usize> = HashMap::new();
+        for (_, new_mod) in &candidates {
+            *target_counts.entry(new_mod.clone()).or_insert(0) += 1;
+        }
+        candidates.retain(|(_, new_mod)| target_counts.get(new_mod).copied() == Some(1));
+        candidates.into_iter().collect()
+    }
 }
 
 pub(super) fn gate_violations(
@@ -280,6 +317,13 @@ mod tests {
 
     use super::super::cycles::ModuleEdge;
     use super::*;
+
+    #[test]
+    fn parse_diff_strips_trailing_tab_on_paths_with_spaces() {
+        let diff = "diff --git a/my dir/app.py b/my dir/app.py\n--- a/my dir/app.py\t\n+++ b/my dir/app.py\t\n@@ -1,0 +2,2 @@\n+def f():\n+    return 1\n";
+        let ranges = parse_diff(diff);
+        assert_eq!(ranges["my dir/app.py"], vec![(2, 3)]);
+    }
 
     #[test]
     fn parse_diff_ignores_plus_plus_plus_inside_hunk_content() {
@@ -343,6 +387,31 @@ mod tests {
         assert_eq!(violations.len(), 2, "{violations:#?}");
         assert!(violations[0].contains("d -> c"));
         assert!(violations[1].contains("adds m::new"));
+    }
+
+    #[test]
+    fn module_map_follows_pure_directory_renames_only() {
+        let set = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<HashSet<_>>();
+        let pure =
+            Renames::parse("R100\0src/old/a.rs\0src/new/a.rs\0R100\0src/old/b.rs\0src/new/b.rs\0");
+        let map = pure.module_map(
+            &set(&["src/old", "src/caller"]),
+            &set(&["src/new", "src/caller"]),
+            None,
+        );
+        assert_eq!(map.get("src/old").map(String::as_str), Some("src/new"));
+
+        let into_existing = Renames::parse("R100\0src/c/z.rs\0src/b/z.rs\0");
+        let map = into_existing.module_map(
+            &set(&["src/a", "src/b", "src/c"]),
+            &set(&["src/a", "src/b"]),
+            None,
+        );
+        assert!(map.is_empty());
+
+        let partial = Renames::parse("R100\0src/old/a.rs\0src/new/a.rs\0");
+        let map = partial.module_map(&set(&["src/old"]), &set(&["src/old", "src/new"]), None);
+        assert!(map.is_empty());
     }
 
     #[test]

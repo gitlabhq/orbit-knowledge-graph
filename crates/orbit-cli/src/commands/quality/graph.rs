@@ -76,6 +76,18 @@ pub(super) fn module_of(path: &str, depth: Option<usize>) -> String {
 
 /// Symbols each file uses, from the graph: the paths it imports, and the
 /// definitions its code calls or extends wherever the graph resolved them.
+pub(super) fn all_modules(
+    graph: &Graph,
+    depth: Option<usize>,
+) -> Result<std::collections::HashSet<String>> {
+    let sql = "SELECT DISTINCT path FROM gl_file WHERE project_id = ?1 AND commit_sha = ?2";
+    let batches = graph.query(sql)?;
+    Ok(string_column(&batches, "path")
+        .into_iter()
+        .map(|path| module_of(&path, depth))
+        .collect())
+}
+
 pub(super) fn used_symbols(graph: &Graph) -> Result<Vec<(String, String, i64)>> {
     let sql = format!(
         "WITH {DEFINITIONS_CTE}
@@ -91,16 +103,40 @@ WHERE i.project_id = ?1 AND i.commit_sha = ?2 AND i.import_path <> ''
   )
 GROUP BY i.file_path, i.import_path
 UNION ALL
+SELECT i.file_path, t.fqn, CAST(min(i.start_line) AS BIGINT)
+FROM gl_edge e
+JOIN gl_imported_symbol i ON i.id = e.source_id AND i.project_id = ?1 AND i.commit_sha = ?2
+JOIN d t ON t.id = e.target_id
+WHERE e.relationship_kind = 'IMPORTS'
+  AND NOT {imp_file_test}
+  AND NOT EXISTS (
+    SELECT 1 FROM d m
+    WHERE m.file_path = i.file_path
+      AND i.start_line BETWEEN m.start_line AND m.end_line
+      AND {in_test}
+  )
+GROUP BY i.file_path, t.fqn
+UNION ALL
 SELECT s.file_path, t.fqn, CAST(min(s.start_line) AS BIGINT)
 FROM gl_edge e JOIN d s ON s.id = e.source_id JOIN d t ON t.id = e.target_id
 WHERE e.relationship_kind IN ('CALLS', 'EXTENDS') AND e.source_kind = 'Definition' AND e.target_kind = 'Definition'
   AND s.file_path <> t.file_path
   AND NOT {src_test}
 GROUP BY s.file_path, t.fqn
+UNION ALL
+SELECT f.path, t.fqn, CAST(1 AS BIGINT)
+FROM gl_edge e
+JOIN gl_file f ON f.id = e.source_id AND f.project_id = ?1 AND f.commit_sha = ?2
+JOIN d t ON t.id = e.target_id
+WHERE e.relationship_kind = 'CALLS' AND e.source_kind = 'File' AND e.target_kind = 'Definition'
+  AND f.path <> t.file_path
+  AND NOT {file_test}
+GROUP BY f.path, t.fqn
 ORDER BY file, line",
         imp_file_test = test_code("i.file_path", "''"),
         in_test = test_code("m.file_path", "m.fqn"),
         src_test = test_code("s.file_path", "s.fqn"),
+        file_test = test_code("f.path", "''"),
     );
     let batches = graph.query(&sql)?;
     let files = string_column(&batches, "file");
