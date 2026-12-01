@@ -67,8 +67,7 @@ fn build_nats(nats: &EngineNextNats) -> Result<NatsSettings, EngineNextConfigErr
     Ok(NatsSettings {
         replicas: nats
             .replicas
-            .and_then(|replicas| usize::try_from(replicas).ok())
-            .unwrap_or(defaults.replicas),
+            .map_or(defaults.replicas, |replicas| replicas as usize),
         ack_wait: or_default(&nats.ack_wait, "ack_wait", defaults.ack_wait)?,
         idle_poll: or_default(&nats.idle_poll, "idle_poll", defaults.idle_poll)?,
         fetch_expires: or_default(&nats.fetch_expires, "fetch_expires", defaults.fetch_expires)?,

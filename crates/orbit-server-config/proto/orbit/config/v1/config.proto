@@ -233,7 +233,7 @@ message EngineNextLane {
 message EngineNextNats {
   option (closed) = true;
 
-  optional uint32 replicas = 1;
+  optional uint32 replicas = 1 [(buf.validate.field).uint32 = {gte: 1, lte: 5}];
   optional string ack_wait = 2;
   optional string idle_poll = 3;
   optional string fetch_expires = 4;

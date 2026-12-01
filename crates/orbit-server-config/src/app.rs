@@ -466,6 +466,22 @@ graph:
     }
 
     #[test]
+    fn engine_next_nats_replicas_must_be_between_1_and_5() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let overlay = write_overlay(
+            dir.path(),
+            "engine-next.yaml",
+            "engine_next:\n  modules: [namespace_deletion]\n  nats:\n    replicas: 0\n",
+        );
+
+        let error = AppConfig::load_from(Some(&overlay), dir.path())
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("engine_next.nats.replicas"), "{error}");
+    }
+
+    #[test]
     fn a_query_type_outside_overrides_is_rejected() {
         let dir = tempfile::TempDir::new().unwrap();
         let overlay = write_overlay(
