@@ -85,9 +85,9 @@ impl World {
             ),
             (
                 "fence",
-                self.format_per_pod(|process| process.fence.as_u64().to_string()),
+                self.format_per_pod(|process| process.fence.as_micros().to_string()),
             ),
-            ("storedFence", self.stored_fence.as_u64().to_string()),
+            ("storedFence", self.stored_fence.as_micros().to_string()),
             ("leaseOpensAt", self.lease_opens_at.to_string()),
         ]
     }
@@ -97,9 +97,9 @@ impl World {
             Some(Lease::Held(held)) => (
                 format_pod_option(self.find_lease_holder()),
                 ticks_at(held.expires_at),
-                held.fence.as_u64(),
+                held.fence.as_micros(),
             ),
-            Some(Lease::Released { fence }) => ("\"NoPod\"".to_owned(), 0, fence.as_u64()),
+            Some(Lease::Released { fence }) => ("\"NoPod\"".to_owned(), 0, fence.as_micros()),
             None => ("\"NoPod\"".to_owned(), 0, 0),
         };
         format!(
@@ -252,7 +252,7 @@ impl Simulation {
             ("StartClearsOnlyOwnPending", "true".to_owned()),
             ("SubmitRepublishesFoundPending", "true".to_owned()),
             ("ReleaseKeepsFence", "true".to_owned()),
-            ("FenceUnit", TICK.as_millis().to_string()),
+            ("FenceUnit", TICK.as_micros().to_string()),
             ("WipeGap", WIPE_GAP_TICKS.to_string()),
         ];
         let constants: Vec<String> = constants

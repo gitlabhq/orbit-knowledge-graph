@@ -55,7 +55,7 @@ We want three rules to hold, whatever happens to pods and to NATS:
 - Every acked submit runs once faults stop. This is the liveness check.
 - Nothing in the database is above the fence of the current lease holder, so its writes win. This is `CurrentHolderWins`.
 
-The lease keeps two runs of one key apart most of the time. A stall or a wipe can still let two runs overlap. So each run gets a fence from its lease: the larger of the local time in milliseconds and the last fence plus one. A release keeps the fence in the lease value, and the database keeps the highest fence that it saw. A late write of an older run then loses.
+The lease keeps two runs of one key apart most of the time. A stall or a wipe can still let two runs overlap. So each run gets a fence from its lease: the larger of the local time in microseconds and the last fence plus one. A release keeps the fence in the lease value, and the database keeps the highest fence that it saw. A late write of an older run then loses.
 
 Pods stall, crash and see different clocks. NATS redelivers, delivers twice, loses messages and gets wiped. Tests that we write by hand rarely hit the bad orders of events. A model checker tries all of them.
 
