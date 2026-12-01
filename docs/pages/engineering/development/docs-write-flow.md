@@ -228,10 +228,10 @@ the human docs for two features. They did not know which was which.
   thread reaches a fixer only when that person is trusted another way. Docs MR reviewers and
   feature MR authors and reviewers are trusted by ID.
 - Not verified live yet: docs-write's mention of docs-review, the `docs-factory` label, and
-  the skip of a person's docs-review mention. The handoff's author assignment and docs
-  reviewer are not verified live either.
+  the skip of a person's docs-review mention.
   The mention relies on the `ai_flow_trigger_chaining` feature flag, which GitLab still marks
   as work in progress.
+- The handoff's author assignment and docs reviewer are not verified live yet either.
 - The writer covers fewer details than the v1 writer. Next: point the review at missing coverage.
 - The review rarely raises a decision on its own. In 10 reviews of real changes, it raised none.
 - One review context finds less than separate reviewer contexts: recall is 0.12 to 0.14 lower,
