@@ -1,0 +1,58 @@
+name: "TypeScript: method calls through interface-typed fields and parameters"
+pipeline: js
+
+fixtures:
+  - path: client.ts
+    content: |
+      export interface ApiClient {
+        fetchFromApi(path: string): Promise<string>;
+      }
+
+      export interface Logger {
+        fetchFromApi(path: string): void;
+      }
+
+  - path: service.ts
+    content: |
+      import { ApiClient } from './client';
+
+      export class Service {
+        constructor(private client: ApiClient) {}
+
+        load(): Promise<string> {
+          return this.client.fetchFromApi('/user');
+        }
+      }
+
+  - path: checker.ts
+    content: |
+      import { ApiClient } from './client';
+
+      export class Checker {
+        #api: ApiClient;
+
+        validate(): void {
+          this.#api.fetchFromApi('/version');
+        }
+      }
+
+tests:
+  - name: "An interface method is a definition"
+    query: |
+      MATCH (d:Definition)
+      WHERE d.name = 'fetchFromApi'
+      RETURN d.fqn AS fqn, d.definition_type AS kind
+    assert:
+      - { row_count: 2 }
+      - { row: { fqn: ApiClient::fetchFromApi, kind: Method } }
+      - { row: { fqn: Logger::fetchFromApi, kind: Method } }
+
+  - name: "Calls through an interface-typed parameter property and field resolve to the interface method"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.name = 'fetchFromApi'
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: load, target: ApiClient::fetchFromApi } }
+      - { row: { caller: validate, target: ApiClient::fetchFromApi } }
