@@ -3,6 +3,8 @@
 //! it runs low, and a cycle through it reruns its body until its value stops
 //! growing.
 
+use std::cell::Cell;
+
 use smallvec::SmallVec;
 
 use super::expr::Expr;
@@ -204,8 +206,10 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
                 deps,
                 stamp,
                 within,
+                hit,
             },
         ) if memo.fresh(&run.epochs, run.round) => {
+            hit.set(true);
             let vals = vals.clone();
             run.on(Event::Hit {
                 site: run.site(),
@@ -233,6 +237,7 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
     run.memo
         .entries
         .insert(key.clone(), Memo::Busy(Vals::new()));
+    let mark = run.memo.open();
     let written = run.written;
     let outer = std::mem::take(&mut run.cycle_reads);
     let used = std::mem::take(&mut run.used);
@@ -240,6 +245,7 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
     let found = loop {
         let found = stacker::maybe_grow(128 * 1024, 4 * 1024 * 1024, || body(run, callee, &args));
         if run.killed() {
+            run.memo.close(mark, key);
             return Vals::new();
         }
         let heads = run.cycle_reads.remove(&key);
@@ -282,14 +288,16 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
             deps: run.used,
             stamp,
             within,
+            hit: Cell::new(false),
         };
         run.on(Event::Stored {
             site: run.site(),
             key: &key,
             memo: &memo,
         });
-        run.memo.entries.insert(key, memo);
+        run.memo.entries.insert(key.clone(), memo);
     }
+    run.memo.close(mark, key);
     run.used |= used;
     found
 }

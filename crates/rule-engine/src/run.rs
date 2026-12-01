@@ -1,8 +1,8 @@
 //! One phase run over one tree: navigation, the budget, edges written, module state, and the memo.
 
-use std::any::Any;
+use std::{any::Any, cell::Cell};
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use super::observe::{Event, Site};
@@ -121,6 +121,7 @@ pub(crate) enum Memo {
         deps: u64,
         stamp: u64,
         within: Option<(u64, Vec<Key>)>,
+        hit: Cell<bool>,
     },
 }
 
@@ -140,16 +141,50 @@ impl Memo {
     }
 }
 
-/// Results by call. An entry that read state stays until a sweep finds that
-/// state written; sweeps run when the table doubles, so stale entries cost
+/// Results by call. A result stored under an open call is dropped when that
+/// call ends unless it was asked for again meanwhile, since the caller's own
+/// result now answers the same question; a call computed a second time keeps
+/// its result. An entry that read state stays until a sweep finds that state
+/// written; sweeps run when the table doubles, so stale entries cost
 /// amortized constant time.
 #[derive(Default)]
 pub(crate) struct Table {
     pub(super) entries: FxHashMap<Key, Memo>,
     pub(super) swept: usize,
+    /// Results stored under the open calls, innermost last.
+    pending: Vec<Key>,
+    /// Open calls.
+    depth: usize,
+    /// Hashes of the calls whose results were dropped.
+    dropped: FxHashSet<u64>,
 }
 
 impl Table {
+    /// Opens a call; `close` takes the mark it returns.
+    pub(super) fn open(&mut self) -> usize {
+        self.depth += 1;
+        self.pending.len()
+    }
+
+    /// Closes a call: drops the results stored under it that nothing asked
+    /// for again, then queues the call's own result, if stored, for its caller.
+    pub(super) fn close(&mut self, mark: usize, key: Key) {
+        self.depth -= 1;
+        let (entries, dropped) = (&mut self.entries, &mut self.dropped);
+        for under in self.pending.drain(mark..) {
+            if let Some(Memo::Done { hit, .. }) = entries.get(&under)
+                && !hit.get()
+                && dropped.insert(std::hash::BuildHasher::hash_one(&FxBuildHasher, &under))
+            {
+                entries.remove(&under);
+            }
+        }
+        self.swept = self.swept.min(self.entries.len());
+        if self.depth > 0 && self.entries.contains_key(&key) {
+            self.pending.push(key);
+        }
+    }
+
     pub(super) fn remove(&mut self, key: &Key) {
         self.entries.remove(key);
         self.swept = self.swept.min(self.entries.len());
