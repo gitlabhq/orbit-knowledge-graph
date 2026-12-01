@@ -8,7 +8,7 @@ on a feature MR in this project, it decides whether users need a docs change. If
 it writes the change and gets CI green. A separate flow, docs-review, reviews each docs MR
 head in its own session and posts inline threads, and docs-write fixes them. Then
 docs-write marks the docs MR ready, assigns the feature MR author, and requests their review.
-It also adds the docs reviewers, though not yet (see [Known limits](#known-limits)). It never merges or approves anything. During rollout its only trigger is
+It also adds the docs reviewer. It never merges or approves anything. During rollout its only trigger is
 **Mention**. Triggers for created, ready, and drifted feature MRs come later.
 
 Status: design v2, live in this project. docs-write runs on **Mention** only, and docs-review on **Mention** and **Assign reviewer**. The first live run
@@ -64,7 +64,7 @@ mentioned. Once the Pipeline trigger is on, it also reviews each docs MR pipelin
 | Review (docs-review flow) | Starts on docs-write's mention, a person's mention or review request, or (optional) a person's MR pipeline. A review request or a mention waits up to 840 seconds for the head's pipeline, and the run ends with no review if it is still running. On failed docs jobs of a docs-write MR it only mentions docs-write to fix CI. On green, where a failed `docs-write-merge-order-check` alone counts as green, one fresh agent with only the `docs-review` skill reads the changed pages, the docs diff, and the feature MR diff and code, and checks claims, missing steps, brevity, the word list, topic type, and links. A script posts each finding at importance 4 or more, and each blocker, as a thread on its line: a suggestion block for a small exact fix, a plain **Docs review** thread that says what to fix for any other fix, or a **Needs reviewer decision** thread for a question. Then one summary note per head, which mentions docs-write on its docs MRs. It never pushes. | Yes | A new docs-write run |
 | Threads | Reads the docs-review summary on the head, then lists the open threads from trusted authors | No | A fixer, handoff (ready) or handoff (hold in draft) at the cap, or end while no review exists |
 | Fix | A fresh agent per cycle, three at most per docs MR. The cap counts the flow's fix pushes since its last write push. Each hop is one level of the GitLab chain depth limit of 10: the write run, its review, and three fix and review pairs end with the handoff at depth 8. It fixes check or CI findings, or the open threads, review threads included, in one pass. | Yes | Publish, which posts one reply per thread and mentions docs-review again |
-| Handoff | When CI is green on the head, the head has a review, and the only open threads are decisions or threads the flow does not take: removes `Draft:`, assigns the feature MR author on the first handoff, adds them and the docs reviewers as reviewers (the docs reviewers not yet, see [Known limits](#known-limits)), and posts one note. The note lists the decision threads and threads the flow did not take. | No | End. Otherwise the MR stays in draft, with the reason in its description. |
+| Handoff | When CI is green on the head, the head has a review, and the only open threads are decisions or threads the flow does not take: removes `Draft:`, assigns the feature MR author on the first handoff, adds them and the docs reviewer as reviewers, and posts one note. The note lists the decision threads and threads the flow did not take. | No | End. Otherwise the MR stays in draft, with the reason in its description. |
 
 The gate ends the run with no model call on a draft feature MR or one that scores below 6.
 It also skips a fork MR, an MR with the `documentation` or `docs-factory::skip` label, and
@@ -79,7 +79,7 @@ per MR.
 | Role | What to do |
 |---|---|
 | Feature MR author | Review the docs MR when the flow requests your review. Settle the **Needs reviewer decision** threads. To skip the flow, add `docs-factory::skip`. |
-| Docs reviewer (`DOCS_REVIEWERS` in the flow file: Fiona Neill and Zachary Painter) | Approve and merge the docs MR by hand. Read the docs-review threads and the flow's replies. Check the "What to check" lines in the description, and each claim against the feature code. Add the feature MR as a dependency, then merge after it. `docs-write-merge-order-check` fails on each docs MR pipeline until the feature MR merges. That failure is expected: a retry after the merge turns it green (once the Pipeline trigger is on, the flow starts that pipeline itself). |
+| Docs reviewer (`DOCS_REVIEWERS` in the flow file: Zachary Painter) | Approve and merge the docs MR by hand. Read the docs-review threads and the flow's replies. Check the "What to check" lines in the description, and each claim against the feature code. Add the feature MR as a dependency, then merge after it. `docs-write-merge-order-check` fails on each docs MR pipeline until the feature MR merges. That failure is expected: a retry after the merge turns it green (once the Pipeline trigger is on, the flow starts that pipeline itself). |
 | Anyone | Mention the flow's service account on a feature MR to run the gate. Mention it on a docs MR from the flow to fix the open threads. It fixes only threads from the people and bots listed in [Guardrails](#guardrails). Mention the docs-review account on a docs MR to review its head, for example after the 840-second wait ran out. |
 
 ## Guardrails
@@ -226,10 +226,10 @@ the human docs for two features. They did not know which was which.
 
 - Inside a run, the flow's role lookup returns no role for anyone. So a Developer+ member's
   thread reaches a fixer only when that person is trusted another way. Docs MR reviewers and
-  feature MR authors and reviewers are trusted by ID. The handoff does not add
-  the docs reviewers either: add them by hand until the fix lands.
-- Not verified live yet: docs-write's mention of docs-review, the `docs-factory` label, the
-  feature author assignment at handoff, and the skip of a person's docs-review mention.
+  feature MR authors and reviewers are trusted by ID.
+- Not verified live yet: docs-write's mention of docs-review, the `docs-factory` label, and
+  the skip of a person's docs-review mention. The handoff's author assignment and docs
+  reviewer are not verified live either.
   The mention relies on the `ai_flow_trigger_chaining` feature flag, which GitLab still marks
   as work in progress.
 - The writer covers fewer details than the v1 writer. Next: point the review at missing coverage.
