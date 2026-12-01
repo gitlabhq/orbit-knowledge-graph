@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use cpu_time::ThreadTime;
 
 #[cfg(feature = "profile")]
-use code_graph_incremental::engine::profile;
+use rule_engine::profile;
 
 enum Outcome {
     Pass,

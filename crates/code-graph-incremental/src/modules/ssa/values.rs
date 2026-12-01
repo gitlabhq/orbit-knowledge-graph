@@ -3,8 +3,8 @@ use std::collections::hash_map::Entry;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::{SmallVec, smallvec};
 
-use super::{Key, Kinds, Ssa, Value};
-use crate::engine::{Cursor, Cx, Val};
+use super::{Key, Kinds, SsaCx, Value};
+use rule_engine::{Cursor, Val};
 
 type Fields = FxHashMap<u32, u32>;
 
@@ -27,7 +27,7 @@ fn tail_sym(k: Kinds, node: Cursor<'_>) -> u32 {
     }
 }
 
-impl<'t> Cx<'_, 't, Ssa> {
+impl<'t> SsaCx<'_, '_, 't> {
     fn member_binding(&mut self, node: Cursor<'_>) -> Option<(u32, u32)> {
         let k = self.state().k;
         let member = member_of(k, node)?;

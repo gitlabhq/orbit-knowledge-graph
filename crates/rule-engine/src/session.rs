@@ -8,7 +8,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use crate::engine::Engine;
+use crate::Engine;
 use crate::intern::{Interner, Lang};
 use crate::tree::{Edge, Mount, Node, Tag, Tree, TreeData};
 

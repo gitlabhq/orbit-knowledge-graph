@@ -22,8 +22,8 @@ mod tests;
 
 pub type Repository = Arc<Vfs<()>>;
 
-pub(super) fn limits(config: &CodeIndexingPipelineConfig) -> code_graph_incremental::Limits {
-    code_graph_incremental::Limits {
+pub(super) fn limits(config: &CodeIndexingPipelineConfig) -> rule_engine::Config {
+    rule_engine::Config {
         budgets: budgets(&[
             ("file_parse_ms", config.per_file_parse_timeout_ms),
             ("file_rewrite_ms", config.per_file_walk_timeout_ms),
@@ -34,21 +34,20 @@ pub(super) fn limits(config: &CodeIndexingPipelineConfig) -> code_graph_incremen
                 config.cross_file_resolve_timeout_ms,
             ),
         ]),
-        max_files: config.max_files,
+        max_inputs: config.max_files,
         max_tree_depth: config.max_tree_depth,
-        max_cross_file_names: config.max_cross_file_names,
-        max_manifest_bytes: config.max_manifest_bytes,
-        max_file_edges: config.max_file_edges,
+        max_set_input_bytes: config.max_manifest_bytes,
+        max_tree_edges: config.max_file_edges,
     }
 }
 
 /// The configured budgets by name, leaving out the zeros that mean unbounded.
 fn budgets(
     ms: &[(&str, u64)],
-) -> std::collections::BTreeMap<String, code_graph_incremental::Budget> {
+) -> std::collections::BTreeMap<String, rule_engine::sentinel::Budget> {
     ms.iter()
         .filter(|(_, ms)| *ms != 0)
-        .map(|&(name, ms)| (name.to_string(), code_graph_incremental::Budget::Millis(ms)))
+        .map(|&(name, ms)| (name.to_string(), rule_engine::sentinel::Budget::Millis(ms)))
         .collect()
 }
 

@@ -1,5 +1,6 @@
+use code_graph_incremental::driver;
 use code_graph_incremental::language::SupportLang;
-use code_graph_incremental::{Engine, Limits, Sentinel, driver};
+use rule_engine::{Config, Engine, sentinel::Sentinel};
 mod common;
 
 #[test]
@@ -14,8 +15,8 @@ fn traced_firing_records_calls_results_and_edges() {
     .unwrap();
     let out = repo.join("trace.txt");
     if std::env::var_os("CGI_TRACE").is_some() {
-        let engine = Engine::family(SupportLang::Python)
-            .limits(Limits::UNLIMITED)
+        let engine = code_graph_incremental::language::engine(SupportLang::Python)
+            .config(Config::UNLIMITED)
             .build()
             .unwrap();
         driver::index(&engine, &common::walk(&repo), &Sentinel::disabled()).unwrap();

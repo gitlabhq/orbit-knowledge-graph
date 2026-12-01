@@ -13,9 +13,13 @@ use super::spec::{
     Section, Set, Shape, Value as GroupValue,
 };
 use super::syntax;
-use crate::error::LoadError;
+use crate::Error;
 
-type R<T> = Result<T, LoadError>;
+type R<T> = Result<T, Error>;
+
+fn from_yaml<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, serde_saphyr::Error> {
+    serde_saphyr::from_str_with_options(text, serde_saphyr::options! { strict_booleans: true })
+}
 
 /// The YAML a pipeline compiles from: pipeline.yaml, every module file by
 /// path, and per frontend the language whose modules its trees run and
@@ -31,7 +35,7 @@ pub struct Sources<'a> {
 /// set is for the trees of whole sets: the modules of every language the
 /// frontends read.
 pub fn program(sources: &Sources) -> R<(Program, Vec<usize>)> {
-    let pipeline: Pipeline = orbit_utils::yaml::from_str(sources.pipeline)?;
+    let pipeline: Pipeline = from_yaml(sources.pipeline)?;
     let modules = sources
         .modules
         .iter()
@@ -109,8 +113,8 @@ pub fn program(sources: &Sources) -> R<(Program, Vec<usize>)> {
     ))
 }
 
-fn err(msg: impl Into<String>) -> LoadError {
-    LoadError(msg.into())
+fn err(msg: impl Into<String>) -> Error {
+    Error(msg.into())
 }
 
 #[derive(PartialEq)]
@@ -159,9 +163,7 @@ struct Module {
 impl Module {
     fn read(layers: &[String], path: &str, yaml: &str) -> R<Self> {
         let at = |what: String| err(format!("{path}: {what}"));
-        let mut top = match orbit_utils::yaml::from_str::<Value>(yaml)
-            .map_err(|e| at(format!("yaml: {e}")))?
-        {
+        let mut top = match from_yaml::<Value>(yaml).map_err(|e| at(format!("yaml: {e}")))? {
             Value::Object(top) => top,
             _ => return Err(at("expected a mapping".into())),
         };
@@ -349,7 +351,7 @@ impl Loader {
             scope.data.insert(k.clone(), spec);
         }
         for (head, body) in &module.shapes {
-            let at = |e: LoadError| err(format!("{path}: shape {head}: {}", e.0));
+            let at = |e: Error| err(format!("{path}: shape {head}: {}", e.0));
             let (shape, params) = syntax::head(head).map_err(at)?;
             let Value::String(body) = body else {
                 return Err(err(format!("{path}: shape {shape} is a template string")));
@@ -537,7 +539,7 @@ fn datum(v: &Value) -> R<(&Value, bool)> {
 
 /// `[override ]name(params): expression` or a map of cases.
 fn define(module: &Module, head: &str, body: &Value) -> R<Def> {
-    let at = |e: LoadError| err(format!("{}: define {head}: {}", module.path, e.0));
+    let at = |e: Error| err(format!("{}: define {head}: {}", module.path, e.0));
     let (replaces, written) = match head.strip_prefix("override ") {
         Some(rest) => (true, rest),
         None => (false, head),
@@ -724,7 +726,7 @@ fn pairs_of<V>(
             out.extend(pairs_of(at, scope, pairs, depth + 1, value)?);
             continue;
         }
-        let fail = |e: LoadError| err(format!("{at}: {key:?}: {}", e.0));
+        let fail = |e: Error| err(format!("{at}: {key:?}: {}", e.0));
         let text = match &v {
             Value::String(s) => s.clone(),
             other => other.to_string(),

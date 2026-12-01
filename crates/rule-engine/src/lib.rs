@@ -1,8 +1,12 @@
 mod builder;
 mod compile;
+mod config;
+pub mod edge;
+pub mod error;
 mod expr;
 mod graph;
 mod host;
+pub mod intern;
 mod macros;
 pub mod modules;
 pub(crate) mod observe;
@@ -12,28 +16,32 @@ pub mod profile;
 mod program;
 mod read;
 mod run;
+pub mod sentinel;
 pub mod session;
 pub mod spec;
+pub mod state;
 mod syntax;
 #[cfg(feature = "profile")]
 mod trace;
+pub mod tree;
 mod vm;
 mod walk;
 
 use smallvec::SmallVec;
 
-pub use builder::{Engine, EngineBuilder, Mounted, PipelineSource};
+pub use builder::{Engine, EngineBuilder, Input, PipelineSource, Settings, Source};
+pub use config::Config;
+pub use error::Error;
 pub use graph::Graph;
 pub use host::{
     Arg, Call, Cx, Entry, FnId, Function, Kind, Module, Registration, Registry, SETS, register,
 };
 pub use program::{Def, Phase, Pipeline, RowShape, TreeSets};
 pub use run::{Edit, GroupIds, Indexed, Out, Row, Run, Tag, WHOLE};
-use run::{Input, Key, MAX_FIXPOINT_ROUNDS, Memo, SLOTS};
+use run::{Key, MAX_FIXPOINT_ROUNDS, Memo, Reading, SLOTS};
 pub use walk::{Ran, run_phase};
 
 pub use crate::tree::{Cursor, Tree, Trees};
-pub(crate) use macros::function;
 
 #[derive(
     Clone,

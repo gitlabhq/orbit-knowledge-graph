@@ -10,10 +10,9 @@ use cpu_time::ThreadTime;
 use code_graph_incremental::backend::tables::{self, Scope, Tables};
 use code_graph_incremental::driver::{self, Report};
 use code_graph_incremental::language::SupportLang;
-use code_graph_incremental::{
-    Budget, Engine, Envelope, Error, Killed, Limits, Scalar, Sentinel, State,
-};
+use code_graph_incremental::{Envelope, Error, Scalar, State};
 use ontology::Ontology;
+use rule_engine::{Config, Engine, sentinel::Budget, sentinel::Killed, sentinel::Sentinel};
 
 struct FixturePolicy;
 
@@ -66,13 +65,13 @@ fn detect_lang(suite: &TestSuite, paths: &[String]) -> SupportLang {
     }
 }
 
-fn suite_limits(suite: &TestSuite) -> Limits {
+fn suite_limits(suite: &TestSuite) -> Config {
     let limits = match suite.limits.as_deref() {
-        None | Some("unlimited") => Limits::UNLIMITED,
+        None | Some("unlimited") => Config::UNLIMITED,
         Some("default") => default_limits(),
         Some(other) => panic!("suite {:?}: unknown limits {other:?}", suite.name),
     };
-    Limits {
+    Config {
         max_tree_depth: suite.max_tree_depth.unwrap_or(limits.max_tree_depth),
         ..limits
     }
@@ -80,19 +79,18 @@ fn suite_limits(suite: &TestSuite) -> Limits {
 
 /// The production budgets, from the embedded config/default.yaml the
 /// server starts from.
-fn default_limits() -> Limits {
+fn default_limits() -> Config {
     let pipeline = orbit_server_config::app::AppConfig::embedded_defaults()
         .engine
         .handlers
         .code_indexing_task
         .pipeline;
-    let mut limits = Limits {
-        max_files: pipeline.max_files,
+    let mut limits = Config {
+        max_inputs: pipeline.max_files,
         max_tree_depth: pipeline.max_tree_depth,
-        max_cross_file_names: pipeline.max_cross_file_names,
-        max_manifest_bytes: pipeline.max_manifest_bytes,
-        max_file_edges: pipeline.max_file_edges,
-        ..Limits::UNLIMITED
+        max_set_input_bytes: pipeline.max_manifest_bytes,
+        max_tree_edges: pipeline.max_file_edges,
+        ..Config::UNLIMITED
     };
     for (name, ms) in [
         ("file_parse_ms", pipeline.per_file_parse_timeout_ms),
@@ -139,8 +137,8 @@ fn index_and_check(yaml: &str, cpu: Option<Duration>) -> Result<(), Error> {
         .collect();
     let lang_id = detect_lang(&suite, &paths);
     let ontology = Arc::new(Ontology::load_embedded().expect("embedded ontology"));
-    let engine = Engine::family(lang_id)
-        .limits(suite_limits(&suite))
+    let engine = code_graph_incremental::language::engine(lang_id)
+        .config(suite_limits(&suite))
         .build()
         .expect("rules compile");
 
@@ -158,7 +156,7 @@ fn index_and_check(yaml: &str, cpu: Option<Duration>) -> Result<(), Error> {
             let left = cpu.saturating_sub(started.elapsed());
             Sentinel::new("run", "", Some(Budget::Millis(left.as_millis() as u64))).on_thread_cpu()
         }
-        None => Sentinel::new("run", "", engine.limits.budget("total_ms")),
+        None => Sentinel::new("run", "", engine.config.budget("total_ms")),
     };
     let graph = driver::index(&engine, &repository, &run(&engine))?;
     let (mut state, mut failures) = check(

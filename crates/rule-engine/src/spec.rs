@@ -68,7 +68,7 @@ pub struct Function {
 }
 
 impl TryFrom<String> for Function {
-    type Error = crate::error::LoadError;
+    type Error = crate::Error;
 
     fn try_from(src: String) -> Result<Self, Self::Error> {
         let (module, name) = super::syntax::function(&src)?;
@@ -123,8 +123,8 @@ impl PartialEq for At {
 }
 
 impl At {
-    pub fn error(self, why: impl std::fmt::Display) -> crate::error::LoadError {
-        crate::error::LoadError(format!("at {}: {why}", self.0))
+    pub fn error(self, why: impl std::fmt::Display) -> crate::Error {
+        crate::Error(format!("at {}: {why}", self.0))
     }
 }
 

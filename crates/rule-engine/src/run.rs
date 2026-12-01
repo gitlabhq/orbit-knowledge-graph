@@ -56,7 +56,7 @@ impl<'t> Indexed<'t> {
             id as usize,
             || {
                 let meter = Meter::new(budget, budget);
-                let input = Input {
+                let input = Reading {
                     trees,
                     ti,
                     rules: engine.rules_of(trees, ti),
@@ -157,7 +157,7 @@ impl Table {
 }
 
 /// What a run reads besides its phase and engine.
-pub(super) struct Input<'t> {
+pub(super) struct Reading<'t> {
     pub(super) trees: Trees<'t>,
     /// The tree the run walks.
     pub(super) ti: u32,
@@ -195,7 +195,7 @@ impl Out {
 /// One phase run over one tree: navigation, the budget, the edges written,
 /// one state slot per module, and the memo.
 pub struct Run<'t> {
-    pub(super) input: Input<'t>,
+    pub(super) input: Reading<'t>,
     pub(super) phase: &'t Phase,
     pub(super) engine: &'t Engine,
     /// The graph ends the run looked edges up by.
@@ -255,7 +255,7 @@ impl GroupIds {
 }
 
 impl<'t> Run<'t> {
-    pub(super) fn new(input: Input<'t>, phase: &'t Phase, engine: &'t Engine) -> Self {
+    pub(super) fn new(input: Reading<'t>, phase: &'t Phase, engine: &'t Engine) -> Self {
         let registry = &engine.pipeline.registry;
         engine.on(Event::RunStart);
         Self {

@@ -2,7 +2,6 @@
 //! returns `Killed` and the caller unwinds.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -26,43 +25,6 @@ impl std::fmt::Display for Budget {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Limits {
-    /// Budgets by the names pipeline.yaml gives them; a name without an
-    /// entry is unbounded.
-    pub budgets: BTreeMap<String, Budget>,
-    pub max_files: usize,
-    pub max_tree_depth: usize,
-    pub max_cross_file_names: usize,
-    pub max_manifest_bytes: u64,
-    pub max_file_edges: usize,
-}
-
-impl Limits {
-    pub const UNLIMITED: Self = Self {
-        budgets: BTreeMap::new(),
-        max_files: 0,
-        max_tree_depth: 0,
-        max_cross_file_names: 0,
-        max_manifest_bytes: 0,
-        max_file_edges: 0,
-    };
-
-    pub fn budget(&self, name: &str) -> Option<Budget> {
-        self.budgets.get(name).copied()
-    }
-
-    pub fn with(mut self, name: &str, ms: u64) -> Self {
-        self.budgets.insert(name.to_string(), Budget::Millis(ms));
-        self
-    }
-
-    pub fn with_steps(mut self, name: &str, steps: u64) -> Self {
-        self.budgets.insert(name.to_string(), Budget::Steps(steps));
-        self
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
     Reached { observed: usize, cap: usize },
@@ -75,7 +37,6 @@ pub struct Killed {
     pub cancelled: bool,
     pub label: Cow<'static, str>,
     pub path: String,
-    pub family: Option<crate::language::SupportLang>,
     pub spent: Budget,
     pub budget: Option<Budget>,
     pub stop: Option<Stop>,
@@ -96,7 +57,6 @@ impl Killed {
             cancelled: false,
             label: label.into(),
             path: path.to_string(),
-            family: None,
             spent: Budget::Millis(0),
             budget: None,
             stop: Some(stop),
@@ -273,7 +233,6 @@ impl Sentinel {
                 cancelled,
                 label: self.label.into(),
                 path: self.path.clone(),
-                family: None,
                 spent,
                 budget,
                 stop: None,

@@ -7,13 +7,12 @@ use std::path::{Path, PathBuf};
 
 use rustc_hash::FxHashSet;
 
-use crate::engine::Engine;
-use crate::engine::session::{BLOCK, Opened, Session, Store};
 use crate::language::SupportLang;
-use crate::sentinel::Limits;
-use crate::tree::{Part, Tree};
+use rule_engine::Engine;
+use rule_engine::session::{BLOCK, Opened, Session, Store};
+use rule_engine::tree::{Part, Tree};
 
-pub use crate::engine::session::SNAPSHOT_VERSION;
+pub use rule_engine::session::SNAPSHOT_VERSION;
 
 pub struct SourceFile {
     pub path: String,
@@ -116,9 +115,8 @@ impl State {
         let configs: Vec<(String, String)> =
             rkyv::from_bytes::<_, rkyv::rancor::BoxedError>(&aligned(&opened.client))
                 .map_err(io::Error::other)?;
-        let engine = Engine::family(lang_id)
+        let engine = crate::language::engine(lang_id)
             .lang(std::mem::take(&mut opened.lang))
-            .limits(Limits::UNLIMITED)
             .build()
             .map_err(io::Error::other)?;
         let state = State {

@@ -1,7 +1,7 @@
 use orbit_utils::markdown::{self, FRONT_MATTER_FIELDS, FRONT_MATTER_NAME, LineIndex};
 
-use crate::intern::Lang;
-use crate::tree::{Building, Tree};
+use rule_engine::intern::Lang;
+use rule_engine::tree::{Building, Tree};
 
 pub fn parse(source: &str, lang: &Lang, label: &str) -> Tree<Building> {
     let lines = LineIndex::new(source);

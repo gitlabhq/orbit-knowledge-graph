@@ -109,7 +109,9 @@ pub(super) fn split(
 
 /// Whether a family's project frontend reads the file at a path.
 fn manifest_reader(family: SupportLang) -> impl Fn(&str) -> bool {
-    let engine = code_graph_incremental::Engine::family(family).build().ok();
+    let engine = code_graph_incremental::language::engine(family)
+        .build()
+        .ok();
     move |path| engine.as_ref().is_some_and(|engine| engine.set_reads(path))
 }
 

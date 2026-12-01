@@ -19,6 +19,7 @@ clickhouse = { workspace = true }
 clickhouse-client = { workspace = true }
 code-graph = { path = "../code-graph" }
 code-graph-incremental = { path = "../code-graph-incremental" }
+rule-engine = { path = "../rule-engine" }
 orbit-analytics = { path = "../orbit-analytics" }
 orbit-log-fields = { workspace = true }
 orbit-observability = { workspace = true }

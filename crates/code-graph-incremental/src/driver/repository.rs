@@ -4,9 +4,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::Report;
 use crate::language::SupportLang;
-use crate::sentinel::Sentinel;
-use crate::{Engine, Envelope, Error, Limits, LoadError};
+use crate::{Envelope, Error};
 use arrow::record_batch::RecordBatch;
+use rule_engine::sentinel::Sentinel;
+use rule_engine::{Config, Engine};
 use rustc_hash::FxHashSet;
 
 pub const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
@@ -14,7 +15,7 @@ pub const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
 pub type PhaseHook = Arc<dyn Fn(&str, &str, usize) + Send + Sync>;
 
 pub struct Options {
-    pub limits: Limits,
+    pub limits: Config,
     pub worker_threads: usize,
     pub concurrent_families: usize,
     pub small_family_files: usize,
@@ -50,7 +51,7 @@ pub fn repository<E: std::fmt::Display>(
         run.check()?;
         Ok(())
     };
-    let selected: FxHashSet<_> = super::candidates(&repository, limits.max_files)
+    let selected: FxHashSet<_> = super::candidates(&repository, limits.max_inputs)
         .map(|file| file.path.to_string())
         .collect();
     let mut families = BTreeMap::new();
@@ -132,8 +133,9 @@ pub fn repository<E: std::fmt::Display>(
                     let outcome = run.check().map_err(Error::from).and_then(|()| {
                         on_worker_pool(family, family_threads, || {
                             let (report, batches) = {
-                                let engine =
-                                    Engine::family(language).limits(limits.clone()).build()?;
+                                let engine = crate::language::engine(language)
+                                    .config(limits.clone())
+                                    .build()?;
                                 phase_started(family, "index", file_count);
                                 let (graph, mut report) = super::index(&engine, repository, run)?;
                                 report.unread_files.retain(|path| owns(family, path));
@@ -210,7 +212,7 @@ fn on_worker_pool<T: Send>(
             .num_threads(threads)
             .stack_size(WORKER_STACK_BYTES)
             .build()
-            .map_err(|error| LoadError(error.to_string()))?
+            .map_err(|error| rule_engine::Error(error.to_string()))?
             .install(work)
     }))
     .unwrap_or_else(|payload| {

@@ -8,18 +8,16 @@ license = "LicenseRef-EE"
 workspace = true
 
 [features]
-profile = []
+profile = ["rule-engine/profile"]
 
 [dependencies]
 arrow = { workspace = true }
 cpu-time = { workspace = true }
 globset = { workspace = true }
-lasso = { workspace = true, features = ["multi-threaded", "ahasher"] }
-pest = { workspace = true }
-pest_derive = { workspace = true }
 regex = { workspace = true }
 rayon = { workspace = true }
 rkyv = { workspace = true }
+rule-engine = { path = "../rule-engine" }
 rustc-hash = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
@@ -27,8 +25,6 @@ smallvec = { workspace = true }
 stacker = { workspace = true }
 strum = { workspace = true }
 toml = { workspace = true }
-twox-hash = { workspace = true, features = ["xxhash3_64", "xxhash3_128"] }
-zstd = { workspace = true }
 tree-sitter = { workspace = true }
 tree-sitter-bash = { workspace = true }
 tree-sitter-c = { workspace = true }
@@ -63,3 +59,5 @@ required-features = ["profile"]
 arrow = { workspace = true, features = ["ipc"] }
 termtree = { workspace = true }
 tempfile = { workspace = true }
+twox-hash = { workspace = true, features = ["xxhash3_64", "xxhash3_128"] }
+zstd = { workspace = true }

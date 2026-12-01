@@ -10,11 +10,28 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use crate::engine::function;
-use crate::engine::{Cursor, Cx, Function, Module, Val, Vals, of, yes};
 pub use graph::{BlockId, SsaEngine, Value};
+use rule_engine::function;
+use rule_engine::{Cursor, Cx, Function, Module, Val, Vals, of, yes};
 
 pub struct Ssa;
+
+/// The ssa module's view of a call: its native context, with the walk's methods.
+struct SsaCx<'a, 'r, 't>(&'a mut Cx<'r, 't, Ssa>);
+
+impl<'r, 't> std::ops::Deref for SsaCx<'_, 'r, 't> {
+    type Target = Cx<'r, 't, Ssa>;
+
+    fn deref(&self) -> &Self::Target {
+        self.0
+    }
+}
+
+impl std::ops::DerefMut for SsaCx<'_, '_, '_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Key {
@@ -119,7 +136,7 @@ impl Module for Ssa {
         s.wildcard = wildcard;
         s.scopes = vec![(label, Vec::new())];
         for scope in top_level(root, k.source_file) {
-            cx.predeclare(scope);
+            SsaCx(cx).predeclare(scope);
         }
     }
 
@@ -137,25 +154,25 @@ static FUNCTIONS: &[Function<Ssa>] = &[
             return seen.clone();
         }
         match cx.state().walking {
-            true => cx.read(c),
+            true => SsaCx(cx).read(c),
             false => {
-                cx.walked();
+                SsaCx(cx).walked();
                 cx.state().seen.get(&id).cloned().unwrap_or_default()
             }
         }
     }),
     function!(Flow, "slot", [one], |cx, a| {
-        cx.walked();
+        SsaCx(cx).walked();
         let c = node(cx, a, 0);
         let k = cx.state().k;
         let slot = match c.is(k.binding) {
-            true => cx.target(c),
-            false => cx.field_slot(c),
+            true => SsaCx(cx).target(c),
+            false => SsaCx(cx).field_slot(c),
         };
-        slot.map_or_else(Vals::new, |slot| crate::engine::one(Val::Sym(slot)))
+        slot.map_or_else(Vals::new, |slot| rule_engine::one(Val::Sym(slot)))
     }),
     function!(Flow, "pending", [one], |cx, a| {
-        cx.walked();
+        SsaCx(cx).walked();
         let call = cx.group_id(node(cx, a, 0));
         yes(matches!(
             cx.state().pending.get(&call),
@@ -163,19 +180,19 @@ static FUNCTIONS: &[Function<Ssa>] = &[
         ))
     }),
     function!(Flow, "deferred", [one], |cx, a| {
-        cx.walked();
+        SsaCx(cx).walked();
         let call = cx.group_id(node(cx, a, 0));
         cx.state().late.get(&call).cloned().unwrap_or_default()
     }),
     function!(Flow, "wildcards", [one], |cx, a| {
-        cx.walked();
+        SsaCx(cx).walked();
         let call = cx.group_id(node(cx, a, 0));
         let found = cx.state().wild_at.get(&call).cloned().unwrap_or_default();
         of(found.iter().map(|&node| cx.group_loc(node)))
     }),
 ];
 
-impl<'t> Cx<'_, 't, Ssa> {
+impl<'t> SsaCx<'_, '_, 't> {
     fn vals(&self, values: &[Value]) -> Vals {
         values
             .iter()

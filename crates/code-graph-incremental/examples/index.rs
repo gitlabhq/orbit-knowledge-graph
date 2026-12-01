@@ -1,11 +1,12 @@
 use std::{collections::BTreeMap, fs::File as OutputFile, path::PathBuf, sync::Arc, time::Instant};
 
 use arrow::{ipc::writer::FileWriter, record_batch::RecordBatch};
-use code_graph_incremental::{Envelope, Limits, Scalar, backend::tables::ExportConfig, driver};
+use code_graph_incremental::{Envelope, Scalar, backend::tables::ExportConfig, driver};
 use orbit_utils::{
     vfs::{Vfs, sources::Directory},
     vfs_policies::CodePolicy,
 };
+use rule_engine::Config;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
@@ -26,7 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         started.elapsed().as_secs_f64()
     );
     let options = driver::Options {
-        limits: Limits::UNLIMITED,
+        limits: Config::UNLIMITED,
         worker_threads: 0,
         concurrent_families: 2,
         small_family_files: 0,
@@ -36,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         phase_started: Arc::new(|_, _, _| {}),
     };
     let selected_files =
-        code_graph_incremental::driver::candidates(&repository, options.limits.max_files).count();
+        code_graph_incremental::driver::candidates(&repository, options.limits.max_inputs).count();
     let ontology = ontology::Ontology::load_embedded()?;
     let written = std::sync::Mutex::new((BTreeMap::<String, usize>::new(), 0));
     let report = driver::repository(
@@ -66,8 +67,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     #[cfg(feature = "profile")]
     if std::env::var_os("CGI_PROFILE").is_some() {
-        eprintln!("{}", code_graph_incremental::engine::profile::report());
-        if let Some(path) = code_graph_incremental::engine::profile::save()? {
+        eprintln!("{}", rule_engine::profile::report());
+        if let Some(path) = rule_engine::profile::save()? {
             eprintln!("profile: {}", path.display());
         }
     }

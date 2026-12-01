@@ -18,7 +18,7 @@ impl Default for Interner {
 
 impl Interner {
     /// Distinct per interner, so caches keyed on interned ids never mix two.
-    pub(crate) fn id(&self) -> u64 {
+    pub fn id(&self) -> u64 {
         self.id
     }
 }
@@ -79,24 +79,24 @@ pub struct Lang {
 pub struct Lists(std::sync::Mutex<ListTable>);
 
 type ListTable = (
-    rustc_hash::FxHashMap<std::sync::Arc<[crate::engine::Val]>, u32>,
-    Vec<std::sync::Arc<[crate::engine::Val]>>,
+    rustc_hash::FxHashMap<std::sync::Arc<[crate::Val]>, u32>,
+    Vec<std::sync::Arc<[crate::Val]>>,
 );
 
 impl Lists {
-    pub fn intern(&self, vals: &[crate::engine::Val]) -> u32 {
+    pub fn intern(&self, vals: &[crate::Val]) -> u32 {
         let mut table = self.0.lock().expect("the list table is never poisoned");
         if let Some(&id) = table.0.get(vals) {
             return id;
         }
-        let list: std::sync::Arc<[crate::engine::Val]> = vals.into();
+        let list: std::sync::Arc<[crate::Val]> = vals.into();
         let id = table.1.len() as u32;
         table.1.push(list.clone());
         table.0.insert(list, id);
         id
     }
 
-    pub fn get(&self, id: u32) -> std::sync::Arc<[crate::engine::Val]> {
+    pub fn get(&self, id: u32) -> std::sync::Arc<[crate::Val]> {
         self.0.lock().expect("the list table is never poisoned").1[id as usize].clone()
     }
 }

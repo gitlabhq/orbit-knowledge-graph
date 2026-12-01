@@ -10,19 +10,19 @@ pub struct Tag {
 
 #[derive(Clone, Copy, Debug, Default, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct Node {
-    pub(crate) kind: u16,
-    pub(crate) field: u16,
-    pub(crate) sym: u32,
-    pub(crate) start: u32,
-    pub(crate) end: u32,
-    pub(crate) start_row: u32,
-    pub(crate) start_col: u32,
-    pub(crate) end_row: u32,
-    pub(crate) end_col: u32,
-    pub(crate) synth: bool,
-    pub(crate) named: bool,
-    pub(crate) lifted: bool,
-    pub(crate) labelled: bool,
+    pub kind: u16,
+    pub field: u16,
+    pub sym: u32,
+    pub start: u32,
+    pub end: u32,
+    pub start_row: u32,
+    pub start_col: u32,
+    pub end_row: u32,
+    pub end_col: u32,
+    pub synth: bool,
+    pub named: bool,
+    pub lifted: bool,
+    pub labelled: bool,
 }
 
 impl TreeData {

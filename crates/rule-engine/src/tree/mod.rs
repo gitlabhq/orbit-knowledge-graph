@@ -17,7 +17,7 @@ pub struct TreeData {
     pub(crate) nodes: Vec<Entry>,
     free: Vec<u32>,
     retired: Vec<u32>,
-    pub(crate) root: u32,
+    pub root: u32,
     pub label: String,
     pub tags: FxHashMap<u32, SmallVec<[Tag; 2]>>,
     pub source: std::sync::Arc<str>,
@@ -29,7 +29,7 @@ pub struct TreeData {
     pub mounts: Vec<(u32, u32)>,
 }
 
-/// A tree in stage `S`: a [`Building`] tree takes every [`crate::engine::Edit`], and
+/// A tree in stage `S`: a [`Building`] tree takes every [`crate::Edit`], and
 /// [`Tree::freeze`] turns it into a [`Frozen`] one, which takes only tags
 /// through [`tag`] and holds the index pieces built over it.
 #[derive(Clone)]
@@ -45,12 +45,12 @@ pub struct Frozen {
 }
 
 impl Stage for Building {
-    type Write = crate::engine::Edit;
+    type Write = crate::Edit;
     const NAME: &'static str = "building";
 }
 
 impl Stage for Frozen {
-    type Write = crate::engine::Tag;
+    type Write = crate::Tag;
     const NAME: &'static str = "frozen";
 }
 

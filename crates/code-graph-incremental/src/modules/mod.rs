@@ -1,11 +1,13 @@
 pub mod ssa;
 
-use crate::engine::{Registration, register};
+use rule_engine::EngineBuilder;
+use rule_engine::modules::{core::Core, text::Text};
 
-/// The default catalog: every module an `Engine` mounts unless told otherwise.
-pub static ALL: &[Registration] = &[
-    register::<crate::engine::modules::core::Core>(),
-    register::<ssa::Ssa>(),
-    register::<crate::engine::modules::text::Text>(),
-    crate::engine::register::<crate::backend::tables::Rows>(),
-];
+/// Mounts every module the code pipeline calls.
+pub fn mount(builder: EngineBuilder) -> EngineBuilder {
+    builder
+        .module::<Core>()
+        .module::<ssa::Ssa>()
+        .module::<Text>()
+        .module::<crate::backend::tables::Rows>()
+}

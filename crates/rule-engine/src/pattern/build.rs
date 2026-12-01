@@ -1,13 +1,13 @@
 use super::{FLAGS, KindFilter, Pat, Slots, Test, Text, Tpl, TplText};
-use crate::engine::spec;
-use crate::error::LoadError;
+use crate::Error;
 use crate::intern::Lang;
+use crate::spec;
 
-type R<T> = Result<T, LoadError>;
+type R<T> = Result<T, Error>;
 pub type Data<'s> = &'s dyn Fn(&str) -> Option<Vec<String>>;
 
-fn error(what: impl Into<String>) -> LoadError {
-    LoadError(what.into())
+fn error(what: impl Into<String>) -> Error {
+    Error(what.into())
 }
 
 /// A pattern over `lang`, adding its captures to `slots`; `data` gives each

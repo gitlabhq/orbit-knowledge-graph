@@ -14,7 +14,7 @@ pub use matching::{anchor, anchor_kinds, binds_kinds, matches};
 pub use template::build;
 
 /// A capture's matched nodes.
-pub type Cap = SmallVec<[crate::engine::Loc; 1]>;
+pub type Cap = SmallVec<[crate::Loc; 1]>;
 
 /// A template's captured nodes, all in the tree it builds in.
 pub type Nodes = SmallVec<[u32; 1]>;

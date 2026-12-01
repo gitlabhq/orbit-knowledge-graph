@@ -35,7 +35,7 @@ pub(in crate::modules::code) fn run(
     let stats = PipelineStats {
         files_discovered: repository.usage().files + dropped,
         bytes_discovered: repository.usage().bytes,
-        files_parsed: driver::candidates(&repository, options.limits.max_files).count(),
+        files_parsed: driver::candidates(&repository, options.limits.max_inputs).count(),
         files_skipped: repository
             .files()
             .filter(|file| matches!(file.decision(), orbit_utils::vfs::Decision::List(_)))
@@ -174,7 +174,7 @@ pub(in crate::modules::code) fn run(
     })
 }
 
-fn skipped_file(killed: code_graph_incremental::Killed) -> code_graph::v2::error::SkippedFile {
+fn skipped_file(killed: rule_engine::sentinel::Killed) -> code_graph::v2::error::SkippedFile {
     use code_graph::v2::error::{AbortPhase, FileSkip};
     let kind = match killed.label.as_ref() {
         "resolve" if killed.path.is_empty() => FileSkip::CrossFileTimeout,
@@ -192,7 +192,7 @@ fn skipped_file(killed: code_graph_incremental::Killed) -> code_graph::v2::error
     };
     code_graph::v2::error::SkippedFile {
         detail: killed.to_string(),
-        family: killed.family.map(|lang| lang.family().to_string()),
+        family: None,
         path: killed.path,
         kind,
     }

@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
-use super::{BlockId, Frame, Key, Kinds, Ssa, Value};
-use crate::engine::{Cursor, Cx, Vals};
+use super::{BlockId, Frame, Key, Kinds, SsaCx, Value};
+use rule_engine::{Cursor, Vals};
 
-impl<'t> Cx<'_, 't, Ssa> {
+impl<'t> SsaCx<'_, '_, 't> {
     pub(super) fn key(&mut self, key: Key) -> u32 {
         if key == Key::Name(0) {
             return 0;

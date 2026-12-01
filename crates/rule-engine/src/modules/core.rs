@@ -2,9 +2,9 @@
 //! and declared indexes, and the writes a rule makes. Literal arguments
 //! (edge kinds, index, row shape and template ids) arrive as numbers.
 
-use crate::engine::function;
-use crate::engine::{Cx, Distinct, Edit, Function, Loc, Module, SETS, Tag, Val, Vals, WHOLE, one};
+use crate::function;
 use crate::tree::{Edge, EdgeKind};
+use crate::{Cx, Distinct, Edit, Function, Loc, Module, SETS, Tag, Val, Vals, WHOLE, one};
 
 pub struct Core;
 

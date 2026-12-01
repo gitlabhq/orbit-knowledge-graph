@@ -2,11 +2,12 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use code_graph_incremental::engine::modules::core::Core;
-use code_graph_incremental::engine::{PipelineSource, Registration, register};
 use code_graph_incremental::language::SupportLang;
-use code_graph_incremental::sentinel::CHECK_EVERY;
-use code_graph_incremental::{Budget, Engine, Killed, Limits, Sentinel, driver, frontend};
+use code_graph_incremental::{driver, frontend};
+use rule_engine::PipelineSource;
+use rule_engine::modules::core::Core;
+use rule_engine::sentinel::CHECK_EVERY;
+use rule_engine::{Config, Engine, sentinel::Budget, sentinel::Killed, sentinel::Sentinel};
 mod common;
 
 const MAIN: &str = "\
@@ -38,9 +39,9 @@ fn sleeps_always() -> Sentinel {
 fn per_file_budgets_count_thread_cpu_time_not_time_asleep() {
     let repo = tempfile::tempdir().unwrap();
     write_all(repo.path(), &[("main.py", MAIN), ("utils.py", UTILS)]);
-    let engine = Engine::family(SupportLang::Python)
-        .limits(
-            Limits::UNLIMITED
+    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+        .config(
+            Config::UNLIMITED
                 .with("file_parse_ms", BUDGET_MS)
                 .with("file_rewrite_ms", BUDGET_MS)
                 .with("file_link_ms", BUDGET_MS),
@@ -173,8 +174,11 @@ fn degenerate_files_are_killed_at_their_step_budget() {
                 std::fs::write(repo.path().join(path), content).unwrap();
             }
             let vfs = common::walk(repo.path());
-            let limits = Limits::UNLIMITED.with_steps(budget, TINY_STEPS);
-            let engine = Engine::family(lang).limits(limits).build().unwrap();
+            let limits = Config::UNLIMITED.with_steps(budget, TINY_STEPS);
+            let engine = code_graph_incremental::language::engine(lang)
+                .config(limits)
+                .build()
+                .unwrap();
             let index = || {
                 let (_, report) = driver::index(&engine, &vfs, &Sentinel::disabled()).unwrap();
                 let mut skipped = report.skipped;
@@ -207,9 +211,9 @@ fn a_time_budget_kills_with_its_label() {
     let repo = tempfile::tempdir().unwrap();
     let files = degenerate(SupportLang::Python, 1);
     write_all(repo.path(), &[("table.py", &files[0].1)]);
-    let limits = Limits::UNLIMITED.with("file_rewrite_ms", 0);
-    let engine = Engine::family(SupportLang::Python)
-        .limits(limits)
+    let limits = Config::UNLIMITED.with("file_rewrite_ms", 0);
+    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+        .config(limits)
         .build()
         .unwrap();
 
@@ -251,8 +255,6 @@ stages:
           calls: { from: 'ancestors($ROOT)', to: 'ancestors($ROOT)' }
 ";
 
-static CORE: &[Registration] = &[register::<Core>()];
-
 /// One native call iterates a value-set product: `edge` over the ~1,000
 /// ancestors of a name under 1,000 nested arrays, times the same set. The
 /// sets cost one call each to build, so only the checks inside value-set
@@ -267,16 +269,16 @@ fn a_native_set_product_is_killed_at_its_step_budget() {
         .unwrap();
     let report = pool.install(|| {
         let engine = Engine::builder()
-            .pipeline(PipelineSource {
+            .rules(PipelineSource {
                 pipeline: PRODUCT_PIPELINE,
                 modules: &[("javascript.yaml", PRODUCT_RULES)],
             })
-            .frontend(
+            .source(
                 frontend::for_language(SupportLang::JavaScript),
                 Some("javascript"),
             )
-            .modules(CORE)
-            .limits(Limits::UNLIMITED.with_steps("file_link_ms", TINY_STEPS))
+            .module::<Core>()
+            .config(Config::UNLIMITED.with_steps("file_link_ms", TINY_STEPS))
             .build()
             .unwrap();
         let repo = tempfile::tempdir().unwrap();

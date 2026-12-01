@@ -8,15 +8,15 @@ use super::spec::{
     Arg, At, Call, Expr, Index, Item, Kind, Line, Note, NoteValue, Pattern, Rekind, Rewrite,
     Rule as RuleSpec, ShapeArg, Step, Template, TemplateItem, Test, Text,
 };
-use crate::error::LoadError;
+use crate::Error;
 
 #[derive(pest_derive::Parser)]
-#[grammar = "engine/rules.pest"]
+#[grammar = "rules.pest"]
 struct Grammar;
 
 type P<'i> = Pair<'i, Rule>;
 
-fn parse<'i>(entry: Rule, what: &str, src: &'i str) -> Result<P<'i>, LoadError> {
+fn parse<'i>(entry: Rule, what: &str, src: &'i str) -> Result<P<'i>, Error> {
     let mut pairs = Grammar::parse(entry, src).map_err(|e| {
         let at = match e.location {
             pest::error::InputLocation::Pos(at) | pest::error::InputLocation::Span((at, _)) => at,
@@ -35,7 +35,7 @@ fn parse<'i>(entry: Rule, what: &str, src: &'i str) -> Result<P<'i>, LoadError> 
             Some((last, [])) => format!("expected {last}"),
             Some((last, rest)) => format!("expected {} or {last}", rest.join(", ")),
         };
-        LoadError(format!("{what} {src:?} at {at}: {why}"))
+        Error(format!("{what} {src:?} at {at}: {why}"))
     })?;
     Ok(pairs.next().expect("the grammar's entry rules match once"))
 }
@@ -71,7 +71,7 @@ fn words(expected: Rule) -> &'static str {
 }
 
 /// `pattern [--kind [!attribute]--> $T] [when guard]`, or `_ [when guard]`.
-pub fn rule(src: &str) -> Result<RuleSpec, LoadError> {
+pub fn rule(src: &str) -> Result<RuleSpec, Error> {
     let src = src.trim();
     let mut spec = RuleSpec {
         pattern: None,
@@ -104,7 +104,7 @@ pub fn rule(src: &str) -> Result<RuleSpec, LoadError> {
 }
 
 /// A rewrite's value: a call, or templates, `unique` and notes.
-pub fn rewrite(src: &str) -> Result<Rewrite, LoadError> {
+pub fn rewrite(src: &str) -> Result<Rewrite, Error> {
     let top = inner(parse(Rule::rewrite, "rewrite", src)?)
         .next()
         .expect("a rewrite holds a value");
@@ -131,12 +131,12 @@ pub fn rewrite(src: &str) -> Result<Rewrite, LoadError> {
     })
 }
 
-pub fn template_of(src: &str) -> Result<Template, LoadError> {
+pub fn template_of(src: &str) -> Result<Template, Error> {
     let top = parse(Rule::template, "template", src)?;
     Ok(template(inner(top).next().expect("a template")))
 }
 
-pub fn expression(src: &str) -> Result<Line, LoadError> {
+pub fn expression(src: &str) -> Result<Line, Error> {
     let top = parse(Rule::value, "expression", src)?;
     Ok(Line {
         src: src.to_owned(),
@@ -145,7 +145,7 @@ pub fn expression(src: &str) -> Result<Line, LoadError> {
 }
 
 /// `name(a, b)`: the name and its parameters.
-pub fn head(src: &str) -> Result<(String, Vec<String>), LoadError> {
+pub fn head(src: &str) -> Result<(String, Vec<String>), Error> {
     let mut parts = inner(parse(Rule::head, "head", src)?);
     let name = text(parts.next());
     let params = parts
@@ -156,7 +156,7 @@ pub fn head(src: &str) -> Result<(String, Vec<String>), LoadError> {
 }
 
 /// `mod.module.function` or a definition's name.
-pub fn function(src: &str) -> Result<(Option<String>, String), LoadError> {
+pub fn function(src: &str) -> Result<(Option<String>, String), Error> {
     let p = inner(parse(Rule::function, "function", src)?)
         .next()
         .expect("a function");

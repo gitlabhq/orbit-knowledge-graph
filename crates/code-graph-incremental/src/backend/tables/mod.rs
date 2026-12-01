@@ -10,11 +10,11 @@ use orbit_arrow::{BatchBuilder, ColumnSpec, ColumnType};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 use crate::driver::{Report, State};
-use crate::engine::Engine;
-use crate::engine::function;
-use crate::engine::{Cx, Function, Loc, Module, Row, Trees, Val, Vals};
-use crate::error::{Error, LoadError};
-use crate::sentinel::Sentinel;
+use crate::error::Error;
+use rule_engine::Engine;
+use rule_engine::function;
+use rule_engine::sentinel::Sentinel;
+use rule_engine::{Cx, Function, Loc, Module, Row, Trees, Val, Vals};
 
 /// The rows backend: rules write rows with `row(shape, node, column: value,
 /// ...)`, and each run keeps them until the export takes them.
@@ -135,7 +135,7 @@ impl<'a> Envelope<'a> {
         for name in &tables.envelope {
             if self.get(name).is_none() {
                 let given: Vec<&str> = self.values.iter().map(|(n, _)| *n).collect();
-                return Err(LoadError(format!(
+                return Err(rule_engine::Error(format!(
                     "export refers to envelope value '{name}' but the caller gave {given:?}"
                 ))
                 .into());
@@ -239,12 +239,12 @@ impl Shape {
         values: &[String],
         spec: &ShapeSpec,
         table: usize,
-    ) -> Result<Self, LoadError> {
+    ) -> Result<Self, rule_engine::Error> {
         let find = |what: &str| {
             values
                 .iter()
                 .position(|v| v == what)
-                .ok_or_else(|| LoadError(format!("row shape {name}: no value {what}")))
+                .ok_or_else(|| rule_engine::Error(format!("row shape {name}: no value {what}")))
         };
         for key in &spec.keys {
             find(key)?;
@@ -269,7 +269,7 @@ impl Shape {
                 .expect
                 .iter()
                 .map(|(c, t)| Ok((find(c)?, t.clone())))
-                .collect::<Result<_, LoadError>>()?,
+                .collect::<Result<_, rule_engine::Error>>()?,
             follows: spec.follows.as_deref().map(find).transpose()?,
         })
     }
@@ -314,10 +314,12 @@ fn column_type(data_type: DataType) -> ColumnType {
     }
 }
 
-fn check_schema(mapped: &[ColumnSpec], schema: &[ColumnSpec]) -> Result<(), LoadError> {
+fn check_schema(mapped: &[ColumnSpec], schema: &[ColumnSpec]) -> Result<(), rule_engine::Error> {
     let names: FxHashSet<_> = schema.iter().map(|spec| &spec.name).collect();
     if names.len() != schema.len() {
-        return Err(LoadError("duplicate export schema column".to_string()));
+        return Err(rule_engine::Error(
+            "duplicate export schema column".to_string(),
+        ));
     }
     for column in mapped {
         if !schema.iter().any(|spec| {
@@ -329,7 +331,7 @@ fn check_schema(mapped: &[ColumnSpec], schema: &[ColumnSpec]) -> Result<(), Load
                         (ColumnType::Str, ColumnType::DictStr)
                     ))
         }) {
-            return Err(LoadError(format!(
+            return Err(rule_engine::Error(format!(
                 "incompatible export schema column '{}'",
                 column.name
             )));
@@ -338,11 +340,11 @@ fn check_schema(mapped: &[ColumnSpec], schema: &[ColumnSpec]) -> Result<(), Load
     Ok(())
 }
 
-fn check_shape(table: &Table, shape: &Shape) -> Result<(), LoadError> {
+fn check_shape(table: &Table, shape: &Shape) -> Result<(), rule_engine::Error> {
     let has_id = table.specs.iter().any(|s| s.name == "id");
     if has_id != shape.id.is_some() {
         let need = if has_id { "need" } else { "take no" };
-        return Err(LoadError(format!(
+        return Err(rule_engine::Error(format!(
             "export rows of '{}' {need} an id",
             table.name
         )));
@@ -352,7 +354,7 @@ fn check_shape(table: &Table, shape: &Shape) -> Result<(), LoadError> {
         .iter()
         .find(|(_, c)| !table.specs.iter().any(|s| s.name == *c))
     {
-        return Err(LoadError(format!(
+        return Err(rule_engine::Error(format!(
             "export rows of '{}' set unknown column '{name}'",
             table.name
         )));
@@ -367,17 +369,17 @@ impl Tables {
         engine: &Engine,
         ontology: &Ontology,
         config: &ExportConfig,
-    ) -> Result<Self, LoadError> {
+    ) -> Result<Self, rule_engine::Error> {
         let mut tables = Vec::new();
         for name in ontology.local_entity_names() {
             let table = ontology
                 .get_node(name)
-                .ok_or_else(|| LoadError(format!("ontology has no node '{name}'")))?
+                .ok_or_else(|| rule_engine::Error(format!("ontology has no node '{name}'")))?
                 .destination_table
                 .clone();
             let specs = ontology
                 .local_entity_fields(name)
-                .ok_or_else(|| LoadError(format!("'{name}' is not a local entity")))?
+                .ok_or_else(|| rule_engine::Error(format!("'{name}' is not a local entity")))?
                 .iter()
                 .map(|f| column(&f.name, f.data_type, f.nullable))
                 .collect();
@@ -390,7 +392,7 @@ impl Tables {
         tables.push(Table {
             name: ontology
                 .local_edge_table_name()
-                .ok_or_else(|| LoadError("ontology has no local edge table".to_string()))?
+                .ok_or_else(|| rule_engine::Error("ontology has no local edge table".to_string()))?
                 .to_string(),
             entity: String::new(),
             specs: ontology
@@ -406,12 +408,11 @@ impl Tables {
             }
         }
         let section: Section = orbit_utils::yaml::from_str(SECTION)
-            .map_err(|e| LoadError(format!("config/tables.yaml: {e}")))?;
+            .map_err(|e| rule_engine::Error(format!("config/tables.yaml: {e}")))?;
         let index = |name: &str| {
-            tables
-                .iter()
-                .position(|t| t.name == name)
-                .ok_or_else(|| LoadError(format!("export rule names unknown table '{name}'")))
+            tables.iter().position(|t| t.name == name).ok_or_else(|| {
+                rule_engine::Error(format!("export rule names unknown table '{name}'"))
+            })
         };
         let rows = &engine.pipeline.rows;
         if let Some(extra) = section
@@ -419,29 +420,29 @@ impl Tables {
             .keys()
             .find(|name| !rows.iter().any(|r| r.name == **name))
         {
-            return Err(LoadError(format!(
+            return Err(rule_engine::Error(format!(
                 "config/tables.yaml: no row shape {extra}"
             )));
         }
-        let shapes =
-            rows.iter()
-                .map(|row| {
-                    let spec = section.shapes.get(&row.name).ok_or_else(|| {
-                        LoadError(format!("row shape {} fills no table", row.name))
-                    })?;
-                    let shape = Shape::new(&row.name, &row.values, spec, index(&spec.table)?)?;
-                    check_shape(&tables[shape.table], &shape)?;
-                    for (_, table) in &shape.expect {
-                        index(table)?;
-                    }
-                    Ok(shape)
-                })
-                .collect::<Result<Vec<_>, LoadError>>()?;
+        let shapes = rows
+            .iter()
+            .map(|row| {
+                let spec = section.shapes.get(&row.name).ok_or_else(|| {
+                    rule_engine::Error(format!("row shape {} fills no table", row.name))
+                })?;
+                let shape = Shape::new(&row.name, &row.values, spec, index(&spec.table)?)?;
+                check_shape(&tables[shape.table], &shape)?;
+                for (_, table) in &shape.expect {
+                    index(table)?;
+                }
+                Ok(shape)
+            })
+            .collect::<Result<Vec<_>, rule_engine::Error>>()?;
         let mut envelope: Vec<String> = Vec::new();
         for (at, table) in tables.iter().enumerate() {
             let rows: Vec<&Shape> = shapes.iter().filter(|s| s.table == at).collect();
             if rows.is_empty() {
-                return Err(LoadError(format!(
+                return Err(rule_engine::Error(format!(
                     "no export rule writes table '{}'",
                     table.name
                 )));
@@ -513,12 +514,12 @@ pub fn export_directories(
 /// Exports the trees `fill` puts in an empty state through the project
 /// phases alone, for input no language family indexes.
 pub(crate) fn export_unparsed(
-    tables: impl FnOnce(&Engine) -> Result<Tables, LoadError>,
+    tables: impl FnOnce(&Engine) -> Result<Tables, rule_engine::Error>,
     envelope: &Envelope,
     scope: &Scope,
     fill: impl FnOnce(&Engine, &mut State),
 ) -> Result<Vec<(String, RecordBatch)>, Error> {
-    let engine = Engine::family(crate::language::SupportLang::Markdown).build()?;
+    let engine = crate::language::engine(crate::language::SupportLang::Markdown).build()?;
     let tables = tables(&engine)?;
     let mut state = State::default();
     fill(&engine, &mut state);
@@ -668,7 +669,7 @@ impl Sink<'_> {
                     (ColumnType::Int | ColumnType::TimestampMicros, value) => {
                         let found = self.text(value);
                         Scalar::Int(found.parse().map_err(|_| {
-                            LoadError(format!(
+                            rule_engine::Error(format!(
                                 "export column {}.{} is not a number: {found:?}",
                                 table.name, spec.name
                             ))
@@ -682,7 +683,7 @@ impl Sink<'_> {
                 },
                 (None, None) if spec.name == "id" => Scalar::Int(id.unwrap_or_default()),
                 (None, None) => {
-                    return Err(LoadError(format!(
+                    return Err(rule_engine::Error(format!(
                         "export column {}.{} has no value",
                         table.name, spec.name
                     ))
@@ -700,7 +701,7 @@ mod tests {
     use super::*;
 
     fn python() -> Engine {
-        Engine::family(crate::language::SupportLang::Python)
+        crate::language::engine(crate::language::SupportLang::Python)
             .build()
             .expect("python rules load")
     }

@@ -4,29 +4,11 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::driver::SourceFile;
-use crate::engine::Pipeline;
-use crate::engine::spec::DataSpec;
-use crate::error::LoadError;
-use crate::intern::Lang;
-use crate::tree::{Building, Node, Tree};
-
-/// Builds a whole tree set's tree from every input path and the files it
-/// reads, in the pipeline's kinds.
-pub trait SetFrontend: Send + Sync {
-    /// Reads the frontend's settings from the compiled pipeline, under the
-    /// whole sets' rules.
-    fn load(&mut self, _pipeline: &Pipeline, _rules: usize) -> Result<(), LoadError> {
-        Ok(())
-    }
-
-    /// Whether the frontend reads the contents of the file at `path`.
-    fn reads(&self, path: &str) -> bool;
-
-    /// The project's tree, from every path and the contents of the files it
-    /// reads.
-    fn build(&self, paths: &[&str], files: &[SourceFile], lang: &Lang) -> Tree<Building>;
-}
+use rule_engine::intern::Lang;
+use rule_engine::sentinel::{Killed, Sentinel};
+use rule_engine::spec::DataSpec;
+use rule_engine::tree::{Building, Node, Tree};
+use rule_engine::{Config, Input, Settings, Source};
 
 #[derive(Clone)]
 pub enum ParseFormat {
@@ -52,9 +34,13 @@ pub struct ProjectTree {
     pub parse_files: Vec<ParseFile>,
 }
 
-impl SetFrontend for ProjectTree {
-    fn load(&mut self, pipeline: &Pipeline, rules: usize) -> Result<(), LoadError> {
-        if let Some(DataSpec::List(entries)) = pipeline.setting(rules, "parse_files") {
+impl Source for ProjectTree {
+    fn set(&self) -> Option<&str> {
+        Some("project")
+    }
+
+    fn load(&mut self, settings: Settings<'_>) -> Result<(), rule_engine::Error> {
+        if let Some(DataSpec::List(entries)) = settings.get("parse_files") {
             for entry in entries {
                 let texts = entry.texts();
                 let fields: Vec<&str> = texts.iter().map(String::as_str).collect();
@@ -65,15 +51,16 @@ impl SetFrontend for ProjectTree {
                     [name, "raw", extract] => {
                         (*name, ParseFormat::Raw(regex::Regex::new(extract)?))
                     }
-                    _ => return Err(LoadError(format!("parse_files entry {fields:?}"))),
+                    _ => return Err(rule_engine::Error(format!("parse_files entry {fields:?}"))),
                 };
                 if !self
                     .parse_files
                     .iter()
                     .any(|p| p.name.glob().glob() == name)
                 {
-                    let glob = globset::Glob::new(name)
-                        .map_err(|e| LoadError(format!("parse_files name {name:?}: {e}")))?;
+                    let glob = globset::Glob::new(name).map_err(|e| {
+                        rule_engine::Error(format!("parse_files name {name:?}: {e}"))
+                    })?;
                     self.parse_files.push(ParseFile {
                         name: glob.compile_matcher(),
                         format,
@@ -84,19 +71,31 @@ impl SetFrontend for ProjectTree {
         Ok(())
     }
 
-    fn reads(&self, path: &str) -> bool {
+    fn accepts(&self, path: &str) -> bool {
         self.parse_file(path.rsplit('/').next().unwrap_or(path))
             .is_some()
     }
 
-    fn build(&self, paths: &[&str], files: &[SourceFile], lang: &Lang) -> Tree<Building> {
-        let contents: FxHashMap<&str, &str> = files
+    fn build(
+        &self,
+        inputs: &[Input<'_>],
+        lang: &Lang,
+        _: &Config,
+        _: &Sentinel,
+    ) -> Result<(Tree<Building>, Option<Killed>), Killed> {
+        Ok((self.tree(inputs, lang), None))
+    }
+}
+
+impl ProjectTree {
+    fn tree(&self, inputs: &[Input<'_>], lang: &Lang) -> Tree<Building> {
+        let contents: FxHashMap<&str, &str> = inputs
             .iter()
-            .map(|f| (f.path.as_str(), f.content.as_str()))
+            .filter_map(|input| Some((input.label, input.text?)))
             .collect();
         let mut kids: Vec<FxHashSet<(&str, bool)>> = vec![FxHashSet::default()];
         let mut dirs: FxHashMap<(usize, &str), usize> = FxHashMap::default();
-        for &path in paths {
+        for path in inputs.iter().map(|input| input.label) {
             let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
             let mut dir = 0;
             for (i, &part) in parts.iter().enumerate() {
@@ -149,9 +148,7 @@ impl SetFrontend for ProjectTree {
         }
         tree
     }
-}
 
-impl ProjectTree {
     fn parse_file(&self, name: &str) -> Option<&ParseFile> {
         self.parse_files.iter().find(|p| p.name.is_match(name))
     }
@@ -330,9 +327,11 @@ mod tests {
             .stack_size(256 * 1024)
             .spawn(move || {
                 let lang = Lang::default();
-                ProjectTree::default()
-                    .build(&[path.as_str()], &[], &lang)
-                    .node_count()
+                let input = Input {
+                    label: &path,
+                    text: None,
+                };
+                ProjectTree::default().tree(&[input], &lang).node_count()
             })
             .unwrap()
             .join()

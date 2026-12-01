@@ -146,12 +146,12 @@ pub struct FnId(pub(super) u16);
 
 /// A mounted module list and its functions, numbered in module order.
 pub struct Registry {
-    pub(super) modules: &'static [Registration],
+    pub(super) modules: Vec<Registration>,
     pub(super) table: Vec<Entry>,
 }
 
 impl Registry {
-    pub fn new(modules: &'static [Registration]) -> Self {
+    pub fn new(modules: Vec<Registration>) -> Self {
         assert!(modules.len() <= SLOTS);
         let mut table = Vec::new();
         for (slot, m) in modules.iter().enumerate() {
@@ -176,7 +176,7 @@ impl Registry {
         self.modules[usize::from(self.function(id).slot)].name
     }
 
-    pub fn module(&self, slot: u8) -> &'static Registration {
+    pub fn module(&self, slot: u8) -> &Registration {
         &self.modules[usize::from(slot)]
     }
 
@@ -347,7 +347,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.run.out.edges.push(edge);
         let (count, cap) = (
             self.run.out.edges.len(),
-            self.run.engine.limits.max_file_edges,
+            self.run.engine.config.max_tree_edges,
         );
         if cap != 0 && count > cap {
             let path = &self.tree().label;

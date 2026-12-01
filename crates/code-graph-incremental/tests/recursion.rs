@@ -1,7 +1,8 @@
-use code_graph_incremental::engine::modules::core::Core;
-use code_graph_incremental::engine::{PipelineSource, Registration, register};
 use code_graph_incremental::language::SupportLang;
-use code_graph_incremental::{Engine, Limits, Sentinel, driver, frontend};
+use code_graph_incremental::{driver, frontend};
+use rule_engine::PipelineSource;
+use rule_engine::modules::core::Core;
+use rule_engine::{Config, Engine, sentinel::Sentinel};
 mod common;
 
 const PIPELINE: &str = "
@@ -33,8 +34,6 @@ stages:
         - '(identifier) when top($ROOT)': '(__name @$ROOT)'
 ";
 
-static MODULES: &[Registration] = &[register::<Core>()];
-
 /// Whether the identifier at the bottom of `depth` nested arrays reaches the
 /// root through one cached call per level, on a rayon worker's stack.
 fn reaches_the_root(depth: usize) -> bool {
@@ -46,16 +45,16 @@ fn reaches_the_root(depth: usize) -> bool {
         .unwrap();
     pool.install(|| {
         let engine = Engine::builder()
-            .pipeline(PipelineSource {
+            .rules(PipelineSource {
                 pipeline: PIPELINE,
                 modules: &[("javascript.yaml", RULES)],
             })
-            .frontend(
+            .source(
                 frontend::for_language(SupportLang::JavaScript),
                 Some("javascript"),
             )
-            .modules(MODULES)
-            .limits(Limits::UNLIMITED)
+            .module::<Core>()
+            .config(Config::UNLIMITED)
             .build()
             .unwrap();
         let repo = tempfile::tempdir().unwrap();

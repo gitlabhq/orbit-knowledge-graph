@@ -4,8 +4,9 @@ use arrow::record_batch::RecordBatch;
 use code_graph_incremental::backend::tables::{Scope, Tables};
 use code_graph_incremental::driver::{FileStats, Report};
 use code_graph_incremental::language::SupportLang;
-use code_graph_incremental::{Engine, Envelope, Scalar, State};
+use code_graph_incremental::{Envelope, Scalar, State};
 use orbit_arrow::ArrowUtils;
+use rule_engine::Engine;
 use rustc_hash::FxHashSet;
 
 use crate::database::GraphWriter;

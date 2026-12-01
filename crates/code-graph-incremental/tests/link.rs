@@ -1,9 +1,10 @@
 use std::path::Path;
 
 use code_graph_incremental::language::SupportLang;
-use code_graph_incremental::tree::Cursor;
-use code_graph_incremental::tree::EdgeKind;
-use code_graph_incremental::{Engine, Limits, Sentinel, State, driver};
+use code_graph_incremental::{State, driver};
+use rule_engine::tree::Cursor;
+use rule_engine::tree::EdgeKind;
+use rule_engine::{Config, Engine, sentinel::Sentinel};
 mod common;
 
 const MAIN: &str = "\
@@ -31,9 +32,9 @@ fn link_repo(engine: &Engine, root: &Path) -> State {
         .0
 }
 
-fn python_env(limits: Limits) -> Engine {
-    Engine::family(SupportLang::Python)
-        .limits(limits)
+fn python_env(limits: Config) -> Engine {
+    code_graph_incremental::language::engine(SupportLang::Python)
+        .config(limits)
         .build()
         .unwrap()
 }
@@ -72,7 +73,7 @@ fn pair(a: &str, b: &str) -> (String, String) {
 fn linking_a_file_yields_its_local_edges() {
     let repo = tempfile::tempdir().unwrap();
     write_all(repo.path(), &[("main.py", MAIN.as_bytes())]);
-    let engine = python_env(Limits::UNLIMITED);
+    let engine = python_env(Config::UNLIMITED);
 
     let state = link_repo(&engine, repo.path());
 
@@ -104,7 +105,7 @@ fn every_file_gets_a_tree_and_unparsed_ones_carry_their_reason() {
             ("logo.png", b"\x89PNG\x00\x00"),
         ],
     );
-    let engine = python_env(Limits::UNLIMITED);
+    let engine = python_env(Config::UNLIMITED);
 
     let state = link_repo(&engine, repo.path());
 
@@ -135,7 +136,7 @@ fn every_file_gets_a_tree_and_unparsed_ones_carry_their_reason() {
 fn a_killed_file_keeps_a_row_tagged_with_the_timeout() {
     let repo = tempfile::tempdir().unwrap();
     write_all(repo.path(), &[("main.py", MAIN.as_bytes())]);
-    let engine = python_env(Limits::UNLIMITED.with("file_rewrite_ms", 0));
+    let engine = python_env(Config::UNLIMITED.with("file_rewrite_ms", 0));
 
     let state = link_repo(&engine, repo.path());
 
@@ -170,8 +171,8 @@ fn link_one(
     std::thread::Builder::new()
         .stack_size(driver::WORKER_STACK_BYTES)
         .spawn(move || {
-            let engine = Engine::family(language)
-                .limits(Limits::UNLIMITED.with("file_link_ms", file_link_ms))
+            let engine = code_graph_incremental::language::engine(language)
+                .config(Config::UNLIMITED.with("file_link_ms", file_link_ms))
                 .build()
                 .unwrap();
             let repo = tempfile::tempdir().unwrap();

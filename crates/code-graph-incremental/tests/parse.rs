@@ -1,9 +1,10 @@
 use std::path::Path;
 
 use code_graph_incremental::language::{SupportLang, all_languages};
-use code_graph_incremental::tree::{Building, Tree, TreeData};
-use code_graph_incremental::{Engine, Limits, Sentinel, driver, frontend};
+use code_graph_incremental::{driver, frontend};
 use orbit_utils::vfs::{Decision, Vfs};
+use rule_engine::tree::{Building, Tree, TreeData};
+use rule_engine::{Config, Engine, sentinel::Sentinel};
 mod common;
 
 fn write_all(root: &Path, files: &[(&str, &[u8])]) {
@@ -61,8 +62,8 @@ fn unread_sources_and_manifests_remain_in_the_graph_and_report() {
     for path in ["main.ts", "package.json"] {
         std::fs::remove_file(root.path().join(path)).unwrap();
     }
-    let engine = Engine::family(SupportLang::TypeScript)
-        .limits(Limits::UNLIMITED)
+    let engine = code_graph_incremental::language::engine(SupportLang::TypeScript)
+        .config(Config::UNLIMITED)
         .build()
         .unwrap();
     let (state, report) = driver::index(&engine, &repository, &Sentinel::disabled()).unwrap();
@@ -92,8 +93,8 @@ fn every_configured_language_parses_when_classified_for_parsing() {
             _ => b"x",
         };
         write_all(repo.path(), &[(&path, source)]);
-        let engine = Engine::family(lang)
-            .limits(Limits::UNLIMITED)
+        let engine = code_graph_incremental::language::engine(lang)
+            .config(Config::UNLIMITED)
             .build()
             .unwrap();
 
@@ -113,8 +114,8 @@ fn tsx_inside_the_typescript_pipeline_gets_the_tsx_grammar() {
         repo.path(),
         &[("app.tsx", jsx), ("util.ts", b"export const n = 1;\n")],
     );
-    let engine = Engine::family(SupportLang::TypeScript)
-        .limits(Limits::UNLIMITED)
+    let engine = code_graph_incremental::language::engine(SupportLang::TypeScript)
+        .config(Config::UNLIMITED)
         .build()
         .unwrap();
 
@@ -141,8 +142,8 @@ fn only_this_familys_files_are_parsed() {
             ("data.json", b"{}"),
         ],
     );
-    let engine = Engine::family(SupportLang::Python)
-        .limits(Limits::UNLIMITED)
+    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+        .config(Config::UNLIMITED)
         .build()
         .unwrap();
 
@@ -194,8 +195,8 @@ fn a_family_parses_each_member_with_its_own_grammar() {
             ("main.py", b"x = 1\n"),
         ],
     );
-    let engine = Engine::family(SupportLang::Kotlin)
-        .limits(Limits::UNLIMITED)
+    let engine = code_graph_incremental::language::engine(SupportLang::Kotlin)
+        .config(Config::UNLIMITED)
         .build()
         .unwrap();
     for (path, read) in [

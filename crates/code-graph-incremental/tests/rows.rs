@@ -1,8 +1,9 @@
 use code_graph_incremental::backend::tables::Rows;
-use code_graph_incremental::engine::modules::core::Core;
-use code_graph_incremental::engine::{PipelineSource, Registration, Val, register};
 use code_graph_incremental::language::SupportLang;
-use code_graph_incremental::{Engine, Sentinel, driver, frontend};
+use code_graph_incremental::{driver, frontend};
+use rule_engine::modules::core::Core;
+use rule_engine::{Engine, sentinel::Sentinel};
+use rule_engine::{PipelineSource, Val};
 mod common;
 
 const PIPELINE: &str = "
@@ -37,17 +38,16 @@ stages:
           row(tagged, $ROOT, name: $ROOT, tags: list(\"const\", $ROOT, \"local\"))
 ";
 
-static MODULES: &[Registration] = &[register::<Core>(), register::<Rows>()];
-
 #[test]
 fn a_row_carries_a_list_of_values_as_one_value() {
     let engine = Engine::builder()
-        .pipeline(PipelineSource {
+        .rules(PipelineSource {
             pipeline: PIPELINE,
             modules: &[("export.yaml", RULES)],
         })
-        .frontend(frontend::for_language(SupportLang::JavaScript), None)
-        .modules(MODULES)
+        .source(frontend::for_language(SupportLang::JavaScript), None)
+        .module::<Core>()
+        .module::<Rows>()
         .build()
         .unwrap();
     let repo = tempfile::tempdir().unwrap();

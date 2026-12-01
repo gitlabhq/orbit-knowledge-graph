@@ -9,12 +9,12 @@ use rayon::prelude::*;
 pub use repository::{Options, WORKER_STACK_BYTES, repository};
 pub use state::{SNAPSHOT_VERSION, SourceFile, Staged, State};
 
-use crate::engine::observe::Event;
-use crate::engine::{self, Engine, Phase, Row};
 use crate::error::Error;
 use crate::language::SupportLang;
-use crate::sentinel::{Killed, Sentinel};
-use crate::tree::{Building, Edge, Set, Tree};
+use rule_engine::Input;
+use rule_engine::sentinel::{Killed, Sentinel};
+use rule_engine::tree::{Building, Edge, Set, Tree};
+use rule_engine::{self as engine, Engine, Phase, Row};
 
 #[derive(Default)]
 pub struct Report {
@@ -202,15 +202,7 @@ fn one_file(
     phases: &[Phase],
     run: &Sentinel,
 ) -> Result<Parsed, Killed> {
-    engine.on(Event::PhaseStart);
-    engine.on(Event::FileStart);
     let (tree, cut) = crate::frontend::parse(engine, &file.path, &file.content, run)?;
-    engine.on(Event::PhaseEnd("parse"));
-    engine.on(Event::FileEnd {
-        phase: "parse",
-        label: &tree.label,
-        nodes: tree.node_count(),
-    });
     let input = engine.lang.input_set();
     let mut sets: Vec<Set> = engine
         .lang
@@ -233,7 +225,7 @@ fn one_file(
     };
     walk(builds, &mut sets)?;
     let mut file = match std::mem::replace(&mut sets[input], Set::Frozen(Vec::new())) {
-        Set::Building(file) => crate::tree::freeze_group(file, &engine.lang),
+        Set::Building(file) => rule_engine::tree::freeze_group(file, &engine.lang),
         Set::Frozen(file) => file,
     };
     tag_language(&mut file, &engine.lang);
@@ -251,24 +243,30 @@ pub fn finish(
     let (_, rest) = engine.pipeline.split();
     let input = engine.lang.input_set();
     state.session.linked_from = state.session.edges.len();
-    let paths: Vec<&str> = state
+    let inputs: Vec<Input> = state
         .session
         .trees
         .iter()
-        .map(|tree| tree.label.as_str())
-        .chain(state.configs.iter().map(|file| file.path.as_str()))
-        .collect();
-    let built: Vec<Option<Tree<Building>>> = engine
-        .sets
-        .iter()
-        .map(|frontend| {
-            Some(
-                frontend
-                    .as_ref()?
-                    .build(&paths, &state.configs, &engine.lang),
-            )
+        .map(|tree| Input {
+            label: &tree.label,
+            text: None,
         })
+        .chain(state.configs.iter().map(|file| Input {
+            label: &file.path,
+            text: Some(&file.content),
+        }))
         .collect();
+    let mut built: Vec<Option<Tree<Building>>> = Vec::new();
+    for set in 0..engine.lang.tree_sets().len() {
+        let Some(source) = engine.set_source(set) else {
+            built.push(None);
+            continue;
+        };
+        let (tree, cut) = source.build(&inputs, &engine.lang, &engine.config, run)?;
+        report.limited.extend(cut);
+        built.push(Some(tree));
+    }
+    drop(inputs);
     let mut sets: Vec<Set> = built
         .into_iter()
         .enumerate()
@@ -313,7 +311,7 @@ fn sources(
             .and_then(|bytes| String::from_utf8(bytes.to_vec()).ok())
     };
     let mut files = Vec::new();
-    for file in candidates(repository, engine.limits.max_files) {
+    for file in candidates(repository, engine.config.max_inputs) {
         if !engine.reads(&file.path) {
             continue;
         }
@@ -328,7 +326,7 @@ fn sources(
             }
         }
     }
-    let cap = engine.limits.max_manifest_bytes;
+    let cap = engine.config.max_set_input_bytes;
     let mut bytes = 0u64;
     let mut configs = Vec::new();
     for file in repository.files().filter(|file| file.keeps()) {
@@ -381,19 +379,19 @@ fn unparsed(
 }
 
 /// Tags the root with its path's language, after the build phases that may replace the root.
-fn tag_language(group: &mut [Tree], lang: &crate::intern::Lang) {
+fn tag_language(group: &mut [Tree], lang: &rule_engine::intern::Lang) {
     if let Some(language) = SupportLang::from_path(&group[0].label) {
         let language: &str = language.into();
         let (key, val) = (lang.syms.intern("language"), lang.syms.intern(language));
         let root = group[0].root().index();
-        crate::tree::tag(group, 0, root, key, val);
+        rule_engine::tree::tag(group, 0, root, key, val);
     }
 }
 
 /// The tree of a file the engine did not parse: a bare `__source_file` root
 /// named by its path, tagged with the reason when there is one.
-pub(crate) fn stub(lang: &crate::intern::Lang, path: &str, size: u64, reason: &str) -> Tree {
-    let mut tree = Tree::new(crate::tree::Node {
+pub(crate) fn stub(lang: &rule_engine::intern::Lang, path: &str, size: u64, reason: &str) -> Tree {
+    let mut tree = Tree::new(rule_engine::tree::Node {
         kind: lang.intern_kind("__source_file"),
         named: true,
         sym: lang.syms.intern(path),

@@ -6,8 +6,8 @@
 
 use smallvec::SmallVec;
 
-use super::Ssa;
-use crate::engine::{Cursor, Cx, Val, Vals, one};
+use super::SsaCx;
+use rule_engine::{Cursor, Val, Vals, one};
 
 /// What runs when the walk leaves a node, or between a node's first child
 /// group and the rest.
@@ -28,7 +28,7 @@ enum Step {
     Do(Act),
 }
 
-impl<'t> Cx<'_, 't, Ssa> {
+impl<'t> SsaCx<'_, '_, 't> {
     /// Walks the tree once; later reads answer from what it recorded.
     pub(super) fn walked(&mut self) {
         if self.state().walked || self.state().walking {

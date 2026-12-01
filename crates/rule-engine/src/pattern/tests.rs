@@ -2,25 +2,23 @@ use smallvec::SmallVec;
 use u32;
 
 use super::*;
-use crate::error::LoadError;
-use crate::frontend::treesitter::parse;
+use crate::Error;
 use crate::intern::Lang;
-use crate::language::SupportLang;
 use crate::tree::{Node, Tree};
 
 fn no_data(_: &str) -> Option<Vec<String>> {
     None
 }
 
-fn parse_pattern(src: &str, slots: &mut Slots, lang: &Lang, data: Data) -> Result<Pat, LoadError> {
-    let line = crate::engine::syntax::rule(src)?;
-    let spec = line.pattern.ok_or_else(|| LoadError("no pattern".into()))?;
+fn parse_pattern(src: &str, slots: &mut Slots, lang: &Lang, data: Data) -> Result<Pat, Error> {
+    let line = crate::syntax::rule(src)?;
+    let spec = line.pattern.ok_or_else(|| Error("no pattern".into()))?;
     pattern(&spec, slots, lang, data)
 }
 
 /// An expression on a capture, as `$X|f|g`.
-fn show(e: &crate::engine::spec::Expr) -> String {
-    use crate::engine::spec::Expr;
+fn show(e: &crate::spec::Expr) -> String {
+    use crate::spec::Expr;
     match e {
         Expr::Capture(name, _) => format!("${name}"),
         Expr::Call(call) => match &call.piped {
@@ -35,9 +33,9 @@ fn parse_template<T>(
     src: &str,
     slots: &Slots,
     lang: &Lang,
-    text: &mut dyn FnMut(String) -> Result<T, LoadError>,
-) -> Result<Tpl<T>, LoadError> {
-    let spec = crate::engine::syntax::template_of(src)?;
+    text: &mut dyn FnMut(String) -> Result<T, Error>,
+) -> Result<Tpl<T>, Error> {
+    let spec = crate::syntax::template_of(src)?;
     template(&spec, slots, lang, &Default::default(), &mut |e| {
         text(show(e))
     })
@@ -282,30 +280,40 @@ fn anchored_patterns_pin_root() {
     assert_eq!(anchor(&p), Some((0, t.lang.intern_kind("__call"))));
 }
 
+/// The shape tree-sitter gives `class A(B, C):\n    x = 1\n`.
 #[test]
-fn matches_a_parsed_python_tree() {
-    let lang = Lang::default();
-    let src = "class A(B, C):\n    x = 1\n";
-    let tree = parse(src, SupportLang::Python, &lang, "a.py").unwrap();
-    let class = tree.root().children().next().unwrap();
-    let (p, slots) = pat(
-        &lang,
-        "(class_definition name: $N superclasses: (argument_list $$$S:identifier) body: $B)",
-    );
-    let mut found = caps(&slots);
-    assert!(matches(class, &lang, None, &p, &mut found, &[]));
-    let c: Vec<Nodes> = found
-        .iter()
-        .map(|cap| cap.iter().map(|l| l.node).collect())
-        .collect();
-    assert_eq!(tree.text(c[1][0], &lang), "A");
-    let names: Vec<_> = c[2].iter().map(|&s| tree.text(s, &lang)).collect();
+fn matches_a_python_shaped_tree() {
+    let mut t = T::new("module");
+    let r = t.root();
+    let class = t.add(r, "class_definition", "");
+    t.add_field(class, "name", "identifier", "A");
+    let supers = t.add_field(class, "superclasses", "argument_list", "");
+    t.add(supers, "\"(\"", "");
+    t.add(supers, "identifier", "B");
+    t.add(supers, "\",\"", "");
+    t.add(supers, "identifier", "C");
+    t.add(supers, "\")\"", "");
+    let body = t.add_field(class, "body", "block", "");
+    let statement = t.add(body, "expression_statement", "");
+    let assignment = t.add(statement, "assignment", "");
+    t.add_field(assignment, "left", "identifier", "x");
+    t.add_field(assignment, "right", "integer", "1");
+    let c = t
+        .matches(
+            "(class_definition name: $N superclasses: (argument_list $$$S:identifier) body: $B)",
+            class,
+        )
+        .expect("the class matches");
+    assert_eq!(t.tree.text(c[1][0], &t.lang), "A");
+    let names: Vec<_> = c[2].iter().map(|&s| t.tree.text(s, &t.lang)).collect();
     assert_eq!(names, ["B", "C"]);
-    let (p, slots) = pat(
-        &lang,
-        r#"(class_definition name: (identifier "A") **/(integer "1"))"#,
+    assert!(
+        t.matches(
+            r#"(class_definition name: (identifier "A") **/(integer "1"))"#,
+            class
+        )
+        .is_some()
     );
-    assert!(matches(class, &lang, None, &p, &mut caps(&slots), &[]));
 }
 
 #[test]
@@ -443,7 +451,7 @@ fn malformed_sources_are_errors() {
     assert!(bad_tpl("$A=>k").contains("variadic"));
     assert!(bad_tpl("(a $$$A:%x)").contains("data is not available"));
     let err = parse_template("(a @$A|bad)", &slots, &lang, &mut |s| {
-        Err::<(), _>(LoadError(format!("rejected {s}")))
+        Err::<(), _>(Error(format!("rejected {s}")))
     });
     assert_eq!(err.err().unwrap().0, "rejected $A|bad");
 }

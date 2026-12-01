@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use super::pattern::Slots;
 use super::spec;
 use super::{Arg, FnId, Kind, Registry, Run, Val, Vals};
-use crate::error::LoadError;
+use crate::Error;
 use crate::intern::Lang;
 
 #[derive(Clone)]
@@ -84,7 +84,7 @@ impl Expr {
 }
 
 impl Scope<'_> {
-    pub fn expr(&self, e: &spec::Expr) -> Result<Expr, LoadError> {
+    pub fn expr(&self, e: &spec::Expr) -> Result<Expr, Error> {
         Ok(match e {
             spec::Expr::Capture(name, at) => self
                 .var(name)
@@ -124,7 +124,7 @@ impl Scope<'_> {
     }
 
     /// The piped value, then every argument, each an expression.
-    fn plain(&self, call: &spec::Call) -> Result<Vec<Expr>, LoadError> {
+    fn plain(&self, call: &spec::Call) -> Result<Vec<Expr>, Error> {
         let at = call.at;
         let mut args = Vec::new();
         if let Some(piped) = &call.piped {
@@ -141,7 +141,7 @@ impl Scope<'_> {
         Ok(args)
     }
 
-    fn call(&self, call: &spec::Call) -> Result<Expr, LoadError> {
+    fn call(&self, call: &spec::Call) -> Result<Expr, Error> {
         let at = call.at;
         let word = call.name.as_str();
         if call.module.is_none() {
@@ -220,7 +220,7 @@ impl Scope<'_> {
     /// an edge kind's name, a declared index, or a row shape's name whose
     /// values follow as `name: value`, in the shape's order and empty where
     /// not given. An index that ends the call is keyed by the empty text.
-    fn typed_args(&self, sig: &[Arg], call: &spec::Call) -> Result<Vec<Expr>, LoadError> {
+    fn typed_args(&self, sig: &[Arg], call: &spec::Call) -> Result<Vec<Expr>, Error> {
         let at = call.at;
         let mut args = Vec::new();
         if let Some(piped) = &call.piped {
@@ -331,7 +331,7 @@ impl Scope<'_> {
 
     /// `first(list, x => body)`: the first element's body that is not empty.
     /// `every(list, x => body)`: the values every element's body yields.
-    fn each(&self, call: &spec::Call) -> Result<Expr, LoadError> {
+    fn each(&self, call: &spec::Call) -> Result<Expr, Error> {
         let at = call.at;
         let shape = || at.error(format!("{}(list, x => body)", call.name));
         let (list, lambda) = match (&call.piped, call.args.as_slice()) {

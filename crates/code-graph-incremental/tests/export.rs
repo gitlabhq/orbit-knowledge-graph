@@ -3,7 +3,8 @@ use std::path::Path;
 use arrow::record_batch::RecordBatch;
 use code_graph_incremental::backend::tables::{self, ExportConfig, Scope, Tables};
 use code_graph_incremental::language::SupportLang;
-use code_graph_incremental::{Engine, Envelope, Error, Limits, Scalar, Sentinel, driver};
+use code_graph_incremental::{Envelope, Error, Scalar, driver};
+use rule_engine::{Config, Engine, sentinel::Sentinel};
 mod common;
 use ontology::Ontology;
 
@@ -70,8 +71,8 @@ fn export_config_emits_typed_metadata_and_envelope_overrides() {
     let repo = tempfile::tempdir().unwrap();
     write_all(repo.path(), &[("main.py", MAIN.as_bytes())]);
     let sources = common::walk(repo.path());
-    let engine = Engine::family(SupportLang::Python)
-        .limits(Limits::UNLIMITED)
+    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+        .config(Config::UNLIMITED)
         .build()
         .unwrap();
     let ontology = Ontology::load_embedded().unwrap();
@@ -138,8 +139,8 @@ fn export_config_emits_typed_metadata_and_envelope_overrides() {
 }
 
 fn export_repo(root: &Path) -> Exported {
-    let engine = Engine::family(SupportLang::Python)
-        .limits(Limits::UNLIMITED)
+    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+        .config(Config::UNLIMITED)
         .build()
         .unwrap();
     let ontology = Ontology::load_embedded().unwrap();
@@ -186,7 +187,7 @@ fn strs(row: &[&str]) -> Vec<String> {
 
 fn options() -> driver::Options {
     driver::Options {
-        limits: Limits::UNLIMITED,
+        limits: Config::UNLIMITED,
         worker_threads: 0,
         concurrent_families: 2,
         small_family_files: 0,
@@ -389,7 +390,7 @@ fn cross_file_timeout_still_exports_every_family() {
     let report = driver::repository(
         common::walk(repo.path()),
         driver::Options {
-            limits: Limits::UNLIMITED.with("cross_file_resolve_ms", 0),
+            limits: Config::UNLIMITED.with("cross_file_resolve_ms", 0),
             ..options()
         },
         &envelope(),
@@ -435,8 +436,8 @@ fn definition_coordinates_cover_the_same_span_as_bytes() {
     ] {
         let repo = tempfile::tempdir().unwrap();
         write_all(repo.path(), &[(path, source.as_bytes())]);
-        let engine = Engine::family(language)
-            .limits(Limits::UNLIMITED)
+        let engine = code_graph_incremental::language::engine(language)
+            .config(Config::UNLIMITED)
             .build()
             .unwrap();
         let ontology = Ontology::load_embedded().unwrap();
@@ -639,8 +640,8 @@ fn exporting_deeply_nested_definitions_grows_linearly() {
         source += &"}\n".repeat(levels);
         let repo = tempfile::tempdir().unwrap();
         write_all(repo.path(), &[("deep.js", source.as_bytes())]);
-        let engine = Engine::family(SupportLang::JavaScript)
-            .limits(Limits::UNLIMITED)
+        let engine = code_graph_incremental::language::engine(SupportLang::JavaScript)
+            .config(Config::UNLIMITED)
             .build()
             .unwrap();
         let ontology = Ontology::load_embedded().unwrap();
@@ -679,8 +680,8 @@ fn exporting_some_trees_matches_the_full_export_of_those_files() {
         repo.path(),
         &[("utils.py", UTILS.as_bytes()), ("main.py", MAIN.as_bytes())],
     );
-    let engine = Engine::family(SupportLang::Python)
-        .limits(Limits::UNLIMITED)
+    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+        .config(Config::UNLIMITED)
         .build()
         .unwrap();
     let ontology = Ontology::load_embedded().unwrap();
@@ -743,7 +744,9 @@ fn a_markdown_code_fence_indexes_its_language_in_place() {
         "# Usage\n\n```python\ndef greet(name):\n    return name\n```\n",
     )
     .unwrap();
-    let engine = Engine::family(SupportLang::Markdown).build().unwrap();
+    let engine = code_graph_incremental::language::engine(SupportLang::Markdown)
+        .build()
+        .unwrap();
     let ontology = Ontology::load_embedded().unwrap();
     let walked = common::walk(repo.path());
     let exported = export_with(

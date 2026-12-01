@@ -1,5 +1,5 @@
 use super::{Cap, KindFilter, Pat, Text};
-use crate::engine::Loc;
+use crate::Loc;
 use crate::intern::Lang;
 use crate::tree::{Cursor, Node};
 

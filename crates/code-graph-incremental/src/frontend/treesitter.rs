@@ -1,9 +1,9 @@
 use std::ops::ControlFlow;
 
-use crate::intern::Lang;
 use crate::language::SupportLang;
-use crate::sentinel::{Killed, Stop};
-use crate::tree::{Building, Node, Tree};
+use rule_engine::intern::Lang;
+use rule_engine::sentinel::{Killed, Stop};
+use rule_engine::tree::{Building, Node, Tree};
 
 fn grammar(lang: SupportLang) -> tree_sitter::Language {
     match lang {
@@ -169,7 +169,7 @@ pub(crate) fn parse(
     lang: &Lang,
     label: &str,
 ) -> Result<Tree<Building>, Killed> {
-    let sentinel = crate::sentinel::Sentinel::disabled();
+    let sentinel = rule_engine::sentinel::Sentinel::disabled();
     parse_with_sentinel(source, language, lang, label, &sentinel, 0).map(|(tree, _)| tree)
 }
 
@@ -179,7 +179,7 @@ pub fn parse_with_sentinel(
     support_lang: SupportLang,
     lang: &Lang,
     label: &str,
-    sentinel: &crate::sentinel::Sentinel,
+    sentinel: &rule_engine::sentinel::Sentinel,
     max_depth: usize,
 ) -> Result<(Tree<Building>, Option<Killed>), Killed> {
     sentinel.check()?;
@@ -289,7 +289,7 @@ mod tests {
             SupportLang::JavaScript,
             &Lang::default(),
             "deep.js",
-            &crate::sentinel::Sentinel::disabled(),
+            &rule_engine::sentinel::Sentinel::disabled(),
             10,
         )
         .unwrap()
@@ -309,7 +309,7 @@ mod tests {
             SupportLang::Python,
             &Lang::default(),
             "deep.py",
-            &crate::sentinel::Sentinel::disabled(),
+            &rule_engine::sentinel::Sentinel::disabled(),
             10,
         )
         .unwrap()
@@ -322,9 +322,10 @@ mod tests {
     fn parsing_can_cancel_mid_file_and_reuse_the_parser() {
         let checks = Arc::new(AtomicUsize::new(0));
         let observed = checks.clone();
-        let sentinel = crate::sentinel::Sentinel::new("parse", "large.py", None).with_cancellation(
-            Arc::new(move || observed.fetch_add(1, Ordering::Relaxed) > 0),
-        );
+        let sentinel = rule_engine::sentinel::Sentinel::new("parse", "large.py", None)
+            .with_cancellation(Arc::new(move || {
+                observed.fetch_add(1, Ordering::Relaxed) > 0
+            }));
         let lang = Lang::default();
         let source = "def example():\n    return 42\n".repeat(20000);
         let error = parse_with_sentinel(

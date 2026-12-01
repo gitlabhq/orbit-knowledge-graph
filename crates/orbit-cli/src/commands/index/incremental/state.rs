@@ -5,10 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context as _, Result};
 use arrow::record_batch::RecordBatch;
+use code_graph_incremental::State;
 use code_graph_incremental::driver::Staged;
 use code_graph_incremental::driver::{self, Report};
 use code_graph_incremental::language::SupportLang;
-use code_graph_incremental::{Budget, Engine, Sentinel, State};
+use rule_engine::{Engine, sentinel::Budget, sentinel::Sentinel};
 use rustc_hash::FxHashSet;
 
 use super::input;
@@ -76,9 +77,9 @@ impl Project<'_> {
                     return Err(tui::cancelled("Indexing cancelled."));
                 }
                 let read_at = std::time::SystemTime::now();
-                let mut engine = Engine::family(family).build()?;
+                let mut engine = code_graph_incremental::language::engine(family).build()?;
                 engine
-                    .limits
+                    .config
                     .budgets
                     .insert("total_ms".into(), Budget::Millis(self.budget_ms));
                 let (state, report) = self.indexing(&engine, paths)?.index(&engine)?;
@@ -226,7 +227,7 @@ impl Project<'_> {
         let cancel = self.cancel.clone();
         Ok(Indexing {
             repository: input::paths(&self.git.repo_path, paths)?,
-            run: Sentinel::new("run", "", engine.limits.budget("total_ms"))
+            run: Sentinel::new("run", "", engine.config.budget("total_ms"))
                 .with_cancellation(Arc::new(move || cancel.load(Ordering::Relaxed))),
             bars: self.progress.map(|bars| bars.family(files)),
         })
@@ -503,13 +504,13 @@ impl Reader<'_> {
             true => State::load(&snapshot, family)
                 .with_context(|| format!("failed to load {}", snapshot.display()))?,
             false => {
-                let engine = Engine::family(family).build()?;
+                let engine = code_graph_incremental::language::engine(family).build()?;
                 let state = State::default();
                 (engine, state)
             }
         };
         engine
-            .limits
+            .config
             .budgets
             .insert("total_ms".into(), Budget::Millis(budget_ms));
         let before = state.session.trees.len();

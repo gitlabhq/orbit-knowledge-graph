@@ -1,8 +1,9 @@
 use std::path::Path;
 
+use code_graph_incremental::driver;
 use code_graph_incremental::language::SupportLang;
-use code_graph_incremental::tree::{Cursor, Tree};
-use code_graph_incremental::{Engine, Killed, Limits, Sentinel, driver};
+use rule_engine::tree::{Cursor, Tree};
+use rule_engine::{Config, Engine, sentinel::Killed, sentinel::Sentinel};
 mod common;
 
 const MAIN: &str = "\
@@ -24,9 +25,9 @@ fn rewrite_repo(engine: &Engine, root: &Path) -> (Vec<Tree>, Vec<Killed>) {
     (state.session.trees, report.skipped)
 }
 
-fn python_env(limits: Limits) -> Engine {
-    Engine::family(SupportLang::Python)
-        .limits(limits)
+fn python_env(limits: Config) -> Engine {
+    code_graph_incremental::language::engine(SupportLang::Python)
+        .config(limits)
         .build()
         .unwrap()
 }
@@ -47,7 +48,7 @@ fn name_of(engine: &Engine, node: Cursor) -> String {
 fn a_python_file_rewrites_into_only_canonical_nodes() {
     let repo = tempfile::tempdir().unwrap();
     std::fs::write(repo.path().join("main.py"), MAIN).unwrap();
-    let engine = python_env(Limits::UNLIMITED);
+    let engine = python_env(Config::UNLIMITED);
 
     let (items, skipped) = rewrite_repo(&engine, repo.path());
 
@@ -71,7 +72,7 @@ fn a_python_file_rewrites_into_only_canonical_nodes() {
 fn definitions_carry_their_type_and_name() {
     let repo = tempfile::tempdir().unwrap();
     std::fs::write(repo.path().join("main.py"), MAIN).unwrap();
-    let engine = python_env(Limits::UNLIMITED);
+    let engine = python_env(Config::UNLIMITED);
 
     let (items, _) = rewrite_repo(&engine, repo.path());
 
@@ -107,7 +108,7 @@ fn definitions_carry_their_type_and_name() {
 fn imports_and_calls_become_canonical_nodes() {
     let repo = tempfile::tempdir().unwrap();
     std::fs::write(repo.path().join("main.py"), MAIN).unwrap();
-    let engine = python_env(Limits::UNLIMITED);
+    let engine = python_env(Config::UNLIMITED);
 
     let (items, _) = rewrite_repo(&engine, repo.path());
 
@@ -127,7 +128,7 @@ fn imports_and_calls_become_canonical_nodes() {
 fn a_file_over_the_rewrite_budget_is_skipped_and_reported() {
     let repo = tempfile::tempdir().unwrap();
     std::fs::write(repo.path().join("main.py"), MAIN).unwrap();
-    let engine = python_env(Limits::UNLIMITED.with("file_rewrite_ms", 0));
+    let engine = python_env(Config::UNLIMITED.with("file_rewrite_ms", 0));
 
     let (items, skipped) = rewrite_repo(&engine, repo.path());
 

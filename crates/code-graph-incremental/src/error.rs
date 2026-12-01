@@ -1,33 +1,9 @@
-use crate::sentinel::Killed;
-
-/// A config or rule file that does not load.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LoadError(pub String);
-
-impl std::fmt::Display for LoadError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for LoadError {}
-
-impl From<orbit_utils::yaml::Error> for LoadError {
-    fn from(e: orbit_utils::yaml::Error) -> Self {
-        Self(format!("yaml: {e}"))
-    }
-}
-
-impl From<regex::Error> for LoadError {
-    fn from(e: regex::Error) -> Self {
-        Self(format!("regex: {e}"))
-    }
-}
+use rule_engine::sentinel::Killed;
 
 /// Anything a pipeline run can fail with.
 #[derive(Debug)]
 pub enum Error {
-    Load(LoadError),
+    Load(rule_engine::Error),
     Killed(Killed),
     Export(arrow::error::ArrowError),
     Panic {
@@ -49,8 +25,8 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-impl From<LoadError> for Error {
-    fn from(e: LoadError) -> Self {
+impl From<rule_engine::Error> for Error {
+    fn from(e: rule_engine::Error) -> Self {
         Self::Load(e)
     }
 }

@@ -11,8 +11,8 @@ use super::graph::End;
 use super::observe::Event;
 use super::pattern::{self, Cap, Nodes, Pat};
 use super::program::{Pass, Phase, Scratch, Template};
-use super::{Cursor, Edit, Graph, Indexed, Input, Loc, Out, Run, Tag, Tree, Trees, WHOLE, vm};
-use crate::engine::Engine;
+use super::{Cursor, Edit, Graph, Indexed, Loc, Out, Reading, Run, Tag, Tree, Trees, WHOLE, vm};
+use crate::Engine;
 use crate::intern::Lang;
 use crate::sentinel::{Killed, Meter, Sentinel};
 use crate::state::{Stage, Writes};
@@ -183,7 +183,7 @@ fn walk_shared(
                 for (rules, passes) in walks(phase, engine, trees, ti) {
                     let mut walk = Walk::new(passes);
                     while !walk.ended() {
-                        let input = Input {
+                        let input = Reading {
                             trees,
                             ti,
                             rules,
@@ -326,7 +326,7 @@ where
                     let parts = view(before, Part::from(&group[..]), after);
                     let trees = Trees::Sets(&parts, reads);
                     let indexed = Indexed::new(phase, trees, engine, scope);
-                    let input = Input {
+                    let input = Reading {
                         trees,
                         ti,
                         rules,
@@ -639,7 +639,7 @@ fn mount(
 ) {
     let lang = &engine.lang;
     let depth = std::iter::successors(group[k].mount, |m| group[m.host as usize].mount).count();
-    let Some(mounted) = engine.frontend_named(lang.syms.resolve(name)) else {
+    let Some(mounted) = engine.source_named(lang.syms.resolve(name)) else {
         return;
     };
     if depth >= MAX_MOUNT_DEPTH {
@@ -654,10 +654,11 @@ fn mount(
         ..base
     };
     let text = &host.source[base.start as usize..base.end as usize];
-    let Ok((sub, _)) = mounted
-        .frontend
-        .parse(text, &host.label, lang, &engine.limits, budget)
-    else {
+    let input = crate::Input {
+        label: &host.label,
+        text: Some(text),
+    };
+    let Ok((sub, _)) = mounted.source.build(&[input], lang, &engine.config, budget) else {
         return;
     };
     let mut tree = Tree::new(point);
@@ -870,7 +871,7 @@ fn tree_budget(phase: &Phase, engine: &Engine, label: &str) -> Sentinel {
         .budget
         .tree
         .as_deref()
-        .and_then(|name| engine.limits.budget(name));
+        .and_then(|name| engine.config.budget(name));
     Sentinel::new(phase.label, label, budget).on_thread_cpu()
 }
 
@@ -880,6 +881,6 @@ pub fn scope_budget(phase: &Phase, engine: &Engine, run: &Sentinel) -> Sentinel 
         .budget
         .scope
         .as_deref()
-        .and_then(|name| engine.limits.budget(name));
+        .and_then(|name| engine.config.budget(name));
     run.child(phase.label, "", budget)
 }
