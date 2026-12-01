@@ -155,6 +155,12 @@ pub(crate) enum Memo {
         deps: u64,
         stamp: u64,
         within: Option<(u64, Vec<Key>)>,
+        /// The fixpoint stopped at its round cap before it settled.
+        #[cfg_attr(
+            not(feature = "profile"),
+            expect(dead_code, reason = "only the profile feature reads events")
+        )]
+        capped: bool,
         hit: Cell<bool>,
     },
 }

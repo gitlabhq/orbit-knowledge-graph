@@ -107,6 +107,11 @@ pub(crate) enum Event<'a> {
         key: &'a Key,
         found: &'a Vals,
     },
+    /// A cycle head still grew at its round cap; its value is not a fixpoint.
+    Capped {
+        site: Site<'a>,
+        key: &'a Key,
+    },
     Stored {
         site: Site<'a>,
         key: &'a Key,

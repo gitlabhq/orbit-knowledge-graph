@@ -20,14 +20,19 @@ pub struct GroupRun {
     pub cuts: Vec<Cut>,
 }
 
+/// What the per-tree phases produced over one input.
+pub struct InputRun {
+    pub trees: Vec<Tree>,
+    pub edges: Vec<Edge>,
+    /// The phases that reached their round cap.
+    pub cuts: Vec<Cut>,
+}
+
 impl Engine {
     /// Runs the per-tree phases over the tree built from one input; the
-    /// trees of its group, frozen, and their edges. A kill drops them all.
-    pub fn run_tree(
-        &self,
-        tree: Tree<Building>,
-        run: &Sentinel,
-    ) -> Result<(Vec<Tree>, Vec<Edge>), Killed> {
+    /// trees of its group, frozen, their edges, and the phases that reached
+    /// their round cap. A kill drops them all.
+    pub fn run_tree(&self, tree: Tree<Building>, run: &Sentinel) -> Result<InputRun, Killed> {
         let label = tree.label.clone();
         let mut state = Machine::start(self, &label, machine::Run::Phases);
         let ran = self.tree_phases(tree, run);
@@ -38,11 +43,7 @@ impl Engine {
         ran
     }
 
-    fn tree_phases(
-        &self,
-        tree: Tree<Building>,
-        run: &Sentinel,
-    ) -> Result<(Vec<Tree>, Vec<Edge>), Killed> {
+    fn tree_phases(&self, tree: Tree<Building>, run: &Sentinel) -> Result<InputRun, Killed> {
         let (own, _) = self.pipeline.split();
         let input = self.symbols.input_set().index();
         let mut sets: Vec<Set> = self
@@ -52,15 +53,18 @@ impl Engine {
             .map(|_| Set::Frozen(Vec::new()))
             .collect();
         sets[input] = Set::Building(vec![tree]);
-        let mut edges = Vec::new();
+        let (mut edges, mut cuts) = (Vec::new(), Vec::new());
         let (builds, rest) = own.split_at(Pipeline::frozen(own));
         let mut walk = |phases: &[Phase], sets: &mut [Set]| {
             for phase in phases {
-                let ran = run_phase(phase, sets, &[], self, run)?;
-                if let End::Killed(killed) = ran.end {
-                    return Err(killed);
+                match run_phase(phase, sets, &[], self, run)? {
+                    End::Killed { killed, .. } => return Err(killed),
+                    End::Capped { out, cut } => {
+                        cuts.push(cut);
+                        edges.extend(out.edges);
+                    }
+                    End::Stable(out) => edges.extend(out.edges),
                 }
-                edges.extend(ran.out.edges);
             }
             Ok(())
         };
@@ -72,7 +76,11 @@ impl Engine {
         self.frontend.frozen(&mut group, &self.symbols);
         sets[input] = Set::Frozen(group);
         walk(rest, &mut sets)?;
-        Ok((sets.swap_remove(input).into_frozen(), edges))
+        Ok(InputRun {
+            trees: sets.swap_remove(input).into_frozen(),
+            edges,
+            cuts,
+        })
     }
 
     /// Runs the group-wide phases over `session`'s trees and
@@ -137,9 +145,14 @@ impl Engine {
                     at = group.phases.end;
                 }
                 None => {
-                    let ran = self.step(&self.pipeline.phases[at], &mut sets, &mut session, run)?;
-                    done.skipped.extend(ran.end.killed());
-                    done.rows.extend(ran.out.rows);
+                    let mut end =
+                        self.step(&self.pipeline.phases[at], &mut sets, &mut session, run)?;
+                    done.rows.append(&mut end.out().rows);
+                    match end {
+                        End::Killed { killed, .. } => done.skipped.push(killed),
+                        End::Capped { cut, .. } => done.cuts.push(cut),
+                        End::Stable(_) => {}
+                    }
                     at += 1;
                 }
             }
@@ -156,7 +169,7 @@ impl Engine {
         sets: &mut [Set],
         session: &mut Session<Reindexing>,
         run: &Sentinel,
-    ) -> Result<crate::walk::Ran, Killed> {
+    ) -> Result<End, Killed> {
         for (at, set) in sets.iter_mut().enumerate() {
             let walked = phase.walks.has(crate::Id::new(at as u32));
             let moved = match std::mem::replace(set, Set::Frozen(Vec::new())) {
@@ -168,9 +181,9 @@ impl Engine {
             };
             *set = moved;
         }
-        let mut ran = run_phase(phase, sets, &[&session.own, &session.group], self, run)?;
-        session.group.append(&mut ran.out.edges);
-        Ok(ran)
+        let mut end = run_phase(phase, sets, &[&session.own, &session.group], self, run)?;
+        session.group.append(&mut end.out().edges);
+        Ok(end)
     }
 
     fn run_loop(
@@ -191,11 +204,15 @@ impl Engine {
             rows.clear();
             let mut killed = None;
             for phase in &self.pipeline.phases[group.phases.clone()] {
-                let ran = self.step(phase, sets, session, run)?;
-                rows.extend(ran.out.rows);
-                if let End::Killed(k) = ran.end {
-                    killed = Some(k);
-                    break;
+                let mut end = self.step(phase, sets, session, run)?;
+                rows.append(&mut end.out().rows);
+                match end {
+                    End::Killed { killed: k, .. } => {
+                        killed = Some(k);
+                        break;
+                    }
+                    End::Capped { cut, .. } => done.cuts.push(cut),
+                    End::Stable(_) => {}
                 }
             }
             state.checkpoint(Checkpoint {
@@ -212,7 +229,15 @@ impl Engine {
                     break machine::Group::Killed;
                 }
                 None if session.group.len() == had => break machine::Group::Stable,
-                None if n == crate::MAX_FIXPOINT_ROUNDS as usize => break machine::Group::Capped,
+                None if n == crate::MAX_FIXPOINT_ROUNDS as usize => {
+                    done.cuts.push(Cut::new(
+                        group.name.clone(),
+                        "",
+                        n,
+                        crate::MAX_FIXPOINT_ROUNDS as usize,
+                    ));
+                    break machine::Group::Capped;
+                }
                 None => {}
             }
         };

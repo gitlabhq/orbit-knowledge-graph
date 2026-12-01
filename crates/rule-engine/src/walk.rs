@@ -19,11 +19,6 @@ use crate::tree::Edge;
 use crate::tree::{Building, Frozen, Node, Part, Set, TreeData};
 use crate::{Engine, Id};
 
-pub struct Ran {
-    pub out: Out,
-    pub end: machine::End,
-}
-
 /// Runs `phase` over `sets`, one entry per tree set, each set's trees
 /// numbered after the sets before it; `base` holds the edges the trees
 /// already have. A group of trees, a tree and those mounted in it, walk
@@ -37,7 +32,7 @@ pub fn run_phase(
     base: &[&[Edge]],
     engine: &Engine,
     budget: &Sentinel,
-) -> Result<Ran, Killed> {
+) -> Result<machine::End, Killed> {
     budget.check()?;
     let mut state = Machine::start(engine, &phase.name, machine::Phase::Start);
     let scope = scope_budget(phase, engine, budget);
@@ -89,7 +84,7 @@ pub fn run_phase(
         };
         let done = match done {
             Ok(done) => done,
-            Err(killed) if killed.kill != Kill::Cancelled => break machine::End::Killed(killed),
+            Err(killed) if killed.kill != Kill::Cancelled => break Err(killed),
             Err(killed) => return Err(killed),
         };
         for (&i, mut run) in pending.iter().zip(done) {
@@ -127,13 +122,12 @@ pub fn run_phase(
         });
         n += 1;
         if !phase.until_stable || pending.is_empty() {
-            break machine::End::Stable;
+            break Ok(None);
         }
         if n == super::MAX_FIXPOINT_ROUNDS as usize {
-            break machine::End::Capped;
+            break Ok(Some(n));
         }
     };
-    state.go(end.status());
     let mut out = Out {
         edges: found_in(&runs),
         ..Out::default()
@@ -141,7 +135,21 @@ pub fn run_phase(
     for run in runs.into_iter().flatten() {
         out.rows.extend(run.out.rows);
     }
-    Ok(Ran { out, end })
+    let end = match end {
+        Ok(None) => machine::End::Stable(out),
+        Ok(Some(rounds)) => machine::End::Capped {
+            out,
+            cut: crate::sentinel::Cut::new(
+                phase.name.clone(),
+                "",
+                rounds,
+                super::MAX_FIXPOINT_ROUNDS as usize,
+            ),
+        },
+        Err(killed) => machine::End::Killed { killed, kept: out },
+    };
+    state.go(end.status());
+    Ok(end)
 }
 
 /// What one group's walk of a phase wrote, and the graph ends it read.

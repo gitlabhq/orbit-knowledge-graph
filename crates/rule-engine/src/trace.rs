@@ -214,6 +214,10 @@ fn record(r: &mut Recording, e: Event<'_>) {
             key(site, k),
             Shown(found)
         )),
+        Event::Capped { site, key: k } => r.line(format_args!(
+            "  finish {} CAPPED at the round cap",
+            key(site, k)
+        )),
         Event::Discarded {
             site,
             key: k,
@@ -232,6 +236,7 @@ fn record(r: &mut Recording, e: Event<'_>) {
                     deps,
                     stamp,
                     within,
+                    capped,
                     ..
                 },
         } => {
@@ -240,7 +245,7 @@ fn record(r: &mut Recording, e: Event<'_>) {
                 None => "none".into(),
             };
             r.line(format_args!(
-                "  finish {} DONE vals {} deps {deps:#x} stamp {stamp} within {within}",
+                "  finish {} DONE vals {} deps {deps:#x} stamp {stamp} within {within} capped {capped}",
                 key(site, k),
                 Shown(vals)
             ));

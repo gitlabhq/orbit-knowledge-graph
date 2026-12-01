@@ -1,5 +1,6 @@
+use crate::Out;
 use crate::observe::Event;
-use crate::sentinel::Killed;
+use crate::sentinel::{Cut, Killed};
 use crate::tree::{Edge, Tree};
 use crate::{Engine, Id};
 
@@ -171,25 +172,26 @@ impl Status for Run {
     }
 }
 
+/// How a phase ended, and what it wrote: a capped or killed phase's output
+/// is its last committed round's, not a fixpoint.
 pub enum End {
-    Stable,
-    Capped,
-    Killed(Killed),
+    Stable(Out),
+    Capped { out: Out, cut: Cut },
+    Killed { killed: Killed, kept: Out },
 }
 
 impl End {
     pub fn status(&self) -> Phase {
         match self {
-            End::Stable => Phase::Stable,
-            End::Capped => Phase::Capped,
-            End::Killed(_) => Phase::Killed,
+            End::Stable(_) => Phase::Stable,
+            End::Capped { .. } => Phase::Capped,
+            End::Killed { .. } => Phase::Killed,
         }
     }
 
-    pub fn killed(self) -> Option<Killed> {
+    pub fn out(&mut self) -> &mut Out {
         match self {
-            End::Killed(killed) => Some(killed),
-            End::Stable | End::Capped => None,
+            End::Stable(out) | End::Capped { out, .. } | End::Killed { kept: out, .. } => out,
         }
     }
 }

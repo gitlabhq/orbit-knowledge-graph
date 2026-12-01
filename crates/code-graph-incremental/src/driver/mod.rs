@@ -254,13 +254,17 @@ fn insert(
 }
 
 /// A file's trees, its own and those mounted in it, their edges, and the
-/// limit that cut its parse, if one did.
-type Parsed = (Vec<Tree>, Vec<Edge>, Option<Cut>);
+/// limits that cut its parse and its phases.
+type Parsed = (Vec<Tree>, Vec<Edge>, Vec<Cut>);
 
 fn one_file(engine: &Engine, file: &SourceFile, run: &Sentinel) -> Result<Parsed, Killed> {
     let (tree, cut) = crate::frontend::parse(engine, &file.path, &file.content, run)?;
-    let (trees, edges) = engine.run_tree(tree, run)?;
-    Ok((trees, edges, cut))
+    let ran = engine.run_tree(tree, run)?;
+    Ok((
+        ran.trees,
+        ran.edges,
+        cut.into_iter().chain(ran.cuts).collect(),
+    ))
 }
 
 /// Runs the phases after the per-file ones over `session` and the whole

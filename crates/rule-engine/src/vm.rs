@@ -204,6 +204,7 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
                 stamp,
                 within,
                 hit,
+                ..
             },
         ) if memo.fresh(&run.epochs, run.round) => {
             hit.set(true);
@@ -235,6 +236,7 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
     let outer = std::mem::take(&mut run.cycle_reads);
     let used = std::mem::take(&mut run.used);
     let mut rounds = 0;
+    let mut capped = false;
     let found = loop {
         let found = stacker::maybe_grow(128 * 1024, 4 * 1024 * 1024, || body(run, callee, &args));
         if run.killed() {
@@ -242,12 +244,18 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
             return Vals::new();
         }
         let heads = run.cycle_reads.remove(&key);
-        if heads
+        let grew = heads
             && run.cycle_reads.is_empty()
-            && rounds < MAX_FIXPOINT_ROUNDS
-            && let Some(partial) = run.memo.open.get(&key)
-            && !(found.len() == partial.len() && found.iter().all(|v| partial.contains(v)))
-        {
+            && run.memo.open.get(&key).is_some_and(|partial| {
+                !(found.len() == partial.len() && found.iter().all(|v| partial.contains(v)))
+            });
+        if grew && rounds == MAX_FIXPOINT_ROUNDS {
+            run.on(Event::Capped {
+                site: run.site(),
+                key: &key,
+            });
+            capped = true;
+        } else if grew {
             run.on(Event::Rerun {
                 site: run.site(),
                 key: &key,
@@ -286,6 +294,7 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
             deps: run.used,
             stamp,
             within,
+            capped,
             hit: Cell::new(false),
         };
         run.on(Event::Stored {
