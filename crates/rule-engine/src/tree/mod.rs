@@ -18,6 +18,7 @@ pub struct TreeData {
     pub(crate) nodes: Vec<Entry>,
     free: Vec<Id<Node>>,
     retired: Vec<Id<Node>>,
+    numbering: Numbering,
     pub root: Id<Node>,
     pub label: String,
     pub tags: FxHashMap<Id<Node>, SmallVec<[Tag; 2]>>,
@@ -28,6 +29,19 @@ pub struct TreeData {
     /// group). A mount point is a leaf that holds the mounted tree's place
     /// among its siblings.
     pub mounts: Vec<(Id<Node>, u32)>,
+}
+
+/// How a tree's node ids relate to its nodes.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Numbering {
+    /// Never frozen: a removed node's slot is reused.
+    #[default]
+    Open,
+    /// Frozen once: the ids number the nodes in preorder.
+    Preorder,
+    /// Frozen again after a thaw: every id stays, removed slots stay empty
+    /// and new nodes take new slots, so the ids no longer follow preorder.
+    Kept,
 }
 
 /// A tree in stage `S`: a [`Building`] tree takes every [`crate::Edit`], and
@@ -89,10 +103,14 @@ impl Tree<Building> {
         })
     }
 
-    /// Ends the tree's writes: drops removed slots, numbers the nodes in
-    /// preorder, and starts an empty index cache.
+    /// Ends the tree's writes and starts an empty index cache. The first
+    /// freeze drops removed slots and numbers the nodes in preorder; a later
+    /// one keeps every id.
     pub fn freeze(mut self) -> Tree<Frozen> {
-        self.compact();
+        if self.numbering == Numbering::Open {
+            self.compact();
+            self.numbering = Numbering::Preorder;
+        }
         self.seal()
     }
 
@@ -104,7 +122,9 @@ impl Tree<Building> {
 
 impl Tree<Frozen> {
     pub fn thaw(self) -> Tree<Building> {
-        Tree(self.0.transition(Building))
+        let mut tree = Tree(self.0.transition(Building));
+        tree.numbering = Numbering::Kept;
+        tree
     }
 
     pub(crate) fn indexes(&self) -> &IndexCache {
@@ -249,6 +269,11 @@ fn order_mounted(group: &mut Vec<Tree<Building>>) {
 }
 
 impl TreeData {
+    /// Whether a refreeze kept the node ids, so they no longer follow preorder.
+    pub fn keeps_ids(&self) -> bool {
+        self.numbering == Numbering::Kept
+    }
+
     pub fn set_tag(&mut self, node: Id<Node>, key: u32, val: u32) {
         let tags = self.tags.entry(node).or_default();
         if let Some(tag) = tags.iter_mut().find(|tag| tag.key == key) {

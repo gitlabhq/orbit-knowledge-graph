@@ -15,7 +15,7 @@ use crate::{Engine, Id};
 
 /// Bump when any encoded struct changes shape; an older snapshot then fails
 /// with a clear message instead of a decode error.
-pub const SNAPSHOT_VERSION: u32 = 26;
+pub const SNAPSHOT_VERSION: u32 = 27;
 
 const TREES_PER_BLOCK: usize = 64;
 
@@ -598,6 +598,7 @@ struct SnapshotNode {
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 struct TreeSnapshot {
     nodes: Vec<SnapshotNode>,
+    slots: u32,
     label: String,
     tags: Vec<(Id<Node>, Vec<Tag>)>,
     mount: Option<Mount>,
@@ -622,6 +623,7 @@ impl From<&TreeData> for TreeSnapshot {
         tags.sort_unstable_by_key(|(node, _)| *node);
         Self {
             nodes,
+            slots: tree.nodes.len() as u32,
             label: tree.label.clone(),
             tags,
             mount: tree.mount,
@@ -636,13 +638,7 @@ impl From<TreeSnapshot> for Tree {
             return Tree::new(Node::default()).freeze();
         }
         let (mount, mounts) = (snap.mount, snap.mounts);
-        let slots = snap
-            .nodes
-            .iter()
-            .map(|node| node.id.index())
-            .max()
-            .unwrap_or(0)
-            + 1;
+        let slots = snap.slots as usize;
         let root = snap.nodes[0].id;
         let stored = snap
             .nodes

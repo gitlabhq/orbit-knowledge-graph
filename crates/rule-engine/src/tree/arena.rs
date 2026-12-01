@@ -1,7 +1,7 @@
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use super::{Building, Editable, Node, Tag, Tree, TreeData};
+use super::{Building, Editable, Node, Numbering, Tag, Tree, TreeData};
 use crate::Id;
 use crate::state::Stage;
 
@@ -49,6 +49,7 @@ impl Tree<Building> {
             nodes,
             free: Vec::new(),
             retired: Vec::new(),
+            numbering: Numbering::Open,
             root: Id::default(),
             label: String::new(),
             tags: FxHashMap::default(),
@@ -70,8 +71,8 @@ impl Tree<Building> {
         tree
     }
 
-    /// A frozen tree from stored nodes as (id, node, parent), kept at their
-    /// ids; a slot no node names is removed.
+    /// A frozen tree from stored nodes as (id, node, parent) in preorder,
+    /// kept at their ids; a slot no node names is removed.
     pub(crate) fn restore(
         label: String,
         slots: usize,
@@ -88,10 +89,15 @@ impl Tree<Building> {
         for &(id, node, _) in &stored {
             tree.nodes[id.index()] = Entry::new(node);
         }
-        tree.free = (0..slots as u32)
-            .map(Id::new)
-            .filter(|&id| tree.is_removed(id))
-            .collect();
+        tree.numbering = match slots == stored.len()
+            && stored
+                .iter()
+                .enumerate()
+                .all(|(at, (id, ..))| id.index() == at)
+        {
+            true => Numbering::Preorder,
+            false => Numbering::Kept,
+        };
         for &(id, _, parent) in &stored {
             if parent != NONE {
                 tree.attach(parent, id);
@@ -151,9 +157,13 @@ where
     }
 
     /// Makes the slots removed so far reusable. A caller holding ids across removals calls this once it drops them.
+    /// A tree frozen before keeps them empty, since edges may name them.
     pub(crate) fn recycle(&mut self) {
         let data = &mut **self;
-        data.free.append(&mut data.retired);
+        match data.numbering {
+            Numbering::Open => data.free.append(&mut data.retired),
+            _ => data.retired.clear(),
+        }
     }
 
     pub fn append(&mut self, parent: Id<Node>, node: Node) -> Id<Node> {
