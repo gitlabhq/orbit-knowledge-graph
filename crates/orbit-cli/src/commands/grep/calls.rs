@@ -80,27 +80,11 @@ pub(super) struct Qualified {
 }
 
 impl Qualified {
-    pub(super) fn from_terms(terms: &[Term]) -> Result<Self> {
-        let mut labels: Vec<String> = Vec::new();
-        for term in terms {
-            let unescaped = ESCAPE.replace_all(&term.raw, |found: &regex::Captures| {
-                match found.get(1).map(|c| c.as_str()) {
-                    Some(c) if "bBsSwWdDAzZ<>".contains(c) => " ".to_string(),
-                    Some(c) => c.to_string(),
-                    None => String::new(),
-                }
-            });
-            for chain in NAME_CHAIN.find_iter(&unescaped) {
-                let parts: Vec<&str> = FQN_SEPARATOR.split(chain.as_str()).collect();
-                let [.., owner, method] = parts[..] else {
-                    continue;
-                };
-                let label = format!("{owner}::{method}");
-                if owner.starts_with(|c: char| c.is_ascii_uppercase()) && !labels.contains(&label) {
-                    labels.push(label);
-                }
-            }
-        }
+    pub(super) fn from_terms(terms: &[Term], options: &Options) -> Result<Self> {
+        let labels = match options.invert {
+            true => Vec::new(),
+            false => type_qualified_labels(terms),
+        };
 
         let names: BTreeSet<String> = labels
             .iter()
@@ -173,7 +157,7 @@ impl Qualified {
         });
 
         if unresolved > 0 {
-            let names: Vec<&str> = self
+            let names: BTreeSet<&str> = self
                 .labels
                 .iter()
                 .filter_map(|label| label.rsplit("::").next())
@@ -181,10 +165,34 @@ impl Qualified {
             notes.push(format!(
                 "{unresolved} more calls to {}( have no resolved type, so they are not shown; \
                  search the bare name to see them",
-                names.join("(, ")
+                names.into_iter().collect::<Vec<_>>().join("(, ")
             ));
         }
     }
+}
+
+fn type_qualified_labels(terms: &[Term]) -> Vec<String> {
+    let mut labels: Vec<String> = Vec::new();
+    for term in terms {
+        let unescaped = ESCAPE.replace_all(&term.raw, |found: &regex::Captures| {
+            match found.get(1).map(|c| c.as_str()) {
+                Some(c) if "bBsSwWdDAzZ<>".contains(c) => " ".to_string(),
+                Some(c) => c.to_string(),
+                None => String::new(),
+            }
+        });
+        for chain in NAME_CHAIN.find_iter(&unescaped) {
+            let parts: Vec<&str> = FQN_SEPARATOR.split(chain.as_str()).collect();
+            let [.., owner, method] = parts[..] else {
+                continue;
+            };
+            let label = format!("{owner}::{method}");
+            if owner.starts_with(|c: char| c.is_ascii_uppercase()) && !labels.contains(&label) {
+                labels.push(label);
+            }
+        }
+    }
+    labels
 }
 
 pub(super) fn callers(

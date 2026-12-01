@@ -288,14 +288,11 @@ fn local(
     let root = crate::workspace::git_toplevel(repo.as_deref().unwrap_or(Path::new(".")))?;
     let git = crate::workspace::git_info(&root)?;
     let scope = find::scope(&root, &paths, &mut notes);
-    let find::Found {
-        mut hits,
-        terms,
-        edited,
-    } = find::find(&root, &git, &scope, terms, &options, db.clone(), &mut notes)?;
+    let find::Found { mut hits, terms } = find::find(&root, &scope, terms, &options, &mut notes)?;
 
-    let qualified = calls::Qualified::from_terms(&terms)?;
+    let qualified = calls::Qualified::from_terms(&terms, &options)?;
     hits.extend(qualified.call_sites(&root, &scope, &options)?);
+    let edited = find::edited_files(&root, &git, db.clone(), &hits, &options);
 
     let backend = LocalBackend::open(git, db, options.no_index)?;
     let kinds = resolve_kinds(&backend, &filter.kinds)?;

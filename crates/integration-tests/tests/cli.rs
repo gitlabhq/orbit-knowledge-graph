@@ -1658,43 +1658,39 @@ fn grep_names_the_owner_and_marks_test_code() {
     }
 }
 
+const TWO_EXECUTE_TYPES: &str = concat!(
+    "pub struct Database;\n",
+    "\n",
+    "impl Database {\n",
+    "    pub fn execute(&self) {}\n",
+    "}\n",
+    "\n",
+    "pub struct Cache;\n",
+    "\n",
+    "impl Cache {\n",
+    "    pub fn execute(&self) {}\n",
+    "}\n",
+    "\n",
+    "pub fn save(database: &Database) {\n",
+    "    database.execute();\n",
+    "}\n",
+    "\n",
+    "pub fn warm(cache: &Cache) {\n",
+    "    cache.execute();\n",
+    "}\n",
+    "\n",
+    "pub fn mixed(database: &Database, remote: &external::Remote) {\n",
+    "    database.execute();\n",
+    "    remote.execute();\n",
+    "}\n",
+);
+
 #[test]
 fn grep_names_the_type_a_searched_call_resolves_to() {
     let data = tempfile::TempDir::new().unwrap();
     let repo_dir = tempfile::TempDir::new().unwrap();
     let repo = repo_dir.path();
-    init_repo_at(
-        repo,
-        &[(
-            "src/lib.rs",
-            concat!(
-                "pub struct Database;\n",
-                "\n",
-                "impl Database {\n",
-                "    pub fn execute(&self) {}\n",
-                "}\n",
-                "\n",
-                "pub struct Cache;\n",
-                "\n",
-                "impl Cache {\n",
-                "    pub fn execute(&self) {}\n",
-                "}\n",
-                "\n",
-                "pub fn save(database: &Database) {\n",
-                "    database.execute();\n",
-                "}\n",
-                "\n",
-                "pub fn warm(cache: &Cache) {\n",
-                "    cache.execute();\n",
-                "}\n",
-                "\n",
-                "pub fn mixed(database: &Database, remote: &external::Remote) {\n",
-                "    database.execute();\n",
-                "    remote.execute();\n",
-                "}\n",
-            ),
-        )],
-    );
+    init_repo_at(repo, &[("src/lib.rs", TWO_EXECUTE_TYPES)]);
     let repo_arg = repo.to_str().unwrap();
 
     let (out, err, ok) = run_cmd(&["grep", r"\.execute\(", "--repo", repo_arg], data.path());
@@ -1733,6 +1729,89 @@ fn grep_names_the_type_a_searched_call_resolves_to() {
              resolve are not listed: save (src/lib.rs:13), mixed (src/lib.rs:21)"
         ),
         "{err}"
+    );
+}
+
+#[test]
+fn grep_names_each_unresolved_method_once_for_several_types() {
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    let repo = repo_dir.path();
+    init_repo_at(repo, &[("src/lib.rs", TWO_EXECUTE_TYPES)]);
+
+    let (_, err, ok) = run_cmd(
+        &[
+            "grep",
+            "Database::execute|Cache::execute",
+            "--repo",
+            repo.to_str().unwrap(),
+        ],
+        data.path(),
+    );
+
+    assert!(ok, "{err}");
+    assert!(
+        err.contains("2 more calls to execute( have no resolved type"),
+        "{err}"
+    );
+}
+
+#[test]
+fn grep_inverts_a_type_qualified_search_like_rg() {
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    let repo = repo_dir.path();
+    init_repo_at(repo, &[("src/lib.rs", TWO_EXECUTE_TYPES)]);
+
+    let (out, err, ok) = run_cmd(
+        &[
+            "grep",
+            "-v",
+            "Database::execute",
+            "--repo",
+            repo.to_str().unwrap(),
+        ],
+        data.path(),
+    );
+
+    assert!(ok, "{err}\n{out}");
+    assert_eq!(
+        out.lines().count(),
+        TWO_EXECUTE_TYPES.lines().count(),
+        "{out}"
+    );
+}
+
+#[test]
+fn grep_refreshes_files_that_only_a_type_qualified_search_finds() {
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    let repo = repo_dir.path();
+    init_repo_at(repo, &[("src/lib.rs", TWO_EXECUTE_TYPES)]);
+    let repo_arg = repo.to_str().unwrap();
+    let (_, err, ok) = run_cmd(
+        &["grep", "Database::execute", "--repo", repo_arg],
+        data.path(),
+    );
+    assert!(ok, "{err}");
+
+    std::fs::write(
+        repo.join("src/lib.rs"),
+        format!("use std::fmt;\n\n{TWO_EXECUTE_TYPES}"),
+    )
+    .unwrap();
+    let (out, err, ok) = run_cmd(
+        &["grep", "Database::execute", "--repo", repo_arg],
+        data.path(),
+    );
+
+    assert!(ok, "{err}\n{out}");
+    assert_eq!(
+        out,
+        concat!(
+            "src/lib.rs:6:    pub fn execute(&self) {}  » Database::execute\n",
+            "src/lib.rs:16:    database.execute();  » save → Database::execute\n",
+        )
     );
 }
 

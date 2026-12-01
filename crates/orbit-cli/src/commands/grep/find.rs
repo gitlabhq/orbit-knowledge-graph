@@ -24,16 +24,13 @@ struct WordFiles {
 pub(super) struct Found {
     pub(super) hits: Vec<Hit>,
     pub(super) terms: Vec<Term>,
-    pub(super) edited: BTreeSet<String>,
 }
 
 pub(super) fn find(
     root: &Path,
-    git: &GitInfo,
     scope: &[String],
     terms: Vec<Term>,
     options: &Options,
-    db: Option<PathBuf>,
     notes: &mut Vec<String>,
 ) -> Result<Found> {
     let (mut terms, mut matcher) = term::matcher_or_literal(terms, options)?;
@@ -63,19 +60,14 @@ pub(super) fn find(
         (hits, terms) = (best.hits, best.words);
     }
 
-    let edited = edited_files(root, git, db, &hits, options);
-    Ok(Found {
-        hits,
-        terms,
-        edited,
-    })
+    Ok(Found { hits, terms })
 }
 
 fn matches(hits: &[Hit]) -> bool {
     hits.iter().any(|hit| !hit.context)
 }
 
-fn edited_files(
+pub(super) fn edited_files(
     root: &Path,
     git: &GitInfo,
     db: Option<PathBuf>,
