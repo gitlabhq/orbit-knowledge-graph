@@ -61,7 +61,8 @@ pub struct SessionData {
 
 /// A session in stage `S`: [`Indexed`] it can be written to a store; its
 /// [`Session::diff`] makes it [`Reindexing`], which takes trees and edges
-/// until [`Session::indexed`] ends the run.
+/// until the group-wide phases make it [`Grouped`], which
+/// [`Session::indexed`] ends.
 pub struct Session<S: Stage = Indexed>(State<SessionData, S>);
 
 #[derive(Default)]
@@ -78,6 +79,14 @@ pub struct Reindexing {
 impl Stage for Indexed {
     type Write = std::convert::Infallible;
     const NAME: &'static str = "indexed";
+}
+
+/// A reindex whose group-wide phases ran.
+pub struct Grouped;
+
+impl Stage for Grouped {
+    type Write = std::convert::Infallible;
+    const NAME: &'static str = "grouped";
 }
 
 impl Stage for Reindexing {
@@ -165,9 +174,8 @@ impl Session<Reindexing> {
         &self.0.stage.removed
     }
 
-    /// Ends the reindex.
-    pub fn indexed(self) -> Session {
-        Session(self.0.transition(Indexed))
+    pub(crate) fn grouped(self) -> Session<Grouped> {
+        Session(self.0.transition(Grouped))
     }
 
     /// Adds the group of trees built from the input `label` with their own
@@ -209,6 +217,13 @@ impl Session<Reindexing> {
                 })
             })
             .collect();
+    }
+}
+
+impl Session<Grouped> {
+    /// Ends the reindex.
+    pub fn indexed(self) -> Session {
+        Session(self.0.transition(Indexed))
     }
 }
 

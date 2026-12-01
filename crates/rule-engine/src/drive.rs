@@ -4,7 +4,7 @@
 use crate::machine::{self, Checkpoint, End, Machine};
 use crate::program::Group;
 use crate::sentinel::{Cut, Killed, Sentinel};
-use crate::session::{Reindexing, Session};
+use crate::session::{Grouped, Reindexing, Session};
 use crate::tree::{Building, Edge, Set, Tree};
 use crate::{Engine, Input, Phase, Pipeline, Row, run_phase};
 
@@ -79,10 +79,10 @@ impl Engine {
     /// the whole sets their sources build from those trees and `inputs`.
     pub fn run_group(
         &self,
-        session: &mut Session<Reindexing>,
+        session: Session<Reindexing>,
         inputs: &[Input<'_>],
         run: &Sentinel,
-    ) -> Result<GroupRun, Killed> {
+    ) -> Result<(Session<Grouped>, GroupRun), Killed> {
         let mut state = Machine::start(self, "", machine::Run::Phases);
         let ran = self.group_phases(session, inputs, run);
         state.go(match ran {
@@ -94,10 +94,10 @@ impl Engine {
 
     fn group_phases(
         &self,
-        session: &mut Session<Reindexing>,
+        mut session: Session<Reindexing>,
         inputs: &[Input<'_>],
         run: &Sentinel,
-    ) -> Result<GroupRun, Killed> {
+    ) -> Result<(Session<Grouped>, GroupRun), Killed> {
         let (own, rest) = self.pipeline.split();
         let input = self.symbols.input_set().index();
         let mut done = GroupRun::default();
@@ -133,11 +133,11 @@ impl Engine {
         while at < own.len() + rest.len() {
             match self.pipeline.group_at(at) {
                 Some(group) => {
-                    self.run_loop(group, &mut sets, session, &mut done, run)?;
+                    self.run_loop(group, &mut sets, &mut session, &mut done, run)?;
                     at = group.phases.end;
                 }
                 None => {
-                    let ran = self.step(&self.pipeline.phases[at], &mut sets, session, run)?;
+                    let ran = self.step(&self.pipeline.phases[at], &mut sets, &mut session, run)?;
                     done.skipped.extend(ran.end.killed());
                     done.rows.extend(ran.out.rows);
                     at += 1;
@@ -147,7 +147,7 @@ impl Engine {
         let mut sets: Vec<Vec<Tree>> = sets.into_iter().map(Set::into_frozen).collect();
         session.trees = std::mem::take(&mut sets[input]);
         done.sets = sets;
-        Ok(done)
+        Ok((session.grouped(), done))
     }
 
     fn step(

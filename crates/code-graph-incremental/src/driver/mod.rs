@@ -13,7 +13,7 @@ use crate::error::Error;
 use crate::language::SupportLang;
 use rule_engine::Input;
 use rule_engine::sentinel::{Cut, Killed, Sentinel};
-use rule_engine::session::{Fingerprint, Reindexing, Session, fingerprint};
+use rule_engine::session::{Fingerprint, Grouped, Reindexing, Session, fingerprint};
 use rule_engine::tree::{Edge, Tree};
 use rule_engine::{Engine, Row};
 
@@ -147,7 +147,8 @@ impl Reindex {
             &mut outcomes,
         )?;
         unparsed(engine, repository, &mut session, &outcomes);
-        state.sets = finish(engine, &mut session, &state.configs, run, &mut report)?;
+        let (session, sets) = finish(engine, session, &state.configs, run, &mut report)?;
+        state.sets = sets;
         state.session = session.indexed();
         Ok((state, report))
     }
@@ -266,11 +267,11 @@ fn one_file(engine: &Engine, file: &SourceFile, run: &Sentinel) -> Result<Parsed
 /// tree sets built from it and `configs`; the whole sets' trees.
 pub fn finish(
     engine: &Engine,
-    session: &mut Session<Reindexing>,
+    session: Session<Reindexing>,
     configs: &[SourceFile],
     run: &Sentinel,
     report: &mut Report,
-) -> Result<Vec<Vec<Tree>>, Error> {
+) -> Result<(Session<Grouped>, Vec<Vec<Tree>>), Error> {
     let inputs: Vec<Input> = configs
         .iter()
         .map(|file| Input {
@@ -278,11 +279,11 @@ pub fn finish(
             text: Some(&file.content),
         })
         .collect();
-    let done = engine.run_group(session, &inputs, run)?;
+    let (session, done) = engine.run_group(session, &inputs, run)?;
     report.limited.extend(done.cuts);
     report.skipped.extend(done.skipped);
     report.rows.extend(done.rows);
-    Ok(done.sets)
+    Ok((session, done.sets))
 }
 
 /// The family's source files and manifests, read; unreadable ones are reported.

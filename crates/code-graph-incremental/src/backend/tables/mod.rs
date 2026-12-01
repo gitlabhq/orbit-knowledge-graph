@@ -531,13 +531,8 @@ pub(crate) fn export_unparsed(
     let mut session = Session::default().diff(&[]);
     fill(&engine, &mut session);
     let mut report = Report::default();
-    let sets = crate::driver::finish(
-        &engine,
-        &mut session,
-        &[],
-        &Sentinel::disabled(),
-        &mut report,
-    )?;
+    let (session, sets) =
+        crate::driver::finish(&engine, session, &[], &Sentinel::disabled(), &mut report)?;
     let state = State {
         session: session.indexed(),
         sets,
