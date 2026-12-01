@@ -337,6 +337,8 @@ pub struct EntityHandler {
         ::prost::alloc::string::String,
         u64,
     >,
+    #[prost(uint64, optional, tag = "4")]
+    pub datalake_max_threads: ::core::option::Option<u64>,
 }
 impl ::prost::Name for EntityHandler {
     const NAME: &'static str = "EntityHandler";
