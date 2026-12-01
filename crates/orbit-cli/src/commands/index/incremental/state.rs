@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result};
 use arrow::record_batch::RecordBatch;
 use code_graph_incremental::driver::{self, Report};
 use code_graph_incremental::language::SupportLang;
-use code_graph_incremental::{Engine, Sentinel, State};
+use code_graph_incremental::{Budget, Engine, Sentinel, State};
 use rustc_hash::FxHashSet;
 
 use super::input;
@@ -58,7 +58,7 @@ impl Project<'_> {
                 engine
                     .limits
                     .budgets
-                    .insert("total_ms".into(), self.budget_ms);
+                    .insert("total_ms".into(), Budget::Millis(self.budget_ms));
                 let (state, report) = self.indexing(&engine, paths)?.index(&engine)?;
                 let snapshot = self.snapshot_path(family);
                 staged.push(stage(family, &engine, &state, &snapshot, None, read_at)?);
@@ -209,7 +209,7 @@ impl Project<'_> {
         let cancel = self.cancel.clone();
         Ok(Indexing {
             repository: input::paths(&self.git.repo_path, paths)?,
-            run: Sentinel::new("run", "", engine.limits.ms("total_ms"))
+            run: Sentinel::new("run", "", engine.limits.budget("total_ms"))
                 .with_cancellation(Arc::new(move || cancel.load(Ordering::Relaxed))),
             bars: self.progress.map(|bars| bars.family(files)),
         })
@@ -521,7 +521,10 @@ impl Reader<'_> {
                 (engine, state)
             }
         };
-        engine.limits.budgets.insert("total_ms".into(), budget_ms);
+        engine
+            .limits
+            .budgets
+            .insert("total_ms".into(), Budget::Millis(budget_ms));
         let before = state.session.trees.len();
         let known: FxHashSet<&str> = state
             .session

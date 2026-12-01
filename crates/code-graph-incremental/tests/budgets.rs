@@ -5,7 +5,8 @@ use std::time::Duration;
 use code_graph_incremental::engine::modules::core::Core;
 use code_graph_incremental::engine::{PipelineSource, Registration, register};
 use code_graph_incremental::language::SupportLang;
-use code_graph_incremental::{Engine, Killed, Limits, Sentinel, driver, frontend};
+use code_graph_incremental::sentinel::CHECK_EVERY;
+use code_graph_incremental::{Budget, Engine, Killed, Limits, Sentinel, driver, frontend};
 mod common;
 
 const MAIN: &str = "\
@@ -27,7 +28,7 @@ class Store:
 const BUDGET_MS: u64 = 20;
 
 fn sleeps_always() -> Sentinel {
-    Sentinel::new("run", "", u64::MAX).with_cancellation(Arc::new(|| {
+    Sentinel::disabled().with_cancellation(Arc::new(|| {
         std::thread::sleep(Duration::from_millis(BUDGET_MS / 4));
         false
     }))
@@ -52,8 +53,19 @@ fn per_file_budgets_count_thread_cpu_time_not_time_asleep() {
     assert_eq!(skipped(&report.skipped), Vec::<(&str, &str)>::new());
 }
 
-const TINY_MS: u64 = 5;
-const MARGIN: Duration = Duration::from_millis(100);
+const TINY_STEPS: u64 = 10_000;
+
+/// A step kill lands at the first check past the budget.
+fn assert_killed_on_time(k: &Killed) {
+    let Budget::Steps(spent) = k.spent else {
+        panic!("{k}");
+    };
+    assert_eq!(k.budget, Some(Budget::Steps(TINY_STEPS)), "{k}");
+    assert!(
+        spent > TINY_STEPS && spent <= TINY_STEPS + u64::from(CHECK_EVERY),
+        "{k}"
+    );
+}
 
 fn repeat(n: usize, text: &str) -> String {
     (0..n)
@@ -143,51 +155,69 @@ fn degenerate(lang: SupportLang, scale: usize) -> Vec<(&'static str, String)> {
     }
 }
 
-/// Each degenerate file, at three times its fixture size, runs past a tiny
-/// rewrite budget, and some at fixture size past a tiny link budget; every
-/// kill lands within `MARGIN` of thread CPU time. A loop that stops checking
-/// the budget overshoots the margin on the larger inputs.
+/// Each degenerate file runs past a small rewrite step budget, and some past
+/// a small link step budget; every kill lands within one check of the
+/// budget, and the same input kills the same files at the same step.
 #[test]
-fn degenerate_files_are_killed_soon_after_their_budget() {
-    let phases: [(&str, usize, &str); 2] = [
-        ("rewrite", 3, "file_rewrite_ms"),
-        ("link", 1, "file_link_ms"),
-    ];
+fn degenerate_files_are_killed_at_their_step_budget() {
+    let phases = [("rewrite", "file_rewrite_ms"), ("link", "file_link_ms")];
     for lang in [
         SupportLang::Python,
         SupportLang::Go,
         SupportLang::JavaScript,
     ] {
-        for (label, scale, budget) in phases {
+        for (label, budget) in phases {
             let repo = tempfile::tempdir().unwrap();
-            let files = degenerate(lang, scale);
+            let files = degenerate(lang, 1);
             for (path, content) in &files {
                 std::fs::write(repo.path().join(path), content).unwrap();
             }
             let vfs = common::walk(repo.path());
-            let limits = Limits::UNLIMITED.with(budget, TINY_MS);
+            let limits = Limits::UNLIMITED.with_steps(budget, TINY_STEPS);
             let engine = Engine::family(lang).limits(limits).build().unwrap();
+            let index = || {
+                let (_, report) = driver::index(&engine, &vfs, &Sentinel::disabled()).unwrap();
+                let mut skipped = report.skipped;
+                skipped.sort_by(|a, b| a.path.cmp(&b.path));
+                skipped
+            };
 
-            let (_, report) = driver::index(&engine, &vfs, &Sentinel::disabled()).unwrap();
+            let skipped = index();
 
-            for k in &report.skipped {
+            assert_eq!(skipped, index(), "{lang:?} {label}");
+            for k in &skipped {
                 assert_eq!(k.label, label, "{lang:?} {k}");
-                assert!(k.elapsed < MARGIN, "{lang:?} {k}");
+                assert_killed_on_time(k);
             }
-            let killed = |path: &str| report.skipped.iter().any(|k| k.path.ends_with(path));
+            let killed = |path: &str| skipped.iter().any(|k| k.path.ends_with(path));
             let sources = files
                 .iter()
                 .map(|(p, _)| *p)
                 .filter(|p| !p.ends_with(".mod"));
             match label {
                 "rewrite" => sources.for_each(|p| assert!(killed(p), "{lang:?} {p} ran on")),
-                _ => assert!(
-                    !report.skipped.is_empty(),
-                    "{lang:?} nothing ran past {label}"
-                ),
+                _ => assert!(!skipped.is_empty(), "{lang:?} nothing ran past {label}"),
             }
         }
     }
+}
+
+#[test]
+fn a_time_budget_kills_with_its_label() {
+    let repo = tempfile::tempdir().unwrap();
+    let files = degenerate(SupportLang::Python, 1);
+    write_all(repo.path(), &[("table.py", &files[0].1)]);
+    let limits = Limits::UNLIMITED.with("file_rewrite_ms", 0);
+    let engine = Engine::family(SupportLang::Python)
+        .limits(limits)
+        .build()
+        .unwrap();
+
+    let (_, report) =
+        driver::index(&engine, &common::walk(repo.path()), &Sentinel::disabled()).unwrap();
+
+    assert_eq!(skipped(&report.skipped), [("rewrite", "table.py")]);
+    assert_eq!(report.skipped[0].budget, Some(Budget::Millis(0)));
 }
 
 const PRODUCT_PIPELINE: &str = "
@@ -223,7 +253,7 @@ static CORE: &[Registration] = &[register::<Core>()];
 /// iteration stop the product; without them it emits a million edges and
 /// finishes unkilled.
 #[test]
-fn a_native_set_product_is_killed_soon_after_its_budget() {
+fn a_native_set_product_is_killed_at_its_step_budget() {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .stack_size(driver::WORKER_STACK_BYTES)
@@ -241,7 +271,7 @@ fn a_native_set_product_is_killed_soon_after_its_budget() {
                 Some(PRODUCT_RULES),
             )
             .modules(CORE)
-            .limits(Limits::UNLIMITED.with("file_link_ms", TINY_MS))
+            .limits(Limits::UNLIMITED.with_steps("file_link_ms", TINY_STEPS))
             .build()
             .unwrap();
         let repo = tempfile::tempdir().unwrap();
@@ -256,7 +286,7 @@ fn a_native_set_product_is_killed_soon_after_its_budget() {
         panic!("one kill expected: {:?}", report.skipped);
     };
     assert_eq!(killed.label, "link", "{killed}");
-    assert!(killed.elapsed < MARGIN, "{killed}");
+    assert_killed_on_time(killed);
 }
 
 fn write_all(root: &Path, files: &[(&str, &str)]) {

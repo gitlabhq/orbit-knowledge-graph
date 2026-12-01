@@ -67,14 +67,17 @@ fn suite_limits(suite: &TestSuite) -> Limits {
         Some("default") => default_limits(),
         Some(other) => panic!("suite {:?}: unknown limits {other:?}", suite.name),
     };
-    let total_ms = std::env::var("CGI_GATE_MS")
+    let mut limits = Limits {
+        max_tree_depth: suite.max_tree_depth.unwrap_or(limits.max_tree_depth),
+        ..limits
+    };
+    if let Some(ms) = std::env::var("CGI_GATE_MS")
         .ok()
         .and_then(|ms| ms.parse().ok())
-        .unwrap_or(limits.ms("total_ms"));
-    Limits {
-        max_tree_depth: suite.max_tree_depth.unwrap_or(limits.max_tree_depth),
-        ..limits.with("total_ms", total_ms)
+    {
+        limits = limits.with("total_ms", ms);
     }
+    limits
 }
 
 /// The production budgets, from the embedded config/default.yaml the
@@ -104,7 +107,7 @@ fn default_limits() -> Limits {
         ),
     ] {
         if ms != 0 {
-            limits.budgets.insert(name.to_string(), ms);
+            limits = limits.with(name, ms);
         }
     }
     limits
@@ -148,7 +151,7 @@ fn index_and_check(yaml: &str) {
         )
         .expect("load fixtures"),
     );
-    let run = || Sentinel::new("run", "", engine.limits.ms("total_ms"));
+    let run = || Sentinel::new("run", "", engine.limits.budget("total_ms"));
     let graph =
         driver::index(&engine, &repository, &run()).expect("suite exceeded the total budget");
     let (mut state, mut failures) = check(
@@ -186,7 +189,7 @@ fn index_and_check(yaml: &str) {
             )
             .expect("load changed fixtures"),
         );
-        let run = Sentinel::new("run", "", engine.limits.ms("total_ms"));
+        let run = Sentinel::new("run", "", engine.limits.budget("total_ms"));
         let graph = driver::reindex(&engine, &changes, state, &step.remove, &run)
             .expect("suite exceeded the total budget");
         let (next, step_failures) = check(&engine, graph, &ontology, &step.tests, &[], &[]);

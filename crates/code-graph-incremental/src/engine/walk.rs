@@ -791,20 +791,20 @@ pub(super) fn piece<'t>(
 /// The phase's per-tree budget, on thread CPU time; unbounded when the phase
 /// declares none.
 fn tree_budget(phase: &Phase, engine: &Engine, label: &str) -> Sentinel {
-    let ms = phase
+    let budget = phase
         .budget
         .tree
         .as_deref()
-        .map_or(u64::MAX, |name| engine.limits.ms(name));
-    Sentinel::new(phase.label, label, ms).on_thread_cpu()
+        .and_then(|name| engine.limits.budget(name));
+    Sentinel::new(phase.label, label, budget).on_thread_cpu()
 }
 
 /// A phase's per-scope budget, a child of `run`.
 pub fn scope_budget(phase: &Phase, engine: &Engine, run: &Sentinel) -> Sentinel {
-    let ms = phase
+    let budget = phase
         .budget
         .scope
         .as_deref()
-        .map_or(u64::MAX, |name| engine.limits.ms(name));
-    run.child(phase.label, "", ms)
+        .and_then(|name| engine.limits.budget(name));
+    run.child(phase.label, "", budget)
 }

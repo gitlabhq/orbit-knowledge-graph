@@ -36,10 +36,9 @@ pub fn repository<E: std::fmt::Display>(
     let failed = Arc::new(AtomicBool::new(false));
     let cancelled = options.cancelled.clone();
     let failure = failed.clone();
-    let run =
-        Sentinel::new("run", "", limits.ms("total_ms")).with_cancellation(Arc::new(move || {
-            failure.load(Ordering::Relaxed) || cancelled()
-        }));
+    let run = Sentinel::new("run", "", limits.budget("total_ms")).with_cancellation(Arc::new(
+        move || failure.load(Ordering::Relaxed) || cancelled(),
+    ));
     run.check()?;
     let emit = |batches| -> Result<(), Error> {
         run.check()?;

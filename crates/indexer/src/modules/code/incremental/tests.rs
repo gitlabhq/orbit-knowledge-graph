@@ -723,11 +723,11 @@ fn engine_limits_come_from_the_server_config_and_zero_means_no_limit() {
     let mapped = limits(&configured);
     assert_eq!(
         [
-            mapped.ms("file_parse_ms"),
-            mapped.ms("file_rewrite_ms"),
-            mapped.ms("file_link_ms"),
-            mapped.ms("file_resolve_ms"),
-            mapped.ms("cross_file_resolve_ms"),
+            mapped.budget("file_parse_ms"),
+            mapped.budget("file_rewrite_ms"),
+            mapped.budget("file_link_ms"),
+            mapped.budget("file_resolve_ms"),
+            mapped.budget("cross_file_resolve_ms"),
         ],
         [
             configured.per_file_parse_timeout_ms,
@@ -736,6 +736,7 @@ fn engine_limits_come_from_the_server_config_and_zero_means_no_limit() {
             configured.per_file_timeout_ms,
             configured.cross_file_resolve_timeout_ms,
         ]
+        .map(|ms| Some(code_graph_incremental::Budget::Millis(ms)))
     );
     assert_eq!(mapped.max_files, configured.max_files);
     assert_eq!(mapped.max_tree_depth, configured.max_tree_depth);

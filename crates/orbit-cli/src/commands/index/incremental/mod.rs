@@ -489,7 +489,11 @@ pub(crate) fn refresh_now(repo: PathBuf, db: Option<PathBuf>, files: Vec<String>
         indexing: &|engine, paths| {
             Ok(state::Indexing {
                 repository: input::paths(&git.repo_path, paths)?,
-                run: code_graph_incremental::Sentinel::new("run", "", engine.limits.ms("total_ms")),
+                run: code_graph_incremental::Sentinel::new(
+                    "run",
+                    "",
+                    engine.limits.budget("total_ms"),
+                ),
                 bars: None,
             })
         },

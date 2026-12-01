@@ -43,10 +43,12 @@ pub(super) fn limits(config: &CodeIndexingPipelineConfig) -> code_graph_incremen
 }
 
 /// The configured budgets by name, leaving out the zeros that mean unbounded.
-fn budgets(ms: &[(&str, u64)]) -> std::collections::BTreeMap<String, u64> {
+fn budgets(
+    ms: &[(&str, u64)],
+) -> std::collections::BTreeMap<String, code_graph_incremental::Budget> {
     ms.iter()
         .filter(|(_, ms)| *ms != 0)
-        .map(|&(name, ms)| (name.to_string(), ms))
+        .map(|&(name, ms)| (name.to_string(), code_graph_incremental::Budget::Millis(ms)))
         .collect()
 }
 

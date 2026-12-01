@@ -190,7 +190,7 @@ pub fn parse_with_sentinel(
         let mut stopped = None;
         let mut guard = parse_guard();
         let mut progress = |state: &tree_sitter::ParseState| {
-            let stop = match sentinel.check() {
+            let stop = match sentinel.step(1) {
                 Ok(()) => match guard(state.current_byte_offset()) {
                     ControlFlow::Continue(()) => return ControlFlow::Continue(()),
                     ControlFlow::Break((reason, stop)) => Killed::stopped(reason, label, stop),
@@ -322,10 +322,9 @@ mod tests {
     fn parsing_can_cancel_mid_file_and_reuse_the_parser() {
         let checks = Arc::new(AtomicUsize::new(0));
         let observed = checks.clone();
-        let sentinel = crate::sentinel::Sentinel::new("parse", "large.py", u64::MAX)
-            .with_cancellation(Arc::new(move || {
-                observed.fetch_add(1, Ordering::Relaxed) > 0
-            }));
+        let sentinel = crate::sentinel::Sentinel::new("parse", "large.py", None).with_cancellation(
+            Arc::new(move || observed.fetch_add(1, Ordering::Relaxed) > 0),
+        );
         let lang = Lang::default();
         let source = "def example():\n    return 42\n".repeat(20000);
         let error = parse_with_sentinel(
@@ -342,7 +341,7 @@ mod tests {
         assert!(error.cancelled);
         assert_eq!(error.to_string(), "parse cancelled");
         assert_eq!(error.path, "large.py");
-        assert_eq!(error.budget, Duration::from_millis(u64::MAX));
+        assert_eq!(error.budget, None);
         assert!(checks.load(Ordering::Relaxed) >= 2);
         assert!(
             parse(

@@ -2,17 +2,35 @@
 //! returns `Killed` and the caller unwinds.
 
 use std::borrow::Cow;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cpu_time::ThreadTime;
 
+/// A budget in time, or in `Meter` steps for runs that must kill at the
+/// same point on every machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Budget {
+    Millis(u64),
+    Steps(u64),
+}
+
+impl std::fmt::Display for Budget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Millis(ms) => write!(f, "{ms}ms"),
+            Self::Steps(steps) => write!(f, "{steps} steps"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// Budgets in milliseconds by the names pipeline.yaml gives them; a
-    /// name without an entry is unbounded.
-    pub budgets: std::collections::BTreeMap<String, u64>,
+    /// Budgets by the names pipeline.yaml gives them; a name without an
+    /// entry is unbounded.
+    pub budgets: BTreeMap<String, Budget>,
     pub max_files: usize,
     pub max_tree_depth: usize,
     pub max_cross_file_names: usize,
@@ -22,7 +40,7 @@ pub struct Limits {
 
 impl Limits {
     pub const UNLIMITED: Self = Self {
-        budgets: std::collections::BTreeMap::new(),
+        budgets: BTreeMap::new(),
         max_files: 0,
         max_tree_depth: 0,
         max_cross_file_names: 0,
@@ -30,13 +48,17 @@ impl Limits {
         max_file_edges: 0,
     };
 
-    /// The budget `name` names, in milliseconds.
-    pub fn ms(&self, name: &str) -> u64 {
-        self.budgets.get(name).copied().unwrap_or(u64::MAX)
+    pub fn budget(&self, name: &str) -> Option<Budget> {
+        self.budgets.get(name).copied()
     }
 
     pub fn with(mut self, name: &str, ms: u64) -> Self {
-        self.budgets.insert(name.to_string(), ms);
+        self.budgets.insert(name.to_string(), Budget::Millis(ms));
+        self
+    }
+
+    pub fn with_steps(mut self, name: &str, steps: u64) -> Self {
+        self.budgets.insert(name.to_string(), Budget::Steps(steps));
         self
     }
 }
@@ -54,8 +76,8 @@ pub struct Killed {
     pub label: Cow<'static, str>,
     pub path: String,
     pub family: Option<crate::language::SupportLang>,
-    pub elapsed: Duration,
-    pub budget: Duration,
+    pub spent: Budget,
+    pub budget: Option<Budget>,
     pub stop: Option<Stop>,
 }
 
@@ -75,8 +97,8 @@ impl Killed {
             label: label.into(),
             path: path.to_string(),
             family: None,
-            elapsed: Duration::ZERO,
-            budget: Duration::ZERO,
+            spent: Budget::Millis(0),
+            budget: None,
             stop: Some(stop),
         }
     }
@@ -88,7 +110,7 @@ impl std::fmt::Display for Killed {
             return write!(f, "{} cancelled", self.label);
         }
         let (label, path) = (&self.label, &self.path);
-        let (e, b) = (self.elapsed.as_millis(), self.budget.as_millis());
+        let (e, b) = (self.spent, self.budget.unwrap_or(Budget::Millis(u64::MAX)));
         match (self.stop, path.is_empty()) {
             (Some(Stop::Reached { observed, cap }), true) => {
                 write!(f, "{label} reached {observed} against a limit of {cap}")
@@ -107,8 +129,8 @@ impl std::fmt::Display for Killed {
             ),
             (Some(Stop::Failed), true) => write!(f, "{label} returned no result"),
             (Some(Stop::Failed), false) => write!(f, "{label} returned no result for {path}"),
-            (None, true) => write!(f, "{label} ran {e}ms against a {b}ms budget"),
-            (None, false) => write!(f, "{path} ran {e}ms in {label} against a {b}ms budget"),
+            (None, true) => write!(f, "{label} ran {e} against a {b} budget"),
+            (None, false) => write!(f, "{path} ran {e} in {label} against a {b} budget"),
         }
     }
 }
@@ -139,39 +161,56 @@ impl Clock {
     }
 }
 
-/// `u64::MAX` means no deadline.
+/// A step budget: the steps spent so far against the steps allowed.
+#[derive(Clone)]
+struct Steps {
+    spent: Arc<AtomicU64>,
+    limit: u64,
+}
+
 #[derive(Clone)]
 pub struct Sentinel {
     started: Clock,
-    budget: Duration,
-    unbounded: bool,
+    time: Option<Duration>,
+    /// This sentinel's step budget and its ancestors'; a step spends on each.
+    steps: Vec<Steps>,
     label: &'static str,
     path: String,
-    cancelled: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
+    cancelled: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl Sentinel {
-    pub fn new(label: &'static str, path: &str, budget_ms: u64) -> Self {
-        Self {
+    pub fn new(label: &'static str, path: &str, budget: Option<Budget>) -> Self {
+        let mut sentinel = Self {
             started: Clock::Wall(Instant::now()),
-            budget: Duration::from_millis(budget_ms),
-            unbounded: budget_ms == u64::MAX,
+            time: None,
+            steps: Vec::new(),
             label,
             path: path.to_string(),
             cancelled: None,
+        };
+        match budget {
+            Some(Budget::Millis(ms)) => sentinel.time = Some(Duration::from_millis(ms)),
+            Some(Budget::Steps(limit)) => sentinel.steps.push(Steps {
+                spent: Arc::default(),
+                limit,
+            }),
+            None => {}
         }
+        sentinel
     }
 
     pub fn disabled() -> Self {
-        Self::new("", "", u64::MAX)
+        Self::new("", "", None)
     }
 
-    pub fn child(&self, label: &'static str, path: &str, budget_ms: u64) -> Self {
-        let mut child = Self::new(label, path, budget_ms);
-        child.budget = child
-            .budget
-            .min(self.budget.saturating_sub(self.started.elapsed()));
-        child.unbounded &= self.unbounded;
+    pub fn child(&self, label: &'static str, path: &str, budget: Option<Budget>) -> Self {
+        let mut child = Self::new(label, path, budget);
+        if let Some(parent) = self.time {
+            let left = parent.saturating_sub(self.started.elapsed());
+            child.time = Some(child.time.map_or(left, |time| time.min(left)));
+        }
+        child.steps.extend(self.steps.iter().cloned());
         child.cancelled = self.cancelled.clone();
         child
     }
@@ -181,30 +220,54 @@ impl Sentinel {
         self
     }
 
-    pub fn with_cancellation(
-        mut self,
-        cancelled: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
-    ) -> Self {
+    pub fn with_cancellation(mut self, cancelled: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
         self.cancelled = Some(cancelled);
         self
     }
 
+    /// Spends `steps` against every step budget, then checks.
+    pub fn step(&self, steps: u64) -> Result<(), Killed> {
+        for budget in &self.steps {
+            budget.spent.fetch_add(steps, Relaxed);
+        }
+        self.check()
+    }
+
     #[inline]
     pub fn check(&self) -> Result<(), Killed> {
-        let over = if self.unbounded {
-            None
-        } else {
-            self.started.over(self.budget)
-        };
+        let over = self
+            .steps
+            .iter()
+            .find_map(|budget| {
+                let spent = budget.spent.load(Relaxed);
+                (spent > budget.limit)
+                    .then_some((Budget::Steps(spent), Budget::Steps(budget.limit)))
+            })
+            .or_else(|| {
+                let time = self.time?;
+                let spent = self.started.over(time)?;
+                Some((
+                    Budget::Millis(spent.as_millis() as u64),
+                    Budget::Millis(time.as_millis() as u64),
+                ))
+            });
         let cancelled = self.cancelled.as_ref().is_some_and(|cancelled| cancelled());
         if over.is_some() || cancelled {
+            let (spent, budget) = match over {
+                Some((spent, budget)) => (spent, Some(budget)),
+                None => (
+                    Budget::Millis(self.started.elapsed().as_millis() as u64),
+                    self.time
+                        .map(|time| Budget::Millis(time.as_millis() as u64)),
+                ),
+            };
             return Err(Killed {
                 cancelled,
                 label: self.label.into(),
                 path: self.path.clone(),
                 family: None,
-                elapsed: over.unwrap_or_else(|| self.started.elapsed()),
-                budget: self.budget,
+                spent,
+                budget,
                 stop: None,
             });
         }
@@ -212,16 +275,18 @@ impl Sentinel {
     }
 }
 
-/// Steps between clock reads of a `Meter`.
-const CHECK_EVERY: u32 = 4096;
+/// Steps between checks of a `Meter`.
+pub const CHECK_EVERY: u32 = 4096;
 
 /// One run's budget as its loops see it: every step counts, every
-/// `CHECK_EVERY`th checks the sentinels, and the first kill sticks.
-/// Atomic so cursors holding it stay `Send` and `Sync`.
+/// `CHECK_EVERY`th spends the steps on the sentinels and checks them, and
+/// the first kill sticks. Atomic so cursors holding it stay `Send` and
+/// `Sync`.
 pub struct Meter<'a> {
     budget: &'a Sentinel,
     file: &'a Sentinel,
     ticks: AtomicU32,
+    spent: AtomicU32,
     stopped: AtomicBool,
     killed: Mutex<Option<Killed>>,
 }
@@ -232,6 +297,7 @@ impl<'a> Meter<'a> {
             budget,
             file,
             ticks: AtomicU32::new(0),
+            spent: AtomicU32::new(0),
             stopped: AtomicBool::new(false),
             killed: Mutex::new(None),
         }
@@ -248,10 +314,18 @@ impl<'a> Meter<'a> {
         }
     }
 
-    /// Checks the sentinels now; whether the run goes on.
+    /// Spends the steps counted since the last check and checks the
+    /// sentinels now; whether the run goes on.
     pub fn check(&self) -> bool {
+        let ticks = self.ticks.load(Relaxed);
+        let steps = u64::from(ticks.wrapping_sub(self.spent.swap(ticks, Relaxed)));
+        let file = match std::ptr::eq(self.budget, self.file) {
+            true => Ok(()),
+            false => self.file.step(steps),
+        };
+        let checked = self.budget.step(steps).and(file);
         if !self.killed()
-            && let Err(killed) = self.budget.check().and_then(|()| self.file.check())
+            && let Err(killed) = checked
         {
             self.kill(killed);
         }
@@ -319,7 +393,7 @@ mod tests {
 
     #[test]
     fn trips_after_its_budget() {
-        let s = Sentinel::new("link", "a.py", 1);
+        let s = Sentinel::new("link", "a.py", Some(Budget::Millis(1)));
         assert!(s.check().is_ok());
         std::thread::sleep(Duration::from_millis(3));
         let k = s.check().unwrap_err();
@@ -333,27 +407,41 @@ mod tests {
 
     #[test]
     fn unbounded_child_of_unbounded_parent_never_trips_on_time() {
-        let child = Sentinel::disabled().child("link", "a.py", u64::MAX);
+        let child = Sentinel::disabled().child("link", "a.py", None);
         assert!(child.check().is_ok());
     }
 
     #[test]
     fn unbounded_child_of_bounded_parent_still_trips() {
-        let child = Sentinel::new("run", "", 1).child("resolve", "", u64::MAX);
+        let child = Sentinel::new("run", "", Some(Budget::Millis(1))).child("resolve", "", None);
         std::thread::sleep(Duration::from_millis(3));
         assert!(child.check().is_err());
     }
 
     #[test]
     fn bounded_child_of_unbounded_parent_still_trips() {
-        let child = Sentinel::disabled().child("link", "a.py", 1);
+        let child = Sentinel::disabled().child("link", "a.py", Some(Budget::Millis(1)));
         std::thread::sleep(Duration::from_millis(3));
         assert!(child.check().is_err());
     }
 
     #[test]
+    fn a_step_budget_trips_after_its_steps_and_bounds_its_children() {
+        let run = Sentinel::new("run", "", Some(Budget::Steps(10)));
+        let file = run.child("link", "a.py", Some(Budget::Millis(60_000)));
+        assert!(file.step(10).is_ok());
+        let k = file.step(1).unwrap_err();
+        assert_eq!((k.label.as_ref(), k.spent), ("link", Budget::Steps(11)));
+        assert_eq!(
+            k.to_string(),
+            "a.py ran 11 steps in link against a 10 steps budget"
+        );
+        assert!(run.check().is_err());
+    }
+
+    #[test]
     fn cancellation_trips_an_unbounded_sentinel() {
-        let s = Sentinel::disabled().with_cancellation(std::sync::Arc::new(|| true));
+        let s = Sentinel::disabled().with_cancellation(Arc::new(|| true));
         assert!(s.check().unwrap_err().cancelled);
     }
 }
