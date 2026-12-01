@@ -68,3 +68,42 @@ fn locate_probes_only_the_roots_that_hold_the_file() {
         "{probes} file_at calls for {roots} requires"
     );
 }
+
+/// A name required from many files has many same-named candidates; the
+/// sites calling it share one pass over them, not one pass per site.
+#[test]
+fn same_named_candidates_resolve_once_per_candidate_set() {
+    let Some(observed) = std::env::var_os("CGI_OBSERVE_DIR") else {
+        return rerun_observed("same_named_candidates_resolve_once_per_candidate_set");
+    };
+    let observed = std::path::PathBuf::from(observed);
+    let repo = tempfile::tempdir().unwrap();
+    let (candidates, sites) = (100, 20);
+    std::fs::create_dir_all(repo.path().join("lib")).unwrap();
+    for i in 0..candidates {
+        std::fs::write(repo.path().join(format!("lib/m{i}.rb")), "def user\nend\n").unwrap();
+    }
+    let requires: String = (0..candidates)
+        .map(|i| format!("require \"m{i}\"\n"))
+        .collect();
+    let calls_user = "    user\n".repeat(sites as usize);
+    std::fs::write(
+        repo.path().join("main.rb"),
+        format!("{requires}class Main\n  def go\n{calls_user}  end\nend\n"),
+    )
+    .unwrap();
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Ruby.group())
+        .config(Config::UNLIMITED)
+        .build()
+        .unwrap();
+    driver::index(&engine, &common::walk(repo.path()), &Sentinel::disabled()).unwrap();
+
+    let work: u64 = ["member_for", "meaning", "free_member", "free_meaning"]
+        .iter()
+        .map(|d| calls(&observed, "main.rb", d))
+        .sum();
+    assert!(
+        work <= 2 * candidates,
+        "{work} member_for calls for {candidates} candidates at {sites} sites"
+    );
+}
