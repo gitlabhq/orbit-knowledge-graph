@@ -10,6 +10,7 @@ mod graph;
 mod host;
 mod id;
 pub mod intern;
+pub mod machine;
 mod macros;
 pub mod modules;
 pub(crate) mod observe;

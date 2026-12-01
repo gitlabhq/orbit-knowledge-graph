@@ -493,24 +493,33 @@ impl Profile {
                     }
                 }
             }
-            Event::PhaseStart(phase) => {
-                self.transition(sink, (phase, None, ""), "phase", ("ready", "running"))
+            Event::Transition(t) => {
+                match (t.machine, t.to) {
+                    ("round", "walking") => {
+                        self.rounds().insert(t.of.to_string(), t.at.unwrap_or(0));
+                    }
+                    ("phase", "stable" | "capped" | "killed") => {
+                        self.rounds().remove(t.of);
+                    }
+                    _ => {}
+                }
+                self.transition(sink, (t.of, t.at, ""), t.machine, (t.from, t.to));
+                if t.machine == "phase" && t.from != "" && t.to != "round" {
+                    sink.write(&[], true);
+                }
             }
-            Event::PhaseEnd(phase) => {
-                self.rounds().remove(phase);
-                self.transition(sink, (phase, None, ""), "phase", ("running", "done"));
-                sink.write(&[], true);
+            Event::Checkpoint(c) => {
+                let row = format!(
+                    "{}\t{}\t{}\t{}\t{}\t{}\n",
+                    self.group,
+                    c.machine,
+                    clean(c.of),
+                    c.at,
+                    c.dirty.len(),
+                    c.edges.len()
+                );
+                sink.write(&[(Stream::Checkpoints, &row)], false);
             }
-            Event::RoundStart { phase, at } => {
-                self.rounds().insert(phase.to_string(), at);
-                self.transition(sink, (phase, Some(at), ""), "round", ("pending", "walking"));
-            }
-            Event::RoundEnd { phase, at } => self.transition(
-                sink,
-                (phase, Some(at), ""),
-                "round",
-                ("walking", "committed"),
-            ),
             Event::TreeStart { phase, label } => {
                 t.tree = Some(TreeRows::new(phase, label));
                 let round = self.rounds().get(phase).copied();

@@ -13,17 +13,16 @@ use super::pattern::{self, Cap, Nodes, Pat};
 use super::program::{Pass, Phase, Scratch, Template};
 use super::{Cursor, Edit, Graph, Indexed, Loc, Out, Reading, Run, Tag, Tree, Trees, WHOLE, vm};
 use crate::intern::Symbols;
+use crate::machine::{self, Checkpoint, Machine};
 use crate::sentinel::{Kill, Killed, Meter, Sentinel};
 use crate::state::{Stage, Writes};
 use crate::tree::Edge;
 use crate::tree::{Building, Frozen, Node, Part, Set, TreeData};
 use crate::{Engine, Id};
 
-/// What a phase wrote, and the stop of the tree a budget stopped, if one did.
-#[derive(Default)]
 pub struct Ran {
     pub out: Out,
-    pub stopped: Option<Killed>,
+    pub end: machine::End,
 }
 
 /// Runs `phase` over `sets`, one entry per tree set, each set's trees
@@ -41,7 +40,7 @@ pub fn run_phase(
     budget: &Sentinel,
 ) -> Result<Ran, Killed> {
     budget.check()?;
-    engine.on(Event::PhaseStart(&phase.name));
+    let mut state = Machine::start(engine, &phase.name, machine::Phase::Start);
     let scope = scope_budget(phase, engine, budget);
     let known: FxHashSet<Edge> = base.iter().copied().flatten().copied().collect();
     let walk: Vec<Id<Tree>> = {
@@ -56,7 +55,7 @@ pub fn run_phase(
     };
     let mut runs: Vec<Option<TreeRun>> = walk.iter().map(|_| None).collect();
     let mut pending: Vec<usize> = (0..walk.len()).collect();
-    let (mut last, mut stopped): (Vec<Edge>, _) = (Vec::new(), None);
+    let mut last: Vec<Edge> = Vec::new();
     let found_in = |runs: &[Option<TreeRun>]| {
         let mut seen = FxHashSet::default();
         runs.iter()
@@ -65,12 +64,21 @@ pub fn run_phase(
             .filter(|e| !known.contains(e) && seen.insert(*e))
             .collect::<Vec<Edge>>()
     };
-    let mut round = 0;
-    settle(|| {
-        engine.on(Event::RoundStart {
-            phase: &phase.name,
-            at: round,
+    let mut n = 0;
+    let end = loop {
+        state.go(machine::Phase::Round {
+            n,
+            dirty: pending.len(),
         });
+        let mut round = Machine::start(
+            engine,
+            &phase.name,
+            machine::Round::Pending {
+                n,
+                trees: pending.len(),
+            },
+        );
+        round.go(machine::Round::Walking(n));
         let at: Vec<Id<Tree>> = pending.iter().map(|&i| walk[i]).collect();
         let done = match phase.shared() {
             true => {
@@ -82,10 +90,7 @@ pub fn run_phase(
         };
         let done = match done {
             Ok(done) => done,
-            Err(killed) if killed.kill != Kill::Cancelled => {
-                stopped = Some(killed);
-                return Ok(false);
-            }
+            Err(killed) if killed.kill != Kill::Cancelled => break machine::End::Killed(killed),
             Err(killed) => return Err(killed),
         };
         for (&i, run) in pending.iter().zip(done) {
@@ -100,11 +105,6 @@ pub fn run_phase(
             .symmetric_difference(&before)
             .flat_map(|e| super::graph::ends(engine.symbols.edge_attributes(), e))
             .collect();
-        engine.on(Event::RoundEnd {
-            phase: &phase.name,
-            at: round,
-        });
-        round += 1;
         last = found;
         pending = (0..walk.len())
             .filter(|&i| {
@@ -113,8 +113,24 @@ pub fn run_phase(
                     .is_some_and(|run| !run.reads.is_disjoint(&changed))
             })
             .collect();
-        Ok(phase.until_stable && !pending.is_empty())
-    })?;
+        round.go(machine::Round::Committed(n));
+        let dirty: Vec<Id<Tree>> = pending.iter().map(|&i| walk[i]).collect();
+        round.checkpoint(Checkpoint {
+            machine: "round",
+            of: &phase.name,
+            at: n,
+            dirty: &dirty,
+            edges: &last,
+        });
+        n += 1;
+        if !phase.until_stable || pending.is_empty() {
+            break machine::End::Stable;
+        }
+        if n == super::MAX_FIXPOINT_ROUNDS as usize {
+            break machine::End::Capped;
+        }
+    };
+    state.go(end.status());
     let mut out = Out {
         edges: found_in(&runs),
         ..Out::default()
@@ -122,18 +138,7 @@ pub fn run_phase(
     for run in runs.into_iter().flatten() {
         out.rows.extend(run.out.rows);
     }
-    engine.on(Event::PhaseEnd(&phase.name));
-    Ok(Ran { out, stopped })
-}
-
-/// Runs `round` until it reports no change, or the fixpoint bound.
-fn settle<E>(mut round: impl FnMut() -> Result<bool, E>) -> Result<(), E> {
-    for _ in 0..super::MAX_FIXPOINT_ROUNDS {
-        if !round()? {
-            break;
-        }
-    }
-    Ok(())
+    Ok(Ran { out, end })
 }
 
 /// What one group's walk of a phase wrote, and the graph ends it read.

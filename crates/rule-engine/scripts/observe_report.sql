@@ -71,6 +71,6 @@ SELECT m.ts_ms, p."group", p.phase,
 FROM memory m
 ASOF LEFT JOIN (
     SELECT ts_ms, "group", phase FROM transitions
-    WHERE event = 'phase' AND "to" = 'running' AND phase <> 'parse'
+    WHERE event = 'phase' AND "from" = '' AND phase <> 'parse'
 ) p ON m.ts_ms >= p.ts_ms
 ORDER BY m.ts_ms;

@@ -149,8 +149,8 @@ pub(crate) enum Event<'a> {
         matched: u32,
     },
     Emit(&'a Edge),
-    PhaseStart(&'a str),
-    PhaseEnd(&'a str),
+    Transition(crate::machine::Transition<'a>),
+    Checkpoint(crate::machine::Checkpoint<'a>),
     /// A phase starts walking the tree `label` and those mounted in it.
     TreeStart {
         phase: &'a str,
@@ -159,12 +159,4 @@ pub(crate) enum Event<'a> {
     TreeEnd,
     /// The budget stopped the tree the thread walks.
     Killed(&'a Killed),
-    RoundStart {
-        phase: &'a str,
-        at: usize,
-    },
-    RoundEnd {
-        phase: &'a str,
-        at: usize,
-    },
 }

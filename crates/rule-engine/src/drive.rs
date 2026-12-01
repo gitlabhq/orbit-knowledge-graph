@@ -40,7 +40,7 @@ impl Engine {
         let mut walk = |phases: &[Phase], sets: &mut [Set]| {
             for phase in phases {
                 let ran = run_phase(phase, sets, &[], self, run)?;
-                if let Some(killed) = ran.stopped {
+                if let crate::machine::End::Killed(killed) = ran.end {
                     return Err(killed);
                 }
                 edges.extend(ran.out.edges);
@@ -101,7 +101,7 @@ impl Engine {
         let mut walk = |phases: &[Phase], sets: &mut [Set]| -> Result<(), Killed> {
             for phase in phases {
                 let ran = run_phase(phase, sets, &[&session.own, &session.group], self, run)?;
-                done.skipped.extend(ran.stopped);
+                done.skipped.extend(ran.end.killed());
                 done.rows.extend(ran.out.rows);
                 session.group.extend(ran.out.edges);
             }
