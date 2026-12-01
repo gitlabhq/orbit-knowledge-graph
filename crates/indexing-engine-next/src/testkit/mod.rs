@@ -1,6 +1,7 @@
 mod conformance;
 mod ledger;
 pub mod memory;
+mod port_faults;
 pub mod simulation;
 mod timeline;
 
@@ -25,6 +26,7 @@ use crate::trigger::{EventBatch, Fired};
 use crate::worker::Worker;
 
 pub use ledger::{MemoryLedger, TaskSummary};
+pub use port_faults::fail_every_nth_progress_read;
 
 use memory::MemoryPorts;
 use timeline::Timeline;
@@ -131,6 +133,10 @@ impl Testkit {
         self.get_or_start_pod().ports.clone()
     }
 
+    pub fn count_progress_entries(&self) -> usize {
+        self.get_or_start_pod().memory.count_progress_entries()
+    }
+
     pub fn wipe(&self) {
         self.get_or_start_pod().memory.wipe();
     }
@@ -223,10 +229,6 @@ impl KitPod {
                 continue;
             }
             if self.memory.is_idle() && !self.timeline.has_open_runs() {
-                assert!(
-                    !self.memory.has_progress_entries(),
-                    "the engine settled every task but left a progress entry behind"
-                );
                 return;
             }
             changed.await;

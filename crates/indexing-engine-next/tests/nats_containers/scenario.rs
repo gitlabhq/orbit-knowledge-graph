@@ -1,22 +1,25 @@
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::anyhow;
 use async_trait::async_trait;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 
-use crate::server::{build_ports, connect_to_empty_nats, delete_every_stream};
+use crate::server::{connect_to_empty_nats, delete_every_stream};
 use indexing_engine_next::lease::{HolderId, LeaseRules};
 use indexing_engine_next::nats::{NatsSettings, NatsTransport};
-use indexing_engine_next::{Engine, Exclusive, Outcome, TaskContext, TaskError, Worker};
-use indexing_engine_next::{EngineConfig, EngineEvent, LaneConfig, Observer, TaskStep};
-use indexing_engine_next::{Key, NonZeroDuration, Tenant};
-use indexing_engine_next::{Lane, LaneId};
+use indexing_engine_next::ports::Ports;
+use indexing_engine_next::testkit::memory::MemoryDoneEvents;
+use indexing_engine_next::testkit::{MemoryLedger, fail_every_nth_progress_read};
+use indexing_engine_next::{Engine, EngineConfig, Exclusive, LaneConfig, Outcome};
+use indexing_engine_next::{Key, Lane, LaneId, NonZeroDuration, Tenant};
+use indexing_engine_next::{TaskContext, TaskError, Worker};
 
-const KEYS: u32 = 6;
+const KEYS: u32 = 12;
 const RULES: LeaseRules = LeaseRules {
     ttl: Duration::from_secs(2),
     renew_every: Duration::from_millis(500),
@@ -35,13 +38,22 @@ struct WriteInput {
     key: u32,
 }
 
-struct SlowWrite;
-
 #[derive(Clone, Default)]
-struct FinishedKeys(Arc<Mutex<BTreeSet<String>>>);
+struct SlowWrite {
+    fail_first_attempt: bool,
+    failed_once: Arc<Mutex<HashSet<u32>>>,
+}
+
+struct Cluster {
+    client: async_nats::Client,
+    worker: SlowWrite,
+    ledger: Arc<MemoryLedger>,
+    faults: fn(Ports) -> Ports,
+}
 
 struct Pod {
     serving: JoinHandle<anyhow::Result<()>>,
+    ports: Ports,
 }
 
 #[async_trait]
@@ -58,57 +70,68 @@ impl Worker for SlowWrite {
     async fn run(
         &self,
         _ctx: &TaskContext<Exclusive>,
-        _input: WriteInput,
+        input: WriteInput,
     ) -> Result<Outcome<()>, TaskError> {
         tokio::time::sleep(Duration::from_millis(300)).await;
+        if self.fail_first_attempt && self.failed_once.lock().insert(input.key) {
+            return Err(anyhow!("the store did not answer").into());
+        }
         Ok(Outcome::done(()))
     }
 }
 
-impl Observer for FinishedKeys {
-    fn observe(&self, event: &EngineEvent) {
-        if let EngineEvent::Task(event) = event
-            && matches!(event.step, TaskStep::Finished { .. })
-        {
-            self.0.lock().insert(event.task.key.to_string());
+impl Cluster {
+    fn new(client: async_nats::Client, worker: SlowWrite, faults: fn(Ports) -> Ports) -> Self {
+        Self {
+            client,
+            worker,
+            ledger: Arc::new(MemoryLedger::default()),
+            faults,
         }
     }
-}
 
-impl FinishedKeys {
-    async fn wait_for_every_key(&self) {
+    async fn start_pod(&self, name: &str) -> Pod {
+        let transport = NatsTransport::open(self.client.clone(), SETTINGS)
+            .await
+            .expect("the pod creates or joins the NATS resources");
+        let done = Arc::new(MemoryDoneEvents::default());
+        let ports = (self.faults)(transport.ports(self.ledger.clone(), done));
+        let engine = build_engine(&self.worker);
+        let served = ports.clone();
+        let holder = HolderId::new(name);
+        let serving = tokio::spawn(async move { engine.serve(served, holder, RULES).await });
+        Pod { serving, ports }
+    }
+
+    async fn submit_every_key(&self, pod: &Pod) {
+        let planner = build_engine(&self.worker);
+        for key in 0..KEYS {
+            let input = WriteInput { key };
+            let submitted =
+                planner.submit::<SlowWrite>(&pod.ports, tenant(), &input, Lane::DEFAULT);
+            submitted.await.expect("the submit reaches NATS");
+        }
+    }
+
+    async fn wait_until_every_job_is_done(&self) {
         for _ in 0..300 {
-            if self.0.lock().len() == usize::try_from(KEYS).unwrap_or(usize::MAX) {
+            if (0..KEYS).all(|key| self.is_done(key)) {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        panic!("only the keys {:?} finished", self.0.lock());
+        let tasks = self.ledger.find_tasks(SlowWrite::NAME);
+        panic!("not every job ended done: {tasks:?}");
     }
 
-    fn clear(&self) {
-        self.0.lock().clear();
+    fn is_done(&self, key: u32) -> bool {
+        let key = Key::new("scenario", key);
+        let job = self.ledger.read_last_job(&tenant(), SlowWrite::NAME, &key);
+        job.is_some_and(|job| job.is_done() && job.count_tasks() == 1)
     }
 }
 
 impl Pod {
-    async fn start(
-        client: &async_nats::Client,
-        name: &str,
-        finished: &FinishedKeys,
-    ) -> (Self, Arc<NatsTransport>) {
-        let transport = Arc::new(
-            NatsTransport::open(client.clone(), SETTINGS)
-                .await
-                .expect("the pod creates or joins the NATS resources"),
-        );
-        let engine = build_engine(finished);
-        let ports = build_ports(&transport);
-        let holder = HolderId::new(name);
-        let serving = tokio::spawn(async move { engine.serve(ports, holder, RULES).await });
-        (Self { serving }, transport)
-    }
-
     fn crash(self) {
         self.serving.abort();
     }
@@ -122,57 +145,66 @@ impl Pod {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn every_task_finishes_after_a_pod_crash_and_after_a_nats_wipe() {
+async fn every_job_ends_done_after_a_pod_crash_and_after_a_nats_wipe() {
     let (client, _container) = connect_to_empty_nats().await;
-    let finished = FinishedKeys::default();
-    let planner = build_engine(&finished);
+    let cluster = Cluster::new(client.clone(), SlowWrite::default(), |ports| ports);
 
-    let (first, transport) = Pod::start(&client, "p1", &finished).await;
-    let (second, _) = Pod::start(&client, "p2", &finished).await;
-    submit_every_key(&planner, &transport).await;
+    let first = cluster.start_pod("p1").await;
+    let second = cluster.start_pod("p2").await;
+    cluster.submit_every_key(&first).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     first.crash();
-    finished.wait_for_every_key().await;
+    cluster.wait_until_every_job_is_done().await;
 
     delete_every_stream(&client).await;
-    finished.clear();
-    let (_third, transport) = Pod::start(&client, "p3", &finished).await;
+    let third = cluster.start_pod("p3").await;
     let stopped = second.wait_until_it_stops().await;
     assert!(
         stopped.is_err(),
         "a pod stops once NATS lost its streams, even when another pod opened them again first"
     );
 
-    submit_every_key(&planner, &transport).await;
-    finished.wait_for_every_key().await;
+    cluster.submit_every_key(&third).await;
+    cluster.wait_until_every_job_is_done().await;
 }
 
-fn build_engine(finished: &FinishedKeys) -> Engine {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_job_ends_done_after_failed_runs_a_pod_crash_and_unreadable_progress() {
+    let (client, _container) = connect_to_empty_nats().await;
+    let worker = SlowWrite {
+        fail_first_attempt: true,
+        ..SlowWrite::default()
+    };
+    let cluster = Cluster::new(client, worker, |ports| {
+        fail_every_nth_progress_read(ports, 3)
+    });
+
+    let first = cluster.start_pod("p1").await;
+    let _second = cluster.start_pod("p2").await;
+    let _third = cluster.start_pod("p3").await;
+    cluster.submit_every_key(&first).await;
+    tokio::time::sleep(Duration::from_millis(1400)).await;
+    first.crash();
+    let _fourth = cluster.start_pod("p4").await;
+
+    cluster.wait_until_every_job_is_done().await;
+}
+
+fn tenant() -> Tenant {
+    Tenant::new("scenario")
+}
+
+fn build_engine(worker: &SlowWrite) -> Engine {
     let lane = LaneId::new(SlowWrite::NAME, Lane::DEFAULT);
     let slots = NonZeroU32::new(4).unwrap_or(NonZeroU32::MIN);
     let config =
         EngineConfig::default().with_lane(lane, LaneConfig::new(slots, Duration::from_secs(60)));
-    let observer = finished.clone();
+    let worker = worker.clone();
     Engine::builder()
         .config(config)
         .module(|module| {
-            module.worker(SlowWrite);
-            module.observer(observer);
+            module.worker(worker);
         })
         .build()
         .expect("the scenario engine builds")
-}
-
-async fn submit_every_key(planner: &Engine, transport: &NatsTransport) {
-    for key in 0..KEYS {
-        planner
-            .submit::<SlowWrite>(
-                &build_ports(transport),
-                Tenant::new("scenario"),
-                &WriteInput { key },
-                Lane::DEFAULT,
-            )
-            .await
-            .expect("the submit reaches NATS");
-    }
 }
