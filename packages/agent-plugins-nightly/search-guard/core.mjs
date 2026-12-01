@@ -121,7 +121,7 @@ export async function lookupDefinition(term, cwd, { launchers, timeoutMs = DEFAU
   if (!index) return {};
   const { launcher, database, top } = index;
   const [command, ...prefix] = launcher;
-  const grep = await exec(command, [...prefix, "grep", "--no-index", "--db", database, term, top], cwd);
+  const grep = await exec(command, [...prefix, "grep", "--no-index", "--db", database, `def:${term}`, top], cwd);
   if (grep === OVERSIZED) return {};
   if (grep === FAILED) return aborted();
   if (grep.status === EXIT_BUSY) return { busy: true };

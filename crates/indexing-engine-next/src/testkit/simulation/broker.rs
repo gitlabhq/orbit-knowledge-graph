@@ -11,6 +11,7 @@ pub enum MessageState {
 #[derive(Clone, Debug)]
 pub struct BrokerMessage {
     pub task: TaskId,
+    pub deliveries: u64,
     pub state: MessageState,
     pub deadline: u64,
     pub consumer: Option<usize>,
@@ -83,6 +84,7 @@ impl SimulatedBroker {
         }
         self.messages.push(BrokerMessage {
             task,
+            deliveries: 0,
             state: MessageState::Ready,
             deadline: 0,
             consumer: None,
@@ -94,6 +96,7 @@ impl SimulatedBroker {
         delivered.state = MessageState::Inflight;
         delivered.consumer = Some(consumer);
         delivered.deadline = now + self.ack_wait;
+        delivered.deliveries += 1;
         delivered.task
     }
 
@@ -127,6 +130,7 @@ impl SimulatedBroker {
         let task = self.messages[message].task;
         self.messages.push(BrokerMessage {
             task,
+            deliveries: 0,
             state: MessageState::Ready,
             deadline: 0,
             consumer: None,

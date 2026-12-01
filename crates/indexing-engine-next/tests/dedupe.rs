@@ -1,10 +1,10 @@
 mod support;
 
 use indexing_engine_next::testkit::Testkit;
-use indexing_engine_next::{EngineConfig, Lane, LaneConfig, LaneId};
+use indexing_engine_next::{Lane, LaneConfig};
 use support::{
     ExclusivePlanner, ExclusiveWorker, MINUTE, Run, SECOND, TestPlanner, TestWorker, events,
-    manual, nonzero,
+    manual, nonzero, task_key, tenant,
 };
 
 #[tokio::test(start_paused = true)]
@@ -29,6 +29,9 @@ async fn many_submits_for_one_key_before_it_starts_give_one_task() {
             "0s test.worker/default task:1 done",
         ]
     );
+    let job = kit.last_job::<TestWorker>(&tenant(), &task_key(1)).unwrap();
+    assert!(job.is_done(), "{job:?}");
+    assert_eq!(job.count_tasks(), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -88,10 +91,7 @@ async fn a_submit_while_the_task_runs_queues_one_more_task() {
 async fn two_runs_of_an_exclusive_key_never_overlap_but_other_keys_run_beside_it() {
     let two_slots = LaneConfig::new(nonzero(2), MINUTE);
     let kit = Testkit::new()
-        .config(
-            EngineConfig::default()
-                .with_lane(LaneId::new("exclusive.worker", Lane::DEFAULT), two_slots),
-        )
+        .lane::<ExclusiveWorker>(Lane::DEFAULT, two_slots)
         .module(|engine| {
             engine
                 .worker(ExclusiveWorker::default().runs(1, [Run::Sleep(5 * SECOND)]))
@@ -115,8 +115,8 @@ async fn two_runs_of_an_exclusive_key_never_overlap_but_other_keys_run_beside_it
             "1s exclusive.worker/default task:2 started attempt 1",
             "1s exclusive.worker/default task:2 done",
             "5s exclusive.worker/default task:1 done",
-            "5s exclusive.worker/default task:1 started attempt 1",
-            "5s exclusive.worker/default task:1 done",
+            "21s exclusive.worker/default task:1 started attempt 1",
+            "21s exclusive.worker/default task:1 done",
         ]
     );
 }
