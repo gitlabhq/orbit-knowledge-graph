@@ -66,12 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
     #[cfg(feature = "profile")]
-    if std::env::var_os("CGI_PROFILE").is_some() {
-        eprintln!("{}", rule_engine::profile::report());
-        if let Some(path) = rule_engine::profile::save()? {
-            eprintln!("profile: {}", path.display());
-        }
-    }
+    rule_engine::profile::flush();
     let (counts, _) = written.into_inner().map_err(|error| error.to_string())?;
     println!(
         "{}",

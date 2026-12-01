@@ -187,6 +187,10 @@ pub(super) struct Indexer {
     pub(super) id: u32,
     pub(super) key: Expr,
     /// The declared pattern and key, as written.
+    #[cfg_attr(
+        not(feature = "profile"),
+        expect(dead_code, reason = "only the profiler names indexes")
+    )]
     pub(super) label: Box<str>,
 }
 
@@ -257,6 +261,10 @@ impl TreeSets {
 }
 
 impl Phase {
+    #[cfg_attr(
+        not(feature = "profile"),
+        expect(dead_code, reason = "only the profiler names indexes")
+    )]
     pub(super) fn index_label(&self, id: u32) -> &str {
         self.indexers
             .iter()
