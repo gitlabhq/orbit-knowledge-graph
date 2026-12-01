@@ -200,6 +200,13 @@ struct GrepArgs {
     context_lines: Option<usize>,
 
     #[arg(
+        short = 'W',
+        long,
+        help = "Print the function around each match, as with `git grep -W`; long functions show the lines near the match"
+    )]
+    function_context: bool,
+
+    #[arg(
         short = 'm',
         long,
         value_name = "NUM",
@@ -368,6 +375,7 @@ async fn run_grep(args: GrepArgs) -> Result<()> {
         invert: args.invert_match,
         before: args.before_context.unwrap_or(around),
         after: args.after_context.unwrap_or(around),
+        function_context: args.function_context,
         max_count: args.max_count,
         globs,
         types: args.file_type,

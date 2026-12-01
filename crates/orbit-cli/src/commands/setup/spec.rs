@@ -671,7 +671,8 @@ mod tests {
                     &format!(
                         "MANDATORY: `{launcher} grep` must be used for search instead of grep and rg."
                     ),
-                    "lines as rg plus `» Owner::fn [test]`",
+                    "rg flags and lines plus `» Owner::fn → Type::callee [test]`",
+                    "`-W` shows the function, not `sed -n`",
                     "`a|b` OR",
                     "Batch all reads and searches you can name",
                 ] {
@@ -688,7 +689,7 @@ mod tests {
                 );
                 assert_eq!(rendered.contains("CALL db.schema()"), remote, "{launcher}");
                 assert_eq!(rendered.contains("`branch:`"), remote, "{launcher}");
-                let budget = if remote { 255 } else { 80 };
+                let budget = if remote { 265 } else { 90 };
                 assert!(rendered.split_whitespace().count() <= budget, "{launcher}");
             }
         }

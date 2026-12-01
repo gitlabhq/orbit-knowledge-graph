@@ -18,11 +18,20 @@ fn annotation(hit: &Hit) -> String {
     let label = match (&hit.def, hit.imports.is_empty()) {
         (Some(def), _) => match &def.owner {
             Some(owner) => Some(format!("{owner}::{}", def.name)),
-            None if def.start == hit.line && hit.text.contains(&def.name) => None,
+            None if def.start == hit.line
+                && hit.text.contains(&def.name)
+                && hit.calls.is_empty() =>
+            {
+                None
+            }
             None => Some(def.name.clone()),
         },
         (None, false) => Some(format!("→ {}", hit.imports.join(", "))),
         (None, true) => None,
+    };
+    let label = match (label, hit.calls.is_empty()) {
+        (Some(label), false) => Some(format!("{label} → {}", hit.calls.join(", "))),
+        (label, _) => label,
     };
 
     let mark = if hit.in_tests { TEST_MARK } else { "" };
@@ -147,7 +156,7 @@ pub(super) fn render(
         out.push('\n');
     }
 
-    let context = options.before > 0 || options.after > 0;
+    let context = options.before > 0 || options.after > 0 || options.function_context;
     let only = match options.only_matching {
         true => Some(matcher(alternatives, options)?),
         false => None,
@@ -226,6 +235,7 @@ mod tests {
             text: text.into(),
             def,
             imports: Vec::new(),
+            calls: Vec::new(),
             in_tests: false,
             context: false,
         }

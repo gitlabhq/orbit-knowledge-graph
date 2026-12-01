@@ -1,5 +1,7 @@
+mod calls;
 mod defs;
 mod find;
+mod function;
 mod kind;
 mod listing;
 mod local;
@@ -53,6 +55,7 @@ pub(crate) struct Options {
     pub(crate) invert: bool,
     pub(crate) before: usize,
     pub(crate) after: usize,
+    pub(crate) function_context: bool,
     pub(crate) max_count: Option<u64>,
     pub(crate) globs: Vec<String>,
     pub(crate) types: Vec<String>,
@@ -285,19 +288,24 @@ fn local(
     let root = crate::workspace::git_toplevel(repo.as_deref().unwrap_or(Path::new(".")))?;
     let git = crate::workspace::git_info(&root)?;
     let scope = find::scope(&root, &paths, &mut notes);
-    let find::Found {
-        mut hits,
-        terms,
-        edited,
-    } = find::find(&root, &git, &scope, terms, &options, db.clone(), &mut notes)?;
+    let find::Found { mut hits, terms } = find::find(&root, &scope, terms, &options, &mut notes)?;
+
+    let qualified = calls::Qualified::from_terms(&terms, &options)?;
+    let sites = qualified.call_sites(&root, &scope, &options)?;
+    let edited = find::edited_files(&root, &git, db.clone(), hits.iter().chain(&sites), &options);
 
     let backend = LocalBackend::open(git, db, options.no_index)?;
+    let qualified = qualified.defined_in(backend.client(), backend.git())?;
+    hits.extend(qualified.own_sites(sites));
     let kinds = resolve_kinds(&backend, &filter.kinds)?;
     if let (Some(shape), Output::Lines) = (kinds.output, options.output) {
         options.output = shape;
     }
 
-    hits.sort_by(|a, b| a.file.cmp(&b.file).then(a.line.cmp(&b.line)));
+    hits.sort_by(|a, b| {
+        (a.file.as_str(), a.line, a.context).cmp(&(b.file.as_str(), b.line, b.context))
+    });
+    hits.dedup_by(|later, earlier| later.file == earlier.file && later.line == earlier.line);
     defs::attach_definitions(
         backend.client(),
         backend.git(),
@@ -306,6 +314,26 @@ fn local(
         &kinds.definitions,
         &edited,
     )?;
+    let text = term::matcher(&terms, &options)?;
+    calls::attach_calls(
+        backend.client(),
+        backend.git(),
+        &mut hits,
+        &qualified.matchers(&text),
+    )?;
+    qualified.keep_resolved(&mut hits, &text, &mut notes);
+    notes.extend(calls::summary(&hits));
+    if matches!(options.output, Output::Lines | Output::Files) {
+        notes.extend(calls::callers(
+            backend.client(),
+            backend.git(),
+            &hits,
+            &terms,
+        )?);
+    }
+    if options.function_context {
+        function::expand(&backend.git().repo_path, &mut hits, &mut notes);
+    }
 
     let stale: BTreeSet<&str> = hits
         .iter()
