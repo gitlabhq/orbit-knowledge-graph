@@ -48,7 +48,9 @@ To mirror the images and charts:
    ```
 
 1. List the images that your values use.
-   Include the `--set` flags that you install with:
+   Include the `--set` flags that you install with.
+   For a FIPS deployment, set `global.fips.enabled: true` in `siphon-values.yaml` before you run the Siphon command, and keep it set when you install.
+   The chart then appends `-fips` to the Siphon image tag, so the command lists the `-fips` image to mirror:
 
    ```shell
    helm template orbit orbit-<orbit_chart_version>.tgz -f orbit-values.yaml \
@@ -92,10 +94,6 @@ To mirror the images and charts:
    | `gitlab-siphon-tables` | `siphon-values.yaml` | `splitTables.image.registry`, `splitTables.image.repository` |
    | `kubectl`, for the migration check, which is on by default in split mode | `siphon-values.yaml` | `waitForMigrations.image.repository` |
    | `kubectl`, if `dashboards.source: image` | `siphon-values.yaml` | `dashboards.image.repository` |
-
-   For a FIPS deployment, set `global.fips.enabled: true` in `siphon-values.yaml`.
-   The chart then appends `-fips` to the Siphon image tag, and the command lists that tag.
-   Mirror the tag that the command lists.
 
    If the mirror needs credentials, set `imagePullSecrets` in `orbit-values.yaml` and `podSpec.imagePullSecrets` in `siphon-values.yaml`.
 
