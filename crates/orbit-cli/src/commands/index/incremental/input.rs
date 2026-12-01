@@ -9,6 +9,7 @@ use orbit_utils::vfs::{
     sources::{Diff, Directory},
 };
 use orbit_utils::vfs_policies::CodePolicy;
+use rule_engine::session::{Fingerprint, fingerprint};
 
 use crate::workspace;
 
@@ -50,6 +51,28 @@ impl Source for WorkingTree<'_> {
         }
         .fill(into)
     }
+}
+
+/// Each of `paths` that is a file under `root`, with its fingerprint: the
+/// blob id git's index holds while the file matches it, the fingerprint of
+/// its bytes when it is modified or untracked.
+pub(super) fn fingerprints(root: &Path, paths: &[String]) -> Result<Vec<(String, Fingerprint)>> {
+    let blobs = workspace::git_index_blobs(root)?;
+    let dirty: std::collections::HashSet<String> = workspace::git_working_changes(root)?
+        .changed
+        .into_iter()
+        .collect();
+    Ok(paths
+        .iter()
+        .filter(|path| root.join(path).is_file())
+        .map(|path| {
+            let print = match blobs.get(path) {
+                Some(blob) if !dirty.contains(path) => *blob,
+                _ => fingerprint(&std::fs::read(root.join(path)).unwrap_or_default()),
+            };
+            (path.clone(), print)
+        })
+        .collect())
 }
 
 pub(super) fn paths(root: &Path, paths: Vec<String>) -> Result<Repository> {

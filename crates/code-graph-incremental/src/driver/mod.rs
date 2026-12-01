@@ -1,7 +1,7 @@
 mod repository;
 mod state;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
@@ -13,7 +13,7 @@ use crate::error::Error;
 use crate::language::SupportLang;
 use rule_engine::Input;
 use rule_engine::sentinel::{Cut, Killed, Sentinel};
-use rule_engine::session::{Reindexing, Session};
+use rule_engine::session::{Fingerprint, Reindexing, Session, fingerprint};
 use rule_engine::tree::{Edge, Tree};
 use rule_engine::{Engine, Row};
 
@@ -47,67 +47,110 @@ pub fn candidates(
         })
 }
 
-/// Indexes the family's files of `repository` into a fresh graph.
+/// Indexes the files of `repository` into a fresh graph.
 pub fn index(
     engine: &Engine,
     repository: &orbit_utils::vfs::Vfs<()>,
     run: &Sentinel,
 ) -> Result<(State, Report), Error> {
-    reindex(engine, repository, State::default(), &[], run)
+    reindex(engine, repository, State::default(), run)
 }
 
-/// Re-indexes the files of `repository` whose content `state` does not hold
-/// into `state`, dropping the files in `removed`.
+/// Reindexes `state` against `repository`, every file there is now, each
+/// fingerprinted by its content: changed files are read again and files
+/// gone from it leave the graph.
 pub fn reindex(
     engine: &Engine,
     repository: &orbit_utils::vfs::Vfs<()>,
-    mut state: State,
-    removed: &[String],
+    state: State,
     run: &Sentinel,
 ) -> Result<(State, Report), Error> {
-    let mut report = Report::default();
-    let mut outcomes = Outcomes::default();
-    let (files, configs) = sources(engine, repository, &mut report, &mut outcomes);
-    let inputs: Vec<Input> = files
-        .iter()
-        .map(|f| Input {
-            label: &f.path,
-            text: Some(&f.content),
+    state
+        .reindex(&fingerprints(repository))
+        .run(engine, repository, run)
+}
+
+/// Every file of `repository` with the fingerprint of its content.
+pub fn fingerprints(repository: &orbit_utils::vfs::Vfs<()>) -> Vec<(String, Fingerprint)> {
+    repository
+        .files()
+        .map(|file| {
+            let bytes = repository.read(&file.path).unwrap_or_default();
+            (file.path.to_string(), fingerprint(&bytes))
         })
-        .collect();
-    let mut session = std::mem::take(&mut state.session).diff(&inputs);
-    drop(inputs);
-    let changed = session.changed();
-    let (files, kept): (Vec<_>, Vec<_>) = files
-        .into_iter()
-        .enumerate()
-        .partition(|(at, _)| changed.binary_search(at).is_ok());
-    for (_, file) in kept {
-        outcomes.record(&file.path, FileOutcome::Parsed);
+        .collect()
+}
+
+impl State {
+    /// Starts a reindex over `entries`, every file there is now with its
+    /// fingerprint; [`Reindex::changed`] names the files to read.
+    pub fn reindex(mut self, entries: &[(String, Fingerprint)]) -> Reindex {
+        let entries: Vec<(&str, Fingerprint)> = entries
+            .iter()
+            .map(|(path, print)| (path.as_str(), *print))
+            .collect();
+        let session = std::mem::take(&mut self.session).diff(&entries);
+        Reindex {
+            state: self,
+            session,
+        }
     }
-    let files: Vec<SourceFile> = files.into_iter().map(|(_, file)| file).collect();
-    let gone: std::collections::HashSet<&str> = removed
-        .iter()
-        .map(String::as_str)
-        .chain(report.unread_files.iter().map(String::as_str))
-        .chain(files.iter().map(|f| f.path.as_str()))
-        .chain(configs.iter().map(|f| f.path.as_str()))
-        .collect();
-    session.retain(|label| !gone.contains(label));
-    state.configs.retain(|c| !gone.contains(c.path.as_str()));
-    state.configs.extend(configs);
-    insert(
-        engine,
-        &mut session,
-        &files,
-        run,
-        &mut report,
-        &mut outcomes,
-    )?;
-    unparsed(engine, repository, &mut session, &outcomes);
-    state.sets = finish(engine, &mut session, &state.configs, run, &mut report)?;
-    state.session = session.indexed();
-    Ok((state, report))
+}
+
+/// A reindex between its diff and its run.
+pub struct Reindex {
+    state: State,
+    session: Session<Reindexing>,
+}
+
+impl Reindex {
+    /// The files that are new or changed, to read for [`Reindex::run`].
+    pub fn changed(&self) -> &[String] {
+        self.session.changed()
+    }
+
+    /// The files the graph held that are gone.
+    pub fn removed(&self) -> &[String] {
+        self.session.removed()
+    }
+
+    /// Indexes the changed files, read from `repository`, into the graph.
+    pub fn run(
+        self,
+        engine: &Engine,
+        repository: &orbit_utils::vfs::Vfs<()>,
+        run: &Sentinel,
+    ) -> Result<(State, Report), Error> {
+        let Reindex {
+            mut state,
+            mut session,
+        } = self;
+        let mut report = Report::default();
+        let mut outcomes = Outcomes::default();
+        let gone: HashSet<&str> = session
+            .changed()
+            .iter()
+            .chain(session.removed())
+            .map(String::as_str)
+            .collect();
+        let changed: HashSet<&str> = session.changed().iter().map(String::as_str).collect();
+        let (files, configs) = sources(engine, repository, &changed, &mut report, &mut outcomes);
+        state.configs.retain(|c| !gone.contains(c.path.as_str()));
+        drop((gone, changed));
+        state.configs.extend(configs);
+        insert(
+            engine,
+            &mut session,
+            &files,
+            run,
+            &mut report,
+            &mut outcomes,
+        )?;
+        unparsed(engine, repository, &mut session, &outcomes);
+        state.sets = finish(engine, &mut session, &state.configs, run, &mut report)?;
+        state.session = session.indexed();
+        Ok((state, report))
+    }
 }
 
 /// How the driver settled one repository file, ranked so a later, stronger
@@ -198,11 +241,7 @@ fn insert(
             Ok((trees, edges, cut)) => {
                 outcomes.record(&file.path, FileOutcome::Parsed);
                 report.limited.extend(cut);
-                let input = Input {
-                    label: &file.path,
-                    text: Some(&file.content),
-                };
-                session.push(&input, trees, edges);
+                session.push(&file.path, trees, edges);
             }
             Err(killed) => {
                 outcomes.record(&killed.path, FileOutcome::Killed(skip_word(&killed.label)));
@@ -250,6 +289,7 @@ pub fn finish(
 fn sources(
     engine: &Engine,
     repository: &orbit_utils::vfs::Vfs<()>,
+    changed: &HashSet<&str>,
     report: &mut Report,
     outcomes: &mut Outcomes,
 ) -> (Vec<SourceFile>, Vec<SourceFile>) {
@@ -261,7 +301,7 @@ fn sources(
     };
     let mut files = Vec::new();
     for file in candidates(repository, engine.config.max_inputs) {
-        if !engine.reads(&file.path) {
+        if !changed.contains(file.path.as_ref()) || !engine.reads(&file.path) {
             continue;
         }
         match read(&file.path) {
@@ -279,7 +319,7 @@ fn sources(
     let mut bytes = 0u64;
     let mut configs = Vec::new();
     for file in repository.files().filter(|file| file.keeps()) {
-        if !engine.set_reads(&file.path) {
+        if !changed.contains(file.path.as_ref()) || !engine.set_reads(&file.path) {
             continue;
         }
         bytes = bytes.saturating_add(file.size);
@@ -314,7 +354,11 @@ fn unparsed(
     session: &mut Session<Reindexing>,
     outcomes: &Outcomes,
 ) {
-    for file in repository.files() {
+    let changed: HashSet<String> = session.changed().iter().cloned().collect();
+    for file in repository
+        .files()
+        .filter(|file| changed.contains(file.path.as_ref()))
+    {
         let path = file.path.as_ref();
         let reason = match outcomes.0.get(path) {
             Some(FileOutcome::Parsed) => continue,
@@ -328,7 +372,7 @@ fn unparsed(
             &reason,
         )];
         tag_language(&mut tree, &engine.symbols);
-        session.trees.extend(tree);
+        session.push(path, tree.into(), Vec::new());
     }
 }
 

@@ -473,7 +473,8 @@ pub(crate) fn refresh_now(repo: PathBuf, db: Option<PathBuf>, files: Vec<String>
         stats: false,
         indexing: &|engine, paths| {
             Ok(state::Indexing {
-                repository: input::paths(&git.repo_path, paths)?,
+                root: git.repo_path.clone(),
+                paths,
                 run: rule_engine::sentinel::Sentinel::new(
                     "run",
                     "",

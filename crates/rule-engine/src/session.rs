@@ -11,7 +11,7 @@ use smallvec::SmallVec;
 use crate::intern::{Interner, Symbols};
 use crate::state::{Stage, State};
 use crate::tree::{Edge, Mount, Node, Tag, Tree, TreeData};
-use crate::{Engine, Id, Input};
+use crate::{Engine, Id};
 
 /// Bump when any encoded struct changes shape; an older snapshot then fails
 /// with a clear message instead of a decode error.
@@ -34,17 +34,29 @@ pub trait Store: Sync {
 /// The prefix of every block name.
 pub const BLOCK: &str = "block/";
 
-/// A run's trees and edges, and the hash of each input they were built from.
+/// What a caller knows of an input's content without reading it: a git blob
+/// id, or the [`fingerprint`] of its bytes.
+pub type Fingerprint = [u8; 20];
+
+/// The fingerprint of `bytes`.
+pub fn fingerprint(bytes: &[u8]) -> Fingerprint {
+    let mut out = [0; 20];
+    out[..16].copy_from_slice(&twox_hash::XxHash3_128::oneshot(bytes).to_le_bytes());
+    out
+}
+
+/// A run's trees and edges, and the fingerprint of each input they were
+/// built from.
 #[derive(Default)]
 pub struct SessionData {
     pub trees: Vec<Tree>,
-    /// The edges each tree's own per-file phases wrote.
+    /// The edges each tree's own per-tree phases wrote.
     pub own: Vec<Edge>,
-    /// The edges the phases after the per-file ones wrote; each run writes
-    /// them again, so a reindex drops them first.
+    /// The edges the group-wide phases wrote; each run writes them again,
+    /// so a reindex drops them first.
     pub linked: Vec<Edge>,
-    /// The hash of each input's content, by label.
-    hashes: FxHashMap<String, u64>,
+    /// The fingerprint of each input, by label.
+    fingerprints: FxHashMap<String, Fingerprint>,
 }
 
 /// A session in stage `S`: [`Indexed`] it can be written to a store; its
@@ -55,9 +67,12 @@ pub struct Session<S: Stage = Indexed>(State<SessionData, S>);
 #[derive(Default)]
 pub struct Indexed;
 
-/// The positions of the inputs a reindex parses again.
+/// The labels a reindex builds again and the labels it dropped, and the
+/// fingerprint each label it builds gets.
 pub struct Reindexing {
-    changed: Vec<usize>,
+    changed: Vec<String>,
+    removed: Vec<String>,
+    pending: FxHashMap<String, Fingerprint>,
 }
 
 impl Stage for Indexed {
@@ -101,24 +116,53 @@ impl SessionData {
 }
 
 impl Session {
-    /// Starts a reindex of `inputs`: those this session holds no tree of
-    /// with the same content are the ones it parses again.
-    pub fn diff(self, inputs: &[Input<'_>]) -> Session<Reindexing> {
-        let changed = inputs
+    /// Starts a reindex over `entries`, every input there is now with its
+    /// fingerprint: an input that is new or whose fingerprint changed is
+    /// built again, and an input the session holds that is not among them is
+    /// removed. The trees of both leave the session.
+    pub fn diff(self, entries: &[(&str, Fingerprint)]) -> Session<Reindexing> {
+        let now: FxHashMap<&str, &Fingerprint> = entries.iter().map(|(l, f)| (*l, f)).collect();
+        let changed: Vec<String> = entries
             .iter()
-            .enumerate()
-            .filter(|(_, input)| self.hashes.get(input.label) != Some(&content_hash(input)))
-            .map(|(at, _)| at)
+            .filter(|(label, print)| self.fingerprints.get(*label) != Some(print))
+            .map(|(label, _)| label.to_string())
             .collect();
-        Session(self.0.transition(Reindexing { changed }))
+        let mut removed: Vec<String> = self
+            .fingerprints
+            .keys()
+            .filter(|label| !now.contains_key(label.as_str()))
+            .cloned()
+            .collect();
+        removed.sort_unstable();
+        let pending = changed
+            .iter()
+            .map(|label| (label.clone(), *now[label.as_str()]))
+            .collect();
+        let mut session = Session(self.0.transition(Reindexing {
+            changed,
+            removed,
+            pending,
+        }));
+        let gone: FxHashSet<String> = session
+            .changed()
+            .iter()
+            .chain(session.removed())
+            .cloned()
+            .collect();
+        session.retain(|label| !gone.contains(label));
+        session
     }
 }
 
 impl Session<Reindexing> {
-    /// The positions, in the inputs given to [`Session::diff`], of the
-    /// inputs to parse again.
-    pub fn changed(&self) -> &[usize] {
+    /// The labels to build again, in the order of the entries.
+    pub fn changed(&self) -> &[String] {
         &self.0.stage.changed
+    }
+
+    /// The labels the session held that are no longer among the entries.
+    pub fn removed(&self) -> &[String] {
+        &self.0.stage.removed
     }
 
     /// Ends the reindex.
@@ -126,11 +170,12 @@ impl Session<Reindexing> {
         Session(self.0.transition(Indexed))
     }
 
-    /// Adds the group of trees built from `input` with their own edges,
-    /// which number them from 0.
-    pub fn push(&mut self, input: &Input<'_>, trees: Vec<Tree>, edges: Vec<Edge>) {
-        self.hashes
-            .insert(input.label.to_string(), content_hash(input));
+    /// Adds the group of trees built from the input `label` with their own
+    /// edges, which number them from 0.
+    pub fn push(&mut self, label: &str, trees: Vec<Tree>, edges: Vec<Edge>) {
+        if let Some(print) = self.0.stage.pending.get(label).copied() {
+            self.fingerprints.insert(label.to_string(), print);
+        }
         let ti = u32::try_from(self.trees.len()).expect("tree index exceeds u32");
         self.trees.extend(trees);
         self.own.extend(edges.into_iter().map(|e| Edge {
@@ -140,10 +185,10 @@ impl Session<Reindexing> {
         }));
     }
 
-    /// Keeps the trees whose label `keep` accepts and the per-file edges
+    /// Keeps the trees whose label `keep` accepts and the per-tree edges
     /// between them.
-    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
-        self.hashes.retain(|label, _| keep(label));
+    fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.fingerprints.retain(|label, _| keep(label));
         let mut to: Vec<Option<Id<Tree>>> = Vec::with_capacity(self.trees.len());
         let mut next = 0u32;
         for tree in &self.trees {
@@ -201,7 +246,11 @@ impl Session {
             .collect::<io::Result<_>>()?;
         let index = Index {
             labels: self.trees.iter().map(|tree| tree.label.clone()).collect(),
-            hashes: self.hashes.iter().map(|(l, &h)| (l.clone(), h)).collect(),
+            fingerprints: self
+                .fingerprints
+                .iter()
+                .map(|(l, &f)| (l.clone(), f))
+                .collect(),
             buckets,
             blocks,
         };
@@ -454,7 +503,7 @@ impl Opened {
             }
         }
         let mut session = SessionData {
-            hashes: index.hashes.into_iter().collect(),
+            fingerprints: index.fingerprints.into_iter().collect(),
             ..SessionData::default()
         };
         for (tree, label) in stored.into_iter().zip(&index.labels) {
@@ -614,7 +663,7 @@ struct Block {
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 struct Index {
     labels: Vec<String>,
-    hashes: Vec<(String, u64)>,
+    fingerprints: Vec<(String, Fingerprint)>,
     buckets: u32,
     blocks: Vec<(u32, String)>,
 }
@@ -660,10 +709,6 @@ where
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
-}
-
-fn content_hash(input: &Input<'_>) -> u64 {
-    twox_hash::XxHash3_64::oneshot(input.text.unwrap_or("").as_bytes())
 }
 
 fn bucket(label: &str, buckets: u32) -> u32 {

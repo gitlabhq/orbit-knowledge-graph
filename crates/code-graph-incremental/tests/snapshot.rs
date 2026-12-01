@@ -11,14 +11,10 @@ const MAIN: &str = "from utils import helper\nhelper()\n";
 const UTILS: &str = "def helper():\n    pass\n";
 const UTILS_EXTRA: &str = "def helper():\n    pass\n\ndef extra():\n    pass\n";
 
-fn write(root: &Path, files: &[(&str, &str)]) -> Vec<String> {
-    files
-        .iter()
-        .map(|(path, content)| {
-            std::fs::write(root.join(path), content).unwrap();
-            path.to_string()
-        })
-        .collect()
+fn write(root: &Path, files: &[(&str, &str)]) {
+    for (path, content) in files {
+        std::fs::write(root.join(path), content).unwrap();
+    }
 }
 
 fn index(engine: &Engine, repo: &Path) -> State {
@@ -27,22 +23,11 @@ fn index(engine: &Engine, repo: &Path) -> State {
         .0
 }
 
-fn reindex(
-    engine: &Engine,
-    state: State,
-    repo: &Path,
-    changed: Vec<String>,
-    removed: &[&str],
-) -> State {
+fn reindex(engine: &Engine, state: State, repo: &Path, removed: &[&str]) -> State {
     for path in removed {
         std::fs::remove_file(repo.join(path)).unwrap();
     }
-    let changes = common::load(orbit_utils::vfs::sources::Diff {
-        root: repo,
-        paths: changed,
-    });
-    let removed: Vec<String> = removed.iter().map(|s| s.to_string()).collect();
-    driver::reindex(engine, &changes, state, &removed, &Sentinel::disabled())
+    driver::reindex(engine, &common::walk(repo), state, &Sentinel::disabled())
         .unwrap()
         .0
 }
@@ -127,8 +112,8 @@ fn reindex_after_load_keeps_resolution_and_names() {
     assert!(before > 0);
 
     let (engine, loaded) = save_and_load(&engine, &state);
-    let changed = write(repo.path(), &[("utils.py", UTILS_EXTRA)]);
-    let updated = reindex(&engine, loaded, repo.path(), changed, &[]);
+    write(repo.path(), &[("utils.py", UTILS_EXTRA)]);
+    let updated = reindex(&engine, loaded, repo.path(), &[]);
 
     assert_eq!(files(&updated), files(&state));
     assert_eq!(
@@ -149,7 +134,7 @@ fn removed_files_leave_the_graph_and_dependents_are_revisited() {
     let state = index(&engine, repo.path());
     let (engine, loaded) = save_and_load(&engine, &state);
 
-    let updated = reindex(&engine, loaded, repo.path(), Vec::new(), &["utils.py"]);
+    let updated = reindex(&engine, loaded, repo.path(), &["utils.py"]);
 
     assert_eq!(files(&updated), HashSet::from(["main.py".to_string()]));
     assert_eq!(def_names(&updated, &engine), Vec::<String>::new());
@@ -190,8 +175,8 @@ fn saving_after_a_one_file_edit_rewrites_one_block() {
         .unwrap();
     let before = blocks();
     let (engine, loaded) = State::load(&snapshot, SupportLang::Python).unwrap();
-    let changed = write(repo.path(), &[("m7.py", "def f7():\n    return 1\n")]);
-    reindex(&engine, loaded, repo.path(), changed, &[])
+    write(repo.path(), &[("m7.py", "def f7():\n    return 1\n")]);
+    reindex(&engine, loaded, repo.path(), &[])
         .save(&engine, &snapshot)
         .unwrap();
     let after = blocks();
@@ -255,23 +240,13 @@ fn a_snapshot_from_another_format_version_is_refused_by_name() {
     );
 }
 
-fn reindex_and_stage(
-    snapshot: &Path,
-    repo: &Path,
-    changed: Vec<String>,
-    removed: &[&str],
-) -> (Engine, State) {
+fn reindex_and_stage(snapshot: &Path, repo: &Path, removed: &[&str]) -> (Engine, State) {
     let (engine, loaded) = State::load(snapshot, SupportLang::Markdown).unwrap();
     for path in removed {
         std::fs::remove_file(repo.join(path)).unwrap();
     }
-    let changes = common::load(orbit_utils::vfs::sources::Diff {
-        root: repo,
-        paths: changed,
-    });
-    let removed: Vec<String> = removed.iter().map(|s| s.to_string()).collect();
     let (state, _) =
-        driver::reindex(&engine, &changes, loaded, &removed, &Sentinel::disabled()).unwrap();
+        driver::reindex(&engine, &common::walk(repo), loaded, &Sentinel::disabled()).unwrap();
     let staged = snapshot.with_extension("staged");
     state
         .stage(&engine, snapshot, &staged, None)
@@ -328,12 +303,12 @@ fn link_targets_removed_or_added_in_another_block_update_the_source_block() {
         .save(&engine, &snapshot)
         .unwrap();
 
-    let (_, state) = reindex_and_stage(&snapshot, repo.path(), Vec::new(), &[&removed]);
+    let (_, state) = reindex_and_stage(&snapshot, repo.path(), &[&removed]);
     let (_, reloaded) = State::load(&snapshot, SupportLang::Markdown).unwrap();
     assert_eq!(links(&engine, &reloaded), links(&engine, &state));
 
-    let changed = write(repo.path(), &[(&added, "# New\n")]);
-    let (_, state) = reindex_and_stage(&snapshot, repo.path(), changed, &[]);
+    write(repo.path(), &[(&added, "# New\n")]);
+    let (_, state) = reindex_and_stage(&snapshot, repo.path(), &[]);
     let (_, reloaded) = State::load(&snapshot, SupportLang::Markdown).unwrap();
     assert!(links(&engine, &state).contains(&("index.md".to_string(), added.clone())));
     assert_eq!(links(&engine, &reloaded), links(&engine, &state));
@@ -367,8 +342,8 @@ fn a_save_after_a_one_file_change_writes_only_that_file_s_block() {
     let before = blocks();
 
     let (engine, loaded) = State::load(&snapshot, SupportLang::Python).unwrap();
-    let changed = write(repo.path(), &[("m7.py", "def g():\n    pass\n")]);
-    let state = reindex(&engine, loaded, repo.path(), changed, &[]);
+    write(repo.path(), &[("m7.py", "def g():\n    pass\n")]);
+    let state = reindex(&engine, loaded, repo.path(), &[]);
     let touched = state
         .session
         .trees
@@ -408,8 +383,8 @@ fn a_dropped_stage_leaves_the_live_snapshot_and_its_blocks_as_they_were() {
     let before = listing();
 
     let (engine, loaded) = State::load(&snapshot, SupportLang::Python).unwrap();
-    let changed = write(repo.path(), &[("a.py", "def g():\n    pass\n")]);
-    let state = reindex(&engine, loaded, repo.path(), changed, &[]);
+    write(repo.path(), &[("a.py", "def g():\n    pass\n")]);
+    let state = reindex(&engine, loaded, repo.path(), &[]);
     let staged = state
         .stage(&engine, &snapshot, &snapshot.with_extension("staged"), None)
         .unwrap();

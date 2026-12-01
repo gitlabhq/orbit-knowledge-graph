@@ -179,22 +179,18 @@ fn index_and_check(yaml: &str, cpu: Option<Duration>) -> Result<(), Error> {
         for removed in &step.remove {
             std::fs::remove_file(repo.path().join(removed)).ok();
         }
-        let mut changed = write_fixtures(&step.add, repo.path());
-        changed.extend(write_fixtures(&step.modify, repo.path()));
-        let changed = changed.into_iter().map(|(path, _)| path);
+        write_fixtures(&step.add, repo.path());
+        write_fixtures(&step.modify, repo.path());
         let changes = Arc::new(
             orbit_utils::vfs::Vfs::load(
-                orbit_utils::vfs::sources::Diff {
-                    root: repo.path(),
-                    paths: changed.collect(),
-                },
+                orbit_utils::vfs::sources::Directory(repo.path()),
                 FixturePolicy,
                 Default::default(),
                 Default::default(),
             )
             .expect("load changed fixtures"),
         );
-        let graph = driver::reindex(&engine, &changes, state, &step.remove, &run(&engine))?;
+        let graph = driver::reindex(&engine, &changes, state, &run(&engine))?;
         let (next, step_failures) = check(&engine, graph, &ontology, &step.tests, &[], &[]);
         state = next;
         failures.extend(step_failures);

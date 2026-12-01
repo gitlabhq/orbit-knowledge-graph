@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context as _, Result};
 use arrow::record_batch::RecordBatch;
 use code_graph_incremental::State;
-use code_graph_incremental::driver::{self, Report};
+use code_graph_incremental::driver::Report;
 use code_graph_incremental::language::SupportLang;
 use rule_engine::dir::{Snapshot, Staged};
 use rule_engine::{Engine, sentinel::Budget, sentinel::Sentinel};
@@ -227,7 +227,8 @@ impl Project<'_> {
         let files = paths.len();
         let cancel = self.cancel.clone();
         Ok(Indexing {
-            repository: input::paths(&self.git.repo_path, paths)?,
+            root: self.git.repo_path.clone(),
+            paths,
             run: Sentinel::new("run", "", engine.config.budget("total_ms"))
                 .with_cancellation(Arc::new(move || cancel.load(Ordering::Relaxed))),
             bars: self.progress.map(|bars| bars.family(files)),
@@ -396,24 +397,38 @@ pub(super) fn saved_files(state_dir: &std::path::Path, families: &[SupportLang])
         .collect()
 }
 
-/// One family's files read for indexing, the run's deadline, and its progress.
+/// One family's files to read for indexing, the run's deadline, and its progress.
 pub(super) struct Indexing {
-    pub repository: input::Repository,
+    pub root: PathBuf,
+    pub paths: Vec<String>,
     pub run: Sentinel,
     pub bars: Option<FamilyBars>,
 }
 
 impl Indexing {
     fn index(self, engine: &Engine) -> Result<(State, Report)> {
-        let indexed = driver::index(engine, &self.repository, &self.run)?;
-        self.bars.inspect(FamilyBars::done);
-        Ok(indexed)
+        let (state, report, _) = self.reindex(engine, State::default())?;
+        Ok((state, report))
     }
 
-    fn reindex(self, engine: &Engine, state: State, removed: &[String]) -> Result<(State, Report)> {
-        let indexed = driver::reindex(engine, &self.repository, state, removed, &self.run)?;
+    /// Reindexes `state` over its files that still exist and the paths to
+    /// read; the files that left it come back too.
+    fn reindex(self, engine: &Engine, state: State) -> Result<(State, Report, Vec<String>)> {
+        let mut current: Vec<String> = state
+            .session
+            .trees
+            .iter()
+            .map(|tree| tree.label.clone())
+            .chain(self.paths)
+            .collect();
+        current.sort_unstable();
+        current.dedup();
+        let reindex = state.reindex(&input::fingerprints(&self.root, &current)?);
+        let repository = input::paths(&self.root, reindex.changed().to_vec())?;
+        let removed = reindex.removed().to_vec();
+        let (state, report) = reindex.run(engine, &repository, &self.run)?;
         self.bars.inspect(FamilyBars::done);
-        Ok(indexed)
+        Ok((state, report, removed))
     }
 }
 
@@ -470,10 +485,10 @@ impl Reader<'_> {
         let mut refreshed: Vec<Refreshed> = Vec::new();
         let mut labels: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
         let mut labels_changed = false;
-        for (family, paths, removed) in work.into_values() {
+        for (family, paths, _) in work.into_values() {
             let read = match cancelled() {
                 true => Err(tui::cancelled("Indexing cancelled.")),
-                false => self.read_family(family, paths, removed, budget_ms, read_at),
+                false => self.read_family(family, paths, budget_ms, read_at),
             };
             let (family_refreshed, family_labels, changed) = read?;
             labels_changed |= changed;
@@ -490,14 +505,13 @@ impl Reader<'_> {
         })
     }
 
-    /// Reads `paths` into one family and drops `removed`. A family the
+    /// Reads `paths` into one family and drops its files that are gone. A family the
     /// snapshots do not have yet is indexed whole. Returns the family's files
     /// now, and whether the set of them changed.
     fn read_family(
         &self,
         family: SupportLang,
         paths: Vec<String>,
-        removed: Vec<String>,
         budget_ms: u64,
         read_at: std::time::SystemTime,
     ) -> Result<(Refreshed, Vec<String>, bool)> {
@@ -524,7 +538,7 @@ impl Reader<'_> {
             .collect();
         let added = paths.iter().any(|path| !known.contains(path.as_str()));
         drop(known);
-        let (state, report) = (self.indexing)(&engine, paths)?.reindex(&engine, state, &removed)?;
+        let (state, report, removed) = (self.indexing)(&engine, paths)?.reindex(&engine, state)?;
         let labels: Vec<String> = state
             .session
             .trees
