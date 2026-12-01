@@ -9,7 +9,7 @@ use orbit_migrations::version::{SCHEMA_VERSION, prefixed_table_name};
 use super::extract::{ClickHouseExtractDeclaration, ExtractSpec, compile_extract_spec};
 use super::transform;
 use super::{Plan, Plans, TransformDeclaration, TransformSpec};
-use crate::modules::sdlc::deleted_rows::{DeletedRowLookup, StoredColumn};
+use crate::modules::sdlc::previous_rows::{PreviousRows, StoredColumn};
 
 pub(in crate::modules::sdlc) struct Sizing<'a> {
     pub global_batch_size: u64,
@@ -93,6 +93,7 @@ fn build_node_plan(
         TransformDeclaration::from_node_entity_and_edge_mappings(node, pipeline.transform.edges());
     let spec = compile_extract_spec(&extract_declaration)?;
     let transform = transform::compile_transform_spec(transform_declaration, ontology)?;
+    let previous_rows = previous_rows(node, pipeline);
 
     Ok(assemble(
         pipeline,
@@ -100,51 +101,36 @@ fn build_node_plan(
         spec,
         transform,
         sizing,
-        deleted_row_lookup(node, pipeline),
+        previous_rows,
     ))
 }
 
-fn deleted_row_lookup(node: &NodeEntity, pipeline: &Pipeline) -> Option<DeletedRowLookup> {
+fn previous_rows(node: &NodeEntity, pipeline: &Pipeline) -> Option<PreviousRows> {
     if node.sort_key != [TRAVERSAL_PATH_COLUMN, DEFAULT_PRIMARY_KEY] {
         return None;
     }
-
-    let columns = stored_columns_missing_from_delete_rows(node, pipeline);
-    if columns.is_empty() {
+    let edges = pipeline.transform.edges();
+    if edges.is_empty() || edges.iter().any(|edge| edge.array_field.is_some()) {
         return None;
     }
 
-    let table = prefixed_table_name(&node.destination_table, *SCHEMA_VERSION);
-    Some(DeletedRowLookup::new(&table, &columns))
-}
-
-fn stored_columns_missing_from_delete_rows(
-    node: &NodeEntity,
-    pipeline: &Pipeline,
-) -> Vec<StoredColumn> {
-    let Extract::ClickHouse(extract) = &pipeline.extract;
     let mut columns: Vec<StoredColumn> = Vec::new();
-
     for source in columns_read_by_edges(pipeline) {
-        if source == DEFAULT_PRIMARY_KEY || extract.order_by.contains(&source) {
+        if source == DEFAULT_PRIMARY_KEY || columns.iter().any(|column| column.source == source) {
             continue;
         }
-        if columns.iter().any(|column| column.source == source) {
-            continue;
-        }
-        let Some(property) = node
+        let property = node
             .fields
             .iter()
-            .find(|field| field.column_name() == Some(source.as_str()))
-        else {
-            continue;
-        };
+            .find(|field| field.column_name() == Some(source.as_str()))?;
         columns.push(StoredColumn {
             source,
             stored: property.name.clone(),
         });
     }
-    columns
+
+    let table = prefixed_table_name(&node.destination_table, *SCHEMA_VERSION);
+    Some(PreviousRows::new(&table, &columns))
 }
 
 fn columns_read_by_edges(pipeline: &Pipeline) -> Vec<String> {
@@ -235,7 +221,7 @@ fn assemble(
     spec: ExtractSpec,
     transform: TransformSpec,
     sizing: &Sizing<'_>,
-    deleted_row_lookup: Option<DeletedRowLookup>,
+    previous_rows: Option<PreviousRows>,
 ) -> Plan {
     let Extract::ClickHouse(extract) = &pipeline.extract;
     Plan {
@@ -248,7 +234,7 @@ fn assemble(
         sort_key: extract.order_by.clone(),
         batch_size: sizing.resolve(&pipeline.name, pipeline.scope),
         transform,
-        deleted_row_lookup,
+        previous_rows,
     }
 }
 
@@ -324,47 +310,54 @@ mod tests {
         .expect("plans should build")
     }
 
-    fn deleted_row_lookup_of<'a>(plans: &'a Plans, name: &str) -> Option<&'a DeletedRowLookup> {
+    fn previous_rows_of<'a>(plans: &'a Plans, name: &str) -> Option<&'a PreviousRows> {
         let plan = plans
             .namespaced
             .iter()
             .find(|plan| plan.name == name)
             .expect("plan exists");
-        plan.deleted_row_lookup.as_ref()
+        plan.previous_rows.as_ref()
     }
 
     #[test]
-    fn a_job_delete_row_reads_its_edge_columns_from_the_last_indexed_job() {
+    fn a_job_reads_the_previous_row_columns_that_its_edges_use() {
         let plans = plans(&test_ontology(), 100);
-        let lookup = deleted_row_lookup_of(&plans, "Job").expect("Job has a lookup");
+        let previous = previous_rows_of(&plans, "Job").expect("Job compares with its previous row");
         let table = prefixed_table_name("gl_job", *SCHEMA_VERSION);
 
         assert_eq!(
-            normalize(&lookup.sql),
+            normalize(&previous.sql),
             normalize(&format!(
-                r#"SELECT traversal_path, id, "project_id" AS "project_id", "stage_id" AS "stage_id",
-                     "user_id" AS "user_id", "pipeline_id" AS "commit_id", "runner_id" AS "runner_id",
-                     "upstream_pipeline_id" AS "upstream_pipeline_id",
-                     "auto_canceled_by_id" AS "auto_canceled_by_id"
-                   FROM {table}
-                   WHERE traversal_path IN {{paths:Array(String)}}
-                   AND id IN {{ids:Array(Int64)}}
-                   AND _deleted = false
-                   ORDER BY traversal_path, id, _version DESC
-                   LIMIT 1 BY traversal_path, id"#
+                r#"SELECT * EXCEPT (_deleted) FROM (
+                     SELECT traversal_path, id, "project_id" AS "project_id", "stage_id" AS "stage_id",
+                       "user_id" AS "user_id", "pipeline_id" AS "commit_id", "runner_id" AS "runner_id",
+                       "upstream_pipeline_id" AS "upstream_pipeline_id",
+                       "auto_canceled_by_id" AS "auto_canceled_by_id", _deleted
+                     FROM {table}
+                     WHERE (traversal_path, id) IN arrayZip({{paths:Array(String)}}, {{ids:Array(Int64)}})
+                     ORDER BY traversal_path, id, _version DESC
+                     LIMIT 1 BY traversal_path, id
+                   ) WHERE _deleted = false"#
             ))
         );
     }
 
     #[test]
-    fn a_delete_row_lookup_skips_the_columns_that_the_delete_row_already_has() {
+    fn only_nodes_that_store_every_edge_column_compare_with_their_previous_row() {
         let plans = plans(&test_ontology(), 100);
 
-        let note = deleted_row_lookup_of(&plans, "Note").expect("Note has a lookup");
-        assert_eq!(note.columns, ["author_id", "project_id"]);
-
-        assert!(deleted_row_lookup_of(&plans, "MergeRequestDiffFile").is_none());
-        assert!(deleted_row_lookup_of(&plans, "Commit").is_none());
+        for name in ["Job", "Stage", "Pipeline", "Note"] {
+            assert!(
+                previous_rows_of(&plans, name).is_some(),
+                "{name} stores its edge columns"
+            );
+        }
+        for name in ["Group", "Project", "MergeRequest"] {
+            assert!(
+                previous_rows_of(&plans, name).is_none(),
+                "{name} misses an edge column"
+            );
+        }
     }
 
     fn normalize(sql: &str) -> String {
@@ -519,7 +512,7 @@ mod tests {
             sort_key: vec![],
             batch_size: 1,
             transform: TransformSpec::DataFusion(vec![]),
-            deleted_row_lookup: None,
+            previous_rows: None,
         }
         };
         set.insert(plan("dup")).expect("first insert");

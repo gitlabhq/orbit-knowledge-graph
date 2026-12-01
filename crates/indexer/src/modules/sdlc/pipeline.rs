@@ -10,7 +10,7 @@ use thiserror::Error;
 
 use crate::handler::HandlerError;
 use crate::nats::ProgressNotifier;
-use crate::observer::IndexingObserver;
+use crate::observer::{IndexingMode, IndexingObserver};
 use crate::retry::{Backoff, LocalRetry, RetryExhausted, Step, drive_with};
 
 use super::datalake::{
@@ -180,6 +180,11 @@ impl Pipeline {
 
         let transform = self.registry.build(plan)?;
         let outputs = transform.outputs().to_vec();
+        let previous_rows = match window.indexing_mode() {
+            IndexingMode::Incremental => plan.previous_rows.as_ref(),
+            IndexingMode::Full => None,
+        };
+        let written_after_edges = previous_rows.map(|previous| previous.node_table.clone());
         let params = base_query.params();
         let plan_limit = base_query.batch_size();
         base_query.set_batch_size(first_page_limit(plan_limit));
@@ -231,41 +236,49 @@ impl Pipeline {
             );
 
             let transform_start = Instant::now();
-            let mut batches = std::mem::take(&mut page.batches);
-            if let Some(lookup) = &plan.deleted_row_lookup {
-                let fill_start = Instant::now();
-                let filled = lookup
-                    .fill_deleted_rows(self.graph.as_ref(), batches)
-                    .await?;
-                if filled.deleted_rows > 0 {
-                    info!(
-                        safe(ROW_COUNT) = filled.deleted_rows,
-                        safe(COUNT) = filled.graph_keys,
-                        safe(DURATION_S) = fill_start.elapsed().as_secs_f64(),
-                        "deleted rows filled from their last indexed copy"
-                    );
+            let batches = std::mem::take(&mut page.batches);
+            let grouped = match previous_rows {
+                Some(previous) => {
+                    let compared = previous
+                        .compare_page(self.graph.as_ref(), transform.as_ref(), batches)
+                        .await?;
+                    if compared.stale_edges > 0 {
+                        info!(
+                            safe(ROW_COUNT) = compared.previous_rows,
+                            safe(COUNT) = compared.stale_edges,
+                            safe(DURATION_S) = transform_start.elapsed().as_secs_f64(),
+                            "stale edges of the previous rows tombstoned"
+                        );
+                    }
+                    compared.outputs
                 }
-                batches = filled.blocks;
-            }
-            let grouped = self.transform_page(transform.as_ref(), batches).await?;
+                None => self.transform_page(transform.as_ref(), batches).await?,
+            };
             let transform_elapsed = transform_start.elapsed();
             self.metrics
                 .record_transform_duration(transform_elapsed.as_secs_f64());
             stats.transform_ms += transform_elapsed.as_millis() as u64;
 
-            let mut write_futures = FuturesUnordered::new();
+            let mut writes = FuturesUnordered::new();
+            let mut writes_after_edges = FuturesUnordered::new();
             for (index, batches) in grouped.into_iter().enumerate() {
                 if batches.is_empty() {
                     continue;
                 }
                 let table = outputs[index].clone();
+                let after_edges = written_after_edges.as_ref() == Some(&table);
                 let w = Arc::clone(&context.writer);
                 let d = durability.data_writes;
-                write_futures.push(async move {
+                let write = async move {
                     w.write(&table, batches, d)
                         .await
                         .map_err(HandlerError::from)
-                });
+                };
+                if after_edges {
+                    writes_after_edges.push(write);
+                } else {
+                    writes.push(write);
+                }
             }
 
             {
@@ -279,16 +292,18 @@ impl Pipeline {
 
             let write_start = Instant::now();
             let drain_writes = async {
-                while let Some(report) = write_futures.next().await {
-                    let report = report?;
-                    #[expect(
-                        clippy::unwrap_used,
-                        reason = "mutex poisoning means another thread already panicked; propagating is intended"
-                    )]
-                    let mut observer = context.observer.lock().unwrap();
-                    observer.record_graph_write(&report.table, report.rows, report.bytes);
-                    stats.written_rows += report.rows;
-                    stats.written_bytes += report.bytes;
+                for group in [&mut writes, &mut writes_after_edges] {
+                    while let Some(report) = group.next().await {
+                        let report = report?;
+                        #[expect(
+                            clippy::unwrap_used,
+                            reason = "mutex poisoning means another thread already panicked; propagating is intended"
+                        )]
+                        let mut observer = context.observer.lock().unwrap();
+                        observer.record_graph_write(&report.table, report.rows, report.bytes);
+                        stats.written_rows += report.rows;
+                        stats.written_bytes += report.bytes;
+                    }
                 }
                 Ok::<_, HandlerError>(write_start.elapsed())
             };
@@ -555,7 +570,7 @@ mod tests {
                 destination_table: format!("gl_{}", name.to_lowercase()),
                 dict_encode_columns: HashSet::new(),
             }]),
-            deleted_row_lookup: None,
+            previous_rows: None,
         }
     }
 

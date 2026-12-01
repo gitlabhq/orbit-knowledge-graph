@@ -1,5 +1,4 @@
 mod datalake;
-mod deleted_rows;
 mod error;
 mod handler;
 mod metrics;
@@ -7,6 +6,7 @@ pub(crate) mod observer;
 mod paging;
 mod partitioning;
 mod pipeline;
+mod previous_rows;
 
 pub use partitioning::PARTITION_MIN_ROWS;
 mod plan;
