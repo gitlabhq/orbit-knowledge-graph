@@ -84,6 +84,10 @@ stages:
         replace: '(__call (__property) (__callee $F) $A)'
       - match: '(call_expression function: $F:__ivar arguments: $A)'
         replace: '(__call (__callee $F) $A)'
+      - match: '(call_expression function: (__member "/^(unwrap|unwrap_or_default|ok)$/" (__object $O)))'
+        replace: '$O'
+      - match: '(call_expression function: (__member "/^(expect|map_err|context|with_context|ok_or|ok_or_else)$/" (__object $O)) arguments: $A:(arguments $X:_*_named))'
+        replace: '(__ssa_branch $A (__ssa_arm $O))'
       - match: '(call_expression function: $F:__member arguments: $A)'
         replace: '(__call (__callee $F) $A)'
       - match: '(binary_expression left: $L operator: $OP right: $R)'
@@ -95,6 +99,8 @@ stages:
       - match: '(index_expression $E:_*_named $I:_*_named)'
         replace: '(__call (__callee (__member "index" (__object @$E $E))) $I)'
       - match: '(try_expression $E:__call)'
+        replace: '$E'
+      - match: '(try_expression $E:__ssa_branch)'
         replace: '$E'
       - match: '(await_expression $E:__call)'
         replace: '$E'
@@ -307,6 +313,8 @@ stages:
       - match: '(function_item name: $N type_parameters:? (type_parameters $$$TP) parameters: (parameters $$$P:__binding) return_type:? $R body: $B $$$ANN:__visibility)'
         replace: '(__def (__defname @$N) (__function) (__ssa_return_type? @$R $R) $$$ANN $$$TP $$$P $B)'
 
+      - match: '(field_declaration name: $N type: $T)'
+        replace: '(__def (__defname @$N) (__field_def) (__binding (__ivar @$N) (__ssa_typed @$T $T)))'
       - match: '(field_declaration name: $N)'
         replace: '(__def (__defname @$N) (__field_def))'
       - match: '(ordered_field_declaration_list $$$T:primitive_type|type_identifier|generic_type|reference_type|scoped_type_identifier|tuple_type|array_type|pointer_type|dynamic_type|function_type|unit_type)'
@@ -350,6 +358,13 @@ stages:
       - match: '(impl_item type: $T body: $B)'
         replace: '(__def (__defname @$T $T) (__impl) (__alias "Self") $B)'
 
+  - name: return-types
+    rules:
+      - match: '(__ssa_return_type (generic_type type: (type_identifier "/^(Result|Option)$/") type_arguments: (type_arguments $T:_*_named)))'
+        replace: '(__ssa_return_type @$T $T)'
+      - match: '(__ssa_return_type (generic_type type: (scoped_type_identifier name: (type_identifier "/^(Result|Option)$/")) type_arguments: (type_arguments $T:_*_named)))'
+        replace: '(__ssa_return_type @$T $T)'
+
   - name: scoped-supertypes
     rules:
       - match: '(__object $T:scoped_type_identifier)'
@@ -381,8 +396,8 @@ stages:
     rules:
       - match: '(tuple_value $F:__field $$$REST:__field)'
         replace: '(__field @$ROOT|sibling_index (__binding @$ROOT|tree_node_id|prepend("$value:") (__rhs (__obj $F $$$REST))))'
-      - match: '(tuple_value $C:__callee $$$REST)'
-        replace: '(__field @$ROOT|sibling_index (__binding @$ROOT|tree_node_id|prepend("$value:") (__rhs (__call $C $$$REST))))'
+      - match: '(tuple_value $$$PRE $C:__callee $$$REST)'
+        replace: '(__field @$ROOT|sibling_index (__binding @$ROOT|tree_node_id|prepend("$value:") (__rhs (__call $$$PRE $C $$$REST))))'
       - match: '(tuple_value $P:closure_parameters $$$REST)'
         replace: '(__field @$ROOT|sibling_index (__binding @$ROOT|tree_node_id|prepend("$value:") (__rhs (__lambda $P $$$REST))))'
       - match: '(tuple_value)'
@@ -447,6 +462,12 @@ stages:
   - name: resolve-paths
     rules:
       - match: '(__import)'
+        tag:
+          resolved_source: '@$ROOT|child_sym("__source_path")'
+      - match: '(__import (__source "/^[a-z_][a-z0-9_]*::/"))'
+        tag:
+          resolved_source: '@$ROOT|concat("/", "ancestor_tag:mod_self", "child_sym:__source_path")|regex_replace("/$", "")|regex_replace("^/", "")'
+      - match: '(__import (__source "/^(crate|std|core|alloc|proc_macro|test)::/"))'
         tag:
           resolved_source: '@$ROOT|child_sym("__source_path")'
       - match: '(__import (__source_path "/^(self|super)(/|$)/"))'

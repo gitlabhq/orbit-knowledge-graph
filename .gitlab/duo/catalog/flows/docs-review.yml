@@ -8,12 +8,12 @@ components:
     inputs:
       - from: >-
           SKILLS_REPO=gitlab-org/orbit/team/skills;
-          SKILLS_REF=7c5408d8d4cb9737c1a2c08d2fefb950ae5a2796;
+          SKILLS_REF=8e2ea00361276104c20574f0f4a7474e7845e45f;
           MODE=full;
           MIN_IMPORTANCE=4;
           REVIEW_PATHS=docs/docs-gitlab-com/,docs/navigation.yaml;
-          FLOW_USER=;
-          WRITE_USER=;
+          FLOW_USER=45034278;
+          WRITE_USER=ai-docs-write-gitlab-org_510eee;
           D=.docs-write; rm -rf $D; mkdir -p $D/route; U="${GITLAB_BASE_URL:-https://gitlab.com}";
           printf '#!/bin/sh\nexport LEFTHOOK=0 DOCS_WRITE_FLOW_USER=%s DOCS_REVIEW_MIN_IMPORTANCE=%s DOCS_WRITE_MENTION=%s\nexec uv run -q
           --no-project --python 3.12 python .docs-write/skills/docs-write/scripts/review_step.py "$@"\n' "$FLOW_USER" "$MIN_IMPORTANCE"

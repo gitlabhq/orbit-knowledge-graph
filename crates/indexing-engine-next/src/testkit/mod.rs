@@ -1,32 +1,59 @@
 mod ledger;
-mod runtime;
+pub mod memory;
 pub mod simulation;
 mod timeline;
 
+use std::num::NonZeroU32;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
-use crate::builder::EngineBuilder;
-use crate::config::EngineConfig;
-use crate::lane::Lane;
+use anyhow::anyhow;
+use async_trait::async_trait;
+use tokio::runtime::{Handle, RuntimeFlavor};
+
+use crate::builder::{Engine, EngineBuilder, ErasedPlanner};
+use crate::config::{EngineConfig, LaneConfig, PoolConfig};
+use crate::lane::{Lane, LaneId};
+use crate::lease::{HolderId, LeaseRules};
 use crate::ledger::JobSummary;
 use crate::payload::{Key, Tenant};
-use crate::planner::{Plan, Planner};
-use crate::reconciler::{ReconcileContext, Reconciler};
-use crate::trigger::Fired;
+use crate::planner::{Plan, PlanError, Planner};
+use crate::ports::Ports;
+use crate::reconciler::{ReconcileBackend, ReconcileContext, Reconciler};
+use crate::trigger::{EventBatch, Fired};
 use crate::worker::Worker;
 
-pub use ledger::TaskSummary;
+pub use ledger::{MemoryLedger, TaskSummary};
 
-use runtime::KitRuntime;
+use memory::MemoryPorts;
+use timeline::Timeline;
+
+const UNCONFIGURED_LANE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const RULES: LeaseRules = LeaseRules {
+    ttl: Duration::from_secs(60),
+    renew_every: Duration::from_secs(20),
+    skew_margin: Duration::from_secs(5),
+};
+
+type WrapPorts = Arc<dyn Fn(Ports) -> Ports + Send + Sync>;
 
 #[derive(Default)]
 pub struct Testkit {
     builder: EngineBuilder,
-    runtime: OnceLock<Arc<KitRuntime>>,
+    config: EngineConfig,
+    wrap_ports: Option<WrapPorts>,
+    pod: OnceLock<Arc<KitPod>>,
 }
 
 pub struct PlannedTasks {
     plan: Plan,
+}
+
+struct KitPod {
+    engine: Arc<Engine>,
+    ports: Ports,
+    memory: MemoryPorts,
+    timeline: Arc<Timeline>,
 }
 
 impl Testkit {
@@ -34,68 +61,228 @@ impl Testkit {
         Self::default()
     }
 
-    pub fn config(mut self, config: EngineConfig) -> Self {
-        self.builder = self.builder.config(config);
-        self
-    }
-
     pub fn module(mut self, register: impl FnOnce(&mut EngineBuilder)) -> Self {
         self.builder = self.builder.module(register);
         self
     }
 
+    pub fn lane<W: Worker>(mut self, lane: Lane, config: LaneConfig) -> Self {
+        self.config = self.config.with_lane(LaneId::new(W::NAME, lane), config);
+        self
+    }
+
+    pub fn pool(mut self, name: &str, config: PoolConfig) -> Self {
+        self.config = self.config.with_pool(name, config);
+        self
+    }
+
+    pub fn wrap_ports(mut self, wrap: impl Fn(Ports) -> Ports + Send + Sync + 'static) -> Self {
+        self.wrap_ports = Some(Arc::new(wrap));
+        self
+    }
+
     pub async fn plan<P: Planner>(&self, fired: Fired) -> PlannedTasks {
-        match self.get_or_build_runtime().plan(P::NAME, fired).await {
+        let planner = self.get_or_start_pod().find_planner(P::NAME);
+        match planner.plan(fired).await {
             Ok(plan) => PlannedTasks { plan },
             Err(error) => panic!("the planner {} failed: {error}", P::NAME),
         }
     }
 
     pub async fn fire<P: Planner>(&self, fired: Fired) {
-        if let Err(error) = self.get_or_build_runtime().fire(P::NAME, fired).await {
+        if let Err(error) = self.try_fire::<P>(fired).await {
             panic!("the planner {} failed: {error}", P::NAME);
         }
     }
 
+    pub async fn try_fire<P: Planner>(&self, fired: Fired) -> Result<(), PlanError> {
+        self.get_or_start_pod().fire(P::NAME, fired).await?;
+        Ok(())
+    }
+
     pub async fn campaign<P: Planner>(&self, tag: &str) {
-        if let Err(error) = self.get_or_build_runtime().run_campaign(P::NAME, tag).await {
+        if let Err(error) = self.get_or_start_pod().run_campaign(P::NAME, tag).await {
             panic!("the campaign {tag} of {} failed: {error}", P::NAME);
         }
     }
 
     pub async fn reconcile<R: Reconciler>(&self) {
-        let runtime = Arc::clone(self.get_or_build_runtime());
-        let ctx = ReconcileContext::new(runtime.clone());
-        if let Err(error) = runtime.reconcile(R::NAME, &ctx).await {
+        let pod = Arc::clone(self.get_or_start_pod());
+        let Some(reconciler) = pod.engine.registry.find_reconciler(R::NAME).cloned() else {
+            panic!("no module registered the reconciler {}", R::NAME);
+        };
+        let ctx = ReconcileContext::new(pod);
+        if let Err(error) = reconciler.reconcile(&ctx).await {
             panic!("the reconciler {} failed: {error}", R::NAME);
         }
     }
 
     pub async fn run_until_idle(&self) {
-        self.get_or_build_runtime().run_until_idle().await;
+        if Handle::current().runtime_flavor() != RuntimeFlavor::CurrentThread {
+            panic!(
+                "the testkit keeps a fixed order of events only on a current-thread runtime, so use #[tokio::test(start_paused = true)]"
+            );
+        }
+        self.get_or_start_pod().run_until_idle().await;
+    }
+
+    pub fn ports(&self) -> Ports {
+        self.get_or_start_pod().ports.clone()
+    }
+
+    pub fn wipe(&self) {
+        self.get_or_start_pod().memory.wipe();
     }
 
     pub fn timeline(&self) -> Vec<String> {
-        self.get_or_build_runtime().list_timeline()
+        self.get_or_start_pod().timeline.list_lines()
     }
 
     pub fn last_job<W: Worker>(&self, tenant: &Tenant, key: &Key) -> Option<JobSummary> {
-        self.get_or_build_runtime()
-            .find_last_job(tenant, W::NAME, key)
+        let ledger = self.get_or_start_pod().memory.ledger();
+        ledger.read_last_job(tenant, W::NAME, key)
     }
 
     pub fn find_tasks<W: Worker>(&self) -> Vec<TaskSummary> {
-        self.get_or_build_runtime().find_tasks(W::NAME)
+        self.get_or_start_pod().memory.ledger().find_tasks(W::NAME)
     }
 
-    fn get_or_build_runtime(&self) -> &Arc<KitRuntime> {
-        self.runtime.get_or_init(|| {
-            let built = self.builder.clone().build();
-            match built {
-                Ok(engine) => Arc::new(KitRuntime::new(engine)),
+    fn get_or_start_pod(&self) -> &Arc<KitPod> {
+        self.pod.get_or_init(|| {
+            let timeline = Arc::new(Timeline::default());
+            let observer = Arc::clone(&timeline);
+            let builder = self
+                .builder
+                .clone()
+                .config(self.config.clone())
+                .module(|engine| {
+                    engine.observer(observer);
+                });
+            let unconfigured = LaneConfig::new(NonZeroU32::MIN, UNCONFIGURED_LANE_TIMEOUT);
+            let built = builder.fill_worker_lanes(&unconfigured).build();
+            let engine = match built {
+                Ok(engine) => Arc::new(engine),
                 Err(error) => panic!("the testkit engine failed to build: {error}"),
-            }
+            };
+
+            let memory = MemoryPorts::default();
+            let ports = match &self.wrap_ports {
+                Some(wrap) => wrap(memory.ports()),
+                None => memory.ports(),
+            };
+            let serving = Arc::clone(&engine);
+            let served = ports.clone();
+            tokio::spawn(
+                async move { serving.serve(served, HolderId::new("testkit"), RULES).await },
+            );
+
+            Arc::new(KitPod {
+                engine,
+                ports,
+                memory,
+                timeline,
+            })
         })
+    }
+}
+
+impl KitPod {
+    fn find_planner(&self, name: &str) -> Arc<dyn ErasedPlanner> {
+        match self.engine.registry.find_planner(name) {
+            Some(planner) => Arc::clone(planner),
+            None => panic!("no module registered the planner {name}"),
+        }
+    }
+
+    async fn fire(&self, planner: &str, fired: Fired) -> Result<Option<String>, PlanError> {
+        let planner = self.find_planner(planner);
+        self.engine
+            .fire_planner(&self.ports, planner.as_ref(), fired)
+            .await
+    }
+
+    async fn run_campaign(&self, planner: &str, tag: &str) -> Result<(), PlanError> {
+        let mut cursor = None;
+        loop {
+            let sweep = Fired::Sweep {
+                cursor,
+                tag: tag.to_owned(),
+            };
+            cursor = self.fire(planner, sweep).await?;
+            if cursor.is_none() {
+                return Ok(());
+            }
+        }
+    }
+
+    async fn run_until_idle(&self) {
+        loop {
+            let changed = self.timeline.changed.notified();
+            if self.wake_planners_on_done_events().await {
+                continue;
+            }
+            if self.memory.is_idle() && !self.timeline.has_open_runs() {
+                assert!(
+                    !self.memory.has_progress_entries(),
+                    "the engine settled every task but left a progress entry behind"
+                );
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    async fn wake_planners_on_done_events(&self) -> bool {
+        let events = self.memory.take_done_events();
+        for event in &events {
+            for planner in self.engine.registry.find_planners_waiting_on(&event.worker) {
+                let fired = Fired::Events(EventBatch::done(event.clone()));
+                let fired = self
+                    .engine
+                    .fire_planner(&self.ports, planner.as_ref(), fired);
+                if let Err(error) = fired.await {
+                    panic!(
+                        "a planner failed on a done event of {}: {error}",
+                        event.worker
+                    );
+                }
+            }
+        }
+        !events.is_empty()
+    }
+}
+
+#[async_trait]
+impl ReconcileBackend for KitPod {
+    async fn last_job(
+        &self,
+        tenant: &Tenant,
+        worker: &'static str,
+        key: &Key,
+    ) -> anyhow::Result<Option<JobSummary>> {
+        Ok(self.memory.ledger().read_last_job(tenant, worker, key))
+    }
+
+    async fn replan(
+        &self,
+        planner: &'static str,
+        tenant: &Tenant,
+        keys: Vec<Key>,
+    ) -> anyhow::Result<()> {
+        let manual = Fired::Manual {
+            tenant: tenant.clone(),
+            keys,
+        };
+        self.fire(planner, manual)
+            .await
+            .map_err(|error| anyhow!("{error}"))?;
+        Ok(())
+    }
+
+    async fn campaign(&self, planner: &'static str, tag: &str) -> anyhow::Result<()> {
+        self.run_campaign(planner, tag)
+            .await
+            .map_err(|error| anyhow!("{error}"))
     }
 }
 

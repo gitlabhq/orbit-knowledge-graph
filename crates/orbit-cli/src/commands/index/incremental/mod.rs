@@ -432,10 +432,9 @@ struct Incremental {
     state_dir: PathBuf,
 }
 
-fn incremental(repo: &Path) -> Result<Option<Incremental>> {
+fn incremental(git: workspace::GitInfo) -> Result<Option<Incremental>> {
     let workspace = workspace::Workspace::open_default()?;
     let manifest_path = std::path::absolute(workspace.manifest_path())?;
-    let git = workspace::git_info(repo)?;
     let Some(saved) = manifest::load_incremental_state(&manifest_path, git.project_id)? else {
         return Ok(None);
     };
@@ -448,11 +447,11 @@ fn incremental(repo: &Path) -> Result<Option<Incremental>> {
 }
 
 pub(crate) fn refresh(
-    repo: &std::path::Path,
+    git: &workspace::GitInfo,
     db: Option<PathBuf>,
     files: &[&str],
 ) -> Result<Freshness> {
-    let Some(Incremental { git, state_dir, .. }) = incremental(repo)? else {
+    let Some(Incremental { git, state_dir, .. }) = incremental(git.clone())? else {
         return Ok(Freshness::NotIncremental);
     };
     let changed = state::changed_since_snapshot(&git.repo_path, &state_dir, files);
@@ -484,7 +483,7 @@ fn refresh_now_on_current_thread(
         git,
         saved,
         state_dir,
-    }) = incremental(&repo)?
+    }) = incremental(workspace::git_info(&repo)?)?
     else {
         return Ok(());
     };

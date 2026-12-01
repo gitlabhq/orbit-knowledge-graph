@@ -17,6 +17,8 @@ pub(super) struct Hit {
     pub(super) text: String,
     pub(super) def: Option<Def>,
     pub(super) imports: Vec<String>,
+    pub(super) calls: Vec<String>,
+    pub(super) in_tests: bool,
     pub(super) context: bool,
 }
 
@@ -37,6 +39,8 @@ impl Collect<'_> {
                 .to_string(),
             def: None,
             imports: Vec::new(),
+            calls: Vec::new(),
+            in_tests: false,
             context,
         });
     }
@@ -59,25 +63,27 @@ impl Sink for Collect<'_> {
 
 const READERS: usize = 8;
 
-pub(super) fn scan(
-    repo: &Path,
-    paths: &[String],
-    matcher: &RegexMatcher,
+fn walker(repo: &Path, scope: &Scope, options: &Options) -> Result<ignore::WalkBuilder> {
+    builder(&scope.roots(repo), repo, options)
+}
+
+fn builder(
+    roots: &[std::path::PathBuf],
+    base: &Path,
     options: &Options,
-) -> Result<Vec<Hit>> {
-    let scope = Scope::new(repo, paths)?;
-    let scope = &scope;
-    let roots = scope.roots(repo);
+) -> Result<ignore::WalkBuilder> {
     let mut walk = ignore::WalkBuilder::new(&roots[0]);
     for root in &roots[1..] {
         walk.add(root);
     }
+
     walk.hidden(false)
         .threads(READERS.max(std::thread::available_parallelism().map_or(1, usize::from)))
         .require_git(false)
         .filter_entry(|entry| entry.file_name() != ".git");
+
     if !options.globs.is_empty() {
-        let mut globs = ignore::overrides::OverrideBuilder::new(repo);
+        let mut globs = ignore::overrides::OverrideBuilder::new(base);
         for glob in &options.globs {
             globs
                 .add(glob)
@@ -85,6 +91,7 @@ pub(super) fn scan(
         }
         walk.overrides(globs.build()?);
     }
+
     if !options.types.is_empty() || !options.types_not.is_empty() {
         let mut types = ignore::types::TypesBuilder::new();
         types.add_defaults();
@@ -96,7 +103,77 @@ pub(super) fn scan(
         }
         walk.types(types.build()?);
     }
+
+    Ok(walk)
+}
+
+pub(super) fn files(repo: &Path, paths: &[String], options: &Options) -> Result<Vec<String>> {
+    let scope = Scope::new(repo, paths)?;
+    let scope = &scope;
+
     let found = Mutex::new(Vec::new());
+    walker(repo, scope, options)?.build_parallel().run(|| {
+        let found = &found;
+        Box::new(move |entry| {
+            if let Some(file) = entry
+                .ok()
+                .and_then(|entry| scoped_file(repo, scope, &entry))
+            {
+                found.lock().unwrap().push(file);
+            }
+            ignore::WalkState::Continue
+        })
+    });
+    Ok(found.into_inner().unwrap())
+}
+
+fn scoped_file(repo: &Path, scope: &Scope, entry: &ignore::DirEntry) -> Option<String> {
+    entry.file_type().filter(|kind| kind.is_file())?;
+    let relative = entry.path().strip_prefix(repo).ok()?;
+    let file = relative.to_string_lossy().replace('\\', "/");
+    scope.contains(&file).then_some(file)
+}
+
+pub(super) fn scan(
+    repo: &Path,
+    paths: &[String],
+    matcher: &RegexMatcher,
+    options: &Options,
+) -> Result<Vec<Hit>> {
+    let scope = Scope::new(repo, paths)?;
+    let walk = walker(repo, &scope, options)?;
+
+    Ok(search(walk, matcher, options, |entry| {
+        scoped_file(repo, &scope, entry)
+    }))
+}
+
+pub(super) fn scan_paths(
+    paths: &[String],
+    matcher: &RegexMatcher,
+    options: &Options,
+) -> Result<Vec<Hit>> {
+    let roots: Vec<std::path::PathBuf> = match paths.is_empty() {
+        true => vec![".".into()],
+        false => paths.iter().map(std::path::PathBuf::from).collect(),
+    };
+    let walk = builder(&roots, &std::env::current_dir()?, options)?;
+
+    Ok(search(walk, matcher, options, |entry| {
+        entry.file_type().filter(|kind| kind.is_file())?;
+        Some(entry.path().to_string_lossy().into_owned())
+    }))
+}
+
+fn search(
+    walk: ignore::WalkBuilder,
+    matcher: &RegexMatcher,
+    options: &Options,
+    label: impl Fn(&ignore::DirEntry) -> Option<String> + Sync,
+) -> Vec<Hit> {
+    let found = Mutex::new(Vec::new());
+    let label = &label;
+
     walk.build_parallel().run(|| {
         let mut searcher = SearcherBuilder::new()
             .binary_detection(BinaryDetection::quit(0))
@@ -106,20 +183,13 @@ pub(super) fn scan(
             .after_context(options.after)
             .build();
         let found = &found;
+
         Box::new(move |entry| {
-            let Ok(entry) = entry else {
+            let Some((file, entry)) = entry.ok().and_then(|entry| Some((label(&entry)?, entry)))
+            else {
                 return ignore::WalkState::Continue;
             };
-            if !entry.file_type().is_some_and(|t| t.is_file()) {
-                return ignore::WalkState::Continue;
-            }
-            let Ok(relative) = entry.path().strip_prefix(repo) else {
-                return ignore::WalkState::Continue;
-            };
-            let file = relative.to_string_lossy().replace('\\', "/");
-            if !scope.contains(&file) {
-                return ignore::WalkState::Continue;
-            }
+
             let mut sink = Collect {
                 file: &file,
                 hits: Vec::new(),
@@ -133,7 +203,7 @@ pub(super) fn scan(
             ignore::WalkState::Continue
         })
     });
-    Ok(found.into_inner().unwrap())
+    found.into_inner().unwrap()
 }
 
 struct Scope {
@@ -230,14 +300,39 @@ mod tests {
             before: 1,
             ..Options::default()
         };
-        let found = matcher(&[Term::parse("mark_in_sync")], &options).unwrap();
+        let found = matcher(&[Term::parse("mark_in_sync").fold()], &options).unwrap();
         let hits = scan(repo.path(), &[], &found, &options).unwrap();
         let lines: Vec<(&str, usize, bool)> = hits
             .iter()
             .map(|h| (h.file.as_str(), h.line, h.context))
             .collect();
         assert_eq!(lines, [("src/a.rs", 1, true), ("src/a.rs", 2, false)]);
-        let exact = matcher(&[Term::parse("mark_in_sync").fixed()], &options).unwrap();
+        let exact = matcher(&[Term::parse("mark_in_sync")], &options).unwrap();
         assert!(scan(repo.path(), &[], &exact, &options).unwrap().is_empty());
+
+        let exact_case = matcher(&[Term::parse("markinsync")], &options).unwrap();
+        assert!(
+            scan(repo.path(), &[], &exact_case, &options)
+                .unwrap()
+                .is_empty()
+        );
+
+        let smart_options = Options {
+            smart_case: true,
+            ..options.clone()
+        };
+        let smart = matcher(&[Term::parse("markinsync")], &smart_options).unwrap();
+        assert_eq!(
+            scan(repo.path(), &[], &smart, &smart_options)
+                .unwrap()
+                .len(),
+            2
+        );
+        let cased = matcher(&[Term::parse("MarkInSync")], &smart_options).unwrap();
+        assert!(
+            scan(repo.path(), &[], &cased, &smart_options)
+                .unwrap()
+                .is_empty()
+        );
     }
 }
