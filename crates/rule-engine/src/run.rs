@@ -25,6 +25,9 @@ pub struct Indexed<'t> {
     pub(super) engine: &'t Engine,
     pub(super) budget: &'t Sentinel,
     pub(super) family: Box<[std::sync::OnceLock<FxHashMap<u32, Vec<Loc>>>]>,
+    /// Per family index, each key's tails after a `/`, to the leading parts
+    /// before it.
+    tails: Box<[std::sync::OnceLock<FxHashMap<u32, Vec<u32>>>]>,
 }
 
 impl<'t> Indexed<'t> {
@@ -41,6 +44,9 @@ impl<'t> Indexed<'t> {
             engine,
             budget,
             family: (0..phase.index_count * engine.lang.tree_sets().len())
+                .map(|_| std::sync::OnceLock::new())
+                .collect(),
+            tails: (0..phase.index_count * engine.lang.tree_sets().len())
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
         }
@@ -98,6 +104,27 @@ impl<'t> Indexed<'t> {
                 index: self.phase.index_label(id),
                 keys: map.len(),
             });
+            map
+        })
+    }
+
+    /// The family index's keys by tail: for a key `a/b/c`, `b/c` to `a` and
+    /// `c` to `a/b`, leading parts in key order.
+    pub(super) fn tails(&self, set: usize, id: u32) -> &FxHashMap<u32, Vec<u32>> {
+        self.tails[set * self.phase.index_count + id as usize].get_or_init(|| {
+            let syms = &self.engine.lang.syms;
+            let mut keys: Vec<u32> = self.family(set, id).keys().copied().collect();
+            keys.sort_unstable();
+            let mut map: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+            for key in keys {
+                let text = syms.resolve(key).to_string();
+                for (at, _) in text.match_indices('/') {
+                    let lead = syms.intern(&text[..at]);
+                    map.entry(syms.intern(&text[at + 1..]))
+                        .or_default()
+                        .push(lead);
+                }
+            }
             map
         })
     }

@@ -103,6 +103,7 @@ static FUNCTIONS: &[Function<Core>] = &[
     function!(Inline, "select", [region, pattern, set], |cx, a| select(
         cx, a
     )),
+    function!(Pure, "leads", [region, pattern, set], |cx, a| leads(cx, a)),
     function!(Effect, "edge", [edge, set, set, rest], |cx, a| {
         let kind = edge_kind(&a[0]);
         let attrs: Vec<(usize, u32)> = cx
@@ -211,6 +212,23 @@ fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
                     out.push(Val::Node(loc));
                 }
             }
+        }
+    }
+    out.into_vals()
+}
+
+/// For each key `t`, the `p` of every family index key `p/t`.
+fn leads(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
+    let (region, id) = (number(&a[1]), number(&a[2]));
+    let mut out = Distinct::default();
+    let Some(set) = region.checked_sub(SETS) else {
+        return out.into_vals();
+    };
+    for &k in cx.each(&a[3]) {
+        let Some(tail) = cx.text(k) else { continue };
+        let found = cx.tails(set as usize, id).and_then(|t| t.get(&tail));
+        for &lead in found.into_iter().flatten() {
+            out.push(Val::Sym(lead));
         }
     }
     out.into_vals()

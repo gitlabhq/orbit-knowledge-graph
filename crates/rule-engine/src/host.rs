@@ -385,4 +385,10 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
     pub fn family(&self, set: usize, id: u32) -> Option<&'t FxHashMap<u32, Vec<Loc>>> {
         Some(self.run.input.indexed?.family(set, id))
     }
+
+    /// A declared rule index's keys across the family, by their tails after
+    /// a `/`, to the parts before.
+    pub fn tails(&self, set: usize, id: u32) -> Option<&'t FxHashMap<u32, Vec<u32>>> {
+        Some(self.run.input.indexed?.tails(set, id))
+    }
 }

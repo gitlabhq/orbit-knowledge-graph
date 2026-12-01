@@ -32,7 +32,18 @@ define:
   locate(place, path):
     '_ when in(place, "external")': 'outside(path, %external)'
     '_ when in(place, "stdlib")': 'outside(path, %stdlib)'
-    '_ when in(place, "roots")': 'file_at(path) or first(roots(path), r => file_at(r | concat("/", path)))'
+    '_ when in(place, "roots")': 'file_at(path) or first(rooted(roots(path), path), r => file_at(r | concat("/", path)))'
+  rooted(ROOT, path):
+    '_ when path | regex_match("(^|/)[*]$")': '$ROOT'
+    '_ when in($ROOT, file_leads(path))': '$ROOT'
+  file_leads(path):
+    cache: on
+    body: >-
+      union(leads(files, '(__source_file)' by $ROOT | stem, path),
+      leads(files, '(__source_file)' by $ROOT, path),
+      leads(files, '(__source_file)' by $ROOT | collapse_index(%index_files), path),
+      leads(files, '(__source_file $P:__package (__def $ROOT:__defname))' by package_path($P) | concat("/", $ROOT), path),
+      leads(files, '(__source_file (__def $ROOT:__defname))' by package_path($ROOT), path))
   outside(path, names):
     '_ when in(path | split_first("/"), names)': 'opaque'
   modules(ROOT):
