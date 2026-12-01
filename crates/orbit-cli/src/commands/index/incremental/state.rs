@@ -50,13 +50,14 @@ impl Project<'_> {
             let mut outputs = Vec::new();
             for group in families.into_values() {
                 let (family, paths) = (group.language, group.paths);
+                let owned = paths.len() - group.placeholders.len();
                 if self.cancelled() {
                     return Err(tui::cancelled("Indexing cancelled."));
                 }
                 let read_at = std::time::SystemTime::now();
                 let mut env = Env::for_lang(family)?;
                 env.limits.total_ms = self.budget_ms;
-                let context = self.context(&env, paths)?;
+                let context = self.context(&env, paths, owned)?;
                 let (context, displayed) = templates::index(context)?.then(Display)?.finish();
                 let snapshot = self.snapshot_path(family);
                 staged.push(stage(&env, &displayed.state, &snapshot, None, read_at)?);
@@ -98,7 +99,7 @@ impl Project<'_> {
             families: &families,
             saved_files: &saved_files,
             stats: self.stats,
-            context: &|env, paths| self.context(env, paths),
+            context: &|env, paths, files| self.context(env, paths, files),
         };
         let work = reader.work(changes.changed, changes.removed)?;
         let mut names: Vec<&'static str> = families
@@ -212,8 +213,7 @@ impl Project<'_> {
             })
     }
 
-    fn context<'e>(&self, env: &'e Env, paths: Vec<String>) -> Result<Context<'e>> {
-        let files = paths.len();
+    fn context<'e>(&self, env: &'e Env, paths: Vec<String>, files: usize) -> Result<Context<'e>> {
         let mut context = Context::new(env, input::paths(&self.git.repo_path, paths)?);
         let cancel = self.cancel.clone();
         context.run = context
@@ -398,7 +398,7 @@ pub(super) fn saved_files(state_dir: &std::path::Path, families: &[SupportLang])
         .collect()
 }
 
-type ContextFor<'a> = dyn for<'e> Fn(&'e Env, Vec<String>) -> Result<Context<'e>> + 'a;
+type ContextFor<'a> = dyn for<'e> Fn(&'e Env, Vec<String>, usize) -> Result<Context<'e>> + 'a;
 
 pub(super) struct Reader<'a> {
     pub git: &'a GitInfo,
@@ -532,9 +532,14 @@ impl Reader<'_> {
         env.limits.total_ms = budget_ms;
         let before = state.trees.len();
         let known: FxHashSet<&str> = state.trees.iter().map(|tree| tree.label.as_str()).collect();
+        let owned = paths
+            .iter()
+            .filter(|path| !placeholders.contains(*path))
+            .count();
         let added = paths.iter().any(|path| !known.contains(path.as_str()));
         drop(known);
-        let resolved = templates::reindex((self.context)(&env, paths)?, state, removed.clone())?;
+        let resolved =
+            templates::reindex((self.context)(&env, paths, owned)?, state, removed.clone())?;
         let touched = resolved.value().touched.clone();
         let (context, displayed) = resolved.then(Display)?.finish();
         let state = displayed.state;

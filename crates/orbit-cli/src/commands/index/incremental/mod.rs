@@ -516,7 +516,7 @@ fn refresh_now_on_current_thread(
         families: &families,
         saved_files: &saved_files,
         stats: false,
-        context: &|env, paths| {
+        context: &|env, paths, _| {
             Ok(code_graph_incremental::pipeline::Context::new(
                 env,
                 input::paths(&git.repo_path, paths)?,
