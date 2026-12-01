@@ -42,6 +42,7 @@ message Config {
   Billing billing = 19 [(buf.validate.field).required = true];
   map<string, FeatureScope> features = 20 [(buf.validate.field).map.keys.string = {in: ["code_graph_incremental"]}];
   ObjectStorage object_storage = 21 [(buf.validate.field).required = true];
+  EngineNext engine_next = 22;
 }
 
 message ProbeServer {
@@ -201,6 +202,34 @@ message Engine {
   Handlers handlers = 4 [(buf.validate.field).required = true];
   DatalakeRetry datalake_retry = 5 [(buf.validate.field).required = true];
   repeated IndexerModule modules = 6 [(buf.validate.field).repeated.min_items = 1];
+}
+
+// The config of indexing-engine-next. Durations are strings such as 15m.
+message EngineNext {
+  repeated IndexerModule modules = 1 [(buf.validate.field).repeated.min_items = 1];
+  optional bool planner = 2;
+  map<string, EngineNextTimer> timers = 3;
+  map<string, EngineNextLane> lanes = 4;
+  EngineNextNats nats = 5;
+}
+
+message EngineNextTimer {
+  optional string every = 1 [(buf.validate.field).required = true, (buf.validate.field).string.min_len = 1];
+}
+
+message EngineNextLane {
+  optional uint32 slots = 1 [(buf.validate.field).required = true, (buf.validate.field).uint32.gte = 1];
+  optional string timeout = 2 [(buf.validate.field).required = true, (buf.validate.field).string.min_len = 1];
+  optional string max_age = 3;
+  optional string on_timeout = 4;
+}
+
+message EngineNextNats {
+  optional uint32 replicas = 1;
+  optional string ack_wait = 2;
+  optional string idle_poll = 3;
+  optional string fetch_expires = 4;
+  optional string stream_check = 5;
 }
 
 // The Rust task structs flatten ScheduleConfiguration, so cron and

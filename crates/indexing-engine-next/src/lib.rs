@@ -26,8 +26,8 @@ mod worker;
 
 pub use builder::{BuildError, Engine, EngineBuilder};
 pub use config::{
-    ClusterPoolConfig, EngineConfig, LaneConfig, MAX_TASK_AGE, NonZeroDuration, PoolConfig,
-    TimerConfig,
+    ClusterPoolConfig, EngineConfig, InvalidDuration, LaneConfig, MAX_TASK_AGE, NonZeroDuration,
+    PoolConfig, TimerConfig, read_duration,
 };
 pub use event::{
     EngineEvent, Failure, LaneEvent, LaneStep, Observer, TaskEvent, TaskIdentity, TaskStep,

@@ -13,6 +13,7 @@ use crate::billing::BillingConfig;
 use crate::clickhouse::ClickHouseConfiguration;
 use crate::clickhouse_setup::ClickHouseSetupConfig;
 use crate::engine::{EngineConfiguration, ScheduleConfig};
+use crate::engine_next::EngineNextConfiguration;
 use crate::features::FeaturesConfig;
 use crate::gitlab::{GitlabClientConfiguration, GitlabConfig};
 use crate::grpc::GrpcConfig;
@@ -59,6 +60,7 @@ pub struct AppConfig {
     pub billing: BillingConfig,
     pub features: FeaturesConfig,
     pub object_storage: ObjectStorageConfig,
+    pub engine_next: Option<EngineNextConfiguration>,
 }
 
 impl AppConfig {
@@ -615,6 +617,54 @@ schedule:
             config.schedule.tasks.global.schedule.cron.expression(),
             "0 */2 * * * *"
         );
+    }
+
+    #[test]
+    fn an_engine_next_block_lists_the_modules_and_the_config_of_the_engine() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let overlay = write_overlay(
+            dir.path(),
+            "engine-next.yaml",
+            r#"
+engine_next:
+  modules: [namespace_deletion]
+  planner: true
+  timers:
+    namespace_deletion:
+      every: 24h
+  lanes:
+    namespace.deletion/default:
+      slots: 1
+      timeout: 12h
+  nats:
+    ack_wait: 60s
+"#,
+        );
+        let secrets = dir.path().join("secrets");
+        std::fs::create_dir(&secrets).unwrap();
+
+        let config = AppConfig::load_from(Some(&overlay), &secrets).unwrap();
+
+        let next = config.engine_next.expect("the overlay sets engine_next");
+        assert!(next.owns(crate::IndexerModule::NamespaceDeletion));
+        assert!(!next.owns(crate::IndexerModule::Sdlc));
+        assert!(next.planner);
+        assert_eq!(next.timers["namespace_deletion"].every, "24h");
+        let lane = &next.lanes["namespace.deletion/default"];
+        assert_eq!((lane.slots, lane.timeout.as_str()), (1, "12h"));
+        assert_eq!(next.nats.ack_wait.as_deref(), Some("60s"));
+    }
+
+    #[test]
+    fn a_config_with_no_engine_next_block_keeps_every_module_on_v1() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let overlay = write_overlay(dir.path(), "custom.yaml", OVERLAY_BASE);
+        let secrets = dir.path().join("secrets");
+        std::fs::create_dir(&secrets).unwrap();
+
+        let config = AppConfig::load_from(Some(&overlay), &secrets).unwrap();
+
+        assert_eq!(config.engine_next, None);
     }
 
     #[test]

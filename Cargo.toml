@@ -281,6 +281,7 @@ orbit-prompts = { path = "crates/orbit-prompts" }
 orbit-search = { path = "crates/orbit-search" }
 orbit-server = { path = "crates/orbit-server" }
 orbit-server-config = { path = "crates/orbit-server-config" }
+indexing-engine-next = { path = "crates/indexing-engine-next" }
 orbit-utils = { path = "crates/utils" }
 orbit-versions = { path = "crates/orbit-versions" }
 pipeline = { path = "crates/query-engine/pipeline" }
