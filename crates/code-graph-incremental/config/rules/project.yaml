@@ -1,12 +1,17 @@
+module: project
+layer: core
+applies: all
+
 data:
   index_files: [__init__.py, __init__.pyi, index.ts, index.tsx, index.js, index.jsx, index.mjs, mod.rs,
     lib.rs, main.rs]
   source_roots: []
 
-project:
-  - stage: source_roots
-    rewrite:
-      - '(__dir %source_roots $$$REST)': '(__dir @$ROOT (__source_root) $$$REST)'
-  - stage: lookup
-    rewrite:
-      - '(__root $ROOT:(__dir !(__package) !(__source_root)))': '+ (__source_root)'
+stages:
+  project:
+    - stage: source_roots
+      rewrite:
+        - '(__dir %source_roots $$$REST)': '(__dir @$ROOT (__source_root) $$$REST)'
+    - stage: lookup
+      rewrite:
+        - '(__root $ROOT:(__dir !(__package) !(__source_root)))': '+ (__source_root)'

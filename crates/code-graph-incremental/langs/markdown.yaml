@@ -1,26 +1,32 @@
-import: [shapes]
+module: markdown
+layer: languages
+applies: { language: markdown }
 
-canonicalize:
-  - stage: normalize
-    rewrite:
-      - '(document $$$C)': '%source_file($$$C)'
-  - stage: classify
-    rewrite:
-      - '(section $N:heading $K:section_key $$$C)': '(__def (__defname @$N) (__section) (__fqn_segment @$K) $$$C)'
-      - '(front_matter $N:name $K:segment $$$C)': '(__def (__defname @$N) (__front_matter) (__fqn_segment @$K) $$$C)'
-  - stage: tag-defs
-    rewrite:
-      - '(__def (__section))': '#scoped=true #definition_span=true'
-  - stage: embed
-    rewrite:
-      - '(code_block $I:code_info)': 'parse($ROOT, @$I)'
+imports: [shapes]
 
-display:
-  - stage: fqn
-    rewrite:
-      - '$M:__source_file': '#entity=File #fqn=@$M | stem | split_last("/") | replace("\", "\\") | replace("#", "\#") #file_path=@$M'
-      - '(__def)': '#entity=Definition #fqn=$ROOT | tag_up("fqn") | concat("#", $ROOT | child("__fqn_segment")) #file_path=$ROOT | tag_up("file_path")'
-  - stage: def_type
-    rewrite:
-      - '(__def (__section))': '#def_type=Section'
-      - '(__def (__front_matter))': '#def_type=FrontMatter'
+stages:
+  canonicalize:
+    - stage: normalize
+      rewrite:
+        - '(document $$$C)': '%source_file($$$C)'
+    - stage: classify
+      rewrite:
+        - '(section $N:heading $K:section_key $$$C)': '(__def (__defname @$N) (__section) (__fqn_segment @$K) $$$C)'
+        - '(front_matter $N:name $K:segment $$$C)': '(__def (__defname @$N) (__front_matter) (__fqn_segment @$K) $$$C)'
+    - stage: tag-defs
+      rewrite:
+        - '(__def (__section))': '#scoped=true #definition_span=true'
+    - stage: embed
+      rewrite:
+        - '(code_block $I:code_info)': 'parse($ROOT, @$I)'
+
+  display:
+    - stage: fqn
+      before: language
+      rewrite:
+        - '$M:__source_file': '#entity=File #fqn=@$M | stem | split_last("/") | replace("\", "\\") | replace("#", "\#") #file_path=@$M'
+        - '(__def)': '#entity=Definition #fqn=$ROOT | tag_up("fqn") | concat("#", $ROOT | child("__fqn_segment")) #file_path=$ROOT | tag_up("file_path")'
+    - stage: def_type
+      rewrite:
+        - '(__def (__section))': '#def_type=Section'
+        - '(__def (__front_matter))': '#def_type=FrontMatter'

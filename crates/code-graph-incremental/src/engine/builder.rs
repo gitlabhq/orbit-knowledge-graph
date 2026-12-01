@@ -15,8 +15,8 @@ pub struct Engine {
     /// Per tree set, the frontend that builds its trees; none for the set
     /// input files parse into.
     pub sets: Vec<Option<Box<dyn SetFrontend>>>,
-    /// The rule set of trees that span the family: every member's own rules,
-    /// then the shared ones, over the members' data together.
+    /// The rule set of trees that span the family: every member's modules
+    /// together.
     pub family_rules: usize,
     pub limits: Limits,
     pub pipeline: crate::engine::Pipeline,
@@ -34,17 +34,15 @@ pub struct Mounted {
     pub reads_files: bool,
 }
 
-/// The YAML an engine compiles: pipeline.yaml, the rule files every
-/// frontend shares, and the libraries rule files import by name.
+/// The YAML an engine compiles: pipeline.yaml and every rule module, by path.
 #[derive(Clone, Copy)]
 pub struct PipelineSource {
     pub pipeline: &'static str,
-    pub rules: &'static [(&'static str, &'static str)],
-    pub libs: &'static [(&'static str, &'static str)],
+    pub modules: &'static [(&'static str, &'static str)],
 }
 
 /// How an engine is put together: the frontends it mounts, each with the
-/// rule file its trees run, the pipeline, the modules, the budgets, and the
+/// language whose modules its trees run, the pipeline, the modules, the budgets, and the
 /// interner it compiles into. The first frontend reads what no other does.
 pub struct EngineBuilder {
     frontends: Vec<(
@@ -60,25 +58,24 @@ pub struct EngineBuilder {
 }
 
 impl EngineBuilder {
-    /// Mounts a frontend whose trees run `rules`, a language's own rule
-    /// file, if it has one.
+    /// Mounts a frontend whose trees run the modules that apply to `language`.
     pub fn frontend(
         mut self,
         frontend: Box<dyn crate::frontend::Frontend>,
-        rules: Option<&'static str>,
+        language: Option<&'static str>,
     ) -> Self {
-        self.frontends.push((frontend, rules, true));
+        self.frontends.push((frontend, language, true));
         self
     }
 
     /// Adds a frontend that reads no files itself: rules parse nodes with
-    /// it, and the trees it mounts run `rules`.
+    /// it, and the trees it mounts run the modules that apply to `language`.
     pub fn embedded(
         mut self,
         frontend: Box<dyn crate::frontend::Frontend>,
-        rules: Option<&'static str>,
+        language: Option<&'static str>,
     ) -> Self {
-        self.frontends.push((frontend, rules, false));
+        self.frontends.push((frontend, language, false));
         self
     }
 
@@ -122,36 +119,29 @@ impl EngineBuilder {
             return Err(LoadError("an engine needs a frontend".into()));
         }
         let lang = self.lang.unwrap_or_default();
-        let mut langs: Vec<Option<&'static str>> = Vec::new();
-        let mut frontends = Vec::new();
-        for (frontend, yaml, reads_files) in self.frontends {
-            let same = |s: &Option<&str>| s.map(str::as_ptr) == yaml.map(str::as_ptr);
-            let rules = match langs.iter().position(same) {
-                Some(at) => at,
-                None => {
-                    langs.push(yaml);
-                    langs.len() - 1
-                }
-            };
-            frontends.push(Mounted {
+        let languages: Vec<(Option<&str>, bool)> = self
+            .frontends
+            .iter()
+            .map(|(_, l, reads)| (*l, *reads))
+            .collect();
+        let (program, of_frontend) = crate::engine::read::program(&crate::engine::read::Sources {
+            pipeline: source.pipeline,
+            modules: source.modules,
+            frontends: &languages,
+        })?;
+        let program_hash = program_hash(&source, &languages);
+        let family_rules = program.sets.len() - 1;
+        let pipeline = crate::engine::Pipeline::build(&lang, &program, self.modules)?;
+        let frontends: Vec<Mounted> = self
+            .frontends
+            .into_iter()
+            .zip(of_frontend)
+            .map(|((frontend, _, reads_files), rules)| Mounted {
                 frontend,
                 rules,
                 reads_files,
-            });
-        }
-        let program_hash = program_hash(&source, &langs);
-        let pipeline = crate::engine::Pipeline::load(
-            &lang,
-            &crate::engine::read::Sources {
-                pipeline: source.pipeline,
-                rules: source.rules,
-                libs: source.libs,
-                langs: &langs,
-                family: &file_rules(&frontends),
-            },
-            self.modules,
-        )?;
-        let family_rules = langs.len();
+            })
+            .collect();
         let mut sets: Vec<Option<Box<dyn SetFrontend>>> =
             lang.tree_sets().iter().map(|_| None).collect();
         for (name, mut frontend) in self.sets {
@@ -248,28 +238,11 @@ impl Engine {
     }
 }
 
-fn file_rules(frontends: &[Mounted]) -> Vec<usize> {
-    let mut rules = Vec::new();
-    for m in frontends.iter().filter(|m| m.reads_files) {
-        if !rules.contains(&m.rules) {
-            rules.push(m.rules);
-        }
-    }
-    rules.sort_unstable();
-    rules
-}
-
-fn program_hash(source: &PipelineSource, langs: &[Option<&str>]) -> u64 {
+fn program_hash(source: &PipelineSource, languages: &[(Option<&str>, bool)]) -> u64 {
     let texts = [source.pipeline]
         .into_iter()
-        .chain(
-            source
-                .rules
-                .iter()
-                .chain(source.libs)
-                .flat_map(|(n, y)| [*n, *y]),
-        )
-        .chain(langs.iter().map(|y| y.unwrap_or("")));
+        .chain(source.modules.iter().flat_map(|(n, y)| [*n, *y]))
+        .chain(languages.iter().map(|(l, _)| l.unwrap_or("")));
     let mut bytes = Vec::new();
     for text in texts {
         bytes.extend_from_slice(text.as_bytes());

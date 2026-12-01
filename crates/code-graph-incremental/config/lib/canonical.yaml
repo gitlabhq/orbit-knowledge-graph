@@ -1,6 +1,9 @@
-import: [shapes]
+module: canonical
+layer: shared
 
-stages:
+imports: [shapes]
+
+fragments:
   tag_file_dir:
     - stage: tag-file-dir
       rewrite:

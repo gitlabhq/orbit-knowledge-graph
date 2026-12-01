@@ -1,2 +1,7 @@
-normalize:
-  - '(__mount $ROOT:(__source_file $$$C))': '$$$C'
+module: normalize
+layer: core
+applies: all
+
+stages:
+  normalize:
+    - '(__mount $ROOT:(__source_file $$$C))': '$$$C'

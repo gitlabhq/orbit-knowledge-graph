@@ -8,14 +8,17 @@ pub use super::program::BudgetSpec;
 
 pub struct Program {
     pub pipeline: Pipeline,
-    pub shared: File,
-    /// Each language's own rules, then the family's: every member's together.
-    pub langs: Vec<Option<File>>,
+    /// The modules that apply to every tree, composed.
+    pub shared: Set,
+    /// Each rule set, then the family's: every member's together.
+    pub sets: Vec<Set>,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pipeline {
+    /// The layers modules apply in, first to last.
+    pub layers: Vec<String>,
     pub scopes: Vec<String>,
     pub edges: Vec<String>,
     #[serde(default)]
@@ -73,14 +76,24 @@ impl TryFrom<String> for Function {
     }
 }
 
+/// A rule set: its modules' data, the definitions of those not shared,
+/// and per phase every stage in order.
 #[derive(Debug, Clone, Default)]
-pub struct File {
+pub struct Set {
     pub data: BTreeMap<String, DataSpec>,
-    pub shapes: BTreeMap<String, Shape>,
     pub defs: Vec<Def>,
-    pub phases: BTreeMap<String, Vec<Section>>,
+    pub phases: BTreeMap<String, Vec<Placed>>,
     /// Row shapes by name: the names of the values a row carries, in order.
     pub rows: BTreeMap<String, Vec<String>>,
+}
+
+/// A stage in its rule set, with its module's shapes and whether the
+/// module applies to every tree.
+#[derive(Debug, Clone)]
+pub struct Placed {
+    pub section: Section,
+    pub shapes: std::sync::Arc<BTreeMap<String, Shape>>,
+    pub shared: bool,
 }
 
 /// `%name(params)`: a template whose parameters name its arguments' captures.
@@ -122,7 +135,10 @@ pub struct Def {
     pub name: String,
     pub params: Vec<String>,
     pub body: DefBody,
+    /// The module and layer that define it.
     pub origin: String,
+    /// Written `override name(...)`: it replaces an earlier definition.
+    pub replaces: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -136,10 +152,12 @@ pub enum DefBody {
 #[derive(Debug, Clone)]
 pub struct Section {
     pub name: String,
+    /// The module that writes it.
+    pub module: String,
     pub repeat: bool,
     /// Runs over the trees mounted in the file, before each tree's own
     /// rules, instead of over the file's own tree.
-    pub before_mounts: bool,
+    pub mounted: bool,
     pub rules: Rules,
 }
 

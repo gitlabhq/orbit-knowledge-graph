@@ -1,97 +1,101 @@
+module: link
+layer: core
+applies: all
 
-link:
-  impl:
-    - '(__def $N:(__defname "/./") (__impl))':
-        imports: { from: $N, to: '$N | reference', resolution: reference }
+stages:
+  link:
+    impl:
+      - '(__def $N:(__defname "/./") (__impl))':
+          imports: { from: $N, to: '$N | reference', resolution: reference }
 
-  def:
-    - '(__def (__defname "/./") $$$S:__supertype)':
-        defines: { from: 'minus(scope($ROOT), file($ROOT))', to: $ROOT }
-        extends: { from: $ROOT, to: '$ROOT | supers' }
+    def:
+      - '(__def (__defname "/./") $$$S:__supertype)':
+          defines: { from: 'minus(scope($ROOT), file($ROOT))', to: $ROOT }
+          extends: { from: $ROOT, to: '$ROOT | supers' }
 
-  decorator:
-    - '$D:(__def $ROOT:__decorator)':
-        calls: { from: $D, to: '$ROOT | type | is_def' }
-        imports:
-          - { from: $D, to: '$ROOT | type | imported', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
-          - { from: $D, to: '$ROOT | unbound | wildcards_for($ROOT)', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
+    decorator:
+      - '$D:(__def $ROOT:__decorator)':
+          calls: { from: $D, to: '$ROOT | type | is_def' }
+          imports:
+            - { from: $D, to: '$ROOT | type | imported', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
+            - { from: $D, to: '$ROOT | unbound | wildcards_for($ROOT)', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
 
-  call:
-    - '(__def $K:__class|__struct|__impl|__interface|__trait|__enum (__binding "/^$/" (__rhs $ROOT:__call)))': none
-    - '(__call $C:__callee (__property)) when $C | type | is_class': none
-    - '(__call (__callee (__member $O?:__object $DI:(__dispatch !(__object)))))':
-        imports:
-          - { from: $O, to: '$O | reference', site: '$ROOT | binding_site', resolution: reference }
-          - { from: $DI, to: '$DI | reference', site: '$ROOT | binding_site', resolution: reference }
-    - '(__call (__callee $M:(__member $O:__object (__dispatch (__object))))) when $O | name | is_contract':
-        type_flow: { to: '$M | receiver_calls', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
-    - '(__call #implicit_self (__callee "/./")) when targets($ROOT, true)':
-        calls: { to: 'targets($ROOT, true) | callable', site: $ROOT }
-        imports: { to: 'targets($ROOT, true) | imported', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
-        type_flow: { to: 'targets($ROOT, true) | produced', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
-    - '(__call #implicit_self (__callee %builtins)) when unresolved($ROOT, true)':
-        imports: { to: '$ROOT | mod.ssa.wildcards | callable_import("callable")', site: $ROOT, resolution: reference }
-    - '(__call #implicit_self (__callee %providers)) when unresolved($ROOT, true)':
-        imports:
-          - { to: '$ROOT | mod.ssa.wildcards | callable_import("callable") | sourced(%providers, true)', site: $ROOT, resolution: reference }
-          - { to: '$ROOT | mod.ssa.wildcards | callable_import("callable") | sourced(%providers, false)', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
-    - '(__call #implicit_self (__callee "/./")) when in("true", %late_wildcards)': none
-    - '(__call #implicit_self (__callee "/./")) when unresolved($ROOT, true)':
-        imports: { to: '$ROOT | mod.ssa.wildcards | callable_import("callable")', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
-    - '(__call #implicit_self (__callee "/./"))': none
-    - '(__call $C:(__callee $M?:__member)) when $ROOT | mod.ssa.pending':
-        type_flow:
-          - { to: '$M | receiver_calls', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
-          - { to: '$ROOT | mod.ssa.deferred | produced', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
-        calls: { to: '$ROOT | mod.ssa.deferred | callable', site: $ROOT }
-        imports: { to: '$ROOT | mod.ssa.deferred | imported', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
-    - '(__call (__callee $M:(__member $O:__object)))':
-        type_flow:
-          - { to: '$M | receiver_calls', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
-          - { to: '$O | type | unmatched($M) | produced', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
-          - { to: '$O | chain_head | type | typed_calls', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
-          - { to: '$ROOT | mod.ssa.deferred | unmatched($M) | produced', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
-        calls:
-          - { to: '$O | type | member($M)', site: $ROOT }
-          - { to: '$O | type | unmatched($M) | callable', site: $ROOT }
-          - { to: '$ROOT | mod.ssa.deferred | member($M)', site: $ROOT }
-          - { to: '$ROOT | mod.ssa.deferred | unmatched($M) | callable', site: $ROOT }
-        imports:
-          - { to: '$O | type | unmatched($M) | imported', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
-          - { to: '$O | unbound | wildcards_for($ROOT)', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
-          - { to: '$ROOT | mod.ssa.deferred | unmatched($M) | imported', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
-          - { to: '$ROOT | unbound_receiver | mod.ssa.wildcards', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
-    - '(__call (__callee (__member)))': none
-    - '(__call (__callee $I:__ivar))':
-        calls: { to: 'lookup(@$I, $ROOT, scope($ROOT) | class)', site: $ROOT }
-    - '(__call (__callee "/./")) when targets($ROOT, false)':
-        calls: { to: 'targets($ROOT, false) | callable', site: $ROOT }
-        imports: { to: 'targets($ROOT, false) | imported', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
-        type_flow: { to: 'targets($ROOT, false) | produced', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
-    - '(__call (__callee %builtins)) when unresolved($ROOT, false)':
-        imports: { to: '$ROOT | mod.ssa.wildcards', site: $ROOT, resolution: reference }
-    - '(__call (__callee %providers)) when unresolved($ROOT, false)':
-        imports:
-          - { to: '$ROOT | mod.ssa.wildcards | sourced(%providers, true)', site: $ROOT, resolution: reference }
-          - { to: '$ROOT | mod.ssa.wildcards | sourced(%providers, false)', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
-    - '(__call (__callee "/./")) when in("true", %late_wildcards)': none
-    - '(__call (__callee "/./")) when unresolved($ROOT, false)':
-        imports: { to: '$ROOT | mod.ssa.wildcards', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
+    call:
+      - '(__def $K:__class|__struct|__impl|__interface|__trait|__enum (__binding "/^$/" (__rhs $ROOT:__call)))': none
+      - '(__call $C:__callee (__property)) when $C | type | is_class': none
+      - '(__call (__callee (__member $O?:__object $DI:(__dispatch !(__object)))))':
+          imports:
+            - { from: $O, to: '$O | reference', site: '$ROOT | binding_site', resolution: reference }
+            - { from: $DI, to: '$DI | reference', site: '$ROOT | binding_site', resolution: reference }
+      - '(__call (__callee $M:(__member $O:__object (__dispatch (__object))))) when $O | name | is_contract':
+          type_flow: { to: '$M | receiver_calls', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
+      - '(__call #implicit_self (__callee "/./")) when targets($ROOT, true)':
+          calls: { to: 'targets($ROOT, true) | callable', site: $ROOT }
+          imports: { to: 'targets($ROOT, true) | imported', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
+          type_flow: { to: 'targets($ROOT, true) | produced', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
+      - '(__call #implicit_self (__callee %builtins)) when unresolved($ROOT, true)':
+          imports: { to: '$ROOT | mod.ssa.wildcards | callable_import("callable")', site: $ROOT, resolution: reference }
+      - '(__call #implicit_self (__callee %providers)) when unresolved($ROOT, true)':
+          imports:
+            - { to: '$ROOT | mod.ssa.wildcards | callable_import("callable") | sourced(%providers, true)', site: $ROOT, resolution: reference }
+            - { to: '$ROOT | mod.ssa.wildcards | callable_import("callable") | sourced(%providers, false)', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
+      - '(__call #implicit_self (__callee "/./")) when in("true", %late_wildcards)': none
+      - '(__call #implicit_self (__callee "/./")) when unresolved($ROOT, true)':
+          imports: { to: '$ROOT | mod.ssa.wildcards | callable_import("callable")', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
+      - '(__call #implicit_self (__callee "/./"))': none
+      - '(__call $C:(__callee $M?:__member)) when $ROOT | mod.ssa.pending':
+          type_flow:
+            - { to: '$M | receiver_calls', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
+            - { to: '$ROOT | mod.ssa.deferred | produced', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
+          calls: { to: '$ROOT | mod.ssa.deferred | callable', site: $ROOT }
+          imports: { to: '$ROOT | mod.ssa.deferred | imported', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
+      - '(__call (__callee $M:(__member $O:__object)))':
+          type_flow:
+            - { to: '$M | receiver_calls', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
+            - { to: '$O | type | unmatched($M) | produced', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
+            - { to: '$O | chain_head | type | typed_calls', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
+            - { to: '$ROOT | mod.ssa.deferred | unmatched($M) | produced', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
+          calls:
+            - { to: '$O | type | member($M)', site: $ROOT }
+            - { to: '$O | type | unmatched($M) | callable', site: $ROOT }
+            - { to: '$ROOT | mod.ssa.deferred | member($M)', site: $ROOT }
+            - { to: '$ROOT | mod.ssa.deferred | unmatched($M) | callable', site: $ROOT }
+          imports:
+            - { to: '$O | type | unmatched($M) | imported', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
+            - { to: '$O | unbound | wildcards_for($ROOT)', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
+            - { to: '$ROOT | mod.ssa.deferred | unmatched($M) | imported', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
+            - { to: '$ROOT | unbound_receiver | mod.ssa.wildcards', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
+      - '(__call (__callee (__member)))': none
+      - '(__call (__callee $I:__ivar))':
+          calls: { to: 'lookup(@$I, $ROOT, scope($ROOT) | class)', site: $ROOT }
+      - '(__call (__callee "/./")) when targets($ROOT, false)':
+          calls: { to: 'targets($ROOT, false) | callable', site: $ROOT }
+          imports: { to: 'targets($ROOT, false) | imported', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
+          type_flow: { to: 'targets($ROOT, false) | produced', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
+      - '(__call (__callee %builtins)) when unresolved($ROOT, false)':
+          imports: { to: '$ROOT | mod.ssa.wildcards', site: $ROOT, resolution: reference }
+      - '(__call (__callee %providers)) when unresolved($ROOT, false)':
+          imports:
+            - { to: '$ROOT | mod.ssa.wildcards | sourced(%providers, true)', site: $ROOT, resolution: reference }
+            - { to: '$ROOT | mod.ssa.wildcards | sourced(%providers, false)', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
+      - '(__call (__callee "/./")) when in("true", %late_wildcards)': none
+      - '(__call (__callee "/./")) when unresolved($ROOT, false)':
+          imports: { to: '$ROOT | mod.ssa.wildcards', site: $ROOT, resolution: 'resolution(TARGET, $ROOT)' }
 
-  member:
-    - '(__callee $ROOT:__member)': none
-    - '(__member (__object $ROOT:__member))': none
-    - '(__member) when $ROOT | mod.ssa.slot': none
-    - '(__member $O:__object)':
-        calls:
-          - { to: '$O | type | member($ROOT)', resolution: reference }
-          - { to: '$O | type | unmatched($ROOT) | callable', resolution: reference }
-        imports: { to: '$O | type | unmatched($ROOT) | imported', site: '$ROOT | binding_site', resolution: reference }
-        type_flow: { to: '$O | type | unmatched($ROOT) | produced', site: $ROOT, resolution: reference }
+    member:
+      - '(__callee $ROOT:__member)': none
+      - '(__member (__object $ROOT:__member))': none
+      - '(__member) when $ROOT | mod.ssa.slot': none
+      - '(__member $O:__object)':
+          calls:
+            - { to: '$O | type | member($ROOT)', resolution: reference }
+            - { to: '$O | type | unmatched($ROOT) | callable', resolution: reference }
+          imports: { to: '$O | type | unmatched($ROOT) | imported', site: '$ROOT | binding_site', resolution: reference }
+          type_flow: { to: '$O | type | unmatched($ROOT) | produced', site: $ROOT, resolution: reference }
 
-  bare:
-    - '(__binding $B:(__rhs !$ANY)) when $B | name | imported':
-        imports: { to: '$B | name | imported', site: $ROOT, resolution: reference }
-        type_flow: { to: $ROOT, site: $ROOT }
-    - '(__binding $B:(__rhs !$ANY))':
-        calls: { to: '$B | name | initialized', site: $ROOT }
+    bare:
+      - '(__binding $B:(__rhs !$ANY)) when $B | name | imported':
+          imports: { to: '$B | name | imported', site: $ROOT, resolution: reference }
+          type_flow: { to: $ROOT, site: $ROOT }
+      - '(__binding $B:(__rhs !$ANY))':
+          calls: { to: '$B | name | initialized', site: $ROOT }

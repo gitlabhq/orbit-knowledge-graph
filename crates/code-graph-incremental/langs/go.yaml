@@ -1,4 +1,8 @@
-import: [canonical, display, shapes]
+module: go
+layer: languages
+applies: { language: go }
+
+imports: [canonical, display_fragments, shapes]
 
 data:
   builtins: [append, cap, clear, close, complex, copy, delete, imag, len, make, max, min, new, panic,
@@ -19,98 +23,101 @@ data:
   type_specs: [type_spec, type_alias]
 
 define:
-  other_parts(ROOT): >-
+  override other_parts(ROOT): >-
     minus(union(select(under(file($ROOT)), '(__def $N:__defname)', $ROOT | child("__defname")),
     select(files, '(__def $N:__defname)' by $ROOT | package_name, $ROOT | package_name)), $ROOT)
     | impl_pair($ROOT)
   package_name(ROOT): '$ROOT | child("__defname") | concat("@", $ROOT | tag_up("file_dir") or ".")'
 
-canonicalize:
-  - stage: normalize
-    rewrite:
-      - '(source_file $$$C)': '%source_file($$$C)'
-      - '(package_clause $P:package_identifier)': '(go_pkg (__package @$P) (__module_export (__import (__source @$P) (__source_path "./*") (__name "*"))))'
-      - '(return_statement $$$VALS)': '(__ssa_return $$$VALS)'
-      - '(generic_type type: $T:type_identifier)': '(type_identifier @$T)'
-      - '(pointer_type $T:type_identifier)': '(type_identifier @$T)'
-      - '(composite_literal type: $T:type_identifier body: $B)': '(__struct_lit @$T $B)'
-      - '(unary_expression operand: $O:__struct_lit)': '$O'
-      - '(parameter_declaration name: $A:identifier name: $B:identifier type: $T:type_identifier)': '(parameter_declaration (__binding @$A (__ssa_typed @$T)) (__binding @$B (__ssa_typed @$T)))'
-      - '(parameter_declaration name: $N:identifier type: $T:type_identifier)': '(__binding @$N (__ssa_typed @$T))'
-      - '(%params name: $N:identifier)': '(__binding @$N)'
-  - stage: retag-expressions
-    rewrite:
-      - '(parenthesized_expression $V:__call)': '$V'
-      - '(selector_expression operand: $O:__member field: $F)': '%member($F, $O)'
-      - '(selector_expression operand: $O:__call field: $F)': '%member($F, $O)'
-      - '(selector_expression operand: $O field: $F)': '%member_text($F, $O)'
-      - '(call_expression function: $F:__member arguments: $A)': '(__call (__callee $F) $A)'
-      - '(call_expression function: $F arguments: $A)': '%call($F, $A)'
-  - stage: imports
-    rewrite:
-      - '(import_spec name: $A:package_identifier path: (interpreted_string_literal $P:interpreted_string_literal_content))': '(__import (__source @$P) (__source_path @$P | regex_replace("$", "/*")) (__name @$P | split_last("/") (__alias @$A)))'
-      - '(import_spec name: (dot) path: (interpreted_string_literal $P:interpreted_string_literal_content))': '(__import (__source @$P) (__source_path @$P | regex_replace("$", "/*")) (__name @$P | split_last("/") (__ssa_hint "*")))'
-      - '(import_spec path: (interpreted_string_literal $P:interpreted_string_literal_content))': '(__import (__source @$P) (__source_path @$P | regex_replace("$", "/*")) (__name @$P | split_last("/")))'
-  - stage: classify
-    rewrite:
-      - '(short_var_declaration left: (expression_list $N:identifier) right: (expression_list $R:__struct_lit))': '(__binding @$N (__declaration) (__ssa_typed @$R) $R)'
-      - '(short_var_declaration left: (expression_list $N:identifier) right: (expression_list $R:__call))': '(__binding @$N (__declaration) (__rhs $R))'
-      - '(short_var_declaration left: (expression_list $N:identifier) right: (expression_list $R))': '(__binding @$N (__declaration) (__rhs @$R $R))'
-      - '(assignment_statement left: (expression_list $N:identifier) right: (expression_list $R:__struct_lit))': '(__binding @$N (__ssa_typed @$R) $R)'
-      - '(assignment_statement left: (expression_list $N:identifier) right: (expression_list $R:__call))': '%bind_call($N, $R)'
-      - '(assignment_statement left: (expression_list $N:identifier) right: (expression_list $R))': '%bind($N, $R)'
-      - '(var_spec name: $N:identifier type: $T:type_identifier value: (expression_list $V))': '(var_spec (__def (__defname @$N) (__variable)) (__binding @$N (__ssa_typed @$T) (__rhs $V)))'
-      - '(var_spec name: $N:identifier type: $T:type_identifier)': '(var_spec (__def (__defname @$N) (__variable)) (__binding @$N (__ssa_typed @$T)))'
-      - '(var_spec name: $N:identifier value: (expression_list $V:__struct_lit))': '(var_spec (__def (__defname @$N) (__variable)) (__binding @$N (__ssa_typed @$V) $V))'
-      - '(var_spec name: $N:identifier value: (expression_list $V:__call))': '(var_spec (__def (__defname @$N) (__variable)) %bind_call($N, $V))'
-      - '(var_spec name: $N:identifier value: (expression_list $V))': '(var_spec (__def (__defname @$N) (__variable)) %bind($N, $V))'
-      - '(var_spec name: $N:identifier)': '(var_spec (__def (__defname @$N) (__variable)) (__binding @$N))'
-      - '(const_spec name: $N:identifier)': '(__def (__defname @$N) (__constant))'
-      - '(if_statement initializer:? $I condition: $COND consequence: $C alternative:? $A)': '(__ssa_branch $I $COND (__ssa_arm $C) (__ssa_arm? $A))'
-      - '(expression_switch_statement value:? $V $$$CASES:expression_case|default_case)': '(__ssa_branch $V $$$CASES->__ssa_arm)'
-      - '(type_switch_statement $$$CASES:type_case|default_case)': '(__ssa_branch $$$CASES->__ssa_arm)'
-      - '(select_statement $$$CASES:communication_case|default_case)': '(__ssa_branch $$$CASES->__ssa_arm)'
-      - '(for_statement $$$H body: $B)': '(__ssa_loop $$$H $B)'
-      - '(method_elem name: $N parameters: $P result:? $RT:type_identifier)': '(__def (__defname @$N) (__method) (__ssa_return_type? @$RT) $P)'
-      - '(type_spec name: $N type: (struct_type (field_declaration_list $$$F:field_declaration)))': '(__def (__defname @$N) (__struct) $$$F->struct_field)'
-      - '(type_spec name: $N type: (interface_type $$$M))': '(__def (__defname @$N) (__interface) $$$M)'
-      - '(%type_specs name: $N)': '(__def (__defname @$N) (__type_alias))'
-      - '(function_declaration name: $N parameters: $P result:? $RT:type_identifier body: $B)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $P $B)'
-      - '(method_declaration receiver: (parameter_list $R:(__binding $T:__ssa_typed)) name: $N parameters: $P result:? $RT:type_identifier body: $B)': '(__def (__defname @$T) (__impl) (__def (__defname @$N) (__method) (__ssa_return_type? @$RT) $R $P $B))'
-      - '(method_declaration receiver: (parameter_list (parameter_declaration type: $T:type_identifier)) name: $N parameters: $P result:? $RT:type_identifier body: $B)': '(__def (__defname @$T) (__impl) (__def (__defname @$N) (__method) (__ssa_return_type? @$RT) $P $B))'
-  - stage: ssa-cleanup
-    rewrite:
-      - '(struct_field name: $N:field_identifier type: (func_type))': '(__def (__defname @$N) (__field_def)) #callable=true'
-      - '(struct_field name: $N:field_identifier)': '(__def (__defname @$N) (__field_def))'
-      - '(struct_field type: $T:type_identifier)': '(__supertype @$T)'
-      - '(__ssa_return (expression_list $V:__struct_lit))': '(__ssa_return (__call (__callee @$V) $V))'
-      - '(__ssa_return (expression_list $V:identifier))': '%return_value($V)'
-  - stage: tag-defs
-    rewrite:
-      - '(block $$$V)': '(__scope $$$V)'
-      - use: function_def_tags
-      - use: type_def_tags
-      - use: interface_def_tags
-      - use: alias_field_def_tags
-      - '(__def (__variable))': '#value=true'
-      - '(__def (__constant))': '#value=true'
-  - use: tag_file_dir
-  - use: resolve_paths
+stages:
+  canonicalize:
+    - stage: normalize
+      rewrite:
+        - '(source_file $$$C)': '%source_file($$$C)'
+        - '(package_clause $P:package_identifier)': '(go_pkg (__package @$P) (__module_export (__import (__source @$P) (__source_path "./*") (__name "*"))))'
+        - '(return_statement $$$VALS)': '(__ssa_return $$$VALS)'
+        - '(generic_type type: $T:type_identifier)': '(type_identifier @$T)'
+        - '(pointer_type $T:type_identifier)': '(type_identifier @$T)'
+        - '(composite_literal type: $T:type_identifier body: $B)': '(__struct_lit @$T $B)'
+        - '(unary_expression operand: $O:__struct_lit)': '$O'
+        - '(parameter_declaration name: $A:identifier name: $B:identifier type: $T:type_identifier)': '(parameter_declaration (__binding @$A (__ssa_typed @$T)) (__binding @$B (__ssa_typed @$T)))'
+        - '(parameter_declaration name: $N:identifier type: $T:type_identifier)': '(__binding @$N (__ssa_typed @$T))'
+        - '(%params name: $N:identifier)': '(__binding @$N)'
+    - stage: retag-expressions
+      rewrite:
+        - '(parenthesized_expression $V:__call)': '$V'
+        - '(selector_expression operand: $O:__member field: $F)': '%member($F, $O)'
+        - '(selector_expression operand: $O:__call field: $F)': '%member($F, $O)'
+        - '(selector_expression operand: $O field: $F)': '%member_text($F, $O)'
+        - '(call_expression function: $F:__member arguments: $A)': '(__call (__callee $F) $A)'
+        - '(call_expression function: $F arguments: $A)': '%call($F, $A)'
+    - stage: imports
+      rewrite:
+        - '(import_spec name: $A:package_identifier path: (interpreted_string_literal $P:interpreted_string_literal_content))': '(__import (__source @$P) (__source_path @$P | regex_replace("$", "/*")) (__name @$P | split_last("/") (__alias @$A)))'
+        - '(import_spec name: (dot) path: (interpreted_string_literal $P:interpreted_string_literal_content))': '(__import (__source @$P) (__source_path @$P | regex_replace("$", "/*")) (__name @$P | split_last("/") (__ssa_hint "*")))'
+        - '(import_spec path: (interpreted_string_literal $P:interpreted_string_literal_content))': '(__import (__source @$P) (__source_path @$P | regex_replace("$", "/*")) (__name @$P | split_last("/")))'
+    - stage: classify
+      rewrite:
+        - '(short_var_declaration left: (expression_list $N:identifier) right: (expression_list $R:__struct_lit))': '(__binding @$N (__declaration) (__ssa_typed @$R) $R)'
+        - '(short_var_declaration left: (expression_list $N:identifier) right: (expression_list $R:__call))': '(__binding @$N (__declaration) (__rhs $R))'
+        - '(short_var_declaration left: (expression_list $N:identifier) right: (expression_list $R))': '(__binding @$N (__declaration) (__rhs @$R $R))'
+        - '(assignment_statement left: (expression_list $N:identifier) right: (expression_list $R:__struct_lit))': '(__binding @$N (__ssa_typed @$R) $R)'
+        - '(assignment_statement left: (expression_list $N:identifier) right: (expression_list $R:__call))': '%bind_call($N, $R)'
+        - '(assignment_statement left: (expression_list $N:identifier) right: (expression_list $R))': '%bind($N, $R)'
+        - '(var_spec name: $N:identifier type: $T:type_identifier value: (expression_list $V))': '(var_spec (__def (__defname @$N) (__variable)) (__binding @$N (__ssa_typed @$T) (__rhs $V)))'
+        - '(var_spec name: $N:identifier type: $T:type_identifier)': '(var_spec (__def (__defname @$N) (__variable)) (__binding @$N (__ssa_typed @$T)))'
+        - '(var_spec name: $N:identifier value: (expression_list $V:__struct_lit))': '(var_spec (__def (__defname @$N) (__variable)) (__binding @$N (__ssa_typed @$V) $V))'
+        - '(var_spec name: $N:identifier value: (expression_list $V:__call))': '(var_spec (__def (__defname @$N) (__variable)) %bind_call($N, $V))'
+        - '(var_spec name: $N:identifier value: (expression_list $V))': '(var_spec (__def (__defname @$N) (__variable)) %bind($N, $V))'
+        - '(var_spec name: $N:identifier)': '(var_spec (__def (__defname @$N) (__variable)) (__binding @$N))'
+        - '(const_spec name: $N:identifier)': '(__def (__defname @$N) (__constant))'
+        - '(if_statement initializer:? $I condition: $COND consequence: $C alternative:? $A)': '(__ssa_branch $I $COND (__ssa_arm $C) (__ssa_arm? $A))'
+        - '(expression_switch_statement value:? $V $$$CASES:expression_case|default_case)': '(__ssa_branch $V $$$CASES->__ssa_arm)'
+        - '(type_switch_statement $$$CASES:type_case|default_case)': '(__ssa_branch $$$CASES->__ssa_arm)'
+        - '(select_statement $$$CASES:communication_case|default_case)': '(__ssa_branch $$$CASES->__ssa_arm)'
+        - '(for_statement $$$H body: $B)': '(__ssa_loop $$$H $B)'
+        - '(method_elem name: $N parameters: $P result:? $RT:type_identifier)': '(__def (__defname @$N) (__method) (__ssa_return_type? @$RT) $P)'
+        - '(type_spec name: $N type: (struct_type (field_declaration_list $$$F:field_declaration)))': '(__def (__defname @$N) (__struct) $$$F->struct_field)'
+        - '(type_spec name: $N type: (interface_type $$$M))': '(__def (__defname @$N) (__interface) $$$M)'
+        - '(%type_specs name: $N)': '(__def (__defname @$N) (__type_alias))'
+        - '(function_declaration name: $N parameters: $P result:? $RT:type_identifier body: $B)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $P $B)'
+        - '(method_declaration receiver: (parameter_list $R:(__binding $T:__ssa_typed)) name: $N parameters: $P result:? $RT:type_identifier body: $B)': '(__def (__defname @$T) (__impl) (__def (__defname @$N) (__method) (__ssa_return_type? @$RT) $R $P $B))'
+        - '(method_declaration receiver: (parameter_list (parameter_declaration type: $T:type_identifier)) name: $N parameters: $P result:? $RT:type_identifier body: $B)': '(__def (__defname @$T) (__impl) (__def (__defname @$N) (__method) (__ssa_return_type? @$RT) $P $B))'
+    - stage: ssa-cleanup
+      rewrite:
+        - '(struct_field name: $N:field_identifier type: (func_type))': '(__def (__defname @$N) (__field_def)) #callable=true'
+        - '(struct_field name: $N:field_identifier)': '(__def (__defname @$N) (__field_def))'
+        - '(struct_field type: $T:type_identifier)': '(__supertype @$T)'
+        - '(__ssa_return (expression_list $V:__struct_lit))': '(__ssa_return (__call (__callee @$V) $V))'
+        - '(__ssa_return (expression_list $V:identifier))': '%return_value($V)'
+    - stage: tag-defs
+      rewrite:
+        - '(block $$$V)': '(__scope $$$V)'
+        - use: function_def_tags
+        - use: type_def_tags
+        - use: interface_def_tags
+        - use: alias_field_def_tags
+        - '(__def (__variable))': '#value=true'
+        - '(__def (__constant))': '#value=true'
+    - use: tag_file_dir
+    - use: resolve_paths
 
-project:
-  - stage: modules
-    rewrite:
-      - '(__file "go.mod" (__field "module" $V:__str))': '(__file "go.mod" (__alias @$V | regex_replace("$", "/*") (__str @$ROOT | tree_path | regex_replace("go\.mod$", "*"))))'
+  project:
+    - stage: modules
+      before: source_roots
+      rewrite:
+        - '(__file "go.mod" (__field "module" $V:__str))': '(__file "go.mod" (__alias @$V | regex_replace("$", "/*") (__str @$ROOT | tree_path | regex_replace("go\.mod$", "*"))))'
 
-display:
-  - stage: fqn
-    rewrite:
-      - '$M:__source_file': '#entity=File #fqn=$M | child("__package") #file_path=@$M'
-      - '(__def (__impl))': '#entity=Definition #file_path=$ROOT | tag_up("file_path")'
-      - '(__def !(__impl))': '#entity=Definition #fqn=$ROOT | tag_up("fqn") | concat(".", $ROOT | child("__defname")) | keep_last(".", 64, 4096) #file_path=$ROOT | tag_up("file_path")'
-  - use: def_types
-  - stage: imports
-    rewrite:
-      - use: import_entity
-      - '(__name)': '#import_type=Import'
-      - use: aliased_import_type
+  display:
+    - stage: fqn
+      before: language
+      rewrite:
+        - '$M:__source_file': '#entity=File #fqn=$M | child("__package") #file_path=@$M'
+        - '(__def (__impl))': '#entity=Definition #file_path=$ROOT | tag_up("file_path")'
+        - '(__def !(__impl))': '#entity=Definition #fqn=$ROOT | tag_up("fqn") | concat(".", $ROOT | child("__defname")) | keep_last(".", 64, 4096) #file_path=$ROOT | tag_up("file_path")'
+    - use: def_types
+    - stage: imports
+      rewrite:
+        - use: import_entity
+        - '(__name)': '#import_type=Import'
+        - use: aliased_import_type

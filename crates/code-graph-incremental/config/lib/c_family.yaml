@@ -1,6 +1,9 @@
-import: [shapes]
+module: c_family
+layer: shared
 
-stages:
+imports: [shapes]
+
+fragments:
   c_statements:
     - '(declaration declarator: (init_declarator declarator: $N:identifier value: $V:__call))': '(__binding @$N (__declaration) (__rhs $V))'
     - '(declaration declarator: (init_declarator declarator: (pointer_declarator declarator: $N:identifier) value: $V:__call))': '(__binding @$N (__declaration) (__rhs $V))'

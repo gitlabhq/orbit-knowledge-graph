@@ -1,6 +1,9 @@
-import: [shapes]
+module: statements
+layer: shared
 
-stages:
+imports: [shapes]
+
+fragments:
   canonical_callee_calls:
     - '(call_expression function: $F:__ivar arguments: $A)': '(__call (__callee $F) $A)'
     - '(call_expression function: $F:__member arguments: $A)': '(__call (__callee $F) $A)'

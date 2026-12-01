@@ -1,3 +1,7 @@
+module: define
+layer: core
+applies: all
+
 define:
   file(ROOT): root($ROOT)
   is_file(ROOT):

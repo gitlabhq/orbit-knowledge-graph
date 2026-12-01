@@ -20,6 +20,7 @@ pub type Cap = SmallVec<[crate::engine::Loc; 1]>;
 pub type Nodes = SmallVec<[u32; 1]>;
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(Debug))]
 pub struct Slots {
     names: Vec<Box<str>>,
     filters: Vec<KindFilter>,
@@ -137,6 +138,7 @@ impl Test {
     }
 }
 
+#[cfg_attr(test, derive(Debug))]
 pub enum Text {
     Any,
     Syms(Box<[u32]>),
@@ -147,6 +149,7 @@ pub enum Text {
 /// Node flags a pattern can test with `#name`; any other `#name` is a tag.
 pub const FLAGS: [&str; 4] = ["lifted", "labelled", "named", "synth"];
 
+#[cfg_attr(test, derive(Debug))]
 pub enum Pat {
     Node {
         kind: KindFilter,
@@ -178,12 +181,14 @@ pub enum Pat {
     Desc(Box<Pat>, KindFilter),
 }
 
+#[cfg_attr(test, derive(Debug))]
 pub enum TplText<T> {
     None,
     Lit(u32),
     Expr { slot: u16, index: usize, expr: T },
 }
 
+#[cfg_attr(test, derive(Debug))]
 pub enum Tpl<T> {
     Node {
         kind: u16,

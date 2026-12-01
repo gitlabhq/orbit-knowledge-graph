@@ -1,4 +1,7 @@
-stages:
+module: display_fragments
+layer: shared
+
+fragments:
   def_types:
     - stage: def_type
       rewrite:

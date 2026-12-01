@@ -1,4 +1,8 @@
-import: [canonical, display, shapes]
+module: lua
+layer: languages
+applies: { language: lua }
+
+imports: [canonical, display_fragments, shapes]
 
 data:
   source_roots: [src, lua, lib]
@@ -14,58 +18,60 @@ data:
   - [table, concat, insert, move, pack, remove, sort, unpack]
   loops: [for_statement, while_statement, repeat_statement]
 
-canonicalize:
-  - stage: imports
-    rewrite:
-      - '(function_call name: (identifier "require") arguments: (arguments (string content: $S:string_content)))': '(lua_require @$S)'
-  - stage: imports-bind
-    rewrite:
-      - '(variable_declaration (assignment_statement (variable_list $N:identifier) (expression_list $R:lua_require)))': '(__import (__source @$R) (__source_path @$R | replace(".", "/")) (__name @$R | split_last(".") (__alias @$N)))'
-      - '(assignment_statement (variable_list $N:identifier) (expression_list $R:lua_require))': '(__import (__source @$R) (__source_path @$R | replace(".", "/")) (__name @$R | split_last(".") (__alias @$N)))'
-  - stage: imports-bare
-    rewrite:
-      - '(lua_require)': '(__import (__source @$ROOT) (__source_path @$ROOT | replace(".", "/")) (__name @$ROOT | split_last(".")))'
-  - stage: normalize
-    rewrite:
-      - '(variable_declaration (assignment_statement (variable_list $N:identifier) (expression_list $V)))': '(local_assignment (__name @$N) $V)'
-      - '(chunk $$$C)': '%source_file($$$C)'
-      - '(return_statement $$$V)': '(__ssa_return $$$V)'
-      - '(parameters $$$P)': '(parameters $$$P=>__binding)'
-  - stage: retag-calls
-    rewrite:
-      - '(function_call name: (dot_index_expression table: $T:identifier field: $F:identifier) arguments: $A)': '(__call (__callee %member_text($F, $T)) $A)'
-      - '(function_call name: (method_index_expression table: $T:identifier method: $F:identifier) arguments: $A)': '(__call (__callee %member_text($F, $T)) $A)'
-      - '(function_call name: $F:identifier arguments: $A)': '%call($F, $A)'
-  - stage: classify
-    rewrite:
-      - '(local_assignment $N:__name $V:table_constructor)': '(__def (__defname @$N $N) (__class) $V)'
-      - '(local_assignment $N:__name $V:__call)': '(__binding @$N $N (__declaration) (__rhs $V))'
-      - '(local_assignment $N:__name $V)': '(__binding @$N $N (__declaration) (__rhs @$V $V))'
-      - '(assignment_statement (variable_list $N:identifier) (expression_list $V:table_constructor))': '(__def (__defname @$N) (__class) $V)'
-      - '(assignment_statement (variable_list $N:identifier) (expression_list $V:__call))': '%bind_call($N, $V)'
-      - '(assignment_statement (variable_list $N:identifier) (expression_list $V))': '%bind($N, $V)'
-      - '(if_statement condition: $C $$$X)': '(__ssa_branch $C (__ssa_arm $$$X))'
-      - '(%loops body: $B)': '%loop($B)'
-      - '(function_declaration name: (dot_index_expression table: $T:identifier field: $F:identifier) parameters: $P body:? $B)': '(__def (__defname @$T) (__impl) (__def (__defname @$F) (__function) $P $B))'
-      - '(function_declaration name: (method_index_expression table: $T:identifier method: $F:identifier) parameters: $P body:? $B)': '(__def (__defname @$T) (__impl) (__def (__defname @$F) (__method) (__binding "self" (__ssa_typed @$T)) $P $B))'
-      - '(function_declaration name: $N:identifier parameters: $P body:? $B)': '(__def (__defname @$N) (__function) $P $B)'
-      - '(function_definition parameters: $P body: $B)': '(function_definition $P $B)'
-  - stage: ssa-cleanup
-    rewrite:
-      - '(block $$$B)': '(__scope $$$B)'
-      - '(__ssa_return (expression_list $V:identifier))': '%return_value($V)'
-  - stage: tag-defs
-    rewrite:
-      - use: function_def_tags
-      - use: type_def_tags
-  - use: tag_file_dir
-  - use: resolve_paths
+stages:
+  canonicalize:
+    - stage: imports
+      rewrite:
+        - '(function_call name: (identifier "require") arguments: (arguments (string content: $S:string_content)))': '(lua_require @$S)'
+    - stage: imports-bind
+      rewrite:
+        - '(variable_declaration (assignment_statement (variable_list $N:identifier) (expression_list $R:lua_require)))': '(__import (__source @$R) (__source_path @$R | replace(".", "/")) (__name @$R | split_last(".") (__alias @$N)))'
+        - '(assignment_statement (variable_list $N:identifier) (expression_list $R:lua_require))': '(__import (__source @$R) (__source_path @$R | replace(".", "/")) (__name @$R | split_last(".") (__alias @$N)))'
+    - stage: imports-bare
+      rewrite:
+        - '(lua_require)': '(__import (__source @$ROOT) (__source_path @$ROOT | replace(".", "/")) (__name @$ROOT | split_last(".")))'
+    - stage: normalize
+      rewrite:
+        - '(variable_declaration (assignment_statement (variable_list $N:identifier) (expression_list $V)))': '(local_assignment (__name @$N) $V)'
+        - '(chunk $$$C)': '%source_file($$$C)'
+        - '(return_statement $$$V)': '(__ssa_return $$$V)'
+        - '(parameters $$$P)': '(parameters $$$P=>__binding)'
+    - stage: retag-calls
+      rewrite:
+        - '(function_call name: (dot_index_expression table: $T:identifier field: $F:identifier) arguments: $A)': '(__call (__callee %member_text($F, $T)) $A)'
+        - '(function_call name: (method_index_expression table: $T:identifier method: $F:identifier) arguments: $A)': '(__call (__callee %member_text($F, $T)) $A)'
+        - '(function_call name: $F:identifier arguments: $A)': '%call($F, $A)'
+    - stage: classify
+      rewrite:
+        - '(local_assignment $N:__name $V:table_constructor)': '(__def (__defname @$N $N) (__class) $V)'
+        - '(local_assignment $N:__name $V:__call)': '(__binding @$N $N (__declaration) (__rhs $V))'
+        - '(local_assignment $N:__name $V)': '(__binding @$N $N (__declaration) (__rhs @$V $V))'
+        - '(assignment_statement (variable_list $N:identifier) (expression_list $V:table_constructor))': '(__def (__defname @$N) (__class) $V)'
+        - '(assignment_statement (variable_list $N:identifier) (expression_list $V:__call))': '%bind_call($N, $V)'
+        - '(assignment_statement (variable_list $N:identifier) (expression_list $V))': '%bind($N, $V)'
+        - '(if_statement condition: $C $$$X)': '(__ssa_branch $C (__ssa_arm $$$X))'
+        - '(%loops body: $B)': '%loop($B)'
+        - '(function_declaration name: (dot_index_expression table: $T:identifier field: $F:identifier) parameters: $P body:? $B)': '(__def (__defname @$T) (__impl) (__def (__defname @$F) (__function) $P $B))'
+        - '(function_declaration name: (method_index_expression table: $T:identifier method: $F:identifier) parameters: $P body:? $B)': '(__def (__defname @$T) (__impl) (__def (__defname @$F) (__method) (__binding "self" (__ssa_typed @$T)) $P $B))'
+        - '(function_declaration name: $N:identifier parameters: $P body:? $B)': '(__def (__defname @$N) (__function) $P $B)'
+        - '(function_definition parameters: $P body: $B)': '(function_definition $P $B)'
+    - stage: ssa-cleanup
+      rewrite:
+        - '(block $$$B)': '(__scope $$$B)'
+        - '(__ssa_return (expression_list $V:identifier))': '%return_value($V)'
+    - stage: tag-defs
+      rewrite:
+        - use: function_def_tags
+        - use: type_def_tags
+    - use: tag_file_dir
+    - use: resolve_paths
 
-display:
-  - stage: fqn
-    rewrite:
-      - '$M:__source_file': '#entity=File #file_path=@$M'
-      - '(__def (__impl))': '#fqn=$ROOT | tag_up("fqn") | concat(".", $ROOT | child("__defname")) | keep_last(".", 64, 4096)'
-      - use: def_fqn_dotted_except_impl
-  - use: def_types
-  - use: display_wildcard_imports
+  display:
+    - stage: fqn
+      before: language
+      rewrite:
+        - '$M:__source_file': '#entity=File #file_path=@$M'
+        - '(__def (__impl))': '#fqn=$ROOT | tag_up("fqn") | concat(".", $ROOT | child("__defname")) | keep_last(".", 64, 4096)'
+        - use: def_fqn_dotted_except_impl
+    - use: def_types
+    - use: display_wildcard_imports

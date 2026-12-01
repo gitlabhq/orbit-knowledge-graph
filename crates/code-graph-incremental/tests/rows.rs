@@ -16,19 +16,24 @@ modules:
 phases:
   - { name: mark, walks: [files] }
   - { name: export, walks: [files], reads: [files] }
+layers: [core]
 ";
 
 const RULES: &str = "
+module: export
+layer: core
+applies: all
 rows:
   tagged: [name, tags]
-mark:
-  - stage: mark
-    rewrite:
-      - '(identifier)': '(__name @$ROOT)'
-export:
-  rows:
-    - '(__name)': >-
-        row(tagged, $ROOT, name: $ROOT, tags: list(\"const\", $ROOT, \"local\"))
+stages:
+  mark:
+    - stage: mark
+      rewrite:
+        - '(identifier)': '(__name @$ROOT)'
+  export:
+    rows:
+      - '(__name)': >-
+          row(tagged, $ROOT, name: $ROOT, tags: list(\"const\", $ROOT, \"local\"))
 ";
 
 static MODULES: &[Registration] = &[register::<Core>(), register::<Rows>()];
@@ -38,8 +43,7 @@ fn a_row_carries_a_list_of_values_as_one_value() {
     let engine = Engine::builder()
         .pipeline(PipelineSource {
             pipeline: PIPELINE,
-            rules: &[("export", RULES)],
-            libs: &[],
+            modules: &[("export.yaml", RULES)],
         })
         .frontend(frontend::for_language(SupportLang::JavaScript), None)
         .modules(MODULES)

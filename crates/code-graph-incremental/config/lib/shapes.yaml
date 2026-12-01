@@ -1,3 +1,6 @@
+module: shapes
+layer: shared
+
 shapes:
   'member(M, O)': '(__member @$M (__object $O))'
   'member_text(M, O)': '(__member @$M (__object @$O $O))'

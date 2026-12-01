@@ -1,3 +1,7 @@
+module: resolve
+layer: core
+applies: all
+
 data:
   import_kinds: [__import, __import_type]
 
@@ -113,89 +117,90 @@ define:
     '_ when $ROOT | returns | is_class': '$ROOT | returns'
     '_': 'visible($ROOT | returns, $ROOT | returns)'
 
-resolve:
-  destructure:
-    - '(__destructure $S:__rhs $ROOT:__binding)':
-        calls: { to: 'aligned($S | source_class | components, $ROOT)', site: $ROOT }
-  link:
-    - '(__link $A:__anchor) when linked_section($ROOT, $A)':
-        links: { from: 'file($ROOT)', to: 'linked_section($ROOT, $A)' }
-    - '(__link) when linked_file($ROOT)':
-        links: { from: 'file($ROOT)', to: 'linked_file($ROOT)' }
+stages:
+  resolve:
+    destructure:
+      - '(__destructure $S:__rhs $ROOT:__binding)':
+          calls: { to: 'aligned($S | source_class | components, $ROOT)', site: $ROOT }
+    link:
+      - '(__link $A:__anchor) when linked_section($ROOT, $A)':
+          links: { from: 'file($ROOT)', to: 'linked_section($ROOT, $A)' }
+      - '(__link) when linked_file($ROOT)':
+          links: { from: 'file($ROOT)', to: 'linked_file($ROOT)' }
 
-  import:
-    - '$I:(%import_kinds $ROOT:__name) when $I | modules':
-        imports: { from: $ROOT, to: '$I | modules | offered(written($ROOT)) | elsewhere(file($ROOT))' }
-    - '$I:(%import_kinds $ROOT:__name)':
-        imports: { from: $ROOT, to: '$I | submodule($ROOT) | offered(written($ROOT)) | elsewhere(file($ROOT))' }
+    import:
+      - '$I:(%import_kinds $ROOT:__name) when $I | modules':
+          imports: { from: $ROOT, to: '$I | modules | offered(written($ROOT)) | elsewhere(file($ROOT))' }
+      - '$I:(%import_kinds $ROOT:__name)':
+          imports: { from: $ROOT, to: '$I | submodule($ROOT) | offered(written($ROOT)) | elsewhere(file($ROOT))' }
 
-  call:
-    - '(__call (__callee $M:(__member $O:__object))) when $O | read | is_file':
-        calls: { to: '$O | read | is_file | offered($M) | callable | elsewhere(file($ROOT))', site: $ROOT }
-        imports: { from: '$O | namespace_name', to: '$O | read | is_file | offered($M) | callable | elsewhere(file($ROOT))' }
-        fallbacks: { to: '$O | namespace_miss($M)', site: $ROOT }
-    - '(__call (__callee $M:(__member $O:(__object (__member))))) when $O | namespace_of':
-        calls: { to: '$O | namespace_of | offered($M) | callable | elsewhere(file($ROOT))', site: $ROOT }
-    - '(__call (__callee $M:(__member $O:__object $D:(__dispatch !(__object)))))':
-        calls: { to: '$O | type | dispatched($D | type, $M)', site: $ROOT }
-    - '(__call (__callee $M:(__member $O:__object (__dispatch (__object))))) when $O | type | is_contract':
-        calls: { to: '$ROOT | follow(type_flow, site) | producing | member($M) or $O | type | member($M) | elsewhere(file($ROOT))', site: $ROOT }
-    - '(__call (__callee $M:(__member $O:(__object (__qualifier)))))':
-        calls: { to: '$O | type | member($M) | elsewhere(file($ROOT))', site: $ROOT }
-    - '(__call (__callee $M:(__member $O:(__object !(__call) !(__member) !(__object) !(__qualifier) !(__ivar)))))':
-        calls:
-          - { to: '$O | type | member($M) | elsewhere(file($ROOT)) or $O | type | member($M) | impl_member', site: $ROOT }
-          - { to: 'chained($ROOT, $M) or $ROOT | follow(type_flow, site) | annotated | member($M)', site: $ROOT }
-    - '(__call (__callee $M:(__member $O:__object)))':
-        calls:
-          - { to: '$O | type | member($M) | elsewhere(file($ROOT)) or $O | type | member($M) | impl_member', site: $ROOT }
-          - { to: 'chained($ROOT, $M)', site: $ROOT }
-    - '(__call (__type) (__callee $I:__ivar))':
-        calls: { to: '$I | ivar | type_node | type | callable | elsewhere(file($ROOT))', site: $ROOT }
-    - '(__call (__callee $I:__ivar))':
-        calls: { to: 'lookup(@$I, $ROOT, scope($ROOT) | class) | elsewhere(file($ROOT))', site: $ROOT }
-    - '(__call #implicit_self (__callee "/./"))':
-        calls: { to: 'targets($ROOT, true) | callable | elsewhere(file($ROOT))', site: $ROOT }
-    - '(__call (__callee "/./"))':
-        calls:
-          - { to: 'targets($ROOT, false) | callable | elsewhere(file($ROOT))', site: $ROOT }
-          - { to: '$ROOT | impl_targets | callable', site: $ROOT }
+    call:
+      - '(__call (__callee $M:(__member $O:__object))) when $O | read | is_file':
+          calls: { to: '$O | read | is_file | offered($M) | callable | elsewhere(file($ROOT))', site: $ROOT }
+          imports: { from: '$O | namespace_name', to: '$O | read | is_file | offered($M) | callable | elsewhere(file($ROOT))' }
+          fallbacks: { to: '$O | namespace_miss($M)', site: $ROOT }
+      - '(__call (__callee $M:(__member $O:(__object (__member))))) when $O | namespace_of':
+          calls: { to: '$O | namespace_of | offered($M) | callable | elsewhere(file($ROOT))', site: $ROOT }
+      - '(__call (__callee $M:(__member $O:__object $D:(__dispatch !(__object)))))':
+          calls: { to: '$O | type | dispatched($D | type, $M)', site: $ROOT }
+      - '(__call (__callee $M:(__member $O:__object (__dispatch (__object))))) when $O | type | is_contract':
+          calls: { to: '$ROOT | follow(type_flow, site) | producing | member($M) or $O | type | member($M) | elsewhere(file($ROOT))', site: $ROOT }
+      - '(__call (__callee $M:(__member $O:(__object (__qualifier)))))':
+          calls: { to: '$O | type | member($M) | elsewhere(file($ROOT))', site: $ROOT }
+      - '(__call (__callee $M:(__member $O:(__object !(__call) !(__member) !(__object) !(__qualifier) !(__ivar)))))':
+          calls:
+            - { to: '$O | type | member($M) | elsewhere(file($ROOT)) or $O | type | member($M) | impl_member', site: $ROOT }
+            - { to: 'chained($ROOT, $M) or $ROOT | follow(type_flow, site) | annotated | member($M)', site: $ROOT }
+      - '(__call (__callee $M:(__member $O:__object)))':
+          calls:
+            - { to: '$O | type | member($M) | elsewhere(file($ROOT)) or $O | type | member($M) | impl_member', site: $ROOT }
+            - { to: 'chained($ROOT, $M)', site: $ROOT }
+      - '(__call (__type) (__callee $I:__ivar))':
+          calls: { to: '$I | ivar | type_node | type | callable | elsewhere(file($ROOT))', site: $ROOT }
+      - '(__call (__callee $I:__ivar))':
+          calls: { to: 'lookup(@$I, $ROOT, scope($ROOT) | class) | elsewhere(file($ROOT))', site: $ROOT }
+      - '(__call #implicit_self (__callee "/./"))':
+          calls: { to: 'targets($ROOT, true) | callable | elsewhere(file($ROOT))', site: $ROOT }
+      - '(__call (__callee "/./"))':
+          calls:
+            - { to: 'targets($ROOT, false) | callable | elsewhere(file($ROOT))', site: $ROOT }
+            - { to: '$ROOT | impl_targets | callable', site: $ROOT }
 
-  late_wildcard:
-    - '(__call (__callee %builtins))': none
-    - '(__call (__callee %providers))': none
-    - '(__call (__callee (__member $O:__object))) when in("true", %late_wildcards)':
-        fallbacks: { to: '$ROOT | wildcard_miss($O)', site: $ROOT }
-    - '(__call (__callee "/./")) when in("true", %late_wildcards)':
-        fallbacks: { to: '$ROOT | wildcard_miss($ROOT)', site: $ROOT }
+    late_wildcard:
+      - '(__call (__callee %builtins))': none
+      - '(__call (__callee %providers))': none
+      - '(__call (__callee (__member $O:__object))) when in("true", %late_wildcards)':
+          fallbacks: { to: '$ROOT | wildcard_miss($O)', site: $ROOT }
+      - '(__call (__callee "/./")) when in("true", %late_wildcards)':
+          fallbacks: { to: '$ROOT | wildcard_miss($ROOT)', site: $ROOT }
 
-  member:
-    - '(__callee $ROOT:__member)': none
-    - '(__member (__object $ROOT:__member))': none
-    - '(__member "/./" $O:(__object !(__call) !(__member) !(__object) !(__qualifier) !(__ivar)))':
-        calls: { to: '$ROOT | follow(type_flow, site) | producing | member($ROOT) | elsewhere(file($ROOT))', resolution: reference }
+    member:
+      - '(__callee $ROOT:__member)': none
+      - '(__member (__object $ROOT:__member))': none
+      - '(__member "/./" $O:(__object !(__call) !(__member) !(__object) !(__qualifier) !(__ivar)))':
+          calls: { to: '$ROOT | follow(type_flow, site) | producing | member($ROOT) | elsewhere(file($ROOT))', resolution: reference }
 
-  imported_receiver:
-    - '(__call (__callee (__member $O:__object))) when receiver_imports($ROOT)':
-        calls: { to: 'receiver_imports($ROOT) | follow(imports, from) | callable | elsewhere(file($ROOT))', site: $ROOT }
+    imported_receiver:
+      - '(__call (__callee (__member $O:__object))) when receiver_imports($ROOT)':
+          calls: { to: 'receiver_imports($ROOT) | follow(imports, from) | callable | elsewhere(file($ROOT))', site: $ROOT }
 
-  produced_call:
-    - '(__call (__callee "/./")) when $ROOT | follow(type_flow, site) | producing':
-        calls: { to: '$ROOT | follow(type_flow, site) | producing | called', site: $ROOT }
+    produced_call:
+      - '(__call (__callee "/./")) when $ROOT | follow(type_flow, site) | producing':
+          calls: { to: '$ROOT | follow(type_flow, site) | producing | called', site: $ROOT }
 
-  bound_import_call:
-    - '(__call (__callee "/./")) when $ROOT | follow(type_flow, site) | follow(imports, site)':
-        calls: { to: '$ROOT | follow(type_flow, site) | follow(imports, site) | follow(imports, from) | callable | elsewhere(file($ROOT))', site: $ROOT }
-        imports: { to: '$ROOT | follow(type_flow, site) | follow(imports, site)', site: $ROOT }
+    bound_import_call:
+      - '(__call (__callee "/./")) when $ROOT | follow(type_flow, site) | follow(imports, site)':
+          calls: { to: '$ROOT | follow(type_flow, site) | follow(imports, site) | follow(imports, from) | callable | elsewhere(file($ROOT))', site: $ROOT }
+          imports: { to: '$ROOT | follow(type_flow, site) | follow(imports, site)', site: $ROOT }
 
-  bound_import:
-    - '(__binding (__rhs !$ANY)) when $ROOT | follow(imports, site)':
-        calls: { to: '$ROOT | follow(imports, site) | follow(imports, from) | initialized | elsewhere(file($ROOT))', site: $ROOT }
+    bound_import:
+      - '(__binding (__rhs !$ANY)) when $ROOT | follow(imports, site)':
+          calls: { to: '$ROOT | follow(imports, site) | follow(imports, from) | initialized | elsewhere(file($ROOT))', site: $ROOT }
 
-  decorator:
-    - '$D:(__def $ROOT:__decorator)':
-        calls: { from: $D, to: '$ROOT | type | is_def | elsewhere(file($ROOT))' }
+    decorator:
+      - '$D:(__def $ROOT:__decorator)':
+          calls: { from: $D, to: '$ROOT | type | is_def | elsewhere(file($ROOT))' }
 
-  supertype:
-    - '$D:(__def $ROOT:__supertype)':
-        extends: { from: $D, to: '$ROOT | type | is_def | elsewhere(file($ROOT))' }
+    supertype:
+      - '$D:(__def $ROOT:__supertype)':
+          extends: { from: $D, to: '$ROOT | type | is_def | elsewhere(file($ROOT))' }

@@ -12,19 +12,24 @@ kinds: [__name, __source_file, __root, __dir, __file, __field, __str, __num, __b
 modules:
   core:
     kinds: { mount: __mount }
+layers: [languages]
 phases:
   - { name: mark, walks: [files] }
 ";
 
 const RULES: &str = "
+module: javascript
+layer: languages
+applies: { language: javascript }
 define:
   top(ROOT):
     '(program)': '$ROOT'
     '$P:(_ $ROOT)': 'top($P)'
-mark:
-  - stage: mark
-    rewrite:
-      - '(identifier) when top($ROOT)': '(__name @$ROOT)'
+stages:
+  mark:
+    - stage: mark
+      rewrite:
+        - '(identifier) when top($ROOT)': '(__name @$ROOT)'
 ";
 
 static MODULES: &[Registration] = &[register::<Core>()];
@@ -42,10 +47,12 @@ fn reaches_the_root(depth: usize) -> bool {
         let engine = Engine::builder()
             .pipeline(PipelineSource {
                 pipeline: PIPELINE,
-                rules: &[],
-                libs: &[],
+                modules: &[("javascript.yaml", RULES)],
             })
-            .frontend(frontend::for_language(SupportLang::JavaScript), Some(RULES))
+            .frontend(
+                frontend::for_language(SupportLang::JavaScript),
+                Some("javascript"),
+            )
             .modules(MODULES)
             .limits(Limits::UNLIMITED)
             .build()

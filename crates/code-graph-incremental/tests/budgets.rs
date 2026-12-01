@@ -231,18 +231,23 @@ modules:
 phases:
   - { name: mark, walks: [files] }
   - { name: product, walks: [files], budget: { label: link, tree: file_link_ms } }
+layers: [languages]
 ";
 
 const PRODUCT_RULES: &str = "
-mark:
-  - stage: mark
-    rewrite:
-      - '(identifier)': '(__name @$ROOT)'
-      - '(array $$$C)': '(__arr $$$C)'
-product:
+module: javascript
+layer: languages
+applies: { language: javascript }
+stages:
+  mark:
+    - stage: mark
+      rewrite:
+        - '(identifier)': '(__name @$ROOT)'
+        - '(array $$$C)': '(__arr $$$C)'
   product:
-    - '(__name)':
-        calls: { from: 'ancestors($ROOT)', to: 'ancestors($ROOT)' }
+    product:
+      - '(__name)':
+          calls: { from: 'ancestors($ROOT)', to: 'ancestors($ROOT)' }
 ";
 
 static CORE: &[Registration] = &[register::<Core>()];
@@ -263,12 +268,11 @@ fn a_native_set_product_is_killed_at_its_step_budget() {
         let engine = Engine::builder()
             .pipeline(PipelineSource {
                 pipeline: PRODUCT_PIPELINE,
-                rules: &[],
-                libs: &[],
+                modules: &[("javascript.yaml", PRODUCT_RULES)],
             })
             .frontend(
                 frontend::for_language(SupportLang::JavaScript),
-                Some(PRODUCT_RULES),
+                Some("javascript"),
             )
             .modules(CORE)
             .limits(Limits::UNLIMITED.with_steps("file_link_ms", TINY_STEPS))

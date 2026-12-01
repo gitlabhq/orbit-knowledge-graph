@@ -102,21 +102,6 @@ static LANG_CONFIG: std::sync::LazyLock<LangConfig> = std::sync::LazyLock::new(|
     orbit_utils::yaml::from_str(yaml).expect("failed to parse languages.yaml")
 });
 
-/// The language's rule file: its own, or else the first its family has.
-pub fn lang_yaml(language: SupportLang) -> &'static str {
-    let rules = crate::config::sources("langs", crate::config::LANGS);
-    let named = |lang: SupportLang| {
-        let name: &str = lang.into();
-        rules
-            .iter()
-            .find(|(file, _)| *file == name)
-            .map(|(_, text)| *text)
-    };
-    named(language)
-        .or_else(|| language.family_members().into_iter().find_map(named))
-        .unwrap_or_else(|| panic!("no rule file for {language:?}"))
-}
-
 impl SupportLang {
     pub fn from_extension(ext: &str) -> Option<Self> {
         for (lang, entry) in &LANG_CONFIG.languages {
@@ -186,15 +171,15 @@ impl SupportLang {
 
 impl crate::engine::Engine {
     /// The code-indexing engine for a language's family: a frontend per
-    /// member, the language's own first, each with its rule file, and one per
+    /// member, the language's own first, each running its language's
+    /// modules, and one per
     /// language the members embed, over the code pipeline.
     pub fn family(language: SupportLang) -> crate::engine::EngineBuilder {
         let mut members = language.family_members();
         members.sort_by_key(|&m| m != language);
         let source = crate::engine::PipelineSource {
             pipeline: crate::config::source("config/pipeline.yaml", crate::config::PIPELINE),
-            rules: crate::config::sources("config/rules", crate::config::RULES),
-            libs: crate::config::sources("config/lib", crate::config::LIBS),
+            modules: crate::config::modules(),
         };
         let embedded: Vec<SupportLang> = members
             .iter()
@@ -207,16 +192,13 @@ impl crate::engine::Engine {
                 .pipeline(source)
                 .set_frontend("project", project),
             |builder, member| {
-                builder.frontend(
-                    crate::frontend::for_language(member),
-                    Some(lang_yaml(member)),
-                )
+                builder.frontend(crate::frontend::for_language(member), Some(member.into()))
             },
         );
         embedded.into_iter().fold(builder, |builder, language| {
             builder.embedded(
                 crate::frontend::for_language(language),
-                Some(lang_yaml(language)),
+                Some(language.into()),
             )
         })
     }

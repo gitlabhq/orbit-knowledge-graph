@@ -1,3 +1,4 @@
+layers: [core, shared, languages]
 scopes: [__def]
 edges: [calls, defines, imports, extends, type_flow, links, fallbacks]
 edge_attributes: { site: node, resolution: symbol }

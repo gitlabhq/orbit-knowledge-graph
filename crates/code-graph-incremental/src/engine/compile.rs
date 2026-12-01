@@ -11,7 +11,7 @@ use super::pattern::{self, Shapes, Slots, Tpl};
 use super::program::{
     Cases, Def, Indexer, Match, Pass, Phase, Pipeline, Roles, RowShape, Template, TreeSets,
 };
-use super::spec::{self, DataSpec, DefBody, File, Line, Pair, Program, Rewrite, Rules, Section};
+use super::spec::{self, DataSpec, DefBody, Line, Pair, Placed, Program, Rewrite, Rules, Section};
 use super::{FnId, Kind, Registration, Registry, Val, Vals};
 use crate::error::LoadError;
 use crate::intern::{Lang, TreeSet};
@@ -29,17 +29,8 @@ fn within(src: &str) -> impl Fn(LoadError) -> LoadError + '_ {
 }
 
 impl Pipeline {
-    /// Reads and compiles the rule files of `sources`.
-    pub fn load(
-        lang: &Lang,
-        sources: &super::read::Sources,
-        modules: &'static [Registration],
-    ) -> R<Self> {
-        Self::build(lang, &super::read::program(sources)?, modules)
-    }
-
     /// Compiles `program` against the mounted `modules`; a tree's rules are
-    /// its language's entry in `program.langs`.
+    /// its rule set's entry in `program.sets`.
     pub fn build(lang: &Lang, program: &Program, modules: &'static [Registration]) -> R<Self> {
         let registry = Registry::new(modules);
         let spec = &program.pipeline;
@@ -53,7 +44,7 @@ impl Pipeline {
             lang.intern_kind(kind);
         }
         let names: BTreeSet<&String> = std::iter::once(&program.shared)
-            .chain(program.langs.iter().flatten())
+            .chain(&program.sets)
             .flat_map(|f| f.data.keys())
             .collect();
         let ids: HashMap<String, u16> = names
@@ -61,7 +52,7 @@ impl Pipeline {
             .enumerate()
             .map(|(at, &name)| (name.clone(), at as u16))
             .collect();
-        let settings = merged_data(program);
+        let settings: Vec<_> = program.sets.iter().map(|s| s.data.clone()).collect();
         let values = data_values(&settings, &names, lang);
         let enclosing: Vec<u16> = spec.scopes.iter().map(|k| lang.intern_kind(k)).collect();
         let roles = registry
@@ -114,21 +105,6 @@ impl Pipeline {
         }
         Ok(pipeline)
     }
-}
-
-/// Each language's data: the shared values, overridden by its own.
-fn merged_data(program: &Program) -> Vec<BTreeMap<String, DataSpec>> {
-    program
-        .langs
-        .iter()
-        .map(|file| {
-            let mut merged = program.shared.data.clone();
-            if let Some(file) = file {
-                merged.extend(file.data.clone());
-            }
-            merged
-        })
-        .collect()
 }
 
 /// The ids pipeline.yaml binds to one user's kind and tag roles.
@@ -333,12 +309,7 @@ impl<'a> Compiler<'a> {
     ) -> R<Self> {
         let mut defs = HashMap::new();
         for (at, d) in program.shared.defs.iter().enumerate() {
-            if defs
-                .insert(d.name.clone(), (at as u16, d.params.len()))
-                .is_some()
-            {
-                return Err(error(format!("{}: define {} twice", d.origin, d.name)));
-            }
+            defs.insert(d.name.clone(), (at as u16, d.params.len()));
         }
         let mut next = program.shared.defs.len();
         let mut phased = Vec::new();
@@ -365,12 +336,11 @@ impl<'a> Compiler<'a> {
             }
         }
         let mut locals = Vec::new();
-        for file in &program.langs {
+        for set in &program.sets {
             let mut own = HashMap::new();
-            for d in file.iter().flat_map(|f| &f.defs) {
-                let id = (next as u16, d.params.len());
-                if !defs.contains_key(&d.name) && own.insert(d.name.clone(), id).is_some() {
-                    return Err(error(format!("{}: define {} twice", d.origin, d.name)));
+            for d in &set.defs {
+                if !defs.contains_key(&d.name) {
+                    own.insert(d.name.clone(), (next as u16, d.params.len()));
                 }
                 next += 1;
             }
@@ -543,8 +513,11 @@ impl<'a> Compiler<'a> {
     /// replaces.
     fn defs(&self) -> R<(Vec<Def>, Vec<Shadows>)> {
         let mut defs = Vec::new();
+        let mut latest: HashMap<&str, (u16, usize)> = HashMap::new();
         for d in &self.program.shared.defs {
-            defs.push(self.def(d, None, None)?);
+            let replaced = self.replaced(&latest, d)?;
+            defs.push(self.def(d, None, replaced)?);
+            latest.insert(&d.name, ((defs.len() - 1) as u16, d.params.len()));
         }
         for (name, arity) in &self.phased {
             defs.push(Def {
@@ -552,30 +525,39 @@ impl<'a> Compiler<'a> {
                 cases: Cases::new(Vec::new(), Vec::new()),
                 slots: (*arity).max(1),
             });
+            latest.insert(name, ((defs.len() - 1) as u16, *arity));
         }
         let mut overrides = Vec::new();
-        for (at, file) in self.program.langs.iter().enumerate() {
+        for (at, set) in self.program.sets.iter().enumerate() {
             let mut own = HashMap::new();
-            for d in file.iter().flat_map(|f| &f.defs) {
-                let Some(&(shared, arity)) = self.defs.get(&d.name) else {
-                    defs.push(self.def(d, Some(at as u8), None)?);
-                    continue;
-                };
-                if arity != d.params.len() {
-                    return Err(error(format!(
-                        "{}: define {} takes {arity} parameters",
-                        d.origin, d.name
-                    )));
+            let mut chain = latest.clone();
+            for d in &set.defs {
+                let replaced = self.replaced(&chain, d)?;
+                defs.push(self.def(d, Some(at as u8), replaced)?);
+                let id = (defs.len() - 1) as u16;
+                if let Some(&(base, _)) = self.defs.get(&d.name) {
+                    own.insert(self.registry.def_id(base), self.registry.def_id(id));
                 }
-                defs.push(self.def(d, Some(at as u8), Some((shared, arity)))?);
-                own.insert(
-                    self.registry.def_id(shared),
-                    self.registry.def_id((defs.len() - 1) as u16),
-                );
+                chain.insert(&d.name, (id, d.params.len()));
             }
             overrides.push(own);
         }
         Ok((defs, overrides))
+    }
+
+    /// The definition `d` replaces, which keeps its arity.
+    fn replaced(
+        &self,
+        chain: &HashMap<&str, (u16, usize)>,
+        d: &spec::Def,
+    ) -> R<Option<(u16, usize)>> {
+        match chain.get(d.name.as_str()) {
+            Some(&(_, arity)) if arity != d.params.len() => Err(error(format!(
+                "{}: define {} takes {arity} parameters",
+                d.origin, d.name
+            ))),
+            found => Ok(found.copied()),
+        }
     }
 
     fn def(&self, d: &spec::Def, owner: Option<u8>, shared: Option<(u16, usize)>) -> R<Def> {
@@ -645,24 +627,17 @@ impl<'a> Compiler<'a> {
     ) -> R<Phase> {
         let (post, until_stable) = walk_of(spec)?;
         let defines = self.defines(spec)?;
-        let sections = |file: &'a File| {
-            let shapes = &file.shapes;
-            file.phases
-                .get(&spec.name)
-                .into_iter()
-                .flatten()
-                .map(move |s| (s, shapes))
-        };
-        let shared: Vec<_> = sections(&self.program.shared).collect();
-        let langs: Vec<Vec<_>> = self
+        let placed = |set: &'a spec::Set| set.phases.get(&spec.name).into_iter().flatten();
+        let shared: Vec<&Placed> = placed(&self.program.shared).collect();
+        let sets: Vec<Vec<&Placed>> = self
             .program
-            .langs
+            .sets
             .iter()
-            .map(|f| f.iter().flat_map(sections).collect())
+            .map(|s| placed(s).collect())
             .collect();
-        let all = || shared.iter().chain(langs.iter().flatten());
-        let grouped = all().all(|(s, _)| matches!(s.rules, Rules::Group(_)));
-        if !grouped && all().any(|(s, _)| matches!(s.rules, Rules::Group(_))) {
+        let all = || shared.iter().chain(sets.iter().flatten());
+        let grouped = all().all(|p| matches!(p.section.rules, Rules::Group(_)));
+        if !grouped && all().any(|p| matches!(p.section.rules, Rules::Group(_))) {
             return Err(error(format!(
                 "phase {}: a phase's sections are all groups or all passes",
                 spec.name
@@ -671,22 +646,23 @@ impl<'a> Compiler<'a> {
         let (mut passes, mut by_lang, mut mounted_by_lang) = (Vec::new(), Vec::new(), Vec::new());
         if grouped {
             let mut cases = Vec::new();
-            for (at, own) in langs.iter().enumerate() {
-                cases.extend(own.iter().map(|&(s, shapes)| (s, Some(at as u8), shapes)));
+            for (at, own) in sets.iter().enumerate() {
+                let own = own.iter().filter(|p| !p.shared);
+                cases.extend(own.map(|p| (&p.section, Some(at as u8), &*p.shapes)));
             }
-            cases.extend(shared.iter().map(|&(s, shapes)| (s, None, shapes)));
+            cases.extend(shared.iter().map(|p| (&p.section, None, &*p.shapes)));
             passes.push(self.pass(&cases, post)?);
-            by_lang = vec![vec![0]; langs.len()];
-            mounted_by_lang = vec![Vec::new(); langs.len()];
+            by_lang = vec![vec![0]; sets.len()];
+            mounted_by_lang = vec![Vec::new(); sets.len()];
         } else {
-            for (at, own) in langs.iter().enumerate() {
+            for (at, stages) in sets.iter().enumerate() {
                 let (mut mine, mut inside) = (Vec::new(), Vec::new());
-                for &(stage, shapes) in own.iter().chain(&shared) {
-                    match stage.before_mounts {
+                for p in stages {
+                    match p.section.mounted {
                         true => inside.push(passes.len() as u16),
                         false => mine.push(passes.len() as u16),
                     }
-                    passes.push(self.pass(&[(stage, Some(at as u8), shapes)], post)?);
+                    passes.push(self.pass(&[(&p.section, Some(at as u8), &p.shapes)], post)?);
                 }
                 by_lang.push(mine);
                 mounted_by_lang.push(inside);
@@ -1297,7 +1273,8 @@ mod tests {
         let section = Section {
             name: "imports".into(),
             repeat: false,
-            before_mounts: false,
+            module: "test".into(),
+            mounted: false,
             rules: Rules::Rewrites(pairs.clone()),
         };
         cancelled_tags(&section, &pairs)
@@ -1324,51 +1301,63 @@ mod tests {
         assert!(same_value.is_ok());
     }
 
-    fn load_langs(langs: &[Option<&str>], family: &[usize]) -> R<Pipeline> {
-        Pipeline::load(
-            &Lang::default(),
-            &super::super::read::Sources {
-                pipeline: crate::config::PIPELINE,
-                rules: crate::config::RULES,
-                libs: crate::config::LIBS,
-                langs,
-                family,
-            },
-            crate::modules::ALL,
-        )
+    /// The shipped modules and one test language module per entry, `one`,
+    /// `two`, ..., each read by a frontend of its own.
+    fn load_langs(langs: &[&str]) -> R<Pipeline> {
+        const NAMES: [&str; 2] = ["one", "two"];
+        let mut modules = crate::config::MODULES.to_vec();
+        let owned: Vec<(String, String)> = langs
+            .iter()
+            .zip(NAMES)
+            .map(|(yaml, name)| {
+                let head =
+                    format!("module: {name}\nlayer: languages\napplies: {{ language: {name} }}\n");
+                (format!("{name}.yaml"), head + yaml)
+            })
+            .collect();
+        modules.extend(owned.iter().map(|(p, y)| (p.as_str(), y.as_str())));
+        let frontends: Vec<_> = NAMES[..langs.len()]
+            .iter()
+            .map(|n| (Some(*n), true))
+            .collect();
+        let (program, _) = super::super::read::program(&super::super::read::Sources {
+            pipeline: crate::config::PIPELINE,
+            modules: &modules,
+            frontends: &frontends,
+        })?;
+        Pipeline::build(&Lang::default(), &program, crate::modules::ALL)
     }
 
-    fn load_error(langs: &[Option<&str>], family: &[usize]) -> String {
-        load_langs(langs, family)
-            .err()
-            .expect("the rules fail to load")
-            .0
+    fn load_error(langs: &[&str]) -> String {
+        load_langs(langs).err().expect("the rules fail to load").0
     }
 
     const CALLS_LOCAL: &str = "
 define:
   shout(ROOT): '$ROOT | file'
   keyed(ROOT): \"select(project, '(__dir)' by shout($ROOT), $ROOT)\"
-canonicalize:
-  - stage: normalize
-    rewrite:
-      - '(source_file)': '(__name @$ROOT | shout)'
+stages:
+  canonicalize:
+    - stage: normalize
+      rewrite:
+        - '(source_file)': '(__name @$ROOT | shout)'
 ";
 
     #[test]
     fn a_language_local_definition_is_callable_from_its_rules_and_select_keys() {
-        load_langs(&[Some(CALLS_LOCAL)], &[0]).expect("the local loads");
+        load_langs(&[CALLS_LOCAL]).expect("the local loads");
     }
 
     #[test]
     fn another_languages_rules_cannot_call_a_local_definition() {
         let other = "
-canonicalize:
-  - stage: normalize
-    rewrite:
-      - '(source_file)': '(__name @$ROOT | shout)'
+stages:
+  canonicalize:
+    - stage: normalize
+      rewrite:
+        - '(source_file)': '(__name @$ROOT | shout)'
 ";
-        let error = load_error(&[Some(CALLS_LOCAL), Some(other)], &[0, 1]);
+        let error = load_error(&[CALLS_LOCAL, other]);
         assert!(error.contains("no definition or function"), "{error}");
     }
 
@@ -1376,7 +1365,7 @@ canonicalize:
     fn two_family_members_defining_one_new_name_fail_to_load() {
         let first = "define:\n  shout(ROOT): '$ROOT'\n";
         let second = "define:\n  shout(ROOT): '$ROOT | read'\n";
-        let error = load_error(&[Some(first), Some(second)], &[0, 1]);
+        let error = load_error(&[first, second]);
         assert!(
             error.contains("another family member defines it too"),
             "{error}"
@@ -1385,15 +1374,54 @@ canonicalize:
 
     #[test]
     fn a_local_named_like_a_shared_definition_keeps_the_shared_arity() {
-        let redefinition = "define:\n  parent(ROOT, EXTRA): '$ROOT'\n";
-        let error = load_error(&[Some(redefinition)], &[0]);
+        let redefinition = "define:\n  override parent(ROOT, EXTRA): '$ROOT'\n";
+        let error = load_error(&[redefinition]);
         assert!(error.contains("parent takes 1 parameters"), "{error}");
     }
 
+    #[test]
+    fn replacing_a_stage_or_definition_needs_override() {
+        let stage = "stages:\n  display:\n    - stage: language\n";
+        let error = load_error(&[stage]);
+        assert!(
+            error.ends_with(
+                "stage language: display has it already; say `override: true` to replace it"
+            ),
+            "{error}"
+        );
+        load_langs(&["stages:\n  display:\n    - stage: language\n      override: true\n"])
+            .expect("an override loads");
+        let define = load_error(&["define:\n  parent(ROOT): '$ROOT'\n"]);
+        assert!(
+            define.contains("define parent: define defines it already; say `override parent`"),
+            "{define}"
+        );
+        let nothing = load_error(&["define:\n  override nothing(ROOT): '$ROOT'\n"]);
+        assert!(
+            nothing.ends_with("define nothing: overrides no definition"),
+            "{nothing}"
+        );
+    }
+
+    #[test]
+    fn a_stage_placed_by_a_missing_stage_or_an_import_cycle_fails_to_load() {
+        let placed = load_error(&["stages:\n  display:\n    - stage: mine\n      before: nope\n"]);
+        assert!(
+            placed.ends_with("stage mine: names nope, which no earlier stage is"),
+            "{placed}"
+        );
+        let cycle = load_error(&["imports: [two]\n", "imports: [one]\n"]);
+        assert!(
+            cycle.contains("imports cycle: one -> two -> one"),
+            "{cycle}"
+        );
+    }
+
     fn rewrite_error(rule: &str, value: &str) -> String {
-        let yaml =
-            format!("canonicalize:\n  - stage: s\n    rewrite:\n      - '{rule}': '{value}'\n");
-        load_error(&[Some(&yaml)], &[0])
+        let yaml = format!(
+            "stages:\n  canonicalize:\n    - stage: s\n      rewrite:\n        - '{rule}': '{value}'\n"
+        );
+        load_error(&[&yaml])
     }
 
     #[test]
@@ -1413,7 +1441,7 @@ canonicalize:
             template.ends_with("\"(__name @$Z)\": at 8: unknown capture $Z"),
             "{template}"
         );
-        let define = load_error(&[Some("define:\n  f(ROOT): '$ROOT | nope'\n")], &[0]);
+        let define = load_error(&["define:\n  f(ROOT): '$ROOT | nope'\n"]);
         assert!(
             define.ends_with("define f: \"$ROOT | nope\": at 8: no definition or function nope"),
             "{define}"

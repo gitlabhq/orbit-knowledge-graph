@@ -1,3 +1,7 @@
+module: data
+layer: core
+applies: all
+
 data:
   opaque_nodes: [__obj, __arr, __lambda]
   value_nodes: [__call, __member, __ivar, __obj, __arr, __lambda]
