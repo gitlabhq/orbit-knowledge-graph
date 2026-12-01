@@ -122,7 +122,6 @@ impl Pod {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "starts a NATS container; mise run test:engine:nats runs it"]
 async fn every_task_finishes_after_a_pod_crash_and_after_a_nats_wipe() {
     let (client, _container) = connect_to_empty_nats().await;
     let finished = FinishedKeys::default();

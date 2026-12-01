@@ -103,13 +103,11 @@ async fn the_simulated_ports_keep_every_contract() {
 }
 
 #[tokio::test]
-#[ignore = "starts a NATS container; mise run test:engine:nats runs it"]
 async fn the_nats_ports_keep_every_contract() {
     check_every_contract(Harness::start_nats().await).await;
 }
 
 #[tokio::test]
-#[ignore = "starts a NATS container; mise run test:engine:nats runs it"]
 async fn the_nats_bucket_forgets_a_deleted_entry() {
     let nats = NatsHarness::start().await;
     let progress = nats.transport.ports().progress.clone();
