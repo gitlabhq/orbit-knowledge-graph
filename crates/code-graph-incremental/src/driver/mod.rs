@@ -77,6 +77,23 @@ pub fn reindex(
     let mut report = Report::default();
     let mut outcomes = Outcomes::default();
     let (files, configs) = sources(engine, repository, &mut report, &mut outcomes);
+    let inputs: Vec<Input> = files
+        .iter()
+        .map(|f| Input {
+            label: &f.path,
+            text: Some(&f.content),
+        })
+        .collect();
+    let changed = state.session.diff(&inputs);
+    drop(inputs);
+    let (files, kept): (Vec<_>, Vec<_>) = files
+        .into_iter()
+        .enumerate()
+        .partition(|(at, _)| changed.binary_search(at).is_ok());
+    for (_, file) in kept {
+        outcomes.record(&file.path, FileOutcome::Parsed);
+    }
+    let files: Vec<SourceFile> = files.into_iter().map(|(_, file)| file).collect();
     let gone: std::collections::HashSet<&str> = removed
         .iter()
         .map(String::as_str)
@@ -181,7 +198,11 @@ fn insert(
             Ok((trees, edges, cut)) => {
                 outcomes.record(&file.path, FileOutcome::Parsed);
                 report.limited.extend(cut);
-                state.session.push(trees, edges);
+                let input = Input {
+                    label: &file.path,
+                    text: Some(&file.content),
+                };
+                state.session.push(&input, trees, edges);
             }
             Err(killed) => {
                 outcomes.record(&killed.path, FileOutcome::Killed(skip_word(&killed.label)));

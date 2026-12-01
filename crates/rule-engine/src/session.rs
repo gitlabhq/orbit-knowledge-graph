@@ -10,7 +10,7 @@ use smallvec::SmallVec;
 
 use crate::intern::{Interner, Lang};
 use crate::tree::{Edge, Mount, Node, Tag, Tree, TreeData};
-use crate::{Engine, Id};
+use crate::{Engine, Id, Input};
 
 /// Bump when any encoded struct changes shape; an older snapshot then fails
 /// with a clear message instead of a decode error.
@@ -41,16 +41,32 @@ pub struct Session {
     /// The edges the phases after the per-file ones wrote; each run writes
     /// them again, so a reindex drops them first.
     pub linked: Vec<Edge>,
+    /// The hash of each input's content, by label.
+    hashes: FxHashMap<String, u64>,
 }
 
 impl Session {
+    /// The positions in `inputs` of the inputs this session holds no tree of
+    /// with the same content.
+    pub fn diff(&self, inputs: &[Input<'_>]) -> Vec<usize> {
+        inputs
+            .iter()
+            .enumerate()
+            .filter(|(_, input)| self.hashes.get(input.label) != Some(&content_hash(input)))
+            .map(|(at, _)| at)
+            .collect()
+    }
+
     /// Every edge, the trees' own first.
     pub fn edges(&self) -> impl Iterator<Item = &Edge> {
         self.own.iter().chain(&self.linked)
     }
 
-    /// Adds a group's trees with their own edges, which number them from 0.
-    pub fn push(&mut self, trees: Vec<Tree>, edges: Vec<Edge>) {
+    /// Adds the group of trees built from `input` with their own edges,
+    /// which number them from 0.
+    pub fn push(&mut self, input: &Input<'_>, trees: Vec<Tree>, edges: Vec<Edge>) {
+        self.hashes
+            .insert(input.label.to_string(), content_hash(input));
         let ti = u32::try_from(self.trees.len()).expect("tree index exceeds u32");
         self.trees.extend(trees);
         self.own.extend(edges.into_iter().map(|e| Edge {
@@ -63,6 +79,7 @@ impl Session {
     /// Keeps the trees whose label `keep` accepts and the per-file edges
     /// between them.
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.hashes.retain(|label, _| keep(label));
         let mut to: Vec<Option<Id<Tree>>> = Vec::with_capacity(self.trees.len());
         let mut next = 0u32;
         for tree in &self.trees {
@@ -118,6 +135,7 @@ impl Session {
             .collect::<io::Result<_>>()?;
         let index = Index {
             labels: self.trees.iter().map(|tree| tree.label.clone()).collect(),
+            hashes: self.hashes.iter().map(|(l, &h)| (l.clone(), h)).collect(),
             buckets,
             blocks,
         };
@@ -367,7 +385,10 @@ impl Opened {
                 stored[ti.index()] = Some(tree);
             }
         }
-        let mut session = Session::default();
+        let mut session = Session {
+            hashes: index.hashes.into_iter().collect(),
+            ..Session::default()
+        };
         for (tree, label) in stored.into_iter().zip(&index.labels) {
             let tree = tree.ok_or_else(|| invalid(format!("snapshot has no block for {label}")))?;
             session.trees.push(tree.tree.into());
@@ -522,6 +543,7 @@ struct Block {
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 struct Index {
     labels: Vec<String>,
+    hashes: Vec<(String, u64)>,
     buckets: u32,
     blocks: Vec<(u32, String)>,
 }
@@ -567,6 +589,10 @@ where
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+fn content_hash(input: &Input<'_>) -> u64 {
+    twox_hash::XxHash3_64::oneshot(input.text.unwrap_or("").as_bytes())
 }
 
 fn bucket(label: &str, buckets: u32) -> u32 {
