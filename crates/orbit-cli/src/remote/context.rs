@@ -68,9 +68,16 @@ async fn request(
 fn strip_html_comments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let (mut in_comment, mut fenced, mut blank) = (false, false, false);
+    let mut opened_at = 0;
     for line in text.lines() {
+        let indent = line.len() - line.trim_start().len();
+        // An unclosed comment or fence ends with the block or note that opened it.
+        if (in_comment || fenced) && !line.trim().is_empty() && indent < opened_at {
+            (in_comment, fenced) = (false, false);
+        }
         if !in_comment && line.trim_start().starts_with("```") {
             fenced = !fenced;
+            opened_at = indent;
         }
         let (mut kept, mut touched, mut rest) = (String::new(), in_comment, line);
         match fenced {
@@ -85,6 +92,7 @@ fn strip_html_comments(text: &str) -> String {
                         Some(at) => {
                             kept.push_str(&rest[..at]);
                             (rest, in_comment, touched) = (&rest[at + 4..], true, true);
+                            opened_at = indent;
                         }
                         None => {
                             kept.push_str(rest);
@@ -214,6 +222,19 @@ mod tests {
         assert_eq!(
             tidy(text, false),
             "  description:\n    Fixes a crash.\n\n    * Issue: gh-1  done\n    ```html\n    <!-- kept -->\n    ```\n"
+        );
+    }
+
+    #[test]
+    fn tidy_keeps_later_notes_after_an_unclosed_comment_or_fence() {
+        let text = "  discussions[3]:\n    @a 2026-10-01:\n      `<!--` opens a comment\n    \
+                    @b 2026-10-02 [unresolved] a.rs:5:\n      ```rust\n      fn cut() {\n    \
+                    @c 2026-10-03 [unresolved] b.rs:7:\n      fix <!-- this --> too\n";
+        assert_eq!(
+            tidy(text, false),
+            "  discussions[3]:\n    @a 2026-10-01:\n      `\n    \
+             @b 2026-10-02 [unresolved] a.rs:5:\n      ```rust\n      fn cut() {\n    \
+             @c 2026-10-03 [unresolved] b.rs:7:\n      fix  too\n"
         );
     }
 
