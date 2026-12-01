@@ -1,5 +1,6 @@
 mod support;
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -8,7 +9,7 @@ use async_trait::async_trait;
 use bolero::TypeGenerator;
 use indexing_engine_next::LaneConfig;
 use indexing_engine_next::prelude::*;
-use indexing_engine_next::testkit::Testkit;
+use indexing_engine_next::testkit::{TaskSummary, Testkit};
 use support::{MINUTE, SECOND, events, nonzero};
 
 const MAX_ATTEMPTS: u16 = 5;
@@ -26,7 +27,12 @@ enum Failure {
 
 struct EndlessFailures {
     script: Vec<Failure>,
-    runs: AtomicUsize,
+    runs: Arc<AtomicUsize>,
+}
+
+struct EndedTask {
+    runs: usize,
+    summaries: Vec<TaskSummary>,
 }
 
 #[async_trait]
@@ -87,37 +93,38 @@ fn any_run_of_failures_ends_in_a_dead_letter_within_bounded_attempts() {
             if script.is_empty() {
                 return;
             }
-            let timeline = run_until_the_task_ends(script.clone());
+            let ended = run_until_the_task_ends(script.clone());
 
-            let starts: Vec<u16> = timeline
-                .iter()
-                .filter_map(|line| read_attempt(line))
-                .collect();
-            let last = timeline.last().map(String::as_str).unwrap_or_default();
+            let [summary] = ended.summaries.as_slice() else {
+                panic!("{script:?} ended {} times", ended.summaries.len());
+            };
             assert!(
-                last.contains("dead-letter"),
-                "{script:?} ended with {last:?}"
+                summary.error_class.is_some(),
+                "{script:?} ended with {summary:?}"
             );
             assert!(
-                starts.len() <= MAX_DELIVERIES,
+                summary.attempts <= MAX_ATTEMPTS,
+                "{script:?} ended with {summary:?}"
+            );
+            assert!(
+                ended.runs <= MAX_DELIVERIES,
                 "{script:?} ran {} times",
-                starts.len()
+                ended.runs
             );
-            let most = starts.iter().max().copied().unwrap_or_default();
-            assert!(most <= MAX_ATTEMPTS, "{script:?} used {most} attempts");
         });
 }
 
-fn run_until_the_task_ends(script: Vec<Failure>) -> Vec<String> {
+fn run_until_the_task_ends(script: Vec<Failure>) -> EndedTask {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .start_paused(true)
         .build()
         .expect("the test runtime starts");
     runtime.block_on(async {
+        let runs = Arc::new(AtomicUsize::new(0));
         let worker = EndlessFailures {
             script,
-            runs: AtomicUsize::new(0),
+            runs: Arc::clone(&runs),
         };
         let kit = Testkit::new()
             .lane::<EndlessFailures>(Lane::DEFAULT, LaneConfig::new(nonzero(1), MINUTE))
@@ -126,11 +133,9 @@ fn run_until_the_task_ends(script: Vec<Failure>) -> Vec<String> {
             });
         kit.fire::<OneTaskPlanner>(events([1])).await;
         kit.run_until_idle().await;
-        kit.timeline()
+        EndedTask {
+            runs: runs.load(Ordering::SeqCst),
+            summaries: kit.find_tasks::<EndlessFailures>(),
+        }
     })
-}
-
-fn read_attempt(line: &str) -> Option<u16> {
-    let (_, attempt) = line.split_once("started attempt ")?;
-    attempt.parse().ok()
 }
