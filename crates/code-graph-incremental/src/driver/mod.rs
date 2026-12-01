@@ -232,10 +232,10 @@ fn one_file(
         Ok(())
     };
     walk(builds, &mut sets)?;
-    let Set::Building(file) = std::mem::replace(&mut sets[input], Set::Frozen(Vec::new())) else {
-        unreachable!("a file's trees build until they freeze")
+    let mut file = match std::mem::replace(&mut sets[input], Set::Frozen(Vec::new())) {
+        Set::Building(file) => crate::tree::freeze_group(file, &engine.lang),
+        Set::Frozen(file) => file,
     };
-    let mut file = crate::tree::freeze_group(file, &engine.lang);
     tag_language(&mut file, &engine.lang);
     sets[input] = Set::Frozen(file);
     walk(rest, &mut sets)?;

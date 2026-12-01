@@ -104,12 +104,8 @@ impl Set {
         }
     }
 
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.part().len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
     }
 
     /// The set's trees, frozen; a building set freezes as it stands.

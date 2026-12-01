@@ -28,15 +28,11 @@ impl<'a> From<&'a [Tree<Frozen>]> for Part<'a> {
 }
 
 impl<'a> Part<'a> {
-    pub fn len(self) -> usize {
+    pub(crate) fn len(self) -> usize {
         match self {
             Part::Building(trees) => trees.len(),
             Part::Frozen(trees) => trees.len(),
         }
-    }
-
-    pub fn is_empty(self) -> bool {
-        self.len() == 0
     }
 
     fn get(self, at: usize) -> Option<&'a TreeData> {
