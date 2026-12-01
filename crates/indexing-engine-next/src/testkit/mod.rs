@@ -1,4 +1,5 @@
 mod ledger;
+pub mod memory;
 mod runtime;
 pub mod simulation;
 mod timeline;

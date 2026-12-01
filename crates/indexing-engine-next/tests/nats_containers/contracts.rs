@@ -11,6 +11,7 @@ use indexing_engine_next::lease::{Fence, HeldLease, HolderId, Lease};
 use indexing_engine_next::nats::{NatsSettings, NatsTransport};
 use indexing_engine_next::ports::Ports;
 use indexing_engine_next::task::{Delivery, TaskId, TaskMessage, TaskProgress, WorkerKey};
+use indexing_engine_next::testkit::memory::MemoryPorts;
 use indexing_engine_next::testkit::simulation::SimulatedNats;
 use indexing_engine_next::versioned::{
     DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome,
@@ -28,6 +29,7 @@ const SETTINGS: NatsSettings = NatsSettings {
 };
 
 enum Harness {
+    Memory(MemoryPorts),
     Simulated(SimulatedNats),
     Nats(Box<NatsHarness>),
 }
@@ -59,6 +61,7 @@ impl Harness {
 
     fn ports(&self) -> Ports {
         match self {
+            Self::Memory(memory) => memory.ports(),
             Self::Simulated(world) => world.ports(),
             Self::Nats(nats) => nats.transport.ports().clone(),
         }
@@ -66,6 +69,7 @@ impl Harness {
 
     fn ack_wait(&self) -> Duration {
         match self {
+            Self::Memory(memory) => memory.ack_wait(),
             Self::Simulated(world) => world.ack_wait(),
             Self::Nats(_) => SETTINGS.ack_wait.get(),
         }
@@ -73,6 +77,7 @@ impl Harness {
 
     async fn wait(&self, duration: Duration) {
         match self {
+            Self::Memory(_) => tokio::time::sleep(duration).await,
             Self::Simulated(world) => world.wait_whole_ticks_in(duration).await,
             Self::Nats(_) => tokio::time::sleep(duration).await,
         }
@@ -80,6 +85,7 @@ impl Harness {
 
     async fn wipe(&mut self) {
         match self {
+            Self::Memory(memory) => memory.wipe(),
             Self::Simulated(world) => world.wipe(),
             Self::Nats(nats) => delete_every_stream(&nats.client).await,
         }
@@ -87,7 +93,7 @@ impl Harness {
 
     async fn restart_after_wipe(&mut self) {
         match self {
-            Self::Simulated(_) => {}
+            Self::Memory(_) | Self::Simulated(_) => {}
             Self::Nats(nats) => {
                 nats.transport = NatsTransport::open(nats.client.clone(), SETTINGS)
                     .await
@@ -95,6 +101,11 @@ impl Harness {
             }
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_memory_ports_keep_every_contract() {
+    check_every_contract(Harness::Memory(MemoryPorts::default())).await;
 }
 
 #[tokio::test(start_paused = true)]
