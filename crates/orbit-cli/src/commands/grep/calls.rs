@@ -7,6 +7,7 @@ use grep_matcher::Matcher;
 use grep_regex::RegexMatcher;
 
 use super::Options;
+use super::rank::is_test;
 use super::scan::{self, Hit};
 use super::term::Term;
 use crate::workspace::GitInfo;
@@ -43,6 +44,27 @@ static NAME_CHAIN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(
     regex::Regex::new(r"[A-Za-z_][A-Za-z0-9_]*(?:(?:::|\.|#)[A-Za-z_][A-Za-z0-9_]*[?!]?)+")
         .expect("valid name chain regex")
 });
+
+const CALLERS: &str =
+    "SELECT s.name AS name, s.file_path AS file, CAST(s.start_line AS BIGINT) AS line,
+  COALESCE((
+    SELECT o.name FROM gl_definition o
+    WHERE o.project_id = s.project_id AND o.commit_sha = s.commit_sha
+      AND o.file_path = s.file_path AND o.id <> s.id
+      AND lower(o.definition_type) IN ('class', 'enum', 'impl', 'interface', 'struct', 'trait')
+      AND o.start_line <= s.start_line AND s.end_line <= o.end_line
+    ORDER BY o.end_line - o.start_line
+    LIMIT 1
+  ), '') AS owner
+FROM gl_edge e
+JOIN gl_definition s ON s.id = e.source_id
+WHERE e.relationship_kind = 'CALLS' AND e.target_id = ?1 AND e.source_kind = 'Definition'
+  AND s.project_id = ?2 AND s.commit_sha = ?3
+ORDER BY s.file_path, s.start_line";
+
+const CALLABLE_KINDS: &[&str] = &["function", "method", "constructor", "property"];
+const CALLERS_MAX_DEFINITIONS: usize = 3;
+const CALLERS_SHOWN: usize = 20;
 
 const SUMMARY_MIN_MATCHES: usize = 10;
 const SUMMARY_TYPES: usize = 5;
@@ -162,6 +184,75 @@ impl Qualified {
             ));
         }
     }
+}
+
+pub(super) fn callers(client: &DuckDbClient, git: &GitInfo, hits: &[Hit]) -> Result<Vec<String>> {
+    let mut defined = Vec::new();
+    let mut seen = BTreeSet::new();
+    for hit in hits.iter().filter(|hit| !hit.context) {
+        let Some(def) = &hit.def else {
+            continue;
+        };
+        let kind = def.kind.to_lowercase();
+        let callable =
+            CALLABLE_KINDS.contains(&kind.as_str()) && (kind != "property" || def.end > def.start);
+        if hit.line == def.start && callable && seen.insert(def.id) {
+            defined.push((hit, def));
+        }
+    }
+    if defined.is_empty() || defined.len() > CALLERS_MAX_DEFINITIONS {
+        return Ok(Vec::new());
+    }
+
+    let mut notes = Vec::new();
+    for (hit, def) in defined {
+        let batches = client.query_arrow_json(
+            CALLERS,
+            &[
+                def.id.into(),
+                git.project_id.into(),
+                git.commit_sha.clone().into(),
+            ],
+        )?;
+        let (names, files, lines, owners) = (
+            string_column(&batches, "name"),
+            string_column(&batches, "file"),
+            i64_column(&batches, "line"),
+            string_column(&batches, "owner"),
+        );
+        if names.is_empty() {
+            continue;
+        }
+
+        let mut shown = Vec::new();
+        for i in 0..names.len().min(CALLERS_SHOWN) {
+            let owner = match owners[i].is_empty() {
+                true => String::new(),
+                false => format!("{}::", owners[i]),
+            };
+            let mark = if is_test(&files[i]) { " [test]" } else { "" };
+            shown.push(format!(
+                "{owner}{} ({}:{}){mark}",
+                names[i], files[i], lines[i]
+            ));
+        }
+        let rest = match names.len() > CALLERS_SHOWN {
+            true => format!("; {} more", names.len() - CALLERS_SHOWN),
+            false => String::new(),
+        };
+        let target = match &def.owner {
+            Some(owner) => format!("{owner}::{}", def.name),
+            None => def.name.clone(),
+        };
+        notes.push(format!(
+            "the graph resolves {} callers of {target} ({}:{}); calls it could not resolve are not listed: {}{rest}",
+            names.len(),
+            hit.file,
+            def.start,
+            shown.join(", ")
+        ));
+    }
+    Ok(notes)
 }
 
 pub(super) fn summary(hits: &[Hit]) -> Option<String> {

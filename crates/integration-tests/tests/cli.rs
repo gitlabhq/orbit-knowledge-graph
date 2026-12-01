@@ -1723,6 +1723,17 @@ fn grep_names_the_type_a_searched_call_resolves_to() {
             "src/lib.rs:14:    database.execute();  » save → Database::execute\n",
         )
     );
+
+    let (_, err, ok) = run_cmd(&["grep", "fn execute", "--repo", repo_arg], data.path());
+
+    assert!(ok, "{err}");
+    assert!(
+        err.contains(
+            "the graph resolves 2 callers of Database::execute (src/lib.rs:4); calls it could not \
+             resolve are not listed: save (src/lib.rs:13), mixed (src/lib.rs:21)"
+        ),
+        "{err}"
+    );
 }
 
 #[test]
