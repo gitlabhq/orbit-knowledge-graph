@@ -13,7 +13,7 @@ them and the docs reviewers. It never merges or approves anything. During rollou
 
 Status: design v2, live in this project with the **Mention** trigger only. The first live run
 was on December 1, 2026 ([results](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/work_items/1494#note_4366973883)).
-One bug is open: see [Known limits](#known-limits). Plan, decisions, and every result are in
+Open bugs and untested changes are in [Known limits](#known-limits). Plan, decisions, and every result are in
 [#1494](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/work_items/1494).
 
 ## The flow at a glance
@@ -49,8 +49,9 @@ review. Most feature MRs end at the gate. Each agent loads one skill: the writer
 fixers `docs-write`, the reviewer only `docs-review`. The reviewer runs in its own flow and
 session. It sees only the pages, the docs diff, and the feature code. It reviews a flow's
 docs MR when docs-write mentions it. A mention in a flow session's note starts the mentioned flow
-as a child workflow. In the first live run, GitLab dropped docs-write's review request. It reviews a person's docs MR the same way when it
-is mentioned or, once the Pipeline trigger is on, on each docs MR pipeline.
+as a child workflow. GitLab dropped docs-write's review request in the first live run, so docs-write
+mentions docs-review instead. The reviewer reviews a person's docs MR the same way when it is
+mentioned. Once the Pipeline trigger is on, it also reviews each docs MR pipeline.
 
 ## Stages
 
@@ -225,8 +226,10 @@ the human docs for two features. They did not know which was which.
 - Inside a run, the flow's role lookup returns no role for anyone. Threads from Developer+
   members reach a fixer only when the person is a docs MR reviewer. The handoff does not add
   the docs reviewers either: add them by hand until the fix lands.
-- The live run used the third fix cycle on a person's mention of docs-review. The skills now
-  skip that mention, but it was not tested live yet.
+- Not verified live yet: docs-write's mention of docs-review, the `docs-factory` label, the
+  feature author assignment at handoff, and the skip of a person's docs-review mention.
+  The mention relies on the `ai_flow_trigger_chaining` feature flag, which GitLab still marks
+  as work in progress.
 - The writer covers fewer details than the v1 writer. Next: point the review at missing coverage.
 - The review rarely raises a decision on its own. In 10 reviews of real changes, it raised none.
 - One review context finds less than separate reviewer contexts: recall is 0.12 to 0.14 lower,
