@@ -1,8 +1,8 @@
-module: php
-layer: languages
-applies: { language: php }
-
-imports: [canonical, display_fragments, shapes]
+module:
+  name: php
+  layer: languages
+  applies: { language: php }
+  imports: [canonical, display_fragments, shapes]
 
 data:
   source_roots: [src, app, lib]

@@ -1,8 +1,8 @@
-module: cpp
-layer: languages
-applies: { language: cpp }
-
-imports: [c_family, canonical, display_fragments, shapes, statements]
+module:
+  name: cpp
+  layer: languages
+  applies: { language: cpp }
+  imports: [c_family, canonical, display_fragments, shapes, statements]
 
 data:
   source_roots:

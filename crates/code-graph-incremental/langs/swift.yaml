@@ -1,8 +1,8 @@
-module: swift
-layer: languages
-applies: { language: swift }
-
-imports: [canonical, display_fragments, shapes, statements]
+module:
+  name: swift
+  layer: languages
+  applies: { language: swift }
+  imports: [canonical, display_fragments, shapes, statements]
 
 data:
   source_roots: [Sources, src]

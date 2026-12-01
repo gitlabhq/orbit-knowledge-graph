@@ -165,16 +165,24 @@ impl Module {
             Value::Object(top) => top,
             _ => return Err(at("expected a mapping".into())),
         };
-        let mut name = |key: &str| match top.remove(key) {
-            Some(Value::String(s)) => Ok(s),
-            _ => Err(at(format!("{key}: expected a name"))),
+        let mut head = match top.remove("module") {
+            Some(Value::Object(head)) => head,
+            _ => {
+                return Err(at(
+                    "module: expected name, layer, applies and imports".into()
+                ));
+            }
         };
-        let (name, layer) = (name("module")?, name("layer")?);
+        let mut name = |key: &str| match head.remove(key) {
+            Some(Value::String(s)) => Ok(s),
+            _ => Err(at(format!("module: {key}: expected a name"))),
+        };
+        let (name, layer) = (name("name")?, name("layer")?);
         let rank = layers
             .iter()
             .position(|l| *l == layer)
             .ok_or_else(|| at(format!("layer {layer} is not in pipeline.yaml layers")))?;
-        let applies = match top.remove("applies") {
+        let applies = match head.remove("applies") {
             None => Applies::Imported,
             Some(Value::String(s)) if s == "all" => Applies::All,
             Some(Value::Object(mut map)) => {
@@ -191,11 +199,14 @@ impl Module {
             }
             Some(_) => return Err(at("applies is all or { language: ... }".into())),
         };
-        let imports = match top.remove("imports") {
+        let imports = match head.remove("imports") {
             None => Vec::new(),
             Some(list) => serde_json::from_value(list)
                 .map_err(|_| at("imports is a list of module names".into()))?,
         };
+        if let Some(key) = head.keys().next() {
+            return Err(at(format!("module: unknown key {key}")));
+        }
         let mut mapping = |key: &str| match top.remove(key) {
             None => Ok(Map::new()),
             Some(Value::Object(map)) => Ok(map),

@@ -1,8 +1,8 @@
-module: python
-layer: languages
-applies: { language: python }
-
-imports: [canonical, display_fragments, shapes]
+module:
+  name: python
+  layer: languages
+  applies: { language: python }
+  imports: [canonical, display_fragments, shapes]
 
 data:
   source_roots: [src]

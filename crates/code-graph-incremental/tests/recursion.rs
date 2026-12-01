@@ -18,9 +18,10 @@ phases:
 ";
 
 const RULES: &str = "
-module: javascript
-layer: languages
-applies: { language: javascript }
+module:
+  name: javascript
+  layer: languages
+  applies: { language: javascript }
 define:
   top(ROOT):
     '(program)': '$ROOT'

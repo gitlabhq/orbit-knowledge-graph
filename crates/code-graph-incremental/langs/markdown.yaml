@@ -1,8 +1,8 @@
-module: markdown
-layer: languages
-applies: { language: markdown }
-
-imports: [shapes]
+module:
+  name: markdown
+  layer: languages
+  applies: { language: markdown }
+  imports: [shapes]
 
 stages:
   canonicalize:

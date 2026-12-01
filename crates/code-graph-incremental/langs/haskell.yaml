@@ -1,8 +1,8 @@
-module: haskell
-layer: languages
-applies: { language: haskell }
-
-imports: [canonical, display_fragments, shapes]
+module:
+  name: haskell
+  layer: languages
+  applies: { language: haskell }
+  imports: [canonical, display_fragments, shapes]
 
 data:
   source_roots: [src]

@@ -1,8 +1,8 @@
-module: c
-layer: languages
-applies: { language: c }
-
-imports: [c_family, canonical, display_fragments, shapes]
+module:
+  name: c
+  layer: languages
+  applies: { language: c }
+  imports: [c_family, canonical, display_fragments, shapes]
 
 data:
   source_roots:

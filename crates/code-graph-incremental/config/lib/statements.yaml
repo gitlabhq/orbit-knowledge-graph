@@ -1,7 +1,7 @@
-module: statements
-layer: shared
-
-imports: [shapes]
+module:
+  name: statements
+  layer: shared
+  imports: [shapes]
 
 fragments:
   canonical_callee_calls:

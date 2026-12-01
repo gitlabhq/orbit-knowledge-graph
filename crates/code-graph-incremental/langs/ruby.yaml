@@ -1,8 +1,8 @@
-module: ruby
-layer: languages
-applies: { language: ruby }
-
-imports: [canonical, display_fragments, shapes]
+module:
+  name: ruby
+  layer: languages
+  applies: { language: ruby }
+  imports: [canonical, display_fragments, shapes]
 
 data:
   source_roots: [models, concerns, services, controllers, workers, helpers, policies, finders, jobs, mailers, lib, app]

@@ -20,9 +20,10 @@ layers: [core]
 ";
 
 const RULES: &str = "
-module: export
-layer: core
-applies: all
+module:
+  name: export
+  layer: core
+  applies: all
 rows:
   tagged: [name, tags]
 stages:

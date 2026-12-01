@@ -235,9 +235,10 @@ layers: [languages]
 ";
 
 const PRODUCT_RULES: &str = "
-module: javascript
-layer: languages
-applies: { language: javascript }
+module:
+  name: javascript
+  layer: languages
+  applies: { language: javascript }
 stages:
   mark:
     - stage: mark

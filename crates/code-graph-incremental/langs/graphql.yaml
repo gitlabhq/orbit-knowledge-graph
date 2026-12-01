@@ -1,8 +1,8 @@
-module: graphql
-layer: languages
-applies: { language: graphql }
-
-imports: [shapes]
+module:
+  name: graphql
+  layer: languages
+  applies: { language: graphql }
+  imports: [shapes]
 
 stages:
   canonicalize:

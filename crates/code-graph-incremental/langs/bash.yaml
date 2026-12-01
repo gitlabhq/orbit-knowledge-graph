@@ -1,8 +1,8 @@
-module: bash
-layer: languages
-applies: { language: bash }
-
-imports: [canonical, display_fragments, shapes]
+module:
+  name: bash
+  layer: languages
+  applies: { language: bash }
+  imports: [canonical, display_fragments, shapes]
 
 data:
   builtins: [alias, bg, bind, break, builtin, caller, cd, command, compgen, complete, compopt, continue,

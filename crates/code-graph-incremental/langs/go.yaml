@@ -1,8 +1,8 @@
-module: go
-layer: languages
-applies: { language: go }
-
-imports: [canonical, display_fragments, shapes]
+module:
+  name: go
+  layer: languages
+  applies: { language: go }
+  imports: [canonical, display_fragments, shapes]
 
 data:
   builtins: [append, cap, clear, close, complex, copy, delete, imag, len, make, max, min, new, panic,

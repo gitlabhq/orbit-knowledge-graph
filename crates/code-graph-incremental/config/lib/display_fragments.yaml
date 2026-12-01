@@ -1,5 +1,6 @@
-module: display_fragments
-layer: shared
+module:
+  name: display_fragments
+  layer: shared
 
 fragments:
   def_types:

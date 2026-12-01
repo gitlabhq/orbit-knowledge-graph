@@ -1,8 +1,8 @@
-module: scala
-layer: languages
-applies: { language: scala }
-
-imports: [canonical, display_fragments, shapes, statements]
+module:
+  name: scala
+  layer: languages
+  applies: { language: scala }
+  imports: [canonical, display_fragments, shapes, statements]
 
 data:
   source_roots:

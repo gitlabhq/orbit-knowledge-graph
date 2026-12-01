@@ -1,6 +1,7 @@
-module: link
-layer: core
-applies: all
+module:
+  name: link
+  layer: core
+  applies: all
 
 stages:
   link:

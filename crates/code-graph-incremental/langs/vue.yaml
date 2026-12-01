@@ -1,8 +1,8 @@
-module: vue
-layer: languages
-applies: { language: vue }
-
-imports: [shapes]
+module:
+  name: vue
+  layer: languages
+  applies: { language: vue }
+  imports: [shapes]
 
 data:
   lifecycle_hooks: [beforeCreate, created, beforeMount, mounted, beforeUpdate, updated, beforeDestroy, destroyed,

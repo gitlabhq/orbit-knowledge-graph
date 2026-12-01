@@ -1,8 +1,8 @@
-module: hcl
-layer: languages
-applies: { language: hcl }
-
-imports: [canonical, display_fragments, shapes]
+module:
+  name: hcl
+  layer: languages
+  applies: { language: hcl }
+  imports: [canonical, display_fragments, shapes]
 
 stages:
   canonicalize:

@@ -1,8 +1,8 @@
-module: typescript
-layer: languages
-applies: { language: [javascript, typescript, tsx] }
-
-imports: [canonical, display_fragments, shapes, statements]
+module:
+  name: typescript
+  layer: languages
+  applies: { language: [javascript, typescript, tsx] }
+  imports: [canonical, display_fragments, shapes, statements]
 
 data:
   util_symbols: [callbackify, debuglog, deprecate, format, formatWithOptions, inspect, isDeepStrictEqual,

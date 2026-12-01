@@ -1311,7 +1311,7 @@ mod tests {
             .zip(NAMES)
             .map(|(yaml, name)| {
                 let head =
-                    format!("module: {name}\nlayer: languages\napplies: {{ language: {name} }}\n");
+                    format!("module:\n  name: {name}\n  layer: languages\n  applies: {{ language: {name} }}\n");
                 (format!("{name}.yaml"), head + yaml)
             })
             .collect();
@@ -1427,7 +1427,7 @@ stages:
             placed.ends_with("stage mine: names nope, which no earlier stage is"),
             "{placed}"
         );
-        let cycle = load_error(&["imports: [two]\n", "imports: [one]\n"]);
+        let cycle = load_error(&["  imports: [two]\n", "  imports: [one]\n"]);
         assert!(
             cycle.contains("imports cycle: one -> two -> one"),
             "{cycle}"

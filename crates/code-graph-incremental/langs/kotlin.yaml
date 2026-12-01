@@ -1,8 +1,8 @@
-module: kotlin
-layer: languages
-applies: { language: kotlin }
-
-imports: [canonical, display_fragments, shapes, statements]
+module:
+  name: kotlin
+  layer: languages
+  applies: { language: kotlin }
+  imports: [canonical, display_fragments, shapes, statements]
 
 data:
   source_roots:

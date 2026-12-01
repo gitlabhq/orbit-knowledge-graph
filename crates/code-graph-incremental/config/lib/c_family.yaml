@@ -1,7 +1,7 @@
-module: c_family
-layer: shared
-
-imports: [shapes]
+module:
+  name: c_family
+  layer: shared
+  imports: [shapes]
 
 fragments:
   c_statements:

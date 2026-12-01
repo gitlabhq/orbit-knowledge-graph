@@ -1,6 +1,7 @@
-module: project
-layer: core
-applies: all
+module:
+  name: project
+  layer: core
+  applies: all
 
 data:
   index_files: [__init__.py, __init__.pyi, index.ts, index.tsx, index.js, index.jsx, index.mjs, mod.rs,

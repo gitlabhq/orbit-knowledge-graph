@@ -1,8 +1,8 @@
-module: java
-layer: languages
-applies: { language: java }
-
-imports: [canonical, display_fragments, shapes, statements]
+module:
+  name: java
+  layer: languages
+  applies: { language: java }
+  imports: [canonical, display_fragments, shapes, statements]
 
 data:
   source_roots:

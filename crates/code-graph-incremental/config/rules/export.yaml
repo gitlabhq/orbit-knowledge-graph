@@ -1,6 +1,7 @@
-module: export
-layer: core
-applies: all
+module:
+  name: export
+  layer: core
+  applies: all
 
 data:
   dirs: [__dir, __root]

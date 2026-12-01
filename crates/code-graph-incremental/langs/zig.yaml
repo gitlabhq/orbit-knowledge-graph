@@ -1,8 +1,8 @@
-module: zig
-layer: languages
-applies: { language: zig }
-
-imports: [canonical, display_fragments, shapes]
+module:
+  name: zig
+  layer: languages
+  applies: { language: zig }
+  imports: [canonical, display_fragments, shapes]
 
 data:
   source_roots: [src]

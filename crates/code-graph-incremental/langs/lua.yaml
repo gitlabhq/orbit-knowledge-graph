@@ -1,8 +1,8 @@
-module: lua
-layer: languages
-applies: { language: lua }
-
-imports: [canonical, display_fragments, shapes]
+module:
+  name: lua
+  layer: languages
+  applies: { language: lua }
+  imports: [canonical, display_fragments, shapes]
 
 data:
   source_roots: [src, lua, lib]

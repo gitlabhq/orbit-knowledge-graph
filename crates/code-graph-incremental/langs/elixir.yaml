@@ -1,8 +1,8 @@
-module: elixir
-layer: languages
-applies: { language: elixir }
-
-imports: [canonical, display_fragments, shapes]
+module:
+  name: elixir
+  layer: languages
+  applies: { language: elixir }
+  imports: [canonical, display_fragments, shapes]
 
 data:
   source_roots: [lib, test]

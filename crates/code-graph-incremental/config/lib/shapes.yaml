@@ -1,5 +1,6 @@
-module: shapes
-layer: shared
+module:
+  name: shapes
+  layer: shared
 
 shapes:
   'member(M, O)': '(__member @$M (__object $O))'

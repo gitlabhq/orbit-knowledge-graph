@@ -1,6 +1,7 @@
-module: display
-layer: core
-applies: all
+module:
+  name: display
+  layer: core
+  applies: all
 
 stages:
   display:

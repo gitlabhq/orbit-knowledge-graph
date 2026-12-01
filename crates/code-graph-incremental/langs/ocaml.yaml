@@ -1,8 +1,8 @@
-module: ocaml
-layer: languages
-applies: { language: ocaml }
-
-imports: [canonical, display_fragments, shapes]
+module:
+  name: ocaml
+  layer: languages
+  applies: { language: ocaml }
+  imports: [canonical, display_fragments, shapes]
 
 stages:
   canonicalize:

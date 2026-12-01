@@ -1,6 +1,7 @@
-module: data
-layer: core
-applies: all
+module:
+  name: data
+  layer: core
+  applies: all
 
 data:
   opaque_nodes: [__obj, __arr, __lambda]

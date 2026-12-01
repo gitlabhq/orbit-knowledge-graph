@@ -1,6 +1,7 @@
-module: resolve
-layer: core
-applies: all
+module:
+  name: resolve
+  layer: core
+  applies: all
 
 data:
   import_kinds: [__import, __import_type]

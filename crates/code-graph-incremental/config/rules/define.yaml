@@ -1,6 +1,7 @@
-module: define
-layer: core
-applies: all
+module:
+  name: define
+  layer: core
+  applies: all
 
 define:
   file(ROOT): root($ROOT)

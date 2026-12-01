@@ -1,6 +1,7 @@
-module: normalize
-layer: core
-applies: all
+module:
+  name: normalize
+  layer: core
+  applies: all
 
 stages:
   normalize:
