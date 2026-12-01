@@ -176,7 +176,7 @@ A mention on a feature MR that changed `grep` output opened docs MR
 | Review chain | Each docs-review summary started the next docs-write run with no person. docs-review started only when a person requested it, because GitLab dropped docs-write's review request. docs-write now mentions docs-review instead. |
 | Threads | Three fix cycles fixed 5 threads from a person, Duo Code Review, and the feature author. A decision thread stayed open. |
 | Merge order | `docs-write-merge-order-check` failed until the feature MR merged, then passed. |
-| Handoff | The MR was marked ready, with review requested from the feature author. A person assigned the author and added the docs reviewers (see [Known limits](#known-limits)). |
+| Handoff | The MR was marked ready, with review requested from the feature author. A person assigned the author and added the docs reviewers: that run's handoff did not assign, and its role lookup dropped the docs reviewers. |
 | A person's docs MR | docs-review posted one summary and no threads, and pushed nothing. |
 
 Quality: on the first head, docs-review posted nothing, while Duo Code Review found an accuracy
@@ -231,7 +231,7 @@ the human docs for two features. They did not know which was which.
   the skip of a person's docs-review mention.
   The mention relies on the `ai_flow_trigger_chaining` feature flag, which GitLab still marks
   as work in progress.
-- The handoff's author assignment and docs reviewer are not verified live yet either.
+- The handoff's author assignment and docs reviewer request are not verified live yet.
 - The writer covers fewer details than the v1 writer. Next: point the review at missing coverage.
 - The review rarely raises a decision on its own. In 10 reviews of real changes, it raised none.
 - One review context finds less than separate reviewer contexts: recall is 0.12 to 0.14 lower,
