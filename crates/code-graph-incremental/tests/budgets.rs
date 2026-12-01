@@ -27,11 +27,14 @@ class Store:
     pass
 ";
 
-const BUDGET_MS: u64 = 20;
+const BUDGET_MS: u64 = 1_000;
 
-fn sleeps_always() -> Sentinel {
-    Sentinel::disabled().with_cancellation(Arc::new(|| {
-        std::thread::sleep(Duration::from_millis(BUDGET_MS / 4));
+fn sleeps_past_budget() -> Sentinel {
+    let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    Sentinel::disabled().with_cancellation(Arc::new(move || {
+        if calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
+            std::thread::sleep(Duration::from_millis(BUDGET_MS + 100));
+        }
         false
     }))
 }
@@ -50,7 +53,8 @@ fn per_file_budgets_count_thread_cpu_time_not_time_asleep() {
         .build()
         .unwrap();
 
-    let (_, report) = driver::index(&engine, &common::walk(repo.path()), &sleeps_always()).unwrap();
+    let (_, report) =
+        driver::index(&engine, &common::walk(repo.path()), &sleeps_past_budget()).unwrap();
 
     assert_eq!(skipped(&report.skipped), Vec::<(&str, &str)>::new());
 }
