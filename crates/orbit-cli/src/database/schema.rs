@@ -14,11 +14,14 @@ pub fn graph_lacks_commit(db: &Path, commit_sha: &str) -> Result<bool> {
     let Some(_lock) = read_lock_database(db)? else {
         return Ok(true);
     };
-    let client = DuckDbClient::open(OpenMode::ReadOnly(db))?;
-    if stored_meta(&client, CODE_INDEX_META_KEY)?.as_deref() != Some(CODE_INDEX_REVISION) {
+    lacks_commit(&DuckDbClient::open(OpenMode::ReadOnly(db))?, commit_sha)
+}
+
+pub fn lacks_commit(client: &DuckDbClient, commit_sha: &str) -> Result<bool> {
+    if stored_meta(client, CODE_INDEX_META_KEY)?.as_deref() != Some(CODE_INDEX_REVISION) {
         return Ok(true);
     }
-    Ok(stored_meta(&client, "indexed_commit")?.as_deref() != Some(commit_sha))
+    Ok(stored_meta(client, "indexed_commit")?.as_deref() != Some(commit_sha))
 }
 
 pub fn ensure_graph_schema(db_path: &Path, ddl: &str) -> Result<()> {

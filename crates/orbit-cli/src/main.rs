@@ -128,7 +128,7 @@ struct GrepArgs {
 
     #[arg(
         value_name = "QUERY",
-        required_unless_present = "regexp",
+        required_unless_present_any = ["regexp", "files"],
         help = "One query. Quote 'a|b|c' for OR alternatives."
     )]
     query: Option<String>,
@@ -137,6 +137,7 @@ struct GrepArgs {
         short = 'e',
         long,
         value_name = "PATTERN",
+        allow_hyphen_values = true,
         help = "A pattern to search for, as with `rg -e`; repeatable. QUERY is then read as a path"
     )]
     regexp: Vec<String>,
@@ -147,6 +148,26 @@ struct GrepArgs {
         help = "Match each pattern as a literal string, not a regex"
     )]
     fixed_strings: bool,
+
+    #[arg(short = 'i', long, help = "Ignore case, as with `rg -i`")]
+    ignore_case: bool,
+
+    #[arg(
+        short = 'S',
+        long,
+        help = "Ignore case unless the pattern has an uppercase letter, as with `rg -S`"
+    )]
+    smart_case: bool,
+
+    #[arg(short = 'o', long, help = "Print only the matched parts of each line")]
+    only_matching: bool,
+
+    #[arg(
+        short = 'n',
+        long,
+        help = "Number lines read from stdin; file matches always print their line"
+    )]
+    line_number: bool,
 
     #[arg(short = 'w', long, help = "Only match whole words")]
     word_regexp: bool,
@@ -179,6 +200,13 @@ struct GrepArgs {
     context_lines: Option<usize>,
 
     #[arg(
+        short = 'W',
+        long,
+        help = "Print the function around each match, as with `git grep -W`; long functions show the lines near the match"
+    )]
+    function_context: bool,
+
+    #[arg(
         short = 'm',
         long,
         value_name = "NUM",
@@ -188,6 +216,26 @@ struct GrepArgs {
 
     #[arg(short = 'l', long, help = "Print only the paths of files with matches")]
     files_with_matches: bool,
+
+    #[arg(
+        short = 'L',
+        long,
+        help = "Print only the paths of files without a match"
+    )]
+    files_without_match: bool,
+
+    #[arg(
+        long,
+        help = "List the files a search would read, as with `rg --files`"
+    )]
+    files: bool,
+
+    #[arg(
+        short = '0',
+        long,
+        help = "End each path from -l, -L, or --files with NUL"
+    )]
+    null: bool,
 
     #[arg(
         short = 'c',
@@ -287,7 +335,7 @@ struct GrepArgs {
 }
 
 async fn run_grep(args: GrepArgs) -> Result<()> {
-    use commands::grep::{Options, Output};
+    use commands::grep::{Listing, Options, Output};
     let mut paths = Vec::new();
     let query = match args.regexp.is_empty() {
         true => args.query,
@@ -297,6 +345,13 @@ async fn run_grep(args: GrepArgs) -> Result<()> {
         }
     };
     paths.extend(args.paths);
+    let query = match args.files {
+        true => {
+            paths.splice(0..0, query);
+            None
+        }
+        false => query,
+    };
     let globs = args
         .glob
         .into_iter()
@@ -311,10 +366,16 @@ async fn run_grep(args: GrepArgs) -> Result<()> {
     let around = args.context_lines.unwrap_or(0);
     let options = Options {
         fixed: args.fixed_strings,
+        ignore_case: args.ignore_case,
+        smart_case: args.smart_case,
+        only_matching: args.only_matching,
+        line_number: args.line_number,
+        null: args.null,
         word: args.word_regexp,
         invert: args.invert_match,
         before: args.before_context.unwrap_or(around),
         after: args.after_context.unwrap_or(around),
+        function_context: args.function_context,
         max_count: args.max_count,
         globs,
         types: args.file_type,
@@ -326,12 +387,17 @@ async fn run_grep(args: GrepArgs) -> Result<()> {
             (_, _, true) => Output::Count,
             _ => Output::Lines,
         },
+        listing: match (args.files, args.files_without_match) {
+            (true, _) => Some(Listing::Files),
+            (_, true) => Some(Listing::WithoutMatch),
+            _ => None,
+        },
         no_index: args.no_index,
     };
     commands::grep::run(query, args.repo, args.db, paths, options).await
 }
 
-const GREP_NOOP_SHORTS: &str = "nrRiIEPHhsS";
+const GREP_NOOP_SHORTS: &str = "rRIEPHhs";
 const GREP_NOOP_LONGS: &[&str] = &[
     "binary-files",
     "color",
@@ -339,14 +405,11 @@ const GREP_NOOP_LONGS: &[&str] = &[
     "dereference-recursive",
     "extended-regexp",
     "heading",
-    "ignore-case",
-    "line-number",
     "no-filename",
     "no-heading",
     "no-messages",
     "perl-regexp",
     "recursive",
-    "smart-case",
     "with-filename",
 ];
 

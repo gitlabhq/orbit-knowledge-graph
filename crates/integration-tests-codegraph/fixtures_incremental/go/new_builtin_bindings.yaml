@@ -1,0 +1,69 @@
+name: "Go: a local assigned from new(T) or make(T) takes the type T"
+
+fixtures:
+  - path: go.mod
+    content: |
+      module newbuiltin
+
+      go 1.22
+
+  - path: main.go
+    content: |
+      package main
+
+      type Client struct{}
+
+      func (c *Client) Get() {}
+
+      type Registry map[string]*Client
+
+      func (r Registry) Lookup() {}
+
+      func pool() interface{} { return nil }
+
+      func shortDecl() {
+      	c := new(Client)
+      	c.Get()
+      }
+
+      func varDecl() {
+      	var c = new(Client)
+      	c.Get()
+      }
+
+      func makeMap() {
+      	r := make(Registry)
+      	r.Lookup()
+      }
+
+      func fromPool() {
+      	c := pool()
+      	c.Get()
+      }
+
+tests:
+  - name: "a local assigned from new(T) is typed T"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["shortDecl", "varDecl"] AND callee.name = "Get"
+      RETURN caller.name AS caller
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: shortDecl } }
+      - { row: { caller: varDecl } }
+
+  - name: "a local assigned from make(T) is typed T"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "makeMap" AND callee.name = "Lookup"
+      RETURN caller.name AS caller
+    assert:
+      - { row_count: 1 }
+
+  - name: "Control: a local assigned from an interface value is not typed"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "fromPool" AND callee.name = "Get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }

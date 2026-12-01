@@ -12,7 +12,7 @@ json_merges:
     path: [hooks, PreToolUse]
     marker: hook-guard
     entries:
-      - matcher: "Bash|Grep"
+      - matcher: "Bash"
         hooks:
           - type: command
             command: "{{orbit}} hook-guard search{{hook_gitlab}}"
