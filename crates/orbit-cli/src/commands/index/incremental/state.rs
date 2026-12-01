@@ -8,7 +8,7 @@ use arrow::record_batch::RecordBatch;
 use code_graph_incremental::State;
 use code_graph_incremental::driver::{self, Report};
 use code_graph_incremental::language::SupportLang;
-use rule_engine::dir::Staged;
+use rule_engine::dir::{Snapshot, Staged};
 use rule_engine::{Engine, sentinel::Budget, sentinel::Sentinel};
 use rustc_hash::FxHashSet;
 
@@ -159,7 +159,7 @@ impl Project<'_> {
     fn finish<T>(
         &self,
         written: Result<T>,
-        staged: impl IntoIterator<Item = Staged>,
+        staged: impl IntoIterator<Item = Snapshot<Staged>>,
         families: &[String],
         owner: Option<SupportLang>,
     ) -> Result<T> {
@@ -309,7 +309,7 @@ pub(super) struct Refreshed {
     pub family: SupportLang,
     pub replacement: Replacement,
     pub output: FamilyOutput,
-    pub snapshot: Staged,
+    pub snapshot: Snapshot<Staged>,
 }
 
 /// What a refresh writes: each family's rows, and the directories again
@@ -331,18 +331,19 @@ fn stage(
     state: &State,
     snapshot: &std::path::Path,
     read_at: std::time::SystemTime,
-) -> Result<Staged> {
+) -> Result<Snapshot<Staged>> {
     let staged = state.stage(engine, snapshot, &pending_file(snapshot), None)?;
-    set_read_time(staged.path(), read_at)?;
+    set_read_time(staged.staged(), read_at)?;
     Ok(staged)
 }
 
 /// Puts each staged snapshot in place. The rename keeps the read time that freshness compares against.
-pub(super) fn commit(staged: impl IntoIterator<Item = Staged>) -> Result<()> {
+pub(super) fn commit(staged: impl IntoIterator<Item = Snapshot<Staged>>) -> Result<()> {
     for staged in staged {
-        let path = staged.path().display().to_string();
+        let path = staged.staged().display().to_string();
         staged
             .commit()
+            .map(drop)
             .with_context(|| format!("failed to save the snapshot staged at {path}"))?;
     }
     Ok(())

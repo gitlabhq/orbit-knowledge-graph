@@ -9,7 +9,7 @@ use rustc_hash::FxHashSet;
 
 use crate::language::SupportLang;
 use rule_engine::Engine;
-use rule_engine::dir::{DirStore, Staged};
+use rule_engine::dir::{DirStore, Snapshot, Staged};
 use rule_engine::session::{Opened, Session};
 use rule_engine::tree::{Part, Tree};
 
@@ -49,12 +49,6 @@ impl State {
             .collect()
     }
 
-    /// Keeps the files whose path `keep` accepts.
-    pub(crate) fn retain(&mut self, keep: impl Fn(&str) -> bool) {
-        self.session.retain(&keep);
-        self.configs.retain(|c| keep(&c.path));
-    }
-
     /// Saves the graph as the index file at `path` plus its blocks in a
     /// directory beside it, and removes the blocks nothing refers to.
     pub fn save(&self, engine: &Engine, path: &Path) -> io::Result<()> {
@@ -69,9 +63,9 @@ impl State {
         path: &Path,
         staged: &Path,
         touched: Option<&FxHashSet<rule_engine::Id<rule_engine::tree::Tree>>>,
-    ) -> io::Result<Staged> {
+    ) -> io::Result<Snapshot<Staged>> {
         self.session
-            .stage(engine, path, staged, touched, &self.client()?)
+            .stage(engine, Snapshot::at(path), staged, touched, &self.client()?)
     }
 
     /// The manifests, as the client's bytes of the index.

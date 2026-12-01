@@ -13,6 +13,7 @@ use crate::error::Error;
 use crate::language::SupportLang;
 use rule_engine::Input;
 use rule_engine::sentinel::{Cut, Killed, Sentinel};
+use rule_engine::session::{Reindexing, Session};
 use rule_engine::tree::{Building, Edge, Set, Tree};
 use rule_engine::{self as engine, Engine, Phase, Row};
 
@@ -52,21 +53,11 @@ pub fn index(
     repository: &orbit_utils::vfs::Vfs<()>,
     run: &Sentinel,
 ) -> Result<(State, Report), Error> {
-    let mut report = Report::default();
-    let mut outcomes = Outcomes::default();
-    let (files, configs) = sources(engine, repository, &mut report, &mut outcomes);
-    let mut state = State {
-        configs,
-        ..State::default()
-    };
-    insert(engine, &mut state, &files, run, &mut report, &mut outcomes)?;
-    unparsed(engine, repository, &mut state, &outcomes);
-    finish(engine, &mut state, run, &mut report)?;
-    Ok((state, report))
+    reindex(engine, repository, State::default(), &[], run)
 }
 
-/// Re-indexes the changed files of `repository` into `state`, dropping the
-/// files in `removed`.
+/// Re-indexes the files of `repository` whose content `state` does not hold
+/// into `state`, dropping the files in `removed`.
 pub fn reindex(
     engine: &Engine,
     repository: &orbit_utils::vfs::Vfs<()>,
@@ -84,8 +75,9 @@ pub fn reindex(
             text: Some(&f.content),
         })
         .collect();
-    let changed = state.session.diff(&inputs);
+    let mut session = std::mem::take(&mut state.session).diff(&inputs);
     drop(inputs);
+    let changed = session.changed();
     let (files, kept): (Vec<_>, Vec<_>) = files
         .into_iter()
         .enumerate()
@@ -101,11 +93,20 @@ pub fn reindex(
         .chain(files.iter().map(|f| f.path.as_str()))
         .chain(configs.iter().map(|f| f.path.as_str()))
         .collect();
-    state.retain(|label| !gone.contains(label));
+    session.retain(|label| !gone.contains(label));
+    state.configs.retain(|c| !gone.contains(c.path.as_str()));
     state.configs.extend(configs);
-    insert(engine, &mut state, &files, run, &mut report, &mut outcomes)?;
-    unparsed(engine, repository, &mut state, &outcomes);
-    finish(engine, &mut state, run, &mut report)?;
+    insert(
+        engine,
+        &mut session,
+        &files,
+        run,
+        &mut report,
+        &mut outcomes,
+    )?;
+    unparsed(engine, repository, &mut session, &outcomes);
+    state.sets = finish(engine, &mut session, &state.configs, run, &mut report)?;
+    state.session = session.indexed();
     Ok((state, report))
 }
 
@@ -170,7 +171,7 @@ impl Outcomes {
 
 fn insert(
     engine: &Engine,
-    state: &mut State,
+    session: &mut Session<Reindexing>,
     files: &[SourceFile],
     run: &Sentinel,
     report: &mut Report,
@@ -202,7 +203,7 @@ fn insert(
                     label: &file.path,
                     text: Some(&file.content),
                 };
-                state.session.push(&input, trees, edges);
+                session.push(&input, trees, edges);
             }
             Err(killed) => {
                 outcomes.record(&killed.path, FileOutcome::Killed(skip_word(&killed.label)));
@@ -255,23 +256,25 @@ fn one_file(
     Ok((sets.swap_remove(input).into_frozen(), edges, cut))
 }
 
+/// Runs the phases after the per-file ones over `session` and the whole
+/// tree sets built from it and `configs`; the whole sets' trees.
 pub fn finish(
     engine: &Engine,
-    state: &mut State,
+    session: &mut Session<Reindexing>,
+    configs: &[SourceFile],
     run: &Sentinel,
     report: &mut Report,
-) -> Result<(), Error> {
+) -> Result<Vec<Vec<Tree>>, Error> {
     let (_, rest) = engine.pipeline.split();
     let input = engine.lang.input_set().index();
-    let inputs: Vec<Input> = state
-        .session
+    let inputs: Vec<Input> = session
         .trees
         .iter()
         .map(|tree| Input {
             label: &tree.label,
             text: None,
         })
-        .chain(state.configs.iter().map(|file| Input {
+        .chain(configs.iter().map(|file| Input {
             label: &file.path,
             text: Some(&file.content),
         }))
@@ -291,23 +294,18 @@ pub fn finish(
         .into_iter()
         .enumerate()
         .map(|(set, tree)| match set == input {
-            true => Set::Frozen(std::mem::take(&mut state.session.trees)),
+            true => Set::Frozen(std::mem::take(&mut session.trees)),
             false => Set::Building(tree.into_iter().collect()),
         })
         .collect();
     let (builds, after) = rest.split_at(engine::Pipeline::frozen(rest));
     let mut walk = |phases: &[Phase], sets: &mut [Set]| -> Result<(), Error> {
         for phase in phases {
-            let ran = engine::run_phase(
-                phase,
-                sets,
-                &[&state.session.own, &state.session.linked],
-                engine,
-                run,
-            )?;
+            let ran =
+                engine::run_phase(phase, sets, &[&session.own, &session.linked], engine, run)?;
             report.skipped.extend(ran.stopped);
             report.rows.extend(ran.out.rows);
-            state.session.linked.extend(ran.out.edges);
+            session.linked.extend(ran.out.edges);
         }
         Ok(())
     };
@@ -318,9 +316,8 @@ pub fn finish(
         .collect();
     walk(after, &mut sets)?;
     let mut sets: Vec<Vec<Tree>> = sets.into_iter().map(Set::into_frozen).collect();
-    state.session.trees = std::mem::take(&mut sets[input]);
-    state.sets = sets;
-    Ok(())
+    session.trees = std::mem::take(&mut sets[input]);
+    Ok(sets)
 }
 
 /// The family's source files and manifests, read; unreadable ones are reported.
@@ -388,7 +385,7 @@ fn sources(
 fn unparsed(
     engine: &Engine,
     repository: &orbit_utils::vfs::Vfs<()>,
-    state: &mut State,
+    session: &mut Session<Reindexing>,
     outcomes: &Outcomes,
 ) {
     for file in repository.files() {
@@ -400,7 +397,7 @@ fn unparsed(
         };
         let mut tree = [crate::driver::stub(&engine.lang, path, file.size, &reason)];
         tag_language(&mut tree, &engine.lang);
-        state.session.trees.extend(tree);
+        session.trees.extend(tree);
     }
 }
 

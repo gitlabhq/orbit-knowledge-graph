@@ -9,6 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::intern::{Interner, Lang};
+use crate::state::{Stage, State};
 use crate::tree::{Edge, Mount, Node, Tag, Tree, TreeData};
 use crate::{Engine, Id, Input};
 
@@ -33,8 +34,9 @@ pub trait Store: Sync {
 /// The prefix of every block name.
 pub const BLOCK: &str = "block/";
 
+/// A run's trees and edges, and the hash of each input they were built from.
 #[derive(Default)]
-pub struct Session {
+pub struct SessionData {
     pub trees: Vec<Tree>,
     /// The edges each tree's own per-file phases wrote.
     pub own: Vec<Edge>,
@@ -45,21 +47,83 @@ pub struct Session {
     hashes: FxHashMap<String, u64>,
 }
 
+/// A session in stage `S`: [`Indexed`] it can be written to a store; its
+/// [`Session::diff`] makes it [`Reindexing`], which takes trees and edges
+/// until [`Session::indexed`] ends the run.
+pub struct Session<S: Stage = Indexed>(State<SessionData, S>);
+
+#[derive(Default)]
+pub struct Indexed;
+
+/// The positions of the inputs a reindex parses again.
+pub struct Reindexing {
+    changed: Vec<usize>,
+}
+
+impl Stage for Indexed {
+    type Write = std::convert::Infallible;
+    const NAME: &'static str = "indexed";
+}
+
+impl Stage for Reindexing {
+    type Write = (Vec<Tree>, Vec<Edge>);
+    const NAME: &'static str = "reindexing";
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self(State {
+            data: SessionData::default(),
+            stage: Indexed,
+        })
+    }
+}
+
+impl<S: Stage> std::ops::Deref for Session<S> {
+    type Target = SessionData;
+
+    fn deref(&self) -> &SessionData {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Session<Reindexing> {
+    fn deref_mut(&mut self) -> &mut SessionData {
+        &mut self.0.data
+    }
+}
+
+impl SessionData {
+    /// Every edge, the trees' own first.
+    pub fn edges(&self) -> impl Iterator<Item = &Edge> {
+        self.own.iter().chain(&self.linked)
+    }
+}
+
 impl Session {
-    /// The positions in `inputs` of the inputs this session holds no tree of
-    /// with the same content.
-    pub fn diff(&self, inputs: &[Input<'_>]) -> Vec<usize> {
-        inputs
+    /// Starts a reindex of `inputs`: those this session holds no tree of
+    /// with the same content are the ones it parses again.
+    pub fn diff(self, inputs: &[Input<'_>]) -> Session<Reindexing> {
+        let changed = inputs
             .iter()
             .enumerate()
             .filter(|(_, input)| self.hashes.get(input.label) != Some(&content_hash(input)))
             .map(|(at, _)| at)
-            .collect()
+            .collect();
+        Session(self.0.transition(Reindexing { changed }))
+    }
+}
+
+impl Session<Reindexing> {
+    /// The positions, in the inputs given to [`Session::diff`], of the
+    /// inputs to parse again.
+    pub fn changed(&self) -> &[usize] {
+        &self.0.stage.changed
     }
 
-    /// Every edge, the trees' own first.
-    pub fn edges(&self) -> impl Iterator<Item = &Edge> {
-        self.own.iter().chain(&self.linked)
+    /// Ends the reindex.
+    pub fn indexed(self) -> Session {
+        Session(self.0.transition(Indexed))
     }
 
     /// Adds the group of trees built from `input` with their own edges,
@@ -101,7 +165,9 @@ impl Session {
             })
             .collect();
     }
+}
 
+impl Session {
     /// Writes the blocks and then the index `name`, carrying the client's
     /// own bytes. With `touched`, the trees that changed since the session
     /// was read from index `since`, a block holding none of them and the same
@@ -175,7 +241,9 @@ impl Session {
     pub fn labels(store: &dyn Store, name: &str) -> io::Result<Vec<String>> {
         Ok(Opened::index(store, name)?.1.labels)
     }
+}
 
+impl SessionData {
     /// The blocks of index `since` that still hold exactly the same trees,
     /// none of them touched, by bucket.
     fn unchanged_blocks(
@@ -385,9 +453,9 @@ impl Opened {
                 stored[ti.index()] = Some(tree);
             }
         }
-        let mut session = Session {
+        let mut session = SessionData {
             hashes: index.hashes.into_iter().collect(),
-            ..Session::default()
+            ..SessionData::default()
         };
         for (tree, label) in stored.into_iter().zip(&index.labels) {
             let tree = tree.ok_or_else(|| invalid(format!("snapshot has no block for {label}")))?;
@@ -395,7 +463,10 @@ impl Opened {
             session.own.extend(tree.edges);
             session.linked.extend(tree.linked);
         }
-        Ok(session)
+        Ok(Session(State {
+            data: session,
+            stage: Indexed,
+        }))
     }
 }
 

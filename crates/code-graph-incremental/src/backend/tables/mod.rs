@@ -14,6 +14,7 @@ use crate::error::Error;
 use rule_engine::Engine;
 use rule_engine::function;
 use rule_engine::sentinel::Sentinel;
+use rule_engine::session::{Reindexing, Session};
 use rule_engine::{Cx, Function, Loc, Module, Row, Trees, Val, Vals};
 
 /// The rows backend: rules write rows with `row(shape, node, column: value,
@@ -508,8 +509,8 @@ pub fn export_directories(
         only: Some(&none),
     };
     let tables = |engine: &Engine| Tables::load(engine, ontology, &ExportConfig::default());
-    export_unparsed(tables, envelope, &scope, |engine, state| {
-        state.session.trees = paths
+    export_unparsed(tables, envelope, &scope, |engine, session| {
+        session.trees = paths
             .iter()
             .map(|path| crate::driver::stub(&engine.lang, path, 0, ""))
             .collect();
@@ -522,14 +523,25 @@ pub(crate) fn export_unparsed(
     tables: impl FnOnce(&Engine) -> Result<Tables, rule_engine::Error>,
     envelope: &Envelope,
     scope: &Scope,
-    fill: impl FnOnce(&Engine, &mut State),
+    fill: impl FnOnce(&Engine, &mut Session<Reindexing>),
 ) -> Result<Vec<(String, RecordBatch)>, Error> {
     let engine = crate::language::engine(crate::language::SupportLang::Markdown).build()?;
     let tables = tables(&engine)?;
-    let mut state = State::default();
-    fill(&engine, &mut state);
+    let mut session = Session::default().diff(&[]);
+    fill(&engine, &mut session);
     let mut report = Report::default();
-    crate::driver::finish(&engine, &mut state, &Sentinel::disabled(), &mut report)?;
+    let sets = crate::driver::finish(
+        &engine,
+        &mut session,
+        &[],
+        &Sentinel::disabled(),
+        &mut report,
+    )?;
+    let state = State {
+        session: session.indexed(),
+        sets,
+        ..State::default()
+    };
     export(&engine, &state, &report, &tables, envelope, scope)
 }
 

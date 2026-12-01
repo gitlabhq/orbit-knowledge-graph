@@ -1,5 +1,5 @@
-//! The default store: a snapshot's directory, with the store transaction
-//! that writes a session beside the live index and swaps it in.
+//! The default store: a snapshot's directory, and the snapshot's stages as
+//! a staged index is written beside the live one and swapped in.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use rustc_hash::FxHashSet;
 
 use crate::session::{BLOCK, Session, Store};
+use crate::state::{Stage, State};
 use crate::tree::Tree;
 use crate::{Engine, Id};
 
@@ -87,58 +88,91 @@ impl Session {
         Session::sweep(&store, &[&name])
     }
 
-    /// Writes the blocks beside the snapshot at `path` and the index to
-    /// `staged`; the snapshot at `path` stays as it was until
-    /// [`Staged::commit`] puts the staged one in its place. With `touched`,
-    /// the trees that changed since the session was read from `path`, a
-    /// block with none of them keeps its stored bytes.
+    /// Writes the blocks beside `snapshot` and the index to `staged`; the
+    /// live index stays as it was until [`Snapshot::commit`] puts the staged
+    /// one in its place. With `touched`, the trees that changed since the
+    /// session was read from the snapshot, a block with none of them keeps
+    /// its stored bytes.
     pub fn stage(
         &self,
         engine: &Engine,
-        path: &Path,
+        snapshot: Snapshot<Open>,
         staged: &Path,
         touched: Option<&FxHashSet<Id<Tree>>>,
         client: &[u8],
-    ) -> io::Result<Staged> {
-        let staged = Staged {
+    ) -> io::Result<Snapshot<Staged>> {
+        let (store, name) = DirStore::at(&snapshot);
+        let live = snapshot.to_path_buf();
+        let snapshot = Snapshot(snapshot.0.transition(Staged {
             index: staged.to_path_buf(),
-            live: path.to_path_buf(),
-        };
-        let (store, name) = DirStore::at(path);
-        self.write(
-            engine,
-            &store,
-            &file_name(&staged.index),
-            &name,
-            touched,
-            client,
-        )?;
-        Ok(staged)
+            live,
+        }));
+        self.write(engine, &store, &file_name(staged), &name, touched, client)?;
+        Ok(snapshot)
     }
 }
 
-/// A snapshot written beside the live one. [`Staged::commit`] puts it in
-/// place; dropping it removes the staged index and the blocks only it
-/// refers to.
-#[must_use]
+/// The live index file of a snapshot in stage `S`: [`Open`] as found,
+/// [`Staged`] with a new index written beside it, [`Committed`] once the new
+/// index replaced it. Dropping a staged snapshot discards the new index and
+/// the blocks only it refers to.
+pub struct Snapshot<S: Stage>(State<PathBuf, S>);
+
+pub struct Open;
+
 pub struct Staged {
     index: PathBuf,
     live: PathBuf,
 }
 
-impl Staged {
+pub struct Committed;
+
+impl Stage for Open {
+    type Write = std::convert::Infallible;
+    const NAME: &'static str = "open";
+}
+
+impl Stage for Staged {
+    type Write = std::convert::Infallible;
+    const NAME: &'static str = "staged";
+}
+
+impl Stage for Committed {
+    type Write = std::convert::Infallible;
+    const NAME: &'static str = "committed";
+}
+
+impl<S: Stage> std::ops::Deref for Snapshot<S> {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Snapshot<Open> {
+    pub fn at(path: &Path) -> Self {
+        Self(State {
+            data: path.to_path_buf(),
+            stage: Open,
+        })
+    }
+}
+
+impl Snapshot<Staged> {
     /// The staged index file.
-    pub fn path(&self) -> &Path {
-        &self.index
+    pub fn staged(&self) -> &Path {
+        &self.0.stage.index
     }
 
     /// Puts the staged index in place and removes the blocks the old one
     /// alone referred to.
-    pub fn commit(mut self) -> io::Result<()> {
-        let (store, name) = DirStore::at(&self.live);
-        store.rename(&file_name(&self.index), &name)?;
-        self.index = PathBuf::new();
-        Session::sweep(&store, &[&name])
+    pub fn commit(mut self) -> io::Result<Snapshot<Committed>> {
+        let (store, name) = DirStore::at(&self);
+        store.rename(&file_name(&self.0.stage.index), &name)?;
+        self.0.stage.index = PathBuf::new();
+        Session::sweep(&store, &[&name])?;
+        Ok(Snapshot(self.0.transition(Committed)))
     }
 }
 

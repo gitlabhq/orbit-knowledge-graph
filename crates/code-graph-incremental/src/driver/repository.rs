@@ -83,11 +83,11 @@ pub fn repository<E: std::fmt::Display>(
                 tables,
                 envelope,
                 &scope,
-                |engine, state| {
+                |engine, session| {
                     super::unparsed(
                         engine,
                         &repository,
-                        state,
+                        session,
                         &super::Outcomes::listed(&repository),
                     )
                 },
