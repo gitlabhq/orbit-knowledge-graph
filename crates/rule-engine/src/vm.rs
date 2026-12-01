@@ -230,17 +230,15 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
         site: run.site(),
         key: &key,
     });
-    run.on(Event::Open(key.0));
-    run.memo.open.insert(key.clone(), Vals::new());
-    let written = run.written;
-    let outer = std::mem::take(&mut run.cycle_reads);
-    let used = std::mem::take(&mut run.used);
+    let frame = Frame::open(run, &key);
     let mut rounds = 0;
     let mut capped = false;
     let found = loop {
         let found = stacker::maybe_grow(128 * 1024, 4 * 1024 * 1024, || body(run, callee, &args));
         if run.killed() {
-            run.memo.open.remove(&key);
+            let used = frame.used;
+            frame.close(run, &key);
+            run.used |= used;
             return Vals::new();
         }
         let heads = run.cycle_reads.remove(&key);
@@ -268,10 +266,8 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
         }
         break found;
     };
-    run.memo.open.remove(&key);
-    run.on(Event::Close(key.0));
-    let read: Vec<_> = run.cycle_reads.iter().cloned().collect();
-    run.cycle_reads.extend(outer);
+    let (written, used) = (frame.written, frame.used);
+    let read = frame.close(run, &key);
     let cache = match run.registry().def_of(callee) {
         Some(def) => run.phase.defs[def].cache,
         None => Cache::On,
@@ -311,6 +307,37 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
     }
     run.used |= used;
     found
+}
+
+/// A cached call's frame: the entry it holds open, and the caller's cycle
+/// reads and dependencies, which it sets aside until it closes.
+#[must_use]
+struct Frame {
+    written: u64,
+    outer: rustc_hash::FxHashSet<super::Key>,
+    used: u64,
+}
+
+impl Frame {
+    fn open(run: &mut Run<'_>, key: &super::Key) -> Self {
+        run.on(Event::Open(key.0));
+        run.memo.open.insert(key.clone(), Vals::new());
+        Self {
+            written: run.written,
+            outer: std::mem::take(&mut run.cycle_reads),
+            used: std::mem::take(&mut run.used),
+        }
+    }
+
+    /// Drops the open entry and gives the caller's cycle reads back; the
+    /// cycle reads the call made.
+    fn close(self, run: &mut Run<'_>, key: &super::Key) -> Vec<super::Key> {
+        run.memo.open.remove(key);
+        run.on(Event::Close(key.0));
+        let read = run.cycle_reads.iter().cloned().collect();
+        run.cycle_reads.extend(self.outer);
+        read
+    }
 }
 
 /// A cached call's body: a definition's cases, or a module function.
