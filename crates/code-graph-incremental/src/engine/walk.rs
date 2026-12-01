@@ -11,13 +11,11 @@ use super::graph::End;
 use super::observe::Event;
 use super::pattern::{self, Cap, Nodes, Pat};
 use super::program::{Pass, Phase, Scratch, Template};
-use super::{
-    Cursor, Graph, Indexed, Input, Loc, Out, Run, TagWrite, Tree, TreeWrite, Trees, WHOLE, Writes,
-    vm,
-};
+use super::{Cursor, Edit, Graph, Indexed, Input, Loc, Out, Run, Tag, Tree, Trees, WHOLE, vm};
 use crate::engine::Engine;
 use crate::intern::Lang;
 use crate::sentinel::{Killed, Meter, Sentinel};
+use crate::state::{Stage, Writes};
 use crate::tree::Edge;
 use crate::tree::{Building, Frozen, Part, Set, TreeData};
 
@@ -238,7 +236,7 @@ fn walk_own(
 }
 
 /// Walks each group of `mine`, the set `around` surrounds.
-fn walk_set<S: Stage>(
+fn walk_set<S: Commit>(
     phase: &Phase,
     engine: &Engine,
     scope: &Sentinel,
@@ -294,7 +292,7 @@ struct Around<'a> {
 
 /// Walks one group's trees in order, `group[0]` its own; edges name the trees
 /// from `around.start`, as the walk's view numbers them.
-fn walk_group<S: Stage>(
+fn walk_group<S: Commit>(
     phase: &Phase,
     engine: &Engine,
     scope: &Sentinel,
@@ -343,6 +341,7 @@ where
                     writes
                 };
                 if !writes.is_empty() {
+                    let writes = writes.into_iter().filter_map(S::take).collect();
                     walk.commit(|pass| S::commit(group, k, pass, engine, &budget, writes));
                 }
             }
@@ -382,7 +381,10 @@ fn view<'a>(before: &'a [Set], group: Part<'a>, after: &'a [Set]) -> SmallVec<[P
 }
 
 /// How a phase's writes land on trees in stage `S`.
-trait Stage: Sized + Send {
+trait Commit: Stage + Sized + Send {
+    /// The write `edit` makes in this stage, if it makes one.
+    fn take(edit: Edit) -> Option<Self::Write>;
+
     /// Applies one node's writes to `group[k]` in order; whether a build
     /// replaced it.
     fn commit(
@@ -391,14 +393,18 @@ trait Stage: Sized + Send {
         pass: &Pass,
         engine: &Engine,
         budget: &Sentinel,
-        writes: Writes,
+        writes: Writes<Self>,
     ) -> bool;
 
     /// Ends a tree's walk, once no id the walk held is live.
     fn walked(_: &mut Tree<Self>) {}
 }
 
-impl Stage for Building {
+impl Commit for Building {
+    fn take(edit: Edit) -> Option<Edit> {
+        Some(edit)
+    }
+
     /// Builds read their case's captures before any write lands.
     fn commit(
         group: &mut Vec<Tree<Building>>,
@@ -406,34 +412,28 @@ impl Stage for Building {
         pass: &Pass,
         engine: &Engine,
         budget: &Sentinel,
-        writes: Writes,
+        writes: Writes<Building>,
     ) -> bool {
         let lang = &engine.lang;
         let mut caps: Vec<Vec<Nodes>> = writes
-            .trees
             .iter()
-            .filter_map(|(_, w)| match w {
-                TreeWrite::Build { template, at, .. } => Some(captures(
+            .filter_map(|w| match w {
+                Edit::Build { template, at, .. } => Some(captures(
                     &group[k],
                     lang,
                     pass,
                     &pass.templates[usize::from(*template)],
                     *at,
                 )),
-                TreeWrite::Parse { .. } => None,
+                _ => None,
             })
             .collect();
         caps.reverse();
-        let mut tags = writes.tags.into_iter();
-        let mut tagged = 0;
-        for (before, write) in writes.trees {
-            for t in tags.by_ref().take(before - tagged) {
-                tag(&mut group[k], t);
-            }
-            tagged = before;
+        for write in writes {
             match write {
-                TreeWrite::Parse { at, frontend } => mount(group, k, engine, at, frontend, budget),
-                TreeWrite::Build { template, at, syms } => {
+                Edit::Tag(t) => tag(&mut group[k], t),
+                Edit::Parse { at, frontend } => mount(group, k, engine, at, frontend, budget),
+                Edit::Build { template, at, syms } => {
                     let t = &pass.templates[usize::from(template)];
                     let caps = caps.pop().unwrap_or_default();
                     if build(&mut group[k], lang, t, at, &caps, &syms) {
@@ -442,7 +442,6 @@ impl Stage for Building {
                 }
             }
         }
-        tags.for_each(|t| tag(&mut group[k], t));
         false
     }
 
@@ -451,16 +450,21 @@ impl Stage for Building {
     }
 }
 
-impl Stage for Frozen {
+impl Commit for Frozen {
+    fn take(edit: Edit) -> Option<Tag> {
+        let Edit::Tag(t) = edit else { return None };
+        Some(t)
+    }
+
     fn commit(
         group: &mut Vec<Tree>,
         k: usize,
         _: &Pass,
         _: &Engine,
         _: &Sentinel,
-        Writes { tags, .. }: Writes,
+        writes: Writes<Frozen>,
     ) -> bool {
-        for TagWrite { at, key, on, val } in tags {
+        for Tag { at, key, on, val } in writes {
             let at = first_of_kind(&group[k], at, on);
             crate::tree::tag(group, k, at, key, val);
         }
@@ -468,7 +472,7 @@ impl Stage for Frozen {
     }
 }
 
-fn tag(tree: &mut Tree<Building>, TagWrite { at, key, on, val }: TagWrite) {
+fn tag(tree: &mut Tree<Building>, Tag { at, key, on, val }: Tag) {
     let at = first_of_kind(tree, at, on);
     tree.set_tag(at, key, val);
 }
@@ -538,11 +542,11 @@ impl<'p> Walk<'p> {
 /// Fires the walk from where it is until a node writes the tree, the pass
 /// ends or the walk ends; the writes. A repeating pass walks again while it
 /// replaces nodes.
-fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>) -> Writes {
+fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>) -> Writes<Building> {
     let Walk { passes, at: state } = walk;
     loop {
         let (pass, node) = match state {
-            At::Ended => return Writes::default(),
+            At::Ended => return Vec::new(),
             At::Load { pass, rounds } => {
                 let (pass, rounds) = (*pass, *rounds);
                 let root = run
@@ -592,7 +596,7 @@ fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>) -> Writes {
                     },
                 };
                 if !again {
-                    return Writes::default();
+                    return Vec::new();
                 }
                 continue;
             }
@@ -605,7 +609,7 @@ fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>) -> Writes {
         };
         if !run.step() {
             *state = At::Ended;
-            return Writes::default();
+            return Vec::new();
         }
         let tree = run.input.trees.get(run.input.ti);
         if tree.is_removed(node) || !pass.cases.tries(tree.node(node).kind) {

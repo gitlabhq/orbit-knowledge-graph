@@ -6,6 +6,7 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 pub use crate::edge::{EDGE_ATTRIBUTES, Edge, EdgeAttribute, EdgeKind};
+use crate::state::{Stage, State};
 use arena::Entry;
 pub use cursor::{Cursor, Part, Trees};
 pub use node::{Node, Tag};
@@ -28,14 +29,11 @@ pub struct TreeData {
     pub mounts: Vec<(u32, u32)>,
 }
 
-/// A tree in stage `S`: a [`Building`] tree takes writes, and
-/// [`Tree::freeze`] turns it into a [`Frozen`] one, which takes only tag
-/// writes through [`tag`] and holds the index pieces built over it.
+/// A tree in stage `S`: a [`Building`] tree takes every [`crate::engine::Edit`], and
+/// [`Tree::freeze`] turns it into a [`Frozen`] one, which takes only tags
+/// through [`tag`] and holds the index pieces built over it.
 #[derive(Clone)]
-pub struct Tree<S = Frozen> {
-    data: TreeData,
-    stage: S,
-}
+pub struct Tree<S: Stage = Frozen>(State<TreeData, S>);
 
 #[derive(Clone, Copy, Default)]
 pub struct Building;
@@ -46,26 +44,48 @@ pub struct Frozen {
     indexes: IndexCache,
 }
 
-impl<S> std::ops::Deref for Tree<S> {
+impl Stage for Building {
+    type Write = crate::engine::Edit;
+    const NAME: &'static str = "building";
+}
+
+impl Stage for Frozen {
+    type Write = crate::engine::Tag;
+    const NAME: &'static str = "frozen";
+}
+
+/// The trees whose nodes can change.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is frozen and cannot be edited",
+    note = "trees freeze after the build phases"
+)]
+pub trait Editable {}
+
+impl Editable for Tree<Building> {}
+
+impl<S: Stage> std::ops::Deref for Tree<S> {
     type Target = TreeData;
 
     fn deref(&self) -> &TreeData {
-        &self.data
+        &self.0
     }
 }
 
-impl std::ops::DerefMut for Tree<Building> {
+impl<S: Stage> std::ops::DerefMut for Tree<S>
+where
+    Self: Editable,
+{
     fn deref_mut(&mut self) -> &mut TreeData {
-        &mut self.data
+        &mut self.0.data
     }
 }
 
 impl Tree<Building> {
     pub(crate) fn from_data(data: TreeData) -> Self {
-        Self {
+        Self(State {
             data,
             stage: Building,
-        }
+        })
     }
 
     /// Ends the tree's writes: drops removed slots, numbers the nodes in
@@ -77,16 +97,13 @@ impl Tree<Building> {
 
     /// The same tree, frozen as it stands.
     fn seal(self) -> Tree<Frozen> {
-        Tree {
-            data: self.data,
-            stage: Frozen::default(),
-        }
+        Tree(self.0.transition(Frozen::default()))
     }
 }
 
 impl Tree<Frozen> {
     pub(crate) fn indexes(&self) -> &IndexCache {
-        &self.stage.indexes
+        &self.0.stage.indexes
     }
 }
 
@@ -120,8 +137,8 @@ impl Set {
 /// Tags node `node` of `group[k]`. A group's index pieces live on its host
 /// tree, `group[0]`, so the write drops them there.
 pub fn tag(group: &mut [Tree<Frozen>], k: usize, node: u32, key: u32, val: u32) {
-    group[0].stage = Frozen::default();
-    group[k].data.set_tag(node, key, val);
+    group[0].0.stage = Frozen::default();
+    group[k].0.data.set_tag(node, key, val);
 }
 
 /// Freezes a file's group, its own tree first and then those mounted in

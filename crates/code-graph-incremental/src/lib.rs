@@ -9,6 +9,7 @@ pub mod intern;
 pub mod language;
 pub mod modules;
 pub mod sentinel;
+pub mod state;
 pub mod tree;
 
 pub use error::{Error, LoadError};

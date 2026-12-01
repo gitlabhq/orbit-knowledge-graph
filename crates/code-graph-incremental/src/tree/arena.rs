@@ -1,7 +1,8 @@
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use super::{Building, Node, Tag, Tree, TreeData};
+use super::{Building, Editable, Node, Tag, Tree, TreeData};
+use crate::state::Stage;
 
 pub(crate) const NONE: u32 = u32::MAX;
 
@@ -129,7 +130,10 @@ impl TreeData {
     }
 }
 
-impl Tree<Building> {
+impl<S: Stage> Tree<S>
+where
+    Self: Editable,
+{
     pub(crate) fn node_mut(&mut self, id: u32) -> &mut Node {
         &mut self.nodes[id as usize].node
     }

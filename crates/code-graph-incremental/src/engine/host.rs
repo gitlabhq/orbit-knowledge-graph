@@ -364,14 +364,9 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.run.out.rows.push(row);
     }
 
-    /// Tags the run's tree once the node being fired is done.
-    pub fn write_tag(&mut self, write: TagWrite) {
-        self.run.out.writes.tag(write);
-    }
-
-    /// Writes the run's tree once the node being fired is done.
-    pub fn write_tree(&mut self, write: TreeWrite) {
-        self.run.out.writes.tree(write);
+    /// Edits the run's tree once the node being fired is done.
+    pub fn edit(&mut self, edit: Edit) {
+        self.run.out.writes.push(edit);
     }
 
     /// The innermost scope above `at`, or none at the root.

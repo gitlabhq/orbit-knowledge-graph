@@ -1,5 +1,6 @@
-use super::{Building, Tree, TreeData};
+use super::{Editable, Tree, TreeData};
 use crate::intern::Lang;
+use crate::state::Stage;
 
 #[derive(Clone, Copy, Debug, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct Tag {
@@ -50,7 +51,10 @@ impl TreeData {
     }
 }
 
-impl Tree<Building> {
+impl<S: Stage> Tree<S>
+where
+    Self: Editable,
+{
     /// Keeps only the vocabulary's nodes with their text turned into
     /// symbols, and drops the source.
     pub fn keep_vocabulary(&mut self, lang: &Lang) {
