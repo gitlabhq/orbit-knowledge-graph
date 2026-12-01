@@ -73,18 +73,12 @@ python3 skills/docs-write/scripts/validate_flow.py \
 
 It checks the 40 KiB catalog limit, the schema, routes, and toolsets.
 
-## Set up
+## Triggers to add later
 
-You need the Maintainer or Owner role in the project.
+Both flows are set up in this project. To set one up again, for example after it was disabled,
+follow the [earlier setup steps](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/blob/4595f17c687c/.gitlab/duo/catalog/flows/README.md#set-up).
 
-1. **AI** > **Flows** > **New flow**: paste the YAML, set **Private**, create.
-   GraphQL: `aiCatalogFlowCreate`. To update: `aiCatalogFlowUpdate` with `versionBump`.
-1. Enable the flow in this project. GitLab creates the service account in the top-level group.
-1. Add the service account to `team/skills` with the Reporter role.
-1. Put the account IDs in the settings above in a reviewed MR, then update both catalog items.
-1. **AI** > **Automations**: add the triggers in the settings table, with no instructions.
-
-Later triggers, each in a reviewed MR first:
+Each in a reviewed MR first:
 
 - **Pipeline** for docs-review, to review docs MRs that people push.
 - **Pipeline** for docs-write, to update docs when a feature MR changes or merges (drift).
