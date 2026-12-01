@@ -3,16 +3,13 @@
 //! into a fresh DuckDB, then the suite's queries.
 
 use std::sync::Arc;
-use std::time::Duration;
-
-use cpu_time::ThreadTime;
 
 use code_graph_incremental::backend::tables::{self, Scope, Tables};
 use code_graph_incremental::driver::{self, Report};
 use code_graph_incremental::language::SupportLang;
 use code_graph_incremental::{Envelope, Error, Scalar, State};
 use ontology::Ontology;
-use rule_engine::{Config, Engine, sentinel::Budget, sentinel::Sentinel};
+use rule_engine::{Config, Engine, sentinel::Sentinel};
 
 struct FixturePolicy;
 
@@ -119,17 +116,16 @@ pub fn run_incremental_suite(yaml: &str) {
 }
 
 /// Runs one suite in the caller's one-thread pool, killing its indexing runs
-/// once the suite has spent `cpu` of that thread's CPU time; panics with the
+/// once the suite has spent the step budget of `run`; panics with the
 /// suite's failures.
-pub fn check_incremental_suite(yaml: &str, cpu: Duration) -> Result<(), Error> {
-    index_and_check(yaml, Some(cpu))
+pub fn check_incremental_suite(yaml: &str, run: &Sentinel) -> Result<(), Error> {
+    index_and_check(yaml, Some(run))
 }
 
-fn index_and_check(yaml: &str, cpu: Option<Duration>) -> Result<(), Error> {
+fn index_and_check(yaml: &str, budget: Option<&Sentinel>) -> Result<(), Error> {
     let Some(suite) = load_suite(yaml) else {
         return Ok(());
     };
-    let started = ThreadTime::now();
     let repo = tempfile::tempdir().expect("temp repository");
     let paths: Vec<String> = write_suite_files(&suite, repo.path())
         .into_iter()
@@ -151,11 +147,8 @@ fn index_and_check(yaml: &str, cpu: Option<Duration>) -> Result<(), Error> {
         )
         .expect("load fixtures"),
     );
-    let run = |engine: &Engine| match cpu {
-        Some(cpu) => {
-            let left = cpu.saturating_sub(started.elapsed());
-            Sentinel::new("run", "", Some(Budget::Millis(left.as_millis() as u64))).on_thread_cpu()
-        }
+    let run = |engine: &Engine| match budget {
+        Some(run) => run.clone(),
         None => Sentinel::new("run", "", engine.config.budget("total_ms")),
     };
     let graph = driver::index(&engine, &repository, &run(&engine))?;

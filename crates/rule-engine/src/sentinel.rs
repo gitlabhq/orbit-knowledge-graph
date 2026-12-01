@@ -224,6 +224,12 @@ impl Sentinel {
         self
     }
 
+    pub fn steps_spent(&self) -> u64 {
+        self.steps
+            .first()
+            .map_or(0, |budget| budget.spent.load(Relaxed))
+    }
+
     /// Spends `steps` against every step budget, then checks.
     pub fn step(&self, steps: u64) -> Result<(), Killed> {
         for budget in &self.steps {

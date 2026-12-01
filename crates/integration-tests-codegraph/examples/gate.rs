@@ -6,9 +6,9 @@
 //! With `CGI_RULES_DIR` set to the crate dir of code-graph-incremental, rules
 //! and fixtures are read from disk under it, so a YAML change needs no
 //! rebuild and one binary serves every worktree with the same Rust. A suite
-//! spending more than `CGI_SUITE_SECS` (10 by default) of CPU time on its
-//! thread counts as a timeout; one still running after six times that in
-//! wall time counts as hung.
+//! spending more than `CGI_SUITE_STEPS` (`STEPS` by default) engine
+//! steps counts as a timeout; one still running after `BACKSTOP` of wall
+//! time counts as hung.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
@@ -20,6 +20,10 @@ use cpu_time::ThreadTime;
 
 #[cfg(feature = "profile")]
 use rule_engine::profile;
+use rule_engine::sentinel::{Budget, Sentinel};
+
+const STEPS: u64 = 500_000_000;
+const BACKSTOP: Duration = Duration::from_secs(60);
 
 enum Outcome {
     Pass,
@@ -31,6 +35,7 @@ enum Outcome {
 struct Done {
     name: String,
     outcome: Outcome,
+    steps: u64,
     cpu: f64,
     wall: f64,
 }
@@ -45,12 +50,10 @@ fn main() {
             _ => names.push(arg),
         }
     }
-    let limit = Duration::from_secs(
-        std::env::var("CGI_SUITE_SECS")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(10),
-    );
+    let limit: u64 = std::env::var("CGI_SUITE_STEPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(STEPS);
     let root = match std::env::var_os("CGI_RULES_DIR") {
         Some(rules) => {
             Path::new(&rules).join("../integration-tests-codegraph/fixtures_incremental")
@@ -68,7 +71,7 @@ fn main() {
     let workers = std::thread::available_parallelism().map_or(4, usize::from);
     let queue = Arc::new(Mutex::new(suites.clone()));
     let running: Arc<Mutex<BTreeMap<String, Instant>>> = Arc::default();
-    let backstop = limit * 6;
+    let backstop = BACKSTOP;
     let (done, results) = mpsc::channel::<Done>();
     let worker = {
         let (queue, running, done) = (queue.clone(), running.clone(), done.clone());
@@ -101,6 +104,7 @@ fn main() {
             let done = Done {
                 name: name.clone(),
                 outcome: Outcome::Hung,
+                steps: 0,
                 cpu: f64::NAN,
                 wall,
             };
@@ -120,19 +124,18 @@ fn main() {
     let timeouts = pick(|o| matches!(o, Outcome::Timeout));
     let hung = pick(|o| matches!(o, Outcome::Hung));
     println!(
-        "{} suites: {} passing, {} failing ({} over {}s CPU, {} hung past {}s wall) in {:.1}s",
+        "{} suites: {} passing, {} failing ({} over {limit} steps, {} hung past {}s wall) in {:.1}s",
         suites.len(),
         suites.len() - failed.len(),
         failed.len(),
         timeouts.len(),
-        limit.as_secs(),
         hung.len(),
         backstop.as_secs(),
         elapsed.as_secs_f64()
     );
-    let mut slow: Vec<&Done> = outcomes.values().filter(|d| d.wall >= 1.0).collect();
-    slow.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
-    println!("       cpu      wall");
+    let mut slow: Vec<&Done> = outcomes.values().collect();
+    slow.sort_by_key(|d| std::cmp::Reverse(d.steps));
+    println!("        steps      cpu     wall");
     for done in slow.iter().take(25) {
         let mark = match done.outcome {
             Outcome::Pass => "pass",
@@ -141,8 +144,8 @@ fn main() {
             Outcome::Hung => "HUNG",
         };
         println!(
-            "  {:7.2}s {:7.2}s {mark:7} {}",
-            done.cpu, done.wall, done.name
+            "  {:11} {:7.2}s {:7.2}s {mark:7} {}",
+            done.steps, done.cpu, done.wall, done.name
         );
     }
     if let Some(base) = base {
@@ -171,7 +174,7 @@ type Running = Arc<Mutex<BTreeMap<String, Instant>>>;
 
 /// Runs queued suites one at a time on a one-thread pool, so a suite never
 /// runs another suite's work while it waits on its own.
-fn work(queue: &Queue, running: &Running, done: &mpsc::Sender<Done>, limit: Duration) {
+fn work(queue: &Queue, running: &Running, done: &mpsc::Sender<Done>, limit: u64) {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .stack_size(code_graph_incremental::driver::WORKER_STACK_BYTES)
@@ -185,10 +188,11 @@ fn work(queue: &Queue, running: &Running, done: &mpsc::Sender<Done>, limit: Dura
         let at = Instant::now();
         running.lock().expect("running").insert(name.clone(), at);
         eprintln!("start {name}");
+        let budget = Sentinel::new("run", "", Some(Budget::Steps(limit)));
         let (run, cpu) = pool.install(|| {
             let cpu = ThreadTime::now();
             let run = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                integration_tests_codegraph::check_incremental_suite(&yaml, limit)
+                integration_tests_codegraph::check_incremental_suite(&yaml, &budget)
             }));
             (run, cpu.elapsed().as_secs_f64())
         });
@@ -203,6 +207,7 @@ fn work(queue: &Queue, running: &Running, done: &mpsc::Sender<Done>, limit: Dura
         let _ = done.send(Done {
             name,
             outcome,
+            steps: budget.steps_spent(),
             cpu,
             wall: at.elapsed().as_secs_f64(),
         });
