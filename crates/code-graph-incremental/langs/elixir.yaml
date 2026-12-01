@@ -24,9 +24,11 @@ data:
     reject, reverse, sort, sort_by, split, sum, take, to_list, uniq, uniq_by, unzip, with_index, zip]
 
 define:
-  override imported_name(name, at): >-
-    select(under(file(at)), '(__import $ROOT:__name)' by local_name($ROOT), name) | target_of
-    or parent(at) | follow(imports, site) | follow(imports, from) | exported(name)
+  override imported_name(name, at):
+    cache: off
+    body: >-
+      select(under(file(at)), '(__import $ROOT:__name)' by local_name($ROOT), name) | target_of
+      or parent(at) | follow(imports, site) | follow(imports, from) | exported(name)
 
 stages:
   canonicalize:

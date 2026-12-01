@@ -56,8 +56,10 @@ define:
   included(at): >-
     select(under(file(at)), '(__import $ROOT:__name)' by $ROOT | written, "*") | follow(imports, from)
   impl_pair(ROOT, owner):
-    '_ when in($owner | tag("flavor"), "namespace")': '$ROOT'
-    '_': 'super(ROOT, owner)'
+    cache: off
+    body:
+      '_ when in($owner | tag("flavor"), "namespace")': '$ROOT'
+      '_': 'super(ROOT, owner)'
 
 stages:
   resolve:

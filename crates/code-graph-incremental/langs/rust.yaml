@@ -26,10 +26,8 @@ data:
 
 define:
   producing(ROOT):
-    cache: on
-    body:
-      '(__call #awaited)': 'awaited_output($ROOT | follow(calls, site) | returned) or super(ROOT)'
-      '_': 'super(ROOT)'
+    '(__call #awaited)': 'awaited_output($ROOT | follow(calls, site) | returned) or super(ROOT)'
+    '_': 'super(ROOT)'
   awaited_output(ROOT):
     '(__def)': 'members($ROOT, "Output", "type") | aliased_type'
   aliased_type(ROOT):

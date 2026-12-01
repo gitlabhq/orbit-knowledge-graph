@@ -24,12 +24,10 @@ data:
   type_specs: [type_spec, type_alias]
 
 define:
-  override other_parts(ROOT):
-    cache: on
-    body: >-
-      minus(union(select(under(file($ROOT)), '(__def $N:__defname)', $ROOT | child("__defname")),
-      select(files, '(__def $N:__defname)' by $ROOT | package_name, $ROOT | package_name)), $ROOT)
-      | impl_pair($ROOT)
+  override other_parts(ROOT): >-
+    minus(union(select(under(file($ROOT)), '(__def $N:__defname)', $ROOT | child("__defname")),
+    select(files, '(__def $N:__defname)' by $ROOT | package_name, $ROOT | package_name)), $ROOT)
+    | impl_pair($ROOT)
   package_name(ROOT): '$ROOT | child("__defname") | concat("@", $ROOT | tag_up("file_dir") or ".")'
 
 stages:

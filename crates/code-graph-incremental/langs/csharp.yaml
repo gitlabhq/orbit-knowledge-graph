@@ -25,10 +25,8 @@ define:
   arity(text): 'text | regex_replace("[^,<>]", "") | regex_loop("<(,*)<,*>", "<$1")'
   qualifier(text): 'text | strip("global::") | regex_replace("<.*$", "") | regex_replace("[.][^.]*$", "") | replace(".", "/")'
   resolved_name(ROOT):
-    cache: on
-    body:
-      '(_ #qualifier)': 'files($ROOT | tag("qualifier") | concat("/", @$ROOT)) | exported(@$ROOT) or super($ROOT)'
-      '_': 'super($ROOT)'
+    '(_ #qualifier)': 'files($ROOT | tag("qualifier") | concat("/", @$ROOT)) | exported(@$ROOT) or super($ROOT)'
+    '_': 'super($ROOT)'
 
 stages:
   canonicalize:

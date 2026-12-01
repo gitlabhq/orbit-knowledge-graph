@@ -565,7 +565,7 @@ fn define(module: &Module, head: &str, body: &Value) -> R<Def> {
             let cache = map.get("cache").map(cache).transpose().map_err(at)?;
             (&map["body"], cache.unwrap_or_default())
         }
-        _ => (body, Cache::Off),
+        _ => (body, Cache::default()),
     };
     let body = match body {
         Value::String(expr) => DefBody::Expr(syntax::expression(expr).map_err(at)?),

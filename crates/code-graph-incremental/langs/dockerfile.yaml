@@ -15,7 +15,9 @@ module:
     aliases: [docker, containerfile]
 
 define:
-  override file_at(path): none
+  override file_at(path):
+    cache: off
+    body: none
 
 stages:
   canonicalize:

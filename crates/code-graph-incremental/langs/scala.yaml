@@ -34,10 +34,8 @@ data:
 
 define:
   override single_role(ROOT):
-    cache: on
-    body:
-      '(__def (__method))': '$ROOT'
-      '_': 'super(ROOT)'
+    '(__def (__method))': '$ROOT'
+    '_': 'super(ROOT)'
 
 stages:
   canonicalize:

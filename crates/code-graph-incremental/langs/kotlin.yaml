@@ -45,9 +45,11 @@ data:
   impl_calls: true
 
 define:
-  file_at(path): >-
-    super(path)
-    or file(select(files, '(__source_file $P:__package (__def (__impl) (__def $ROOT:__defname)))' by package_path($P) | concat("/", $ROOT), path))
+  file_at(path):
+    cache: off
+    body: >-
+      super(path)
+      or file(select(files, '(__source_file $P:__package (__def (__impl) (__def $ROOT:__defname)))' by package_path($P) | concat("/", $ROOT), path))
   exported(module, name):
     cache: lru(16384)
     body: 'not_extension_owner(super(module, name)) or super(module, name)'
@@ -60,10 +62,8 @@ define:
   extension_function(ROOT):
     '$P:(__def (__impl) !(__class) $ROOT)': '$ROOT'
   callable(ROOT):
-    cache: on
-    body:
-      '(__def (__property))': 'plain($ROOT)'
-      '_': 'super($ROOT)'
+    '(__def (__property))': 'plain($ROOT)'
+    '_': 'super($ROOT)'
 
 stages:
   resolve:

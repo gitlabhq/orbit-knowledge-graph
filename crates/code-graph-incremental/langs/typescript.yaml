@@ -44,12 +44,12 @@ data:
 
 define:
   override single_role(ROOT):
-    cache: on
-    body:
-      '(__def (__property))': '$ROOT'
+    '(__def (__property))': '$ROOT'
   written(ROOT):
-    '(__name "default" #cjs_require)': '"%require"'
-    '_': 'super(ROOT)'
+    cache: off
+    body:
+      '(__name "default" #cjs_require)': '"%require"'
+      '_': 'super(ROOT)'
 
   exported(module, name):
     cache: lru(16384)
@@ -67,25 +67,23 @@ define:
     '_ when select(under($ROOT), ''(__module_export (__import (__name "*")))'' by "x", "x")': none
     '_ when select(under($ROOT), ''(__module_export)'' by "x", "x") or select(under($ROOT), ''(__def #esm)'' by "x", "x")': '$ROOT'
 
-  override declared_in(name, at): >-
-    first(enclose(at), s => select(owned(s), '(__def $N:__defname)', name)
-      or select(owned(s), '(__binding (__declaration))' by $ROOT, name))
+  override declared_in(name, at):
+    cache: off
+    body: >-
+      first(enclose(at), s => select(owned(s), '(__def $N:__defname)', name)
+        or select(owned(s), '(__binding (__declaration))' by $ROOT, name))
 
   object_field(ROOT, M):
     '(__def (__variable) $B:__binding)': >-
       select(under($B), '(__field)' by $ROOT, M) | child("__binding") | child("__rhs") | resolved
 
   non_callable_import(ROOT):
-    cache: on
-    body:
-      '_ when $ROOT | follow(imports, from) | tag("non_callable")': '$ROOT'
+    '_ when $ROOT | follow(imports, from) | tag("non_callable")': '$ROOT'
 
   override modules(ROOT):
-    cache: on
-    body:
-      '_ when ts_alias($ROOT)': 'first(ts_targets($ROOT), p => locate("roots", p))'
-      '(_ (__source_path "^."))': 'file_at($ROOT | tag("resolved_source"))'
-      '_': 'files($ROOT | tag("resolved_source"))'
+    '_ when ts_alias($ROOT)': 'first(ts_targets($ROOT), p => locate("roots", p))'
+    '(_ (__source_path "^."))': 'file_at($ROOT | tag("resolved_source"))'
+    '_': 'files($ROOT | tag("resolved_source"))'
   ts_aliases(ROOT): "union(governing($ROOT) | config_aliases, select(project, '(__alias)')) | longest_first"
   ts_alias(ROOT): 'first(ts_aliases($ROOT), a => ts_matched(a, $ROOT))'
   ts_targets(ROOT): 'ts_aliases($ROOT) | ts_same_key(ts_alias($ROOT)) | ts_target($ROOT)'
@@ -98,10 +96,8 @@ define:
     '(_ !(__scope))': '$imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str"))'
 
   missing_export(ROOT):
-    cache: on
-    body:
-      '_ when $ROOT | follow(imports, from) | is_def': none
-      '_ when $ROOT | follow(imports, from)': '$ROOT'
+    '_ when $ROOT | follow(imports, from) | is_def': none
+    '_ when $ROOT | follow(imports, from)': '$ROOT'
 
 stages:
   resolve:
