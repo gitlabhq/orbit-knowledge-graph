@@ -79,7 +79,7 @@ It checks the 40 KiB catalog limit, the schema, routes, and toolsets.
 ## Triggers to add later
 
 Both flows are set up in this project. To set one up again, for example after it was disabled,
-follow the [earlier setup steps](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/blob/4595f17c687c/.gitlab/duo/catalog/flows/README.md#set-up).
+follow the [earlier setup steps](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/blob/a371e3914843/.gitlab/duo/catalog/flows/README.md#set-up).
 
 Each in a reviewed MR first:
 
