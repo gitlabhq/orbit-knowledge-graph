@@ -28,6 +28,14 @@ fixtures:
           Client::open()
       }
 
+      pub trait Describe {
+          fn describe(&self);
+      }
+
+      impl<T> Describe for Option<T> {
+          fn describe(&self) {}
+      }
+
   - path: src/lib.rs
     content: |
       pub mod client;
@@ -75,6 +83,10 @@ fixtures:
           open_client().unwrap().execute();
       }
 
+      pub fn wrapped() -> Option<Client> {
+          Some(crate::client::open_client().unwrap())
+      }
+
 tests:
   - name: "A Result value keeps the Ok type through ?, unwrap, expect, map_err, and context"
     query: |
@@ -98,3 +110,22 @@ tests:
       RETURN caller.name AS caller, callee.name AS target
     assert:
       - { row_count: 1 }
+
+  - name: "A crate path call inside an argument keeps its edge"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'wrapped' AND callee.name = 'open_client'
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: client::open_client } }
+
+  - name: "An impl for Option keeps Option as its type"
+    query: |
+      MATCH (method:Definition)
+      WHERE method.name = 'describe' AND method.definition_type = 'Method'
+      RETURN method.fqn AS fqn
+    assert:
+      - { row_count: 2 }
+      - { row: { fqn: client::Describe::describe } }
+      - { row: { fqn: client::Option::describe } }

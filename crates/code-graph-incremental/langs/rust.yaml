@@ -46,10 +46,6 @@ stages:
 
       - match: '(generic_function function: $F)'
         replace: '$F'
-      - match: '(generic_type type: (type_identifier "/^(Result|Option)$/") type_arguments: (type_arguments $T:_*_named))'
-        replace: '$T'
-      - match: '(generic_type type: (scoped_type_identifier name: (type_identifier "/^(Result|Option)$/")) type_arguments: (type_arguments $T:_*_named))'
-        replace: '$T'
 
       - match: '(match_arm value: $V)'
         replace: '(__ssa_arm $V)'
@@ -362,6 +358,13 @@ stages:
       - match: '(impl_item type: $T body: $B)'
         replace: '(__def (__defname @$T $T) (__impl) (__alias "Self") $B)'
 
+  - name: return-types
+    rules:
+      - match: '(__ssa_return_type (generic_type type: (type_identifier "/^(Result|Option)$/") type_arguments: (type_arguments $T:_*_named)))'
+        replace: '(__ssa_return_type @$T $T)'
+      - match: '(__ssa_return_type (generic_type type: (scoped_type_identifier name: (type_identifier "/^(Result|Option)$/")) type_arguments: (type_arguments $T:_*_named)))'
+        replace: '(__ssa_return_type @$T $T)'
+
   - name: scoped-supertypes
     rules:
       - match: '(__object $T:scoped_type_identifier)'
@@ -393,8 +396,8 @@ stages:
     rules:
       - match: '(tuple_value $F:__field $$$REST:__field)'
         replace: '(__field @$ROOT|sibling_index (__binding @$ROOT|tree_node_id|prepend("$value:") (__rhs (__obj $F $$$REST))))'
-      - match: '(tuple_value $C:__callee $$$REST)'
-        replace: '(__field @$ROOT|sibling_index (__binding @$ROOT|tree_node_id|prepend("$value:") (__rhs (__call $C $$$REST))))'
+      - match: '(tuple_value $$$PRE $C:__callee $$$REST)'
+        replace: '(__field @$ROOT|sibling_index (__binding @$ROOT|tree_node_id|prepend("$value:") (__rhs (__call $$$PRE $C $$$REST))))'
       - match: '(tuple_value $P:closure_parameters $$$REST)'
         replace: '(__field @$ROOT|sibling_index (__binding @$ROOT|tree_node_id|prepend("$value:") (__rhs (__lambda $P $$$REST))))'
       - match: '(tuple_value)'
