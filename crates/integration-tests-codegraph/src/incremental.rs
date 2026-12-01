@@ -12,7 +12,7 @@ use code_graph_incremental::driver::{self, Report};
 use code_graph_incremental::language::SupportLang;
 use code_graph_incremental::{Envelope, Error, Scalar, State};
 use ontology::Ontology;
-use rule_engine::{Config, Engine, sentinel::Budget, sentinel::Killed, sentinel::Sentinel};
+use rule_engine::{Config, Engine, sentinel::Budget, sentinel::Sentinel};
 
 struct FixturePolicy;
 
@@ -213,8 +213,24 @@ fn check(
     skipped: &[SkippedFile],
     limited: &[SkippedFile],
 ) -> (State, Vec<Failure>) {
-    assert_files("skipped", &report.skipped, skipped);
-    assert_files("limited", &report.limited, limited);
+    assert_files(
+        "skipped",
+        report
+            .skipped
+            .iter()
+            .map(|k| (k.path.as_str(), k.label.as_ref()))
+            .collect(),
+        skipped,
+    );
+    assert_files(
+        "limited",
+        report
+            .limited
+            .iter()
+            .map(|c| (c.path.as_str(), c.label.as_ref()))
+            .collect(),
+        limited,
+    );
     let envelope = Envelope::new([
         ("project_id", Scalar::Int(1)),
         ("branch", Scalar::Str("main")),
@@ -245,13 +261,9 @@ fn check(
 
 /// Fails unless the files the budgets `kind` (skipped or limited) are the
 /// `expected` ones, each with its label when the suite names one.
-fn assert_files(kind: &str, found: &[Killed], expected: &[SkippedFile]) {
+fn assert_files(kind: &str, mut found: Vec<(&str, &str)>, expected: &[SkippedFile]) {
     let mut expected: Vec<&SkippedFile> = expected.iter().collect();
     expected.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-    let mut found: Vec<(&str, &str)> = found
-        .iter()
-        .map(|killed| (killed.path.as_str(), killed.label.as_ref()))
-        .collect();
     found.sort_unstable();
     let matched = found.len() == expected.len()
         && found.iter().zip(&expected).all(|((path, label), file)| {

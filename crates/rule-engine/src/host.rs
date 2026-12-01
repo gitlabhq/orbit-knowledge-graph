@@ -7,7 +7,7 @@ use rustc_hash::FxHashMap;
 
 use super::observe::Event;
 use super::*;
-use crate::sentinel::Killed;
+use crate::sentinel::{Kill, Killed};
 use crate::tree::{Edge, EdgeKind};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -347,10 +347,14 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         );
         if cap != 0 && count > cap {
             let path = &self.tree().label;
-            self.run
-                .input
-                .meter
-                .kill(Killed::limit("edges", path, count, cap));
+            self.run.input.meter.kill(Killed::new(
+                "edges",
+                path,
+                Kill::Reached {
+                    observed: count,
+                    cap,
+                },
+            ));
         }
     }
 

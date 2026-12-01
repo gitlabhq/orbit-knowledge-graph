@@ -414,7 +414,8 @@ fn cross_file_timeout_still_exports_every_family() {
         report
             .skipped
             .iter()
-            .all(|skip| skip.label == "resolve" && !skip.cancelled)
+            .all(|skip| skip.label == "resolve"
+                && skip.kill != rule_engine::sentinel::Kill::Cancelled)
     );
 }
 

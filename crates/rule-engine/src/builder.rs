@@ -6,7 +6,7 @@ use crate::config::Config;
 use crate::host::{Module, Registration, register};
 use crate::intern::Lang;
 use crate::rules::{Program, Rules, Validated};
-use crate::sentinel::{Killed, Sentinel};
+use crate::sentinel::{Cut, Killed, Sentinel};
 use crate::spec::DataSpec;
 use crate::state::State;
 use crate::tree::{Building, Tree};
@@ -49,7 +49,7 @@ pub trait Source: Send + Sync {
         lang: &Lang,
         config: &Config,
         budget: &Sentinel,
-    ) -> Result<(Tree<Building>, Option<Killed>), Killed>;
+    ) -> Result<(Tree<Building>, Option<Cut>), Killed>;
 }
 
 /// The data a source's rule set declares, by name.
@@ -243,7 +243,7 @@ impl Engine {
         &self,
         input: Input<'_>,
         budget: &Sentinel,
-    ) -> Result<(Tree<Building>, Option<Killed>), Killed> {
+    ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
         use crate::observe::Event;
         self.on(Event::PhaseStart);
         self.on(Event::TreeStart);

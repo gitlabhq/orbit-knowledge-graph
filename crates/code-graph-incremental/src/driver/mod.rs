@@ -12,14 +12,14 @@ pub use state::{SNAPSHOT_VERSION, SourceFile, Staged, State};
 use crate::error::Error;
 use crate::language::SupportLang;
 use rule_engine::Input;
-use rule_engine::sentinel::{Killed, Sentinel};
+use rule_engine::sentinel::{Cut, Killed, Sentinel};
 use rule_engine::tree::{Building, Edge, Set, Tree};
 use rule_engine::{self as engine, Engine, Phase, Row};
 
 #[derive(Default)]
 pub struct Report {
     pub skipped: Vec<Killed>,
-    pub limited: Vec<Killed>,
+    pub limited: Vec<Cut>,
     pub unread_files: Vec<String>,
     pub files: HashMap<String, FileStats>,
     pub rows: Vec<Row>,
@@ -194,7 +194,7 @@ fn insert(
 
 /// A file's trees, its own and those mounted in it, their edges, and the
 /// limit that cut its parse, if one did.
-type Parsed = (Vec<Tree>, Vec<Edge>, Option<Killed>);
+type Parsed = (Vec<Tree>, Vec<Edge>, Option<Cut>);
 
 fn one_file(
     engine: &Engine,
@@ -335,7 +335,7 @@ fn sources(
         }
         bytes = bytes.saturating_add(file.size);
         if cap > 0 && bytes > cap {
-            report.limited.push(Killed::limit(
+            report.limited.push(Cut::new(
                 "manifests",
                 &file.path,
                 bytes as usize,

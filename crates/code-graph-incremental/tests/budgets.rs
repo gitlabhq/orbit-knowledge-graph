@@ -7,7 +7,8 @@ use code_graph_incremental::{driver, frontend};
 use rule_engine::PipelineSource;
 use rule_engine::modules::core::Core;
 use rule_engine::sentinel::CHECK_EVERY;
-use rule_engine::{Config, Engine, sentinel::Budget, sentinel::Killed, sentinel::Sentinel};
+use rule_engine::sentinel::{Budget, Kill, Killed, Sentinel};
+use rule_engine::{Config, Engine};
 mod common;
 
 const MAIN: &str = "\
@@ -58,10 +59,13 @@ const TINY_STEPS: u64 = 10_000;
 
 /// A step kill lands at the first check past the budget.
 fn assert_killed_on_time(k: &Killed) {
-    let Budget::Steps(spent) = k.spent else {
+    let Kill::Timeout {
+        spent: Budget::Steps(spent),
+        budget: Budget::Steps(TINY_STEPS),
+    } = k.kill
+    else {
         panic!("{k}");
     };
-    assert_eq!(k.budget, Some(Budget::Steps(TINY_STEPS)), "{k}");
     assert!(
         spent > TINY_STEPS && spent <= TINY_STEPS + u64::from(CHECK_EVERY),
         "{k}"
@@ -221,7 +225,13 @@ fn a_time_budget_kills_with_its_label() {
         driver::index(&engine, &common::walk(repo.path()), &Sentinel::disabled()).unwrap();
 
     assert_eq!(skipped(&report.skipped), [("rewrite", "table.py")]);
-    assert_eq!(report.skipped[0].budget, Some(Budget::Millis(0)));
+    assert!(matches!(
+        report.skipped[0].kill,
+        Kill::Timeout {
+            budget: Budget::Millis(0),
+            ..
+        }
+    ));
 }
 
 const PRODUCT_PIPELINE: &str = "

@@ -5,7 +5,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use rule_engine::intern::Lang;
-use rule_engine::sentinel::{Killed, Sentinel};
+use rule_engine::sentinel::{Cut, Killed, Sentinel};
 use rule_engine::spec::DataSpec;
 use rule_engine::tree::{Building, Node, Tree};
 use rule_engine::{Config, Input, Settings, Source};
@@ -82,7 +82,7 @@ impl Source for ProjectTree {
         lang: &Lang,
         _: &Config,
         _: &Sentinel,
-    ) -> Result<(Tree<Building>, Option<Killed>), Killed> {
+    ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
         Ok((self.tree(inputs, lang), None))
     }
 }

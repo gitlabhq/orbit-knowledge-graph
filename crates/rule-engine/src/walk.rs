@@ -13,7 +13,7 @@ use super::pattern::{self, Cap, Nodes, Pat};
 use super::program::{Pass, Phase, Scratch, Template};
 use super::{Cursor, Edit, Graph, Indexed, Loc, Out, Reading, Run, Tag, Tree, Trees, WHOLE, vm};
 use crate::intern::Lang;
-use crate::sentinel::{Killed, Meter, Sentinel};
+use crate::sentinel::{Kill, Killed, Meter, Sentinel};
 use crate::state::{Stage, Writes};
 use crate::tree::Edge;
 use crate::tree::{Building, Frozen, Node, Part, Set, TreeData};
@@ -78,7 +78,7 @@ pub fn run_phase(
         };
         let done = match done {
             Ok(done) => done,
-            Err(killed) if !killed.cancelled => {
+            Err(killed) if killed.kill != Kill::Cancelled => {
                 stopped = Some(killed);
                 return Ok(false);
             }

@@ -25,73 +25,104 @@ impl std::fmt::Display for Budget {
     }
 }
 
+/// Why a run stopped short.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stop {
+pub enum Kill {
+    Cancelled,
+    Timeout { spent: Budget, budget: Budget },
     Reached { observed: usize, cap: usize },
     Below { left: usize, reserve: usize },
     Failed,
 }
 
+/// A run of `label` over `path` the engine stopped; its output is dropped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Killed {
-    pub cancelled: bool,
     pub label: Cow<'static, str>,
     pub path: String,
-    pub spent: Budget,
-    pub budget: Option<Budget>,
-    pub stop: Option<Stop>,
+    pub kill: Kill,
 }
 
 impl Killed {
-    pub fn limit(
-        label: impl Into<Cow<'static, str>>,
-        path: &str,
-        observed: usize,
-        cap: usize,
-    ) -> Self {
-        Self::stopped(label, path, Stop::Reached { observed, cap })
-    }
-
-    pub fn stopped(label: impl Into<Cow<'static, str>>, path: &str, stop: Stop) -> Self {
+    pub fn new(label: impl Into<Cow<'static, str>>, path: &str, kill: Kill) -> Self {
         Self {
-            cancelled: false,
             label: label.into(),
             path: path.to_string(),
-            spent: Budget::Millis(0),
-            budget: None,
-            stop: Some(stop),
+            kill,
         }
     }
 }
 
 impl std::fmt::Display for Killed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.cancelled {
-            return write!(f, "{} cancelled", self.label);
-        }
         let (label, path) = (&self.label, &self.path);
-        let (e, b) = (self.spent, self.budget.unwrap_or(Budget::Millis(u64::MAX)));
-        match (self.stop, path.is_empty()) {
-            (Some(Stop::Reached { observed, cap }), true) => {
-                write!(f, "{label} reached {observed} against a limit of {cap}")
-            }
-            (Some(Stop::Reached { observed, cap }), false) => write!(
-                f,
-                "{path} reached {observed} in {label} against a limit of {cap}"
-            ),
-            (Some(Stop::Below { left, reserve }), true) => write!(
+        match (self.kill, path.is_empty()) {
+            (Kill::Cancelled, _) => write!(f, "{label} cancelled"),
+            (Kill::Reached { observed, cap }, _) => reached(f, label, path, observed, cap),
+            (Kill::Below { left, reserve }, true) => write!(
                 f,
                 "{label} had {left} bytes left against a reserve of {reserve}"
             ),
-            (Some(Stop::Below { left, reserve }), false) => write!(
+            (Kill::Below { left, reserve }, false) => write!(
                 f,
                 "{path} had {left} bytes of {label} left against a reserve of {reserve}"
             ),
-            (Some(Stop::Failed), true) => write!(f, "{label} returned no result"),
-            (Some(Stop::Failed), false) => write!(f, "{label} returned no result for {path}"),
-            (None, true) => write!(f, "{label} ran {e} against a {b} budget"),
-            (None, false) => write!(f, "{path} ran {e} in {label} against a {b} budget"),
+            (Kill::Failed, true) => write!(f, "{label} returned no result"),
+            (Kill::Failed, false) => write!(f, "{label} returned no result for {path}"),
+            (Kill::Timeout { spent, budget }, true) => {
+                write!(f, "{label} ran {spent} against a {budget} budget")
+            }
+            (Kill::Timeout { spent, budget }, false) => {
+                write!(f, "{path} ran {spent} in {label} against a {budget} budget")
+            }
         }
+    }
+}
+
+/// A limit that `path` reached in `label`: the engine kept what came before it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cut {
+    pub label: Cow<'static, str>,
+    pub path: String,
+    pub observed: usize,
+    pub cap: usize,
+}
+
+impl Cut {
+    pub fn new(
+        label: impl Into<Cow<'static, str>>,
+        path: &str,
+        observed: usize,
+        cap: usize,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            path: path.to_string(),
+            observed,
+            cap,
+        }
+    }
+}
+
+impl std::fmt::Display for Cut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        reached(f, &self.label, &self.path, self.observed, self.cap)
+    }
+}
+
+fn reached(
+    f: &mut std::fmt::Formatter<'_>,
+    label: &str,
+    path: &str,
+    observed: usize,
+    cap: usize,
+) -> std::fmt::Result {
+    match path.is_empty() {
+        true => write!(f, "{label} reached {observed} against a limit of {cap}"),
+        false => write!(
+            f,
+            "{path} reached {observed} in {label} against a limit of {cap}"
+        ),
     }
 }
 
@@ -220,25 +251,12 @@ impl Sentinel {
                 ))
             });
         let cancelled = self.cancelled.as_ref().is_some_and(|cancelled| cancelled());
-        if over.is_some() || cancelled {
-            let (spent, budget) = match over {
-                Some((spent, budget)) => (spent, Some(budget)),
-                None => (
-                    Budget::Millis(self.started.elapsed().as_millis() as u64),
-                    self.time
-                        .map(|time| Budget::Millis(time.as_millis() as u64)),
-                ),
-            };
-            return Err(Killed {
-                cancelled,
-                label: self.label.into(),
-                path: self.path.clone(),
-                spent,
-                budget,
-                stop: None,
-            });
-        }
-        Ok(())
+        let kill = match over {
+            _ if cancelled => Kill::Cancelled,
+            Some((spent, budget)) => Kill::Timeout { spent, budget },
+            None => return Ok(()),
+        };
+        Err(Killed::new(self.label, &self.path, kill))
     }
 }
 
@@ -336,18 +354,18 @@ mod tests {
     #[test]
     fn a_stop_reports_the_values_it_saw() {
         let texts = [
-            Killed::limit("depth", "a.py", 1_100, 1_024),
-            Killed::stopped(
+            Cut::new("depth", "a.py", 1_100, 1_024).to_string(),
+            Killed::new(
                 "stack",
                 "a.py",
-                Stop::Below {
+                Kill::Below {
                     left: 1_000,
                     reserve: 2_000,
                 },
-            ),
-            Killed::stopped("parse", "a.py", Stop::Failed),
-        ]
-        .map(|killed| killed.to_string());
+            )
+            .to_string(),
+            Killed::new("parse", "a.py", Kill::Failed).to_string(),
+        ];
         assert_eq!(
             texts,
             [
@@ -398,7 +416,16 @@ mod tests {
         let file = run.child("link", "a.py", Some(Budget::Millis(60_000)));
         assert!(file.step(10).is_ok());
         let k = file.step(1).unwrap_err();
-        assert_eq!((k.label.as_ref(), k.spent), ("link", Budget::Steps(11)));
+        assert_eq!(
+            (k.label.as_ref(), k.kill),
+            (
+                "link",
+                Kill::Timeout {
+                    spent: Budget::Steps(11),
+                    budget: Budget::Steps(10)
+                }
+            )
+        );
         assert_eq!(
             k.to_string(),
             "a.py ran 11 steps in link against a 10 steps budget"
@@ -409,6 +436,6 @@ mod tests {
     #[test]
     fn cancellation_trips_an_unbounded_sentinel() {
         let s = Sentinel::disabled().with_cancellation(Arc::new(|| true));
-        assert!(s.check().unwrap_err().cancelled);
+        assert_eq!(s.check().unwrap_err().kill, Kill::Cancelled);
     }
 }
