@@ -31,7 +31,7 @@ pub use event::{
     EngineEvent, Failure, LaneEvent, LaneStep, Observer, TaskEvent, TaskIdentity, TaskStep,
 };
 pub use lane::{InvalidLaneId, Lane, LaneId};
-pub use ledger::{JobId, JobSummary, Ledger, LedgerEntry, TaskEnd, TaskResult};
+pub use ledger::{JobId, JobSummary, Ledger, LedgerEntry, LogLedger, TaskEnd, TaskResult};
 pub use next_step::NextStep;
 pub use payload::{Key, Payload, Tenant};
 pub use planner::{PlanContext, PlanError, Planner, Submit};

@@ -45,13 +45,9 @@ pub enum TaskResult {
 #[async_trait]
 pub trait Ledger: Send + Sync {
     async fn record(&self, entry: LedgerEntry) -> anyhow::Result<()>;
-    async fn find_last_job(
-        &self,
-        tenant: &Tenant,
-        worker: &str,
-        key: &Key,
-    ) -> anyhow::Result<Option<JobSummary>>;
 }
+
+pub struct LogLedger;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobSummary {
@@ -104,5 +100,55 @@ impl JobSummary {
 
     pub fn count_rows(&self, label: &str) -> u64 {
         self.rows.get(label).copied().unwrap_or(0)
+    }
+}
+
+#[async_trait]
+impl Ledger for LogLedger {
+    async fn record(&self, entry: LedgerEntry) -> anyhow::Result<()> {
+        match entry {
+            LedgerEntry::TaskSubmitted { task, worker, .. } => {
+                let task_id = task.as_uuid().to_string();
+                orbit_log_fields::debug!(
+                    safe(TASK) = worker.as_str(),
+                    safe(TASK_ID) = task_id.as_str(),
+                    safe(PHASE) = "submitted",
+                    "the engine submitted a task"
+                );
+            }
+            LedgerEntry::TaskEnded(end) => log_task_end(&end),
+        }
+        Ok(())
+    }
+}
+
+fn log_task_end(end: &TaskEnd) {
+    let task_id = end.task.as_uuid().to_string();
+    let rows: u64 = end.rows.values().sum();
+    match &end.result {
+        TaskResult::Done => orbit_log_fields::info!(
+            safe(TASK) = end.worker.as_str(),
+            safe(TASK_ID) = task_id.as_str(),
+            safe(PHASE) = "done",
+            safe(ATTEMPT) = end.attempts,
+            safe(ROW_COUNT) = rows,
+            "a task of the engine finished"
+        ),
+        TaskResult::NoChange => orbit_log_fields::info!(
+            safe(TASK) = end.worker.as_str(),
+            safe(TASK_ID) = task_id.as_str(),
+            safe(PHASE) = "no_change",
+            safe(ATTEMPT) = end.attempts,
+            "a task of the engine finished with no change"
+        ),
+        TaskResult::DeadLetter { class, reason } => orbit_log_fields::warn!(
+            safe(TASK) = end.worker.as_str(),
+            safe(TASK_ID) = task_id.as_str(),
+            safe(PHASE) = "dead_letter",
+            safe(ATTEMPT) = end.attempts,
+            safe(ERROR_TYPE) = *class,
+            expanded(ERROR_MESSAGE) = reason.as_str(),
+            "a task of the engine dead-lettered"
+        ),
     }
 }
