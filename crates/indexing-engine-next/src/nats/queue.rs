@@ -94,8 +94,8 @@ impl TaskQueue for NatsTaskQueue {
         let mut deliveries = Vec::new();
         while let Some(message) = batch.next().await {
             let message = message.map_err(|error| anyhow!(error))?;
-            let task = match serde_json::from_slice::<TaskMessage>(&message.payload) {
-                Ok(task) => task,
+            let (task, delivery_count) = match decode_delivery(&message) {
+                Ok(decoded) => decoded,
                 Err(error) => {
                     drop_undecodable_message(lane, &message, &error).await;
                     continue;
@@ -104,6 +104,7 @@ impl TaskQueue for NatsTaskQueue {
             deliveries.push(Delivery {
                 message: task,
                 in_flight: Box::new(NatsInFlight { message }),
+                delivery_count,
             });
         }
         Ok(deliveries)
@@ -142,7 +143,13 @@ impl InFlight for NatsInFlight {
     }
 }
 
-async fn drop_undecodable_message(lane: &LaneId, message: &Message, error: &serde_json::Error) {
+fn decode_delivery(message: &Message) -> anyhow::Result<(TaskMessage, u64)> {
+    let task = serde_json::from_slice::<TaskMessage>(&message.payload)?;
+    let info = message.info().map_err(|error| anyhow!(error))?;
+    Ok((task, info.delivered.unsigned_abs()))
+}
+
+async fn drop_undecodable_message(lane: &LaneId, message: &Message, error: &anyhow::Error) {
     let error_message = format!("the lane {lane} held a message that is no task: {error}");
     orbit_log_fields::warn!(
         safe(TASK) = lane.worker(),

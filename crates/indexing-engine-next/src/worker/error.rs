@@ -46,6 +46,16 @@ impl TaskError {
         }
     }
 
+    pub(crate) fn kind(&self) -> &'static str {
+        match self.0 {
+            TaskErrorKind::Failed(_) => "failed",
+            TaskErrorKind::Permanent(_) => "permanent",
+            TaskErrorKind::Defer { .. } => "deferred",
+            TaskErrorKind::Throttle { .. } => "throttled",
+            TaskErrorKind::Incompatible { .. } => "incompatible",
+        }
+    }
+
     pub(crate) fn into_kind(self) -> TaskErrorKind {
         self.0
     }

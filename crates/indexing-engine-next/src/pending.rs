@@ -1,6 +1,6 @@
 use anyhow::bail;
 
-use crate::task::TaskMessage;
+use crate::task::{TaskMessage, WorkerKey};
 use crate::versioned::{DeleteOutcome, VersionedStore, WriteOutcome};
 
 pub(crate) enum PendingTask {
@@ -8,7 +8,7 @@ pub(crate) enum PendingTask {
     AlreadyPending(TaskMessage),
 }
 
-impl dyn VersionedStore<TaskMessage> {
+impl dyn VersionedStore<WorkerKey, TaskMessage> {
     pub(crate) async fn add_unless_pending(
         &self,
         message: TaskMessage,

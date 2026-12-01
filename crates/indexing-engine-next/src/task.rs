@@ -19,6 +19,7 @@ pub struct TaskMessage {
     pub key: Key,
     pub lane: Lane,
     pub submitted_at: SystemTime,
+    pub progress: Option<TaskProgress>,
     #[serde(with = "embedded_json")]
     pub input: Vec<u8>,
 }
@@ -32,6 +33,13 @@ pub struct WorkerKey {
 pub struct Delivery {
     pub message: TaskMessage,
     pub in_flight: Box<dyn InFlight>,
+    pub delivery_count: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskProgress {
+    pub attempts_used: u16,
+    pub first_started_at: SystemTime,
 }
 
 #[async_trait]
@@ -60,6 +68,15 @@ impl TaskId {
 }
 
 impl TaskMessage {
+    pub(crate) fn move_to(&self, lane: Lane, progress: TaskProgress) -> Self {
+        Self {
+            task: TaskId::new(Uuid::now_v7()),
+            lane,
+            progress: Some(progress),
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn from_input(
         tenant: Tenant,
         input: TaskInput,
@@ -73,6 +90,7 @@ impl TaskMessage {
             key: input.key,
             lane,
             submitted_at,
+            progress: None,
             input: input.bytes,
         }
     }
@@ -102,6 +120,33 @@ impl TaskMessage {
             worker: self.worker.clone(),
             key: self.key.clone(),
         }
+    }
+}
+
+impl Delivery {
+    pub(crate) fn is_redelivery(&self) -> bool {
+        self.delivery_count > 1
+    }
+}
+
+impl TaskProgress {
+    pub(crate) fn first_run(started_at: SystemTime) -> Self {
+        Self {
+            attempts_used: 0,
+            first_started_at: started_at,
+        }
+    }
+
+    pub(crate) fn use_attempt(self) -> Self {
+        Self {
+            attempts_used: self.attempts_used + 1,
+            ..self
+        }
+    }
+
+    pub(crate) fn age_at(&self, now: SystemTime) -> Duration {
+        now.duration_since(self.first_started_at)
+            .unwrap_or_default()
     }
 }
 

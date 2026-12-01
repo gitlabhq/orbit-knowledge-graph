@@ -14,10 +14,10 @@ use uuid::Uuid;
 
 use crate::builder::{Engine, ErasedPlanner, RegisteredWorker};
 use crate::config::LaneConfig;
-use crate::disposition::{Attempt, Disposition};
 use crate::lane::{Lane, LaneId};
 use crate::lease::Fence;
 use crate::ledger::JobSummary;
+use crate::next_step::{Attempt, FailedRun, NextStep};
 use crate::payload::{Key, TaskInput, Tenant};
 use crate::planner::{Plan, PlanError, PlannedTask};
 use crate::reconciler::{ReconcileBackend, ReconcileContext, ReconcileError};
@@ -193,26 +193,32 @@ impl KitRuntime {
         let lane = self.find_lane_config(&task);
         let attempt = self.run_attempt(&task, &lane).await;
         let ended = attempt.describe();
-        let disposition =
-            Disposition::decide(attempt, task.attempts_used, first_started.elapsed(), &lane);
+        let failed = match attempt {
+            Attempt::Finished(outcome) => {
+                self.state.lock().finish_attempt(&task, ended, None);
+                return self.apply_outcome(task, outcome).await;
+            }
+            Attempt::Failed(failed) => failed,
+        };
+
+        let next = NextStep::decide(failed, task.attempts_used, first_started.elapsed(), &lane);
         self.state
             .lock()
-            .finish_attempt(&task, ended, disposition.describe_next_step());
-        match disposition {
-            Disposition::Finish(outcome) => self.apply_outcome(task, outcome).await,
-            Disposition::Retry { after } => self.state.lock().requeue(task.use_attempt(), after),
-            Disposition::Redeliver { after } => self.state.lock().requeue(task, after),
-            Disposition::PauseLane { after } => {
+            .finish_attempt(&task, ended, Some(next.describe()));
+        match next {
+            NextStep::Retry { after } => self.state.lock().requeue(task.use_attempt(), after),
+            NextStep::Redeliver { after } => self.state.lock().requeue(task, after),
+            NextStep::PauseLane { after } => {
                 let mut state = self.state.lock();
                 state.pause_lane(&task, after);
                 state.requeue(task, after);
             }
-            Disposition::MoveLane { to } => self
+            NextStep::MoveLane { to } => self
                 .state
                 .lock()
                 .requeue(task.use_attempt().move_to(to), Duration::ZERO),
-            Disposition::DeadLetter { class, message } => {
-                self.state.lock().dead_letter(task, class, message)
+            NextStep::DeadLetter { class, reason } => {
+                self.state.lock().dead_letter(task, class, reason)
             }
         }
     }
@@ -220,7 +226,7 @@ impl KitRuntime {
     async fn run_attempt(&self, task: &QueuedTask, lane: &LaneConfig) -> Attempt {
         let Some(worker) = self.engine.registry.find_worker(task.input.worker).cloned() else {
             let error = anyhow!("no module registered the worker {}", task.input.worker);
-            return Attempt::Failed(TaskError::permanent(error));
+            return Attempt::Failed(FailedRun::Error(TaskError::permanent(error)));
         };
         let pools = Arc::clone(&self.pools);
         let input = &task.input.bytes;
@@ -238,8 +244,8 @@ impl KitRuntime {
         };
         match tokio::time::timeout(lane.timeout, run).await {
             Ok(Ok(outcome)) => Attempt::Finished(outcome),
-            Ok(Err(error)) => Attempt::Failed(error),
-            Err(_) => Attempt::TimedOut,
+            Ok(Err(error)) => Attempt::Failed(FailedRun::Error(error)),
+            Err(_) => Attempt::Failed(FailedRun::TimedOut),
         }
     }
 

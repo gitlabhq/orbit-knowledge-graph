@@ -194,6 +194,7 @@ impl World {
         self.faults_left.wipes -= 1;
         self.lease.wipe();
         self.pending.wipe();
+        self.progress.clear();
         self.broker.wipe();
         let not_done: Vec<TaskId> = self
             .ids

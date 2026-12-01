@@ -43,6 +43,7 @@ impl SimulatedNats {
         let mut world = self.world.lock();
         world.lease.wipe();
         world.pending.wipe();
+        world.progress.clear();
         world.broker.wipe();
     }
 
@@ -52,6 +53,10 @@ impl SimulatedNats {
             world.start_of_tick(world.now_tick() + ticks_in(duration))
         };
         tokio::time::sleep_until(target).await;
-        self.world.lock().redeliver_expired_messages();
+
+        let redelivered = self.world.lock().redeliver_expired_messages();
+        if redelivered {
+            self.world.notify_changed();
+        }
     }
 }
