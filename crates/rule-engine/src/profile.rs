@@ -34,6 +34,9 @@ struct Def {
     never_reused: u64,
     bytes: u64,
     self_ns: u64,
+    /// Hits by reuse distance, the callee's lookups since the result was
+    /// last stored or hit: up to 64, 1k, 16k, and beyond.
+    distance: [u64; 4],
 }
 
 impl Def {
@@ -46,6 +49,9 @@ impl Def {
         self.never_reused += o.never_reused;
         self.bytes += o.bytes;
         self.self_ns += o.self_ns;
+        for (d, o) in self.distance.iter_mut().zip(o.distance) {
+            *d += o;
+        }
     }
 }
 
@@ -105,7 +111,7 @@ impl TreeRows {
         for (name, d) in &self.defs {
             let _ = writeln!(
                 counters,
-                "{tree}\t{phase}\t{name}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.3}",
+                "{tree}\t{phase}\t{name}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.3}\t{}\t{}\t{}\t{}",
                 d.calls,
                 d.hits,
                 d.misses,
@@ -113,7 +119,11 @@ impl TreeRows {
                 d.stored,
                 d.never_reused,
                 d.bytes,
-                ms(d.self_ns)
+                ms(d.self_ns),
+                d.distance[0],
+                d.distance[1],
+                d.distance[2],
+                d.distance[3]
             );
         }
         let mut calls = String::new();
@@ -191,14 +201,24 @@ struct RunCounters {
     /// The stack tree: parent node, frame, self ns.
     nodes: Vec<(u32, Frame, u64)>,
     children: FxHashMap<(u32, Frame), u32>,
-    /// Hashes of the kept results no read has reused yet.
-    unread: FxHashMap<u64, Id<Entry>>,
+    /// Per kept result's hash: its callee, the callee's lookup count when it
+    /// was last stored or hit, and whether a read reused it.
+    kept: FxHashMap<u64, (Id<Entry>, u64, bool)>,
+    /// Lookups per callee.
+    lookups: FxHashMap<Id<Entry>, u64>,
     selects: FxHashMap<u32, Select>,
     /// Memo entries and bytes this run added to the sink's gauges.
     memo: (i64, i64),
 }
 
 impl RunCounters {
+    /// Counts a lookup of `id` and gives the new count.
+    fn lookup(&mut self, id: Id<Entry>) -> u64 {
+        let n = self.lookups.entry(id).or_default();
+        *n += 1;
+        *n
+    }
+
     fn caller(&self) -> Option<Frame> {
         self.stack.last().map(|o| o.frame)
     }
@@ -213,16 +233,32 @@ impl RunCounters {
             }
             Event::Hit { key, .. } => {
                 self.reached(key);
-                self.defs.entry(key.0).or_default().hits += 1;
-                self.unread.remove(&FxBuildHasher.hash_one(key));
+                let now = self.lookup(key.0);
+                let d = self.defs.entry(key.0).or_default();
+                d.hits += 1;
+                if let Some((_, at, read)) = self.kept.get_mut(&FxBuildHasher.hash_one(key)) {
+                    let bucket = match now - *at {
+                        0..=64 => 0,
+                        65..=1024 => 1,
+                        1025..=16384 => 2,
+                        _ => 3,
+                    };
+                    d.distance[bucket] += 1;
+                    (*at, *read) = (now, true);
+                }
             }
-            Event::Miss { key, .. } => self.defs.entry(key.0).or_default().misses += 1,
+            Event::Miss { key, .. } => {
+                self.lookup(key.0);
+                self.defs.entry(key.0).or_default().misses += 1;
+            }
             Event::Stored { key, memo, .. } => {
                 let size = bytes(key, memo);
                 let d = self.defs.entry(key.0).or_default();
                 d.stored += 1;
                 d.bytes += size;
-                self.unread.insert(FxBuildHasher.hash_one(key), key.0);
+                let now = self.lookups.get(&key.0).copied().unwrap_or(0);
+                self.kept
+                    .insert(FxBuildHasher.hash_one(key), (key.0, now, false));
                 self.memo.0 += 1;
                 self.memo.1 += size as i64;
                 sink.memo_entries.fetch_add(1, Ordering::Relaxed);
@@ -340,8 +376,10 @@ impl RunCounters {
     /// Adds the run's counters to `tree` by name and gives back its memo gauges.
     fn end(mut self, sink: &Sink, site: Site, tree: &mut TreeRows) {
         let (engine, phase) = (site.engine, site.phase);
-        for (_, id) in self.unread.drain() {
-            self.defs.entry(id).or_default().never_reused += 1;
+        for (_, (id, _, read)) in self.kept.drain() {
+            if !read {
+                self.defs.entry(id).or_default().never_reused += 1;
+            }
         }
         let rule_name = |src: &str| format!("rule {}", cut(src, 60));
         let rules = &self.rules;

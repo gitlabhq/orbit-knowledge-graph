@@ -67,7 +67,7 @@ define:
     '(_ !(__scope))': 'locate("roots", $imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str")))'
   submodule(ROOT, N): 'files($ROOT | tag("resolved_source") | concat("/", @$N))'
   exported(module, name):
-    cache: lru(4096)
+    cache: lru(16384)
     body: >-
       select(owned(module), '(__def $N:__defname)', name)
       or select(under(module), '(__def $N:__defname)', name)
@@ -134,7 +134,7 @@ define:
       '(__binding $T:__ssa_typed)': '$T | type'
       '_': '$ROOT | type'
   chained(ROOT, M):
-    cache: lru(4096)
+    cache: lru(1024)
     body: 'lub($ROOT, $ROOT | follow(type_flow, site) | producing) | member(M) or $ROOT | follow(type_flow, site) | producing | member(M)'
   annotated(ROOT):
     cache: on

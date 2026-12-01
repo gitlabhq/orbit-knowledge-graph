@@ -11,7 +11,7 @@ data:
 
 define:
   exported(module, name):
-    cache: lru(4096)
+    cache: lru(16384)
     body:
       '_ when module | regex_match("[.](h|hh|hpp|hxx)$")': >-
         super(module, name)
