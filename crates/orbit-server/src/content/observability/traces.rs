@@ -166,7 +166,7 @@ fn build_error_count_sql() -> String {
 
 const BUCKET_SECONDS: i64 = 1_800;
 
-const RETENTION_SECONDS: i64 = 15 * 86_400;
+const DEFAULT_TRACE_RETENTION_SECONDS: i64 = 366 * 86_400;
 
 fn now_unix() -> i64 {
     std::time::SystemTime::now()
@@ -176,7 +176,7 @@ fn now_unix() -> i64 {
 }
 
 pub fn retained(keys: &[TraceKey], now: i64) -> Vec<&TraceKey> {
-    let oldest = now - RETENTION_SECONDS;
+    let oldest = now - DEFAULT_TRACE_RETENTION_SECONDS;
     keys.iter().filter(|key| key.to_unix >= oldest).collect()
 }
 
@@ -455,8 +455,8 @@ mod tests {
         };
         let expired = TraceKey {
             entity_id: "expired".to_string(),
-            from_unix: now - 90 * 86_400,
-            to_unix: now - 89 * 86_400,
+            from_unix: now - 400 * 86_400,
+            to_unix: now - 399 * 86_400,
         };
 
         let keys = vec![recent.clone(), expired];
@@ -473,6 +473,18 @@ mod tests {
             entity_id: "recent".to_string(),
             from_unix: now - 14 * 86_400,
             to_unix: now - 13 * 86_400,
+        };
+
+        assert_eq!(retained(std::slice::from_ref(&key), now).len(), 1);
+    }
+
+    #[test]
+    fn a_key_older_than_the_signoz_default_is_kept_for_tenants_with_longer_retention() {
+        let now = 1_800_000_000;
+        let key = TraceKey {
+            entity_id: "three_weeks_old".to_string(),
+            from_unix: now - 21 * 86_400,
+            to_unix: now - 21 * 86_400 + 600,
         };
 
         assert_eq!(retained(std::slice::from_ref(&key), now).len(), 1);
