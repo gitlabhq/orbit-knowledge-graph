@@ -28,7 +28,7 @@ pub use host::{
     Arg, Call, Cx, Entry, FnId, Function, Kind, Module, Registration, Registry, SETS, register,
 };
 pub use program::{Def, Phase, Pipeline, RowShape, TreeSets};
-pub use run::{GroupIds, Indexed, Out, Row, Run, WHOLE, Write};
+pub use run::{GroupIds, Indexed, Out, Row, Run, TagWrite, TreeWrite, WHOLE, Writes};
 use run::{Input, Key, MAX_FIXPOINT_ROUNDS, Memo, SLOTS};
 pub use walk::{Ran, run_phase};
 

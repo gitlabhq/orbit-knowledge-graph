@@ -95,7 +95,16 @@ impl Pipeline {
             hooks,
             mount,
         };
-        let (_, rest) = pipeline.split();
+        let (own, rest) = pipeline.split();
+        for phases in [own, rest] {
+            let at = Pipeline::frozen(phases);
+            if let Some(late) = phases[at..].iter().find(|p| p.builds()) {
+                return Err(error(format!(
+                    "phase {} builds or parses trees after phase {} froze them",
+                    late.name, phases[at].name
+                )));
+            }
+        }
         let input = lang.input_set();
         if let Some(late) = rest.iter().find(|p| p.walks.has(input) && p.builds()) {
             return Err(error(format!(
@@ -258,7 +267,7 @@ fn check_walks(phase: &Phase) -> R<()> {
         (_, true, true) => fail("writes trees that its other walks read"),
         (2.., false, _) => fail("writes trees, so it walks one tree set"),
         _ if phase.builds() && phase.reads != TreeSets::default() => {
-            fail("builds trees, so it reads no other tree set")
+            fail("builds or parses trees, so it reads no other tree set")
         }
         _ => Ok(()),
     }
@@ -744,6 +753,7 @@ impl<'a> Compiler<'a> {
             post,
             repeat: sections.iter().any(|(s, ..)| s.repeat),
             tag_keys: Vec::new(),
+            parses: false,
         };
         let (mut cases, mut stops) = (Vec::new(), Vec::new());
         for (group, (_, written)) in groups.into_iter().enumerate() {
@@ -836,6 +846,8 @@ impl<'a> Compiler<'a> {
                 (value, false)
             }
         };
+        let parse = self.registry.lookup("core", "parse");
+        value.calls(&mut |f| pass.parses |= Some(f) == parse);
         pass.slots = pass.slots.max(cell.borrow().len());
         Ok((m, guard, value, stop))
     }
@@ -1304,6 +1316,10 @@ mod tests {
     /// The shipped modules and one test language module per entry, `one`,
     /// `two`, ..., each read by a frontend of its own.
     fn load_langs(langs: &[&str]) -> R<Pipeline> {
+        load_with(crate::config::PIPELINE, langs)
+    }
+
+    fn load_with(pipeline: &str, langs: &[&str]) -> R<Pipeline> {
         const NAMES: [&str; 2] = ["one", "two"];
         let mut modules = crate::config::MODULES.to_vec();
         let owned: Vec<(String, String)> = langs
@@ -1321,7 +1337,7 @@ mod tests {
             .map(|n| (Some(*n), true))
             .collect();
         let (program, _) = super::super::read::program(&super::super::read::Sources {
-            pipeline: crate::config::PIPELINE,
+            pipeline,
             modules: &modules,
             frontends: &frontends,
         })?;
@@ -1394,6 +1410,35 @@ stages:
         let redefinition = "define:\n  override parent(ROOT, EXTRA): '$ROOT'\n";
         let error = load_error(&[redefinition]);
         assert!(error.contains("parent takes 1 parameters"), "{error}");
+    }
+
+    #[test]
+    fn a_parse_after_the_trees_freeze_fails_to_load() {
+        let late = "
+stages:
+  display:
+    - stage: embed
+      rewrite:
+        - '(source_file)': 'parse($ROOT, @$ROOT)'
+";
+        let pipeline = crate::config::PIPELINE.replace(
+            "  - { name: project,",
+            "  - { name: late, walks: [files] }\n  - { name: project,",
+        );
+        let late = late.replace("display", "late");
+        let error = load_with(&pipeline, &[&late])
+            .err()
+            .expect("the parse fails to load")
+            .0;
+        assert_eq!(
+            error,
+            "phase late builds or parses trees after phase link froze them"
+        );
+        let error = load_error(&[&late.replace("late", "display")]);
+        assert_eq!(
+            error,
+            "phase display: builds or parses trees, so it reads no other tree set"
+        );
     }
 
     #[test]

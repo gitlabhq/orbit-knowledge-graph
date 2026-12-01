@@ -181,7 +181,7 @@ pub struct Row {
 pub struct Out {
     pub edges: Vec<Edge>,
     pub rows: Vec<Row>,
-    pub(super) writes: Vec<Write>,
+    pub(super) writes: Writes,
 }
 
 impl Out {
@@ -483,18 +483,43 @@ pub(super) fn stamp(epochs: &[u64], mut deps: u64) -> u64 {
     sum
 }
 
-/// A write to the tree a run reads, applied after the node that made it:
-/// a tag on `at`, or on the first node of kind `on` under it; or a template
-/// built at `at` from the first symbol of each of its sets.
-pub enum Write {
-    /// Parses node `at`'s text with the frontend `frontend` names and
-    /// grafts the tree under it.
-    Parse { at: u32, frontend: u32 },
-    Tag {
+/// One node's writes to the tree a run reads, applied after the node: its
+/// tags, and its tree writes, each after the tags written before it.
+#[derive(Default)]
+pub struct Writes {
+    pub(super) tags: Vec<TagWrite>,
+    pub(super) trees: Vec<(usize, TreeWrite)>,
+}
+
+impl Writes {
+    pub fn tag(&mut self, write: TagWrite) {
+        self.tags.push(write);
+    }
+
+    pub fn tree(&mut self, write: TreeWrite) {
+        self.trees.push((self.tags.len(), write));
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tags.is_empty() && self.trees.is_empty()
+    }
+}
+
+/// A tag on `at`, or on the first node of kind `on` under it; any phase writes it.
+pub struct TagWrite {
+    pub at: u32,
+    pub key: u32,
+    pub on: u16,
+    pub val: u32,
+}
+
+/// A write only a building phase makes: a template built at `at` from the
+/// first symbol of each of its sets, or a parse of `at`'s text with the
+/// frontend `frontend` names, grafted under it.
+pub enum TreeWrite {
+    Parse {
         at: u32,
-        key: u32,
-        on: u16,
-        val: u32,
+        frontend: u32,
     },
     Build {
         template: u16,

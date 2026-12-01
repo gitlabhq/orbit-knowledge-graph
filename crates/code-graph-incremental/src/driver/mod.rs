@@ -220,7 +220,7 @@ fn one_file(
         .collect();
     sets[input] = Set::Building(vec![tree]);
     let mut edges = Vec::new();
-    let (builds, rest) = phases.split_at(frozen(phases));
+    let (builds, rest) = phases.split_at(engine::Pipeline::frozen(phases));
     let mut walk = |phases: &[Phase], sets: &mut [Set]| {
         for phase in phases {
             let ran = engine::run_phase(phase, sets, &[], engine, run)?;
@@ -240,14 +240,6 @@ fn one_file(
     sets[input] = Set::Frozen(file);
     walk(rest, &mut sets)?;
     Ok((sets.swap_remove(input).into_frozen(), edges, cut))
-}
-
-/// Where `phases` stop building trees: the trees freeze before that phase.
-fn frozen(phases: &[Phase]) -> usize {
-    phases
-        .iter()
-        .position(|p| !p.builds())
-        .unwrap_or(phases.len())
 }
 
 pub fn finish(
@@ -285,7 +277,7 @@ pub fn finish(
             false => Set::Building(tree.into_iter().collect()),
         })
         .collect();
-    let (builds, after) = rest.split_at(frozen(rest));
+    let (builds, after) = rest.split_at(engine::Pipeline::frozen(rest));
     let mut walk = |phases: &[Phase], sets: &mut [Set]| -> Result<(), Error> {
         for phase in phases {
             let ran = engine::run_phase(phase, sets, &state.session.edges, engine, run)?;

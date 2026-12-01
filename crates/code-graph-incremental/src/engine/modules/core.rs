@@ -3,7 +3,9 @@
 //! (edge kinds, index, row shape and template ids) arrive as numbers.
 
 use crate::engine::function;
-use crate::engine::{Cx, Distinct, Function, Loc, Module, SETS, Val, Vals, WHOLE, Write, one};
+use crate::engine::{
+    Cx, Distinct, Function, Loc, Module, SETS, TagWrite, TreeWrite, Val, Vals, WHOLE, one,
+};
 use crate::tree::{Edge, EdgeKind};
 
 pub struct Core;
@@ -136,7 +138,7 @@ static FUNCTIONS: &[Function<Core>] = &[
         let (key, on) = (number(&a[0]), number(&a[1]) as u16);
         if let Some(val) = first_sym(cx, &a[3]) {
             for at in cx.nodes(&a[2]) {
-                cx.write_tree(Write::Tag {
+                cx.write_tag(TagWrite {
                     at: at.node,
                     key,
                     on,
@@ -149,7 +151,7 @@ static FUNCTIONS: &[Function<Core>] = &[
     function!(Effect, "parse", [set, set], |cx, a| {
         if let Some(frontend) = first_sym(cx, &a[1]) {
             for at in cx.nodes(&a[0]) {
-                cx.write_tree(Write::Parse {
+                cx.write_tree(TreeWrite::Parse {
                     at: at.node,
                     frontend,
                 });
@@ -160,7 +162,7 @@ static FUNCTIONS: &[Function<Core>] = &[
     function!(Effect, "build", [one, set, rest], |cx, a| {
         if let Some(at) = a[1].first().and_then(|v| v.loc()) {
             let syms = a[2..].iter().map(|v| first_sym(cx, v)).collect();
-            cx.write_tree(Write::Build {
+            cx.write_tree(TreeWrite::Build {
                 template: number(&a[0]) as u16,
                 at: at.node,
                 syms,

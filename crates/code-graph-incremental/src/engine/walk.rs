@@ -11,7 +11,10 @@ use super::graph::End;
 use super::observe::Event;
 use super::pattern::{self, Cap, Nodes, Pat};
 use super::program::{Pass, Phase, Scratch, Template};
-use super::{Cursor, Graph, Indexed, Input, Loc, Out, Run, Tree, Trees, WHOLE, Write, vm};
+use super::{
+    Cursor, Graph, Indexed, Input, Loc, Out, Run, TagWrite, Tree, TreeWrite, Trees, WHOLE, Writes,
+    vm,
+};
 use crate::engine::Engine;
 use crate::intern::Lang;
 use crate::sentinel::{Killed, Meter, Sentinel};
@@ -380,31 +383,67 @@ fn view<'a>(before: &'a [Set], group: Part<'a>, after: &'a [Set]) -> SmallVec<[P
 
 /// How a phase's writes land on trees in stage `S`.
 trait Stage: Sized + Send {
-    /// Applies one node's tree writes to `group[k]` in order; whether a
-    /// build replaced it.
+    /// Applies one node's writes to `group[k]` in order; whether a build
+    /// replaced it.
     fn commit(
         group: &mut Vec<Tree<Self>>,
         k: usize,
         pass: &Pass,
         engine: &Engine,
         budget: &Sentinel,
-        writes: Vec<Write>,
+        writes: Writes,
     ) -> bool;
 
     /// Ends a tree's walk, once no id the walk held is live.
-    fn walked(tree: &mut Tree<Self>);
+    fn walked(_: &mut Tree<Self>) {}
 }
 
 impl Stage for Building {
+    /// Builds read their case's captures before any write lands.
     fn commit(
         group: &mut Vec<Tree<Building>>,
         k: usize,
         pass: &Pass,
         engine: &Engine,
         budget: &Sentinel,
-        writes: Vec<Write>,
+        writes: Writes,
     ) -> bool {
-        commit(group, k, pass, engine, budget, writes)
+        let lang = &engine.lang;
+        let mut caps: Vec<Vec<Nodes>> = writes
+            .trees
+            .iter()
+            .filter_map(|(_, w)| match w {
+                TreeWrite::Build { template, at, .. } => Some(captures(
+                    &group[k],
+                    lang,
+                    pass,
+                    &pass.templates[usize::from(*template)],
+                    *at,
+                )),
+                TreeWrite::Parse { .. } => None,
+            })
+            .collect();
+        caps.reverse();
+        let mut tags = writes.tags.into_iter();
+        let mut tagged = 0;
+        for (before, write) in writes.trees {
+            for t in tags.by_ref().take(before - tagged) {
+                tag(&mut group[k], t);
+            }
+            tagged = before;
+            match write {
+                TreeWrite::Parse { at, frontend } => mount(group, k, engine, at, frontend, budget),
+                TreeWrite::Build { template, at, syms } => {
+                    let t = &pass.templates[usize::from(template)];
+                    let caps = caps.pop().unwrap_or_default();
+                    if build(&mut group[k], lang, t, at, &caps, &syms) {
+                        return true;
+                    }
+                }
+            }
+        }
+        tags.for_each(|t| tag(&mut group[k], t));
+        false
     }
 
     fn walked(tree: &mut Tree<Building>) {
@@ -419,19 +458,19 @@ impl Stage for Frozen {
         _: &Pass,
         _: &Engine,
         _: &Sentinel,
-        writes: Vec<Write>,
+        Writes { tags, .. }: Writes,
     ) -> bool {
-        for write in writes {
-            let Write::Tag { at, key, on, val } = write else {
-                unreachable!("a phase after the trees freeze only tags them");
-            };
+        for TagWrite { at, key, on, val } in tags {
             let at = first_of_kind(&group[k], at, on);
             crate::tree::tag(group, k, at, key, val);
         }
         false
     }
+}
 
-    fn walked(_: &mut Tree) {}
+fn tag(tree: &mut Tree<Building>, TagWrite { at, key, on, val }: TagWrite) {
+    let at = first_of_kind(tree, at, on);
+    tree.set_tag(at, key, val);
 }
 
 /// The walks of tree `ti`, as (rules, passes): a mounted tree first runs the
@@ -499,11 +538,11 @@ impl<'p> Walk<'p> {
 /// Fires the walk from where it is until a node writes the tree, the pass
 /// ends or the walk ends; the writes. A repeating pass walks again while it
 /// replaces nodes.
-fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>) -> Vec<Write> {
+fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>) -> Writes {
     let Walk { passes, at: state } = walk;
     loop {
         let (pass, node) = match state {
-            At::Ended => return Vec::new(),
+            At::Ended => return Writes::default(),
             At::Load { pass, rounds } => {
                 let (pass, rounds) = (*pass, *rounds);
                 let root = run
@@ -553,7 +592,7 @@ fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>) -> Vec<Write> {
                     },
                 };
                 if !again {
-                    return Vec::new();
+                    return Writes::default();
                 }
                 continue;
             }
@@ -566,7 +605,7 @@ fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>) -> Vec<Write> {
         };
         if !run.step() {
             *state = At::Ended;
-            return Vec::new();
+            return Writes::default();
         }
         let tree = run.input.trees.get(run.input.ti);
         if tree.is_removed(node) || !pass.cases.tries(tree.node(node).kind) {
@@ -578,52 +617,6 @@ fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>) -> Vec<Write> {
             return std::mem::take(&mut run.out.writes);
         }
     }
-}
-
-/// Applies one node's tree writes to `group[k]` in order; whether a build
-/// replaced it. Builds read their case's captures before any write lands.
-fn commit(
-    group: &mut Vec<Tree<Building>>,
-    k: usize,
-    pass: &Pass,
-    engine: &Engine,
-    budget: &Sentinel,
-    writes: Vec<Write>,
-) -> bool {
-    let lang = &engine.lang;
-    let mut caps: Vec<Vec<Nodes>> = writes
-        .iter()
-        .filter_map(|w| match w {
-            Write::Build { template, at, .. } => Some(captures(
-                &group[k],
-                lang,
-                pass,
-                &pass.templates[usize::from(*template)],
-                *at,
-            )),
-            Write::Tag { .. } | Write::Parse { .. } => None,
-        })
-        .collect::<Vec<_>>();
-    caps.reverse();
-    for write in writes {
-        match write {
-            Write::Tag { at, key, on, val } => {
-                let tree = &mut group[k];
-                let at = first_of_kind(tree, at, on);
-                tree.set_tag(at, key, val);
-            }
-            Write::Parse { at, frontend } => mount(group, k, engine, at, frontend, budget),
-            Write::Build { template, at, syms } => {
-                let tree = &mut group[k];
-                let t = &pass.templates[usize::from(template)];
-                let caps = caps.pop().unwrap_or_default();
-                if build(tree, lang, t, at, &caps, &syms) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
 }
 
 /// How deep mounts nest: a parse under this many is skipped.

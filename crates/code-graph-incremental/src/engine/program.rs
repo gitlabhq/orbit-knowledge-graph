@@ -149,6 +149,8 @@ pub(super) struct Pass {
     pub(super) repeat: bool,
     /// Every tag key the pass can set.
     pub(super) tag_keys: Vec<u32>,
+    /// Whether a rule of the pass parses text into a mounted tree.
+    pub(super) parses: bool,
 }
 
 /// A named set of cases, tried in order on each value of its first argument,
@@ -286,9 +288,11 @@ impl Phase {
             .map(|&at| &self.passes[usize::from(at)])
     }
 
-    /// Whether the phase builds trees, so it runs before trees are compact.
+    /// Whether the phase builds or mounts trees, so it runs before they freeze.
     pub fn builds(&self) -> bool {
-        self.passes.iter().any(|p| !p.templates.is_empty())
+        self.passes
+            .iter()
+            .any(|p| p.parses || !p.templates.is_empty())
     }
 
     pub fn has_rules(&self, rules: usize) -> bool {
@@ -311,6 +315,14 @@ impl Pipeline {
     /// A language's setting as written: its own value, or the shared default.
     pub fn setting(&self, rules: usize, name: &str) -> Option<&DataSpec> {
         self.settings.get(rules)?.get(name)
+    }
+
+    /// Where `phases` stop building trees: the trees freeze before that phase.
+    pub fn frozen(phases: &[Phase]) -> usize {
+        phases
+            .iter()
+            .position(|p| !p.builds())
+            .unwrap_or(phases.len())
     }
 
     pub fn split(&self) -> (&[Phase], &[Phase]) {
