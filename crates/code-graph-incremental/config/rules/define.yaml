@@ -310,11 +310,9 @@ define:
   fills(ROOT, role):
     '(__def #callable) when in(role, "callable")': '$ROOT'
     '(__def #value) when in(role, "value")': '$ROOT'
-    '(__def (%callable_kinds)) when in(role, "callable")': '$ROOT'
-    '(__def (%value_kinds)) when in(role, "value")': '$ROOT'
-    '(__def (%type_kinds)) when in(role, "type")': '$ROOT'
+    '(__def #declares_type) when in(role, "type")': '$ROOT'
   single_role(ROOT):
-    '(__def (%value_kinds)) when $ROOT | fills("callable")': none
+    '(__def #value #callable)': none
     '_': '$ROOT'
   plain(ROOT): 'minus($ROOT, instances($ROOT))'
   named_value(ROOT):

@@ -7,8 +7,6 @@ module:
 
 data:
   source_roots: [src]
-  value_kinds: [__class, __struct, __trait, __enum, __enum_variant, __field_def, __property, __constant,
-    __static_constant, __variable, __type_alias, __interface, __method]
   stdlib: [System, System/Math, System/Console]
   providers:
   - [System/Math, Abs, Acos, Acosh, Asin, Asinh, Atan, Atan2, Atanh, BigMul, Cbrt, Ceiling, Clamp, CopySign,
@@ -115,7 +113,6 @@ stages:
     - stage: tag-defs
       rewrite:
         - '(block $$$B)': '(__scope $$$B) #hoisted=true'
-        - '(__def (%type_kinds) $P:(type_parameter_list))': '#arity=@$P | arity'
         - '(__callee $T:(identifier #arity))': '#arity=$T | tag("arity")'
         - '(__ssa_typed $T:(identifier #arity))': '#arity=$T | tag("arity")'
         - '(__callee $T:(identifier #qualifier))': '#qualifier=$T | tag("qualifier")'
@@ -130,6 +127,9 @@ stages:
         - '(__def (__property) (__binding (__rhs (__call (__callee "Action")))))': '#callable=true'
         - '(__def (__property) (__binding (__rhs (__call (__callee "EventHandler")))))': '#callable=true'
         - '(__def (__property))': '#value=true'
+    - stage: type-arity
+      rewrite:
+        - '(__def #declares_type $P:(type_parameter_list))': '#arity=@$P | arity'
     - use: tag_file_dir
     - use: resolve_paths
 

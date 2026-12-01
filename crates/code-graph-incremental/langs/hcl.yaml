@@ -5,6 +5,11 @@ module:
   imports: [canonical, display_fragments, shapes]
   files: { extensions: [tf, tfvars, hcl] }
 
+define:
+  override single_role(ROOT):
+    '(__def (__impl))': '$ROOT'
+    '_': 'super(ROOT)'
+
 stages:
   canonicalize:
     - stage: normalize

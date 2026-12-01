@@ -9,7 +9,7 @@ stages:
   canonicalize:
     - stage: normalize
       rewrite:
-        - '(__source_file #root)': '(__source_file @$ROOT (__def (__defname "default") (__default_export "default") (__variable)))'
+        - '(__source_file #root)': '(__source_file @$ROOT (__def (__defname "default") (__default_export "default") (__variable))) #value@__def=true'
 
   display:
     - stage: file

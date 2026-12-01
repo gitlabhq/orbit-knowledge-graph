@@ -9,8 +9,6 @@ data:
   source_roots:
     extend: true
     items: [scala, src]
-  value_kinds: [__class, __struct, __trait, __enum, __enum_variant, __field_def, __property, __constant,
-    __static_constant, __variable, __type_alias, __interface, __function]
   builtins:
     extend: true
     items: [assert, assume, classOf, identity, implicitly, locally, print, printf, println, require,
@@ -33,6 +31,11 @@ data:
     extend: true
     items: [for_expression, while_expression]
   classes: [class_definition, object_definition]
+
+define:
+  override single_role(ROOT):
+    '(__def (__method))': '$ROOT'
+    '_': 'super(ROOT)'
 
 stages:
   canonicalize:
