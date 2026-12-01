@@ -266,8 +266,8 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         }
     }
 
-    pub fn lang(&self) -> &'t crate::intern::Lang {
-        self.run.lang()
+    pub fn symbols(&self) -> &'t crate::intern::Symbols {
+        self.run.symbols()
     }
 
     /// The kind ids bound to the module's `KINDS` roles, in their order.

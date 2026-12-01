@@ -1,7 +1,7 @@
 use std::ops::ControlFlow;
 
 use crate::language::SupportLang;
-use rule_engine::intern::Lang;
+use rule_engine::intern::Symbols;
 use rule_engine::sentinel::{Cut, Kill, Killed};
 use rule_engine::tree::{Building, Node, Tree};
 
@@ -57,7 +57,7 @@ fn node(ts: tree_sitter::Node, kind: u16, field: u16, sym: u32) -> Node {
 fn from_tree_sitter(
     source: &str,
     ts_tree: &tree_sitter::Tree,
-    lang: &Lang,
+    lang: &Symbols,
     kind_map: &[u16],
     field_map: &[u16],
     label: &str,
@@ -133,7 +133,7 @@ struct TsCache {
 }
 
 impl TsCache {
-    fn ensure(&mut self, support_lang: SupportLang, lang: &Lang) {
+    fn ensure(&mut self, support_lang: SupportLang, lang: &Symbols) {
         let key = (support_lang, lang.kinds.id());
         if self.lang == Some(key) {
             return;
@@ -166,7 +166,7 @@ thread_local! {
 pub(crate) fn parse(
     source: &str,
     language: SupportLang,
-    lang: &Lang,
+    lang: &Symbols,
     label: &str,
 ) -> Result<Tree<Building>, Killed> {
     let sentinel = rule_engine::sentinel::Sentinel::disabled();
@@ -177,7 +177,7 @@ pub(crate) fn parse(
 pub fn parse_with_sentinel(
     source: &str,
     support_lang: SupportLang,
-    lang: &Lang,
+    lang: &Symbols,
     label: &str,
     sentinel: &rule_engine::sentinel::Sentinel,
     max_depth: usize,
@@ -268,7 +268,9 @@ mod tests {
         let source = "def f(x):\n    return x\n".repeat(2_000);
         let killed = std::thread::Builder::new()
             .stack_size(224 * 1024)
-            .spawn(move || parse(&source, SupportLang::Python, &Lang::default(), "main.py").err())
+            .spawn(move || {
+                parse(&source, SupportLang::Python, &Symbols::default(), "main.py").err()
+            })
             .unwrap()
             .join()
             .unwrap()
@@ -285,7 +287,7 @@ mod tests {
         let killed = parse_with_sentinel(
             &source,
             SupportLang::JavaScript,
-            &Lang::default(),
+            &Symbols::default(),
             "deep.js",
             &rule_engine::sentinel::Sentinel::disabled(),
             10,
@@ -303,7 +305,7 @@ mod tests {
         let killed = parse_with_sentinel(
             &source,
             SupportLang::Python,
-            &Lang::default(),
+            &Symbols::default(),
             "deep.py",
             &rule_engine::sentinel::Sentinel::disabled(),
             10,
@@ -322,7 +324,7 @@ mod tests {
             .with_cancellation(Arc::new(move || {
                 observed.fetch_add(1, Ordering::Relaxed) > 0
             }));
-        let lang = Lang::default();
+        let lang = Symbols::default();
         let source = "def example():\n    return 42\n".repeat(20000);
         let error = parse_with_sentinel(
             &source,

@@ -62,7 +62,7 @@ impl Interner {
 }
 
 #[derive(Default)]
-pub struct Lang {
+pub struct Symbols {
     pub kinds: Interner,
     pub fields: Interner,
     pub syms: Interner,
@@ -109,7 +109,7 @@ pub struct TreeSet {
     pub per_input: bool,
 }
 
-impl Lang {
+impl Symbols {
     pub fn intern_kind(&self, s: &str) -> u16 {
         self.kinds.intern(s) as u16
     }

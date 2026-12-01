@@ -29,7 +29,7 @@ fn parse_repo(engine: &Engine, root: &Path) -> Vec<Tree<Building>> {
 }
 
 fn error_nodes(tree: &TreeData, engine: &Engine) -> usize {
-    let error = engine.lang.kinds.lookup("ERROR") as u16;
+    let error = engine.symbols.kinds.lookup("ERROR") as u16;
     tree.root()
         .descendants()
         .filter(|c| c.kind() == error)
@@ -74,8 +74,11 @@ fn unread_sources_and_manifests_remain_in_the_graph_and_report() {
     );
     assert_eq!(state.session.trees.len(), 2);
     for tree in &state.session.trees {
-        let reason = tree.root().tag(engine.lang.syms.lookup("reason")).unwrap();
-        assert_eq!(engine.lang.syms.resolve(reason), "fault_file_read");
+        let reason = tree
+            .root()
+            .tag(engine.symbols.syms.lookup("reason"))
+            .unwrap();
+        assert_eq!(engine.symbols.syms.resolve(reason), "fault_file_read");
     }
 }
 

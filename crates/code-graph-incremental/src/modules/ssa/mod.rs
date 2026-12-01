@@ -111,7 +111,7 @@ impl Module for Ssa {
     const DEFS: &'static [&'static str] = &["value_of", "valued", "source"];
 
     fn start<'t>(cx: &mut Cx<'_, 't, Self>, root: Cursor<'t>) {
-        let wildcard = cx.lang().syms.intern("*");
+        let wildcard = cx.symbols().syms.intern("*");
         let label = root.sym();
         let (k, t) = (Kinds::bound(cx.kinds()), Tags::bound(cx.tags()));
         let s = cx.write();
@@ -311,7 +311,7 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
             let named = callee.sym_opt().is_some()
                 && !callee.has(k.member)
                 && !callee.has(k.ivar)
-                && is_name_text(self.lang().syms.resolve(callee.sym()));
+                && is_name_text(self.symbols().syms.resolve(callee.sym()));
             let fallback = named.then(|| Rc::clone(&self.state().wildcards));
             let id = self.group_id(call);
             let s = self.write();

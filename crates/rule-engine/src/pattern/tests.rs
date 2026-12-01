@@ -3,17 +3,22 @@ use smallvec::SmallVec;
 use super::*;
 use crate::Error;
 use crate::Id;
-use crate::intern::Lang;
+use crate::intern::Symbols;
 use crate::tree::{Node, Tree};
 
 fn no_data(_: &str) -> Option<Vec<String>> {
     None
 }
 
-fn parse_pattern(src: &str, slots: &mut Slots, lang: &Lang, data: Data) -> Result<Pat, Error> {
+fn parse_pattern(
+    src: &str,
+    slots: &mut Slots,
+    symbols: &Symbols,
+    data: Data,
+) -> Result<Pat, Error> {
     let line = crate::syntax::rule(src)?;
     let spec = line.pattern.ok_or_else(|| Error("no pattern".into()))?;
-    pattern(&spec, slots, lang, data)
+    pattern(&spec, slots, symbols, data)
 }
 
 /// An expression on a capture, as `$X|f|g`.
@@ -32,16 +37,16 @@ fn show(e: &crate::spec::Expr) -> String {
 fn parse_template<T>(
     src: &str,
     slots: &Slots,
-    lang: &Lang,
+    symbols: &Symbols,
     text: &mut dyn FnMut(String) -> Result<T, Error>,
 ) -> Result<Tpl<T>, Error> {
     let spec = crate::syntax::template_of(src)?;
-    template(&spec, slots, lang, &Default::default(), &mut |e| {
+    template(&spec, slots, symbols, &Default::default(), &mut |e| {
         text(show(e))
     })
 }
 
-fn pat(lang: &Lang, src: &str) -> (Pat, Slots) {
+fn pat(symbols: &Symbols, src: &str) -> (Pat, Slots) {
     let mut slots = Slots::new();
     let data = |name: &str| match name {
         "loops" => Some(vec!["for_statement".into(), "while_statement".into()]),
@@ -49,12 +54,12 @@ fn pat(lang: &Lang, src: &str) -> (Pat, Slots) {
         "idents" => Some(vec!["identifier".into()]),
         _ => None,
     };
-    let p = parse_pattern(src, &mut slots, lang, &data).unwrap_or_else(|e| panic!("{e}"));
+    let p = parse_pattern(src, &mut slots, symbols, &data).unwrap_or_else(|e| panic!("{e}"));
     (p, slots)
 }
 
-fn tpl(lang: &Lang, slots: &Slots, src: &str) -> Tpl<String> {
-    parse_template(src, slots, lang, &mut Ok).unwrap_or_else(|e| panic!("{e}"))
+fn tpl(symbols: &Symbols, slots: &Slots, src: &str) -> Tpl<String> {
+    parse_template(src, slots, symbols, &mut Ok).unwrap_or_else(|e| panic!("{e}"))
 }
 
 fn caps(slots: &Slots) -> Vec<Cap> {
@@ -62,19 +67,19 @@ fn caps(slots: &Slots) -> Vec<Cap> {
 }
 
 struct T {
-    lang: Lang,
+    symbols: Symbols,
     tree: Tree<crate::tree::Building>,
 }
 
 impl T {
     fn new(kind: &str) -> Self {
-        let lang = Lang::default();
+        let symbols = Symbols::default();
         let tree = Tree::new(Node {
-            kind: lang.intern_kind(kind),
+            kind: symbols.intern_kind(kind),
             named: true,
             ..Default::default()
         });
-        Self { lang, tree }
+        Self { symbols, tree }
     }
 
     fn root(&self) -> Id<Node> {
@@ -87,16 +92,16 @@ impl T {
 
     fn add_field(&mut self, parent: Id<Node>, field: &str, kind: &str, text: &str) -> Id<Node> {
         let node = Node {
-            kind: self.lang.intern_kind(kind.trim_matches('"')),
+            kind: self.symbols.intern_kind(kind.trim_matches('"')),
             field: if field.is_empty() {
                 0
             } else {
-                self.lang.intern_field(field)
+                self.symbols.intern_field(field)
             },
             sym: if text.is_empty() {
                 0
             } else {
-                self.lang.syms.intern(text)
+                self.symbols.syms.intern(text)
             },
             named: !kind.starts_with('"'),
             ..Default::default()
@@ -105,7 +110,7 @@ impl T {
     }
 
     fn matches(&self, src: &str, at: Id<Node>) -> Option<Vec<Nodes>> {
-        let (p, slots) = pat(&self.lang, src);
+        let (p, slots) = pat(&self.symbols, src);
         self.matched(at, None, &p, &slots)
     }
 
@@ -118,7 +123,7 @@ impl T {
     ) -> Option<Vec<Nodes>> {
         let mut c = caps(slots);
         let anchor = anchor.map(|a| self.tree.cursor(a));
-        matches(self.tree.cursor(at), &self.lang, anchor, p, &mut c, &[]).then(|| {
+        matches(self.tree.cursor(at), &self.symbols, anchor, p, &mut c, &[]).then(|| {
             c.iter()
                 .map(|cap| cap.iter().map(|l| l.node).collect())
                 .collect()
@@ -127,9 +132,9 @@ impl T {
 
     fn show(&self, id: Id<Node>) -> String {
         let n = self.tree.node(id);
-        let mut out = format!("({}", self.lang.kind_name(n.kind));
+        let mut out = format!("({}", self.symbols.kind_name(n.kind));
         if n.sym != 0 {
-            out += &format!(" {:?}", self.lang.syms.resolve(n.sym));
+            out += &format!(" {:?}", self.symbols.syms.resolve(n.sym));
         }
         for kid in self.tree.cursor(id).children().map(|c| c.index()) {
             out += " ";
@@ -140,17 +145,17 @@ impl T {
 
     fn build(&mut self, tpl: &Tpl<String>, caps: &[Nodes], mv: Option<Id<Node>>) -> Vec<String> {
         let holder = self.tree.new_node(Node::default());
-        let lang = &self.lang;
+        let symbols = &self.symbols;
         let built = build(
             &mut self.tree,
-            lang,
+            symbols,
             holder,
             tpl,
             caps,
             mv,
             &mut |index, expr| {
                 assert!(std::ptr::eq(tpl.texts()[index], expr));
-                lang.syms.intern(&format!("<{expr}>"))
+                symbols.syms.intern(&format!("<{expr}>"))
             },
         );
         built.iter().map(|&id| self.show(id)).collect()
@@ -196,17 +201,17 @@ fn data_lists_as_kinds_text_and_filters() {
     let a = t.add(r, "identifier", "a");
     t.add(r, "identifier", "c");
     assert!(t.matches("(%loops (identifier %names))", r).is_some());
-    let (p, slots) = pat(&t.lang, "(%loops $$$X:!%loops)");
+    let (p, slots) = pat(&t.symbols, "(%loops $$$X:!%loops)");
     let c = t.matched(r, None, &p, &slots).unwrap();
     assert_eq!(c[1].len(), 2);
     assert!(slots.filter(1).negate);
     assert!(anchor(&p).is_none());
     let (_, kinds) = anchor_kinds(&p).unwrap();
-    assert!(kinds.admits(t.lang.intern_kind("for_statement")));
+    assert!(kinds.admits(t.symbols.intern_kind("for_statement")));
     let c = t.matches("(%loops $X:%idents)", r).unwrap();
     assert_eq!(c[1].as_slice(), [a]);
     let mut slots = Slots::new();
-    let err = parse_pattern("(%nope)", &mut slots, &t.lang, &no_data)
+    let err = parse_pattern("(%nope)", &mut slots, &t.symbols, &no_data)
         .err()
         .unwrap();
     assert!(err.0.contains("unknown data %nope"), "{err}");
@@ -234,7 +239,7 @@ fn variadics_stop_at_the_next_positional_element_and_filter() {
     let c = t.matches(r#"(block $$$A (expr "y") $$$B)"#, r).unwrap();
     assert_eq!(c[1].as_slice(), [x, semi]);
     assert_eq!(c[2].as_slice(), [ret]);
-    let (_, slots) = pat(&t.lang, "(block $$$B:expr|return)");
+    let (_, slots) = pat(&t.symbols, "(block $$$B:expr|return)");
     assert_eq!(slots.filter(1).kinds.len(), 2);
 }
 
@@ -271,8 +276,8 @@ fn anchored_patterns_pin_root() {
     t.add(r, "__defname", "f");
     let d1 = t.add(r, "__decorator", "a");
     let d2 = t.add(r, "__decorator", "b");
-    let (p, slots) = pat(&t.lang, "$D:(__def $ROOT:__decorator)");
-    let kind = t.lang.intern_kind("__decorator");
+    let (p, slots) = pat(&t.symbols, "$D:(__def $ROOT:__decorator)");
+    let kind = t.symbols.intern_kind("__decorator");
     assert_eq!(anchor(&p), Some((1, kind)));
     let c = t.matched(r, Some(d2), &p, &slots).unwrap();
     assert_eq!(c[0].as_slice(), [d2]);
@@ -280,10 +285,10 @@ fn anchored_patterns_pin_root() {
     let c = t.matched(r, Some(d1), &p, &slots).unwrap();
     assert_eq!(c[0].as_slice(), [d1]);
     assert!(t.matched(d1, Some(d1), &p, &slots).is_none());
-    let (p, _) = pat(&t.lang, "(__destructure $ROOT:(__binding))");
-    assert_eq!(anchor(&p), Some((1, t.lang.intern_kind("__binding"))));
-    let (p, _) = pat(&t.lang, "(__call $C)");
-    assert_eq!(anchor(&p), Some((0, t.lang.intern_kind("__call"))));
+    let (p, _) = pat(&t.symbols, "(__destructure $ROOT:(__binding))");
+    assert_eq!(anchor(&p), Some((1, t.symbols.intern_kind("__binding"))));
+    let (p, _) = pat(&t.symbols, "(__call $C)");
+    assert_eq!(anchor(&p), Some((0, t.symbols.intern_kind("__call"))));
 }
 
 /// The shape tree-sitter gives `class A(B, C):\n    x = 1\n`.
@@ -310,8 +315,8 @@ fn matches_a_python_shaped_tree() {
             class,
         )
         .expect("the class matches");
-    assert_eq!(t.tree.text(c[1][0], &t.lang), "A");
-    let names: Vec<_> = c[2].iter().map(|&s| t.tree.text(s, &t.lang)).collect();
+    assert_eq!(t.tree.text(c[1][0], &t.symbols), "A");
+    let names: Vec<_> = c[2].iter().map(|&s| t.tree.text(s, &t.symbols)).collect();
     assert_eq!(names, ["B", "C"]);
     assert!(
         t.matches(
@@ -328,10 +333,10 @@ fn templates_build_text_fields_and_labels() {
     let r = t.root();
     let m = t.add_field(r, "method", "identifier", "send");
     let a = t.add(r, "arg", "1");
-    let (p, slots) = pat(&t.lang, "(call method: $M $A $E?:missing)");
+    let (p, slots) = pat(&t.symbols, "(call method: $M $A $E?:missing)");
     let c = t.matched(r, None, &p, &slots).unwrap();
     let tp = tpl(
-        &t.lang,
+        &t.symbols,
         &slots,
         r#"(__call (__callee @$M|strip("::")|replace("::", "/") $M) "x" (__args $A))"#,
     );
@@ -346,7 +351,7 @@ fn templates_build_text_fields_and_labels() {
     assert_eq!(t.tree.parent(m), Some(r), "no move without mv");
     assert_eq!(t.tree.parent(a), Some(r));
     let tp = tpl(
-        &t.lang,
+        &t.symbols,
         &slots,
         r#"(x @$M | f(" ) ") (y? @$ROOT) (z? $E) (w? @$E $A))"#,
     );
@@ -362,9 +367,9 @@ fn templates_move_once_used_captures_and_copy_the_rest() {
         let name = t.add(target, "identifier", "f");
         let body = t.add(target, "block", "");
         t.add(body, "stmt", "s");
-        let (p, slots) = pat(&t.lang, "(def $N $B:(block $S))");
+        let (p, slots) = pat(&t.symbols, "(def $N $B:(block $S))");
         let c = t.matched(target, None, &p, &slots).unwrap();
-        let tp = tpl(&t.lang, &slots, src);
+        let tp = tpl(&t.symbols, &slots, src);
         let built = t.build(&tp, &c, Some(target));
         let parent = |id: Id<Node>| t.tree.parent(id) == Some(target);
         (built, parent(name), parent(body))
@@ -400,10 +405,10 @@ fn templates_rekind_leaf_and_spread() {
     t.add(r, "\",\"", "");
     t.add(r, "superclass", "C");
     t.add(r, "body", "");
-    let (p, slots) = pat(&t.lang, "(class $N $$$S:superclass|\",\" $B:body)");
+    let (p, slots) = pat(&t.symbols, "(class $N $$$S:superclass|\",\" $B:body)");
     let c = t.matched(r, None, &p, &slots).unwrap();
     let tp = tpl(
-        &t.lang,
+        &t.symbols,
         &slots,
         "(__def $$$S:superclass=>__supertype @$N->__defname)",
     );
@@ -411,25 +416,25 @@ fn templates_rekind_leaf_and_spread() {
         t.build(&tp, &c, None),
         [r#"(__def (__supertype "B") (__supertype "C") (__defname "A"))"#]
     );
-    let tp = tpl(&t.lang, &slots, "(__def $$$S:_*_named->__supertype)");
+    let tp = tpl(&t.symbols, &slots, "(__def $$$S:_*_named->__supertype)");
     assert_eq!(
         t.build(&tp, &c, None),
         [r#"(__def (__supertype "B" (punct "(")) (__supertype "C"))"#]
     );
-    let tp = tpl(&t.lang, &slots, "$B { (__scope) $N }");
+    let tp = tpl(&t.symbols, &slots, "$B { (__scope) $N }");
     assert_eq!(
         t.build(&tp, &c, None),
         [r#"(body (__scope) (identifier "A"))"#]
     );
-    let tp = tpl(&t.lang, &slots, "$$$S");
+    let tp = tpl(&t.symbols, &slots, "$$$S");
     assert_eq!(t.build(&tp, &c, None).len(), 3);
 }
 
 #[test]
 fn malformed_sources_are_errors() {
-    let lang = Lang::default();
+    let symbols = Symbols::default();
     let bad_pat = |src: &str| {
-        parse_pattern(src, &mut Slots::new(), &lang, &no_data)
+        parse_pattern(src, &mut Slots::new(), &symbols, &no_data)
             .err()
             .unwrap_or_else(|| panic!("{src:?} parsed"))
             .0
@@ -444,7 +449,7 @@ fn malformed_sources_are_errors() {
     let mut slots = Slots::new();
     slots.slot("A");
     let bad_tpl = |src: &str| {
-        parse_template(src, &slots, &lang, &mut |_| Ok(()))
+        parse_template(src, &slots, &symbols, &mut |_| Ok(()))
             .err()
             .unwrap_or_else(|| panic!("{src:?} parsed"))
             .0
@@ -456,7 +461,7 @@ fn malformed_sources_are_errors() {
     assert!(bad_tpl("(a @$A|)").contains("expected a function"));
     assert!(bad_tpl("$A=>k").contains("variadic"));
     assert!(bad_tpl("(a $$$A:%x)").contains("data is not available"));
-    let err = parse_template("(a @$A|bad)", &slots, &lang, &mut |s| {
+    let err = parse_template("(a @$A|bad)", &slots, &symbols, &mut |s| {
         Err::<(), _>(Error(format!("rejected {s}")))
     });
     assert_eq!(err.err().unwrap().0, "rejected $A|bad");
@@ -464,11 +469,11 @@ fn malformed_sources_are_errors() {
 
 #[test]
 fn template_texts_are_indexed_in_source_order() {
-    let lang = Lang::default();
+    let symbols = Symbols::default();
     let mut slots = Slots::new();
     slots.slot("A");
     let tp = tpl(
-        &lang,
+        &symbols,
         &slots,
         "(a (b @$A|f) $A { (c @$ROOT) } (d \"x\" (e @$A)))",
     );

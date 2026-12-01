@@ -239,7 +239,7 @@ impl CodeGraph {
 }
 
 impl rule_engine::Frontend for CodeGraph {
-    fn frozen(&self, group: &mut [rule_engine::Tree], lang: &rule_engine::intern::Lang) {
+    fn frozen(&self, group: &mut [rule_engine::Tree], lang: &rule_engine::intern::Symbols) {
         crate::driver::tag_language(group, lang);
     }
 }

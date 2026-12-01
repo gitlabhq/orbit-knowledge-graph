@@ -321,14 +321,19 @@ fn unparsed(
             Some(outcome) => outcome.reason(),
             None => String::new(),
         };
-        let mut tree = [crate::driver::stub(&engine.lang, path, file.size, &reason)];
-        tag_language(&mut tree, &engine.lang);
+        let mut tree = [crate::driver::stub(
+            &engine.symbols,
+            path,
+            file.size,
+            &reason,
+        )];
+        tag_language(&mut tree, &engine.symbols);
         session.trees.extend(tree);
     }
 }
 
 /// Tags the root with its path's language, after the build phases that may replace the root.
-pub(crate) fn tag_language(group: &mut [Tree], lang: &rule_engine::intern::Lang) {
+pub(crate) fn tag_language(group: &mut [Tree], lang: &rule_engine::intern::Symbols) {
     if let Some(language) = SupportLang::from_path(&group[0].label) {
         let language: &str = language.into();
         let (key, val) = (lang.syms.intern("language"), lang.syms.intern(language));
@@ -339,7 +344,12 @@ pub(crate) fn tag_language(group: &mut [Tree], lang: &rule_engine::intern::Lang)
 
 /// The tree of a file the engine did not parse: a bare `__source_file` root
 /// named by its path, tagged with the reason when there is one.
-pub(crate) fn stub(lang: &rule_engine::intern::Lang, path: &str, size: u64, reason: &str) -> Tree {
+pub(crate) fn stub(
+    lang: &rule_engine::intern::Symbols,
+    path: &str,
+    size: u64,
+    reason: &str,
+) -> Tree {
     let mut tree = Tree::new(rule_engine::tree::Node {
         kind: lang.intern_kind("__source_file"),
         named: true,

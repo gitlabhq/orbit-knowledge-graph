@@ -69,9 +69,9 @@ fn def_names(state: &State, engine: &Engine) -> Vec<String> {
         .trees
         .iter()
         .flat_map(|t| t.root().descendants())
-        .filter(|c| c.is(engine.lang.lookup_kind("__def")))
-        .filter_map(|c| c.child_sym(engine.lang.lookup_kind("__defname")))
-        .map(|s| engine.lang.syms.resolve(s).to_string())
+        .filter(|c| c.is(engine.symbols.lookup_kind("__def")))
+        .filter_map(|c| c.child_sym(engine.symbols.lookup_kind("__defname")))
+        .map(|s| engine.symbols.syms.resolve(s).to_string())
         .collect();
     names.sort();
     names
@@ -285,7 +285,7 @@ fn links(engine: &Engine, state: &State) -> HashSet<(String, String)> {
     state
         .session
         .edges()
-        .filter(|edge| Some(edge.kind) == engine.lang.edge_kind("links"))
+        .filter(|edge| Some(edge.kind) == engine.symbols.edge_kind("links"))
         .map(|edge| {
             (
                 state.session.trees[edge.from_tree.index()].label.clone(),

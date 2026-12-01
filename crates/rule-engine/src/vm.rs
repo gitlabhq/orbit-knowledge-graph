@@ -316,7 +316,7 @@ fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals
         .unwrap_or(&cases.any);
     let mut w = run.scratch.pop().unwrap_or_else(|| Scratch::new(0));
     w.reset(slots.max(args.len()));
-    let lang = run.lang();
+    let symbols = run.symbols();
     let bound: SmallVec<[(u16, u16); 2]> = args
         .iter()
         .filter(|_| cases.binds_kinds)
@@ -325,7 +325,7 @@ fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals
         .flat_map(|(slot, vals)| {
             vals.iter().filter_map(move |&v| match v {
                 Val::Kind(kind) => Some((slot as u16, kind)),
-                Val::Sym(sym) => match lang.lookup_kind(lang.syms.resolve(sym)) {
+                Val::Sym(sym) => match symbols.lookup_kind(symbols.syms.resolve(sym)) {
                     0 => None,
                     kind => Some((slot as u16, kind)),
                 },

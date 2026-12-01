@@ -66,7 +66,7 @@ fn reaches_the_root(depth: usize) -> bool {
             "{:?}",
             report.skipped.first().map(|k| k.to_string())
         );
-        let name = engine.lang.lookup_kind("__name");
+        let name = engine.symbols.lookup_kind("__name");
         state.session.trees[0]
             .root()
             .descendants()

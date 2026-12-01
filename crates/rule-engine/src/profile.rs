@@ -375,7 +375,7 @@ impl Counters {
             let ix = t.indexes.entry(label.clone()).or_default();
             ix.lookups += lookups;
             ix.empty += empty;
-            let text = engine.lang.syms.resolve(key).to_string();
+            let text = engine.symbols.syms.resolve(key).to_string();
             let k = t.keys.entry((label, text)).or_default();
             k.0 += lookups;
             k.1 += empty;

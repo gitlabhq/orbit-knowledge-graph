@@ -2,12 +2,12 @@ use u32;
 
 use super::{Nodes, Tpl, TplText};
 use crate::Id;
-use crate::intern::Lang;
+use crate::intern::Symbols;
 use crate::tree::{Building, Node, Tree, TreeData};
 
 pub fn build<T>(
     tree: &mut Tree<Building>,
-    lang: &Lang,
+    symbols: &Symbols,
     parent: Id<Node>,
     tpl: &Tpl<T>,
     caps: &[Nodes],
@@ -22,7 +22,7 @@ pub fn build<T>(
     let last = tree.last_child(parent);
     let mut b = Builder {
         tree,
-        lang,
+        symbols,
         caps,
         text,
         span,
@@ -39,7 +39,7 @@ pub fn build<T>(
 
 struct Builder<'a, T> {
     tree: &'a mut Tree<Building>,
-    lang: &'a Lang,
+    symbols: &'a Symbols,
     caps: &'a [Nodes],
     text: &'a mut dyn FnMut(usize, &T) -> u32,
     span: Node,
@@ -79,7 +79,7 @@ impl<T> Builder<'_, T> {
                         continue;
                     }
                     if *leaf {
-                        let sym = self.tree.sym_of(src, self.lang);
+                        let sym = self.tree.sym_of(src, self.symbols);
                         if sym != 0 {
                             self.tree.append(
                                 parent,
@@ -158,7 +158,7 @@ impl<T> Builder<'_, T> {
     }
 
     fn rekind(&mut self, id: Id<Node>, kind: u16) {
-        let sym = self.tree.sym_of(id, self.lang);
+        let sym = self.tree.sym_of(id, self.symbols);
         let n = self.tree.node_mut(id);
         n.kind = kind;
         n.sym = sym;

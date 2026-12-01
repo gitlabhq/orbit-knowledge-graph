@@ -1,4 +1,4 @@
-/// An edge kind: its name's id in `Lang::edges`, declared in pipeline.yaml.
+/// An edge kind: its name's id in `Symbols::edges`, declared in pipeline.yaml.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
 )]

@@ -238,7 +238,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
 
     fn inline_module(&mut self, import: Cursor<'t>) -> Option<Cursor<'t>> {
         let k = self.state().k;
-        let syms = &self.lang().syms;
+        let syms = &self.symbols().syms;
         let path = import
             .child_sym(k.source_path)
             .map_or("", |p| syms.resolve(p));

@@ -33,15 +33,15 @@ fn python_env(limits: Config) -> Engine {
 }
 
 fn nodes<'a>(engine: &Engine, tree: &'a Tree, kind: &str) -> impl Iterator<Item = Cursor<'a>> {
-    let kind = engine.lang.lookup_kind(kind);
+    let kind = engine.symbols.lookup_kind(kind);
     tree.root().descendants().filter(move |c| c.is(kind))
 }
 
 fn name_of(engine: &Engine, node: Cursor) -> String {
     let sym = node
-        .child_sym(engine.lang.lookup_kind("__name"))
+        .child_sym(engine.symbols.lookup_kind("__name"))
         .unwrap_or(0);
-    engine.lang.syms.resolve(sym).to_string()
+    engine.symbols.syms.resolve(sym).to_string()
 }
 
 #[test]
@@ -62,8 +62,8 @@ fn a_python_file_rewrites_into_only_canonical_nodes() {
     let foreign: Vec<_> = tree
         .root()
         .descendants()
-        .filter(|c| !engine.lang.in_vocabulary(c.kind()))
-        .map(|c| engine.lang.kinds.resolve(c.kind() as u32).to_string())
+        .filter(|c| !engine.symbols.in_vocabulary(c.kind()))
+        .map(|c| engine.symbols.kinds.resolve(c.kind() as u32).to_string())
         .collect();
     assert!(foreign.is_empty(), "language nodes survived: {foreign:?}");
 }
@@ -81,14 +81,14 @@ fn definitions_carry_their_type_and_name() {
     let mut defs: Vec<(String, &str)> = nodes(&engine, tree, "__def")
         .map(|d| {
             let name = d
-                .children_of(engine.lang.lookup_kind("__defname"))
+                .children_of(engine.symbols.lookup_kind("__defname"))
                 .next()
                 .and_then(|n| n.sym_opt())
-                .map(|s| engine.lang.syms.resolve(s).to_string())
+                .map(|s| engine.symbols.syms.resolve(s).to_string())
                 .unwrap_or_default();
             let def_type = def_types
                 .into_iter()
-                .find(|t| d.has(engine.lang.lookup_kind(t)))
+                .find(|t| d.has(engine.symbols.lookup_kind(t)))
                 .unwrap_or("");
             (name, def_type)
         })

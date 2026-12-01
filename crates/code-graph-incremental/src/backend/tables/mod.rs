@@ -485,7 +485,7 @@ pub fn export(
     scope: &Scope,
 ) -> Result<Vec<(String, RecordBatch)>, Error> {
     envelope.check(tables)?;
-    let parts = state.parts(engine.lang.input_set().index());
+    let parts = state.parts(engine.symbols.input_set().index());
     let trees = Trees::Sets(&parts, u64::MAX);
     Sink {
         engine,
@@ -512,7 +512,7 @@ pub fn export_directories(
     export_unparsed(tables, envelope, &scope, |engine, session| {
         session.trees = paths
             .iter()
-            .map(|path| crate::driver::stub(&engine.lang, path, 0, ""))
+            .map(|path| crate::driver::stub(&engine.symbols, path, 0, ""))
             .collect();
     })
 }
@@ -558,7 +558,7 @@ type Ids = FxHashMap<Loc, (i64, usize, bool)>;
 
 impl Sink<'_> {
     fn text(&self, value: Option<Val>) -> Cow<'_, str> {
-        let lang = &self.engine.lang;
+        let lang = &self.engine.symbols;
         if let Some(Val::List(id)) = value {
             let items: Vec<Cow<'_, str>> = lang
                 .lists

@@ -9,7 +9,7 @@ use super::expr::{Expr, IndexSpec};
 use super::pattern::{self, Cap, Pat, Slots, Tpl};
 use super::spec::DataSpec;
 use super::{Cursor, Entry, Id, Run, Val, Vals};
-use crate::intern::Lang;
+use crate::intern::Symbols;
 
 /// The budgets of a phase, by `Limits` field name: one per tree, and one for
 /// the whole scope.
@@ -32,7 +32,7 @@ pub(crate) struct Match {
     pub(super) depth: u8,
     pub(super) kinds: Vec<u16>,
     pub(super) slots: Slots,
-    pub(super) lang: Option<u8>,
+    pub(super) owner: Option<u8>,
     pub(super) edge: Option<(crate::tree::EdgeKind, Option<u8>)>,
 }
 
@@ -40,7 +40,7 @@ impl Match {
     /// Whether the pattern matches at `c`, filling `caps` with its captures.
     pub(super) fn capture(
         &self,
-        lang: &Lang,
+        symbols: &Symbols,
         c: Cursor<'_>,
         caps: &mut Vec<Cap>,
         bound: &[(u16, u16)],
@@ -51,10 +51,10 @@ impl Match {
         }
         caps[..n].iter_mut().for_each(|cap| cap.clear());
         match self.depth {
-            0 => pattern::matches(c, lang, None, &self.pat, caps, bound),
+            0 => pattern::matches(c, symbols, None, &self.pat, caps, bound),
             depth => (0..depth)
                 .try_fold(c, |node, _| node.parent())
-                .is_some_and(|top| pattern::matches(top, lang, Some(c), &self.pat, caps, bound)),
+                .is_some_and(|top| pattern::matches(top, symbols, Some(c), &self.pat, caps, bound)),
         }
     }
 }
@@ -362,8 +362,8 @@ impl Scratch {
         c: Cursor<'_>,
         bound: &[(u16, u16)],
     ) -> bool {
-        if at.lang.is_some_and(|l| usize::from(l) != run.input.rules)
-            || !at.capture(run.lang(), c, &mut self.caps, bound)
+        if at.owner.is_some_and(|l| usize::from(l) != run.input.rules)
+            || !at.capture(run.symbols(), c, &mut self.caps, bound)
         {
             return false;
         }

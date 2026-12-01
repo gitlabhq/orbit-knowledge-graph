@@ -41,10 +41,10 @@ fn python_env(limits: Config) -> Engine {
 
 fn label(engine: &Engine, node: Cursor) -> String {
     let sym = node
-        .child_sym(engine.lang.lookup_kind("__defname"))
+        .child_sym(engine.symbols.lookup_kind("__defname"))
         .or(node.sym_opt())
         .unwrap_or(0);
-    engine.lang.syms.resolve(sym).to_string()
+    engine.symbols.syms.resolve(sym).to_string()
 }
 
 fn edges(engine: &Engine, state: &State, kind: EdgeKind) -> Vec<(String, String)> {
@@ -78,16 +78,24 @@ fn linking_a_file_yields_its_local_edges() {
 
     assert!(state.session.edges().all(|e| e.from_fi() == e.to_fi()));
     assert_eq!(
-        edges(&engine, &state, engine.lang.edge_kind("defines").unwrap()),
+        edges(
+            &engine,
+            &state,
+            engine.symbols.edge_kind("defines").unwrap()
+        ),
         [pair("Greeter", "greet")]
     );
     assert_eq!(
-        edges(&engine, &state, engine.lang.edge_kind("calls").unwrap()),
+        edges(&engine, &state, engine.symbols.edge_kind("calls").unwrap()),
         [pair("run", "Greeter"), pair("run", "greet")],
         "g = Greeter(); g.greet() resolves through the local type"
     );
     assert_eq!(
-        edges(&engine, &state, engine.lang.edge_kind("imports").unwrap()),
+        edges(
+            &engine,
+            &state,
+            engine.symbols.edge_kind("imports").unwrap()
+        ),
         [pair("greet", "helper"), pair("run", "os")],
         "each use of an imported name points at the import"
     );
@@ -108,7 +116,7 @@ fn every_file_gets_a_tree_and_unparsed_ones_carry_their_reason() {
 
     let state = link_repo(&engine, repo.path());
 
-    let reason_key = engine.lang.syms.lookup("reason");
+    let reason_key = engine.symbols.syms.lookup("reason");
     let mut rows: Vec<(String, usize, Option<&str>)> = state
         .session
         .trees
@@ -116,7 +124,7 @@ fn every_file_gets_a_tree_and_unparsed_ones_carry_their_reason() {
         .map(|t| {
             let reason = t
                 .get_tag(rule_engine::Id::new(0), reason_key)
-                .map(|v| engine.lang.syms.resolve(v));
+                .map(|v| engine.symbols.syms.resolve(v));
             (t.label.clone(), t.root().descendants().count(), reason)
         })
         .collect();
@@ -139,7 +147,7 @@ fn a_killed_file_keeps_a_row_tagged_with_the_timeout() {
 
     let state = link_repo(&engine, repo.path());
 
-    let reason_key = engine.lang.syms.lookup("reason");
+    let reason_key = engine.symbols.syms.lookup("reason");
     let tree = &state.session.trees[0];
     assert_eq!(tree.label, "main.py");
     assert_eq!(tree.root().descendants().count(), 0);
@@ -150,7 +158,7 @@ fn a_killed_file_keeps_a_row_tagged_with_the_timeout() {
     );
     assert_eq!(
         tree.get_tag(rule_engine::Id::new(0), reason_key)
-            .map(|v| engine.lang.syms.resolve(v)),
+            .map(|v| engine.symbols.syms.resolve(v)),
         Some("skip_timeout_walk")
     );
     assert!(state.session.edges().next().is_none());

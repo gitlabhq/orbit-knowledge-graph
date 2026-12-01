@@ -8,7 +8,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use crate::intern::{Interner, Lang};
+use crate::intern::{Interner, Symbols};
 use crate::state::{Stage, State};
 use crate::tree::{Edge, Mount, Node, Tag, Tree, TreeData};
 use crate::{Engine, Id, Input};
@@ -206,7 +206,7 @@ impl Session {
             blocks,
         };
         let shared = Shared {
-            lang: LangSnapshot::from(&engine.lang),
+            symbols: SymbolsSnapshot::from(&engine.symbols),
             client: client.to_vec(),
         };
         let mut out = zstd::Encoder::new(Vec::new(), 3)?;
@@ -357,7 +357,7 @@ impl SessionData {
 /// An index read from a store: the interner the engine that reads its
 /// blocks must be built over, and the client's own bytes.
 pub struct Opened {
-    pub lang: Lang,
+    pub symbols: Symbols,
     pub client: Vec<u8>,
     program_hash: u64,
     index: Index,
@@ -368,7 +368,7 @@ impl Opened {
         let (mut input, index, program_hash) = Self::index(store, name)?;
         let shared: Shared = read_frame(&mut input, &mut rkyv::util::AlignedVec::new())?;
         Ok(Self {
-            lang: Lang::from(shared.lang),
+            symbols: Symbols::from(shared.symbols),
             client: shared.client,
             program_hash,
             index,
@@ -492,16 +492,16 @@ impl From<InternerSnapshot> for Interner {
 }
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
-struct LangSnapshot {
+struct SymbolsSnapshot {
     kinds: InternerSnapshot,
     fields: InternerSnapshot,
     syms: InternerSnapshot,
     edges: InternerSnapshot,
 }
 
-impl From<&Lang> for LangSnapshot {
-    fn from(l: &Lang) -> Self {
-        LangSnapshot {
+impl From<&Symbols> for SymbolsSnapshot {
+    fn from(l: &Symbols) -> Self {
+        SymbolsSnapshot {
             kinds: InternerSnapshot::from(&l.kinds),
             fields: InternerSnapshot::from(&l.fields),
             syms: InternerSnapshot::from(&l.syms),
@@ -510,14 +510,14 @@ impl From<&Lang> for LangSnapshot {
     }
 }
 
-impl From<LangSnapshot> for Lang {
-    fn from(s: LangSnapshot) -> Self {
-        Lang {
+impl From<SymbolsSnapshot> for Symbols {
+    fn from(s: SymbolsSnapshot) -> Self {
+        Symbols {
             kinds: Interner::from(s.kinds),
             fields: Interner::from(s.fields),
             syms: Interner::from(s.syms),
             edges: Interner::from(s.edges),
-            ..Lang::default()
+            ..Symbols::default()
         }
     }
 }
@@ -621,7 +621,7 @@ struct Index {
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 struct Shared {
-    lang: LangSnapshot,
+    symbols: SymbolsSnapshot,
     client: Vec<u8>,
 }
 

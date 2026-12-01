@@ -93,7 +93,7 @@ pub enum Val {
     Sym(u32),
     Kind(u16),
     Bool(bool),
-    /// A list of values as one value, by its id in `Lang::lists`.
+    /// A list of values as one value, by its id in `Symbols::lists`.
     List(u32),
     Opaque,
 }

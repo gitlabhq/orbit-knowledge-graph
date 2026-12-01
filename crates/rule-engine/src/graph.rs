@@ -7,7 +7,7 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::Loc;
-use crate::intern::Lang;
+use crate::intern::Symbols;
 use crate::tree::{Edge, EdgeAttribute, EdgeKind};
 
 /// An edge's kind, file and node at one end.
@@ -45,8 +45,8 @@ fn from(e: &Edge) -> End {
 }
 
 impl Graph {
-    pub fn new<'a>(lang: &Lang, edges: impl IntoIterator<Item = &'a Edge>) -> Self {
-        let attributes = lang.edge_attributes().to_vec();
+    pub fn new<'a>(symbols: &Symbols, edges: impl IntoIterator<Item = &'a Edge>) -> Self {
+        let attributes = symbols.edge_attributes().to_vec();
         Self {
             edges: edges.into_iter().copied().collect(),
             by_attribute: attributes.iter().map(|_| OnceLock::new()).collect(),

@@ -27,9 +27,9 @@ impl Engine {
         run: &Sentinel,
     ) -> Result<(Vec<Tree>, Vec<Edge>), Killed> {
         let (own, _) = self.pipeline.split();
-        let input = self.lang.input_set().index();
+        let input = self.symbols.input_set().index();
         let mut sets: Vec<Set> = self
-            .lang
+            .symbols
             .tree_sets()
             .iter()
             .map(|_| Set::Frozen(Vec::new()))
@@ -49,10 +49,10 @@ impl Engine {
         };
         walk(builds, &mut sets)?;
         let mut group = match std::mem::replace(&mut sets[input], Set::Frozen(Vec::new())) {
-            Set::Building(trees) => crate::tree::freeze_group(trees, &self.lang),
+            Set::Building(trees) => crate::tree::freeze_group(trees, &self.symbols),
             Set::Frozen(trees) => trees,
         };
-        self.frontend.frozen(&mut group, &self.lang);
+        self.frontend.frozen(&mut group, &self.symbols);
         sets[input] = Set::Frozen(group);
         walk(rest, &mut sets)?;
         Ok((sets.swap_remove(input).into_frozen(), edges))
@@ -67,7 +67,7 @@ impl Engine {
         run: &Sentinel,
     ) -> Result<GroupRun, Killed> {
         let (_, rest) = self.pipeline.split();
-        let input = self.lang.input_set().index();
+        let input = self.symbols.input_set().index();
         let mut done = GroupRun::default();
         let all: Vec<Input> = session
             .trees
@@ -79,12 +79,12 @@ impl Engine {
             .chain(inputs.iter().copied())
             .collect();
         let mut built: Vec<Option<Tree<Building>>> = Vec::new();
-        for set in 0..self.lang.tree_sets().len() {
+        for set in 0..self.symbols.tree_sets().len() {
             let Some(source) = self.set_source(crate::Id::new(set as u32)) else {
                 built.push(None);
                 continue;
             };
-            let (tree, limit) = source.build(&all, &self.lang, &self.config, run)?;
+            let (tree, limit) = source.build(&all, &self.symbols, &self.config, run)?;
             done.cuts.extend(limit);
             built.push(Some(tree));
         }

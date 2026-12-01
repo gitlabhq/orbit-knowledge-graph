@@ -41,7 +41,7 @@ impl<'t> Indexed<'t> {
             trees,
             engine,
             budget,
-            set_index: (0..phase.index_count * engine.lang.tree_sets().len())
+            set_index: (0..phase.index_count * engine.symbols.tree_sets().len())
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
         }
@@ -341,8 +341,8 @@ impl<'t> Run<'t> {
             .unwrap_or(id)
     }
 
-    pub(super) fn lang(&self) -> &'t crate::intern::Lang {
-        &self.engine.lang
+    pub(super) fn symbols(&self) -> &'t crate::intern::Symbols {
+        &self.engine.symbols
     }
 
     /// A node's text as a symbol: its own symbol, or its source text.
@@ -356,7 +356,10 @@ impl<'t> Run<'t> {
     }
 
     pub(crate) fn sym_at(&self, loc: Loc) -> u32 {
-        self.input.trees.get(loc.ti).sym_of(loc.node, self.lang())
+        self.input
+            .trees
+            .get(loc.ti)
+            .sym_of(loc.node, self.symbols())
     }
 
     /// Checks the budget now; whether the run goes on.

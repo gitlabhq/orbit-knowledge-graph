@@ -71,16 +71,19 @@ fn collapse_index<'s>(s: &'s str, o: &Opts<'s>) -> Cow<'s, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rule_engine::intern::Lang;
+    use rule_engine::intern::Symbols;
     use rule_engine::{Val, Vals, one};
 
-    fn opts<'s>(lang: &'s Lang, args: &'s [Vals]) -> Opts<'s> {
-        Opts { lang, args }
+    fn opts<'s>(lang: &'s Symbols, args: &'s [Vals]) -> Opts<'s> {
+        Opts {
+            symbols: lang,
+            args,
+        }
     }
 
     #[test]
     fn names_and_paths() {
-        let lang = Lang::default();
+        let lang = Symbols::default();
         let sep = one(Val::Sym(lang.syms.intern("::")));
         let a = [Vals::new(), sep, one(Val::Sym(2)), one(Val::Sym(8))];
         assert_eq!(keep_last("a::b::c::d", &opts(&lang, &a)), "c::d");

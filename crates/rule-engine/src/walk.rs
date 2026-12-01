@@ -12,7 +12,7 @@ use super::observe::Event;
 use super::pattern::{self, Cap, Nodes, Pat};
 use super::program::{Pass, Phase, Scratch, Template};
 use super::{Cursor, Edit, Graph, Indexed, Loc, Out, Reading, Run, Tag, Tree, Trees, WHOLE, vm};
-use crate::intern::Lang;
+use crate::intern::Symbols;
 use crate::sentinel::{Kill, Killed, Meter, Sentinel};
 use crate::state::{Stage, Writes};
 use crate::tree::Edge;
@@ -71,7 +71,8 @@ pub fn run_phase(
         let at: Vec<Id<Tree>> = pending.iter().map(|&i| walk[i]).collect();
         let done = match phase.shared() {
             true => {
-                let graph = Graph::new(&engine.lang, base.iter().copied().flatten().chain(&last));
+                let graph =
+                    Graph::new(&engine.symbols, base.iter().copied().flatten().chain(&last));
                 walk_shared(phase, sets, &at, &graph, engine, &scope)
             }
             false => walk_own(phase, sets, engine, &scope),
@@ -94,7 +95,7 @@ pub fn run_phase(
         );
         let changed: FxHashSet<End> = now
             .symmetric_difference(&before)
-            .flat_map(|e| super::graph::ends(engine.lang.edge_attributes(), e))
+            .flat_map(|e| super::graph::ends(engine.symbols.edge_attributes(), e))
             .collect();
         engine.on(Event::RoundEnd {
             phase: &phase.name,
@@ -414,13 +415,13 @@ impl Commit for Building {
         budget: &Sentinel,
         writes: Writes<Building>,
     ) -> bool {
-        let lang = &engine.lang;
+        let symbols = &engine.symbols;
         let mut caps: Vec<Vec<Nodes>> = writes
             .iter()
             .filter_map(|w| match w {
                 Edit::Build { template, at, .. } => Some(captures(
                     &group[k],
-                    lang,
+                    symbols,
                     pass,
                     &pass.templates[usize::from(*template)],
                     *at,
@@ -436,7 +437,7 @@ impl Commit for Building {
                 Edit::Build { template, at, syms } => {
                     let t = &pass.templates[usize::from(template)];
                     let caps = caps.pop().unwrap_or_default();
-                    if build(&mut group[k], lang, t, at, &caps, &syms) {
+                    if build(&mut group[k], symbols, t, at, &caps, &syms) {
                         return true;
                     }
                 }
@@ -637,9 +638,9 @@ fn mount(
     name: u32,
     budget: &Sentinel,
 ) {
-    let lang = &engine.lang;
+    let symbols = &engine.symbols;
     let depth = std::iter::successors(group[k].mount, |m| group[m.host as usize].mount).count();
-    let Some(mounted) = engine.source_named(lang.syms.resolve(name)) else {
+    let Some(mounted) = engine.source_named(symbols.syms.resolve(name)) else {
         return;
     };
     if depth >= MAX_MOUNT_DEPTH {
@@ -658,7 +659,10 @@ fn mount(
         label: &host.label,
         text: Some(text),
     };
-    let Ok((sub, _)) = mounted.source.build(&[input], lang, &engine.config, budget) else {
+    let Ok((sub, _)) = mounted
+        .source
+        .build(&[input], symbols, &engine.config, budget)
+    else {
         return;
     };
     let mut tree = Tree::new(point);
@@ -695,10 +699,16 @@ fn shifted(mut node: crate::tree::Node, base: &crate::tree::Node) -> crate::tree
 }
 
 /// The captures of a template's case at `at`, slot 0 holding the node.
-fn captures(tree: &TreeData, lang: &Lang, pass: &Pass, t: &Template, at: Id<Node>) -> Vec<Nodes> {
+fn captures(
+    tree: &TreeData,
+    symbols: &Symbols,
+    pass: &Pass,
+    t: &Template,
+    at: Id<Node>,
+) -> Vec<Nodes> {
     let mut caps: Vec<Cap> = Vec::new();
     if let Some(m) = &pass.cases.items[usize::from(t.case)].0 {
-        m.capture(lang, tree.cursor(at), &mut caps, &[]);
+        m.capture(symbols, tree.cursor(at), &mut caps, &[]);
     }
     let mut nodes: Vec<Nodes> = caps
         .iter()
@@ -716,7 +726,7 @@ fn captures(tree: &TreeData, lang: &Lang, pass: &Pass, t: &Template, at: Id<Node
 /// with the same key. Whether it replaced the node.
 fn build(
     tree: &mut Tree<Building>,
-    lang: &Lang,
+    symbols: &Symbols,
     t: &Template,
     at: Id<Node>,
     caps: &[Nodes],
@@ -728,18 +738,22 @@ fn build(
         .collect();
     let target = at;
     if !t.replace {
-        pattern::build(tree, lang, target, &t.tpl, caps, None, &mut |i, _| texts[i]);
+        pattern::build(tree, symbols, target, &t.tpl, caps, None, &mut |i, _| {
+            texts[i]
+        });
         return false;
     }
     let mv = t.unique.is_none().then_some(target);
     let holder = tree.new_node(crate::tree::Node::default());
-    let built = pattern::build(tree, lang, holder, &t.tpl, caps, mv, &mut |i, _| texts[i]);
+    let built = pattern::build(tree, symbols, holder, &t.tpl, caps, mv, &mut |i, _| {
+        texts[i]
+    });
     for &n in &built {
         tree.detach(n);
     }
     tree.remove_subtree(holder);
     if let Some(unique) = &t.unique
-        && taken(tree, lang, target, built.first().copied(), unique)
+        && taken(tree, symbols, target, built.first().copied(), unique)
     {
         built.into_iter().for_each(|n| tree.remove_subtree(n));
         return false;
@@ -773,7 +787,7 @@ fn first_of_kind(tree: &TreeData, at: Id<Node>, kind: u16) -> Id<Node> {
 /// the text of the node `$ROOT` holds, `depth` levels under the matched node.
 fn taken(
     tree: &TreeData,
-    lang: &Lang,
+    symbols: &Symbols,
     target: Id<Node>,
     built: Option<Id<Node>>,
     unique: &(Pat, u8, u16, usize),
@@ -802,7 +816,7 @@ fn taken(
                     wanted.contains(&tree.cursor(k).sym_opt())
                         && pattern::matches(
                             tree.cursor(c),
-                            lang,
+                            symbols,
                             Some(tree.cursor(k)),
                             pat,
                             &mut caps,

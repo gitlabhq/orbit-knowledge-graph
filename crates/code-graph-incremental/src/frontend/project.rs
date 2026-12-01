@@ -4,7 +4,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use rule_engine::intern::Lang;
+use rule_engine::intern::Symbols;
 use rule_engine::sentinel::{Cut, Killed, Sentinel};
 use rule_engine::spec::DataSpec;
 use rule_engine::tree::{Building, Node, Tree};
@@ -79,7 +79,7 @@ impl Source for ProjectTree {
     fn build(
         &self,
         inputs: &[Input<'_>],
-        lang: &Lang,
+        lang: &Symbols,
         _: &Config,
         _: &Sentinel,
     ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
@@ -88,7 +88,7 @@ impl Source for ProjectTree {
 }
 
 impl ProjectTree {
-    fn tree(&self, inputs: &[Input<'_>], lang: &Lang) -> Tree<Building> {
+    fn tree(&self, inputs: &[Input<'_>], lang: &Symbols) -> Tree<Building> {
         let contents: FxHashMap<&str, &str> = inputs
             .iter()
             .filter_map(|input| Some((input.label, input.text?)))
@@ -168,7 +168,7 @@ fn inline_config(
     format: &ParseFormat,
     parent: rule_engine::Id<rule_engine::tree::Node>,
     tree: &mut Tree<Building>,
-    lang: &Lang,
+    lang: &Symbols,
 ) {
     match format {
         ParseFormat::Raw(re) => {
@@ -280,7 +280,7 @@ fn emit_json_value(
     val: &serde_json::Value,
     parent: rule_engine::Id<rule_engine::tree::Node>,
     tree: &mut Tree<Building>,
-    lang: &Lang,
+    lang: &Symbols,
 ) {
     match val {
         serde_json::Value::Object(map) => {
@@ -331,7 +331,7 @@ mod tests {
         let nodes = std::thread::Builder::new()
             .stack_size(256 * 1024)
             .spawn(move || {
-                let lang = Lang::default();
+                let lang = Symbols::default();
                 let input = Input {
                     label: &path,
                     text: None,

@@ -92,7 +92,7 @@ impl State {
             rkyv::from_bytes::<_, rkyv::rancor::BoxedError>(&aligned(&opened.client))
                 .map_err(io::Error::other)?;
         let engine = crate::CodeGraph::engine(lang_id.group())
-            .lang(std::mem::take(&mut opened.lang))
+            .symbols(std::mem::take(&mut opened.symbols))
             .build()
             .map_err(io::Error::other)?;
         let state = State {
