@@ -1,22 +1,18 @@
 mod support;
 
-use indexing_engine_next::EngineConfig;
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::Testkit;
 use support::{
-    BIG, DownstreamPlanner, DownstreamWorker, Run, TestPlanner, TestWorker, events, sweep,
-    with_big_lanes,
+    BIG, DownstreamPlanner, DownstreamWorker, Run, TestPlanner, TestWorker, big_lane, events, sweep,
 };
 
 #[tokio::test(start_paused = true)]
 async fn a_submit_runs_in_the_lane_that_its_planner_picks() {
-    let kit = Testkit::new()
-        .config(with_big_lanes(EngineConfig::default(), &["test.worker"]))
-        .module(|engine| {
-            engine
-                .worker(TestWorker::default())
-                .planner(TestPlanner::default().with_lane(1, BIG));
-        });
+    let kit = Testkit::new().module(|engine| {
+        engine
+            .worker(TestWorker::default())
+            .planner(TestPlanner::default().with_lane(1, BIG));
+    });
 
     kit.fire::<TestPlanner>(events([1])).await;
 
@@ -25,13 +21,11 @@ async fn a_submit_runs_in_the_lane_that_its_planner_picks() {
 
 #[tokio::test(start_paused = true)]
 async fn a_submit_with_no_lane_runs_in_the_default_lane() {
-    let kit = Testkit::new()
-        .config(with_big_lanes(EngineConfig::default(), &["test.worker"]))
-        .module(|engine| {
-            engine
-                .worker(TestWorker::default())
-                .planner(TestPlanner::default());
-        });
+    let kit = Testkit::new().module(|engine| {
+        engine
+            .worker(TestWorker::default())
+            .planner(TestPlanner::default());
+    });
 
     kit.fire::<TestPlanner>(events([1])).await;
 
@@ -40,13 +34,11 @@ async fn a_submit_with_no_lane_runs_in_the_default_lane() {
 
 #[tokio::test(start_paused = true)]
 async fn a_submit_during_a_sweep_runs_in_the_backfill_lane_whatever_lane_its_planner_picks() {
-    let kit = Testkit::new()
-        .config(with_big_lanes(EngineConfig::default(), &["test.worker"]))
-        .module(|engine| {
-            engine
-                .worker(TestWorker::default())
-                .planner(TestPlanner::default().with_keys([1]).with_lane(1, BIG));
-        });
+    let kit = Testkit::new().module(|engine| {
+        engine
+            .worker(TestWorker::default())
+            .planner(TestPlanner::default().with_keys([1]).with_lane(1, BIG));
+    });
 
     kit.fire::<TestPlanner>(sweep()).await;
 
@@ -56,10 +48,8 @@ async fn a_submit_during_a_sweep_runs_in_the_backfill_lane_whatever_lane_its_pla
 #[tokio::test(start_paused = true)]
 async fn a_submit_from_a_done_event_runs_in_the_lane_of_the_source_task() {
     let kit = Testkit::new()
-        .config(with_big_lanes(
-            EngineConfig::default(),
-            &["test.worker", "downstream.worker"],
-        ))
+        .lane::<TestWorker>(BIG, big_lane())
+        .lane::<DownstreamWorker>(BIG, big_lane())
         .module(|engine| {
             engine
                 .worker(TestWorker::default())
@@ -87,10 +77,8 @@ async fn a_submit_from_a_done_event_runs_in_the_lane_of_the_source_task() {
 #[tokio::test(start_paused = true)]
 async fn a_submit_from_a_done_event_runs_in_the_lane_that_its_planner_picks() {
     let kit = Testkit::new()
-        .config(with_big_lanes(
-            EngineConfig::default(),
-            &["test.worker", "downstream.worker"],
-        ))
+        .lane::<TestWorker>(BIG, big_lane())
+        .lane::<DownstreamWorker>(BIG, big_lane())
         .module(|engine| {
             engine
                 .worker(TestWorker::default())
@@ -118,7 +106,7 @@ async fn a_submit_from_a_done_event_runs_in_the_lane_that_its_planner_picks() {
 #[tokio::test(start_paused = true)]
 async fn a_spawned_child_runs_in_the_lane_of_its_parent() {
     let kit = Testkit::new()
-        .config(with_big_lanes(EngineConfig::default(), &["test.worker"]))
+        .lane::<TestWorker>(BIG, big_lane())
         .module(|engine| {
             engine
                 .worker(TestWorker::default().runs(1, [Run::Spawn(vec![2, 3])]))

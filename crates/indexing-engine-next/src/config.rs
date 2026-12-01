@@ -74,6 +74,11 @@ impl LaneConfig {
         self.on_timeout = Some(lane);
         self
     }
+
+    pub fn max_age(mut self, max_age: Duration) -> Self {
+        self.max_age = max_age;
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
