@@ -44,23 +44,23 @@ impl Engine {
     pub(super) async fn serve_timer(&self, ports: &Ports, source: &TimerSource) {
         loop {
             let now = ports.clock.now().await;
-            let (tick, wait) = find_next_tick(now, source.every);
+            let (tick_at_millis, wait) = find_next_tick(now, source.every);
             ports.clock.sleep(wait).await;
-            if self.claim_tick(ports, source, tick).await {
+            if self.claim_tick(ports, source, tick_at_millis).await {
                 self.fire_timer(ports, source).await;
             }
         }
     }
 
-    async fn claim_tick(&self, ports: &Ports, source: &TimerSource, tick: u64) -> bool {
+    async fn claim_tick(&self, ports: &Ports, source: &TimerSource, tick_at_millis: u64) -> bool {
         let claimed = async {
             let stored = ports.timers.read(&source.key).await?;
-            if stored.value.is_some_and(|last| last >= tick) {
+            if stored.value.is_some_and(|last| last >= tick_at_millis) {
                 return Ok(false);
             }
             let written = ports
                 .timers
-                .write(&source.key, stored.revision, &tick)
+                .write(&source.key, stored.revision, &tick_at_millis)
                 .await?;
             anyhow::Ok(matches!(written, WriteOutcome::Written(_)))
         };
@@ -93,8 +93,8 @@ impl Engine {
 fn find_next_tick(now: SystemTime, every: Duration) -> (u64, Duration) {
     let since_epoch = now.duration_since(UNIX_EPOCH).unwrap_or_default();
     let every_millis = every.as_millis().max(1);
-    let tick = since_epoch.as_millis() / every_millis + 1;
-    let tick_at = Duration::from_millis(u64::try_from(tick * every_millis).unwrap_or(u64::MAX));
-    let tick = u64::try_from(tick).unwrap_or(u64::MAX);
-    (tick, tick_at.saturating_sub(since_epoch))
+    let tick_at_millis = (since_epoch.as_millis() / every_millis + 1) * every_millis;
+    let tick_at_millis = u64::try_from(tick_at_millis).unwrap_or(u64::MAX);
+    let wait = Duration::from_millis(tick_at_millis).saturating_sub(since_epoch);
+    (tick_at_millis, wait)
 }

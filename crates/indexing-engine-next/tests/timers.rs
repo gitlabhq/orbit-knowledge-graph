@@ -11,7 +11,7 @@ use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::Testkit;
 use indexing_engine_next::testkit::memory::MemoryPorts;
 use indexing_engine_next::{BuildError, Engine, EngineConfig, NonZeroDuration, TimerConfig};
-use support::{MINUTE, SECOND, TestWorker, tenant};
+use support::{HOUR, MINUTE, SECOND, TestWorker, tenant};
 
 const RULES: LeaseRules = LeaseRules {
     ttl: Duration::from_secs(60),
@@ -54,9 +54,23 @@ impl Planner for RefreshPlanner {
 }
 
 fn every_minute() -> TimerConfig {
+    every_secs(60)
+}
+
+fn every_secs(secs: u64) -> TimerConfig {
     TimerConfig {
-        every: NonZeroDuration::from_secs(60),
+        every: NonZeroDuration::from_secs(secs),
     }
+}
+
+fn spawn_planner_pod(
+    memory: &MemoryPorts,
+    planner: RefreshPlanner,
+    timer: TimerConfig,
+) -> tokio::task::JoinHandle<anyhow::Result<()>> {
+    let engine = build_planner_pod(planner, timer);
+    let ports = memory.ports();
+    tokio::spawn(async move { engine.serve(ports, HolderId::new("p1"), RULES).await })
 }
 
 fn refresh_flow(planner: RefreshPlanner) -> Testkit {
@@ -119,7 +133,7 @@ async fn two_planner_pods_fire_each_tick_once() {
     let fires = Arc::clone(&planner.fires);
     let memory = MemoryPorts::default();
     for pod in ["p1", "p2"] {
-        let engine = build_planner_pod(planner.clone());
+        let engine = build_planner_pod(planner.clone(), every_minute());
         let ports = memory.ports();
         tokio::spawn(async move { engine.serve(ports, HolderId::new(pod), RULES).await });
     }
@@ -127,6 +141,21 @@ async fn two_planner_pods_fire_each_tick_once() {
     tokio::time::sleep(3 * MINUTE + SECOND).await;
 
     assert_eq!(fires.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_timer_keeps_firing_after_its_interval_grows() {
+    let planner = RefreshPlanner::default();
+    let fires = Arc::clone(&planner.fires);
+    let memory = MemoryPorts::default();
+
+    let minutely = spawn_planner_pod(&memory, planner.clone(), every_minute());
+    tokio::time::sleep(3 * MINUTE + SECOND).await;
+    minutely.abort();
+    let _hourly = spawn_planner_pod(&memory, planner, every_secs(60 * 60));
+    tokio::time::sleep(HOUR).await;
+
+    assert_eq!(fires.load(Ordering::SeqCst), 4);
 }
 
 #[test]
@@ -161,12 +190,12 @@ fn a_pod_that_runs_no_triggers_needs_no_timer_config() {
     assert!(built.is_ok());
 }
 
-fn build_planner_pod(planner: RefreshPlanner) -> Engine {
+fn build_planner_pod(planner: RefreshPlanner, timer: TimerConfig) -> Engine {
     let config = EngineConfig {
         planner: true,
         ..EngineConfig::default()
     }
-    .with_timer("refresh", every_minute());
+    .with_timer("refresh", timer);
     Engine::builder()
         .config(config)
         .module(|engine| {
