@@ -1503,6 +1503,12 @@ impl<'t> Fold<'t> {
     }
 
     fn ivar_type(&self, class: u32, attr: u32) -> Option<Cursor<'t>> {
+        self.parts(class)
+            .into_iter()
+            .find_map(|part| self.own_ivar_type(part, attr))
+    }
+
+    fn own_ivar_type(&self, class: u32, attr: u32) -> Option<Cursor<'t>> {
         let mut ivars = self.ivars.borrow_mut();
         let index = ivars.entry(class).or_insert_with(|| {
             let mut m = FxHashMap::default();

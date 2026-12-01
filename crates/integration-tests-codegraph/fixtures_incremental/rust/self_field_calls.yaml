@@ -1,0 +1,89 @@
+name: "Rust: a call through a typed struct field resolves to the field's type"
+
+fixtures:
+  - path: Cargo.toml
+    content: |
+      [package]
+      name = "self_field_calls"
+      version = "0.1.0"
+      edition = "2021"
+
+  - path: src/sweep.rs
+    content: |
+      pub struct Sweep;
+
+      impl Sweep {
+          pub fn run(&self) {}
+
+          pub async fn drain(&self) {}
+      }
+
+  - path: src/lib.rs
+    content: |
+      pub mod sweep;
+
+      use crate::sweep::Sweep;
+
+      pub trait Scheduled {
+          fn tick(&self);
+      }
+
+      pub struct Other;
+
+      impl Other {
+          pub fn run(&self) {}
+      }
+
+      pub struct Task {
+          sweep: Sweep,
+          other: Other,
+      }
+
+      impl Task {
+          pub fn step(&self) {
+              self.sweep.run();
+          }
+
+          pub fn idle(&self) {
+              self.other.run();
+          }
+
+          pub async fn flush(&self) {
+              self.sweep.drain().await;
+          }
+      }
+
+      impl Scheduled for Task {
+          fn tick(&self) {
+              self.sweep.run();
+          }
+      }
+
+tests:
+  - name: "self.field.method() calls the method of the field's declared type"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ['step', 'idle'] AND callee.name = 'run'
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: step, target: sweep::Sweep::run } }
+      - { row: { caller: idle, target: Other::run } }
+
+  - name: "A trait impl method calls through the struct's typed field"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'tick' AND callee.name = 'run'
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: sweep::Sweep::run } }
+
+  - name: "An awaited call through a typed field resolves"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'flush' AND callee.name = 'drain'
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: sweep::Sweep::drain } }
