@@ -324,8 +324,13 @@ fn local(
     )?;
     qualified.keep_resolved(&mut hits, &text, &mut notes);
     notes.extend(calls::summary(&hits));
-    if options.output == Output::Lines {
-        notes.extend(calls::callers(backend.client(), backend.git(), &hits)?);
+    if matches!(options.output, Output::Lines | Output::Files) {
+        notes.extend(calls::callers(
+            backend.client(),
+            backend.git(),
+            &hits,
+            &terms,
+        )?);
     }
     match options.function_context {
         true => function::expand(&backend.git().repo_path, &mut hits, &mut notes),

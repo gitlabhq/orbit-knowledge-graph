@@ -63,8 +63,9 @@ WHERE e.relationship_kind = 'CALLS' AND e.target_id = ?1 AND e.source_kind = 'De
 ORDER BY s.file_path, s.start_line";
 
 const CALLABLE_KINDS: &[&str] = &["function", "method", "constructor", "property"];
-const CALLERS_MAX_DEFINITIONS: usize = 3;
+const CALLERS_MAX_DEFINITIONS: usize = 5;
 const CALLERS_SHOWN: usize = 20;
+const CALLERS_SHOWN_EACH: usize = 10;
 
 const SUMMARY_MIN_MATCHES: usize = 10;
 const SUMMARY_TYPES: usize = 5;
@@ -186,7 +187,12 @@ impl Qualified {
     }
 }
 
-pub(super) fn callers(client: &DuckDbClient, git: &GitInfo, hits: &[Hit]) -> Result<Vec<String>> {
+pub(super) fn callers(
+    client: &DuckDbClient,
+    git: &GitInfo,
+    hits: &[Hit],
+    terms: &[Term],
+) -> Result<Vec<String>> {
     let mut defined = Vec::new();
     let mut seen = BTreeSet::new();
     for hit in hits.iter().filter(|hit| !hit.context) {
@@ -200,10 +206,30 @@ pub(super) fn callers(client: &DuckDbClient, git: &GitInfo, hits: &[Hit]) -> Res
             defined.push((hit, def));
         }
     }
+    let named: Vec<_> = defined
+        .iter()
+        .copied()
+        .filter(|(_, def)| terms.iter().any(|term| term.names(&def.name)))
+        .collect();
+    if !named.is_empty() {
+        defined = named;
+    }
+    let production: Vec<_> = defined
+        .iter()
+        .copied()
+        .filter(|(hit, _)| !hit.in_tests)
+        .collect();
+    if !production.is_empty() {
+        defined = production;
+    }
     if defined.is_empty() || defined.len() > CALLERS_MAX_DEFINITIONS {
         return Ok(Vec::new());
     }
 
+    let shown_each = match defined.len() {
+        1 => CALLERS_SHOWN,
+        _ => CALLERS_SHOWN_EACH,
+    };
     let mut notes = Vec::new();
     for (hit, def) in defined {
         let batches = client.query_arrow_json(
@@ -225,7 +251,7 @@ pub(super) fn callers(client: &DuckDbClient, git: &GitInfo, hits: &[Hit]) -> Res
         }
 
         let mut shown = Vec::new();
-        for i in 0..names.len().min(CALLERS_SHOWN) {
+        for i in 0..names.len().min(shown_each) {
             let owner = match owners[i].is_empty() {
                 true => String::new(),
                 false => format!("{}::", owners[i]),
@@ -236,8 +262,8 @@ pub(super) fn callers(client: &DuckDbClient, git: &GitInfo, hits: &[Hit]) -> Res
                 names[i], files[i], lines[i]
             ));
         }
-        let rest = match names.len() > CALLERS_SHOWN {
-            true => format!("; {} more", names.len() - CALLERS_SHOWN),
+        let rest = match names.len() > shown_each {
+            true => format!("; {} more", names.len() - shown_each),
             false => String::new(),
         };
         let target = match &def.owner {
