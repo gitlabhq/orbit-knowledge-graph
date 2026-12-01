@@ -52,13 +52,14 @@ impl NatsTransport {
         let OpenResources {
             stream,
             bucket,
+            progress_bucket,
             opened,
         } = open_resources(&jetstream, &settings).await?;
         Ok(Self {
             queue: Arc::new(NatsTaskQueue::new(jetstream, stream, opened, &settings)),
             leases: Arc::new(NatsVersionedStore::new(bucket.clone(), "lease")),
-            pending: Arc::new(NatsVersionedStore::new(bucket.clone(), "pending")),
-            progress: Arc::new(NatsVersionedStore::new(bucket, "progress")),
+            pending: Arc::new(NatsVersionedStore::new(bucket, "pending")),
+            progress: Arc::new(NatsVersionedStore::new(progress_bucket, "progress")),
         })
     }
 

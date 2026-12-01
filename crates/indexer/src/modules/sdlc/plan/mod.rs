@@ -270,6 +270,7 @@ pub(in crate::modules::sdlc) struct PreparedQuery {
     filters: Vec<String>,
     params: serde_json::Map<String, Value>,
     batch_size: u64,
+    reads_keys_first: bool,
 }
 
 impl Plan {
@@ -279,6 +280,7 @@ impl Plan {
             filters: Vec::new(),
             params: serde_json::Map::new(),
             batch_size: self.batch_size,
+            reads_keys_first: self.extract_template.reads_keys_first(),
         }
     }
 }
@@ -320,6 +322,10 @@ impl PreparedQuery {
 
     pub fn params(&self) -> Value {
         Value::Object(self.params.clone())
+    }
+
+    pub fn reads_keys_first(&self) -> bool {
+        self.reads_keys_first
     }
 
     pub fn batch_size(&self) -> u64 {
