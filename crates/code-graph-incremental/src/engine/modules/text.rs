@@ -497,7 +497,14 @@ mod tests {
         assert_eq!(concat(None, "::", None), "");
     }
 
-    fn node(tree: &mut Tree, lang: &Lang, parent: u32, kind: &str, field: &str, text: &str) -> u32 {
+    fn node(
+        tree: &mut Tree<crate::tree::Building>,
+        lang: &Lang,
+        parent: u32,
+        kind: &str,
+        field: &str,
+        text: &str,
+    ) -> u32 {
         let n = Node {
             kind: lang.intern_kind(kind),
             field: if field.is_empty() {

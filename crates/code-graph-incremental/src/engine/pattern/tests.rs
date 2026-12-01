@@ -65,7 +65,7 @@ fn caps(slots: &Slots) -> Vec<Cap> {
 
 struct T {
     lang: Lang,
-    tree: Tree,
+    tree: Tree<crate::tree::Building>,
 }
 
 impl T {

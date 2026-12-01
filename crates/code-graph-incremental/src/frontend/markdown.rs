@@ -1,9 +1,9 @@
 use orbit_utils::markdown::{self, FRONT_MATTER_FIELDS, FRONT_MATTER_NAME, LineIndex};
 
 use crate::intern::Lang;
-use crate::tree::Tree;
+use crate::tree::{Building, Tree};
 
-pub fn parse(source: &str, lang: &Lang, label: &str) -> Tree {
+pub fn parse(source: &str, lang: &Lang, label: &str) -> Tree<Building> {
     let lines = LineIndex::new(source);
     let node = |kind, sym, start, end| super::spanned(&lines, source, kind, sym, start, end);
     let document = markdown::parse(source);

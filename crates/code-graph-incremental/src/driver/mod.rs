@@ -14,7 +14,7 @@ use crate::engine::{self, Engine, Phase, Row};
 use crate::error::Error;
 use crate::language::SupportLang;
 use crate::sentinel::{Killed, Sentinel};
-use crate::tree::{Edge, Tree};
+use crate::tree::{Building, Edge, Set, Tree};
 
 #[derive(Default)]
 pub struct Report {
@@ -212,16 +212,16 @@ fn one_file(
         nodes: tree.node_count(),
     });
     let input = engine.lang.input_set();
-    let mut sets = engine
+    let mut sets: Vec<Set> = engine
         .lang
         .tree_sets()
         .iter()
-        .map(|_| Vec::new())
-        .collect::<Vec<_>>();
-    sets[input].push(tree);
+        .map(|_| Set::Frozen(Vec::new()))
+        .collect();
+    sets[input] = Set::Building(vec![tree]);
     let mut edges = Vec::new();
     let (builds, rest) = phases.split_at(frozen(phases));
-    let mut walk = |phases: &[Phase], sets: &mut [Vec<Tree>]| {
+    let mut walk = |phases: &[Phase], sets: &mut [Set]| {
         for phase in phases {
             let ran = engine::run_phase(phase, sets, &[], engine, run)?;
             if let Some(killed) = ran.stopped {
@@ -232,12 +232,14 @@ fn one_file(
         Ok(())
     };
     walk(builds, &mut sets)?;
-    sets[input].iter_mut().for_each(|t| t.freeze(&engine.lang));
-    seat_mounted_roots(&mut sets[input]);
-    crate::tree::order_mounted(&mut sets[input]);
-    tag_language(&mut sets[input][0], &engine.lang);
+    let Set::Building(file) = std::mem::replace(&mut sets[input], Set::Frozen(Vec::new())) else {
+        unreachable!("a file's trees build until they freeze")
+    };
+    let mut file = crate::tree::freeze_group(file, &engine.lang);
+    tag_language(&mut file, &engine.lang);
+    sets[input] = Set::Frozen(file);
     walk(rest, &mut sets)?;
-    Ok((std::mem::take(&mut sets[input]), edges, cut))
+    Ok((sets.swap_remove(input).into_frozen(), edges, cut))
 }
 
 /// Where `phases` stop building trees: the trees freeze before that phase.
@@ -264,7 +266,7 @@ pub fn finish(
         .map(|tree| tree.label.as_str())
         .chain(state.configs.iter().map(|file| file.path.as_str()))
         .collect();
-    let built: Vec<Option<Tree>> = engine
+    let built: Vec<Option<Tree<Building>>> = engine
         .sets
         .iter()
         .map(|frontend| {
@@ -275,16 +277,16 @@ pub fn finish(
             )
         })
         .collect();
-    let mut sets: Vec<Vec<Tree>> = built
+    let mut sets: Vec<Set> = built
         .into_iter()
         .enumerate()
         .map(|(set, tree)| match set == input {
-            true => std::mem::take(&mut state.session.trees),
-            false => tree.into_iter().collect(),
+            true => Set::Frozen(std::mem::take(&mut state.session.trees)),
+            false => Set::Building(tree.into_iter().collect()),
         })
         .collect();
     let (builds, after) = rest.split_at(frozen(rest));
-    let mut walk = |phases: &[Phase], sets: &mut [Vec<Tree>]| -> Result<(), Error> {
+    let mut walk = |phases: &[Phase], sets: &mut [Set]| -> Result<(), Error> {
         for phase in phases {
             let ran = engine::run_phase(phase, sets, &state.session.edges, engine, run)?;
             report.skipped.extend(ran.stopped);
@@ -294,10 +296,12 @@ pub fn finish(
         Ok(())
     };
     walk(builds, &mut sets)?;
-    for (_, trees) in sets.iter_mut().enumerate().filter(|(set, _)| *set != input) {
-        trees.iter_mut().for_each(Tree::compact);
-    }
+    let mut sets: Vec<Set> = sets
+        .into_iter()
+        .map(|set| Set::Frozen(set.into_frozen()))
+        .collect();
     walk(after, &mut sets)?;
+    let mut sets: Vec<Vec<Tree>> = sets.into_iter().map(Set::into_frozen).collect();
     state.session.trees = std::mem::take(&mut sets[input]);
     state.sets = sets;
     Ok(())
@@ -378,33 +382,19 @@ fn unparsed(
             Some(outcome) => outcome.reason(),
             None => String::new(),
         };
-        let mut tree = crate::driver::stub(&engine.lang, path, file.size, &reason);
+        let mut tree = [crate::driver::stub(&engine.lang, path, file.size, &reason)];
         tag_language(&mut tree, &engine.lang);
-        state.session.trees.push(tree);
-    }
-}
-
-/// Gives each mounted tree's root its mount point's flags, which freezing set
-/// on the mount point.
-fn seat_mounted_roots(file: &mut [Tree]) {
-    for k in 0..file.len() {
-        for (at, pos) in file[k].mounts.clone() {
-            let point = *file[k].cursor(at).node();
-            let tree = &mut file[pos as usize];
-            let root = tree.root().index();
-            let node = tree.node_mut(root);
-            node.lifted = point.lifted;
-            node.field = point.field;
-        }
+        state.session.trees.extend(tree);
     }
 }
 
 /// Tags the root with its path's language, after the build phases that may replace the root.
-fn tag_language(tree: &mut Tree, lang: &crate::intern::Lang) {
-    if let Some(language) = SupportLang::from_path(&tree.label) {
+fn tag_language(group: &mut [Tree], lang: &crate::intern::Lang) {
+    if let Some(language) = SupportLang::from_path(&group[0].label) {
         let language: &str = language.into();
         let (key, val) = (lang.syms.intern("language"), lang.syms.intern(language));
-        tree.set_tag(tree.root().index(), key, val);
+        let root = group[0].root().index();
+        crate::tree::tag(group, 0, root, key, val);
     }
 }
 
@@ -422,7 +412,7 @@ pub(crate) fn stub(lang: &crate::intern::Lang, path: &str, size: u64, reason: &s
     if !reason.is_empty() {
         tree.set_tag(0, lang.syms.intern("reason"), lang.syms.intern(reason));
     }
-    tree
+    tree.freeze()
 }
 
 /// The `File` row's reason for a file a budget or cap stopped, by the stop's label.

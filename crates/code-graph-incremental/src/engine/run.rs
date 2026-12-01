@@ -14,8 +14,11 @@ use crate::tree::Edge;
 pub const WHOLE: u32 = u32::MAX;
 
 /// What a run needs to build index pieces on demand, and the run's
-/// family-wide directory of each index, merged from the files' pieces.
+/// family-wide directory of each index, merged from the files' pieces. A
+/// frozen group's pieces live on its host tree; a building group's, which
+/// the next write ends, live here.
 pub struct Indexed<'t> {
+    building: crate::tree::IndexCache,
     pub(super) phase: &'t Phase,
     pub(super) trees: Trees<'t>,
     pub(super) engine: &'t Engine,
@@ -31,6 +34,7 @@ impl<'t> Indexed<'t> {
         budget: &'t Sentinel,
     ) -> Self {
         Self {
+            building: Default::default(),
             phase,
             trees,
             engine,
@@ -43,13 +47,13 @@ impl<'t> Indexed<'t> {
 
     /// The piece of index `id` of the tree `ti` is in, and where the
     /// group's own tree is.
-    pub(super) fn piece(&self, ti: u32, id: u32) -> (u32, &'t crate::tree::Piece) {
+    pub(super) fn piece(&self, ti: u32, id: u32) -> (u32, &crate::tree::Piece) {
         let (trees, engine, phase, budget) = (self.trees, self.engine, self.phase, self.budget);
         let ti = ti - trees.get(ti).mount.map_or(0, |m| m.pos);
-        let piece = trees
-            .get(ti)
-            .indexes
-            .piece(phase.index_count, id as usize, || {
+        let piece = trees.indexes(ti).unwrap_or(&self.building).piece(
+            phase.index_count,
+            id as usize,
+            || {
                 let meter = Meter::new(budget, budget);
                 let input = Input {
                     trees,
@@ -68,7 +72,8 @@ impl<'t> Indexed<'t> {
                     piece: &piece,
                 });
                 piece
-            });
+            },
+        );
         (ti, piece)
     }
 

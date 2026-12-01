@@ -1,11 +1,50 @@
-use super::{Node, Tree};
+use super::{Building, Frozen, IndexCache, Node, Tree, TreeData};
 use crate::sentinel::Meter;
 
 /// The trees a walk reaches by tree index: every tree set's trees, in the
 /// pipeline's order and numbered across the sets, and which sets it reads.
 pub enum Trees<'a> {
-    One(&'a Tree),
-    Sets(&'a [&'a [Tree]], u64),
+    One(&'a TreeData),
+    Sets(&'a [Part<'a>], u64),
+}
+
+/// One tree set's trees, in either stage.
+#[derive(Clone, Copy)]
+pub enum Part<'a> {
+    Building(&'a [Tree<Building>]),
+    Frozen(&'a [Tree<Frozen>]),
+}
+
+impl<'a> From<&'a [Tree<Building>]> for Part<'a> {
+    fn from(trees: &'a [Tree<Building>]) -> Self {
+        Part::Building(trees)
+    }
+}
+
+impl<'a> From<&'a [Tree<Frozen>]> for Part<'a> {
+    fn from(trees: &'a [Tree<Frozen>]) -> Self {
+        Part::Frozen(trees)
+    }
+}
+
+impl<'a> Part<'a> {
+    pub fn len(self) -> usize {
+        match self {
+            Part::Building(trees) => trees.len(),
+            Part::Frozen(trees) => trees.len(),
+        }
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    fn get(self, at: usize) -> Option<&'a TreeData> {
+        match self {
+            Part::Building(trees) => trees.get(at).map(|t| &**t),
+            Part::Frozen(trees) => trees.get(at).map(|t| &**t),
+        }
+    }
 }
 
 impl Copy for Trees<'_> {}
@@ -16,7 +55,7 @@ impl Clone for Trees<'_> {
 }
 
 impl<'a> Trees<'a> {
-    pub fn get(self, ti: u32) -> &'a Tree {
+    pub fn get(self, ti: u32) -> &'a TreeData {
         match self {
             Trees::One(tree) => tree,
             Trees::Sets(sets, _) => {
@@ -30,6 +69,22 @@ impl<'a> Trees<'a> {
                 panic!("tree index {ti} names no tree")
             }
         }
+    }
+
+    /// The index cache of tree `ti`, when it is frozen.
+    pub(crate) fn indexes(self, ti: u32) -> Option<&'a IndexCache> {
+        let Trees::Sets(sets, _) = self else {
+            return None;
+        };
+        let mut at = ti as usize;
+        for set in sets {
+            match set {
+                _ if at >= set.len() => at -= set.len(),
+                Part::Frozen(trees) => return Some(trees[at].indexes()),
+                Part::Building(_) => return None,
+            }
+        }
+        panic!("tree index {ti} names no tree")
     }
 
     /// The set tree `ti` belongs to.
@@ -102,7 +157,7 @@ impl<'a> Cursor<'a> {
     fn go(self) -> bool {
         self.meter.is_none_or(Meter::tick)
     }
-    pub(crate) fn tree(self) -> &'a Tree {
+    pub(crate) fn tree(self) -> &'a TreeData {
         self.trees.get(self.ti)
     }
     pub fn node(self) -> &'a Node {
@@ -270,7 +325,7 @@ impl<'a> Walk<'a> {
     }
 }
 
-impl Tree {
+impl TreeData {
     pub fn cursor(&self, id: u32) -> Cursor<'_> {
         Cursor::new(Trees::One(self), 0, id)
     }

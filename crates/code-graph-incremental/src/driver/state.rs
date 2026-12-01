@@ -11,7 +11,7 @@ use crate::engine::Engine;
 use crate::engine::session::{BLOCK, Opened, Session, Store};
 use crate::language::SupportLang;
 use crate::sentinel::Limits;
-use crate::tree::Tree;
+use crate::tree::{Part, Tree};
 
 pub use crate::engine::session::SNAPSHOT_VERSION;
 
@@ -39,12 +39,12 @@ pub struct State {
 impl State {
     /// Every tree set's trees, in the pipeline's order: the files in the set
     /// they parse into, and the last run's trees in the others.
-    pub fn parts(&self, input: usize) -> Vec<&[Tree]> {
+    pub fn parts(&self, input: usize) -> Vec<Part<'_>> {
         let count = self.sets.len().max(input + 1);
         (0..count)
             .map(|set| match set == input {
-                true => &self.session.trees[..],
-                false => self.sets.get(set).map_or(&[][..], Vec::as_slice),
+                true => Part::from(&self.session.trees[..]),
+                false => Part::from(self.sets.get(set).map_or(&[][..], Vec::as_slice)),
             })
             .collect()
     }

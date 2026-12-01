@@ -9,7 +9,7 @@ use crate::engine::Pipeline;
 use crate::engine::spec::DataSpec;
 use crate::error::LoadError;
 use crate::intern::Lang;
-use crate::tree::{Node, Tree};
+use crate::tree::{Building, Node, Tree};
 
 /// Builds a whole tree set's tree from every input path and the files it
 /// reads, in the pipeline's kinds.
@@ -25,7 +25,7 @@ pub trait SetFrontend: Send + Sync {
 
     /// The project's tree, from every path and the contents of the files it
     /// reads.
-    fn build(&self, paths: &[&str], files: &[SourceFile], lang: &Lang) -> Tree;
+    fn build(&self, paths: &[&str], files: &[SourceFile], lang: &Lang) -> Tree<Building>;
 }
 
 #[derive(Clone)]
@@ -89,7 +89,7 @@ impl SetFrontend for ProjectTree {
             .is_some()
     }
 
-    fn build(&self, paths: &[&str], files: &[SourceFile], lang: &Lang) -> Tree {
+    fn build(&self, paths: &[&str], files: &[SourceFile], lang: &Lang) -> Tree<Building> {
         let contents: FxHashMap<&str, &str> = files
             .iter()
             .map(|f| (f.path.as_str(), f.content.as_str()))
@@ -166,7 +166,13 @@ fn leaf(kind: u16, sym: u32) -> Node {
     }
 }
 
-fn inline_config(content: &str, format: &ParseFormat, parent: u32, tree: &mut Tree, lang: &Lang) {
+fn inline_config(
+    content: &str,
+    format: &ParseFormat,
+    parent: u32,
+    tree: &mut Tree<Building>,
+    lang: &Lang,
+) {
     match format {
         ParseFormat::Raw(re) => {
             for cap in re.captures_iter(content) {
@@ -273,7 +279,7 @@ fn toml_to_json(v: toml::Value) -> serde_json::Value {
     }
 }
 
-fn emit_json_value(val: &serde_json::Value, parent: u32, tree: &mut Tree, lang: &Lang) {
+fn emit_json_value(val: &serde_json::Value, parent: u32, tree: &mut Tree<Building>, lang: &Lang) {
     match val {
         serde_json::Value::Object(map) => {
             let obj = tree.append(parent, leaf(lang.intern_kind("__obj"), 0));

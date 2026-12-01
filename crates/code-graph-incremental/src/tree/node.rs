@@ -1,4 +1,4 @@
-use super::Tree;
+use super::{Building, Tree, TreeData};
 use crate::intern::Lang;
 
 #[derive(Clone, Copy, Debug, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
@@ -24,7 +24,7 @@ pub struct Node {
     pub(crate) labelled: bool,
 }
 
-impl Tree {
+impl TreeData {
     pub fn text<'a>(&'a self, id: u32, lang: &'a Lang) -> &'a str {
         let node = self.node(id);
         if node.sym != 0 {
@@ -48,10 +48,12 @@ impl Tree {
             text => lang.syms.intern(text),
         }
     }
+}
 
-    /// Keeps only the vocabulary's nodes with their text frozen into
+impl Tree<Building> {
+    /// Keeps only the vocabulary's nodes with their text turned into
     /// symbols, and drops the source.
-    pub fn freeze(&mut self, lang: &Lang) {
+    pub fn keep_vocabulary(&mut self, lang: &Lang) {
         let order: Vec<u32> = self.root().descendants().map(|c| c.index()).collect();
         for id in order {
             if !lang.in_vocabulary(self.node(id).kind) {
@@ -74,7 +76,6 @@ impl Tree {
             self.node_mut(id).sym = sym;
         }
         self.source = std::sync::Arc::from("");
-        self.compact();
     }
 }
 
@@ -125,7 +126,7 @@ mod tests {
         assert!(tree.is_removed(replaced));
         assert_eq!(tree.get_tag(replaced, 7), None);
         assert_eq!(tree.cursor(replacement).parent().unwrap().index(), 0);
-        tree.freeze(&Lang::default());
+        let tree = tree.freeze();
         assert_eq!(tree.tags.keys().collect::<Vec<_>>(), Vec::<&u32>::new());
     }
 

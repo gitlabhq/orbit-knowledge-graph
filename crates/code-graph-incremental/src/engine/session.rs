@@ -10,7 +10,7 @@ use smallvec::SmallVec;
 
 use crate::engine::Engine;
 use crate::intern::{Interner, Lang};
-use crate::tree::{Edge, Mount, Node, Tag, Tree};
+use crate::tree::{Edge, Mount, Node, Tag, Tree, TreeData};
 
 /// Bump when any encoded struct changes shape; an older snapshot then fails
 /// with a clear message instead of a decode error.
@@ -225,7 +225,7 @@ impl Session {
         let mut stored: Vec<StoredTree> = trees
             .iter()
             .map(|&ti| StoredTree {
-                tree: TreeSnapshot::from(&self.trees[ti as usize]),
+                tree: TreeSnapshot::from(&*self.trees[ti as usize]),
                 edges: own.remove(&ti).unwrap_or_default(),
                 linked: linked.remove(&ti).unwrap_or_default(),
             })
@@ -442,8 +442,8 @@ struct TreeSnapshot {
     mounts: Vec<(u32, u32)>,
 }
 
-impl From<&Tree> for TreeSnapshot {
-    fn from(tree: &Tree) -> Self {
+impl From<&TreeData> for TreeSnapshot {
+    fn from(tree: &TreeData) -> Self {
         let mut nodes = Vec::with_capacity(tree.node_count() as usize);
         for id in tree.root().subtree() {
             nodes.push(SnapshotNode {
@@ -471,7 +471,7 @@ impl From<&Tree> for TreeSnapshot {
 impl From<TreeSnapshot> for Tree {
     fn from(snap: TreeSnapshot) -> Self {
         if snap.nodes.is_empty() {
-            return Tree::new(Node::default());
+            return Tree::new(Node::default()).freeze();
         }
         let (mount, mounts) = (snap.mount, snap.mounts);
         let slots = snap
@@ -492,10 +492,7 @@ impl From<TreeSnapshot> for Tree {
             .into_iter()
             .map(|(node, tags)| (node, SmallVec::from_vec(tags)))
             .collect();
-        let mut tree = Tree::restore(snap.label, slots, root, stored, tags);
-        tree.mount = mount;
-        tree.mounts = mounts;
-        tree
+        Tree::restore(snap.label, slots, root, stored, tags, (mount, mounts))
     }
 }
 

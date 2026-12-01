@@ -11,7 +11,7 @@ use crate::engine::Engine;
 use crate::intern::Lang;
 use crate::language::SupportLang;
 use crate::sentinel::{Killed, Limits, Sentinel};
-use crate::tree::{Node, Tree};
+use crate::tree::{Building, Node, Tree};
 use orbit_utils::markdown::LineIndex;
 
 /// The parse budget's label, which reports name a parse timeout by.
@@ -34,7 +34,7 @@ pub trait Frontend: Send + Sync {
         lang: &Lang,
         limits: &Limits,
         budget: &Sentinel,
-    ) -> Result<(Tree, Option<Killed>), Killed>;
+    ) -> Result<(Tree<Building>, Option<Killed>), Killed>;
 }
 
 /// A tree-sitter grammar's frontend.
@@ -58,7 +58,7 @@ impl Frontend for TreeSitter {
         lang: &Lang,
         limits: &Limits,
         budget: &Sentinel,
-    ) -> Result<(Tree, Option<Killed>), Killed> {
+    ) -> Result<(Tree<Building>, Option<Killed>), Killed> {
         let depth = limits.max_tree_depth;
         treesitter::parse_with_sentinel(source, self.language, lang, path, budget, depth)
     }
@@ -67,7 +67,7 @@ impl Frontend for TreeSitter {
 /// A hand-written reader: markdown, Vue or GraphQL.
 pub struct Reader {
     pub language: SupportLang,
-    read: fn(&str, &Lang, &str) -> Tree,
+    read: fn(&str, &Lang, &str) -> Tree<Building>,
 }
 
 impl Frontend for Reader {
@@ -86,7 +86,7 @@ impl Frontend for Reader {
         lang: &Lang,
         _: &Limits,
         budget: &Sentinel,
-    ) -> Result<(Tree, Option<Killed>), Killed> {
+    ) -> Result<(Tree<Building>, Option<Killed>), Killed> {
         let tree = (self.read)(source, lang, path);
         budget.check()?;
         Ok((tree, None))
@@ -144,7 +144,7 @@ pub fn parse(
     path: &str,
     source: &str,
     run: &Sentinel,
-) -> Result<(Tree, Option<Killed>), Killed> {
+) -> Result<(Tree<Building>, Option<Killed>), Killed> {
     let frontend = &engine
         .frontend_for(path)
         .unwrap_or(&engine.frontends[0])

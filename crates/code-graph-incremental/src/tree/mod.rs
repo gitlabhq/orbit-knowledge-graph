@@ -7,11 +7,12 @@ use smallvec::SmallVec;
 
 pub use crate::edge::{EDGE_ATTRIBUTES, Edge, EdgeAttribute, EdgeKind};
 use arena::Entry;
-pub use cursor::{Cursor, Trees};
+pub use cursor::{Cursor, Part, Trees};
 pub use node::{Node, Tag};
 
+/// A tree's reads: what cursors and every stage of a tree see.
 #[derive(Clone)]
-pub struct Tree {
+pub struct TreeData {
     pub(crate) nodes: Vec<Entry>,
     free: Vec<u32>,
     retired: Vec<u32>,
@@ -19,13 +20,140 @@ pub struct Tree {
     pub label: String,
     pub tags: FxHashMap<u32, SmallVec<[Tag; 2]>>,
     pub source: std::sync::Arc<str>,
-    pub(crate) indexes: IndexCache,
     /// Where this tree hangs, when a host tree mounts it.
     pub mount: Option<Mount>,
     /// The trees mounted in this tree, as (mount point, position in the
     /// group). A mount point is a leaf that holds the mounted tree's place
     /// among its siblings.
     pub mounts: Vec<(u32, u32)>,
+}
+
+/// A tree in stage `S`: a [`Building`] tree takes writes, and
+/// [`Tree::freeze`] turns it into a [`Frozen`] one, which takes only tag
+/// writes through [`tag`] and holds the index pieces built over it.
+#[derive(Clone)]
+pub struct Tree<S = Frozen> {
+    data: TreeData,
+    stage: S,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Building;
+
+/// A frozen tree's index pieces, dropped by every write.
+#[derive(Clone, Default)]
+pub struct Frozen {
+    indexes: IndexCache,
+}
+
+impl<S> std::ops::Deref for Tree<S> {
+    type Target = TreeData;
+
+    fn deref(&self) -> &TreeData {
+        &self.data
+    }
+}
+
+impl std::ops::DerefMut for Tree<Building> {
+    fn deref_mut(&mut self) -> &mut TreeData {
+        &mut self.data
+    }
+}
+
+impl Tree<Building> {
+    pub(crate) fn from_data(data: TreeData) -> Self {
+        Self {
+            data,
+            stage: Building,
+        }
+    }
+
+    /// Ends the tree's writes: drops removed slots, numbers the nodes in
+    /// preorder, and starts an empty index cache.
+    pub fn freeze(mut self) -> Tree<Frozen> {
+        self.compact();
+        self.seal()
+    }
+
+    /// The same tree, frozen as it stands.
+    fn seal(self) -> Tree<Frozen> {
+        Tree {
+            data: self.data,
+            stage: Frozen::default(),
+        }
+    }
+}
+
+impl Tree<Frozen> {
+    pub(crate) fn indexes(&self) -> &IndexCache {
+        &self.stage.indexes
+    }
+}
+
+/// One tree set's trees, all in one stage.
+pub enum Set {
+    Building(Vec<Tree<Building>>),
+    Frozen(Vec<Tree>),
+}
+
+impl Set {
+    pub fn part(&self) -> Part<'_> {
+        match self {
+            Set::Building(trees) => Part::Building(trees),
+            Set::Frozen(trees) => Part::Frozen(trees),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.part().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The set's trees, frozen; a building set freezes as it stands.
+    pub fn into_frozen(self) -> Vec<Tree> {
+        match self {
+            Set::Building(trees) => trees.into_iter().map(Tree::freeze).collect(),
+            Set::Frozen(trees) => trees,
+        }
+    }
+}
+
+/// Tags node `node` of `group[k]`. A group's index pieces live on its host
+/// tree, `group[0]`, so the write drops them there.
+pub fn tag(group: &mut [Tree<Frozen>], k: usize, node: u32, key: u32, val: u32) {
+    group[0].stage = Frozen::default();
+    group[k].data.set_tag(node, key, val);
+}
+
+/// Freezes a file's group, its own tree first and then those mounted in
+/// it: keeps each tree's vocabulary, seats each mounted root on its mount
+/// point, and orders the mounted trees by where they sit in the group.
+pub fn freeze_group(mut group: Vec<Tree<Building>>, lang: &crate::intern::Lang) -> Vec<Tree> {
+    group.iter_mut().for_each(|t| t.keep_vocabulary(lang));
+    seat_mounted_roots(&mut group);
+    order_mounted(&mut group);
+    group.into_iter().map(Tree::freeze).collect()
+}
+
+/// Gives each mounted tree's root its mount point's flags, which keeping
+/// the vocabulary set on the mount point.
+fn seat_mounted_roots(group: &mut [Tree<Building>]) {
+    for k in 0..group.len() {
+        for (at, pos) in group[k].mounts.clone() {
+            if group[k].is_removed(at) {
+                continue;
+            }
+            let point = *group[k].node(at);
+            let tree = &mut group[pos as usize];
+            let root = tree.root;
+            let node = tree.node_mut(root);
+            node.lifted = point.lifted;
+            node.field = point.field;
+        }
+    }
 }
 
 /// A mounted tree's place: a group is a host tree and the trees
@@ -45,8 +173,8 @@ pub struct Mount {
 /// The anchor is the scope node for a scope index and the whole group otherwise.
 pub type Piece = FxHashMap<((u32, u32), u32), Vec<(u32, u32)>>;
 
-/// This tree's piece of each declared index, built the first time a lookup
-/// needs it and dropped when the tree changes.
+/// A group's piece of each declared index, built the first time a lookup
+/// needs it.
 #[derive(Clone, Default)]
 pub struct IndexCache(std::sync::OnceLock<Box<[std::sync::OnceLock<Piece>]>>);
 
@@ -56,20 +184,16 @@ impl IndexCache {
             .get_or_init(|| (0..count).map(|_| std::sync::OnceLock::new()).collect())[id]
             .get_or_init(build)
     }
-
-    pub fn clear(&mut self) {
-        *self = Self::default();
-    }
 }
 
 /// Puts a group's mounted trees in the order their roots appear in the
 /// group's tree order, `group[0]` the host tree.
-pub fn order_mounted(group: &mut Vec<Tree>) {
+fn order_mounted(group: &mut Vec<Tree<Building>>) {
     if group.len() < 3 {
         return;
     }
     let order: Vec<u32> = {
-        let parts = [&group[..]];
+        let parts = [Part::from(&group[..])];
         Cursor::new(Trees::Sets(&parts, 1), 0, group[0].root)
             .subtree()
             .filter(|c| c.ti() != 0 && c.index() == c.tree().root)
@@ -89,7 +213,8 @@ pub fn order_mounted(group: &mut Vec<Tree>) {
             .iter_mut()
             .for_each(|(_, p)| *p = to[*p as usize]);
     }
-    let mut old: Vec<Option<Tree>> = std::mem::take(group).into_iter().map(Some).collect();
+    let mut old: Vec<Option<Tree<Building>>> =
+        std::mem::take(group).into_iter().map(Some).collect();
     group.push(old[0].take().expect("the group's own tree"));
     group.extend(
         order
@@ -98,9 +223,8 @@ pub fn order_mounted(group: &mut Vec<Tree>) {
     );
 }
 
-impl Tree {
+impl TreeData {
     pub fn set_tag(&mut self, node: u32, key: u32, val: u32) {
-        self.indexes.clear();
         let tags = self.tags.entry(node).or_default();
         if let Some(tag) = tags.iter_mut().find(|tag| tag.key == key) {
             tag.val = val;

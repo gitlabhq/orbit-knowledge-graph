@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use code_graph_incremental::language::{SupportLang, all_languages};
-use code_graph_incremental::tree::Tree;
+use code_graph_incremental::tree::{Building, Tree, TreeData};
 use code_graph_incremental::{Engine, Limits, Sentinel, driver, frontend};
 use orbit_utils::vfs::{Decision, Vfs};
 mod common;
@@ -14,7 +14,7 @@ fn write_all(root: &Path, files: &[(&str, &[u8])]) {
     }
 }
 
-fn parse_repo(engine: &Engine, root: &Path) -> Vec<Tree> {
+fn parse_repo(engine: &Engine, root: &Path) -> Vec<Tree<Building>> {
     let repository = common::walk(root);
     driver::candidates(&repository, 0)
         .filter(|file| engine.reads(&file.path))
@@ -27,7 +27,7 @@ fn parse_repo(engine: &Engine, root: &Path) -> Vec<Tree> {
         .collect()
 }
 
-fn error_nodes(tree: &Tree, engine: &Engine) -> usize {
+fn error_nodes(tree: &TreeData, engine: &Engine) -> usize {
     let error = engine.lang.kinds.lookup("ERROR") as u16;
     tree.root()
         .descendants()

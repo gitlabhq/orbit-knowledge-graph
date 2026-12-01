@@ -3,7 +3,7 @@ use std::ops::ControlFlow;
 use crate::intern::Lang;
 use crate::language::SupportLang;
 use crate::sentinel::{Killed, Stop};
-use crate::tree::{Node, Tree};
+use crate::tree::{Building, Node, Tree};
 
 fn grammar(lang: SupportLang) -> tree_sitter::Language {
     match lang {
@@ -62,7 +62,7 @@ fn from_tree_sitter(
     field_map: &[u16],
     label: &str,
     max_depth: usize,
-) -> (Tree, Option<usize>) {
+) -> (Tree<Building>, Option<usize>) {
     let ts_root = ts_tree.root_node();
     let mut cursor = ts_root.walk();
 
@@ -168,7 +168,7 @@ pub(crate) fn parse(
     language: SupportLang,
     lang: &Lang,
     label: &str,
-) -> Result<Tree, Killed> {
+) -> Result<Tree<Building>, Killed> {
     let sentinel = crate::sentinel::Sentinel::disabled();
     parse_with_sentinel(source, language, lang, label, &sentinel, 0).map(|(tree, _)| tree)
 }
@@ -181,7 +181,7 @@ pub fn parse_with_sentinel(
     label: &str,
     sentinel: &crate::sentinel::Sentinel,
     max_depth: usize,
-) -> Result<(Tree, Option<Killed>), Killed> {
+) -> Result<(Tree<Building>, Option<Killed>), Killed> {
     sentinel.check()?;
     CACHE.with(|cache| {
         let mut c = cache.borrow_mut();

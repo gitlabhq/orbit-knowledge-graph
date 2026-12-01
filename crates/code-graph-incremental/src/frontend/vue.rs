@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use orbit_utils::markdown::LineIndex;
 
 use crate::intern::Lang;
-use crate::tree::Tree;
+use crate::tree::{Building, Tree};
 
 static SCRIPT: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"(?s)<script\b([^>]*)>(.*?)</script>").expect("a valid pattern")
@@ -19,7 +19,7 @@ static LANG: LazyLock<regex::Regex> = LazyLock::new(|| {
 /// A component's tree: the document, and a `vue_script` node over each
 /// script block's contents holding a `vue_lang` node that names its
 /// language, `js` when the block names none.
-pub fn parse(source: &str, lang: &Lang, label: &str) -> Tree {
+pub fn parse(source: &str, lang: &Lang, label: &str) -> Tree<Building> {
     let lines = LineIndex::new(source);
     let node = |kind, sym, start, end| super::spanned(&lines, source, kind, sym, start, end);
     let document = lang.intern_kind("vue_document");

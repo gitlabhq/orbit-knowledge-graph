@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use orbit_utils::markdown::LineIndex;
 
 use crate::intern::Lang;
-use crate::tree::Tree;
+use crate::tree::{Building, Tree};
 
 static OPERATION: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
@@ -18,7 +18,7 @@ static OPERATION: LazyLock<regex::Regex> = LazyLock::new(|| {
 
 /// A document's tree: a `graphql_document` node over the file holding a
 /// `graphql_operation` node named by each operation or fragment.
-pub fn parse(source: &str, lang: &Lang, label: &str) -> Tree {
+pub fn parse(source: &str, lang: &Lang, label: &str) -> Tree<Building> {
     let lines = LineIndex::new(source);
     let node = |kind, sym, start, end| super::spanned(&lines, source, kind, sym, start, end);
     let document = lang.intern_kind("graphql_document");

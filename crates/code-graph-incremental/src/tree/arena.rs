@@ -1,7 +1,7 @@
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use super::{Node, Tag, Tree};
+use super::{Building, Node, Tag, Tree, TreeData};
 
 pub(crate) const NONE: u32 = u32::MAX;
 
@@ -39,11 +39,11 @@ fn link(id: u32) -> Option<u32> {
     (id != NONE).then_some(id)
 }
 
-impl Tree {
+impl Tree<Building> {
     pub fn with_capacity(capacity: usize, root_node: Node) -> Self {
         let mut nodes = Vec::with_capacity(capacity);
         nodes.push(Entry::new(root_node));
-        Self {
+        Self::from_data(TreeData {
             nodes,
             free: Vec::new(),
             retired: Vec::new(),
@@ -51,10 +51,9 @@ impl Tree {
             label: String::new(),
             tags: FxHashMap::default(),
             source: std::sync::Arc::from(""),
-            indexes: Default::default(),
             mount: None,
             mounts: Vec::new(),
-        }
+        })
     }
 
     pub fn new(root_node: Node) -> Self {
@@ -69,14 +68,16 @@ impl Tree {
         tree
     }
 
-    /// A tree from stored nodes as (id, node, parent); a slot no node names is removed.
+    /// A frozen tree from stored nodes as (id, node, parent), kept at their
+    /// ids; a slot no node names is removed.
     pub(crate) fn restore(
         label: String,
         slots: usize,
         root: u32,
         stored: Vec<(u32, Node, u32)>,
         tags: FxHashMap<u32, SmallVec<[Tag; 2]>>,
-    ) -> Self {
+        mount: (Option<super::Mount>, Vec<(u32, u32)>),
+    ) -> Tree {
         let mut tree = Self::new(Node::default());
         tree.nodes = (0..slots as u32).map(Entry::removed).collect();
         tree.root = root;
@@ -93,15 +94,14 @@ impl Tree {
                 tree.attach(parent, id);
             }
         }
-        tree
+        (tree.mount, tree.mounts) = mount;
+        tree.seal()
     }
+}
 
+impl TreeData {
     pub(crate) fn node(&self, id: u32) -> &Node {
         &self.nodes[id as usize].node
-    }
-
-    pub(crate) fn node_mut(&mut self, id: u32) -> &mut Node {
-        &mut self.nodes[id as usize].node
     }
 
     pub(crate) fn is_removed(&self, id: u32) -> bool {
@@ -127,6 +127,12 @@ impl Tree {
     pub(crate) fn previous_sibling(&self, id: u32) -> Option<u32> {
         link(self.nodes[id as usize].previous_sibling)
     }
+}
+
+impl Tree<Building> {
+    pub(crate) fn node_mut(&mut self, id: u32) -> &mut Node {
+        &mut self.nodes[id as usize].node
+    }
 
     /// A node under no parent, to attach later.
     pub(crate) fn new_node(&mut self, node: Node) -> u32 {
@@ -140,7 +146,8 @@ impl Tree {
 
     /// Makes the slots removed so far reusable. A caller holding ids across removals calls this once it drops them.
     pub(crate) fn recycle(&mut self) {
-        self.free.append(&mut self.retired);
+        let data = &mut **self;
+        data.free.append(&mut data.retired);
     }
 
     pub fn append(&mut self, parent: u32, node: Node) -> u32 {
@@ -154,15 +161,15 @@ impl Tree {
     pub(crate) fn graft(
         &mut self,
         parent: u32,
-        src: Option<&Tree>,
+        src: Option<&TreeData>,
         root: u32,
-        mut place: impl FnMut(&mut Tree, u32, u32, Node) -> u32,
+        mut place: impl FnMut(&mut Self, u32, u32, Node) -> u32,
     ) -> u32 {
-        let node = *src.unwrap_or(self).node(root);
+        let node = *src.unwrap_or(&**self).node(root);
         let top = place(self, parent, root, node);
         let (mut pending, mut kids) = (vec![(root, top)], Vec::new());
         while let Some((from, into)) = pending.pop() {
-            let tree = src.unwrap_or(self);
+            let tree = src.unwrap_or(&**self);
             let mut child = tree.first_child(from);
             while let Some(c) = child {
                 child = tree.next_sibling(c);
@@ -265,7 +272,7 @@ impl Tree {
     }
 
     /// Drops removed slots and numbers the nodes in preorder.
-    pub fn compact(&mut self) {
+    pub(crate) fn compact(&mut self) {
         let order: Vec<u32> = self.root().subtree().map(|c| c.index()).collect();
         let mut map = vec![NONE; self.nodes.len()];
         for (new, &old) in order.iter().enumerate() {
@@ -297,6 +304,5 @@ impl Tree {
         self.free.clear();
         self.retired.clear();
         self.root = 0;
-        self.indexes.clear();
     }
 }

@@ -16,6 +16,7 @@ use crate::engine::Engine;
 use crate::intern::Lang;
 use crate::sentinel::{Killed, Meter, Sentinel};
 use crate::tree::Edge;
+use crate::tree::{Building, Frozen, Part, Set, TreeData};
 
 /// What a phase wrote, and the stop of the tree a budget stopped, if one did.
 #[derive(Default)]
@@ -33,7 +34,7 @@ pub struct Ran {
 /// mount new ones.
 pub fn run_phase(
     phase: &Phase,
-    sets: &mut [Vec<Tree>],
+    sets: &mut [Set],
     base: &[Edge],
     engine: &Engine,
     budget: &Sentinel,
@@ -43,7 +44,7 @@ pub fn run_phase(
     let scope = scope_budget(phase, engine, budget);
     let known: FxHashSet<Edge> = base.iter().copied().collect();
     let walk: Vec<u32> = {
-        let parts: SmallVec<[&[Tree]; 4]> = sets.iter().map(Vec::as_slice).collect();
+        let parts: SmallVec<[Part; 4]> = sets.iter().map(Set::part).collect();
         let trees = Trees::Sets(&parts, phase.walks.0 | phase.reads.0);
         phase
             .walks
@@ -160,13 +161,13 @@ fn group_len(trees: Trees<'_>, ti: u32, end: u32) -> u32 {
 /// tree of the sets the phase reads and the edges of `graph`.
 fn walk_shared(
     phase: &Phase,
-    sets: &[Vec<Tree>],
+    sets: &[Set],
     at: &[u32],
     graph: &Graph,
     engine: &Engine,
     scope: &Sentinel,
 ) -> Result<Vec<FileRun>, Killed> {
-    let parts: SmallVec<[&[Tree]; 4]> = sets.iter().map(Vec::as_slice).collect();
+    let parts: SmallVec<[Part; 4]> = sets.iter().map(Set::part).collect();
     let trees = Trees::Sets(&parts, phase.walks.0 | phase.reads.0);
     let indexed = Indexed::new(phase, trees, engine, scope);
     at.par_iter()
@@ -212,7 +213,7 @@ fn walk_shared(
 /// reads. A tree a walk mounts joins its group and walks in turn.
 fn walk_own(
     phase: &Phase,
-    sets: &mut [Vec<Tree>],
+    sets: &mut [Set],
     engine: &Engine,
     scope: &Sentinel,
 ) -> Result<Vec<FileRun>, Killed> {
@@ -221,25 +222,42 @@ fn walk_own(
     let (mine, after) = rest.split_first_mut().expect("every tree set has an entry");
     let (before, after) = (&*before, &*after);
     let start: u32 = before.iter().map(|s| s.len() as u32).sum();
-    let reads = phase.reads.0 | 1 << set;
-    let mut groups: Vec<Vec<Tree>> = Vec::new();
+    let around = Around {
+        before,
+        after,
+        start,
+        reads: phase.reads.0 | 1 << set,
+    };
+    match mine {
+        Set::Building(mine) => walk_set(phase, engine, scope, &around, mine),
+        Set::Frozen(mine) => walk_set(phase, engine, scope, &around, mine),
+    }
+}
+
+/// Walks each group of `mine`, the set `around` surrounds.
+fn walk_set<S: Stage>(
+    phase: &Phase,
+    engine: &Engine,
+    scope: &Sentinel,
+    around: &Around<'_>,
+    mine: &mut Vec<Tree<S>>,
+) -> Result<Vec<FileRun>, Killed>
+where
+    for<'a> Part<'a>: From<&'a [Tree<S>]>,
+{
+    let start = around.start;
+    let mut groups: Vec<Vec<Tree<S>>> = Vec::new();
     for tree in std::mem::take(mine) {
         match (tree.mount, groups.last_mut()) {
             (Some(_), Some(group)) => group.push(tree),
             _ => groups.push(vec![tree]),
         }
     }
-    let around = Around {
-        before,
-        after,
-        start,
-        reads,
-    };
     let mut offsets = Vec::with_capacity(groups.len());
     let mut walked = Vec::with_capacity(groups.len());
     groups
         .par_iter_mut()
-        .map(|group| walk_group(phase, engine, scope, &around, group))
+        .map(|group| walk_group(phase, engine, scope, around, group))
         .collect_into_vec(&mut walked);
     let mut at = start;
     for group in &groups {
@@ -264,8 +282,8 @@ fn walk_own(
 
 /// The tree sets around the one a phase walks, and how its walks see them.
 struct Around<'a> {
-    before: &'a [Vec<Tree>],
-    after: &'a [Vec<Tree>],
+    before: &'a [Set],
+    after: &'a [Set],
     /// Where the walked group's trees start in the walk's view.
     start: u32,
     reads: u64,
@@ -273,13 +291,16 @@ struct Around<'a> {
 
 /// Walks one group's trees in order, `group[0]` its own; edges name the trees
 /// from `around.start`, as the walk's view numbers them.
-fn walk_group(
+fn walk_group<S: Stage>(
     phase: &Phase,
     engine: &Engine,
     scope: &Sentinel,
     around: &Around<'_>,
-    group: &mut Vec<Tree>,
-) -> Result<FileRun, Killed> {
+    group: &mut Vec<Tree<S>>,
+) -> Result<FileRun, Killed>
+where
+    for<'a> Part<'a>: From<&'a [Tree<S>]>,
+{
     let &Around {
         before,
         after,
@@ -294,14 +315,14 @@ fn walk_group(
     while k < group.len() {
         let ti = start + k as u32;
         let plan: Vec<(usize, Vec<&Pass>)> = {
-            let parts = view(before, group, after);
+            let parts = view(before, Part::from(&group[..]), after);
             walks(phase, engine, Trees::Sets(&parts, reads), ti)
         };
         for (rules, passes) in plan {
             let mut walk = Walk::new(passes);
             while !walk.ended() {
                 let writes = {
-                    let parts = view(before, group, after);
+                    let parts = view(before, Part::from(&group[..]), after);
                     let trees = Trees::Sets(&parts, reads);
                     let indexed = Indexed::new(phase, trees, engine, scope);
                     let input = Input {
@@ -319,15 +340,14 @@ fn walk_group(
                     writes
                 };
                 if !writes.is_empty() {
-                    walk.commit(|pass| commit(group, k, pass, engine, &budget, writes));
-                    group[0].indexes.clear();
+                    walk.commit(|pass| S::commit(group, k, pass, engine, &budget, writes));
                 }
             }
         }
-        group[k].recycle();
+        S::walked(&mut group[k]);
         k += 1;
     }
-    group_end(phase, engine, &meter, group.iter())?;
+    group_end(phase, engine, &meter, group.iter().map(|t| &**t))?;
     Ok(done)
 }
 
@@ -336,7 +356,7 @@ fn group_end<'t>(
     phase: &Phase,
     engine: &Engine,
     meter: &Meter<'_>,
-    mut trees: impl Iterator<Item = &'t Tree>,
+    mut trees: impl Iterator<Item = &'t TreeData>,
 ) -> Result<(), Killed> {
     if let Some(killed) = meter.take() {
         return Err(killed);
@@ -351,15 +371,67 @@ fn group_end<'t>(
 }
 
 /// Every tree set's trees, with `group`'s trees alone in place of its own set.
-fn view<'a>(
-    before: &'a [Vec<Tree>],
-    group: &'a [Tree],
-    after: &'a [Vec<Tree>],
-) -> SmallVec<[&'a [Tree]; 4]> {
-    let mut parts: SmallVec<[&[Tree]; 4]> = before.iter().map(Vec::as_slice).collect();
+fn view<'a>(before: &'a [Set], group: Part<'a>, after: &'a [Set]) -> SmallVec<[Part<'a>; 4]> {
+    let mut parts: SmallVec<[Part; 4]> = before.iter().map(Set::part).collect();
     parts.push(group);
-    parts.extend(after.iter().map(Vec::as_slice));
+    parts.extend(after.iter().map(Set::part));
     parts
+}
+
+/// How a phase's writes land on trees in stage `S`.
+trait Stage: Sized + Send {
+    /// Applies one node's tree writes to `group[k]` in order; whether a
+    /// build replaced it.
+    fn commit(
+        group: &mut Vec<Tree<Self>>,
+        k: usize,
+        pass: &Pass,
+        engine: &Engine,
+        budget: &Sentinel,
+        writes: Vec<Write>,
+    ) -> bool;
+
+    /// Ends a tree's walk, once no id the walk held is live.
+    fn walked(tree: &mut Tree<Self>);
+}
+
+impl Stage for Building {
+    fn commit(
+        group: &mut Vec<Tree<Building>>,
+        k: usize,
+        pass: &Pass,
+        engine: &Engine,
+        budget: &Sentinel,
+        writes: Vec<Write>,
+    ) -> bool {
+        commit(group, k, pass, engine, budget, writes)
+    }
+
+    fn walked(tree: &mut Tree<Building>) {
+        tree.recycle();
+    }
+}
+
+impl Stage for Frozen {
+    fn commit(
+        group: &mut Vec<Tree>,
+        k: usize,
+        _: &Pass,
+        _: &Engine,
+        _: &Sentinel,
+        writes: Vec<Write>,
+    ) -> bool {
+        for write in writes {
+            let Write::Tag { at, key, on, val } = write else {
+                unreachable!("a phase after the trees freeze only tags them");
+            };
+            let at = first_of_kind(&group[k], at, on);
+            crate::tree::tag(group, k, at, key, val);
+        }
+        false
+    }
+
+    fn walked(_: &mut Tree) {}
 }
 
 /// The walks of tree `ti`, as (rules, passes): a mounted tree first runs the
@@ -511,7 +583,7 @@ fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>) -> Vec<Write> {
 /// Applies one node's tree writes to `group[k]` in order; whether a build
 /// replaced it. Builds read their case's captures before any write lands.
 fn commit(
-    group: &mut Vec<Tree>,
+    group: &mut Vec<Tree<Building>>,
     k: usize,
     pass: &Pass,
     engine: &Engine,
@@ -545,7 +617,6 @@ fn commit(
                 let tree = &mut group[k];
                 let t = &pass.templates[usize::from(template)];
                 let caps = caps.pop().unwrap_or_default();
-                tree.indexes.clear();
                 if build(tree, lang, t, at, &caps, &syms) {
                     return true;
                 }
@@ -561,7 +632,14 @@ const MAX_MOUNT_DEPTH: usize = 8;
 /// Parses node `at` of `group[k]` with the frontend `name` names into a new
 /// tree, its spans placed in the group, mounted at a mount point appended
 /// under the node.
-fn mount(group: &mut Vec<Tree>, k: usize, engine: &Engine, at: u32, name: u32, budget: &Sentinel) {
+fn mount(
+    group: &mut Vec<Tree<Building>>,
+    k: usize,
+    engine: &Engine,
+    at: u32,
+    name: u32,
+    budget: &Sentinel,
+) {
     let lang = &engine.lang;
     let depth = std::iter::successors(group[k].mount, |m| group[m.host as usize].mount).count();
     let Some(mounted) = engine.frontend_named(lang.syms.resolve(name)) else {
@@ -619,7 +697,7 @@ fn shifted(mut node: crate::tree::Node, base: &crate::tree::Node) -> crate::tree
 }
 
 /// The captures of a template's case at `at`, slot 0 holding the node.
-fn captures(tree: &Tree, lang: &Lang, pass: &Pass, t: &Template, at: u32) -> Vec<Nodes> {
+fn captures(tree: &TreeData, lang: &Lang, pass: &Pass, t: &Template, at: u32) -> Vec<Nodes> {
     let mut caps: Vec<Cap> = Vec::new();
     if let Some(m) = &pass.cases.items[usize::from(t.case)].0 {
         m.capture(lang, tree.cursor(at), &mut caps, &[]);
@@ -639,7 +717,7 @@ fn captures(tree: &Tree, lang: &Lang, pass: &Pass, t: &Template, at: u32) -> Vec
 /// appended under the node, or in its place unless `unique` finds a sibling
 /// with the same key. Whether it replaced the node.
 fn build(
-    tree: &mut Tree,
+    tree: &mut Tree<Building>,
     lang: &Lang,
     t: &Template,
     at: u32,
@@ -683,7 +761,7 @@ fn build(
 
 /// The first node of `kind` at or under `at` in source order; `at` itself
 /// for kind 0 or when there is none.
-fn first_of_kind(tree: &Tree, at: u32, kind: u16) -> u32 {
+fn first_of_kind(tree: &TreeData, at: u32, kind: u16) -> u32 {
     if kind == 0 {
         return at;
     }
@@ -696,7 +774,7 @@ fn first_of_kind(tree: &Tree, at: u32, kind: u16) -> u32 {
 /// Whether a sibling of `target` matching `unique` has the built node's key:
 /// the text of the node `$ROOT` holds, `depth` levels under the matched node.
 fn taken(
-    tree: &Tree,
+    tree: &TreeData,
     lang: &Lang,
     target: u32,
     built: Option<u32>,
@@ -737,7 +815,7 @@ fn taken(
     })
 }
 
-fn keyed_under(tree: &Tree, at: u32, depth: u8, kind: u16, out: &mut Vec<u32>) {
+fn keyed_under(tree: &TreeData, at: u32, depth: u8, kind: u16, out: &mut Vec<u32>) {
     if depth == 0 {
         if tree.cursor(at).kind() == kind {
             out.push(at);

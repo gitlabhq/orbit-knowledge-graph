@@ -212,7 +212,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         }
     }
 
-    pub fn tree(&self) -> &'t Tree {
+    pub fn tree(&self) -> &'t crate::tree::TreeData {
         self.run.input.trees.get(self.run.input.ti)
     }
 
