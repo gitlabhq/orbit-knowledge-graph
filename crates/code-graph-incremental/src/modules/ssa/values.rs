@@ -3,8 +3,8 @@ use std::collections::hash_map::Entry;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::{SmallVec, smallvec};
 
-use super::{Key, Kinds, SsaCx, Value};
-use rule_engine::{Cursor, Val};
+use super::{Key, Kinds, Names, Ssa, Value};
+use rule_engine::{Cursor, Cx, Val};
 
 type Fields = FxHashMap<u32, u32>;
 
@@ -27,7 +27,19 @@ fn tail_sym(k: Kinds, node: Cursor<'_>) -> u32 {
     }
 }
 
-impl<'t> SsaCx<'_, '_, 't> {
+pub(super) trait Values<'t> {
+    fn member_binding(&mut self, node: Cursor<'_>) -> Option<(u32, u32)>;
+    fn object_binding(&mut self, object: Cursor<'_>) -> u32;
+    fn field_slot(&mut self, node: Cursor<'_>) -> Option<u32>;
+    fn target(&mut self, c: Cursor<'t>) -> Option<u32>;
+    fn value(&self, val: Val) -> Option<Value>;
+    fn held(&mut self, node: Cursor<'t>) -> Value;
+    fn bind(&mut self, target: Cursor<'t>, values: &[Val], from: Option<Cursor<'t>>);
+    fn bind_fields(&mut self, lhs: u32, from: Cursor<'t>);
+    fn reaches(&mut self, from: u32, to: u32) -> bool;
+}
+
+impl<'t> Values<'t> for Cx<'_, 't, Ssa> {
     fn member_binding(&mut self, node: Cursor<'_>) -> Option<(u32, u32)> {
         let k = self.state().k;
         let member = member_of(k, node)?;
@@ -73,12 +85,12 @@ impl<'t> SsaCx<'_, '_, 't> {
         root
     }
 
-    pub(super) fn field_slot(&mut self, node: Cursor<'_>) -> Option<u32> {
+    fn field_slot(&mut self, node: Cursor<'_>) -> Option<u32> {
         let (root, field) = self.member_binding(node)?;
         self.state().fields.get(&root)?.get(&field).copied()
     }
 
-    pub(super) fn target(&mut self, c: Cursor<'t>) -> Option<u32> {
+    fn target(&mut self, c: Cursor<'t>) -> Option<u32> {
         let k = self.state().k;
         let field = self.member_binding(c).map(|(root, field)| {
             let key = self.key(Key::Field(root, field));
@@ -131,7 +143,7 @@ impl<'t> SsaCx<'_, '_, 't> {
         }
     }
 
-    pub(super) fn bind(&mut self, target: Cursor<'t>, values: &[Val], from: Option<Cursor<'t>>) {
+    fn bind(&mut self, target: Cursor<'t>, values: &[Val], from: Option<Cursor<'t>>) {
         let k = self.state().k;
         let Some(lhs) = self.target(target) else {
             return;

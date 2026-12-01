@@ -6,12 +6,12 @@
 
 use smallvec::SmallVec;
 
-use super::SsaCx;
-use rule_engine::{Cursor, Val, Vals, one};
+use super::{Flow, Names, Ssa, Values};
+use rule_engine::{Cursor, Cx, Val, Vals, one};
 
 /// What runs when the walk leaves a node, or between a node's first child
 /// group and the rest.
-enum Act {
+pub(super) enum Act {
     Leave,
     Fork(Option<u32>),
     LoopHeader(u32),
@@ -23,14 +23,28 @@ enum Act {
     Arm(u32),
 }
 
-enum Step {
+pub(super) enum Step {
     Visit(u32),
     Do(Act),
 }
 
-impl<'t> SsaCx<'_, '_, 't> {
+pub(super) trait Walk<'t> {
+    fn walked(&mut self);
+    fn act(&mut self, act: Act);
+    fn def_at(&mut self, name: &str, node: u32) -> Vals;
+    fn record(&mut self, c: Cursor<'t>);
+    fn visit(&mut self, c: Cursor<'t>, stack: &mut Vec<Step>);
+    fn deferrable(&mut self, call: Cursor<'t>) -> bool;
+    fn binding_order(
+        &mut self,
+        c: Cursor<'t>,
+        exits: &mut SmallVec<[Act; 2]>,
+    ) -> Option<Vec<Vec<u32>>>;
+}
+
+impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
     /// Walks the tree once; later reads answer from what it recorded.
-    pub(super) fn walked(&mut self) {
+    fn walked(&mut self) {
         if self.state().walked || self.state().walking {
             return;
         }

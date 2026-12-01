@@ -1,10 +1,38 @@
 use std::rc::Rc;
 
-use super::{BlockId, Frame, Key, Kinds, SsaCx, Value};
-use rule_engine::{Cursor, Vals};
+use super::{BlockId, Flow, Frame, Key, Kinds, Ssa, Value, Values};
+use rule_engine::{Cursor, Cx, Vals};
 
-impl<'t> SsaCx<'_, '_, 't> {
-    pub(super) fn key(&mut self, key: Key) -> u32 {
+pub(super) trait Names<'t> {
+    fn key(&mut self, key: Key) -> u32;
+    fn binding(&mut self, name: u32) -> u32;
+    fn bind_name(&mut self, name: u32, binding: u32);
+    fn declare(&mut self, node: Cursor<'_>, name: u32) -> u32;
+    fn define(&mut self, node: Cursor<'_>, name: u32, value: Value);
+    fn lookup_static(&mut self, name: u32) -> Option<Value>;
+    fn bound_at(&mut self, name: u32, at: usize) -> Option<u32>;
+    fn scope(
+        &mut self,
+        scope: Cursor<'t>,
+        label: Option<u32>,
+        hoisted: bool,
+        resume: Option<BlockId>,
+    );
+    fn predeclare(&mut self, scope: Cursor<'t>);
+    fn declare_def(&mut self, def: Cursor<'t>);
+    fn enter_def(&mut self, def: Cursor<'t>, scoped: Option<Option<u32>>);
+    fn bind_import(&mut self, import: Cursor<'t>, shadows: bool, type_only: u32);
+    fn inline_module(&mut self, import: Cursor<'t>) -> Option<Cursor<'t>>;
+    fn bind_from_def(&mut self, module: Cursor<'t>, name: Cursor<'t>, local: u32) -> bool;
+    fn name_block(&mut self, name: u32) -> BlockId;
+    fn read_value(&mut self, binding: u32) -> Value;
+    fn read_phi(&mut self, name: u32) -> Option<Value>;
+    fn lookup(&mut self, name: u32) -> Vec<Value>;
+    fn read(&mut self, c: Cursor<'t>) -> Vals;
+}
+
+impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
+    fn key(&mut self, key: Key) -> u32 {
         if key == Key::Name(0) {
             return 0;
         }
@@ -13,14 +41,14 @@ impl<'t> SsaCx<'_, '_, 't> {
         *keys.entry(key).or_insert(next)
     }
 
-    pub(super) fn binding(&mut self, name: u32) -> u32 {
+    fn binding(&mut self, name: u32) -> u32 {
         match self.state().visible.get(&name) {
             Some(&(binding, _)) => binding,
             None => self.key(Key::Name(name)),
         }
     }
 
-    pub(super) fn bind_name(&mut self, name: u32, binding: u32) {
+    fn bind_name(&mut self, name: u32, binding: u32) {
         let s = self.write();
         let depth = s.scopes.len() - 1;
         let previous = s.visible.insert(name, (binding, depth));
@@ -39,7 +67,7 @@ impl<'t> SsaCx<'_, '_, 't> {
         binding
     }
 
-    pub(super) fn define(&mut self, node: Cursor<'_>, name: u32, value: Value) {
+    fn define(&mut self, node: Cursor<'_>, name: u32, value: Value) {
         let binding = self.declare(node, name);
         let s = self.write();
         s.graph.write_variable(binding, s.cur, value.clone());
@@ -73,7 +101,7 @@ impl<'t> SsaCx<'_, '_, 't> {
             .map(|(binding, _)| binding)
     }
 
-    pub(super) fn scope(
+    fn scope(
         &mut self,
         scope: Cursor<'t>,
         label: Option<u32>,
@@ -126,7 +154,7 @@ impl<'t> SsaCx<'_, '_, 't> {
         }
     }
 
-    pub(super) fn predeclare(&mut self, scope: Cursor<'t>) {
+    fn predeclare(&mut self, scope: Cursor<'t>) {
         let k = self.state().k;
         for def in scope
             .children()
@@ -150,7 +178,7 @@ impl<'t> SsaCx<'_, '_, 't> {
         }
     }
 
-    pub(super) fn enter_def(&mut self, def: Cursor<'t>, scoped: Option<Option<u32>>) {
+    fn enter_def(&mut self, def: Cursor<'t>, scoped: Option<Option<u32>>) {
         let (k, t) = (self.state().k, self.state().t);
         if def.child_sym(k.defname).is_none() {
             return;
@@ -164,7 +192,7 @@ impl<'t> SsaCx<'_, '_, 't> {
         }
     }
 
-    pub(super) fn bind_import(&mut self, import: Cursor<'t>, shadows: bool, type_only: u32) {
+    fn bind_import(&mut self, import: Cursor<'t>, shadows: bool, type_only: u32) {
         let k = self.state().k;
         let id = self.group_id(import);
         if !self.write().bound.insert(id) {
@@ -259,7 +287,7 @@ impl<'t> SsaCx<'_, '_, 't> {
     }
 
     // The preheader of the innermost loop that never assigns the name keeps reads off unfinished phis.
-    pub(super) fn name_block(&mut self, name: u32) -> BlockId {
+    fn name_block(&mut self, name: u32) -> BlockId {
         let s = self.state();
         let assigned = s.assigned.get(&name).map_or(&[][..], Vec::as_slice);
         let inner = s.loops.partition_point(|&(_, start, end)| {
@@ -271,7 +299,7 @@ impl<'t> SsaCx<'_, '_, 't> {
             .map_or(s.cur, |&(preheader, ..)| preheader)
     }
 
-    pub(super) fn read_value(&mut self, binding: u32) -> Value {
+    fn read_value(&mut self, binding: u32) -> Value {
         let s = self.state();
         match s.graph.read_variable_internal(binding, s.cur) {
             Value::Undefined => Value::Opaque,
@@ -279,14 +307,14 @@ impl<'t> SsaCx<'_, '_, 't> {
         }
     }
 
-    pub(super) fn read_phi(&mut self, name: u32) -> Option<Value> {
+    fn read_phi(&mut self, name: u32) -> Option<Value> {
         let binding = self.binding(name);
         let block = self.name_block(name);
         let value = self.state().graph.read_variable_internal(binding, block);
         matches!(value, Value::Phi(_)).then_some(value)
     }
 
-    pub(super) fn lookup(&mut self, name: u32) -> Vec<Value> {
+    fn lookup(&mut self, name: u32) -> Vec<Value> {
         let binding = self.binding(name);
         for block in [self.name_block(name), BlockId(0)] {
             let found = self.state().graph.read_variable(binding, block);
@@ -297,7 +325,7 @@ impl<'t> SsaCx<'_, '_, 't> {
         Vec::new()
     }
 
-    pub(super) fn read(&mut self, c: Cursor<'t>) -> Vals {
+    fn read(&mut self, c: Cursor<'t>) -> Vals {
         let k = self.state().k;
         if c.has(k.qualifier) {
             let found = self.lookup_static(c.sym());
