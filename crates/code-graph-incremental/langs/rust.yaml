@@ -451,6 +451,12 @@ stages:
       - match: '(__import)'
         tag:
           resolved_source: '@$ROOT|child_sym("__source_path")'
+      - match: '(__import (__source "/^[a-z_][a-z0-9_]*::/"))'
+        tag:
+          resolved_source: '@$ROOT|concat("/", "ancestor_tag:mod_self", "child_sym:__source_path")|regex_replace("/$", "")|regex_replace("^/", "")'
+      - match: '(__import (__source "/^(crate|std|core|alloc|proc_macro|test)::/"))'
+        tag:
+          resolved_source: '@$ROOT|child_sym("__source_path")'
       - match: '(__import (__source_path "/^(self|super)(/|$)/"))'
         tag:
           resolved_source: '@$ROOT|concat("/", "ancestor_tag:mod_self", "tag:source_rel")|regex_replace("(^|/)\./", "$1")|regex_loop("[^/]+/\.\./", "")|regex_replace("/$", "")|regex_replace("^/", "")'
