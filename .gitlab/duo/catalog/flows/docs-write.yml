@@ -10,7 +10,7 @@ components:
           SKILLS_REPO=gitlab-org/orbit/team/skills;
           SKILLS_REF=8e2ea00361276104c20574f0f4a7474e7845e45f;
           MODE=full;
-          DOCS_REVIEWERS=fneill,z_painter;
+          DOCS_REVIEWERS=z_painter;
           FLOW_USER=44621578;
           REVIEW_USER=45034278;
           D=.docs-write; rm -rf $D; mkdir -p $D/route; U="${GITLAB_BASE_URL:-https://gitlab.com}";
