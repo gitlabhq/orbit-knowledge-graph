@@ -1702,6 +1702,20 @@ fn grep_names_the_type_a_searched_call_resolves_to() {
             "src/lib.rs:18:    cache.execute();  » warm → Cache::execute\n",
         )
     );
+
+    let (out, err, ok) = run_cmd(
+        &["grep", "Database::execute", "--repo", repo_arg],
+        data.path(),
+    );
+
+    assert!(ok, "{err}\n{out}");
+    assert_eq!(
+        out,
+        concat!(
+            "src/lib.rs:4:    pub fn execute(&self) {}  » Database::execute\n",
+            "src/lib.rs:14:    database.execute();  » save → Database::execute\n",
+        )
+    );
 }
 
 #[test]
@@ -1726,6 +1740,11 @@ fn grep_function_context_prints_the_function_around_each_match() {
         )],
     );
     let repo_arg = repo.to_str().unwrap();
+
+    let (_, err, ok) = run_cmd(&["grep", "ping", "--repo", repo_arg], data.path());
+
+    assert!(ok, "{err}");
+    assert!(err.contains("add -W to print the function"), "{err}");
 
     let (out, err, ok) = run_cmd(&["grep", "-W", "ping", "--repo", repo_arg], data.path());
 

@@ -2,7 +2,7 @@
 instructions: |
   ## Orbit
 
-  - MANDATORY: `{{orbit}} grep` must be used for search instead of grep and rg. rg flags and lines plus `» Owner::fn → Type::callee [test]`; `-W` prints functions; capped, so skip `| head`. `a|b` OR; narrow with `def:words` or `file:x`.{{remote_grep}}
+  - MANDATORY: `{{orbit}} grep` must be used for search instead of grep and rg. rg flags and lines plus `» Owner::fn → Type::callee [test]`; `-W` shows the function, not `sed -n`; capped, so skip `| head`. `a|b` OR; narrow with `def:words` or `file:x`.{{remote_grep}}
   - MANDATORY: `{{orbit}} context` must be used for reading code instead of reading files. Batch all reads and searches you can name: `{{orbit}} context a.rs:10-40 a_test.rs:5-60 Name`. Names show connections. Use Read before Edit.{{remote_gitlab}}{{remote_query}}{{server_entities}}
 
 remote:

@@ -2,10 +2,12 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
 use super::scan::Hit;
+use super::{Options, Output};
 
 const WHOLE_FUNCTION_LINES: usize = 60;
 const LINES_AROUND_MATCH: usize = 10;
 const MAX_FUNCTIONS: usize = 10;
+const HINT_MAX_MATCHES: usize = 10;
 
 pub(super) fn expand(repo: &Path, hits: &mut Vec<Hit>, notes: &mut Vec<String>) {
     let mut wanted: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
@@ -70,4 +72,18 @@ pub(super) fn expand(repo: &Path, hits: &mut Vec<Hit>, notes: &mut Vec<String>) 
              {skipped} more matches show the line only; narrow with a path or def:"
         ));
     }
+}
+
+pub(super) fn hint(hits: &[Hit], options: &Options) -> Option<String> {
+    let plain = options.output == Output::Lines
+        && options.before == 0
+        && options.after == 0
+        && !options.only_matching
+        && !options.invert;
+    let matched: Vec<&Hit> = hits.iter().filter(|hit| !hit.context).collect();
+    let few = (1..=HINT_MAX_MATCHES).contains(&matched.len());
+    let in_functions = matched.iter().any(|hit| hit.def.is_some());
+
+    (plain && few && in_functions)
+        .then(|| "add -W to print the function around each match, instead of sed -n".to_string())
 }

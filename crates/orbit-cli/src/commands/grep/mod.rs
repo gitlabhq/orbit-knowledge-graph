@@ -1,3 +1,4 @@
+mod calls;
 mod defs;
 mod find;
 mod function;
@@ -293,13 +294,19 @@ fn local(
         edited,
     } = find::find(&root, &git, &scope, terms, &options, db.clone(), &mut notes)?;
 
+    let qualified = calls::Qualified::from_terms(&terms)?;
+    hits.extend(qualified.call_sites(&root, &scope, &options)?);
+
     let backend = LocalBackend::open(git, db, options.no_index)?;
     let kinds = resolve_kinds(&backend, &filter.kinds)?;
     if let (Some(shape), Output::Lines) = (kinds.output, options.output) {
         options.output = shape;
     }
 
-    hits.sort_by(|a, b| a.file.cmp(&b.file).then(a.line.cmp(&b.line)));
+    hits.sort_by(|a, b| {
+        (a.file.as_str(), a.line, a.context).cmp(&(b.file.as_str(), b.line, b.context))
+    });
+    hits.dedup_by(|later, earlier| later.file == earlier.file && later.line == earlier.line);
     defs::attach_definitions(
         backend.client(),
         backend.git(),
@@ -308,14 +315,17 @@ fn local(
         &kinds.definitions,
         &edited,
     )?;
-    defs::attach_calls(
+    let text = term::matcher(&terms, &options)?;
+    calls::attach_calls(
         backend.client(),
         backend.git(),
         &mut hits,
-        &term::matcher(&terms, &options)?,
+        &qualified.matchers(&text),
     )?;
-    if options.function_context {
-        function::expand(&backend.git().repo_path, &mut hits, &mut notes);
+    qualified.keep_resolved(&mut hits, &text);
+    match options.function_context {
+        true => function::expand(&backend.git().repo_path, &mut hits, &mut notes),
+        false => notes.extend(function::hint(&hits, &options)),
     }
 
     let stale: BTreeSet<&str> = hits

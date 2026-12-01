@@ -4,8 +4,6 @@ use std::path::Path;
 use anyhow::Result;
 use duckdb_client::search::NodeHydrator;
 use duckdb_client::{DuckDbClient, i64_column, sql_lit, string_column};
-use grep_matcher::Matcher;
-use grep_regex::RegexMatcher;
 
 use super::rank::{is_code, is_test, names};
 use super::scan::Hit;
@@ -24,7 +22,6 @@ pub(super) struct Def {
 }
 
 type ImportsByLine = HashMap<(String, usize), Vec<(String, String)>>;
-type CalleesBySource = HashMap<i64, Vec<(String, String)>>;
 
 const DEF_FILES_PER_QUERY: usize = 500;
 const LOOKUP_MAX_DEFINITIONS: usize = 3;
@@ -33,21 +30,6 @@ const LOOKUP_LINES: usize = 80;
 const TEST_MODULES: &[&str] = &["test", "tests"];
 
 const OWNER_KINDS: &[&str] = &["class", "enum", "impl", "interface", "struct", "trait"];
-
-const CALLEES: &str = "SELECT e.source_id AS source, d.name AS name, d.fqn AS fqn
-FROM gl_edge e
-JOIN gl_definition d ON d.id = e.target_id
-WHERE e.relationship_kind = 'CALLS' AND e.source_kind = 'Definition'
-  AND e.target_kind = 'Definition' AND d.project_id = ?1 AND d.commit_sha = ?2
-  AND e.source_id IN (SELECT unnest(string_split(?3, ','))::BIGINT)";
-
-static CALLED_NAME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(r"([A-Za-z_][A-Za-z0-9_]*)\s*(?:::<[^()]*>\s*)?\(")
-        .expect("valid called name regex")
-});
-
-static FQN_SEPARATOR: std::sync::LazyLock<regex::Regex> =
-    std::sync::LazyLock::new(|| regex::Regex::new(r"::|[.#/\\]").expect("valid separator regex"));
 
 static TEST_ATTRIBUTE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
     regex::Regex::new(
@@ -218,7 +200,7 @@ WHERE {project} = ?1 AND {commit} = ?2 AND {fqn} NOT LIKE '%@%' AND {file} IN ({
                         && alternatives.iter().any(|a| a.names(&c.def.name));
                     (
                         !named,
-                        c.def.end <= c.def.start,
+                        c.def.end < c.def.start,
                         c.def.end - c.def.start,
                         OWNER_KINDS.contains(&c.kind.as_str()),
                         c.def.id,
@@ -254,100 +236,6 @@ WHERE {project} = ?1 AND {commit} = ?2 AND {fqn} NOT LIKE '%@%' AND {file} IN ({
         .collect();
     hits.retain(|hit| matched.contains(&hit.file));
     Ok(())
-}
-
-pub(super) fn attach_calls(
-    client: &DuckDbClient,
-    git: &GitInfo,
-    hits: &mut [Hit],
-    matcher: &RegexMatcher,
-) -> Result<()> {
-    let sources: BTreeSet<i64> = hits
-        .iter()
-        .filter(|hit| !hit.context)
-        .filter_map(|hit| hit.def.as_ref().map(|def| def.id))
-        .collect();
-    if sources.is_empty() {
-        return Ok(());
-    }
-
-    let callees = callees_by_source(client, git, &sources)?;
-    for hit in hits.iter_mut().filter(|hit| !hit.context) {
-        let Some(def) = &hit.def else {
-            continue;
-        };
-        let Some(targets) = callees.get(&def.id) else {
-            continue;
-        };
-
-        let mut matched = Vec::new();
-        matcher.find_iter(hit.text.as_bytes(), |found| {
-            matched.push(found.start()..found.end());
-            true
-        })?;
-
-        for called in CALLED_NAME.captures_iter(&hit.text) {
-            let Some(name) = called.get(1) else {
-                continue;
-            };
-            let searched = matched
-                .iter()
-                .any(|span| span.start < name.end() && name.start() < span.end);
-            let declared = hit.line == def.start && name.as_str() == def.name;
-            if !searched || declared {
-                continue;
-            }
-
-            let labels: BTreeSet<&String> = targets
-                .iter()
-                .filter(|(target, _)| target == name.as_str())
-                .map(|(_, label)| label)
-                .collect();
-            let Some(&label) = labels.first().filter(|_| labels.len() == 1) else {
-                continue;
-            };
-            if !hit.calls.contains(label) {
-                hit.calls.push(label.clone());
-            }
-        }
-    }
-    Ok(())
-}
-
-fn callees_by_source(
-    client: &DuckDbClient,
-    git: &GitInfo,
-    sources: &BTreeSet<i64>,
-) -> Result<CalleesBySource> {
-    let list = sources
-        .iter()
-        .map(i64::to_string)
-        .collect::<Vec<_>>()
-        .join(",");
-    let batches = client.query_arrow_json(
-        CALLEES,
-        &[
-            git.project_id.into(),
-            git.commit_sha.clone().into(),
-            list.into(),
-        ],
-    )?;
-    let (ids, names, fqns) = (
-        i64_column(&batches, "source"),
-        string_column(&batches, "name"),
-        string_column(&batches, "fqn"),
-    );
-
-    let mut by_source = CalleesBySource::new();
-    for i in 0..ids.len() {
-        let parts: Vec<&str> = FQN_SEPARATOR.split(&fqns[i]).collect();
-        let label = parts[parts.len().saturating_sub(2)..].join("::");
-        by_source
-            .entry(ids[i])
-            .or_default()
-            .push((names[i].clone(), label));
-    }
-    Ok(by_source)
 }
 
 fn imports_by_line(client: &DuckDbClient, git: &GitInfo, files: &[&str]) -> Result<ImportsByLine> {
