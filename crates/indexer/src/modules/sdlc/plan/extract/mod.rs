@@ -1,8 +1,10 @@
 mod generated;
 mod lookup;
+mod page_scan;
 mod sql;
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use indexmap::IndexSet;
 use ontology::sql_template;
@@ -25,7 +27,10 @@ pub(in crate::modules::sdlc) struct ExtractSpec {
 }
 
 #[derive(Debug, Clone)]
-pub(in crate::modules::sdlc) struct ExtractTemplate(String);
+pub(in crate::modules::sdlc) struct ExtractTemplate {
+    sql: String,
+    page_scan: Option<Range<usize>>,
+}
 
 pub(super) struct ClickHouseExtractDeclaration {
     pub entity: String,
@@ -87,48 +92,18 @@ impl ExtractTemplate {
                 )));
             }
         }
-        Ok(Self(sql))
+        Ok(Self {
+            page_scan: page_scan::locate(&sql),
+            sql,
+        })
     }
 
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.sql
     }
 
     pub fn page_scan(&self) -> Option<&str> {
-        let sql = self.0.as_str();
-        let limit = sql.find(BATCH_SIZE_MARKER)?;
-        let end = limit + BATCH_SIZE_MARKER.len();
-        let mut depth = 0usize;
-        let start = sql[..limit]
-            .char_indices()
-            .rev()
-            .find_map(|(i, c)| match c {
-                ')' => {
-                    depth += 1;
-                    None
-                }
-                '(' if depth == 0 => Some(i + 1),
-                '(' => {
-                    depth -= 1;
-                    None
-                }
-                _ => None,
-            })
-            .unwrap_or(0);
-        let rest = sql[end..].trim_start();
-        let closes_scan = if start == 0 {
-            rest.is_empty()
-        } else {
-            rest.starts_with(')')
-        };
-        let scan = &sql[start..end];
-        let keyword = |word: &str| {
-            scan.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .filter(|token| token.eq_ignore_ascii_case(word))
-                .count()
-        };
-        (closes_scan && keyword("SELECT") == 1 && keyword("FROM") == 1 && keyword("JOIN") == 0)
-            .then_some(scan)
+        self.page_scan.clone().map(|range| &self.sql[range])
     }
 }
 

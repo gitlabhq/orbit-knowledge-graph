@@ -3409,6 +3409,7 @@ dependencies = [
  "serde",
  "serde_json",
  "siphon-proto",
+ "sqlparser",
  "strum 0.28.0",
  "tar",
  "tempfile",
