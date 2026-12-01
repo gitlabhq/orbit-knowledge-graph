@@ -457,4 +457,9 @@ module leaseDedupeProtocol {
   val CurrentHolderWins = Pods.forall(p =>
     (RunPhases.contains(pc.get(p)) and HoldsCurrentLease(p)) implies storedFence <= fence.get(p)
   )
+
+  val FencesOrdered = Pods.forall(p => Pods.forall(q =>
+    (p != q and RunPhases.contains(pc.get(p)) and RunPhases.contains(pc.get(q)) and HoldsCurrentLease(q))
+      implies fence.get(p) < fence.get(q)
+  ))
 }
