@@ -3,7 +3,7 @@ mod support;
 use anyhow::anyhow;
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::Testkit;
-use indexing_engine_next::{LaneConfig, LaneId};
+use indexing_engine_next::{LaneConfig, LaneId, MAX_TASK_AGE};
 use std::time::Duration;
 
 use support::{
@@ -51,6 +51,7 @@ async fn an_error_retries_after_1s_10s_1m_and_5m_then_dead_letters_and_fails_its
     );
     let job = kit.last_job::<TestWorker>(&tenant(), &task_key(1)).unwrap();
     assert!(job.is_failed());
+    assert_eq!(kit.count_progress_entries(), 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -71,6 +72,7 @@ async fn a_retry_that_succeeds_finishes_the_task() {
             "1s test.worker/default task:1 done",
         ]
     );
+    assert_eq!(kit.count_progress_entries(), 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -350,6 +352,48 @@ async fn a_task_older_than_its_max_age_dead_letters_as_expired() {
             "20m test.worker/default task:1 deferred, redeliver in 20m",
             "40m test.worker/default task:1 started attempt 1",
             "40m test.worker/default task:1 deferred, redeliver in 20m",
+            "1h test.worker/default task:1 started attempt 1",
+            "1h test.worker/default task:1 deferred, dead-letter as expired: the task is older than its max age of 1h",
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_task_deferred_for_almost_the_max_task_age_still_dead_letters() {
+    let max_age = MAX_TASK_AGE - HOUR;
+    let lane = LaneConfig::new(nonzero(1), MINUTE).max_age(max_age);
+    let not_ready = || Run::Error(TaskError::defer(max_age - MINUTE, "not_ready"));
+    let worker = TestWorker::default().runs(1, (0..5).map(|_| not_ready()));
+    let kit = test_flow(worker).lane::<TestWorker>(Lane::DEFAULT, lane);
+
+    kit.fire::<TestPlanner>(events([1])).await;
+    kit.run_until_idle().await;
+
+    let job = kit.last_job::<TestWorker>(&tenant(), &task_key(1)).unwrap();
+    assert!(job.is_failed(), "{:#?}", kit.timeline());
+    let summaries = kit.find_tasks::<TestWorker>();
+    assert_eq!(summaries.len(), 1);
+    assert_eq!(summaries[0].error_class, Some("expired"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_deferred_task_comes_back_by_its_max_age_and_not_after() {
+    let lane = LaneConfig::new(nonzero(1), MINUTE).max_age(HOUR);
+    let not_ready = || Run::Error(TaskError::defer(59 * MINUTE, "not_ready"));
+    let worker = TestWorker::default().runs(1, (0..3).map(|_| not_ready()));
+    let kit = test_flow(worker).lane::<TestWorker>(Lane::DEFAULT, lane);
+
+    kit.fire::<TestPlanner>(events([1])).await;
+    kit.run_until_idle().await;
+
+    assert_eq!(
+        kit.timeline(),
+        [
+            "0s test.worker/default task:1 submitted",
+            "0s test.worker/default task:1 started attempt 1",
+            "0s test.worker/default task:1 deferred, redeliver in 59m",
+            "59m test.worker/default task:1 started attempt 1",
+            "59m test.worker/default task:1 deferred, redeliver in 1m",
             "1h test.worker/default task:1 started attempt 1",
             "1h test.worker/default task:1 deferred, dead-letter as expired: the task is older than its max age of 1h",
         ]

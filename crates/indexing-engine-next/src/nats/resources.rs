@@ -7,6 +7,7 @@ use async_nats::jetstream::stream::{self, RetentionPolicy, Stream};
 use async_nats::jetstream::{self, ErrorCode};
 
 use super::NatsSettings;
+use crate::config::MAX_TASK_AGE;
 use crate::lane::LaneId;
 
 const TASK_STREAM: &str = "ORBIT_ENGINE_TASKS";
@@ -14,10 +15,13 @@ const TASK_SUBJECTS: &str = "orbit.engine.task.>";
 const STATE_BUCKET: &str = "orbit_engine_state";
 pub(super) const DELETED_ENTRY_TTL: Duration = Duration::from_secs(1);
 const STATE_STREAM: &str = "KV_orbit_engine_state";
+const PROGRESS_BUCKET: &str = "orbit_engine_progress";
+const PROGRESS_STREAM: &str = "KV_orbit_engine_progress";
 
 pub(super) struct OpenResources {
     pub(super) stream: Stream,
     pub(super) bucket: kv::Store,
+    pub(super) progress_bucket: kv::Store,
     pub(super) opened: OpenedStreams,
 }
 
@@ -25,6 +29,7 @@ pub(super) struct OpenResources {
 pub(super) struct OpenedStreams {
     tasks_created_at: i128,
     state_created_at: i128,
+    progress_created_at: i128,
 }
 
 pub(super) async fn open_resources(
@@ -50,13 +55,29 @@ pub(super) async fn open_resources(
             ..Default::default()
         })
         .await?;
+    let progress_bucket = jetstream
+        .create_or_update_key_value(kv::Config {
+            bucket: PROGRESS_BUCKET.to_owned(),
+            history: 1,
+            max_age: MAX_TASK_AGE,
+            num_replicas: settings.replicas,
+            limit_markers: Some(DELETED_ENTRY_TTL),
+            ..Default::default()
+        })
+        .await?;
     let opened = OpenedStreams {
         tasks_created_at: stream.cached_info().created.unix_timestamp_nanos(),
         state_created_at: bucket.stream.cached_info().created.unix_timestamp_nanos(),
+        progress_created_at: progress_bucket
+            .stream
+            .cached_info()
+            .created
+            .unix_timestamp_nanos(),
     };
     Ok(OpenResources {
         stream,
         bucket,
+        progress_bucket,
         opened,
     })
 }
@@ -97,9 +118,13 @@ async fn read_opened_streams(
     let Some(state) = find_stream(jetstream, STATE_STREAM).await? else {
         return Ok(None);
     };
+    let Some(progress) = find_stream(jetstream, PROGRESS_STREAM).await? else {
+        return Ok(None);
+    };
     Ok(Some(OpenedStreams {
         tasks_created_at: tasks.cached_info().created.unix_timestamp_nanos(),
         state_created_at: state.cached_info().created.unix_timestamp_nanos(),
+        progress_created_at: progress.cached_info().created.unix_timestamp_nanos(),
     }))
 }
 
