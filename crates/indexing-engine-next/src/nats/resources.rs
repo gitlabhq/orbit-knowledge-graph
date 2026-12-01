@@ -12,6 +12,7 @@ use crate::lane::LaneId;
 const TASK_STREAM: &str = "ORBIT_ENGINE_TASKS";
 const TASK_SUBJECTS: &str = "orbit.engine.task.>";
 const STATE_BUCKET: &str = "orbit_engine_state";
+pub(super) const DELETED_ENTRY_TTL: Duration = Duration::from_secs(1);
 const STATE_STREAM: &str = "KV_orbit_engine_state";
 
 pub(super) struct OpenResources {
@@ -45,6 +46,7 @@ pub(super) async fn open_resources(
             bucket: STATE_BUCKET.to_owned(),
             history: 1,
             num_replicas: settings.replicas,
+            limit_markers: Some(DELETED_ENTRY_TTL),
             ..Default::default()
         })
         .await?;

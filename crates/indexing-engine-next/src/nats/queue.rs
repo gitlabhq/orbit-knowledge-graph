@@ -15,8 +15,6 @@ use super::resources::{OpenedStreams, consumer_name, lane_subject, wait_until_st
 use crate::lane::LaneId;
 use crate::task::{Delivery, InFlight, TaskMessage, TaskQueue};
 
-const MAX_DELIVERIES: i64 = 1_000;
-
 pub(super) struct NatsTaskQueue {
     jetstream: jetstream::Context,
     stream: Stream,
@@ -61,7 +59,6 @@ impl NatsTaskQueue {
             filter_subject: lane_subject(lane),
             ack_policy: AckPolicy::Explicit,
             ack_wait: self.ack_wait,
-            max_deliver: MAX_DELIVERIES,
             ..Default::default()
         };
         let consumer = self.stream.create_consumer(config).await?;
@@ -97,18 +94,17 @@ impl TaskQueue for NatsTaskQueue {
         let mut deliveries = Vec::new();
         while let Some(message) = batch.next().await {
             let message = message.map_err(|error| anyhow!(error))?;
-            let task = match serde_json::from_slice::<TaskMessage>(&message.payload) {
-                Ok(task) => task,
+            let (task, delivery_count) = match decode_delivery(&message) {
+                Ok(decoded) => decoded,
                 Err(error) => {
                     drop_undecodable_message(lane, &message, &error).await;
                     continue;
                 }
             };
-            let redelivered = message.info().map_or(true, |info| info.delivered > 1);
             deliveries.push(Delivery {
                 message: task,
                 in_flight: Box::new(NatsInFlight { message }),
-                redelivered,
+                delivery_count,
             });
         }
         Ok(deliveries)
@@ -147,7 +143,13 @@ impl InFlight for NatsInFlight {
     }
 }
 
-async fn drop_undecodable_message(lane: &LaneId, message: &Message, error: &serde_json::Error) {
+fn decode_delivery(message: &Message) -> anyhow::Result<(TaskMessage, u64)> {
+    let task = serde_json::from_slice::<TaskMessage>(&message.payload)?;
+    let info = message.info().map_err(|error| anyhow!(error))?;
+    Ok((task, info.delivered.unsigned_abs()))
+}
+
+async fn drop_undecodable_message(lane: &LaneId, message: &Message, error: &anyhow::Error) {
     let error_message = format!("the lane {lane} held a message that is no task: {error}");
     orbit_log_fields::warn!(
         safe(TASK) = lane.worker(),

@@ -189,10 +189,10 @@ impl SharedWorld {
         }
     }
 
-    pub(super) async fn wait_for_ready_message(&self) {
+    pub(super) async fn wait_for_ready_message_on(&self, lane: &LaneId) {
         loop {
             let changed = self.changed.notified();
-            if self.lock().broker.ready_messages().next().is_some() {
+            if !self.lock().find_ready_messages_on(lane).is_empty() {
                 return;
             }
             changed.await;

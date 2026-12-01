@@ -11,7 +11,7 @@ pub enum MessageState {
 #[derive(Clone, Debug)]
 pub struct BrokerMessage {
     pub task: TaskId,
-    pub deliveries: u32,
+    pub deliveries: u64,
     pub state: MessageState,
     pub deadline: u64,
     pub consumer: Option<usize>,

@@ -94,10 +94,9 @@ impl TaskQueue for SimulatedPorts {
             let Some(payload) = world.deliver(consumer, message) else {
                 return Err(anyhow!("the broker holds a task that nobody published"));
             };
-            let redelivered = world.broker.messages()[message].deliveries > 1;
             deliveries.push(Delivery {
                 message: payload,
-                redelivered,
+                delivery_count: world.broker.messages()[message].deliveries,
                 in_flight: Box::new(SimulatedInFlight {
                     world: self.world.clone(),
                     actor: self.actor,
@@ -109,9 +108,9 @@ impl TaskQueue for SimulatedPorts {
         Ok(deliveries)
     }
 
-    async fn wait_for_ready(&self, _lane: &LaneId) {
+    async fn wait_for_ready(&self, lane: &LaneId) {
         self.world.stop_unless_allowed(self.actor).await;
-        self.world.wait_for_ready_message().await;
+        self.world.wait_for_ready_message_on(lane).await;
     }
 
     async fn wait_until_closed(&self) -> anyhow::Error {

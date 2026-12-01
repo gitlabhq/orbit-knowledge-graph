@@ -21,6 +21,7 @@ pub(crate) enum Attempt {
 pub(crate) enum FailedRun {
     Error(TaskError),
     TimedOut,
+    DeliveredTooOften { delivery_count: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +50,7 @@ impl FailedRun {
         match self {
             FailedRun::Error(error) => error.describe(),
             FailedRun::TimedOut => "timed out",
+            FailedRun::DeliveredTooOften { .. } => "delivered too often",
         }
     }
 
@@ -56,6 +58,10 @@ impl FailedRun {
         match self {
             FailedRun::Error(error) => Failure::new(error.kind(), error),
             FailedRun::TimedOut => Failure::new("timed_out", "the run passed the lane timeout"),
+            FailedRun::DeliveredTooOften { delivery_count } => Failure::new(
+                "delivered_too_often",
+                format!("the queue delivered the task {delivery_count} times"),
+            ),
         }
     }
 }
@@ -79,6 +85,12 @@ impl NextStep {
 
         let error = match failed {
             FailedRun::TimedOut => return Self::decide_after_timeout(attempts_used, lane),
+            FailedRun::DeliveredTooOften { delivery_count } => {
+                return Self::DeadLetter {
+                    class: "poison",
+                    reason: format!("the queue delivered the task {delivery_count} times"),
+                };
+            }
             FailedRun::Error(error) => error,
         };
         match error.into_kind() {
@@ -89,8 +101,12 @@ impl NextStep {
                 class: "permanent",
                 reason: format!("{error:#}"),
             },
-            TaskErrorKind::Defer { after, .. } => Self::Redeliver { after },
-            TaskErrorKind::Throttle { after, .. } => Self::PauseLane { after },
+            TaskErrorKind::Defer { after, .. } => Self::Redeliver {
+                after: after.min(lane.max_age),
+            },
+            TaskErrorKind::Throttle { after, .. } => Self::PauseLane {
+                after: after.min(lane.max_age),
+            },
             TaskErrorKind::Incompatible { .. } => Self::Redeliver {
                 after: INCOMPATIBLE_REDELIVERY,
             },

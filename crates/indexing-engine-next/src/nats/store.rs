@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use super::resources::DELETED_ENTRY_TTL;
 use crate::task::{TaskId, WorkerKey};
 use crate::versioned::{DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome};
 
@@ -90,7 +91,7 @@ where
     async fn delete(&self, key: &K, expected: Revision) -> anyhow::Result<DeleteOutcome> {
         let deleted = self
             .bucket
-            .delete_expect_revision(self.name(key), Some(expected.0))
+            .purge_expect_revision_with_ttl(self.name(key), expected.0, DELETED_ENTRY_TTL)
             .await;
         match deleted {
             Ok(()) => Ok(DeleteOutcome::Deleted),
