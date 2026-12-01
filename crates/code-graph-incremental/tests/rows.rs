@@ -9,7 +9,7 @@ mod common;
 const PIPELINE: &str = "
 scopes: []
 edges: []
-tree_sets: { files: per_file }
+tree_sets: { files: per_input }
 kinds: [__name, __mount]
 modules:
   core:

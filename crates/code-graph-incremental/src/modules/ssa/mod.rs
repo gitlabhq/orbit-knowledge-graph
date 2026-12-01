@@ -237,7 +237,7 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
             _ => None,
         });
         if let Some(Some(sink)) = sink {
-            self.bind(self.file_at(sink), values, from);
+            self.bind(self.group_at(sink), values, from);
         }
     }
 

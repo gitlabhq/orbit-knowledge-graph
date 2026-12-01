@@ -269,7 +269,7 @@ pub const CHECK_EVERY: u32 = 4096;
 /// `Sync`.
 pub struct Meter<'a> {
     budget: &'a Sentinel,
-    file: &'a Sentinel,
+    tree: &'a Sentinel,
     ticks: AtomicU32,
     spent: AtomicU32,
     stopped: AtomicBool,
@@ -277,10 +277,10 @@ pub struct Meter<'a> {
 }
 
 impl<'a> Meter<'a> {
-    pub fn new(budget: &'a Sentinel, file: &'a Sentinel) -> Self {
+    pub fn new(budget: &'a Sentinel, tree: &'a Sentinel) -> Self {
         Self {
             budget,
-            file,
+            tree,
             ticks: AtomicU32::new(0),
             spent: AtomicU32::new(0),
             stopped: AtomicBool::new(false),
@@ -304,11 +304,11 @@ impl<'a> Meter<'a> {
     pub fn check(&self) -> bool {
         let ticks = self.ticks.load(Relaxed);
         let steps = u64::from(ticks.wrapping_sub(self.spent.swap(ticks, Relaxed)));
-        let file = match std::ptr::eq(self.budget, self.file) {
+        let tree = match std::ptr::eq(self.budget, self.tree) {
             true => Ok(()),
-            false => self.file.step(steps),
+            false => self.tree.step(steps),
         };
-        let checked = self.budget.step(steps).and(file);
+        let checked = self.budget.step(steps).and(tree);
         if !self.killed()
             && let Err(killed) = checked
         {
@@ -378,11 +378,11 @@ mod tests {
 
     #[test]
     fn trips_after_its_budget() {
-        let s = Sentinel::new("link", "a.py", Some(Budget::Millis(1)));
+        let s = Sentinel::new("walk", "a.py", Some(Budget::Millis(1)));
         assert!(s.check().is_ok());
         std::thread::sleep(Duration::from_millis(3));
         let k = s.check().unwrap_err();
-        assert_eq!((k.label.as_ref(), k.path.as_str()), ("link", "a.py"));
+        assert_eq!((k.label.as_ref(), k.path.as_str()), ("walk", "a.py"));
     }
 
     #[test]
@@ -392,20 +392,20 @@ mod tests {
 
     #[test]
     fn unbounded_child_of_unbounded_parent_never_trips_on_time() {
-        let child = Sentinel::disabled().child("link", "a.py", None);
+        let child = Sentinel::disabled().child("walk", "a.py", None);
         assert!(child.check().is_ok());
     }
 
     #[test]
     fn unbounded_child_of_bounded_parent_still_trips() {
-        let child = Sentinel::new("run", "", Some(Budget::Millis(1))).child("resolve", "", None);
+        let child = Sentinel::new("run", "", Some(Budget::Millis(1))).child("group", "", None);
         std::thread::sleep(Duration::from_millis(3));
         assert!(child.check().is_err());
     }
 
     #[test]
     fn bounded_child_of_unbounded_parent_still_trips() {
-        let child = Sentinel::disabled().child("link", "a.py", Some(Budget::Millis(1)));
+        let child = Sentinel::disabled().child("walk", "a.py", Some(Budget::Millis(1)));
         std::thread::sleep(Duration::from_millis(3));
         assert!(child.check().is_err());
     }
@@ -413,13 +413,13 @@ mod tests {
     #[test]
     fn a_step_budget_trips_after_its_steps_and_bounds_its_children() {
         let run = Sentinel::new("run", "", Some(Budget::Steps(10)));
-        let file = run.child("link", "a.py", Some(Budget::Millis(60_000)));
-        assert!(file.step(10).is_ok());
-        let k = file.step(1).unwrap_err();
+        let tree = run.child("walk", "a.py", Some(Budget::Millis(60_000)));
+        assert!(tree.step(10).is_ok());
+        let k = tree.step(1).unwrap_err();
         assert_eq!(
             (k.label.as_ref(), k.kill),
             (
-                "link",
+                "walk",
                 Kill::Timeout {
                     spent: Budget::Steps(11),
                     budget: Budget::Steps(10)
@@ -428,7 +428,7 @@ mod tests {
         );
         assert_eq!(
             k.to_string(),
-            "a.py ran 11 steps in link against a 10 steps budget"
+            "a.py ran 11 steps in walk against a 10 steps budget"
         );
         assert!(run.check().is_err());
     }

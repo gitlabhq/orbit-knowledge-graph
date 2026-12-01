@@ -171,13 +171,13 @@ pub(crate) enum Event<'a> {
         now: &'a FxHashSet<Edge>,
         before: &'a FxHashSet<Edge>,
     },
-    /// An index piece or family directory starts building.
+    /// An index piece or tree set directory starts building.
     BuildStart,
     PieceEnd {
         index: &'a str,
         piece: &'a Piece,
     },
-    FamilyEnd {
+    SetIndexEnd {
         index: &'a str,
         keys: usize,
     },

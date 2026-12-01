@@ -1,14 +1,14 @@
-//! The two runs a client drives: one input's per-file phases, and the
-//! phases after them over a whole session.
+//! The two runs a client drives: one input's per-tree phases, and the
+//! group-wide phases after them over a whole session.
 
 use crate::sentinel::{Cut, Killed, Sentinel};
 use crate::session::{Reindexing, Session};
 use crate::tree::{Building, Edge, Set, Tree};
 use crate::{Engine, Input, Phase, Pipeline, Row, run_phase};
 
-/// What the phases after the per-file ones produced.
+/// What the group-wide phases produced.
 #[derive(Default)]
-pub struct Linked {
+pub struct GroupRun {
     /// Per tree set, the trees of the whole sets, the input set's left empty.
     pub sets: Vec<Vec<Tree>>,
     pub rows: Vec<Row>,
@@ -19,9 +19,9 @@ pub struct Linked {
 }
 
 impl Engine {
-    /// Runs the per-file phases over the tree parsed from one input; the
+    /// Runs the per-tree phases over the tree built from one input; the
     /// trees of its group, frozen, and their edges. A kill drops them all.
-    pub fn index_tree(
+    pub fn run_tree(
         &self,
         tree: Tree<Building>,
         run: &Sentinel,
@@ -48,27 +48,27 @@ impl Engine {
             Ok(())
         };
         walk(builds, &mut sets)?;
-        let mut file = match std::mem::replace(&mut sets[input], Set::Frozen(Vec::new())) {
-            Set::Building(file) => crate::tree::freeze_group(file, &self.lang),
-            Set::Frozen(file) => file,
+        let mut group = match std::mem::replace(&mut sets[input], Set::Frozen(Vec::new())) {
+            Set::Building(trees) => crate::tree::freeze_group(trees, &self.lang),
+            Set::Frozen(trees) => trees,
         };
-        self.frontend.frozen(&mut file, &self.lang);
-        sets[input] = Set::Frozen(file);
+        self.frontend.frozen(&mut group, &self.lang);
+        sets[input] = Set::Frozen(group);
         walk(rest, &mut sets)?;
         Ok((sets.swap_remove(input).into_frozen(), edges))
     }
 
-    /// Runs the phases after the per-file ones over `session`'s trees and
+    /// Runs the group-wide phases over `session`'s trees and
     /// the whole sets their sources build from those trees and `inputs`.
-    pub fn link(
+    pub fn run_group(
         &self,
         session: &mut Session<Reindexing>,
         inputs: &[Input<'_>],
         run: &Sentinel,
-    ) -> Result<Linked, Killed> {
+    ) -> Result<GroupRun, Killed> {
         let (_, rest) = self.pipeline.split();
         let input = self.lang.input_set().index();
-        let mut linked = Linked::default();
+        let mut done = GroupRun::default();
         let all: Vec<Input> = session
             .trees
             .iter()
@@ -84,8 +84,8 @@ impl Engine {
                 built.push(None);
                 continue;
             };
-            let (tree, cut) = source.build(&all, &self.lang, &self.config, run)?;
-            linked.cuts.extend(cut);
+            let (tree, limit) = source.build(&all, &self.lang, &self.config, run)?;
+            done.cuts.extend(limit);
             built.push(Some(tree));
         }
         drop(all);
@@ -101,8 +101,8 @@ impl Engine {
         let mut walk = |phases: &[Phase], sets: &mut [Set]| -> Result<(), Killed> {
             for phase in phases {
                 let ran = run_phase(phase, sets, &[&session.own, &session.linked], self, run)?;
-                linked.skipped.extend(ran.stopped);
-                linked.rows.extend(ran.out.rows);
+                done.skipped.extend(ran.stopped);
+                done.rows.extend(ran.out.rows);
                 session.linked.extend(ran.out.edges);
             }
             Ok(())
@@ -115,7 +115,7 @@ impl Engine {
         walk(after, &mut sets)?;
         let mut sets: Vec<Vec<Tree>> = sets.into_iter().map(Set::into_frozen).collect();
         session.trees = std::mem::take(&mut sets[input]);
-        linked.sets = sets;
-        Ok(linked)
+        done.sets = sets;
+        Ok(done)
     }
 }

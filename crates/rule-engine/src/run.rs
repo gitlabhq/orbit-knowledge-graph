@@ -16,7 +16,7 @@ use crate::tree::{Building, Edge, Node, Tree};
 pub const WHOLE: u32 = u32::MAX;
 
 /// What a run needs to build index pieces on demand, and the run's
-/// family-wide directory of each index, merged from the trees' pieces. A
+/// set-wide directory of each index, merged from the trees' pieces. A
 /// frozen group's pieces live on its host tree; a building group's, which
 /// the next write ends, live here.
 pub struct Indexed<'t> {
@@ -25,7 +25,7 @@ pub struct Indexed<'t> {
     pub(super) trees: Trees<'t>,
     pub(super) engine: &'t Engine,
     pub(super) budget: &'t Sentinel,
-    pub(super) family: Box<[std::sync::OnceLock<FxHashMap<u32, Vec<Loc>>>]>,
+    pub(super) set_index: Box<[std::sync::OnceLock<FxHashMap<u32, Vec<Loc>>>]>,
 }
 
 impl<'t> Indexed<'t> {
@@ -41,7 +41,7 @@ impl<'t> Indexed<'t> {
             trees,
             engine,
             budget,
-            family: (0..phase.index_count * engine.lang.tree_sets().len())
+            set_index: (0..phase.index_count * engine.lang.tree_sets().len())
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
         }
@@ -86,12 +86,12 @@ impl<'t> Indexed<'t> {
         (ti, piece)
     }
 
-    pub(super) fn family(
+    pub(super) fn set_index(
         &self,
         set: Id<crate::intern::TreeSet>,
         id: crate::Id<crate::expr::IndexSpec>,
     ) -> &FxHashMap<u32, Vec<Loc>> {
-        self.family[set.index() * self.phase.index_count + id.index()].get_or_init(|| {
+        self.set_index[set.index() * self.phase.index_count + id.index()].get_or_init(|| {
             self.engine.on(Event::BuildStart);
             let mut map: FxHashMap<u32, Vec<Loc>> = FxHashMap::default();
             for ti in self.trees.range(set).map(Id::new) {
@@ -109,7 +109,7 @@ impl<'t> Indexed<'t> {
                     }
                 }
             }
-            self.engine.on(Event::FamilyEnd {
+            self.engine.on(Event::SetIndexEnd {
                 index: self.phase.index_label(id),
                 keys: map.len(),
             });

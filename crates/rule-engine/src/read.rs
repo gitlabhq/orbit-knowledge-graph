@@ -68,11 +68,11 @@ pub(crate) fn compose(read: Read, scopes: &[(Option<&str>, bool)]) -> R<(Program
         pipeline,
         mut loader,
     } = read;
-    let walking = |per_file: bool| -> Vec<&str> {
+    let walking = |per_input: bool| -> Vec<&str> {
         let sets: Vec<&String> = pipeline
             .tree_sets
             .iter()
-            .filter(|(_, kind)| (kind.as_str() == "per_file") == per_file)
+            .filter(|(_, kind)| (kind.as_str() == "per_input") == per_input)
             .map(|(name, _)| name)
             .collect();
         pipeline
@@ -82,7 +82,7 @@ pub(crate) fn compose(read: Read, scopes: &[(Option<&str>, bool)]) -> R<(Program
             .map(|p| p.name.as_str())
             .collect()
     };
-    let (files, whole) = (walking(true), walking(false));
+    let (inputs, whole) = (walking(true), walking(false));
     let all: Vec<&str> = pipeline.phases.iter().map(|p| p.name.as_str()).collect();
     let shared_order = loader.linearize(&loader.roots(|a| *a == Applies::All))?;
     let shared = loader.compose(&shared_order, &[], &all)?;
@@ -92,7 +92,7 @@ pub(crate) fn compose(read: Read, scopes: &[(Option<&str>, bool)]) -> R<(Program
         let at = match orders.iter().position(|o| *o == order) {
             Some(at) => at,
             None => {
-                sets.push(loader.compose(&order, &shared_order, &files)?);
+                sets.push(loader.compose(&order, &shared_order, &inputs)?);
                 orders.push(order);
                 orders.len() - 1
             }

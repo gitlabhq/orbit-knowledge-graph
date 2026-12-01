@@ -138,7 +138,7 @@ impl<'t> Values<'t> for Cx<'_, 't, Ssa> {
         let binding = self.binding(sym);
         match self.state().graph.read_variable_internal(binding, block) {
             Value::Undefined => Value::Opaque,
-            Value::LocalDef(def) if super::is_class(k, self.file_at(def)) => Value::Type(def),
+            Value::LocalDef(def) if super::is_class(k, self.group_at(def)) => Value::Type(def),
             value => value,
         }
     }

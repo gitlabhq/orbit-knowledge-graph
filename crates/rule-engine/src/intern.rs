@@ -106,7 +106,7 @@ impl Lists {
 #[derive(Clone, Debug)]
 pub struct TreeSet {
     pub name: String,
-    pub per_file: bool,
+    pub per_input: bool,
 }
 
 impl Lang {
@@ -164,8 +164,8 @@ impl Lang {
         let set = self
             .tree_sets()
             .iter()
-            .position(|s| s.per_file)
-            .expect("the pipeline declares a per-file tree set");
+            .position(|s| s.per_input)
+            .expect("the pipeline declares a per-input tree set");
         crate::Id::new(set as u32)
     }
 

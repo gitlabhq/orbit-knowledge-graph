@@ -219,7 +219,7 @@ type Parsed = (Vec<Tree>, Vec<Edge>, Option<Cut>);
 
 fn one_file(engine: &Engine, file: &SourceFile, run: &Sentinel) -> Result<Parsed, Killed> {
     let (tree, cut) = crate::frontend::parse(engine, &file.path, &file.content, run)?;
-    let (trees, edges) = engine.index_tree(tree, run)?;
+    let (trees, edges) = engine.run_tree(tree, run)?;
     Ok((trees, edges, cut))
 }
 
@@ -239,11 +239,11 @@ pub fn finish(
             text: Some(&file.content),
         })
         .collect();
-    let linked = engine.link(session, &inputs, run)?;
-    report.limited.extend(linked.cuts);
-    report.skipped.extend(linked.skipped);
-    report.rows.extend(linked.rows);
-    Ok(linked.sets)
+    let done = engine.run_group(session, &inputs, run)?;
+    report.limited.extend(done.cuts);
+    report.skipped.extend(done.skipped);
+    report.rows.extend(done.rows);
+    Ok(done.sets)
 }
 
 /// The family's source files and manifests, read; unreadable ones are reported.

@@ -35,7 +35,7 @@ use smallvec::SmallVec;
 
 pub use builder::{Engine, EngineBuilder, Frontend, Input, PipelineSource, Settings, Source};
 pub use config::Config;
-pub use drive::Linked;
+pub use drive::GroupRun;
 pub use error::Error;
 pub use graph::Graph;
 pub use host::{Arg, Call, Cx, Entry, Function, Kind, Module, SETS};

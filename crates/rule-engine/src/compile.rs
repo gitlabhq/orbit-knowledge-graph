@@ -114,7 +114,7 @@ impl Pipeline {
         let input = lang.input_set();
         if let Some(late) = rest.iter().find(|p| p.walks.has(input) && p.builds()) {
             return Err(error(format!(
-                "phase {} builds files after a phase that reads more than one tree",
+                "phase {} builds trees after a phase that reads more than one tree",
                 late.name
             )));
         }
@@ -223,16 +223,16 @@ fn declared_tree_sets(spec: &spec::Pipeline) -> R<Vec<TreeSet>> {
         .tree_sets
         .iter()
         .map(|(name, kind)| match kind.as_str() {
-            "per_file" | "whole" => Ok(TreeSet {
+            "per_input" | "whole" => Ok(TreeSet {
                 name: name.clone(),
-                per_file: kind == "per_file",
+                per_input: kind == "per_input",
             }),
             other => Err(error(format!("tree set {name}: unknown kind {other}"))),
         })
         .collect::<R<Vec<_>>>()?;
-    match sets.iter().filter(|s| s.per_file).count() {
+    match sets.iter().filter(|s| s.per_input).count() {
         1 => Ok(sets),
-        _ => Err(error("pipeline.yaml declares one per_file tree set")),
+        _ => Err(error("pipeline.yaml declares one per_input tree set")),
     }
 }
 
@@ -514,7 +514,7 @@ impl<'a> Compiler<'a> {
                     .map(|name| match self.defs.get(*name) {
                         Some(&(at, _)) => Ok(self.registry.def_id(at)),
                         None => Err(error(format!(
-                            "module {} calls the definition {name}, which no rule file defines",
+                            "module {} calls the definition {name}, which no rule module defines",
                             m.name
                         ))),
                     })

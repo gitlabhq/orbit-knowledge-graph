@@ -1,4 +1,4 @@
-//! The links between the trees of a family: the edges written so far, kept
+//! The edges between the trees of a run: the edges written so far, kept
 //! so a phase can follow them from node to node, across files.
 
 use std::sync::OnceLock;

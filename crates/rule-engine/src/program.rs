@@ -212,7 +212,7 @@ pub struct Phase {
     pub walks: TreeSets,
     pub reads: TreeSets,
     pub(super) input: Id<crate::intern::TreeSet>,
-    /// Reruns over the family until its edges stop changing.
+    /// Reruns over the trees until its edges stop changing.
     pub until_stable: bool,
     pub(super) modules: Vec<u8>,
     pub(super) data: Vec<Vec<Vals>>,
@@ -268,7 +268,7 @@ impl Phase {
         self.walks.meets(self.reads)
     }
 
-    pub fn per_file(&self) -> bool {
+    pub fn per_tree(&self) -> bool {
         self.walks == TreeSets::only(self.input) && self.reads == TreeSets::default()
     }
 
@@ -325,7 +325,7 @@ impl Pipeline {
         let at = self
             .phases
             .iter()
-            .position(|p| !p.per_file())
+            .position(|p| !p.per_tree())
             .unwrap_or(self.phases.len());
         self.phases.split_at(at)
     }

@@ -86,9 +86,9 @@ struct IndexStat {
     pieces: u64,
     piece_ns: u64,
     piece_entries: u64,
-    families: u64,
-    family_ns: u64,
-    family_keys: u64,
+    sets: u64,
+    set_ns: u64,
+    set_keys: u64,
     lookups: u64,
     empty: u64,
 }
@@ -527,13 +527,13 @@ impl Thread {
                 let ns = self.builds.end();
                 piece_end(index, piece, ns);
             }
-            Event::FamilyEnd { index, keys } => {
+            Event::SetIndexEnd { index, keys } => {
                 let ns = self.builds.end();
                 let mut t = total();
                 let ix = t.indexes.entry(index.to_string()).or_default();
-                ix.families += 1;
-                ix.family_ns += ns;
-                ix.family_keys += keys as u64;
+                ix.sets += 1;
+                ix.set_ns += ns;
+                ix.set_keys += keys as u64;
             }
             e => {
                 if let Some(c) = self.runs.last_mut() {
@@ -796,16 +796,13 @@ pub fn report() -> String {
         }
     }
 
-    header(
-        &mut out,
-        "indexes (by build ms: pieces + family directories)",
-    );
+    header(&mut out, "indexes (by build ms: pieces + set directories)");
     let _ = writeln!(
         out,
         "{:<56} {:>7} {:>9} {:>9} {:>7} {:>9} {:>10} {:>10} {:>6}",
-        "index", "pieces", "build ms", "entries", "family", "fam ms", "lookups", "empty", "empty%"
+        "index", "pieces", "build ms", "entries", "sets", "set ms", "lookups", "empty", "empty%"
     );
-    let indexes = sorted(&t.indexes, |i| i.piece_ns + i.family_ns);
+    let indexes = sorted(&t.indexes, |i| i.piece_ns + i.set_ns);
     for (label, i) in &indexes {
         let _ = writeln!(
             out,
@@ -814,8 +811,8 @@ pub fn report() -> String {
             i.pieces,
             ms(i.piece_ns),
             i.piece_entries,
-            i.families,
-            ms(i.family_ns),
+            i.sets,
+            ms(i.set_ns),
             i.lookups,
             i.empty,
             pct(i.empty, i.lookups)

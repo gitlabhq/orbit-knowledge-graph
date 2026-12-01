@@ -235,7 +235,7 @@ fn a_time_budget_kills_with_its_label() {
 const PRODUCT_PIPELINE: &str = "
 scopes: []
 edges: [calls]
-tree_sets: { files: per_file }
+tree_sets: { files: per_input }
 kinds: [__name, __source_file, __root, __dir, __file, __field, __str, __num, __bool, __obj, __arr, __anchor, __link, __mount]
 modules:
   core:

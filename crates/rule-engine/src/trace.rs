@@ -1,5 +1,5 @@
 //! A record of the rule evaluator for the firings `CGI_TRACE` selects.
-//! `CGI_TRACE` lists firings as `<phase>:<file label>:<node>`, comma
+//! `CGI_TRACE` lists firings as `<phase>:<tree label>:<node>`, comma
 //! separated, with `*` for any phase, file or node. Each selected firing's
 //! calls, memo outcomes, native calls, cases and edges are appended,
 //! one firing at a time, to `CGI_TRACE_OUT` (default `cgi-trace.txt`), which
@@ -18,14 +18,14 @@ use super::{Entry, Id, Key, Memo, Val};
 
 struct Selector {
     phase: Option<String>,
-    file: Option<String>,
+    label: Option<String>,
     node: Option<u32>,
 }
 
 impl Selector {
     fn parse(text: &str) -> Self {
         let parsed = text.split_once(':').and_then(|(phase, rest)| {
-            let (file, node) = rest.rsplit_once(':')?;
+            let (label, node) = rest.rsplit_once(':')?;
             let any = |part: &str| (part != "*").then(|| part.to_string());
             let node = match node {
                 "*" => None,
@@ -33,16 +33,16 @@ impl Selector {
             };
             Some(Self {
                 phase: any(phase),
-                file: any(file),
+                label: any(label),
                 node,
             })
         });
-        parsed.unwrap_or_else(|| panic!("CGI_TRACE: {text:?} is not <phase>:<file label>:<node>"))
+        parsed.unwrap_or_else(|| panic!("CGI_TRACE: {text:?} is not <phase>:<tree label>:<node>"))
     }
 
-    fn selects(&self, phase: &str, file: &str, node: crate::Id<crate::tree::Node>) -> bool {
+    fn selects(&self, phase: &str, label: &str, node: crate::Id<crate::tree::Node>) -> bool {
         self.phase.as_deref().is_none_or(|p| p == phase)
-            && self.file.as_deref().is_none_or(|f| f == file)
+            && self.label.as_deref().is_none_or(|l| l == label)
             && self.node.is_none_or(|n| n == node.get())
     }
 }

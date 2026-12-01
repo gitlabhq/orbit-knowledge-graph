@@ -178,7 +178,7 @@ fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
     if let Some(set) = region.checked_sub(SETS) {
         for &k in cx.each(&a[3]) {
             let Some(key) = cx.text(k) else { continue };
-            let found = cx.family(Id::new(set), id).and_then(|f| f.get(&key));
+            let found = cx.set_index(Id::new(set), id).and_then(|f| f.get(&key));
             cx.observe_lookup(id, key, found.is_some_and(|f| !f.is_empty()));
             for &found in cx.each(found.into_iter().flatten()) {
                 out.push(Val::Node(found));

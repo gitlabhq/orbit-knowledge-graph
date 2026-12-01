@@ -210,7 +210,7 @@ impl EngineBuilder {
         for (name, mut source) in whole {
             let set = lang
                 .tree_set(&name)
-                .filter(|&set| !lang.tree_sets()[set.index()].per_file)
+                .filter(|&set| !lang.tree_sets()[set.index()].per_input)
                 .ok_or_else(|| Error(format!("{name} is not a whole tree set")))?;
             source.load(Settings {
                 pipeline: &pipeline,
@@ -222,7 +222,7 @@ impl EngineBuilder {
             .tree_sets()
             .iter()
             .zip(&sets)
-            .find(|(s, f)| !s.per_file && f.is_none())
+            .find(|(s, f)| !s.per_input && f.is_none())
         {
             return Err(Error(format!("tree set {} has no source", missing.0.name)));
         }

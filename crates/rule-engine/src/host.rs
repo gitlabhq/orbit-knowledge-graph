@@ -239,7 +239,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.run.group_ids().loc(id)
     }
 
-    pub fn file_at(&self, id: u32) -> Cursor<'t> {
+    pub fn group_at(&self, id: u32) -> Cursor<'t> {
         self.run.cursor(self.group_loc(id))
     }
 
@@ -389,12 +389,12 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.run.on(Event::Lookup { index, key, found });
     }
 
-    /// A declared rule index's whole-tree matches across the family, by key.
-    pub fn family(
+    /// A declared rule index's whole-tree matches across a tree set, by key.
+    pub fn set_index(
         &self,
         set: Id<crate::intern::TreeSet>,
         id: Id<crate::expr::IndexSpec>,
     ) -> Option<&'t FxHashMap<u32, Vec<Loc>>> {
-        Some(self.run.input.indexed?.family(set, id))
+        Some(self.run.input.indexed?.set_index(set, id))
     }
 }

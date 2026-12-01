@@ -250,7 +250,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
             .lookup(syms.lookup(first))
             .into_iter()
             .find_map(|v| match v {
-                Value::LocalDef(d) => Some(self.file_at(d)),
+                Value::LocalDef(d) => Some(self.group_at(d)),
                 _ => None,
             })?;
         for segment in segments {

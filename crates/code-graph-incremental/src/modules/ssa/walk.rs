@@ -57,14 +57,14 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
             .collect();
         while let Some(step) = stack.pop() {
             let chain = matches!(step, Step::Visit(n) if {
-                let c = self.file_at(n);
+                let c = self.group_at(n);
                 c.is(k.member) || c.is(k.object)
             });
             if !chain && !self.state().chains.is_empty() {
                 self.state().chains.clear();
             }
             match step {
-                Step::Visit(node) => self.visit(self.file_at(node), &mut stack),
+                Step::Visit(node) => self.visit(self.group_at(node), &mut stack),
                 Step::Do(act) => self.act(act),
             }
         }
@@ -73,7 +73,7 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
         s.graph.remove_redundant_phi_sccs();
         let pending: Vec<u32> = s.pending.keys().copied().collect();
         for call in pending {
-            let found = self.deferred(self.file_at(call));
+            let found = self.deferred(self.group_at(call));
             self.write().late.insert(call, found);
         }
         let s = self.write();
@@ -85,8 +85,8 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
     fn act(&mut self, act: Act) {
         match act {
             Act::Leave => self.leave(),
-            Act::Fork(sink) => self.fork(sink.map(|n| self.file_at(n))),
-            Act::LoopHeader(node) => self.loop_header(self.file_at(node)),
+            Act::Fork(sink) => self.fork(sink.map(|n| self.group_at(n))),
+            Act::LoopHeader(node) => self.loop_header(self.group_at(node)),
             Act::Bind {
                 target,
                 values,
@@ -98,7 +98,7 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
                 };
                 let from =
                     from.and_then(|n| self.def_at("source", n).first().and_then(|v| v.loc()));
-                self.bind(self.file_at(target), &values, from.map(|l| self.jump(l)));
+                self.bind(self.group_at(target), &values, from.map(|l| self.jump(l)));
             }
             Act::Arm(arm) => {
                 if !self.def_at("valued", arm).is_empty() {
