@@ -25,6 +25,8 @@ pub enum BuildError {
         planner: &'static str,
         worker: &'static str,
     },
+    #[error("the planner {planner} has a stream trigger that takes no events at a time")]
+    EmptyTriggerBatch { planner: &'static str },
     #[error("the reconcilers {first} and {second} both write {table}")]
     SharedWrite {
         table: &'static str,
@@ -82,6 +84,19 @@ pub(super) fn reject_done_triggers_on_unknown_workers(
                 return Err(BuildError::UnregisteredDoneSource {
                     planner: planner.name,
                     worker: done.worker(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn reject_empty_trigger_batches(builder: &EngineBuilder) -> Result<(), BuildError> {
+    for planner in &builder.planners {
+        for trigger in &planner.triggers {
+            if let Trigger::Stream { batch: 0, .. } = trigger {
+                return Err(BuildError::EmptyTriggerBatch {
+                    planner: planner.name,
                 });
             }
         }

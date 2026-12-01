@@ -70,7 +70,7 @@ impl MemoryEventStream {
                 None => !log
                     .events
                     .iter()
-                    .any(|event| consumer.subjects.contains(&event.subject)),
+                    .any(|event| matches_any(&consumer.subjects, &event.subject)),
             })
     }
 
@@ -148,7 +148,7 @@ impl EventLog {
 
     fn find_ready(&self, cursor: &ConsumerCursor) -> Vec<usize> {
         (cursor.next..self.events.len())
-            .filter(|index| cursor.subjects.contains(&self.events[*index].subject))
+            .filter(|index| matches_any(&cursor.subjects, &self.events[*index].subject))
             .collect()
     }
 
@@ -252,4 +252,23 @@ impl InFlight for MemoryEventsInFlight {
         self.shared.changed.notify_waiters();
         Ok(())
     }
+}
+
+fn matches_any(filters: &[String], subject: &str) -> bool {
+    filters
+        .iter()
+        .any(|filter| matches_subject(filter, subject))
+}
+
+fn matches_subject(filter: &str, subject: &str) -> bool {
+    let mut tokens = subject.split('.');
+    for part in filter.split('.') {
+        match (part, tokens.next()) {
+            (">", Some(_)) => return true,
+            ("*", Some(_)) => {}
+            (part, Some(token)) if part == token => {}
+            _ => return false,
+        }
+    }
+    tokens.next().is_none()
 }

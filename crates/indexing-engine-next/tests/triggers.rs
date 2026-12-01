@@ -12,6 +12,9 @@ use support::{SECOND, TestPlanner, TestWorker, tenant};
 struct SmallBatchPlanner;
 
 #[derive(Default)]
+struct WildcardPlanner;
+
+#[derive(Default)]
 struct FlakyPlanner {
     failures_left: AtomicUsize,
 }
@@ -54,6 +57,23 @@ impl Planner for FlakyPlanner {
         if failed.is_ok() {
             return Err(anyhow!("the source of truth did not answer").into());
         }
+        submit_events(ctx, fired)
+    }
+}
+
+#[async_trait]
+impl Planner for WildcardPlanner {
+    const NAME: &'static str = "wildcard.planner";
+
+    fn triggers() -> Vec<Trigger> {
+        vec![Trigger::Stream {
+            subjects: &["orbit.external.changed.>", "orbit.*.renamed"],
+            batch: 10,
+            linger: SECOND,
+        }]
+    }
+
+    async fn plan(&self, ctx: &mut PlanContext, fired: Fired) -> Result<(), PlanError> {
         submit_events(ctx, fired)
     }
 }
@@ -164,6 +184,34 @@ async fn a_plan_that_keeps_failing_drops_its_events_after_five_tries() {
             "12s flaky.planner plan failed, retry in 1m: the source of truth did not answer",
             "1m12s flaky.planner plan failed, retry in 5m: the source of truth did not answer",
             "6m12s flaky.planner plan failed, dropped 1 event: the source of truth did not answer",
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_trigger_matches_wildcard_subjects() {
+    let kit = Testkit::new().module(|engine| {
+        engine
+            .worker(TestWorker::default())
+            .planner(WildcardPlanner);
+    });
+
+    kit.publish_events("orbit.external.changed.project.7", &[1u64])
+        .await;
+    kit.publish_events("orbit.group.renamed", &[2u64]).await;
+    kit.publish_events("orbit.group.moved", &[3u64]).await;
+    kit.run_until_idle().await;
+
+    let submits: Vec<String> = kit
+        .timeline()
+        .into_iter()
+        .filter(|line| line.ends_with("submitted"))
+        .collect();
+    assert_eq!(
+        submits,
+        [
+            "1s test.worker/default task:1 submitted",
+            "1s test.worker/default task:2 submitted",
         ]
     );
 }
