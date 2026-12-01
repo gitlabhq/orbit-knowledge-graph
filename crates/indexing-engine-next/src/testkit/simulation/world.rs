@@ -12,7 +12,7 @@ use super::{FaultBudget, SimulatedBroker, SimulatedKeyValue};
 use crate::event::{TaskEvent, TaskStep};
 use crate::lane::LaneId;
 use crate::lease::Lease;
-use crate::task::{TaskId, TaskMessage};
+use crate::task::{TaskId, TaskMessage, TaskProgress};
 use crate::versioned::Revision;
 
 pub(super) const TICK: Duration = Duration::from_secs(20);
@@ -46,6 +46,7 @@ pub(super) struct World {
     step_order: StepOrder,
     pub(super) lease: SimulatedKeyValue<Lease>,
     pub(super) pending: SimulatedKeyValue<TaskMessage>,
+    pub(super) progress: HashMap<TaskId, SimulatedKeyValue<TaskProgress>>,
     pub(super) broker: SimulatedBroker,
     payloads: HashMap<TaskId, TaskMessage>,
     pub(super) processes: Vec<ProcessState>,
@@ -123,6 +124,7 @@ impl SharedWorld {
             step_order,
             lease: SimulatedKeyValue::default(),
             pending: SimulatedKeyValue::default(),
+            progress: HashMap::new(),
             broker: SimulatedBroker::new(ACK_WAIT_TICKS),
             payloads: HashMap::new(),
             processes,
@@ -187,10 +189,10 @@ impl SharedWorld {
         }
     }
 
-    pub(super) async fn wait_for_ready_message(&self) {
+    pub(super) async fn wait_for_ready_message_on(&self, lane: &LaneId) {
         loop {
             let changed = self.changed.notified();
-            if self.lock().broker.ready_messages().next().is_some() {
+            if !self.lock().find_ready_messages_on(lane).is_empty() {
                 return;
             }
             changed.await;

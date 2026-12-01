@@ -3,12 +3,12 @@
 mod builder;
 pub mod clock;
 mod config;
-mod disposition;
 mod event;
 mod lane;
 pub mod lease;
 mod ledger;
 pub mod nats;
+mod next_step;
 mod payload;
 mod pending;
 mod planner;
@@ -30,6 +30,7 @@ pub use event::{
 };
 pub use lane::{InvalidLaneId, Lane, LaneId};
 pub use ledger::JobSummary;
+pub use next_step::NextStep;
 pub use payload::{Key, Payload, Tenant};
 pub use planner::{PlanContext, PlanError, Planner, Submit};
 pub use reconciler::{ReconcileContext, ReconcileError, Reconciler};

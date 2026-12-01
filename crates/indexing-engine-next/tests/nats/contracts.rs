@@ -1,3 +1,4 @@
+use futures::TryStreamExt;
 use std::fmt::Debug;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -9,7 +10,7 @@ use crate::server::{connect_to_empty_nats, delete_every_stream};
 use indexing_engine_next::lease::{Fence, HeldLease, HolderId, Lease};
 use indexing_engine_next::nats::{NatsSettings, NatsTransport};
 use indexing_engine_next::ports::Ports;
-use indexing_engine_next::task::{Delivery, TaskId, TaskMessage, WorkerKey};
+use indexing_engine_next::task::{Delivery, TaskId, TaskMessage, TaskProgress, WorkerKey};
 use indexing_engine_next::testkit::simulation::SimulatedNats;
 use indexing_engine_next::versioned::{
     DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome,
@@ -37,17 +38,23 @@ struct NatsHarness {
     _container: Option<ContainerAsync<Nats>>,
 }
 
-impl Harness {
-    async fn start_nats() -> Self {
+impl NatsHarness {
+    async fn start() -> Self {
         let (client, container) = connect_to_empty_nats().await;
         let transport = NatsTransport::open(client.clone(), SETTINGS)
             .await
             .expect("the first pod creates the NATS resources");
-        Self::Nats(Box::new(NatsHarness {
+        Self {
             client,
             transport,
             _container: container,
-        }))
+        }
+    }
+}
+
+impl Harness {
+    async fn start_nats() -> Self {
+        Self::Nats(Box::new(NatsHarness::start().await))
     }
 
     fn ports(&self) -> Ports {
@@ -101,18 +108,56 @@ async fn the_nats_ports_keep_every_contract() {
     check_every_contract(Harness::start_nats().await).await;
 }
 
+#[tokio::test]
+#[ignore = "starts a NATS container; mise run test:engine:nats runs it"]
+async fn the_nats_bucket_forgets_a_deleted_entry() {
+    let nats = NatsHarness::start().await;
+    let progress = nats.transport.ports().progress.clone();
+    let task = TaskId::new(Uuid::from_u128(41));
+
+    let written = expect_written(progress.write(&task, Revision(0), &progress_of(1)).await);
+    assert!(matches!(
+        progress.delete(&task, written).await,
+        Ok(DeleteOutcome::Deleted)
+    ));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let jetstream = async_nats::jetstream::new(nats.client.clone());
+    let bucket = jetstream
+        .get_stream("KV_orbit_engine_state")
+        .await
+        .expect("the state bucket exists");
+    let subjects: Vec<(String, usize)> = bucket
+        .info_with_subjects("$KV.orbit_engine_state.progress.>")
+        .await
+        .expect("NATS lists the subjects of the bucket")
+        .try_collect()
+        .await
+        .expect("NATS lists every subject");
+    assert_eq!(subjects, []);
+}
+
 async fn check_every_contract(mut harness: Harness) {
     let ports = harness.ports();
     a_write_or_delete_needs_the_version_of_the_last_read(
         ports.leases.as_ref(),
+        worker_key("compare-and-set"),
         lease("p1"),
         lease("p2"),
     )
     .await;
     a_write_or_delete_needs_the_version_of_the_last_read(
         ports.pending.as_ref(),
+        worker_key("compare-and-set"),
         task_message(1),
         task_message(2),
+    )
+    .await;
+    a_write_or_delete_needs_the_version_of_the_last_read(
+        ports.progress.as_ref(),
+        TaskId::new(Uuid::from_u128(40)),
+        progress_of(1),
+        progress_of(2),
     )
     .await;
     a_task_with_a_live_copy_is_published_once(&ports).await;
@@ -124,14 +169,14 @@ async fn check_every_contract(mut harness: Harness) {
     a_restart_after_a_wipe_starts_from_empty_state(&mut harness).await;
 }
 
-async fn a_write_or_delete_needs_the_version_of_the_last_read<V>(
-    store: &dyn VersionedStore<V>,
+async fn a_write_or_delete_needs_the_version_of_the_last_read<K, V>(
+    store: &dyn VersionedStore<K, V>,
+    key: K,
     first: V,
     second: V,
 ) where
     V: Clone + Debug + PartialEq,
 {
-    let key = worker_key("compare-and-set");
     let empty = store.read(&key).await.expect("the store reads a new key");
     assert_eq!(empty.value, None);
     let empty_revision = empty.revision;
@@ -388,6 +433,13 @@ fn lease(holder: &str) -> Lease {
     })
 }
 
+fn progress_of(attempts_used: u16) -> TaskProgress {
+    TaskProgress {
+        attempts_used,
+        first_started_at: UNIX_EPOCH + Duration::from_secs(1),
+    }
+}
+
 fn task_message(id: u128) -> TaskMessage {
     TaskMessage {
         task: TaskId::new(Uuid::from_u128(id)),
@@ -396,6 +448,7 @@ fn task_message(id: u128) -> TaskMessage {
         key: Key::new("contract", id),
         lane: Lane::DEFAULT,
         submitted_at: UNIX_EPOCH + Duration::from_secs(1),
+        progress: None,
         input: b"{\"id\":1}".to_vec(),
     }
 }
