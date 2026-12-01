@@ -6,9 +6,6 @@ module:
   files: { extensions: [c, h] }
 
 data:
-  source_roots:
-    extend: true
-    items: [src, include]
   stdlib:
     extend: true
     items: [assert.h, ctype.h, math.h, stdio.h, stdlib.h, string.h, time.h, fenv.h, locale.h, setjmp.h,
@@ -45,14 +42,6 @@ data:
     - [signal.h, signal, raise]
     - [inttypes.h, imaxabs, imaxdiv, strtoimax, strtoumax, wcstoimax, wcstoumax]
   records: [struct_specifier, union_specifier]
-
-define:
-  exported(module, name):
-    '_ when module | regex_match("[.](h|hh|hpp|hxx)$")': >-
-      super(module, name)
-      or select(owned(minus(select(files, '(__source_file)' by $ROOT | stem, module | stem), module)), '(__def $N:__defname)', name)
-      or select(owned(select(files, '(__source_file)' by $ROOT | regex_replace("^(.*/)?([^/]*)[.](c|cc|cpp|cxx|m)$", "$2"), module | stem | split_last("/"))), '(__def $N:__defname)', name)
-    '_': 'super(module, name)'
 
 stages:
   canonicalize:
@@ -94,10 +83,7 @@ stages:
         - '(type_definition type: $T declarator: (pointer_declarator declarator: $N:type_identifier))': '(type_definition (__def (__defname @$N) (__type_alias)) $T)'
         - '(type_definition type: $T declarator: (array_declarator declarator: $N:type_identifier))': '(type_definition (__def (__defname @$N) (__type_alias)) $T)'
         - '(type_definition type: $T declarator: (function_declarator declarator: (parenthesized_declarator (pointer_declarator declarator: $N:type_identifier))))': '(type_definition (__def (__defname @$N) (__type_alias)) $T)'
-    - stage: ssa-cleanup
-      rewrite:
-        - '(compound_statement $$$B)': '(__scope $$$B)'
-        - '(__ssa_return $V:identifier)': '%return_value($V)'
+    - use: c_ssa_cleanup
     - stage: tag-defs
       rewrite:
         - use: function_def_tags

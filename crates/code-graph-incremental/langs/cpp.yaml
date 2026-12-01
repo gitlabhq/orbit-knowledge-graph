@@ -6,9 +6,6 @@ module:
   files: { extensions: [cpp, cc, cxx, hpp, hh, hxx], aliases: [cpp, c++] }
 
 data:
-  source_roots:
-    extend: true
-    items: [src, include]
   late_wildcards: true
   callable_kinds: [__function, __method, __class, __lambda, __enum_variant, __struct]
   stdlib:
@@ -62,12 +59,6 @@ define:
   impl_pair(ROOT, owner):
     '_ when in($owner | tag("flavor"), "namespace")': '$ROOT'
     '_': 'super(ROOT, owner)'
-  exported(module, name):
-    '_ when module | regex_match("[.](h|hh|hpp|hxx)$")': >-
-      super(module, name)
-      or select(owned(minus(select(files, '(__source_file)' by $ROOT | stem, module | stem), module)), '(__def $N:__defname)', name)
-      or select(owned(select(files, '(__source_file)' by $ROOT | regex_replace("^(.*/)?([^/]*)[.](c|cc|cpp|cxx|m)$", "$2"), module | stem | split_last("/"))), '(__def $N:__defname)', name)
-    '_': 'super(module, name)'
 
 stages:
   resolve:
@@ -158,10 +149,7 @@ stages:
         - '(alias_declaration name: $N:type_identifier)': '(__def (__defname @$N) (__type_alias))'
         - '(concept_definition name: $N:identifier)': '(__def (__defname @$N) (__interface)) #flavor=concept'
         - '(namespace_definition name: $N body: $B)': '(__def (__defname @$N $N) (__class) $B) #flavor=namespace'
-    - stage: ssa-cleanup
-      rewrite:
-        - '(compound_statement $$$B)': '(__scope $$$B)'
-        - '(__ssa_return $V:identifier)': '%return_value($V)'
+    - use: c_ssa_cleanup
     - stage: tag-defs
       rewrite:
         - use: function_def_tags
