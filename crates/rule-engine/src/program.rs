@@ -294,10 +294,6 @@ impl Phase {
             .iter()
             .any(|p| p.parses || !p.templates.is_empty())
     }
-
-    pub fn has_rules(&self, rules: usize) -> bool {
-        self.passes(rules).any(|p| !p.cases.items.is_empty())
-    }
 }
 
 pub struct Pipeline {

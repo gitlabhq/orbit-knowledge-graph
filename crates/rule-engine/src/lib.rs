@@ -2,6 +2,7 @@ mod builder;
 mod compile;
 mod config;
 pub mod dir;
+mod drive;
 pub mod edge;
 pub mod error;
 mod expr;
@@ -34,14 +35,17 @@ use smallvec::SmallVec;
 
 pub use builder::{Engine, EngineBuilder, Input, PipelineSource, Settings, Source};
 pub use config::Config;
+pub use drive::Linked;
 pub use error::Error;
 pub use graph::Graph;
 pub use host::{Arg, Call, Cx, Entry, Function, Kind, Module, SETS};
 pub use id::Id;
-pub use program::{Def, Phase, Pipeline, RowShape, TreeSets};
-pub use run::{Edit, GroupIds, Indexed, Out, Row, Run, Tag, WHOLE};
+pub use program::{Def, RowShape, TreeSets};
+use program::{Phase, Pipeline};
+pub use run::{Edit, GroupIds, Out, Row, Tag, WHOLE};
+use run::{Indexed, Run};
 use run::{Key, MAX_FIXPOINT_ROUNDS, Memo, Reading, SLOTS};
-pub use walk::{Ran, run_phase};
+use walk::run_phase;
 
 pub use crate::tree::{Cursor, Tree, Trees};
 

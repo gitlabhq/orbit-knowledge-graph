@@ -50,6 +50,10 @@ pub trait Source: Send + Sync {
         config: &Config,
         budget: &Sentinel,
     ) -> Result<(Tree<Building>, Option<Cut>), Killed>;
+
+    /// Tags a group this source built once it freezes, before the per-file
+    /// phases that read frozen trees.
+    fn frozen(&self, _group: &mut [Tree], _lang: &Lang) {}
 }
 
 /// The data a source's rule set declares, by name.
@@ -75,7 +79,7 @@ pub struct Engine {
     /// the reading sources run.
     pub(crate) whole_rules: usize,
     pub config: Config,
-    pub pipeline: Pipeline,
+    pub(crate) pipeline: Pipeline,
     pub(crate) observer: crate::observe::Active,
     /// A hash of the rule sources, so a snapshot is read only by the
     /// program that wrote it.
@@ -223,6 +227,11 @@ impl EngineBuilder {
 }
 
 impl Engine {
+    /// The row shapes the program declares, by id.
+    pub fn row_shapes(&self) -> &[crate::RowShape] {
+        &self.pipeline.rows
+    }
+
     pub(crate) fn on(&self, e: crate::observe::Event<'_>) {
         crate::observe::Observer::on(&self.observer, e);
     }
@@ -273,8 +282,13 @@ impl Engine {
     }
 
     /// The source that builds whole tree set `set`, if it is a whole set.
-    pub fn set_source(&self, set: crate::Id<crate::intern::TreeSet>) -> Option<&dyn Source> {
+    pub(crate) fn set_source(&self, set: crate::Id<crate::intern::TreeSet>) -> Option<&dyn Source> {
         self.sets[set.index()].as_deref()
+    }
+
+    /// The source that builds the input labelled `label`, or the first.
+    pub(crate) fn source_for(&self, label: &str) -> &dyn Source {
+        &*self.mounted_for(label).unwrap_or(&self.sources[0]).source
     }
 
     fn mounted_for(&self, label: &str) -> Option<&Mounted> {

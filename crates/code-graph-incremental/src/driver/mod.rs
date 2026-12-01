@@ -14,8 +14,8 @@ use crate::language::SupportLang;
 use rule_engine::Input;
 use rule_engine::sentinel::{Cut, Killed, Sentinel};
 use rule_engine::session::{Reindexing, Session};
-use rule_engine::tree::{Building, Edge, Set, Tree};
-use rule_engine::{self as engine, Engine, Phase, Row};
+use rule_engine::tree::{Edge, Tree};
+use rule_engine::{Engine, Row};
 
 #[derive(Default)]
 pub struct Report {
@@ -177,10 +177,9 @@ fn insert(
     report: &mut Report,
     outcomes: &mut Outcomes,
 ) -> Result<(), Error> {
-    let (own, _) = engine.pipeline.split();
     let done: Vec<_> = files
         .par_iter()
-        .map(|file| (file, Instant::now(), one_file(engine, file, own, run)))
+        .map(|file| (file, Instant::now(), one_file(engine, file, run)))
         .map(|(file, started, result)| (file, started.elapsed(), result))
         .collect();
     run.check()?;
@@ -218,42 +217,10 @@ fn insert(
 /// limit that cut its parse, if one did.
 type Parsed = (Vec<Tree>, Vec<Edge>, Option<Cut>);
 
-fn one_file(
-    engine: &Engine,
-    file: &SourceFile,
-    phases: &[Phase],
-    run: &Sentinel,
-) -> Result<Parsed, Killed> {
+fn one_file(engine: &Engine, file: &SourceFile, run: &Sentinel) -> Result<Parsed, Killed> {
     let (tree, cut) = crate::frontend::parse(engine, &file.path, &file.content, run)?;
-    let input = engine.lang.input_set().index();
-    let mut sets: Vec<Set> = engine
-        .lang
-        .tree_sets()
-        .iter()
-        .map(|_| Set::Frozen(Vec::new()))
-        .collect();
-    sets[input] = Set::Building(vec![tree]);
-    let mut edges = Vec::new();
-    let (builds, rest) = phases.split_at(engine::Pipeline::frozen(phases));
-    let mut walk = |phases: &[Phase], sets: &mut [Set]| {
-        for phase in phases {
-            let ran = engine::run_phase(phase, sets, &[], engine, run)?;
-            if let Some(killed) = ran.stopped {
-                return Err(killed);
-            }
-            edges.extend(ran.out.edges);
-        }
-        Ok(())
-    };
-    walk(builds, &mut sets)?;
-    let mut file = match std::mem::replace(&mut sets[input], Set::Frozen(Vec::new())) {
-        Set::Building(file) => rule_engine::tree::freeze_group(file, &engine.lang),
-        Set::Frozen(file) => file,
-    };
-    tag_language(&mut file, &engine.lang);
-    sets[input] = Set::Frozen(file);
-    walk(rest, &mut sets)?;
-    Ok((sets.swap_remove(input).into_frozen(), edges, cut))
+    let (trees, edges) = engine.index_tree(tree, run)?;
+    Ok((trees, edges, cut))
 }
 
 /// Runs the phases after the per-file ones over `session` and the whole
@@ -265,59 +232,18 @@ pub fn finish(
     run: &Sentinel,
     report: &mut Report,
 ) -> Result<Vec<Vec<Tree>>, Error> {
-    let (_, rest) = engine.pipeline.split();
-    let input = engine.lang.input_set().index();
-    let inputs: Vec<Input> = session
-        .trees
+    let inputs: Vec<Input> = configs
         .iter()
-        .map(|tree| Input {
-            label: &tree.label,
-            text: None,
-        })
-        .chain(configs.iter().map(|file| Input {
+        .map(|file| Input {
             label: &file.path,
             text: Some(&file.content),
-        }))
-        .collect();
-    let mut built: Vec<Option<Tree<Building>>> = Vec::new();
-    for set in 0..engine.lang.tree_sets().len() {
-        let Some(source) = engine.set_source(rule_engine::Id::new(set as u32)) else {
-            built.push(None);
-            continue;
-        };
-        let (tree, cut) = source.build(&inputs, &engine.lang, &engine.config, run)?;
-        report.limited.extend(cut);
-        built.push(Some(tree));
-    }
-    drop(inputs);
-    let mut sets: Vec<Set> = built
-        .into_iter()
-        .enumerate()
-        .map(|(set, tree)| match set == input {
-            true => Set::Frozen(std::mem::take(&mut session.trees)),
-            false => Set::Building(tree.into_iter().collect()),
         })
         .collect();
-    let (builds, after) = rest.split_at(engine::Pipeline::frozen(rest));
-    let mut walk = |phases: &[Phase], sets: &mut [Set]| -> Result<(), Error> {
-        for phase in phases {
-            let ran =
-                engine::run_phase(phase, sets, &[&session.own, &session.linked], engine, run)?;
-            report.skipped.extend(ran.stopped);
-            report.rows.extend(ran.out.rows);
-            session.linked.extend(ran.out.edges);
-        }
-        Ok(())
-    };
-    walk(builds, &mut sets)?;
-    let mut sets: Vec<Set> = sets
-        .into_iter()
-        .map(|set| Set::Frozen(set.into_frozen()))
-        .collect();
-    walk(after, &mut sets)?;
-    let mut sets: Vec<Vec<Tree>> = sets.into_iter().map(Set::into_frozen).collect();
-    session.trees = std::mem::take(&mut sets[input]);
-    Ok(sets)
+    let linked = engine.link(session, &inputs, run)?;
+    report.limited.extend(linked.cuts);
+    report.skipped.extend(linked.skipped);
+    report.rows.extend(linked.rows);
+    Ok(linked.sets)
 }
 
 /// The family's source files and manifests, read; unreadable ones are reported.
@@ -402,7 +328,7 @@ fn unparsed(
 }
 
 /// Tags the root with its path's language, after the build phases that may replace the root.
-fn tag_language(group: &mut [Tree], lang: &rule_engine::intern::Lang) {
+pub(crate) fn tag_language(group: &mut [Tree], lang: &rule_engine::intern::Lang) {
     if let Some(language) = SupportLang::from_path(&group[0].label) {
         let language: &str = language.into();
         let (key, val) = (lang.syms.intern("language"), lang.syms.intern(language));

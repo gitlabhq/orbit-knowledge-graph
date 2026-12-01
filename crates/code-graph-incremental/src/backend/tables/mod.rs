@@ -420,7 +420,7 @@ impl Tables {
                 rule_engine::Error(format!("export rule names unknown table '{name}'"))
             })
         };
-        let rows = &engine.pipeline.rows;
+        let rows = engine.row_shapes();
         if let Some(extra) = section
             .shapes
             .keys()
