@@ -594,3 +594,17 @@ async fn a_failed_run_settles_when_its_progress_is_unreadable() {
     );
     assert_eq!(cluster.count_runs(), 3);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_shared_run_longer_than_the_ack_wait_runs_once() {
+    let two_slots = NonZeroU32::new(2).unwrap_or(NonZeroU32::MIN);
+    let live = LaneConfig::new(two_slots, 30 * TICK);
+    let cluster = Cluster::start_one_pod(Setup::runs(&[Run::Stall]).live_lane(live));
+
+    cluster.submit::<SharedRuns>().await;
+    let seen = cluster.wait_until_settled().await;
+
+    assert!(10 * TICK > cluster.nats.ack_wait());
+    assert_eq!(seen, [Seen::Finished(Lane::DEFAULT)]);
+    assert_eq!(cluster.count_runs(), 1);
+}

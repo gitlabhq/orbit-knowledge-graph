@@ -6,7 +6,7 @@ use testcontainers::ContainerAsync;
 use testcontainers_modules::nats::Nats;
 use uuid::Uuid;
 
-use crate::server::{connect_to_empty_nats, delete_every_stream};
+use crate::server::{build_ports, connect_to_empty_nats, delete_every_stream};
 use indexing_engine_next::lease::{Fence, HeldLease, HolderId, Lease};
 use indexing_engine_next::nats::{NatsSettings, NatsTransport};
 use indexing_engine_next::ports::Ports;
@@ -16,7 +16,7 @@ use indexing_engine_next::testkit::simulation::SimulatedNats;
 use indexing_engine_next::versioned::{
     DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome,
 };
-use indexing_engine_next::{Key, NonZeroDuration, Tenant};
+use indexing_engine_next::{JobId, Key, NonZeroDuration, Tenant};
 use indexing_engine_next::{Lane, LaneId};
 
 const WORKER: &str = "contract.worker";
@@ -63,7 +63,7 @@ impl Harness {
         match self {
             Self::Memory(memory) => memory.ports(),
             Self::Simulated(world) => world.ports(),
-            Self::Nats(nats) => nats.transport.ports().clone(),
+            Self::Nats(nats) => build_ports(&nats.transport),
         }
     }
 
@@ -121,7 +121,7 @@ async fn the_nats_ports_keep_every_contract() {
 #[tokio::test]
 async fn the_nats_bucket_forgets_a_deleted_entry() {
     let nats = NatsHarness::start().await;
-    let progress = nats.transport.ports().progress.clone();
+    let progress = build_ports(&nats.transport).progress;
     let task = TaskId::new(Uuid::from_u128(41));
 
     let written = expect_written(progress.write(&task, Revision(0), &progress_of(1)).await);
@@ -452,6 +452,7 @@ fn progress_of(attempts_used: u16) -> TaskProgress {
 fn task_message(id: u128) -> TaskMessage {
     TaskMessage {
         task: TaskId::new(Uuid::from_u128(id)),
+        job: JobId::new(Uuid::from_u128(id)),
         tenant: Tenant::new("contract"),
         worker: WORKER.to_owned(),
         key: Key::new("contract", id),

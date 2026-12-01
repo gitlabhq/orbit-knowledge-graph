@@ -25,6 +25,7 @@ struct Runner {
     ports: Ports,
     observer: Arc<dyn Observer>,
     leases: Leases,
+    progress_ack_every: Duration,
     paused_lanes: Mutex<HashMap<LaneId, SystemTime>>,
 }
 
@@ -53,6 +54,7 @@ async fn serve_lanes(engine: &Engine, ports: Ports, holder: HolderId, rules: Lea
         registry: Arc::clone(&engine.registry),
         pools: Arc::new(pools),
         leases: Leases::new(&ports, Arc::clone(&observer), holder, rules),
+        progress_ack_every: rules.renew_every,
         ports,
         observer,
         paused_lanes: Mutex::new(HashMap::new()),

@@ -6,6 +6,7 @@ use indexing_engine_next::testkit::Testkit;
 use indexing_engine_next::{EngineConfig, LaneConfig, LaneId};
 use support::{
     BIG, HOUR, MINUTE, Run, SECOND, TestPlanner, TestWorker, events, nonzero, task_key, tenant,
+    with_big_lanes,
 };
 
 fn store_did_not_answer() -> Run {
@@ -13,11 +14,13 @@ fn store_did_not_answer() -> Run {
 }
 
 fn test_flow(config: EngineConfig, worker: TestWorker) -> Testkit {
-    Testkit::new().config(config).module(|engine| {
-        engine
-            .worker(worker)
-            .planner(TestPlanner::default().with_lane(3, BIG));
-    })
+    Testkit::new()
+        .config(with_big_lanes(config, &["test.worker"]))
+        .module(|engine| {
+            engine
+                .worker(worker)
+                .planner(TestPlanner::default().with_lane(3, BIG));
+        })
 }
 
 fn with_default_lane(lane: LaneConfig) -> EngineConfig {
@@ -86,7 +89,7 @@ async fn a_permanent_error_dead_letters_at_once_and_fails_its_job() {
         [
             "0s test.worker/default task:1 submitted",
             "0s test.worker/default task:1 started attempt 1",
-            "0s test.worker/default task:1 permanent error, dead-letter as permanent: the input is corrupt",
+            "0s test.worker/default task:1 permanent, dead-letter as permanent: the input is corrupt",
         ]
     );
     let job = kit.last_job::<TestWorker>(&tenant(), &task_key(1)).unwrap();
@@ -131,14 +134,14 @@ async fn a_throttle_pauses_only_its_own_lane_until_the_delay_ends_and_uses_no_at
             "0s test.worker/default task:1 submitted",
             "0s test.worker/default task:2 submitted",
             "0s test.worker/big task:3 submitted",
-            "0s test.worker/default task:1 started attempt 1",
             "0s test.worker/big task:3 started attempt 1",
-            "0s test.worker/default task:1 throttled, pause the lane for 1m",
             "0s test.worker/big task:3 done",
-            "1m test.worker/default task:2 started attempt 1",
-            "1m test.worker/default task:2 done",
+            "0s test.worker/default task:1 started attempt 1",
+            "0s test.worker/default task:1 throttled, pause the lane for 1m",
             "1m test.worker/default task:1 started attempt 1",
             "1m test.worker/default task:1 done",
+            "1m test.worker/default task:2 started attempt 1",
+            "1m test.worker/default task:2 done",
         ]
     );
 }

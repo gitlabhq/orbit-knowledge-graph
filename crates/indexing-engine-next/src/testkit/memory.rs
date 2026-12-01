@@ -12,12 +12,16 @@ use crate::clock::Clock;
 use crate::lane::LaneId;
 use crate::ports::Ports;
 use crate::task::{Delivery, InFlight, TaskMessage, TaskQueue};
+use crate::testkit::ledger::MemoryLedger;
+use crate::trigger::{DoneEvent, DoneEvents};
 use crate::versioned::{DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome};
 
 const ACK_WAIT: Duration = Duration::from_secs(30);
 
 pub struct MemoryPorts {
     ports: Ports,
+    ledger: Arc<MemoryLedger>,
+    done: Arc<MemoryDoneEvents>,
     queue: Arc<QueueState>,
     stores: Vec<Arc<dyn Wipe>>,
 }
@@ -64,6 +68,11 @@ struct MemoryInFlight {
     message: usize,
 }
 
+#[derive(Default)]
+pub struct MemoryDoneEvents {
+    events: Mutex<Vec<DoneEvent>>,
+}
+
 trait Wipe: Send + Sync {
     fn wipe(&self);
 }
@@ -74,6 +83,8 @@ impl Default for MemoryPorts {
         let pending = Arc::new(MemoryStore::default());
         let progress = Arc::new(MemoryStore::default());
         let queue = Arc::new(QueueState::default());
+        let ledger = Arc::new(MemoryLedger::default());
+        let done = Arc::new(MemoryDoneEvents::default());
         let ports = Ports {
             clock: Arc::new(MemoryClock {
                 started_at: Instant::now(),
@@ -84,9 +95,13 @@ impl Default for MemoryPorts {
             leases: leases.clone(),
             pending: pending.clone(),
             progress: progress.clone(),
+            ledger: ledger.clone(),
+            done: done.clone(),
         };
         Self {
             ports,
+            ledger,
+            done,
             queue,
             stores: vec![leases, pending, progress],
         }
@@ -96,6 +111,14 @@ impl Default for MemoryPorts {
 impl MemoryPorts {
     pub fn ports(&self) -> Ports {
         self.ports.clone()
+    }
+
+    pub fn ledger(&self) -> &MemoryLedger {
+        &self.ledger
+    }
+
+    pub fn take_done_events(&self) -> Vec<DoneEvent> {
+        self.done.events.lock().drain(..).collect()
     }
 
     pub fn ack_wait(&self) -> Duration {
@@ -114,6 +137,14 @@ impl MemoryPorts {
         messages
             .iter()
             .all(|queued| queued.state == MessageState::Acked)
+    }
+}
+
+#[async_trait]
+impl DoneEvents for MemoryDoneEvents {
+    async fn publish(&self, event: DoneEvent) -> anyhow::Result<()> {
+        self.events.lock().push(event);
+        Ok(())
     }
 }
 

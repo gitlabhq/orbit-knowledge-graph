@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use async_trait::async_trait;
 use serde::Serialize;
 
 use crate::lane::Lane;
@@ -35,6 +36,18 @@ impl DoneTrigger {
     pub(crate) fn worker(&self) -> &'static str {
         self.worker
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DoneEvent {
+    pub worker: String,
+    pub output: Vec<u8>,
+    pub lane: Lane,
+}
+
+#[async_trait]
+pub trait DoneEvents: Send + Sync {
+    async fn publish(&self, event: DoneEvent) -> anyhow::Result<()>;
 }
 
 #[derive(Debug)]
@@ -90,13 +103,13 @@ impl EventBatch {
             .collect()
     }
 
-    pub(crate) fn done(worker: &'static str, output: Vec<u8>, lane: Lane) -> Self {
+    pub(crate) fn done(event: DoneEvent) -> Self {
         Self {
             events: vec![Event {
-                subject: format_done_subject(worker),
-                bytes: output,
+                subject: format_done_subject(&event.worker),
+                bytes: event.output,
             }],
-            source_lane: Some(lane),
+            source_lane: Some(event.lane),
         }
     }
 

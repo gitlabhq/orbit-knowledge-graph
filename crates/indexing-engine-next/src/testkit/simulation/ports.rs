@@ -39,6 +39,8 @@ pub(super) fn build_ports(world: &SharedWorld, actor: Actor) -> Ports {
         leases: ports.clone(),
         pending: ports.clone(),
         progress: ports,
+        ledger: world.ledger.clone(),
+        done: world.done.clone(),
     }
 }
 

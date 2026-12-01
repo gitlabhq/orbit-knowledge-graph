@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::event::{EngineEvent, TaskEvent, TaskIdentity, TaskStep};
 use crate::lane::{Lane, LaneId};
+use crate::ledger::{JobId, LedgerEntry};
 use crate::payload::{Key, TaskInput, Tenant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -14,6 +15,7 @@ pub struct TaskId(Uuid);
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskMessage {
     pub task: TaskId,
+    pub job: JobId,
     pub tenant: Tenant,
     pub worker: String,
     pub key: Key,
@@ -78,6 +80,7 @@ impl TaskMessage {
     }
 
     pub(crate) fn from_input(
+        job: JobId,
         tenant: Tenant,
         input: TaskInput,
         lane: Lane,
@@ -85,6 +88,7 @@ impl TaskMessage {
     ) -> Self {
         Self {
             task: TaskId::new(Uuid::now_v7()),
+            job,
             tenant,
             worker: input.worker.to_owned(),
             key: input.key,
@@ -113,6 +117,16 @@ impl TaskMessage {
             },
             step,
         })
+    }
+
+    pub(crate) fn build_submitted_entry(&self) -> LedgerEntry {
+        LedgerEntry::TaskSubmitted {
+            job: self.job,
+            task: self.task,
+            tenant: self.tenant.clone(),
+            worker: self.worker.clone(),
+            key: self.key.clone(),
+        }
     }
 
     pub(crate) fn worker_key(&self) -> WorkerKey {
