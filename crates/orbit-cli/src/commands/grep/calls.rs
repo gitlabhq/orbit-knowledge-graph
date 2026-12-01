@@ -82,11 +82,17 @@ impl Qualified {
         std::iter::once(text).chain(self.sites.as_ref()).collect()
     }
 
-    pub(super) fn keep_resolved(&self, hits: &mut Vec<Hit>, text: &RegexMatcher) {
+    pub(super) fn keep_resolved(
+        &self,
+        hits: &mut Vec<Hit>,
+        text: &RegexMatcher,
+        notes: &mut Vec<String>,
+    ) {
         if self.labels.is_empty() {
             return;
         }
 
+        let mut unresolved = 0;
         hits.retain(|hit| {
             let names_target = hit.calls.iter().any(|call| self.labels.contains(call));
             let defines_target = hit.def.as_ref().is_some_and(|def| {
@@ -94,8 +100,24 @@ impl Qualified {
                 hit.line == def.start && self.labels.contains(&format!("{owner}::{}", def.name))
             });
             let mentions_target = text.is_match(hit.text.as_bytes()).unwrap_or(false);
-            hit.context || names_target || defines_target || mentions_target
+            let keep = hit.context || names_target || defines_target || mentions_target;
+
+            unresolved += usize::from(!keep && hit.calls.is_empty());
+            keep
         });
+
+        if unresolved > 0 {
+            let names: Vec<&str> = self
+                .labels
+                .iter()
+                .filter_map(|label| label.rsplit("::").next())
+                .collect();
+            notes.push(format!(
+                "{unresolved} more calls to {}( have no resolved type, so they are not shown; \
+                 search the bare name to see them",
+                names.join("(, ")
+            ));
+        }
     }
 }
 

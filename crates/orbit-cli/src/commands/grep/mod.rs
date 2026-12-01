@@ -322,7 +322,7 @@ fn local(
         &mut hits,
         &qualified.matchers(&text),
     )?;
-    qualified.keep_resolved(&mut hits, &text);
+    qualified.keep_resolved(&mut hits, &text, &mut notes);
     match options.function_context {
         true => function::expand(&backend.git().repo_path, &mut hits, &mut notes),
         false => notes.extend(function::hint(&hits, &options)),
