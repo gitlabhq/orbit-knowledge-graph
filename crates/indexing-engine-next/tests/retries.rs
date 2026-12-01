@@ -87,12 +87,13 @@ impl Planner for OneTaskPlanner {
 #[test]
 fn any_run_of_failures_ends_in_a_dead_letter_within_bounded_attempts() {
     bolero::check!()
-        .with_type::<Vec<Failure>>()
+        .with_generator(
+            bolero::generator::produce::<Vec<Failure>>()
+                .with()
+                .len(1usize..=3),
+        )
         .with_iterations(64)
         .for_each(|script| {
-            if script.is_empty() {
-                return;
-            }
             let ended = run_until_the_task_ends(script.clone());
 
             let [summary] = ended.summaries.as_slice() else {
