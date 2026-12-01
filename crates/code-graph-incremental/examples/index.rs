@@ -26,15 +26,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         repository.usage().bytes,
         started.elapsed().as_secs_f64()
     );
+    #[cfg(feature = "profile")]
+    rule_engine::profile::autosave();
+    let started_family = Arc::new(std::sync::Mutex::new(BTreeMap::<String, Instant>::new()));
+    let concurrent_families = std::env::var("CGI_CONCURRENT_FAMILIES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(2);
     let options = driver::Options {
         limits: Config::UNLIMITED,
         worker_threads: 0,
-        concurrent_families: 2,
+        concurrent_families,
         small_family_files: 0,
         batch_bytes: orbit_arrow::BATCH_BYTES,
         cancelled: Arc::new(|| false),
-        family_finished: Arc::new(|| eprintln!("family finished")),
-        phase_started: Arc::new(|_, _, _| {}),
+        family_finished: Arc::new(move || {
+            eprintln!("family finished at {:.1}s", started.elapsed().as_secs_f64())
+        }),
+        phase_started: Arc::new(move |family, phase, files| {
+            let mut times = started_family.lock().unwrap_or_else(|e| e.into_inner());
+            let since = times.insert(family.to_string(), Instant::now());
+            eprintln!(
+                "family {family}: {phase} starts, {files} files, at {:.1}s{}",
+                started.elapsed().as_secs_f64(),
+                since.map_or(String::new(), |at| format!(
+                    ", previous phase took {:.1}s",
+                    at.elapsed().as_secs_f64()
+                ))
+            );
+        }),
     };
     let selected_files =
         code_graph_incremental::driver::candidates(&repository, options.limits.max_inputs).count();

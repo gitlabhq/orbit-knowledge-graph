@@ -914,6 +914,24 @@ fn ordered<V>(m: &FxHashMap<String, V>) -> BTreeMap<&String, &V> {
 }
 
 /// Writes the counters as JSON when `CGI_PROFILE=json`; the path written.
+/// Saves the profile every `CGI_PROFILE_EVERY` seconds (default 60), so a
+/// run stopped before it exits still leaves one.
+pub fn autosave() {
+    if !*ON {
+        return;
+    }
+    let every = std::env::var("CGI_PROFILE_EVERY")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(60);
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(every));
+            let _ = save();
+        }
+    });
+}
+
 pub fn save() -> std::io::Result<Option<std::path::PathBuf>> {
     if std::env::var_os("CGI_PROFILE").is_none_or(|v| v != "json") {
         return Ok(None);
@@ -967,7 +985,9 @@ pub fn save() -> std::io::Result<Option<std::path::PathBuf>> {
         "rounds": ordered(&t.rounds),
         "memo_tables": tables,
     });
-    std::fs::write(&path, serde_json::to_vec_pretty(&value)?)?;
+    let partial = path.with_extension("partial");
+    std::fs::write(&partial, serde_json::to_vec_pretty(&value)?)?;
+    std::fs::rename(&partial, &path)?;
     let mut stacks: Vec<_> = t.folded.iter().collect();
     stacks.sort();
     let mut folded = String::new();
