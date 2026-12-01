@@ -141,15 +141,14 @@ impl MemoryPorts {
         self.queue.messages.lock().clear();
     }
 
-    pub fn find_tasks_with_progress(&self) -> Vec<TaskId> {
+    pub fn count_progress_entries(&self) -> usize {
         let state = self.progress.entries.lock();
         let now = Instant::now();
         state
             .entries
-            .iter()
-            .filter(|(_, entry)| entry.read_at(now).value.is_some())
-            .map(|(task, _)| *task)
-            .collect()
+            .values()
+            .filter(|entry| entry.read_at(now).value.is_some())
+            .count()
     }
 
     pub fn is_idle(&self) -> bool {

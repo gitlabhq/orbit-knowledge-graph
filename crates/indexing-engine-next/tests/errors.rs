@@ -51,6 +51,7 @@ async fn an_error_retries_after_1s_10s_1m_and_5m_then_dead_letters_and_fails_its
     );
     let job = kit.last_job::<TestWorker>(&tenant(), &task_key(1)).unwrap();
     assert!(job.is_failed());
+    assert_eq!(kit.count_progress_entries(), 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -71,6 +72,7 @@ async fn a_retry_that_succeeds_finishes_the_task() {
             "1s test.worker/default task:1 done",
         ]
     );
+    assert_eq!(kit.count_progress_entries(), 0);
 }
 
 #[tokio::test(start_paused = true)]
