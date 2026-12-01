@@ -34,7 +34,9 @@ pub async fn connect_to_empty_nats() -> (async_nats::Client, Option<ContainerAsy
             (format!("nats://{host}:{port}"), Some(container))
         }
     };
-    let client = async_nats::connect(url)
+    let client = async_nats::ConnectOptions::new()
+        .retry_on_initial_connect()
+        .connect(url)
         .await
         .expect("the client connects to NATS");
     delete_every_stream(&client).await;
