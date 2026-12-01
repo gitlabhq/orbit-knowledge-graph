@@ -1,3 +1,4 @@
+mod conformance;
 mod ledger;
 pub mod memory;
 pub mod simulation;
