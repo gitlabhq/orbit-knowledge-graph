@@ -9,8 +9,10 @@ use std::sync::Arc;
 use crate::clock::SystemClock;
 use crate::config::NonZeroDuration;
 use crate::lease::Lease;
+use crate::ledger::Ledger;
 use crate::ports::Ports;
 use crate::task::{TaskId, TaskMessage, TaskProgress, WorkerKey};
+use crate::trigger::DoneEvents;
 use queue::NatsTaskQueue;
 use resources::{OpenResources, open_resources};
 use store::NatsVersionedStore;
@@ -26,7 +28,10 @@ pub struct NatsSettings {
 }
 
 pub struct NatsTransport {
-    ports: Ports,
+    queue: Arc<NatsTaskQueue>,
+    leases: Arc<NatsVersionedStore<WorkerKey, Lease>>,
+    pending: Arc<NatsVersionedStore<WorkerKey, TaskMessage>>,
+    progress: Arc<NatsVersionedStore<TaskId, TaskProgress>>,
 }
 
 impl Default for NatsSettings {
@@ -49,26 +54,23 @@ impl NatsTransport {
             bucket,
             opened,
         } = open_resources(&jetstream, &settings).await?;
-        let queue = NatsTaskQueue::new(jetstream, stream, opened, &settings);
-        let ports = Ports {
-            clock: Arc::new(SystemClock),
-            queue: Arc::new(queue),
-            leases: Arc::new(NatsVersionedStore::<WorkerKey, Lease>::new(
-                bucket.clone(),
-                "lease",
-            )),
-            pending: Arc::new(NatsVersionedStore::<WorkerKey, TaskMessage>::new(
-                bucket.clone(),
-                "pending",
-            )),
-            progress: Arc::new(NatsVersionedStore::<TaskId, TaskProgress>::new(
-                bucket, "progress",
-            )),
-        };
-        Ok(Self { ports })
+        Ok(Self {
+            queue: Arc::new(NatsTaskQueue::new(jetstream, stream, opened, &settings)),
+            leases: Arc::new(NatsVersionedStore::new(bucket.clone(), "lease")),
+            pending: Arc::new(NatsVersionedStore::new(bucket.clone(), "pending")),
+            progress: Arc::new(NatsVersionedStore::new(bucket, "progress")),
+        })
     }
 
-    pub fn ports(&self) -> &Ports {
-        &self.ports
+    pub fn ports(&self, ledger: Arc<dyn Ledger>, done: Arc<dyn DoneEvents>) -> Ports {
+        Ports {
+            clock: Arc::new(SystemClock),
+            queue: self.queue.clone(),
+            leases: self.leases.clone(),
+            pending: self.pending.clone(),
+            progress: self.progress.clone(),
+            ledger,
+            done,
+        }
     }
 }

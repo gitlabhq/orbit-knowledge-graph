@@ -3,8 +3,9 @@ mod validate;
 
 use std::sync::Arc;
 
-use crate::config::EngineConfig;
+use crate::config::{EngineConfig, LaneConfig};
 use crate::event::{LogObserver, Observer, Observers};
+use crate::lane::{Lane, LaneId};
 use crate::planner::Planner;
 use crate::reconciler::Reconciler;
 use crate::worker::Worker;
@@ -70,6 +71,18 @@ impl EngineBuilder {
 
     pub fn observer<O: Observer>(&mut self, observer: O) -> &mut Self {
         self.observers.push(Arc::new(observer));
+        self
+    }
+
+    pub(crate) fn fill_worker_lanes(mut self, lane: &LaneConfig) -> Self {
+        for entry in &self.workers {
+            for name in [Lane::DEFAULT, Lane::BACKFILL] {
+                self.config
+                    .lanes
+                    .entry(LaneId::new(entry.name, name))
+                    .or_insert_with(|| lane.clone());
+            }
+        }
         self
     }
 

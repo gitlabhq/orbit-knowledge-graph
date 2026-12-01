@@ -3,7 +3,7 @@ use std::time::Duration;
 use crate::config::{LaneConfig, format_duration};
 use crate::event::Failure;
 use crate::lane::Lane;
-use crate::worker::{Completion, EncodedOutcome, TaskError, TaskErrorKind};
+use crate::worker::{EncodedOutcome, TaskError, TaskErrorKind};
 
 const RETRY_BACKOFF: [Duration; 4] = [
     Duration::from_secs(1),
@@ -33,27 +33,7 @@ pub enum NextStep {
     DeadLetter { class: &'static str, reason: String },
 }
 
-impl Attempt {
-    pub(crate) fn describe(&self) -> &'static str {
-        match self {
-            Attempt::Finished(outcome) => match outcome.completion {
-                Completion::Done(_) => "done",
-                Completion::NoChange => "no change",
-            },
-            Attempt::Failed(failed) => failed.describe(),
-        }
-    }
-}
-
 impl FailedRun {
-    pub(crate) fn describe(&self) -> &'static str {
-        match self {
-            FailedRun::Error(error) => error.describe(),
-            FailedRun::TimedOut => "timed out",
-            FailedRun::DeliveredTooOften { .. } => "delivered too often",
-        }
-    }
-
     pub(crate) fn build_failure(&self) -> Failure {
         match self {
             FailedRun::Error(error) => Failure::new(error.kind(), error),

@@ -92,7 +92,7 @@ engine-nats:
     - if: $CI_PIPELINE_SOURCE == 'merge_request_event' || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       changes:
         - crates/indexing-engine-next/src/**/*
-        - crates/indexing-engine-next/tests/nats/**/*
+        - crates/indexing-engine-next/tests/nats_containers/**/*
         - crates/indexing-engine-next/Cargo.toml
         - .gitlab/ci/indexing-engine-spec.yml
         - Cargo.lock

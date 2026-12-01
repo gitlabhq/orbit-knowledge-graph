@@ -1,4 +1,10 @@
+use std::sync::Arc;
+
 use futures::TryStreamExt;
+use indexing_engine_next::nats::NatsTransport;
+use indexing_engine_next::ports::Ports;
+use indexing_engine_next::testkit::MemoryLedger;
+use indexing_engine_next::testkit::memory::MemoryDoneEvents;
 use testcontainers::core::ContainerPort;
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, ImageExt};
@@ -33,6 +39,12 @@ pub async fn connect_to_empty_nats() -> (async_nats::Client, Option<ContainerAsy
         .expect("the client connects to NATS");
     delete_every_stream(&client).await;
     (client, container)
+}
+
+pub fn build_ports(transport: &NatsTransport) -> Ports {
+    let ledger = Arc::new(MemoryLedger::default());
+    let done = Arc::new(MemoryDoneEvents::default());
+    transport.ports(ledger, done)
 }
 
 pub async fn delete_every_stream(client: &async_nats::Client) {

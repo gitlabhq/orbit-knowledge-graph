@@ -8,7 +8,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 
-use crate::server::{connect_to_empty_nats, delete_every_stream};
+use crate::server::{build_ports, connect_to_empty_nats, delete_every_stream};
 use indexing_engine_next::lease::{HolderId, LeaseRules};
 use indexing_engine_next::nats::{NatsSettings, NatsTransport};
 use indexing_engine_next::{Engine, Exclusive, Outcome, TaskContext, TaskError, Worker};
@@ -103,7 +103,7 @@ impl Pod {
                 .expect("the pod creates or joins the NATS resources"),
         );
         let engine = build_engine(finished);
-        let ports = transport.ports().clone();
+        let ports = build_ports(&transport);
         let holder = HolderId::new(name);
         let serving = tokio::spawn(async move { engine.serve(ports, holder, RULES).await });
         (Self { serving }, transport)
@@ -122,7 +122,6 @@ impl Pod {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "starts a NATS container; mise run test:engine:nats runs it"]
 async fn every_task_finishes_after_a_pod_crash_and_after_a_nats_wipe() {
     let (client, _container) = connect_to_empty_nats().await;
     let finished = FinishedKeys::default();
@@ -168,7 +167,7 @@ async fn submit_every_key(planner: &Engine, transport: &NatsTransport) {
     for key in 0..KEYS {
         planner
             .submit::<SlowWrite>(
-                transport.ports(),
+                &build_ports(transport),
                 Tenant::new("scenario"),
                 &WriteInput { key },
                 Lane::DEFAULT,

@@ -47,12 +47,14 @@ pub enum TaskStep {
     Started {
         cleared_pending: bool,
         waited: Duration,
+        attempt: u16,
     },
     Renewed(Hold),
     RenewalLost,
     RenewalFailed(Failure),
     Finished {
         released_lease: bool,
+        changed: bool,
     },
     Failed {
         failure: Failure,
