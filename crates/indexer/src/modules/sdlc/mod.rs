@@ -88,7 +88,10 @@ pub async fn register_handlers(
     let datalake_client = Arc::new(clients.datalake.clone());
     let graph_client = Arc::new(clients.graph.clone());
 
-    let datalake: Arc<dyn DatalakeQuery> = Arc::new(Datalake::new(datalake_client));
+    let datalake: Arc<dyn DatalakeQuery> = Arc::new(Datalake::new(
+        datalake_client,
+        entity_handler_config.datalake_max_threads,
+    ));
     let checkpoint_store: Arc<dyn crate::checkpoint::CheckpointStore> =
         Arc::new(ClickHouseCheckpointStore::new(graph_client));
     let metrics = SdlcMetrics::new();

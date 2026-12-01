@@ -1,3 +1,6 @@
+{% set page_filter -%}
+startsWith(traversal_path, {traversal_path:String}) {{filters}}
+{%- endset %}
 SELECT
   traversal_path,
   id,
@@ -15,6 +18,12 @@ SELECT
   {{version_column}} AS _version,
   {{deleted_column}} AS _deleted
 FROM siphon_security_findings
-WHERE startsWith(traversal_path, {traversal_path:String}) {{filters}}
+WHERE {{ page_filter }}
+  AND (traversal_path, id, partition_number) IN (
+    SELECT traversal_path, id, partition_number
+    FROM siphon_security_findings
+    WHERE {{ page_filter }}
+    ORDER BY traversal_path, id, partition_number
+    LIMIT {{batch_size}})
 ORDER BY traversal_path, id, partition_number
 LIMIT {{batch_size}}
