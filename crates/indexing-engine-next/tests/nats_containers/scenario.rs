@@ -13,7 +13,7 @@ use crate::server::{connect_to_empty_nats, delete_every_stream};
 use indexing_engine_next::lease::{HolderId, LeaseRules};
 use indexing_engine_next::nats::{NatsSettings, NatsTransport};
 use indexing_engine_next::ports::Ports;
-use indexing_engine_next::testkit::memory::MemoryDoneEvents;
+use indexing_engine_next::testkit::events::MemoryEventStream;
 use indexing_engine_next::testkit::{MemoryLedger, fail_every_nth_progress_read};
 use indexing_engine_next::{Engine, EngineConfig, Exclusive, LaneConfig, Outcome};
 use indexing_engine_next::{Key, Lane, LaneId, NonZeroDuration, Tenant};
@@ -94,8 +94,8 @@ impl Cluster {
         let transport = NatsTransport::open(self.client.clone(), SETTINGS)
             .await
             .expect("the pod creates or joins the NATS resources");
-        let done = Arc::new(MemoryDoneEvents::default());
-        let ports = (self.faults)(transport.ports(self.ledger.clone(), done));
+        let events = Arc::new(MemoryEventStream::default());
+        let ports = (self.faults)(transport.ports(self.ledger.clone(), events));
         let engine = build_engine(&self.worker);
         let served = ports.clone();
         let holder = HolderId::new(name);
