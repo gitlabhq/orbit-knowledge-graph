@@ -55,15 +55,18 @@ Both service accounts need the Reporter role in `team/skills`, or every run ends
 - Never add `.docs-write/` to `.gitignore`: the flows' `read_file` steps read route files there.
 - Residual risk: a prompt injection in a diff, the code, or a trusted thread could make an agent use the token before a check runs.
 
-## Merge order
+## Drift and merge order
 
-`docs-write-merge-order-check` fails on a docs MR while any feature MR it covers is unmerged,
-so docs never merge before the code. Retry the job after the feature MR merges.
-Both flows treat this one failure as expected. They match the job by name, so don't rename it.
+- **Drift:** with the docs-write **Pipeline** trigger on, a green pipeline on a feature MR with a docs MR
+  checks whether the feature MR head moved since the last docs update. On drift, the writer updates the docs MR
+  with new commits and posts one drift note per head. After the feature MR merges, it posts that the docs match.
+- **Merge order:** `docs-write-merge-order-check` fails on a docs MR while any feature MR it covers is unmerged,
+  so docs never merge before the code. Retry the job after the feature MR merges.
+  Both flows treat this one failure as expected. They match the job by name, so don't rename it.
 
 ## Validate
 
-From a `team/skills` checkout, with PyYAML:
+From a `team/skills` checkout, with PyYAML and `jsonschema` (without `jsonschema`, the schema check is skipped):
 
 ```shell
 python3 skills/docs-write/scripts/validate_flow.py \
@@ -84,11 +87,22 @@ Each in a reviewed MR first:
 - **Pipeline** for docs-write, to update docs when a feature MR changes or merges (drift).
 - **Merge request** created and ready for docs-write, to run on every feature MR.
 
-Filter **Pipeline** triggers on `object_attributes.source` (`merge_request_event`, plus `push` for docs-write).
-Flow sessions run as pipelines, so without the filter each session starts another.
-Each run costs about 100 seconds of runner time, even when the gate ends it.
+Filters (`eventTypes`: 3 is Pipeline, 6 is Merge request, 4 is Marked ready, which takes no filter):
+
+| Trigger | Filter |
+|---|---|
+| docs-write **Pipeline** | `object_attributes.status` in `success`; `object_attributes.source` in `merge_request_event`, `push` |
+| docs-review **Pipeline** | `object_attributes.status` in `success`, `failed`; `object_attributes.source` in `merge_request_event` |
+| docs-write **Merge request** | `action` in `created` |
+
+- Flow sessions run as pipelines, so without the source rule each session starts another.
+- docs-review needs `failed`: a docs MR fails on the merge-order job until its feature MRs merge.
+- Add a **Pipeline** trigger only while `SKILLS_REF` points at skills that read pipeline goals, as `8e2ea003` does. Older skills fail on every pipeline.
+- Each run costs about 100 seconds of runner time, even when the gate ends it.
 
 ## Turn it off
 
-Turn off a trigger in **AI** > **Automations**.
-Disabling a flow in **AI** > **Flows** also deletes its service account and triggers.
+- Turn off a trigger in **AI** > **Automations**.
+  Disabling a flow in **AI** > **Flows** also deletes its service account and triggers.
+- Turn off both flows together. docs-write hands off only after a docs-review summary, so with docs-review off its docs MRs stay in draft.
+- To skip one MR, add `~"docs-factory::skip"`.
