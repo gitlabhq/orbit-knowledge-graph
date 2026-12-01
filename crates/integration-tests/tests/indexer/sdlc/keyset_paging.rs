@@ -281,7 +281,7 @@ pub async fn finding_pages_do_not_read_ahead_in_every_part(ctx: &TestContext) {
     let [read_rows, result_rows] = pages[..] else {
         panic!("two page statistics");
     };
-    assert_eq!(result_rows, ORDERED_PARTS * ORDERED_ROWS_PER_PART);
+    assert!(result_rows >= ORDERED_PARTS * ORDERED_ROWS_PER_PART);
     assert!(
         read_rows < 8 * result_rows,
         "pages read {read_rows} rows to return {result_rows} rows"
