@@ -1,5 +1,10 @@
 # yaml-language-server: $schema=schemas/schema-migrations.schema.json
 migrations:
+- version: 131
+  scope: code
+  note: >-
+    Definition drops the signature column that version 130 added. Code tables are
+    re-derived so existing rows lose it.
 - version: 130
   scope: code
   note: >-
