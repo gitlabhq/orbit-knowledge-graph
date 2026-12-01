@@ -257,7 +257,7 @@ Function read_file — src/utils.py:1-2
 
 src/utils.py:1:def read_file(path):
 src/main.py:1:from utils import read_file  » → src/utils.py:1
-src/main.py:10:        read_file("x")  » App::run
+src/main.py:10:        read_file("x")  » App::run → utils::read_file
 ```
 
 - If the term names a definition, its source prints first.
@@ -266,16 +266,18 @@ src/main.py:10:        read_file("x")  » App::run
 - Plain words ignore case, `_`, and `-`, so `read_file` also matches `ReadFile`. Quote `a|b` to match either word.
   Patterns with regular expression characters are regular expressions. For an exact string, use `-F`.
 - Common `rg` options such as `-A`, `-B`, `-C`, `-w`, `-l`, `-c`, `-g`, and `-t` work.
+  `-W` (`--function-context`) prints the whole function around each match, or the lines near the match in a long function.
   To search definitions of one kind, start the query with the kind, such as `def:read_file` or `class:App`.
-- When a call that the search matches resolves in the graph, the line's annotation ends with `→ Type::callee`.
-  The callee is the definition that the call resolves to. In test code, `[test]` follows it.
-  `grep` skips the mark when the enclosing function has more than one called definition of that name in the graph.
-  It also skips the mark when calls of that name use different receivers.
-  To list the calls to one method, search `Type::method` or `Type.method`.
-  In a `Type::method` search, `grep` leaves out calls with no resolved type and prints how many to `stderr`. Search the bare name to see them.
-- When the matches include up to five function or method definitions, `grep` prints the resolved callers of each to `stderr`.
-  With more than five, it prints no callers, so narrow the search to one name to see them.
-- `-W` prints the function around each match. For a long function, it prints only the lines near the match.
+- When `grep` can tell which definition a matched call runs, it adds `→` and that definition,
+  such as `→ Database::execute`, or `→ utils::read_file` for a function outside a type.
+  When the name could refer to more than one definition, `grep` adds no mark.
+  Lines in test code end with `[test]`.
+- To list the calls to one method, search `Type::method` or `Type.method`, such as `Database::execute`.
+  The results include calls like `database.execute()`.
+  `grep` leaves out calls whose type it can't tell and prints how many to `stderr`.
+  To see those calls, search the method name alone.
+- When the matches include the definitions of five or fewer functions or methods, `grep` also prints their callers to `stderr`.
+  With more than five, it prints no callers. To see them, search for one name.
 - `grep` and `context` index files that you edited after the last index.
   If indexing an edited file takes longer than two seconds or fails, `grep` marks the file `(edited since index)`
   and does not show its definitions. For more information, see [troubleshooting](troubleshooting.md#files-marked-edited-since-index).
