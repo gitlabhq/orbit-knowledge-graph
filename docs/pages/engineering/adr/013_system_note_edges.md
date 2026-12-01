@@ -68,6 +68,7 @@ It also parses the commit action, which lists commit SHAs, and the merge action,
 | MERGED, as a supplement | User to MR | Merged |
 | CLOSED, as a supplement | User to MR or work item | Closed |
 | REOPENED, a new edge kind | User to MR or work item | Reopened |
+| REQUESTED_CHANGES, a new edge kind | User to MR | Requested changes |
 
 The edge kinds stay declared in the ontology, and only the extract, transform, and load (ETL) logic is in Rust.
 Each existing edge kind with supplemental writes names the transform as an additional emitter.
@@ -173,6 +174,14 @@ The parsed reference is now the source and the noteable the target.
 The edge takes the traversal path of the noteable, so inbound queries on the target read the correct partition.
 The fix changes the row identity, so an in-place reindex would keep the inverted rows.
 We bumped the schema version, so a migration reindexes into new tables.
+
+### Amendment: requested changes edge (2026-12-01)
+
+The note path now writes a REQUESTED_CHANGES edge from the reviewer to the MR for each requested changes note ([#1595](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/work_items/1595)).
+Rails deletes the reviewer's requested changes state when they approve, but the note stays, so the edge means the reviewer requested changes at least once.
+The edge has no timestamp, and repeated rounds collapse into one row.
+Other review actions, such as reviewed, approved, and unapproved, stay unparsed until review history lands ([#1596](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/work_items/1596)).
+The new edge kind bumped the schema version to 132 with a full rebuild.
 
 ## Benefits of this approach
 
