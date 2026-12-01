@@ -9,8 +9,8 @@ pub mod vue;
 
 use crate::language::SupportLang;
 use orbit_utils::markdown::LineIndex;
-use rule_engine::intern::Lang;
-use rule_engine::sentinel::{Killed, Sentinel};
+use rule_engine::intern::Symbols;
+use rule_engine::sentinel::{Cut, Killed, Sentinel};
 use rule_engine::tree::{Building, Node, Tree};
 use rule_engine::{Config, Engine, Input, Source};
 
@@ -34,10 +34,10 @@ impl Source for TreeSitter {
     fn build(
         &self,
         inputs: &[Input<'_>],
-        lang: &Lang,
+        lang: &Symbols,
         config: &Config,
         budget: &Sentinel,
-    ) -> Result<(Tree<Building>, Option<Killed>), Killed> {
+    ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
         let [input] = inputs else {
             unreachable!("a per-input source builds one input")
         };
@@ -49,7 +49,7 @@ impl Source for TreeSitter {
 /// A hand-written reader: markdown, Vue or GraphQL.
 pub struct Reader {
     pub language: SupportLang,
-    read: fn(&str, &Lang, &str) -> Tree<Building>,
+    read: fn(&str, &Symbols, &str) -> Tree<Building>,
 }
 
 impl Source for Reader {
@@ -64,10 +64,10 @@ impl Source for Reader {
     fn build(
         &self,
         inputs: &[Input<'_>],
-        lang: &Lang,
+        lang: &Symbols,
         _: &Config,
         budget: &Sentinel,
-    ) -> Result<(Tree<Building>, Option<Killed>), Killed> {
+    ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
         let [input] = inputs else {
             unreachable!("a per-input source builds one input")
         };
@@ -128,7 +128,7 @@ pub fn parse(
     path: &str,
     source: &str,
     run: &Sentinel,
-) -> Result<(Tree<Building>, Option<Killed>), Killed> {
+) -> Result<(Tree<Building>, Option<Cut>), Killed> {
     let budget = run
         .child(PARSE, path, engine.config.budget("file_parse_ms"))
         .on_thread_cpu();

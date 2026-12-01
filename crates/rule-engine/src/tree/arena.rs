@@ -2,18 +2,19 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::{Building, Editable, Node, Tag, Tree, TreeData};
+use crate::Id;
 use crate::state::Stage;
 
-pub(crate) const NONE: u32 = u32::MAX;
+pub(crate) const NONE: Id<Node> = Id::new(u32::MAX);
 
 #[derive(Clone)]
 pub(crate) struct Entry {
     node: Node,
-    parent: u32,
-    first_child: u32,
-    last_child: u32,
-    next_sibling: u32,
-    previous_sibling: u32,
+    parent: Id<Node>,
+    first_child: Id<Node>,
+    last_child: Id<Node>,
+    next_sibling: Id<Node>,
+    previous_sibling: Id<Node>,
 }
 
 impl Entry {
@@ -28,7 +29,7 @@ impl Entry {
         }
     }
 
-    fn removed(id: u32) -> Self {
+    fn removed(id: Id<Node>) -> Self {
         Self {
             parent: id,
             ..Self::new(Node::default())
@@ -36,7 +37,7 @@ impl Entry {
     }
 }
 
-fn link(id: u32) -> Option<u32> {
+fn held(id: Id<Node>) -> Option<Id<Node>> {
     (id != NONE).then_some(id)
 }
 
@@ -48,7 +49,7 @@ impl Tree<Building> {
             nodes,
             free: Vec::new(),
             retired: Vec::new(),
-            root: 0,
+            root: Id::default(),
             label: String::new(),
             tags: FxHashMap::default(),
             source: std::sync::Arc::from(""),
@@ -61,7 +62,7 @@ impl Tree<Building> {
         Self::with_capacity(1, root_node)
     }
 
-    /// A parsed file's tree: its root over `source`, labelled with its path.
+    /// An input's tree: its root over `source`, labelled with the input's label.
     pub fn for_source(capacity: usize, root_node: Node, label: &str, source: &str) -> Self {
         let mut tree = Self::with_capacity(capacity, root_node);
         tree.label = label.to_string();
@@ -74,20 +75,21 @@ impl Tree<Building> {
     pub(crate) fn restore(
         label: String,
         slots: usize,
-        root: u32,
-        stored: Vec<(u32, Node, u32)>,
-        tags: FxHashMap<u32, SmallVec<[Tag; 2]>>,
-        mount: (Option<super::Mount>, Vec<(u32, u32)>),
+        root: Id<Node>,
+        stored: Vec<(Id<Node>, Node, Id<Node>)>,
+        tags: FxHashMap<Id<Node>, SmallVec<[Tag; 2]>>,
+        mount: (Option<super::Mount>, Vec<(Id<Node>, u32)>),
     ) -> Tree {
         let mut tree = Self::new(Node::default());
-        tree.nodes = (0..slots as u32).map(Entry::removed).collect();
+        tree.nodes = (0..slots as u32).map(Id::new).map(Entry::removed).collect();
         tree.root = root;
         tree.label = label;
         tree.tags = tags;
         for &(id, node, _) in &stored {
-            tree.nodes[id as usize] = Entry::new(node);
+            tree.nodes[id.index()] = Entry::new(node);
         }
         tree.free = (0..slots as u32)
+            .map(Id::new)
             .filter(|&id| tree.is_removed(id))
             .collect();
         for &(id, _, parent) in &stored {
@@ -101,32 +103,32 @@ impl Tree<Building> {
 }
 
 impl TreeData {
-    pub(crate) fn node(&self, id: u32) -> &Node {
-        &self.nodes[id as usize].node
+    pub(crate) fn node(&self, id: Id<Node>) -> &Node {
+        &self.nodes[id.index()].node
     }
 
-    pub(crate) fn is_removed(&self, id: u32) -> bool {
-        self.nodes[id as usize].parent == id
+    pub(crate) fn is_removed(&self, id: Id<Node>) -> bool {
+        self.nodes[id.index()].parent == id
     }
 
-    pub(crate) fn parent(&self, id: u32) -> Option<u32> {
-        link(self.nodes[id as usize].parent).filter(|&parent| parent != id)
+    pub(crate) fn parent(&self, id: Id<Node>) -> Option<Id<Node>> {
+        held(self.nodes[id.index()].parent).filter(|&parent| parent != id)
     }
 
-    pub(crate) fn first_child(&self, id: u32) -> Option<u32> {
-        link(self.nodes[id as usize].first_child)
+    pub(crate) fn first_child(&self, id: Id<Node>) -> Option<Id<Node>> {
+        held(self.nodes[id.index()].first_child)
     }
 
-    pub(crate) fn last_child(&self, id: u32) -> Option<u32> {
-        link(self.nodes[id as usize].last_child)
+    pub(crate) fn last_child(&self, id: Id<Node>) -> Option<Id<Node>> {
+        held(self.nodes[id.index()].last_child)
     }
 
-    pub(crate) fn next_sibling(&self, id: u32) -> Option<u32> {
-        link(self.nodes[id as usize].next_sibling)
+    pub(crate) fn next_sibling(&self, id: Id<Node>) -> Option<Id<Node>> {
+        held(self.nodes[id.index()].next_sibling)
     }
 
-    pub(crate) fn previous_sibling(&self, id: u32) -> Option<u32> {
-        link(self.nodes[id as usize].previous_sibling)
+    pub(crate) fn previous_sibling(&self, id: Id<Node>) -> Option<Id<Node>> {
+        held(self.nodes[id.index()].previous_sibling)
     }
 }
 
@@ -134,18 +136,18 @@ impl<S: Stage> Tree<S>
 where
     Self: Editable,
 {
-    pub(crate) fn node_mut(&mut self, id: u32) -> &mut Node {
-        &mut self.nodes[id as usize].node
+    pub(crate) fn node_mut(&mut self, id: Id<Node>) -> &mut Node {
+        &mut self.nodes[id.index()].node
     }
 
     /// A node under no parent, to attach later.
-    pub(crate) fn new_node(&mut self, node: Node) -> u32 {
+    pub(crate) fn new_node(&mut self, node: Node) -> Id<Node> {
         if let Some(id) = self.free.pop() {
-            self.nodes[id as usize] = Entry::new(node);
+            self.nodes[id.index()] = Entry::new(node);
             return id;
         }
         self.nodes.push(Entry::new(node));
-        self.nodes.len() as u32 - 1
+        Id::new(self.nodes.len() as u32 - 1)
     }
 
     /// Makes the slots removed so far reusable. A caller holding ids across removals calls this once it drops them.
@@ -154,7 +156,7 @@ where
         data.free.append(&mut data.retired);
     }
 
-    pub fn append(&mut self, parent: u32, node: Node) -> u32 {
+    pub fn append(&mut self, parent: Id<Node>, node: Node) -> Id<Node> {
         let id = self.new_node(node);
         self.attach(parent, id);
         id
@@ -164,11 +166,11 @@ where
     /// under `parent`: `place(tree, parent, from, node)` appends each node.
     pub(crate) fn graft(
         &mut self,
-        parent: u32,
+        parent: Id<Node>,
         src: Option<&TreeData>,
-        root: u32,
-        mut place: impl FnMut(&mut Self, u32, u32, Node) -> u32,
-    ) -> u32 {
+        root: Id<Node>,
+        mut place: impl FnMut(&mut Self, Id<Node>, Id<Node>, Node) -> Id<Node>,
+    ) -> Id<Node> {
         let node = *src.unwrap_or(&**self).node(root);
         let top = place(self, parent, root, node);
         let (mut pending, mut kids) = (vec![(root, top)], Vec::new());
@@ -191,54 +193,54 @@ where
     }
 
     /// Makes the detached `child` the last child of `parent`.
-    pub(crate) fn attach(&mut self, parent: u32, child: u32) {
-        let last = self.nodes[parent as usize].last_child;
-        let entry = &mut self.nodes[child as usize];
+    pub(crate) fn attach(&mut self, parent: Id<Node>, child: Id<Node>) {
+        let last = self.nodes[parent.index()].last_child;
+        let entry = &mut self.nodes[child.index()];
         entry.parent = parent;
         entry.previous_sibling = last;
-        match link(last) {
-            Some(last) => self.nodes[last as usize].next_sibling = child,
-            None => self.nodes[parent as usize].first_child = child,
+        match held(last) {
+            Some(last) => self.nodes[last.index()].next_sibling = child,
+            None => self.nodes[parent.index()].first_child = child,
         }
-        self.nodes[parent as usize].last_child = child;
+        self.nodes[parent.index()].last_child = child;
     }
 
     /// Puts the detached `node` before `sibling`, which has a parent.
-    pub(crate) fn insert_before(&mut self, sibling: u32, node: u32) {
-        let parent = self.nodes[sibling as usize].parent;
-        let previous = self.nodes[sibling as usize].previous_sibling;
-        let entry = &mut self.nodes[node as usize];
+    pub(crate) fn insert_before(&mut self, sibling: Id<Node>, node: Id<Node>) {
+        let parent = self.nodes[sibling.index()].parent;
+        let previous = self.nodes[sibling.index()].previous_sibling;
+        let entry = &mut self.nodes[node.index()];
         entry.parent = parent;
         entry.previous_sibling = previous;
         entry.next_sibling = sibling;
-        self.nodes[sibling as usize].previous_sibling = node;
-        match link(previous) {
-            Some(previous) => self.nodes[previous as usize].next_sibling = node,
-            None => self.nodes[parent as usize].first_child = node,
+        self.nodes[sibling.index()].previous_sibling = node;
+        match held(previous) {
+            Some(previous) => self.nodes[previous.index()].next_sibling = node,
+            None => self.nodes[parent.index()].first_child = node,
         }
     }
 
-    pub(crate) fn detach(&mut self, id: u32) {
-        let entry = &self.nodes[id as usize];
+    pub(crate) fn detach(&mut self, id: Id<Node>) {
+        let entry = &self.nodes[id.index()];
         let (parent, previous, next) = (entry.parent, entry.previous_sibling, entry.next_sibling);
         if parent != NONE {
-            match link(previous) {
-                Some(previous) => self.nodes[previous as usize].next_sibling = next,
-                None => self.nodes[parent as usize].first_child = next,
+            match held(previous) {
+                Some(previous) => self.nodes[previous.index()].next_sibling = next,
+                None => self.nodes[parent.index()].first_child = next,
             }
-            match link(next) {
-                Some(next) => self.nodes[next as usize].previous_sibling = previous,
-                None => self.nodes[parent as usize].last_child = previous,
+            match held(next) {
+                Some(next) => self.nodes[next.index()].previous_sibling = previous,
+                None => self.nodes[parent.index()].last_child = previous,
             }
         }
-        let entry = &mut self.nodes[id as usize];
+        let entry = &mut self.nodes[id.index()];
         entry.parent = NONE;
         entry.previous_sibling = NONE;
         entry.next_sibling = NONE;
     }
 
     /// Detaches `id` and removes it and everything under it, tags included.
-    pub(crate) fn remove_subtree(&mut self, id: u32) {
+    pub(crate) fn remove_subtree(&mut self, id: Id<Node>) {
         self.detach(id);
         let mut pending = vec![id];
         while let Some(at) = pending.pop() {
@@ -248,13 +250,13 @@ where
                 child = self.next_sibling(c);
             }
             self.tags.remove(&at);
-            self.nodes[at as usize] = Entry::removed(at);
+            self.nodes[at.index()] = Entry::removed(at);
             self.retired.push(at);
         }
     }
 
     /// Puts the detached `replacements` where `target` was and removes it.
-    pub(crate) fn replace(&mut self, target: u32, replacements: Vec<u32>) {
+    pub(crate) fn replace(&mut self, target: Id<Node>, replacements: Vec<Id<Node>>) {
         let field = self.node(target).field;
         if target == self.root && replacements.len() != 1 {
             for node in replacements {
@@ -277,16 +279,16 @@ where
 
     /// Drops removed slots and numbers the nodes in preorder.
     pub(crate) fn compact(&mut self) {
-        let order: Vec<u32> = self.root().subtree().map(|c| c.index()).collect();
+        let order: Vec<Id<Node>> = self.root().subtree().map(|c| c.index()).collect();
         let mut map = vec![NONE; self.nodes.len()];
         for (new, &old) in order.iter().enumerate() {
-            map[old as usize] = new as u32;
+            map[old.index()] = Id::new(new as u32);
         }
-        let remap = |id: u32| link(id).map_or(NONE, |id| map[id as usize]);
+        let remap = |id: Id<Node>| held(id).map_or(NONE, |id| map[id.index()]);
         self.nodes = order
             .iter()
             .map(|&old| {
-                let e = &self.nodes[old as usize];
+                let e = &self.nodes[old.index()];
                 Entry {
                     node: e.node,
                     parent: remap(e.parent),
@@ -299,14 +301,14 @@ where
             .collect();
         self.tags = std::mem::take(&mut self.tags)
             .into_iter()
-            .filter_map(|(id, tags)| link(map[id as usize]).map(|id| (id, tags)))
+            .filter_map(|(id, tags)| held(map[id.index()]).map(|id| (id, tags)))
             .collect();
         self.mounts = std::mem::take(&mut self.mounts)
             .into_iter()
-            .filter_map(|(at, pos)| link(map[at as usize]).map(|at| (at, pos)))
+            .filter_map(|(at, pos)| held(map[at.index()]).map(|at| (at, pos)))
             .collect();
         self.free.clear();
         self.retired.clear();
-        self.root = 0;
+        self.root = Id::default();
     }
 }

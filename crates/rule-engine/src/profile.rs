@@ -18,6 +18,7 @@ use super::run::fn_name;
 use super::sentinel::Killed;
 use super::sink::{SINK, Sink, Stream};
 use super::{Entry, Id, Key, Memo, Val, Vals};
+use crate::sentinel::Kill;
 
 pub use super::sink::flush;
 
@@ -150,12 +151,14 @@ impl TreeRows {
             );
         }
         let kills = killed.map_or_else(String::new, |k| {
-            let cause = match k.cancelled {
-                true => "cancelled".to_string(),
-                false => clean(&k.label),
+            let (cause, spent, budget) = match k.kill {
+                Kill::Cancelled => ("cancelled".to_string(), String::new(), String::new()),
+                Kill::Timeout { spent, budget } => {
+                    (clean(&k.label), spent.to_string(), budget.to_string())
+                }
+                _ => (clean(&k.label), String::new(), String::new()),
             };
-            let budget = k.budget.map_or_else(String::new, |b| b.to_string());
-            format!("{tree}\t{phase}\t{cause}\t{}\t{budget}\n", k.spent)
+            format!("{tree}\t{phase}\t{cause}\t{spent}\t{budget}\n")
         });
         sink.write(
             &[
@@ -206,7 +209,7 @@ struct RunCounters {
     kept: FxHashMap<u64, (Id<Entry>, u64, bool)>,
     /// Lookups per callee.
     lookups: FxHashMap<Id<Entry>, u64>,
-    selects: FxHashMap<u32, Select>,
+    selects: FxHashMap<crate::Id<crate::expr::IndexSpec>, Select>,
     /// Memo entries and bytes this run added to the sink's gauges.
     memo: (i64, i64),
 }

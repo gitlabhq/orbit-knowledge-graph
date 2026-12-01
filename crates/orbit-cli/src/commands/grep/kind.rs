@@ -42,7 +42,7 @@ pub(super) fn languages(requested: &mut Vec<String>) -> Vec<String> {
         if definitions.iter().any(|def| def.name() == name) {
             return Some(name.to_string());
         }
-        let language = SupportLang::from_alias(name).or_else(|| SupportLang::from_family(name))?;
+        let language = SupportLang::from_alias(name).or_else(|| SupportLang::from_group(name))?;
         let (_, entry) = all_languages().find(|(lang, _)| *lang == language)?;
         let glob = format!("*.{}", entry.extensions().first()?);
         definitions

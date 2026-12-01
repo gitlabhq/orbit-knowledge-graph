@@ -1,5 +1,6 @@
 use super::{Editable, Tree, TreeData};
-use crate::intern::Lang;
+use crate::Id;
+use crate::intern::Symbols;
 use crate::state::Stage;
 
 #[derive(Clone, Copy, Debug, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
@@ -26,10 +27,10 @@ pub struct Node {
 }
 
 impl TreeData {
-    pub fn text<'a>(&'a self, id: u32, lang: &'a Lang) -> &'a str {
+    pub fn text<'a>(&'a self, id: Id<Node>, symbols: &'a Symbols) -> &'a str {
         let node = self.node(id);
         if node.sym != 0 {
-            return lang.syms.resolve(node.sym);
+            return symbols.syms.resolve(node.sym);
         }
         if node.synth || !node.named {
             return "";
@@ -39,14 +40,14 @@ impl TreeData {
             .unwrap_or("")
     }
 
-    pub fn sym_of(&self, id: u32, lang: &Lang) -> u32 {
+    pub fn sym_of(&self, id: Id<Node>, symbols: &Symbols) -> u32 {
         let node = self.node(id);
         if node.sym != 0 {
             return node.sym;
         }
-        match self.text(id, lang) {
+        match self.text(id, symbols) {
             "" => 0,
-            text => lang.syms.intern(text),
+            text => symbols.syms.intern(text),
         }
     }
 }
@@ -57,13 +58,13 @@ where
 {
     /// Keeps only the vocabulary's nodes with their text turned into
     /// symbols, and drops the source.
-    pub fn keep_vocabulary(&mut self, lang: &Lang) {
-        let order: Vec<u32> = self.root().descendants().map(|c| c.index()).collect();
+    pub fn keep_vocabulary(&mut self, symbols: &Symbols) {
+        let order: Vec<_> = self.root().descendants().map(|c| c.index()).collect();
         for id in order {
-            if !lang.in_vocabulary(self.node(id).kind) {
+            if !symbols.in_vocabulary(self.node(id).kind) {
                 let children: Vec<_> = self.cursor(id).children().map(|c| c.index()).collect();
                 for child in children {
-                    if lang.in_vocabulary(self.node(child).kind) {
+                    if symbols.in_vocabulary(self.node(child).kind) {
                         self.node_mut(child).lifted = true;
                     }
                     self.detach(child);
@@ -74,9 +75,9 @@ where
                 self.node_mut(id).field = 0;
             }
         }
-        let order: Vec<u32> = self.root().subtree().map(|c| c.index()).collect();
+        let order: Vec<_> = self.root().subtree().map(|c| c.index()).collect();
         for id in order {
-            let sym = self.sym_of(id, lang);
+            let sym = self.sym_of(id, symbols);
             self.node_mut(id).sym = sym;
         }
         self.source = std::sync::Arc::from("");
@@ -111,12 +112,12 @@ mod tests {
         let kids: Vec<_> = tree
             .root()
             .children()
-            .map(|c| (c.kind(), c.sym(), c.index()))
+            .map(|c| (c.kind(), c.sym(), c.index().get()))
             .collect();
         assert_eq!(kids, [(2, 20, 1), (4, 40, 2)]);
         assert_eq!(tree.nodes.len(), 3);
-        assert_eq!(tree.get_tag(1, 7), Some(70));
-        assert_eq!(tree.get_tag(2, 8), Some(80));
+        assert_eq!(tree.get_tag(Id::new(1), 7), Some(70));
+        assert_eq!(tree.get_tag(Id::new(2), 8), Some(80));
         assert_eq!(tree.tags.len(), 2, "the removed node's tag is gone");
     }
 
@@ -129,9 +130,12 @@ mod tests {
         tree.replace(replaced, vec![replacement]);
         assert!(tree.is_removed(replaced));
         assert_eq!(tree.get_tag(replaced, 7), None);
-        assert_eq!(tree.cursor(replacement).parent().unwrap().index(), 0);
+        assert_eq!(tree.cursor(replacement).parent().unwrap().index().get(), 0);
         let tree = tree.freeze();
-        assert_eq!(tree.tags.keys().collect::<Vec<_>>(), Vec::<&u32>::new());
+        assert_eq!(
+            tree.tags.keys().collect::<Vec<_>>(),
+            Vec::<&Id<Node>>::new()
+        );
     }
 
     #[test]
@@ -150,6 +154,6 @@ mod tests {
         assert_eq!(reused, removed);
         assert_eq!(tree.get_tag(reused, 7), None);
         assert_eq!(tree.node(reused).kind, 4);
-        assert_eq!(tree.cursor(reused).parent().unwrap().index(), 0);
+        assert_eq!(tree.cursor(reused).parent().unwrap().index().get(), 0);
     }
 }

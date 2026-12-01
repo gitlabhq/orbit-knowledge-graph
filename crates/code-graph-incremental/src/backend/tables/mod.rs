@@ -14,6 +14,7 @@ use crate::error::Error;
 use rule_engine::Engine;
 use rule_engine::function;
 use rule_engine::sentinel::Sentinel;
+use rule_engine::session::{Reindexing, Session};
 use rule_engine::{Cx, Function, Loc, Module, Row, Trees, Val, Vals};
 
 /// The rows backend: rules write rows with `row(shape, node, column: value,
@@ -56,7 +57,7 @@ fn write_rows(cx: &mut Cx<'_, '_, Rows>, a: &[Vals]) {
             })
             .collect();
         cx.emit_row(Row {
-            shape: shape as u16,
+            shape: rule_engine::Id::new(shape),
             at,
             values,
         });
@@ -170,7 +171,7 @@ impl<'a> Envelope<'a> {
 pub struct Scope<'a> {
     pub include_directories: bool,
     pub owns_file: &'a dyn Fn(&str) -> bool,
-    pub only: Option<&'a FxHashSet<u32>>,
+    pub only: Option<&'a FxHashSet<rule_engine::Id<rule_engine::tree::Tree>>>,
 }
 
 impl Scope<'_> {
@@ -182,7 +183,12 @@ impl Scope<'_> {
         }
     }
 
-    fn writes(&self, entity: &str, ti: u32, label: &str) -> bool {
+    fn writes(
+        &self,
+        entity: &str,
+        ti: rule_engine::Id<rule_engine::tree::Tree>,
+        label: &str,
+    ) -> bool {
         let in_only = self.only.is_none_or(|only| only.contains(&ti));
         match entity {
             "Directory" => self.include_directories,
@@ -414,7 +420,7 @@ impl Tables {
                 rule_engine::Error(format!("export rule names unknown table '{name}'"))
             })
         };
-        let rows = &engine.pipeline.rows;
+        let rows = engine.row_shapes();
         if let Some(extra) = section
             .shapes
             .keys()
@@ -479,7 +485,7 @@ pub fn export(
     scope: &Scope,
 ) -> Result<Vec<(String, RecordBatch)>, Error> {
     envelope.check(tables)?;
-    let parts = state.parts(engine.lang.input_set());
+    let parts = state.parts(engine.symbols.input_set().index());
     let trees = Trees::Sets(&parts, u64::MAX);
     Sink {
         engine,
@@ -503,10 +509,10 @@ pub fn export_directories(
         only: Some(&none),
     };
     let tables = |engine: &Engine| Tables::load(engine, ontology, &ExportConfig::default());
-    export_unparsed(tables, envelope, &scope, |engine, state| {
-        state.session.trees = paths
+    export_unparsed(tables, envelope, &scope, |engine, session| {
+        session.trees = paths
             .iter()
-            .map(|path| crate::driver::stub(&engine.lang, path, 0, ""))
+            .map(|path| crate::driver::stub(&engine.symbols, path, 0, ""))
             .collect();
     })
 }
@@ -517,14 +523,26 @@ pub(crate) fn export_unparsed(
     tables: impl FnOnce(&Engine) -> Result<Tables, rule_engine::Error>,
     envelope: &Envelope,
     scope: &Scope,
-    fill: impl FnOnce(&Engine, &mut State),
+    fill: impl FnOnce(&Engine, &mut Session<Reindexing>),
 ) -> Result<Vec<(String, RecordBatch)>, Error> {
-    let engine = crate::language::engine(crate::language::SupportLang::Markdown).build()?;
+    let engine =
+        crate::CodeGraph::engine(crate::language::SupportLang::Markdown.group()).build()?;
     let tables = tables(&engine)?;
-    let mut state = State::default();
-    fill(&engine, &mut state);
+    let mut session = Session::default().diff(&[]);
+    fill(&engine, &mut session);
     let mut report = Report::default();
-    crate::driver::finish(&engine, &mut state, &Sentinel::disabled(), &mut report)?;
+    let sets = crate::driver::finish(
+        &engine,
+        &mut session,
+        &[],
+        &Sentinel::disabled(),
+        &mut report,
+    )?;
+    let state = State {
+        session: session.indexed(),
+        sets,
+        ..State::default()
+    };
     export(&engine, &state, &report, &tables, envelope, scope)
 }
 
@@ -540,7 +558,7 @@ type Ids = FxHashMap<Loc, (i64, usize, bool)>;
 
 impl Sink<'_> {
     fn text(&self, value: Option<Val>) -> Cow<'_, str> {
-        let lang = &self.engine.lang;
+        let lang = &self.engine.symbols;
         if let Some(Val::List(id)) = value {
             let items: Vec<Cow<'_, str>> = lang
                 .lists
@@ -571,10 +589,10 @@ impl Sink<'_> {
         let mut out = Vec::new();
         let (entities, edges): (Vec<&Row>, Vec<&Row>) = rows
             .iter()
-            .partition(|r| self.tables.shapes[usize::from(r.shape)].id.is_some());
+            .partition(|r| self.tables.shapes[r.shape.index()].id.is_some());
         let mut ids = Ids::default();
         for row in entities {
-            let shape = &self.tables.shapes[usize::from(row.shape)];
+            let shape = &self.tables.shapes[row.shape.index()];
             let at = shape.table;
             let (seed, parts) = shape.id.as_ref().expect("entity rows have ids");
             let parts: Vec<String> = parts
@@ -593,7 +611,7 @@ impl Sink<'_> {
             }
         }
         for row in edges {
-            let shape = &self.tables.shapes[usize::from(row.shape)];
+            let shape = &self.tables.shapes[row.shape.index()];
             let at = shape.table;
             let Some(nodes) = self.endpoints(&tables[at], shape, row, &ids) else {
                 continue;
@@ -701,7 +719,7 @@ mod tests {
     use super::*;
 
     fn python() -> Engine {
-        crate::language::engine(crate::language::SupportLang::Python)
+        crate::CodeGraph::engine(crate::language::SupportLang::Python.group())
             .build()
             .expect("python rules load")
     }

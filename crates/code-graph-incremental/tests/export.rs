@@ -71,7 +71,7 @@ fn export_config_emits_typed_metadata_and_envelope_overrides() {
     let repo = tempfile::tempdir().unwrap();
     write_all(repo.path(), &[("main.py", MAIN.as_bytes())]);
     let sources = common::walk(repo.path());
-    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .config(Config::UNLIMITED)
         .build()
         .unwrap();
@@ -139,7 +139,7 @@ fn export_config_emits_typed_metadata_and_envelope_overrides() {
 }
 
 fn export_repo(root: &Path) -> Exported {
-    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .config(Config::UNLIMITED)
         .build()
         .unwrap();
@@ -414,7 +414,8 @@ fn cross_file_timeout_still_exports_every_family() {
         report
             .skipped
             .iter()
-            .all(|skip| skip.label == "resolve" && !skip.cancelled)
+            .all(|skip| skip.label == "resolve"
+                && skip.kill != rule_engine::sentinel::Kill::Cancelled)
     );
 }
 
@@ -436,7 +437,7 @@ fn definition_coordinates_cover_the_same_span_as_bytes() {
     ] {
         let repo = tempfile::tempdir().unwrap();
         write_all(repo.path(), &[(path, source.as_bytes())]);
-        let engine = code_graph_incremental::language::engine(language)
+        let engine = code_graph_incremental::CodeGraph::engine(language.group())
             .config(Config::UNLIMITED)
             .build()
             .unwrap();
@@ -640,7 +641,7 @@ fn exporting_deeply_nested_definitions_grows_linearly() {
         source += &"}\n".repeat(levels);
         let repo = tempfile::tempdir().unwrap();
         write_all(repo.path(), &[("deep.js", source.as_bytes())]);
-        let engine = code_graph_incremental::language::engine(SupportLang::JavaScript)
+        let engine = code_graph_incremental::CodeGraph::engine(SupportLang::JavaScript.group())
             .config(Config::UNLIMITED)
             .build()
             .unwrap();
@@ -680,7 +681,7 @@ fn exporting_some_trees_matches_the_full_export_of_those_files() {
         repo.path(),
         &[("utils.py", UTILS.as_bytes()), ("main.py", MAIN.as_bytes())],
     );
-    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .config(Config::UNLIMITED)
         .build()
         .unwrap();
@@ -693,8 +694,9 @@ fn exporting_some_trees_matches_the_full_export_of_those_files() {
         .trees
         .iter()
         .position(|tree| tree.label == "main.py")
-        .unwrap() as u32;
-    let export = |only: Option<&rustc_hash::FxHashSet<u32>>| Exported {
+        .map(|ti| rule_engine::Id::new(ti as u32))
+        .unwrap();
+    let export = |only: Option<&rustc_hash::FxHashSet<_>>| Exported {
         tables: tables::export(
             &engine,
             &state,
@@ -744,7 +746,7 @@ fn a_markdown_code_fence_indexes_its_language_in_place() {
         "# Usage\n\n```python\ndef greet(name):\n    return name\n```\n",
     )
     .unwrap();
-    let engine = code_graph_incremental::language::engine(SupportLang::Markdown)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Markdown.group())
         .build()
         .unwrap();
     let ontology = Ontology::load_embedded().unwrap();

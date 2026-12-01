@@ -4,9 +4,9 @@
 
 use crate::config::Config;
 use crate::host::{Module, Registration, register};
-use crate::intern::Lang;
+use crate::intern::Symbols;
 use crate::rules::{Program, Rules, Validated};
-use crate::sentinel::{Killed, Sentinel};
+use crate::sentinel::{Cut, Killed, Sentinel};
 use crate::spec::DataSpec;
 use crate::state::State;
 use crate::tree::{Building, Tree};
@@ -46,11 +46,21 @@ pub trait Source: Send + Sync {
     fn build(
         &self,
         inputs: &[Input<'_>],
-        lang: &Lang,
+        symbols: &Symbols,
         config: &Config,
         budget: &Sentinel,
-    ) -> Result<(Tree<Building>, Option<Killed>), Killed>;
+    ) -> Result<(Tree<Building>, Option<Cut>), Killed>;
 }
+
+/// The client's hooks into a run; every hook does nothing unless the client
+/// says otherwise.
+pub trait Frontend: Send + Sync {
+    /// Runs on a group of trees once it freezes, before the per-tree phases
+    /// that read frozen trees.
+    fn frozen(&self, _group: &mut [Tree], _lang: &Symbols) {}
+}
+
+impl Frontend for () {}
 
 /// The data a source's rule set declares, by name.
 #[derive(Clone, Copy)]
@@ -67,7 +77,7 @@ impl<'a> Settings<'a> {
 
 pub struct Engine {
     pub(crate) sources: Vec<Mounted>,
-    pub lang: Lang,
+    pub symbols: Symbols,
     /// Per tree set, the source that builds its trees; none for the set
     /// inputs parse into.
     pub(crate) sets: Vec<Option<Box<dyn Source>>>,
@@ -75,8 +85,9 @@ pub struct Engine {
     /// the reading sources run.
     pub(crate) whole_rules: usize,
     pub config: Config,
-    pub pipeline: Pipeline,
+    pub(crate) pipeline: Pipeline,
     pub(crate) observer: crate::observe::Active,
+    pub(crate) frontend: Box<dyn Frontend>,
     /// A hash of the rule sources, so a snapshot is read only by the
     /// program that wrote it.
     pub program_hash: u64,
@@ -106,10 +117,16 @@ pub struct EngineBuilder {
     rules: Option<PipelineSource>,
     modules: Vec<Registration>,
     config: Config,
-    lang: Option<Lang>,
+    symbols: Option<Symbols>,
+    frontend: Box<dyn Frontend>,
 }
 
 impl EngineBuilder {
+    pub fn frontend(mut self, frontend: Box<dyn Frontend>) -> Self {
+        self.frontend = frontend;
+        self
+    }
+
     /// Adds a source whose trees run the modules that apply to `scope`.
     pub fn source(mut self, source: Box<dyn Source>, scope: Option<&'static str>) -> Self {
         self.sources.push((source, scope, true));
@@ -142,8 +159,8 @@ impl EngineBuilder {
 
     /// An existing interner, so ids in a graph restored from a snapshot and
     /// ids in the rules agree; a fresh one unless given.
-    pub fn lang(mut self, lang: Lang) -> Self {
-        self.lang = Some(lang);
+    pub fn symbols(mut self, symbols: Symbols) -> Self {
+        self.symbols = Some(symbols);
         self
     }
 
@@ -169,14 +186,14 @@ impl EngineBuilder {
             .map(|(_, scope, reads)| (*scope, *reads))
             .collect();
         let State {
-            data: Rules { lang, hash },
+            data: Rules { symbols, hash },
             stage:
                 Validated {
                     pipeline,
                     of_source,
                     whole_rules,
                 },
-        } = Program::read(self.lang.unwrap_or_default(), &source, &scopes)?
+        } = Program::read(self.symbols.unwrap_or_default(), &source, &scopes)?
             .compose(&scopes)?
             .build(self.modules)?
             .validate()?;
@@ -190,23 +207,23 @@ impl EngineBuilder {
             })
             .collect();
         let mut sets: Vec<Option<Box<dyn Source>>> =
-            lang.tree_sets().iter().map(|_| None).collect();
+            symbols.tree_sets().iter().map(|_| None).collect();
         for (name, mut source) in whole {
-            let set = lang
+            let set = symbols
                 .tree_set(&name)
-                .filter(|&set| !lang.tree_sets()[set].per_file)
+                .filter(|&set| !symbols.tree_sets()[set.index()].per_input)
                 .ok_or_else(|| Error(format!("{name} is not a whole tree set")))?;
             source.load(Settings {
                 pipeline: &pipeline,
                 rules: whole_rules,
             })?;
-            sets[set] = Some(source);
+            sets[set.index()] = Some(source);
         }
-        if let Some(missing) = lang
+        if let Some(missing) = symbols
             .tree_sets()
             .iter()
             .zip(&sets)
-            .find(|(s, f)| !s.per_file && f.is_none())
+            .find(|(s, f)| !s.per_input && f.is_none())
         {
             return Err(Error(format!("tree set {} has no source", missing.0.name)));
         }
@@ -215,15 +232,21 @@ impl EngineBuilder {
             pipeline,
             sets,
             whole_rules,
-            lang,
+            symbols,
             config: self.config,
             observer: crate::observe::active(group.unwrap_or("")),
+            frontend: self.frontend,
             program_hash: hash,
         })
     }
 }
 
 impl Engine {
+    /// The row shapes the program declares, by id.
+    pub fn row_shapes(&self) -> &[crate::RowShape] {
+        &self.pipeline.rows
+    }
+
     pub(crate) fn on(&self, e: crate::observe::Event<'_>) {
         crate::observe::Observer::on(&self.observer, e);
     }
@@ -240,7 +263,8 @@ impl Engine {
             rules: None,
             modules: Vec::new(),
             config: Config::UNLIMITED,
-            lang: None,
+            symbols: None,
+            frontend: Box::new(()),
         }
     }
 
@@ -250,7 +274,7 @@ impl Engine {
         &self,
         input: Input<'_>,
         budget: &Sentinel,
-    ) -> Result<(Tree<Building>, Option<Killed>), Killed> {
+    ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
         use crate::observe::Event;
         self.on(Event::PhaseStart("parse"));
         self.on(Event::TreeStart {
@@ -263,7 +287,7 @@ impl Engine {
             .unwrap_or(&self.sources[0])
             .source;
         let (tree, cut) = source
-            .build(&[input], &self.lang, &self.config, budget)
+            .build(&[input], &self.symbols, &self.config, budget)
             .map_err(|killed| self.killed(killed))?;
         self.on(Event::TreeEnd);
         self.on(Event::PhaseEnd("parse"));
@@ -281,8 +305,8 @@ impl Engine {
     }
 
     /// The source that builds whole tree set `set`, if it is a whole set.
-    pub fn set_source(&self, set: usize) -> Option<&dyn Source> {
-        self.sets[set].as_deref()
+    pub(crate) fn set_source(&self, set: crate::Id<crate::intern::TreeSet>) -> Option<&dyn Source> {
+        self.sets[set.index()].as_deref()
     }
 
     fn mounted_for(&self, label: &str) -> Option<&Mounted> {
@@ -305,15 +329,19 @@ impl Engine {
     /// The rules tree `ti` of `trees` runs: those of the source that built
     /// a mounted tree, its input's, or the whole sets' for a tree of a whole
     /// set.
-    pub(crate) fn rules_of(&self, trees: crate::tree::Trees<'_>, ti: u32) -> usize {
+    pub(crate) fn rules_of(
+        &self,
+        trees: crate::tree::Trees<'_>,
+        ti: crate::Id<crate::tree::Tree>,
+    ) -> usize {
         let tree = trees.get(ti);
         if let Some(m) = tree.mount {
             return self
-                .source_named(self.lang.syms.resolve(m.frontend))
+                .source_named(self.symbols.syms.resolve(m.frontend))
                 .unwrap_or(&self.sources[0])
                 .rules;
         }
-        match trees.set_of(ti) == self.lang.input_set() {
+        match trees.set_of(ti) == self.symbols.input_set() {
             true => self.rules_index(&tree.label),
             false => self.whole_rules,
         }

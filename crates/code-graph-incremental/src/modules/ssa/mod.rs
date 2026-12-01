@@ -11,27 +11,13 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 pub use graph::{BlockId, SsaEngine, Value};
+use names::Names;
 use rule_engine::function;
 use rule_engine::{Cursor, Cx, Function, Module, Val, Vals, of, yes};
+use values::Values;
+use walk::Walk;
 
 pub struct Ssa;
-
-/// The ssa module's view of a call: its native context, with the walk's methods.
-struct SsaCx<'a, 'r, 't>(&'a mut Cx<'r, 't, Ssa>);
-
-impl<'r, 't> std::ops::Deref for SsaCx<'_, 'r, 't> {
-    type Target = Cx<'r, 't, Ssa>;
-
-    fn deref(&self) -> &Self::Target {
-        self.0
-    }
-}
-
-impl std::ops::DerefMut for SsaCx<'_, '_, '_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.0
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Key {
@@ -125,7 +111,7 @@ impl Module for Ssa {
     const DEFS: &'static [&'static str] = &["value_of", "valued", "source"];
 
     fn start<'t>(cx: &mut Cx<'_, 't, Self>, root: Cursor<'t>) {
-        let wildcard = cx.lang().syms.intern("*");
+        let wildcard = cx.symbols().syms.intern("*");
         let label = root.sym();
         let (k, t) = (Kinds::bound(cx.kinds()), Tags::bound(cx.tags()));
         let s = cx.write();
@@ -136,7 +122,7 @@ impl Module for Ssa {
         s.wildcard = wildcard;
         s.scopes = vec![(label, Vec::new())];
         for scope in top_level(root, k.source_file) {
-            SsaCx(cx).predeclare(scope);
+            cx.predeclare(scope);
         }
     }
 
@@ -154,25 +140,25 @@ static FUNCTIONS: &[Function<Ssa>] = &[
             return seen.clone();
         }
         match cx.state().walking {
-            true => SsaCx(cx).read(c),
+            true => cx.read(c),
             false => {
-                SsaCx(cx).walked();
+                cx.walked();
                 cx.state().seen.get(&id).cloned().unwrap_or_default()
             }
         }
     }),
     function!(Flow, "slot", [one], |cx, a| {
-        SsaCx(cx).walked();
+        cx.walked();
         let c = node(cx, a, 0);
         let k = cx.state().k;
         let slot = match c.is(k.binding) {
-            true => SsaCx(cx).target(c),
-            false => SsaCx(cx).field_slot(c),
+            true => cx.target(c),
+            false => cx.field_slot(c),
         };
         slot.map_or_else(Vals::new, |slot| rule_engine::one(Val::Sym(slot)))
     }),
     function!(Flow, "pending", [one], |cx, a| {
-        SsaCx(cx).walked();
+        cx.walked();
         let call = cx.group_id(node(cx, a, 0));
         yes(matches!(
             cx.state().pending.get(&call),
@@ -180,19 +166,31 @@ static FUNCTIONS: &[Function<Ssa>] = &[
         ))
     }),
     function!(Flow, "deferred", [one], |cx, a| {
-        SsaCx(cx).walked();
+        cx.walked();
         let call = cx.group_id(node(cx, a, 0));
         cx.state().late.get(&call).cloned().unwrap_or_default()
     }),
     function!(Flow, "wildcards", [one], |cx, a| {
-        SsaCx(cx).walked();
+        cx.walked();
         let call = cx.group_id(node(cx, a, 0));
         let found = cx.state().wild_at.get(&call).cloned().unwrap_or_default();
         of(found.iter().map(|&node| cx.group_loc(node)))
     }),
 ];
 
-impl<'t> SsaCx<'_, '_, 't> {
+pub(super) trait Flow<'t> {
+    fn vals(&self, values: &[Value]) -> Vals;
+    fn fork(&mut self, sink: Option<Cursor<'t>>);
+    fn yields(&mut self, values: &[Val], from: Option<Cursor<'t>>);
+    fn join(&mut self);
+    fn loop_header(&mut self, c: Cursor<'t>);
+    fn leave(&mut self);
+    fn defer(&mut self, call: Cursor<'t>);
+    fn deferred(&mut self, call: Cursor<'t>) -> Vals;
+    fn pending(&mut self, callee: Cursor<'t>) -> Option<Value>;
+}
+
+impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
     fn vals(&self, values: &[Value]) -> Vals {
         values
             .iter()
@@ -239,7 +237,7 @@ impl<'t> SsaCx<'_, '_, 't> {
             _ => None,
         });
         if let Some(Some(sink)) = sink {
-            self.bind(self.file_at(sink), values, from);
+            self.bind(self.group_at(sink), values, from);
         }
     }
 
@@ -313,7 +311,7 @@ impl<'t> SsaCx<'_, '_, 't> {
             let named = callee.sym_opt().is_some()
                 && !callee.has(k.member)
                 && !callee.has(k.ivar)
-                && is_name_text(self.lang().syms.resolve(callee.sym()));
+                && is_name_text(self.symbols().syms.resolve(callee.sym()));
             let fallback = named.then(|| Rc::clone(&self.state().wildcards));
             let id = self.group_id(call);
             let s = self.write();

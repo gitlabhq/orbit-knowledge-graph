@@ -1,6 +1,6 @@
 use super::{FLAGS, KindFilter, Pat, Slots, Test, Text, Tpl, TplText};
 use crate::Error;
-use crate::intern::Lang;
+use crate::intern::Symbols;
 use crate::spec;
 
 type R<T> = Result<T, Error>;
@@ -10,13 +10,16 @@ fn error(what: impl Into<String>) -> Error {
     Error(what.into())
 }
 
-/// A pattern over `lang`, adding its captures to `slots`; `data` gives each
+/// A pattern over `symbols`, adding its captures to `slots`; `data` gives each
 /// `%name` its values.
-pub fn pattern(spec: &spec::Pattern, slots: &mut Slots, lang: &Lang, data: Data) -> R<Pat> {
+pub fn pattern(spec: &spec::Pattern, slots: &mut Slots, symbols: &Symbols, data: Data) -> R<Pat> {
     match spec {
-        spec::Pattern::Node { .. } | spec::Pattern::Cap { .. } => {
-            Patterns { slots, lang, data }.element(spec, 0)
+        spec::Pattern::Node { .. } | spec::Pattern::Cap { .. } => Patterns {
+            slots,
+            symbols,
+            data,
         }
+        .element(spec, 0),
         _ => Err(error("a pattern starts with a node or a capture")),
     }
 }
@@ -28,13 +31,13 @@ pub type Shapes = std::collections::BTreeMap<String, spec::Shape>;
 pub fn template<T>(
     spec: &spec::Template,
     slots: &Slots,
-    lang: &Lang,
+    symbols: &Symbols,
     shapes: &Shapes,
     text: &mut dyn FnMut(&spec::Expr) -> R<T>,
 ) -> R<Tpl<T>> {
     Templates {
         slots,
-        lang,
+        symbols,
         shapes,
         args: Vec::new(),
         text,
@@ -47,17 +50,21 @@ fn data_values(data: Data, name: &str) -> R<Vec<String>> {
     data(name).ok_or_else(|| error(format!("unknown data %{name}")))
 }
 
-fn test(spec: &spec::Test, lang: &Lang, data: Option<Data>) -> R<Test> {
+fn test(spec: &spec::Test, symbols: &Symbols, data: Option<Data>) -> R<Test> {
     let (mut kinds, mut named) = (Vec::new(), false);
     for kind in &spec.kinds {
         match kind {
             spec::Kind::Data(name) => {
                 let data = data.ok_or_else(|| error("data is not available here"))?;
-                kinds.extend(data_values(data, name)?.iter().map(|k| lang.intern_kind(k)));
+                kinds.extend(
+                    data_values(data, name)?
+                        .iter()
+                        .map(|k| symbols.intern_kind(k)),
+                );
             }
-            spec::Kind::Quoted(kind) => kinds.push(lang.intern_kind(kind)),
+            spec::Kind::Quoted(kind) => kinds.push(symbols.intern_kind(kind)),
             spec::Kind::Name(kind) if kind == "_*_named" => named = true,
-            spec::Kind::Name(kind) => kinds.push(lang.intern_kind(kind)),
+            spec::Kind::Name(kind) => kinds.push(symbols.intern_kind(kind)),
         }
     }
     let kinds = match kinds.is_empty() && !spec.negate {
@@ -72,7 +79,7 @@ fn test(spec: &spec::Test, lang: &Lang, data: Option<Data>) -> R<Test> {
 
 struct Patterns<'s> {
     slots: &'s mut Slots,
-    lang: &'s Lang,
+    symbols: &'s Symbols,
     data: Data<'s>,
 }
 
@@ -87,7 +94,7 @@ impl Patterns<'_> {
             spec::Pattern::Not(inner) => Pat::Not(Box::new(self.element(inner, field)?)),
             spec::Pattern::Desc { stop, inner } => {
                 let stop = match stop {
-                    Some(stop) => test(stop, self.lang, Some(self.data))?.kinds,
+                    Some(stop) => test(stop, self.symbols, Some(self.data))?.kinds,
                     None => KindFilter {
                         kinds: Vec::new(),
                         negate: false,
@@ -126,7 +133,7 @@ impl Patterns<'_> {
         let Some(spec) = spec else {
             return Ok(Test::any());
         };
-        let test = test(spec, self.lang, Some(self.data))?;
+        let test = test(spec, self.symbols, Some(self.data))?;
         self.slots.set_filter(slot, test.kinds.clone());
         Ok(test)
     }
@@ -138,14 +145,14 @@ impl Patterns<'_> {
         items: &[spec::Item],
         field: u16,
     ) -> R<Pat> {
-        let lang = self.lang;
+        let symbols = self.symbols;
         let mut param = None;
         let kind = match kind {
-            spec::Kind::Quoted(kind) => KindFilter::one(lang.intern_kind(kind)),
+            spec::Kind::Quoted(kind) => KindFilter::one(symbols.intern_kind(kind)),
             spec::Kind::Data(name) => KindFilter {
                 kinds: data_values(self.data, name)?
                     .iter()
-                    .map(|k| lang.intern_kind(k))
+                    .map(|k| symbols.intern_kind(k))
                     .collect(),
                 negate: false,
             },
@@ -154,7 +161,7 @@ impl Patterns<'_> {
                 param = self.slots.get(name);
                 KindFilter::any()
             }
-            spec::Kind::Name(kind) => KindFilter::one(lang.intern_kind(kind)),
+            spec::Kind::Name(kind) => KindFilter::one(symbols.intern_kind(kind)),
         };
         let (mut text, mut kids, mut tags) = (Text::Any, Vec::new(), Vec::new());
         let (mut flags, mut unflags) = (0u8, 0u8);
@@ -164,11 +171,11 @@ impl Patterns<'_> {
                     match (FLAGS.iter().position(|f| f == name), absent) {
                         (Some(bit), false) => flags |= 1 << bit,
                         (Some(bit), true) => unflags |= 1 << bit,
-                        (None, _) => tags.push((lang.syms.intern(name), !absent)),
+                        (None, _) => tags.push((symbols.syms.intern(name), !absent)),
                     }
                 }
                 spec::Item::Text(spec::Text::Literal(lit)) => {
-                    text = Text::Syms([lang.syms.intern(lit)].into());
+                    text = Text::Syms([symbols.syms.intern(lit)].into());
                 }
                 spec::Item::Text(spec::Text::Prefix(prefix)) => {
                     text = Text::Prefix(prefix.as_str().into());
@@ -178,14 +185,14 @@ impl Patterns<'_> {
                 }
                 spec::Item::Text(spec::Text::Data(name)) => {
                     let syms = data_values(self.data, name)?;
-                    text = Text::Syms(syms.iter().map(|s| lang.syms.intern(s)).collect());
+                    text = Text::Syms(syms.iter().map(|s| symbols.syms.intern(s)).collect());
                 }
                 spec::Item::Kid {
                     field,
                     optional,
                     pattern,
                 } => {
-                    let field = field.as_ref().map_or(0, |f| lang.intern_field(f));
+                    let field = field.as_ref().map_or(0, |f| symbols.intern_field(f));
                     let mut kid = self.element(pattern, field)?;
                     if *optional {
                         match &mut kid {
@@ -215,7 +222,7 @@ impl Patterns<'_> {
 
 struct Templates<'s, T> {
     slots: &'s Slots,
-    lang: &'s Lang,
+    symbols: &'s Symbols,
     shapes: &'s Shapes,
     /// Inside a shape's body: each parameter's argument.
     args: Vec<(&'s str, &'s spec::ShapeArg)>,
@@ -242,7 +249,7 @@ impl<'s, T> Templates<'s, T> {
     }
 
     fn element(&mut self, spec: &'s spec::Template, field: u16) -> R<Tpl<T>> {
-        let lang = self.lang;
+        let symbols = self.symbols;
         Ok(match spec {
             spec::Template::Node {
                 kind,
@@ -267,7 +274,7 @@ impl<'s, T> Templates<'s, T> {
                 Tpl::Cap {
                     slot,
                     field,
-                    rekind: rekind.as_ref().map(|r| lang.intern_kind(&r.kind)),
+                    rekind: rekind.as_ref().map(|r| symbols.intern_kind(&r.kind)),
                 }
             }
             spec::Template::Spread { name, at, kids } => Tpl::Spread {
@@ -303,14 +310,14 @@ impl<'s, T> Templates<'s, T> {
         t: Option<&spec::Test>,
         rekind: Option<&spec::Rekind>,
     ) -> R<Tpl<T>> {
-        let lang = self.lang;
+        let symbols = self.symbols;
         Ok(Tpl::Var {
             slot: self.slot(name, at)?,
             test: match t {
-                Some(t) => test(t, lang, None).map_err(|e| at.error(e.0))?,
+                Some(t) => test(t, symbols, None).map_err(|e| at.error(e.0))?,
                 None => Test::any(),
             },
-            rekind: rekind.map(|r| lang.intern_kind(&r.kind)),
+            rekind: rekind.map(|r| symbols.intern_kind(&r.kind)),
             leaf: rekind.is_some_and(|r| r.leaf),
         })
     }
@@ -323,8 +330,8 @@ impl<'s, T> Templates<'s, T> {
         items: &'s [spec::TemplateItem],
         field: u16,
     ) -> R<Tpl<T>> {
-        let lang = self.lang;
-        let kind = lang.intern_kind(kind);
+        let symbols = self.symbols;
+        let kind = symbols.intern_kind(kind);
         let (mut text, mut kids) = (TplText::None, Vec::new());
         for item in items {
             match item {
@@ -333,7 +340,7 @@ impl<'s, T> Templates<'s, T> {
                 {
                     return Err(at.error("a node has one text"));
                 }
-                spec::TemplateItem::Literal(lit) => text = TplText::Lit(lang.syms.intern(lit)),
+                spec::TemplateItem::Literal(lit) => text = TplText::Lit(symbols.syms.intern(lit)),
                 spec::TemplateItem::Text { name, at, expr } => {
                     let slot = self.slot(name, *at)?;
                     let expr = match self.args.is_empty() {
@@ -351,7 +358,7 @@ impl<'s, T> Templates<'s, T> {
                     self.texts += 1;
                 }
                 spec::TemplateItem::Kid { field, template } => {
-                    let field = field.as_ref().map_or(0, |f| lang.intern_field(f));
+                    let field = field.as_ref().map_or(0, |f| symbols.intern_field(f));
                     kids.push(self.element(template, field)?);
                 }
             }

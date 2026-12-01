@@ -6,12 +6,12 @@
 
 use smallvec::SmallVec;
 
-use super::SsaCx;
-use rule_engine::{Cursor, Val, Vals, one};
+use super::{Flow, Names, Ssa, Values};
+use rule_engine::{Cursor, Cx, Val, Vals, one};
 
 /// What runs when the walk leaves a node, or between a node's first child
 /// group and the rest.
-enum Act {
+pub(super) enum Act {
     Leave,
     Fork(Option<u32>),
     LoopHeader(u32),
@@ -23,14 +23,28 @@ enum Act {
     Arm(u32),
 }
 
-enum Step {
+pub(super) enum Step {
     Visit(u32),
     Do(Act),
 }
 
-impl<'t> SsaCx<'_, '_, 't> {
+pub(super) trait Walk<'t> {
+    fn walked(&mut self);
+    fn act(&mut self, act: Act);
+    fn def_at(&mut self, name: &str, node: u32) -> Vals;
+    fn record(&mut self, c: Cursor<'t>);
+    fn visit(&mut self, c: Cursor<'t>, stack: &mut Vec<Step>);
+    fn deferrable(&mut self, call: Cursor<'t>) -> bool;
+    fn binding_order(
+        &mut self,
+        c: Cursor<'t>,
+        exits: &mut SmallVec<[Act; 2]>,
+    ) -> Option<Vec<Vec<u32>>>;
+}
+
+impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
     /// Walks the tree once; later reads answer from what it recorded.
-    pub(super) fn walked(&mut self) {
+    fn walked(&mut self) {
         if self.state().walked || self.state().walking {
             return;
         }
@@ -43,14 +57,14 @@ impl<'t> SsaCx<'_, '_, 't> {
             .collect();
         while let Some(step) = stack.pop() {
             let chain = matches!(step, Step::Visit(n) if {
-                let c = self.file_at(n);
+                let c = self.group_at(n);
                 c.is(k.member) || c.is(k.object)
             });
             if !chain && !self.state().chains.is_empty() {
                 self.state().chains.clear();
             }
             match step {
-                Step::Visit(node) => self.visit(self.file_at(node), &mut stack),
+                Step::Visit(node) => self.visit(self.group_at(node), &mut stack),
                 Step::Do(act) => self.act(act),
             }
         }
@@ -59,7 +73,7 @@ impl<'t> SsaCx<'_, '_, 't> {
         s.graph.remove_redundant_phi_sccs();
         let pending: Vec<u32> = s.pending.keys().copied().collect();
         for call in pending {
-            let found = self.deferred(self.file_at(call));
+            let found = self.deferred(self.group_at(call));
             self.write().late.insert(call, found);
         }
         let s = self.write();
@@ -71,8 +85,8 @@ impl<'t> SsaCx<'_, '_, 't> {
     fn act(&mut self, act: Act) {
         match act {
             Act::Leave => self.leave(),
-            Act::Fork(sink) => self.fork(sink.map(|n| self.file_at(n))),
-            Act::LoopHeader(node) => self.loop_header(self.file_at(node)),
+            Act::Fork(sink) => self.fork(sink.map(|n| self.group_at(n))),
+            Act::LoopHeader(node) => self.loop_header(self.group_at(node)),
             Act::Bind {
                 target,
                 values,
@@ -84,7 +98,7 @@ impl<'t> SsaCx<'_, '_, 't> {
                 };
                 let from =
                     from.and_then(|n| self.def_at("source", n).first().and_then(|v| v.loc()));
-                self.bind(self.file_at(target), &values, from.map(|l| self.jump(l)));
+                self.bind(self.group_at(target), &values, from.map(|l| self.jump(l)));
             }
             Act::Arm(arm) => {
                 if !self.def_at("valued", arm).is_empty() {

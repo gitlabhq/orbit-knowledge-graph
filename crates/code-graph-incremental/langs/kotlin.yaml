@@ -1,7 +1,7 @@
 module:
   name: kotlin
   layer: languages
-  applies: { language: kotlin }
+  applies: { scope: kotlin }
   imports: [canonical, display_fragments, shapes, statements]
   files: { extensions: [kt, kts] }
 

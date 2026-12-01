@@ -5,7 +5,7 @@ use regex::Regex;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::function;
-use crate::intern::Lang;
+use crate::intern::Symbols;
 use crate::{Cursor, Cx, Function, Module, Val, Vals, one, yes};
 
 pub struct Text;
@@ -68,7 +68,7 @@ static FUNCTIONS: &[Function<Text>] = &[
                 .filter(|rest| rest.is_empty() || rest.starts_with('/'))
                 .map(|rest| format!("{to}{rest}")),
         };
-        mapped.map_or_else(Vals::new, |m| one(Val::Sym(cx.lang().syms.intern(&m))))
+        mapped.map_or_else(Vals::new, |m| one(Val::Sym(cx.symbols().syms.intern(&m))))
     }),
     function!(Pure, "longest_first", [set], |cx, a| {
         let mut vals: Vec<(usize, Val)> = cx
@@ -91,7 +91,7 @@ static FUNCTIONS: &[Function<Text>] = &[
             cx.each(&a[at])
                 .find_map(|&v| text(cx, v).filter(|s| !s.is_empty()))
         };
-        sym(o.lang, &concat(first(0), o.lit(1), first(2)))
+        sym(o.symbols, &concat(first(0), o.lit(1), first(2)))
     }),
     function!(Pure, "ne", [set, set], |cx, a| {
         yes(a[0].first().and_then(|&v| text(cx, v)) != a[1].first().and_then(|&v| text(cx, v)))
@@ -106,13 +106,13 @@ const MAX_REGEX_LOOP_PASSES: usize = 64;
 
 /// A text function's arguments, read as texts.
 pub struct Opts<'s> {
-    pub lang: &'s Lang,
+    pub symbols: &'s Symbols,
     pub args: &'s [Vals],
 }
 
 impl<'s> Opts<'s> {
     pub fn lit(&self, at: usize) -> &'s str {
-        self.args[at].first().map_or("", |&v| lit(self.lang, v))
+        self.args[at].first().map_or("", |&v| lit(self.symbols, v))
     }
 
     /// Unquoted numbers arrive as their own value in a `Sym`, not interned.
@@ -124,23 +124,23 @@ impl<'s> Opts<'s> {
     }
 
     fn field(&self, at: usize) -> u16 {
-        self.lang.fields.lookup(self.lit(at)) as u16
+        self.symbols.fields.lookup(self.lit(at)) as u16
     }
 
     fn key(&self, at: usize) -> u32 {
-        self.lang.syms.lookup(self.lit(at))
+        self.symbols.syms.lookup(self.lit(at))
     }
 
     pub fn set(&self, at: usize) -> impl Iterator<Item = &'s str> + use<'s> {
-        let lang = self.lang;
-        self.args[at].iter().map(move |&v| lit(lang, v))
+        let symbols = self.symbols;
+        self.args[at].iter().map(move |&v| lit(symbols, v))
     }
 }
 
-fn lit(lang: &Lang, v: Val) -> &str {
+fn lit(symbols: &Symbols, v: Val) -> &str {
     match v {
-        Val::Sym(s) => lang.syms.resolve(s),
-        Val::Kind(k) => lang.kind_name(k),
+        Val::Sym(s) => symbols.syms.resolve(s),
+        Val::Kind(k) => symbols.kind_name(k),
         Val::Bool(true) => "true",
         Val::Bool(false) => "false",
         _ => "",
@@ -166,24 +166,24 @@ fn params<'a, M: Module>(cx: &Cx<'_, '_, M>, a: &'a [Vals]) -> Cow<'a, [Vals]> {
 
 fn opts<'t: 's, 's>(cx: &Cx<'_, 't, Text>, args: &'s [Vals]) -> Opts<'s> {
     Opts {
-        lang: cx.lang(),
+        symbols: cx.symbols(),
         args,
     }
 }
 
 fn text<'t, M: Module>(cx: &Cx<'_, 't, M>, v: Val) -> Option<&'t str> {
-    let lang = cx.lang();
+    let symbols = cx.symbols();
     match v {
-        Val::Node(_) | Val::Type(_) => Some(cx.text(v).map_or("", |s| lang.syms.resolve(s))),
+        Val::Node(_) | Val::Type(_) => Some(cx.text(v).map_or("", |s| symbols.syms.resolve(s))),
         Val::Opaque => None,
-        v => Some(lit(lang, v)),
+        v => Some(lit(symbols, v)),
     }
 }
 
-fn sym(lang: &Lang, s: &str) -> Vals {
+fn sym(symbols: &Symbols, s: &str) -> Vals {
     match s.is_empty() {
         true => Vals::new(),
-        false => one(Val::Sym(lang.syms.intern(s))),
+        false => one(Val::Sym(symbols.syms.intern(s))),
     }
 }
 
@@ -192,11 +192,14 @@ pub type Edit = for<'s> fn(&'s str, &Opts<'s>) -> Cow<'s, str>;
 
 /// The call's first argument as text, edited by `f`; nothing for no text.
 pub fn edit<M: Module>(cx: &Cx<'_, '_, M>, a: &[Vals], f: Edit) -> Vals {
-    let lang = cx.lang();
+    let symbols = cx.symbols();
     let args = params(cx, a);
-    let o = Opts { lang, args: &args };
+    let o = Opts {
+        symbols,
+        args: &args,
+    };
     match text(cx, a[0][0]) {
-        Some(s) if !s.is_empty() => sym(lang, &f(s, &o)),
+        Some(s) if !s.is_empty() => sym(symbols, &f(s, &o)),
         _ => Vals::new(),
     }
 }
@@ -211,7 +214,7 @@ fn at<'t>(
     };
     let args = params(cx, a);
     let o = Opts {
-        lang: cx.lang(),
+        symbols: cx.symbols(),
         args: &args,
     };
     match f(cx.jump(loc), &o) {
@@ -309,7 +312,7 @@ fn concat(a: Option<&str>, sep: &str, b: Option<&str>) -> String {
 
 fn field(c: Cursor<'_>, o: &Opts) -> Option<Val> {
     let field = o.field(1);
-    let sym = |c: Cursor<'_>| c.tree().sym_of(c.index(), o.lang);
+    let sym = |c: Cursor<'_>| c.tree().sym_of(c.index(), o.symbols);
     let found = c
         .children()
         .find(|k| k.node().field == field)
@@ -329,7 +332,7 @@ fn position(c: Cursor<'_>, o: &Opts) -> Option<Val> {
         "end_byte" => c.end(),
         "start_col" => c.start_col() + 1,
         "end_col" => c.end_col() + 1,
-        "id" => c.index(),
+        "id" => c.index().get(),
         "sibling" => {
             let storage = c.tree();
             std::iter::successors(storage.previous_sibling(c.index()), |&id| {
@@ -346,7 +349,7 @@ fn position(c: Cursor<'_>, o: &Opts) -> Option<Val> {
 
 fn kind_name(c: Cursor<'_>, o: &Opts) -> Option<Val> {
     Some(Val::Sym(
-        o.lang.syms.intern(o.lang.kind_name(c.node().kind)),
+        o.symbols.syms.intern(o.symbols.kind_name(c.node().kind)),
     ))
 }
 
@@ -355,7 +358,7 @@ fn number(o: &Opts, n: u32) -> Option<Val> {
 }
 
 fn text_val(o: &Opts, s: &str) -> Option<Val> {
-    Some(Val::Sym(o.lang.syms.intern(s)))
+    Some(Val::Sym(o.symbols.syms.intern(s)))
 }
 
 #[cfg(test)]
@@ -363,19 +366,19 @@ mod tests {
     use super::*;
     use crate::tree::{Node, Tree};
 
-    fn args(lang: &Lang, lits: &[&str]) -> Vec<Vals> {
+    fn args(symbols: &Symbols, lits: &[&str]) -> Vec<Vals> {
         std::iter::once(Vals::new())
-            .chain(lits.iter().map(|l| one(Val::Sym(lang.syms.intern(l)))))
+            .chain(lits.iter().map(|l| one(Val::Sym(symbols.syms.intern(l)))))
             .collect()
     }
 
     fn run(f: Edit, s: &str, lits: &[&str]) -> String {
-        let lang = Lang::default();
-        let args = args(&lang, lits);
+        let symbols = Symbols::default();
+        let args = args(&symbols, lits);
         f(
             s,
             &Opts {
-                lang: &lang,
+                symbols: &symbols,
                 args: &args,
             },
         )
@@ -407,10 +410,10 @@ mod tests {
             "abc",
             "a bad regex edits nothing"
         );
-        let lang = Lang::default();
-        let a = args(&lang, &["^a.c$"]);
+        let symbols = Symbols::default();
+        let a = args(&symbols, &["^a.c$"]);
         let o = Opts {
-            lang: &lang,
+            symbols: &symbols,
             args: &a,
         };
         assert!(regex_match("abc", &o));
@@ -419,14 +422,14 @@ mod tests {
 
     #[test]
     fn lookups() {
-        let lang = Lang::default();
+        let symbols = Symbols::default();
         let pairs: Vals = ["rb:ruby", "+=:add_assign"]
             .iter()
-            .map(|n| Val::Sym(lang.syms.intern(n)))
+            .map(|n| Val::Sym(symbols.syms.intern(n)))
             .collect();
         let a = vec![Vals::new(), pairs];
         let o = Opts {
-            lang: &lang,
+            symbols: &symbols,
             args: &a,
         };
         assert_eq!(map("+=", &o), "add_assign");
@@ -438,23 +441,23 @@ mod tests {
 
     fn node(
         tree: &mut Tree<crate::tree::Building>,
-        lang: &Lang,
-        parent: u32,
+        symbols: &Symbols,
+        parent: crate::Id<Node>,
         kind: &str,
         field: &str,
         text: &str,
-    ) -> u32 {
+    ) -> crate::Id<Node> {
         let n = Node {
-            kind: lang.intern_kind(kind),
+            kind: symbols.intern_kind(kind),
             field: if field.is_empty() {
                 0
             } else {
-                lang.intern_field(field)
+                symbols.intern_field(field)
             },
             sym: if text.is_empty() {
                 0
             } else {
-                lang.syms.intern(text)
+                symbols.syms.intern(text)
             },
             named: true,
             ..Default::default()
@@ -464,35 +467,35 @@ mod tests {
 
     #[test]
     fn node_functions() {
-        let lang = Lang::default();
+        let symbols = Symbols::default();
         let mut tree = Tree::new(Node {
-            kind: lang.intern_kind("file"),
-            sym: lang.syms.intern("root"),
+            kind: symbols.intern_kind("file"),
+            sym: symbols.syms.intern("root"),
             named: true,
             ..Default::default()
         });
         let root = tree.root;
-        let class = node(&mut tree, &lang, root, "class", "", "C");
-        node(&mut tree, &lang, class, "name", "", "Klass");
-        let body = node(&mut tree, &lang, class, "body", "body", "B");
-        node(&mut tree, &lang, body, "punct", "", "");
-        let target = node(&mut tree, &lang, body, "method", "", "m");
-        let path = node(&mut tree, &lang, target, "path", "path", "p");
-        node(&mut tree, &lang, path, "leaf", "", "L");
-        let fqn = lang.syms.intern("fqn");
-        tree.set_tag(class, fqn, lang.syms.intern("pkg.C"));
-        tree.set_tag(target, fqn, lang.syms.intern("pkg.C.m"));
+        let class = node(&mut tree, &symbols, root, "class", "", "C");
+        node(&mut tree, &symbols, class, "name", "", "Klass");
+        let body = node(&mut tree, &symbols, class, "body", "body", "B");
+        node(&mut tree, &symbols, body, "punct", "", "");
+        let target = node(&mut tree, &symbols, body, "method", "", "m");
+        let path = node(&mut tree, &symbols, target, "path", "path", "p");
+        node(&mut tree, &symbols, path, "leaf", "", "L");
+        let fqn = symbols.syms.intern("fqn");
+        tree.set_tag(class, fqn, symbols.syms.intern("pkg.C"));
+        tree.set_tag(target, fqn, symbols.syms.intern("pkg.C.m"));
         let c = tree.cursor(target);
         let text = |v: Option<Val>| match v {
-            Some(Val::Sym(s)) => lang.syms.resolve(s).to_string(),
+            Some(Val::Sym(s)) => symbols.syms.resolve(s).to_string(),
             other => format!("{other:?}"),
         };
         let call = |f: fn(Cursor<'_>, &Opts) -> Option<Val>, lits: &[&str]| {
-            let a = args(&lang, lits);
+            let a = args(&symbols, lits);
             text(f(
                 c,
                 &Opts {
-                    lang: &lang,
+                    symbols: &symbols,
                     args: &a,
                 },
             ))

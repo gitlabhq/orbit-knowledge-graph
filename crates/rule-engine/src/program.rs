@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, HashMap};
 
 use smallvec::SmallVec;
 
-use super::expr::Expr;
+use super::expr::{Expr, IndexSpec};
 use super::pattern::{self, Cap, Pat, Slots, Tpl};
 use super::spec::DataSpec;
 use super::{Cursor, Entry, Id, Run, Val, Vals};
-use crate::intern::Lang;
+use crate::intern::Symbols;
 
 /// The budgets of a phase, by `Limits` field name: one per tree, and one for
 /// the whole scope.
@@ -21,7 +21,7 @@ pub struct BudgetSpec {
     pub scope: Option<String>,
 }
 
-/// A pattern anchored at some node kinds, for one language or all.
+/// A pattern anchored at some node kinds, for one scope or all.
 pub(crate) struct Match {
     #[cfg_attr(
         not(feature = "profile"),
@@ -32,7 +32,7 @@ pub(crate) struct Match {
     pub(super) depth: u8,
     pub(super) kinds: Vec<u16>,
     pub(super) slots: Slots,
-    pub(super) lang: Option<u8>,
+    pub(super) owner: Option<u8>,
     pub(super) edge: Option<(crate::tree::EdgeKind, Option<u8>)>,
 }
 
@@ -40,7 +40,7 @@ impl Match {
     /// Whether the pattern matches at `c`, filling `caps` with its captures.
     pub(super) fn capture(
         &self,
-        lang: &Lang,
+        symbols: &Symbols,
         c: Cursor<'_>,
         caps: &mut Vec<Cap>,
         bound: &[(u16, u16)],
@@ -51,10 +51,10 @@ impl Match {
         }
         caps[..n].iter_mut().for_each(|cap| cap.clear());
         match self.depth {
-            0 => pattern::matches(c, lang, None, &self.pat, caps, bound),
+            0 => pattern::matches(c, symbols, None, &self.pat, caps, bound),
             depth => (0..depth)
                 .try_fold(c, |node, _| node.parent())
-                .is_some_and(|top| pattern::matches(top, lang, Some(c), &self.pat, caps, bound)),
+                .is_some_and(|top| pattern::matches(top, symbols, Some(c), &self.pat, caps, bound)),
         }
     }
 }
@@ -182,10 +182,10 @@ impl Def {
     }
 }
 
-/// A declared index compiled for one language, or for all.
+/// A declared index compiled for one scope, or for all.
 pub(super) struct Indexer {
     pub(super) at: Match,
-    pub(super) id: u32,
+    pub(super) id: Id<IndexSpec>,
     pub(super) key: Expr,
     /// The declared pattern and key, as written.
     #[cfg_attr(
@@ -216,8 +216,8 @@ pub struct Phase {
     pub budget: BudgetSpec,
     pub walks: TreeSets,
     pub reads: TreeSets,
-    pub(super) input: usize,
-    /// Reruns over the family until its edges stop changing.
+    pub(super) input: Id<crate::intern::TreeSet>,
+    /// Reruns over the trees until its edges stop changing.
     pub until_stable: bool,
     pub(super) modules: Vec<u8>,
     pub(super) data: Vec<Vec<Vals>>,
@@ -225,7 +225,7 @@ pub struct Phase {
     pub(super) defs: std::sync::Arc<[Def]>,
     /// Per function: the module states it can read through its calls and shadows.
     pub(super) deps: Vec<u64>,
-    /// Per language, then for trees of no language: the function each call runs
+    /// Per scope, then for trees of no scope: the function each call runs
     /// in place of the one it names.
     pub(super) shadows: Vec<HashMap<Id<Entry>, Id<Entry>>>,
     pub(super) index_count: usize,
@@ -233,9 +233,9 @@ pub struct Phase {
     pub(super) roles: Vec<Roles>,
     pub(super) indexers: std::sync::Arc<[Indexer]>,
     pub(super) passes: Vec<Pass>,
-    /// Per language: its passes, in order.
+    /// Per scope: its passes, in order.
     pub(super) by_lang: Vec<Vec<u16>>,
-    /// Per language: the passes it runs over the trees mounted in its files,
+    /// Per scope: the passes it runs over the trees mounted in its trees,
     /// before each tree's own.
     pub(super) mounted_by_lang: Vec<Vec<u16>>,
 }
@@ -244,16 +244,16 @@ pub struct Phase {
 pub struct TreeSets(pub u64);
 
 impl TreeSets {
-    pub fn has(self, set: usize) -> bool {
-        self.0 & (1 << set) != 0
+    pub fn has(self, set: Id<crate::intern::TreeSet>) -> bool {
+        self.0 & (1 << set.get()) != 0
     }
 
-    pub fn only(set: usize) -> Self {
-        Self(1 << set)
+    pub fn only(set: Id<crate::intern::TreeSet>) -> Self {
+        Self(1 << set.get())
     }
 
-    pub fn iter(self) -> impl Iterator<Item = usize> {
-        (0..64).filter(move |&set| self.has(set))
+    pub fn iter(self) -> impl Iterator<Item = Id<crate::intern::TreeSet>> {
+        (0..64).map(Id::new).filter(move |&set| self.has(set))
     }
 
     fn meets(self, other: TreeSets) -> bool {
@@ -266,7 +266,7 @@ impl Phase {
         not(feature = "profile"),
         expect(dead_code, reason = "only the profiler names indexes")
     )]
-    pub(super) fn index_label(&self, id: u32) -> &str {
+    pub(super) fn index_label(&self, id: Id<IndexSpec>) -> &str {
         self.indexers
             .iter()
             .find(|i| i.id == id)
@@ -277,7 +277,7 @@ impl Phase {
         self.walks.meets(self.reads)
     }
 
-    pub fn per_file(&self) -> bool {
+    pub fn per_tree(&self) -> bool {
         self.walks == TreeSets::only(self.input) && self.reads == TreeSets::default()
     }
 
@@ -303,10 +303,6 @@ impl Phase {
             .iter()
             .any(|p| p.parses || !p.templates.is_empty())
     }
-
-    pub fn has_rules(&self, rules: usize) -> bool {
-        self.passes(rules).any(|p| !p.cases.items.is_empty())
-    }
 }
 
 pub struct Pipeline {
@@ -321,7 +317,7 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
-    /// A language's setting as written: its own value, or the shared default.
+    /// A scope's setting as written: its own value, or the shared default.
     pub fn setting(&self, rules: usize, name: &str) -> Option<&DataSpec> {
         self.settings.get(rules)?.get(name)
     }
@@ -338,7 +334,7 @@ impl Pipeline {
         let at = self
             .phases
             .iter()
-            .position(|p| !p.per_file())
+            .position(|p| !p.per_tree())
             .unwrap_or(self.phases.len());
         self.phases.split_at(at)
     }
@@ -375,8 +371,8 @@ impl Scratch {
         c: Cursor<'_>,
         bound: &[(u16, u16)],
     ) -> bool {
-        if at.lang.is_some_and(|l| usize::from(l) != run.input.rules)
-            || !at.capture(run.lang(), c, &mut self.caps, bound)
+        if at.owner.is_some_and(|l| usize::from(l) != run.input.rules)
+            || !at.capture(run.symbols(), c, &mut self.caps, bound)
         {
             return false;
         }

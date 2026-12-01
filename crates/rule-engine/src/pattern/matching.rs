@@ -1,12 +1,12 @@
 use super::{Cap, KindFilter, Pat, Text};
 use crate::Loc;
-use crate::intern::Lang;
+use crate::intern::Symbols;
 use crate::tree::{Cursor, Node};
 
 /// `$ROOT` is pinned to `anchor`, or to `at` without one, and bound to it on a match.
 pub fn matches(
     at: Cursor<'_>,
-    lang: &Lang,
+    symbols: &Symbols,
     anchor: Option<Cursor<'_>>,
     p: &Pat,
     caps: &mut [Cap],
@@ -23,7 +23,7 @@ pub fn matches(
         }
     }
     let m = Matcher {
-        lang,
+        symbols,
         root: root.into(),
         path,
         bound,
@@ -66,7 +66,7 @@ pub fn anchor_kinds(p: &Pat) -> Option<(u8, &KindFilter)> {
 }
 
 struct Matcher<'a, 't> {
-    lang: &'a Lang,
+    symbols: &'a Symbols,
     root: Loc,
     /// The anchor and its ancestors below the matched node: a kid pattern
     /// that holds `$ROOT` can only match the one of these under its parent.
@@ -136,8 +136,8 @@ impl<'t> Matcher<'_, 't> {
     }
 
     fn text(&self, c: Cursor<'t>, n: &Node, text: &Text) -> bool {
-        let syms = &self.lang.syms;
-        let own = || c.tree().text(c.index(), self.lang);
+        let syms = &self.symbols.syms;
+        let own = || c.tree().text(c.index(), self.symbols);
         match text {
             Text::Any => true,
             Text::Syms(set) if n.sym != 0 => set.contains(&n.sym),

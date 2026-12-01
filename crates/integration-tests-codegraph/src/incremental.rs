@@ -12,7 +12,7 @@ use code_graph_incremental::driver::{self, Report};
 use code_graph_incremental::language::SupportLang;
 use code_graph_incremental::{Envelope, Error, Scalar, State};
 use ontology::Ontology;
-use rule_engine::{Config, Engine, sentinel::Budget, sentinel::Killed, sentinel::Sentinel};
+use rule_engine::{Config, Engine, sentinel::Budget, sentinel::Sentinel};
 
 struct FixturePolicy;
 
@@ -51,7 +51,7 @@ fn detect_lang(suite: &TestSuite, paths: &[String]) -> SupportLang {
         .collect();
     langs.sort_by_key(|l| <&str>::from(l));
     langs.dedup();
-    let families: std::collections::HashSet<_> = langs.iter().map(|l| l.family()).collect();
+    let families: std::collections::HashSet<_> = langs.iter().map(|l| l.group()).collect();
     match (langs.first(), families.len()) {
         (None, _) => panic!(
             "suite {:?}: no fixture has a known language extension; declare `pipeline:`",
@@ -137,7 +137,7 @@ fn index_and_check(yaml: &str, cpu: Option<Duration>) -> Result<(), Error> {
         .collect();
     let lang_id = detect_lang(&suite, &paths);
     let ontology = Arc::new(Ontology::load_embedded().expect("embedded ontology"));
-    let engine = code_graph_incremental::language::engine(lang_id)
+    let engine = code_graph_incremental::CodeGraph::engine(lang_id.group())
         .config(suite_limits(&suite))
         .build()
         .expect("rules compile");
@@ -179,22 +179,18 @@ fn index_and_check(yaml: &str, cpu: Option<Duration>) -> Result<(), Error> {
         for removed in &step.remove {
             std::fs::remove_file(repo.path().join(removed)).ok();
         }
-        let mut changed = write_fixtures(&step.add, repo.path());
-        changed.extend(write_fixtures(&step.modify, repo.path()));
-        let changed = changed.into_iter().map(|(path, _)| path);
+        write_fixtures(&step.add, repo.path());
+        write_fixtures(&step.modify, repo.path());
         let changes = Arc::new(
             orbit_utils::vfs::Vfs::load(
-                orbit_utils::vfs::sources::Diff {
-                    root: repo.path(),
-                    paths: changed.collect(),
-                },
+                orbit_utils::vfs::sources::Directory(repo.path()),
                 FixturePolicy,
                 Default::default(),
                 Default::default(),
             )
             .expect("load changed fixtures"),
         );
-        let graph = driver::reindex(&engine, &changes, state, &step.remove, &run(&engine))?;
+        let graph = driver::reindex(&engine, &changes, state, &run(&engine))?;
         let (next, step_failures) = check(&engine, graph, &ontology, &step.tests, &[], &[]);
         state = next;
         failures.extend(step_failures);
@@ -213,8 +209,24 @@ fn check(
     skipped: &[SkippedFile],
     limited: &[SkippedFile],
 ) -> (State, Vec<Failure>) {
-    assert_files("skipped", &report.skipped, skipped);
-    assert_files("limited", &report.limited, limited);
+    assert_files(
+        "skipped",
+        report
+            .skipped
+            .iter()
+            .map(|k| (k.path.as_str(), k.label.as_ref()))
+            .collect(),
+        skipped,
+    );
+    assert_files(
+        "limited",
+        report
+            .limited
+            .iter()
+            .map(|c| (c.path.as_str(), c.label.as_ref()))
+            .collect(),
+        limited,
+    );
     let envelope = Envelope::new([
         ("project_id", Scalar::Int(1)),
         ("branch", Scalar::Str("main")),
@@ -245,13 +257,9 @@ fn check(
 
 /// Fails unless the files the budgets `kind` (skipped or limited) are the
 /// `expected` ones, each with its label when the suite names one.
-fn assert_files(kind: &str, found: &[Killed], expected: &[SkippedFile]) {
+fn assert_files(kind: &str, mut found: Vec<(&str, &str)>, expected: &[SkippedFile]) {
     let mut expected: Vec<&SkippedFile> = expected.iter().collect();
     expected.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-    let mut found: Vec<(&str, &str)> = found
-        .iter()
-        .map(|killed| (killed.path.as_str(), killed.label.as_ref()))
-        .collect();
     found.sort_unstable();
     let matched = found.len() == expected.len()
         && found.iter().zip(&expected).all(|((path, label), file)| {

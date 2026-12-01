@@ -1,7 +1,7 @@
 module:
   name: graphql
   layer: languages
-  applies: { language: graphql }
+  applies: { scope: graphql }
   imports: [shapes]
   files: { extensions: [graphql, gql], aliases: [graphql, gql] }
 

@@ -1,7 +1,7 @@
 //! SSA engine (Braun et al., CC 2013).
 //!
 //! Builds reaching-def information during a single pass over annotations.
-//! Variable names are `u32` symbol ids from the Lang interner.
+//! Variable names are `u32` symbol ids from the Symbols interner.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;

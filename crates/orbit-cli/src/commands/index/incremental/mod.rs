@@ -451,7 +451,7 @@ pub(crate) fn refresh_now(repo: PathBuf, db: Option<PathBuf>, files: Vec<String>
     let families: Vec<SupportLang> = saved
         .families
         .iter()
-        .filter_map(|name| SupportLang::from_family(name))
+        .filter_map(|name| SupportLang::from_group(name))
         .collect();
     let working = workspace::git_working_changes(&git.repo_path)?;
     let saved_files = state::saved_files(&state_dir, &families);
@@ -462,7 +462,7 @@ pub(crate) fn refresh_now(repo: PathBuf, db: Option<PathBuf>, files: Vec<String>
     }
     let _state_lock = lock_index_state(&state_dir, &git.repo_path, crate::database::BRIEF_WAIT)?;
     let ontology = Ontology::load_embedded().context("failed to load embedded ontology")?;
-    let owner = saved.owner.as_deref().and_then(SupportLang::from_family);
+    let owner = saved.owner.as_deref().and_then(SupportLang::from_group);
     let reader = state::Reader {
         git: &git,
         ontology: &ontology,
@@ -473,7 +473,8 @@ pub(crate) fn refresh_now(repo: PathBuf, db: Option<PathBuf>, files: Vec<String>
         stats: false,
         indexing: &|engine, paths| {
             Ok(state::Indexing {
-                repository: input::paths(&git.repo_path, paths)?,
+                root: git.repo_path.clone(),
+                paths,
                 run: rule_engine::sentinel::Sentinel::new(
                     "run",
                     "",

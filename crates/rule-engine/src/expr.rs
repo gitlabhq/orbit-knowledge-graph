@@ -7,7 +7,7 @@ use super::spec;
 use super::{Arg, Entry, Id, Kind, Run, Val, Vals};
 use crate::Error;
 use crate::host::Registry;
-use crate::intern::Lang;
+use crate::intern::Symbols;
 
 #[derive(Clone)]
 pub enum Expr {
@@ -16,7 +16,7 @@ pub enum Expr {
     Empty,
     Data(u16),
     Union(Box<[Expr]>),
-    /// A call of `f`, or of what the phase and language shadow it with
+    /// A call of `f`, or of what the phase and scope shadow it with
     /// unless `direct`, as a redefinition's `super` is.
     Call {
         f: Id<Entry>,
@@ -38,26 +38,26 @@ pub struct IndexSpec {
     pub pattern: spec::Pattern,
     pub key: Option<spec::Expr>,
     pub label: (String, Option<String>),
-    /// The language whose definitions the key may call.
-    pub lang: Option<u8>,
+    /// The scope whose definitions the key may call.
+    pub owner: Option<u8>,
 }
 
 pub struct Scope<'a> {
     pub slots: &'a RefCell<Slots>,
     pub modules: &'a [String],
     pub registry: &'a Registry,
-    pub lang: &'a Lang,
+    pub symbols: &'a Symbols,
     pub data: &'a HashMap<String, u16>,
     pub defs: &'a HashMap<String, (u16, usize)>,
-    /// Per language: its own definitions, found before shared ones.
+    /// Per scope: its own definitions, found before shared ones.
     pub locals: &'a [HashMap<String, (u16, usize)>],
-    /// The language whose rules compile, if any.
+    /// The scope whose rules compile, if any.
     pub owner: Option<u8>,
     pub indexes: &'a RefCell<Vec<IndexSpec>>,
     /// Each row shape's id and value names, by shape name.
     pub tables: &'a HashMap<String, (u16, Vec<String>)>,
     pub effects: bool,
-    /// In a language's redefinition: the shared definition and its arity.
+    /// In a scope's redefinition: the shared definition and its arity.
     pub shared: Option<(u16, usize)>,
 }
 
@@ -107,9 +107,9 @@ impl Scope<'_> {
                 .copied()
                 .map(Expr::Data)
                 .ok_or_else(|| at.error(format!("unknown data %{name}")))?,
-            spec::Expr::Str(text) => Expr::Lit(match self.lang.vocabulary.lookup(text) {
-                0 => Val::Sym(self.lang.syms.intern(text)),
-                _ => Val::Kind(self.lang.intern_kind(text)),
+            spec::Expr::Str(text) => Expr::Lit(match self.symbols.vocabulary.lookup(text) {
+                0 => Val::Sym(self.symbols.syms.intern(text)),
+                _ => Val::Kind(self.symbols.intern_kind(text)),
             }),
             spec::Expr::Num(n) => Expr::Lit(Val::Sym(*n)),
             spec::Expr::Bool(b) => Expr::Lit(Val::Bool(*b)),
@@ -244,11 +244,11 @@ impl Scope<'_> {
                 values[slot] = Some(self.expr(value)?);
                 continue;
             }
-            let lang = self.lang;
+            let symbols = self.symbols;
             match sig[(args.len() - regions).min(sig.len().saturating_sub(1))] {
                 Arg::Edge => {
                     let name = word(arg).ok_or_else(|| at.error("expected an edge kind"))?;
-                    let kind = lang.edge_kind(name).ok_or_else(|| {
+                    let kind = symbols.edge_kind(name).ok_or_else(|| {
                         at.error(format!("edge kind {name} is not in pipeline.yaml edges"))
                     })?;
                     args.push(Expr::Lit(Val::Sym(u32::from(kind.0))));
@@ -267,8 +267,8 @@ impl Scope<'_> {
                         },
                         _ => {
                             let name = word(arg).unwrap_or_default();
-                            match lang.tree_set(name) {
-                                Some(set) => (Expr::Empty, super::SETS + set as u32),
+                            match symbols.tree_set(name) {
+                                Some(set) => (Expr::Empty, super::SETS + set.get()),
                                 None => {
                                     return Err(at.error(format!(
                                         "{name} is not owned(x), under(x) or a tree set"
@@ -285,9 +285,9 @@ impl Scope<'_> {
                     let name = word(arg).unwrap_or_default();
                     let key = match name {
                         "from" => Some(0),
-                        _ => lang
+                        _ => symbols
                             .edge_attribute(name)
-                            .filter(|&slot| lang.edge_attributes()[slot].node)
+                            .filter(|&slot| symbols.edge_attributes()[slot].node)
                             .map(|slot| slot as u32 + 1),
                     };
                     let key = key.ok_or_else(|| {
@@ -313,7 +313,7 @@ impl Scope<'_> {
                     let keyless = n + 1 == call.args.len();
                     args.push(Expr::Lit(Val::Sym(self.index(index, keyless))));
                     if keyless {
-                        args.push(Expr::Lit(Val::Sym(lang.syms.intern(""))));
+                        args.push(Expr::Lit(Val::Sym(symbols.syms.intern(""))));
                     }
                 }
                 _ => match arg {
@@ -363,13 +363,13 @@ impl Scope<'_> {
         let mut indexes = self.indexes.borrow_mut();
         let found = indexes
             .iter()
-            .position(|i| i.label == label && i.lang == self.owner);
+            .position(|i| i.label == label && i.owner == self.owner);
         let id = found.unwrap_or_else(|| {
             indexes.push(IndexSpec {
                 pattern: index.pattern.clone(),
                 key,
                 label,
-                lang: self.owner,
+                owner: self.owner,
             });
             indexes.len() - 1
         });

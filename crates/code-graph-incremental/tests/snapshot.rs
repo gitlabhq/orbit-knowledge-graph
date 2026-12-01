@@ -11,14 +11,10 @@ const MAIN: &str = "from utils import helper\nhelper()\n";
 const UTILS: &str = "def helper():\n    pass\n";
 const UTILS_EXTRA: &str = "def helper():\n    pass\n\ndef extra():\n    pass\n";
 
-fn write(root: &Path, files: &[(&str, &str)]) -> Vec<String> {
-    files
-        .iter()
-        .map(|(path, content)| {
-            std::fs::write(root.join(path), content).unwrap();
-            path.to_string()
-        })
-        .collect()
+fn write(root: &Path, files: &[(&str, &str)]) {
+    for (path, content) in files {
+        std::fs::write(root.join(path), content).unwrap();
+    }
 }
 
 fn index(engine: &Engine, repo: &Path) -> State {
@@ -27,22 +23,11 @@ fn index(engine: &Engine, repo: &Path) -> State {
         .0
 }
 
-fn reindex(
-    engine: &Engine,
-    state: State,
-    repo: &Path,
-    changed: Vec<String>,
-    removed: &[&str],
-) -> State {
+fn reindex(engine: &Engine, state: State, repo: &Path, removed: &[&str]) -> State {
     for path in removed {
         std::fs::remove_file(repo.join(path)).unwrap();
     }
-    let changes = common::load(orbit_utils::vfs::sources::Diff {
-        root: repo,
-        paths: changed,
-    });
-    let removed: Vec<String> = removed.iter().map(|s| s.to_string()).collect();
-    driver::reindex(engine, &changes, state, &removed, &Sentinel::disabled())
+    driver::reindex(engine, &common::walk(repo), state, &Sentinel::disabled())
         .unwrap()
         .0
 }
@@ -69,9 +54,9 @@ fn def_names(state: &State, engine: &Engine) -> Vec<String> {
         .trees
         .iter()
         .flat_map(|t| t.root().descendants())
-        .filter(|c| c.is(engine.lang.lookup_kind("__def")))
-        .filter_map(|c| c.child_sym(engine.lang.lookup_kind("__defname")))
-        .map(|s| engine.lang.syms.resolve(s).to_string())
+        .filter(|c| c.is(engine.symbols.lookup_kind("__def")))
+        .filter_map(|c| c.child_sym(engine.symbols.lookup_kind("__defname")))
+        .map(|s| engine.symbols.syms.resolve(s).to_string())
         .collect();
     names.sort();
     names
@@ -80,8 +65,7 @@ fn def_names(state: &State, engine: &Engine) -> Vec<String> {
 fn cross_file_edges(state: &State) -> usize {
     state
         .session
-        .edges
-        .iter()
+        .edges()
         .filter(|e| e.from_tree != e.to_tree)
         .count()
 }
@@ -90,7 +74,7 @@ fn cross_file_edges(state: &State) -> usize {
 fn a_snapshot_round_trips_the_graph() {
     let repo = tempfile::tempdir().unwrap();
     write(repo.path(), &[("main.py", MAIN), ("utils.py", UTILS)]);
-    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .build()
         .unwrap();
     let state = index(&engine, repo.path());
@@ -98,14 +82,20 @@ fn a_snapshot_round_trips_the_graph() {
     let (_, loaded) = save_and_load(&engine, &state);
 
     assert_eq!(files(&loaded), files(&state));
-    assert_eq!(loaded.session.edges.len(), state.session.edges.len());
+    assert_eq!(
+        loaded.session.edges().count(),
+        state.session.edges().count()
+    );
     for (before, after) in state.session.trees.iter().zip(&loaded.session.trees) {
         assert_eq!(
             (before.label.as_str(), before.node_count()),
             (after.label.as_str(), after.node_count())
         );
     }
-    assert_eq!(state.session.edges, loaded.session.edges);
+    assert_eq!(
+        (&state.session.own, &state.session.group),
+        (&loaded.session.own, &loaded.session.group)
+    );
 }
 
 /// The rules compiled against a restored interner must agree with the ids in
@@ -114,7 +104,7 @@ fn a_snapshot_round_trips_the_graph() {
 fn reindex_after_load_keeps_resolution_and_names() {
     let repo = tempfile::tempdir().unwrap();
     write(repo.path(), &[("main.py", MAIN), ("utils.py", UTILS)]);
-    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .build()
         .unwrap();
     let state = index(&engine, repo.path());
@@ -122,8 +112,8 @@ fn reindex_after_load_keeps_resolution_and_names() {
     assert!(before > 0);
 
     let (engine, loaded) = save_and_load(&engine, &state);
-    let changed = write(repo.path(), &[("utils.py", UTILS_EXTRA)]);
-    let updated = reindex(&engine, loaded, repo.path(), changed, &[]);
+    write(repo.path(), &[("utils.py", UTILS_EXTRA)]);
+    let updated = reindex(&engine, loaded, repo.path(), &[]);
 
     assert_eq!(files(&updated), files(&state));
     assert_eq!(
@@ -138,13 +128,13 @@ fn reindex_after_load_keeps_resolution_and_names() {
 fn removed_files_leave_the_graph_and_dependents_are_revisited() {
     let repo = tempfile::tempdir().unwrap();
     write(repo.path(), &[("main.py", MAIN), ("utils.py", UTILS)]);
-    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .build()
         .unwrap();
     let state = index(&engine, repo.path());
     let (engine, loaded) = save_and_load(&engine, &state);
 
-    let updated = reindex(&engine, loaded, repo.path(), Vec::new(), &["utils.py"]);
+    let updated = reindex(&engine, loaded, repo.path(), &["utils.py"]);
 
     assert_eq!(files(&updated), HashSet::from(["main.py".to_string()]));
     assert_eq!(def_names(&updated, &engine), Vec::<String>::new());
@@ -152,8 +142,7 @@ fn removed_files_leave_the_graph_and_dependents_are_revisited() {
     assert!(
         updated
             .session
-            .edges
-            .iter()
+            .edges()
             .all(|e| e.from_fi() == 0 && e.to_fi() == 0)
     );
 }
@@ -169,7 +158,7 @@ fn saving_after_a_one_file_edit_rewrites_one_block() {
         .map(|(path, content)| (path.as_str(), content.as_str()))
         .collect();
     write(repo.path(), &sources);
-    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .build()
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -186,8 +175,8 @@ fn saving_after_a_one_file_edit_rewrites_one_block() {
         .unwrap();
     let before = blocks();
     let (engine, loaded) = State::load(&snapshot, SupportLang::Python).unwrap();
-    let changed = write(repo.path(), &[("m7.py", "def f7():\n    return 1\n")]);
-    reindex(&engine, loaded, repo.path(), changed, &[])
+    write(repo.path(), &[("m7.py", "def f7():\n    return 1\n")]);
+    reindex(&engine, loaded, repo.path(), &[])
         .save(&engine, &snapshot)
         .unwrap();
     let after = blocks();
@@ -201,7 +190,7 @@ fn saving_after_a_one_file_edit_rewrites_one_block() {
 
 #[test]
 fn a_block_from_another_snapshot_is_refused_with_an_error() {
-    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .build()
         .unwrap();
     let saved = |file: &str| {
@@ -251,23 +240,13 @@ fn a_snapshot_from_another_format_version_is_refused_by_name() {
     );
 }
 
-fn reindex_and_stage(
-    snapshot: &Path,
-    repo: &Path,
-    changed: Vec<String>,
-    removed: &[&str],
-) -> (Engine, State) {
+fn reindex_and_stage(snapshot: &Path, repo: &Path, removed: &[&str]) -> (Engine, State) {
     let (engine, loaded) = State::load(snapshot, SupportLang::Markdown).unwrap();
     for path in removed {
         std::fs::remove_file(repo.join(path)).unwrap();
     }
-    let changes = common::load(orbit_utils::vfs::sources::Diff {
-        root: repo,
-        paths: changed,
-    });
-    let removed: Vec<String> = removed.iter().map(|s| s.to_string()).collect();
     let (state, _) =
-        driver::reindex(&engine, &changes, loaded, &removed, &Sentinel::disabled()).unwrap();
+        driver::reindex(&engine, &common::walk(repo), loaded, &Sentinel::disabled()).unwrap();
     let staged = snapshot.with_extension("staged");
     state
         .stage(&engine, snapshot, &staged, None)
@@ -280,13 +259,12 @@ fn reindex_and_stage(
 fn links(engine: &Engine, state: &State) -> HashSet<(String, String)> {
     state
         .session
-        .edges
-        .iter()
-        .filter(|edge| Some(edge.kind) == engine.lang.edge_kind("links"))
+        .edges()
+        .filter(|edge| Some(edge.kind) == engine.symbols.edge_kind("links"))
         .map(|edge| {
             (
-                state.session.trees[edge.from_tree as usize].label.clone(),
-                state.session.trees[edge.to_tree as usize].label.clone(),
+                state.session.trees[edge.from_tree.index()].label.clone(),
+                state.session.trees[edge.to_tree.index()].label.clone(),
             )
         })
         .collect()
@@ -316,7 +294,7 @@ fn link_targets_removed_or_added_in_another_block_update_the_source_block() {
         .collect();
     let repo = tempfile::tempdir().unwrap();
     write(repo.path(), &sources);
-    let engine = code_graph_incremental::language::engine(SupportLang::Markdown)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Markdown.group())
         .build()
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -325,12 +303,12 @@ fn link_targets_removed_or_added_in_another_block_update_the_source_block() {
         .save(&engine, &snapshot)
         .unwrap();
 
-    let (_, state) = reindex_and_stage(&snapshot, repo.path(), Vec::new(), &[&removed]);
+    let (_, state) = reindex_and_stage(&snapshot, repo.path(), &[&removed]);
     let (_, reloaded) = State::load(&snapshot, SupportLang::Markdown).unwrap();
     assert_eq!(links(&engine, &reloaded), links(&engine, &state));
 
-    let changed = write(repo.path(), &[(&added, "# New\n")]);
-    let (_, state) = reindex_and_stage(&snapshot, repo.path(), changed, &[]);
+    write(repo.path(), &[(&added, "# New\n")]);
+    let (_, state) = reindex_and_stage(&snapshot, repo.path(), &[]);
     let (_, reloaded) = State::load(&snapshot, SupportLang::Markdown).unwrap();
     assert!(links(&engine, &state).contains(&("index.md".to_string(), added.clone())));
     assert_eq!(links(&engine, &reloaded), links(&engine, &state));
@@ -347,7 +325,7 @@ fn a_save_after_a_one_file_change_writes_only_that_file_s_block() {
         .collect();
     let repo = tempfile::tempdir().unwrap();
     write(repo.path(), &sources);
-    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .build()
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -364,14 +342,14 @@ fn a_save_after_a_one_file_change_writes_only_that_file_s_block() {
     let before = blocks();
 
     let (engine, loaded) = State::load(&snapshot, SupportLang::Python).unwrap();
-    let changed = write(repo.path(), &[("m7.py", "def g():\n    pass\n")]);
-    let state = reindex(&engine, loaded, repo.path(), changed, &[]);
+    write(repo.path(), &[("m7.py", "def g():\n    pass\n")]);
+    let state = reindex(&engine, loaded, repo.path(), &[]);
     let touched = state
         .session
         .trees
         .iter()
         .position(|t| t.label == "m7.py")
-        .map(|ti| ti as u32)
+        .map(|ti| rule_engine::Id::new(ti as u32))
         .into_iter()
         .collect();
     let staged = snapshot.with_extension("staged");
@@ -393,7 +371,7 @@ fn a_save_after_a_one_file_change_writes_only_that_file_s_block() {
 fn a_dropped_stage_leaves_the_live_snapshot_and_its_blocks_as_they_were() {
     let repo = tempfile::tempdir().unwrap();
     write(repo.path(), &[("a.py", "def f():\n    pass\n")]);
-    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .build()
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -405,8 +383,8 @@ fn a_dropped_stage_leaves_the_live_snapshot_and_its_blocks_as_they_were() {
     let before = listing();
 
     let (engine, loaded) = State::load(&snapshot, SupportLang::Python).unwrap();
-    let changed = write(repo.path(), &[("a.py", "def g():\n    pass\n")]);
-    let state = reindex(&engine, loaded, repo.path(), changed, &[]);
+    write(repo.path(), &[("a.py", "def g():\n    pass\n")]);
+    let state = reindex(&engine, loaded, repo.path(), &[]);
     let staged = state
         .stage(&engine, &snapshot, &snapshot.with_extension("staged"), None)
         .unwrap();

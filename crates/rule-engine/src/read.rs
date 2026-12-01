@@ -68,11 +68,11 @@ pub(crate) fn compose(read: Read, scopes: &[(Option<&str>, bool)]) -> R<(Program
         pipeline,
         mut loader,
     } = read;
-    let walking = |per_file: bool| -> Vec<&str> {
+    let walking = |per_input: bool| -> Vec<&str> {
         let sets: Vec<&String> = pipeline
             .tree_sets
             .iter()
-            .filter(|(_, kind)| (kind.as_str() == "per_file") == per_file)
+            .filter(|(_, kind)| (kind.as_str() == "per_input") == per_input)
             .map(|(name, _)| name)
             .collect();
         pipeline
@@ -82,17 +82,17 @@ pub(crate) fn compose(read: Read, scopes: &[(Option<&str>, bool)]) -> R<(Program
             .map(|p| p.name.as_str())
             .collect()
     };
-    let (files, whole) = (walking(true), walking(false));
+    let (inputs, whole) = (walking(true), walking(false));
     let all: Vec<&str> = pipeline.phases.iter().map(|p| p.name.as_str()).collect();
     let shared_order = loader.linearize(&loader.roots(|a| *a == Applies::All))?;
     let shared = loader.compose(&shared_order, &[], &all)?;
     let (mut orders, mut sets, mut of_source) = (Vec::new(), Vec::new(), Vec::new());
-    for (language, _) in scopes {
-        let order = loader.linearize(&loader.roots(|a| a.selects(*language)))?;
+    for (scope, _) in scopes {
+        let order = loader.linearize(&loader.roots(|a| a.selects(*scope)))?;
         let at = match orders.iter().position(|o| *o == order) {
             Some(at) => at,
             None => {
-                sets.push(loader.compose(&order, &shared_order, &files)?);
+                sets.push(loader.compose(&order, &shared_order, &inputs)?);
                 orders.push(order);
                 orders.len() - 1
             }
@@ -102,7 +102,7 @@ pub(crate) fn compose(read: Read, scopes: &[(Option<&str>, bool)]) -> R<(Program
     let read: Vec<Option<&str>> = scopes
         .iter()
         .filter(|(_, reads)| *reads)
-        .map(|(language, _)| *language)
+        .map(|(scope, _)| *scope)
         .collect();
     let order = loader.linearize(&loader.roots(|a| read.iter().any(|l| a.selects(*l))))?;
     sets.push(loader.compose(&order, &shared_order, &whole)?);
@@ -124,17 +124,17 @@ fn err(msg: impl Into<String>) -> Error {
 enum Applies {
     /// Every tree.
     All,
-    /// The trees of these languages.
-    Languages(Vec<String>),
+    /// The trees of these scopes.
+    Scopes(Vec<String>),
     /// Only the trees of the modules that import it.
     Imported,
 }
 
 impl Applies {
-    fn selects(&self, language: Option<&str>) -> bool {
+    fn selects(&self, scope: Option<&str>) -> bool {
         match self {
             Applies::All => true,
-            Applies::Languages(names) => language.is_some_and(|l| names.iter().any(|n| n == l)),
+            Applies::Scopes(names) => scope.is_some_and(|l| names.iter().any(|n| n == l)),
             Applies::Imported => false,
         }
     }
@@ -191,18 +191,18 @@ impl Module {
             None => Applies::Imported,
             Some(Value::String(s)) if s == "all" => Applies::All,
             Some(Value::Object(mut map)) => {
-                let languages = match map.remove("language") {
+                let scopes = match map.remove("scope") {
                     Some(Value::String(s)) => vec![s],
                     Some(list @ Value::Array(_)) => serde_json::from_value(list)
-                        .map_err(|_| at("applies: language is a name or a list".into()))?,
-                    _ => return Err(at("applies: expected language".into())),
+                        .map_err(|_| at("applies: scope is a name or a list".into()))?,
+                    _ => return Err(at("applies: expected scope".into())),
                 };
                 if let Some(key) = map.keys().next() {
                     return Err(at(format!("applies: unknown key {key}")));
                 }
-                Applies::Languages(languages)
+                Applies::Scopes(scopes)
             }
-            Some(_) => return Err(at("applies is all or { language: ... }".into())),
+            Some(_) => return Err(at("applies is all or { scope: ... }".into())),
         };
         let imports = match head.remove("imports") {
             None => Vec::new(),

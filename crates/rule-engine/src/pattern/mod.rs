@@ -17,7 +17,7 @@ pub use template::build;
 pub type Cap = SmallVec<[crate::Loc; 1]>;
 
 /// A template's captured nodes, all in the tree it builds in.
-pub type Nodes = SmallVec<[u32; 1]>;
+pub type Nodes = SmallVec<[crate::Id<crate::tree::Node>; 1]>;
 
 #[derive(Clone)]
 pub struct Slots {

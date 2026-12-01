@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context as _, Result};
 use arrow::record_batch::RecordBatch;
 use code_graph_incremental::State;
-use code_graph_incremental::driver::Staged;
-use code_graph_incremental::driver::{self, Report};
+use code_graph_incremental::driver::Report;
 use code_graph_incremental::language::SupportLang;
+use rule_engine::dir::{Snapshot, Staged};
 use rule_engine::{Engine, sentinel::Budget, sentinel::Sentinel};
 use rustc_hash::FxHashSet;
 
@@ -64,7 +64,7 @@ impl Project<'_> {
         self.begin_progress(
             families
                 .values()
-                .map(|(family, paths)| (family.family(), Some(paths.len()))),
+                .map(|(family, paths)| (family.group(), Some(paths.len()))),
         );
         std::fs::create_dir_all(&self.state_dir)?;
         let mut staged = Vec::new();
@@ -77,7 +77,8 @@ impl Project<'_> {
                     return Err(tui::cancelled("Indexing cancelled."));
                 }
                 let read_at = std::time::SystemTime::now();
-                let mut engine = code_graph_incremental::language::engine(family).build()?;
+                let mut engine =
+                    code_graph_incremental::CodeGraph::engine(family.group()).build()?;
                 engine
                     .config
                     .budgets
@@ -96,12 +97,12 @@ impl Project<'_> {
     /// rows, the same way a refresh does.
     fn index_changed(&self) -> Result<Vec<FamilyOutput>> {
         let saved = self.load_state()?;
-        let owner = saved.owner.as_deref().and_then(SupportLang::from_family);
+        let owner = saved.owner.as_deref().and_then(SupportLang::from_group);
         let families = saved
             .families
             .iter()
             .map(|name| {
-                SupportLang::from_family(name).with_context(|| {
+                SupportLang::from_group(name).with_context(|| {
                     format!(
                         "incremental state names a language family this build does not know: {name}"
                     )
@@ -123,7 +124,7 @@ impl Project<'_> {
         let work = reader.work(changes.changed, changes.removed)?;
         let mut names: Vec<&'static str> = families
             .iter()
-            .map(|family| family.family())
+            .map(|family| family.group())
             .chain(work.keys().copied())
             .collect();
         names.sort_unstable();
@@ -139,10 +140,10 @@ impl Project<'_> {
         let outputs: Vec<FamilyOutput> = names
             .iter()
             .filter_map(|name| {
-                let read = refresh.families.iter().find(|f| f.family.family() == *name);
+                let read = refresh.families.iter().find(|f| f.family.group() == *name);
                 match read {
                     Some(family) => Some(family.output.clone()),
-                    None => families.iter().find(|f| f.family() == *name).map(|family| {
+                    None => families.iter().find(|f| f.group() == *name).map(|family| {
                         let files = saved_files.get(name).map_or(0, Vec::len);
                         output::family_output(*family, files, &Report::default(), false)
                     }),
@@ -159,7 +160,7 @@ impl Project<'_> {
     fn finish<T>(
         &self,
         written: Result<T>,
-        staged: impl IntoIterator<Item = Staged>,
+        staged: impl IntoIterator<Item = Snapshot<Staged>>,
         families: &[String],
         owner: Option<SupportLang>,
     ) -> Result<T> {
@@ -226,7 +227,8 @@ impl Project<'_> {
         let files = paths.len();
         let cancel = self.cancel.clone();
         Ok(Indexing {
-            repository: input::paths(&self.git.repo_path, paths)?,
+            root: self.git.repo_path.clone(),
+            paths,
             run: Sentinel::new("run", "", engine.config.budget("total_ms"))
                 .with_cancellation(Arc::new(move || cancel.load(Ordering::Relaxed))),
             bars: self.progress.map(|bars| bars.family(files)),
@@ -250,7 +252,7 @@ impl Project<'_> {
                 dirty_paths: self.working.paths().cloned().collect(),
                 dirty_removed: self.working.removed.clone(),
                 families: families.to_vec(),
-                owner: owner.map(|lang| lang.family().to_string()),
+                owner: owner.map(|lang| lang.group().to_string()),
             },
         )
     }
@@ -268,7 +270,7 @@ impl Project<'_> {
 }
 
 fn snapshot_file(state_dir: &std::path::Path, family: SupportLang) -> PathBuf {
-    state_dir.join(format!("graph.{}.bin", family.family()))
+    state_dir.join(format!("graph.{}.bin", family.group()))
 }
 
 /// Freshness compares a file's mtime with the time its family last read it.
@@ -309,7 +311,7 @@ pub(super) struct Refreshed {
     pub family: SupportLang,
     pub replacement: Replacement,
     pub output: FamilyOutput,
-    pub snapshot: Staged,
+    pub snapshot: Snapshot<Staged>,
 }
 
 /// What a refresh writes: each family's rows, and the directories again
@@ -331,18 +333,19 @@ fn stage(
     state: &State,
     snapshot: &std::path::Path,
     read_at: std::time::SystemTime,
-) -> Result<Staged> {
+) -> Result<Snapshot<Staged>> {
     let staged = state.stage(engine, snapshot, &pending_file(snapshot), None)?;
-    set_read_time(staged.path(), read_at)?;
+    set_read_time(staged.staged(), read_at)?;
     Ok(staged)
 }
 
 /// Puts each staged snapshot in place. The rename keeps the read time that freshness compares against.
-pub(super) fn commit(staged: impl IntoIterator<Item = Staged>) -> Result<()> {
+pub(super) fn commit(staged: impl IntoIterator<Item = Snapshot<Staged>>) -> Result<()> {
     for staged in staged {
-        let path = staged.path().display().to_string();
+        let path = staged.staged().display().to_string();
         staged
             .commit()
+            .map(drop)
             .with_context(|| format!("failed to save the snapshot staged at {path}"))?;
     }
     Ok(())
@@ -389,29 +392,43 @@ pub(super) fn saved_files(state_dir: &std::path::Path, families: &[SupportLang])
         .iter()
         .map(|family| {
             let labels = State::labels(&snapshot_file(state_dir, *family)).unwrap_or_default();
-            (family.family(), labels)
+            (family.group(), labels)
         })
         .collect()
 }
 
-/// One family's files read for indexing, the run's deadline, and its progress.
+/// One family's files to read for indexing, the run's deadline, and its progress.
 pub(super) struct Indexing {
-    pub repository: input::Repository,
+    pub root: PathBuf,
+    pub paths: Vec<String>,
     pub run: Sentinel,
     pub bars: Option<FamilyBars>,
 }
 
 impl Indexing {
     fn index(self, engine: &Engine) -> Result<(State, Report)> {
-        let indexed = driver::index(engine, &self.repository, &self.run)?;
-        self.bars.inspect(FamilyBars::done);
-        Ok(indexed)
+        let (state, report, _) = self.reindex(engine, State::default())?;
+        Ok((state, report))
     }
 
-    fn reindex(self, engine: &Engine, state: State, removed: &[String]) -> Result<(State, Report)> {
-        let indexed = driver::reindex(engine, &self.repository, state, removed, &self.run)?;
+    /// Reindexes `state` over its files that still exist and the paths to
+    /// read; the files that left it come back too.
+    fn reindex(self, engine: &Engine, state: State) -> Result<(State, Report, Vec<String>)> {
+        let mut current: Vec<String> = state
+            .session
+            .trees
+            .iter()
+            .map(|tree| tree.label.clone())
+            .chain(self.paths)
+            .collect();
+        current.sort_unstable();
+        current.dedup();
+        let reindex = state.reindex(&input::fingerprints(&self.root, &current)?);
+        let repository = input::paths(&self.root, reindex.changed().to_vec())?;
+        let removed = reindex.removed().to_vec();
+        let (state, report) = reindex.run(engine, &repository, &self.run)?;
         self.bars.inspect(FamilyBars::done);
-        Ok(indexed)
+        Ok((state, report, removed))
     }
 }
 
@@ -441,12 +458,12 @@ impl Reader<'_> {
         let repository = input::paths(&self.git.repo_path, changed)?;
         let mut work: BTreeMap<&'static str, FamilyWork> = BTreeMap::new();
         for (family, paths) in input::split(&repository, self.owner).into_values() {
-            work.entry(family.family())
+            work.entry(family.group())
                 .or_insert((family, Vec::new(), Vec::new()))
                 .1 = paths;
         }
         for (name, paths) in input::split_removed(removed, self.owner, self.families) {
-            if let Some(family) = SupportLang::from_family(name) {
+            if let Some(family) = SupportLang::from_group(name) {
                 work.entry(name)
                     .or_insert((family, Vec::new(), Vec::new()))
                     .2 = paths;
@@ -468,14 +485,14 @@ impl Reader<'_> {
         let mut refreshed: Vec<Refreshed> = Vec::new();
         let mut labels: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
         let mut labels_changed = false;
-        for (family, paths, removed) in work.into_values() {
+        for (family, paths, _) in work.into_values() {
             let read = match cancelled() {
                 true => Err(tui::cancelled("Indexing cancelled.")),
-                false => self.read_family(family, paths, removed, budget_ms, read_at),
+                false => self.read_family(family, paths, budget_ms, read_at),
             };
             let (family_refreshed, family_labels, changed) = read?;
             labels_changed |= changed;
-            labels.insert(family.family(), family_labels);
+            labels.insert(family.group(), family_labels);
             refreshed.push(family_refreshed);
         }
         let directories = match labels_changed {
@@ -488,14 +505,13 @@ impl Reader<'_> {
         })
     }
 
-    /// Reads `paths` into one family and drops `removed`. A family the
+    /// Reads `paths` into one family and drops its files that are gone. A family the
     /// snapshots do not have yet is indexed whole. Returns the family's files
     /// now, and whether the set of them changed.
     fn read_family(
         &self,
         family: SupportLang,
         paths: Vec<String>,
-        removed: Vec<String>,
         budget_ms: u64,
         read_at: std::time::SystemTime,
     ) -> Result<(Refreshed, Vec<String>, bool)> {
@@ -504,7 +520,7 @@ impl Reader<'_> {
             true => State::load(&snapshot, family)
                 .with_context(|| format!("failed to load {}", snapshot.display()))?,
             false => {
-                let engine = code_graph_incremental::language::engine(family).build()?;
+                let engine = code_graph_incremental::CodeGraph::engine(family.group()).build()?;
                 let state = State::default();
                 (engine, state)
             }
@@ -522,7 +538,7 @@ impl Reader<'_> {
             .collect();
         let added = paths.iter().any(|path| !known.contains(path.as_str()));
         drop(known);
-        let (state, report) = (self.indexing)(&engine, paths)?.reindex(&engine, state, &removed)?;
+        let (state, report, removed) = (self.indexing)(&engine, paths)?.reindex(&engine, state)?;
         let labels: Vec<String> = state
             .session
             .trees

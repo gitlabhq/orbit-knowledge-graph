@@ -4,8 +4,8 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use rule_engine::intern::Lang;
-use rule_engine::sentinel::{Killed, Sentinel};
+use rule_engine::intern::Symbols;
+use rule_engine::sentinel::{Cut, Killed, Sentinel};
 use rule_engine::spec::DataSpec;
 use rule_engine::tree::{Building, Node, Tree};
 use rule_engine::{Config, Input, Settings, Source};
@@ -79,16 +79,16 @@ impl Source for ProjectTree {
     fn build(
         &self,
         inputs: &[Input<'_>],
-        lang: &Lang,
+        lang: &Symbols,
         _: &Config,
         _: &Sentinel,
-    ) -> Result<(Tree<Building>, Option<Killed>), Killed> {
+    ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
         Ok((self.tree(inputs, lang), None))
     }
 }
 
 impl ProjectTree {
-    fn tree(&self, inputs: &[Input<'_>], lang: &Lang) -> Tree<Building> {
+    fn tree(&self, inputs: &[Input<'_>], lang: &Symbols) -> Tree<Building> {
         let contents: FxHashMap<&str, &str> = inputs
             .iter()
             .filter_map(|input| Some((input.label, input.text?)))
@@ -166,9 +166,9 @@ fn leaf(kind: u16, sym: u32) -> Node {
 fn inline_config(
     content: &str,
     format: &ParseFormat,
-    parent: u32,
+    parent: rule_engine::Id<rule_engine::tree::Node>,
     tree: &mut Tree<Building>,
-    lang: &Lang,
+    lang: &Symbols,
 ) {
     match format {
         ParseFormat::Raw(re) => {
@@ -276,7 +276,12 @@ fn toml_to_json(v: toml::Value) -> serde_json::Value {
     }
 }
 
-fn emit_json_value(val: &serde_json::Value, parent: u32, tree: &mut Tree<Building>, lang: &Lang) {
+fn emit_json_value(
+    val: &serde_json::Value,
+    parent: rule_engine::Id<rule_engine::tree::Node>,
+    tree: &mut Tree<Building>,
+    lang: &Symbols,
+) {
     match val {
         serde_json::Value::Object(map) => {
             let obj = tree.append(parent, leaf(lang.intern_kind("__obj"), 0));
@@ -326,7 +331,7 @@ mod tests {
         let nodes = std::thread::Builder::new()
             .stack_size(256 * 1024)
             .spawn(move || {
-                let lang = Lang::default();
+                let lang = Symbols::default();
                 let input = Input {
                     label: &path,
                     text: None,

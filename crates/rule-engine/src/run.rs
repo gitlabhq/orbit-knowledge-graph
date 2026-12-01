@@ -7,15 +7,16 @@ use smallvec::SmallVec;
 
 use super::observe::{Event, Site};
 use super::*;
+use crate::Id;
 use crate::sentinel::{Killed, Meter, Sentinel};
 use crate::state::Writes;
-use crate::tree::{Building, Edge};
+use crate::tree::{Building, Edge, Node, Tree};
 
 /// The anchor under which a piece files every match of a tree.
 pub const WHOLE: u32 = u32::MAX;
 
 /// What a run needs to build index pieces on demand, and the run's
-/// family-wide directory of each index, merged from the trees' pieces. A
+/// set-wide directory of each index, merged from the trees' pieces. A
 /// frozen group's pieces live on its host tree; a building group's, which
 /// the next write ends, live here.
 pub struct Indexed<'t> {
@@ -24,8 +25,8 @@ pub struct Indexed<'t> {
     pub(super) trees: Trees<'t>,
     pub(super) engine: &'t Engine,
     pub(super) budget: &'t Sentinel,
-    pub(super) family: Box<[std::sync::OnceLock<FxHashMap<u32, Vec<Loc>>>]>,
-    /// Per family index, each key's tails after a `/`, to the leading parts
+    pub(super) set_index: Box<[std::sync::OnceLock<FxHashMap<u32, Vec<Loc>>>]>,
+    /// Per set index, each key's tails after a `/`, to the leading parts
     /// before it.
     tails: Box<[std::sync::OnceLock<FxHashMap<u32, Vec<u32>>>]>,
 }
@@ -43,10 +44,10 @@ impl<'t> Indexed<'t> {
             trees,
             engine,
             budget,
-            family: (0..phase.index_count * engine.lang.tree_sets().len())
+            set_index: (0..phase.index_count * engine.symbols.tree_sets().len())
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
-            tails: (0..phase.index_count * engine.lang.tree_sets().len())
+            tails: (0..phase.index_count * engine.symbols.tree_sets().len())
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
         }
@@ -54,12 +55,16 @@ impl<'t> Indexed<'t> {
 
     /// The piece of index `id` of the tree `ti` is in, and where the
     /// group's own tree is.
-    pub(super) fn piece(&self, ti: u32, id: u32) -> (u32, &crate::tree::Piece) {
+    pub(super) fn piece(
+        &self,
+        ti: Id<Tree>,
+        id: crate::Id<crate::expr::IndexSpec>,
+    ) -> (Id<Tree>, &crate::tree::Piece) {
         let (trees, engine, phase, budget) = (self.trees, self.engine, self.phase, self.budget);
-        let ti = ti - trees.get(ti).mount.map_or(0, |m| m.pos);
+        let ti = Id::new(ti.get() - trees.get(ti).mount.map_or(0, |m| m.pos));
         let piece = trees.indexes(ti).unwrap_or(&self.building).piece(
             phase.index_count,
-            id as usize,
+            id.index(),
             || {
                 let meter = Meter::new(budget, budget);
                 let input = Reading {
@@ -71,25 +76,35 @@ impl<'t> Indexed<'t> {
                     meter: &meter,
                 };
                 let mut run = Run::new(input, phase, engine);
-                let root = run.cursor(Loc { ti, node: 0 });
+                let root = run.cursor(Loc {
+                    ti,
+                    node: Id::new(0),
+                });
                 walk::piece(phase, &mut run, root, id)
             },
         );
         (ti, piece)
     }
 
-    pub(super) fn family(&self, set: usize, id: u32) -> &FxHashMap<u32, Vec<Loc>> {
-        self.family[set * self.phase.index_count + id as usize].get_or_init(|| {
+    pub(super) fn set_index(
+        &self,
+        set: Id<crate::intern::TreeSet>,
+        id: crate::Id<crate::expr::IndexSpec>,
+    ) -> &FxHashMap<u32, Vec<Loc>> {
+        self.set_index[set.index() * self.phase.index_count + id.index()].get_or_init(|| {
             let mut map: FxHashMap<u32, Vec<Loc>> = FxHashMap::default();
-            for ti in self.trees.range(set) {
+            for ti in self.trees.range(set).map(Id::new) {
                 if self.trees.get(ti).mount.is_some() {
                     continue;
                 }
                 for (&(anchor, key), nodes) in self.piece(ti, id).1 {
-                    if anchor == (WHOLE, WHOLE) {
+                    if anchor == (WHOLE, Id::new(WHOLE)) {
                         map.entry(key)
                             .or_default()
-                            .extend(nodes.iter().map(|&(pos, node)| Loc { ti: ti + pos, node }));
+                            .extend(nodes.iter().map(|&(pos, node)| Loc {
+                                ti: Id::new(ti.get() + pos),
+                                node,
+                            }));
                     }
                 }
             }
@@ -97,12 +112,16 @@ impl<'t> Indexed<'t> {
         })
     }
 
-    /// The family index's keys by tail: for a key `a/b/c`, `b/c` to `a` and
+    /// The set index's keys by tail: for a key `a/b/c`, `b/c` to `a` and
     /// `c` to `a/b`, leading parts in key order.
-    pub(super) fn tails(&self, set: usize, id: u32) -> &FxHashMap<u32, Vec<u32>> {
-        self.tails[set * self.phase.index_count + id as usize].get_or_init(|| {
-            let syms = &self.engine.lang.syms;
-            let mut keys: Vec<u32> = self.family(set, id).keys().copied().collect();
+    pub(super) fn tails(
+        &self,
+        set: Id<crate::intern::TreeSet>,
+        id: crate::Id<crate::expr::IndexSpec>,
+    ) -> &FxHashMap<u32, Vec<u32>> {
+        self.tails[set.index() * self.phase.index_count + id.index()].get_or_init(|| {
+            let syms = &self.engine.symbols.syms;
+            let mut keys: Vec<u32> = self.set_index(set, id).keys().copied().collect();
             keys.sort_unstable();
             let mut map: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
             for key in keys {
@@ -204,7 +223,7 @@ impl Table {
 pub(super) struct Reading<'t> {
     pub(super) trees: Trees<'t>,
     /// The tree the run walks.
-    pub(super) ti: u32,
+    pub(super) ti: Id<Tree>,
     /// The rule set the run's tree runs.
     pub(super) rules: usize,
     pub(super) graph: Option<&'t Graph>,
@@ -215,7 +234,7 @@ pub(super) struct Reading<'t> {
 /// A row a rule wrote at `at`: the values of its shape's columns, then the
 /// values only its id reads.
 pub struct Row {
-    pub shape: u16,
+    pub shape: Id<crate::RowShape>,
     pub at: Loc,
     pub values: Box<[Option<Val>]>,
 }
@@ -269,7 +288,7 @@ pub struct Run<'t> {
 /// group that mounts none keeps its own node indexes.
 #[derive(Clone)]
 pub struct GroupIds {
-    ti: u32,
+    ti: Id<Tree>,
     order: Option<std::rc::Rc<Order>>,
 }
 
@@ -283,7 +302,7 @@ impl GroupIds {
     pub fn id(&self, c: crate::tree::Cursor<'_>) -> u32 {
         match &self.order {
             Some(order) => order.ids[&Loc::from(c)],
-            None => c.index(),
+            None => c.index().get(),
         }
     }
 
@@ -292,7 +311,7 @@ impl GroupIds {
             Some(order) => order.locs[id as usize],
             None => Loc {
                 ti: self.ti,
-                node: id,
+                node: Id::new(id),
             },
         }
     }
@@ -327,7 +346,12 @@ impl<'t> Run<'t> {
         self.group_order
             .get_or_init(|| {
                 let ti = self.input.ti;
-                let root = self.cursor(Loc { ti, node: 0 }).host_root();
+                let root = self
+                    .cursor(Loc {
+                        ti,
+                        node: Id::new(0),
+                    })
+                    .host_root();
                 let order = (!root.tree().mounts.is_empty()).then(|| {
                     let locs: Vec<Loc> = root.subtree().map(Loc::from).collect();
                     let ids = locs
@@ -357,7 +381,7 @@ impl<'t> Run<'t> {
         &self.engine.pipeline.registry
     }
 
-    /// The function a call of `id` runs in this phase and the tree's language.
+    /// The function a call of `id` runs in this phase and the tree's scope.
     pub(super) fn shadow(&self, id: Id<Entry>) -> Id<Entry> {
         self.phase.shadows[self.input.rules]
             .get(&id)
@@ -365,8 +389,8 @@ impl<'t> Run<'t> {
             .unwrap_or(id)
     }
 
-    pub(super) fn lang(&self) -> &'t crate::intern::Lang {
-        &self.engine.lang
+    pub(super) fn symbols(&self) -> &'t crate::intern::Symbols {
+        &self.engine.symbols
     }
 
     /// A node's text as a symbol: its own symbol, or its source text.
@@ -380,7 +404,10 @@ impl<'t> Run<'t> {
     }
 
     pub(crate) fn sym_at(&self, loc: Loc) -> u32 {
-        self.input.trees.get(loc.ti).sym_of(loc.node, self.lang())
+        self.input
+            .trees
+            .get(loc.ti)
+            .sym_of(loc.node, self.symbols())
     }
 
     /// Checks the budget now; whether the run goes on.
@@ -436,7 +463,7 @@ impl<'t> Run<'t> {
     pub(super) fn start_modules(&mut self) {
         let (phase, registry) = (self.phase, self.registry());
         for &slot in &phase.modules {
-            (registry.module(slot).start)(self, slot, 0);
+            (registry.module(slot).start)(self, slot, Id::new(0));
         }
     }
 
@@ -524,7 +551,7 @@ pub(super) fn stamp(epochs: &[u64], mut deps: u64) -> u64 {
 
 /// A tag on `at`, or on the first node of kind `on` under it; any phase writes it.
 pub struct Tag {
-    pub at: u32,
+    pub at: Id<Node>,
     pub key: u32,
     pub on: u16,
     pub val: u32,
@@ -537,11 +564,11 @@ pub enum Edit {
     Tag(Tag),
     Build {
         template: u16,
-        at: u32,
+        at: Id<Node>,
         syms: Vec<Option<u32>>,
     },
     Parse {
-        at: u32,
+        at: Id<Node>,
         frontend: u32,
     },
 }

@@ -1,7 +1,7 @@
 module:
   name: swift
   layer: languages
-  applies: { language: swift }
+  applies: { scope: swift }
   imports: [canonical, display_fragments, shapes, statements]
   files: { extensions: [swift] }
 

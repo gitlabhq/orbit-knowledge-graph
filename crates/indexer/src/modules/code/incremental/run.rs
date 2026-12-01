@@ -160,8 +160,16 @@ pub(in crate::modules::code) fn run(
     Ok(IndexingReport {
         stats,
         errors: Vec::new(),
-        skipped: report.skipped.into_iter().map(skipped_file).collect(),
-        limited: report.limited.into_iter().map(skipped_file).collect(),
+        skipped: report
+            .skipped
+            .into_iter()
+            .map(|k| skipped_file(&k.label, k.path.clone(), k.to_string()))
+            .collect(),
+        limited: report
+            .limited
+            .into_iter()
+            .map(|c| skipped_file(&c.label, c.path.clone(), c.to_string()))
+            .collect(),
         faults: report
             .unread_files
             .into_iter()
@@ -174,10 +182,10 @@ pub(in crate::modules::code) fn run(
     })
 }
 
-fn skipped_file(killed: rule_engine::sentinel::Killed) -> code_graph::v2::error::SkippedFile {
+fn skipped_file(label: &str, path: String, detail: String) -> code_graph::v2::error::SkippedFile {
     use code_graph::v2::error::{AbortPhase, FileSkip};
-    let kind = match killed.label.as_ref() {
-        "resolve" if killed.path.is_empty() => FileSkip::CrossFileTimeout,
+    let kind = match label {
+        "resolve" if path.is_empty() => FileSkip::CrossFileTimeout,
         "resolve" => FileSkip::ResolveTimeout,
         "names" => FileSkip::TooManyNames,
         "parse" => FileSkip::Timeout(AbortPhase::Parse),
@@ -191,9 +199,9 @@ fn skipped_file(killed: rule_engine::sentinel::Killed) -> code_graph::v2::error:
         _ => FileSkip::Timeout(AbortPhase::Sentinel),
     };
     code_graph::v2::error::SkippedFile {
-        detail: killed.to_string(),
+        detail,
         family: None,
-        path: killed.path,
+        path,
         kind,
     }
 }

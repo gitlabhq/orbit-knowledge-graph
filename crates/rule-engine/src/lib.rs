@@ -1,6 +1,8 @@
 mod builder;
 mod compile;
 mod config;
+pub mod dir;
+mod drive;
 pub mod edge;
 pub mod error;
 mod expr;
@@ -33,16 +35,19 @@ mod walk;
 
 use smallvec::SmallVec;
 
-pub use builder::{Engine, EngineBuilder, Input, PipelineSource, Settings, Source};
+pub use builder::{Engine, EngineBuilder, Frontend, Input, PipelineSource, Settings, Source};
 pub use config::Config;
+pub use drive::GroupRun;
 pub use error::Error;
 pub use graph::Graph;
 pub use host::{Arg, Call, Cx, Entry, Function, Kind, Module, SETS};
 pub use id::Id;
-pub use program::{Def, Phase, Pipeline, RowShape, TreeSets};
-pub use run::{Edit, GroupIds, Indexed, Out, Row, Run, Tag, WHOLE};
+pub use program::{Def, RowShape, TreeSets};
+use program::{Phase, Pipeline};
+pub use run::{Edit, GroupIds, Out, Row, Tag, WHOLE};
+use run::{Indexed, Run};
 use run::{Key, MAX_FIXPOINT_ROUNDS, Memo, Reading, SLOTS};
-pub use walk::{Ran, run_phase};
+use walk::run_phase;
 
 pub use crate::tree::{Cursor, Tree, Trees};
 
@@ -61,14 +66,14 @@ pub use crate::tree::{Cursor, Tree, Trees};
     rkyv::Deserialize,
 )]
 pub struct Loc {
-    pub ti: u32,
-    pub node: u32,
+    pub ti: Id<tree::Tree>,
+    pub node: Id<tree::Node>,
 }
 
 impl Loc {
-    pub fn new(ti: usize, node: u32) -> Self {
+    pub fn new(ti: usize, node: Id<tree::Node>) -> Self {
         Self {
-            ti: u32::try_from(ti).expect("tree index exceeds u32"),
+            ti: Id::new(u32::try_from(ti).expect("tree index exceeds u32")),
             node,
         }
     }
@@ -90,7 +95,7 @@ pub enum Val {
     Sym(u32),
     Kind(u16),
     Bool(bool),
-    /// A list of values as one value, by its id in `Lang::lists`.
+    /// A list of values as one value, by its id in `Symbols::lists`.
     List(u32),
     Opaque,
 }

@@ -4,7 +4,7 @@
 
 use crate::function;
 use crate::tree::{Edge, EdgeKind};
-use crate::{Cx, Distinct, Edit, Function, Loc, Module, SETS, Tag, Val, Vals, WHOLE, one};
+use crate::{Cx, Distinct, Edit, Function, Id, Loc, Module, SETS, Tag, Val, Vals, WHOLE, one};
 
 pub struct Core;
 
@@ -40,7 +40,7 @@ static FUNCTIONS: &[Function<Core>] = &[
         .nodes(&a[0])
         .map(Val::Node))),
     function!(Inline, "list", [set], |cx, a| one(Val::List(
-        cx.lang().lists.intern(&a[0])
+        cx.symbols().lists.intern(&a[0])
     ))),
     function!(Inline, "last", [set], |_, a| {
         a[0].last().map_or_else(Vals::new, |&v| one(v))
@@ -107,14 +107,14 @@ static FUNCTIONS: &[Function<Core>] = &[
     function!(Effect, "edge", [edge, set, set, rest], |cx, a| {
         let kind = edge_kind(&a[0]);
         let attrs: Vec<(usize, u32)> = cx
-            .lang()
+            .symbols()
             .edge_attributes()
             .iter()
             .zip(&a[3..])
             .enumerate()
             .filter_map(|(slot, (attribute, vals))| {
                 let value = match (attribute.node, vals.first()) {
-                    (true, Some(v)) => v.loc()?.node,
+                    (true, Some(v)) => v.loc()?.node.get(),
                     (false, Some(&Val::Sym(sym))) => sym,
                     _ => return None,
                 };
@@ -174,12 +174,12 @@ static FUNCTIONS: &[Function<Core>] = &[
 /// The matches of index `a[2]` for keys `a[3]`: owned by a node of `a[0]`,
 /// under one, or in the trees of a set the walk reads, as region `a[1]` says.
 fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
-    let (region, id) = (number(&a[1]), number(&a[2]));
+    let (region, id) = (number(&a[1]), Id::new(number(&a[2])));
     let (mut out, mut scanned) = (Distinct::default(), 0);
     if let Some(set) = region.checked_sub(SETS) {
         for &k in cx.each(&a[3]) {
             let Some(key) = cx.text(k) else { continue };
-            let found = cx.family(set as usize, id).and_then(|f| f.get(&key));
+            let found = cx.set_index(Id::new(set), id).and_then(|f| f.get(&key));
             scanned += found.map_or(0, Vec::len);
             for &found in cx.each(found.into_iter().flatten()) {
                 out.push(Val::Node(found));
@@ -193,8 +193,8 @@ fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
         };
         let whole = region == UNDER;
         let anchor = match whole {
-            true => (WHOLE, WHOLE),
-            false => (at.ti - top, at.node),
+            true => (WHOLE, Id::new(WHOLE)),
+            false => (at.ti.get() - top.get(), at.node),
         };
         for &k in cx.each(&a[3]) {
             let Some(key) = cx.text(k) else { continue };
@@ -202,11 +202,11 @@ fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
             scanned += found.map_or(0, Vec::len);
             for &(pos, node) in cx.each(found.into_iter().flatten()) {
                 let loc = Loc {
-                    ti: top + pos,
+                    ti: Id::new(top.get() + pos),
                     node,
                 };
                 let inside = !whole
-                    || (at.ti == top && at.node == 0)
+                    || (at.ti == top && at.node == Id::new(0))
                     || cx.jump(loc).ancestors().any(|a| Loc::from(a) == at);
                 if inside {
                     out.push(Val::Node(loc));
@@ -217,22 +217,27 @@ fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
     selected(cx, id, scanned, out)
 }
 
-fn selected(cx: &mut Cx<'_, '_, Core>, index: u32, scanned: usize, out: Distinct) -> Vals {
+fn selected(
+    cx: &mut Cx<'_, '_, Core>,
+    index: Id<crate::expr::IndexSpec>,
+    scanned: usize,
+    out: Distinct,
+) -> Vals {
     let vals = out.into_vals();
     cx.observe_select(index, scanned as u32, vals.len() as u32);
     vals
 }
 
-/// For each key `t`, the `p` of every family index key `p/t`.
+/// For each key `t`, the `p` of every set index key `p/t`.
 fn leads(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
-    let (region, id) = (number(&a[1]), number(&a[2]));
+    let (region, id) = (number(&a[1]), Id::new(number(&a[2])));
     let mut out = Distinct::default();
     let Some(set) = region.checked_sub(SETS) else {
         return out.into_vals();
     };
     for &k in cx.each(&a[3]) {
         let Some(tail) = cx.text(k) else { continue };
-        let found = cx.tails(set as usize, id).and_then(|t| t.get(&tail));
+        let found = cx.tails(Id::new(set), id).and_then(|t| t.get(&tail));
         for &lead in found.into_iter().flatten() {
             out.push(Val::Sym(lead));
         }

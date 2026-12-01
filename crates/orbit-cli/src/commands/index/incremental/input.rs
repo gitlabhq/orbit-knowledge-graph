@@ -9,6 +9,7 @@ use orbit_utils::vfs::{
     sources::{Diff, Directory},
 };
 use orbit_utils::vfs_policies::CodePolicy;
+use rule_engine::session::{Fingerprint, fingerprint};
 
 use crate::workspace;
 
@@ -52,6 +53,28 @@ impl Source for WorkingTree<'_> {
     }
 }
 
+/// Each of `paths` that is a file under `root`, with its fingerprint: the
+/// blob id git's index holds while the file matches it, the fingerprint of
+/// its bytes when it is modified or untracked.
+pub(super) fn fingerprints(root: &Path, paths: &[String]) -> Result<Vec<(String, Fingerprint)>> {
+    let blobs = workspace::git_index_blobs(root)?;
+    let dirty: std::collections::HashSet<String> = workspace::git_working_changes(root)?
+        .changed
+        .into_iter()
+        .collect();
+    Ok(paths
+        .iter()
+        .filter(|path| root.join(path).is_file())
+        .map(|path| {
+            let print = match blobs.get(path) {
+                Some(blob) if !dirty.contains(path) => *blob,
+                _ => fingerprint(&std::fs::read(root.join(path)).unwrap_or_default()),
+            };
+            (path.clone(), print)
+        })
+        .collect())
+}
+
 pub(super) fn paths(root: &Path, paths: Vec<String>) -> Result<Repository> {
     load(Diff { root, paths })
 }
@@ -82,8 +105,8 @@ pub(super) fn split(
             .flatten();
         match language {
             Some(language) => families
-                .entry(language.family())
-                .or_insert_with(|| (language.family_members()[0], Vec::new()))
+                .entry(language.group())
+                .or_insert_with(|| (language.group_members()[0], Vec::new()))
                 .1
                 .push(file.path.to_string()),
             None => unparsed.push(file.path.to_string()),
@@ -99,7 +122,7 @@ pub(super) fn split(
     }
     if let Some(owner) = owner.filter(|_| !unparsed.is_empty()) {
         families
-            .entry(owner.family())
+            .entry(owner.group())
             .or_insert_with(|| (owner, Vec::new()))
             .1
             .append(&mut unparsed);
@@ -109,7 +132,7 @@ pub(super) fn split(
 
 /// Whether a family's project frontend reads the file at a path.
 fn manifest_reader(family: SupportLang) -> impl Fn(&str) -> bool {
-    let engine = code_graph_incremental::language::engine(family)
+    let engine = code_graph_incremental::CodeGraph::engine(family.group())
         .build()
         .ok();
     move |path| engine.as_ref().is_some_and(|engine| engine.set_reads(path))
@@ -121,7 +144,7 @@ pub(super) fn readers(
     families: &[SupportLang],
 ) -> Vec<SupportLang> {
     if let Some(language) = SupportLang::from_path(path) {
-        return vec![language.family_members()[0]];
+        return vec![language.group_members()[0]];
     }
     families
         .iter()
@@ -138,12 +161,12 @@ pub(super) fn split_removed(
     let readers: Vec<_> = families
         .iter()
         .filter(|family| Some(**family) != owner)
-        .map(|family| (family.family(), manifest_reader(*family)))
+        .map(|family| (family.group(), manifest_reader(*family)))
         .collect();
     let mut removed: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
     for path in paths {
         if let Some(language) = SupportLang::from_path(&path) {
-            removed.entry(language.family()).or_default().push(path);
+            removed.entry(language.group()).or_default().push(path);
             continue;
         }
         for (family, reads) in &readers {
@@ -152,7 +175,7 @@ pub(super) fn split_removed(
             }
         }
         if let Some(owner) = owner {
-            removed.entry(owner.family()).or_default().push(path);
+            removed.entry(owner.group()).or_default().push(path);
         }
     }
     removed

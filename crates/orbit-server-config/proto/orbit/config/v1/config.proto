@@ -166,7 +166,8 @@ message CodeIndexingPipeline {
   optional uint64 per_file_ssa_timeout_ms = 12 [(buf.validate.field).required = true];
   optional uint64 cross_file_resolve_timeout_ms = 13 [(buf.validate.field).required = true];
   optional uint64 max_tree_depth = 14 [(buf.validate.field).required = true];
-  optional uint64 max_cross_file_names = 15 [(buf.validate.field).required = true];
+  reserved 15;
+  reserved "max_cross_file_names";
   optional uint64 max_manifest_bytes = 16 [(buf.validate.field).required = true];
   optional uint64 max_file_edges = 17 [(buf.validate.field).required = true];
   optional uint64 job_timeout_secs = 18 [(buf.validate.field).required = true];

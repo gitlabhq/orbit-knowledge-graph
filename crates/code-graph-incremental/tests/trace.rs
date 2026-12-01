@@ -15,7 +15,7 @@ fn traced_firing_records_calls_results_and_edges() {
     .unwrap();
     let out = repo.join("trace.txt");
     if std::env::var_os("CGI_TRACE").is_some() {
-        let engine = code_graph_incremental::language::engine(SupportLang::Python)
+        let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
             .config(Config::UNLIMITED)
             .build()
             .unwrap();

@@ -1,8 +1,8 @@
 use std::ops::ControlFlow;
 
 use crate::language::SupportLang;
-use rule_engine::intern::Lang;
-use rule_engine::sentinel::{Killed, Stop};
+use rule_engine::intern::Symbols;
+use rule_engine::sentinel::{Cut, Kill, Killed};
 use rule_engine::tree::{Building, Node, Tree};
 
 fn grammar(lang: SupportLang) -> tree_sitter::Language {
@@ -57,7 +57,7 @@ fn node(ts: tree_sitter::Node, kind: u16, field: u16, sym: u32) -> Node {
 fn from_tree_sitter(
     source: &str,
     ts_tree: &tree_sitter::Tree,
-    lang: &Lang,
+    lang: &Symbols,
     kind_map: &[u16],
     field_map: &[u16],
     label: &str,
@@ -133,7 +133,7 @@ struct TsCache {
 }
 
 impl TsCache {
-    fn ensure(&mut self, support_lang: SupportLang, lang: &Lang) {
+    fn ensure(&mut self, support_lang: SupportLang, lang: &Symbols) {
         let key = (support_lang, lang.kinds.id());
         if self.lang == Some(key) {
             return;
@@ -166,7 +166,7 @@ thread_local! {
 pub(crate) fn parse(
     source: &str,
     language: SupportLang,
-    lang: &Lang,
+    lang: &Symbols,
     label: &str,
 ) -> Result<Tree<Building>, Killed> {
     let sentinel = rule_engine::sentinel::Sentinel::disabled();
@@ -177,11 +177,11 @@ pub(crate) fn parse(
 pub fn parse_with_sentinel(
     source: &str,
     support_lang: SupportLang,
-    lang: &Lang,
+    lang: &Symbols,
     label: &str,
     sentinel: &rule_engine::sentinel::Sentinel,
     max_depth: usize,
-) -> Result<(Tree<Building>, Option<Killed>), Killed> {
+) -> Result<(Tree<Building>, Option<Cut>), Killed> {
     sentinel.check()?;
     CACHE.with(|cache| {
         let mut c = cache.borrow_mut();
@@ -193,7 +193,7 @@ pub fn parse_with_sentinel(
             let stop = match sentinel.step(1) {
                 Ok(()) => match guard(state.current_byte_offset()) {
                     ControlFlow::Continue(()) => return ControlFlow::Continue(()),
-                    ControlFlow::Break((reason, stop)) => Killed::stopped(reason, label, stop),
+                    ControlFlow::Break((reason, stop)) => Killed::new(reason, label, stop),
                 },
                 Err(error) => error,
             };
@@ -206,15 +206,13 @@ pub fn parse_with_sentinel(
         let ts_tree = c
             .parser
             .parse_with_options(&mut input, None, Some(options))
-            .ok_or_else(|| {
-                stopped.unwrap_or_else(|| Killed::stopped("parse", label, Stop::Failed))
-            })?;
+            .ok_or_else(|| stopped.unwrap_or_else(|| Killed::new("parse", label, Kill::Failed)))?;
         sentinel.check()?;
         let (tree, depth) = from_tree_sitter(
             source, &ts_tree, lang, &c.kinds, &c.fields, label, max_depth,
         );
         sentinel.check()?;
-        let cut = depth.map(|depth| Killed::limit("depth", label, depth, max_depth));
+        let cut = depth.map(|depth| Cut::new("depth", label, depth, max_depth));
         Ok((tree, cut))
     })
 }
@@ -222,12 +220,12 @@ pub fn parse_with_sentinel(
 const MAX_STALL: usize = 100_000;
 const PARSE_STACK_RESERVE: usize = 256 * 1024;
 
-fn parse_guard() -> impl FnMut(usize) -> ControlFlow<(&'static str, Stop)> {
+fn parse_guard() -> impl FnMut(usize) -> ControlFlow<(&'static str, Kill)> {
     let (mut last_offset, mut stalled) = (usize::MAX, 0);
     move |offset| {
         if let Some(left) = stacker::remaining_stack().filter(|&left| left < PARSE_STACK_RESERVE) {
             let reserve = PARSE_STACK_RESERVE;
-            return ControlFlow::Break(("stack", Stop::Below { left, reserve }));
+            return ControlFlow::Break(("stack", Kill::Below { left, reserve }));
         }
         if offset != last_offset {
             (last_offset, stalled) = (offset, 0);
@@ -237,7 +235,7 @@ fn parse_guard() -> impl FnMut(usize) -> ControlFlow<(&'static str, Stop)> {
         match stalled > MAX_STALL {
             true => ControlFlow::Break((
                 "parse",
-                Stop::Reached {
+                Kill::Reached {
                     observed: stalled,
                     cap: MAX_STALL,
                 },
@@ -270,13 +268,15 @@ mod tests {
         let source = "def f(x):\n    return x\n".repeat(2_000);
         let killed = std::thread::Builder::new()
             .stack_size(224 * 1024)
-            .spawn(move || parse(&source, SupportLang::Python, &Lang::default(), "main.py").err())
+            .spawn(move || {
+                parse(&source, SupportLang::Python, &Symbols::default(), "main.py").err()
+            })
             .unwrap()
             .join()
             .unwrap()
             .unwrap();
         assert_eq!(killed.label, "stack");
-        assert!(matches!(killed.stop, Some(Stop::Below { left, reserve }) if left < reserve));
+        assert!(matches!(killed.kill, Kill::Below { left, reserve } if left < reserve));
     }
 
     #[test]
@@ -287,7 +287,7 @@ mod tests {
         let killed = parse_with_sentinel(
             &source,
             SupportLang::JavaScript,
-            &Lang::default(),
+            &Symbols::default(),
             "deep.js",
             &rule_engine::sentinel::Sentinel::disabled(),
             10,
@@ -295,9 +295,7 @@ mod tests {
         .unwrap()
         .1
         .unwrap();
-        assert!(
-            matches!(killed.stop, Some(Stop::Reached { observed, cap: 10 }) if observed > levels)
-        );
+        assert!(killed.cap == 10 && killed.observed > levels);
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
@@ -307,7 +305,7 @@ mod tests {
         let killed = parse_with_sentinel(
             &source,
             SupportLang::Python,
-            &Lang::default(),
+            &Symbols::default(),
             "deep.py",
             &rule_engine::sentinel::Sentinel::disabled(),
             10,
@@ -315,7 +313,7 @@ mod tests {
         .unwrap()
         .1
         .unwrap();
-        assert!(matches!(killed.stop, Some(Stop::Reached { observed, cap: 10 }) if observed > 50));
+        assert!(killed.cap == 10 && killed.observed > 50);
     }
 
     #[test]
@@ -326,7 +324,7 @@ mod tests {
             .with_cancellation(Arc::new(move || {
                 observed.fetch_add(1, Ordering::Relaxed) > 0
             }));
-        let lang = Lang::default();
+        let lang = Symbols::default();
         let source = "def example():\n    return 42\n".repeat(20000);
         let error = parse_with_sentinel(
             &source,
@@ -339,10 +337,9 @@ mod tests {
         .err()
         .unwrap();
         assert_eq!(error.label, "parse");
-        assert!(error.cancelled);
+        assert_eq!(error.kill, Kill::Cancelled);
         assert_eq!(error.to_string(), "parse cancelled");
         assert_eq!(error.path, "large.py");
-        assert_eq!(error.budget, None);
         assert!(checks.load(Ordering::Relaxed) >= 2);
         assert!(
             parse(

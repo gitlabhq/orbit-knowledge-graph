@@ -1,7 +1,7 @@
 module:
   name: ocaml
   layer: languages
-  applies: { language: ocaml }
+  applies: { scope: ocaml }
   imports: [canonical, display_fragments, shapes]
   files: { extensions: [ml, mli], aliases: [ml, ocaml] }
 

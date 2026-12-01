@@ -8,7 +8,7 @@ mod common;
 const PIPELINE: &str = "
 scopes: []
 edges: []
-tree_sets: { files: per_file }
+tree_sets: { files: per_input }
 kinds: [__name, __source_file, __root, __dir, __file, __field, __str, __num, __bool, __obj, __arr, __anchor, __link, __mount]
 modules:
   core:
@@ -22,7 +22,7 @@ const RULES: &str = "
 module:
   name: javascript
   layer: languages
-  applies: { language: javascript }
+  applies: { scope: javascript }
 define:
   top(ROOT):
     '(program)': '$ROOT'
@@ -66,7 +66,7 @@ fn reaches_the_root(depth: usize) -> bool {
             "{:?}",
             report.skipped.first().map(|k| k.to_string())
         );
-        let name = engine.lang.lookup_kind("__name");
+        let name = engine.symbols.lookup_kind("__name");
         state.session.trees[0]
             .root()
             .descendants()

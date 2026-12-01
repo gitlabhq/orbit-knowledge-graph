@@ -163,7 +163,7 @@ impl SupportLang {
 
     /// The group this language indexes with, from `config/groups.yaml`; a
     /// language in none stands alone under its own name.
-    pub fn family(self) -> &'static str {
+    pub fn group(self) -> &'static str {
         GROUPS
             .iter()
             .find(|(_, members)| members.contains(&self))
@@ -172,7 +172,7 @@ impl SupportLang {
 
     /// The language that stands for a group name (`js_ts`, `rust`): the
     /// group's first member, or the language itself.
-    pub fn from_family(name: &str) -> Option<Self> {
+    pub fn from_group(name: &str) -> Option<Self> {
         match GROUPS.get(name) {
             Some(members) => members.first().copied(),
             None => all_languages()
@@ -182,9 +182,9 @@ impl SupportLang {
     }
 
     /// The group's members in declared order; a standalone language alone.
-    pub fn family_members(self) -> Vec<Self> {
+    pub fn group_members(self) -> Vec<Self> {
         GROUPS
-            .get(self.family())
+            .get(self.group())
             .map_or_else(|| vec![self], Clone::clone)
     }
 
@@ -199,32 +199,47 @@ impl SupportLang {
     }
 }
 
-/// The code-indexing engine for a language's family: a source per member,
-/// the language's own first, each running its language's modules, one per
-/// language the members embed, and the project tree, over the code pipeline.
-pub fn engine(language: SupportLang) -> rule_engine::EngineBuilder {
-    let mut members = language.family_members();
-    members.sort_by_key(|&m| m != language);
-    let rules = rule_engine::PipelineSource {
-        pipeline: crate::config::source("config/pipeline.yaml", crate::config::PIPELINE),
-        modules: crate::config::modules(),
-    };
-    let embedded: Vec<SupportLang> = members
-        .iter()
-        .flat_map(|m| entry(*m).embeds.iter().copied())
-        .filter(|l| !members.contains(l))
-        .collect();
-    let project = Box::new(crate::frontend::project::ProjectTree::default());
-    let builder = crate::modules::mount(rule_engine::Engine::builder())
-        .rules(rules)
-        .source(project, None);
-    let builder = members.into_iter().fold(builder, |builder, member| {
-        builder.source(crate::frontend::for_language(member), Some(member.into()))
-    });
-    embedded.into_iter().fold(builder, |builder, language| {
-        builder.embedded(
-            crate::frontend::for_language(language),
-            Some(language.into()),
-        )
-    })
+/// The code graph client: the engines it builds and its hooks into a run.
+pub struct CodeGraph;
+
+impl CodeGraph {
+    /// The code-indexing engine for `group`, a group of `config/groups.yaml`
+    /// or a language standing alone: a source per member in declared order,
+    /// each running its language's modules, one per language the members
+    /// embed, and the project tree, over the code pipeline.
+    pub fn engine(group: &str) -> rule_engine::EngineBuilder {
+        let members = GROUPS
+            .get(group)
+            .cloned()
+            .unwrap_or_else(|| SupportLang::from_group(group).into_iter().collect());
+        let rules = rule_engine::PipelineSource {
+            pipeline: crate::config::source("config/pipeline.yaml", crate::config::PIPELINE),
+            modules: crate::config::modules(),
+        };
+        let embedded: Vec<SupportLang> = members
+            .iter()
+            .flat_map(|m| entry(*m).embeds.iter().copied())
+            .filter(|l| !members.contains(l))
+            .collect();
+        let project = Box::new(crate::frontend::project::ProjectTree::default());
+        let builder = crate::modules::mount(rule_engine::Engine::builder())
+            .frontend(Box::new(CodeGraph))
+            .rules(rules)
+            .source(project, None);
+        let builder = members.into_iter().fold(builder, |builder, member| {
+            builder.source(crate::frontend::for_language(member), Some(member.into()))
+        });
+        embedded.into_iter().fold(builder, |builder, language| {
+            builder.embedded(
+                crate::frontend::for_language(language),
+                Some(language.into()),
+            )
+        })
+    }
+}
+
+impl rule_engine::Frontend for CodeGraph {
+    fn frozen(&self, group: &mut [rule_engine::Tree], lang: &rule_engine::intern::Symbols) {
+        crate::driver::tag_language(group, lang);
+    }
 }

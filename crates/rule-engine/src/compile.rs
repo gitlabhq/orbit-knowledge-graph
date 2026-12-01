@@ -15,7 +15,7 @@ use super::spec::{self, DataSpec, DefBody, Line, Pair, Placed, Program, Rewrite,
 use super::{Entry, Id, Kind, Val, Vals};
 use crate::Error;
 use crate::host::{Registration, Registry};
-use crate::intern::{Lang, TreeSet};
+use crate::intern::{Symbols, TreeSet};
 use crate::tree::{EDGE_ATTRIBUTES, EdgeAttribute, EdgeKind};
 
 type R<T> = Result<T, Error>;
@@ -32,17 +32,21 @@ fn within(src: &str) -> impl Fn(Error) -> Error + '_ {
 impl Pipeline {
     /// Compiles `program` against the mounted `modules`; a tree's rules are
     /// its rule set's entry in `program.sets`.
-    pub(crate) fn build(lang: &Lang, program: &Program, modules: Vec<Registration>) -> R<Self> {
+    pub(crate) fn build(
+        symbols: &Symbols,
+        program: &Program,
+        modules: Vec<Registration>,
+    ) -> R<Self> {
         let registry = Registry::new(modules);
         let spec = &program.pipeline;
         for edge in &spec.edges {
-            lang.edges.intern(edge);
+            symbols.edges.intern(edge);
         }
-        let _ = lang.edge_attributes.set(edge_attributes(spec)?);
-        let _ = lang.tree_sets.set(declared_tree_sets(spec)?);
+        let _ = symbols.edge_attributes.set(edge_attributes(spec)?);
+        let _ = symbols.tree_sets.set(declared_tree_sets(spec)?);
         for kind in &spec.kinds {
-            lang.vocabulary.intern(kind);
-            lang.intern_kind(kind);
+            symbols.vocabulary.intern(kind);
+            symbols.intern_kind(kind);
         }
         let names: BTreeSet<&String> = std::iter::once(&program.shared)
             .chain(&program.sets)
@@ -54,12 +58,12 @@ impl Pipeline {
             .map(|(at, &name)| (name.clone(), at as u16))
             .collect();
         let settings: Vec<_> = program.sets.iter().map(|s| s.data.clone()).collect();
-        let values = data_values(&settings, &names, lang);
-        let enclosing: Vec<u16> = spec.scopes.iter().map(|k| lang.intern_kind(k)).collect();
+        let values = data_values(&settings, &names, symbols);
+        let enclosing: Vec<u16> = spec.scopes.iter().map(|k| symbols.intern_kind(k)).collect();
         let roles = registry
             .modules
             .iter()
-            .map(|m| bind_roles(spec, lang, m.name, m.kinds, m.tags))
+            .map(|m| bind_roles(spec, symbols, m.name, m.kinds, m.tags))
             .collect::<R<Vec<_>>>()?;
         let mount = registry
             .modules
@@ -69,7 +73,9 @@ impl Pipeline {
             .map_or(0, |(_, r)| r.kinds[0]);
         let (rows, tables) = row_shapes(&program.shared.rows);
         let indexes = RefCell::new(Vec::new());
-        let compiler = Compiler::new(&registry, program, &ids, &settings, &tables, lang, &indexes)?;
+        let compiler = Compiler::new(
+            &registry, program, &ids, &settings, &tables, symbols, &indexes,
+        )?;
         let (defs, overrides) = compiler.defs()?;
         let defs: Arc<[Def]> = defs.into();
         let hooks = compiler.hooks()?;
@@ -99,7 +105,7 @@ impl Pipeline {
     }
 
     /// Checks the invariants no compiled pipeline may break.
-    pub(crate) fn validate(&self, lang: &Lang) -> R<()> {
+    pub(crate) fn validate(&self, symbols: &Symbols) -> R<()> {
         self.phases.iter().try_for_each(check_walks)?;
         let (own, rest) = self.split();
         for phases in [own, rest] {
@@ -111,10 +117,10 @@ impl Pipeline {
                 )));
             }
         }
-        let input = lang.input_set();
+        let input = symbols.input_set();
         if let Some(late) = rest.iter().find(|p| p.walks.has(input) && p.builds()) {
             return Err(error(format!(
-                "phase {} builds files after a phase that reads more than one tree",
+                "phase {} builds trees after a phase that reads more than one tree",
                 late.name
             )));
         }
@@ -125,7 +131,7 @@ impl Pipeline {
 /// The ids pipeline.yaml binds to one user's kind and tag roles.
 fn bind_roles(
     spec: &spec::Pipeline,
-    lang: &Lang,
+    symbols: &Symbols,
     user: &str,
     kinds: &[&str],
     tags: &[&str],
@@ -142,7 +148,7 @@ fn bind_roles(
         .map(|role| {
             let kind = pick(&bound.kinds, role, "kind")?;
             match spec.kinds.contains(&kind) {
-                true => Ok(lang.intern_kind(&kind)),
+                true => Ok(symbols.intern_kind(&kind)),
                 false => Err(error(format!(
                     "{user}: kind {kind} is not in pipeline.yaml kinds"
                 ))),
@@ -151,27 +157,27 @@ fn bind_roles(
         .collect::<R<_>>()?;
     let tags = tags
         .iter()
-        .map(|role| Ok(lang.syms.intern(&pick(&bound.tags, role, "tag")?)))
+        .map(|role| Ok(symbols.syms.intern(&pick(&bound.tags, role, "tag")?)))
         .collect::<R<_>>()?;
     Ok(Roles { kinds, tags })
 }
 
-/// Each language's data values, in `names` order; empty where neither the
-/// language nor the shared rules give one.
+/// Each scope's data values, in `names` order; empty where neither the
+/// scope nor the shared rules give one.
 fn data_values(
     merged: &[BTreeMap<String, DataSpec>],
     names: &BTreeSet<&String>,
-    lang: &Lang,
+    symbols: &Symbols,
 ) -> Vec<Vec<Vals>> {
-    fn vals(spec: &DataSpec, lang: &Lang, out: &mut Vals) {
+    fn vals(spec: &DataSpec, symbols: &Symbols, out: &mut Vals) {
         match spec {
             DataSpec::Bool(b) => out.push(Val::Bool(*b)),
             DataSpec::Num(n) => out.push(Val::Sym(*n)),
-            DataSpec::Str(s) => out.push(match lang.vocabulary.lookup(s) {
-                0 => Val::Sym(lang.syms.intern(s)),
-                _ => Val::Kind(lang.intern_kind(s)),
+            DataSpec::Str(s) => out.push(match symbols.vocabulary.lookup(s) {
+                0 => Val::Sym(symbols.syms.intern(s)),
+                _ => Val::Kind(symbols.intern_kind(s)),
             }),
-            DataSpec::List(items) => items.iter().for_each(|i| vals(i, lang, out)),
+            DataSpec::List(items) => items.iter().for_each(|i| vals(i, symbols, out)),
         }
     }
     merged
@@ -182,7 +188,7 @@ fn data_values(
                 .map(|&name| {
                     let mut out = Vals::new();
                     if let Some(spec) = data.get(name) {
-                        vals(spec, lang, &mut out);
+                        vals(spec, symbols, &mut out);
                     }
                     out
                 })
@@ -217,22 +223,22 @@ fn edge_attributes(spec: &spec::Pipeline) -> R<Vec<EdgeAttribute>> {
         .collect()
 }
 
-/// The tree sets pipeline.yaml declares; exactly one is per file.
+/// The tree sets pipeline.yaml declares; exactly one is per input.
 fn declared_tree_sets(spec: &spec::Pipeline) -> R<Vec<TreeSet>> {
     let sets = spec
         .tree_sets
         .iter()
         .map(|(name, kind)| match kind.as_str() {
-            "per_file" | "whole" => Ok(TreeSet {
+            "per_input" | "whole" => Ok(TreeSet {
                 name: name.clone(),
-                per_file: kind == "per_file",
+                per_input: kind == "per_input",
             }),
             other => Err(error(format!("tree set {name}: unknown kind {other}"))),
         })
         .collect::<R<Vec<_>>>()?;
-    match sets.iter().filter(|s| s.per_file).count() {
+    match sets.iter().filter(|s| s.per_input).count() {
         1 => Ok(sets),
-        _ => Err(error("pipeline.yaml declares one per_file tree set")),
+        _ => Err(error("pipeline.yaml declares one per_input tree set")),
     }
 }
 
@@ -254,13 +260,13 @@ fn walk_of(spec: &spec::Phase) -> R<(bool, bool)> {
     Ok((post, stable))
 }
 
-fn tree_sets(lang: &Lang, spec: &spec::Phase, names: &[String]) -> R<TreeSets> {
+fn tree_sets(symbols: &Symbols, spec: &spec::Phase, names: &[String]) -> R<TreeSets> {
     let mut sets = TreeSets::default();
     for name in names {
-        let set = lang
+        let set = symbols
             .tree_set(name)
             .ok_or_else(|| error(format!("phase {}: unknown tree set: {name}", spec.name)))?;
-        sets.0 |= 1 << set;
+        sets.0 |= TreeSets::only(set).0;
     }
     Ok(sets)
 }
@@ -286,7 +292,7 @@ enum Written<'p> {
     Group(&'p Pair<spec::Value>),
 }
 
-/// One case of a pass to compile: the rule, its language, and its file's shapes.
+/// One case of a pass to compile: the rule, its scope, and its file's shapes.
 type Case<'p> = (Written<'p>, Option<u8>, &'p Shapes);
 
 /// Which function stands for which.
@@ -299,27 +305,27 @@ struct Compiler<'a> {
     program: &'a Program,
     modules: Vec<String>,
     data: &'a HashMap<String, u16>,
-    /// Each language's data, the shared values overridden by its own.
+    /// Each scope's data, the shared values overridden by its own.
     values: &'a [BTreeMap<String, DataSpec>],
     defs: HashMap<String, (u16, usize)>,
     /// The definitions only phases give, and their arity.
     phased: Vec<(String, usize)>,
     locals: Vec<HashMap<String, (u16, usize)>>,
-    lang: &'a Lang,
+    symbols: &'a Symbols,
     indexes: &'a RefCell<Vec<IndexSpec>>,
     tables: &'a Tables,
 }
 
 impl<'a> Compiler<'a> {
     /// Numbers the definitions: the shared ones, then those only phases
-    /// give, then each language's own.
+    /// give, then each scope's own.
     fn new(
         registry: &'a Registry,
         program: &'a Program,
         data: &'a HashMap<String, u16>,
         values: &'a [BTreeMap<String, DataSpec>],
         tables: &'a Tables,
-        lang: &'a Lang,
+        symbols: &'a Symbols,
         indexes: &'a RefCell<Vec<IndexSpec>>,
     ) -> R<Self> {
         let mut defs = HashMap::new();
@@ -370,7 +376,7 @@ impl<'a> Compiler<'a> {
             defs,
             phased,
             locals,
-            lang,
+            symbols,
             indexes,
             tables,
         })
@@ -387,7 +393,7 @@ impl<'a> Compiler<'a> {
             slots,
             modules: &self.modules,
             registry: self.registry,
-            lang: self.lang,
+            symbols: self.symbols,
             data: self.data,
             defs: &self.defs,
             locals: &self.locals,
@@ -412,8 +418,8 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    /// The languages a rule of `owner` compiles for: a shared pattern that
-    /// reads data compiles once per language, since each has its own.
+    /// The scopes a rule of `owner` compiles for: a shared pattern that
+    /// reads data compiles once per scope, since each has its own.
     fn owners(&self, pattern: &spec::Pattern, owner: Option<u8>) -> Vec<Option<u8>> {
         let read = Cell::new(false);
         let probe = |_: &str| {
@@ -421,7 +427,7 @@ impl<'a> Compiler<'a> {
             Some(Vec::new())
         };
         if owner.is_none() {
-            let _ = pattern::pattern(pattern, &mut Slots::new(), self.lang, &probe);
+            let _ = pattern::pattern(pattern, &mut Slots::new(), self.symbols, &probe);
         }
         match read.get() {
             true => (0..self.values.len()).map(|at| Some(at as u8)).collect(),
@@ -449,7 +455,7 @@ impl<'a> Compiler<'a> {
             Some(spec.map(DataSpec::texts).unwrap_or_default())
         };
         let mut slots = Slots::params(params);
-        let pat = pattern::pattern(pattern, &mut slots, self.lang, &data)?;
+        let pat = pattern::pattern(pattern, &mut slots, self.symbols, &data)?;
         let (depth, filter) = pattern::anchor_kinds(&pat)
             .ok_or_else(|| error("must match a node kind or capture $ROOT"))?;
         let kinds = match filter.kinds.is_empty() || filter.negate {
@@ -462,7 +468,7 @@ impl<'a> Compiler<'a> {
             depth,
             kinds,
             slots,
-            lang: owner,
+            owner,
             edge: None,
         })
     }
@@ -514,7 +520,7 @@ impl<'a> Compiler<'a> {
                     .map(|name| match self.defs.get(*name) {
                         Some(&(at, _)) => Ok(self.registry.def_id(at)),
                         None => Err(error(format!(
-                            "module {} calls the definition {name}, which no rule file defines",
+                            "module {} calls the definition {name}, which no rule module defines",
                             m.name
                         ))),
                     })
@@ -523,8 +529,8 @@ impl<'a> Compiler<'a> {
             .collect()
     }
 
-    /// The shared definitions, then each language's own, in the order `new`
-    /// numbered them; and per language, which shared definition its own
+    /// The shared definitions, then each scope's own, in the order `new`
+    /// numbered them; and per scope, which shared definition its own
     /// replaces.
     fn defs(&self) -> R<(Vec<Def>, Vec<Shadows>)> {
         let mut defs = Vec::new();
@@ -705,9 +711,9 @@ impl<'a> Compiler<'a> {
             name: spec.name.clone(),
             label: Box::leak(label.into_boxed_str()),
             budget: spec.budget.clone(),
-            walks: tree_sets(self.lang, spec, &spec.walks)?,
-            reads: tree_sets(self.lang, spec, &spec.reads)?,
-            input: self.lang.input_set(),
+            walks: tree_sets(self.symbols, spec, &spec.walks)?,
+            reads: tree_sets(self.symbols, spec, &spec.reads)?,
+            input: self.symbols.input_set(),
             until_stable,
             modules,
             data: Vec::new(),
@@ -725,10 +731,10 @@ impl<'a> Compiler<'a> {
         Ok(phase)
     }
 
-    /// One pass over `sections`, each with the language whose rules it holds
+    /// One pass over `sections`, each with the scope whose rules it holds
     /// and its file's shapes. A stage's rewrites are each their own group,
     /// and a replacing one stops its node; a group section's rules join the
-    /// group of its name, a language's before the shared ones.
+    /// group of its name, a scope's before the shared ones.
     fn pass(&self, sections: &[(&'a Section, Option<u8>, &'a Shapes)], post: bool) -> R<Pass> {
         let mut groups: Vec<(Option<&str>, Vec<Case>)> = Vec::new();
         for &(section, owner, shapes) in sections {
@@ -871,7 +877,7 @@ impl<'a> Compiler<'a> {
         pass: &mut Pass,
     ) -> R<Expr> {
         let (append, tpls, unique, notes) = match value {
-            Rewrite::Expr(e) => return self.scope(slots, true, None, m.lang).expr(e),
+            Rewrite::Expr(e) => return self.scope(slots, true, None, m.owner).expr(e),
             Rewrite::Build {
                 append,
                 templates,
@@ -880,26 +886,26 @@ impl<'a> Compiler<'a> {
             } => (*append, templates, unique, notes),
         };
         let replace = !append && !tpls.is_empty();
-        let scope = self.scope(slots, false, None, m.lang);
+        let scope = self.scope(slots, false, None, m.owner);
         let mut text = |e: &spec::Expr| scope.expr(e);
         let tpls: Vec<Tpl<Expr>> = tpls
             .iter()
-            .map(|t| pattern::template(t, &m.slots, self.lang, shapes, &mut text))
+            .map(|t| pattern::template(t, &m.slots, self.symbols, shapes, &mut text))
             .collect::<R<_>>()?;
         let mut tag_on = None;
         let mut tags = Vec::new();
         for note in notes {
             if let Some(kind) = &note.on {
-                let kind = self.lang.intern_kind(kind);
+                let kind = self.symbols.intern_kind(kind);
                 if tag_on.replace(kind).is_some_and(|k| k != kind) {
                     return Err(error("tags go on one kind"));
                 }
             }
             let val = match &note.value {
                 spec::NoteValue::Expr(e) => scope.expr(e)?,
-                spec::NoteValue::Text(t) => Expr::Lit(Val::Sym(self.lang.syms.intern(t))),
+                spec::NoteValue::Text(t) => Expr::Lit(Val::Sym(self.symbols.syms.intern(t))),
             };
-            let key = self.lang.syms.intern(&note.key);
+            let key = self.symbols.syms.intern(&note.key);
             pass.tag_keys.push(key);
             tags.push((key, val));
         }
@@ -907,7 +913,7 @@ impl<'a> Compiler<'a> {
             .as_ref()
             .map(|p| {
                 let mut slots = Slots::new();
-                let pat = pattern::pattern(p, &mut slots, self.lang, &|_| None)?;
+                let pat = pattern::pattern(p, &mut slots, self.symbols, &|_| None)?;
                 let (depth, kind) =
                     pattern::anchor(&pat).ok_or_else(|| error("unique anchors at no kind"))?;
                 Ok::<_, Error>((pat, depth, kind, slots.len()))
@@ -939,14 +945,14 @@ impl<'a> Compiler<'a> {
 
     fn edge_step(&self, kind: &str, lacking: Option<&str>) -> R<(EdgeKind, Option<u8>)> {
         let edge = self
-            .lang
+            .symbols
             .edge_kind(kind)
             .ok_or_else(|| error(format!("edge kind {kind} is not in pipeline.yaml edges")))?;
         let lacking = lacking
             .map(|name| {
-                self.lang
+                self.symbols
                     .edge_attribute(name)
-                    .filter(|&slot| !self.lang.edge_attributes()[slot].node)
+                    .filter(|&slot| !self.symbols.edge_attributes()[slot].node)
                     .map(|slot| slot as u8)
                     .ok_or_else(|| error(format!("{name} is not a symbol edge attribute")))
             })
@@ -974,11 +980,11 @@ impl<'a> Compiler<'a> {
     /// names `from`.
     fn edge(&self, edge: &spec::Edge, scope: &Scope) -> R<Expr> {
         let (kind, _) = self.edge_step(&edge.kind, None)?;
-        let declared = self.lang.edge_attributes();
+        let declared = self.symbols.edge_attributes();
         let mut attrs: Vec<Option<&Line>> = vec![None; declared.len()];
         for (name, value) in &edge.attributes {
             let slot = self
-                .lang
+                .symbols
                 .edge_attribute(name)
                 .ok_or_else(|| error(format!("unknown edge field {name}")))?;
             attrs[slot] = Some(value);
@@ -1008,7 +1014,7 @@ impl<'a> Compiler<'a> {
                 None => Expr::Empty,
                 Some(value) => match literal(value) {
                     Some(name) if !attribute.node => {
-                        Expr::Lit(Val::Sym(self.lang.syms.intern(name)))
+                        Expr::Lit(Val::Sym(self.symbols.syms.intern(name)))
                     }
                     _ => expr(scope, value)?,
                 },
@@ -1030,7 +1036,7 @@ impl<'a> Compiler<'a> {
         ))
     }
 
-    /// Every declared index, compiled for every language its pattern reads
+    /// Every declared index, compiled for every scope its pattern reads
     /// data of. Compiling a key can declare no further index.
     fn indexers(&self) -> R<Vec<Indexer>> {
         let indexes = self.indexes.borrow().clone();
@@ -1044,7 +1050,7 @@ impl<'a> Compiler<'a> {
                     .map_err(fail)?;
                 let key_expr = match (&index.key, key) {
                     (Some(e), Some(src)) => self
-                        .scope(&RefCell::new(at.slots.clone()), false, None, index.lang)
+                        .scope(&RefCell::new(at.slots.clone()), false, None, index.owner)
                         .expr(e)
                         .map_err(|e| fail(within(src)(e)))?,
                     _ if at.slots.len() > 1 => Expr::Var(1),
@@ -1052,7 +1058,7 @@ impl<'a> Compiler<'a> {
                 };
                 out.push(Indexer {
                     at,
-                    id: id as u32,
+                    id: Id::new(id as u32),
                     key: key_expr,
                     label: format!("{pattern} by {}", key.as_deref().unwrap_or("$1")).into(),
                 });
@@ -1067,9 +1073,9 @@ fn expr(scope: &Scope, line: &Line) -> R<Expr> {
     scope.expr(&line.expr).map_err(within(&line.src))
 }
 
-/// Per language, then for trees of no language: each redefined definition's
-/// redefinition, and each definition the phase defines, by the language's
-/// own redefinition of it where the language has one.
+/// Per scope, then for trees of no scope: each redefined definition's
+/// redefinition, and each definition the phase defines, by the scope's
+/// own redefinition of it where the scope has one.
 fn shadows(
     binds: &HashMap<Id<Entry>, Id<Entry>>,
     overrides: &[HashMap<Id<Entry>, Id<Entry>>],

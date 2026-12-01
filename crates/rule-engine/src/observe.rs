@@ -29,7 +29,7 @@ pub(crate) type Active = ();
 #[cfg(feature = "profile")]
 pub(crate) type Active = (super::profile::Profile, super::trace::Trace);
 
-/// The observer of an engine whose group is `group`, its first language.
+/// The observer of an engine whose group is `group`, its first source's scope.
 #[cfg(not(feature = "profile"))]
 pub(crate) fn active(group: &'static str) -> Active {
     let _ = group;
@@ -70,7 +70,7 @@ pub(crate) enum Event<'a> {
     FiringStart {
         site: Site<'a>,
         label: &'a str,
-        node: u32,
+        node: crate::Id<crate::tree::Node>,
     },
     FiringEnd,
     /// A call the evaluator computes, a definition's or a module function's, starts.
@@ -144,7 +144,7 @@ pub(crate) enum Event<'a> {
     /// A `select` of declared index `index` looked through `scanned` index
     /// entries and returned `matched` nodes.
     Select {
-        index: u32,
+        index: crate::Id<crate::expr::IndexSpec>,
         scanned: u32,
         matched: u32,
     },

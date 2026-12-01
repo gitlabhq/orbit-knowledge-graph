@@ -1,7 +1,7 @@
 module:
   name: rust
   layer: languages
-  applies: { language: rust }
+  applies: { scope: rust }
   imports: [canonical, display_fragments, shapes, statements]
   files: { extensions: [rs], aliases: [rs, rust] }
 

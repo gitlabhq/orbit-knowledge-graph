@@ -2,7 +2,7 @@
 //! built into the pipeline, and validated, each step consuming the last.
 
 use crate::host::Registration;
-use crate::intern::Lang;
+use crate::intern::Symbols;
 use crate::read::Read;
 use crate::state::{Stage, State};
 use crate::{Error, Pipeline, PipelineSource};
@@ -10,7 +10,7 @@ use crate::{Error, Pipeline, PipelineSource};
 /// What every step reads: the interner the program compiles into, and the
 /// hash of the rule sources and scopes it compiles from.
 pub(crate) struct Rules {
-    pub(crate) lang: Lang,
+    pub(crate) symbols: Symbols,
     pub(crate) hash: u64,
 }
 
@@ -50,14 +50,14 @@ pub(crate) type Program<S = Validated> = State<Rules, S>;
 
 impl Program<Modules> {
     pub(crate) fn read(
-        lang: Lang,
+        symbols: Symbols,
         source: &PipelineSource,
         scopes: &[(Option<&str>, bool)],
     ) -> Result<Self, Error> {
         let read = crate::read::read(source.pipeline, source.modules)?;
         let hash = hash(source, scopes);
         Ok(State {
-            data: Rules { lang, hash },
+            data: Rules { symbols, hash },
             stage: Modules(read),
         })
     }
@@ -77,7 +77,7 @@ impl Program<Composed> {
     pub(crate) fn build(self, modules: Vec<Registration>) -> Result<Program<Built>, Error> {
         self.advance(|rules, composed| {
             Ok(Built {
-                pipeline: Pipeline::build(&rules.lang, &composed.program, modules)?,
+                pipeline: Pipeline::build(&rules.symbols, &composed.program, modules)?,
                 of_source: composed.of_source,
             })
         })
@@ -87,7 +87,7 @@ impl Program<Composed> {
 impl Program<Built> {
     pub(crate) fn validate(self) -> Result<Program, Error> {
         self.advance(|rules, built| {
-            built.pipeline.validate(&rules.lang)?;
+            built.pipeline.validate(&rules.symbols)?;
             Ok(Validated {
                 whole_rules: built.pipeline.settings.len() - 1,
                 pipeline: built.pipeline,

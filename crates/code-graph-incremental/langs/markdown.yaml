@@ -1,7 +1,7 @@
 module:
   name: markdown
   layer: languages
-  applies: { language: markdown }
+  applies: { scope: markdown }
   imports: [shapes]
   files: { extensions: [md, markdown], aliases: [md, markdown], embeds: [python, typescript, javascript, rust, go, java, ruby, bash] }
 

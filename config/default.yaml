@@ -134,7 +134,6 @@ engine:
         per_file_ssa_timeout_ms: 100
         cross_file_resolve_timeout_ms: 180000
         max_tree_depth: 4096
-        max_cross_file_names: 40000000
         max_manifest_bytes: 67108864
         max_file_edges: 2000000
         job_timeout_secs: 1500

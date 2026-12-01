@@ -9,7 +9,7 @@ mod common;
 const PIPELINE: &str = "
 scopes: []
 edges: []
-tree_sets: { files: per_file }
+tree_sets: { files: per_input }
 kinds: [__name, __mount]
 modules:
   core:
@@ -55,13 +55,13 @@ fn a_row_carries_a_list_of_values_as_one_value() {
     let (state, report) =
         driver::index(&engine, &common::walk(repo.path()), &Sentinel::disabled()).unwrap();
     let text = |v: Val| match v {
-        Val::Sym(s) => engine.lang.syms.resolve(s).to_string(),
+        Val::Sym(s) => engine.symbols.syms.resolve(s).to_string(),
         Val::Node(l) => {
-            let tree = &state.session.trees[l.ti as usize];
+            let tree = &state.session.trees[l.ti.index()];
             engine
-                .lang
+                .symbols
                 .syms
-                .resolve(tree.sym_of(l.node, &engine.lang))
+                .resolve(tree.sym_of(l.node, &engine.symbols))
                 .to_string()
         }
         other => panic!("{other:?} is not text"),
@@ -70,7 +70,13 @@ fn a_row_carries_a_list_of_values_as_one_value() {
         .rows
         .iter()
         .map(|row| match row.values[1] {
-            Some(Val::List(id)) => engine.lang.lists.get(id).iter().map(|&v| text(v)).collect(),
+            Some(Val::List(id)) => engine
+                .symbols
+                .lists
+                .get(id)
+                .iter()
+                .map(|&v| text(v))
+                .collect(),
             other => panic!("tags is {other:?}, not a list"),
         })
         .collect();

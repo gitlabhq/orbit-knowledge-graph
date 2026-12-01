@@ -1,9 +1,9 @@
 use orbit_utils::markdown::{self, FRONT_MATTER_FIELDS, FRONT_MATTER_NAME, LineIndex};
 
-use rule_engine::intern::Lang;
+use rule_engine::intern::Symbols;
 use rule_engine::tree::{Building, Tree};
 
-pub fn parse(source: &str, lang: &Lang, label: &str) -> Tree<Building> {
+pub fn parse(source: &str, lang: &Symbols, label: &str) -> Tree<Building> {
     let lines = LineIndex::new(source);
     let node = |kind, sym, start, end| super::spanned(&lines, source, kind, sym, start, end);
     let document = markdown::parse(source);

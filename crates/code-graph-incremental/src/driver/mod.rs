@@ -1,25 +1,26 @@
 mod repository;
 mod state;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 
 pub use repository::{Options, WORKER_STACK_BYTES, repository};
-pub use state::{SNAPSHOT_VERSION, SourceFile, Staged, State};
+pub use state::{SNAPSHOT_VERSION, SourceFile, State};
 
 use crate::error::Error;
 use crate::language::SupportLang;
 use rule_engine::Input;
-use rule_engine::sentinel::{Killed, Sentinel};
-use rule_engine::tree::{Building, Edge, Set, Tree};
-use rule_engine::{self as engine, Engine, Phase, Row};
+use rule_engine::sentinel::{Cut, Killed, Sentinel};
+use rule_engine::session::{Fingerprint, Reindexing, Session, fingerprint};
+use rule_engine::tree::{Edge, Tree};
+use rule_engine::{Engine, Row};
 
 #[derive(Default)]
 pub struct Report {
     pub skipped: Vec<Killed>,
-    pub limited: Vec<Killed>,
+    pub limited: Vec<Cut>,
     pub unread_files: Vec<String>,
     pub files: HashMap<String, FileStats>,
     pub rows: Vec<Row>,
@@ -46,50 +47,110 @@ pub fn candidates(
         })
 }
 
-/// Indexes the family's files of `repository` into a fresh graph.
+/// Indexes the files of `repository` into a fresh graph.
 pub fn index(
     engine: &Engine,
     repository: &orbit_utils::vfs::Vfs<()>,
     run: &Sentinel,
 ) -> Result<(State, Report), Error> {
-    let mut report = Report::default();
-    let mut outcomes = Outcomes::default();
-    let (files, configs) = sources(engine, repository, &mut report, &mut outcomes);
-    let mut state = State {
-        configs,
-        ..State::default()
-    };
-    insert(engine, &mut state, &files, run, &mut report, &mut outcomes)?;
-    unparsed(engine, repository, &mut state, &outcomes);
-    finish(engine, &mut state, run, &mut report)?;
-    Ok((state, report))
+    reindex(engine, repository, State::default(), run)
 }
 
-/// Re-indexes the changed files of `repository` into `state`, dropping the
-/// files in `removed`.
+/// Reindexes `state` against `repository`, every file there is now, each
+/// fingerprinted by its content: changed files are read again and files
+/// gone from it leave the graph.
 pub fn reindex(
     engine: &Engine,
     repository: &orbit_utils::vfs::Vfs<()>,
-    mut state: State,
-    removed: &[String],
+    state: State,
     run: &Sentinel,
 ) -> Result<(State, Report), Error> {
-    let mut report = Report::default();
-    let mut outcomes = Outcomes::default();
-    let (files, configs) = sources(engine, repository, &mut report, &mut outcomes);
-    let gone: std::collections::HashSet<&str> = removed
-        .iter()
-        .map(String::as_str)
-        .chain(report.unread_files.iter().map(String::as_str))
-        .chain(files.iter().map(|f| f.path.as_str()))
-        .chain(configs.iter().map(|f| f.path.as_str()))
-        .collect();
-    state.retain(|label| !gone.contains(label));
-    state.configs.extend(configs);
-    insert(engine, &mut state, &files, run, &mut report, &mut outcomes)?;
-    unparsed(engine, repository, &mut state, &outcomes);
-    finish(engine, &mut state, run, &mut report)?;
-    Ok((state, report))
+    state
+        .reindex(&fingerprints(repository))
+        .run(engine, repository, run)
+}
+
+/// Every file of `repository` with the fingerprint of its content.
+pub fn fingerprints(repository: &orbit_utils::vfs::Vfs<()>) -> Vec<(String, Fingerprint)> {
+    repository
+        .files()
+        .map(|file| {
+            let bytes = repository.read(&file.path).unwrap_or_default();
+            (file.path.to_string(), fingerprint(&bytes))
+        })
+        .collect()
+}
+
+impl State {
+    /// Starts a reindex over `entries`, every file there is now with its
+    /// fingerprint; [`Reindex::changed`] names the files to read.
+    pub fn reindex(mut self, entries: &[(String, Fingerprint)]) -> Reindex {
+        let entries: Vec<(&str, Fingerprint)> = entries
+            .iter()
+            .map(|(path, print)| (path.as_str(), *print))
+            .collect();
+        let session = std::mem::take(&mut self.session).diff(&entries);
+        Reindex {
+            state: self,
+            session,
+        }
+    }
+}
+
+/// A reindex between its diff and its run.
+pub struct Reindex {
+    state: State,
+    session: Session<Reindexing>,
+}
+
+impl Reindex {
+    /// The files that are new or changed, to read for [`Reindex::run`].
+    pub fn changed(&self) -> &[String] {
+        self.session.changed()
+    }
+
+    /// The files the graph held that are gone.
+    pub fn removed(&self) -> &[String] {
+        self.session.removed()
+    }
+
+    /// Indexes the changed files, read from `repository`, into the graph.
+    pub fn run(
+        self,
+        engine: &Engine,
+        repository: &orbit_utils::vfs::Vfs<()>,
+        run: &Sentinel,
+    ) -> Result<(State, Report), Error> {
+        let Reindex {
+            mut state,
+            mut session,
+        } = self;
+        let mut report = Report::default();
+        let mut outcomes = Outcomes::default();
+        let gone: HashSet<&str> = session
+            .changed()
+            .iter()
+            .chain(session.removed())
+            .map(String::as_str)
+            .collect();
+        let changed: HashSet<&str> = session.changed().iter().map(String::as_str).collect();
+        let (files, configs) = sources(engine, repository, &changed, &mut report, &mut outcomes);
+        state.configs.retain(|c| !gone.contains(c.path.as_str()));
+        drop((gone, changed));
+        state.configs.extend(configs);
+        insert(
+            engine,
+            &mut session,
+            &files,
+            run,
+            &mut report,
+            &mut outcomes,
+        )?;
+        unparsed(engine, repository, &mut session, &outcomes);
+        state.sets = finish(engine, &mut session, &state.configs, run, &mut report)?;
+        state.session = session.indexed();
+        Ok((state, report))
+    }
 }
 
 /// How the driver settled one repository file, ranked so a later, stronger
@@ -153,16 +214,15 @@ impl Outcomes {
 
 fn insert(
     engine: &Engine,
-    state: &mut State,
+    session: &mut Session<Reindexing>,
     files: &[SourceFile],
     run: &Sentinel,
     report: &mut Report,
     outcomes: &mut Outcomes,
 ) -> Result<(), Error> {
-    let (own, _) = engine.pipeline.split();
     let done: Vec<_> = files
         .par_iter()
-        .map(|file| (file, Instant::now(), one_file(engine, file, own, run)))
+        .map(|file| (file, Instant::now(), one_file(engine, file, run)))
         .map(|(file, started, result)| (file, started.elapsed(), result))
         .collect();
     run.check()?;
@@ -181,7 +241,7 @@ fn insert(
             Ok((trees, edges, cut)) => {
                 outcomes.record(&file.path, FileOutcome::Parsed);
                 report.limited.extend(cut);
-                state.session.push(trees, edges);
+                session.push(&file.path, trees, edges);
             }
             Err(killed) => {
                 outcomes.record(&killed.path, FileOutcome::Killed(skip_word(&killed.label)));
@@ -194,113 +254,42 @@ fn insert(
 
 /// A file's trees, its own and those mounted in it, their edges, and the
 /// limit that cut its parse, if one did.
-type Parsed = (Vec<Tree>, Vec<Edge>, Option<Killed>);
+type Parsed = (Vec<Tree>, Vec<Edge>, Option<Cut>);
 
-fn one_file(
-    engine: &Engine,
-    file: &SourceFile,
-    phases: &[Phase],
-    run: &Sentinel,
-) -> Result<Parsed, Killed> {
+fn one_file(engine: &Engine, file: &SourceFile, run: &Sentinel) -> Result<Parsed, Killed> {
     let (tree, cut) = crate::frontend::parse(engine, &file.path, &file.content, run)?;
-    let input = engine.lang.input_set();
-    let mut sets: Vec<Set> = engine
-        .lang
-        .tree_sets()
-        .iter()
-        .map(|_| Set::Frozen(Vec::new()))
-        .collect();
-    sets[input] = Set::Building(vec![tree]);
-    let mut edges = Vec::new();
-    let (builds, rest) = phases.split_at(engine::Pipeline::frozen(phases));
-    let mut walk = |phases: &[Phase], sets: &mut [Set]| {
-        for phase in phases {
-            let ran = engine::run_phase(phase, sets, &[], engine, run)?;
-            if let Some(killed) = ran.stopped {
-                return Err(killed);
-            }
-            edges.extend(ran.out.edges);
-        }
-        Ok(())
-    };
-    walk(builds, &mut sets)?;
-    let mut file = match std::mem::replace(&mut sets[input], Set::Frozen(Vec::new())) {
-        Set::Building(file) => rule_engine::tree::freeze_group(file, &engine.lang),
-        Set::Frozen(file) => file,
-    };
-    tag_language(&mut file, &engine.lang);
-    sets[input] = Set::Frozen(file);
-    walk(rest, &mut sets)?;
-    Ok((sets.swap_remove(input).into_frozen(), edges, cut))
+    let (trees, edges) = engine.run_tree(tree, run)?;
+    Ok((trees, edges, cut))
 }
 
+/// Runs the phases after the per-file ones over `session` and the whole
+/// tree sets built from it and `configs`; the whole sets' trees.
 pub fn finish(
     engine: &Engine,
-    state: &mut State,
+    session: &mut Session<Reindexing>,
+    configs: &[SourceFile],
     run: &Sentinel,
     report: &mut Report,
-) -> Result<(), Error> {
-    let (_, rest) = engine.pipeline.split();
-    let input = engine.lang.input_set();
-    state.session.linked_from = state.session.edges.len();
-    let inputs: Vec<Input> = state
-        .session
-        .trees
+) -> Result<Vec<Vec<Tree>>, Error> {
+    let inputs: Vec<Input> = configs
         .iter()
-        .map(|tree| Input {
-            label: &tree.label,
-            text: None,
-        })
-        .chain(state.configs.iter().map(|file| Input {
+        .map(|file| Input {
             label: &file.path,
             text: Some(&file.content),
-        }))
-        .collect();
-    let mut built: Vec<Option<Tree<Building>>> = Vec::new();
-    for set in 0..engine.lang.tree_sets().len() {
-        let Some(source) = engine.set_source(set) else {
-            built.push(None);
-            continue;
-        };
-        let (tree, cut) = source.build(&inputs, &engine.lang, &engine.config, run)?;
-        report.limited.extend(cut);
-        built.push(Some(tree));
-    }
-    drop(inputs);
-    let mut sets: Vec<Set> = built
-        .into_iter()
-        .enumerate()
-        .map(|(set, tree)| match set == input {
-            true => Set::Frozen(std::mem::take(&mut state.session.trees)),
-            false => Set::Building(tree.into_iter().collect()),
         })
         .collect();
-    let (builds, after) = rest.split_at(engine::Pipeline::frozen(rest));
-    let mut walk = |phases: &[Phase], sets: &mut [Set]| -> Result<(), Error> {
-        for phase in phases {
-            let ran = engine::run_phase(phase, sets, &state.session.edges, engine, run)?;
-            report.skipped.extend(ran.stopped);
-            report.rows.extend(ran.out.rows);
-            state.session.edges.extend(ran.out.edges);
-        }
-        Ok(())
-    };
-    walk(builds, &mut sets)?;
-    let mut sets: Vec<Set> = sets
-        .into_iter()
-        .map(|set| Set::Frozen(set.into_frozen()))
-        .collect();
-    walk(after, &mut sets)?;
-    let mut sets: Vec<Vec<Tree>> = sets.into_iter().map(Set::into_frozen).collect();
-    state.session.trees = std::mem::take(&mut sets[input]);
-    state.sets = sets;
-    Ok(())
+    let done = engine.run_group(session, &inputs, run)?;
+    report.limited.extend(done.cuts);
+    report.skipped.extend(done.skipped);
+    report.rows.extend(done.rows);
+    Ok(done.sets)
 }
 
 /// The family's source files and manifests, read; unreadable ones are reported.
 fn sources(
     engine: &Engine,
     repository: &orbit_utils::vfs::Vfs<()>,
+    changed: &HashSet<&str>,
     report: &mut Report,
     outcomes: &mut Outcomes,
 ) -> (Vec<SourceFile>, Vec<SourceFile>) {
@@ -312,7 +301,7 @@ fn sources(
     };
     let mut files = Vec::new();
     for file in candidates(repository, engine.config.max_inputs) {
-        if !engine.reads(&file.path) {
+        if !changed.contains(file.path.as_ref()) || !engine.reads(&file.path) {
             continue;
         }
         match read(&file.path) {
@@ -330,12 +319,12 @@ fn sources(
     let mut bytes = 0u64;
     let mut configs = Vec::new();
     for file in repository.files().filter(|file| file.keeps()) {
-        if !engine.set_reads(&file.path) {
+        if !changed.contains(file.path.as_ref()) || !engine.set_reads(&file.path) {
             continue;
         }
         bytes = bytes.saturating_add(file.size);
         if cap > 0 && bytes > cap {
-            report.limited.push(Killed::limit(
+            report.limited.push(Cut::new(
                 "manifests",
                 &file.path,
                 bytes as usize,
@@ -362,24 +351,33 @@ fn sources(
 fn unparsed(
     engine: &Engine,
     repository: &orbit_utils::vfs::Vfs<()>,
-    state: &mut State,
+    session: &mut Session<Reindexing>,
     outcomes: &Outcomes,
 ) {
-    for file in repository.files() {
+    let changed: HashSet<String> = session.changed().iter().cloned().collect();
+    for file in repository
+        .files()
+        .filter(|file| changed.contains(file.path.as_ref()))
+    {
         let path = file.path.as_ref();
         let reason = match outcomes.0.get(path) {
             Some(FileOutcome::Parsed) => continue,
             Some(outcome) => outcome.reason(),
             None => String::new(),
         };
-        let mut tree = [crate::driver::stub(&engine.lang, path, file.size, &reason)];
-        tag_language(&mut tree, &engine.lang);
-        state.session.trees.extend(tree);
+        let mut tree = [crate::driver::stub(
+            &engine.symbols,
+            path,
+            file.size,
+            &reason,
+        )];
+        tag_language(&mut tree, &engine.symbols);
+        session.push(path, tree.into(), Vec::new());
     }
 }
 
 /// Tags the root with its path's language, after the build phases that may replace the root.
-fn tag_language(group: &mut [Tree], lang: &rule_engine::intern::Lang) {
+pub(crate) fn tag_language(group: &mut [Tree], lang: &rule_engine::intern::Symbols) {
     if let Some(language) = SupportLang::from_path(&group[0].label) {
         let language: &str = language.into();
         let (key, val) = (lang.syms.intern("language"), lang.syms.intern(language));
@@ -390,7 +388,12 @@ fn tag_language(group: &mut [Tree], lang: &rule_engine::intern::Lang) {
 
 /// The tree of a file the engine did not parse: a bare `__source_file` root
 /// named by its path, tagged with the reason when there is one.
-pub(crate) fn stub(lang: &rule_engine::intern::Lang, path: &str, size: u64, reason: &str) -> Tree {
+pub(crate) fn stub(
+    lang: &rule_engine::intern::Symbols,
+    path: &str,
+    size: u64,
+    reason: &str,
+) -> Tree {
     let mut tree = Tree::new(rule_engine::tree::Node {
         kind: lang.intern_kind("__source_file"),
         named: true,
@@ -400,7 +403,11 @@ pub(crate) fn stub(lang: &rule_engine::intern::Lang, path: &str, size: u64, reas
     });
     tree.label = path.to_string();
     if !reason.is_empty() {
-        tree.set_tag(0, lang.syms.intern("reason"), lang.syms.intern(reason));
+        tree.set_tag(
+            rule_engine::Id::new(0),
+            lang.syms.intern("reason"),
+            lang.syms.intern(reason),
+        );
     }
     tree.freeze()
 }

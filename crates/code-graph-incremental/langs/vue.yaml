@@ -1,7 +1,7 @@
 module:
   name: vue
   layer: languages
-  applies: { language: vue }
+  applies: { scope: vue }
   imports: [shapes]
   files: { extensions: [vue], aliases: [vue] }
 

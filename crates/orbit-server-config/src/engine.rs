@@ -274,9 +274,6 @@ pub struct CodeIndexingPipelineConfig {
     /// (deeply_nested). A left-nested chain of one operator adds no depth.
     /// 0 = no limit.
     pub max_tree_depth: usize,
-    /// Names that cross-file resolution may make visible across all files of
-    /// one language family before it stops as an overrun. 0 = no limit.
-    pub max_cross_file_names: usize,
     /// Manifest bytes (package.json, Cargo.toml, and the like) that one language
     /// family reads for resolution. A manifest past the limit is not read, keeps
     /// its File row, and is counted as too_many_manifest_bytes. 0 = no limit.

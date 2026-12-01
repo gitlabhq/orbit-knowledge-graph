@@ -56,7 +56,7 @@ fn locate_probes_only_the_roots_that_hold_the_file() {
         .map(|r| format!("require \"thing{r}\"\n"))
         .collect();
     std::fs::write(repo.path().join("main.rb"), requires).unwrap();
-    let engine = code_graph_incremental::language::engine(SupportLang::Ruby)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Ruby.group())
         .config(Config::UNLIMITED)
         .build()
         .unwrap();

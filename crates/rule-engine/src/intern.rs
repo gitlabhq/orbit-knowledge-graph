@@ -62,7 +62,7 @@ impl Interner {
 }
 
 #[derive(Default)]
-pub struct Lang {
+pub struct Symbols {
     pub kinds: Interner,
     pub fields: Interner,
     pub syms: Interner,
@@ -101,15 +101,15 @@ impl Lists {
     }
 }
 
-/// A set of trees phases walk and read: one tree per input file, or the
+/// A set of trees phases walk and read: one tree per input, or the
 /// trees a set frontend builds from the whole input.
 #[derive(Clone, Debug)]
 pub struct TreeSet {
     pub name: String,
-    pub per_file: bool,
+    pub per_input: bool,
 }
 
-impl Lang {
+impl Symbols {
     pub fn intern_kind(&self, s: &str) -> u16 {
         self.kinds.intern(s) as u16
     }
@@ -152,16 +152,21 @@ impl Lang {
         self.tree_sets.get().map_or(&[], Vec::as_slice)
     }
 
-    pub fn tree_set(&self, name: &str) -> Option<usize> {
-        self.tree_sets().iter().position(|s| s.name == name)
-    }
-
-    /// The set input files parse into.
-    pub fn input_set(&self) -> usize {
+    pub fn tree_set(&self, name: &str) -> Option<crate::Id<TreeSet>> {
         self.tree_sets()
             .iter()
-            .position(|s| s.per_file)
-            .expect("the pipeline declares a per-file tree set")
+            .position(|s| s.name == name)
+            .map(|set| crate::Id::new(set as u32))
+    }
+
+    /// The set inputs build into.
+    pub fn input_set(&self) -> crate::Id<TreeSet> {
+        let set = self
+            .tree_sets()
+            .iter()
+            .position(|s| s.per_input)
+            .expect("the pipeline declares a per-input tree set");
+        crate::Id::new(set as u32)
     }
 
     pub fn edge_attribute(&self, name: &str) -> Option<usize> {

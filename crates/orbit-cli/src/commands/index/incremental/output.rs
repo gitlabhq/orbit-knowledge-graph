@@ -140,7 +140,7 @@ pub(super) fn family_output(
     stats: bool,
 ) -> FamilyOutput {
     FamilyOutput {
-        family: family.family().to_string(),
+        family: family.group().to_string(),
         files,
         skipped_files: report.skipped.len(),
         slowest_files: match stats {
@@ -199,13 +199,13 @@ pub(super) fn replacement(
         .map(|node| node.destination_table.as_str());
     let mut rows = Vec::new();
     let mut edges = Vec::new();
-    let only: FxHashSet<u32> = state
+    let only: FxHashSet<rule_engine::Id<rule_engine::tree::Tree>> = state
         .session
         .trees
         .iter()
         .enumerate()
         .filter(|(_, tree)| files.contains(tree.label.as_str()))
-        .map(|(index, _)| index as u32)
+        .map(|(index, _)| rule_engine::Id::new(index as u32))
         .collect();
     let scope = Scope {
         include_directories: false,

@@ -1,5 +1,5 @@
-//! The links between the trees of a family: the edges written so far, kept
-//! so a phase can follow them from node to node, across files.
+//! The edges between the trees of a run: the edges written so far, kept
+//! so a phase can follow them from node to node, across trees.
 
 use std::sync::OnceLock;
 
@@ -7,11 +7,15 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::Loc;
-use crate::intern::Lang;
+use crate::intern::Symbols;
 use crate::tree::{Edge, EdgeAttribute, EdgeKind};
 
-/// An edge's kind, file and node at one end.
-pub type End = (EdgeKind, u32, u32);
+/// An edge's kind, tree and node at one end.
+pub type End = (
+    EdgeKind,
+    crate::Id<crate::tree::Tree>,
+    crate::Id<crate::tree::Node>,
+);
 
 #[derive(Default)]
 pub struct Graph {
@@ -27,7 +31,7 @@ pub fn ends<'a>(attributes: &'a [EdgeAttribute], e: &'a Edge) -> impl Iterator<I
         .iter()
         .enumerate()
         .filter(|(_, a)| a.node)
-        .filter_map(move |(slot, _)| Some((e.kind, e.from_tree, e.attr(slot)?)));
+        .filter_map(move |(slot, _)| Some((e.kind, e.from_tree, crate::Id::new(e.attr(slot)?))));
     [
         (e.kind, e.from_tree, e.from_node),
         (e.kind, e.to_tree, e.to_node),
@@ -41,8 +45,8 @@ fn from(e: &Edge) -> End {
 }
 
 impl Graph {
-    pub fn new<'a>(lang: &Lang, edges: impl IntoIterator<Item = &'a Edge>) -> Self {
-        let attributes = lang.edge_attributes().to_vec();
+    pub fn new<'a>(symbols: &Symbols, edges: impl IntoIterator<Item = &'a Edge>) -> Self {
+        let attributes = symbols.edge_attributes().to_vec();
         Self {
             edges: edges.into_iter().copied().collect(),
             by_attribute: attributes.iter().map(|_| OnceLock::new()).collect(),
@@ -74,7 +78,7 @@ impl Graph {
             let mut index: FxHashMap<End, SmallVec<[(Loc, Loc); 1]>> = FxHashMap::default();
             for e in &self.edges {
                 let key = match (node, e.attr(slot)) {
-                    (true, Some(node)) => (e.kind, e.from_tree, node),
+                    (true, Some(node)) => (e.kind, e.from_tree, crate::Id::new(node)),
                     (false, None) => from(e),
                     _ => continue,
                 };
