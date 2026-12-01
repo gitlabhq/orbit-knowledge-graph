@@ -57,12 +57,12 @@ Both components read three Secrets from that namespace:
 1. `gitlab-service-ping-key`: the Service Ping key of your GitLab instance.
    The exporter uses it to read the Service Ping settings of your instance.
 1. `dip-clickhouse-dsn`: the ClickHouse connection for DIP, as a user that can create databases and users.
-   The DIP migrations run with it.
+   The DIP migrations and the exporter's migration run with it.
    The DIP pod also connects with it, so keep this Secret in place.
    To keep the pod on a user that cannot create databases and users, give the migrations their own user with `migrate.adminUser` and `migrate.adminSecret`, as described in the [DIP chart README](https://gitlab.com/gitlab-org/analytics-section/platform-insights/data-insights-platform-helm-charts#clickhouse-user-for-the-migrations).
    Either way, limit who can read Secrets in the `dip` namespace, for example with Kubernetes RBAC.
 1. `dip-serviceping-exporter`: a new password for the exporter's ClickHouse user.
-   The DIP migrations create the user with it, and the exporter connects with it.
+   The exporter's migration creates the user with it, and the exporter connects with it.
 
 To create the Secrets:
 
@@ -139,7 +139,7 @@ To install DIP:
    ```
 
    The install runs the ClickHouse migrations first.
-   They create the `snowplow` and `serviceping` databases, the `serviceping_exporter` user, and the `serviceping.events` table the exporter reads, with the view that fills it.
+   They create the `snowplow` database and its tables.
 
 1. Confirm that the `platform-single-0` pod is `Running`:
 
@@ -175,6 +175,9 @@ To install the exporter:
      url: <gitlab_url>
      keySecret:
        name: gitlab-service-ping-key
+   migrate:
+     adminSecret:
+       secretName: dip-clickhouse-dsn
    clickhouse:
      host: <clickhouse_host>
      passwordSecret:
@@ -204,7 +207,15 @@ To install the exporter:
    ```shell
    helm upgrade --install serviceping-exporter \
      oci://registry.gitlab.com/gitlab-org/analytics-section/analytics-instrumentation/serviceping-exporter/charts/serviceping-exporter \
-     --version 0.1.0 --namespace dip --values exporter-values.yaml
+     --version 0.2.0 --namespace dip --values exporter-values.yaml
+   ```
+
+   The install runs the exporter's migration first, as the `serviceping-exporter-migrate` Job.
+   It creates the `serviceping` database, the `serviceping.events` table the exporter reads, the view that fills it from DIP's `snowplow.enriched_events` table, the `serviceping.pings` table, and the `serviceping_exporter` user.
+   Its log ends with `schema applied`:
+
+   ```shell
+   kubectl -n dip logs job/serviceping-exporter-migrate
    ```
 
 Keep `command: dry-run` until [Verify the setup](#verify-the-setup) shows a payload for a closed week with your events.
@@ -282,7 +293,9 @@ Upgrade the DIP and exporter releases with the `helm upgrade` commands above, wi
 Download the new DIP chart again to get its `values-orbit.yaml`.
 When you upgrade GitLab Orbit, set the new version as `image.tag` in `orbit-values.yaml`, because a pinned tag is not changed by a chart upgrade.
 Then set `component.version` in `exporter-values.yaml` to the same version and upgrade the exporter release.
-The DIP migrations run again on every upgrade.
+The DIP migrations and the exporter's migration run again on every upgrade.
+If your exporter release is on chart 0.1.0, add the `migrate.adminSecret` block from [Install the Service Ping exporter](#install-the-service-ping-exporter) to `exporter-values.yaml` before you upgrade.
+Chart 0.2.0 refuses to install without it.
 
 ## Remove Service Ping for GitLab Orbit
 
@@ -302,6 +315,7 @@ To remove Service Ping for GitLab Orbit:
    kubectl delete namespace dip
    ```
 
+Uninstalling the exporter drops the view that fills `serviceping.events`, so DIP stops copying events into it.
 The `snowplow` and `serviceping` databases, the `serviceping_exporter` user, and the `serviceping_reader` role stay in ClickHouse.
 If you no longer need them, drop them with your ClickHouse client.
 The `RAW_EVENTS_*` and `ENRICHED_EVENTS_*` streams that DIP created also stay on the NATS server. If you no longer need them, delete them with the NATS CLI.
@@ -330,6 +344,16 @@ If the GitLab chart's `webservice` NetworkPolicy is on, allow the exporter's nam
    ```shell
    kubectl -n dip logs platform-single-0
    ```
+
+1. Check that the exporter's migration created the view:
+
+   ```shell
+   kubectl -n dip logs job/serviceping-exporter-migrate
+   ```
+
+   The log ends with `schema applied`.
+   If the Job failed, the log names the statement that failed.
+   Fix the cause and upgrade the exporter release to run it again.
 
 1. Count the events DIP rejected, with your ClickHouse client:
 
