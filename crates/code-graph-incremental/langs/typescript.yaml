@@ -299,6 +299,9 @@ stages:
       - match: '(abstract_method_signature name: $N)'
         replace: '(__def (__defname @$N) (__method))'
         tag: { flavor: abstract }
+      - match: '(method_signature name: $N)'
+        replace: '(__def (__defname @$N|regex_replace("^#","")) (__method))'
+        tag: { flavor: abstract }
       - match: '(function_declaration name: $N parameters: (formal_parameters $$$P:__binding) body: $B)'
         replace: '(__def (__defname @$N) (__function) $$$P $B)'
       - match: '(function_declaration name: $N body: $B)'
