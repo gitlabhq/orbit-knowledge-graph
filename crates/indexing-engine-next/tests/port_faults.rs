@@ -7,19 +7,14 @@ use anyhow::anyhow;
 use async_trait::async_trait;
 use indexing_engine_next::ports::Ports;
 use indexing_engine_next::prelude::*;
-use indexing_engine_next::task::{Delivery, TaskId, TaskMessage, TaskProgress, TaskQueue};
-use indexing_engine_next::testkit::Testkit;
-use indexing_engine_next::versioned::{
-    DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome,
-};
+use indexing_engine_next::task::{Delivery, TaskMessage, TaskQueue};
+use indexing_engine_next::testkit::{Testkit, fail_every_nth_progress_read};
 use indexing_engine_next::{JobSummary, LaneConfig, LaneId, Ledger, LedgerEntry, MAX_TASK_AGE};
 
 use support::{
     ExclusivePlanner, ExclusiveWorker, MINUTE, Run, TestPlanner, TestWorker, events, nonzero,
     task_key, tenant,
 };
-
-struct FailEveryRead(Arc<dyn VersionedStore<TaskId, TaskProgress>>);
 
 struct FailFirstMove {
     queue: Arc<dyn TaskQueue>,
@@ -29,26 +24,6 @@ struct FailFirstMove {
 struct FailFirstSubmitted {
     ledger: Arc<dyn Ledger>,
     failed: AtomicBool,
-}
-
-#[async_trait]
-impl VersionedStore<TaskId, TaskProgress> for FailEveryRead {
-    async fn read(&self, _task: &TaskId) -> anyhow::Result<Versioned<TaskProgress>> {
-        Err(anyhow!("the progress entry does not decode"))
-    }
-
-    async fn write(
-        &self,
-        task: &TaskId,
-        expected: Revision,
-        progress: &TaskProgress,
-    ) -> anyhow::Result<WriteOutcome> {
-        self.0.write(task, expected, progress).await
-    }
-
-    async fn delete(&self, task: &TaskId, expected: Revision) -> anyhow::Result<DeleteOutcome> {
-        self.0.delete(task, expected).await
-    }
 }
 
 #[async_trait]
@@ -98,16 +73,9 @@ fn store_did_not_answer() -> Run {
     Run::Error(anyhow!("the store did not answer").into())
 }
 
-fn fail_every_progress_read(ports: Ports) -> Ports {
-    Ports {
-        progress: Arc::new(FailEveryRead(ports.progress.clone())),
-        ..ports
-    }
-}
-
 fn exclusive_flow_with_unreadable_progress(worker: ExclusiveWorker) -> Testkit {
     Testkit::new()
-        .wrap_ports(fail_every_progress_read)
+        .wrap_ports(|ports| fail_every_nth_progress_read(ports, 1))
         .module(|engine| {
             engine.worker(worker).planner(ExclusivePlanner::default());
         })

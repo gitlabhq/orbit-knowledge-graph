@@ -1,5 +1,6 @@
 mod ledger;
 pub mod memory;
+mod port_faults;
 pub mod simulation;
 mod timeline;
 
@@ -24,6 +25,7 @@ use crate::trigger::{EventBatch, Fired};
 use crate::worker::Worker;
 
 pub use ledger::{MemoryLedger, TaskSummary};
+pub use port_faults::fail_every_nth_progress_read;
 
 use memory::MemoryPorts;
 use timeline::Timeline;
