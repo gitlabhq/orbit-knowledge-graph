@@ -48,6 +48,7 @@ async fn keyset_paging() {
         keyset_paging::agent_sessions_restart_when_the_saved_cursor_has_the_old_sort_key_arity,
         keyset_paging::finding_pages_read_wide_columns_only_for_the_returned_rows,
         keyset_paging::finding_pages_honor_max_block_size,
+        keyset_paging::finding_pages_do_not_read_ahead_in_every_part,
     );
 }
 
