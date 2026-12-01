@@ -128,8 +128,8 @@ fn an_on_timeout_lane_must_belong_to_the_same_worker() {
 }
 
 #[test]
-fn a_lane_max_age_must_stay_within_the_max_task_age() {
-    let too_old = MAX_TASK_AGE + Duration::from_secs(1);
+fn a_lane_max_age_must_stay_below_the_max_task_age() {
+    let too_old = MAX_TASK_AGE;
     let config = EngineConfig::default().with_lane(
         LaneId::new("test.worker", Lane::DEFAULT),
         lane().max_age(too_old),

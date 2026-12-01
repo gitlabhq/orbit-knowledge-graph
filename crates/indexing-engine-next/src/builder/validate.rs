@@ -22,7 +22,7 @@ pub enum BuildError {
     )]
     UnknownTimeoutLane { lane: LaneId, on_timeout: LaneId },
     #[error(
-        "the config lane {lane} keeps tasks for {}, past the max task age of {}",
+        "the config lane {lane} keeps tasks for {}, which is not below the max task age of {}",
         format_duration(*max_age),
         format_duration(MAX_TASK_AGE)
     )]
@@ -74,7 +74,7 @@ pub(super) fn reject_lanes_older_than_max_task_age(
     builder: &EngineBuilder,
 ) -> Result<(), BuildError> {
     for (lane, config) in &builder.config.lanes {
-        if config.max_age > MAX_TASK_AGE {
+        if config.max_age >= MAX_TASK_AGE {
             return Err(BuildError::LaneOlderThanMaxTaskAge {
                 lane: lane.clone(),
                 max_age: config.max_age,
