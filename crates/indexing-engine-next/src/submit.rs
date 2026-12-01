@@ -62,12 +62,13 @@ pub(crate) async fn submit_task(
     let now = ports.clock.now().await;
     let message = TaskMessage::from_input(job, tenant, input, lane, now);
     let (to_publish, already_pending) = match ports.pending.add_unless_pending(message).await? {
-        PendingTask::Added(message) => {
-            ports.ledger.record(message.build_submitted_entry()).await?;
-            (message, false)
-        }
+        PendingTask::Added(message) => (message, false),
         PendingTask::AlreadyPending(old) => (old, true),
     };
+    ports
+        .ledger
+        .record(to_publish.build_submitted_entry())
+        .await?;
     let submitted = TaskStep::Submitted { already_pending };
     observer.observe(&to_publish.build_event(now, submitted));
 

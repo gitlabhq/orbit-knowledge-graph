@@ -15,7 +15,8 @@ use indexing_engine_next::versioned::{
     DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome,
 };
 use indexing_engine_next::{
-    Engine, EngineConfig, EngineEvent, LaneConfig, LaneId, NextStep, Observer, TaskStep,
+    Engine, EngineConfig, EngineEvent, JobSummary, LaneConfig, LaneId, Ledger, LedgerEntry,
+    NextStep, Observer, TaskStep,
 };
 use parking_lot::Mutex;
 
@@ -61,8 +62,14 @@ struct FailFirstMove {
     failed: AtomicBool,
 }
 
+struct FailFirstSubmitted {
+    ledger: Arc<dyn Ledger>,
+    failed: AtomicBool,
+}
+
 struct Cluster {
     nats: SimulatedNats,
+    ports: Ports,
     engine: Arc<Engine>,
     steps: RecordSteps,
     runs: Arc<AtomicUsize>,
@@ -178,6 +185,27 @@ impl TaskQueue for FailFirstMove {
     }
 }
 
+#[async_trait]
+impl Ledger for FailFirstSubmitted {
+    async fn record(&self, entry: LedgerEntry) -> anyhow::Result<()> {
+        if let LedgerEntry::TaskSubmitted { .. } = entry
+            && !self.failed.swap(true, Ordering::SeqCst)
+        {
+            return Err(anyhow!("the ledger is unreachable"));
+        }
+        self.ledger.record(entry).await
+    }
+
+    async fn find_last_job(
+        &self,
+        tenant: &Tenant,
+        worker: &str,
+        key: &Key,
+    ) -> anyhow::Result<Option<JobSummary>> {
+        self.ledger.find_last_job(tenant, worker, key).await
+    }
+}
+
 impl Cluster {
     fn start_one_pod(runs: &[Run], break_ports: impl FnOnce(Ports) -> Ports) -> Self {
         let nats = SimulatedNats::default();
@@ -191,10 +219,12 @@ impl Cluster {
 
         let serving = Arc::clone(&engine);
         let ports = break_ports(nats.ports());
-        tokio::spawn(async move { serving.serve(ports, HolderId::new("p1"), RULES).await });
+        let served = ports.clone();
+        tokio::spawn(async move { serving.serve(served, HolderId::new("p1"), RULES).await });
 
         Self {
             nats,
+            ports,
             engine,
             steps,
             runs,
@@ -202,10 +232,23 @@ impl Cluster {
     }
 
     async fn submit<W: Worker<Input = u64>>(&self) {
-        self.engine
-            .submit::<W>(&self.nats.ports(), Tenant::new("faults"), &1, Lane::DEFAULT)
+        self.try_submit::<W>()
             .await
             .expect("the submit reaches the queue");
+    }
+
+    async fn try_submit<W: Worker<Input = u64>>(&self) -> anyhow::Result<TaskId> {
+        self.engine
+            .submit::<W>(&self.ports, Tenant::new("faults"), &1, Lane::DEFAULT)
+            .await
+    }
+
+    async fn read_last_job<W: Worker<Input = u64>>(&self) -> Option<JobSummary> {
+        let tenant = Tenant::new("faults");
+        let key = W::key(&1);
+        let ledger = &self.nats.ports().ledger;
+        let job = ledger.find_last_job(&tenant, W::NAME, &key).await;
+        job.expect("the ledger reads the job")
     }
 
     async fn wait_until_settled(&self) -> Vec<Seen> {
@@ -326,4 +369,42 @@ async fn a_failed_run_settles_when_its_progress_is_unreadable() {
         ]
     );
     assert_eq!(cluster.count_runs(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_submit_retried_after_a_failed_ledger_write_records_its_job() {
+    let cluster = Cluster::start_one_pod(&[Run::Done], |ports| Ports {
+        ledger: Arc::new(FailFirstSubmitted {
+            ledger: ports.ledger.clone(),
+            failed: AtomicBool::new(false),
+        }),
+        ..ports
+    });
+
+    let failed = cluster.try_submit::<ScriptedRuns>().await;
+    cluster.submit::<ScriptedRuns>().await;
+    let seen = cluster.wait_until_settled().await;
+    let job = cluster.read_last_job::<ScriptedRuns>().await;
+
+    assert!(failed.is_err(), "the first submit sees the ledger fail");
+    assert_eq!(seen, [Seen::Finished(Lane::DEFAULT)]);
+    let job = job.expect("the ledger holds the job of the retried submit");
+    assert!(job.is_done(), "{job:?}");
+    assert_eq!(job.count_tasks(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_submit_while_the_first_is_pending_counts_one_task() {
+    let cluster = Cluster::start_one_pod(&[Run::Done], |ports| ports);
+
+    cluster.submit::<ScriptedRuns>().await;
+    cluster.submit::<ScriptedRuns>().await;
+    let seen = cluster.wait_until_settled().await;
+    let job = cluster.read_last_job::<ScriptedRuns>().await;
+
+    assert_eq!(seen, [Seen::Finished(Lane::DEFAULT)]);
+    assert_eq!(cluster.count_runs(), 1, "the second submit joins the first");
+    let job = job.expect("the ledger holds the job");
+    assert!(job.is_done(), "{job:?}");
+    assert_eq!(job.count_tasks(), 1);
 }

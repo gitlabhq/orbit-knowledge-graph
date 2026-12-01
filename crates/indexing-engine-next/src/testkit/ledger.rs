@@ -26,6 +26,7 @@ pub struct MemoryLedger {
 struct LedgerState {
     jobs: Vec<JobRecord>,
     tasks: Vec<(String, TaskSummary)>,
+    submitted: HashSet<TaskId>,
     ended: HashSet<TaskId>,
 }
 
@@ -69,11 +70,11 @@ impl Ledger for MemoryLedger {
         match entry {
             LedgerEntry::TaskSubmitted {
                 job,
+                task,
                 tenant,
                 worker,
                 key,
-                ..
-            } => state.add_task(job, tenant, worker, key),
+            } => state.add_task(job, task, tenant, worker, key),
             LedgerEntry::TaskEnded(end) => state.end_task(end),
         }
         Ok(())
@@ -94,7 +95,11 @@ impl LedgerState {
         self.jobs.iter_mut().find(|record| record.job == job)
     }
 
-    fn add_task(&mut self, job: JobId, tenant: Tenant, worker: String, key: Key) {
+    fn add_task(&mut self, job: JobId, task: TaskId, tenant: Tenant, worker: String, key: Key) {
+        if !self.submitted.insert(task) {
+            return;
+        }
+
         if let Some(record) = self.find_job(job) {
             record.open_tasks += 1;
             record.tasks += 1;
