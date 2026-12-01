@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use compiler::{Frontend, SecurityContext, compile};
+use compiler::{AccessLevel, AuthorizedPath, Frontend, SecurityContext, compile};
 use named_queries::{BindingValues, Language, NamedQueries};
 use ontology::Ontology;
 use serde::{Deserialize, Serialize};
@@ -86,7 +86,10 @@ pub fn check_playbook(
         }
     };
 
-    let security_ctx = match SecurityContext::new(1, vec!["1/".into()]) {
+    let security_ctx = match SecurityContext::new_with_roles(
+        1,
+        vec![AuthorizedPath::new("1/", AccessLevel::Owner as u32)],
+    ) {
         Ok(ctx) => ctx,
         Err(err) => {
             errors.push(format!("failed to construct check security context: {err}"));

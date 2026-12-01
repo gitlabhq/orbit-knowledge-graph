@@ -1,0 +1,65 @@
+name: mr-blast-radius
+version: 0.1.0
+description: What files, pipelines, work items, and callers does this MR affect?
+triggers: [on_demand, mr]
+
+inputs:
+  mr_id:
+    type: int(1..)
+    description: MergeRequest node ID to analyze
+    example: 1
+  project_id:
+    type: int(1..)?
+    description: Optional project ID paired with file_path to inspect callers of a changed file
+    example: 1
+  file_path:
+    type: string(1..1024)?
+    description: Optional repository-relative path from the MR diff to trace downstream callers
+    example: app/models/user.rb
+  limit:
+    type: int(1..500) = 100
+    description: Maximum changed files, jobs, or neighbors per query
+    example: 100
+
+queries:
+  - id: mr_context
+    description: Merge request authors, reviewers, approvers, labels, milestone, head pipeline, and linked work items
+    named: expand_merge_request
+    parameters:
+      node_ids: [$mr_id]
+      limit: $limit
+
+  - id: changed_files
+    description: Files added, modified, renamed, or deleted in the merge request's latest diff
+    gql: |
+      MATCH (mr:MergeRequest)-[:HAS_LATEST_DIFF]->(d:MergeRequestDiff)-[:HAS_FILE]->(f:MergeRequestDiffFile)
+      WHERE mr.id = $mr_id
+      RETURN mr.id, mr.iid, mr.title, mr.added_lines, mr.removed_lines, mr.modified_paths_size, d.id, d.files_count, d.commits_count, f.old_path, f.new_path, f.new_file, f.renamed_file, f.deleted_file, f.generated
+      LIMIT $limit
+
+  - id: head_pipeline_jobs
+    description: Jobs on the merge request's head pipeline to surface CI risk
+    gql: |
+      MATCH (mr:MergeRequest)-[:HAS_HEAD_PIPELINE]->(pl:Pipeline)-[:HAS_JOB]->(j:Job)
+      WHERE mr.id = $mr_id
+      RETURN pl.id, pl.iid, pl.status, j.id, j.name, j.status, j.failure_reason, j.allow_failure
+      LIMIT $limit
+
+  - id: changed_file_callers
+    description: Downstream definitions calling into a specific changed file
+    when: project_id && file_path
+    named: file_definition_callers
+    parameters:
+      project_id: $project_id
+      file_path: $file_path
+
+prompt: |
+  Summarize the blast radius for merge request $mr_id:
+  1. Group changed files by subsystem or directory, highlighting deletions, renames, and non-generated core files.
+  2. Summarize head pipeline health and flag any failing or allowed-to-fail jobs.
+  3. Call out linked work items, reviewer/approval coverage, and any downstream callers of changed files.
+  4. Rate overall blast radius (low, medium, high) and list concrete checks to perform before merge.
+
+output:
+  target: stdout
+  format: llm

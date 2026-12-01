@@ -1,0 +1,65 @@
+name: security-posture
+version: 0.1.0
+description: What are the open vulnerabilities, active fixes, and scan health for this project?
+triggers: [on_demand, schedule]
+
+inputs:
+  project_id:
+    type: int(1..)
+    description: GitLab project ID
+    example: 1
+  severity:
+    type: enum(critical, high, medium, low, info, unknown) = "high"
+    description: Severity level to inspect individual detected vulnerabilities for
+    example: high
+  limit:
+    type: int(1..500) = 50
+    description: Maximum rows per query
+    example: 50
+
+queries:
+  - id: open_by_severity
+    description: Open (detected) vulnerability counts grouped by severity and scanner report type
+    gql: |
+      MATCH (v:Vulnerability)-[:IN_PROJECT]->(p:Project)
+      WHERE p.id = $project_id AND v.state = "detected"
+      RETURN v.severity, v.report_type, count(v) AS vuln_count
+      ORDER BY vuln_count DESC
+      LIMIT $limit
+
+  - id: detected_vulnerabilities
+    description: Individual detected vulnerabilities matching the target severity
+    gql: |
+      MATCH (v:Vulnerability)-[:IN_PROJECT]->(p:Project)
+      WHERE p.id = $project_id AND v.state = "detected" AND v.severity = $severity
+      RETURN v.id, v.title, v.severity, v.report_type, v.present_on_default_branch, v.detected_at
+      ORDER BY v.id DESC
+      LIMIT $limit
+
+  - id: fixes_in_flight
+    description: Merge requests linked as fixing open vulnerabilities in this project
+    gql: |
+      MATCH (mr:MergeRequest)-[:FIXES]->(v:Vulnerability)-[:IN_PROJECT]->(p:Project)
+      WHERE p.id = $project_id AND v.state = "detected"
+      RETURN mr.id, mr.iid, mr.title, mr.state, v.id, v.title, v.severity
+      LIMIT $limit
+
+  - id: latest_scans
+    description: Most recent security scan executions per scan type for this project
+    gql: |
+      MATCH (s:SecurityScan)-[:IN_PROJECT]->(p:Project)
+      WHERE p.id = $project_id AND s.latest = true
+      RETURN s.id, s.scan_type, s.status, s.created_at
+      ORDER BY s.id DESC
+      LIMIT $limit
+
+prompt: |
+  Summarize the security posture for project $project_id:
+  1. Present the breakdown of detected vulnerabilities by severity and scanner report type.
+  2. Highlight the highest-priority $severity vulnerabilities present on the default branch.
+  3. Note any open vulnerabilities that already have fix MRs in flight vs. those without owners.
+  4. Flag any latest security scans that failed or errored, and recommend prioritized remediation steps.
+
+output:
+  target: stdout
+  format: llm

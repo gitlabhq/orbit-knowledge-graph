@@ -57,6 +57,9 @@ prompt: "Review authored MRs for $username"
     assert!(names.contains(&"change-impact"));
     assert!(names.contains(&"mr-brief"));
     assert!(names.contains(&"ci-failure-triage"));
+    assert!(names.contains(&"mr-blast-radius"));
+    assert!(names.contains(&"security-posture"));
+    assert!(names.contains(&"review-gaps"));
     assert!(names.contains(&"team-check"));
 
     let show = Command::new(orbit_bin())
@@ -82,7 +85,7 @@ prompt: "Review authored MRs for $username"
     );
     let check_json: Value = serde_json::from_slice(&check_ok.stdout).unwrap();
     assert_eq!(check_json["ok"], true);
-    assert_eq!(check_json["checked"], 4);
+    assert_eq!(check_json["checked"], 7);
 
     let bad_path = tmp.path().join("broken.yaml");
     std::fs::write(
@@ -238,7 +241,7 @@ fn playbook_cli_guards_against_arbitrary_writes_cwd_shadowing_and_broken_repo_fi
     assert!(!check.status.success());
     let check_json: Value = serde_json::from_slice(&check.stdout).unwrap();
     assert_eq!(check_json["ok"], false);
-    assert!(check_json["results"].as_array().unwrap().len() >= 4);
+    assert!(check_json["results"].as_array().unwrap().len() >= 7);
 
     let missing_repo = Command::new(orbit_bin())
         .args([

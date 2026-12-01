@@ -1,0 +1,91 @@
+name: review-gaps
+version: 0.1.0
+description: What do human reviewers catch on merge requests that GitLab Duo Code Review misses?
+triggers: [on_demand, schedule]
+
+inputs:
+  project_id:
+    type: int(1..)
+    description: GitLab project ID to audit review coverage across
+    example: 1
+  mr_id:
+    type: int(1..)?
+    description: Optional MergeRequest node ID to compare Duo and human review notes side-by-side
+    example: 1
+  label:
+    type: string(1..)?
+    description: Optional label title (for example group::authorization) to scope candidate MRs
+    example: group::authorization
+  limit:
+    type: int(1..500) = 50
+    description: Maximum MRs or review notes returned per query
+    example: 50
+
+queries:
+  - id: duo_reviewed_mrs
+    description: Recent merge requests in the project where GitLab Duo Code Review was assigned as a reviewer
+    gql: |
+      MATCH (duo:User)-[:REVIEWER]->(mr:MergeRequest)-[:IN_PROJECT]->(p:Project)
+      WHERE p.id = $project_id AND duo.user_type = "duo_code_review_bot"
+      RETURN mr.id, mr.iid, mr.title, mr.state, mr.merged_at, duo.username
+      ORDER BY mr.id DESC
+      LIMIT $limit
+
+  - id: labeled_mrs
+    description: Recent merge requests carrying the target team or domain label
+    when: label
+    gql: |
+      MATCH (mr:MergeRequest)-[:HAS_LABEL]->(l:Label)
+      WHERE mr.project_id = $project_id AND l.title = $label
+      RETURN mr.id, mr.iid, mr.title, mr.state, mr.merged_at, l.title
+      ORDER BY mr.id DESC
+      LIMIT $limit
+
+  - id: duo_review_notes
+    description: Recent merge request review notes authored by GitLab Duo Code Review in this project
+    gql: |
+      MATCH (u:User)-[:AUTHORED]->(n:Note)-[:IN_PROJECT]->(p:Project)
+      WHERE p.id = $project_id AND n.noteable_type = "MergeRequest" AND u.user_type = "duo_code_review_bot"
+      RETURN n.noteable_id, u.username, n.id, n.line_code, n.created_at, n.note
+      ORDER BY n.id DESC
+      LIMIT $limit
+
+  - id: human_review_notes
+    description: Recent merge request review notes authored by human reviewers in this project
+    gql: |
+      MATCH (u:User)-[:AUTHORED]->(n:Note)-[:IN_PROJECT]->(p:Project)
+      WHERE p.id = $project_id AND n.noteable_type = "MergeRequest" AND u.user_type = "human"
+      RETURN n.noteable_id, u.username, n.id, n.line_code, n.created_at, n.resolved_at, n.note
+      ORDER BY n.id DESC
+      LIMIT $limit
+
+  - id: mr_duo_notes
+    description: All notes authored by GitLab Duo Code Review on the target merge request
+    when: mr_id
+    gql: |
+      MATCH (u:User)-[:AUTHORED]->(n:Note)<-[:HAS_NOTE]-(mr:MergeRequest)
+      WHERE mr.id = $mr_id AND u.user_type = "duo_code_review_bot"
+      RETURN u.username, n.id, n.line_code, n.discussion_id, n.created_at, n.note
+      ORDER BY n.id ASC
+      LIMIT $limit
+
+  - id: mr_human_notes
+    description: All notes authored by human reviewers on the target merge request
+    when: mr_id
+    gql: |
+      MATCH (u:User)-[:AUTHORED]->(n:Note)<-[:HAS_NOTE]-(mr:MergeRequest)
+      WHERE mr.id = $mr_id AND u.user_type = "human"
+      RETURN u.username, n.id, n.line_code, n.discussion_id, n.created_at, n.resolved_at, n.note
+      ORDER BY n.id ASC
+      LIMIT $limit
+
+prompt: |
+  Analyze code review gaps for project $project_id:
+  1. Match human review comments against Duo Code Review comments on the same merge requests (matching on noteable_id or the target MR).
+  2. Identify recurring issues that human reviewers caught (for example cop disables, permission checks, edge cases, or team conventions) that Duo did not flag.
+  3. Group the gaps by category with concrete MR and comment examples.
+  4. Propose specific review guideline updates or rule additions that would help Duo catch these patterns automatically.
+
+output:
+  target: stdout
+  format: llm

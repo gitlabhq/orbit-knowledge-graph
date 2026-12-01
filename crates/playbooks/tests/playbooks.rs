@@ -15,7 +15,14 @@ fn embedded_playbooks_all_pass_check() {
     let names: Vec<&str> = embedded.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(
         names,
-        vec!["change-impact", "ci-failure-triage", "mr-brief"]
+        vec![
+            "change-impact",
+            "ci-failure-triage",
+            "mr-blast-radius",
+            "mr-brief",
+            "review-gaps",
+            "security-posture",
+        ]
     );
 
     let named_queries = NamedQueries::load_embedded().expect("embedded named queries");
