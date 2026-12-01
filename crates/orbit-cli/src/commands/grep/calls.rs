@@ -45,6 +45,9 @@ static NAME_CHAIN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(
         .expect("valid name chain regex")
 });
 
+static FQN_SEPARATOR: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"::|[.#/\\]").expect("valid separator regex"));
+
 const CALLERS: &str =
     "SELECT s.name AS name, s.file_path AS file, CAST(s.start_line AS BIGINT) AS line,
   COALESCE((
@@ -69,9 +72,6 @@ const CALLERS_SHOWN_EACH: usize = 10;
 
 const SUMMARY_MIN_MATCHES: usize = 10;
 const SUMMARY_TYPES: usize = 5;
-
-static FQN_SEPARATOR: std::sync::LazyLock<regex::Regex> =
-    std::sync::LazyLock::new(|| regex::Regex::new(r"::|[.#/\\]").expect("valid separator regex"));
 
 pub(super) struct Qualified {
     labels: Vec<String>,
