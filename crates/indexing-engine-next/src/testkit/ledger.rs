@@ -51,12 +51,7 @@ impl MemoryLedger {
             .collect()
     }
 
-    pub fn find_last_job_now(
-        &self,
-        tenant: &Tenant,
-        worker: &str,
-        key: &Key,
-    ) -> Option<JobSummary> {
+    pub fn read_last_job(&self, tenant: &Tenant, worker: &str, key: &Key) -> Option<JobSummary> {
         let state = self.state.lock();
         state
             .jobs
@@ -90,7 +85,7 @@ impl Ledger for MemoryLedger {
         worker: &str,
         key: &Key,
     ) -> anyhow::Result<Option<JobSummary>> {
-        Ok(self.find_last_job_now(tenant, worker, key))
+        Ok(self.read_last_job(tenant, worker, key))
     }
 }
 

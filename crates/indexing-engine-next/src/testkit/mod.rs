@@ -111,7 +111,7 @@ impl Testkit {
 
     pub fn last_job<W: Worker>(&self, tenant: &Tenant, key: &Key) -> Option<JobSummary> {
         let ledger = self.get_or_start_pod().memory.ledger();
-        ledger.find_last_job_now(tenant, W::NAME, key)
+        ledger.read_last_job(tenant, W::NAME, key)
     }
 
     pub fn find_tasks<W: Worker>(&self) -> Vec<TaskSummary> {
@@ -185,6 +185,10 @@ impl KitPod {
                 continue;
             }
             if self.memory.is_idle() && !self.timeline.has_open_runs() {
+                assert!(
+                    !self.memory.has_progress_entries(),
+                    "the engine settled every task but left a progress entry behind"
+                );
                 return;
             }
             changed.await;
@@ -218,7 +222,7 @@ impl ReconcileBackend for KitPod {
         worker: &'static str,
         key: &Key,
     ) -> anyhow::Result<Option<JobSummary>> {
-        Ok(self.memory.ledger().find_last_job_now(tenant, worker, key))
+        Ok(self.memory.ledger().read_last_job(tenant, worker, key))
     }
 
     async fn replan(

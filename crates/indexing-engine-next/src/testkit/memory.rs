@@ -11,7 +11,7 @@ use tokio::time::Instant;
 use crate::clock::Clock;
 use crate::lane::LaneId;
 use crate::ports::Ports;
-use crate::task::{Delivery, InFlight, TaskMessage, TaskQueue};
+use crate::task::{Delivery, InFlight, TaskId, TaskMessage, TaskProgress, TaskQueue};
 use crate::testkit::ledger::MemoryLedger;
 use crate::trigger::{DoneEvent, DoneEvents};
 use crate::versioned::{DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome};
@@ -20,6 +20,7 @@ const ACK_WAIT: Duration = Duration::from_secs(30);
 
 pub struct MemoryPorts {
     ports: Ports,
+    progress: Arc<MemoryStore<TaskId, TaskProgress>>,
     ledger: Arc<MemoryLedger>,
     done: Arc<MemoryDoneEvents>,
     queue: Arc<QueueState>,
@@ -100,6 +101,7 @@ impl Default for MemoryPorts {
         };
         Self {
             ports,
+            progress: progress.clone(),
             ledger,
             done,
             queue,
@@ -130,6 +132,11 @@ impl MemoryPorts {
             store.wipe();
         }
         self.queue.messages.lock().clear();
+    }
+
+    pub fn has_progress_entries(&self) -> bool {
+        let state = self.progress.entries.lock();
+        state.entries.values().any(|entry| entry.value.is_some())
     }
 
     pub fn is_idle(&self) -> bool {

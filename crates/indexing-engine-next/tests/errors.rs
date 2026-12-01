@@ -4,9 +4,11 @@ use anyhow::anyhow;
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::Testkit;
 use indexing_engine_next::{EngineConfig, LaneConfig, LaneId};
+use std::time::Duration;
+
 use support::{
-    BIG, HOUR, MINUTE, Run, SECOND, TestPlanner, TestWorker, events, nonzero, task_key, tenant,
-    with_big_lanes,
+    BIG, ExclusivePlanner, ExclusiveWorker, HOUR, MINUTE, Run, SECOND, TestPlanner, TestWorker,
+    events, nonzero, task_key, tenant, with_big_lanes,
 };
 
 fn store_did_not_answer() -> Run {
@@ -185,6 +187,133 @@ async fn a_timed_out_task_moves_to_its_on_timeout_lane_and_uses_an_attempt() {
             "1s test.worker/default task:1 timed out, move to big",
             "1s test.worker/big task:1 started attempt 2",
             "1s test.worker/big task:1 done",
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_timed_out_exclusive_task_keeps_its_attempts_on_its_on_timeout_lane() {
+    let lane = LaneConfig::new(nonzero(1), SECOND)
+        .on_timeout(LaneId::new("exclusive.worker", Lane::new("big")));
+    let worker = ExclusiveWorker::default().runs(
+        1,
+        [Run::Sleep(5 * SECOND), store_did_not_answer(), Run::Done],
+    );
+    let config =
+        EngineConfig::default().with_lane(LaneId::new("exclusive.worker", Lane::DEFAULT), lane);
+    let kit = Testkit::new()
+        .config(with_big_lanes(config, &["exclusive.worker"]))
+        .module(|engine| {
+            engine.worker(worker).planner(ExclusivePlanner::default());
+        });
+
+    kit.fire::<ExclusivePlanner>(events([1])).await;
+    kit.run_until_idle().await;
+
+    assert_eq!(
+        kit.timeline(),
+        [
+            "0s exclusive.worker/default task:1 submitted",
+            "0s exclusive.worker/default task:1 started attempt 1",
+            "1s exclusive.worker/default task:1 timed out, move to big",
+            "1s exclusive.worker/big task:1 started attempt 2",
+            "1s exclusive.worker/big task:1 failed, retry in 10s",
+            "11s exclusive.worker/big task:1 started attempt 3",
+            "11s exclusive.worker/big task:1 done",
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cycle_of_timeout_lanes_ends_in_a_dead_letter() {
+    let lane =
+        LaneConfig::new(nonzero(1), SECOND).on_timeout(LaneId::new("test.worker", Lane::DEFAULT));
+    let worker = TestWorker::default().runs(1, (0..5).map(|_| Run::Sleep(5 * SECOND)));
+    let kit = test_flow(with_default_lane(lane), worker);
+
+    kit.fire::<TestPlanner>(events([1])).await;
+    kit.run_until_idle().await;
+
+    let timeline = kit.timeline();
+    let moves = timeline
+        .iter()
+        .filter(|line| line.ends_with("timed out, move to default"))
+        .count();
+    assert_eq!(moves, 4, "{timeline:#?}");
+    assert_eq!(
+        timeline.last().map(String::as_str),
+        Some(
+            "5s test.worker/default task:1 timed out, dead-letter as failed: the task ran longer than the lane timeout of 1s"
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_task_delivered_too_often_dead_letters_as_poison() {
+    let not_ready = || Run::Error(TaskError::defer(Duration::from_millis(1), "not_ready"));
+    let worker = TestWorker::default().runs(1, (0..1_001).map(|_| not_ready()));
+    let kit = test_flow(EngineConfig::default(), worker);
+
+    kit.fire::<TestPlanner>(events([1])).await;
+    kit.run_until_idle().await;
+
+    let timeline = kit.timeline();
+    let starts = timeline
+        .iter()
+        .filter(|line| line.contains("started attempt"))
+        .count();
+    assert_eq!(starts, 1_000);
+    assert!(
+        timeline.last().is_some_and(|line| line.ends_with(
+            "delivered too often, dead-letter as poison: the queue delivered the task 1001 times"
+        )),
+        "{:?}",
+        timeline.last()
+    );
+    let job = kit.last_job::<TestWorker>(&tenant(), &task_key(1)).unwrap();
+    assert!(job.is_failed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_endless_throttle_pauses_the_lane_for_at_most_its_max_age() {
+    let lane = LaneConfig {
+        max_age: HOUR,
+        ..LaneConfig::new(nonzero(1), MINUTE)
+    };
+    let gone = TaskError::throttle(Duration::MAX, "store_gone");
+    let worker = TestWorker::default().runs(1, [Run::Error(gone), Run::Done]);
+    let kit = test_flow(with_default_lane(lane), worker);
+
+    kit.fire::<TestPlanner>(events([1])).await;
+    kit.run_until_idle().await;
+
+    assert_eq!(
+        kit.timeline(),
+        [
+            "0s test.worker/default task:1 submitted",
+            "0s test.worker/default task:1 started attempt 1",
+            "0s test.worker/default task:1 throttled, pause the lane for 1h",
+            "1h test.worker/default task:1 started attempt 1",
+            "1h test.worker/default task:1 done",
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_shared_run_longer_than_the_ack_wait_runs_once() {
+    let lane = LaneConfig::new(nonzero(2), HOUR);
+    let worker = TestWorker::default().runs(1, [Run::Sleep(10 * MINUTE)]);
+    let kit = test_flow(with_default_lane(lane), worker);
+
+    kit.fire::<TestPlanner>(events([1])).await;
+    kit.run_until_idle().await;
+
+    assert_eq!(
+        kit.timeline(),
+        [
+            "0s test.worker/default task:1 submitted",
+            "0s test.worker/default task:1 started attempt 1",
+            "10m test.worker/default task:1 done",
         ]
     );
 }
