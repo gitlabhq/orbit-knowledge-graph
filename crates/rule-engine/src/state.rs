@@ -26,6 +26,20 @@ impl<T, S: Stage> State<T, S> {
     }
 }
 
+impl<T, S: Stage> State<T, S> {
+    /// Moves the value to the stage `step` makes of the current one.
+    pub(crate) fn advance<B: Stage, E>(
+        self,
+        step: impl FnOnce(&T, S) -> Result<B, E>,
+    ) -> Result<State<T, B>, E> {
+        let stage = step(&self.data, self.stage)?;
+        Ok(State {
+            data: self.data,
+            stage,
+        })
+    }
+}
+
 impl<T, S: Stage> std::ops::Deref for State<T, S> {
     type Target = T;
 

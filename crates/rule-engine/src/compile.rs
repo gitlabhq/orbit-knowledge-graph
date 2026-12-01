@@ -12,8 +12,9 @@ use super::program::{
     Cases, Def, Indexer, Match, Pass, Phase, Pipeline, Roles, RowShape, Template, TreeSets,
 };
 use super::spec::{self, DataSpec, DefBody, Line, Pair, Placed, Program, Rewrite, Rules, Section};
-use super::{FnId, Kind, Registration, Registry, Val, Vals};
+use super::{Entry, Id, Kind, Val, Vals};
 use crate::Error;
+use crate::host::{Registration, Registry};
 use crate::intern::{Lang, TreeSet};
 use crate::tree::{EDGE_ATTRIBUTES, EdgeAttribute, EdgeKind};
 
@@ -31,7 +32,7 @@ fn within(src: &str) -> impl Fn(Error) -> Error + '_ {
 impl Pipeline {
     /// Compiles `program` against the mounted `modules`; a tree's rules are
     /// its rule set's entry in `program.sets`.
-    pub fn build(lang: &Lang, program: &Program, modules: Vec<Registration>) -> R<Self> {
+    pub(crate) fn build(lang: &Lang, program: &Program, modules: Vec<Registration>) -> R<Self> {
         let registry = Registry::new(modules);
         let spec = &program.pipeline;
         for edge in &spec.edges {
@@ -87,15 +88,20 @@ impl Pipeline {
             phase.index_count = index_count;
             phase.indexers = indexers.clone();
         }
-        let pipeline = Self {
+        Ok(Self {
             registry,
             phases,
             rows,
             settings,
             hooks,
             mount,
-        };
-        let (own, rest) = pipeline.split();
+        })
+    }
+
+    /// Checks the invariants no compiled pipeline may break.
+    pub(crate) fn validate(&self, lang: &Lang) -> R<()> {
+        self.phases.iter().try_for_each(check_walks)?;
+        let (own, rest) = self.split();
         for phases in [own, rest] {
             let at = Pipeline::frozen(phases);
             if let Some(late) = phases[at..].iter().find(|p| p.builds()) {
@@ -112,7 +118,7 @@ impl Pipeline {
                 late.name
             )));
         }
-        Ok(pipeline)
+        Ok(())
     }
 }
 
@@ -284,7 +290,7 @@ enum Written<'p> {
 type Case<'p> = (Written<'p>, Option<u8>, &'p Shapes);
 
 /// Which function stands for which.
-type Shadows = HashMap<FnId, FnId>;
+type Shadows = HashMap<Id<Entry>, Id<Entry>>;
 
 /// What compiling the rules reads: the modules, the definitions and data,
 /// and the declared indexes and row shapes the rules add to.
@@ -462,7 +468,7 @@ impl<'a> Compiler<'a> {
     }
 
     /// The definitions a phase gives: each to the function it names.
-    fn defines(&self, spec: &spec::Phase) -> R<HashMap<FnId, FnId>> {
+    fn defines(&self, spec: &spec::Phase) -> R<HashMap<Id<Entry>, Id<Entry>>> {
         let registry = self.registry;
         let mut defines = HashMap::new();
         for (name, to) in &spec.define {
@@ -498,7 +504,7 @@ impl<'a> Compiler<'a> {
     }
 
     /// Per module, the shared definitions its `DEFS` name.
-    fn hooks(&self) -> R<Vec<Vec<FnId>>> {
+    fn hooks(&self) -> R<Vec<Vec<Id<Entry>>>> {
         self.registry
             .modules
             .iter()
@@ -631,8 +637,8 @@ impl<'a> Compiler<'a> {
         &self,
         spec: &spec::Phase,
         defs: &Arc<[Def]>,
-        overrides: &[HashMap<FnId, FnId>],
-        hooks: &[Vec<FnId>],
+        overrides: &[HashMap<Id<Entry>, Id<Entry>>],
+        hooks: &[Vec<Id<Entry>>],
     ) -> R<Phase> {
         let (post, until_stable) = walk_of(spec)?;
         let defines = self.defines(spec)?;
@@ -681,7 +687,7 @@ impl<'a> Compiler<'a> {
         let (deps, modules, reached) = reach(self.registry, defs, &shadows, hooks, &passes);
         for (name, _) in &self.phased {
             let id = self.registry.def_id(self.defs[name].0);
-            if reached[usize::from(id.0)] && !defines.contains_key(&id) {
+            if reached[id.index()] && !defines.contains_key(&id) {
                 return Err(error(format!(
                     "phase {}: its rules call {name}, which the phase does not define",
                     spec.name
@@ -714,7 +720,6 @@ impl<'a> Compiler<'a> {
             by_lang,
             mounted_by_lang,
         };
-        check_walks(&phase)?;
         Ok(phase)
     }
 
@@ -1064,9 +1069,9 @@ fn expr(scope: &Scope, line: &Line) -> R<Expr> {
 /// redefinition, and each definition the phase defines, by the language's
 /// own redefinition of it where the language has one.
 fn shadows(
-    binds: &HashMap<FnId, FnId>,
-    overrides: &[HashMap<FnId, FnId>],
-) -> Vec<HashMap<FnId, FnId>> {
+    binds: &HashMap<Id<Entry>, Id<Entry>>,
+    overrides: &[HashMap<Id<Entry>, Id<Entry>>],
+) -> Vec<HashMap<Id<Entry>, Id<Entry>>> {
     let none = HashMap::new();
     overrides
         .iter()
@@ -1089,12 +1094,12 @@ fn shadows(
 fn reach(
     registry: &Registry,
     defs: &[Def],
-    shadows: &[HashMap<FnId, FnId>],
-    hooks: &[Vec<FnId>],
+    shadows: &[HashMap<Id<Entry>, Id<Entry>>],
+    hooks: &[Vec<Id<Entry>>],
     passes: &[Pass],
 ) -> (Vec<u64>, Vec<u8>, Vec<bool>) {
     let count = registry.len() + defs.len();
-    let mut calls: Vec<Vec<FnId>> = vec![Vec::new(); count];
+    let mut calls: Vec<Vec<Id<Entry>>> = vec![Vec::new(); count];
     for (at, def) in defs.iter().enumerate() {
         def.calls(&mut |c| calls[registry.len() + at].push(c));
     }
@@ -1102,7 +1107,7 @@ fn reach(
         calls[at].extend(&hooks[usize::from(f.slot)]);
     }
     for (&of, &to) in shadows.iter().flatten() {
-        calls[usize::from(of.0)].push(to);
+        calls[of.index()].push(to);
     }
     let mut reach: Vec<(u64, u64)> = (0..count)
         .map(|at| match registry.table.get(at) {
@@ -1117,7 +1122,7 @@ fn reach(
         let mut changed = false;
         for at in 0..count {
             let found = calls[at].iter().fold(reach[at], |(any, flow), c| {
-                let (a, f) = reach[usize::from(c.0)];
+                let (a, f) = reach[c.index()];
                 (any | a, flow | f)
             });
             if found != reach[at] {
@@ -1134,13 +1139,13 @@ fn reach(
     let mut todo = Vec::new();
     for pass in passes {
         pass.cases.calls(&mut |c| {
-            used |= reach[usize::from(c.0)].0;
+            used |= reach[c.index()].0;
             todo.push(c);
         });
     }
     while let Some(c) = todo.pop() {
-        if !std::mem::replace(&mut reached[usize::from(c.0)], true) {
-            todo.extend(&calls[usize::from(c.0)]);
+        if !std::mem::replace(&mut reached[c.index()], true) {
+            todo.extend(&calls[c.index()]);
         }
     }
     let modules = (0..registry.modules.len() as u8)

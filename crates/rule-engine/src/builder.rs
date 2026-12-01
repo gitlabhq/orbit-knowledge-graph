@@ -5,8 +5,10 @@
 use crate::config::Config;
 use crate::host::{Module, Registration, register};
 use crate::intern::Lang;
+use crate::rules::{Program, Rules, Validated};
 use crate::sentinel::{Killed, Sentinel};
 use crate::spec::DataSpec;
+use crate::state::State;
 use crate::tree::{Building, Tree};
 use crate::{Error, Pipeline};
 
@@ -161,19 +163,22 @@ impl EngineBuilder {
         if per_input.is_empty() {
             return Err(Error("an engine needs a per-input source".into()));
         }
-        let lang = self.lang.unwrap_or_default();
         let scopes: Vec<(Option<&str>, bool)> = per_input
             .iter()
             .map(|(_, scope, reads)| (*scope, *reads))
             .collect();
-        let (program, of_source) = crate::read::program(&crate::read::Sources {
-            pipeline: source.pipeline,
-            modules: source.modules,
-            frontends: &scopes,
-        })?;
-        let program_hash = program_hash(&source, &scopes);
-        let whole_rules = program.sets.len() - 1;
-        let pipeline = Pipeline::build(&lang, &program, self.modules)?;
+        let State {
+            data: Rules { lang, hash },
+            stage:
+                Validated {
+                    pipeline,
+                    of_source,
+                    whole_rules,
+                },
+        } = Program::read(self.lang.unwrap_or_default(), &source, &scopes)?
+            .compose(&scopes)?
+            .build(self.modules)?
+            .validate()?;
         let sources: Vec<Mounted> = per_input
             .into_iter()
             .zip(of_source)
@@ -212,7 +217,7 @@ impl EngineBuilder {
             lang,
             config: self.config,
             observer: crate::observe::active(),
-            program_hash,
+            program_hash: hash,
         })
     }
 }
@@ -305,17 +310,4 @@ impl Engine {
             false => self.whole_rules,
         }
     }
-}
-
-fn program_hash(source: &PipelineSource, scopes: &[(Option<&str>, bool)]) -> u64 {
-    let texts = [source.pipeline]
-        .into_iter()
-        .chain(source.modules.iter().flat_map(|(n, y)| [*n, *y]))
-        .chain(scopes.iter().map(|(l, _)| l.unwrap_or("")));
-    let mut bytes = Vec::new();
-    for text in texts {
-        bytes.extend_from_slice(text.as_bytes());
-        bytes.push(0);
-    }
-    twox_hash::XxHash3_64::oneshot(&bytes)
 }

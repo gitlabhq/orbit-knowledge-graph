@@ -67,7 +67,7 @@ pub struct Function<M: Module> {
     pub call: Call<M>,
 }
 
-pub struct Registration {
+pub(crate) struct Registration {
     pub(super) name: &'static str,
     pub(super) state: fn() -> Box<dyn Any>,
     pub(super) describe: fn(u8) -> Vec<Entry>,
@@ -79,7 +79,7 @@ pub struct Registration {
     pub(crate) defs: &'static [&'static str],
 }
 
-pub const fn register<M: Module>() -> Registration {
+pub(crate) const fn register<M: Module>() -> Registration {
     Registration {
         name: M::NAME,
         state: new_state::<M>,
@@ -140,12 +140,8 @@ impl Entry {
     }
 }
 
-/// A callable function: a module function, or a definition after them.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct FnId(pub(super) u16);
-
 /// A mounted module list and its functions, numbered in module order.
-pub struct Registry {
+pub(crate) struct Registry {
     pub(super) modules: Vec<Registration>,
     pub(super) table: Vec<Entry>,
 }
@@ -160,19 +156,19 @@ impl Registry {
         Self { modules, table }
     }
 
-    pub fn lookup(&self, module: &str, name: &str) -> Option<FnId> {
+    pub fn lookup(&self, module: &str, name: &str) -> Option<Id<Entry>> {
         let at = self
             .table
             .iter()
             .position(|e| self.modules[usize::from(e.slot)].name == module && e.name == name)?;
-        Some(FnId(at as u16))
+        Some(Id::new(at as u32))
     }
 
-    pub fn function(&self, id: FnId) -> &Entry {
-        &self.table[usize::from(id.0)]
+    pub fn function(&self, id: Id<Entry>) -> &Entry {
+        &self.table[id.index()]
     }
 
-    pub fn module_of(&self, id: FnId) -> &'static str {
+    pub fn module_of(&self, id: Id<Entry>) -> &'static str {
         self.modules[usize::from(self.function(id).slot)].name
     }
 
@@ -186,13 +182,13 @@ impl Registry {
     }
 
     /// The id of definition `def`; definitions follow the module functions.
-    pub(super) fn def_id(&self, def: u16) -> FnId {
-        FnId(self.len() as u16 + def)
+    pub(super) fn def_id(&self, def: u16) -> Id<Entry> {
+        Id::new(self.len() as u32 + u32::from(def))
     }
 
     /// The definition `id` names, if it names one.
-    pub(super) fn def_of(&self, id: FnId) -> Option<usize> {
-        usize::from(id.0).checked_sub(self.len())
+    pub(super) fn def_of(&self, id: Id<Entry>) -> Option<usize> {
+        id.index().checked_sub(self.len())
     }
 }
 

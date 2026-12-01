@@ -8,7 +8,7 @@ use smallvec::SmallVec;
 use super::expr::Expr;
 use super::pattern::{self, Cap, Pat, Slots, Tpl};
 use super::spec::DataSpec;
-use super::{Cursor, FnId, Run, Val, Vals};
+use super::{Cursor, Entry, Id, Run, Val, Vals};
 use crate::intern::Lang;
 
 /// The budgets of a phase, by `Limits` field name: one per tree, and one for
@@ -116,7 +116,7 @@ impl Cases {
         !self.by_kind.get(&kind).unwrap_or(&self.any).is_empty()
     }
 
-    pub(super) fn calls(&self, f: &mut dyn FnMut(FnId)) {
+    pub(super) fn calls(&self, f: &mut dyn FnMut(Id<Entry>)) {
         for (_, guard, value) in &self.items {
             if let Some(g) = guard {
                 g.calls(f);
@@ -176,7 +176,7 @@ impl Def {
         key
     }
 
-    pub(super) fn calls(&self, f: &mut dyn FnMut(FnId)) {
+    pub(super) fn calls(&self, f: &mut dyn FnMut(Id<Entry>)) {
         self.cases.calls(f);
     }
 }
@@ -222,7 +222,7 @@ pub struct Phase {
     pub(super) deps: Vec<u64>,
     /// Per language, then for trees of no language: the function each call runs
     /// in place of the one it names.
-    pub(super) shadows: Vec<HashMap<FnId, FnId>>,
+    pub(super) shadows: Vec<HashMap<Id<Entry>, Id<Entry>>>,
     pub(super) index_count: usize,
     pub(super) enclosing: Vec<u16>,
     pub(super) roles: Vec<Roles>,
@@ -301,12 +301,12 @@ impl Phase {
 }
 
 pub struct Pipeline {
-    pub registry: super::Registry,
+    pub(crate) registry: crate::host::Registry,
     pub phases: Vec<Phase>,
     pub rows: Vec<RowShape>,
     pub(super) settings: Vec<BTreeMap<String, DataSpec>>,
     /// Per module: the definitions its `DEFS` name.
-    pub(super) hooks: Vec<Vec<FnId>>,
+    pub(super) hooks: Vec<Vec<Id<Entry>>>,
     /// The kind of the leaf a mounted tree hangs from, bound to core's `mount` role.
     pub(crate) mount: u16,
 }

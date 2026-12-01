@@ -6,6 +6,7 @@ pub mod error;
 mod expr;
 mod graph;
 mod host;
+mod id;
 pub mod intern;
 mod macros;
 pub mod modules;
@@ -15,6 +16,7 @@ pub mod pattern;
 pub mod profile;
 mod program;
 mod read;
+mod rules;
 mod run;
 pub mod sentinel;
 pub mod session;
@@ -33,9 +35,8 @@ pub use builder::{Engine, EngineBuilder, Input, PipelineSource, Settings, Source
 pub use config::Config;
 pub use error::Error;
 pub use graph::Graph;
-pub use host::{
-    Arg, Call, Cx, Entry, FnId, Function, Kind, Module, Registration, Registry, SETS, register,
-};
+pub use host::{Arg, Call, Cx, Entry, Function, Kind, Module, SETS};
+pub use id::Id;
 pub use program::{Def, Phase, Pipeline, RowShape, TreeSets};
 pub use run::{Edit, GroupIds, Indexed, Out, Row, Run, Tag, WHOLE};
 use run::{Key, MAX_FIXPOINT_ROUNDS, Memo, Reading, SLOTS};

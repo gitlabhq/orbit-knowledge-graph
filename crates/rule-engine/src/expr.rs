@@ -4,8 +4,9 @@ use std::collections::HashMap;
 
 use super::pattern::Slots;
 use super::spec;
-use super::{Arg, FnId, Kind, Registry, Run, Val, Vals};
+use super::{Arg, Entry, Id, Kind, Run, Val, Vals};
 use crate::Error;
+use crate::host::Registry;
 use crate::intern::Lang;
 
 #[derive(Clone)]
@@ -18,7 +19,7 @@ pub enum Expr {
     /// A call of `f`, or of what the phase and language shadow it with
     /// unless `direct`, as a redefinition's `super` is.
     Call {
-        f: FnId,
+        f: Id<Entry>,
         direct: bool,
         args: Box<[Expr]>,
     },
@@ -63,7 +64,7 @@ pub struct Scope<'a> {
 impl Expr {
     /// Every module function and YAML function this expression calls, with
     /// the call's arguments.
-    pub fn calls(&self, f: &mut dyn FnMut(FnId)) {
+    pub fn calls(&self, f: &mut dyn FnMut(Id<Entry>)) {
         match self {
             Expr::Call { f: id, args, .. } => {
                 f(*id);

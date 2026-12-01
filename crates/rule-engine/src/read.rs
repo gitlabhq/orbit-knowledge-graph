@@ -21,23 +21,16 @@ fn from_yaml<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, serde_saph
     serde_saphyr::from_str_with_options(text, serde_saphyr::options! { strict_booleans: true })
 }
 
-/// The YAML a pipeline compiles from: pipeline.yaml, every module file by
-/// path, and per frontend the language whose modules its trees run and
-/// whether it reads files.
-#[derive(Clone, Copy)]
-pub struct Sources<'a> {
-    pub pipeline: &'a str,
-    pub modules: &'a [(&'a str, &'a str)],
-    pub frontends: &'a [(Option<&'a str>, bool)],
+/// pipeline.yaml and every module file, read and checked, before composing.
+pub(crate) struct Read {
+    pipeline: Pipeline,
+    loader: Loader,
 }
 
-/// The program, and per frontend the rule set its trees run. The last rule
-/// set is for the trees of whole sets: the modules of every language the
-/// frontends read.
-pub fn program(sources: &Sources) -> R<(Program, Vec<usize>)> {
-    let pipeline: Pipeline = from_yaml(sources.pipeline)?;
-    let modules = sources
-        .modules
+/// Reads pipeline.yaml and every module file, by path.
+pub(crate) fn read(pipeline: &str, modules: &[(&str, &str)]) -> R<Read> {
+    let pipeline: Pipeline = from_yaml(pipeline)?;
+    let modules = modules
         .iter()
         .map(|(path, yaml)| Module::read(&pipeline.layers, path, yaml))
         .collect::<R<Vec<_>>>()?;
@@ -59,11 +52,22 @@ pub fn program(sources: &Sources) -> R<(Program, Vec<usize>)> {
             return Err(err(format!("{}: stages: no phase {phase}", m.path)));
         }
     }
-    let mut loader = Loader {
+    let loader = Loader {
         modules,
         by_name,
         scopes: HashMap::new(),
     };
+    Ok(Read { pipeline, loader })
+}
+
+/// The program, and per source, given as its scope and whether it reads
+/// inputs, the rule set its trees run. The last rule set is for the trees of
+/// whole sets: the modules of every scope the reading sources run.
+pub(crate) fn compose(read: Read, scopes: &[(Option<&str>, bool)]) -> R<(Program, Vec<usize>)> {
+    let Read {
+        pipeline,
+        mut loader,
+    } = read;
     let walking = |per_file: bool| -> Vec<&str> {
         let sets: Vec<&String> = pipeline
             .tree_sets
@@ -82,8 +86,8 @@ pub fn program(sources: &Sources) -> R<(Program, Vec<usize>)> {
     let all: Vec<&str> = pipeline.phases.iter().map(|p| p.name.as_str()).collect();
     let shared_order = loader.linearize(&loader.roots(|a| *a == Applies::All))?;
     let shared = loader.compose(&shared_order, &[], &all)?;
-    let (mut orders, mut sets, mut of_frontend) = (Vec::new(), Vec::new(), Vec::new());
-    for (language, _) in sources.frontends {
+    let (mut orders, mut sets, mut of_source) = (Vec::new(), Vec::new(), Vec::new());
+    for (language, _) in scopes {
         let order = loader.linearize(&loader.roots(|a| a.selects(*language)))?;
         let at = match orders.iter().position(|o| *o == order) {
             Some(at) => at,
@@ -93,10 +97,9 @@ pub fn program(sources: &Sources) -> R<(Program, Vec<usize>)> {
                 orders.len() - 1
             }
         };
-        of_frontend.push(at);
+        of_source.push(at);
     }
-    let read: Vec<Option<&str>> = sources
-        .frontends
+    let read: Vec<Option<&str>> = scopes
         .iter()
         .filter(|(_, reads)| *reads)
         .map(|(language, _)| *language)
@@ -109,7 +112,7 @@ pub fn program(sources: &Sources) -> R<(Program, Vec<usize>)> {
             shared,
             sets,
         },
-        of_frontend,
+        of_source,
     ))
 }
 

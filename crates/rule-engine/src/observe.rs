@@ -7,7 +7,7 @@ use rustc_hash::FxHashSet;
 
 use super::program::{Cases, Match};
 use super::run::Table;
-use super::{Engine, FnId, Key, Kind, Memo, Phase, Vals};
+use super::{Engine, Entry, Id, Key, Kind, Memo, Phase, Vals};
 use crate::tree::{Edge, Piece};
 
 pub(crate) trait Observer: Sync {
@@ -74,15 +74,15 @@ pub(crate) enum Event<'a> {
     },
     FiringEnd,
     /// A call the evaluator computes, a definition's or a module function's, starts.
-    Open(FnId),
+    Open(Id<Entry>),
     Close {
-        id: FnId,
+        id: Id<Entry>,
         reruns: u32,
     },
     /// An inline or effect module function returned `found`.
     Native {
         site: Site<'a>,
-        id: FnId,
+        id: Id<Entry>,
         kind: Kind,
         args: &'a [Vals],
         found: &'a Vals,
@@ -100,7 +100,7 @@ pub(crate) enum Event<'a> {
         deps: u64,
         stamp: u64,
     },
-    Stale(FnId),
+    Stale(Id<Entry>),
     Miss {
         site: Site<'a>,
         key: &'a Key,
@@ -122,7 +122,7 @@ pub(crate) enum Event<'a> {
         key: &'a Key,
         found: &'a Vals,
     },
-    Swept(FnId),
+    Swept(Id<Entry>),
     /// One attempt of a case with a pattern starts; `RuleClose` ends it.
     RuleOpen(&'a Match),
     RuleClose {

@@ -106,7 +106,7 @@ impl<'t> Indexed<'t> {
 /// Module state slots; a dependency set is a `u64` mask over them.
 pub(super) const SLOTS: usize = 64;
 
-pub(crate) type Key = (FnId, SmallVec<[Val; 4]>);
+pub(crate) type Key = (Id<Entry>, SmallVec<[Val; 4]>);
 
 /// A bound on reruns of one cycle; sets only grow, so a cycle over finite
 /// trees converges well before it.
@@ -309,12 +309,12 @@ impl<'t> Run<'t> {
         }
     }
 
-    pub(super) fn registry(&self) -> &'t Registry {
+    pub(super) fn registry(&self) -> &'t crate::host::Registry {
         &self.engine.pipeline.registry
     }
 
     /// The function a call of `id` runs in this phase and the tree's language.
-    pub(super) fn shadow(&self, id: FnId) -> FnId {
+    pub(super) fn shadow(&self, id: Id<Entry>) -> Id<Entry> {
         self.phase.shadows[self.input.rules]
             .get(&id)
             .copied()
@@ -361,7 +361,7 @@ impl<'t> Run<'t> {
         stamp(&self.epochs, deps)
     }
 
-    pub(super) fn key(&self, id: FnId, f: &Entry, args: &[Vals]) -> Key {
+    pub(super) fn key(&self, id: Id<Entry>, f: &Entry, args: &[Vals]) -> Key {
         let mut key = SmallVec::new();
         for (at, arg) in args.iter().enumerate() {
             if matches!(f.arg(at), Arg::Set | Arg::Rest) {
@@ -390,7 +390,7 @@ impl<'t> Run<'t> {
 
     /// A module function's result, cached; it stays valid until a state the
     /// function can read is written.
-    pub(super) fn call(&mut self, id: FnId, args: &[Vals]) -> Vals {
+    pub(super) fn call(&mut self, id: Id<Entry>, args: &[Vals]) -> Vals {
         vm::call(self, id, args)
     }
 
@@ -464,7 +464,7 @@ impl<'t> Run<'t> {
 }
 
 #[cfg(feature = "profile")]
-pub(super) fn fn_name(engine: &Engine, phase: &Phase, id: FnId) -> String {
+pub(super) fn fn_name(engine: &Engine, phase: &Phase, id: Id<Entry>) -> String {
     let registry = &engine.pipeline.registry;
     match registry.def_of(id) {
         Some(def) => phase.defs[def].name.to_string(),

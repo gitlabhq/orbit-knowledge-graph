@@ -8,7 +8,7 @@ use smallvec::SmallVec;
 use super::expr::Expr;
 use super::observe::Event;
 use super::program::{Cases, Scratch};
-use super::{Arg, Distinct, FnId, Kind, Loc, MAX_FIXPOINT_ROUNDS, Memo, Run, Val, Vals};
+use super::{Arg, Distinct, Entry, Id, Kind, Loc, MAX_FIXPOINT_ROUNDS, Memo, Run, Val, Vals};
 
 type Args = SmallVec<[Vals; 3]>;
 
@@ -33,7 +33,7 @@ pub(super) fn eval<'t>(run: &mut Run<'t>, expr: &'t Expr, caps: &[Vals]) -> Vals
 }
 
 /// The value of a call to module function `id`, as module code makes it.
-pub(super) fn call(run: &mut Run<'_>, id: FnId, args: &[Vals]) -> Vals {
+pub(super) fn call(run: &mut Run<'_>, id: Id<Entry>, args: &[Vals]) -> Vals {
     let id = run.shadow(id);
     cached(run, id, args.iter().cloned().collect())
 }
@@ -129,7 +129,7 @@ fn each<'t>(
 
 /// Calls `callee`, once per value of the first argument it takes one value
 /// of but was given another number of.
-fn spread(run: &mut Run<'_>, callee: FnId, mut args: Args) -> Vals {
+fn spread(run: &mut Run<'_>, callee: Id<Entry>, mut args: Args) -> Vals {
     let registry = run.registry();
     let at = match registry.def_of(callee) {
         Some(_) => (args.first().is_some_and(|a| a.len() != 1)).then_some(0),
@@ -152,11 +152,11 @@ fn spread(run: &mut Run<'_>, callee: FnId, mut args: Args) -> Vals {
 
 /// A call's value: a bound function's provider, an uncached function's value,
 /// or a cached call's, computed to a fixpoint when a cycle runs through it.
-fn cached(run: &mut Run<'_>, callee: FnId, args: Args) -> Vals {
+fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
     if !run.tick() {
         return Vals::new();
     }
-    let deps = run.phase.deps[usize::from(callee.0)];
+    let deps = run.phase.deps[callee.index()];
     let key = match run.registry().def_of(callee) {
         Some(def) => (callee, run.phase.defs[def].key(&args)),
         None => {
@@ -295,7 +295,7 @@ fn cached(run: &mut Run<'_>, callee: FnId, args: Args) -> Vals {
 }
 
 /// A cached call's body: a definition's cases, or a module function.
-fn body(run: &mut Run<'_>, callee: FnId, args: &[Vals]) -> Vals {
+fn body(run: &mut Run<'_>, callee: Id<Entry>, args: &[Vals]) -> Vals {
     let phase = run.phase;
     match run.registry().def_of(callee) {
         Some(def) => {
@@ -415,7 +415,7 @@ fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals
 }
 
 /// Runs module function `id` natively.
-fn invoke(run: &mut Run<'_>, id: FnId, args: &[Vals]) -> Vals {
+fn invoke(run: &mut Run<'_>, id: Id<Entry>, args: &[Vals]) -> Vals {
     let f = run.registry().function(id);
     (run.registry().module(f.slot).invoke)(run, f.slot, f.index, args)
 }

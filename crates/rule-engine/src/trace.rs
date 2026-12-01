@@ -14,7 +14,7 @@ use rustc_hash::FxHashMap;
 
 use super::observe::{Event, Observer, Site};
 use super::run::fn_name;
-use super::{FnId, Key, Memo, Val};
+use super::{Entry, Id, Key, Memo, Val};
 
 struct Selector {
     phase: Option<String>,
@@ -113,12 +113,17 @@ impl Trace {
     }
 }
 
-fn name(site: Site, id: FnId) -> String {
+fn name(site: Site, id: Id<Entry>) -> String {
     fn_name(site.engine, site.phase, id)
 }
 
 fn key(site: Site, key: &Key) -> String {
-    format!("({} #{}, {})", name(site, key.0), key.0.0, Shown(&key.1))
+    format!(
+        "({} #{}, {})",
+        name(site, key.0),
+        key.0.index(),
+        Shown(&key.1)
+    )
 }
 
 impl Observer for Trace {

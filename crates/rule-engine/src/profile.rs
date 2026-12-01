@@ -16,7 +16,7 @@ use serde_json::json;
 use super::observe::{Event, Observer, Site};
 use super::program::Match;
 use super::run::{Table, fn_name};
-use super::{FnId, Key, Memo, Val, Vals, WHOLE};
+use super::{Entry, Id, Key, Memo, Val, Vals, WHOLE};
 use crate::tree::Piece;
 
 pub static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("CGI_PROFILE").is_some());
@@ -167,7 +167,7 @@ fn total() -> MutexGuard<'static, Totals> {
 /// A call-graph frame: a computed call, or one attempt of a rule or case.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Frame {
-    Fn(FnId),
+    Fn(Id<Entry>),
     Rule(usize),
 }
 
@@ -186,7 +186,7 @@ struct Open {
 /// One run's counters, keyed by the memo's function id.
 #[derive(Default)]
 struct Counters {
-    stats: FxHashMap<FnId, Stat>,
+    stats: FxHashMap<Id<Entry>, Stat>,
     stack: Vec<Open>,
     active: FxHashMap<Frame, u32>,
     active_edges: FxHashMap<(Option<Frame>, Frame), u32>,
@@ -308,7 +308,7 @@ impl Counters {
         Some((total, total.saturating_sub(open.inner_fns), own, outermost))
     }
 
-    fn record_close(&mut self, id: FnId, reruns: u32) {
+    fn record_close(&mut self, id: Id<Entry>, reruns: u32) {
         let Some((total, own, _, outermost)) = self.close_frame(Frame::Fn(id)) else {
             return;
         };
