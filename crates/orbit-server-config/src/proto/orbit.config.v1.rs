@@ -374,8 +374,6 @@ pub struct CodeIndexingPipeline {
     pub cross_file_resolve_timeout_ms: ::core::option::Option<u64>,
     #[prost(uint64, optional, tag = "14")]
     pub max_tree_depth: ::core::option::Option<u64>,
-    #[prost(uint64, optional, tag = "15")]
-    pub max_cross_file_names: ::core::option::Option<u64>,
     #[prost(uint64, optional, tag = "16")]
     pub max_manifest_bytes: ::core::option::Option<u64>,
     #[prost(uint64, optional, tag = "17")]

@@ -750,7 +750,6 @@ fn engine_limits_come_from_the_server_config_and_zero_means_no_limit() {
         per_file_ssa_timeout_ms: 0,
         cross_file_resolve_timeout_ms: 0,
         max_tree_depth: 0,
-        max_cross_file_names: 0,
         max_manifest_bytes: 0,
         max_file_edges: 0,
         ..configured

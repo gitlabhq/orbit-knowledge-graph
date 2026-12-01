@@ -273,7 +273,6 @@ fn code_indexing_pipeline(value: proto::CodeIndexingPipeline) -> CodeIndexingPip
         per_file_ssa_timeout_ms: present(value.per_file_ssa_timeout_ms),
         cross_file_resolve_timeout_ms: present(value.cross_file_resolve_timeout_ms),
         max_tree_depth: present(value.max_tree_depth) as usize,
-        max_cross_file_names: present(value.max_cross_file_names) as usize,
         max_manifest_bytes: present(value.max_manifest_bytes),
         max_file_edges: present(value.max_file_edges) as usize,
         job_timeout_secs: present(value.job_timeout_secs),
