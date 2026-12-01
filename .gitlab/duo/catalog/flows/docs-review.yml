@@ -12,8 +12,8 @@ components:
           MODE=full;
           MIN_IMPORTANCE=4;
           REVIEW_PATHS=docs/docs-gitlab-com/,docs/navigation.yaml;
-          FLOW_USER=;
-          WRITE_USER=;
+          FLOW_USER=45034278;
+          WRITE_USER=ai-docs-write-gitlab-org_510eee;
           D=.docs-write; rm -rf $D; mkdir -p $D/route; U="${GITLAB_BASE_URL:-https://gitlab.com}";
           printf '#!/bin/sh\nexport LEFTHOOK=0 DOCS_WRITE_FLOW_USER=%s DOCS_REVIEW_MIN_IMPORTANCE=%s DOCS_WRITE_MENTION=%s\nexec uv run -q
           --no-project --python 3.12 python .docs-write/skills/docs-write/scripts/review_step.py "$@"\n' "$FLOW_USER" "$MIN_IMPORTANCE"
