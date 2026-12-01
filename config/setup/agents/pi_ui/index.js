@@ -826,6 +826,10 @@ var labels_default = {
     "config get": { done: "Read Orbit settings", running: "Reading Orbit settings" },
     "config list": { done: "Read Orbit settings", running: "Reading Orbit settings" },
     "config set": { done: "Changed Orbit settings", running: "Changing Orbit settings" },
+    "playbook list": { done: "Listed Orbit playbooks", running: "Listing Orbit playbooks" },
+    "playbook show": { done: "Read Orbit playbook", running: "Reading Orbit playbook" },
+    "playbook check": { done: "Checked Orbit playbooks", running: "Checking Orbit playbooks" },
+    "playbook run": { done: "Ran Orbit playbook", running: "Running Orbit playbook" },
     version: { done: "Checked version", running: "Checking version" }
   },
   tools: {

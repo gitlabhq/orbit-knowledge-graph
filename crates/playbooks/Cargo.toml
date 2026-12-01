@@ -1,0 +1,24 @@
+[package]
+name = "playbooks"
+version.workspace = true
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+compiler = { path = "../query-engine/compiler" }
+named-queries = { path = "../named-queries" }
+ontology = { path = "../ontology" }
+orbit-utils = { path = "../utils" }
+pest = { workspace = true }
+pest_derive = { workspace = true }
+rust-embed = { workspace = true }
+semver = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

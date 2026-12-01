@@ -31,6 +31,7 @@ orbit-search = { path = "../orbit-search" }
 orbit-utils = { path = "../utils" }
 orbit-arrow = { path = "../utils/arrow" }
 ontology = { path = "../ontology" }
+playbooks = { path = "../playbooks" }
 gitalisk-core = { workspace = true }
 clap = { workspace = true, features = ["color", "suggestions"] }
 cliclack = { workspace = true }

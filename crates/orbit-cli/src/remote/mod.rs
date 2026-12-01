@@ -12,6 +12,7 @@ pub(crate) mod grep;
 mod legacy;
 pub(crate) mod ontology;
 pub(crate) mod origin;
+pub(crate) mod playbook;
 pub(crate) mod query;
 pub(crate) mod sdlc;
 pub(crate) mod server_schema;

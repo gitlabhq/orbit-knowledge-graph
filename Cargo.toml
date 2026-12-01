@@ -41,6 +41,7 @@ members = [
   "crates/integration-testkit",
   "crates/integration-tests-codegraph",
   "crates/named-queries",
+  "crates/playbooks",
   "crates/nats-client",
   "crates/utils",
   "crates/utils/arrow",

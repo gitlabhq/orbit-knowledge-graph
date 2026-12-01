@@ -769,6 +769,98 @@ enum Commands {
         #[command(subcommand)]
         command: ConfigCommands,
     },
+    #[command(about = "Run, inspect, list, and validate Orbit playbooks.")]
+    Playbook(PlaybookArgs),
+}
+
+#[derive(Args, Debug, PartialEq)]
+struct PlaybookArgs {
+    #[command(subcommand)]
+    command: PlaybookCommands,
+}
+
+#[derive(Subcommand, Debug, PartialEq)]
+enum PlaybookCommands {
+    #[command(about = "List available playbooks from this repo, user directory, and built-ins.")]
+    List {
+        #[arg(
+            long,
+            value_name = "PATH",
+            help = "Repository directory to scan for .orbit/playbooks/"
+        )]
+        repo: Option<PathBuf>,
+        #[arg(long, help = "Print results as JSON")]
+        json: bool,
+    },
+    #[command(about = "Show inputs, queries, and prompt for a playbook.")]
+    Show {
+        #[arg(value_name = "PLAYBOOK", help = "Playbook name or path to a YAML file")]
+        target: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            help = "Repository directory to scan for .orbit/playbooks/"
+        )]
+        repo: Option<PathBuf>,
+        #[arg(long, help = "Print details as JSON")]
+        json: bool,
+    },
+    #[command(
+        about = "Validate playbook files offline against named queries and the Orbit ontology."
+    )]
+    Check {
+        #[arg(
+            value_name = "PATH",
+            help = "Playbook YAML file(s) or directory to check (default: all discovered)"
+        )]
+        paths: Vec<PathBuf>,
+        #[arg(
+            long,
+            value_name = "PATH",
+            help = "Repository directory to scan for .orbit/playbooks/"
+        )]
+        repo: Option<PathBuf>,
+        #[arg(long, help = "Print check report as JSON")]
+        json: bool,
+    },
+    #[command(about = "Run a playbook by name or file path against Orbit.")]
+    Run {
+        #[arg(value_name = "PLAYBOOK", help = "Playbook name or path to a YAML file")]
+        target: String,
+        #[arg(
+            short = 'i',
+            long = "input",
+            value_name = "KEY=VALUE",
+            help = "Playbook input value (repeatable)"
+        )]
+        inputs: Vec<String>,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Load inputs from a YAML or JSON object file"
+        )]
+        input_file: Option<PathBuf>,
+        #[arg(long, value_enum, help = "Override response format (llm, raw, gql)")]
+        response_format: Option<remote::ResponseFormat>,
+        #[arg(
+            long,
+            help = "Print rendered requests and prompt without calling Orbit"
+        )]
+        dry_run: bool,
+        #[arg(
+            short = 'o',
+            long = "output",
+            value_name = "FILE",
+            help = "Write rendered playbook output to FILE"
+        )]
+        output: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "PATH",
+            help = "Repository directory to scan for .orbit/playbooks/"
+        )]
+        repo: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -960,6 +1052,35 @@ async fn dispatch(
             ConfigCommands::Get { key } => commands::config::get(&key),
             ConfigCommands::Set { key, value } => commands::config::set(&key, &value),
             ConfigCommands::List => commands::config::list(),
+        },
+        Commands::Playbook(PlaybookArgs { command }) => match command {
+            PlaybookCommands::List { repo, json } => {
+                Ok(remote::playbook::run_list(repo.as_deref(), json)?)
+            }
+            PlaybookCommands::Show { target, repo, json } => {
+                Ok(remote::playbook::run_show(&target, repo.as_deref(), json)?)
+            }
+            PlaybookCommands::Check { paths, repo, json } => {
+                Ok(remote::playbook::run_check(&paths, repo.as_deref(), json)?)
+            }
+            PlaybookCommands::Run {
+                target,
+                inputs,
+                input_file,
+                response_format,
+                dry_run,
+                output,
+                repo,
+            } => Ok(remote::playbook::run_execute(remote::playbook::RunOptions {
+                target,
+                inputs,
+                input_file,
+                response_format,
+                dry_run,
+                output_file: output,
+                repo,
+            })
+            .await?),
         },
         Commands::Skills(SkillsArgs {
             command,
