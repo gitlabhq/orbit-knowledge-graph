@@ -1,3 +1,6 @@
+{% set page_filter -%}
+startsWith(traversal_path, {traversal_path:String}) {{filters}}
+{%- endset %}
 WITH
   _batch AS (SELECT
     sipHash64(merge_request_diff_id, relative_order) AS id,
@@ -17,7 +20,13 @@ WITH
     {{version_column}} AS _version,
     {{deleted_column}} AS _deleted
   FROM siphon_merge_request_diff_files
-  WHERE startsWith(traversal_path, {traversal_path:String}) {{filters}}
+  WHERE {{ page_filter }}
+    AND (traversal_path, merge_request_diff_id, relative_order) IN (
+      SELECT traversal_path, merge_request_diff_id, relative_order
+      FROM siphon_merge_request_diff_files
+      WHERE {{ page_filter }}
+      ORDER BY traversal_path, merge_request_diff_id, relative_order
+      LIMIT {{batch_size}})
   ORDER BY traversal_path, merge_request_diff_id, relative_order
   LIMIT {{batch_size}}),
   -- Collapses to the latest version only; a tombstoned parent still joins (unlike generated

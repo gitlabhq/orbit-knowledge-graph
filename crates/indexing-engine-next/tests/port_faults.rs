@@ -8,10 +8,13 @@ use async_trait::async_trait;
 use indexing_engine_next::ports::Ports;
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::task::{Delivery, TaskMessage, TaskQueue};
-use indexing_engine_next::testkit::Testkit;
-use indexing_engine_next::{JobSummary, LaneConfig, LaneId, Ledger, LedgerEntry};
+use indexing_engine_next::testkit::{Testkit, fail_every_nth_progress_read};
+use indexing_engine_next::{JobSummary, LaneConfig, LaneId, Ledger, LedgerEntry, MAX_TASK_AGE};
 
-use support::{MINUTE, Run, TestPlanner, TestWorker, events, nonzero, task_key, tenant};
+use support::{
+    ExclusivePlanner, ExclusiveWorker, MINUTE, Run, TestPlanner, TestWorker, events, nonzero,
+    task_key, tenant,
+};
 
 struct FailFirstMove {
     queue: Arc<dyn TaskQueue>,
@@ -66,6 +69,18 @@ impl Ledger for FailFirstSubmitted {
     }
 }
 
+fn store_did_not_answer() -> Run {
+    Run::Error(anyhow!("the store did not answer").into())
+}
+
+fn exclusive_flow_with_unreadable_progress(worker: ExclusiveWorker) -> Testkit {
+    Testkit::new()
+        .wrap_ports(|ports| fail_every_nth_progress_read(ports, 1))
+        .module(|engine| {
+            engine.worker(worker).planner(ExclusivePlanner::default());
+        })
+}
+
 fn fail_the_first_move(ports: Ports) -> Ports {
     Ports {
         queue: Arc::new(FailFirstMove {
@@ -114,6 +129,54 @@ async fn a_move_that_fails_to_publish_moves_on_the_next_delivery() {
             "2m30s test.worker/backfill task:1 done",
         ]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_finished_run_with_unreadable_progress_leaves_an_entry_that_expires() {
+    let worker = ExclusiveWorker::default().runs(1, [store_did_not_answer(), Run::Done]);
+    let kit = exclusive_flow_with_unreadable_progress(worker);
+
+    kit.fire::<ExclusivePlanner>(events([1])).await;
+    kit.run_until_idle().await;
+    let left_after_the_run = kit.count_progress_entries();
+    tokio::time::sleep(MAX_TASK_AGE).await;
+
+    assert_eq!(
+        kit.timeline(),
+        [
+            "0s exclusive.worker/default task:1 submitted",
+            "0s exclusive.worker/default task:1 started attempt 1",
+            "0s exclusive.worker/default task:1 failed, retry in 1s",
+            "1s exclusive.worker/default task:1 started attempt 1",
+            "1s exclusive.worker/default task:1 done",
+        ]
+    );
+    assert_eq!(left_after_the_run, 1);
+    assert_eq!(kit.count_progress_entries(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_run_with_unreadable_progress_retries_and_its_entry_expires() {
+    let fails = [store_did_not_answer(), store_did_not_answer(), Run::Done];
+    let kit = exclusive_flow_with_unreadable_progress(ExclusiveWorker::default().runs(1, fails));
+
+    kit.fire::<ExclusivePlanner>(events([1])).await;
+    kit.run_until_idle().await;
+    tokio::time::sleep(MAX_TASK_AGE).await;
+
+    assert_eq!(
+        kit.timeline(),
+        [
+            "0s exclusive.worker/default task:1 submitted",
+            "0s exclusive.worker/default task:1 started attempt 1",
+            "0s exclusive.worker/default task:1 failed, retry in 1s",
+            "1s exclusive.worker/default task:1 started attempt 1",
+            "1s exclusive.worker/default task:1 failed, retry in 1s",
+            "2s exclusive.worker/default task:1 started attempt 1",
+            "2s exclusive.worker/default task:1 done",
+        ]
+    );
+    assert_eq!(kit.count_progress_entries(), 0);
 }
 
 #[tokio::test(start_paused = true)]

@@ -16,11 +16,11 @@ After a change here, update the catalog item from the file, then this table.
 
 | Setting | Value |
 |---|---|
-| `SKILLS_REF` (both) | `8e2ea00361276104c20574f0f4a7474e7845e45f`, `team/skills` MR 48 |
+| `SKILLS_REF` (both) | `c40b5d424776617f0783af1a7924bd93b63196e3`, `team/skills` MR 49 |
 | `MODE` (both) | `full`. `shadow` logs the decision and writes nothing. |
 | `FLOW_USER` (docs-write) | `44621578`, `ai-docs-write-gitlab-org_510eee` |
 | `REVIEW_USER` (docs-write) | `45034278`, `ai-docs-review-gitlab-org` |
-| `DOCS_REVIEWERS` (docs-write) | `fneill,z_painter`, added as reviewers at handoff. Not yet: see Known limits on the engineering page. |
+| `DOCS_REVIEWERS` (docs-write) | `23501095`, the user ID of `z_painter`, the technical writer added as reviewer at handoff |
 | `FLOW_USER` (docs-review) | `45034278`, `ai-docs-review-gitlab-org` |
 | `WRITE_USER` (docs-review) | `ai-docs-write-gitlab-org_510eee` |
 | `MIN_IMPORTANCE` (docs-review) | `4`: post importance 4 and 5, and blockers |
@@ -43,8 +43,8 @@ Both service accounts need the Reporter role in `team/skills`, or every run ends
    or, on a failed docs job, one note that asks docs-write to fix CI. Either way it mentions docs-write.
 1. docs-write fixes the failed docs job or the trusted threads in one fix cycle, pushes, and mentions docs-review again.
    At most three fix cycles per docs MR, which fits the GitLab chain depth limit of 10.
-1. When CI is green and only decision threads are open, docs-write marks the MR ready,
-   assigns the feature MR author, adds them and `DOCS_REVIEWERS` as reviewers (the docs reviewers not yet, see Known limits on the engineering page), and posts a handoff note.
+1. When CI is green, the head has a review, and only decision threads or threads the flow does not take are open,
+   docs-write marks the MR ready, assigns the feature MR author, adds them and `DOCS_REVIEWERS` as reviewers, and posts a handoff note.
    A person always merges.
 
 ## Guardrails
@@ -98,7 +98,7 @@ Filters (`eventTypes`: 3 is Pipeline, 6 is Merge request, 4 is Marked ready, whi
 
 - Flow sessions run as pipelines. The source rule keeps their pipelines out, and branch pipelines have no MR to review.
 - docs-review needs `failed`: a docs MR fails on the merge-order job until its feature MRs merge.
-- Add a **Pipeline** trigger only while `SKILLS_REF` points at skills that read pipeline goals, as `8e2ea003` does. Older skills fail on every pipeline.
+- Add a **Pipeline** trigger only while `SKILLS_REF` points at skills that read pipeline goals, as `c40b5d42` does. Older skills fail on every pipeline.
 - Each run costs about 100 seconds of runner time, even when the gate ends it.
 
 ## Turn it off
