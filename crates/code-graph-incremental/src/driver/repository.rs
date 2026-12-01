@@ -82,7 +82,14 @@ pub fn repository<E: std::fmt::Display>(
                 tables,
                 envelope,
                 &scope,
-                |engine, state| super::unparsed(engine, &repository, state, &Report::default()),
+                |engine, state| {
+                    super::unparsed(
+                        engine,
+                        &repository,
+                        state,
+                        &super::Outcomes::listed(&repository),
+                    )
+                },
             )?)
         })?;
         return Ok(result);

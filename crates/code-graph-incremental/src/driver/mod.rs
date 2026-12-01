@@ -53,13 +53,14 @@ pub fn index(
     run: &Sentinel,
 ) -> Result<(State, Report), Error> {
     let mut report = Report::default();
-    let (files, configs) = sources(engine, repository, &mut report);
+    let mut outcomes = Outcomes::default();
+    let (files, configs) = sources(engine, repository, &mut report, &mut outcomes);
     let mut state = State {
         configs,
         ..State::default()
     };
-    insert(engine, &mut state, &files, run, &mut report)?;
-    unparsed(engine, repository, &mut state, &report);
+    insert(engine, &mut state, &files, run, &mut report, &mut outcomes)?;
+    unparsed(engine, repository, &mut state, &outcomes);
     finish(engine, &mut state, run, &mut report)?;
     Ok((state, report))
 }
@@ -74,7 +75,8 @@ pub fn reindex(
     run: &Sentinel,
 ) -> Result<(State, Report), Error> {
     let mut report = Report::default();
-    let (files, configs) = sources(engine, repository, &mut report);
+    let mut outcomes = Outcomes::default();
+    let (files, configs) = sources(engine, repository, &mut report, &mut outcomes);
     let gone: std::collections::HashSet<&str> = removed
         .iter()
         .map(String::as_str)
@@ -84,10 +86,69 @@ pub fn reindex(
         .collect();
     state.retain(|label| !gone.contains(label));
     state.configs.extend(configs);
-    insert(engine, &mut state, &files, run, &mut report)?;
-    unparsed(engine, repository, &mut state, &report);
+    insert(engine, &mut state, &files, run, &mut report, &mut outcomes)?;
+    unparsed(engine, repository, &mut state, &outcomes);
     finish(engine, &mut state, run, &mut report)?;
     Ok((state, report))
+}
+
+/// How the driver settled one repository file, ranked so a later, stronger
+/// outcome replaces a weaker one.
+#[derive(Clone, Copy)]
+enum FileOutcome {
+    Unread,
+    Killed(&'static str),
+    Listed(&'static str),
+    Parsed,
+}
+
+impl FileOutcome {
+    fn rank(self) -> u8 {
+        match self {
+            Self::Unread => 0,
+            Self::Killed(_) => 1,
+            Self::Listed(_) => 2,
+            Self::Parsed => 3,
+        }
+    }
+
+    fn reason(self) -> String {
+        match self {
+            Self::Unread => "fault_file_read".into(),
+            Self::Killed(word) => word.into(),
+            Self::Listed(reason) => format!("skip_{reason}"),
+            Self::Parsed => String::new(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Outcomes(HashMap<String, FileOutcome>);
+
+impl Outcomes {
+    fn listed(repository: &orbit_utils::vfs::Vfs<()>) -> Self {
+        let mut outcomes = Self::default();
+        outcomes.list(repository);
+        outcomes
+    }
+
+    fn list(&mut self, repository: &orbit_utils::vfs::Vfs<()>) {
+        for file in repository.files() {
+            if let orbit_utils::vfs::Decision::List(reason) = file.decision() {
+                self.record(&file.path, FileOutcome::Listed(reason));
+            }
+        }
+    }
+
+    fn record(&mut self, path: &str, outcome: FileOutcome) {
+        match self.0.get_mut(path) {
+            Some(held) if held.rank() > outcome.rank() => {}
+            Some(held) => *held = outcome,
+            None => {
+                self.0.insert(path.to_string(), outcome);
+            }
+        }
+    }
 }
 
 fn insert(
@@ -96,6 +157,7 @@ fn insert(
     files: &[SourceFile],
     run: &Sentinel,
     report: &mut Report,
+    outcomes: &mut Outcomes,
 ) -> Result<(), Error> {
     let (own, _) = engine.pipeline.split();
     let done: Vec<_> = files
@@ -117,10 +179,14 @@ fn insert(
         );
         match result {
             Ok((trees, edges, cut)) => {
+                outcomes.record(&file.path, FileOutcome::Parsed);
                 report.limited.extend(cut);
                 state.session.push(trees, edges);
             }
-            Err(killed) => report.skipped.push(killed),
+            Err(killed) => {
+                outcomes.record(&killed.path, FileOutcome::Killed(skip_word(&killed.label)));
+                report.skipped.push(killed);
+            }
         }
     }
     Ok(())
@@ -242,6 +308,7 @@ fn sources(
     engine: &Engine,
     repository: &orbit_utils::vfs::Vfs<()>,
     report: &mut Report,
+    outcomes: &mut Outcomes,
 ) -> (Vec<SourceFile>, Vec<SourceFile>) {
     let read = |path: &str| {
         repository
@@ -259,7 +326,10 @@ fn sources(
                 path: file.path.to_string(),
                 content,
             }),
-            None => report.unread_files.push(file.path.to_string()),
+            None => {
+                outcomes.record(&file.path, FileOutcome::Unread);
+                report.unread_files.push(file.path.to_string());
+            }
         }
     }
     let cap = engine.limits.max_manifest_bytes;
@@ -284,9 +354,13 @@ fn sources(
                 path: file.path.to_string(),
                 content,
             }),
-            None => report.unread_files.push(file.path.to_string()),
+            None => {
+                outcomes.record(&file.path, FileOutcome::Unread);
+                report.unread_files.push(file.path.to_string());
+            }
         }
     }
+    outcomes.list(repository);
     (files, configs)
 }
 
@@ -295,31 +369,14 @@ fn unparsed(
     engine: &Engine,
     repository: &orbit_utils::vfs::Vfs<()>,
     state: &mut State,
-    report: &Report,
+    outcomes: &Outcomes,
 ) {
-    let parsed: std::collections::HashSet<String> = state
-        .session
-        .trees
-        .iter()
-        .map(|t| t.label.clone())
-        .collect();
-    let skipped: HashMap<&str, &str> = report
-        .skipped
-        .iter()
-        .map(|k| (k.path.as_str(), k.label.as_ref()))
-        .collect();
-    for file in repository
-        .files()
-        .filter(|file| !parsed.contains(file.path.as_ref()))
-    {
+    for file in repository.files() {
         let path = file.path.as_ref();
-        let reason = match file.decision() {
-            orbit_utils::vfs::Decision::List(reason) => format!("skip_{reason}"),
-            _ => match skipped.get(path) {
-                Some(&label) => skip_word(label).into(),
-                None if report.unread_files.iter().any(|p| p == path) => "fault_file_read".into(),
-                None => String::new(),
-            },
+        let reason = match outcomes.0.get(path) {
+            Some(FileOutcome::Parsed) => continue,
+            Some(outcome) => outcome.reason(),
+            None => String::new(),
         };
         let mut tree = crate::driver::stub(&engine.lang, path, file.size, &reason);
         tag_language(&mut tree, &engine.lang);
