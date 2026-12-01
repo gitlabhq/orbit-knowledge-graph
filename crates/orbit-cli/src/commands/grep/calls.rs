@@ -270,8 +270,16 @@ pub(super) fn callers(
             Some(owner) => format!("{owner}::{}", def.name),
             None => def.name.clone(),
         };
+        let unresolved = unresolved_calls(hits, &def.name);
+        let check = match unresolved {
+            0 => String::new(),
+            n => format!(
+                ". {n} matching lines call {}( with no resolved type; check them",
+                def.name
+            ),
+        };
         notes.push(format!(
-            "the graph resolves {} callers of {target} ({}:{}); calls it could not resolve are not listed: {}{rest}",
+            "the graph resolves {} callers of {target} ({}:{}); calls it could not resolve are not listed: {}{rest}{check}",
             names.len(),
             hit.file,
             def.start,
@@ -279,6 +287,17 @@ pub(super) fn callers(
         ));
     }
     Ok(notes)
+}
+
+fn unresolved_calls(hits: &[Hit], name: &str) -> usize {
+    let Ok(call) = regex::Regex::new(&call_pattern(&name_pattern(name))) else {
+        return 0;
+    };
+    hits.iter()
+        .filter(|hit| !hit.context && hit.calls.is_empty())
+        .filter(|hit| hit.def.as_ref().is_none_or(|def| def.start != hit.line))
+        .filter(|hit| call.is_match(&hit.text))
+        .count()
 }
 
 pub(super) fn summary(hits: &[Hit]) -> Option<String> {
