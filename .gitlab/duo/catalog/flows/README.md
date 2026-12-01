@@ -23,7 +23,7 @@ update this table.
 
 | Setting | Value |
 |---|---|
-| `SKILLS_REF` in both files | `a69956c444d8a0a2e1aef8c2217731342e0686f9`, the squash commit of `team/skills` MR 46 on main |
+| `SKILLS_REF` in both files | `3fefe7bad20454628afacb88e19e1dbc3dfac470`, the squash commit of `team/skills` MR 47 on main |
 | `MODE` in both files | `full` |
 | `FLOW_USER` in `docs-write.yml` | `44621578`, the user ID of `ai-docs-write-gitlab-org_510eee`, the service account that authors the flow's notes. Under composite identity `GET /user` returns the person who triggered the run, so the skills need it. An ID survives a rename. |
 | `REVIEW_USER` in `docs-write.yml` | `45034278`, the user ID of `ai-docs-review-gitlab-org`, the docs-review service account. docs-write requests its review after each push, and trusts its review threads and its summary note. |
@@ -46,7 +46,8 @@ update this table.
    docs linters and the rules a script can check, until the check is clean.
 1. `publish` checks the writer report, runs `check.py` again as a hard gate,
    refuses a branch that changes files outside the user docs, pushes one
-   commit, and opens or updates the draft docs MR. The description lists
+   commit, and opens or updates the draft docs MR with the
+   `~"docs-factory"` label, so every flow docs MR is one label search away. The description lists
    what to check. Then it requests the docs-review account's review
    (`REVIEW_USER`) and the run ends: it never waits for CI or the review.
 1. The review request starts docs-review as a chained run. GitLab starts no
@@ -88,7 +89,9 @@ update this table.
    threads from other people are open, the flow removes `Draft:`, adds the
    feature MR author and the `DOCS_REVIEWERS` as reviewers, and posts one
    note. The note lists the decision threads and links the other threads
-   without their text. The flow assigns nobody. Otherwise the MR stays in
+   without their text. The first handoff also assigns the feature MR author.
+   A later one leaves assignees alone, so an author who unassigns stays off.
+   Otherwise the MR stays in
    draft, with the reason in its description. A person always merges the
    docs MR: one of the `DOCS_REVIEWERS` approves and merges it.
 
