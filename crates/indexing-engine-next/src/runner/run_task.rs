@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::anyhow;
+use tokio::sync::OwnedSemaphorePermit;
 
 use super::Runner;
 use crate::builder::{ErasedWorker, RegisteredWorker};
@@ -35,6 +36,7 @@ impl Runner {
         self: Arc<Self>,
         delivery: Delivery,
         lane: Arc<LaneConfig>,
+        slot: OwnedSemaphorePermit,
     ) {
         let worker = match self.accept_delivery(&delivery) {
             Ok(worker) => worker,
@@ -43,10 +45,11 @@ impl Runner {
 
         match worker {
             RegisteredWorker::Exclusive(worker) => {
-                self.run_with_lease(worker.as_ref(), delivery, &lane).await;
+                self.run_with_lease(worker.as_ref(), delivery, &lane, slot)
+                    .await;
             }
             RegisteredWorker::Shared(worker) => {
-                self.run_without_lease(worker.as_ref(), delivery, &lane)
+                self.run_without_lease(worker.as_ref(), delivery, &lane, slot)
                     .await;
             }
         }
@@ -85,6 +88,7 @@ impl Runner {
         worker: &dyn ErasedWorker<Exclusive>,
         delivery: Delivery,
         lane: &LaneConfig,
+        slot: OwnedSemaphorePermit,
     ) {
         let message = &delivery.message;
         let in_flight = delivery.in_flight.as_ref();
@@ -100,7 +104,8 @@ impl Runner {
             Err(error) => return self.abandon_run(message, "start_failed", error).await,
         };
 
-        let ctx = TaskContext::new(Arc::clone(&self.pools), Exclusive::new(hold.fence()));
+        let access = Exclusive::new(hold.fence());
+        let ctx = TaskContext::new(Arc::clone(&self.pools), access, slot);
         let started_at = run.started_at;
         let attempt = tokio::select! {
             biased;
@@ -117,6 +122,7 @@ impl Runner {
         worker: &dyn ErasedWorker<Shared>,
         delivery: Delivery,
         lane: &LaneConfig,
+        slot: OwnedSemaphorePermit,
     ) {
         let message = &delivery.message;
         let run = match self.start_task(&delivery).await {
@@ -124,7 +130,7 @@ impl Runner {
             Err(error) => return self.abandon_run(message, "start_failed", error).await,
         };
 
-        let ctx = TaskContext::new(Arc::clone(&self.pools), Shared);
+        let ctx = TaskContext::new(Arc::clone(&self.pools), Shared, slot);
         let attempt = tokio::select! {
             biased;
             never = self.keep_in_flight(&delivery) => match never {},
