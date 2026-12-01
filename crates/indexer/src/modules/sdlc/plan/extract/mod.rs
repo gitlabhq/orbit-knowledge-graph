@@ -93,6 +93,10 @@ impl ExtractTemplate {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub fn limits_outermost_select(&self) -> bool {
+        self.0.trim_end().ends_with(BATCH_SIZE_MARKER)
+    }
 }
 
 impl SourceColumn {

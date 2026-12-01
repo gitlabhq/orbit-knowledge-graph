@@ -87,10 +87,8 @@ pub(crate) trait DatalakeQuery: Send + Sync {
 
 const RETRY_PREFERRED_BLOCK_SIZE_BYTES: &str = "1000000";
 
-const LAZY_MATERIALIZATION_SETTINGS: [(&str, &str); 2] = [
-    ("query_plan_optimize_lazy_materialization", "1"),
-    ("query_plan_max_limit_for_lazy_materialization", "0"),
-];
+const BLOCKED_PAGE_SETTINGS: [(&str, &str); 1] =
+    [("query_plan_optimize_lazy_materialization", "0")];
 
 pub(crate) type DatalakeClient = Arc<ArrowClickHouseClient>;
 
@@ -157,7 +155,7 @@ impl DatalakeQuery for Datalake {
     ) -> Result<FetchedPage, DatalakeError> {
         let mut query = self
             .build_query(sql, params)
-            .with_settings(LAZY_MATERIALIZATION_SETTINGS);
+            .with_settings(BLOCKED_PAGE_SETTINGS);
         if max_block_size.is_some() {
             query = query.with_setting(
                 "preferred_block_size_bytes",

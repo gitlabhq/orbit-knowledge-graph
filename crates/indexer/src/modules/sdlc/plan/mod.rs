@@ -270,6 +270,7 @@ pub(in crate::modules::sdlc) struct PreparedQuery {
     filters: Vec<String>,
     params: serde_json::Map<String, Value>,
     batch_size: u64,
+    page_keys: Vec<String>,
 }
 
 impl Plan {
@@ -279,6 +280,11 @@ impl Plan {
             filters: Vec::new(),
             params: serde_json::Map::new(),
             batch_size: self.batch_size,
+            page_keys: if self.extract_template.limits_outermost_select() {
+                self.sort_key.clone()
+            } else {
+                Vec::new()
+            },
         }
     }
 }
@@ -297,21 +303,22 @@ impl PreparedQuery {
     }
 
     pub fn to_sql(&self) -> Result<String, HandlerError> {
-        let filters_sql = if self.filters.is_empty() {
-            String::new()
-        } else {
-            let joined = self
-                .filters
-                .iter()
-                .map(|f| format!("({f})"))
-                .collect::<Vec<_>>()
-                .join(" AND ");
-            format!("AND {joined}")
-        };
+        let filters: String = self.filters.iter().map(|f| format!(" AND ({f})")).collect();
+        let page = self.render(&filters)?;
+        if self.page_keys.is_empty() {
+            return Ok(page);
+        }
+        let keys = self.page_keys.join(", ");
+        self.render(&format!(
+            "{filters} AND ({keys}) IN (SELECT {keys} FROM ({page}))"
+        ))
+    }
+
+    fn render(&self, filters: &str) -> Result<String, HandlerError> {
         sql_template::render(
             &self.template,
             sql_template::context! {
-                filters => filters_sql,
+                filters => filters,
                 batch_size => self.batch_size,
             },
         )
