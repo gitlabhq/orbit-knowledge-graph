@@ -7,15 +7,13 @@ The docs-write flow is a GitLab Duo custom flow. When someone mentions its servi
 on a feature MR in this project, it decides whether users need a docs change. If they do,
 it writes the change and gets CI green. A separate flow, docs-review, reviews each docs MR
 head in its own session and posts inline threads, and docs-write fixes them. Then
-docs-write marks the docs MR ready and requests review from the feature MR author and the
-docs reviewers. It never merges or approves anything. During rollout its only trigger is
+docs-write marks the docs MR ready, assigns the feature MR author, and requests their review.
+It also adds the docs reviewers, though not yet (see [Known limits](#known-limits)). It never merges or approves anything. During rollout its only trigger is
 **Mention**. Triggers for created, ready, and drifted feature MRs come later.
 
-Status: design v2. The single-session R4 build was tested in a private sandbox fork. The
-separate docs-review flow and the run-per-event chain have not run live yet. In this
-project, docs-write is enabled with the **Mention** trigger only. docs-review is not set up
-yet: its catalog item and service account do not exist. Plan, decisions, and every result
-are in
+Status: design v2, live in this project. docs-write runs on **Mention** only, and docs-review on **Mention** and **Assign reviewer**. The first live run
+was on December 1, 2026 ([results](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/work_items/1494#note_4366973883)).
+Open bugs and untested changes are in [Known limits](#known-limits). Plan, decisions, and every result are in
 [#1494](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/work_items/1494).
 
 ## The flow at a glance
@@ -23,16 +21,16 @@ are in
 ```mermaid
 flowchart TD
     accTitle: The docs-write and docs-review flows
-    accDescr: A mention on a feature MR starts docs-write. A script gate and a related-MR check decide whether to write. A writer agent writes the change with a check loop, and a publish script checks it again, pushes, requests docs-review's review, and ends the run. The review request starts the separate docs-review flow, which waits up to 840 seconds for the head's pipeline. On failed docs jobs, docs-review mentions docs-write to fix CI. On green, it posts one inline thread per finding at importance 4 or more and a summary note that mentions docs-write. Each mention starts a new docs-write run that reads the MR, fixes and pushes, or hands off. After three fix cycles the MR stays in draft.
+    accDescr: A mention on a feature MR starts docs-write. A script gate and a related-MR check decide whether to write. A writer agent writes the change with a check loop, and a publish script checks it again, pushes, mentions docs-review, and ends the run. The mention starts the separate docs-review flow, which waits up to 840 seconds for the head's pipeline. On failed docs jobs, docs-review mentions docs-write to fix CI. On green, it posts one inline thread per finding at importance 4 or more and a summary note that mentions docs-write. Each mention starts a new docs-write run that reads the MR, fixes and pushes, or hands off. After three fix cycles the MR stays in draft.
 
     A([A mention on a feature MR]) --> G{Setup: gate and related MRs}
     G -->|no docs, a person's docs MR, or shadow mode| E1([End, no model call])
     G -->|docs needed| W[Writer agent: docs-write skill, check.py loop]
-    W --> P[Publish: check.py gate, docs-only push, draft MR, review request]
+    W --> P[Publish: check.py gate, docs-only push, draft MR, mention docs-review]
     P -->|check findings| F[Fixer agent: fresh per cycle]
     F --> P
     P --> E2([End of run])
-    E2 -.->|review request| R{docs-review setup: waits for the pipeline}
+    E2 -.->|mention| R{docs-review setup: waits for the pipeline}
     R -->|docs jobs failed| M[Mention docs-write: fix CI]
     R -->|green| V[Review agent: docs-review skill, read-only]
     V --> S[Post threads and a summary that mentions docs-write]
@@ -41,7 +39,7 @@ flowchart TD
     G -->|mention on a flow docs MR| N
     N -->|docs job failed or open threads| F
     N -->|pipeline running or no review yet| E3([End, the next event continues])
-    N -->|only threads for a person left| H([Ready, review requested from feature author])
+    N -->|only threads for a person left| H([Ready, feature author assigned and asked to review])
     N -->|three fix cycles used| D([Stays in draft, reason in description])
 ```
 
@@ -50,8 +48,10 @@ run ends after a push, and the next event starts a new run, so no run waits for 
 review. Most feature MRs end at the gate. Each agent loads one skill: the writer and the
 fixers `docs-write`, the reviewer only `docs-review`. The reviewer runs in its own flow and
 session. It sees only the pages, the docs diff, and the feature code. It reviews a flow's
-docs MR on docs-write's review request. It reviews a person's docs MR the same way when it
-is mentioned or, once the Pipeline trigger is on, on each docs MR pipeline.
+docs MR when docs-write mentions it. A mention in a flow session's note starts the mentioned flow
+as a child workflow. GitLab dropped docs-write's review request in the first live run, so docs-write
+mentions docs-review instead. The reviewer reviews a person's docs MR the same way when it is
+mentioned. Once the Pipeline trigger is on, it also reviews each docs MR pipeline.
 
 ## Stages
 
@@ -59,12 +59,12 @@ is mentioned or, once the Pipeline trigger is on, on each docs MR pipeline.
 |---|---|---|---|
 | Setup | `needs_docs.py` ends on an MR whose files never need user documentation (website, tests, dependencies, CI configuration, tooling, internal documentation), then scores the diff at threshold 6, `related_mrs.py` groups related MRs, and the docs branch is checked out | No | Write, or end. A mention on a flow docs MR goes to CI: its branch must be in this project, not a fork, and the flow's identity must already have a note on it. |
 | Write | One agent follows `write.md`, writes its report, and runs `check.py` until it is clean: the docs linters, structure checks, and words per fact against the report. Each finding gives a reason, a fix, and its limits. | Yes | Publish |
-| Publish | Checks the writer report and runs `check.py`. Pushes only user docs and only when `check.py` reports no errors. Refuses an MR title that `mr-title-check` would reject, opens the draft docs MR, posts thread replies, and requests the docs-review account's review. | No | A fixer, the handoff when a fix cycle has nothing to push or the cap is reached, or end of the run |
+| Publish | Checks the writer report and runs `check.py`. Pushes only user docs and only when `check.py` reports no errors. Refuses an MR title that `mr-title-check` would reject, opens the draft docs MR with the `docs-factory` label, posts thread replies, and mentions the docs-review account in one note per head. | No | A fixer, the handoff when a fix cycle has nothing to push or the cap is reached, or end of the run |
 | CI | `ci_loop.py` reads the docs MR pipeline once | No | Threads on green, a fixer on a docs failure, handoff (hold in draft) at the cap, end while it runs |
-| Review (docs-review flow) | Starts on docs-write's review request, a mention, or (optional) a person's MR pipeline. A review request or a mention waits up to 840 seconds for the head's pipeline, and the run ends with no review if it is still running. On failed docs jobs of a docs-write MR it only mentions docs-write to fix CI. On green, where a failed `docs-write-merge-order-check` alone counts as green, one fresh agent with only the `docs-review` skill reads the changed pages, the docs diff, and the feature MR diff and code, and checks claims, missing steps, brevity, the word list, topic type, and links. A script posts each finding at importance 4 or more, and each blocker, as a thread on its line: a suggestion block for a small exact fix, a plain **Docs review** thread that says what to fix for any other fix, or a **Needs reviewer decision** thread for a question. Then one summary note per head, which mentions docs-write on its docs MRs. It never pushes. | Yes | A new docs-write run |
+| Review (docs-review flow) | Starts on docs-write's mention, a person's mention or review request, or (optional) a person's MR pipeline. A review request or a mention waits up to 840 seconds for the head's pipeline, and the run ends with no review if it is still running. On failed docs jobs of a docs-write MR it only mentions docs-write to fix CI. On green, where a failed `docs-write-merge-order-check` alone counts as green, one fresh agent with only the `docs-review` skill reads the changed pages, the docs diff, and the feature MR diff and code, and checks claims, missing steps, brevity, the word list, topic type, and links. A script posts each finding at importance 4 or more, and each blocker, as a thread on its line: a suggestion block for a small exact fix, a plain **Docs review** thread that says what to fix for any other fix, or a **Needs reviewer decision** thread for a question. Then one summary note per head, which mentions docs-write on its docs MRs. It never pushes. | Yes | A new docs-write run |
 | Threads | Reads the docs-review summary on the head, then lists the open threads from trusted authors | No | A fixer, handoff (ready) or handoff (hold in draft) at the cap, or end while no review exists |
-| Fix | A fresh agent per cycle, three at most per docs MR. The cap counts the flow's fix pushes since its last write push. Each hop is one level of the GitLab chain depth limit of 10: the write run, its review, and three fix and review pairs end with the handoff at depth 8. It fixes check or CI findings, or the open threads, review threads included, in one pass. | Yes | Publish, which posts one reply per thread and requests docs-review's review again |
-| Handoff | When CI is green on the head, the head has a review, and the only open threads are decisions or threads the flow does not take: removes `Draft:`, adds the feature MR author and the docs reviewers as reviewers, and posts one note. The note lists the decision threads and threads the flow did not take. | No | End. Otherwise the MR stays in draft, with the reason in its description. |
+| Fix | A fresh agent per cycle, three at most per docs MR. The cap counts the flow's fix pushes since its last write push. Each hop is one level of the GitLab chain depth limit of 10: the write run, its review, and three fix and review pairs end with the handoff at depth 8. It fixes check or CI findings, or the open threads, review threads included, in one pass. | Yes | Publish, which posts one reply per thread and mentions docs-review again |
+| Handoff | When CI is green on the head, the head has a review, and the only open threads are decisions or threads the flow does not take: removes `Draft:`, assigns the feature MR author on the first handoff, adds them and the docs reviewers as reviewers (the docs reviewers not yet, see [Known limits](#known-limits)), and posts one note. The note lists the decision threads and threads the flow did not take. | No | End. Otherwise the MR stays in draft, with the reason in its description. |
 
 The gate ends the run with no model call on a draft feature MR or one that scores below 6.
 It also skips a fork MR, an MR with the `documentation` or `docs-factory::skip` label, and
@@ -91,7 +91,8 @@ Script steps enforce these rules:
   user docs. Warnings left after the fix cycles are listed on the MR.
 - The flow hands agents only threads and notes from trusted authors: the flow's identity,
   the docs-review flow's identity, Duo Code Review, and docs MR reviewers. Authors and
-  reviewers of feature MRs from this project and Developer+ members are trusted too. Other
+  reviewers of feature MRs from this project are trusted too. Developer+ members are meant to be,
+  but are not yet (see [Known limits](#known-limits)). Other
   threads stay open for the person who merges. The handoff note links them without their text.
 - The gate skips fork MRs, and the related-MR check groups only MRs from this project. A fork
   MR ends at the gate and never joins a group, so its diff never reaches the writer.
@@ -135,7 +136,7 @@ Other rules:
 
 | What | Where |
 |---|---|
-| Flow definition | [`.gitlab/duo/catalog/flows/docs-write.yml`](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/tree/main/.gitlab/duo/catalog/flows) in this project, with setup steps in its README. The file is the reviewable copy. The AI Catalog item is what runs, so after a change to the file, update the item from it. |
+| Flow definition | [`.gitlab/duo/catalog/flows/docs-write.yml`](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/tree/main/.gitlab/duo/catalog/flows) in this project, with its settings and trigger filters in its README. The file is the reviewable copy. The AI Catalog item is what runs, so after a change to the file, update the item from it. |
 | Skills and scripts | `docs-write` (writer and fixers) and `docs-review` (reviewer) in [`gitlab-org/orbit/team/skills`](https://gitlab.com/gitlab-org/orbit/team/skills) (team members only). `docs-review` also works by hand on any docs MR. |
 | Evaluations and benchmarks | [`gitlab-org/orbit/team/product/orbit-docs-evals`](https://gitlab.com/gitlab-org/orbit/team/product/orbit-docs-evals) (team members only) |
 | Test sandbox | A private fork, [`knowledge-graph-docs-sandbox`](https://gitlab.com/gitlab-org/orbit/team/knowledge-graph-docs-sandbox) |
@@ -162,6 +163,24 @@ The benchmarks found:
   "What to check" lines instead.
 
 ## How it was tested
+
+**Live, in this project** (December 1, 2026, [results](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/work_items/1494#note_4366973883)).
+A mention on a feature MR that changed `grep` output opened docs MR
+[!3610](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/merge_requests/3610):
+
+| Case | What happened |
+|---|---|
+| Code-only MR | The gate scored 0.0 and the run ended in setup, with no model call. |
+| Opt-out label | `docs-factory::skip` ended the run in setup. |
+| Docs needed | The gate scored 6.0. The writer made one `cli.md` edit with 7 facts checked against the code. The author pushed during the run, and the writer used the new head. |
+| Review chain | Each docs-review summary started the next docs-write run with no person. docs-review started only when a person requested it, because GitLab dropped docs-write's review request. docs-write now mentions docs-review instead. |
+| Threads | Three fix cycles fixed 5 threads from a person, Duo Code Review, and the feature author. A decision thread stayed open. |
+| Merge order | `docs-write-merge-order-check` failed until the feature MR merged, then passed. |
+| Handoff | The MR was marked ready, with review requested from the feature author. A person assigned the author and added the docs reviewers (see [Known limits](#known-limits)). |
+| A person's docs MR | docs-review posted one summary and no threads, and pushed nothing. |
+
+Quality: on the first head, docs-review posted nothing, while Duo Code Review found an accuracy
+gap and the author found an outdated output example. docs-review found 1 issue in 3 reviews.
 
 **Live, in the sandbox fork** ([results](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/work_items/1494#note_4231244021)). Each case re-created a past feature MR on
 the commit it merged into:
@@ -205,6 +224,14 @@ the human docs for two features. They did not know which was which.
 
 ## Known limits
 
+- Inside a run, the flow's role lookup returns no role for anyone. So a Developer+ member's
+  thread reaches a fixer only when that person is trusted another way. Docs MR reviewers and
+  feature MR authors and reviewers are trusted by ID. The handoff does not add
+  the docs reviewers either: add them by hand until the fix lands.
+- Not verified live yet: docs-write's mention of docs-review, the `docs-factory` label, the
+  feature author assignment at handoff, and the skip of a person's docs-review mention.
+  The mention relies on the `ai_flow_trigger_chaining` feature flag, which GitLab still marks
+  as work in progress.
 - The writer covers fewer details than the v1 writer. Next: point the review at missing coverage.
 - The review rarely raises a decision on its own. In 10 reviews of real changes, it raised none.
 - One review context finds less than separate reviewer contexts: recall is 0.12 to 0.14 lower,
