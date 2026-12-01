@@ -1,3 +1,13 @@
+## [1.10.1](https://gitlab.com/gitlab-org/orbit/knowledge-graph/compare/v1.10.0...v1.10.1) (2026-12-01)
+
+### Fixes
+
+* **orbit-cli:** match the rg-style grep line in the release smoke test ([60131bc](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/60131bc9373c523fa3359b0b99813c712c65d90b)) by Jean-Gabriel Doyon
+
+### Other
+
+* **indexing-engine-next:** run the runner and port fault tests on the testkit ([582bab8](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/582bab84fdc1b023f8f33502eda3cb1e4131f3e4)) by Jean-Gabriel Doyon
+
 ## [1.10.0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/compare/v1.9.1...v1.10.0) (2026-12-01)
 
 ### Features
