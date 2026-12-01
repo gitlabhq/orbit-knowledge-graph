@@ -71,12 +71,8 @@ impl Engine {
             Ok(())
         };
         walk(builds, &mut sets)?;
-        let mut group = match std::mem::replace(&mut sets[input], Set::Frozen(Vec::new())) {
-            Set::Building(trees) => crate::tree::freeze_group(trees, &self.symbols),
-            Set::Frozen(trees) => trees,
-        };
-        self.frontend.frozen(&mut group, &self.symbols);
-        sets[input] = Set::Frozen(group);
+        let trees = std::mem::replace(&mut sets[input], Set::Frozen(Vec::new()));
+        sets[input] = Set::Frozen(self.freeze_input(trees));
         walk(rest, &mut sets)?;
         Ok(InputRun {
             trees: sets.swap_remove(input).into_frozen(),
@@ -159,9 +155,9 @@ impl Engine {
                 }
             }
         }
-        let mut sets: Vec<Vec<Tree>> = sets.into_iter().map(Set::into_frozen).collect();
-        session.trees = std::mem::take(&mut sets[input]);
-        done.sets = sets;
+        let trees = std::mem::replace(&mut sets[input], Set::Frozen(Vec::new()));
+        session.trees = self.freeze_input(trees);
+        done.sets = sets.into_iter().map(Set::into_frozen).collect();
         Ok((session.grouped(), done))
     }
 
@@ -172,10 +168,14 @@ impl Engine {
         session: &mut Session<Reindexing>,
         run: &Sentinel,
     ) -> Result<End, Killed> {
+        let input = self.symbols.input_set();
         for (at, set) in sets.iter_mut().enumerate() {
             let walked = phase.walks.has(crate::Id::new(at as u32));
             let moved = match std::mem::replace(set, Set::Frozen(Vec::new())) {
                 Set::Frozen(trees) if phase.builds() && walked => Set::Frozen(trees).thaw(),
+                Set::Building(trees) if !phase.builds() && at == input.index() => {
+                    Set::Frozen(self.freeze_input(Set::Building(trees)))
+                }
                 Set::Building(trees) if !phase.builds() => {
                     Set::Frozen(Set::Building(trees).into_frozen())
                 }
@@ -183,13 +183,56 @@ impl Engine {
             };
             *set = moved;
         }
-        let mut end = run_phase(phase, sets, &[&session.own, &session.group], self, run)?;
+        let mounts = phase.builds() && phase.walks.has(input);
+        let mut end = match mounts {
+            true => {
+                let before = hosts(sets);
+                let end = run_phase(phase, sets, &[], self, run)?;
+                let after = hosts(sets);
+                if before != after {
+                    let to = |ti: crate::Id<Tree>| {
+                        let g = before.partition_point(|&s| s <= ti.get()) - 1;
+                        crate::Id::new(after[g] + ti.get() - before[g])
+                    };
+                    let data: &mut crate::session::SessionData = session;
+                    for e in data.own.iter_mut().chain(&mut data.group) {
+                        (e.from_tree, e.to_tree) = (to(e.from_tree), to(e.to_tree));
+                    }
+                }
+                let mut end = end;
+                let known: FxHashSet<Edge> = session.edges().copied().collect();
+                end.out().edges.retain(|e| !known.contains(e));
+                end
+            }
+            false => run_phase(phase, sets, &[&session.own, &session.group], self, run)?,
+        };
         let edges = &mut end.out().edges;
         match phase.per_tree() {
             true => session.own.append(edges),
             false => session.group.append(edges),
         }
         Ok(end)
+    }
+
+    fn freeze_input(&self, trees: Set) -> Vec<Tree> {
+        let trees = match trees {
+            Set::Building(trees) => trees,
+            Set::Frozen(trees) => return trees,
+        };
+        let mut groups: Vec<Vec<Tree<Building>>> = Vec::new();
+        for tree in trees {
+            match (tree.mount, groups.last_mut()) {
+                (Some(_), Some(group)) => group.push(tree),
+                _ => groups.push(vec![tree]),
+            }
+        }
+        let mut out = Vec::new();
+        for group in groups {
+            let mut group = crate::tree::freeze_group(group, &self.symbols);
+            self.frontend.frozen(&mut group, &self.symbols);
+            out.append(&mut group);
+        }
+        out
     }
 
     fn run_loop(
@@ -259,4 +302,13 @@ impl Engine {
         state.end(end);
         Ok(())
     }
+}
+
+fn hosts(sets: &[Set]) -> Vec<u32> {
+    let parts: Vec<crate::tree::Part> = sets.iter().map(Set::part).collect();
+    let trees = crate::tree::Trees::Sets(&parts, u64::MAX);
+    let all: usize = parts.iter().map(|p| p.len()).sum();
+    (0..all as u32)
+        .filter(|&ti| trees.get(crate::Id::new(ti)).mount.is_none())
+        .collect()
 }

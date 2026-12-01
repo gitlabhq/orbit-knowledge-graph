@@ -170,11 +170,14 @@ pub fn tag(group: &mut [Tree<Frozen>], k: usize, node: Id<Node>, key: u32, val: 
 
 /// Freezes an input's group, its own tree first and then those mounted in
 /// it: keeps each tree's vocabulary, seats each mounted root on its mount
-/// point, and orders the mounted trees by where they sit in the group.
+/// point, and, on the group's first freeze, orders the mounted trees by
+/// where they sit in the group; a refreeze keeps every tree's place.
 pub fn freeze_group(mut group: Vec<Tree<Building>>, symbols: &crate::intern::Symbols) -> Vec<Tree> {
     group.iter_mut().for_each(|t| t.keep_vocabulary(symbols));
     seat_mounted_roots(&mut group);
-    order_mounted(&mut group);
+    if group[0].numbering == Numbering::Open {
+        order_mounted(&mut group);
+    }
     group.into_iter().map(Tree::freeze).collect()
 }
 
