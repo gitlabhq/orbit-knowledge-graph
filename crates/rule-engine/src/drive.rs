@@ -34,7 +34,6 @@ impl Engine {
             .iter()
             .map(|_| Set::Frozen(Vec::new()))
             .collect();
-        let source = self.source_for(&tree.label);
         sets[input] = Set::Building(vec![tree]);
         let mut edges = Vec::new();
         let (builds, rest) = own.split_at(Pipeline::frozen(own));
@@ -53,7 +52,7 @@ impl Engine {
             Set::Building(file) => crate::tree::freeze_group(file, &self.lang),
             Set::Frozen(file) => file,
         };
-        source.frozen(&mut file, &self.lang);
+        self.frontend.frozen(&mut file, &self.lang);
         sets[input] = Set::Frozen(file);
         walk(rest, &mut sets)?;
         Ok((sets.swap_remove(input).into_frozen(), edges))

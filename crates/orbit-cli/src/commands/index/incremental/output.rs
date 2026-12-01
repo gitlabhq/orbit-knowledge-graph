@@ -140,7 +140,7 @@ pub(super) fn family_output(
     stats: bool,
 ) -> FamilyOutput {
     FamilyOutput {
-        family: family.family().to_string(),
+        family: family.group().to_string(),
         files,
         skipped_files: report.skipped.len(),
         slowest_files: match stats {

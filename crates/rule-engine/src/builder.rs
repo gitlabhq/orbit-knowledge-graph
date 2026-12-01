@@ -50,11 +50,17 @@ pub trait Source: Send + Sync {
         config: &Config,
         budget: &Sentinel,
     ) -> Result<(Tree<Building>, Option<Cut>), Killed>;
+}
 
-    /// Tags a group this source built once it freezes, before the per-file
-    /// phases that read frozen trees.
+/// The client's hooks into a run; every hook does nothing unless the client
+/// says otherwise.
+pub trait Frontend: Send + Sync {
+    /// Runs on a group of trees once it freezes, before the per-tree phases
+    /// that read frozen trees.
     fn frozen(&self, _group: &mut [Tree], _lang: &Lang) {}
 }
+
+impl Frontend for () {}
 
 /// The data a source's rule set declares, by name.
 #[derive(Clone, Copy)]
@@ -81,6 +87,7 @@ pub struct Engine {
     pub config: Config,
     pub(crate) pipeline: Pipeline,
     pub(crate) observer: crate::observe::Active,
+    pub(crate) frontend: Box<dyn Frontend>,
     /// A hash of the rule sources, so a snapshot is read only by the
     /// program that wrote it.
     pub program_hash: u64,
@@ -111,9 +118,15 @@ pub struct EngineBuilder {
     modules: Vec<Registration>,
     config: Config,
     lang: Option<Lang>,
+    frontend: Box<dyn Frontend>,
 }
 
 impl EngineBuilder {
+    pub fn frontend(mut self, frontend: Box<dyn Frontend>) -> Self {
+        self.frontend = frontend;
+        self
+    }
+
     /// Adds a source whose trees run the modules that apply to `scope`.
     pub fn source(mut self, source: Box<dyn Source>, scope: Option<&'static str>) -> Self {
         self.sources.push((source, scope, true));
@@ -221,6 +234,7 @@ impl EngineBuilder {
             lang,
             config: self.config,
             observer: crate::observe::active(),
+            frontend: self.frontend,
             program_hash: hash,
         })
     }
@@ -243,6 +257,7 @@ impl Engine {
             modules: Vec::new(),
             config: Config::UNLIMITED,
             lang: None,
+            frontend: Box::new(()),
         }
     }
 
@@ -284,11 +299,6 @@ impl Engine {
     /// The source that builds whole tree set `set`, if it is a whole set.
     pub(crate) fn set_source(&self, set: crate::Id<crate::intern::TreeSet>) -> Option<&dyn Source> {
         self.sets[set.index()].as_deref()
-    }
-
-    /// The source that builds the input labelled `label`, or the first.
-    pub(crate) fn source_for(&self, label: &str) -> &dyn Source {
-        &*self.mounted_for(label).unwrap_or(&self.sources[0]).source
     }
 
     fn mounted_for(&self, label: &str) -> Option<&Mounted> {

@@ -57,15 +57,7 @@ pub fn repository<E: std::fmt::Display>(
     let mut families = BTreeMap::new();
     for path in &selected {
         if let Some(language) = SupportLang::from_path(path) {
-            families
-                .entry(language.family())
-                .or_insert_with(|| {
-                    (
-                        SupportLang::from_family(language.family()).unwrap_or(language),
-                        0usize,
-                    )
-                })
-                .1 += 1;
+            *families.entry(language.group()).or_insert(0usize) += 1;
         }
     }
     let mut result = Report::default();
@@ -99,7 +91,7 @@ pub fn repository<E: std::fmt::Display>(
     let owns = |family: &str, path: &str| {
         SupportLang::from_path(path)
             .filter(|_| selected.contains(path))
-            .map_or(first, SupportLang::family)
+            .map_or(first, SupportLang::group)
             == family
     };
     let worker_threads = match options.worker_threads {
@@ -119,7 +111,7 @@ pub fn repository<E: std::fmt::Display>(
         let mut running = 0;
         loop {
             let idle = options.concurrent_families.max(1) - running;
-            for (order, (family, (language, file_count)), sender) in pending.by_ref().take(idle) {
+            for (order, (family, file_count), sender) in pending.by_ref().take(idle) {
                 running += 1;
                 let (run, repository, owns, emit, limits, turn) =
                     (&run, &repository, &owns, &emit, &limits, &turn);
@@ -133,7 +125,7 @@ pub fn repository<E: std::fmt::Display>(
                     let outcome = run.check().map_err(Error::from).and_then(|()| {
                         on_worker_pool(family, family_threads, || {
                             let (report, batches) = {
-                                let engine = crate::language::engine(language)
+                                let engine = crate::CodeGraph::engine(family)
                                     .config(limits.clone())
                                     .build()?;
                                 phase_started(family, "index", file_count);

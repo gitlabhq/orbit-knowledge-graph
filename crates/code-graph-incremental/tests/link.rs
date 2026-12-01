@@ -33,7 +33,7 @@ fn link_repo(engine: &Engine, root: &Path) -> State {
 }
 
 fn python_env(limits: Config) -> Engine {
-    code_graph_incremental::language::engine(SupportLang::Python)
+    code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .config(limits)
         .build()
         .unwrap()
@@ -170,7 +170,7 @@ fn link_one(
     std::thread::Builder::new()
         .stack_size(driver::WORKER_STACK_BYTES)
         .spawn(move || {
-            let engine = code_graph_incremental::language::engine(language)
+            let engine = code_graph_incremental::CodeGraph::engine(language.group())
                 .config(Config::UNLIMITED.with("file_link_ms", file_link_ms))
                 .build()
                 .unwrap();

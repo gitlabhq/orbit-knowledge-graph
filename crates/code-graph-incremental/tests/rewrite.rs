@@ -26,7 +26,7 @@ fn rewrite_repo(engine: &Engine, root: &Path) -> (Vec<Tree>, Vec<Killed>) {
 }
 
 fn python_env(limits: Config) -> Engine {
-    code_graph_incremental::language::engine(SupportLang::Python)
+    code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .config(limits)
         .build()
         .unwrap()

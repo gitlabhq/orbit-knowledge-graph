@@ -525,7 +525,8 @@ pub(crate) fn export_unparsed(
     scope: &Scope,
     fill: impl FnOnce(&Engine, &mut Session<Reindexing>),
 ) -> Result<Vec<(String, RecordBatch)>, Error> {
-    let engine = crate::language::engine(crate::language::SupportLang::Markdown).build()?;
+    let engine =
+        crate::CodeGraph::engine(crate::language::SupportLang::Markdown.group()).build()?;
     let tables = tables(&engine)?;
     let mut session = Session::default().diff(&[]);
     fill(&engine, &mut session);
@@ -718,7 +719,7 @@ mod tests {
     use super::*;
 
     fn python() -> Engine {
-        crate::language::engine(crate::language::SupportLang::Python)
+        crate::CodeGraph::engine(crate::language::SupportLang::Python.group())
             .build()
             .expect("python rules load")
     }

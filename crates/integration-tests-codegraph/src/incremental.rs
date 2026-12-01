@@ -51,7 +51,7 @@ fn detect_lang(suite: &TestSuite, paths: &[String]) -> SupportLang {
         .collect();
     langs.sort_by_key(|l| <&str>::from(l));
     langs.dedup();
-    let families: std::collections::HashSet<_> = langs.iter().map(|l| l.family()).collect();
+    let families: std::collections::HashSet<_> = langs.iter().map(|l| l.group()).collect();
     match (langs.first(), families.len()) {
         (None, _) => panic!(
             "suite {:?}: no fixture has a known language extension; declare `pipeline:`",
@@ -137,7 +137,7 @@ fn index_and_check(yaml: &str, cpu: Option<Duration>) -> Result<(), Error> {
         .collect();
     let lang_id = detect_lang(&suite, &paths);
     let ontology = Arc::new(Ontology::load_embedded().expect("embedded ontology"));
-    let engine = code_graph_incremental::language::engine(lang_id)
+    let engine = code_graph_incremental::CodeGraph::engine(lang_id.group())
         .config(suite_limits(&suite))
         .build()
         .expect("rules compile");

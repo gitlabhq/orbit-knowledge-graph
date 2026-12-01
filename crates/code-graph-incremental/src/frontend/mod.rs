@@ -44,10 +44,6 @@ impl Source for TreeSitter {
         let (source, depth) = (input.text.unwrap_or(""), config.max_tree_depth);
         treesitter::parse_with_sentinel(source, self.language, lang, input.label, budget, depth)
     }
-
-    fn frozen(&self, group: &mut [Tree], lang: &Lang) {
-        crate::driver::tag_language(group, lang);
-    }
 }
 
 /// A hand-written reader: markdown, Vue or GraphQL.
@@ -78,10 +74,6 @@ impl Source for Reader {
         let tree = (self.read)(input.text.unwrap_or(""), lang, input.label);
         budget.check()?;
         Ok((tree, None))
-    }
-
-    fn frozen(&self, group: &mut [Tree], lang: &Lang) {
-        crate::driver::tag_language(group, lang);
     }
 }
 

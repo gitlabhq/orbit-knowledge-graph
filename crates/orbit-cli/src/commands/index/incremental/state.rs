@@ -64,7 +64,7 @@ impl Project<'_> {
         self.begin_progress(
             families
                 .values()
-                .map(|(family, paths)| (family.family(), Some(paths.len()))),
+                .map(|(family, paths)| (family.group(), Some(paths.len()))),
         );
         std::fs::create_dir_all(&self.state_dir)?;
         let mut staged = Vec::new();
@@ -77,7 +77,8 @@ impl Project<'_> {
                     return Err(tui::cancelled("Indexing cancelled."));
                 }
                 let read_at = std::time::SystemTime::now();
-                let mut engine = code_graph_incremental::language::engine(family).build()?;
+                let mut engine =
+                    code_graph_incremental::CodeGraph::engine(family.group()).build()?;
                 engine
                     .config
                     .budgets
@@ -96,12 +97,12 @@ impl Project<'_> {
     /// rows, the same way a refresh does.
     fn index_changed(&self) -> Result<Vec<FamilyOutput>> {
         let saved = self.load_state()?;
-        let owner = saved.owner.as_deref().and_then(SupportLang::from_family);
+        let owner = saved.owner.as_deref().and_then(SupportLang::from_group);
         let families = saved
             .families
             .iter()
             .map(|name| {
-                SupportLang::from_family(name).with_context(|| {
+                SupportLang::from_group(name).with_context(|| {
                     format!(
                         "incremental state names a language family this build does not know: {name}"
                     )
@@ -123,7 +124,7 @@ impl Project<'_> {
         let work = reader.work(changes.changed, changes.removed)?;
         let mut names: Vec<&'static str> = families
             .iter()
-            .map(|family| family.family())
+            .map(|family| family.group())
             .chain(work.keys().copied())
             .collect();
         names.sort_unstable();
@@ -139,10 +140,10 @@ impl Project<'_> {
         let outputs: Vec<FamilyOutput> = names
             .iter()
             .filter_map(|name| {
-                let read = refresh.families.iter().find(|f| f.family.family() == *name);
+                let read = refresh.families.iter().find(|f| f.family.group() == *name);
                 match read {
                     Some(family) => Some(family.output.clone()),
-                    None => families.iter().find(|f| f.family() == *name).map(|family| {
+                    None => families.iter().find(|f| f.group() == *name).map(|family| {
                         let files = saved_files.get(name).map_or(0, Vec::len);
                         output::family_output(*family, files, &Report::default(), false)
                     }),
@@ -250,7 +251,7 @@ impl Project<'_> {
                 dirty_paths: self.working.paths().cloned().collect(),
                 dirty_removed: self.working.removed.clone(),
                 families: families.to_vec(),
-                owner: owner.map(|lang| lang.family().to_string()),
+                owner: owner.map(|lang| lang.group().to_string()),
             },
         )
     }
@@ -268,7 +269,7 @@ impl Project<'_> {
 }
 
 fn snapshot_file(state_dir: &std::path::Path, family: SupportLang) -> PathBuf {
-    state_dir.join(format!("graph.{}.bin", family.family()))
+    state_dir.join(format!("graph.{}.bin", family.group()))
 }
 
 /// Freshness compares a file's mtime with the time its family last read it.
@@ -390,7 +391,7 @@ pub(super) fn saved_files(state_dir: &std::path::Path, families: &[SupportLang])
         .iter()
         .map(|family| {
             let labels = State::labels(&snapshot_file(state_dir, *family)).unwrap_or_default();
-            (family.family(), labels)
+            (family.group(), labels)
         })
         .collect()
 }
@@ -442,12 +443,12 @@ impl Reader<'_> {
         let repository = input::paths(&self.git.repo_path, changed)?;
         let mut work: BTreeMap<&'static str, FamilyWork> = BTreeMap::new();
         for (family, paths) in input::split(&repository, self.owner).into_values() {
-            work.entry(family.family())
+            work.entry(family.group())
                 .or_insert((family, Vec::new(), Vec::new()))
                 .1 = paths;
         }
         for (name, paths) in input::split_removed(removed, self.owner, self.families) {
-            if let Some(family) = SupportLang::from_family(name) {
+            if let Some(family) = SupportLang::from_group(name) {
                 work.entry(name)
                     .or_insert((family, Vec::new(), Vec::new()))
                     .2 = paths;
@@ -476,7 +477,7 @@ impl Reader<'_> {
             };
             let (family_refreshed, family_labels, changed) = read?;
             labels_changed |= changed;
-            labels.insert(family.family(), family_labels);
+            labels.insert(family.group(), family_labels);
             refreshed.push(family_refreshed);
         }
         let directories = match labels_changed {
@@ -505,7 +506,7 @@ impl Reader<'_> {
             true => State::load(&snapshot, family)
                 .with_context(|| format!("failed to load {}", snapshot.display()))?,
             false => {
-                let engine = code_graph_incremental::language::engine(family).build()?;
+                let engine = code_graph_incremental::CodeGraph::engine(family.group()).build()?;
                 let state = State::default();
                 (engine, state)
             }

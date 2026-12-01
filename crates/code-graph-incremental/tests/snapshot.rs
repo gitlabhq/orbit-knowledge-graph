@@ -89,7 +89,7 @@ fn cross_file_edges(state: &State) -> usize {
 fn a_snapshot_round_trips_the_graph() {
     let repo = tempfile::tempdir().unwrap();
     write(repo.path(), &[("main.py", MAIN), ("utils.py", UTILS)]);
-    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .build()
         .unwrap();
     let state = index(&engine, repo.path());
@@ -119,7 +119,7 @@ fn a_snapshot_round_trips_the_graph() {
 fn reindex_after_load_keeps_resolution_and_names() {
     let repo = tempfile::tempdir().unwrap();
     write(repo.path(), &[("main.py", MAIN), ("utils.py", UTILS)]);
-    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .build()
         .unwrap();
     let state = index(&engine, repo.path());
@@ -143,7 +143,7 @@ fn reindex_after_load_keeps_resolution_and_names() {
 fn removed_files_leave_the_graph_and_dependents_are_revisited() {
     let repo = tempfile::tempdir().unwrap();
     write(repo.path(), &[("main.py", MAIN), ("utils.py", UTILS)]);
-    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .build()
         .unwrap();
     let state = index(&engine, repo.path());
@@ -173,7 +173,7 @@ fn saving_after_a_one_file_edit_rewrites_one_block() {
         .map(|(path, content)| (path.as_str(), content.as_str()))
         .collect();
     write(repo.path(), &sources);
-    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .build()
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -205,7 +205,7 @@ fn saving_after_a_one_file_edit_rewrites_one_block() {
 
 #[test]
 fn a_block_from_another_snapshot_is_refused_with_an_error() {
-    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .build()
         .unwrap();
     let saved = |file: &str| {
@@ -319,7 +319,7 @@ fn link_targets_removed_or_added_in_another_block_update_the_source_block() {
         .collect();
     let repo = tempfile::tempdir().unwrap();
     write(repo.path(), &sources);
-    let engine = code_graph_incremental::language::engine(SupportLang::Markdown)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Markdown.group())
         .build()
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -350,7 +350,7 @@ fn a_save_after_a_one_file_change_writes_only_that_file_s_block() {
         .collect();
     let repo = tempfile::tempdir().unwrap();
     write(repo.path(), &sources);
-    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .build()
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -396,7 +396,7 @@ fn a_save_after_a_one_file_change_writes_only_that_file_s_block() {
 fn a_dropped_stage_leaves_the_live_snapshot_and_its_blocks_as_they_were() {
     let repo = tempfile::tempdir().unwrap();
     write(repo.path(), &[("a.py", "def f():\n    pass\n")]);
-    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .build()
         .unwrap();
     let dir = tempfile::tempdir().unwrap();

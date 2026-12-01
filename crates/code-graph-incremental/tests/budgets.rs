@@ -43,7 +43,7 @@ fn sleeps_past_budget() -> Sentinel {
 fn per_file_budgets_count_thread_cpu_time_not_time_asleep() {
     let repo = tempfile::tempdir().unwrap();
     write_all(repo.path(), &[("main.py", MAIN), ("utils.py", UTILS)]);
-    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .config(
             Config::UNLIMITED
                 .with("file_parse_ms", BUDGET_MS)
@@ -177,7 +177,7 @@ fn degenerate_files_are_killed_at_their_step_budget() {
             }
             let vfs = common::walk(repo.path());
             let limits = Config::UNLIMITED.with_steps(budget, TINY_STEPS);
-            let engine = code_graph_incremental::language::engine(lang)
+            let engine = code_graph_incremental::CodeGraph::engine(lang.group())
                 .config(limits)
                 .build()
                 .unwrap();
@@ -214,7 +214,7 @@ fn a_time_budget_kills_with_its_label() {
     let files = degenerate(SupportLang::Python);
     write_all(repo.path(), &[("table.py", &files[0].1)]);
     let limits = Config::UNLIMITED.with("file_rewrite_ms", 0);
-    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .config(limits)
         .build()
         .unwrap();

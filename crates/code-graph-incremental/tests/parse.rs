@@ -62,7 +62,7 @@ fn unread_sources_and_manifests_remain_in_the_graph_and_report() {
     for path in ["main.ts", "package.json"] {
         std::fs::remove_file(root.path().join(path)).unwrap();
     }
-    let engine = code_graph_incremental::language::engine(SupportLang::TypeScript)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::TypeScript.group())
         .config(Config::UNLIMITED)
         .build()
         .unwrap();
@@ -93,7 +93,7 @@ fn every_configured_language_parses_when_classified_for_parsing() {
             _ => b"x",
         };
         write_all(repo.path(), &[(&path, source)]);
-        let engine = code_graph_incremental::language::engine(lang)
+        let engine = code_graph_incremental::CodeGraph::engine(lang.group())
             .config(Config::UNLIMITED)
             .build()
             .unwrap();
@@ -114,7 +114,7 @@ fn tsx_inside_the_typescript_pipeline_gets_the_tsx_grammar() {
         repo.path(),
         &[("app.tsx", jsx), ("util.ts", b"export const n = 1;\n")],
     );
-    let engine = code_graph_incremental::language::engine(SupportLang::TypeScript)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::TypeScript.group())
         .config(Config::UNLIMITED)
         .build()
         .unwrap();
@@ -142,7 +142,7 @@ fn only_this_familys_files_are_parsed() {
             ("data.json", b"{}"),
         ],
     );
-    let engine = code_graph_incremental::language::engine(SupportLang::Python)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .config(Config::UNLIMITED)
         .build()
         .unwrap();
@@ -195,7 +195,7 @@ fn a_family_parses_each_member_with_its_own_grammar() {
             ("main.py", b"x = 1\n"),
         ],
     );
-    let engine = code_graph_incremental::language::engine(SupportLang::Kotlin)
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Kotlin.group())
         .config(Config::UNLIMITED)
         .build()
         .unwrap();

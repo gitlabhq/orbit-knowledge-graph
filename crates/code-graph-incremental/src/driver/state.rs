@@ -91,7 +91,7 @@ impl State {
         let configs: Vec<(String, String)> =
             rkyv::from_bytes::<_, rkyv::rancor::BoxedError>(&aligned(&opened.client))
                 .map_err(io::Error::other)?;
-        let engine = crate::language::engine(lang_id)
+        let engine = crate::CodeGraph::engine(lang_id.group())
             .lang(std::mem::take(&mut opened.lang))
             .build()
             .map_err(io::Error::other)?;

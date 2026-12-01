@@ -33,7 +33,7 @@ mod walk;
 
 use smallvec::SmallVec;
 
-pub use builder::{Engine, EngineBuilder, Input, PipelineSource, Settings, Source};
+pub use builder::{Engine, EngineBuilder, Frontend, Input, PipelineSource, Settings, Source};
 pub use config::Config;
 pub use drive::Linked;
 pub use error::Error;
