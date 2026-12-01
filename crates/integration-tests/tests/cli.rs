@@ -1687,6 +1687,11 @@ fn grep_names_the_type_a_searched_call_resolves_to() {
                 "pub fn warm(cache: &Cache) {\n",
                 "    cache.execute();\n",
                 "}\n",
+                "\n",
+                "pub fn mixed(database: &Database, remote: &external::Remote) {\n",
+                "    database.execute();\n",
+                "    remote.execute();\n",
+                "}\n",
             ),
         )],
     );
@@ -1700,6 +1705,8 @@ fn grep_names_the_type_a_searched_call_resolves_to() {
         concat!(
             "src/lib.rs:14:    database.execute();  » save → Database::execute\n",
             "src/lib.rs:18:    cache.execute();  » warm → Cache::execute\n",
+            "src/lib.rs:22:    database.execute();  » mixed\n",
+            "src/lib.rs:23:    remote.execute();  » mixed\n",
         )
     );
 
