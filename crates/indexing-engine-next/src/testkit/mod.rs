@@ -22,7 +22,7 @@ use crate::payload::{Key, Tenant};
 use crate::planner::{Plan, PlanError, Planner};
 use crate::ports::Ports;
 use crate::reconciler::{ReconcileBackend, ReconcileContext, Reconciler};
-use crate::stream::StreamEvent;
+use crate::stream::{EventConsumer, StreamEvent};
 use crate::trigger::{Fired, list_event_sources};
 use crate::worker::Worker;
 
@@ -53,7 +53,7 @@ pub struct PlannedTasks {
 }
 
 struct KitPod {
-    event_sources: usize,
+    consumers: Vec<EventConsumer>,
     engine: Arc<Engine>,
     ports: Ports,
     memory: MemoryPorts,
@@ -190,7 +190,10 @@ impl Testkit {
             );
 
             Arc::new(KitPod {
-                event_sources: list_event_sources(&engine.registry).len(),
+                consumers: list_event_sources(&engine.registry)
+                    .into_iter()
+                    .map(|source| source.consumer)
+                    .collect(),
                 engine,
                 ports,
                 memory,
@@ -248,9 +251,7 @@ impl KitPod {
     }
 
     fn is_idle(&self) -> bool {
-        let events = self.memory.events();
-        events.count_consumers() == self.event_sources
-            && events.is_idle()
+        self.memory.events().is_idle(&self.consumers)
             && self.memory.is_idle()
             && !self.timeline.has_open_runs()
     }

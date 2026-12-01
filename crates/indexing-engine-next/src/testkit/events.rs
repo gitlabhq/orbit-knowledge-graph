@@ -61,15 +61,17 @@ enum NextPull {
 }
 
 impl MemoryEventStream {
-    pub fn count_consumers(&self) -> usize {
-        self.shared.log.lock().consumers.len()
-    }
-
-    pub fn is_idle(&self) -> bool {
+    pub fn is_idle(&self, consumers: &[EventConsumer]) -> bool {
         let log = self.shared.log.lock();
-        log.consumers
-            .values()
-            .all(|cursor| cursor.held.is_none() && log.find_ready(cursor).is_empty())
+        consumers
+            .iter()
+            .all(|consumer| match log.consumers.get(&consumer.name) {
+                Some(cursor) => cursor.held.is_none() && log.find_ready(cursor).is_empty(),
+                None => !log
+                    .events
+                    .iter()
+                    .any(|event| consumer.subjects.contains(&event.subject)),
+            })
     }
 
     pub fn changed(&self) -> Notified<'_> {

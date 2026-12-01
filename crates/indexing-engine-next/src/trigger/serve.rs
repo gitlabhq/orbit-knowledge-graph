@@ -16,7 +16,7 @@ const PULL_RETRY: Duration = Duration::from_secs(1);
 pub(crate) struct EventSource {
     planner_name: &'static str,
     planner: Arc<dyn ErasedPlanner>,
-    consumer: EventConsumer,
+    pub(crate) consumer: EventConsumer,
 }
 
 pub(crate) fn list_event_sources(registry: &Registry) -> Vec<EventSource> {
