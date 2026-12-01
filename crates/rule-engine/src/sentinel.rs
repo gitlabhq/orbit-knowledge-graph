@@ -279,7 +279,16 @@ pub struct Meter<'a> {
     ticks: AtomicU32,
     spent: AtomicU32,
     stopped: AtomicBool,
-    killed: Mutex<Option<Killed>>,
+    state: Mutex<MeterState>,
+}
+
+/// Where a meter's run is: going on, stopped by a kill nobody took yet, or
+/// stopped and its kill taken. `Meter::stopped` caches whether it left
+/// `Running`.
+enum MeterState {
+    Running,
+    Killed(Killed),
+    Reported,
 }
 
 impl<'a> Meter<'a> {
@@ -290,7 +299,7 @@ impl<'a> Meter<'a> {
             ticks: AtomicU32::new(0),
             spent: AtomicU32::new(0),
             stopped: AtomicBool::new(false),
-            killed: Mutex::new(None),
+            state: Mutex::new(MeterState::Running),
         }
     }
 
@@ -324,8 +333,11 @@ impl<'a> Meter<'a> {
     }
 
     pub fn kill(&self, killed: Killed) {
-        self.lock().get_or_insert(killed);
-        self.stopped.store(true, Relaxed);
+        let mut state = self.lock();
+        if let MeterState::Running = *state {
+            *state = MeterState::Killed(killed);
+            self.stopped.store(true, Relaxed);
+        }
     }
 
     #[inline]
@@ -333,13 +345,21 @@ impl<'a> Meter<'a> {
         self.stopped.load(Relaxed)
     }
 
+    /// The kill, once: a second take, or a take of a running meter, is `None`.
     pub fn take(&self) -> Option<Killed> {
-        self.stopped.store(false, Relaxed);
-        self.lock().take()
+        let mut state = self.lock();
+        match std::mem::replace(&mut *state, MeterState::Reported) {
+            MeterState::Killed(killed) => Some(killed),
+            MeterState::Running => {
+                *state = MeterState::Running;
+                None
+            }
+            MeterState::Reported => None,
+        }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Killed>> {
-        self.killed
+    fn lock(&self) -> std::sync::MutexGuard<'_, MeterState> {
+        self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
