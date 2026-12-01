@@ -1,7 +1,5 @@
 mod builder;
 mod compile;
-#[cfg(test)]
-mod equality;
 mod expr;
 mod graph;
 mod host;

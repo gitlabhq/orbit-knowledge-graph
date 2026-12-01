@@ -9,7 +9,6 @@ use crate::error::LoadError;
 use crate::intern::Lang;
 
 #[derive(Clone)]
-#[cfg_attr(test, derive(Debug))]
 pub enum Expr {
     Var(u16),
     Lit(Val),
