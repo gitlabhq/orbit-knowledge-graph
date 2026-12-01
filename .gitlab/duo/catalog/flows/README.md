@@ -20,7 +20,7 @@ After a change here, update the catalog item from the file, then this table.
 | `MODE` (both) | `full`. `shadow` logs the decision and writes nothing. |
 | `FLOW_USER` (docs-write) | `44621578`, `ai-docs-write-gitlab-org_510eee` |
 | `REVIEW_USER` (docs-write) | `45034278`, `ai-docs-review-gitlab-org` |
-| `DOCS_REVIEWERS` (docs-write) | `z_painter`, the technical writer added as reviewer at handoff |
+| `DOCS_REVIEWERS` (docs-write) | `23501095`, the user ID of `z_painter`, the technical writer added as reviewer at handoff |
 | `FLOW_USER` (docs-review) | `45034278`, `ai-docs-review-gitlab-org` |
 | `WRITE_USER` (docs-review) | `ai-docs-write-gitlab-org_510eee` |
 | `MIN_IMPORTANCE` (docs-review) | `4`: post importance 4 and 5, and blockers |
