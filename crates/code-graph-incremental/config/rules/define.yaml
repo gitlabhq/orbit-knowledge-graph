@@ -460,8 +460,29 @@ define:
     '(_ $I:__ivar)': '$I | ivar | meaning($ROOT) or named_value_of($ROOT)'
     '_': 'named_value_of($ROOT)'
   named_value_of(ROOT):
-    '_ when $ROOT | read': '$ROOT | name | meaning($ROOT) or $ROOT | ivar | meaning($ROOT)'
+    '_ when $ROOT | read': 'named_meaning($ROOT, $ROOT | name) or $ROOT | ivar | meaning($ROOT)'
     '_': '$ROOT | ivar | meaning($ROOT)'
+  named_meaning(ROOT, cands):
+    '_ when sited(cursor_role($ROOT), cands)': 'cands | meaning($ROOT)'
+    '_': 'free_meanings(cursor_role($ROOT), cands)'
+  sited(role, cands):
+    cache: on
+    body: 'first(cands, c => needs_site(c, role))'
+  needs_site(ROOT, role):
+    '_ when instances($ROOT)': none
+    '(__def) when keeps($ROOT, role)': none
+    '(__def #constructor)': none
+    '(__def $N:__defname)': 'first(ancestors($ROOT), a => is_class(a))'
+    '(__binding "/./") when in(role, "value")': none
+    '(__binding "/./")': 'first(ancestors($ROOT), a => is_class(a))'
+  free_meanings(role, cands):
+    cache: on
+    body: 'cands | free_meaning(role)'
+  free_meaning(ROOT, role):
+    '_ when instances($ROOT)': '$ROOT | stored_value'
+    '(__def) when keeps($ROOT, role)': '$ROOT | stored_value'
+    '(__def #constructor)': 'first(ancestors($ROOT), a => is_class(a)) | stored_value'
+    '_': '$ROOT | stored_value'
   member(ROOT, M):
     cache: on
     body:
