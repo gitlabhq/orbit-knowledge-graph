@@ -10,7 +10,7 @@ const IMPORTS_BETWEEN_FILES: &str = "SELECT s.path AS source, t.path AS target, 
      WHERE e.relationship_kind = 'IMPORTS' AND e.source_kind = 'File' AND e.target_kind = 'File' \
      ORDER BY source, target";
 const GRAPH_TABLES: [&str; 4] = [
-    "SELECT id, path FROM gl_file ORDER BY ALL",
+    "SELECT id, path, language FROM gl_file ORDER BY ALL",
     "SELECT id, name FROM gl_directory ORDER BY ALL",
     "SELECT id, fqn FROM gl_definition ORDER BY ALL",
     "SELECT source_id, source_kind, relationship_kind, target_id, target_kind FROM gl_edge ORDER BY ALL",
@@ -100,6 +100,14 @@ fn markdown_links_to_files_of_any_language_and_survives_refresh() {
     std::fs::remove_file(repo.join("src/extra.py")).unwrap();
     assert!(orbit_index(&repo, dd));
     assert_matches_fresh_index(&repo, dd, "target removed");
+
+    std::fs::write(
+        repo.join("README.md"),
+        format!("{README}[extra](src/extra.py)\n\nmore\n"),
+    )
+    .unwrap();
+    assert!(orbit_index(&repo, dd));
+    assert_matches_fresh_index(&repo, dd, "link source edited after its target was removed");
 }
 
 #[test]

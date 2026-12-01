@@ -85,7 +85,8 @@ impl<'a> Exporter<'a> {
             &code_graph_incremental::Sentinel::disabled(),
         )?;
         self.insert(tables)?;
-        Ok(family_output(family, state.trees.len(), report, stats))
+        let owned = state.trees.iter().filter(|tree| owns(&tree.label)).count();
+        Ok(family_output(family, owned, report, stats))
     }
 
     fn insert(&mut self, tables: Vec<(String, RecordBatch)>) -> Result<()> {
@@ -251,7 +252,6 @@ pub(super) fn replacement(
         rows.push((table, arrow::compute::filter_record_batch(&batch, &keep)?));
     }
     let mut ids = FxHashSet::default();
-    let mut placeholder_ids = FxHashSet::default();
     for (_, batch) in &mut rows {
         let column = file_column(batch);
         let paths = string_column(batch, column)?;
@@ -260,10 +260,9 @@ pub(super) fn replacement(
             .collect();
         let row_ids = int_column(batch, "id")?;
         for (row, owned) in owned.iter().enumerate() {
-            match owned {
-                Some(true) => ids.insert(row_ids.value(row)),
-                _ => placeholder_ids.insert(row_ids.value(row)),
-            };
+            if owned == Some(true) {
+                ids.insert(row_ids.value(row));
+            }
         }
         *batch = arrow::compute::filter_record_batch(batch, &owned)?;
     }
@@ -272,14 +271,9 @@ pub(super) fn replacement(
         .map(|batch| {
             let sources = int_column(&batch, "source_id")?;
             let targets = int_column(&batch, "target_id")?;
-            let kinds = string_column(&batch, "relationship_kind")?;
             let keep: BooleanArray = (0..batch.num_rows())
                 .map(|row| {
-                    let owned =
-                        ids.contains(&sources.value(row)) || ids.contains(&targets.value(row));
-                    let links_into_placeholder = kinds.value(row) == "IMPORTS"
-                        && placeholder_ids.contains(&targets.value(row));
-                    Some(owned || links_into_placeholder)
+                    Some(ids.contains(&sources.value(row)) || ids.contains(&targets.value(row)))
                 })
                 .collect();
             Ok(arrow::compute::filter_record_batch(&batch, &keep)?)

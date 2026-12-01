@@ -127,6 +127,21 @@ pub(super) fn split(
         .collect()
 }
 
+pub(super) fn owned_files<'a>(
+    family: SupportLang,
+    owner: Option<SupportLang>,
+    labels: impl Iterator<Item = &'a str>,
+) -> usize {
+    let owned = |label: &str| {
+        Some(family) == owner
+            || parsed_language(label).is_some_and(|language| language.family() == family.family())
+    };
+    match links_to_any_file(family) {
+        true => labels.filter(|label| owned(label)).count(),
+        false => labels.count(),
+    }
+}
+
 fn manifests(family: SupportLang) -> Vec<String> {
     code_graph_incremental::Env::for_lang(family)
         .map(|env| {

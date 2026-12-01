@@ -36,11 +36,12 @@ impl Project<'_> {
         let families = input::split(&repository, None, &[]);
         let owner = families.values().next().map(|group| group.language);
         let names: Vec<String> = families.keys().map(|name| name.to_string()).collect();
-        self.begin_progress(
-            families
-                .values()
-                .map(|group| (group.language.family(), Some(group.paths.len()))),
-        );
+        self.begin_progress(families.values().map(|group| {
+            (
+                group.language.family(),
+                Some(group.paths.len() - group.placeholders.len()),
+            )
+        }));
         std::fs::create_dir_all(&self.state_dir)?;
         let mut staged = Vec::new();
         let written = self.writer.in_transaction(|| {
@@ -108,7 +109,9 @@ impl Project<'_> {
         names.sort_unstable();
         names.dedup();
         self.begin_progress(names.iter().map(|name| {
-            let files = work.get(name).map(|work| work.paths.len());
+            let files = work
+                .get(name)
+                .map(|work| work.paths.len() - work.placeholders.len());
             (*name, files)
         }));
         let refresh = reader.read(work, self.budget_ms, &|| self.cancelled())?;
@@ -122,7 +125,9 @@ impl Project<'_> {
                 match read {
                     Some(family) => Some(family.output.clone()),
                     None => families.iter().find(|f| f.family() == *name).map(|family| {
-                        let files = saved_files.get(name).map_or(0, Vec::len);
+                        let labels = saved_files.get(name).map_or(&[][..], Vec::as_slice);
+                        let files =
+                            input::owned_files(*family, owner, labels.iter().map(String::as_str));
                         output::family_output(*family, files, &Report::default(), false)
                     }),
                 }
@@ -541,8 +546,12 @@ impl Reader<'_> {
             output::replacement(self.git, self.ontology, &env, &state, &files, &placeholders)?;
         let mut staged = stage(&env, &state, &snapshot, Some(&touched), read_at)?;
         staged.replacement = Some(replacement);
-        staged.output =
-            output::family_output(family, state.trees.len(), &context.report, self.stats);
+        let owned = input::owned_files(
+            family,
+            self.owner,
+            state.trees.iter().map(|tree| tree.label.as_str()),
+        );
+        staged.output = output::family_output(family, owned, &context.report, self.stats);
         Ok((staged, labels, added || state.trees.len() != before))
     }
 
