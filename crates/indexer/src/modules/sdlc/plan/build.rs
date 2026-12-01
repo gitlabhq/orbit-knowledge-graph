@@ -763,6 +763,34 @@ mod tests {
     }
 
     #[test]
+    fn wide_extracts_read_their_page_keys_first() {
+        let plans = plans(&test_ontology(), 1_000_000);
+        let plan = |name: &str| {
+            plans
+                .namespaced
+                .iter()
+                .chain(plans.global.iter())
+                .find(|p| p.name == name)
+                .unwrap_or_else(|| panic!("{name} plan"))
+        };
+        for name in [
+            "Finding",
+            "Job",
+            "AgentSession",
+            "PackageFile",
+            "Pipeline",
+            "MergeRequestDiffFile",
+            "SystemNote",
+            "User",
+        ] {
+            assert!(plan(name).extract_template.reads_keys_first(), "{name}");
+        }
+        for name in ["Group", "Project", "Commit", "MergeRequest"] {
+            assert!(!plan(name).extract_template.reads_keys_first(), "{name}");
+        }
+    }
+
+    #[test]
     fn every_extract_orders_its_outermost_select() {
         let plans = plans(&test_ontology(), 1_000_000);
         for plan in plans.global.iter().chain(plans.namespaced.iter()) {

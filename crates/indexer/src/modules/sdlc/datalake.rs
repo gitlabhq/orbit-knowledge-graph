@@ -87,20 +87,25 @@ pub(crate) trait DatalakeQuery: Send + Sync {
 
 const RETRY_PREFERRED_BLOCK_SIZE_BYTES: &str = "1000000";
 
-const LAZY_MATERIALIZATION_SETTINGS: [(&str, &str); 2] = [
-    ("query_plan_optimize_lazy_materialization", "1"),
-    ("query_plan_max_limit_for_lazy_materialization", "0"),
+const PAGE_READ_SETTINGS: [(&str, &str); 3] = [
+    ("query_plan_optimize_lazy_materialization", "0"),
+    ("prefer_column_name_to_alias", "0"),
+    ("read_in_order_use_buffering", "0"),
 ];
 
 pub(crate) type DatalakeClient = Arc<ArrowClickHouseClient>;
 
 pub(crate) struct Datalake {
     client: DatalakeClient,
+    page_max_threads: u64,
 }
 
 impl Datalake {
-    pub fn new(client: DatalakeClient) -> Self {
-        Self { client }
+    pub fn new(client: DatalakeClient, page_max_threads: u64) -> Self {
+        Self {
+            client,
+            page_max_threads,
+        }
     }
 
     fn build_query(&self, sql: &str, params: Value) -> ArrowQuery {
@@ -157,7 +162,8 @@ impl DatalakeQuery for Datalake {
     ) -> Result<FetchedPage, DatalakeError> {
         let mut query = self
             .build_query(sql, params)
-            .with_settings(LAZY_MATERIALIZATION_SETTINGS);
+            .with_settings(PAGE_READ_SETTINGS)
+            .with_setting("max_threads", self.page_max_threads.to_string());
         if max_block_size.is_some() {
             query = query.with_setting(
                 "preferred_block_size_bytes",
