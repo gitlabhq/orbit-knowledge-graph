@@ -229,6 +229,7 @@ fn engine(value: proto::Engine) -> Result<EngineConfiguration> {
                 system_notes_resolve_lookup_batch_size: present(
                     entity.system_notes_resolve_lookup_batch_size,
                 ) as usize,
+                datalake_max_threads: present(entity.datalake_max_threads),
             },
             code_indexing_task: CodeIndexingTaskHandlerConfig {
                 pipeline: code_indexing_pipeline(pipeline),

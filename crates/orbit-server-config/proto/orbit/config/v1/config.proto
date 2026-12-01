@@ -150,6 +150,7 @@ message EntityHandler {
   optional uint64 datalake_batch_size = 1;
   optional uint64 system_notes_resolve_lookup_batch_size = 2 [(buf.validate.field).required = true, (buf.validate.field).uint64.gte = 1];
   map<string, uint64> batch_size_overrides = 3;
+  optional uint64 datalake_max_threads = 4 [(buf.validate.field).required = true, (buf.validate.field).uint64.gte = 1];
 }
 
 message CodeIndexingPipeline {
