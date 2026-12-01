@@ -291,10 +291,12 @@ fn local(
     let find::Found { mut hits, terms } = find::find(&root, &scope, terms, &options, &mut notes)?;
 
     let qualified = calls::Qualified::from_terms(&terms, &options)?;
-    hits.extend(qualified.call_sites(&root, &scope, &options)?);
-    let edited = find::edited_files(&root, &git, db.clone(), &hits, &options);
+    let sites = qualified.call_sites(&root, &scope, &options)?;
+    let edited = find::edited_files(&root, &git, db.clone(), hits.iter().chain(&sites), &options);
 
     let backend = LocalBackend::open(git, db, options.no_index)?;
+    let qualified = qualified.defined_in(backend.client(), backend.git())?;
+    hits.extend(qualified.own_sites(sites));
     let kinds = resolve_kinds(&backend, &filter.kinds)?;
     if let (Some(shape), Output::Lines) = (kinds.output, options.output) {
         options.output = shape;

@@ -1757,6 +1757,32 @@ fn grep_names_each_unresolved_method_once_for_several_types() {
 }
 
 #[test]
+fn grep_searches_a_file_name_as_text_not_as_a_type_and_method() {
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    let repo = repo_dir.path();
+    init_repo_at(
+        repo,
+        &[
+            ("README.md", "# Demo\n\nSee [guide](docs/guide.md).\n"),
+            (
+                "src/lib.rs",
+                "pub fn run() {\n    open(\"README.md\");\n}\n",
+            ),
+        ],
+    );
+
+    let (out, err, ok) = run_cmd(
+        &["grep", "README.md", "--repo", repo.to_str().unwrap()],
+        data.path(),
+    );
+
+    assert!(ok, "{err}\n{out}");
+    assert_eq!(out, "src/lib.rs:2:    open(\"README.md\");  » run\n");
+    assert!(!err.contains("have no resolved type"), "{err}");
+}
+
+#[test]
 fn grep_inverts_a_type_qualified_search_like_rg() {
     let data = tempfile::TempDir::new().unwrap();
     let repo_dir = tempfile::TempDir::new().unwrap();
