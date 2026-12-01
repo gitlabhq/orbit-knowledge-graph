@@ -9,6 +9,15 @@ pub struct Versioned<V> {
     pub revision: Revision,
 }
 
+impl<V> Versioned<V> {
+    pub fn absent() -> Self {
+        Self {
+            value: None,
+            revision: Revision(0),
+        }
+    }
+}
+
 pub enum WriteOutcome {
     Written(Revision),
     Conflict,

@@ -571,3 +571,26 @@ async fn a_finished_run_settles_when_its_progress_is_unreadable() {
     assert_eq!(seen, [retry_after(1), Seen::Finished(Lane::DEFAULT)]);
     assert_eq!(cluster.count_runs(), 2);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_run_settles_when_its_progress_is_unreadable() {
+    let cluster = Cluster::start_one_pod(
+        Setup::runs(&[Run::Fail, Run::Fail, Run::Done]).break_ports(|ports| Ports {
+            progress: Arc::new(FailEveryRead(ports.progress.clone())),
+            ..ports
+        }),
+    );
+
+    cluster.submit::<ScriptedRuns>().await;
+    let seen = cluster.wait_until_settled().await;
+
+    assert_eq!(
+        seen,
+        [
+            retry_after(1),
+            retry_after(1),
+            Seen::Finished(Lane::DEFAULT)
+        ]
+    );
+    assert_eq!(cluster.count_runs(), 3);
+}

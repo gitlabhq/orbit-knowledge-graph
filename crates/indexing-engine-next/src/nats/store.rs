@@ -58,10 +58,7 @@ where
 {
     async fn read(&self, key: &K) -> anyhow::Result<Versioned<V>> {
         let Some(entry) = self.bucket.entry(self.name(key)).await? else {
-            return Ok(Versioned {
-                value: None,
-                revision: Revision(0),
-            });
+            return Ok(Versioned::absent());
         };
         let value = match entry.operation {
             Operation::Put => Some(serde_json::from_slice(&entry.value)?),

@@ -159,15 +159,7 @@ impl Runner {
             }
         }
 
-        let stored = match self.read_stored_progress(delivery).await {
-            Ok(stored) => stored,
-            Err(error) => {
-                let now = self.ports.clock.now().await;
-                let failure = Failure::new("progress_read_failed", error);
-                self.observe_port_call_failure(message, now, failure);
-                no_stored_progress()
-            }
-        };
+        let stored = self.read_stored_progress(delivery).await;
         let released_lease = self.close_task(delivery, hold, &stored).await;
 
         let now = self.ports.clock.now().await;
@@ -186,14 +178,7 @@ impl Runner {
         let message = &delivery.message;
         let failure = failed.build_failure();
 
-        let stored = match self.read_stored_progress(delivery).await {
-            Ok(stored) => stored,
-            Err(error) => {
-                return self
-                    .abandon_run(message, "progress_read_failed", error)
-                    .await;
-            }
-        };
+        let stored = self.read_stored_progress(delivery).await;
         let progress = stored
             .value
             .or(message.progress)
@@ -338,14 +323,21 @@ impl Runner {
         }
     }
 
-    async fn read_stored_progress(
-        &self,
-        delivery: &Delivery,
-    ) -> anyhow::Result<Versioned<TaskProgress>> {
+    async fn read_stored_progress(&self, delivery: &Delivery) -> Versioned<TaskProgress> {
         if !delivery.is_redelivery() {
-            return Ok(no_stored_progress());
+            return Versioned::absent();
         }
-        self.ports.progress.read(&delivery.message.task).await
+
+        let message = &delivery.message;
+        match self.ports.progress.read(&message.task).await {
+            Ok(stored) => stored,
+            Err(error) => {
+                let now = self.ports.clock.now().await;
+                let failure = Failure::new("progress_read_failed", error);
+                self.observe_port_call_failure(message, now, failure);
+                Versioned::absent()
+            }
+        }
     }
 
     async fn abandon_run(&self, message: &TaskMessage, kind: &'static str, error: impl Display) {
@@ -357,13 +349,6 @@ impl Runner {
     fn observe_port_call_failure(&self, message: &TaskMessage, at: SystemTime, failure: Failure) {
         let failed = TaskStep::PortCallFailed(failure);
         self.observer.observe(&message.build_event(at, failed));
-    }
-}
-
-fn no_stored_progress() -> Versioned<TaskProgress> {
-    Versioned {
-        value: None,
-        revision: Revision(0),
     }
 }
 

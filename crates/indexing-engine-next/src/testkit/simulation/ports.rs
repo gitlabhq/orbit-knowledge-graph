@@ -237,10 +237,7 @@ impl VersionedStore<TaskId, TaskProgress> for SimulatedPorts {
         self.world.interleave_inside_step(self.actor).await;
         let world = self.world.lock();
         let entry = world.progress.get(task).map(SimulatedKeyValue::entry);
-        Ok(entry.unwrap_or(Versioned {
-            value: None,
-            revision: Revision(0),
-        }))
+        Ok(entry.unwrap_or_else(Versioned::absent))
     }
 
     async fn write(
