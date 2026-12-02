@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
-use tree_vm::ext::{Cut, Kill};
+use tree_vm::ext::Stop;
 use tree_vm::ext::{Frontend, Input, Route, Scope};
 use tree_vm::ext::{NodeSpec, TreeBuilder, Vocab};
-use tree_vm::{Config, Limits};
+use tree_vm::{Config, Meter};
 
 pub type Spec = serde_json::Value;
 
@@ -65,8 +65,8 @@ impl Frontend for Inline {
         inputs: &[Input<'_>],
         vocab: Vocab<'_>,
         _: &Config,
-        _: &Limits,
-    ) -> Result<(TreeBuilder, Option<Cut>), Kill> {
+        _: &Meter,
+    ) -> Result<(TreeBuilder, Option<Stop>), Stop> {
         if let Route::Set(set) = route {
             let (_, tree) = self
                 .whole

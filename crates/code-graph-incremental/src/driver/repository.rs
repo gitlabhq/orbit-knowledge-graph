@@ -6,7 +6,7 @@ use crate::language::SupportLang;
 use crate::{Envelope, Error};
 use arrow::record_batch::RecordBatch;
 use rustc_hash::FxHashSet;
-use tree_vm::Limits;
+use tree_vm::Meter;
 use tree_vm::{Config, Engine};
 
 pub const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
@@ -31,8 +31,8 @@ pub fn repository<E: std::fmt::Display>(
     emit: impl Fn(Vec<(String, RecordBatch)>) -> Result<(), E> + Sync,
 ) -> Result<Report, Error> {
     let limits = options.limits;
-    let run = Limits::of(&limits).cancel(options.cancelled.clone());
-    run.check()?;
+    let run = Meter::of(&limits).cancel(options.cancelled.clone());
+    run.spend(0)?;
     let emit = |batches| -> Result<(), Error> {
         emit(batches).map_err(|error| {
             Error::Export(arrow::error::ArrowError::ExternalError(
@@ -100,7 +100,7 @@ pub fn repository<E: std::fmt::Display>(
             (options.phase_started)(family, "index", file_count);
             let (graph, mut report) = super::index(&engine, &repository, run)?;
             report.unread.retain(|path| owns(family, path));
-            run.check()?;
+            run.spend(0)?;
             let mut tables =
                 crate::backend::tables::Tables::load(&engine, ontology, export_config)?;
             tables.batch_bytes = options.batch_bytes;

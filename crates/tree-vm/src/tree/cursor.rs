@@ -1,6 +1,6 @@
 use super::{Building, Frozen, IndexCache, NodeSpec, Tree, TreeData};
 use crate::base::id::Id;
-use crate::sentinel::TreeMeter;
+use crate::sentinel::Meter;
 use crate::tree::symbols::TreeSet;
 
 pub enum Trees<'a> {
@@ -127,7 +127,7 @@ pub struct Node<'a> {
     trees: Trees<'a>,
     ti: Id<Tree>,
     id: Id<NodeSpec>,
-    meter: Option<&'a TreeMeter<'a>>,
+    meter: Option<&'a Meter>,
 }
 
 const _: fn() = || {
@@ -151,7 +151,7 @@ impl<'a> Node<'a> {
             meter: None,
         }
     }
-    pub(crate) fn metered(self, meter: &'a TreeMeter<'a>) -> Self {
+    pub(crate) fn metered(self, meter: &'a Meter) -> Self {
         Self {
             meter: Some(meter),
             ..self
@@ -159,7 +159,7 @@ impl<'a> Node<'a> {
     }
     #[inline]
     fn go(self) -> bool {
-        self.meter.is_none_or(TreeMeter::tick)
+        self.meter.is_none_or(Meter::tick)
     }
     pub(crate) fn tree(self) -> &'a TreeData {
         self.trees.get(self.ti)

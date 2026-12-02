@@ -15,7 +15,7 @@ use crate::tree::symbols::{Interner, Symbols, Vocab};
 use crate::tree::value::Loc;
 use crate::tree::{Edge, Mount, Node, NodeSpec, Tag, Tree, TreeData, Trees};
 
-pub(crate) const SNAPSHOT_VERSION: u32 = 29;
+pub(crate) const SNAPSHOT_VERSION: u32 = 30;
 
 const TREES_PER_BLOCK: usize = 64;
 

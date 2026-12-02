@@ -11,7 +11,7 @@ use crate::run::machine::{self, End, Log, Machine};
 use crate::run::reindex::{RunData, Step};
 use crate::run::report::Report;
 use crate::sentinel::config::Position;
-use crate::sentinel::{Cut, Kill, Limits};
+use crate::sentinel::{Meter, Stop};
 use crate::session::{Grouped, Reindexing, Session};
 use crate::tree::{Building, Edge, Set, Tree};
 
@@ -21,15 +21,15 @@ pub(crate) struct Resumed {
     pub(crate) from: (usize, usize),
 }
 
-type WholeSets = (Vec<Set>, Session<Reindexing>, Vec<Cut>);
+type WholeSets = (Vec<Set>, Session<Reindexing>, Vec<Stop>);
 
 impl Engine {
     pub(crate) fn run_tree(
         &self,
         tree: Tree<Building>,
-        run: &Limits,
+        run: &Meter,
         report: &mut Report,
-    ) -> Result<(Vec<Tree>, Vec<Edge>), Kill> {
+    ) -> Result<(Vec<Tree>, Vec<Edge>), Stop> {
         let label = tree.label.clone();
         let log = Log::new(self.image.config.log && Report::KEEPS);
         let state = Machine::start(self, &log, &label, machine::Run::Phases);
@@ -45,10 +45,10 @@ impl Engine {
     fn tree_phases(
         &self,
         tree: Tree<Building>,
-        run: &Limits,
+        run: &Meter,
         log: &Log,
         report: &mut Report,
-    ) -> Result<(Vec<Tree>, Vec<Edge>), Kill> {
+    ) -> Result<(Vec<Tree>, Vec<Edge>), Stop> {
         let (own, _) = self.image.pipeline.split();
         let input = self.image.declared.input_set().index();
         let mut sets: Vec<Set> = self
@@ -86,8 +86,8 @@ impl Engine {
     pub(crate) fn group_phases(
         &self,
         data: RunData,
-        run: &Limits,
-    ) -> Result<(Session<Grouped>, Report), Kill> {
+        run: &Meter,
+    ) -> Result<(Session<Grouped>, Report), Stop> {
         let log = Log::new(self.image.config.log && Report::KEEPS);
         let state = Machine::start(self, &log, "", machine::Run::Phases);
         let RunData { session, done, .. } = data;
@@ -117,7 +117,7 @@ impl Engine {
         data: RunData,
         at: Position,
         from: (usize, usize),
-        run: &Limits,
+        run: &Meter,
     ) -> Result<(Session<Grouped>, Report), Error> {
         let group = self
             .image
@@ -142,11 +142,7 @@ impl Engine {
         Ok((session, done))
     }
 
-    fn whole_sets(
-        &self,
-        mut session: Session<Reindexing>,
-        run: &Limits,
-    ) -> Result<WholeSets, Kill> {
+    fn whole_sets(&self, mut session: Session<Reindexing>, run: &Meter) -> Result<WholeSets, Stop> {
         let input = self.image.declared.input_set().index();
         let all: Vec<Input> = session
             .trees
@@ -195,8 +191,8 @@ impl Engine {
         mut resumed: Option<Resumed>,
         mut state: RunData,
         log: &Log,
-        run: &Limits,
-    ) -> Result<(Session<Grouped>, Report), Kill> {
+        run: &Meter,
+    ) -> Result<(Session<Grouped>, Report), Stop> {
         while at < self.image.pipeline.phases.len() {
             match self.image.pipeline.group_at(at) {
                 Some(group) => {
@@ -249,8 +245,8 @@ impl Engine {
         phase: &Phase,
         state: &mut RunData,
         log: &Log,
-        run: &Limits,
-    ) -> Result<End, Kill> {
+        run: &Meter,
+    ) -> Result<End, Stop> {
         let input = self.image.declared.input_set();
         for (at, set) in state.sets.iter_mut().enumerate() {
             let walked = phase.walks.has(crate::base::id::Id::new(at as u32));
@@ -338,8 +334,8 @@ impl Engine {
         resumed: Option<Resumed>,
         state: &mut RunData,
         log: &Log,
-        run: &Limits,
-    ) -> Result<(), Kill> {
+        run: &Meter,
+    ) -> Result<(), Stop> {
         let mut machine = Machine::start(self, log, &group.name, machine::Group::Start);
         let from = resumed.map_or((state.session.own.len(), state.session.group.len()), |r| {
             r.from
@@ -393,10 +389,12 @@ impl Engine {
                 }
                 None if stable => break machine::Group::Stable,
                 None if n == group.max_passes => {
-                    state
-                        .done
-                        .cuts
-                        .push(Cut::new(group.name.clone(), "", n, group.max_passes));
+                    state.done.cuts.push(Stop::cut(
+                        group.name.clone(),
+                        "",
+                        n as u64,
+                        group.max_passes as u64,
+                    ));
                     break machine::Group::Capped;
                 }
                 None => {}

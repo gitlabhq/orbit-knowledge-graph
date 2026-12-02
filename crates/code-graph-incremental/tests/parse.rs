@@ -4,7 +4,7 @@ use code_graph_incremental::language::{SupportLang, all_languages};
 use code_graph_incremental::{driver, frontend};
 use orbit_utils::vfs::{Decision, Vfs};
 use tree_vm::ext::TreeBuilder;
-use tree_vm::{Config, Engine, Limits};
+use tree_vm::{Config, Engine, Meter};
 mod common;
 
 fn write_all(root: &Path, files: &[(&str, &[u8])]) {
@@ -21,7 +21,7 @@ fn parse_repo(engine: &Engine, root: &Path) -> Vec<TreeBuilder> {
         .filter(|file| engine.reads(&file.path))
         .map(|file| {
             let source = String::from_utf8(repository.read(&file.path).unwrap().to_vec()).unwrap();
-            frontend::parse(engine, &file.path, &source, &Limits::none())
+            frontend::parse(engine, &file.path, &source, &Meter::none())
                 .unwrap()
                 .0
         })
@@ -66,7 +66,7 @@ fn unread_sources_and_manifests_remain_in_the_graph_and_report() {
         .config(Config::UNLIMITED)
         .build()
         .unwrap();
-    let (state, report) = driver::index(&engine, &repository, &Limits::none()).unwrap();
+    let (state, report) = driver::index(&engine, &repository, &Meter::none()).unwrap();
     assert_eq!(report.unread, ["main.ts", "package.json"]);
     assert_eq!(state.len(), 2);
     for root in state.nodes() {

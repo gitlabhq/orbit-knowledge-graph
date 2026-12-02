@@ -2,7 +2,7 @@ use std::path::Path;
 
 use code_graph_incremental::driver;
 use code_graph_incremental::language::SupportLang;
-use tree_vm::{DirStore, Engine, Limits, Session};
+use tree_vm::{DirStore, Engine, Meter, Session};
 mod common;
 
 const MAIN: &str = "from utils import helper\nhelper()\n";
@@ -16,7 +16,7 @@ fn write(root: &Path, files: &[(&str, &str)]) {
 }
 
 fn index(engine: &Engine, repo: &Path) -> Session {
-    driver::index(engine, &common::walk(repo), &Limits::none())
+    driver::index(engine, &common::walk(repo), &Meter::none())
         .unwrap()
         .0
 }
@@ -90,7 +90,7 @@ fn a_failed_reindex_says_the_session_was_dropped() {
         .unwrap();
     let state = index(&engine, repo.path());
     write(repo.path(), &[("utils.py", UTILS_EXTRA)]);
-    let cancelled = Limits::none().cancel(std::sync::Arc::new(|| true));
+    let cancelled = Meter::none().cancel(std::sync::Arc::new(|| true));
     let Err(error) = driver::reindex(&engine, &common::walk(repo.path()), state, &cancelled) else {
         panic!("a cancelled reindex fails");
     };

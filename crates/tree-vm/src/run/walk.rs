@@ -11,7 +11,7 @@ use crate::program::{Pass, Phase, Template};
 use crate::run::Engine;
 use crate::run::machine::{self, Log, Machine};
 use crate::sentinel::schedule::Scheduler;
-use crate::sentinel::{Kill, Limits, Of, Reason, TreeMeter};
+use crate::sentinel::{Axis, Meter, Stop};
 use crate::tree::Edge;
 use crate::tree::Tree;
 use crate::tree::Trees;
@@ -34,9 +34,9 @@ pub(crate) trait Walker: Send + Sync {
         sets: &mut [Set],
         base: &[&[Edge]],
         engine: &Engine,
-        limits: &Limits,
+        limits: &Meter,
         log: &Log,
-    ) -> Result<machine::End, Kill>;
+    ) -> Result<machine::End, Stop>;
 }
 
 pub(crate) struct PhaseWalk;
@@ -48,9 +48,9 @@ impl Walker for PhaseWalk {
         sets: &mut [Set],
         base: &[&[Edge]],
         engine: &Engine,
-        limits: &Limits,
+        limits: &Meter,
         log: &Log,
-    ) -> Result<machine::End, Kill> {
+    ) -> Result<machine::End, Stop> {
         run_phase(phase, sets, base, engine, limits, log)
     }
 }
@@ -60,16 +60,15 @@ fn run_phase(
     sets: &mut [Set],
     base: &[&[Edge]],
     engine: &Engine,
-    budget: &Limits,
+    budget: &Meter,
     log: &Log,
-) -> Result<machine::End, Kill> {
-    budget.check()?;
+) -> Result<machine::End, Stop> {
+    budget.spend(0)?;
     let mut state = Machine::start(engine, log, &phase.name, machine::Phase::Start);
-    let scope = budget.derive(
+    let scope = budget.scope(
         &engine.image.config,
         phase.label,
         phase.budget.scope.as_deref(),
-        Of::Scope,
     );
     let known: FxHashSet<Edge> = base.iter().copied().flatten().copied().collect();
     let walk: Vec<Id<Tree>> = {
@@ -123,7 +122,7 @@ fn run_phase(
         };
         let done = match done {
             Ok(done) => done,
-            Err(killed) if killed.reason != Reason::Cancelled => break Err(killed),
+            Err(killed) if killed.axis != Axis::Cancel => break Err(killed),
             Err(killed) => return Err(killed),
         };
         for (&i, mut run) in pending.iter().zip(done) {
@@ -180,11 +179,11 @@ fn run_phase(
         Ok(None) => machine::End::Stable(out),
         Ok(Some(rounds)) => machine::End::Capped {
             out,
-            cut: crate::sentinel::Cut::new(
+            cut: Stop::cut(
                 phase.name.clone(),
                 "",
-                rounds,
-                crate::program::MAX_FIXPOINT_ROUNDS as usize,
+                rounds as u64,
+                crate::program::MAX_FIXPOINT_ROUNDS as u64,
             ),
         },
         Err(killed) => machine::End::Killed { killed, kept: out },
@@ -201,16 +200,16 @@ struct TreeRun {
 }
 
 impl TreeRun {
-    fn add(&mut self, run: &mut Run<'_>) -> Result<(), Kill> {
+    fn add(&mut self, run: &mut Run<'_>) -> Result<(), Stop> {
         self.memo_entries += run.memo.entries.len() as u64;
         self.out.extend(run.end()?);
         self.reads.extend(run.graph_reads.take());
         Ok(())
     }
 
-    fn counts(&self, meter: &TreeMeter<'_>) -> VmCounts {
+    fn counts(&self, meter: &Meter) -> VmCounts {
         let mut counts = VmCounts {
-            steps: meter.steps(),
+            steps: meter.ticks(),
             memo_entries: self.memo_entries,
             ..VmCounts::default()
         };
@@ -230,8 +229,8 @@ fn walk_shared(
     at: &[Id<Tree>],
     graph: &Graph,
     engine: &Engine,
-    scope: &Limits,
-) -> Result<Vec<TreeRun>, Kill> {
+    scope: &Meter,
+) -> Result<Vec<TreeRun>, Stop> {
     let parts: SmallVec<[Part; 4]> = sets.iter().map(Set::part).collect();
     let trees = Trees::Sets(&parts, phase.walks.0 | phase.reads.0);
     let rules_of = |t: Trees<'_>, ti| engine.rules_of(t, ti);
@@ -242,7 +241,7 @@ fn walk_shared(
         &engine.hooks,
         &engine.observer,
         &rules_of,
-        &scope.run,
+        scope,
     );
     Scheduler::ambient()
         .map(at.to_vec(), |top| {
@@ -251,13 +250,13 @@ fn walk_shared(
                 + (top.get() + 1..end)
                     .take_while(|&t| trees.get(Id::new(t)).mount.is_some())
                     .count() as u32;
-            let budget = scope.derive(
+            let budget = Meter::tree(
                 &engine.image.config,
                 phase.label,
                 phase.budget.tree.as_deref(),
-                Of::Tree(&trees.get(top).label),
+                &trees.get(top).label,
             );
-            let meter = TreeMeter::new(&scope.run, &budget.run);
+            let meter = budget.under(scope);
             let mut done = TreeRun::default();
             engine.on(Event::Vm(Vm::Enter {
                 phase: &phase.name,
@@ -303,8 +302,8 @@ fn walk_own(
     round: usize,
     sets: &mut [Set],
     engine: &Engine,
-    scope: &Limits,
-) -> Result<Vec<TreeRun>, Kill> {
+    scope: &Meter,
+) -> Result<Vec<TreeRun>, Stop> {
     let set = phase.walks.iter().next().expect("a phase walks a tree set");
     let (before, rest) = sets.split_at_mut(set.index());
     let (mine, after) = rest.split_first_mut().expect("every tree set has an entry");
@@ -328,11 +327,11 @@ fn walk_set<S: Commit>(
     phase: &Phase,
     round: usize,
     engine: &Engine,
-    scope: &Limits,
+    scope: &Meter,
     around: &Around<'_>,
     mine: &mut Vec<Tree<S>>,
     caches: Option<&mut Vec<IndexCache>>,
-) -> Result<Vec<TreeRun>, Kill> {
+) -> Result<Vec<TreeRun>, Stop> {
     let start = around.start;
     let mut groups: Vec<Vec<Tree<S>>> = Vec::new();
     for tree in std::mem::take(mine) {
@@ -382,24 +381,24 @@ fn walk_group<S: Commit>(
     phase: &Phase,
     round: usize,
     engine: &Engine,
-    scope: &Limits,
+    scope: &Meter,
     around: &Around<'_>,
     group: &mut Vec<Tree<S>>,
     cache: &mut IndexCache,
-) -> Result<TreeRun, Kill> {
+) -> Result<TreeRun, Stop> {
     let &Around {
         before,
         after,
         start,
         reads,
     } = around;
-    let budget = scope.derive(
+    let budget = Meter::tree(
         &engine.image.config,
         phase.label,
         phase.budget.tree.as_deref(),
-        Of::Tree(&group[0].label),
+        &group[0].label,
     );
-    let meter = TreeMeter::new(&scope.run, &budget.run);
+    let meter = budget.under(scope);
     let mut done = TreeRun::default();
     engine.on(Event::Vm(Vm::Enter {
         phase: &phase.name,
@@ -429,7 +428,7 @@ fn walk_group<S: Commit>(
                             &engine.hooks,
                             &engine.observer,
                             &rules_of,
-                            &scope.run,
+                            scope,
                         );
                         let input = Reading {
                             trees,
@@ -461,7 +460,7 @@ fn walk_group<S: Commit>(
     engine.exit(walked, done.counts(&meter)).map(|()| done)
 }
 
-fn group_end(meter: &TreeMeter<'_>) -> Result<(), Kill> {
+fn group_end(meter: &Meter) -> Result<(), Stop> {
     match meter.take() {
         Some(killed) => Err(killed),
         None => Ok(()),
@@ -485,7 +484,7 @@ trait Commit: Stage + Sized + Send + Sync {
         k: usize,
         pass: &Pass,
         engine: &Engine,
-        budget: &Limits,
+        budget: &Meter,
         writes: Writes<Self>,
     ) -> bool;
 
@@ -506,7 +505,7 @@ impl Commit for Building {
         k: usize,
         pass: &Pass,
         engine: &Engine,
-        budget: &Limits,
+        budget: &Meter,
         writes: Writes<Building>,
     ) -> bool {
         let symbols = &engine.image.symbols;
@@ -564,7 +563,7 @@ impl Commit for Frozen {
         k: usize,
         _: &Pass,
         _: &Engine,
-        _: &Limits,
+        _: &Meter,
         writes: Writes<Frozen>,
     ) -> bool {
         for Tag { at, key, on, val } in writes {
@@ -679,7 +678,7 @@ fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>) -> Writes<Buildin
                     && passes[pass].repeat
                     && rounds + 1 < crate::program::MAX_FIXPOINT_ROUNDS;
                 *state = match again {
-                    true if !run.input.meter.check() => At::Ended,
+                    true if !run.input.meter.flush() => At::Ended,
                     true => At::Load {
                         pass,
                         rounds: rounds + 1,
@@ -702,7 +701,7 @@ fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>) -> Writes<Buildin
                 (passes[*pass], nodes[*at - 1])
             }
         };
-        if !run.input.meter.check() {
+        if !run.input.meter.flush() {
             *state = At::Ended;
             return Vec::new();
         }
@@ -733,7 +732,7 @@ fn mount(
     engine: &Engine,
     at: Id<NodeSpec>,
     name: u32,
-    budget: &Limits,
+    budget: &Meter,
 ) {
     let symbols = &engine.image.symbols;
     let depth = std::iter::successors(group[k].mount, |m| group[m.host as usize].mount).count();

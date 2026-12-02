@@ -9,7 +9,7 @@ use crate::error::Error;
 use crate::language::SupportLang;
 use tree_vm::Engine;
 use tree_vm::ext::{About, Source};
-use tree_vm::{Fingerprint, Limits, Session};
+use tree_vm::{Fingerprint, Meter, Session};
 
 pub fn candidates(
     repository: &orbit_utils::vfs::Vfs<()>,
@@ -28,7 +28,7 @@ pub fn candidates(
 pub fn index(
     engine: &Engine,
     repository: &orbit_utils::vfs::Vfs<()>,
-    run: &Limits,
+    run: &Meter,
 ) -> Result<(Session, Report), Error> {
     reindex(engine, repository, Session::default(), run)
 }
@@ -37,7 +37,7 @@ pub fn reindex(
     engine: &Engine,
     repository: &orbit_utils::vfs::Vfs<()>,
     session: Session,
-    run: &Limits,
+    run: &Meter,
 ) -> Result<(Session, Report), Error> {
     let entries = fingerprints(repository);
     reindex_with(
@@ -64,7 +64,7 @@ pub fn reindex_with<R, E>(
     session: Session,
     entries: &[(String, Fingerprint)],
     open: impl FnOnce(&[String]) -> Result<Files<R>, E>,
-    run: &Limits,
+    run: &Meter,
 ) -> Result<(Session, Report), E>
 where
     R: std::ops::Deref<Target = orbit_utils::vfs::Vfs<()>> + Sync,
@@ -95,11 +95,11 @@ where
 
 enum Indexing<E> {
     Open(E),
-    Killed(tree_vm::ext::Kill),
+    Killed(tree_vm::ext::Stop),
 }
 
-impl<E> From<tree_vm::ext::Kill> for Indexing<E> {
-    fn from(killed: tree_vm::ext::Kill) -> Self {
+impl<E> From<tree_vm::ext::Stop> for Indexing<E> {
+    fn from(killed: tree_vm::ext::Stop) -> Self {
         Self::Killed(killed)
     }
 }
