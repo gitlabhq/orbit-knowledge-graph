@@ -4,20 +4,9 @@ use rayon::prelude::*;
 
 use crate::base::error::Error;
 
-pub trait Scheduler: Sync {
-    fn each<T: Send>(&self, n: usize, work: impl Fn(usize) -> T + Sync + Send) -> Vec<T>;
-}
-
-pub struct Serial;
-
-impl Scheduler for Serial {
-    fn each<T: Send>(&self, n: usize, work: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
-        (0..n).map(work).collect()
-    }
-}
-
-pub struct Pool {
+pub struct Scheduler {
     pool: Option<rayon::ThreadPool>,
+    serial: bool,
     turn: Mutex<Turn>,
     advanced: Condvar,
 }
@@ -28,16 +17,24 @@ enum Turn {
     Failed,
 }
 
-impl Pool {
-    pub fn ambient() -> Self {
+impl Scheduler {
+    pub fn pool() -> Self {
         Self {
             pool: None,
+            serial: false,
             turn: Mutex::new(Turn::Next(0)),
             advanced: Condvar::new(),
         }
     }
 
-    pub fn new(threads: usize, stack_bytes: usize) -> Result<Self, Error> {
+    pub fn serial() -> Self {
+        Self {
+            serial: true,
+            ..Self::pool()
+        }
+    }
+
+    pub fn threads(threads: usize, stack_bytes: usize) -> Result<Self, Error> {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .stack_size(stack_bytes)
@@ -45,7 +42,7 @@ impl Pool {
             .map_err(|error| Error(error.to_string()))?;
         Ok(Self {
             pool: Some(pool),
-            ..Self::ambient()
+            ..Self::pool()
         })
     }
 
@@ -78,19 +75,24 @@ impl Pool {
         }
     }
 
+    pub(crate) fn each<T: Send>(
+        &self,
+        n: usize,
+        work: impl Fn(usize) -> T + Sync + Send,
+    ) -> Vec<T> {
+        match self.serial {
+            true => (0..n).map(work).collect(),
+            false => self.install(|| (0..n).into_par_iter().map(work).collect()),
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Turn> {
         self.turn.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
-impl Scheduler for Pool {
-    fn each<T: Send>(&self, n: usize, work: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
-        self.install(|| (0..n).into_par_iter().map(work).collect())
-    }
-}
-
 pub struct TurnGuard<'a> {
-    pool: &'a Pool,
+    pool: &'a Scheduler,
     pub ok: bool,
 }
 

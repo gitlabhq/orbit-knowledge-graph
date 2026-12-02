@@ -80,7 +80,7 @@ impl<'e> Reindex<'e> {
     pub fn inputs(
         &mut self,
         inputs: &[Input<'_>],
-        scheduler: &impl Scheduler,
+        scheduler: &Scheduler,
         limits: &Limits,
     ) -> Vec<(Duration, Result<(), Killed>)> {
         let ran = scheduler.each(inputs.len(), |at| {

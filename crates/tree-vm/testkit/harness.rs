@@ -550,7 +550,7 @@ fn index(driven: &mut Driven, inputs: &Inputs, actual: &mut Actual) {
             text: Some(texts[label.as_str()]),
         })
         .collect();
-    reindex.inputs(&inputs, &tree_vm::Pool::ambient(), &run);
+    reindex.inputs(&inputs, &tree_vm::Scheduler::pool(), &run);
     let (grouped, done) = reindex
         .inputs_done()
         .run(engine, &[], &run)

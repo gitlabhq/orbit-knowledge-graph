@@ -33,7 +33,7 @@ pub fn repository<E: std::fmt::Display>(
     emit: impl Fn(Vec<(String, RecordBatch)>) -> Result<(), E> + Sync,
 ) -> Result<Report, Error> {
     let limits = options.limits;
-    let order = Arc::new(tree_vm::Pool::ambient());
+    let order = Arc::new(tree_vm::Scheduler::pool());
     let cancelled = options.cancelled.clone();
     let failure = order.clone();
     let run = Limits::of(&limits).cancel(Arc::new(move || failure.failed() || cancelled()));
@@ -183,7 +183,7 @@ fn on_worker_pool<T: Send>(
     work: impl FnOnce() -> Result<T, Error> + Send,
 ) -> Result<T, Error> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        tree_vm::Pool::new(threads, WORKER_STACK_BYTES)?.install(work)
+        tree_vm::Scheduler::threads(threads, WORKER_STACK_BYTES)?.install(work)
     }))
     .unwrap_or_else(|payload| {
         Err(Error::Panic {
