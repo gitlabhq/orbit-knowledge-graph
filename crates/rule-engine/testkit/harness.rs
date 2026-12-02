@@ -731,7 +731,10 @@ fn render(engine: &Engine, session: &Session, whole: &[Vec<Tree>], actual: &mut 
 }
 
 fn shape(at: Cursor, symbols: &rule_engine::intern::Symbols) -> String {
-    let mut out = symbols.kind_name(at.kind()).to_string();
+    let mut out = match at.named() {
+        true => symbols.kind_name(at.kind()).to_string(),
+        false => format!("{:?}", symbols.kind_name(at.kind())),
+    };
     if at.sym() != 0 {
         out.push_str(&format!(" {:?}", symbols.syms.resolve(at.sym())));
     }

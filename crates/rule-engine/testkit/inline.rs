@@ -91,28 +91,54 @@ fn generated(g: &Generate) -> Spec {
     serde_json::json!({ g.root.clone(): kids })
 }
 
-fn parts(spec: &Spec) -> (&str, Option<&str>, &[Spec]) {
+struct Parts<'s> {
+    kind: &'s str,
+    named: bool,
+    field: Option<&'s str>,
+    sym: Option<&'s str>,
+    kids: &'s [Spec],
+}
+
+fn parts(spec: &Spec) -> Parts<'_> {
     let map = spec.as_object().expect("a node is a map");
     assert_eq!(map.len(), 1, "a node has one key, its kind: {spec}");
     let (kind, body) = map.iter().next().unwrap();
+    let (named, kind) = match kind.strip_prefix('"').and_then(|k| k.strip_suffix('"')) {
+        Some(anonymous) => (false, anonymous),
+        None => (true, kind.as_str()),
+    };
+    let mut parts = Parts {
+        kind,
+        named,
+        field: None,
+        sym: None,
+        kids: &[],
+    };
     match body {
-        Spec::Array(kids) => (kind, None, kids),
-        Spec::String(sym) => (kind, Some(sym), &[]),
+        Spec::Array(kids) => parts.kids = kids,
+        Spec::String(sym) => parts.sym = Some(sym),
         Spec::Bool(_) => panic!("{kind}: quote a symbol YAML reads as a boolean"),
-        Spec::Null => (kind, None, &[]),
+        Spec::Null => {}
         Spec::Object(full) => {
-            let sym = full.get("sym").map(|s| s.as_str().expect("sym is text"));
-            let kids = full
-                .get("children")
-                .map_or(&[][..], |k| k.as_array().expect("children is a list"));
-            assert!(
-                full.keys().all(|k| k == "sym" || k == "children"),
-                "a node's map has sym and children: {spec}"
-            );
-            (kind, sym, kids)
+            for (key, v) in full {
+                match key.as_str() {
+                    "sym" => parts.sym = Some(text(kind, key, v)),
+                    "field" => parts.field = Some(text(kind, key, v)),
+                    "children" => parts.kids = v.as_array().expect("children is a list"),
+                    other => {
+                        panic!("{kind}: a node's map has sym, field and children, not {other}")
+                    }
+                }
+            }
         }
         other => panic!("a node's value is a list, a symbol or a map, not {other}"),
     }
+    parts
+}
+
+fn text<'s>(kind: &str, key: &str, v: &'s Spec) -> &'s str {
+    v.as_str()
+        .unwrap_or_else(|| panic!("{kind}: {key} is text, not {v}"))
 }
 
 fn build(spec: &Spec, label: &str, symbols: &Symbols) -> Tree<Building> {
@@ -120,17 +146,18 @@ fn build(spec: &Spec, label: &str, symbols: &Symbols) -> Tree<Building> {
     let mut stack = vec![spec];
     while let Some(s) = stack.pop() {
         count += 1;
-        stack.extend(parts(s).2);
+        stack.extend(parts(s).kids);
     }
     let source = " ".repeat(count);
     let node = |spec: &Spec, at: u32| {
-        let (kind, sym, _) = parts(spec);
+        let parts = parts(spec);
         Node {
-            kind: symbols.intern_kind(kind),
-            sym: sym.map_or(0, |s| symbols.syms.intern(s)),
+            kind: symbols.intern_kind(parts.kind),
+            field: parts.field.map_or(0, |f| symbols.intern_field(f)),
+            sym: parts.sym.map_or(0, |s| symbols.syms.intern(s)),
             start: at,
             end: at,
-            named: true,
+            named: parts.named,
             ..Node::default()
         }
     };
@@ -139,7 +166,7 @@ fn build(spec: &Spec, label: &str, symbols: &Symbols) -> Tree<Building> {
     let mut stack = vec![(tree.root, spec)];
     while let Some((parent, s)) = stack.pop() {
         let mut added = Vec::new();
-        for kid in parts(s).2 {
+        for kid in parts(s).kids {
             let id = tree.append(parent, node(kid, next));
             next += 1;
             added.push((id, kid));
