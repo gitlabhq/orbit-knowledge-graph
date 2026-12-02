@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
-use tree_vm::stock::{Opts, edit};
 use tree_vm::{Function, Module, function};
+use tree_vm::{Opts, edit};
 
 pub struct Code;
 

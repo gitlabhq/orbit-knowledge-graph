@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use tree_vm::stock::{Core, Text};
 use tree_vm::{
     Attr, Config, Counters, Engine, Input, Keep, PipelineSource, Position, Report, Row, Transition,
     Val,
 };
 use tree_vm::{Budget, Cut, Killed, Limits};
+use tree_vm::{Core, Text};
 use tree_vm::{Fingerprint, Opened, Session};
 use tree_vm::{Node, Vocab};
 

@@ -2,7 +2,7 @@ pub mod code;
 pub mod ssa;
 
 use tree_vm::EngineBuilder;
-use tree_vm::stock::{Core, Text};
+use tree_vm::{Core, Text};
 
 pub fn mount(builder: EngineBuilder) -> EngineBuilder {
     builder

@@ -1,7 +1,7 @@
 use code_graph_incremental::driver;
 use code_graph_incremental::language::SupportLang;
+use tree_vm::Core;
 use tree_vm::PipelineSource;
-use tree_vm::stock::Core;
 use tree_vm::{Config, Engine, Limits};
 mod common;
 
