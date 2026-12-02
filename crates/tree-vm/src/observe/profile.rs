@@ -14,7 +14,7 @@ use crate::observe::{Event, MemoOp, Observer, Outcome};
 use crate::program::expr::IndexSpec;
 use crate::program::host::Entry;
 use crate::program::{Key, Labels};
-use crate::sentinel::{Kill, Reason};
+use crate::sentinel::{Axis, Stop};
 use crate::tree::value::{Val, Vals};
 
 const MAX_DEPTH: usize = 48;
@@ -359,7 +359,7 @@ impl Tree {
         }
     }
 
-    fn write(self, tsv: &Tsv, killed: Option<&Kill>) {
+    fn write(self, tsv: &Tsv, killed: Option<&Stop>) {
         let tree = &self.label;
         let mut text: [String; STREAMS.len()] = Default::default();
         for ((stream, key), row) in &self.table.0 {
@@ -376,10 +376,10 @@ impl Tree {
             out.push('\n');
         }
         if let Some(k) = killed {
-            let (cause, spent, budget) = match k.reason {
-                Reason::Cancelled => ("cancelled".to_string(), String::new(), String::new()),
-                Reason::Timeout { spent, budget } => {
-                    (clean(&k.label), spent.to_string(), budget.to_string())
+            let (cause, spent, budget) = match k.axis {
+                Axis::Cancel => ("cancelled".to_string(), String::new(), String::new()),
+                Axis::Millis | Axis::Steps => {
+                    (clean(&k.label), k.axis.show(k.spent), k.axis.show(k.limit))
                 }
                 _ => (clean(&k.label), String::new(), String::new()),
             };
@@ -434,7 +434,7 @@ impl Profile {
         tsv.write(&[(Stream::Transitions, &row)], false);
     }
 
-    fn tree_end(&self, tsv: &Tsv, group: &str, t: &mut Thread, killed: Option<&Kill>) {
+    fn tree_end(&self, tsv: &Tsv, group: &str, t: &mut Thread, killed: Option<&Stop>) {
         let Some(tree) = t
             .tree
             .take()

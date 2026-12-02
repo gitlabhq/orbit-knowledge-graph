@@ -1,14 +1,16 @@
 use super::{FLAGS, KindFilter, Pat, Slots, Test, Text, Tpl, TplText};
 use crate::base::error::Error;
-use crate::syntax;
+use crate::syntax::parse::{Rule, child, fail, first, quoted, rule, text};
+use crate::tree::Node;
 use crate::tree::symbols::Symbols;
 
 type R<T> = Result<T, Error>;
 pub type Data<'s> = &'s dyn Fn(&str) -> Option<Vec<String>>;
+pub type Renames<'s> = [(&'s str, &'s str)];
 
-pub fn pattern(spec: &syntax::Pattern, slots: &mut Slots, symbols: &Symbols, data: Data) -> R<Pat> {
-    match spec {
-        syntax::Pattern::NodeSpec { .. } | syntax::Pattern::Cap { .. } => Patterns {
+pub fn pattern(spec: Node<'_>, slots: &mut Slots, symbols: &Symbols, data: Data) -> R<Pat> {
+    match rule(spec) {
+        Rule::p_node | Rule::p_cap => Patterns {
             slots,
             symbols,
             data,
@@ -18,14 +20,14 @@ pub fn pattern(spec: &syntax::Pattern, slots: &mut Slots, symbols: &Symbols, dat
     }
 }
 
-pub type Shapes = std::collections::BTreeMap<String, syntax::Shape>;
+pub type Shapes = std::collections::BTreeMap<String, crate::syntax::Shape>;
 
-pub fn template<T>(
-    spec: &syntax::Template,
-    slots: &Slots,
-    symbols: &Symbols,
-    shapes: &Shapes,
-    text: &mut dyn FnMut(&syntax::Expr) -> R<T>,
+pub fn template<'s, T>(
+    spec: Node<'s>,
+    slots: &'s Slots,
+    symbols: &'s Symbols,
+    shapes: &'s Shapes,
+    text: &mut dyn FnMut(Node<'s>, &Renames<'s>) -> R<T>,
 ) -> R<Tpl<T>> {
     Templates {
         slots,
@@ -42,29 +44,27 @@ fn data_values(data: Data, name: &str) -> R<Vec<String>> {
     data(name).ok_or_else(|| Error::new(format!("unknown data %{name}")))
 }
 
-fn test(spec: &syntax::Test, symbols: &Symbols, data: Option<Data>) -> R<Test> {
-    let (mut kinds, mut named) = (Vec::new(), false);
-    for kind in &spec.kinds {
-        match kind {
-            syntax::Kind::Data(name) => {
+fn test(n: Node<'_>, symbols: &Symbols, data: Option<Data>) -> R<Test> {
+    let (mut kinds, mut named, mut negate) = (Vec::new(), false, false);
+    for kind in n.children() {
+        match rule(kind) {
+            Rule::negated => negate = true,
+            Rule::data => {
                 let data = data.ok_or_else(|| Error::new("data is not available here"))?;
                 kinds.extend(
-                    data_values(data, name)?
+                    data_values(data, text(first(kind)))?
                         .iter()
-                        .map(|k| symbols.intern_kind(k)),
+                        .map(|k| symbols.kinds.intern(k)),
                 );
             }
-            syntax::Kind::Quoted(kind) => kinds.push(symbols.intern_kind(kind)),
-            syntax::Kind::Name(kind) if kind == "_*_named" => named = true,
-            syntax::Kind::Name(kind) => kinds.push(symbols.intern_kind(kind)),
+            Rule::quoted => kinds.push(symbols.kinds.intern(quoted(kind))),
+            _ if text(kind) == "_*_named" => named = true,
+            _ => kinds.push(symbols.kinds.intern(text(kind))),
         }
     }
-    let kinds = match kinds.is_empty() && !spec.negate {
+    let kinds = match kinds.is_empty() && !negate {
         true => KindFilter::any(),
-        false => KindFilter {
-            kinds,
-            negate: spec.negate,
-        },
+        false => KindFilter { kinds, negate },
     };
     Ok(Test { kinds, named })
 }
@@ -76,52 +76,45 @@ struct Patterns<'s> {
 }
 
 impl Patterns<'_> {
-    fn element(&mut self, spec: &syntax::Pattern, field: u16) -> R<Pat> {
-        Ok(match spec {
-            syntax::Pattern::NodeSpec {
-                kind,
-                optional,
-                items,
-            } => self.node(kind, *optional, items, field)?,
-            syntax::Pattern::Not(inner) => Pat::Not(Box::new(self.element(inner, field)?)),
-            syntax::Pattern::Desc { stop, inner } => {
-                let stop = match stop {
+    fn element(&mut self, n: Node<'_>, field: u16) -> R<Pat> {
+        Ok(match rule(n) {
+            Rule::p_node => self.node(n, field)?,
+            Rule::p_not => Pat::Not(Box::new(self.element(first(n), field)?)),
+            Rule::p_desc => {
+                let stop = match child(n, Rule::test) {
                     Some(stop) => test(stop, self.symbols, Some(self.data))?.kinds,
                     None => KindFilter {
                         kinds: Vec::new(),
                         negate: false,
                     },
                 };
+                let inner = n.children().last().expect("a descent holds an element");
                 Pat::Desc(Box::new(self.element(inner, 0)?), stop)
             }
-            syntax::Pattern::Var { name, test: t } => {
-                let slot = self.slots.slot(name);
-                let test = self.test(slot, t.as_ref())?;
+            Rule::p_var => {
+                let slot = self.slots.slot(text(first(n)));
+                let test = self.test(slot, child(n, Rule::test))?;
                 Pat::Var { slot, field, test }
             }
-            syntax::Pattern::Cap {
-                name,
-                optional,
-                test: t,
-                guard,
-            } => {
-                let slot = self.slots.slot(name);
-                let (test, guard) = match guard {
+            Rule::p_cap => {
+                let slot = self.slots.slot(text(first(n)));
+                let (test, guard) = match child(n, Rule::p_node) {
                     Some(g) => (Test::any(), Some(Box::new(self.element(g, 0)?))),
-                    None => (self.test(slot, t.as_ref())?, None),
+                    None => (self.test(slot, child(n, Rule::test))?, None),
                 };
                 Pat::Cap {
                     slot,
                     field,
                     test,
                     guard,
-                    optional: *optional,
+                    optional: child(n, Rule::optional).is_some(),
                 }
             }
+            other => unreachable!("{other:?} is not a pattern"),
         })
     }
 
-    fn test(&mut self, slot: u16, spec: Option<&syntax::Test>) -> R<Test> {
+    fn test(&mut self, slot: u16, spec: Option<Node<'_>>) -> R<Test> {
         let Some(spec) = spec else {
             return Ok(Test::any());
         };
@@ -130,26 +123,23 @@ impl Patterns<'_> {
         Ok(test)
     }
 
-    fn node(
-        &mut self,
-        kind: &syntax::Kind,
-        optional: bool,
-        items: &[syntax::Item],
-        field: u16,
-    ) -> R<Pat> {
+    fn node(&mut self, n: Node<'_>, field: u16) -> R<Pat> {
         let symbols = self.symbols;
+        let mut parts = n.children().peekable();
+        let kind = parts.next().expect("a node has a kind");
+        let optional = parts.next_if(|p| rule(*p) == Rule::optional).is_some();
         let mut param = None;
-        let kind = match kind {
-            syntax::Kind::Quoted(kind) => KindFilter::one(symbols.intern_kind(kind)),
-            syntax::Kind::Data(name) => KindFilter {
-                kinds: data_values(self.data, name)?
+        let kind = match (rule(kind), text(kind)) {
+            (Rule::quoted, _) => KindFilter::one(symbols.kinds.intern(quoted(kind))),
+            (Rule::data, _) => KindFilter {
+                kinds: data_values(self.data, text(first(kind)))?
                     .iter()
-                    .map(|k| symbols.intern_kind(k))
+                    .map(|k| symbols.kinds.intern(k))
                     .collect(),
                 negate: false,
             },
-            syntax::Kind::Name(name) if name == "_" => KindFilter::any(),
-            syntax::Kind::Name(name)
+            (_, "_") => KindFilter::any(),
+            (_, name)
                 if name
                     .bytes()
                     .all(|b| b.is_ascii_uppercase() || b == b'_' || b.is_ascii_digit())
@@ -158,58 +148,45 @@ impl Patterns<'_> {
                 param = self.slots.get(name);
                 KindFilter::any()
             }
-            syntax::Kind::Name(kind) => KindFilter::one(symbols.intern_kind(kind)),
+            (_, kind) => KindFilter::one(symbols.kinds.intern(kind)),
         };
-        let (mut text, mut kids, mut tags) = (Text::Any, Vec::new(), Vec::new());
+        let (mut text_test, mut kids, mut tags) = (Text::Any, Vec::new(), Vec::new());
         let (mut flags, mut unflags) = (0u8, 0u8);
-        for item in items {
-            match item {
-                syntax::Item::Flag { name, absent } => {
-                    match (FLAGS.iter().position(|f| f == name), absent) {
+        for item in parts {
+            match rule(item) {
+                Rule::p_flag => {
+                    let absent = child(item, Rule::negated).is_some();
+                    let name = text(item.children().last().expect("a flag has a name"));
+                    match (FLAGS.iter().position(|f| *f == name), absent) {
                         (Some(bit), false) => flags |= 1 << bit,
                         (Some(bit), true) => unflags |= 1 << bit,
                         (None, _) => tags.push((symbols.syms.intern(name), !absent)),
                     }
                 }
-                syntax::Item::Text(syntax::Text::Literal(lit)) => {
-                    text = Text::Syms([symbols.syms.intern(lit)].into());
+                Rule::quoted => text_test = Text::Syms([symbols.syms.intern(quoted(item))].into()),
+                Rule::text_prefix => text_test = Text::Prefix(quoted(item).into()),
+                Rule::text_regex => text_test = Text::Regex(regex::Regex::new(quoted(item))?),
+                Rule::data => {
+                    let syms = data_values(self.data, text(first(item)))?;
+                    text_test = Text::Syms(syms.iter().map(|s| symbols.syms.intern(s)).collect());
                 }
-                syntax::Item::Text(syntax::Text::Prefix(prefix)) => {
-                    text = Text::Prefix(prefix.as_str().into());
+                Rule::p_field => {
+                    let mut parts = item.children().peekable();
+                    let field = symbols
+                        .fields
+                        .intern(text(parts.next().expect("a field name")));
+                    let optional = parts.next_if(|p| rule(*p) == Rule::optional).is_some();
+                    let kid = parts.next().expect("a field holds an element");
+                    kids.push(self.kid(kid, field, optional)?);
                 }
-                syntax::Item::Text(syntax::Text::Regex(re)) => {
-                    text = Text::Regex(regex::Regex::new(re)?)
-                }
-                syntax::Item::Text(syntax::Text::Data(name)) => {
-                    let syms = data_values(self.data, name)?;
-                    text = Text::Syms(syms.iter().map(|s| symbols.syms.intern(s)).collect());
-                }
-                syntax::Item::Kid {
-                    field,
-                    optional,
-                    pattern,
-                } => {
-                    let field = field.as_ref().map_or(0, |f| symbols.intern_field(f));
-                    let mut kid = self.element(pattern, field)?;
-                    if *optional {
-                        match &mut kid {
-                            Pat::NodeSpec { optional, .. } | Pat::Cap { optional, .. } => {
-                                *optional = true
-                            }
-                            _ => {
-                                return Err(Error::new("only a node or a capture can be optional"));
-                            }
-                        }
-                    }
-                    kids.push(kid);
-                }
+                _ => kids.push(self.kid(item, 0, false)?),
             }
         }
         Ok(Pat::NodeSpec {
             kind,
             param,
             field,
-            text,
+            text: text_test,
             tags: tags.into(),
             flags,
             unflags,
@@ -217,150 +194,152 @@ impl Patterns<'_> {
             optional,
         })
     }
+
+    fn kid(&mut self, n: Node<'_>, field: u16, optional: bool) -> R<Pat> {
+        let mut kid = self.element(n, field)?;
+        if optional {
+            match &mut kid {
+                Pat::NodeSpec { optional, .. } | Pat::Cap { optional, .. } => *optional = true,
+                _ => return Err(Error::new("only a node or a capture can be optional")),
+            }
+        }
+        Ok(kid)
+    }
 }
 
-struct Templates<'s, T> {
+struct Templates<'s, 't, T> {
     slots: &'s Slots,
     symbols: &'s Symbols,
     shapes: &'s Shapes,
-    args: Vec<(&'s str, &'s syntax::ShapeArg)>,
-    text: &'s mut dyn FnMut(&syntax::Expr) -> R<T>,
+    args: Vec<(&'s str, &'s str, bool)>,
+    text: &'t mut dyn FnMut(Node<'s>, &Renames<'s>) -> R<T>,
     texts: usize,
 }
 
-impl<'s, T> Templates<'s, T> {
-    fn arg<'n>(&self, name: &'n str) -> (&'n str, bool)
-    where
-        's: 'n,
-    {
-        match self.args.iter().find(|(param, _)| *param == name) {
-            Some((_, arg)) => (&arg.name, arg.variadic),
+impl<'s, T> Templates<'s, '_, T> {
+    fn arg(&self, name: &'s str) -> (&'s str, bool) {
+        match self.args.iter().find(|(param, ..)| *param == name) {
+            Some(&(_, arg, variadic)) => (arg, variadic),
             None => (name, false),
         }
     }
 
-    fn slot(&self, name: &str, at: syntax::At) -> R<u16> {
+    fn slot(&self, n: Node<'s>) -> R<u16> {
+        let name = text(first(n));
         self.slots
             .get(self.arg(name).0)
-            .ok_or_else(|| at.error(format_args!("unknown capture ${name}")))
+            .ok_or_else(|| fail(n, format_args!("unknown capture ${name}")))
     }
 
-    fn element(&mut self, spec: &'s syntax::Template, field: u16) -> R<Tpl<T>> {
+    fn element(&mut self, n: Node<'s>, field: u16) -> R<Tpl<T>> {
         let symbols = self.symbols;
-        Ok(match spec {
-            syntax::Template::NodeSpec {
-                kind,
-                at,
-                optional,
-                items,
-            } => self.node(kind, *at, *optional, items, field)?,
-            syntax::Template::Var {
-                name,
-                at,
-                test: t,
-                rekind,
-            } => self.var(name, *at, t.as_ref(), rekind.as_ref())?,
-            syntax::Template::Cap { name, at, rekind } if self.arg(name).1 => {
-                self.var(name, *at, None, rekind.as_ref())?
-            }
-            syntax::Template::Cap { name, at, rekind } => {
-                let slot = self.slot(name, *at)?;
-                if rekind.as_ref().is_some_and(|r| r.leaf) {
-                    return Err(at.error("`=>` needs a variadic"));
+        let rekind = child(n, Rule::rekind);
+        Ok(match rule(n) {
+            Rule::t_node => self.node(n, field)?,
+            Rule::t_var => self.var(n, child(n, Rule::test), rekind)?,
+            Rule::t_cap if self.arg(text(first(n))).1 => self.var(n, None, rekind)?,
+            Rule::t_cap => {
+                let slot = self.slot(n)?;
+                if rekind.is_some_and(|r| child(r, Rule::leaf).is_some()) {
+                    return Err(fail(n, "`=>` needs a variadic"));
                 }
                 Tpl::Cap {
                     slot,
                     field,
-                    rekind: rekind.as_ref().map(|r| symbols.intern_kind(&r.kind)),
+                    rekind: rekind.map(|r| symbols.kinds.intern(text(rekinded(r)))),
                 }
             }
-            syntax::Template::Spread { name, at, kids } => Tpl::Spread {
-                slot: self.slot(name, *at)?,
-                kids: kids
-                    .iter()
+            Rule::t_spread => Tpl::Spread {
+                slot: self.slot(n)?,
+                kids: n
+                    .children()
+                    .skip(1)
                     .map(|k| self.element(k, 0))
                     .collect::<R<Vec<_>>>()?
                     .into(),
             },
-            syntax::Template::Shape { name, at, args } => {
+            Rule::t_shape => {
+                let name = text(first(n));
                 let shape = self
                     .shapes
                     .get(name)
-                    .ok_or_else(|| at.error(format_args!("unknown shape %{name}")))?;
+                    .ok_or_else(|| fail(n, format_args!("unknown shape %{name}")))?;
+                let args: Vec<Node<'s>> = n.children().skip(1).collect();
                 if args.len() != shape.params.len() {
                     let takes = shape.params.len();
-                    return Err(at.error(format_args!("%{name} takes {takes} arguments")));
+                    return Err(fail(n, format_args!("%{name} takes {takes} arguments")));
                 }
-                let bound = shape.params.iter().map(String::as_str).zip(args).collect();
+                let bound = shape
+                    .params
+                    .iter()
+                    .zip(args)
+                    .map(|(param, a)| {
+                        let variadic = child(a, Rule::variadic).is_some();
+                        let arg = text(a.children().last().expect("an argument names a capture"));
+                        (param.as_str(), arg, variadic)
+                    })
+                    .collect();
                 let outer = std::mem::replace(&mut self.args, bound);
-                let body = self.element(&shape.body, field);
+                let body = self.element(shape.body.top(), field);
                 self.args = outer;
-                body.map_err(|e| at.error(format_args!("%{name} {:?}: {}", shape.src, e.0)))?
+                body.map_err(|e| fail(n, format_args!("%{name} {:?}: {}", shape.body.src(), e.0)))?
             }
+            other => unreachable!("{other:?} is not a template"),
         })
     }
 
-    fn var(
-        &self,
-        name: &str,
-        at: syntax::At,
-        t: Option<&syntax::Test>,
-        rekind: Option<&syntax::Rekind>,
-    ) -> R<Tpl<T>> {
+    fn var(&self, n: Node<'s>, t: Option<Node<'s>>, rekind: Option<Node<'s>>) -> R<Tpl<T>> {
         let symbols = self.symbols;
         Ok(Tpl::Var {
-            slot: self.slot(name, at)?,
+            slot: self.slot(n)?,
             test: match t {
-                Some(t) => test(t, symbols, None).map_err(|e| at.error(e.0))?,
+                Some(t) => test(t, symbols, None).map_err(|e| fail(n, e.0))?,
                 None => Test::any(),
             },
-            rekind: rekind.map(|r| symbols.intern_kind(&r.kind)),
-            leaf: rekind.is_some_and(|r| r.leaf),
+            rekind: rekind.map(|r| symbols.kinds.intern(text(rekinded(r)))),
+            leaf: rekind.is_some_and(|r| child(r, Rule::leaf).is_some()),
         })
     }
 
-    fn node(
-        &mut self,
-        kind: &str,
-        at: syntax::At,
-        optional: bool,
-        items: &'s [syntax::TemplateItem],
-        field: u16,
-    ) -> R<Tpl<T>> {
+    fn node(&mut self, n: Node<'s>, field: u16) -> R<Tpl<T>> {
         let symbols = self.symbols;
-        let kind = symbols.intern_kind(kind);
-        let (mut text, mut kids) = (TplText::None, Vec::new());
-        for item in items {
-            match item {
-                syntax::TemplateItem::Literal(_) | syntax::TemplateItem::Text { .. }
-                    if !matches!(text, TplText::None) =>
-                {
-                    return Err(at.error("a node has one text"));
+        let mut parts = n.children().peekable();
+        let kind = parts.next().expect("a node has a kind");
+        let kind = symbols.kinds.intern(match rule(kind) {
+            Rule::quoted => quoted(kind),
+            _ => text(kind),
+        });
+        let optional = parts.next_if(|p| rule(*p) == Rule::optional).is_some();
+        let (mut text_of, mut kids) = (TplText::None, Vec::new());
+        for item in parts {
+            match rule(item) {
+                Rule::quoted | Rule::t_text if !matches!(text_of, TplText::None) => {
+                    return Err(fail(n, "a node has one text"));
                 }
-                syntax::TemplateItem::Literal(lit) => text = TplText::Lit(symbols.syms.intern(lit)),
-                syntax::TemplateItem::Text { name, at, expr } => {
-                    let slot = self.slot(name, *at)?;
-                    let expr = match self.args.is_empty() {
-                        true => (self.text)(expr)?,
-                        false => {
-                            let renamed = self.renamed(expr);
-                            (self.text)(&renamed)?
-                        }
-                    };
-                    text = TplText::Expr {
+                Rule::quoted => text_of = TplText::Lit(symbols.syms.intern(quoted(item))),
+                Rule::t_text => {
+                    let slot = self.slot(item)?;
+                    let renames: Vec<(&str, &str)> = self
+                        .args
+                        .iter()
+                        .map(|&(param, arg, _)| (param, arg))
+                        .collect();
+                    text_of = TplText::Expr {
                         slot,
                         index: self.texts,
-                        expr,
+                        expr: (self.text)(item, &renames)?,
                     };
                     self.texts += 1;
                 }
-                syntax::TemplateItem::Kid { field, template } => {
-                    let field = field.as_ref().map_or(0, |f| symbols.intern_field(f));
-                    kids.push(self.element(template, field)?);
+                Rule::t_field => {
+                    let field = symbols.fields.intern(text(first(item)));
+                    let kid = item.children().last().expect("a field holds an element");
+                    kids.push(self.element(kid, field)?);
                 }
+                _ => kids.push(self.element(item, 0)?),
             }
         }
-        let labelled = match text {
+        let labelled = match text_of {
             TplText::Expr { slot, .. } => kids
                 .iter()
                 .any(|kid| matches!(kid, Tpl::Cap { slot: s, .. } if *s == slot)),
@@ -369,35 +348,14 @@ impl<'s, T> Templates<'s, T> {
         Ok(Tpl::NodeSpec {
             kind,
             field,
-            text,
+            text: text_of,
             kids: kids.into(),
             optional,
             labelled,
         })
     }
+}
 
-    fn renamed(&self, e: &syntax::Expr) -> syntax::Expr {
-        let each = |e: &syntax::Expr| self.renamed(e);
-        match e {
-            syntax::Expr::Capture(name, at) => {
-                syntax::Expr::Capture(self.arg(name).0.to_owned(), *at)
-            }
-            syntax::Expr::Call(call) => syntax::Expr::Call(syntax::Call {
-                piped: call.piped.as_deref().map(|p| Box::new(each(p))),
-                args: call
-                    .args
-                    .iter()
-                    .map(|a| match a {
-                        syntax::Arg::Expr(e) => syntax::Arg::Expr(each(e)),
-                        syntax::Arg::Lambda(x, e) => syntax::Arg::Lambda(x.clone(), each(e)),
-                        syntax::Arg::Named(n, e) => syntax::Arg::Named(n.clone(), each(e)),
-                        index => index.clone(),
-                    })
-                    .collect(),
-                ..call.clone()
-            }),
-            syntax::Expr::Or(a, b) => syntax::Expr::Or(Box::new(each(a)), Box::new(each(b))),
-            other => other.clone(),
-        }
-    }
+fn rekinded(rekind: Node<'_>) -> Node<'_> {
+    rekind.children().last().expect("a rekind names a kind")
 }

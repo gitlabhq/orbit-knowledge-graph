@@ -9,7 +9,7 @@ pub use tsv::Tsv;
 use std::sync::Arc;
 
 use crate::program::Labels;
-use crate::sentinel::Kill;
+use crate::sentinel::Stop;
 #[cfg(feature = "profile")]
 use crate::{
     base::id::Id,
@@ -126,7 +126,7 @@ pub enum Event<'a> {
         outcome: Outcome,
         counts: VmCounts,
     },
-    Killed(&'a Kill),
+    Killed(&'a Stop),
 }
 
 #[cfg(feature = "profile")]

@@ -13,7 +13,7 @@ use crate::run::Input;
 use crate::run::report::{Parsed, Report};
 use crate::sentinel::config::Position;
 use crate::sentinel::schedule::Scheduler;
-use crate::sentinel::{Cut, Kill, Limits, Reason};
+use crate::sentinel::{Axis, Meter, Stop};
 use crate::session::{Fingerprint, Grouped, Reindexing, Session, SessionData, TreeSnapshot};
 use crate::tree::value::Loc;
 use crate::tree::value::Val;
@@ -75,12 +75,12 @@ enum Outcome {
 }
 
 impl Engine {
-    pub fn index<I: Source, E: From<Kill>>(
+    pub fn index<I: Source, E: From<Stop>>(
         &self,
         session: Session,
         entries: &[(&str, Fingerprint)],
         open: impl FnOnce(&[String]) -> Result<I, E>,
-        limits: &Limits,
+        limits: &Meter,
     ) -> Result<(Session, Report), E> {
         let mut reindex = self.reindex(session, entries);
         let source = open(reindex.changed())?;
@@ -124,9 +124,7 @@ impl Engine {
             bytes = bytes.saturating_add(about.bytes);
             let cap = config.max_set_input_bytes;
             if cap > 0 && bytes > cap {
-                report
-                    .cuts
-                    .push(Cut::new("manifests", label, bytes as usize, cap as usize));
+                report.cuts.push(Stop::cut("manifests", label, bytes, cap));
                 break;
             }
             match source.read(label) {
@@ -149,7 +147,7 @@ impl Engine {
             })
             .collect();
         let ran = reindex.inputs(&inputs, limits);
-        limits.check()?;
+        limits.spend(0)?;
         for ((label, text), (elapsed, result)) in parse.iter().zip(ran) {
             report.inputs.push(Parsed {
                 label: label.to_string(),
@@ -240,8 +238,8 @@ impl<'e> Reindex<'e> {
     pub fn inputs(
         &mut self,
         inputs: &[Input<'_>],
-        limits: &Limits,
-    ) -> Vec<(Duration, Result<(), Kill>)> {
+        limits: &Meter,
+    ) -> Vec<(Duration, Result<(), Stop>)> {
         let ran = Scheduler::ambient().each(inputs.len(), |at| {
             let started = Instant::now();
             let ran = self.one(inputs[at], limits);
@@ -255,7 +253,7 @@ impl<'e> Reindex<'e> {
             .collect()
     }
 
-    fn one(&self, input: Input<'_>, limits: &Limits) -> (Ran, Result<(), Kill>) {
+    fn one(&self, input: Input<'_>, limits: &Meter) -> (Ran, Result<(), Stop>) {
         let mut report = Report::default();
         let ran = self
             .engine
@@ -322,7 +320,7 @@ impl Step<Inputs> {
         self.0.data.session.push(&label, vec![tree], Vec::new());
     }
 
-    pub fn run(self, engine: &Engine, run: &Limits) -> Result<(Session<Grouped>, Report), Kill> {
+    pub fn run(self, engine: &Engine, run: &Meter) -> Result<(Session<Grouped>, Report), Stop> {
         engine.group_phases(self.0.data, run)
     }
 }
@@ -392,7 +390,7 @@ impl Step<Round> {
         session.own.len() - from.0 + session.group.len() - from.1
     }
 
-    pub fn run(self, engine: &Engine, run: &Limits) -> Result<(Session<Grouped>, Report), Error> {
+    pub fn run(self, engine: &Engine, run: &Meter) -> Result<(Session<Grouped>, Report), Error> {
         let State { data, stage } = self.0;
         if stage.program != engine.image.program_hash {
             return Err(Error(
@@ -447,20 +445,21 @@ impl Step<Round> {
                 .done
                 .kills
                 .iter()
-                .map(|k| (k.label.to_string(), k.path.clone(), k.reason))
+                .map(|k| {
+                    (
+                        k.label.to_string(),
+                        k.path.clone(),
+                        k.axis,
+                        k.spent,
+                        k.limit,
+                    )
+                })
                 .collect(),
             cuts: data
                 .done
                 .cuts
                 .iter()
-                .map(|c| {
-                    (
-                        c.label.to_string(),
-                        c.path.clone(),
-                        c.observed as u64,
-                        c.cap as u64,
-                    )
-                })
+                .map(|c| (c.label.to_string(), c.path.clone(), c.spent, c.limit))
                 .collect(),
             counters: data.done.counters.clone(),
         };
@@ -506,14 +505,14 @@ impl Step<Round> {
             kills: stored
                 .skipped
                 .into_iter()
-                .map(|(label, path, kill)| Kill::new(label, &path, kill))
+                .map(|(label, path, axis, spent, limit)| {
+                    Stop::new(label, &path, axis, spent, limit)
+                })
                 .collect(),
             cuts: stored
                 .cuts
                 .into_iter()
-                .map(|(label, path, observed, cap)| {
-                    Cut::new(label, &path, observed as usize, cap as usize)
-                })
+                .map(|(label, path, observed, cap)| Stop::cut(label, &path, observed, cap))
                 .collect(),
             counters: stored.counters,
             ..Report::default()
@@ -551,7 +550,7 @@ struct Stored {
     texts: Vec<(String, String)>,
     from: (u64, u64),
     rows: Vec<StoredRow>,
-    skipped: Vec<(String, String, Reason)>,
+    skipped: Vec<(String, String, Axis, u64, u64)>,
     cuts: Vec<(String, String, u64, u64)>,
     counters: Counters,
 }

@@ -4,7 +4,7 @@ use arrow::record_batch::RecordBatch;
 use code_graph_incremental::backend::tables::{self, ExportConfig, Scope, Tables};
 use code_graph_incremental::language::SupportLang;
 use code_graph_incremental::{Envelope, Error, Scalar, driver};
-use tree_vm::{Config, Engine, Limits};
+use tree_vm::{Config, Engine, Meter};
 mod common;
 use ontology::Ontology;
 
@@ -19,7 +19,7 @@ fn export_with(
     config: &ExportConfig,
     envelope: Envelope,
 ) -> Result<Exported, Error> {
-    let (state, report) = driver::index(engine, repository, &Limits::none())?;
+    let (state, report) = driver::index(engine, repository, &Meter::none())?;
     let tables = tables::export(
         engine,
         &state,
@@ -396,7 +396,11 @@ fn cross_file_timeout_still_exports_every_family() {
     let report = driver::repository(
         common::walk(repo.path()),
         driver::Options {
-            limits: Config::UNLIMITED.with("cross_file_resolve_ms", 0),
+            limits: Config::UNLIMITED.budget(
+                "cross_file_resolve_ms",
+                tree_vm::ext::Axis::Millis,
+                0,
+            ),
             ..options()
         },
         &envelope(),
@@ -420,7 +424,7 @@ fn cross_file_timeout_still_exports_every_family() {
         report
             .kills
             .iter()
-            .all(|skip| skip.label == "resolve" && skip.reason != tree_vm::ext::Reason::Cancelled)
+            .all(|skip| skip.label == "resolve" && skip.axis != tree_vm::ext::Axis::Cancel)
     );
 }
 
@@ -469,7 +473,7 @@ fn exporting_deeply_nested_definitions_grows_linearly() {
         let tables = Tables::load(&engine, &ontology, &ExportConfig::default()).unwrap();
         let started = Instant::now();
         let (state, report) =
-            driver::index(&engine, &common::walk(repo.path()), &Limits::none()).unwrap();
+            driver::index(&engine, &common::walk(repo.path()), &Meter::none()).unwrap();
         tables::export(
             &engine,
             &state,
@@ -508,7 +512,7 @@ fn exporting_some_trees_matches_the_full_export_of_those_files() {
     let ontology = Ontology::load_embedded().unwrap();
     let tables = Tables::load(&engine, &ontology, &ExportConfig::default()).unwrap();
     let (state, report) =
-        driver::index(&engine, &common::walk(repo.path()), &Limits::none()).unwrap();
+        driver::index(&engine, &common::walk(repo.path()), &Meter::none()).unwrap();
     let main = "main.py".to_string();
     let export = |only: Option<&rustc_hash::FxHashSet<_>>| Exported {
         tables: tables::export(

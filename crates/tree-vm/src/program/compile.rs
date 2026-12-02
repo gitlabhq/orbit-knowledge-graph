@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::base::error::Error;
 use crate::base::id::Id;
 use crate::pattern::{self, Shapes, Slots, Tpl};
-use crate::program::expr::{Expr, IndexSpec, Scope};
+use crate::program::expr::{Expr, IndexSpec, Scope, bare as unwrapped, word};
 use crate::program::host::Entry;
 use crate::program::host::Kind;
 use crate::program::host::{Registration, Registry};
@@ -13,10 +13,10 @@ use crate::program::{
     Cases, Def, Group, Indexer, Labels, Match, Pass, Phase, Pipeline, Roles, RowShape, Template,
     TreeSets,
 };
-use crate::syntax::{
-    self, DataSpec, DefBody, Line, Pair, Placed, Program, Rewrite, Rules, Section,
-};
-use crate::tree::symbols::{Symbols, TreeSet};
+use crate::syntax::parse::{Rule, child, first, rule, text};
+use crate::syntax::{self, DataSpec, DefBody, Pair, Parsed, Placed, Program, Rules, Section};
+use crate::tree::Node;
+use crate::tree::symbols::{Declared, Symbols, TreeSet, Vocab};
 use crate::tree::value::Val;
 use crate::tree::value::Vals;
 use crate::tree::{EDGE_ATTRIBUTES, EdgeAttribute, EdgeKind};
@@ -28,29 +28,37 @@ fn within(src: &str) -> impl Fn(Error) -> Error + '_ {
 }
 
 impl Pipeline {
+    pub(crate) fn declare(symbols: &Symbols, program: &Program) -> R<Declared> {
+        let spec = &program.pipeline;
+        let declared = Declared {
+            edges: Default::default(),
+            edge_attributes: edge_attributes(spec)?,
+            tree_sets: declared_tree_sets(spec)?,
+            kinds: Vec::new(),
+        };
+        for edge in &spec.edges {
+            declared.edges.intern(edge);
+        }
+        let mut kinds = declared.kinds;
+        for kind in spec
+            .kinds
+            .iter()
+            .map(|k| usize::from(symbols.kinds.intern(k)))
+        {
+            kinds.resize(kinds.len().max(kind + 1), false);
+            kinds[kind] = true;
+        }
+        Ok(Declared { kinds, ..declared })
+    }
+
     pub(crate) fn build(
         symbols: &Symbols,
+        declared: &Declared,
         program: &Program,
         modules: Vec<Registration>,
     ) -> R<Self> {
         let registry = Registry::new(modules);
         let spec = &program.pipeline;
-        for edge in &spec.edges {
-            symbols.edges.intern(edge);
-        }
-        let declared = Error("these symbols already serve another engine".into());
-        symbols
-            .edge_attributes
-            .set(edge_attributes(spec)?)
-            .map_err(|_| declared.clone())?;
-        symbols
-            .tree_sets
-            .set(declared_tree_sets(spec)?)
-            .map_err(|_| declared)?;
-        for kind in &spec.kinds {
-            symbols.vocabulary.intern(kind);
-            symbols.intern_kind(kind);
-        }
         let names: BTreeSet<&String> = std::iter::once(&program.shared)
             .chain(&program.sets)
             .flat_map(|f| f.data.keys())
@@ -61,8 +69,12 @@ impl Pipeline {
             .map(|(at, &name)| (name.clone(), at as u16))
             .collect();
         let settings: Vec<_> = program.sets.iter().map(|s| s.data.clone()).collect();
-        let values = data_values(&settings, &names, symbols);
-        let enclosing: Vec<u16> = spec.scopes.iter().map(|k| symbols.intern_kind(k)).collect();
+        let values = data_values(&settings, &names, symbols, declared);
+        let enclosing: Vec<u16> = spec
+            .scopes
+            .iter()
+            .map(|k| symbols.kinds.intern(k))
+            .collect();
         let roles = registry
             .modules
             .iter()
@@ -77,7 +89,13 @@ impl Pipeline {
         let (rows, tables) = row_shapes(&program.shared.rows);
         let indexes = RefCell::new(Vec::new());
         let compiler = Compiler::new(
-            &registry, program, &ids, &settings, &tables, symbols, &indexes,
+            &registry,
+            program,
+            &ids,
+            &settings,
+            &tables,
+            Vocab { symbols, declared },
+            &indexes,
         )?;
         let (defs, overrides) = compiler.defs()?;
         let defs: Arc<[Def]> = defs.into();
@@ -129,7 +147,7 @@ impl Pipeline {
         })
     }
 
-    pub(crate) fn validate(&self, symbols: &Symbols) -> R<()> {
+    pub(crate) fn validate(&self, declared: &Declared) -> R<()> {
         self.phases.iter().try_for_each(check_walks)?;
         let (own, rest) = self.split();
         let grouped = |phase: &Phase| {
@@ -150,7 +168,7 @@ impl Pipeline {
             }
         }
         for (phases, set) in [own, rest].into_iter().flat_map(|phases| {
-            (0..symbols.tree_sets().len()).map(move |set| (phases, Id::new(set as u32)))
+            (0..declared.tree_sets.len()).map(move |set| (phases, Id::new(set as u32)))
         }) {
             let walks = |p: &Phase| p.walks.has(set);
             let Some(at) = phases.iter().position(|p| walks(p) && !p.builds()) else {
@@ -166,7 +184,7 @@ impl Pipeline {
                 )));
             }
         }
-        let input = symbols.input_set();
+        let input = declared.input_set();
         if let Some(late) = rest
             .iter()
             .find(|p| p.walks.has(input) && p.builds() && !grouped(p))
@@ -235,7 +253,7 @@ fn bind_roles(
         .map(|role| {
             let kind = pick(&bound.kinds, role, "kind")?;
             match spec.kinds.contains(&kind) {
-                true => Ok(symbols.intern_kind(&kind)),
+                true => Ok(symbols.kinds.intern(&kind)),
                 false => Err(Error::new(format!(
                     "{user}: kind {kind} is not in pipeline.yaml kinds"
                 ))),
@@ -253,16 +271,17 @@ fn data_values(
     merged: &[BTreeMap<String, DataSpec>],
     names: &BTreeSet<&String>,
     symbols: &Symbols,
+    declared: &Declared,
 ) -> Vec<Vec<Vals>> {
-    fn vals(spec: &DataSpec, symbols: &Symbols, out: &mut Vals) {
+    fn vals(spec: &DataSpec, symbols: &Symbols, declared: &Declared, out: &mut Vals) {
         match spec {
             DataSpec::Bool(b) => out.push(Val::Bool(*b)),
             DataSpec::Num(n) => out.push(Val::Sym(*n)),
-            DataSpec::Str(s) => out.push(match symbols.vocabulary.lookup(s) {
-                0 => Val::Sym(symbols.syms.intern(s)),
-                _ => Val::Kind(symbols.intern_kind(s)),
+            DataSpec::Str(s) => out.push(match declared.is_kind(symbols.kinds.get(s)) {
+                false => Val::Sym(symbols.syms.intern(s)),
+                true => Val::Kind(symbols.kinds.get(s)),
             }),
-            DataSpec::List(items) => items.iter().for_each(|i| vals(i, symbols, out)),
+            DataSpec::List(items) => items.iter().for_each(|i| vals(i, symbols, declared, out)),
         }
     }
     merged
@@ -273,7 +292,7 @@ fn data_values(
                 .map(|&name| {
                     let mut out = Vals::new();
                     if let Some(spec) = data.get(name) {
-                        vals(spec, symbols, &mut out);
+                        vals(spec, symbols, declared, &mut out);
                     }
                     out
                 })
@@ -343,10 +362,10 @@ fn walk_of(spec: &syntax::Phase) -> R<(bool, bool)> {
     Ok((post, stable))
 }
 
-fn tree_sets(symbols: &Symbols, spec: &syntax::Phase, names: &[String]) -> R<TreeSets> {
+fn tree_sets(declared: &Declared, spec: &syntax::Phase, names: &[String]) -> R<TreeSets> {
     let mut sets = TreeSets::default();
     for name in names {
-        let set = symbols
+        let set = declared
             .tree_set(name)
             .ok_or_else(|| Error::new(format!("phase {}: unknown tree set: {name}", spec.name)))?;
         sets.0 |= TreeSets::only(set).0;
@@ -370,7 +389,7 @@ fn check_walks(phase: &Phase) -> R<()> {
 
 #[derive(Clone, Copy)]
 enum Written<'p> {
-    Rewrite(&'p Pair<Rewrite>, &'p Section),
+    Rewrite(&'p Pair<Parsed>, &'p Section),
     Group(&'p Pair<syntax::Value>),
 }
 
@@ -388,6 +407,7 @@ struct Compiler<'a> {
     phased: Vec<(String, usize)>,
     locals: Vec<HashMap<String, (u16, usize)>>,
     symbols: &'a Symbols,
+    declared: &'a Declared,
     indexes: &'a RefCell<Vec<IndexSpec>>,
     tables: &'a Tables,
 }
@@ -399,7 +419,7 @@ impl<'a> Compiler<'a> {
         data: &'a HashMap<String, u16>,
         values: &'a [BTreeMap<String, DataSpec>],
         tables: &'a Tables,
-        symbols: &'a Symbols,
+        vocab: Vocab<'a>,
         indexes: &'a RefCell<Vec<IndexSpec>>,
     ) -> R<Self> {
         let mut defs = HashMap::new();
@@ -450,7 +470,8 @@ impl<'a> Compiler<'a> {
             defs,
             phased,
             locals,
-            symbols,
+            symbols: vocab.symbols,
+            declared: vocab.declared,
             indexes,
             tables,
         })
@@ -468,6 +489,7 @@ impl<'a> Compiler<'a> {
             modules: &self.modules,
             registry: self.registry,
             symbols: self.symbols,
+            declared: self.declared,
             data: self.data,
             defs: &self.defs,
             locals: &self.locals,
@@ -476,6 +498,7 @@ impl<'a> Compiler<'a> {
             tables: self.tables,
             effects,
             shared,
+            renames: &[],
         }
     }
 
@@ -491,7 +514,7 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    fn owners(&self, pattern: &syntax::Pattern, owner: Option<u8>) -> Vec<Option<u8>> {
+    fn owners(&self, pattern: Node<'_>, owner: Option<u8>) -> Vec<Option<u8>> {
         let read = Cell::new(false);
         let probe = |_: &str| {
             read.set(true);
@@ -508,7 +531,7 @@ impl<'a> Compiler<'a> {
 
     fn matcher(
         &self,
-        pattern: &syntax::Pattern,
+        pattern: Node<'_>,
         src: &str,
         owner: Option<u8>,
         params: &[String],
@@ -654,30 +677,30 @@ impl<'a> Compiler<'a> {
             None => d.name.clone().into(),
         };
         let cases = match &d.body {
-            DefBody::Expr(line) => vec![(None, line)],
+            DefBody::Expr(value) => vec![(None, value)],
             DefBody::Cases(cases) => cases
                 .iter()
-                .map(|(rule, line)| (Some(rule), line))
+                .map(|(rule, value)| (Some(rule), value))
                 .collect(),
         };
         let mut compiled = Vec::new();
         let mut slots = d.params.len().max(1);
         for (rule, value) in cases {
             let in_rule = |e: Error| match rule {
-                Some(rule) => at(within(&rule.src)(e)),
+                Some(rule) => at(within(rule.src())(e)),
                 None => at(e),
             };
-            if rule.is_some_and(|r| r.step.is_some()) {
+            if rule.is_some_and(|r| child(r.root(), Rule::step).is_some()) {
                 return Err(in_rule(Error::new("only a group rule follows edges")));
             }
-            let pattern = rule.and_then(|r| r.pattern.as_ref());
+            let pattern = rule.and_then(pattern_of);
             let owners = match pattern {
                 Some(pattern) => self.owners(pattern, owner),
                 None => vec![owner],
             };
             for at in owners {
                 let m = pattern
-                    .map(|p| self.matcher(p, &rule.expect("a pattern").src, at, &d.params))
+                    .map(|p| self.matcher(p, rule.expect("a pattern").src(), at, &d.params))
                     .transpose()
                     .map_err(in_rule)?;
                 let own = m
@@ -686,13 +709,13 @@ impl<'a> Compiler<'a> {
                 let cell = RefCell::new(own);
                 let scope = self.scope(&cell, false, shared, owner);
                 let guard = rule
-                    .and_then(|r| r.when.as_ref())
+                    .and_then(when_of)
                     .map(|w| scope.expr(w))
                     .transpose()
                     .map_err(in_rule)?;
                 let value = scope
-                    .expr(&value.expr)
-                    .map_err(|e| in_rule(within(&value.src)(e)))?;
+                    .expr(value.top())
+                    .map_err(|e| in_rule(within(value.src())(e)))?;
                 slots = slots.max(cell.borrow().len());
                 compiled.push((0, (m, guard, value)));
             }
@@ -776,9 +799,9 @@ impl<'a> Compiler<'a> {
             name: spec.name.clone(),
             label: Box::leak(label.into_boxed_str()),
             budget: spec.budget.clone(),
-            walks: tree_sets(self.symbols, spec, &spec.walks)?,
-            reads: tree_sets(self.symbols, spec, &spec.reads)?,
-            input: self.symbols.input_set(),
+            walks: tree_sets(self.declared, spec, &spec.walks)?,
+            reads: tree_sets(self.declared, spec, &spec.reads)?,
+            input: self.declared.input_set(),
             until_stable,
             declared_builds: spec.builds,
             modules,
@@ -837,12 +860,11 @@ impl<'a> Compiler<'a> {
                     Written::Group(p) => (&p.rule, &p.origin),
                 };
                 let in_rule =
-                    |e: Error| Error::new(format!("{origin}: {}", within(&spec.src)(e).0));
-                let pattern = spec
-                    .pattern
-                    .as_ref()
+                    |e: Error| Error::new(format!("{origin}: {}", within(spec.src())(e).0));
+                let pattern = pattern_of(spec)
                     .ok_or_else(|| in_rule(Error::new("`_` matches only in a definition")))?;
-                if spec.step.is_some() && matches!(rule, Written::Rewrite(..)) {
+                if child(spec.root(), Rule::step).is_some() && matches!(rule, Written::Rewrite(..))
+                {
                     return Err(in_rule(Error::new("only a group rule follows edges")));
                 }
                 for owner in self.owners(pattern, owner) {
@@ -860,23 +882,21 @@ impl<'a> Compiler<'a> {
     fn case(
         &self,
         rule: Written,
-        pattern: &syntax::Pattern,
+        pattern: Node<'_>,
         owner: Option<u8>,
         shapes: &Shapes,
         case: usize,
         pass: &mut Pass,
     ) -> R<(Match, Option<Expr>, Expr, bool)> {
-        let (spec, origin, text) = match rule {
+        let (spec, origin, written) = match rule {
             Written::Rewrite(p, _) => (&p.rule, &p.origin, &p.text),
             Written::Group(p) => (&p.rule, &p.origin, &p.text),
         };
-        let in_rule = |e: Error| Error::new(format!("{origin}: {}", within(&spec.src)(e).0));
+        let in_rule = |e: Error| Error::new(format!("{origin}: {}", within(spec.src())(e).0));
         let mut m = self
-            .matcher(pattern, &spec.src, owner, &[])
+            .matcher(pattern, spec.src(), owner, &[])
             .map_err(in_rule)?;
-        let guard = spec
-            .when
-            .as_ref()
+        let guard = when_of(spec)
             .map(|w| {
                 self.scope(&RefCell::new(m.slots.clone()), true, None, owner)
                     .expr(w)
@@ -886,7 +906,7 @@ impl<'a> Compiler<'a> {
         let cell = RefCell::new(m.slots.clone());
         let (value, stop) = match rule {
             Written::Rewrite(pair, section) => {
-                let in_value = |e: Error| in_rule(within(text)(e));
+                let in_value = |e: Error| in_rule(within(written)(e));
                 let built = pass.templates.len();
                 let value = self
                     .rewrite(&pair.value, &m, case as u16, &cell, shapes, pass)
@@ -898,12 +918,12 @@ impl<'a> Compiler<'a> {
                 (value, made.iter().any(|t| t.replace))
             }
             Written::Group(pair) => {
-                let step = spec
-                    .step
-                    .as_ref()
+                let step = child(spec.root(), Rule::step)
                     .map(|step| {
-                        let edge = self.edge_step(&step.kind, step.lacking.as_deref())?;
-                        Ok::<_, Error>((edge, cell.borrow_mut().slot(&step.target)))
+                        let lacking = child(step, Rule::lacking).map(|l| text(first(l)));
+                        let edge = self.edge_step(text(first(step)), lacking)?;
+                        let target = text(step.children().last().expect("a step names its target"));
+                        Ok::<_, Error>((edge, cell.borrow_mut().slot(target)))
                     })
                     .transpose()
                     .map_err(in_rule)?;
@@ -927,48 +947,62 @@ impl<'a> Compiler<'a> {
 
     fn rewrite(
         &self,
-        value: &Rewrite,
+        value: &Parsed,
         m: &Match,
         case: u16,
         slots: &RefCell<Slots>,
         shapes: &Shapes,
         pass: &mut Pass,
     ) -> R<Expr> {
-        let (append, tpls, unique, notes) = match value {
-            Rewrite::Expr(e) => return self.scope(slots, true, None, m.owner).expr(e),
-            Rewrite::Build {
-                append,
-                templates,
-                unique,
-                notes,
-            } => (*append, templates, unique, notes),
-        };
+        let top = value.top();
+        if rule(top) == Rule::expr {
+            return self.scope(slots, true, None, m.owner).expr(top);
+        }
+        let (mut append, mut tpls, mut unique, mut notes) = (false, Vec::new(), None, Vec::new());
+        for part in top.children() {
+            match rule(part) {
+                Rule::append => {
+                    append = true;
+                    tpls.extend(part.children());
+                }
+                Rule::unique => unique = Some(first(part)),
+                Rule::note => notes.push(part),
+                _ => tpls.push(part),
+            }
+        }
         let replace = !append && !tpls.is_empty();
         let scope = self.scope(slots, false, None, m.owner);
-        let mut text = |e: &syntax::Expr| scope.expr(e);
+        let mut text_of =
+            |n: Node<'_>, renames: &[(&str, &str)]| Scope { renames, ..scope }.expr(n);
         let tpls: Vec<Tpl<Expr>> = tpls
-            .iter()
-            .map(|t| pattern::template(t, &m.slots, self.symbols, shapes, &mut text))
+            .into_iter()
+            .map(|t| pattern::template(t, &m.slots, self.symbols, shapes, &mut text_of))
             .collect::<R<_>>()?;
         let mut tag_on = None;
         let mut tags = Vec::new();
         for note in notes {
-            if let Some(kind) = &note.on {
-                let kind = self.symbols.intern_kind(kind);
-                if tag_on.replace(kind).is_some_and(|k| k != kind) {
-                    return Err(Error::new("tags go on one kind"));
-                }
+            let mut parts = note.children();
+            let key = text(parts.next().expect("a note has a key"));
+            for part in parts {
+                let val = match rule(part) {
+                    Rule::kind => {
+                        let kind = self.symbols.kinds.intern(text(part));
+                        if tag_on.replace(kind).is_some_and(|k| k != kind) {
+                            return Err(Error::new("tags go on one kind"));
+                        }
+                        continue;
+                    }
+                    Rule::expr => scope.expr(part)?,
+                    _ => Expr::Lit(Val::Sym(
+                        self.symbols.syms.intern(text(part).trim_matches('\'')),
+                    )),
+                };
+                let key = self.symbols.syms.intern(key);
+                pass.tag_keys.push(key);
+                tags.push((key, val));
             }
-            let val = match &note.value {
-                syntax::NoteValue::Expr(e) => scope.expr(e)?,
-                syntax::NoteValue::Text(t) => Expr::Lit(Val::Sym(self.symbols.syms.intern(t))),
-            };
-            let key = self.symbols.syms.intern(&note.key);
-            pass.tag_keys.push(key);
-            tags.push((key, val));
         }
         let mut unique = unique
-            .as_ref()
             .map(|p| {
                 let mut slots = Slots::new();
                 let pat = pattern::pattern(p, &mut slots, self.symbols, &|_| None)?;
@@ -1003,14 +1037,14 @@ impl<'a> Compiler<'a> {
 
     fn edge_step(&self, kind: &str, lacking: Option<&str>) -> R<(EdgeKind, Option<u8>)> {
         let edge = self
-            .symbols
+            .declared
             .edge_kind(kind)
             .ok_or_else(|| Error::new(format!("edge kind {kind} is not in pipeline.yaml edges")))?;
         let lacking = lacking
             .map(|name| {
-                self.symbols
+                self.declared
                     .edge_attribute(name)
-                    .filter(|&slot| !self.symbols.edge_attributes()[slot].node)
+                    .filter(|&slot| !self.declared.edge_attributes[slot].node)
                     .map(|slot| slot as u8)
                     .ok_or_else(|| Error::new(format!("{name} is not a symbol edge attribute")))
             })
@@ -1030,9 +1064,9 @@ impl<'a> Compiler<'a> {
                 .iter()
                 .map(|e| self.edge(e, &scope))
                 .collect::<R<_>>()?,
-            syntax::Value::Exprs(lines) => lines
+            syntax::Value::Exprs(values) => values
                 .iter()
-                .map(|line| expr(&scope, line))
+                .map(|value| expr(&scope, value))
                 .collect::<R<_>>()?,
         };
         Ok(union(parts))
@@ -1040,11 +1074,11 @@ impl<'a> Compiler<'a> {
 
     fn edge(&self, edge: &syntax::Edge, scope: &Scope) -> R<Expr> {
         let (kind, _) = self.edge_step(&edge.kind, None)?;
-        let declared = self.symbols.edge_attributes();
-        let mut attrs: Vec<Option<&Line>> = vec![None; declared.len()];
+        let declared = &self.declared.edge_attributes;
+        let mut attrs: Vec<Option<&Parsed>> = vec![None; declared.len()];
         for (name, value) in &edge.attributes {
             let slot = self
-                .symbols
+                .declared
                 .edge_attribute(name)
                 .ok_or_else(|| Error::new(format!("unknown edge field {name}")))?;
             attrs[slot] = Some(value);
@@ -1054,15 +1088,9 @@ impl<'a> Compiler<'a> {
             Some(from) => expr(scope, from)?,
             None => self.core("scope", vec![Expr::Var(0)]),
         };
-        fn literal(line: &Line) -> Option<&str> {
-            match &line.expr {
-                syntax::Expr::Name(name, _)
-                    if name.chars().all(|c| c.is_ascii_lowercase() || c == '_') =>
-                {
-                    Some(name.as_str())
-                }
-                _ => None,
-            }
+        fn literal(value: &Parsed) -> Option<&str> {
+            word(value.top())
+                .filter(|name| name.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
         }
         let per_target = declared.iter().zip(&attrs).any(|(attribute, value)| {
             !attribute.node && value.is_some_and(|v| literal(v).is_none())
@@ -1102,14 +1130,14 @@ impl<'a> Compiler<'a> {
         for (id, index) in indexes.iter().enumerate() {
             let (pattern, key) = &index.label;
             let fail = |e: Error| Error::new(format!("index {pattern}: {}", e.0));
-            for owner in self.owners(&index.pattern, None) {
+            for owner in self.owners(index.pattern.top(), None) {
                 let at = self
-                    .matcher(&index.pattern, pattern, owner, &[])
+                    .matcher(index.pattern.top(), pattern, owner, &[])
                     .map_err(fail)?;
                 let key_expr = match (&index.key, key) {
                     (Some(e), Some(src)) => self
                         .scope(&RefCell::new(at.slots.clone()), false, None, index.owner)
-                        .expr(e)
+                        .expr(e.top())
                         .map_err(|e| fail(within(src)(e)))?,
                     _ if at.slots.len() > 1 => Expr::Var(1),
                     _ => Expr::Var(0),
@@ -1126,8 +1154,8 @@ impl<'a> Compiler<'a> {
     }
 }
 
-fn expr(scope: &Scope, line: &Line) -> R<Expr> {
-    scope.expr(&line.expr).map_err(within(&line.src))
+fn expr(scope: &Scope, value: &Parsed) -> R<Expr> {
+    scope.expr(value.top()).map_err(within(value.src()))
 }
 
 fn shadows(
@@ -1235,32 +1263,34 @@ fn row_shapes(specs: &BTreeMap<String, Vec<String>>) -> (Vec<RowShape>, Tables) 
     (rows, tables)
 }
 
-fn cancelled_tags(stage: &Section, pairs: &[Pair<Rewrite>]) -> R<()> {
-    let notes = |pair: &Pair<Rewrite>| match &pair.value {
-        Rewrite::Build { notes, .. } => notes.clone(),
-        Rewrite::Expr(_) => Vec::new(),
-    };
+fn cancelled_tags(stage: &Section, pairs: &[Pair<Parsed>]) -> R<()> {
     for (later, general) in pairs.iter().enumerate() {
-        let Some(kind) = general.rule.pattern.as_ref().and_then(bare) else {
+        let Some(kind) = pattern_of(&general.rule).and_then(bare) else {
             continue;
         };
-        if general.rule.when.is_some() {
+        if when_of(&general.rule).is_some() {
             continue;
         }
         let overwrites = notes(general);
         for specific in &pairs[..later] {
-            if specific.rule.pattern.as_ref().and_then(anchor) != Some(kind) {
+            if pattern_of(&specific.rule).and_then(anchor) != Some(kind) {
                 continue;
             }
             for note in notes(specific) {
-                let clash = overwrites
-                    .iter()
-                    .any(|o| o.key == note.key && o.on == note.on && o.value != note.value);
+                let (key, on, value) = note_parts(note);
+                let clash = overwrites.iter().any(|&o| {
+                    let (o_key, o_on, o_value) = note_parts(o);
+                    o_key == key && o_on == on && !same(o_value, value)
+                });
                 if clash {
                     return Err(Error::new(format!(
                         "{}: stage {}: {:?} sets #{} on every node {:?} matches, so the earlier \
                          rule's value never stays; put the general rule first",
-                        general.origin, stage.name, general.rule.src, note.key, specific.rule.src
+                        general.origin,
+                        stage.name,
+                        general.rule.src(),
+                        key,
+                        specific.rule.src()
                     )));
                 }
             }
@@ -1269,46 +1299,82 @@ fn cancelled_tags(stage: &Section, pairs: &[Pair<Rewrite>]) -> R<()> {
     Ok(())
 }
 
-fn anchor(p: &syntax::Pattern) -> Option<&str> {
-    fn named(test: &Option<syntax::Test>) -> Option<&str> {
-        match test {
-            Some(syntax::Test {
-                negate: false,
-                kinds,
-            }) => match kinds.as_slice() {
-                [syntax::Kind::Name(kind)] => Some(kind.as_str()),
-                _ => None,
-            },
-            _ => None,
-        }
+fn notes(pair: &Pair<Parsed>) -> Vec<Node<'_>> {
+    let top = pair.value.top();
+    match rule(top) {
+        Rule::build => top.children().filter(|n| rule(*n) == Rule::note).collect(),
+        _ => Vec::new(),
     }
-    match p {
-        syntax::Pattern::NodeSpec {
-            kind: syntax::Kind::Name(kind),
-            ..
-        } => Some(kind),
-        syntax::Pattern::Cap {
-            guard: Some(guard), ..
-        } => match &**guard {
-            syntax::Pattern::NodeSpec {
-                kind: syntax::Kind::Name(kind),
-                ..
-            } => Some(kind),
-            _ => None,
+}
+
+fn note_parts(note: Node<'_>) -> (&str, Option<&str>, Node<'_>) {
+    let key = text(first(note));
+    let on = child(note, Rule::kind).map(text);
+    (key, on, note.children().last().expect("a note has a value"))
+}
+
+fn same(a: Node<'_>, b: Node<'_>) -> bool {
+    let (a, b) = (unwrapped(a), unwrapped(b));
+    fn name(n: Node<'_>) -> &str {
+        text(n).trim_start_matches(['@', '$'])
+    }
+    fn key(n: Node<'_>) -> Option<&str> {
+        n.children().nth(1).map(|k| text(k).trim())
+    }
+    rule(a) == rule(b)
+        && match rule(a) {
+            Rule::note_text => text(a).trim_matches('\'') == text(b).trim_matches('\''),
+            Rule::capture => name(a) == name(b),
+            Rule::index => text(first(a)) == text(first(b)) && key(a) == key(b),
+            _ if a.children().next().is_none() => text(a) == text(b),
+            _ => {
+                a.children().count() == b.children().count()
+                    && a.children().zip(b.children()).all(|(x, y)| same(x, y))
+            }
+        }
+}
+
+fn pattern_of(line: &Parsed) -> Option<Node<'_>> {
+    Some(line.top()).filter(|n| rule(*n) != Rule::wildcard)
+}
+
+fn when_of(line: &Parsed) -> Option<Node<'_>> {
+    child(line.root(), Rule::expr)
+}
+
+fn kind_name(n: Node<'_>) -> Option<&str> {
+    (rule(n) == Rule::kind).then(|| text(n))
+}
+
+fn anchor(p: Node<'_>) -> Option<&str> {
+    match rule(p) {
+        Rule::p_node => kind_name(first(p)),
+        Rule::p_cap | Rule::p_var => match child(p, Rule::p_node) {
+            Some(guard) => kind_name(first(guard)),
+            None => {
+                let test = child(p, Rule::test)?;
+                let mut kinds = test.children();
+                match (kinds.next(), kinds.next()) {
+                    (Some(kind), None) => kind_name(kind),
+                    _ => None,
+                }
+            }
         },
-        syntax::Pattern::Cap { test, .. } | syntax::Pattern::Var { test, .. } => named(test),
         _ => None,
     }
 }
 
-fn bare(p: &syntax::Pattern) -> Option<&str> {
-    match p {
-        syntax::Pattern::NodeSpec { items, .. } if !items.is_empty() => None,
-        syntax::Pattern::Cap {
-            guard: Some(guard), ..
-        } if !matches!(&**guard, syntax::Pattern::NodeSpec { items, .. } if items.is_empty()) => {
-            None
-        }
+fn items(n: Node<'_>) -> usize {
+    n.children()
+        .skip(1)
+        .filter(|c| rule(*c) != Rule::optional)
+        .count()
+}
+
+fn bare(p: Node<'_>) -> Option<&str> {
+    match rule(p) {
+        Rule::p_node if items(p) > 0 => None,
+        Rule::p_cap if child(p, Rule::p_node).is_some_and(|g| items(g) > 0) => None,
         _ => anchor(p),
     }
 }
@@ -1328,13 +1394,14 @@ fn number(n: u32) -> Expr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::syntax::parse::parse;
 
     fn stage(pairs: &[(&str, &str)]) -> R<()> {
-        let pairs: Vec<Pair<Rewrite>> = pairs
+        let pairs: Vec<Pair<Parsed>> = pairs
             .iter()
             .map(|(rule, value)| Pair {
-                rule: crate::syntax::grammar::rule(rule).expect("the rule parses"),
-                value: crate::syntax::grammar::rewrite(value).expect("the value parses"),
+                rule: parse(Rule::line, "rule", rule).expect("the rule parses"),
+                value: parse(Rule::rewrite, "rewrite", value).expect("the value parses"),
                 origin: "test.yaml".into(),
                 text: (*value).into(),
             })

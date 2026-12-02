@@ -2,7 +2,9 @@ pub(crate) mod edge;
 pub(crate) mod graph;
 pub(crate) mod symbols;
 pub(crate) mod value;
-pub use symbols::{Vocab, Vocabulary};
+pub use symbols::Vocab;
+#[cfg(feature = "testkit")]
+pub use symbols::Vocabulary;
 
 mod arena;
 mod build;
@@ -192,11 +194,8 @@ pub fn tag(tree: &mut Tree<Frozen>, node: Id<NodeSpec>, key: u32, val: u32) {
     tree.0.data.set_tag(node, key, val);
 }
 
-pub fn freeze_group(
-    mut group: Vec<Tree<Building>>,
-    symbols: &crate::tree::symbols::Symbols,
-) -> Vec<Tree> {
-    group.iter_mut().for_each(|t| t.keep_vocabulary(symbols));
+pub fn freeze_group(mut group: Vec<Tree<Building>>, vocab: Vocab) -> Vec<Tree> {
+    group.iter_mut().for_each(|t| t.keep_vocabulary(vocab));
     seat_mounted_roots(&mut group);
     if group[0].numbering == Numbering::Open {
         order_mounted(&mut group);

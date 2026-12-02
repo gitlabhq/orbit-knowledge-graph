@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use cpu_time::ThreadTime;
 
-use tree_vm::Limits;
+use tree_vm::Meter;
 
 const STEPS: u64 = 500_000_000;
 const BACKSTOP: Duration = Duration::from_secs(60);
@@ -170,7 +170,7 @@ fn work(queue: &Queue, running: &Running, done: &mpsc::Sender<Done>, limit: u64)
         let at = Instant::now();
         running.lock().expect("running").insert(name.clone(), at);
         eprintln!("start {name}");
-        let budget = Limits::steps(limit);
+        let budget = Meter::steps(limit);
         let (run, cpu) = pool.install(|| {
             let cpu = ThreadTime::now();
             let run = std::panic::catch_unwind(AssertUnwindSafe(|| {

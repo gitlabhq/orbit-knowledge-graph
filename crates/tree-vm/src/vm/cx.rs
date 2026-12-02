@@ -8,7 +8,7 @@ use crate::base::id::Id;
 use crate::observe::Event;
 use crate::program::host::{Arg, Entry, Kind, Registration};
 use crate::program::out::Row;
-use crate::sentinel::{Kill, Reason};
+use crate::sentinel::{Axis, Stop};
 use crate::tree::Node;
 use crate::tree::edit::Edit;
 use crate::tree::value::Loc;
@@ -156,7 +156,10 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
     }
 
     pub fn vocab(&self) -> crate::tree::Vocab<'t> {
-        crate::tree::Vocab(self.run.symbols())
+        crate::tree::Vocab {
+            symbols: &self.run.image.symbols,
+            declared: &self.run.image.declared,
+        }
     }
 
     pub fn declared(&self) -> (&'t [u16], &'t [u32]) {
@@ -233,13 +236,12 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         );
         if cap != 0 && count > cap {
             let path = &self.tree().label;
-            self.run.input.meter.kill(Kill::new(
+            self.run.input.meter.kill(Stop::new(
                 "edges",
                 path,
-                Reason::Reached {
-                    observed: count,
-                    cap,
-                },
+                Axis::Count,
+                count as u64,
+                cap as u64,
             ));
         }
     }

@@ -47,7 +47,7 @@ static FUNCTIONS: &[Function<Core>] = &[
         .nodes(&a[0])
         .map(Val::Node))),
     function!(Inline, "list", [set], |cx, a| Val::one(Val::List(
-        cx.symbols().lists.intern(&a[0])
+        cx.symbols().intern_list(&a[0])
     ))),
     function!(Inline, "last", [set], |_, a| {
         a[0].last().map_or_else(Vals::new, |&v| v.one())
@@ -114,8 +114,9 @@ static FUNCTIONS: &[Function<Core>] = &[
     function!(Effect, "edge", [edge, set, set, rest], |cx, a| {
         let kind = edge_kind(&a[0]);
         let attrs: Vec<(usize, u32)> = cx
-            .symbols()
-            .edge_attributes()
+            .vocab()
+            .declared
+            .edge_attributes
             .iter()
             .zip(&a[3..])
             .enumerate()

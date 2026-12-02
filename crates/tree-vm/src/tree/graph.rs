@@ -3,7 +3,6 @@ use std::sync::OnceLock;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use crate::tree::symbols::Symbols;
 use crate::tree::value::Loc;
 use crate::tree::{Edge, EdgeAttribute, EdgeKind};
 
@@ -42,8 +41,11 @@ fn from(e: &Edge) -> End {
 }
 
 impl Graph {
-    pub fn new<'a>(symbols: &Symbols, edges: impl IntoIterator<Item = &'a Edge>) -> Self {
-        let attributes = symbols.edge_attributes().to_vec();
+    pub fn new<'a>(
+        attributes: &[EdgeAttribute],
+        edges: impl IntoIterator<Item = &'a Edge>,
+    ) -> Self {
+        let attributes = attributes.to_vec();
         Self {
             edges: edges.into_iter().copied().collect(),
             by_attribute: attributes.iter().map(|_| OnceLock::new()).collect(),

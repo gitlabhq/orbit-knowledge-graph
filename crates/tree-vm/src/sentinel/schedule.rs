@@ -3,7 +3,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use rayon::prelude::*;
 
 use crate::base::error::Error;
-use crate::sentinel::{Kill, Limits};
+use crate::sentinel::{Meter, Stop};
 
 pub struct Scheduler {
     pool: Option<rayon::ThreadPool>,
@@ -74,21 +74,21 @@ impl Scheduler {
     pub fn groups<T, R, E>(
         options: &Groups,
         groups: &[(&str, usize)],
-        limits: &Limits,
-        work: impl Fn(usize, &Limits) -> Result<T, E> + Sync,
+        limits: &Meter,
+        work: impl Fn(usize, &Meter) -> Result<T, E> + Sync,
         emit: impl Fn(usize, T) -> Result<R, E> + Sync,
     ) -> Result<Vec<R>, E>
     where
         T: Send,
         R: Send,
-        E: Send + From<Kill> + From<Panicked> + From<Error>,
+        E: Send + From<Stop> + From<Panicked> + From<Error>,
     {
         let order = Arc::new(Order::default());
         let failure = order.clone();
         let run = limits
             .clone()
             .cancel(Arc::new(move || *failure.lock() == Turn::Failed));
-        run.check()?;
+        run.spend(0)?;
         let threads = match options.threads {
             0 => std::thread::available_parallelism().map_or(1, usize::from),
             n => n,
@@ -116,13 +116,13 @@ impl Scheduler {
                     };
                     scope.spawn(move || {
                         let mut turn = order.turn();
-                        let outcome = run.check().map_err(E::from).and_then(|()| {
+                        let outcome = run.spend(0).map_err(E::from).and_then(|()| {
                             on_pool(name, pool_threads, options.stack_bytes, || {
                                 let value = work(index, run)?;
                                 order.wait(index);
-                                run.check()?;
+                                run.spend(0)?;
                                 let out = emit(index, value)?;
-                                run.check()?;
+                                run.spend(0)?;
                                 Ok(out)
                             })
                         });

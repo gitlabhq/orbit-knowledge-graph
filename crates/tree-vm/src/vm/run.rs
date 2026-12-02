@@ -11,7 +11,7 @@ use crate::program::image::Image;
 use crate::program::out::Out;
 use crate::program::out::WHOLE;
 use crate::program::{self, Key, Phase};
-use crate::sentinel::{Kill, Sentinel, TreeMeter};
+use crate::sentinel::{Meter, Stop};
 use crate::tree::GroupIds;
 use crate::tree::Node;
 use crate::tree::Tree;
@@ -20,8 +20,8 @@ use crate::tree::graph::Graph;
 use crate::tree::value::Loc;
 use crate::tree::value::Val;
 use crate::tree::value::Vals;
+use crate::vm;
 use crate::vm::cx::Hooks;
-use crate::vm::{self};
 
 pub struct Indexed<'t> {
     building: crate::tree::IndexCache,
@@ -31,7 +31,7 @@ pub struct Indexed<'t> {
     pub(crate) hooks: &'t [Hooks],
     pub(crate) observer: &'t Observed,
     pub(crate) rules_of: &'t (dyn Fn(Trees<'_>, Id<Tree>) -> usize + Sync),
-    pub(crate) budget: &'t Sentinel,
+    pub(crate) budget: &'t Meter,
     pub(crate) set_index: Box<[std::sync::OnceLock<FxHashMap<u32, Vec<Loc>>>]>,
     tails: Box<[std::sync::OnceLock<FxHashMap<u32, Vec<u32>>>]>,
 }
@@ -44,7 +44,7 @@ impl<'t> Indexed<'t> {
         hooks: &'t [Hooks],
         observer: &'t Observed,
         rules_of: &'t (dyn Fn(Trees<'_>, Id<Tree>) -> usize + Sync),
-        budget: &'t Sentinel,
+        budget: &'t Meter,
     ) -> Self {
         Self {
             building: Default::default(),
@@ -55,10 +55,10 @@ impl<'t> Indexed<'t> {
             observer,
             rules_of,
             budget,
-            set_index: (0..image.pipeline.index_count * image.symbols.tree_sets().len())
+            set_index: (0..image.pipeline.index_count * image.declared.tree_sets.len())
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
-            tails: (0..image.pipeline.index_count * image.symbols.tree_sets().len())
+            tails: (0..image.pipeline.index_count * image.declared.tree_sets.len())
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
         }
@@ -75,7 +75,7 @@ impl<'t> Indexed<'t> {
             image.pipeline.index_count,
             id.index(),
             || {
-                let meter = TreeMeter::new(budget, budget);
+                let meter = budget.clone();
                 let input = Reading {
                     trees,
                     ti,
@@ -134,7 +134,7 @@ impl<'t> Indexed<'t> {
             keys.sort_unstable();
             let mut map: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
             for key in keys {
-                let text = syms.resolve(key).to_string();
+                let text = syms.name(key).to_string();
                 for (at, _) in text.match_indices('/') {
                     let lead = syms.intern(&text[..at]);
                     map.entry(syms.intern(&text[at + 1..]))
@@ -215,7 +215,7 @@ pub(crate) struct Reading<'t> {
     pub(crate) rules: usize,
     pub(crate) graph: Option<&'t Graph>,
     pub(crate) indexed: Option<&'t Indexed<'t>>,
-    pub(crate) meter: &'t TreeMeter<'t>,
+    pub(crate) meter: &'t Meter,
 }
 
 pub struct Run<'t> {
@@ -376,7 +376,7 @@ impl<'t> Run<'t> {
         }
     }
 
-    pub(crate) fn end(&mut self) -> Result<Out, Kill> {
+    pub(crate) fn end(&mut self) -> Result<Out, Stop> {
         if let Some(killed) = self.input.meter.take() {
             return Err(killed);
         }

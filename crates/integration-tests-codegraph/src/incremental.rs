@@ -5,7 +5,7 @@ use code_graph_incremental::driver::{self, Report};
 use code_graph_incremental::language::SupportLang;
 use code_graph_incremental::{Envelope, Error, Scalar};
 use ontology::Ontology;
-use tree_vm::{Config, Engine, Limits, Session};
+use tree_vm::{Config, Engine, Meter, Session};
 
 struct FixturePolicy;
 
@@ -72,10 +72,9 @@ fn suite_limits(suite: &TestSuite) -> Config {
         max_tree_depth: suite.max_tree_depth.unwrap_or(limits.max_tree_depth),
         ..limits
     };
-    suite
-        .budgets
-        .iter()
-        .fold(limits, |limits, (name, &ms)| limits.with(name, ms))
+    suite.budgets.iter().fold(limits, |limits, (name, &ms)| {
+        limits.budget(name, tree_vm::ext::Axis::Millis, ms)
+    })
 }
 
 fn default_limits() -> Config {
@@ -102,7 +101,7 @@ fn default_limits() -> Config {
         ),
     ] {
         if ms != 0 {
-            limits = limits.with(name, ms);
+            limits = limits.budget(name, tree_vm::ext::Axis::Millis, ms);
         }
     }
     limits
@@ -117,11 +116,11 @@ pub fn run_incremental_suite(yaml: &str) {
         .expect("suite exceeded the total budget");
 }
 
-pub fn check_incremental_suite(yaml: &str, run: &Limits) -> Result<(), Error> {
+pub fn check_incremental_suite(yaml: &str, run: &Meter) -> Result<(), Error> {
     index_and_check(yaml, Some(run))
 }
 
-fn index_and_check(yaml: &str, budget: Option<&Limits>) -> Result<(), Error> {
+fn index_and_check(yaml: &str, budget: Option<&Meter>) -> Result<(), Error> {
     let Some(suite) = load_suite(yaml) else {
         return Ok(());
     };
@@ -148,7 +147,7 @@ fn index_and_check(yaml: &str, budget: Option<&Limits>) -> Result<(), Error> {
     );
     let run = |engine: &Engine| match budget {
         Some(run) => run.clone(),
-        None => Limits::of(&engine.config()),
+        None => Meter::of(&engine.config()),
     };
     let graph = driver::index(&engine, &repository, &run(&engine))?;
     let (mut state, mut failures) = check(
