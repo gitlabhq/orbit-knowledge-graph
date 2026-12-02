@@ -15,7 +15,7 @@ use tree_vm::ext::{NodeSpec, TreeBuilder, Vocab};
 use tree_vm::step::Inputs;
 use tree_vm::{Cut, Killed, Limits};
 use tree_vm::{Engine, Meter, Step};
-use tree_vm::{Fingerprint, Session, fingerprint};
+use tree_vm::{Fingerprint, Session};
 
 #[derive(Default)]
 pub struct Report {
@@ -71,7 +71,7 @@ pub fn fingerprints(repository: &orbit_utils::vfs::Vfs<()>) -> Vec<(String, Fing
         .files()
         .map(|file| {
             let bytes = repository.read(&file.path).unwrap_or_default();
-            (file.path.to_string(), fingerprint(&bytes))
+            (file.path.to_string(), Fingerprint::of(&bytes))
         })
         .collect()
 }

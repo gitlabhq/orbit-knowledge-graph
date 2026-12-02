@@ -30,12 +30,27 @@ pub trait Store: Sync {
 
 pub const BLOCK: &str = "block/";
 
-pub type Fingerprint = [u8; 20];
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
+pub struct Fingerprint(pub [u8; 20]);
 
-pub fn fingerprint(bytes: &[u8]) -> Fingerprint {
-    let mut out = [0; 20];
-    out[..16].copy_from_slice(&twox_hash::XxHash3_128::oneshot(bytes).to_le_bytes());
-    out
+impl Fingerprint {
+    pub fn of(bytes: &[u8]) -> Self {
+        let mut out = [0; 20];
+        out[..16].copy_from_slice(&twox_hash::XxHash3_128::oneshot(bytes).to_le_bytes());
+        Self(out)
+    }
 }
 
 #[derive(Default)]

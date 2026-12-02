@@ -534,7 +534,7 @@ fn index(driven: &mut Driven, inputs: &Inputs, actual: &mut Actual) {
     let engine = &driven.engine;
     let entries: Vec<(&str, Fingerprint)> = inputs
         .iter()
-        .map(|(label, text)| (label.as_str(), tree_vm::fingerprint(text.as_bytes())))
+        .map(|(label, text)| (label.as_str(), Fingerprint::of(text.as_bytes())))
         .collect();
     let mut reindex = engine.reindex(std::mem::take(&mut driven.session), &entries);
     actual.changed = reindex.changed().to_vec();

@@ -9,7 +9,7 @@ use orbit_utils::vfs::{
     sources::{Diff, Directory},
 };
 use orbit_utils::vfs_policies::CodePolicy;
-use tree_vm::{Fingerprint, fingerprint};
+use tree_vm::Fingerprint;
 
 use crate::workspace;
 
@@ -67,8 +67,8 @@ pub(super) fn fingerprints(root: &Path, paths: &[String]) -> Result<Vec<(String,
         .filter(|path| root.join(path).is_file())
         .map(|path| {
             let print = match blobs.get(path) {
-                Some(blob) if !dirty.contains(path) => *blob,
-                _ => fingerprint(&std::fs::read(root.join(path)).unwrap_or_default()),
+                Some(blob) if !dirty.contains(path) => Fingerprint(*blob),
+                _ => Fingerprint::of(&std::fs::read(root.join(path)).unwrap_or_default()),
             };
             (path.clone(), print)
         })
