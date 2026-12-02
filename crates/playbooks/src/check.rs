@@ -4,9 +4,9 @@ use compiler::{AccessLevel, AuthorizedPath, Frontend, SecurityContext, compile};
 use named_queries::{BindingValues, Language, NamedQueries};
 use ontology::Ontology;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::json;
 
-use crate::render::{RenderedQuery, render_playbook_all_steps};
+use crate::render::{RenderedQuery, render_playbook};
 use crate::schema::{Playbook, PlaybookError};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,19 +33,12 @@ pub struct CheckEnv {
 
 impl CheckEnv {
     pub fn load_default() -> Result<Self, PlaybookError> {
-        let named_queries = NamedQueries::load_embedded().map_err(|e| PlaybookError::Invalid {
-            name: "check".into(),
-            message: format!("failed to load embedded named queries: {e}"),
-        })?;
-        let ontology = Arc::new(
-            Ontology::load_embedded().map_err(|e| PlaybookError::Invalid {
-                name: "check".into(),
-                message: format!("failed to load embedded ontology: {e}"),
-            })?,
-        );
         Ok(Self {
-            named_queries,
-            ontology,
+            named_queries: NamedQueries::load_embedded()
+                .map_err(|e| PlaybookError::Invalid(e.to_string()))?,
+            ontology: Arc::new(
+                Ontology::load_embedded().map_err(|e| PlaybookError::Invalid(e.to_string()))?,
+            ),
         })
     }
 
@@ -54,116 +47,85 @@ impl CheckEnv {
     }
 }
 
-pub fn check_playbook_with_defaults(playbook: &Playbook) -> Result<CheckReport, PlaybookError> {
-    let env = CheckEnv::load_default()?;
-    Ok(env.check(playbook))
-}
-
 pub fn check_playbook(
     playbook: &Playbook,
     named_queries: &NamedQueries,
     ontology: &Arc<Ontology>,
 ) -> CheckReport {
-    let mut errors = Vec::new();
-    let mut steps = Vec::new();
-
-    if let Err(err) = playbook.validate_structure(None) {
-        errors.push(err.to_string());
-    }
-
-    let examples = playbook.example_inputs();
-    let rendered = match render_playbook_all_steps(playbook, &examples) {
-        Ok(rendered) => rendered,
-        Err(err) => {
-            errors.push(err.to_string());
-            return CheckReport {
-                name: playbook.name.clone(),
-                version: playbook.version.clone(),
-                ok: false,
-                steps,
-                errors,
-            };
-        }
+    let mut errors: Vec<String> = playbook
+        .validate_structure(None)
+        .err()
+        .map(|e| e.to_string())
+        .into_iter()
+        .collect();
+    let fail = |errors| CheckReport {
+        name: playbook.name.clone(),
+        version: playbook.version.clone(),
+        ok: false,
+        steps: Vec::new(),
+        errors,
     };
 
-    let security_ctx = match SecurityContext::new_with_roles(
+    let rendered = match render_playbook(playbook, &playbook.example_inputs(), false) {
+        Ok(r) => r,
+        Err(e) => {
+            errors.push(e.to_string());
+            return fail(errors);
+        }
+    };
+    let ctx = match SecurityContext::new_with_roles(
         1,
         vec![AuthorizedPath::new("1/", AccessLevel::Owner as u32)],
     ) {
-        Ok(ctx) => ctx,
-        Err(err) => {
-            errors.push(format!("failed to construct check security context: {err}"));
-            return CheckReport {
-                name: playbook.name.clone(),
-                version: playbook.version.clone(),
-                ok: false,
-                steps,
-                errors,
-            };
+        Ok(c) => c,
+        Err(e) => {
+            errors.push(e.to_string());
+            return fail(errors);
         }
     };
 
     let bindings = BindingValues { current_user_id: 1 };
-
+    let mut steps = Vec::with_capacity(rendered.steps.len());
     for step in &rendered.steps {
-        match &step.query {
+        let (kind, res) = match &step.query {
             RenderedQuery::Named { name, parameters } => {
-                let envelope = build_named_envelope(name, parameters);
-                match named_queries.render_request_language(&envelope, Language::Gql, &bindings) {
-                    Ok(rendered_q) => {
-                        match compile(&rendered_q.text, Frontend::Gql, ontology, &security_ctx) {
-                            Ok(_) => steps.push(StepCheck {
-                                id: step.id.clone(),
-                                kind: format!("named:{name}"),
-                                ok: true,
-                                detail: "validated parameters and compiled against ontology".into(),
-                            }),
-                            Err(err) => {
-                                let msg = format!(
-                                    "step `{}` (named `{name}`): compiled query failed: {err}",
-                                    step.id
-                                );
-                                errors.push(msg.clone());
-                                steps.push(StepCheck {
-                                    id: step.id.clone(),
-                                    kind: format!("named:{name}"),
-                                    ok: false,
-                                    detail: msg,
-                                });
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        let msg = format!("step `{}` (named `{name}`): {err}", step.id);
-                        errors.push(msg.clone());
-                        steps.push(StepCheck {
-                            id: step.id.clone(),
-                            kind: format!("named:{name}"),
-                            ok: false,
-                            detail: msg,
-                        });
-                    }
-                }
+                let env = if parameters.is_empty() {
+                    json!({ "name": name })
+                } else {
+                    json!({ "name": name, "parameters": parameters })
+                };
+                let r = named_queries
+                    .render_request_language(&env.to_string(), Language::Gql, &bindings)
+                    .map_err(|e| format!("step `{}` ({name}): {e}", step.id))
+                    .and_then(|q| {
+                        compile(&q.text, Frontend::Gql, ontology, &ctx)
+                            .map(|_| "ok".into())
+                            .map_err(|e| format!("step `{}` ({name}): {e}", step.id))
+                    });
+                (format!("named:{name}"), r)
             }
             RenderedQuery::Gql { query } => {
-                match compile(query, Frontend::Gql, ontology, &security_ctx) {
-                    Ok(_) => steps.push(StepCheck {
-                        id: step.id.clone(),
-                        kind: "gql".into(),
-                        ok: true,
-                        detail: "compiled GQL against ontology".into(),
-                    }),
-                    Err(err) => {
-                        let msg = format!("step `{}` (gql): {err}", step.id);
-                        errors.push(msg.clone());
-                        steps.push(StepCheck {
-                            id: step.id.clone(),
-                            kind: "gql".into(),
-                            ok: false,
-                            detail: msg,
-                        });
-                    }
-                }
+                let r = compile(query, Frontend::Gql, ontology, &ctx)
+                    .map(|_| "ok".into())
+                    .map_err(|e| format!("step `{}`: {e}", step.id));
+                ("gql".into(), r)
+            }
+        };
+        match res {
+            Ok(detail) => steps.push(StepCheck {
+                id: step.id.clone(),
+                kind,
+                ok: true,
+                detail,
+            }),
+            Err(msg) => {
+                errors.push(msg.clone());
+                steps.push(StepCheck {
+                    id: step.id.clone(),
+                    kind,
+                    ok: false,
+                    detail: msg,
+                });
             }
         }
     }
@@ -174,13 +136,5 @@ pub fn check_playbook(
         ok: errors.is_empty(),
         steps,
         errors,
-    }
-}
-
-fn build_named_envelope(name: &str, parameters: &Map<String, Value>) -> String {
-    if parameters.is_empty() {
-        json!({ "name": name }).to_string()
-    } else {
-        json!({ "name": name, "parameters": parameters }).to_string()
     }
 }

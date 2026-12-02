@@ -35,112 +35,81 @@ impl PlaybookSource {
     pub fn path(&self) -> Option<&Path> {
         match self {
             Self::Gitlab => None,
-            Self::Team { path } | Self::User { path } | Self::File { path } => Some(path.as_path()),
+            Self::Team { path } | Self::User { path } | Self::File { path } => Some(path),
         }
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DiscoveredPlaybook {
     pub playbook: Playbook,
     pub source: PlaybookSource,
 }
 
-#[derive(Debug, Clone)]
-pub struct DiscoveryError {
-    pub path: PathBuf,
-    pub message: String,
-}
-
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DiscoveryReport {
     pub playbooks: Vec<DiscoveredPlaybook>,
-    pub errors: Vec<DiscoveryError>,
+    pub errors: Vec<(PathBuf, String)>,
 }
 
 pub fn load_embedded() -> Result<Vec<Playbook>, PlaybookError> {
     let mut paths: Vec<String> = EmbeddedPlaybooks::iter()
         .filter(|p| p.ends_with(".yaml"))
-        .map(|p| p.to_string())
+        .map(Into::into)
         .collect();
     paths.sort();
-
-    let mut out = Vec::new();
-    for path in paths {
-        let file = EmbeddedPlaybooks::get(&path).ok_or_else(|| PlaybookError::Read {
-            path: path.clone(),
-            message: "embedded playbook disappeared".into(),
-        })?;
-        let text = String::from_utf8(file.data.to_vec()).map_err(|e| PlaybookError::Read {
-            path: path.clone(),
-            message: e.to_string(),
-        })?;
-        out.push(Playbook::from_yaml(&path, &text)?);
-    }
-    Ok(out)
+    paths
+        .into_iter()
+        .map(|path| {
+            let file = EmbeddedPlaybooks::get(&path)
+                .ok_or_else(|| PlaybookError::Invalid(format!("missing embedded {path}")))?;
+            let text = String::from_utf8(file.data.to_vec())
+                .map_err(|e| PlaybookError::Invalid(format!("{path}: {e}")))?;
+            Playbook::from_yaml(&path, &text)
+        })
+        .collect()
 }
 
 pub fn discover_playbooks(
     start_dir: &Path,
     user_dir: Option<&Path>,
-) -> Result<Vec<DiscoveredPlaybook>, PlaybookError> {
-    let report = discover_playbooks_tolerant(start_dir, user_dir)?;
-    if let Some(first) = report.errors.first() {
-        return Err(PlaybookError::Read {
-            path: first.path.display().to_string(),
-            message: first.message.clone(),
-        });
-    }
-    Ok(report.playbooks)
-}
-
-pub fn discover_playbooks_tolerant(
-    start_dir: &Path,
-    user_dir: Option<&Path>,
 ) -> Result<DiscoveryReport, PlaybookError> {
-    let mut catalog: BTreeMap<String, DiscoveredPlaybook> = BTreeMap::new();
+    let mut catalog: BTreeMap<String, DiscoveredPlaybook> = load_embedded()?
+        .into_iter()
+        .map(|pb| {
+            (
+                pb.name.clone(),
+                DiscoveredPlaybook {
+                    playbook: pb,
+                    source: PlaybookSource::Gitlab,
+                },
+            )
+        })
+        .collect();
     let mut errors = Vec::new();
-
-    for playbook in load_embedded()? {
-        catalog.insert(
-            playbook.name.clone(),
-            DiscoveredPlaybook {
-                playbook,
-                source: PlaybookSource::Gitlab,
-            },
-        );
-    }
-
-    if let Some(dir) = user_dir
-        && dir.is_dir()
-    {
-        let (loaded, dir_errs) = load_dir_tolerant(dir);
-        errors.extend(dir_errs);
-        for (path, playbook) in loaded {
-            catalog.insert(
-                playbook.name.clone(),
-                DiscoveredPlaybook {
-                    playbook,
-                    source: PlaybookSource::User { path },
-                },
-            );
+    for (dir, mk) in [
+        (
+            user_dir.filter(|d| d.is_dir()).map(Path::to_path_buf),
+            (|p| PlaybookSource::User { path: p }) as fn(PathBuf) -> PlaybookSource,
+        ),
+        (find_repo_dir(start_dir), |p| PlaybookSource::Team {
+            path: p,
+        }),
+    ] {
+        if let Some(d) = dir {
+            let (loaded, errs) = load_dir(&d);
+            errors.extend(errs);
+            for (path, playbook) in loaded {
+                catalog.insert(
+                    playbook.name.clone(),
+                    DiscoveredPlaybook {
+                        playbook,
+                        source: mk(path),
+                    },
+                );
+            }
         }
     }
-
-    if let Some(repo_dir) = find_repo_playbooks_dir(start_dir) {
-        let (loaded, dir_errs) = load_dir_tolerant(&repo_dir);
-        errors.extend(dir_errs);
-        for (path, playbook) in loaded {
-            catalog.insert(
-                playbook.name.clone(),
-                DiscoveredPlaybook {
-                    playbook,
-                    source: PlaybookSource::Team { path },
-                },
-            );
-        }
-    }
-
     Ok(DiscoveryReport {
         playbooks: catalog.into_values().collect(),
         errors,
@@ -148,155 +117,93 @@ pub fn discover_playbooks_tolerant(
 }
 
 pub fn resolve_playbook(
-    name_or_path: &str,
-    repo_dir: &Path,
-    user_dir: Option<&Path>,
-) -> Result<DiscoveredPlaybook, PlaybookError> {
-    resolve_playbook_with_cwd(name_or_path, repo_dir, repo_dir, user_dir)
-}
-
-pub fn resolve_playbook_with_cwd(
-    name_or_path: &str,
+    target: &str,
     cwd: &Path,
     repo_dir: &Path,
     user_dir: Option<&Path>,
 ) -> Result<DiscoveredPlaybook, PlaybookError> {
-    let candidate = Path::new(name_or_path);
-    let looks_like_path = name_or_path.contains(std::path::MAIN_SEPARATOR)
-        || name_or_path.contains('/')
-        || name_or_path.ends_with(".yaml")
-        || name_or_path.ends_with(".yml");
-
+    let looks_like_path = target.contains(std::path::MAIN_SEPARATOR)
+        || target.contains('/')
+        || target.ends_with(".yaml")
+        || target.ends_with(".yml");
     if looks_like_path {
-        let resolved = if candidate.is_absolute() || cwd == Path::new(".") {
-            candidate.to_path_buf()
+        let p = Path::new(target);
+        let path = if p.is_absolute() || cwd == Path::new(".") {
+            p.to_path_buf()
         } else {
-            cwd.join(candidate)
+            cwd.join(p)
         };
-        let playbook = Playbook::from_file(&resolved)?;
         return Ok(DiscoveredPlaybook {
-            playbook,
-            source: PlaybookSource::File { path: resolved },
+            playbook: Playbook::from_file(&path)?,
+            source: PlaybookSource::File { path },
         });
     }
-
-    let report = discover_playbooks_tolerant(repo_dir, user_dir)?;
-    if let Some(err) = report.errors.iter().find(|e| {
-        e.path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .is_some_and(|stem| stem == name_or_path)
-    }) {
-        return Err(PlaybookError::Invalid {
-            name: name_or_path.to_string(),
-            message: format!("{} ({})", err.message, err.path.display()),
-        });
+    let report = discover_playbooks(repo_dir, user_dir)?;
+    if let Some((path, msg)) = report
+        .errors
+        .iter()
+        .find(|(p, _)| p.file_stem().and_then(|s| s.to_str()) == Some(target))
+    {
+        return Err(PlaybookError::Invalid(format!(
+            "{msg} ({})",
+            path.display()
+        )));
     }
-
-    if let Some(found) = report
+    report
         .playbooks
         .into_iter()
-        .find(|entry| entry.playbook.name == name_or_path)
-    {
-        return Ok(found);
-    }
-
-    Err(PlaybookError::NotFound(name_or_path.to_string()))
+        .find(|e| e.playbook.name == target)
+        .ok_or_else(|| PlaybookError::NotFound(target.into()))
 }
 
-pub fn find_repo_playbooks_dir(start_dir: &Path) -> Option<PathBuf> {
-    let mut current = start_dir.canonicalize().ok()?;
+fn find_repo_dir(start_dir: &Path) -> Option<PathBuf> {
+    let mut cur = start_dir.canonicalize().ok()?;
     loop {
-        let candidate = current.join(REPO_PLAYBOOKS_REL);
-        if candidate.is_dir() {
-            return Some(candidate);
+        let c = cur.join(REPO_PLAYBOOKS_REL);
+        if c.is_dir() {
+            return Some(c);
         }
-        if current.join(".git").exists() {
-            return None;
-        }
-        if !current.pop() {
+        if cur.join(".git").exists() || !cur.pop() {
             return None;
         }
     }
 }
 
-pub fn load_dir_tolerant(dir: &Path) -> (Vec<(PathBuf, Playbook)>, Vec<DiscoveryError>) {
-    let canonical_root = match dir.canonicalize() {
-        Ok(p) => p,
-        Err(e) => {
-            return (
-                Vec::new(),
-                vec![DiscoveryError {
-                    path: dir.to_path_buf(),
-                    message: e.to_string(),
-                }],
-            );
-        }
-    };
-    let read_dir = match std::fs::read_dir(&canonical_root) {
-        Ok(rd) => rd,
-        Err(e) => {
-            return (
-                Vec::new(),
-                vec![DiscoveryError {
-                    path: canonical_root,
-                    message: e.to_string(),
-                }],
-            );
-        }
-    };
+pub type DirLoad = (Vec<(PathBuf, Playbook)>, Vec<(PathBuf, String)>);
 
-    let mut paths: Vec<PathBuf> = read_dir
-        .filter_map(|entry| entry.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "yaml" || e == "yml"))
-        .filter(|p| p.is_file())
+pub fn load_dir(dir: &Path) -> DirLoad {
+    let root = match dir.canonicalize() {
+        Ok(p) => p,
+        Err(e) => return (Vec::new(), vec![(dir.to_path_buf(), e.to_string())]),
+    };
+    let rd = match std::fs::read_dir(&root) {
+        Ok(rd) => rd,
+        Err(e) => return (Vec::new(), vec![(root, e.to_string())]),
+    };
+    let mut paths: Vec<PathBuf> = rd
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "yaml" || e == "yml") && p.is_file())
         .collect();
     paths.sort();
 
-    let mut out = Vec::new();
-    let mut errors = Vec::new();
-    let mut seen_names = BTreeSet::new();
-
+    let (mut out, mut errs, mut seen) = (Vec::new(), Vec::new(), BTreeSet::new());
     for path in paths {
         let canonical = match path.canonicalize() {
-            Ok(c) => c,
+            Ok(c) if c.starts_with(&root) => c,
+            Ok(_) => {
+                errs.push((path, "symlink escapes playbooks directory".into()));
+                continue;
+            }
             Err(e) => {
-                errors.push(DiscoveryError {
-                    path,
-                    message: e.to_string(),
-                });
+                errs.push((path, e.to_string()));
                 continue;
             }
         };
-        if !canonical.starts_with(&canonical_root) {
-            errors.push(DiscoveryError {
-                path,
-                message: "playbook symlink escapes playbooks directory".into(),
-            });
-            continue;
-        }
         match Playbook::from_file(&canonical) {
-            Ok(playbook) => {
-                if !seen_names.insert(playbook.name.clone()) {
-                    errors.push(DiscoveryError {
-                        path: canonical,
-                        message: format!(
-                            "duplicate playbook `{}` in {}",
-                            playbook.name,
-                            canonical_root.display()
-                        ),
-                    });
-                    continue;
-                }
-                out.push((canonical, playbook));
-            }
-            Err(err) => {
-                errors.push(DiscoveryError {
-                    path: canonical,
-                    message: err.to_string(),
-                });
-            }
+            Ok(pb) if seen.insert(pb.name.clone()) => out.push((canonical, pb)),
+            Ok(pb) => errs.push((canonical, format!("duplicate playbook `{}`", pb.name))),
+            Err(e) => errs.push((canonical, e.to_string())),
         }
     }
-    (out, errors)
+    (out, errs)
 }

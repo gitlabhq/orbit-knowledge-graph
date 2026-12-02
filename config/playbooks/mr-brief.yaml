@@ -2,57 +2,27 @@ name: mr-brief
 version: 0.1.0
 description: What is the state of this MR, and what waits on me?
 triggers: [on_demand, schedule]
-
 inputs:
-  mr_id:
-    type: int(1..)?
-    description: Optional MergeRequest node ID to expand in full detail
-    example: 1
-  username:
-    type: string(1..)?
-    description: Optional GitLab username to list open MRs awaiting your review
-    example: gitlab-bot
-  limit:
-    type: int(1..500) = 50
-    description: Maximum neighbors or review queue rows per query
-    example: 50
-
+  mr_id: { type: int(1..)?, example: 1 }
+  username: { type: string(1..)?, example: gitlab-bot }
+  limit: 50
 queries:
   - id: expand_mr
-    description: Merge request people, labels, milestone, head pipeline, and closed work items
     when: mr_id
     named: expand_merge_request
-    parameters:
-      node_ids: [$mr_id]
-      limit: $limit
-
+    parameters: { node_ids: [$mr_id], limit: $limit }
   - id: review_context
-    description: Assignees, approvers, labels, milestone, and mentions for the MR
     when: mr_id
     named: context_for_review
-    parameters:
-      node_ids: [$mr_id]
-      limit: $limit
-
+    parameters: { node_ids: [$mr_id], limit: $limit }
   - id: my_mrs
-    description: My authored merge requests and their head pipelines
     named: my_mrs_with_pipelines
-
   - id: review_queue
-    description: Open merge requests where the user is assigned as a reviewer
     when: username
     gql: |
       MATCH (u:User)-[:REVIEWER]->(mr:MergeRequest)-[:IN_PROJECT]->(p:Project)
       WHERE u.username = $username AND mr.state = "opened"
       RETURN u.username, mr.id, mr.iid, mr.title, mr.state, mr.draft, p.full_path
       LIMIT $limit
-
 prompt: |
-  Produce a concise MR brief:
-  1. If an MR was expanded, report its state, approvals, head pipeline status, and linked work items.
-  2. List authored MRs with failing or pending head pipelines that need attention.
-  3. List open MRs waiting on review, prioritizing non-draft MRs first.
-
-output:
-  target: stdout
-  format: llm
+  Produce an MR brief: report expanded MR state, approvals, and pipeline status; list authored MRs with failing/pending pipelines; prioritize non-draft MRs awaiting review.

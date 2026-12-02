@@ -2,39 +2,17 @@ name: ci-failure-triage
 version: 0.1.0
 description: Why did this pipeline fail, and is the job flaky?
 triggers: [on_demand, pipeline_failed]
-
 inputs:
-  job_id:
-    type: int(1..)
-    description: Failed CI Job node ID
-    example: 1
-  project_id:
-    type: int(1..)?
-    description: Project ID to inspect recent history of the same job on this ref
-    example: 1
-  ref:
-    type: string(1..)?
-    description: Git ref (branch or tag) to check recent job runs against
-    example: main
-  job_name:
-    type: string(1..)?
-    description: Job name to compare across recent pipelines for flakiness
-    example: rspec
-  limit:
-    type: int(1..100) = 20
-    description: Maximum failed jobs or recent pipeline runs to return
-    example: 20
-
+  job_id: { type: int(1..), example: 1 }
+  project_id: { type: int(1..)?, example: 1 }
+  ref: { type: string(1..)?, example: main }
+  job_name: { type: string(1..)?, example: rspec }
+  limit: 20
 queries:
   - id: job_context
-    description: Failed job's pipeline and every failed job in that pipeline with failure reasons
     named: context_for_job
-    parameters:
-      node_ids: [$job_id]
-      limit: $limit
-
+    parameters: { node_ids: [$job_id], limit: $limit }
   - id: recent_job_history
-    description: Recent executions of the same job on the target ref to detect flakiness
     when: project_id && ref && job_name
     gql: |
       MATCH (pl:Pipeline)-[:HAS_JOB]->(j:Job)
@@ -42,13 +20,5 @@ queries:
       RETURN pl.id, pl.iid, pl.status, pl.sha, j.id, j.name, j.status, j.failure_reason, j.allow_failure, j.retried, j.duration
       ORDER BY pl.id DESC
       LIMIT $limit
-
 prompt: |
-  Triage this CI failure for job $job_id:
-  1. Identify the failing job(s), failure reasons, and whether any are allowed to fail.
-  2. If recent job history is present, assess whether the failure looks flaky (intermittent passes/retries across recent pipelines) or a consistent regression.
-  3. Recommend the concrete next action (retry, inspect specific job log, or revert/fix).
-
-output:
-  target: stdout
-  format: llm
+  Triage CI failure for job $job_id: list failing jobs and reasons, assess flakiness from recent history on the same ref, and recommend the next action.

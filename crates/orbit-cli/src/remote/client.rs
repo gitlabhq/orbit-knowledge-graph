@@ -45,15 +45,6 @@ struct ResolvedEndpoint {
 }
 
 impl OrbitClient {
-    #[cfg(test)]
-    pub(crate) fn for_test(base_url: &str, token: &str) -> Result<Self, RemoteError> {
-        Self::new(ResolvedEndpoint {
-            base_url: base_url.to_string(),
-            header_name: "PRIVATE-TOKEN".to_string(),
-            header_value: token.to_string(),
-        })
-    }
-
     pub(crate) fn from_env() -> Result<Self, RemoteError> {
         Self::from_env_in(Path::new("."))
     }

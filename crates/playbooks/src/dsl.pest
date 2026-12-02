@@ -4,29 +4,21 @@ ident = @{ ASCII_ALPHA_LOWER ~ (ASCII_ALPHA_LOWER | ASCII_DIGIT | "_")* }
 enum_token = @{ (ASCII_ALPHANUMERIC | "_" | "-" | "." | ":")+ }
 int_lit = @{ "-"? ~ ASCII_DIGIT+ }
 bool_lit = @{ "true" | "false" }
-dq_string = @{ "\"" ~ ( "\\" ~ ANY | !"\"" ~ ANY )* ~ "\"" }
-sq_string = @{ "'" ~ ( "\\" ~ ANY | !"'" ~ ANY )* ~ "'" }
-string_lit = _{ dq_string | sq_string }
-
-literal = { bool_lit | int_lit | string_lit | list_lit }
+dq_string = @{ "\"" ~ ("\\" ~ ANY | !"\"" ~ ANY)* ~ "\"" }
+sq_string = @{ "'" ~ ("\\" ~ ANY | !"'" ~ ANY)* ~ "'" }
+literal = { bool_lit | int_lit | dq_string | list_lit }
 list_lit = { "[" ~ (literal ~ ("," ~ literal)*)? ~ "]" }
 
-range_bound = { int_lit }
-range_spec = { "(" ~ range_bound? ~ ".." ~ range_bound? ~ ")" }
-
-enum_item = { string_lit | enum_token }
-enum_list = { "(" ~ enum_item ~ ("," ~ enum_item)* ~ ")" }
-
+range_spec = { "(" ~ int_lit? ~ ".." ~ int_lit? ~ ")" }
+enum_item = { dq_string | enum_token }
 string_type = { "string" ~ range_spec? }
 int_type = { "int" ~ range_spec? }
 bool_type = { "bool" }
-enum_type = { "enum" ~ enum_list }
+enum_type = { "enum" ~ "(" ~ enum_item ~ ("," ~ enum_item)* ~ ")" }
 list_type = { "list" ~ "<" ~ base_type ~ ">" }
-
 base_type = { list_type | enum_type | string_type | int_type | bool_type }
 optional_mark = { "?" }
 default_clause = { "=" ~ literal }
-
 type_expr = { SOI ~ base_type ~ optional_mark? ~ default_clause? ~ EOI }
 
 when_expr = { SOI ~ or_expr ~ EOI }
@@ -36,25 +28,22 @@ unary_expr = { not_op? ~ atom_expr }
 not_op = { "!" }
 atom_expr = { "(" ~ or_expr ~ ")" | ident }
 
-cast_target = { "string" | "int" | "array" | "ident" }
+cast_target = { "string" | "int" }
 pipe_cast = { "|" ~ cast_target }
 bare_var = @{ "$" ~ ident ~ !(ASCII_ALPHANUMERIC | "_") }
 braced_var = { "${" ~ ident ~ pipe_cast? ~ "}" }
 param_expr = { SOI ~ (braced_var | bare_var ~ pipe_cast?) ~ EOI }
 
 hws = _{ (" " | "\t")* }
-gql_line_comment = @{ "//" ~ (!"\n" ~ ANY)* }
-gql_block_comment = @{ "/*" ~ (!"*/" ~ ANY)* ~ "*/" }
-gql_escaped_dollar = @{ "$$" }
+line_comment = @{ "//" ~ (!"\n" ~ ANY)* }
+block_comment = @{ "/*" ~ (!"*/" ~ ANY)* ~ "*/" }
+escaped_dollar = @{ "$$" }
+literal_dollar = @{ "$" ~ !("$" | "{" | ASCII_ALPHA | "_") }
+tpl_bare = ${ "$" ~ ident ~ !(ASCII_ALPHANUMERIC | "_") }
 gql_braced = ${ "${" ~ hws ~ ident ~ (hws ~ "|" ~ hws ~ cast_target)? ~ hws ~ "}" }
-gql_bare = ${ "$" ~ ident ~ !(ASCII_ALPHANUMERIC | "_") }
-gql_literal_dollar = @{ "$" ~ !("$" | "{" | ASCII_ALPHA | "_") }
-gql_raw = @{ (!(dq_string | sq_string | gql_line_comment | gql_block_comment | "$") ~ ANY)+ }
-gql_template = ${ SOI ~ (dq_string | sq_string | gql_line_comment | gql_block_comment | gql_escaped_dollar | gql_braced | gql_bare | gql_literal_dollar | gql_raw)* ~ EOI }
+gql_raw = @{ (!(dq_string | sq_string | line_comment | block_comment | "$") ~ ANY)+ }
+gql_template = ${ SOI ~ (dq_string | sq_string | line_comment | block_comment | escaped_dollar | gql_braced | tpl_bare | literal_dollar | gql_raw)* ~ EOI }
 
-prompt_escaped_dollar = @{ "$$" }
 prompt_braced = ${ "${" ~ hws ~ ident ~ hws ~ "}" }
-prompt_bare = ${ "$" ~ ident ~ !(ASCII_ALPHANUMERIC | "_") }
-prompt_literal_dollar = @{ "$" ~ !("$" | "{" | ASCII_ALPHA | "_") }
 prompt_raw = @{ (!"$" ~ ANY)+ }
-prompt_template = ${ SOI ~ (prompt_escaped_dollar | prompt_braced | prompt_bare | prompt_literal_dollar | prompt_raw)* ~ EOI }
+prompt_template = ${ SOI ~ (escaped_dollar | prompt_braced | tpl_bare | literal_dollar | prompt_raw)* ~ EOI }
