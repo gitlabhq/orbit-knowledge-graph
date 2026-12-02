@@ -473,7 +473,7 @@ fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals
         if let Some(g) = guard {
             let holds = value(run, g, &mut w.vals);
             run.on(Event::Guard { at, holds: &holds });
-            if !crate::tree::value::truthy(&holds) {
+            if !Val::truthy(&holds) {
                 attempted(run, cases, case, false);
                 at += 1;
                 continue;

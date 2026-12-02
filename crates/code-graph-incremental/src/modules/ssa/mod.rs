@@ -15,7 +15,7 @@ use names::Names;
 use tree_vm::Function;
 use tree_vm::ext::function;
 use tree_vm::ext::{Cx, Module, Vals};
-use tree_vm::{Node, Val, of, yes};
+use tree_vm::{Node, Val};
 use values::Values;
 use walk::Walk;
 
@@ -151,12 +151,12 @@ static FUNCTIONS: &[Function<Ssa>] = &[
             true => cx.target(c),
             false => cx.field_slot(c),
         };
-        slot.map_or_else(Vals::new, |slot| tree_vm::one(Val::Sym(slot)))
+        slot.map_or_else(Vals::new, |slot| Val::Sym(slot).one())
     }),
     function!(Flow, "pending", [one], |cx, a| {
         cx.walked();
         let call = cx.groups().id(node(cx, a, 0));
-        yes(matches!(
+        Val::yes(matches!(
             cx.state().pending.get(&call),
             Some(Pending::Callee(..))
         ))
@@ -170,7 +170,7 @@ static FUNCTIONS: &[Function<Ssa>] = &[
         cx.walked();
         let call = cx.groups().id(node(cx, a, 0));
         let found = cx.state().wild_at.get(&call).cloned().unwrap_or_default();
-        of(found.iter().map(|&node| cx.groups().loc(node)))
+        Val::of(found.iter().map(|&node| cx.groups().loc(node)))
     }),
 ];
 

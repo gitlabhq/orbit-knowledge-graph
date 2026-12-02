@@ -9,7 +9,7 @@ pub mod stock;
 pub use crate::program::host::{Arg, Kind};
 #[cfg(feature = "testkit")]
 pub use crate::tree::Vocabulary;
-pub use crate::tree::value::{Val, of, one, truthy, yes};
+pub use crate::tree::value::Val;
 #[doc(hidden)]
 pub use crate::vm::cx::Function;
 pub use config::*;

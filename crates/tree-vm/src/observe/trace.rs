@@ -264,7 +264,7 @@ fn record(r: &mut Recording, e: Event<'_>) {
             }
         }
         Event::Guard { at, holds } => {
-            let verdict = if crate::tree::value::truthy(holds) {
+            let verdict = if crate::tree::value::Val::truthy(holds) {
                 "holds"
             } else {
                 "fails"

@@ -56,6 +56,22 @@ pub enum Val {
 pub type Vals = SmallVec<[Val; 2]>;
 
 impl Val {
+    pub fn of(locs: impl IntoIterator<Item = impl Into<Loc>>) -> Vals {
+        locs.into_iter().map(|l| Val::Node(l.into())).collect()
+    }
+
+    pub fn one(self) -> Vals {
+        SmallVec::from_elem(self, 1)
+    }
+
+    pub fn yes(ok: bool) -> Vals {
+        Val::Bool(ok).one()
+    }
+
+    pub fn truthy(vals: &[Val]) -> bool {
+        vals.iter().any(|v| *v != Val::Bool(false))
+    }
+
     pub fn loc(self) -> Option<Loc> {
         match self {
             Val::Node(loc) | Val::Type(loc) => Some(loc),
@@ -118,20 +134,4 @@ impl FromIterator<Val> for Distinct {
         d.extend(vals);
         d
     }
-}
-
-pub fn truthy(vals: &[Val]) -> bool {
-    vals.iter().any(|v| *v != Val::Bool(false))
-}
-
-pub fn of(locs: impl IntoIterator<Item = impl Into<Loc>>) -> Vals {
-    locs.into_iter().map(|l| Val::Node(l.into())).collect()
-}
-
-pub fn yes(ok: bool) -> Vals {
-    SmallVec::from_elem(Val::Bool(ok), 1)
-}
-
-pub fn one(val: Val) -> Vals {
-    SmallVec::from_elem(val, 1)
 }

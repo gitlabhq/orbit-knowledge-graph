@@ -9,8 +9,6 @@ use crate::tree::Node;
 use crate::tree::symbols::Symbols;
 use crate::tree::value::Val;
 use crate::tree::value::Vals;
-use crate::tree::value::one;
-use crate::tree::value::yes;
 use crate::vm::cx::Cx;
 use crate::vm::cx::Function;
 use crate::vm::cx::Module;
@@ -51,7 +49,7 @@ static FUNCTIONS: &[Function<Text>] = &[
     function!(Pure, "regex_match", [one, one], |cx, a| {
         let o = opts(cx, a);
         match text(cx, a[0][0]) {
-            Some(s) => yes(regex_match(s, &o)),
+            Some(s) => Val::yes(regex_match(s, &o)),
             None => Vals::new(),
         }
     }),
@@ -75,7 +73,9 @@ static FUNCTIONS: &[Function<Text>] = &[
                 .filter(|rest| rest.is_empty() || rest.starts_with('/'))
                 .map(|rest| format!("{to}{rest}")),
         };
-        mapped.map_or_else(Vals::new, |m| one(Val::Sym(cx.symbols().syms.intern(&m))))
+        mapped.map_or_else(Vals::new, |m| {
+            Val::one(Val::Sym(cx.symbols().syms.intern(&m)))
+        })
     }),
     function!(Pure, "longest_first", [set], |cx, a| {
         let mut vals: Vec<(usize, Val)> = cx
@@ -87,10 +87,11 @@ static FUNCTIONS: &[Function<Text>] = &[
     }),
     function!(Pure, "in", [set, set], |cx, a| {
         let texts: FxHashSet<u32> = cx.each(&a[1]).filter_map(|&v| cx.text(v)).collect();
-        yes(cx
-            .each(&a[0])
-            .filter_map(|&v| cx.text(v))
-            .any(|t| texts.contains(&t)))
+        Val::yes(
+            cx.each(&a[0])
+                .filter_map(|&v| cx.text(v))
+                .any(|t| texts.contains(&t)),
+        )
     }),
     function!(Pure, "concat", [set, one, set], |cx, a| {
         let o = opts(cx, a);
@@ -101,7 +102,7 @@ static FUNCTIONS: &[Function<Text>] = &[
         sym(o.symbols, &concat(first(0), o.lit(1), first(2)))
     }),
     function!(Pure, "ne", [set, set], |cx, a| {
-        yes(a[0].first().and_then(|&v| text(cx, v)) != a[1].first().and_then(|&v| text(cx, v)))
+        Val::yes(a[0].first().and_then(|&v| text(cx, v)) != a[1].first().and_then(|&v| text(cx, v)))
     }),
     on_node!("field", [one, one], field),
     on_node!("tag", [one, one], tag),
@@ -193,7 +194,7 @@ fn text<'t, M: Module>(cx: &Cx<'_, 't, M>, v: Val) -> Option<&'t str> {
 fn sym(symbols: &Symbols, s: &str) -> Vals {
     match s.is_empty() {
         true => Vals::new(),
-        false => one(Val::Sym(symbols.syms.intern(s))),
+        false => Val::one(Val::Sym(symbols.syms.intern(s))),
     }
 }
 
@@ -227,7 +228,7 @@ fn at<'t>(
     };
     match f(cx.jump(loc), &o) {
         Some(Val::Sym(0)) | None => Vals::new(),
-        Some(v) => one(v),
+        Some(v) => v.one(),
     }
 }
 

@@ -8,7 +8,6 @@ use crate::tree::value::Distinct;
 use crate::tree::value::Loc;
 use crate::tree::value::Val;
 use crate::tree::value::Vals;
-use crate::tree::value::one;
 use crate::tree::{Edge, EdgeKind};
 use crate::vm::cx::Cx;
 use crate::vm::cx::Function;
@@ -35,7 +34,7 @@ static FUNCTIONS: &[Function<Core>] = &[
         set(cx.each(&a[0]).copied().filter(|v| !drop.contains(v)))
     }),
     function!(Inline, "unique", [set], |_, a| match a[0].as_slice() {
-        [v] => one(*v),
+        [v] => *v.one(),
         _ => Vals::new(),
     }),
     function!(Inline, "instances", [set], |cx, a| {
@@ -47,11 +46,11 @@ static FUNCTIONS: &[Function<Core>] = &[
     function!(Inline, "nodes", [set], |cx, a| set(cx
         .nodes(&a[0])
         .map(Val::Node))),
-    function!(Inline, "list", [set], |cx, a| one(Val::List(
+    function!(Inline, "list", [set], |cx, a| Val::one(Val::List(
         cx.symbols().lists.intern(&a[0])
     ))),
     function!(Inline, "last", [set], |_, a| {
-        a[0].last().map_or_else(Vals::new, |&v| one(v))
+        a[0].last().map_or_else(Vals::new, |&v| v.one())
     }),
     function!(Inline, "aligned", [set, set], |cx, a| {
         let mut out = Distinct::default();

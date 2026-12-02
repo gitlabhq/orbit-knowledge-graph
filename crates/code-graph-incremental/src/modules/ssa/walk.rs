@@ -2,7 +2,7 @@ use smallvec::SmallVec;
 
 use super::{Flow, Names, Ssa, Values};
 use tree_vm::ext::{Cx, Vals};
-use tree_vm::{Node, Val, one};
+use tree_vm::{Node, Val};
 
 pub(super) enum Act {
     Leave,
@@ -109,7 +109,7 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
 
     fn def_at(&mut self, name: &str, node: u32) -> Vals {
         let at = Val::Node(self.groups().loc(node));
-        self.call(name, &[one(at)])
+        self.call(name, &[at.one()])
     }
 
     fn record(&mut self, c: Node<'t>) {

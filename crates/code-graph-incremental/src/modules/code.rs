@@ -70,8 +70,8 @@ fn collapse_index<'s>(s: &'s str, o: &Opts<'s>) -> Cow<'s, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tree_vm::Val;
     use tree_vm::ext::Vals;
-    use tree_vm::{Val, one};
 
     fn opts<'s>(lang: &'s tree_vm::Vocabulary, args: &'s [Vals]) -> Opts<'s> {
         Opts::new(lang.vocab(), args)
@@ -80,8 +80,8 @@ mod tests {
     #[test]
     fn names_and_paths() {
         let lang = tree_vm::Vocabulary::default();
-        let sep = one(Val::Sym(lang.vocab().sym("::")));
-        let a = [Vals::new(), sep, one(Val::Sym(2)), one(Val::Sym(8))];
+        let sep = Val::one(Val::Sym(lang.vocab().sym("::")));
+        let a = [Vals::new(), sep, Val::Sym(2).one(), Val::Sym(8).one()];
         assert_eq!(keep_last("a::b::c::d", &opts(&lang, &a)), "c::d");
         assert_eq!(keep_last("a::b::cccccccc", &opts(&lang, &a)), "cccccccc");
         assert_eq!(stem("pkg/mod.py", &opts(&lang, &[])), "pkg/mod");
