@@ -40,7 +40,7 @@ mod walk;
 
 use smallvec::SmallVec;
 
-pub use builder::{Engine, EngineBuilder, Frontend, Input, PipelineSource, Settings, Source};
+pub use builder::{Engine, EngineBuilder, Frontend, Input, Settings, Source};
 pub use checkpoint::Checkpoint;
 pub use config::{Config, Keep, Position};
 pub use counters::{Counters, Counts};
@@ -50,12 +50,15 @@ pub use graph::Graph;
 pub use host::{Arg, Call, Cx, Entry, Function, Kind, Module, SETS};
 pub use id::Id;
 pub use observe::Transition;
-pub use out::{Edit, Out, Row, Tag, WHOLE};
+pub use out::{Out, Row, WHOLE};
 use program::Key;
+use program::MAX_FIXPOINT_ROUNDS;
 pub use program::{Def, RowShape, TreeSets};
 use program::{Phase, Pipeline};
+pub use rules::PipelineSource;
 use run::{Indexed, Run};
-use run::{MAX_FIXPOINT_ROUNDS, Memo, Reading, SLOTS};
+use run::{Memo, Reading, SLOTS};
+pub use tree::edit::{Edit, Tag};
 use walk::run_phase;
 
 pub use crate::tree::{Cursor, GroupIds, Tree, Trees};

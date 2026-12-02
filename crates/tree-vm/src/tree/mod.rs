@@ -1,5 +1,6 @@
 mod arena;
 mod cursor;
+pub(crate) mod edit;
 mod group;
 mod node;
 

@@ -2,7 +2,13 @@ use crate::host::Registration;
 use crate::intern::Symbols;
 use crate::read::Read;
 use crate::state::{Stage, State};
-use crate::{Error, Pipeline, PipelineSource};
+use crate::{Error, Pipeline};
+
+#[derive(Clone, Copy)]
+pub struct PipelineSource {
+    pub pipeline: &'static str,
+    pub modules: &'static [(&'static str, &'static str)],
+}
 
 pub(crate) struct Rules {
     pub(crate) symbols: Symbols,

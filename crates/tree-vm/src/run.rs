@@ -133,8 +133,6 @@ impl<'t> Indexed<'t> {
 
 pub(super) const SLOTS: usize = 64;
 
-pub(super) const MAX_FIXPOINT_ROUNDS: u32 = 64;
-
 pub(crate) enum Memo {
     Done {
         vals: Vals,

@@ -8,6 +8,8 @@ use super::spec::{BudgetSpec, DataSpec};
 use super::{Cursor, Entry, Id, Val, Vals};
 use crate::intern::Symbols;
 
+pub(crate) const MAX_FIXPOINT_ROUNDS: u32 = 64;
+
 pub(crate) type Key = (Id<Entry>, SmallVec<[Val; 4]>);
 
 pub(crate) struct Match {

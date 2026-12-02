@@ -2,7 +2,7 @@ use crate::config::Config;
 use crate::host::{Module, Registration, register};
 use crate::image::Image;
 use crate::intern::Symbols;
-use crate::rules::{Program, Rules, Validated};
+use crate::rules::{PipelineSource, Program, Rules, Validated};
 use crate::sentinel::{Cut, Killed, Sentinel};
 use crate::spec::DataSpec;
 use crate::state::State;
@@ -83,12 +83,6 @@ pub(crate) struct Mounted {
     pub(crate) source: Box<dyn Source>,
     pub(crate) rules: usize,
     reads: bool,
-}
-
-#[derive(Clone, Copy)]
-pub struct PipelineSource {
-    pub pipeline: &'static str,
-    pub modules: &'static [(&'static str, &'static str)],
 }
 
 pub struct EngineBuilder {
