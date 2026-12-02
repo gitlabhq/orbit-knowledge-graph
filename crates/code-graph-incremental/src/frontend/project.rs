@@ -1,7 +1,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use tree_vm::ext::Input;
 use tree_vm::ext::Vocab;
-use tree_vm::ext::{Input, Settings};
 use tree_vm::ext::{NodeSpec, TreeBuilder};
 
 #[derive(Clone)]
@@ -24,8 +24,11 @@ pub struct ProjectTree {
 }
 
 impl ProjectTree {
-    pub fn load(&mut self, settings: Settings<'_>) -> Result<(), tree_vm::Error> {
-        for texts in settings.list("parse_files") {
+    pub fn load(
+        &mut self,
+        settings: &dyn Fn(&str) -> Vec<Vec<String>>,
+    ) -> Result<(), tree_vm::Error> {
+        for texts in settings("parse_files") {
             let fields: Vec<&str> = texts.iter().map(String::as_str).collect();
             let (name, format) = match fields.as_slice() {
                 [name, "json"] => (*name, ParseFormat::Json),

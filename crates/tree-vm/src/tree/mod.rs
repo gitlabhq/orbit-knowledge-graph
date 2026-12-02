@@ -17,7 +17,6 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use crate::base::id::Id;
-use crate::base::state::{Stage, State};
 pub use crate::tree::edge::{EDGE_ATTRIBUTES, Edge, EdgeAttribute, EdgeKind};
 use arena::Entry;
 pub use build::{NodeRef, TreeBuilder};
@@ -51,74 +50,57 @@ pub(crate) enum Numbering {
     Kept,
 }
 
-#[derive(Clone)]
-pub struct Tree<S: Stage = Frozen>(State<TreeData, S>);
-
-#[derive(Clone, Copy, Default)]
-pub struct Building;
-
-#[derive(Clone, Copy, Default)]
-pub struct Frozen;
-
-impl Stage for Building {
-    type Write = crate::tree::edit::Edit;
-    const NAME: &'static str = "building";
+pub struct Tree<S = Frozen> {
+    data: TreeData,
+    stage: std::marker::PhantomData<S>,
 }
 
-impl Stage for Frozen {
-    type Write = crate::tree::edit::Tag;
-    const NAME: &'static str = "frozen";
-}
-
-#[diagnostic::on_unimplemented(
-    message = "`{Self}` is frozen and cannot be edited",
-    note = "trees freeze after the build phases"
-)]
-pub trait Editable {}
-
-impl Editable for Tree<Building> {}
-
-impl<S: Stage> std::ops::Deref for Tree<S> {
-    type Target = TreeData;
-
-    fn deref(&self) -> &TreeData {
-        &self.0
+impl<S> Clone for Tree<S> {
+    fn clone(&self) -> Self {
+        Self::from_data(self.data.clone())
     }
 }
 
-impl<S: Stage> std::ops::DerefMut for Tree<S>
-where
-    Self: Editable,
-{
+pub struct Building;
+
+pub struct Frozen;
+
+impl<S> std::ops::Deref for Tree<S> {
+    type Target = TreeData;
+
+    fn deref(&self) -> &TreeData {
+        &self.data
+    }
+}
+
+impl std::ops::DerefMut for Tree<Building> {
     fn deref_mut(&mut self) -> &mut TreeData {
-        &mut self.0.data
+        &mut self.data
+    }
+}
+
+impl<S> Tree<S> {
+    pub(crate) fn from_data(data: TreeData) -> Self {
+        Self {
+            data,
+            stage: std::marker::PhantomData,
+        }
     }
 }
 
 impl Tree<Building> {
-    pub(crate) fn from_data(data: TreeData) -> Self {
-        Self(State {
-            data,
-            stage: Building,
-        })
-    }
-
     pub fn freeze(mut self) -> Tree<Frozen> {
         if self.numbering == Numbering::Open {
             self.compact();
             self.numbering = Numbering::Preorder;
         }
-        self.seal()
-    }
-
-    fn seal(self) -> Tree<Frozen> {
-        Tree(self.0.transition(Frozen))
+        Tree::from_data(self.data)
     }
 }
 
 impl Tree<Frozen> {
     pub fn thaw(self) -> Tree<Building> {
-        let mut tree = Tree(self.0.transition(Building));
+        let mut tree = Tree::from_data(self.data);
         tree.numbering = Numbering::Kept;
         tree
     }
@@ -180,7 +162,7 @@ impl Set {
     }
 }
 
-pub(crate) fn groups_of<S: Stage>(trees: &[Tree<S>]) -> Vec<u32> {
+pub(crate) fn groups_of<S>(trees: &[Tree<S>]) -> Vec<u32> {
     let mut at = 0u32;
     trees
         .iter()
@@ -195,7 +177,7 @@ pub(crate) fn groups_of<S: Stage>(trees: &[Tree<S>]) -> Vec<u32> {
 }
 
 pub fn tag(tree: &mut Tree<Frozen>, node: Id<NodeSpec>, key: u32, val: u32) {
-    tree.0.data.set_tag(node, key, val);
+    tree.data.set_tag(node, key, val);
 }
 
 pub fn freeze_group(mut group: Vec<Tree<Building>>, vocab: Vocab) -> Vec<Tree> {

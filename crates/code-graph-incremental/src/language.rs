@@ -263,7 +263,7 @@ impl tree_vm::ext::Frontend for CodeGraph {
     fn load(
         &mut self,
         _: &str,
-        settings: tree_vm::ext::Settings<'_>,
+        settings: &dyn Fn(&str) -> Vec<Vec<String>>,
     ) -> Result<(), tree_vm::Error> {
         match &mut self.project {
             Some(project) => project.load(settings),

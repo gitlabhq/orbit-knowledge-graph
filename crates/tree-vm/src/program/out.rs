@@ -1,8 +1,7 @@
 use crate::base::id::Id;
-use crate::base::state::Writes;
+use crate::tree::Edge;
 use crate::tree::value::Loc;
 use crate::tree::value::Val;
-use crate::tree::{Building, Edge};
 
 pub const WHOLE: u32 = u32::MAX;
 
@@ -18,7 +17,7 @@ pub struct Out {
     pub edges: Vec<Edge>,
     pub rows: Vec<Row>,
     pub counters: crate::program::counters::Counters,
-    pub(crate) writes: Writes<Building>,
+    pub(crate) writes: Vec<crate::tree::edit::Edit>,
 }
 
 impl Out {
