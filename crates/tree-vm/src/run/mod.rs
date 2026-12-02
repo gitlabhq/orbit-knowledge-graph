@@ -1,5 +1,4 @@
 pub(crate) mod builder;
-pub(crate) mod checkpoint;
 pub(crate) mod drive;
 pub(crate) mod machine;
 pub(crate) mod reindex;

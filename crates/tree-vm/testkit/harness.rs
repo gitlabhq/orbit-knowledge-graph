@@ -7,8 +7,8 @@ use tree_vm::sentinel::{Budget, Cut, Killed, Sentinel};
 use tree_vm::session::{self, Fingerprint, Opened, Session};
 use tree_vm::tree::{Cursor, Tree};
 use tree_vm::{
-    Checkpoint, Config, Counters, Engine, GroupRun, Id, Input, Keep, Loc, PipelineSource, Position,
-    Row, Transition, Val,
+    Config, Counters, Engine, GroupRun, Id, Input, Keep, Loc, PipelineSource, Position, Row,
+    Transition, Val,
 };
 
 use crate::inline::{Content, Generate, Inline, Spec, Whole};
@@ -571,7 +571,7 @@ fn index(driven: &mut Driven, inputs: &Inputs, actual: &mut Actual) {
         .extend(built.iter().filter_map(|b| b.as_ref().err()).map(kill_text));
     let (grouped, done) = reindex
         .inputs_done()
-        .run(&[], &run)
+        .run(engine, &[], &run)
         .unwrap_or_else(|killed| panic!("the group-wide phases stopped: {killed}"));
     let counters = &done.counters;
     actual.kills.extend(done.skipped.iter().map(kill_text));
@@ -583,7 +583,7 @@ fn index(driven: &mut Driven, inputs: &Inputs, actual: &mut Actual) {
         .checkpoints
         .iter()
         .map(|c| CheckpointOut {
-            at: format!("{}@{}", c.at.group, c.at.pass),
+            at: format!("{}@{}", c.at().group, c.at().pass),
             group_edges: c.group_edges(),
         })
         .collect();
@@ -803,11 +803,10 @@ fn resumes(case: &Case, steps: &[Step], straight: &[Actual]) {
         let want = &straight[at];
         for kept in &done.checkpoints {
             let bytes = kept.to_bytes().unwrap();
-            let checkpoint = Checkpoint::from_bytes(&bytes).unwrap();
-            let name = format!("{}@{}", checkpoint.at.group, checkpoint.at.pass);
-            let (grouped, resumed) = driven
-                .engine
-                .resume(checkpoint, &Sentinel::disabled())
+            let checkpoint = tree_vm::Step::<tree_vm::Round>::from_bytes(&bytes).unwrap();
+            let name = format!("{}@{}", checkpoint.at().group, checkpoint.at().pass);
+            let (grouped, resumed) = checkpoint
+                .run(&driven.engine, &Sentinel::disabled())
                 .unwrap();
             let session = grouped.indexed();
             let mut got = empty();
@@ -817,18 +816,22 @@ fn resumes(case: &Case, steps: &[Step], straight: &[Actual]) {
             assert_eq!(got.edges, want.edges, "resume from {name}: edges");
             assert_eq!(got.tags, want.tags, "resume from {name}: tags");
             let log: Vec<String> = resumed.log.iter().map(Transition::to_string).collect();
-            let pass = format!("group {}: start -> pass @{}", kept.at.group, kept.at.pass);
+            let pass = format!(
+                "group {}: start -> pass @{}",
+                kept.at().group,
+                kept.at().pass
+            );
             let tail = log
                 .iter()
                 .position(|l| *l == pass)
                 .unwrap_or_else(|| panic!("resume from {name}: no {pass}"));
-            let marker = format!("-> pass @{}", kept.at.pass);
-            let group = format!("group {}:", kept.at.group);
+            let marker = format!("-> pass @{}", kept.at().pass);
+            let group = format!("group {}:", kept.at().group);
             let from = want
                 .log
                 .iter()
                 .position(|l| l.starts_with(&group) && l.ends_with(&marker))
-                .unwrap_or_else(|| panic!("straight run has no pass {}", kept.at.pass));
+                .unwrap_or_else(|| panic!("straight run has no pass {}", kept.at().pass));
             assert_eq!(
                 &log[tail + 1..],
                 &want.log[from + 1..],

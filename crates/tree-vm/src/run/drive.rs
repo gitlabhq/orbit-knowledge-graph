@@ -9,8 +9,8 @@ use crate::observe::{Mark, Transition};
 use crate::program::Group;
 use crate::program::Phase;
 use crate::program::Pipeline;
-use crate::run::checkpoint::Checkpoint;
 use crate::run::machine::{self, End, Log, Machine};
+use crate::run::reindex::{Round, RunData, Step};
 use crate::run::walk::run_phase;
 use crate::sentinel::config::Position;
 use crate::sentinel::{Cut, Killed, Sentinel};
@@ -24,7 +24,7 @@ pub struct GroupRun {
     pub skipped: Vec<Killed>,
     pub cuts: Vec<Cut>,
     pub log: Vec<Transition>,
-    pub checkpoints: Vec<Checkpoint>,
+    pub checkpoints: Vec<Step<Round>>,
     pub counters: Counters,
 }
 
@@ -34,13 +34,6 @@ pub struct InputRun {
     pub cuts: Vec<Cut>,
     pub log: Vec<Transition>,
     pub counters: Counters,
-}
-
-pub(crate) struct Phases<'s> {
-    pub(crate) sets: Vec<Set>,
-    pub(crate) session: Session<Reindexing>,
-    pub(crate) done: GroupRun,
-    log: &'s Log,
 }
 
 #[derive(Clone, Copy)]
@@ -118,57 +111,59 @@ impl Engine {
         inputs: &[Input<'_>],
         run: &Sentinel,
     ) -> Result<(Session<Grouped>, GroupRun), Killed> {
+        Step::of(session).run(self, inputs, run)
+    }
+
+    pub(crate) fn group_phases(
+        &self,
+        data: RunData,
+        inputs: &[Input<'_>],
+        run: &Sentinel,
+    ) -> Result<(Session<Grouped>, GroupRun), Killed> {
         let log = Log::new(self.config.log);
         let state = Machine::start(self, &log, "", machine::Run::Phases);
+        let RunData { session, done, .. } = data;
         let ran = self
             .whole_sets(session, inputs, run)
             .and_then(|(sets, session, cuts)| {
-                let phases = Phases {
+                let mut done = done;
+                done.cuts.extend(cuts);
+                let data = RunData {
                     sets,
                     session,
-                    done: GroupRun {
-                        cuts,
-                        ..GroupRun::default()
-                    },
-                    log: &log,
+                    done,
                 };
-                self.phases_from(self.pipeline.split().0.len(), None, phases, run)
+                self.phases_from(self.pipeline.split().0.len(), None, data, &log, run)
             });
         state.end(match ran {
             Ok(_) => machine::Run::Done,
             Err(_) => machine::Run::Failed,
         });
         let (session, mut done) = ran?;
-        done.log = log.take();
+        done.log.extend(log.take());
         Ok((session, done))
     }
 
-    pub fn resume(
+    pub(crate) fn resume_phases(
         &self,
-        checkpoint: Checkpoint,
+        data: RunData,
+        at: Position,
+        from: (usize, usize),
         run: &Sentinel,
     ) -> Result<(Session<Grouped>, GroupRun), Error> {
-        if checkpoint.program != self.program_hash {
-            return Err(Error(
-                "a checkpoint resumes only the program that kept it".into(),
-            ));
-        }
         let group = self
             .pipeline
             .groups
             .iter()
-            .find(|g| g.name == checkpoint.at.group)
-            .ok_or_else(|| Error(format!("no group {}", checkpoint.at.group)))?;
+            .find(|g| g.name == at.group)
+            .ok_or_else(|| Error(format!("no group {}", at.group)))?;
         let log = Log::new(self.config.log);
         let state = Machine::start(self, &log, "", machine::Run::Phases);
-        let (sets, session, done, resumed) = checkpoint.restore();
-        let phases = Phases {
-            sets,
-            session,
-            done,
-            log: &log,
+        let resumed = Resumed {
+            pass: at.pass,
+            from,
         };
-        let ran = self.phases_from(group.phases.start, Some(resumed), phases, run);
+        let ran = self.phases_from(group.phases.start, Some(resumed), data, &log, run);
         state.end(match ran {
             Ok(_) => machine::Run::Done,
             Err(_) => machine::Run::Failed,
@@ -221,17 +216,18 @@ impl Engine {
         &self,
         mut at: usize,
         mut resumed: Option<Resumed>,
-        mut state: Phases<'_>,
+        mut state: RunData,
+        log: &Log,
         run: &Sentinel,
     ) -> Result<(Session<Grouped>, GroupRun), Killed> {
         while at < self.pipeline.phases.len() {
             match self.pipeline.group_at(at) {
                 Some(group) => {
-                    self.run_loop(group, resumed.take(), &mut state, run)?;
+                    self.run_loop(group, resumed.take(), &mut state, log, run)?;
                     at = group.phases.end;
                 }
                 None => {
-                    let mut end = self.step(&self.pipeline.phases[at], &mut state, run)?;
+                    let mut end = self.step(&self.pipeline.phases[at], &mut state, log, run)?;
                     let done = &mut state.done;
                     done.rows.append(&mut end.out().rows);
                     match end {
@@ -243,11 +239,10 @@ impl Engine {
                 }
             }
         }
-        let Phases {
+        let RunData {
             sets,
             mut session,
             mut done,
-            ..
         } = state;
         let input = self.symbols.input_set().index();
         let mut sets = sets;
@@ -257,7 +252,13 @@ impl Engine {
         Ok((session.grouped(), done))
     }
 
-    fn step(&self, phase: &Phase, state: &mut Phases<'_>, run: &Sentinel) -> Result<End, Killed> {
+    fn step(
+        &self,
+        phase: &Phase,
+        state: &mut RunData,
+        log: &Log,
+        run: &Sentinel,
+    ) -> Result<End, Killed> {
         let input = self.symbols.input_set();
         for (at, set) in state.sets.iter_mut().enumerate() {
             let walked = phase.walks.has(crate::Id::new(at as u32));
@@ -278,7 +279,7 @@ impl Engine {
         let mut end = match mounts {
             true => {
                 let before = hosts(&state.sets);
-                let end = run_phase(phase, &mut state.sets, &[], self, run, state.log)?;
+                let end = run_phase(phase, &mut state.sets, &[], self, run, log)?;
                 let after = hosts(&state.sets);
                 if before != after {
                     let to = |ti: crate::Id<Tree>| {
@@ -301,7 +302,7 @@ impl Engine {
                 &[&session.own, &session.group],
                 self,
                 run,
-                state.log,
+                log,
             )?,
         };
         let edges = &mut end.out().edges;
@@ -338,10 +339,11 @@ impl Engine {
         &self,
         group: &Group,
         resumed: Option<Resumed>,
-        state: &mut Phases<'_>,
+        state: &mut RunData,
+        log: &Log,
         run: &Sentinel,
     ) -> Result<(), Killed> {
-        let mut machine = Machine::start(self, state.log, &group.name, machine::Group::Start);
+        let mut machine = Machine::start(self, log, &group.name, machine::Group::Start);
         let from = resumed.map_or((state.session.own.len(), state.session.group.len()), |r| {
             r.from
         });
@@ -354,14 +356,14 @@ impl Engine {
                 pass: n,
             };
             if resumed.is_none_or(|r| r.pass != n) && self.config.checkpoints.keeps(&at) {
-                let kept = Checkpoint::keep(self, at, from, state);
+                let kept = Step::kept(self, at, from, state);
                 state.done.checkpoints.push(kept);
             }
             machine.go(machine::Group::Pass(n));
             rows.clear();
             let mut killed = None;
             for phase in &self.pipeline.phases[group.phases.clone()] {
-                let mut end = self.step(phase, state, run)?;
+                let mut end = self.step(phase, state, log, run)?;
                 rows.append(&mut end.out().rows);
                 match end {
                     End::Killed { killed: k, .. } => {
