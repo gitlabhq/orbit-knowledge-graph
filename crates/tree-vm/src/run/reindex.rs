@@ -1,27 +1,20 @@
-use std::io;
 use std::time::{Duration, Instant};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::base::error::Error;
-use crate::base::id::Id;
-use crate::base::state::{Stage, State};
-use crate::program::counters::Counters;
-use crate::program::out::Row;
 use crate::run::Engine;
 use crate::run::Input;
 use crate::run::report::{Parsed, Report};
-use crate::sentinel::config::Position;
 use crate::sentinel::schedule::Scheduler;
-use crate::sentinel::{Cut, Kill, Limits, Reason};
-use crate::session::{Fingerprint, Grouped, Reindexing, Session, SessionData, TreeSnapshot};
-use crate::tree::value::Loc;
-use crate::tree::value::Val;
+use crate::sentinel::{Cut, Kill, Limits};
+use crate::session::{Fingerprint, Session};
 use crate::tree::{Edge, NodeSpec, Set, Tree, TreeBuilder};
 
-pub struct Reindex<'e> {
+struct Reindex<'e> {
     engine: &'e Engine,
-    session: Session<Reindexing>,
+    session: Session,
+    changed: Vec<String>,
+    removed: Vec<String>,
     done: Vec<Ran>,
 }
 
@@ -32,31 +25,11 @@ struct Ran {
     report: Report,
 }
 
-pub struct RunData {
+pub(crate) struct RunData {
     pub(crate) sets: Vec<Set>,
-    pub(crate) session: Session<Reindexing>,
+    pub(crate) session: Session,
     pub(crate) done: Report,
 }
-
-pub struct Inputs;
-
-impl Stage for Inputs {
-    type Write = ();
-    const NAME: &'static str = "inputs";
-}
-
-pub struct Round {
-    program: u64,
-    pub at: Position,
-    from: (usize, usize),
-}
-
-impl Stage for Round {
-    type Write = ();
-    const NAME: &'static str = "round";
-}
-
-pub struct Step<S: Stage>(State<RunData, S>);
 
 pub struct About {
     pub bytes: u64,
@@ -83,12 +56,12 @@ impl Engine {
         limits: &Limits,
     ) -> Result<(Session, Report), E> {
         let mut reindex = self.reindex(session, entries);
-        let source = open(reindex.changed())?;
+        let source = open(&reindex.changed)?;
         let mut report = Report {
-            removed: reindex.removed().to_vec(),
+            removed: std::mem::take(&mut reindex.removed),
             ..Report::default()
         };
-        let listed = reindex.changed().to_vec();
+        let listed = std::mem::take(&mut reindex.changed);
         let changed: FxHashSet<&str> = listed.iter().map(String::as_str).collect();
         let present: Vec<(&str, About)> = entries
             .iter()
@@ -130,7 +103,7 @@ impl Engine {
                 break;
             }
             match source.read(label) {
-                Some(text) => reindex.set_input(label, text),
+                Some(text) => reindex.session.texts.push((label.to_string(), text)),
                 None => {
                     outcomes.insert(label.to_string(), self.unread(label, &mut report));
                 }
@@ -173,14 +146,16 @@ impl Engine {
                 None => "",
             };
             if let Some(stub) = self.stub(label, about.bytes, reason) {
-                step.push(stub);
+                let tree = stub.0.freeze();
+                let label = tree.label.clone();
+                step.session.push(&label, vec![tree], Vec::new());
             }
         }
         drop(changed);
         report.changed = listed;
-        let (session, done) = step.run(self, limits)?;
+        let (session, done) = self.group_phases(step, limits)?;
         report.add(done);
-        Ok((session.indexed(), report))
+        Ok((session, report))
     }
 
     fn unread(&self, label: &str, report: &mut Report) -> Outcome {
@@ -219,25 +194,20 @@ impl Engine {
         Some(tree)
     }
 
-    pub fn reindex(&self, session: Session, entries: &[(&str, Fingerprint)]) -> Reindex<'_> {
+    fn reindex(&self, mut session: Session, entries: &[(&str, Fingerprint)]) -> Reindex<'_> {
+        let (changed, removed) = session.diff(entries);
         Reindex {
             engine: self,
-            session: session.diff(entries),
+            session,
+            changed,
+            removed,
             done: Vec::new(),
         }
     }
 }
 
 impl<'e> Reindex<'e> {
-    pub fn changed(&self) -> &[String] {
-        self.session.changed()
-    }
-
-    pub fn removed(&self) -> &[String] {
-        self.session.removed()
-    }
-
-    pub fn inputs(
+    fn inputs(
         &mut self,
         inputs: &[Input<'_>],
         limits: &Limits,
@@ -290,11 +260,7 @@ impl<'e> Reindex<'e> {
         }
     }
 
-    pub fn set_input(&mut self, label: &str, text: String) {
-        self.session.texts.push((label.to_string(), text));
-    }
-
-    pub fn inputs_done(self) -> Step<Inputs> {
+    fn inputs_done(self) -> RunData {
         let ran = self.done;
         let mut session = self.session;
         let mut done = Report::default();
@@ -304,254 +270,10 @@ impl<'e> Reindex<'e> {
                 session.push(&ran.label, ran.trees, ran.edges);
             }
         }
-        Step(State {
-            data: RunData {
-                sets: Vec::new(),
-                session,
-                done,
-            },
-            stage: Inputs,
-        })
-    }
-}
-
-impl Step<Inputs> {
-    pub fn push(&mut self, tree: TreeBuilder) {
-        let tree = tree.0.freeze();
-        let label = tree.label.clone();
-        self.0.data.session.push(&label, vec![tree], Vec::new());
-    }
-
-    pub fn run(self, engine: &Engine, run: &Limits) -> Result<(Session<Grouped>, Report), Kill> {
-        engine.group_phases(self.0.data, run)
-    }
-}
-
-impl Step<Round> {
-    pub(crate) fn kept(
-        engine: &Engine,
-        at: Position,
-        from: (usize, usize),
-        data: &RunData,
-    ) -> Self {
-        let sets = data
-            .sets
-            .iter()
-            .map(|set| match set {
-                Set::Frozen { trees, .. } => Set::frozen(trees.clone()),
-                Set::Building(trees) => Set::Building(
-                    trees
-                        .iter()
-                        .map(|t| Tree::from(TreeSnapshot::from(&**t)).thaw())
-                        .collect(),
-                ),
-            })
-            .collect();
-        let SessionData {
-            own,
-            group,
-            fingerprints,
-            texts,
-            ..
-        } = &*data.session;
-        let session = Session::resumed(SessionData {
-            trees: Vec::new(),
-            own: own.clone(),
-            group: group.clone(),
-            fingerprints: fingerprints.clone(),
-            texts: texts.clone(),
-            ..SessionData::default()
-        });
-        let done = &data.done;
-        Step(State {
-            data: RunData {
-                sets,
-                session,
-                done: Report {
-                    rows: done.rows.clone(),
-                    kills: done.kills.clone(),
-                    cuts: done.cuts.clone(),
-                    counters: done.counters.clone(),
-                    ..Report::default()
-                },
-            },
-            stage: Round {
-                program: engine.image.program_hash,
-                at,
-                from,
-            },
-        })
-    }
-
-    pub fn at(&self) -> &Position {
-        &self.0.stage.at
-    }
-
-    pub fn group_edges(&self) -> usize {
-        let (session, from) = (&self.0.data.session, self.0.stage.from);
-        session.own.len() - from.0 + session.group.len() - from.1
-    }
-
-    pub fn run(self, engine: &Engine, run: &Limits) -> Result<(Session<Grouped>, Report), Error> {
-        let State { data, stage } = self.0;
-        if stage.program != engine.image.program_hash {
-            return Err(Error(
-                "a checkpoint resumes only the program that kept it".into(),
-            ));
+        RunData {
+            sets: Vec::new(),
+            session,
+            done,
         }
-        engine.resume_phases(data, stage.at, stage.from, run)
     }
-
-    pub fn to_bytes(&self) -> io::Result<Vec<u8>> {
-        let (data, from) = (&self.0.data, self.0.stage.from);
-        let mut fingerprints: Vec<(String, Fingerprint)> = data
-            .session
-            .fingerprints
-            .iter()
-            .map(|(label, print)| (label.clone(), *print))
-            .collect();
-        fingerprints.sort_unstable();
-        let stored = Stored {
-            program: self.0.stage.program,
-            at: self.0.stage.at.clone(),
-            sets: data
-                .sets
-                .iter()
-                .map(|set| match set {
-                    Set::Frozen { trees, .. } => (
-                        false,
-                        trees.iter().map(|t| TreeSnapshot::from(&**t)).collect(),
-                    ),
-                    Set::Building(trees) => (
-                        true,
-                        trees.iter().map(|t| TreeSnapshot::from(&**t)).collect(),
-                    ),
-                })
-                .collect(),
-            own: data.session.own.clone(),
-            group: data.session.group.clone(),
-            fingerprints,
-            texts: data.session.texts.clone(),
-            from: (from.0 as u64, from.1 as u64),
-            rows: data
-                .done
-                .rows
-                .iter()
-                .map(|row| StoredRow {
-                    shape: row.shape.get(),
-                    at: row.at,
-                    values: row.values.to_vec(),
-                })
-                .collect(),
-            skipped: data
-                .done
-                .kills
-                .iter()
-                .map(|k| (k.label.to_string(), k.path.clone(), k.reason))
-                .collect(),
-            cuts: data
-                .done
-                .cuts
-                .iter()
-                .map(|c| {
-                    (
-                        c.label.to_string(),
-                        c.path.clone(),
-                        c.observed as u64,
-                        c.cap as u64,
-                    )
-                })
-                .collect(),
-            counters: data.done.counters.clone(),
-        };
-        rkyv::to_bytes::<rkyv::rancor::BoxedError>(&stored)
-            .map(|bytes| bytes.to_vec())
-            .map_err(io::Error::other)
-    }
-
-    pub fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
-        let mut aligned = rkyv::util::AlignedVec::<16>::new();
-        aligned.extend_from_slice(bytes);
-        let stored = rkyv::from_bytes::<Stored, rkyv::rancor::BoxedError>(&aligned)
-            .map_err(io::Error::other)?;
-        let session = Session::resumed(SessionData {
-            trees: Vec::new(),
-            own: stored.own,
-            group: stored.group,
-            fingerprints: stored.fingerprints.into_iter().collect::<FxHashMap<_, _>>(),
-            texts: stored.texts,
-            ..SessionData::default()
-        });
-        let sets = stored
-            .sets
-            .into_iter()
-            .map(|(building, trees)| {
-                let trees = trees.into_iter().map(Tree::from);
-                match building {
-                    true => Set::Building(trees.map(Tree::thaw).collect()),
-                    false => Set::frozen(trees.collect()),
-                }
-            })
-            .collect();
-        let done = Report {
-            rows: stored
-                .rows
-                .into_iter()
-                .map(|row| Row {
-                    shape: Id::new(row.shape),
-                    at: row.at,
-                    values: row.values.into_boxed_slice(),
-                })
-                .collect(),
-            kills: stored
-                .skipped
-                .into_iter()
-                .map(|(label, path, kill)| Kill::new(label, &path, kill))
-                .collect(),
-            cuts: stored
-                .cuts
-                .into_iter()
-                .map(|(label, path, observed, cap)| {
-                    Cut::new(label, &path, observed as usize, cap as usize)
-                })
-                .collect(),
-            counters: stored.counters,
-            ..Report::default()
-        };
-        Ok(Step(State {
-            data: RunData {
-                sets,
-                session,
-                done,
-            },
-            stage: Round {
-                program: stored.program,
-                at: stored.at,
-                from: (stored.from.0 as usize, stored.from.1 as usize),
-            },
-        }))
-    }
-}
-
-#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
-struct StoredRow {
-    shape: u32,
-    at: Loc,
-    values: Vec<Option<Val>>,
-}
-
-#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
-struct Stored {
-    program: u64,
-    at: Position,
-    sets: Vec<(bool, Vec<TreeSnapshot>)>,
-    own: Vec<Edge>,
-    group: Vec<Edge>,
-    fingerprints: Vec<(String, Fingerprint)>,
-    texts: Vec<(String, String)>,
-    from: (u64, u64),
-    rows: Vec<StoredRow>,
-    skipped: Vec<(String, String, Reason)>,
-    cuts: Vec<(String, String, u64, u64)>,
-    counters: Counters,
 }

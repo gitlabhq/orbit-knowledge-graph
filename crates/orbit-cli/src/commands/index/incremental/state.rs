@@ -156,7 +156,7 @@ impl Project<'_> {
     fn finish<T>(
         &self,
         written: Result<T>,
-        staged: impl IntoIterator<Item = Pending<DirStore>>,
+        staged: impl IntoIterator<Item = Staged>,
         families: &[String],
         owner: Option<SupportLang>,
     ) -> Result<T> {
@@ -302,12 +302,14 @@ pub(super) fn changed_since_snapshot(
         .collect()
 }
 
-/// A family's new rows, and its snapshot written beside the live one until the rows are applied.
+pub(super) type Staged = (Pending<DirStore>, std::time::SystemTime);
+
+/// A family's new rows, and its snapshot staged until the rows are applied.
 pub(super) struct Refreshed {
     pub family: SupportLang,
     pub replacement: Replacement,
     pub output: FamilyOutput,
-    pub snapshot: Pending<DirStore>,
+    pub snapshot: Staged,
 }
 
 /// What a refresh writes: each family's rows, and the directories again
@@ -317,25 +319,24 @@ pub(super) struct Refresh {
     pub directories: Option<Vec<(String, RecordBatch)>>,
 }
 
-/// Writes the snapshot of `state` beside the live one at `snapshot`.
+/// Stages the snapshot of `state` for the live one at `snapshot`.
 fn stage(
     engine: &Engine,
     state: &Session,
     snapshot: &std::path::Path,
     read_at: std::time::SystemTime,
-) -> Result<Pending<DirStore>> {
-    let staged = state.save(engine, DirStore::at(snapshot))?;
-    set_read_time(&staged.store().staged(), read_at)?;
-    Ok(staged)
+) -> Result<Staged> {
+    Ok((state.save(engine, DirStore::at(snapshot))?, read_at))
 }
 
-/// Puts each staged snapshot in place. The rename keeps the read time that freshness compares against.
-pub(super) fn commit(staged: impl IntoIterator<Item = Pending<DirStore>>) -> Result<()> {
-    for staged in staged {
-        let path = staged.store().staged().display().to_string();
+/// Puts each staged snapshot in place with the read time that freshness compares against.
+pub(super) fn commit(staged: impl IntoIterator<Item = Staged>) -> Result<()> {
+    for (staged, read_at) in staged {
+        let path = staged.store().path().to_path_buf();
         staged
             .commit()
-            .with_context(|| format!("failed to save the snapshot staged at {path}"))?;
+            .with_context(|| format!("failed to save the snapshot at {}", path.display()))?;
+        set_read_time(&path, read_at)?;
     }
     Ok(())
 }

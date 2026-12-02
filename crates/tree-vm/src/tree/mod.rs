@@ -23,7 +23,7 @@ pub use cursor::{Node, Part, Trees};
 pub use group::GroupIds;
 pub use node::{NodeSpec, Tag};
 
-#[derive(Clone)]
+#[derive(Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct TreeData {
     pub(crate) nodes: Vec<Entry>,
     free: Vec<Id<NodeSpec>>,
@@ -31,13 +31,17 @@ pub struct TreeData {
     numbering: Numbering,
     pub root: Id<NodeSpec>,
     pub label: String,
+    #[rkyv(with = rkyv::with::AsVec)]
     pub tags: FxHashMap<Id<NodeSpec>, SmallVec<[Tag; 2]>>,
+    #[rkyv(with = rkyv::with::Skip)]
     pub source: std::sync::Arc<str>,
     pub mount: Option<Mount>,
     pub mounts: Vec<(Id<NodeSpec>, u32)>,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Default, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+)]
 pub(crate) enum Numbering {
     #[default]
     Open,
