@@ -15,7 +15,7 @@ use orbit_observability::indexer::sdlc;
 use orbit_server_config::{NamespaceFreshnessConfig, ScheduleConfiguration};
 use parking_lot::Mutex;
 
-use super::datalake::render_change_query;
+use super::datalake::NamespaceChangeQuery;
 use crate::checkpoint::{
     Checkpoint, CheckpointStore, ClickHouseCheckpointStore, GLOBAL_SCOPE_KEY, NAMESPACE_KEY_PREFIX,
     namespace_position_key,
@@ -135,24 +135,27 @@ impl NamespaceFreshness {
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> Result<LatestChanges, TaskError> {
-        let batches = self
-            .datalake
-            .query(&render_change_query(
-                FRESHNESS_QUERY_SQL,
-                &ontology.reindex_sources(),
-            ))
-            .param("lower", from.format(TIMESTAMP_FORMAT).to_string())
-            .param("upper", to.format(TIMESTAMP_FORMAT).to_string())
-            .fetch_arrow()
-            .await
-            .map_err(TaskError::new)?;
+        let batches =
+            NamespaceChangeQuery::with_select(FRESHNESS_QUERY_SQL, ontology.reindex_sources())
+                .fetch_from_existing_tables(
+                    &self.datalake,
+                    &from.format(TIMESTAMP_FORMAT).to_string(),
+                    &to.format(TIMESTAMP_FORMAT).to_string(),
+                )
+                .await
+                .map_err(TaskError::new)?;
         let paths = String::extract_column(&batches, 0).map_err(TaskError::new)?;
         let targets = String::extract_column(&batches, 1).map_err(TaskError::new)?;
         let latest = DateTime::<Utc>::extract_column(&batches, 2).map_err(TaskError::new)?;
 
         let mut changes = LatestChanges::new();
         for ((path, target), latest) in paths.into_iter().zip(targets).zip(latest) {
-            changes.entry(path).or_default().insert(target, latest);
+            let newest = changes
+                .entry(path)
+                .or_default()
+                .entry(target)
+                .or_insert(latest);
+            *newest = latest.max(*newest);
         }
         Ok(changes)
     }
@@ -244,7 +247,7 @@ impl NamespaceFreshness {
             let synced = state
                 .checkpoints
                 .get(&key)
-                .and_then(Checkpoint::synced_until);
+                .and_then(Checkpoint::fresh_until);
             let latest_change = state
                 .changes
                 .get(&root.path)
@@ -276,7 +279,7 @@ fn global_synced_until(plan: &PipelineDescriptor, state: &SyncState) -> Option<D
     state
         .checkpoints
         .get(&key)
-        .and_then(Checkpoint::synced_until)
+        .and_then(Checkpoint::fresh_until)
 }
 
 fn lag(

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use clickhouse_client::{ArrowClickHouseClient, FromArrowColumn};
-use indexer::checkpoint::NAMESPACE_KEY_PREFIX;
+use indexer::checkpoint::{Checkpoint, NAMESPACE_KEY_PREFIX};
 use ontology::pipelines::PipelineDescriptor;
 use orbit_migrations::execute::CHECKPOINT_TABLE;
 use orbit_migrations::version::prefixed_table_name;
@@ -50,7 +50,9 @@ pub struct PlanCheckpoints {
 impl PlanCheckpoints {
     pub fn is_source_unavailable(&self, plan: &str) -> bool {
         self.by_plan.get(plan).is_some_and(|checkpoint| {
-            checkpoint.indexed_at.is_some() && checkpoint.watermark == DateTime::<Utc>::UNIX_EPOCH
+            let mut stored = Checkpoint::new(checkpoint.watermark);
+            stored.indexed_at = checkpoint.indexed_at;
+            stored.is_source_unavailable()
         })
     }
 

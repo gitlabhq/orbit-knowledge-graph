@@ -222,7 +222,7 @@ struct BranchQuery {
 }
 
 #[derive(Debug, Clone)]
-struct NamespaceChangeQuery {
+pub(super) struct NamespaceChangeQuery {
     combined_sql: String,
     branches: Vec<BranchQuery>,
 }
@@ -233,26 +233,62 @@ impl NamespaceChangeQuery {
     }
 
     fn new(reindex_sources: impl IntoIterator<Item = ReindexSource>) -> Self {
+        Self::with_select(CHANGE_QUERY_SQL, reindex_sources)
+    }
+
+    pub(super) fn with_select(
+        select: &str,
+        reindex_sources: impl IntoIterator<Item = ReindexSource>,
+    ) -> Self {
         let sources: BTreeSet<ReindexSource> = reindex_sources.into_iter().collect();
         let branches = sources
             .iter()
             .map(|source| BranchQuery {
                 table: source.table.clone(),
                 target: source.target.clone(),
-                sql: render_change_query(CHANGE_QUERY_SQL, &BTreeSet::from([source.clone()])),
+                sql: render_change_query(select, &BTreeSet::from([source.clone()])),
             })
             .collect();
         Self {
-            combined_sql: render_change_query(CHANGE_QUERY_SQL, &sources),
+            combined_sql: render_change_query(select, &sources),
             branches,
         }
     }
+
+    pub(super) async fn fetch_from_existing_tables(
+        &self,
+        datalake: &ArrowClickHouseClient,
+        lower: &str,
+        upper: &str,
+    ) -> Result<Vec<RecordBatch>, ClickHouseError> {
+        match datalake
+            .fetch_change_batches(&self.combined_sql, lower, upper)
+            .await
+        {
+            Err(err) if err.is_unknown_table() => {}
+            combined => return combined,
+        }
+
+        let mut stream = futures::stream::iter(0..self.branches.len())
+            .map(|index| async move {
+                datalake
+                    .fetch_change_batches(&self.branches[index].sql, lower, upper)
+                    .await
+            })
+            .buffer_unordered(BRANCH_FALLBACK_CONCURRENCY);
+        let mut batches = Vec::new();
+        while let Some(branch) = stream.next().await {
+            match branch {
+                Ok(branch_batches) => batches.extend(branch_batches),
+                Err(err) if err.is_unknown_table() => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(batches)
+    }
 }
 
-pub(super) fn render_change_query(
-    select: &str,
-    reindex_sources: &BTreeSet<ReindexSource>,
-) -> String {
+fn render_change_query(select: &str, reindex_sources: &BTreeSet<ReindexSource>) -> String {
     let branches = reindex_sources
         .iter()
         .map(render_change_branch)
