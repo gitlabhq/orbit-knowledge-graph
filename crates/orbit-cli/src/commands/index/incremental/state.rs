@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context as _, Result};
 use arrow::record_batch::RecordBatch;
 use code_graph_incremental::driver::Report;
-use code_graph_incremental::language::SupportLang;
+use code_graph_incremental::language::Language;
 use rustc_hash::FxHashSet;
 use tree_vm::{Config, Engine, Meter};
 use tree_vm::{DirStore, Pending, Session};
@@ -97,12 +97,12 @@ impl Project<'_> {
     /// rows, the same way a refresh does.
     fn index_changed(&self) -> Result<Vec<FamilyOutput>> {
         let saved = self.load_state()?;
-        let owner = saved.owner.as_deref().and_then(SupportLang::from_group);
+        let owner = saved.owner.as_deref().and_then(Language::from_group);
         let families = saved
             .families
             .iter()
             .map(|name| {
-                SupportLang::from_group(name).with_context(|| {
+                Language::from_group(name).with_context(|| {
                     format!(
                         "incremental state names a language family this build does not know: {name}"
                     )
@@ -162,7 +162,7 @@ impl Project<'_> {
         written: Result<T>,
         staged: impl IntoIterator<Item = Staged>,
         families: &[String],
-        owner: Option<SupportLang>,
+        owner: Option<Language>,
     ) -> Result<T> {
         let value = written?;
         self.writer.complete(&self.git.commit_sha)?;
@@ -180,8 +180,8 @@ impl Project<'_> {
     fn changes(
         &self,
         saved: &manifest::IncrementalState,
-        owner: Option<SupportLang>,
-        families: &[SupportLang],
+        owner: Option<Language>,
+        families: &[Language],
         saved_files: &SavedFiles,
     ) -> Result<workspace::GitChanges> {
         let repo = &self.git.repo_path;
@@ -205,8 +205,8 @@ impl Project<'_> {
     fn edited_since_read(
         &self,
         path: &str,
-        owner: Option<SupportLang>,
-        families: &[SupportLang],
+        owner: Option<Language>,
+        families: &[Language],
     ) -> bool {
         let modified = |path: &std::path::Path| {
             std::fs::metadata(path)
@@ -239,11 +239,11 @@ impl Project<'_> {
         self.cancel.load(Ordering::Relaxed)
     }
 
-    fn snapshot_path(&self, family: SupportLang) -> PathBuf {
+    fn snapshot_path(&self, family: Language) -> PathBuf {
         snapshot_file(&self.state_dir, family)
     }
 
-    fn save_state(&self, families: &[String], owner: Option<SupportLang>) -> Result<()> {
+    fn save_state(&self, families: &[String], owner: Option<Language>) -> Result<()> {
         manifest::save_incremental_state(
             self.manifest_path,
             self.git.project_id,
@@ -269,7 +269,7 @@ impl Project<'_> {
     }
 }
 
-fn snapshot_file(state_dir: &std::path::Path, family: SupportLang) -> PathBuf {
+fn snapshot_file(state_dir: &std::path::Path, family: Language) -> PathBuf {
     state_dir.join(format!("graph.{}.bin", family.group()))
 }
 
@@ -295,7 +295,7 @@ pub(super) fn changed_since_snapshot(
     files
         .iter()
         .filter(|file| {
-            let Some(language) = SupportLang::from_path(file) else {
+            let Some(language) = Language::from_path(file) else {
                 return false;
             };
             let snapshot = modified(&snapshot_file(state_dir, language));
@@ -310,7 +310,7 @@ pub(super) type Staged = (Pending<DirStore>, std::time::SystemTime);
 
 /// A family's new rows, and its snapshot staged until the rows are applied.
 pub(super) struct Refreshed {
-    pub family: SupportLang,
+    pub family: Language,
     pub replacement: Replacement,
     pub output: FamilyOutput,
     pub snapshot: Staged,
@@ -365,7 +365,7 @@ pub(super) fn refresh_changes(
         candidates
             .iter()
             .filter(|path| !indexed.contains(**path) && repo.join(path).is_file())
-            .filter(|path| SupportLang::from_path(path).is_some())
+            .filter(|path| Language::from_path(path).is_some())
             .map(|path| path.to_string()),
     );
     changed.sort();
@@ -381,7 +381,7 @@ pub(super) fn refresh_changes(
 /// Each family's files, as its saved snapshot lists them.
 pub(super) type SavedFiles = BTreeMap<&'static str, Vec<String>>;
 
-pub(super) fn saved_files(state_dir: &std::path::Path, families: &[SupportLang]) -> SavedFiles {
+pub(super) fn saved_files(state_dir: &std::path::Path, families: &[Language]) -> SavedFiles {
     families
         .iter()
         .map(|family| {
@@ -461,14 +461,14 @@ pub(super) struct Reader<'a> {
     pub git: &'a GitInfo,
     pub ontology: &'a ontology::Ontology,
     pub state_dir: &'a std::path::Path,
-    pub owner: Option<SupportLang>,
-    pub families: &'a [SupportLang],
+    pub owner: Option<Language>,
+    pub families: &'a [Language],
     pub saved_files: &'a SavedFiles,
     pub stats: bool,
     pub indexing: &'a IndexingFor<'a>,
 }
 
-type FamilyWork = (SupportLang, Vec<String>, Vec<String>);
+type FamilyWork = (Language, Vec<String>, Vec<String>);
 
 impl Reader<'_> {
     /// The files each family reads again and drops.
@@ -485,7 +485,7 @@ impl Reader<'_> {
                 .1 = paths;
         }
         for (name, paths) in input::split_removed(removed, self.owner, self.families) {
-            if let Some(family) = SupportLang::from_group(name) {
+            if let Some(family) = Language::from_group(name) {
                 work.entry(name)
                     .or_insert((family, Vec::new(), Vec::new()))
                     .2 = paths;
@@ -532,7 +532,7 @@ impl Reader<'_> {
     /// now, and whether the set of them changed.
     fn read_family(
         &self,
-        family: SupportLang,
+        family: Language,
         paths: Vec<String>,
         budget_ms: u64,
         read_at: std::time::SystemTime,
@@ -635,7 +635,7 @@ mod tests {
 
         assert!(project.run(false).is_err());
 
-        assert!(!snapshot_file(&state_dir, SupportLang::Python).exists());
+        assert!(!snapshot_file(&state_dir, Language::named("python").unwrap()).exists());
         assert!(
             manifest::load_incremental_state(&manifest_path, git_info.project_id)
                 .unwrap()

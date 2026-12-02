@@ -3,7 +3,7 @@ module:
   layer: languages
   applies: { scope: c }
   imports: [c_family, canonical, display_fragments, shapes]
-  files: { extensions: [c, h] }
+  files: { extensions: [c, h], grammar: c }
 
 data:
   stdlib:

@@ -2,42 +2,84 @@ pub mod graphql;
 pub mod markdown;
 pub mod project;
 pub mod treesitter;
-pub mod vue;
 
-use crate::language::SupportLang;
+use std::sync::LazyLock;
+
 use orbit_utils::markdown::LineIndex;
+use tree_vm::Engine;
 use tree_vm::Meter;
 use tree_vm::ext::Input;
 use tree_vm::ext::Stop;
 use tree_vm::ext::{NodeSpec, TreeBuilder, Vocab};
-use tree_vm::{Config, Engine};
 
-pub fn build(
-    language: SupportLang,
-    input: Input<'_>,
-    lang: Vocab<'_>,
-    config: &Config,
-    limits: &Meter,
-) -> Result<(TreeBuilder, Option<Stop>), Stop> {
-    let source = input.text.unwrap_or("");
-    let read: fn(&str, Vocab<'_>, &str) -> TreeBuilder = match language {
-        SupportLang::Markdown => markdown::parse,
-        SupportLang::Vue => vue::parse,
-        SupportLang::GraphQl => graphql::parse,
-        language => {
-            return treesitter::parse_with_sentinel(
-                source,
-                language,
-                lang,
-                input.label,
-                limits,
-                config.max_tree_depth,
-            );
+pub enum Grammar {
+    TreeSitter(treesitter::Grammar),
+    Native(fn(&str, Vocab<'_>, &str) -> TreeBuilder),
+}
+
+impl Grammar {
+    pub fn build(
+        &self,
+        input: Input<'_>,
+        vocab: Vocab<'_>,
+        max_depth: usize,
+        limits: &Meter,
+    ) -> Result<(TreeBuilder, Option<Stop>), Stop> {
+        let source = input.text.unwrap_or("");
+        match self {
+            Grammar::TreeSitter(grammar) => {
+                grammar.parse(source, vocab, input.label, limits, max_depth)
+            }
+            Grammar::Native(read) => {
+                let tree = read(source, vocab, input.label);
+                limits.spend(0)?;
+                Ok((tree, None))
+            }
         }
+    }
+}
+
+static GRAMMARS: LazyLock<Vec<(&str, Grammar)>> = LazyLock::new(|| {
+    let ts = |name: &'static str, language: tree_sitter::Language| {
+        (
+            name,
+            Grammar::TreeSitter(treesitter::Grammar::new(name, language)),
+        )
     };
-    let tree = read(source, lang, input.label);
-    limits.spend(0)?;
-    Ok((tree, None))
+    vec![
+        ts("bash", tree_sitter_bash::LANGUAGE.into()),
+        ts("c", tree_sitter_c::LANGUAGE.into()),
+        ts("containerfile", tree_sitter_containerfile::LANGUAGE.into()),
+        ts("cpp", tree_sitter_cpp::LANGUAGE.into()),
+        ts("c_sharp", tree_sitter_c_sharp::LANGUAGE.into()),
+        ts("elixir", tree_sitter_elixir::LANGUAGE.into()),
+        ts("go", tree_sitter_go::LANGUAGE.into()),
+        ts("haskell", tree_sitter_haskell::LANGUAGE.into()),
+        ts("hcl", tree_sitter_hcl::LANGUAGE.into()),
+        ts("java", tree_sitter_java::LANGUAGE.into()),
+        ts("kotlin", tree_sitter_kotlin::LANGUAGE.into()),
+        ts("lua", tree_sitter_lua::LANGUAGE.into()),
+        ts("ocaml", tree_sitter_ocaml::LANGUAGE_OCAML.into()),
+        ts("php", tree_sitter_php::LANGUAGE_PHP.into()),
+        ts("python", tree_sitter_python::LANGUAGE.into()),
+        ts("ruby", tree_sitter_ruby::LANGUAGE.into()),
+        ts("rust", tree_sitter_rust::LANGUAGE.into()),
+        ts("scala", tree_sitter_scala::LANGUAGE.into()),
+        ts("swift", tree_sitter_swift::LANGUAGE.into()),
+        ts("tsx", tree_sitter_typescript::LANGUAGE_TSX.into()),
+        ts(
+            "typescript",
+            tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        ),
+        ts("vue", tree_sitter_vue_next::LANGUAGE.into()),
+        ts("zig", tree_sitter_zig::LANGUAGE.into()),
+        ("markdown", Grammar::Native(markdown::parse)),
+        ("graphql", Grammar::Native(graphql::parse)),
+    ]
+});
+
+pub fn grammar(name: &str) -> Option<&'static Grammar> {
+    GRAMMARS.iter().find(|(n, _)| *n == name).map(|(_, g)| g)
 }
 
 pub(crate) fn spanned(
@@ -74,6 +116,8 @@ pub fn parse(
         label: path,
         text: Some(source),
     };
-    let language = SupportLang::from_path(path).expect("a parsed path has a language");
-    build(language, input, engine.vocab(), &engine.config(), run)
+    let language =
+        crate::language::Language::from_path(path).expect("a parsed path has a language");
+    let depth = engine.config().max_tree_depth;
+    language.grammar().build(input, engine.vocab(), depth, run)
 }

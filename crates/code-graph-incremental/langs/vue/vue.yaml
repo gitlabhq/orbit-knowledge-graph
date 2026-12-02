@@ -3,7 +3,7 @@ module:
   layer: languages
   applies: { scope: vue }
   imports: [shapes]
-  files: { extensions: [vue], aliases: [vue] }
+  files: { extensions: [vue], grammar: vue, aliases: [vue] }
 
 data:
   lifecycle_hooks: [beforeCreate, created, beforeMount, mounted, beforeUpdate, updated, beforeDestroy, destroyed,
@@ -13,8 +13,10 @@ stages:
   canonicalize:
     - stage: embed
       rewrite:
-        # parse() mounts each <script> block as its own tree, in the language its lang attribute names
-        - '(vue_script $L:vue_lang)': 'parse($ROOT, @$L)'
+        # parse() mounts a <script> body in the language its lang attribute names
+        - '(script_element (start_tag (attribute (attribute_name "lang") **/$L:attribute_value)) $R:raw_text)': 'parse($R, @$L)'
+        # parse() mounts a <script> body without a lang attribute as JavaScript
+        - '(script_element (start_tag !(attribute (attribute_name "lang"))) $R:raw_text)': 'parse($R, "js")'
     - stage: options-unwrap
       mounted: true
       rewrite:

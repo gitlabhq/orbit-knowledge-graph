@@ -3,7 +3,7 @@ module:
   layer: languages
   applies: { scope: python }
   imports: [canonical, display_fragments, shapes]
-  files: { extensions: [py, pyi], aliases: [py, python] }
+  files: { extensions: [py, pyi], grammar: python, aliases: [py, python] }
 
 data:
   source_roots: [src]

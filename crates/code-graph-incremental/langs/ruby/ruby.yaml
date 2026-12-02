@@ -3,7 +3,7 @@ module:
   layer: languages
   applies: { scope: ruby }
   imports: [canonical, display_fragments, shapes]
-  files: { extensions: [rb] }
+  files: { extensions: [rb], grammar: ruby }
 
 data:
   fqn_separator: '::'

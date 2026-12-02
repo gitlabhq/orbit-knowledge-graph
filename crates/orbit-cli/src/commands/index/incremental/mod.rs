@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
-use code_graph_incremental::language::SupportLang;
+use code_graph_incremental::language::Language;
 
 use ontology::Ontology;
 
@@ -448,10 +448,10 @@ pub(crate) fn refresh_now(repo: PathBuf, db: Option<PathBuf>, files: Vec<String>
     let refreshing = lock_file(&state_dir, REFRESHING)?;
     refreshing.lock()?;
     drop(queued);
-    let families: Vec<SupportLang> = saved
+    let families: Vec<Language> = saved
         .families
         .iter()
-        .filter_map(|name| SupportLang::from_group(name))
+        .filter_map(|name| Language::from_group(name))
         .collect();
     let working = workspace::git_working_changes(&git.repo_path)?;
     let saved_files = state::saved_files(&state_dir, &families);
@@ -462,7 +462,7 @@ pub(crate) fn refresh_now(repo: PathBuf, db: Option<PathBuf>, files: Vec<String>
     }
     let _state_lock = lock_index_state(&state_dir, &git.repo_path, crate::database::BRIEF_WAIT)?;
     let ontology = Ontology::load_embedded().context("failed to load embedded ontology")?;
-    let owner = saved.owner.as_deref().and_then(SupportLang::from_group);
+    let owner = saved.owner.as_deref().and_then(Language::from_group);
     let reader = state::Reader {
         git: &git,
         ontology: &ontology,

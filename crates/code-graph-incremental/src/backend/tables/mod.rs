@@ -536,8 +536,7 @@ pub(crate) fn export_unparsed(
     entries: &[(&str, Fingerprint)],
     source: impl Source,
 ) -> Result<Vec<(String, RecordBatch)>, Error> {
-    let engine =
-        crate::CodeGraph::engine(crate::language::SupportLang::Markdown.group()).build()?;
+    let engine = crate::CodeGraph::engine("markdown").build()?;
     let tables = tables(&engine)?;
     let (session, report) = engine.index(
         Session::default(),
@@ -717,7 +716,7 @@ mod tests {
     use super::*;
 
     fn python() -> Engine {
-        crate::CodeGraph::engine(crate::language::SupportLang::Python.group())
+        crate::CodeGraph::engine("python")
             .build()
             .expect("python rules load")
     }

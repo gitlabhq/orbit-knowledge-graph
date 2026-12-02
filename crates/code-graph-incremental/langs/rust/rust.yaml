@@ -3,7 +3,7 @@ module:
   layer: languages
   applies: { scope: rust }
   imports: [canonical, display_fragments, shapes, statements]
-  files: { extensions: [rs], aliases: [rs, rust] }
+  files: { extensions: [rs], grammar: rust, aliases: [rs, rust] }
 
 data:
   fqn_separator: '::'

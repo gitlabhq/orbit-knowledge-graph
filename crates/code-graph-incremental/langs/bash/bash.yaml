@@ -3,7 +3,7 @@ module:
   layer: languages
   applies: { scope: bash }
   imports: [canonical, display_fragments, shapes]
-  files: { extensions: [sh, bash, zsh], aliases: [bash, shell] }
+  files: { extensions: [sh, bash, zsh], grammar: bash, aliases: [bash, shell] }
 
 data:
   builtins: [alias, bg, bind, break, builtin, caller, cd, command, compgen, complete, compopt, continue,

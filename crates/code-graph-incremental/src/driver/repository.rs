@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::Report;
-use crate::language::SupportLang;
+use crate::language::Language;
 use crate::{Envelope, Error};
 use arrow::record_batch::RecordBatch;
 use rustc_hash::FxHashSet;
@@ -46,7 +46,7 @@ pub fn repository<E: std::fmt::Display>(
         .collect();
     let mut families = BTreeMap::new();
     for path in &selected {
-        if let Some(language) = SupportLang::from_path(path) {
+        if let Some(language) = Language::from_path(path) {
             *families.entry(language.group()).or_insert(0usize) += 1;
         }
     }
@@ -83,9 +83,9 @@ pub fn repository<E: std::fmt::Display>(
     }
     let first = *families.first_key_value().expect("nonempty families").0;
     let owns = |family: &str, path: &str| {
-        SupportLang::from_path(path)
+        Language::from_path(path)
             .filter(|_| selected.contains(path))
-            .map_or(first, SupportLang::group)
+            .map_or(first, Language::group)
             == family
     };
     let groups: Vec<(&str, usize)> = families.into_iter().collect();

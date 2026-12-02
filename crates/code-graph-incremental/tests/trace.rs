@@ -1,5 +1,5 @@
 use code_graph_incremental::driver;
-use code_graph_incremental::language::SupportLang;
+use code_graph_incremental::language::Language;
 use tree_vm::{Config, Meter, Tsv};
 mod common;
 
@@ -23,7 +23,7 @@ fn traced_firing_records_calls_results_and_edges() {
         "resolve:main.py:*",
     )
     .unwrap();
-    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
+    let engine = code_graph_incremental::CodeGraph::engine("python")
         .config(Config::UNLIMITED)
         .observer(tsv.clone())
         .build()

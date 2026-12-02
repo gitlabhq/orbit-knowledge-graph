@@ -3,7 +3,7 @@ module:
   layer: languages
   applies: { scope: swift }
   imports: [canonical, display_fragments, shapes, statements]
-  files: { extensions: [swift] }
+  files: { extensions: [swift], grammar: swift }
 
 data:
   source_roots: [Sources, src]
