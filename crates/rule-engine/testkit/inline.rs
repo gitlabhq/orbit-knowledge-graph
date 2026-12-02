@@ -155,8 +155,14 @@ fn build(spec: &Spec, label: &str, symbols: &Symbols) -> Tree<Building> {
     let source = " ".repeat(count);
     let node = |spec: &Spec, at: u32| {
         let parts = parts(spec);
+        let kind = symbols.intern_kind(parts.kind);
+        assert!(
+            symbols.in_vocabulary(kind),
+            "{label}: kind {:?} is not in the pipeline's kinds, so freezing would drop it; declare it there, unquoted",
+            parts.kind
+        );
         Node {
-            kind: symbols.intern_kind(parts.kind),
+            kind,
             field: parts.field.map_or(0, |f| symbols.intern_field(f)),
             sym: parts.sym.map_or(0, |s| symbols.syms.intern(s)),
             start: at,

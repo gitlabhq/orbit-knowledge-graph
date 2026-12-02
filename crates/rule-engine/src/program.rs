@@ -215,6 +215,7 @@ pub struct Phase {
     pub(super) input: Id<crate::intern::TreeSet>,
     /// Reruns over the trees until its edges stop changing.
     pub until_stable: bool,
+    pub(crate) declared_builds: bool,
     pub(super) modules: Vec<u8>,
     pub(super) data: Vec<Vec<Vals>>,
     /// Every definition, compiled once for the pipeline and shared.
@@ -294,9 +295,11 @@ impl Phase {
 
     /// Whether the phase builds or mounts trees, so it runs before they freeze.
     pub fn builds(&self) -> bool {
-        self.passes
-            .iter()
-            .any(|p| p.parses || !p.templates.is_empty())
+        self.declared_builds
+            || self
+                .passes
+                .iter()
+                .any(|p| p.parses || !p.templates.is_empty())
     }
 }
 

@@ -64,6 +64,8 @@ pub struct Phase {
     pub order: Option<String>,
     #[serde(default)]
     pub until: Option<String>,
+    #[serde(default)]
+    pub builds: bool,
     /// Definitions the phase gives, each a function or another definition.
     #[serde(default)]
     pub define: BTreeMap<String, Function>,

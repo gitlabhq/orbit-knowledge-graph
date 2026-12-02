@@ -790,6 +790,7 @@ impl<'a> Compiler<'a> {
             reads: tree_sets(self.symbols, spec, &spec.reads)?,
             input: self.symbols.input_set(),
             until_stable,
+            declared_builds: spec.builds,
             modules,
             data: Vec::new(),
             defs: defs.clone(),

@@ -9,7 +9,7 @@ pipeline: |
     core:
       kinds: { mount: __mount }
   phases:
-    - { name: mark, walks: [each] }
+    - { name: mark, walks: [each], builds: true }
 modules:
   mark.yaml: |
     module:
@@ -20,7 +20,6 @@ modules:
       mark:
         - stage: fqn
           rewrite:
-            - '(__mount)': '(__mount)'
             - '(class "C")': '#fqn=pkg.C'
             - '(method "m")': '#fqn=pkg.C.m'
         - stage: read
