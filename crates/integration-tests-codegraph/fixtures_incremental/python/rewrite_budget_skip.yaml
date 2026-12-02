@@ -1,0 +1,35 @@
+name: "Python: a file over the rewrite budget is skipped, keeps a row tagged with the timeout"
+
+budgets:
+  file_rewrite_ms: 0
+
+skipped:
+  - { path: main.py, label: rewrite }
+
+fixtures:
+  - path: main.py
+    content: |
+      import os
+      from utils import helper
+
+      class Greeter:
+          def greet(self, name):
+              return helper(name)
+
+      def run():
+          g = Greeter()
+          g.greet(os.getcwd())
+
+rows:
+  gl_file:
+    - columns: ["path", "reason"]
+      equals:
+        - ["main.py", "skip_timeout_walk"]
+  gl_definition:
+    - columns: ["name"]
+      count: 0
+  gl_edge:
+    - columns: ["source_kind", "relationship_kind", "target_kind"]
+      distinct: true
+      equals:
+        - ["Directory", "CONTAINS", "File"]
