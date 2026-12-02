@@ -3385,6 +3385,7 @@ dependencies = [
  "futures",
  "gitaly-protos",
  "gitlab-client",
+ "indexing-engine-next",
  "indexmap 2.14.2",
  "jsonschema",
  "labkit-events",

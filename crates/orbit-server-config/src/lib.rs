@@ -13,6 +13,7 @@ pub mod clickhouse;
 pub mod clickhouse_setup;
 pub mod convert;
 pub mod engine;
+pub mod engine_next;
 pub mod features;
 pub mod gitlab;
 pub mod grpc;
@@ -43,6 +44,7 @@ pub use engine::{
     NamespaceFreshnessConfig, ScheduleConfig, ScheduleConfiguration, ScheduledTasksConfiguration,
     SiphonRouterConfig, StaleEdgeReconciliationConfig, SubscriptionConfig, TableCleanupConfig,
 };
+pub use engine_next::{EngineNextConfiguration, EngineNextLane, EngineNextNats, EngineNextTimer};
 pub use features::{Feature, FeatureScope, FeaturesConfig};
 pub use gitlab::{GitlabClientConfiguration, GitlabConfig, JwtConfig};
 pub use grpc::{GrpcConfig, MaxConnectionAge};
