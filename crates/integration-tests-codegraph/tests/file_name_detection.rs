@@ -56,7 +56,8 @@ fn an_extension_only_one_engine_knows_follows_that_engines_table() {
     }
 }
 
-const DOCKERFILE_YAML: &str = include_str!("../../code-graph-incremental/langs/dockerfile.yaml");
+const DOCKERFILE_YAML: &str =
+    include_str!("../../code-graph-incremental/langs/dockerfile/dockerfile.yaml");
 
 fn capture(pattern: &str, text: &str) -> Vec<String> {
     let list = regex::Regex::new(pattern)
