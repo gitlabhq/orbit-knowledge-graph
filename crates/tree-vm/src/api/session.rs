@@ -1,35 +1,27 @@
-pub use crate::session::{
-    DirStore, Fingerprint, Opened, SNAPSHOT_VERSION, Session, Snapshot, Staged, Store,
-};
+pub use crate::session::{DirStore, Fingerprint, Pending, Session, Store};
 pub use crate::tree::Node;
 
 use std::io;
-use std::path::Path;
-
-use rustc_hash::FxHashSet;
 
 use crate::run::Engine;
-use crate::session::dir::Open;
+use crate::run::builder::EngineBuilder;
+use crate::session::Opened;
 
 impl Session {
-    pub fn save(&self, engine: &Engine, path: &Path, client: &[u8]) -> io::Result<()> {
-        self.save_image(&engine.image, path, client)
-    }
-
-    pub fn stage(
-        &self,
-        engine: &Engine,
-        snapshot: Snapshot<Open>,
-        staged: &Path,
-        touched: Option<&FxHashSet<String>>,
-        client: &[u8],
-    ) -> io::Result<Snapshot<Staged>> {
-        self.stage_image(&engine.image, snapshot, staged, touched, client)
+    pub fn save<S: Store>(&self, engine: &Engine, store: S) -> io::Result<Pending<S>> {
+        Pending::staged(&engine.image, self, store)
     }
 }
 
-impl Opened {
-    pub fn read(self, store: &dyn Store, engine: &Engine) -> io::Result<Session> {
-        self.read_image(store, &engine.image)
+impl Engine {
+    pub fn open(&self, store: &impl Store) -> io::Result<Session> {
+        Opened::open(store, store.name())?.read_image(store, &self.image)
+    }
+}
+
+impl EngineBuilder {
+    pub fn snapshot(self, store: &impl Store) -> io::Result<Self> {
+        let opened = Opened::open(store, store.name())?;
+        Ok(self.symbols(opened.symbols))
     }
 }

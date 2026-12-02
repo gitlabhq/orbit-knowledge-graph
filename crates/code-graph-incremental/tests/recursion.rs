@@ -61,7 +61,6 @@ fn reaches_the_root(depth: usize) -> bool {
         );
         let name = engine.vocab().known_kind("__name");
         state
-            .session
             .nodes()
             .next()
             .unwrap()

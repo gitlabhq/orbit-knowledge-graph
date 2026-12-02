@@ -6,7 +6,7 @@ use ontology::{DataType, Ontology};
 use orbit_arrow::{BatchBuilder, ColumnSpec, ColumnType};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
-use crate::driver::{Report, State};
+use crate::driver::Report;
 use crate::error::Error;
 use tree_vm::Engine;
 use tree_vm::Fingerprint;
@@ -447,7 +447,7 @@ impl Tables {
 
 pub fn export(
     engine: &Engine,
-    state: &State,
+    session: &Session,
     report: &Report,
     tables: &Tables,
     envelope: &Envelope,
@@ -456,7 +456,7 @@ pub fn export(
     envelope.check(tables)?;
     Sink {
         engine,
-        session: &state.session,
+        session,
         tables,
         envelope,
     }
@@ -513,14 +513,7 @@ pub(crate) fn export_unparsed(
         |_| Ok::<_, Error>(source),
         &Limits::none(),
     )?;
-    export(
-        &engine,
-        &State { session },
-        &report,
-        &tables,
-        envelope,
-        scope,
-    )
+    export(&engine, &session, &report, &tables, envelope, scope)
 }
 
 struct Sink<'a> {

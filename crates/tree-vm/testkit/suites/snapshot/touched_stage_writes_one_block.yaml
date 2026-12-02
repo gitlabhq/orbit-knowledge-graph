@@ -30,7 +30,7 @@ steps:
   - reindex:
       change:
         - { label: m7, tree: { unit: [ { item: q }, { item: r } ] } }
-  - stage: { touched: true, commit: true }
+  - stage: { commit: true }
   - load
 expect:
   - {}

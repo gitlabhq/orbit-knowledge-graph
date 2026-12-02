@@ -5,12 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context as _, Result};
 use arrow::record_batch::RecordBatch;
-use code_graph_incremental::State;
 use code_graph_incremental::driver::Report;
 use code_graph_incremental::language::SupportLang;
 use rustc_hash::FxHashSet;
 use tree_vm::{Config, Engine, Limits};
-use tree_vm::{Snapshot, Staged};
+use tree_vm::{DirStore, Pending, Session};
 
 use super::input;
 use super::output::{self, Exporter, FamilyOutput, Replacement};
@@ -157,7 +156,7 @@ impl Project<'_> {
     fn finish<T>(
         &self,
         written: Result<T>,
-        staged: impl IntoIterator<Item = Snapshot<Staged>>,
+        staged: impl IntoIterator<Item = Pending<DirStore>>,
         families: &[String],
         owner: Option<SupportLang>,
     ) -> Result<T> {
@@ -308,7 +307,7 @@ pub(super) struct Refreshed {
     pub family: SupportLang,
     pub replacement: Replacement,
     pub output: FamilyOutput,
-    pub snapshot: Snapshot<Staged>,
+    pub snapshot: Pending<DirStore>,
 }
 
 /// What a refresh writes: each family's rows, and the directories again
@@ -318,31 +317,24 @@ pub(super) struct Refresh {
     pub directories: Option<Vec<(String, RecordBatch)>>,
 }
 
-fn pending_file(snapshot: &std::path::Path) -> PathBuf {
-    let mut name = snapshot.as_os_str().to_owned();
-    name.push(".pending");
-    PathBuf::from(name)
-}
-
 /// Writes the snapshot of `state` beside the live one at `snapshot`.
 fn stage(
     engine: &Engine,
-    state: &State,
+    state: &Session,
     snapshot: &std::path::Path,
     read_at: std::time::SystemTime,
-) -> Result<Snapshot<Staged>> {
-    let staged = state.stage(engine, snapshot, &pending_file(snapshot), None)?;
-    set_read_time(staged.staged(), read_at)?;
+) -> Result<Pending<DirStore>> {
+    let staged = state.save(engine, DirStore::at(snapshot))?;
+    set_read_time(&staged.store().staged(), read_at)?;
     Ok(staged)
 }
 
 /// Puts each staged snapshot in place. The rename keeps the read time that freshness compares against.
-pub(super) fn commit(staged: impl IntoIterator<Item = Snapshot<Staged>>) -> Result<()> {
+pub(super) fn commit(staged: impl IntoIterator<Item = Pending<DirStore>>) -> Result<()> {
     for staged in staged {
-        let path = staged.staged().display().to_string();
+        let path = staged.store().staged().display().to_string();
         staged
             .commit()
-            .map(drop)
             .with_context(|| format!("failed to save the snapshot staged at {path}"))?;
     }
     Ok(())
@@ -388,7 +380,8 @@ pub(super) fn saved_files(state_dir: &std::path::Path, families: &[SupportLang])
     families
         .iter()
         .map(|family| {
-            let labels = State::labels(&snapshot_file(state_dir, *family)).unwrap_or_default();
+            let labels = code_graph_incremental::driver::labels(&snapshot_file(state_dir, *family))
+                .unwrap_or_default();
             (family.group(), labels)
         })
         .collect()
@@ -403,16 +396,15 @@ pub(super) struct Indexing {
 }
 
 impl Indexing {
-    fn index(self, engine: &Engine) -> Result<(State, Report)> {
-        let (state, report, _) = self.reindex(engine, State::default())?;
+    fn index(self, engine: &Engine) -> Result<(Session, Report)> {
+        let (state, report, _) = self.reindex(engine, Session::default())?;
         Ok((state, report))
     }
 
     /// Reindexes `state` over its files that still exist and the paths to
     /// read; the files that left it come back too.
-    fn reindex(self, engine: &Engine, state: State) -> Result<(State, Report, Vec<String>)> {
+    fn reindex(self, engine: &Engine, state: Session) -> Result<(Session, Report, Vec<String>)> {
         let mut current: Vec<String> = state
-            .session
             .tree_labels()
             .map(str::to_string)
             .chain(self.paths)
@@ -421,25 +413,25 @@ impl Indexing {
         current.dedup();
         let entries = input::fingerprints(&self.root, &current)?;
         let root = &self.root;
-        let (state, report) = state
-            .reindex(
-                engine,
-                &entries,
-                |changed| {
-                    input::paths(root, changed.to_vec())
-                        .map(code_graph_incremental::driver::Files::new)
-                        .map_err(Indexed::Open)
-                },
-                &self.run,
-            )
-            .map_err(|error| match error {
-                Indexed::Open(error) => error,
-                Indexed::Engine(error @ code_graph_incremental::Error::Reindex { .. }) => {
-                    anyhow::Error::new(error)
-                        .context("the saved index is unchanged; run `orbit index` to reindex")
-                }
-                Indexed::Engine(error) => error.into(),
-            })?;
+        let (state, report) = code_graph_incremental::driver::reindex_with(
+            engine,
+            state,
+            &entries,
+            |changed| {
+                input::paths(root, changed.to_vec())
+                    .map(code_graph_incremental::driver::Files::new)
+                    .map_err(Indexed::Open)
+            },
+            &self.run,
+        )
+        .map_err(|error| match error {
+            Indexed::Open(error) => error,
+            Indexed::Engine(error @ code_graph_incremental::Error::Reindex { .. }) => {
+                anyhow::Error::new(error)
+                    .context("the saved index is unchanged; run `orbit index` to reindex")
+            }
+            Indexed::Engine(error) => error.into(),
+        })?;
         let removed = report.removed.clone();
         self.bars.inspect(FamilyBars::done);
         Ok((state, report, removed))
@@ -543,22 +535,22 @@ impl Reader<'_> {
         let snapshot = snapshot_file(self.state_dir, family);
         let config = Config::UNLIMITED.with("total_ms", budget_ms);
         let (engine, state) = match self.families.contains(&family) {
-            true => State::load(&snapshot, family, config)
+            true => code_graph_incremental::driver::open(&snapshot, family, config)
                 .with_context(|| format!("failed to load {}", snapshot.display()))?,
             false => {
                 let engine = code_graph_incremental::CodeGraph::engine(family.group())
                     .config(config)
                     .build()?;
-                let state = State::default();
+                let state = Session::default();
                 (engine, state)
             }
         };
-        let before = state.session.len();
-        let known: FxHashSet<&str> = state.session.tree_labels().collect();
+        let before = state.len();
+        let known: FxHashSet<&str> = state.tree_labels().collect();
         let added = paths.iter().any(|path| !known.contains(path.as_str()));
         drop(known);
         let (state, report, removed) = (self.indexing)(&engine, paths)?.reindex(&engine, state)?;
-        let labels: Vec<String> = state.session.tree_labels().map(str::to_string).collect();
+        let labels: Vec<String> = state.tree_labels().map(str::to_string).collect();
         // Every phase after the per-file ones runs on every tree, so any file's rows can change.
         let files: FxHashSet<String> = labels.iter().cloned().chain(removed).collect();
         let replacement =
@@ -566,10 +558,10 @@ impl Reader<'_> {
         let refreshed = Refreshed {
             family,
             replacement,
-            output: output::family_output(family, state.session.len(), &report, self.stats),
+            output: output::family_output(family, state.len(), &report, self.stats),
             snapshot: stage(&engine, &state, &snapshot, read_at)?,
         };
-        Ok((refreshed, labels, added || state.session.len() != before))
+        Ok((refreshed, labels, added || state.len() != before))
     }
 
     /// The directory rows of every family's files: those just read, and the

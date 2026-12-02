@@ -9,7 +9,7 @@ use tree_vm::ext::{Cut, Kill};
 use tree_vm::ext::{Input, Row};
 use tree_vm::stock::{Core, Text};
 use tree_vm::{Config, Counters, Engine, Report, Transition, Val};
-use tree_vm::{Fingerprint, Opened, Session};
+use tree_vm::{DirStore, Fingerprint, Session};
 
 use crate::inline::{Content, Generate, Inline, Spec};
 
@@ -87,8 +87,6 @@ enum Step {
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Staging {
-    #[serde(default)]
-    touched: bool,
     commit: bool,
 }
 
@@ -343,7 +341,7 @@ fn leak(s: String) -> &'static str {
 fn build_engine(
     case: &Case,
     config: Config,
-    opened: Option<&mut Opened>,
+    snapshot: Option<&DirStore>,
 ) -> Result<Engine, String> {
     let modules: Vec<(&'static str, &'static str)> = case
         .modules
@@ -372,8 +370,8 @@ fn build_engine(
         .module::<Text>()
         .module::<crate::rows::Rows>()
         .config(config);
-    if let Some(opened) = opened {
-        builder = builder.snapshot(opened);
+    if let Some(store) = snapshot {
+        builder = builder.snapshot(store).map_err(|e| e.to_string())?;
     }
     builder.build().map_err(|e| e.0)
 }
@@ -406,7 +404,6 @@ struct Driven {
     engine: Engine,
     session: Session,
     group: Option<Report>,
-    changed: Vec<String>,
 }
 
 fn drive(case: &Case, steps: &[Step], keep_every: bool) -> Vec<Actual> {
@@ -432,7 +429,6 @@ fn drive_with(
         engine,
         session: Session::default(),
         group: None,
-        changed: Vec::new(),
     };
     let dir = Dir::new();
     let path = dir.snapshot();
@@ -453,35 +449,26 @@ fn drive_with(
                 inputs.retain(|(l, _)| !change.remove.contains(l));
                 index(&mut driven, &inputs, &mut actual);
             }
-            Step::Save => driven.session.save(&driven.engine, &path, b"").unwrap(),
+            Step::Save => {
+                let pending = driven
+                    .session
+                    .save(&driven.engine, DirStore::at(&path))
+                    .unwrap();
+                pending.commit().unwrap();
+            }
             Step::Stage(staging) => {
-                let touched: rustc_hash::FxHashSet<String> = driven
+                let pending = driven
                     .session
-                    .tree_labels()
-                    .filter(|label| driven.changed.iter().any(|c| c == label))
-                    .map(str::to_string)
-                    .collect();
-                let staged = driven
-                    .session
-                    .stage(
-                        &driven.engine,
-                        tree_vm::Snapshot::at(&path),
-                        &path.with_extension("staged"),
-                        staging.touched.then_some(&touched),
-                        b"",
-                    )
+                    .save(&driven.engine, DirStore::at(&path))
                     .unwrap();
                 if staging.commit {
-                    staged.commit().unwrap();
+                    pending.commit().unwrap();
                 }
             }
             Step::Load => {
-                let (store, name) = tree_vm::DirStore::at(&path);
-                let mut opened = Opened::open(&store, &name).unwrap();
-                let engine =
-                    build_engine(case, config(case, keep_every), Some(&mut opened)).unwrap();
-                let opened = Opened::open(&store, &name).unwrap();
-                driven.session = opened.read(&store, &engine).unwrap();
+                let store = DirStore::at(&path);
+                let engine = build_engine(case, config(case, keep_every), Some(&store)).unwrap();
+                driven.session = engine.open(&store).unwrap();
                 driven.engine = engine;
                 driven.group = None;
             }
@@ -530,7 +517,6 @@ fn index(driven: &mut Driven, inputs: &Inputs, actual: &mut Actual) {
         .collect();
     let mut reindex = engine.reindex(std::mem::take(&mut driven.session), &entries);
     actual.changed = reindex.changed().to_vec();
-    driven.changed = actual.changed.clone();
     actual.removed = reindex.removed().to_vec();
     let run = Limits::none();
     let texts: BTreeMap<&str, &str> = inputs

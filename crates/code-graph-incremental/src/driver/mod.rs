@@ -2,14 +2,14 @@ mod repository;
 mod state;
 
 pub use repository::{Options, WORKER_STACK_BYTES, repository};
-pub use state::{SNAPSHOT_VERSION, State};
+pub use state::{labels, open};
 pub use tree_vm::Report;
 
 use crate::error::Error;
 use crate::language::SupportLang;
 use tree_vm::Engine;
 use tree_vm::ext::{About, Source};
-use tree_vm::{Fingerprint, Limits};
+use tree_vm::{Fingerprint, Limits, Session};
 
 pub fn candidates(
     repository: &orbit_utils::vfs::Vfs<()>,
@@ -29,18 +29,24 @@ pub fn index(
     engine: &Engine,
     repository: &orbit_utils::vfs::Vfs<()>,
     run: &Limits,
-) -> Result<(State, Report), Error> {
-    reindex(engine, repository, State::default(), run)
+) -> Result<(Session, Report), Error> {
+    reindex(engine, repository, Session::default(), run)
 }
 
 pub fn reindex(
     engine: &Engine,
     repository: &orbit_utils::vfs::Vfs<()>,
-    state: State,
+    session: Session,
     run: &Limits,
-) -> Result<(State, Report), Error> {
+) -> Result<(Session, Report), Error> {
     let entries = fingerprints(repository);
-    state.reindex(engine, &entries, |_| Ok(Files::new(repository)), run)
+    reindex_with(
+        engine,
+        session,
+        &entries,
+        |_| Ok(Files::new(repository)),
+        run,
+    )
 }
 
 pub fn fingerprints(repository: &orbit_utils::vfs::Vfs<()>) -> Vec<(String, Fingerprint)> {
@@ -53,39 +59,37 @@ pub fn fingerprints(repository: &orbit_utils::vfs::Vfs<()>) -> Vec<(String, Fing
         .collect()
 }
 
-impl State {
-    pub fn reindex<R, E>(
-        self,
-        engine: &Engine,
-        entries: &[(String, Fingerprint)],
-        open: impl FnOnce(&[String]) -> Result<Files<R>, E>,
-        run: &Limits,
-    ) -> Result<(State, Report), E>
-    where
-        R: std::ops::Deref<Target = orbit_utils::vfs::Vfs<()>> + Sync,
-        E: From<Error>,
-    {
-        let entries: Vec<(&str, Fingerprint)> = entries
-            .iter()
-            .map(|(path, print)| (path.as_str(), *print))
-            .collect();
-        let fresh = self.session.is_empty();
-        let ran = engine.index(
-            self.session,
-            &entries,
-            |changed| open(changed).map_err(Indexing::Open),
-            run,
-        );
-        match ran {
-            Ok((session, report)) => Ok((State { session }, report)),
-            Err(Indexing::Open(error)) => Err(error),
-            Err(Indexing::Killed(killed)) => Err(E::from(match fresh {
-                true => Error::Killed(killed),
-                false => Error::Reindex {
-                    cause: Box::new(Error::Killed(killed)),
-                },
-            })),
-        }
+pub fn reindex_with<R, E>(
+    engine: &Engine,
+    session: Session,
+    entries: &[(String, Fingerprint)],
+    open: impl FnOnce(&[String]) -> Result<Files<R>, E>,
+    run: &Limits,
+) -> Result<(Session, Report), E>
+where
+    R: std::ops::Deref<Target = orbit_utils::vfs::Vfs<()>> + Sync,
+    E: From<Error>,
+{
+    let entries: Vec<(&str, Fingerprint)> = entries
+        .iter()
+        .map(|(path, print)| (path.as_str(), *print))
+        .collect();
+    let fresh = session.is_empty();
+    let ran = engine.index(
+        session,
+        &entries,
+        |changed| open(changed).map_err(Indexing::Open),
+        run,
+    );
+    match ran {
+        Ok(done) => Ok(done),
+        Err(Indexing::Open(error)) => Err(error),
+        Err(Indexing::Killed(killed)) => Err(E::from(match fresh {
+            true => Error::Killed(killed),
+            false => Error::Reindex {
+                cause: Box::new(Error::Killed(killed)),
+            },
+        })),
     }
 }
 

@@ -68,8 +68,8 @@ fn unread_sources_and_manifests_remain_in_the_graph_and_report() {
         .unwrap();
     let (state, report) = driver::index(&engine, &repository, &Limits::none()).unwrap();
     assert_eq!(report.unread, ["main.ts", "package.json"]);
-    assert_eq!(state.session.len(), 2);
-    for root in state.session.nodes() {
+    assert_eq!(state.len(), 2);
+    for root in state.nodes() {
         let reason = root.tag(engine.vocab().known_sym("reason")).unwrap();
         assert_eq!(engine.vocab().text(reason), "fault_file_read");
     }

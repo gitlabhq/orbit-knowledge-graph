@@ -1,25 +1,28 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use rustc_hash::FxHashSet;
-
-use crate::base::state::{Stage, State};
-use crate::program::image::Image;
-use crate::session::{BLOCK, Session, Store};
+use crate::session::{BLOCK, Store};
 
 pub struct DirStore {
     dir: PathBuf,
     blocks: PathBuf,
+    name: String,
 }
 
 impl DirStore {
-    pub fn at(path: &Path) -> (Self, String) {
-        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let store = Self {
-            dir,
+    pub fn at(path: &Path) -> Self {
+        Self {
+            dir: path.parent().map(Path::to_path_buf).unwrap_or_default(),
             blocks: path.with_extension("blocks"),
-        };
-        (store, file_name(path))
+            name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        }
+    }
+
+    pub fn staged(&self) -> PathBuf {
+        self.path(&crate::session::staged(&self.name))
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -31,6 +34,10 @@ impl DirStore {
 }
 
 impl Store for DirStore {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
     fn get(&self, name: &str) -> io::Result<Vec<u8>> {
         std::fs::read(self.path(name))
     }
@@ -70,107 +77,4 @@ impl Store for DirStore {
         }
         Ok(names)
     }
-}
-
-impl Session {
-    pub(crate) fn save_image(&self, image: &Image, path: &Path, client: &[u8]) -> io::Result<()> {
-        let (store, name) = DirStore::at(path);
-        self.write(image, &store, &name, &name, None, client)?;
-        Session::sweep(&store, &[&name])
-    }
-
-    pub(crate) fn stage_image(
-        &self,
-        image: &Image,
-        snapshot: Snapshot<Open>,
-        staged: &Path,
-        touched: Option<&FxHashSet<String>>,
-        client: &[u8],
-    ) -> io::Result<Snapshot<Staged>> {
-        let (store, name) = DirStore::at(&snapshot);
-        let live = snapshot.to_path_buf();
-        let snapshot = Snapshot(snapshot.0.transition(Staged {
-            index: staged.to_path_buf(),
-            live,
-        }));
-        self.write(image, &store, &file_name(staged), &name, touched, client)?;
-        Ok(snapshot)
-    }
-}
-
-pub struct Snapshot<S: Stage>(State<PathBuf, S>);
-
-pub struct Open;
-
-pub struct Staged {
-    index: PathBuf,
-    live: PathBuf,
-}
-
-pub struct Committed;
-
-impl Stage for Open {
-    type Write = std::convert::Infallible;
-    const NAME: &'static str = "open";
-}
-
-impl Stage for Staged {
-    type Write = std::convert::Infallible;
-    const NAME: &'static str = "staged";
-}
-
-impl Stage for Committed {
-    type Write = std::convert::Infallible;
-    const NAME: &'static str = "committed";
-}
-
-impl<S: Stage> std::ops::Deref for Snapshot<S> {
-    type Target = Path;
-
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Snapshot<Open> {
-    pub fn at(path: &Path) -> Self {
-        Self(State {
-            data: path.to_path_buf(),
-            stage: Open,
-        })
-    }
-}
-
-impl Snapshot<Staged> {
-    pub fn staged(&self) -> &Path {
-        &self.0.stage.index
-    }
-
-    pub fn commit(mut self) -> io::Result<Snapshot<Committed>> {
-        let (store, name) = DirStore::at(&self);
-        store.rename(&file_name(&self.0.stage.index), &name)?;
-        self.0.stage.index = PathBuf::new();
-        Session::sweep(&store, &[&name])?;
-        Ok(Snapshot(self.0.transition(Committed)))
-    }
-}
-
-impl Drop for Staged {
-    fn drop(&mut self) {
-        if self.index.as_os_str().is_empty() {
-            return;
-        }
-        let (store, name) = DirStore::at(&self.live);
-        let _ = std::fs::remove_file(&self.index);
-        let _ = match store.has(&name) {
-            true => Session::sweep(&store, &[&name]),
-            false => std::fs::remove_dir_all(&store.blocks),
-        };
-    }
-}
-
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
 }

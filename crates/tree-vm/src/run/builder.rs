@@ -61,8 +61,8 @@ impl EngineBuilder {
         self
     }
 
-    pub fn snapshot(mut self, opened: &mut crate::session::Opened) -> Self {
-        self.symbols = Some(std::mem::take(&mut opened.symbols));
+    pub(crate) fn symbols(mut self, symbols: Symbols) -> Self {
+        self.symbols = Some(symbols);
         self
     }
 

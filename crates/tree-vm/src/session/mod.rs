@@ -1,5 +1,5 @@
 pub(crate) mod dir;
-pub use dir::{DirStore, Snapshot, Staged};
+pub use dir::DirStore;
 
 use std::io::{self, Read, Write};
 
@@ -15,11 +15,12 @@ use crate::tree::symbols::{Interner, Symbols, Vocab};
 use crate::tree::value::Loc;
 use crate::tree::{Edge, Mount, Node, NodeSpec, Tag, Tree, TreeData, Trees};
 
-pub const SNAPSHOT_VERSION: u32 = 28;
+pub(crate) const SNAPSHOT_VERSION: u32 = 29;
 
 const TREES_PER_BLOCK: usize = 64;
 
 pub trait Store: Sync {
+    fn name(&self) -> &str;
     fn get(&self, name: &str) -> io::Result<Vec<u8>>;
     fn put(&self, name: &str, bytes: &[u8]) -> io::Result<()>;
     fn has(&self, name: &str) -> bool;
@@ -29,6 +30,50 @@ pub trait Store: Sync {
 }
 
 pub const BLOCK: &str = "block/";
+
+pub(crate) fn staged(name: &str) -> String {
+    format!("{name}.pending")
+}
+
+pub struct Pending<S: Store> {
+    store: S,
+    committed: bool,
+}
+
+impl<S: Store> Pending<S> {
+    pub(crate) fn staged(image: &Image, session: &Session, store: S) -> io::Result<Self> {
+        session.write(image, &store, &staged(store.name()))?;
+        Ok(Self {
+            store,
+            committed: false,
+        })
+    }
+
+    pub fn store(&self) -> &S {
+        &self.store
+    }
+
+    pub fn commit(mut self) -> io::Result<()> {
+        let live = self.store.name();
+        self.store.rename(&staged(live), live)?;
+        self.committed = true;
+        Session::sweep(&self.store, &[live])
+    }
+}
+
+impl<S: Store> Drop for Pending<S> {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        let live = self.store.name();
+        let _ = self.store.remove(&staged(live));
+        let _ = match self.store.has(live) {
+            true => Session::sweep(&self.store, &[live]),
+            false => Session::sweep(&self.store, &[]),
+        };
+    }
+}
 
 #[derive(
     Clone,
@@ -62,6 +107,7 @@ pub struct SessionData {
     pub(crate) sets: Vec<Vec<Tree>>,
     pub(crate) input: usize,
     pub(crate) texts: Vec<(String, String)>,
+    pub(crate) touched: FxHashSet<String>,
 }
 
 pub struct Session<S: Stage = Indexed>(State<SessionData, S>);
@@ -214,6 +260,14 @@ impl SessionData {
     pub(crate) fn edges(&self) -> impl Iterator<Item = &Edge> {
         self.own.iter().chain(&self.group)
     }
+
+    pub(crate) fn linked(&self) -> Vec<String> {
+        self.group
+            .iter()
+            .filter_map(|e| self.trees.get(e.from_fi()))
+            .map(|tree| tree.label.clone())
+            .collect()
+    }
 }
 
 impl Session {
@@ -246,6 +300,9 @@ impl Session {
             .chain(session.removed())
             .cloned()
             .collect();
+        let linked = session.linked();
+        session.touched.extend(linked);
+        session.touched.extend(gone.iter().cloned());
         session.retain(|label| !gone.contains(label));
         session.texts.retain(|(label, _)| !gone.contains(label));
         session
@@ -321,25 +378,15 @@ impl Session<Grouped> {
 }
 
 impl Session {
-    pub fn write(
-        &self,
-        image: &Image,
-        store: &dyn Store,
-        name: &str,
-        since: &str,
-        touched: Option<&FxHashSet<String>>,
-        client: &[u8],
-    ) -> io::Result<()> {
+    pub(crate) fn write(&self, image: &Image, store: &dyn Store, name: &str) -> io::Result<()> {
+        let since = store.name();
         let buckets = self
             .trees
             .len()
             .div_ceil(TREES_PER_BLOCK)
             .max(1)
             .next_power_of_two() as u32;
-        let kept = match touched {
-            Some(touched) => self.unchanged_blocks(store, since, buckets, touched),
-            None => FxHashMap::default(),
-        };
+        let kept = self.unchanged_blocks(store, since, buckets, &self.touched);
         let blocks: Vec<(u32, String)> = Scheduler::ambient()
             .map(self.buckets(buckets), |(bucket, trees)| {
                 match kept.get(&bucket) {
@@ -362,7 +409,6 @@ impl Session {
         let shared = Shared {
             symbols: SymbolsSnapshot::from(&image.symbols),
             texts: self.texts.clone(),
-            client: client.to_vec(),
         };
         let mut out = zstd::Encoder::new(Vec::new(), 3)?;
         out.write_all(&SNAPSHOT_VERSION.to_le_bytes())?;
@@ -372,7 +418,7 @@ impl Session {
         store.put(name, &out.finish()?)
     }
 
-    pub fn sweep(store: &dyn Store, live: &[&str]) -> io::Result<()> {
+    pub(crate) fn sweep(store: &dyn Store, live: &[&str]) -> io::Result<()> {
         let mut referenced = FxHashSet::default();
         for name in live {
             referenced.extend(
@@ -391,8 +437,8 @@ impl Session {
         Ok(())
     }
 
-    pub fn labels(store: &dyn Store, name: &str) -> io::Result<Vec<String>> {
-        Ok(Opened::index(store, name)?.1.labels)
+    pub fn labels(store: &dyn Store) -> io::Result<Vec<String>> {
+        Ok(Opened::index(store, store.name())?.1.labels)
     }
 }
 
@@ -504,22 +550,20 @@ impl SessionData {
     }
 }
 
-pub struct Opened {
+pub(crate) struct Opened {
     pub(crate) symbols: Symbols,
     texts: Vec<(String, String)>,
-    pub client: Vec<u8>,
     program_hash: u64,
     index: Index,
 }
 
 impl Opened {
-    pub fn open(store: &dyn Store, name: &str) -> io::Result<Self> {
+    pub(crate) fn open(store: &dyn Store, name: &str) -> io::Result<Self> {
         let (mut input, index, program_hash) = Self::index(store, name)?;
         let shared: Shared = read_frame(&mut input, &mut rkyv::util::AlignedVec::new())?;
         Ok(Self {
             symbols: Symbols::from(shared.symbols),
             texts: shared.texts,
-            client: shared.client,
             program_hash,
             index,
         })
@@ -765,7 +809,6 @@ struct Index {
 struct Shared {
     symbols: SymbolsSnapshot,
     texts: Vec<(String, String)>,
-    client: Vec<u8>,
 }
 
 type Error = rkyv::rancor::BoxedError;

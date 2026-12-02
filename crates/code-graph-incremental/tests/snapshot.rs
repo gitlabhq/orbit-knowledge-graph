@@ -1,9 +1,8 @@
 use std::path::Path;
 
-use code_graph_incremental::State;
-use code_graph_incremental::driver::{self, SNAPSHOT_VERSION};
+use code_graph_incremental::driver;
 use code_graph_incremental::language::SupportLang;
-use tree_vm::{Engine, Limits};
+use tree_vm::{DirStore, Engine, Limits, Session};
 mod common;
 
 const MAIN: &str = "from utils import helper\nhelper()\n";
@@ -16,7 +15,7 @@ fn write(root: &Path, files: &[(&str, &str)]) {
     }
 }
 
-fn index(engine: &Engine, repo: &Path) -> State {
+fn index(engine: &Engine, repo: &Path) -> Session {
     driver::index(engine, &common::walk(repo), &Limits::none())
         .unwrap()
         .0
@@ -32,7 +31,8 @@ fn a_block_from_another_snapshot_is_refused_with_an_error() {
         write(repo.path(), &[(file, UTILS)]);
         let dir = tempfile::tempdir().unwrap();
         index(&engine, repo.path())
-            .save(&engine, &dir.path().join("graph.bin"))
+            .save(&engine, DirStore::at(&dir.path().join("graph.bin")))
+            .and_then(|pending| pending.commit())
             .unwrap();
         dir
     };
@@ -47,7 +47,7 @@ fn a_block_from_another_snapshot_is_refused_with_an_error() {
     let (ours, theirs) = (saved("ours.py"), saved("theirs.py"));
     std::fs::copy(block(theirs.path()), block(ours.path())).unwrap();
 
-    let Err(error) = State::load(
+    let Err(error) = driver::open(
         &ours.path().join("graph.bin"),
         SupportLang::Python,
         tree_vm::Config::UNLIMITED,
@@ -68,13 +68,16 @@ fn a_snapshot_from_another_format_version_is_refused_by_name() {
     std::io::Write::write_all(&mut file, b"whatever came after").unwrap();
     file.finish().unwrap();
 
-    let Err(error) = State::load(&snapshot, SupportLang::Python, tree_vm::Config::UNLIMITED) else {
+    let Err(error) = driver::open(&snapshot, SupportLang::Python, tree_vm::Config::UNLIMITED)
+    else {
         panic!("a v99 snapshot loaded");
     };
 
-    assert_eq!(
-        error.to_string(),
-        format!("snapshot format v99; this build reads v{SNAPSHOT_VERSION}")
+    assert!(
+        error
+            .to_string()
+            .starts_with("snapshot format v99; this build reads v"),
+        "{error}"
     );
 }
 

@@ -3,9 +3,9 @@ use std::sync::Arc;
 use code_graph_incremental::backend::tables::{self, Scope, Tables};
 use code_graph_incremental::driver::{self, Report};
 use code_graph_incremental::language::SupportLang;
-use code_graph_incremental::{Envelope, Error, Scalar, State};
+use code_graph_incremental::{Envelope, Error, Scalar};
 use ontology::Ontology;
-use tree_vm::{Config, Engine, Limits};
+use tree_vm::{Config, Engine, Limits, Session};
 
 struct FixturePolicy;
 
@@ -167,16 +167,12 @@ fn index_and_check(yaml: &str, budget: Option<&Limits>) -> Result<(), Error> {
 
     for step in &suite.steps {
         if step.snapshot {
-            if snapshot.exists() {
-                state
-                    .stage(&engine, &snapshot, &snapshot.with_extension("staged"), None)
-                    .and_then(|staged| staged.commit())
-                    .expect("stage snapshot");
-            } else {
-                state.save(&engine, &snapshot).expect("save snapshot");
-            }
+            state
+                .save(&engine, tree_vm::DirStore::at(&snapshot))
+                .and_then(|pending| pending.commit())
+                .expect("save snapshot");
             (engine, state) =
-                State::load(&snapshot, lang_id, Config::UNLIMITED).expect("load snapshot");
+                driver::open(&snapshot, lang_id, Config::UNLIMITED).expect("load snapshot");
         }
         for removed in &step.remove {
             std::fs::remove_file(repo.path().join(removed)).ok();
@@ -212,14 +208,14 @@ fn index_and_check(yaml: &str, budget: Option<&Limits>) -> Result<(), Error> {
 
 fn check(
     engine: &Engine,
-    (state, report): (State, Report),
+    (state, report): (Session, Report),
     ontology: &Arc<Ontology>,
     tests: &[TestCase],
     rows: &BTreeMap<String, Vec<RowsCheck>>,
     graph: &GraphCheck,
     skipped: &[SkippedFile],
     limited: &[SkippedFile],
-) -> (State, Vec<Failure>) {
+) -> (Session, Vec<Failure>) {
     assert_files(
         "skipped",
         report
@@ -282,7 +278,7 @@ fn failure(test: String, message: String) -> Failure {
 
 fn check_graph(
     engine: &Engine,
-    state: &State,
+    state: &Session,
     report: &Report,
     graph: &GraphCheck,
 ) -> Vec<Failure> {
@@ -302,7 +298,6 @@ fn check_graph(
             continue;
         };
         let mut found: Vec<(String, String)> = state
-            .session
             .links()
             .filter(|link| link.kind == edge_kind)
             .map(|link| (label(link.from), label(link.to)))
@@ -320,7 +315,6 @@ fn check_graph(
     for (kind, check) in &graph.nodes {
         let k = vocab.known_kind(kind);
         let nodes: Vec<_> = state
-            .session
             .nodes()
             .flat_map(|root| root.descendants())
             .filter(|c| c.is(k))

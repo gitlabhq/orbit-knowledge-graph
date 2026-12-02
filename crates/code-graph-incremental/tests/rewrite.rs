@@ -1,10 +1,9 @@
 use std::path::Path;
 
 use code_graph_incremental::driver;
-use code_graph_incremental::driver::State;
 use code_graph_incremental::language::SupportLang;
 use tree_vm::ext::Kill;
-use tree_vm::{Config, Engine, Limits};
+use tree_vm::{Config, Engine, Limits, Session};
 mod common;
 
 const MAIN: &str = "\
@@ -20,7 +19,7 @@ def run():
     g.greet(os.getcwd())
 ";
 
-fn rewrite_repo(engine: &Engine, root: &Path) -> (State, Vec<Kill>) {
+fn rewrite_repo(engine: &Engine, root: &Path) -> (Session, Vec<Kill>) {
     let (state, report) = driver::index(engine, &common::walk(root), &Limits::none()).unwrap();
     (state, report.kills)
 }
@@ -41,7 +40,7 @@ fn a_python_file_rewrites_into_only_canonical_nodes() {
     let (state, skipped) = rewrite_repo(&engine, repo.path());
 
     assert!(skipped.is_empty());
-    let tree = state.session.nodes().next().unwrap();
+    let tree = state.nodes().next().unwrap();
     assert_eq!(tree.label(), "main.py");
     assert!(
         tree.source().is_empty(),

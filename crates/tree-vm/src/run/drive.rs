@@ -228,6 +228,19 @@ impl Engine {
         session.trees = self.freeze_input(trees);
         session.sets = sets.into_iter().map(Set::into_frozen).collect();
         session.input = input;
+        let (_, group) = self.image.pipeline.split();
+        let walked = group
+            .iter()
+            .any(|phase| phase.walks.has(self.image.symbols.input_set()));
+        let touched: Vec<String> = match walked {
+            true => session
+                .trees
+                .iter()
+                .map(|tree| tree.label.clone())
+                .collect(),
+            false => session.linked(),
+        };
+        session.touched.extend(touched);
         Ok((session.grouped(), done))
     }
 

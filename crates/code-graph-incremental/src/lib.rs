@@ -10,4 +10,4 @@ pub use error::Error;
 pub use language::CodeGraph;
 
 pub use backend::tables::{Envelope, Scalar, export};
-pub use driver::{Report, State};
+pub use driver::Report;

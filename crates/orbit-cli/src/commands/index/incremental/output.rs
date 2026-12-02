@@ -4,10 +4,10 @@ use arrow::record_batch::RecordBatch;
 use code_graph_incremental::backend::tables::{Scope, Tables};
 use code_graph_incremental::driver::Report;
 use code_graph_incremental::language::SupportLang;
-use code_graph_incremental::{Envelope, Scalar, State};
+use code_graph_incremental::{Envelope, Scalar};
 use orbit_arrow::ArrowUtils;
 use rustc_hash::FxHashSet;
-use tree_vm::Engine;
+use tree_vm::{Engine, Session};
 
 use crate::database::GraphWriter;
 use crate::workspace::GitInfo;
@@ -65,7 +65,7 @@ impl<'a> Exporter<'a> {
         &mut self,
         family: SupportLang,
         engine: &Engine,
-        state: &State,
+        state: &Session,
         report: &Report,
         stats: bool,
     ) -> Result<FamilyOutput> {
@@ -78,7 +78,7 @@ impl<'a> Exporter<'a> {
             &Scope::all(),
         )?;
         self.insert(tables)?;
-        Ok(family_output(family, state.session.len(), report, stats))
+        Ok(family_output(family, state.len(), report, stats))
     }
 
     fn insert(&mut self, tables: Vec<(String, RecordBatch)>) -> Result<()> {
@@ -182,7 +182,7 @@ pub(super) fn replacement(
     git: &GitInfo,
     ontology: &ontology::Ontology,
     engine: &Engine,
-    state: &State,
+    state: &Session,
     report: &Report,
     files: &FxHashSet<String>,
 ) -> Result<Replacement> {
@@ -197,7 +197,6 @@ pub(super) fn replacement(
     let mut rows = Vec::new();
     let mut edges = Vec::new();
     let only: FxHashSet<String> = state
-        .session
         .tree_labels()
         .filter(|label| files.contains(*label))
         .map(str::to_string)
