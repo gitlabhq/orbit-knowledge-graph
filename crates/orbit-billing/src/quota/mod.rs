@@ -341,6 +341,8 @@ mod tests {
             realm: Some("SaaS".into()),
             global_user_id: Some("g".into()),
             root_namespace_id: Some(1),
+            billing_entity_type: None,
+            billing_entity_id: None,
             instance_id: None,
             unique_instance_id: Some("u".into()),
             instance_version: Some("19.5.0".into()),
@@ -780,5 +782,41 @@ mod tests {
         let err = svc.check(&inputs).await.unwrap_err();
         assert_eq!(err.code(), tonic::Code::ResourceExhausted);
         assert_eq!(counter.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn cache_separates_billing_entity_ids_for_same_root_namespace() {
+        let (url, counter) = counting_server(AxumStatus::OK).await;
+        let svc = service_for(url);
+        let first = QuotaCheckInputs {
+            billing_entity_type: Some("top_level_group".into()),
+            billing_entity_id: Some(10),
+            ..inputs_with_source("mcp")
+        };
+        let second = QuotaCheckInputs {
+            billing_entity_type: Some("top_level_group".into()),
+            billing_entity_id: Some(20),
+            ..inputs_with_source("mcp")
+        };
+
+        assert!(svc.check(&first).await.is_ok());
+        assert!(svc.check(&first).await.is_ok());
+        assert!(svc.check(&second).await.is_ok());
+        assert_eq!(counter.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn malformed_billing_entity_pair_on_saas_fails_closed() {
+        let (url, counter) = counting_server(AxumStatus::OK).await;
+        let svc = service_for(url);
+        let inputs = QuotaCheckInputs {
+            billing_entity_type: Some("top_level_group".into()),
+            billing_entity_id: None,
+            ..inputs_with_source("mcp")
+        };
+
+        let err = svc.check(&inputs).await.unwrap_err();
+        assert_eq!(err.code(), tonic::Code::Internal);
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
     }
 }
