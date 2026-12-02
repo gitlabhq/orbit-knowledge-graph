@@ -5,7 +5,7 @@ use std::time::Duration;
 use code_graph_incremental::driver;
 use code_graph_incremental::language::SupportLang;
 use tree_vm::Config;
-use tree_vm::sentinel::{Budget, Kill, Killed, Sentinel};
+use tree_vm::sentinel::{Budget, Kill, Killed, Limits};
 mod common;
 
 const MAIN: &str = "\
@@ -26,9 +26,9 @@ class Store:
 
 const BUDGET_MS: u64 = 200;
 
-fn sleeps_past_budget() -> Sentinel {
+fn sleeps_past_budget() -> Limits {
     let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
-    Sentinel::disabled().with_cancellation(Arc::new(move || {
+    Limits::none().cancel(Arc::new(move || {
         if calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
             std::thread::sleep(Duration::from_millis(BUDGET_MS + 50));
         }
@@ -76,8 +76,7 @@ fn a_time_budget_kills_with_its_label() {
         .build()
         .unwrap();
 
-    let (_, report) =
-        driver::index(&engine, &common::walk(repo.path()), &Sentinel::disabled()).unwrap();
+    let (_, report) = driver::index(&engine, &common::walk(repo.path()), &Limits::none()).unwrap();
 
     assert_eq!(skipped(&report.skipped), [("rewrite", "table.py")]);
     assert!(matches!(

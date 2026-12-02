@@ -6,7 +6,7 @@ pub mod vue;
 
 use crate::language::SupportLang;
 use orbit_utils::markdown::LineIndex;
-use tree_vm::sentinel::{Cut, Killed, Sentinel};
+use tree_vm::sentinel::{Cut, Killed, Limits};
 use tree_vm::tree::Symbols;
 use tree_vm::tree::{Building, Node, Tree};
 use tree_vm::{Config, Engine, Input, Source};
@@ -31,7 +31,7 @@ impl Source for TreeSitter {
         inputs: &[Input<'_>],
         lang: &Symbols,
         config: &Config,
-        budget: &Sentinel,
+        budget: &Limits,
     ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
         let [input] = inputs else {
             unreachable!("a per-input source builds one input")
@@ -60,7 +60,7 @@ impl Source for Reader {
         inputs: &[Input<'_>],
         lang: &Symbols,
         _: &Config,
-        budget: &Sentinel,
+        budget: &Limits,
     ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
         let [input] = inputs else {
             unreachable!("a per-input source builds one input")
@@ -117,11 +117,9 @@ pub fn parse(
     engine: &Engine,
     path: &str,
     source: &str,
-    run: &Sentinel,
+    run: &Limits,
 ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
-    let budget = run
-        .child(PARSE, path, engine.config.budget("file_parse_ms"))
-        .on_thread_cpu();
+    let budget = run.input(&engine.config, PARSE, path, "file_parse_ms");
     let input = Input {
         label: path,
         text: Some(source),

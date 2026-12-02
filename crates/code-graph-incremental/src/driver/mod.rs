@@ -12,7 +12,7 @@ pub use state::{SNAPSHOT_VERSION, SourceFile, State};
 use crate::error::Error;
 use crate::language::SupportLang;
 use tree_vm::Input;
-use tree_vm::sentinel::{Cut, Killed, Sentinel};
+use tree_vm::sentinel::{Cut, Killed, Limits};
 use tree_vm::session::{Fingerprint, Grouped, Reindexing, Session, fingerprint};
 use tree_vm::tree::{Edge, Tree};
 use tree_vm::{Engine, Row};
@@ -50,7 +50,7 @@ pub fn candidates(
 pub fn index(
     engine: &Engine,
     repository: &orbit_utils::vfs::Vfs<()>,
-    run: &Sentinel,
+    run: &Limits,
 ) -> Result<(State, Report), Error> {
     reindex(engine, repository, State::default(), run)
 }
@@ -59,7 +59,7 @@ pub fn reindex(
     engine: &Engine,
     repository: &orbit_utils::vfs::Vfs<()>,
     state: State,
-    run: &Sentinel,
+    run: &Limits,
 ) -> Result<(State, Report), Error> {
     state
         .reindex(&fingerprints(repository))
@@ -111,7 +111,7 @@ impl Reindex {
         self,
         engine: &Engine,
         repository: &orbit_utils::vfs::Vfs<()>,
-        run: &Sentinel,
+        run: &Limits,
     ) -> Result<(State, Report), Error> {
         let fresh = self.fresh;
         self.apply(engine, repository, run)
@@ -127,7 +127,7 @@ impl Reindex {
         self,
         engine: &Engine,
         repository: &orbit_utils::vfs::Vfs<()>,
-        run: &Sentinel,
+        run: &Limits,
     ) -> Result<(State, Report), Error> {
         let Reindex {
             mut state,
@@ -224,7 +224,7 @@ fn insert(
     engine: &Engine,
     session: &mut Session<Reindexing>,
     files: &[SourceFile],
-    run: &Sentinel,
+    run: &Limits,
     report: &mut Report,
     outcomes: &mut Outcomes,
 ) -> Result<(), Error> {
@@ -263,7 +263,7 @@ fn insert(
 
 type Parsed = (Vec<Tree>, Vec<Edge>, Vec<Cut>, tree_vm::Counters);
 
-fn one_file(engine: &Engine, file: &SourceFile, run: &Sentinel) -> Result<Parsed, Killed> {
+fn one_file(engine: &Engine, file: &SourceFile, run: &Limits) -> Result<Parsed, Killed> {
     let (tree, cut) = crate::frontend::parse(engine, &file.path, &file.content, run)?;
     let ran = engine.run_tree(tree, run)?;
     Ok((
@@ -278,7 +278,7 @@ pub fn finish(
     engine: &Engine,
     session: Session<Reindexing>,
     configs: &[SourceFile],
-    run: &Sentinel,
+    run: &Limits,
     report: &mut Report,
 ) -> Result<(Session<Grouped>, Vec<Vec<Tree>>), Error> {
     let inputs: Vec<Input> = configs

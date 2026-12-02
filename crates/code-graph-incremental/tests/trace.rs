@@ -1,6 +1,6 @@
 use code_graph_incremental::driver;
 use code_graph_incremental::language::SupportLang;
-use tree_vm::{Config, Engine, sentinel::Sentinel};
+use tree_vm::{Config, Engine, sentinel::Limits};
 mod common;
 
 #[test]
@@ -19,7 +19,7 @@ fn traced_firing_records_calls_results_and_edges() {
             .config(Config::UNLIMITED)
             .build()
             .unwrap();
-        driver::index(&engine, &common::walk(&repo), &Sentinel::disabled()).unwrap();
+        driver::index(&engine, &common::walk(&repo), &Limits::none()).unwrap();
         return;
     }
     let child_with_trace_env = std::process::Command::new(std::env::current_exe().unwrap())

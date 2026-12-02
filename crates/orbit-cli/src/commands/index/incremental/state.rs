@@ -10,7 +10,7 @@ use code_graph_incremental::driver::Report;
 use code_graph_incremental::language::SupportLang;
 use rustc_hash::FxHashSet;
 use tree_vm::session::{Snapshot, Staged};
-use tree_vm::{Engine, sentinel::Budget, sentinel::Sentinel};
+use tree_vm::{Engine, sentinel::Budget, sentinel::Limits};
 
 use super::input;
 use super::output::{self, Exporter, FamilyOutput, Replacement};
@@ -229,8 +229,8 @@ impl Project<'_> {
         Ok(Indexing {
             root: self.git.repo_path.clone(),
             paths,
-            run: Sentinel::new("run", "", engine.config.budget("total_ms"))
-                .with_cancellation(Arc::new(move || cancel.load(Ordering::Relaxed))),
+            run: Limits::of(&engine.config)
+                .cancel(Arc::new(move || cancel.load(Ordering::Relaxed))),
             bars: self.progress.map(|bars| bars.family(files)),
         })
     }
@@ -401,7 +401,7 @@ pub(super) fn saved_files(state_dir: &std::path::Path, families: &[SupportLang])
 pub(super) struct Indexing {
     pub root: PathBuf,
     pub paths: Vec<String>,
-    pub run: Sentinel,
+    pub run: Limits,
     pub bars: Option<FamilyBars>,
 }
 

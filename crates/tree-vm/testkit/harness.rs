@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use tree_vm::modules::{core::Core, text::Text};
-use tree_vm::sentinel::{Budget, Cut, Killed, Sentinel};
+use tree_vm::sentinel::{Budget, Cut, Killed, Limits};
 use tree_vm::session::{self, Fingerprint, Opened, Session};
 use tree_vm::tree::{Cursor, Tree};
 use tree_vm::{
@@ -549,7 +549,7 @@ fn index(driven: &mut Driven, inputs: &Inputs, actual: &mut Actual) {
     actual.changed = reindex.changed().to_vec();
     driven.changed = actual.changed.clone();
     actual.removed = reindex.removed().to_vec();
-    let run = Sentinel::disabled();
+    let run = Limits::none();
     let texts: BTreeMap<&str, &str> = inputs
         .iter()
         .map(|(l, t)| (l.as_str(), t.as_str()))
@@ -805,9 +805,7 @@ fn resumes(case: &Case, steps: &[Step], straight: &[Actual]) {
             let bytes = kept.to_bytes().unwrap();
             let checkpoint = tree_vm::Step::<tree_vm::Round>::from_bytes(&bytes).unwrap();
             let name = format!("{}@{}", checkpoint.at().group, checkpoint.at().pass);
-            let (grouped, resumed) = checkpoint
-                .run(&driven.engine, &Sentinel::disabled())
-                .unwrap();
+            let (grouped, resumed) = checkpoint.run(&driven.engine, &Limits::none()).unwrap();
             let session = grouped.indexed();
             let mut got = empty();
             render(&driven.engine, &session, &resumed.sets, &mut got);

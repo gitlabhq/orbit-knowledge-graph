@@ -7,7 +7,7 @@ use crate::program::image::Image;
 use crate::program::load::{PipelineSource, Program, Rules, Validated};
 use crate::run::{Engine, Frontend, Input, Source};
 use crate::sentinel::config::Config;
-use crate::sentinel::{Cut, Killed, Sentinel};
+use crate::sentinel::{Cut, Killed, Limits};
 use crate::syntax::DataSpec;
 use crate::tree::symbols::Symbols;
 use crate::tree::{Building, Tree};
@@ -193,7 +193,7 @@ impl Engine {
     pub fn build_input(
         &self,
         input: Input<'_>,
-        budget: &Sentinel,
+        budget: &Limits,
     ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
         let log = crate::run::machine::Log::new(false);
         let state = crate::run::machine::Machine::start(

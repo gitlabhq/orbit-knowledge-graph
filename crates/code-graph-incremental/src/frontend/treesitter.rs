@@ -167,7 +167,7 @@ pub(crate) fn parse(
     lang: &Symbols,
     label: &str,
 ) -> Result<Tree<Building>, Killed> {
-    let sentinel = tree_vm::sentinel::Sentinel::disabled();
+    let sentinel = tree_vm::sentinel::Limits::none();
     parse_with_sentinel(source, language, lang, label, &sentinel, 0).map(|(tree, _)| tree)
 }
 
@@ -176,7 +176,7 @@ pub fn parse_with_sentinel(
     support_lang: SupportLang,
     lang: &Symbols,
     label: &str,
-    sentinel: &tree_vm::sentinel::Sentinel,
+    sentinel: &tree_vm::sentinel::Limits,
     max_depth: usize,
 ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
     sentinel.check()?;
@@ -286,7 +286,7 @@ mod tests {
             SupportLang::JavaScript,
             &Symbols::default(),
             "deep.js",
-            &tree_vm::sentinel::Sentinel::disabled(),
+            &tree_vm::sentinel::Limits::none(),
             10,
         )
         .unwrap()
@@ -304,7 +304,7 @@ mod tests {
             SupportLang::Python,
             &Symbols::default(),
             "deep.py",
-            &tree_vm::sentinel::Sentinel::disabled(),
+            &tree_vm::sentinel::Limits::none(),
             10,
         )
         .unwrap()
@@ -317,8 +317,9 @@ mod tests {
     fn parsing_can_cancel_mid_file_and_reuse_the_parser() {
         let checks = Arc::new(AtomicUsize::new(0));
         let observed = checks.clone();
-        let sentinel = tree_vm::sentinel::Sentinel::new("parse", "large.py", None)
-            .with_cancellation(Arc::new(move || {
+        let sentinel = tree_vm::sentinel::Limits::none()
+            .input(&tree_vm::Config::UNLIMITED, "parse", "large.py", "")
+            .cancel(Arc::new(move || {
                 observed.fetch_add(1, Ordering::Relaxed) > 0
             }));
         let lang = Symbols::default();

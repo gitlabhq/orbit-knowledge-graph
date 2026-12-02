@@ -5,7 +5,7 @@ use code_graph_incremental::driver::{self, Report};
 use code_graph_incremental::language::SupportLang;
 use code_graph_incremental::{Envelope, Error, Scalar, State};
 use ontology::Ontology;
-use tree_vm::{Config, Engine, sentinel::Sentinel};
+use tree_vm::{Config, Engine, sentinel::Limits};
 
 struct FixturePolicy;
 
@@ -117,11 +117,11 @@ pub fn run_incremental_suite(yaml: &str) {
         .expect("suite exceeded the total budget");
 }
 
-pub fn check_incremental_suite(yaml: &str, run: &Sentinel) -> Result<(), Error> {
+pub fn check_incremental_suite(yaml: &str, run: &Limits) -> Result<(), Error> {
     index_and_check(yaml, Some(run))
 }
 
-fn index_and_check(yaml: &str, budget: Option<&Sentinel>) -> Result<(), Error> {
+fn index_and_check(yaml: &str, budget: Option<&Limits>) -> Result<(), Error> {
     let Some(suite) = load_suite(yaml) else {
         return Ok(());
     };
@@ -148,7 +148,7 @@ fn index_and_check(yaml: &str, budget: Option<&Sentinel>) -> Result<(), Error> {
     );
     let run = |engine: &Engine| match budget {
         Some(run) => run.clone(),
-        None => Sentinel::new("run", "", engine.config.budget("total_ms")),
+        None => Limits::of(&engine.config),
     };
     let graph = driver::index(&engine, &repository, &run(&engine))?;
     let (mut state, mut failures) = check(

@@ -8,7 +8,7 @@ use crate::Error;
 use crate::program::image::Image;
 use crate::run::builder::{Mounted, Settings};
 use crate::sentinel::config::Config;
-use crate::sentinel::{Cut, Killed, Sentinel};
+use crate::sentinel::{Cut, Killed, Limits};
 use crate::tree::symbols::Symbols;
 use crate::tree::{Building, Tree};
 use crate::vm::cx::Hooks;
@@ -39,7 +39,7 @@ pub trait Source: Send + Sync {
         inputs: &[Input<'_>],
         symbols: &Symbols,
         config: &Config,
-        budget: &Sentinel,
+        budget: &Limits,
     ) -> Result<(Tree<Building>, Option<Cut>), Killed>;
 }
 

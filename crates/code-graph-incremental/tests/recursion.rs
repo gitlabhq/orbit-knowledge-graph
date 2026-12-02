@@ -2,7 +2,7 @@ use code_graph_incremental::language::SupportLang;
 use code_graph_incremental::{driver, frontend};
 use tree_vm::PipelineSource;
 use tree_vm::modules::core::Core;
-use tree_vm::{Config, Engine, sentinel::Sentinel};
+use tree_vm::{Config, Engine, sentinel::Limits};
 mod common;
 
 const PIPELINE: &str = "
@@ -58,7 +58,7 @@ fn reaches_the_root(depth: usize) -> bool {
         let repo = tempfile::tempdir().unwrap();
         std::fs::write(repo.path().join("deep.js"), source).unwrap();
         let (state, report) =
-            driver::index(&engine, &common::walk(repo.path()), &Sentinel::disabled()).unwrap();
+            driver::index(&engine, &common::walk(repo.path()), &Limits::none()).unwrap();
         assert!(
             report.skipped.is_empty(),
             "{:?}",

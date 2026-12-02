@@ -13,7 +13,7 @@ use crate::run::machine::{self, End, Log, Machine};
 use crate::run::reindex::{Round, RunData, Step};
 use crate::run::walk::run_phase;
 use crate::sentinel::config::Position;
-use crate::sentinel::{Cut, Killed, Sentinel};
+use crate::sentinel::{Cut, Killed, Limits};
 use crate::session::{Grouped, Reindexing, Session};
 use crate::tree::{Building, Edge, Set, Tree};
 
@@ -45,7 +45,7 @@ pub(crate) struct Resumed {
 type WholeSets = (Vec<Set>, Session<Reindexing>, Vec<Cut>);
 
 impl Engine {
-    pub fn run_tree(&self, tree: Tree<Building>, run: &Sentinel) -> Result<InputRun, Killed> {
+    pub fn run_tree(&self, tree: Tree<Building>, run: &Limits) -> Result<InputRun, Killed> {
         let label = tree.label.clone();
         let log = Log::new(self.config.log);
         let state = Machine::start(self, &log, &label, machine::Run::Phases);
@@ -62,7 +62,7 @@ impl Engine {
     fn tree_phases(
         &self,
         tree: Tree<Building>,
-        run: &Sentinel,
+        run: &Limits,
         log: &Log,
     ) -> Result<InputRun, Killed> {
         let (own, _) = self.pipeline.split();
@@ -109,7 +109,7 @@ impl Engine {
         &self,
         session: Session<Reindexing>,
         inputs: &[Input<'_>],
-        run: &Sentinel,
+        run: &Limits,
     ) -> Result<(Session<Grouped>, GroupRun), Killed> {
         Step::of(session).run(self, inputs, run)
     }
@@ -118,7 +118,7 @@ impl Engine {
         &self,
         data: RunData,
         inputs: &[Input<'_>],
-        run: &Sentinel,
+        run: &Limits,
     ) -> Result<(Session<Grouped>, GroupRun), Killed> {
         let log = Log::new(self.config.log);
         let state = Machine::start(self, &log, "", machine::Run::Phases);
@@ -149,7 +149,7 @@ impl Engine {
         data: RunData,
         at: Position,
         from: (usize, usize),
-        run: &Sentinel,
+        run: &Limits,
     ) -> Result<(Session<Grouped>, GroupRun), Error> {
         let group = self
             .pipeline
@@ -177,7 +177,7 @@ impl Engine {
         &self,
         mut session: Session<Reindexing>,
         inputs: &[Input<'_>],
-        run: &Sentinel,
+        run: &Limits,
     ) -> Result<WholeSets, Killed> {
         let input = self.symbols.input_set().index();
         let all: Vec<Input> = session
@@ -218,7 +218,7 @@ impl Engine {
         mut resumed: Option<Resumed>,
         mut state: RunData,
         log: &Log,
-        run: &Sentinel,
+        run: &Limits,
     ) -> Result<(Session<Grouped>, GroupRun), Killed> {
         while at < self.pipeline.phases.len() {
             match self.pipeline.group_at(at) {
@@ -257,7 +257,7 @@ impl Engine {
         phase: &Phase,
         state: &mut RunData,
         log: &Log,
-        run: &Sentinel,
+        run: &Limits,
     ) -> Result<End, Killed> {
         let input = self.symbols.input_set();
         for (at, set) in state.sets.iter_mut().enumerate() {
@@ -341,7 +341,7 @@ impl Engine {
         resumed: Option<Resumed>,
         state: &mut RunData,
         log: &Log,
-        run: &Sentinel,
+        run: &Limits,
     ) -> Result<(), Killed> {
         let mut machine = Machine::start(self, log, &group.name, machine::Group::Start);
         let from = resumed.map_or((state.session.own.len(), state.session.group.len()), |r| {

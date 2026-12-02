@@ -48,10 +48,6 @@ impl Config {
         checkpoints: Keep::None,
     };
 
-    pub fn budget(&self, name: &str) -> Option<Budget> {
-        self.budgets.get(name).copied()
-    }
-
     pub fn with(mut self, name: &str, ms: u64) -> Self {
         self.budgets.insert(name.to_string(), Budget::Millis(ms));
         self

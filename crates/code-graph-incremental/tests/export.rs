@@ -4,7 +4,7 @@ use arrow::record_batch::RecordBatch;
 use code_graph_incremental::backend::tables::{self, ExportConfig, Scope, Tables};
 use code_graph_incremental::language::SupportLang;
 use code_graph_incremental::{Envelope, Error, Scalar, driver};
-use tree_vm::{Config, Engine, sentinel::Sentinel};
+use tree_vm::{Config, Engine, sentinel::Limits};
 mod common;
 use ontology::Ontology;
 
@@ -19,7 +19,7 @@ fn export_with(
     config: &ExportConfig,
     envelope: Envelope,
 ) -> Result<Exported, Error> {
-    let (state, report) = driver::index(engine, repository, &Sentinel::disabled())?;
+    let (state, report) = driver::index(engine, repository, &Limits::none())?;
     let tables = tables::export(
         engine,
         &state,
@@ -459,7 +459,7 @@ fn exporting_deeply_nested_definitions_grows_linearly() {
         let tables = Tables::load(&engine, &ontology, &ExportConfig::default()).unwrap();
         let started = Instant::now();
         let (state, report) =
-            driver::index(&engine, &common::walk(repo.path()), &Sentinel::disabled()).unwrap();
+            driver::index(&engine, &common::walk(repo.path()), &Limits::none()).unwrap();
         tables::export(
             &engine,
             &state,
@@ -498,7 +498,7 @@ fn exporting_some_trees_matches_the_full_export_of_those_files() {
     let ontology = Ontology::load_embedded().unwrap();
     let tables = Tables::load(&engine, &ontology, &ExportConfig::default()).unwrap();
     let (state, report) =
-        driver::index(&engine, &common::walk(repo.path()), &Sentinel::disabled()).unwrap();
+        driver::index(&engine, &common::walk(repo.path()), &Limits::none()).unwrap();
     let main = state
         .session
         .trees

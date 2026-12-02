@@ -1,7 +1,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use tree_vm::DataSpec;
-use tree_vm::sentinel::{Cut, Killed, Sentinel};
+use tree_vm::sentinel::{Cut, Killed, Limits};
 use tree_vm::tree::Symbols;
 use tree_vm::tree::{Building, Node, Tree};
 use tree_vm::{Config, Input, Settings, Source};
@@ -71,7 +71,7 @@ impl Source for ProjectTree {
         inputs: &[Input<'_>],
         lang: &Symbols,
         _: &Config,
-        _: &Sentinel,
+        _: &Limits,
     ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
         Ok((self.tree(inputs, lang), None))
     }

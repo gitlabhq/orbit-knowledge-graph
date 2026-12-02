@@ -15,7 +15,7 @@ use crate::Row;
 use crate::Val;
 use crate::base::state::{Stage, State};
 use crate::sentinel::config::Position;
-use crate::sentinel::{Cut, Kill, Killed, Sentinel};
+use crate::sentinel::{Cut, Kill, Killed, Limits};
 use crate::session::{Fingerprint, Grouped, Reindexing, Session, SessionData, TreeSnapshot};
 use crate::tree::{Edge, Set, Tree};
 
@@ -70,7 +70,7 @@ impl<'e> Reindex<'e> {
         self.session.removed()
     }
 
-    pub fn input(&self, index: usize, input: Input<'_>, run: &Sentinel) -> Result<(), Killed> {
+    pub fn input(&self, index: usize, input: Input<'_>, run: &Limits) -> Result<(), Killed> {
         let (tree, cut) = self.engine.build_input(input, run)?;
         let ran = self.engine.run_tree(tree, run)?;
         self.done
@@ -121,7 +121,7 @@ impl Step<Inputs> {
         self,
         engine: &Engine,
         inputs: &[Input<'_>],
-        run: &Sentinel,
+        run: &Limits,
     ) -> Result<(Session<Grouped>, GroupRun), Killed> {
         engine.group_phases(self.0.data, inputs, run)
     }
@@ -189,11 +189,7 @@ impl Step<Round> {
         session.own.len() - from.0 + session.group.len() - from.1
     }
 
-    pub fn run(
-        self,
-        engine: &Engine,
-        run: &Sentinel,
-    ) -> Result<(Session<Grouped>, GroupRun), Error> {
+    pub fn run(self, engine: &Engine, run: &Limits) -> Result<(Session<Grouped>, GroupRun), Error> {
         let State { data, stage } = self.0;
         if stage.program != engine.program_hash {
             return Err(Error(

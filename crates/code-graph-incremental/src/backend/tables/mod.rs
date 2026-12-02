@@ -10,7 +10,7 @@ use crate::driver::{Report, State};
 use crate::error::Error;
 use tree_vm::Engine;
 use tree_vm::function;
-use tree_vm::sentinel::Sentinel;
+use tree_vm::sentinel::Limits;
 use tree_vm::session::{Reindexing, Session};
 use tree_vm::{Cx, Function, Loc, Module, Row, Trees, Val, Vals};
 
@@ -497,7 +497,7 @@ pub(crate) fn export_unparsed(
     fill(&engine, &mut session);
     let mut report = Report::default();
     let (session, sets) =
-        crate::driver::finish(&engine, session, &[], &Sentinel::disabled(), &mut report)?;
+        crate::driver::finish(&engine, session, &[], &Limits::none(), &mut report)?;
     let state = State {
         session: session.indexed(),
         sets,

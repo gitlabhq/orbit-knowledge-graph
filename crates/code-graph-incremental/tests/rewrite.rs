@@ -3,7 +3,7 @@ use std::path::Path;
 use code_graph_incremental::driver;
 use code_graph_incremental::language::SupportLang;
 use tree_vm::tree::Tree;
-use tree_vm::{Config, Engine, sentinel::Killed, sentinel::Sentinel};
+use tree_vm::{Config, Engine, sentinel::Killed, sentinel::Limits};
 mod common;
 
 const MAIN: &str = "\
@@ -20,8 +20,7 @@ def run():
 ";
 
 fn rewrite_repo(engine: &Engine, root: &Path) -> (Vec<Tree>, Vec<Killed>) {
-    let (state, report) =
-        driver::index(engine, &common::walk(root), &Sentinel::disabled()).unwrap();
+    let (state, report) = driver::index(engine, &common::walk(root), &Limits::none()).unwrap();
     (state.session.trees.clone(), report.skipped)
 }
 

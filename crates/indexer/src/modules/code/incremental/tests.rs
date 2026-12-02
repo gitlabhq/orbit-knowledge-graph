@@ -722,11 +722,11 @@ fn engine_limits_come_from_the_server_config_and_zero_means_no_limit() {
     let mapped = limits(&configured);
     assert_eq!(
         [
-            mapped.budget("file_parse_ms"),
-            mapped.budget("file_rewrite_ms"),
-            mapped.budget("file_link_ms"),
-            mapped.budget("file_resolve_ms"),
-            mapped.budget("cross_file_resolve_ms"),
+            mapped.budgets.get("file_parse_ms").copied(),
+            mapped.budgets.get("file_rewrite_ms").copied(),
+            mapped.budgets.get("file_link_ms").copied(),
+            mapped.budgets.get("file_resolve_ms").copied(),
+            mapped.budgets.get("cross_file_resolve_ms").copied(),
         ],
         [
             configured.per_file_parse_timeout_ms,

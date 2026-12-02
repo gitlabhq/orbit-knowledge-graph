@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 use cpu_time::ThreadTime;
 
+use crate::sentinel::config::Config;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub enum Budget {
     Millis(u64),
@@ -254,6 +256,60 @@ impl Sentinel {
             None => return Ok(()),
         };
         Err(Killed::new(self.label, &self.path, kill))
+    }
+}
+
+#[derive(Clone)]
+pub struct Limits(pub(crate) Sentinel);
+
+pub(crate) enum Of<'a> {
+    Scope,
+    Tree(&'a str),
+    Input(&'a str),
+}
+
+impl Limits {
+    pub fn of(config: &Config) -> Self {
+        Self::none().derive(config, "run", Some("total_ms"), Of::Scope)
+    }
+
+    pub fn none() -> Self {
+        Limits(Sentinel::disabled())
+    }
+
+    pub fn steps(limit: u64) -> Self {
+        Limits(Sentinel::new("run", "", Some(Budget::Steps(limit))))
+    }
+
+    pub fn cancel(self, when: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+        Limits(self.0.with_cancellation(when))
+    }
+
+    pub fn check(&self) -> Result<(), Killed> {
+        self.0.check()
+    }
+
+    pub fn step(&self, steps: u64) -> Result<(), Killed> {
+        self.0.step(steps)
+    }
+
+    pub fn input(&self, config: &Config, label: &'static str, path: &str, key: &str) -> Self {
+        self.derive(config, label, Some(key), Of::Input(path))
+    }
+
+    pub(crate) fn derive(
+        &self,
+        config: &Config,
+        label: &'static str,
+        key: Option<&str>,
+        of: Of<'_>,
+    ) -> Self {
+        let budget = key.and_then(|key| config.budgets.get(key).copied());
+        Limits(match of {
+            Of::Scope => self.0.child(label, "", budget),
+            Of::Tree(path) => Sentinel::new(label, path, budget).on_thread_cpu(),
+            Of::Input(path) => self.0.child(label, path, budget).on_thread_cpu(),
+        })
     }
 }
 

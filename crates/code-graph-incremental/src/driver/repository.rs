@@ -6,7 +6,7 @@ use crate::language::SupportLang;
 use crate::{Envelope, Error};
 use arrow::record_batch::RecordBatch;
 use rustc_hash::FxHashSet;
-use tree_vm::sentinel::Sentinel;
+use tree_vm::sentinel::Limits;
 use tree_vm::{Config, Engine};
 
 pub const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
@@ -36,8 +36,7 @@ pub fn repository<E: std::fmt::Display>(
     let order = Arc::new(Order::default());
     let cancelled = options.cancelled.clone();
     let failure = order.clone();
-    let run = Sentinel::new("run", "", limits.budget("total_ms"))
-        .with_cancellation(Arc::new(move || failure.failed() || cancelled()));
+    let run = Limits::of(&limits).cancel(Arc::new(move || failure.failed() || cancelled()));
     run.check()?;
     let emit = |batches| -> Result<(), Error> {
         run.check()?;
