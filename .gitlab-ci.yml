@@ -1023,7 +1023,12 @@ cli-integration-test:
     - cargo build -p orbit-cli
     - cargo nextest run --profile ci --test cli --test outside_repository --no-fail-fast
     - mv target/nextest/ci/junit.xml target/nextest/ci/junit-cli.xml
-    - cargo nextest run --profile ci -p orbit-cli --test remote_cli --no-fail-fast
+    - cargo nextest run --profile ci -p orbit-cli --test remote_cli --test playbook_cli --no-fail-fast
+    - ./target/debug/orbit playbook check
+    - |
+      if [ -n "${CI_MERGE_REQUEST_ID:-}" ]; then
+        ./target/debug/orbit playbook run mr-blast-radius -i "mr_id=$CI_MERGE_REQUEST_ID" --dry-run
+      fi
     - sccache --show-stats || true
   artifacts:
     reports:
@@ -1566,6 +1571,46 @@ ai:docs:
   variables:
     AI_AGENT: docs
     GOOGLE_CLOUD_LOCATION: "global"
+
+playbook:mr-blast-radius:
+  stage: ai
+  extends:
+    - .test-template
+  needs: []
+  allow_failure: true
+  environment:
+    name: ai-review
+    action: access
+  rules:
+    - if: $CI_PROJECT_ID != $CANONICAL_PROJECT_ID
+      when: never
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event' && $CI_MERGE_REQUEST_SOURCE_PROJECT_PATH == $CI_PROJECT_PATH
+      when: manual
+  script:
+    - cargo build -p orbit-cli --bin orbit
+    - ./target/debug/orbit playbook check
+    - |
+      TOKEN="${ORBIT_PLAYBOOK_TOKEN:-${GITLAB_REVIEW_TOKEN:-}}"
+      if [ -n "$TOKEN" ]; then
+        ORBIT_API_BASE_URL="$CI_SERVER_URL" \
+        ORBIT_AUTH_HEADER_NAME="PRIVATE-TOKEN" \
+        ORBIT_AUTH_HEADER_VALUE="$TOKEN" \
+        ./target/debug/orbit playbook run mr-blast-radius \
+          -i "mr_id=$CI_MERGE_REQUEST_ID" \
+          -i "project_id=$CI_PROJECT_ID" \
+          -o mr-blast-radius.md
+        cat mr-blast-radius.md
+      else
+        ./target/debug/orbit playbook run mr-blast-radius \
+          -i "mr_id=$CI_MERGE_REQUEST_ID" \
+          -i "project_id=$CI_PROJECT_ID" \
+          --dry-run | tee mr-blast-radius.md
+      fi
+  artifacts:
+    when: always
+    paths:
+      - mr-blast-radius.md
+    expire_in: 1 week
 
 # E2E Stage
 
