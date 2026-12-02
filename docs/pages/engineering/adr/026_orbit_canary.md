@@ -45,7 +45,7 @@ The Orbit Gateway sends requests from GitLab team members to the canary, and eve
 The canary is a full Orbit deployment in the existing Orbit clusters, staging and then production, not a separate environment:
 
 - Its own web servers, indexers, and dispatcher.
-- Its own graph database.
+- Its own graph database, on its own ClickHouse service, so rebuilds and canary queries cannot take ClickHouse CPU or memory from production.
   On first start, the dispatcher finds no schema version and builds the graph from the production datalake, like a fresh install.
 - Its own node pool, so a slow or runaway canary cannot take CPU or memory from production pods.
 
@@ -114,7 +114,7 @@ Team members routed to the canary get complete answers inside the allowlist, and
 
 | Shared resource | Isolation |
 | --------------- | --------- |
-| Graph database | A separate database |
+| Graph database | A separate ClickHouse service |
 | NATS streams and consumers | Already named by release, so they separate automatically |
 | NATS key-value buckets | A per-deployment bucket name (see Prerequisites) |
 | Object storage for code indexing | A separate prefix |
