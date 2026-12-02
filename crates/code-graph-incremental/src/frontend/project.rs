@@ -1,6 +1,5 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use tree_vm::DataSpec;
 use tree_vm::ext::Vocab;
 use tree_vm::ext::{Input, Settings};
 use tree_vm::ext::{NodeSpec, TreeBuilder};
@@ -26,31 +25,26 @@ pub struct ProjectTree {
 
 impl ProjectTree {
     pub fn load(&mut self, settings: Settings<'_>) -> Result<(), tree_vm::Error> {
-        if let Some(DataSpec::List(entries)) = settings.get("parse_files") {
-            for entry in entries {
-                let texts = entry.texts();
-                let fields: Vec<&str> = texts.iter().map(String::as_str).collect();
-                let (name, format) = match fields.as_slice() {
-                    [name, "json"] => (*name, ParseFormat::Json),
-                    [name, "jsonc"] => (*name, ParseFormat::Jsonc),
-                    [name, "toml"] => (*name, ParseFormat::Toml),
-                    [name, "raw", extract] => {
-                        (*name, ParseFormat::Raw(regex::Regex::new(extract)?))
-                    }
-                    _ => return Err(tree_vm::Error(format!("parse_files entry {fields:?}"))),
-                };
-                if !self
-                    .parse_files
-                    .iter()
-                    .any(|p| p.name.glob().glob() == name)
-                {
-                    let glob = globset::Glob::new(name)
-                        .map_err(|e| tree_vm::Error(format!("parse_files name {name:?}: {e}")))?;
-                    self.parse_files.push(ParseFile {
-                        name: glob.compile_matcher(),
-                        format,
-                    });
-                }
+        for texts in settings.list("parse_files") {
+            let fields: Vec<&str> = texts.iter().map(String::as_str).collect();
+            let (name, format) = match fields.as_slice() {
+                [name, "json"] => (*name, ParseFormat::Json),
+                [name, "jsonc"] => (*name, ParseFormat::Jsonc),
+                [name, "toml"] => (*name, ParseFormat::Toml),
+                [name, "raw", extract] => (*name, ParseFormat::Raw(regex::Regex::new(extract)?)),
+                _ => return Err(tree_vm::Error(format!("parse_files entry {fields:?}"))),
+            };
+            if !self
+                .parse_files
+                .iter()
+                .any(|p| p.name.glob().glob() == name)
+            {
+                let glob = globset::Glob::new(name)
+                    .map_err(|e| tree_vm::Error(format!("parse_files name {name:?}: {e}")))?;
+                self.parse_files.push(ParseFile {
+                    name: glob.compile_matcher(),
+                    format,
+                });
             }
         }
         Ok(())

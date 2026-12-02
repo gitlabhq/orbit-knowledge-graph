@@ -20,8 +20,11 @@ pub struct Settings<'a> {
 }
 
 impl<'a> Settings<'a> {
-    pub fn get(&self, name: &str) -> Option<&'a DataSpec> {
-        self.pipeline.setting(self.rules, name)
+    pub fn list(&self, name: &str) -> Vec<Vec<String>> {
+        match self.pipeline.setting(self.rules, name) {
+            Some(DataSpec::List(entries)) => entries.iter().map(DataSpec::texts).collect(),
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -39,8 +42,12 @@ impl EngineBuilder {
         self
     }
 
-    pub fn rules(mut self, rules: PipelineSource) -> Self {
-        self.rules = Some(rules);
+    pub fn rules(
+        mut self,
+        pipeline: &'static str,
+        modules: &'static [(&'static str, &'static str)],
+    ) -> Self {
+        self.rules = Some(PipelineSource { pipeline, modules });
         self
     }
 

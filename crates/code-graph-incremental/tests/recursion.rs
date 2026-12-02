@@ -1,6 +1,5 @@
 use code_graph_incremental::driver;
 use code_graph_incremental::language::SupportLang;
-use tree_vm::PipelineSource;
 use tree_vm::stock::Core;
 use tree_vm::{Config, Engine, Limits};
 mod common;
@@ -43,10 +42,7 @@ fn reaches_the_root(depth: usize) -> bool {
         .unwrap();
     pool.install(|| {
         let engine = Engine::builder()
-            .rules(PipelineSource {
-                pipeline: PIPELINE,
-                modules: &[("javascript.yaml", RULES)],
-            })
+            .rules(PIPELINE, &[("javascript.yaml", RULES)])
             .frontend(code_graph_incremental::CodeGraph::languages(&[
                 SupportLang::JavaScript,
             ]))

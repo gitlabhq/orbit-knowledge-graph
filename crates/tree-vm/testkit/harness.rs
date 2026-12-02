@@ -5,9 +5,7 @@ use tree_vm::Node;
 use tree_vm::ext::Vocab;
 use tree_vm::ext::{Input, Row};
 use tree_vm::stock::{Core, Text};
-use tree_vm::{
-    Attr, Config, Counters, Engine, Keep, PipelineSource, Position, Report, Transition, Val,
-};
+use tree_vm::{Attr, Config, Counters, Engine, Keep, Position, Report, Transition, Val};
 use tree_vm::{Budget, Cut, Killed, Limits};
 use tree_vm::{Fingerprint, Opened, Session};
 
@@ -357,10 +355,6 @@ fn build_engine(
         .iter()
         .map(|(path, text)| (leak(path.clone()), leak(text.clone())))
         .collect();
-    let rules = PipelineSource {
-        pipeline: leak(case.pipeline.clone()),
-        modules: Box::leak(modules.into_boxed_slice()),
-    };
     let frontend = Inline {
         scopes: case
             .scopes
@@ -374,7 +368,10 @@ fn build_engine(
             .collect(),
     };
     let mut builder = Engine::builder()
-        .rules(rules)
+        .rules(
+            leak(case.pipeline.clone()),
+            Box::leak(modules.into_boxed_slice()),
+        )
         .frontend(frontend)
         .module::<Core>()
         .module::<Text>()

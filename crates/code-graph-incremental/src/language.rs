@@ -202,10 +202,6 @@ impl CodeGraph {
             .get(group)
             .cloned()
             .unwrap_or_else(|| SupportLang::from_group(group).into_iter().collect());
-        let rules = tree_vm::PipelineSource {
-            pipeline: crate::config::source("config/pipeline.yaml", crate::config::PIPELINE),
-            modules: crate::config::modules(),
-        };
         let embedded: Vec<SupportLang> = members
             .iter()
             .flat_map(|m| entry(*m).embeds.iter().copied())
@@ -222,7 +218,10 @@ impl CodeGraph {
         };
         crate::modules::mount(tree_vm::Engine::builder())
             .frontend(frontend)
-            .rules(rules)
+            .rules(
+                crate::config::source("config/pipeline.yaml", crate::config::PIPELINE),
+                crate::config::modules(),
+            )
     }
 }
 
