@@ -1,7 +1,8 @@
 use std::rc::Rc;
 
 use super::{BlockId, Flow, Frame, Key, Kinds, Ssa, Value, Values};
-use tree_vm::{Cx, Node, Vals};
+use tree_vm::Node;
+use tree_vm::ext::{Cx, Vals};
 
 pub(super) trait Names<'t> {
     fn key(&mut self, key: Key) -> u32;

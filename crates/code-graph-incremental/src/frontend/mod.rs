@@ -6,9 +6,10 @@ pub mod vue;
 
 use crate::language::SupportLang;
 use orbit_utils::markdown::LineIndex;
-use tree_vm::{Config, Engine, Input, Meter};
+use tree_vm::ext::Input;
+use tree_vm::ext::{NodeSpec, TreeBuilder, Vocab};
+use tree_vm::{Config, Engine, Meter};
 use tree_vm::{Cut, Killed, Limits};
-use tree_vm::{NodeSpec, TreeBuilder, Vocab};
 
 pub(crate) const PARSE: &str = "parse";
 

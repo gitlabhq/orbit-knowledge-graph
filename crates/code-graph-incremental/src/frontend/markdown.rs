@@ -1,7 +1,7 @@
 use orbit_utils::markdown::{self, FRONT_MATTER_FIELDS, FRONT_MATTER_NAME, LineIndex};
 
-use tree_vm::TreeBuilder;
-use tree_vm::Vocab;
+use tree_vm::ext::TreeBuilder;
+use tree_vm::ext::Vocab;
 
 pub fn parse(source: &str, lang: Vocab<'_>, label: &str) -> TreeBuilder {
     let lines = LineIndex::new(source);

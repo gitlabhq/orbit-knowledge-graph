@@ -9,11 +9,14 @@ use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use crate::driver::{Report, State};
 use crate::error::Error;
 use tree_vm::Engine;
+use tree_vm::Function;
 use tree_vm::Limits;
 use tree_vm::Session;
-use tree_vm::function;
-use tree_vm::{Cx, Function, Loc, Module, Row, Val, Vals};
-use tree_vm::{Inputs, Step};
+use tree_vm::Step;
+use tree_vm::ext::function;
+use tree_vm::ext::{Cx, Module, Row, Vals};
+use tree_vm::step::Inputs;
+use tree_vm::{Loc, Val};
 
 pub struct Rows;
 

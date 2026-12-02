@@ -1,14 +1,15 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use tree_vm::Node;
+use tree_vm::ext::Vocab;
+use tree_vm::ext::{Input, Row};
+use tree_vm::stock::{Core, Text};
 use tree_vm::{
-    Attr, Config, Counters, Engine, Input, Keep, PipelineSource, Position, Report, Row, Transition,
-    Val,
+    Attr, Config, Counters, Engine, Keep, PipelineSource, Position, Report, Transition, Val,
 };
 use tree_vm::{Budget, Cut, Killed, Limits};
-use tree_vm::{Core, Text};
 use tree_vm::{Fingerprint, Opened, Session};
-use tree_vm::{Node, Vocab};
 
 use crate::inline::{Content, Generate, Inline, Spec};
 
@@ -731,7 +732,7 @@ fn resumes(case: &Case, steps: &[Step], straight: &[Actual]) {
         let want = &straight[at];
         for kept in &done.checkpoints {
             let bytes = kept.to_bytes().unwrap();
-            let checkpoint = tree_vm::Step::<tree_vm::Round>::from_bytes(&bytes).unwrap();
+            let checkpoint = tree_vm::Step::<tree_vm::step::Round>::from_bytes(&bytes).unwrap();
             let name = format!("{}@{}", checkpoint.at().group, checkpoint.at().pass);
             let (grouped, resumed) = checkpoint.run(&driven.engine, &Limits::none()).unwrap();
             let session = grouped.indexed();

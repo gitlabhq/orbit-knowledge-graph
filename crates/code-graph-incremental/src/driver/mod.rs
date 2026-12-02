@@ -9,11 +9,13 @@ pub use state::{SNAPSHOT_VERSION, SourceFile, State};
 
 use crate::error::Error;
 use crate::language::SupportLang;
-use tree_vm::Input;
+use tree_vm::ext::Input;
+use tree_vm::ext::Row;
+use tree_vm::ext::{NodeSpec, TreeBuilder, Vocab};
+use tree_vm::step::Inputs;
 use tree_vm::{Cut, Killed, Limits};
-use tree_vm::{Engine, Inputs, Meter, Row, Step};
+use tree_vm::{Engine, Meter, Step};
 use tree_vm::{Fingerprint, Session, fingerprint};
-use tree_vm::{NodeSpec, TreeBuilder, Vocab};
 
 #[derive(Default)]
 pub struct Report {

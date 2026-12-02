@@ -56,6 +56,7 @@ name = "trace"
 required-features = ["profile"]
 
 [dev-dependencies]
+tree-vm = { path = "../tree-vm", features = ["testkit"] }
 arrow = { workspace = true, features = ["ipc"] }
 termtree = { workspace = true }
 tempfile = { workspace = true }

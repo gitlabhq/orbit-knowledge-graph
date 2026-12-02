@@ -2,8 +2,8 @@ use std::sync::LazyLock;
 
 use orbit_utils::markdown::LineIndex;
 
-use tree_vm::TreeBuilder;
-use tree_vm::Vocab;
+use tree_vm::ext::TreeBuilder;
+use tree_vm::ext::Vocab;
 
 static SCRIPT: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"(?s)<script\b([^>]*)>(.*?)</script>").expect("a valid pattern")

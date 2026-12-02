@@ -1,7 +1,8 @@
 use std::borrow::Cow;
 
-use tree_vm::{Function, Module, function};
-use tree_vm::{Opts, edit};
+use tree_vm::Function;
+use tree_vm::ext::{Module, function};
+use tree_vm::stock::{Opts, edit};
 
 pub struct Code;
 
@@ -69,7 +70,8 @@ fn collapse_index<'s>(s: &'s str, o: &Opts<'s>) -> Cow<'s, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tree_vm::{Val, Vals, one};
+    use tree_vm::ext::Vals;
+    use tree_vm::{Val, one};
 
     fn opts<'s>(lang: &'s tree_vm::Vocabulary, args: &'s [Vals]) -> Opts<'s> {
         Opts::new(lang.vocab(), args)

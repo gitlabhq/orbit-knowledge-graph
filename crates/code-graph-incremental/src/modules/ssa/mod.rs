@@ -12,8 +12,10 @@ use smallvec::SmallVec;
 
 pub use graph::{BlockId, SsaEngine, Value};
 use names::Names;
-use tree_vm::function;
-use tree_vm::{Cx, Function, Module, Node, Val, Vals, of, yes};
+use tree_vm::Function;
+use tree_vm::ext::function;
+use tree_vm::ext::{Cx, Module, Vals};
+use tree_vm::{Node, Val, of, yes};
 use values::Values;
 use walk::Walk;
 

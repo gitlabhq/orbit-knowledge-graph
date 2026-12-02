@@ -1,9 +1,9 @@
 use std::ops::ControlFlow;
 
 use crate::language::SupportLang;
-use tree_vm::Vocab;
+use tree_vm::ext::Vocab;
+use tree_vm::ext::{NodeSpec, TreeBuilder};
 use tree_vm::{Cut, Kill, Killed};
-use tree_vm::{NodeSpec, TreeBuilder};
 
 fn grammar(lang: SupportLang) -> tree_sitter::Language {
     match lang {

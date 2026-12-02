@@ -1,7 +1,8 @@
 use smallvec::SmallVec;
 
 use super::{Flow, Names, Ssa, Values};
-use tree_vm::{Cx, Node, Val, Vals, one};
+use tree_vm::ext::{Cx, Vals};
+use tree_vm::{Node, Val, one};
 
 pub(super) enum Act {
     Leave,

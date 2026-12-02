@@ -1,4 +1,6 @@
-use tree_vm::{Cx, Function, Module, Row, Val, Vals, function};
+use tree_vm::Function;
+use tree_vm::Val;
+use tree_vm::ext::{Cx, Module, Row, Vals, function};
 
 pub struct Rows;
 

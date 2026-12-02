@@ -226,11 +226,11 @@ impl CodeGraph {
     }
 }
 
-impl tree_vm::Frontend for CodeGraph {
-    fn scopes(&self) -> Vec<tree_vm::Scope> {
+impl tree_vm::ext::Frontend for CodeGraph {
+    fn scopes(&self) -> Vec<tree_vm::ext::Scope> {
         self.routes
             .iter()
-            .map(|&(language, reads)| tree_vm::Scope {
+            .map(|&(language, reads)| tree_vm::ext::Scope {
                 name: Some(language.into()),
                 reads,
             })
@@ -257,7 +257,11 @@ impl tree_vm::Frontend for CodeGraph {
         self.routes.iter().position(|&(l, _)| l == language)
     }
 
-    fn load(&mut self, _: &str, settings: tree_vm::Settings<'_>) -> Result<(), tree_vm::Error> {
+    fn load(
+        &mut self,
+        _: &str,
+        settings: tree_vm::ext::Settings<'_>,
+    ) -> Result<(), tree_vm::Error> {
         match &mut self.project {
             Some(project) => project.load(settings),
             None => Ok(()),
@@ -266,21 +270,21 @@ impl tree_vm::Frontend for CodeGraph {
 
     fn build(
         &self,
-        route: tree_vm::Route<'_>,
-        inputs: &[tree_vm::Input<'_>],
-        vocab: tree_vm::Vocab<'_>,
+        route: tree_vm::ext::Route<'_>,
+        inputs: &[tree_vm::ext::Input<'_>],
+        vocab: tree_vm::ext::Vocab<'_>,
         config: &tree_vm::Config,
         meter: &dyn tree_vm::Meter,
-    ) -> Result<(tree_vm::TreeBuilder, Option<tree_vm::Cut>), tree_vm::Killed> {
+    ) -> Result<(tree_vm::ext::TreeBuilder, Option<tree_vm::Cut>), tree_vm::Killed> {
         match route {
-            tree_vm::Route::Set(_) => {
+            tree_vm::ext::Route::Set(_) => {
                 let project = self
                     .project
                     .as_ref()
                     .expect("a project set has a project frontend");
                 Ok((project.tree(inputs, vocab), None))
             }
-            tree_vm::Route::Input(at) => {
+            tree_vm::ext::Route::Input(at) => {
                 let [input] = inputs else {
                     unreachable!("a per-input route builds one input")
                 };
@@ -289,7 +293,7 @@ impl tree_vm::Frontend for CodeGraph {
         }
     }
 
-    fn frozen(&self, label: &str, vocab: tree_vm::Vocab<'_>) -> Vec<(u32, u32)> {
+    fn frozen(&self, label: &str, vocab: tree_vm::ext::Vocab<'_>) -> Vec<(u32, u32)> {
         crate::driver::language_tag(label, vocab)
             .into_iter()
             .collect()

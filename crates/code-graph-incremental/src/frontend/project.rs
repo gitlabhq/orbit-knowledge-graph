@@ -1,9 +1,9 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use tree_vm::DataSpec;
-use tree_vm::Vocab;
-use tree_vm::{Input, Settings};
-use tree_vm::{NodeSpec, TreeBuilder};
+use tree_vm::ext::Vocab;
+use tree_vm::ext::{Input, Settings};
+use tree_vm::ext::{NodeSpec, TreeBuilder};
 
 #[derive(Clone)]
 pub enum ParseFormat {
@@ -139,7 +139,7 @@ fn leaf(kind: u16, sym: u32) -> NodeSpec {
 fn inline_config(
     content: &str,
     format: &ParseFormat,
-    parent: tree_vm::NodeRef,
+    parent: tree_vm::ext::NodeRef,
     tree: &mut TreeBuilder,
     lang: Vocab<'_>,
 ) {
@@ -243,7 +243,7 @@ fn toml_to_json(v: toml::Value) -> serde_json::Value {
 
 fn emit_json_value(
     val: &serde_json::Value,
-    parent: tree_vm::NodeRef,
+    parent: tree_vm::ext::NodeRef,
     tree: &mut TreeBuilder,
     lang: Vocab<'_>,
 ) {

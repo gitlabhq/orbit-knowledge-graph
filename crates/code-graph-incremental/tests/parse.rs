@@ -3,7 +3,7 @@ use std::path::Path;
 use code_graph_incremental::language::{SupportLang, all_languages};
 use code_graph_incremental::{driver, frontend};
 use orbit_utils::vfs::{Decision, Vfs};
-use tree_vm::TreeBuilder;
+use tree_vm::ext::TreeBuilder;
 use tree_vm::{Config, Engine, Limits};
 mod common;
 

@@ -10,6 +10,7 @@ SRC = CRATE / "src"
 CRATES = CRATE.parent
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 PATH = re.compile(r"(?:\w+::)*\w+")
+PUBLIC = ("ext", "step", "stock")
 
 
 def strip(text):
@@ -92,6 +93,8 @@ def target(own_path, head, names):
         return (head if head in RANK else names.get(head)), None
     if parts[0] in RANK:
         return parts[0], None
+    if parts[0] in PUBLIC:
+        return "api", None
     if parts[0] in names:
         return names[parts[0]], None
     return None, f"crate::{parts[0]} is not a module or root re-export"
@@ -141,7 +144,8 @@ def check_clients(bad):
             continue
         text = strip(path.read_text())
         for m in re.finditer(r"\btree_vm::([a-z_]\w*)::", text):
-            bad.append(f"{path.relative_to(CRATES)}:{line_of(text, m.start())}: tree_vm::{m.group(1)}:: is not a root path; import from tree_vm::{{..}}")
+            if m.group(1) not in PUBLIC:
+                bad.append(f"{path.relative_to(CRATES)}:{line_of(text, m.start())}: tree_vm::{m.group(1)}:: is not public; use the root or {', '.join(p + '::' for p in PUBLIC)}")
 
 
 def main():
