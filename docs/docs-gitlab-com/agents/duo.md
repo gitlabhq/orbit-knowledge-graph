@@ -107,8 +107,9 @@ To add the tools:
 
    ```yaml
    toolset:
-     - orbit_list_commands
-     - orbit_invoke_command
+     - orbit_query_graph
+     - orbit_get_graph_schema
+     - orbit_get_response_format
    ```
 
 1. In the prompt, tell the agent when to use GitLab Orbit.

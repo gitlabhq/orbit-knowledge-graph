@@ -118,10 +118,20 @@ A call to a removed tool returns an `Unknown tool` error.
 | `get_graph_schema` | `invoke_command` with `command_name` set to `get_graph_schema` |
 | `get_graph_status` | No replacement |
 
-For example, the arguments of `invoke_command` for a query are:
+GitLab 19.7 lists `query_graph`, `get_graph_schema`, and `get_response_format` as tools again,
+next to `list_commands` and `invoke_command`.
+GitLab 19.8 removed `list_commands` and `invoke_command`.
+GitLab 19.6 and earlier list only `list_commands` and `invoke_command`.
+
+| Removed tool | Use instead |
+|--------------|-------------|
+| `list_commands` | The tools that the endpoint lists |
+| `invoke_command` | The tool with the name of the command, for example `query_graph` |
+
+For example, the arguments of the `query_graph` tool for a query are:
 
 ```json
-{"command_name": "query_graph", "parameters": {"query": "MATCH (p:Project {full_path: 'gitlab-org/gitlab'}) RETURN p.name"}}
+{"query": "MATCH (p:Project {full_path: 'gitlab-org/gitlab'}) RETURN p.name"}
 ```
 
 ## REST API endpoints

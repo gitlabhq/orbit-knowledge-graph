@@ -172,11 +172,10 @@ For other errors, see [troubleshooting](../troubleshooting.md).
 
 ### Endpoint tools
 
-The endpoint has two tools. `list_commands` lists the GitLab Orbit commands with their input schemas.
-`invoke_command` runs one of them by name:
+The endpoint lists each GitLab Orbit command as a tool, with its description and input schema:
 
-| Command | Description |
-|---------|-------------|
+| Tool | Description |
+|------|-------------|
 | `query_graph` | Runs a [GQL](../queries/query-language.md) query. |
 | `get_graph_schema` | Returns the node types and relationship types, and the properties of the node types you pass in `expand_nodes`. |
 | `get_response_format` | Returns the response JSON Schema of `query_graph` and its version. |
@@ -185,11 +184,16 @@ Each `query_graph` call counts toward the GitLab Orbit query [rate limit](https:
 By default, the limit is 60 requests per minute for each user, and GitLab Orbit API requests count toward the same limit.
 Over the limit, the endpoint returns `429 Too Many Requests` with a `Retry-After` header.
 
+GitLab 19.6 and earlier list only the `list_commands` and `invoke_command` tools.
+Call `list_commands` to get the commands, and run one with `invoke_command`.
+GitLab 19.7 lists the tools in the table and also still lists those two.
+GitLab 19.8 removed `list_commands` and `invoke_command`.
+
 To get the properties and relationships of a node type, pass its name in `expand_nodes`,
 for example `["MergeRequest"]`, or run `CALL db.schema('MergeRequest')` with `query_graph`.
 
-Your agent writes the queries for you. For precise control, give it a complete query to run with
-`{"command_name": "query_graph", "parameters": {"query": "<query>"}}`, for example:
+Your agent writes the queries for you. For precise control, give it a complete query to pass
+to `query_graph` in the `query` argument, for example:
 
 ```gql orbit-query
 MATCH (mr:MergeRequest)-[:IN_PROJECT]->(p:Project)
