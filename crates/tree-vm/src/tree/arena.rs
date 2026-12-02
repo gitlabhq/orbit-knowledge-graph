@@ -54,7 +54,7 @@ impl Tree<Building> {
             source: std::sync::Arc::from(""),
             origin: None,
             mount: None,
-            mounts: Vec::new(),
+            mounts: FxHashMap::default(),
             guards: Vec::new(),
         })
     }

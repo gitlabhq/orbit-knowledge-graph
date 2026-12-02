@@ -245,8 +245,8 @@ impl<'a> Node<'a> {
 
     fn at(self, id: Id<NodeSpec>) -> Self {
         let tree = self.tree();
-        match tree.mounts.iter().find(|&&(at, _)| at == id) {
-            Some(&(_, pos)) if self.crosses() => {
+        match tree.mounts.get(&id) {
+            Some(&pos) if self.crosses() => {
                 let ti = Id::new(self.ti.get() - tree.mount.map_or(0, |m| m.pos) + pos);
                 Self {
                     ti,
@@ -265,7 +265,7 @@ impl<'a> Node<'a> {
             .filter(|_| self.id == tree.root && self.crosses())?;
         let ti = Id::new(self.ti.get() - m.pos + m.host);
         let host = self.trees.get(ti);
-        let &(at, _) = host.mounts.iter().find(|&&(_, pos)| pos == m.pos)?;
+        let (&at, _) = host.mounts.iter().find(|&(_, &pos)| pos == m.pos)?;
         Some(Self { ti, id: at, ..self })
     }
 

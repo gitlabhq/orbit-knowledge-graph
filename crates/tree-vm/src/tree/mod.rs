@@ -39,7 +39,8 @@ pub struct TreeData {
     #[rkyv(with = rkyv::with::Skip)]
     pub origin: Option<std::sync::Arc<crate::base::error::Origin>>,
     pub mount: Option<Mount>,
-    pub mounts: Vec<(Id<NodeSpec>, u32)>,
+    #[rkyv(with = rkyv::with::AsVec)]
+    pub mounts: FxHashMap<Id<NodeSpec>, u32>,
     pub guards: Vec<u32>,
 }
 
@@ -249,9 +250,7 @@ fn order_mounted(group: &mut Vec<Tree<Building>>) {
             m.pos = to[m.pos as usize];
             m.host = to[m.host as usize];
         }
-        tree.mounts
-            .iter_mut()
-            .for_each(|(_, p)| *p = to[*p as usize]);
+        tree.mounts.values_mut().for_each(|p| *p = to[*p as usize]);
     }
     let mut old: Vec<Option<Tree<Building>>> =
         std::mem::take(group).into_iter().map(Some).collect();

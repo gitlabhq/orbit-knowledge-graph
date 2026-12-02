@@ -617,7 +617,7 @@ fn order(trees: Trees<'_>, ti: Id<Tree>, pass: &Pass, meter: &Meter) -> Vec<Id<N
         .metered(meter)
         .subtree()
         .map(|c| c.index())
-        .filter(|n| !tree.mounts.iter().any(|&(at, _)| at == *n))
+        .filter(|n| !tree.mounts.contains_key(n))
         .collect();
     if pass.post {
         nodes.reverse();
@@ -706,7 +706,7 @@ fn mount(
         frontend: name,
     });
     let slot = group[k].append(at, point);
-    group[k].mounts.push((slot, pos));
+    group[k].mounts.insert(slot, pos);
     group.push(tree);
 }
 
