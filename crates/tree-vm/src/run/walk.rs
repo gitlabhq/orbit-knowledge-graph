@@ -274,7 +274,9 @@ impl Group for Own<'_, Building> {
         budget: &Meter,
         writes: Vec<Edit>,
     ) -> bool {
-        *self.cache = IndexCache::default();
+        engine
+            .observer
+            .span("index clear", || *self.cache = IndexCache::default());
         let group = &mut self.trees;
         let symbols = &engine.image.symbols;
         let mut caps: Vec<Vec<Nodes>> = writes
@@ -297,11 +299,16 @@ impl Group for Own<'_, Building> {
                     let at = first_of_kind(&group[k], t.at, t.on);
                     group[k].set_tag(at, t.key, t.val);
                 }
-                Edit::Parse { at, frontend } => mount(group, k, engine, at, frontend, budget),
+                Edit::Parse { at, frontend } => engine
+                    .observer
+                    .span("graft", || mount(group, k, engine, at, frontend, budget)),
                 Edit::Build { template, at, syms } => {
                     let t = &pass.templates[usize::from(template)];
                     let caps = caps.pop().unwrap_or_default();
-                    if build(&mut group[k], symbols, t, at, &caps, &syms) {
+                    let built = engine.observer.span("build", || {
+                        build(&mut group[k], symbols, t, at, &caps, &syms)
+                    });
+                    if built {
                         return true;
                     }
                 }
@@ -328,8 +335,10 @@ impl Group for Own<'_, Frozen> {
         self.trees.len()
     }
 
-    fn apply(&mut self, k: usize, _: &Pass, _: &Engine, _: &Meter, writes: Vec<Edit>) -> bool {
-        *self.cache = IndexCache::default();
+    fn apply(&mut self, k: usize, _: &Pass, engine: &Engine, _: &Meter, writes: Vec<Edit>) -> bool {
+        engine
+            .observer
+            .span("index clear", || *self.cache = IndexCache::default());
         for write in writes {
             if let Edit::Tag(Tag { at, key, on, val }) = write {
                 let at = first_of_kind(&self.trees[k], at, on);
@@ -536,7 +545,9 @@ fn walk_group(
                                 mine: &mine,
                                 after: around.1,
                             };
-                            let indexed = Indexed::new(image, per_tree, scope);
+                            let o = &engine.observer;
+                            let indexed =
+                                o.span("indexed", || Indexed::new(image, per_tree, scope));
                             let input = Reading {
                                 trees,
                                 ti,
@@ -546,12 +557,13 @@ fn walk_group(
                                 meter: &meter,
                             };
                             let mut run =
-                                Run::new(input, phase, image, &engine.hooks, &engine.observer);
+                                o.span("run", || Run::new(input, phase, image, &engine.hooks, o));
                             run.start_modules();
                             let mut found = (Vec::new(), None);
                             loop {
-                                let nodes =
-                                    nodes.get_or_insert_with(|| order(trees, ti, pass, &meter));
+                                let nodes = nodes.get_or_insert_with(|| {
+                                    o.span("order", || order(trees, ti, pass, &meter))
+                                });
                                 if at == nodes.len() {
                                     if !(replaced && pass.repeat && fixpoint.again()) {
                                         found.1 = Some(false);
@@ -561,8 +573,8 @@ fn walk_group(
                                         found.1 = Some(true);
                                         break;
                                     }
-                                    (*nodes, at, replaced) =
-                                        (order(trees, ti, pass, &meter), 0, false);
+                                    let fresh = o.span("order", || order(trees, ti, pass, &meter));
+                                    (*nodes, at, replaced) = (fresh, 0, false);
                                     continue;
                                 }
                                 if !meter.flush() {
@@ -593,7 +605,11 @@ fn walk_group(
                             Some(true) => break 'passes,
                             Some(false) => break,
                             None => {
-                                replaced |= group.apply(k as usize, pass, engine, &budget, writes)
+                                let o = &engine.observer;
+                                o.span("walk restart", || ());
+                                replaced |= o.span("apply", || {
+                                    group.apply(k as usize, pass, engine, &budget, writes)
+                                })
                             }
                         }
                     }

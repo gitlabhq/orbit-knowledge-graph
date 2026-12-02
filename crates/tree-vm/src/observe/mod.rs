@@ -34,6 +34,25 @@ impl Observed {
     pub(crate) fn on(&self, e: Event<'_>) {
         self.observer.on(&self.group, e);
     }
+
+    pub(crate) fn span<T>(&self, what: impl std::fmt::Display, f: impl FnOnce() -> T) -> T {
+        #[cfg(feature = "profile")]
+        let what = what.to_string();
+        #[cfg(feature = "profile")]
+        self.on(Event::Engine {
+            what: &what,
+            begin: true,
+        });
+        #[cfg(not(feature = "profile"))]
+        let _ = what;
+        let out = f();
+        #[cfg(feature = "profile")]
+        self.on(Event::Engine {
+            what: &what,
+            begin: false,
+        });
+        out
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -106,6 +125,11 @@ pub enum Event<'a> {
         index: Id<IndexSpec>,
         scanned: u32,
         matched: u32,
+    },
+    #[cfg(feature = "profile")]
+    Engine {
+        what: &'a str,
+        begin: bool,
     },
     #[cfg(feature = "profile")]
     Emit(&'a Edge),

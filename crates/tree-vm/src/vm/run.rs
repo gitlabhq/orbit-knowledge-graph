@@ -291,7 +291,10 @@ impl<'t> Run<'t> {
     pub(crate) fn start_modules(&mut self) {
         let (phase, hooks) = (self.phase, self.hooks);
         for &slot in &phase.modules {
-            (hooks[usize::from(slot)].start)(self, slot, Id::new(0));
+            let o = self.observer;
+            o.span("module start", || {
+                (hooks[usize::from(slot)].start)(self, slot, Id::new(0))
+            });
         }
     }
 
@@ -301,7 +304,10 @@ impl<'t> Run<'t> {
         }
         let (phase, hooks) = (self.phase, self.hooks);
         for &slot in phase.modules.iter().rev() {
-            (hooks[usize::from(slot)].finish)(self, slot);
+            let o = self.observer;
+            o.span("module finish", || {
+                (hooks[usize::from(slot)].finish)(self, slot)
+            });
         }
         if let Some(killed) = self.input.meter.take() {
             return Err(killed);
@@ -344,25 +350,32 @@ impl<'t> Run<'t> {
         let ix = self.input.indexed?;
         let trees = self.input.trees;
         let ti = Id::new(ti.get() - trees.get(ti).mount.map_or(0, |m| m.pos));
+        #[cfg(feature = "profile")]
+        let name = self.image.pipeline.labels.index(id);
+        #[cfg(not(feature = "profile"))]
+        let name = "";
         let piece = trees.indexes(ti).unwrap_or(&ix.building).piece(
             self.image.pipeline.index_count,
             id.index(),
             || {
-                let meter = ix.budget.clone();
-                let input = Reading {
-                    trees,
-                    ti,
-                    rules: ix.rules.of(ti),
-                    graph: None,
-                    indexed: None,
-                    meter: &meter,
-                };
-                let mut run = Run::new(input, self.phase, self.image, self.hooks, self.observer);
-                let root = run.cursor(Loc {
-                    ti,
-                    node: Id::new(0),
-                });
-                vm::piece(&mut run, root, id)
+                self.observer.span(format_args!("index {name}"), || {
+                    let meter = ix.budget.clone();
+                    let input = Reading {
+                        trees,
+                        ti,
+                        rules: ix.rules.of(ti),
+                        graph: None,
+                        indexed: None,
+                        meter: &meter,
+                    };
+                    let mut run =
+                        Run::new(input, self.phase, self.image, self.hooks, self.observer);
+                    let root = run.cursor(Loc {
+                        ti,
+                        node: Id::new(0),
+                    });
+                    vm::piece(&mut run, root, id)
+                })
             },
         );
         Some((ti, piece))
