@@ -7,7 +7,8 @@ use std::cell::Cell;
 use smallvec::SmallVec;
 
 use crate::base::id::Id;
-use crate::observe::{Cached, Event};
+#[cfg(feature = "profile")]
+use crate::observe::{Event, MemoOp};
 use crate::program::MAX_FIXPOINT_ROUNDS;
 use crate::program::expr::Expr;
 use crate::program::host::Arg;
@@ -85,14 +86,20 @@ pub(crate) fn call(run: &mut Run<'_>, id: Id<Entry>, args: &[Vals]) -> Vals {
 }
 
 pub(crate) fn fire<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, node: Loc) {
-    run.on(Event::FiringStart {
-        site: run.site(),
-        label: &run.input.trees.get(node.ti).label,
+    #[cfg(feature = "profile")]
+    run.on(Event::Firing {
+        tree: &run.input.trees.get(node.ti).label,
         node: node.node,
+        begin: true,
     });
     let args: Args = SmallVec::from_elem(SmallVec::from_elem(Val::Node(node), 1), 1);
     try_cases(run, cases, slots, &args);
-    run.on(Event::FiringEnd);
+    #[cfg(feature = "profile")]
+    run.on(Event::Firing {
+        tree: &run.input.trees.get(node.ti).label,
+        node: node.node,
+        begin: false,
+    });
 }
 
 fn value<'t>(run: &mut Run<'t>, expr: &'t Expr, env: &mut [Vals]) -> Vals {
@@ -202,16 +209,25 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
         None => {
             let f = run.registry().function(callee);
             if matches!(f.kind, Kind::Effect | Kind::Inline) {
-                run.on(Event::Open(callee));
+                run.count(callee, |c| c.calls += 1);
+                #[cfg(feature = "profile")]
+                run.on(Event::Call {
+                    id: callee,
+                    begin: true,
+                });
                 let found = invoke(run, callee, &args);
+                #[cfg(feature = "profile")]
                 run.on(Event::Native {
-                    site: run.site(),
                     id: callee,
                     kind: f.kind,
                     args: &args,
                     found: &found,
                 });
-                run.on(Event::Close(callee));
+                #[cfg(feature = "profile")]
+                run.on(Event::Call {
+                    id: callee,
+                    begin: false,
+                });
                 return found;
             }
             run.key(callee, f, &args)
@@ -224,10 +240,11 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
             return found;
         }
         let partial = partial.clone();
-        run.on(Event::Busy {
-            site: run.site(),
+        #[cfg(feature = "profile")]
+        run.on(Event::Memo {
+            op: MemoOp::Busy,
             key: &key,
-            partial: &partial,
+            vals: &partial,
         });
         run.cycle_reads.insert(key);
         run.used |= deps;
@@ -238,6 +255,7 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
             memo @ Memo::Done {
                 vals,
                 deps,
+                #[cfg(feature = "profile")]
                 stamp,
                 within,
                 hit,
@@ -246,12 +264,15 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
         ) if memo.fresh(&run.epochs, run.round) => {
             hit.set(true);
             let vals = vals.clone();
-            run.on(Event::Hit {
-                site: run.site(),
+            run.count(key.0, |c| c.hits += 1);
+            #[cfg(feature = "profile")]
+            run.on(Event::Memo {
+                op: MemoOp::Hit {
+                    deps: *deps,
+                    stamp: *stamp,
+                },
                 key: &key,
                 vals: &vals,
-                deps: *deps,
-                stamp: *stamp,
             });
             run.used |= *deps;
             if let Some((_, read)) = within {
@@ -263,9 +284,12 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
         Some(_) | None => {}
     }
     run.sweep();
-    run.on(Event::Miss {
-        site: run.site(),
+    run.count(key.0, |c| c.misses += 1);
+    #[cfg(feature = "profile")]
+    run.on(Event::Memo {
+        op: MemoOp::Miss,
         key: &key,
+        vals: &Vals::new(),
     });
     let frame = Frame::open(run, &key);
     let mut rounds = 0;
@@ -285,16 +309,20 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
                 !(found.len() == partial.len() && found.iter().all(|v| partial.contains(v)))
             });
         if grew && rounds == MAX_FIXPOINT_ROUNDS {
-            run.on(Event::Capped {
-                site: run.site(),
+            #[cfg(feature = "profile")]
+            run.on(Event::Memo {
+                op: MemoOp::Capped,
                 key: &key,
+                vals: &Vals::new(),
             });
             capped = true;
         } else if grew {
-            run.on(Event::Rerun {
-                site: run.site(),
+            run.count(key.0, |c| c.cycles += 1);
+            #[cfg(feature = "profile")]
+            run.on(Event::Memo {
+                op: MemoOp::Rerun,
                 key: &key,
-                found: &found,
+                vals: &found,
             });
             run.memo.open.insert(key.clone(), found);
             run.round += 1;
@@ -310,10 +338,11 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
         None => Cache::On,
     };
     if written != run.written {
-        run.on(Event::Discarded {
-            site: run.site(),
+        #[cfg(feature = "profile")]
+        run.on(Event::Memo {
+            op: MemoOp::Discarded,
             key: &key,
-            found: &found,
+            vals: &found,
         });
         run.memo.remove(&key);
     } else if cache == Cache::Off {
@@ -330,26 +359,26 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
             capped,
             hit: Cell::new(false),
         };
-        let Memo::Done {
-            vals,
-            deps,
-            stamp,
-            within,
-            capped,
-            ..
-        } = &memo;
-        run.on(Event::Stored {
-            site: run.site(),
-            key: &key,
-            memo: Cached {
+        #[cfg(feature = "profile")]
+        {
+            let Memo::Done {
+                vals,
+                deps,
+                stamp,
+                within,
+                capped,
+                ..
+            } = &memo;
+            run.on(Event::Stored {
+                key: &key,
                 vals,
                 deps: *deps,
                 stamp: *stamp,
                 within,
                 capped: *capped,
                 size: std::mem::size_of::<(crate::program::Key, Memo)>(),
-            },
-        });
+            });
+        }
         run.memo.entries.insert(key.clone(), memo);
         if let Cache::Lru(bound) = cache
             && !provisional
@@ -370,7 +399,12 @@ struct Frame {
 
 impl Frame {
     fn open(run: &mut Run<'_>, key: &crate::program::Key) -> Self {
-        run.on(Event::Open(key.0));
+        run.count(key.0, |c| c.calls += 1);
+        #[cfg(feature = "profile")]
+        run.on(Event::Call {
+            id: key.0,
+            begin: true,
+        });
         run.memo.open.insert(key.clone(), Vals::new());
         Self {
             written: run.written,
@@ -381,7 +415,11 @@ impl Frame {
 
     fn close(self, run: &mut Run<'_>, key: &crate::program::Key) -> Vec<crate::program::Key> {
         run.memo.open.remove(key);
-        run.on(Event::Close(key.0));
+        #[cfg(feature = "profile")]
+        run.on(Event::Call {
+            id: key.0,
+            begin: false,
+        });
         let read = run.cycle_reads.iter().cloned().collect();
         run.cycle_reads.extend(self.outer);
         read
@@ -438,8 +476,12 @@ fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals
             at += 1;
             continue;
         }
+        #[cfg(feature = "profile")]
         if let Some(m) = pat {
-            run.on(Event::RuleOpen(m));
+            run.on(Event::Rule {
+                src: &m.src,
+                fired: None,
+            });
         }
         let matched = match (pat, node) {
             (Some(m), Some(h)) => {
@@ -456,9 +498,10 @@ fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals
                 true
             }
         };
+        #[cfg(feature = "profile")]
         run.on(Event::Case {
-            cases,
-            list,
+            src: pat.as_ref().map(|m| &*m.src),
+            group: cases.group(case),
             at,
             matched,
         });
@@ -472,6 +515,7 @@ fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals
         }
         if let Some(g) = guard {
             let holds = value(run, g, &mut w.vals);
+            #[cfg(feature = "profile")]
             run.on(Event::Guard { at, holds: &holds });
             if !Val::truthy(&holds) {
                 attempted(run, cases, case, false);
@@ -480,9 +524,9 @@ fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals
             }
         }
         let found = value(run, then, &mut w.vals);
+        #[cfg(feature = "profile")]
         run.on(Event::Value {
-            cases,
-            list,
+            group: cases.group(case),
             at,
             found: &found,
         });
@@ -511,8 +555,16 @@ fn invoke(run: &mut Run<'_>, id: Id<Entry>, args: &[Vals]) -> Vals {
 }
 
 fn attempted(run: &mut Run<'_>, cases: &Cases, case: u16, fired: bool) {
-    if let Some(m) = &cases.items[usize::from(case)].0 {
-        run.on(Event::RuleClose { rule: m, fired });
+    let rule = &cases.items[usize::from(case)].0;
+    if fired && rule.is_some() {
+        run.fired();
+    }
+    #[cfg(feature = "profile")]
+    if let Some(m) = rule {
+        run.on(Event::Rule {
+            src: &m.src,
+            fired: Some(fired),
+        });
     }
 }
 

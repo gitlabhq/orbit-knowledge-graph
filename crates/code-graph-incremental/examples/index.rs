@@ -33,8 +33,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .and_then(|s| s.parse().ok())
             .unwrap_or(default)
     };
+    #[cfg(feature = "profile")]
+    let observe = std::env::var_os("CGI_OBSERVE_DIR")
+        .map(|dir| {
+            let every = setting("CGI_OBSERVE_SAMPLE_MS", 1000) as u64;
+            let trace = std::env::var("CGI_TRACE").unwrap_or_default();
+            tree_vm::Tsv::new(
+                dir.as_ref(),
+                std::time::Duration::from_millis(every),
+                &trace,
+            )
+        })
+        .transpose()?;
     let options = driver::Options {
-        limits: Config::UNLIMITED,
+        limits: Config {
+            #[cfg(feature = "profile")]
+            observe,
+            ..Config::UNLIMITED
+        },
         groups: tree_vm::Groups {
             threads: setting("CGI_WORKER_THREADS", 0),
             concurrent: setting("CGI_CONCURRENT_FAMILIES", 2),
@@ -88,8 +104,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         },
     )?;
-    #[cfg(feature = "profile")]
-    tree_vm::flush();
     let (counts, _) = written.into_inner().map_err(|error| error.to_string())?;
     println!(
         "{}",

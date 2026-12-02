@@ -1,6 +1,6 @@
 use crate::base::error::Error;
 use crate::base::state::State;
-use crate::observe::{Event, Outcome, Vm, VmCounts};
+use crate::observe::{Event, Outcome, VmCounts};
 use crate::program::Pipeline;
 use crate::program::host::Registration;
 use crate::program::image::Image;
@@ -123,6 +123,7 @@ impl EngineBuilder {
             routes: of_source,
             sets,
             hooks,
+            observer: crate::observe::active(group.unwrap_or(""), &self.config),
             image: Image {
                 symbols,
                 config: self.config,
@@ -130,7 +131,6 @@ impl EngineBuilder {
                 whole_rules,
                 program_hash: hash,
             },
-            observer: crate::observe::active(group.unwrap_or("")),
             frontend,
             walker: Box::new(crate::run::walk::PhaseWalk),
         })
@@ -142,7 +142,7 @@ impl Engine {
         &self.image.pipeline.rows
     }
 
-    pub(crate) fn on(&self, e: crate::observe::Event<'_>) {
+    pub(crate) fn on(&self, e: Event<'_>) {
         crate::observe::Observer::on(&self.observer, e);
     }
 
@@ -152,12 +152,12 @@ impl Engine {
             Err(_) => Outcome::Killed,
         };
         let walked = walked.map_err(|killed| self.killed(killed));
-        self.on(Event::Vm(counts.exit(outcome)));
+        self.on(Event::Exit { outcome, counts });
         walked
     }
 
     pub(crate) fn killed(&self, killed: Kill) -> Kill {
-        self.on(crate::observe::Event::Killed(&killed));
+        self.on(Event::Killed(&killed));
         killed
     }
 
@@ -183,11 +183,11 @@ impl Engine {
             "parse",
             crate::run::machine::Phase::Start,
         );
-        self.on(Event::Vm(Vm::Enter {
+        self.on(Event::Enter {
             phase: "parse",
             round: None,
             tree: input.label,
-        }));
+        });
         let parse = &self.image.pipeline.parse;
         let budget = match &parse.key {
             Some(key) => budget.derive(

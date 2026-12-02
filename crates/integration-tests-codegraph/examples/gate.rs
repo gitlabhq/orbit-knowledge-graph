@@ -150,8 +150,6 @@ fn main() {
         let list: Vec<&str> = failed.iter().map(String::as_str).collect();
         std::fs::write(&save, list.join("\n") + "\n").expect("save failures");
     }
-    #[cfg(feature = "profile")]
-    tree_vm::flush();
     std::process::exit(0);
 }
 

@@ -4,6 +4,7 @@ use std::marker::PhantomData;
 use rustc_hash::FxHashMap;
 
 use crate::base::id::Id;
+#[cfg(feature = "profile")]
 use crate::observe::Event;
 use crate::program::host::{Arg, Entry, Kind, Registration};
 use crate::program::out::Row;
@@ -223,6 +224,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
     }
 
     pub(crate) fn emit_edge(&mut self, edge: Edge) {
+        #[cfg(feature = "profile")]
         self.run.on(Event::Emit(&edge));
         self.run.out.edges.push(edge);
         let (count, cap) = (
@@ -263,12 +265,17 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         Some(self.run.input.indexed?.piece(ti, id))
     }
 
+    #[cfg_attr(
+        not(feature = "profile"),
+        expect(unused_variables, reason = "only the profile feature reads selects")
+    )]
     pub(crate) fn observe_select(
         &mut self,
         index: Id<crate::program::expr::IndexSpec>,
         scanned: u32,
         matched: u32,
     ) {
+        #[cfg(feature = "profile")]
         self.run.on(Event::Select {
             index,
             scanned,
