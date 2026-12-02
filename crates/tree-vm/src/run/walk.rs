@@ -10,7 +10,7 @@ use crate::program::out::Out;
 use crate::program::{Pass, Phase, Template};
 use crate::run::Engine;
 use crate::run::machine::{self, Log, Machine};
-use crate::run::schedule::Scheduler;
+use crate::sentinel::schedule::Scheduler;
 use crate::sentinel::{Kill, Limits, Of, Reason, TreeMeter};
 use crate::tree::Edge;
 use crate::tree::Tree;

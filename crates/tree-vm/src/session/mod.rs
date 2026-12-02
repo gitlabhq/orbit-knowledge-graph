@@ -9,7 +9,7 @@ use smallvec::SmallVec;
 use crate::base::id::Id;
 use crate::base::state::{Stage, State};
 use crate::program::image::Image;
-use crate::run::schedule::Scheduler;
+use crate::sentinel::schedule::Scheduler;
 use crate::tree::edge::EdgeKind;
 use crate::tree::symbols::{Interner, Symbols, Vocab};
 use crate::tree::value::Loc;

@@ -1,4 +1,5 @@
 pub(crate) mod config;
+pub(crate) mod schedule;
 
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
