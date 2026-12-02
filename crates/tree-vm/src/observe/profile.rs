@@ -405,29 +405,20 @@ struct Thread {
     runs: Vec<Run>,
 }
 
+#[derive(Default)]
 pub(crate) struct Profile {
-    tsv: Arc<Tsv>,
-    group: String,
     rounds: Mutex<FxHashMap<String, usize>>,
     threads: ThreadLocal<RefCell<Thread>>,
 }
 
 impl Profile {
-    pub(crate) fn new(tsv: Arc<Tsv>, group: &str) -> Self {
-        Self {
-            tsv,
-            group: clean(group),
-            rounds: Mutex::default(),
-            threads: ThreadLocal::new(),
-        }
-    }
-
     fn rounds(&self) -> std::sync::MutexGuard<'_, FxHashMap<String, usize>> {
         self.rounds.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn transition(
-        &self,
+        tsv: &Tsv,
+        group: &str,
         (phase, round, tree): (&str, Option<usize>, &str),
         event: &str,
         (from, to): (&str, &str),
@@ -435,15 +426,15 @@ impl Profile {
         let round = round.map_or_else(String::new, |r| r.to_string());
         let row = format!(
             "{:.3}\t{}\t{}\t{round}\t{}\t{event}\t{from}\t{to}\n",
-            self.tsv.ms(),
-            self.group,
+            tsv.ms(),
+            clean(group),
             clean(phase),
             clean(tree)
         );
-        self.tsv.write(&[(Stream::Transitions, &row)], false);
+        tsv.write(&[(Stream::Transitions, &row)], false);
     }
 
-    fn tree_end(&self, t: &mut Thread, killed: Option<&Kill>) {
+    fn tree_end(&self, tsv: &Tsv, group: &str, t: &mut Thread, killed: Option<&Kill>) {
         let Some(tree) = t
             .tree
             .take()
@@ -455,13 +446,21 @@ impl Profile {
             Some(_) => "killed",
             None => "ended",
         };
-        let round = self.rounds().get(&tree.phase).copied();
-        self.transition((&tree.phase, round, &tree.label), "tree", ("walking", to));
-        tree.write(&self.tsv, killed);
+        let round = self
+            .rounds()
+            .get(&format!("{group}\t{}", tree.phase))
+            .copied();
+        Self::transition(
+            tsv,
+            group,
+            (&tree.phase, round, &tree.label),
+            "tree",
+            ("walking", to),
+        );
+        tree.write(tsv, killed);
     }
 
-    fn on_thread(&self, t: &mut Thread, e: Event<'_>) {
-        let tsv = &*self.tsv;
+    fn on_thread(&self, tsv: &Tsv, group: &str, t: &mut Thread, e: Event<'_>) {
         match e {
             Event::Run {
                 labels,
@@ -501,14 +500,15 @@ impl Profile {
             Event::Transition(t) => {
                 match (t.machine, t.to) {
                     ("round", "walking") => {
-                        self.rounds().insert(t.of.to_string(), t.at.unwrap_or(0));
+                        self.rounds()
+                            .insert(format!("{group}\t{}", t.of), t.at.unwrap_or(0));
                     }
                     ("phase", "stable" | "capped" | "killed") => {
-                        self.rounds().remove(t.of.as_str());
+                        self.rounds().remove(&format!("{group}\t{}", t.of));
                     }
                     _ => {}
                 }
-                self.transition((&t.of, t.at, ""), t.machine, (t.from, t.to));
+                Self::transition(tsv, group, (&t.of, t.at, ""), t.machine, (t.from, t.to));
                 if t.machine == "phase" && !t.from.is_empty() && t.to != "round" {
                     tsv.flush();
                 }
@@ -522,7 +522,7 @@ impl Profile {
             } => {
                 let row = format!(
                     "{}\t{machine}\t{}\t{at}\t{dirty}\t{edges}\n",
-                    self.group,
+                    clean(group),
                     clean(of)
                 );
                 tsv.write(&[(Stream::Checkpoints, &row)], false);
@@ -530,11 +530,17 @@ impl Profile {
             Event::Enter { phase, round, tree } => {
                 t.tree = Some(Tree::new(phase, tree));
                 t.vm = Some((clean(phase), round, clean(tree)));
-                self.transition((phase, round, tree), "tree", ("pending", "walking"));
+                Self::transition(
+                    tsv,
+                    group,
+                    (phase, round, tree),
+                    "tree",
+                    ("pending", "walking"),
+                );
             }
             Event::Exit { outcome, counts } => {
                 if outcome == Outcome::Done {
-                    self.tree_end(t, None);
+                    self.tree_end(tsv, group, t, None);
                 }
                 let Some((phase, round, tree)) = t.vm.take() else {
                     return;
@@ -546,7 +552,7 @@ impl Profile {
                 };
                 let row = format!(
                     "{}\t{phase}\t{round}\t{tree}\t{outcome}\t{}\t{}\t{}\t{}\t{}\n",
-                    self.group,
+                    clean(group),
                     counts.steps,
                     counts.calls,
                     counts.hits,
@@ -555,7 +561,7 @@ impl Profile {
                 );
                 tsv.write(&[(Stream::Vm, &row)], false);
             }
-            Event::Killed(killed) => self.tree_end(t, Some(killed)),
+            Event::Killed(killed) => self.tree_end(tsv, group, t, Some(killed)),
             e => {
                 if let Some(run) = t.runs.last_mut() {
                     trace(tsv, run, e);
@@ -566,10 +572,10 @@ impl Profile {
     }
 }
 
-impl Observer for Profile {
-    fn on(&self, e: Event<'_>) {
-        let mut t = self.threads.get_or_default().borrow_mut();
-        self.on_thread(&mut t, e);
+impl Observer for Tsv {
+    fn on(&self, group: &str, e: Event<'_>) {
+        let mut t = self.profile.threads.get_or_default().borrow_mut();
+        self.profile.on_thread(self, group, &mut t, e);
     }
 }
 

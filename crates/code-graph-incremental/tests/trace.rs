@@ -24,10 +24,8 @@ fn traced_firing_records_calls_results_and_edges() {
     )
     .unwrap();
     let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
-        .config(Config {
-            observe: Some(tsv.clone()),
-            ..Config::UNLIMITED
-        })
+        .config(Config::UNLIMITED)
+        .observer(tsv.clone())
         .build()
         .unwrap();
     driver::index(&engine, &common::walk(repo.path()), &Limits::none()).unwrap();

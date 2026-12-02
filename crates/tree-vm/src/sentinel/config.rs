@@ -11,8 +11,6 @@ pub struct Config {
     pub max_set_input_bytes: u64,
     pub log: bool,
     pub checkpoints: Keep,
-    #[cfg(feature = "profile")]
-    pub observe: Option<std::sync::Arc<crate::observe::Tsv>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -48,8 +46,6 @@ impl Config {
         max_set_input_bytes: 0,
         log: false,
         checkpoints: Keep::None,
-        #[cfg(feature = "profile")]
-        observe: None,
     };
 
     pub fn with(mut self, name: &str, ms: u64) -> Self {

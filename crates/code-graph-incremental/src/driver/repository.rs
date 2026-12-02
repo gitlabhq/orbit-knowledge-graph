@@ -20,6 +20,7 @@ pub struct Options {
     pub cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
     pub family_finished: Arc<dyn Fn() + Send + Sync>,
     pub phase_started: PhaseHook,
+    pub observer: Arc<dyn tree_vm::Observer>,
 }
 
 pub fn repository<E: std::fmt::Display>(
@@ -96,6 +97,7 @@ pub fn repository<E: std::fmt::Display>(
             let (family, file_count) = groups[index];
             let engine = crate::CodeGraph::engine(family)
                 .config(limits.clone())
+                .observer(options.observer.clone())
                 .build()?;
             (options.phase_started)(family, "index", file_count);
             let (graph, mut report) = super::index(&engine, &repository, run)?;

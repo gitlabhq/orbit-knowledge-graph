@@ -34,6 +34,7 @@ pub struct EngineBuilder {
     modules: Vec<(Registration, Hooks)>,
     config: Config,
     symbols: Option<Symbols>,
+    observer: std::sync::Arc<dyn crate::observe::Observer>,
 }
 
 impl EngineBuilder {
@@ -58,6 +59,11 @@ impl EngineBuilder {
 
     pub fn config(mut self, config: Config) -> Self {
         self.config = config;
+        self
+    }
+
+    pub fn observer(mut self, observer: std::sync::Arc<dyn crate::observe::Observer>) -> Self {
+        self.observer = observer;
         self
     }
 
@@ -123,7 +129,10 @@ impl EngineBuilder {
             routes: of_source,
             sets,
             hooks,
-            observer: crate::observe::active(group.unwrap_or(""), &self.config),
+            observer: crate::observe::Observed {
+                group: group.unwrap_or("").into(),
+                observer: self.observer,
+            },
             image: Image {
                 symbols,
                 config: self.config,
@@ -143,7 +152,7 @@ impl Engine {
     }
 
     pub(crate) fn on(&self, e: Event<'_>) {
-        crate::observe::Observer::on(&self.observer, e);
+        self.observer.on(e);
     }
 
     pub(crate) fn exit<T>(&self, walked: Result<T, Kill>, counts: VmCounts) -> Result<T, Kill> {
@@ -168,6 +177,7 @@ impl Engine {
             config: Config::UNLIMITED,
             symbols: None,
             frontend: None,
+            observer: std::sync::Arc::new(()),
         }
     }
 

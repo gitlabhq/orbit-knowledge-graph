@@ -60,6 +60,7 @@ pub struct Tsv {
     pub(crate) memo: [AtomicI64; 2],
     pub(crate) trace: Vec<Selector>,
     pub(crate) firings: Mutex<FxHashMap<String, u32>>,
+    pub(crate) profile: super::profile::Profile,
 }
 
 impl Tsv {
@@ -86,6 +87,7 @@ impl Tsv {
             memo: Default::default(),
             trace,
             firings: Mutex::default(),
+            profile: Default::default(),
         });
         let weak = Arc::downgrade(&tsv);
         std::thread::spawn(move || sample_every(&weak, sample));
@@ -120,20 +122,6 @@ impl Drop for Tsv {
         self.flush();
     }
 }
-
-impl std::fmt::Debug for Tsv {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Tsv").finish_non_exhaustive()
-    }
-}
-
-impl PartialEq for Tsv {
-    fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self, other)
-    }
-}
-
-impl Eq for Tsv {}
 
 fn sample_every(tsv: &Weak<Tsv>, every: Duration) {
     loop {

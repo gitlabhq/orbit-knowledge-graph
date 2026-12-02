@@ -75,7 +75,7 @@ pub struct Engine {
     pub(crate) sets: Vec<Option<&'static str>>,
     pub(crate) image: Image,
     pub(crate) hooks: Vec<Hooks>,
-    pub(crate) observer: crate::observe::Active,
+    pub(crate) observer: crate::observe::Observed,
     pub(crate) frontend: Box<dyn Frontend>,
     pub(crate) walker: Box<dyn crate::run::walk::Walker>,
 }

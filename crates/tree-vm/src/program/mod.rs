@@ -272,7 +272,7 @@ pub struct Pipeline {
     pub(crate) labels: std::sync::Arc<Labels>,
 }
 
-pub(crate) struct Labels {
+pub struct Labels {
     pub(crate) functions: Box<[Box<str>]>,
     #[cfg(feature = "profile")]
     pub(crate) indexes: Box<[Box<str>]>,
@@ -300,12 +300,12 @@ impl Labels {
         indexes.into()
     }
 
-    pub(crate) fn function(&self, id: Id<Entry>) -> &str {
+    pub fn function(&self, id: Id<Entry>) -> &str {
         &self.functions[id.index()]
     }
 
     #[cfg(feature = "profile")]
-    pub(crate) fn index(&self, id: Id<IndexSpec>) -> &str {
+    pub fn index(&self, id: Id<IndexSpec>) -> &str {
         self.indexes.get(id.index()).map_or("", |s| s)
     }
 }

@@ -643,6 +643,7 @@ impl CodeIndexer {
         };
         let options = super::incremental::Options {
             limits,
+            observer: Arc::new(()),
             groups: tree_vm::Groups {
                 threads: legacy_config.worker_threads,
                 concurrent: legacy_config.concurrent_languages(),

@@ -4,7 +4,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::base::id::Id;
-use crate::observe::{Active, Event, Observer};
+use crate::observe::{Event, Observed};
 use crate::program::host::Arg;
 use crate::program::host::Entry;
 use crate::program::image::Image;
@@ -29,7 +29,7 @@ pub struct Indexed<'t> {
     pub(crate) trees: Trees<'t>,
     pub(crate) image: &'t Image,
     pub(crate) hooks: &'t [Hooks],
-    pub(crate) observer: &'t Active,
+    pub(crate) observer: &'t Observed,
     pub(crate) rules_of: &'t (dyn Fn(Trees<'_>, Id<Tree>) -> usize + Sync),
     pub(crate) budget: &'t Sentinel,
     pub(crate) set_index: Box<[std::sync::OnceLock<FxHashMap<u32, Vec<Loc>>>]>,
@@ -42,7 +42,7 @@ impl<'t> Indexed<'t> {
         trees: Trees<'t>,
         image: &'t Image,
         hooks: &'t [Hooks],
-        observer: &'t Active,
+        observer: &'t Observed,
         rules_of: &'t (dyn Fn(Trees<'_>, Id<Tree>) -> usize + Sync),
         budget: &'t Sentinel,
     ) -> Self {
@@ -223,7 +223,7 @@ pub struct Run<'t> {
     pub(crate) phase: &'t Phase,
     pub(crate) image: &'t Image,
     pub(crate) hooks: &'t [Hooks],
-    pub(crate) observer: &'t Active,
+    pub(crate) observer: &'t Observed,
     pub(crate) graph_reads: std::cell::RefCell<Vec<crate::tree::graph::End>>,
     pub(crate) out: Out,
     pub(crate) states: Box<[Box<dyn Any>]>,
@@ -247,17 +247,14 @@ impl<'t> Run<'t> {
         phase: &'t Phase,
         image: &'t Image,
         hooks: &'t [Hooks],
-        observer: &'t Active,
+        observer: &'t Observed,
     ) -> Self {
-        Observer::on(
-            observer,
-            Event::Run {
-                labels: &image.pipeline.labels,
-                phase: &phase.name,
-                tree: &input.trees.get(input.ti).label,
-                begin: true,
-            },
-        );
+        observer.on(Event::Run {
+            labels: &image.pipeline.labels,
+            phase: &phase.name,
+            tree: &input.trees.get(input.ti).label,
+            begin: true,
+        });
         Self {
             input,
             phase,
@@ -298,7 +295,7 @@ impl<'t> Run<'t> {
     }
 
     pub(crate) fn on(&self, e: Event<'_>) {
-        Observer::on(self.observer, e);
+        self.observer.on(e);
     }
 
     pub(crate) fn count(&self, id: Id<Entry>, f: fn(&mut crate::program::counters::Counts)) {

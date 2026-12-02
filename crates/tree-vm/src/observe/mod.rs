@@ -17,44 +17,27 @@ use crate::{
     tree::{Edge, NodeSpec, value::Vals},
 };
 
-pub(crate) trait Observer: Sync {
-    fn on(&self, e: Event<'_>) {
-        let _ = e;
+pub trait Observer: Send + Sync {
+    fn on(&self, group: &str, e: Event<'_>) {
+        let _ = (group, e);
     }
 }
 
 impl Observer for () {}
 
-impl<T: Observer> Observer for Option<T> {
-    fn on(&self, e: Event<'_>) {
-        if let Some(o) = self {
-            o.on(e);
-        }
+pub(crate) struct Observed {
+    pub(crate) group: Box<str>,
+    pub(crate) observer: Arc<dyn Observer>,
+}
+
+impl Observed {
+    pub(crate) fn on(&self, e: Event<'_>) {
+        self.observer.on(&self.group, e);
     }
 }
 
-#[cfg(not(feature = "profile"))]
-pub(crate) type Active = ();
-#[cfg(feature = "profile")]
-pub(crate) type Active = Option<profile::Profile>;
-
-#[cfg(not(feature = "profile"))]
-pub(crate) fn active(group: &str, config: &crate::sentinel::config::Config) -> Active {
-    let _ = (group, config);
-}
-
-#[cfg(feature = "profile")]
-pub(crate) fn active(group: &str, config: &crate::sentinel::config::Config) -> Active {
-    let tsv = config.observe.clone()?;
-    Some(profile::Profile::new(tsv, group))
-}
-
 #[derive(Clone, Copy)]
-#[cfg_attr(
-    not(feature = "profile"),
-    expect(dead_code, reason = "only the profile feature reads events")
-)]
-pub(crate) enum Event<'a> {
+pub enum Event<'a> {
     Run {
         labels: &'a Arc<Labels>,
         phase: &'a str,
@@ -148,7 +131,7 @@ pub(crate) enum Event<'a> {
 
 #[cfg(feature = "profile")]
 #[derive(Clone, Copy)]
-pub(crate) enum MemoOp {
+pub enum MemoOp {
     Busy,
     Hit { deps: u64, stamp: u64 },
     Miss,
@@ -158,11 +141,7 @@ pub(crate) enum MemoOp {
 }
 
 #[derive(Clone, Copy, Default)]
-#[cfg_attr(
-    not(feature = "profile"),
-    expect(dead_code, reason = "only the profile feature reads events")
-)]
-pub(crate) struct VmCounts {
+pub struct VmCounts {
     pub steps: u64,
     pub calls: u64,
     pub hits: u64,
@@ -171,7 +150,7 @@ pub(crate) struct VmCounts {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Outcome {
+pub enum Outcome {
     Done,
     Killed,
 }
