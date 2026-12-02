@@ -296,6 +296,7 @@ Then set `component.version` in `exporter-values.yaml` to the same version and u
 The DIP migrations and the exporter's migration run again on every upgrade.
 If your exporter release is on chart 0.1.0, add the `migrate.adminSecret` block from [Install the Service Ping exporter](#install-the-service-ping-exporter) to `exporter-values.yaml` before you upgrade.
 Chart 0.2.0 refuses to install without it.
+Upgrade the exporter before DIP: from exporter chart 0.2.0 the exporter's migration owns the `serviceping` schema, and from DIP chart 2.12.0 the DIP migrations no longer create it.
 
 ## Remove Service Ping for GitLab Orbit
 
