@@ -6,7 +6,9 @@ use code_graph_incremental::language::SupportLang;
 use rule_engine::{Engine, sentinel::Sentinel};
 mod common;
 
+const MAIN: &str = "from utils import helper\nhelper()\n";
 const UTILS: &str = "def helper():\n    pass\n";
+const UTILS_EXTRA: &str = "def helper():\n    pass\n\ndef extra():\n    pass\n";
 
 fn write(root: &Path, files: &[(&str, &str)]) {
     for (path, content) in files {
@@ -69,5 +71,29 @@ fn a_snapshot_from_another_format_version_is_refused_by_name() {
     assert_eq!(
         error.to_string(),
         format!("snapshot format v99; this build reads v{SNAPSHOT_VERSION}")
+    );
+}
+
+#[test]
+fn a_failed_reindex_says_the_session_was_dropped() {
+    let repo = tempfile::tempdir().unwrap();
+    write(repo.path(), &[("main.py", MAIN), ("utils.py", UTILS)]);
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
+        .build()
+        .unwrap();
+    let state = index(&engine, repo.path());
+    write(repo.path(), &[("utils.py", UTILS_EXTRA)]);
+    let cancelled = Sentinel::disabled().with_cancellation(std::sync::Arc::new(|| true));
+    let Err(error) = driver::reindex(&engine, &common::walk(repo.path()), state, &cancelled) else {
+        panic!("a cancelled reindex fails");
+    };
+    assert!(matches!(
+        error,
+        code_graph_incremental::Error::Reindex { .. }
+    ));
+    assert!(
+        error
+            .to_string()
+            .contains("reload the last snapshot or reindex")
     );
 }

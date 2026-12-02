@@ -1,4 +1,4 @@
-name: a group may not loop a phase that writes trees
+name: a group may loop a phase that builds a whole set's tree
 pipeline: |
   layers: [core]
   scopes: []
@@ -27,10 +27,23 @@ modules:
       grow:
         - stage: grow
           rewrite:
-            - '(unit)': '(item)'
+            - '(unit !(item))': '+ (item)'
 whole:
   all: { unit: [] }
 inputs:
   - { label: a, tree: { item: { sym: p, children: [ { ref: q } ] } } }
+  - { label: b, tree: { item: q } }
 expect:
-  load_error: group fix loops phase grow, which builds trees; a refreeze renumbers their nodes
+  edges:
+  - a next -> b
+  trees:
+  - all (unit (item))
+  - a (item "p" (ref "q"))
+  - b (item "q")
+  log_only:
+  - group
+  log:
+  - "group fix: -> start"
+  - "group fix: start -> pass @0"
+  - "group fix: pass -> pass @1"
+  - "group fix: pass -> stable @1"

@@ -121,6 +121,12 @@ impl Pipeline {
     pub(crate) fn validate(&self, symbols: &Symbols) -> R<()> {
         self.phases.iter().try_for_each(check_walks)?;
         let (own, rest) = self.split();
+        let grouped = |phase: &Phase| {
+            let at = self.phases.iter().position(|p| std::ptr::eq(p, phase));
+            self.groups
+                .iter()
+                .any(|g| at.is_some_and(|at| g.phases.contains(&at)))
+        };
         for (at, group) in self.groups.iter().enumerate() {
             if let Some(other) = self.groups[..at]
                 .iter()
@@ -131,25 +137,18 @@ impl Pipeline {
                     other.name, group.name
                 )));
             }
-            if let Some(builds) = self.phases[group.phases.clone()]
-                .iter()
-                .find(|p| p.builds())
-            {
-                return Err(error(format!(
-                    "group {} loops phase {}, which builds trees; a refreeze renumbers their nodes",
-                    group.name, builds.name
-                )));
-            }
-            if group.phases.start < own.len() {
-                return Err(error(format!(
-                    "group {} loops phases that walk one tree at a time",
-                    group.name
-                )));
-            }
         }
-        for phases in [own, rest] {
-            let at = Pipeline::frozen(phases);
-            if let Some(late) = phases[at..].iter().find(|p| p.builds()) {
+        for (phases, set) in [own, rest].into_iter().flat_map(|phases| {
+            (0..symbols.tree_sets().len()).map(move |set| (phases, Id::new(set as u32)))
+        }) {
+            let walks = |p: &Phase| p.walks.has(set);
+            let Some(at) = phases.iter().position(|p| walks(p) && !p.builds()) else {
+                continue;
+            };
+            if let Some(late) = phases[at..]
+                .iter()
+                .find(|p| walks(p) && p.builds() && !grouped(p))
+            {
                 return Err(error(format!(
                     "phase {} builds or parses trees after phase {} froze them",
                     late.name, phases[at].name
@@ -157,7 +156,10 @@ impl Pipeline {
             }
         }
         let input = symbols.input_set();
-        if let Some(late) = rest.iter().find(|p| p.walks.has(input) && p.builds()) {
+        if let Some(late) = rest
+            .iter()
+            .find(|p| p.walks.has(input) && p.builds() && !grouped(p))
+        {
             return Err(error(format!(
                 "phase {} builds trees after a phase that reads more than one tree",
                 late.name

@@ -122,6 +122,24 @@ mod tests {
     }
 
     #[test]
+    fn a_refreeze_keeps_every_id() {
+        let mut tree = Tree::new(node(1, 10));
+        let a = tree.append(tree.root, node(2, 20));
+        let b = tree.append(tree.root, node(3, 30));
+        let mut tree = tree.freeze().thaw();
+        tree.remove_subtree(a);
+        tree.recycle();
+        let c = tree.append(b, node(4, 40));
+        let tree = tree.freeze();
+        assert!(tree.is_removed(a));
+        assert_eq!(tree.node(b).kind, 3);
+        assert_eq!(c.get(), 3);
+        assert!(tree.keeps_ids());
+        let order: Vec<_> = tree.root().subtree().map(|n| n.index().get()).collect();
+        assert_eq!(order, [0, 2, 3]);
+    }
+
+    #[test]
     fn a_replaced_node_leaves_no_tags_behind() {
         let mut tree = Tree::new(node(1, 10));
         let replaced = tree.append(tree.root, node(2, 20));

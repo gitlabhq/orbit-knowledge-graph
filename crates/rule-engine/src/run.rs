@@ -366,7 +366,8 @@ impl<'t> Run<'t> {
                         node: Id::new(0),
                     })
                     .host_root();
-                let order = (!root.tree().mounts.is_empty()).then(|| {
+                let tree = root.tree();
+                let order = (!tree.mounts.is_empty() || tree.keeps_ids()).then(|| {
                     let locs: Vec<Loc> = root.subtree().map(Loc::from).collect();
                     let ids = locs
                         .iter()

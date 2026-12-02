@@ -16,7 +16,7 @@ use crate::machine::{self, Log, Machine, Mark};
 use crate::sentinel::{Kill, Killed, Meter, Sentinel};
 use crate::state::{Stage, Writes};
 use crate::tree::Edge;
-use crate::tree::{Building, Frozen, Node, Part, Set, TreeData};
+use crate::tree::{Building, Frozen, IndexCache, Node, Part, Set, TreeData};
 use crate::{Engine, Id};
 
 /// Runs `phase` over `sets`, one entry per tree set, each set's trees
@@ -253,8 +253,10 @@ fn walk_own(
         reads: phase.reads.0 | crate::TreeSets::only(set).0,
     };
     match mine {
-        Set::Building(mine) => walk_set(phase, engine, scope, &around, mine),
-        Set::Frozen(mine) => walk_set(phase, engine, scope, &around, mine),
+        Set::Building(mine) => walk_set(phase, engine, scope, &around, mine, None),
+        Set::Frozen { trees, caches, .. } => {
+            walk_set(phase, engine, scope, &around, trees, Some(caches))
+        }
     }
 }
 
@@ -265,10 +267,8 @@ fn walk_set<S: Commit>(
     scope: &Sentinel,
     around: &Around<'_>,
     mine: &mut Vec<Tree<S>>,
-) -> Result<Vec<TreeRun>, Killed>
-where
-    for<'a> Part<'a>: From<&'a [Tree<S>]>,
-{
+    caches: Option<&mut Vec<IndexCache>>,
+) -> Result<Vec<TreeRun>, Killed> {
     let start = around.start;
     let mut groups: Vec<Vec<Tree<S>>> = Vec::new();
     for tree in std::mem::take(mine) {
@@ -277,11 +277,15 @@ where
             _ => groups.push(vec![tree]),
         }
     }
+    let mut own: Vec<IndexCache> = Vec::new();
+    let caches = caches.unwrap_or(&mut own);
+    caches.resize_with(groups.len(), IndexCache::default);
     let mut offsets = Vec::with_capacity(groups.len());
     let mut walked = Vec::with_capacity(groups.len());
     groups
         .par_iter_mut()
-        .map(|group| walk_group(phase, engine, scope, around, group))
+        .zip(caches.par_iter_mut())
+        .map(|(group, cache)| walk_group(phase, engine, scope, around, group, cache))
         .collect_into_vec(&mut walked);
     let mut at = start;
     for group in &groups {
@@ -321,10 +325,8 @@ fn walk_group<S: Commit>(
     scope: &Sentinel,
     around: &Around<'_>,
     group: &mut Vec<Tree<S>>,
-) -> Result<TreeRun, Killed>
-where
-    for<'a> Part<'a>: From<&'a [Tree<S>]>,
-{
+    cache: &mut IndexCache,
+) -> Result<TreeRun, Killed> {
     let &Around {
         before,
         after,
@@ -341,15 +343,16 @@ where
     let mut k = 0;
     while k < group.len() {
         let ti = Id::new(start + k as u32);
+        let ones = vec![0; group.len()];
         let plan: Vec<(usize, Vec<&Pass>)> = {
-            let parts = view(before, Part::from(&group[..]), after);
+            let parts = view(before, S::part(group, cache, &ones), after);
             walks(phase, engine, Trees::Sets(&parts, reads), ti)
         };
         for (rules, passes) in plan {
             let mut walk = Walk::new(passes);
             while !walk.ended() {
                 let writes = {
-                    let parts = view(before, Part::from(&group[..]), after);
+                    let parts = view(before, S::part(group, cache, &ones), after);
                     let trees = Trees::Sets(&parts, reads);
                     let indexed = Indexed::new(phase, trees, engine, scope);
                     let input = Reading {
@@ -368,6 +371,7 @@ where
                 };
                 if !writes.is_empty() {
                     let writes = writes.into_iter().filter_map(S::take).collect();
+                    *cache = IndexCache::default();
                     walk.commit(|pass| S::commit(group, k, pass, engine, &budget, writes));
                 }
             }
@@ -399,7 +403,9 @@ fn view<'a>(before: &'a [Set], group: Part<'a>, after: &'a [Set]) -> SmallVec<[P
 }
 
 /// How a phase's writes land on trees in stage `S`.
-trait Commit: Stage + Sized + Send {
+trait Commit: Stage + Sized + Send + Sync {
+    fn part<'a>(trees: &'a [Tree<Self>], cache: &'a IndexCache, group: &'a [u32]) -> Part<'a>;
+
     /// The write `edit` makes in this stage, if it makes one.
     fn take(edit: Edit) -> Option<Self::Write>;
 
@@ -419,6 +425,10 @@ trait Commit: Stage + Sized + Send {
 }
 
 impl Commit for Building {
+    fn part<'a>(trees: &'a [Tree<Building>], _: &'a IndexCache, _: &'a [u32]) -> Part<'a> {
+        Part::Building(trees)
+    }
+
     fn take(edit: Edit) -> Option<Edit> {
         Some(edit)
     }
@@ -469,6 +479,14 @@ impl Commit for Building {
 }
 
 impl Commit for Frozen {
+    fn part<'a>(trees: &'a [Tree], cache: &'a IndexCache, group: &'a [u32]) -> Part<'a> {
+        Part::Frozen {
+            trees,
+            caches: std::slice::from_ref(cache),
+            group,
+        }
+    }
+
     fn take(edit: Edit) -> Option<Tag> {
         let Edit::Tag(t) = edit else { return None };
         Some(t)
@@ -484,7 +502,7 @@ impl Commit for Frozen {
     ) -> bool {
         for Tag { at, key, on, val } in writes {
             let at = first_of_kind(&group[k], at, on);
-            crate::tree::tag(group, k, at, key, val);
+            crate::tree::tag(&mut group[k], at, key, val);
         }
         false
     }

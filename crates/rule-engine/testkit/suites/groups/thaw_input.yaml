@@ -1,0 +1,59 @@
+name: a group thaws the input trees for a phase that builds, refreezes them, and keeps node addresses
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: [next]
+  tree_sets: { each: per_input }
+  kinds: [unit, item, ref, mark, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: grow, walks: [each] }
+    - { name: link, walks: [each], reads: [each] }
+  groups:
+    - { name: fix, phases: [grow, link], until: stable }
+modules:
+  chain.yaml: |
+    module:
+      name: chain
+      layer: core
+      applies: all
+    stages:
+      grow:
+        - stage: grow
+          rewrite:
+            - '(ref !(mark))': '+ (mark)'
+      link:
+        next:
+          - '(item $R:ref)':
+              next: { from: $ROOT, to: "select(each, '(item)' by @$ROOT, @$R)" }
+inputs:
+  - { label: a, tree: { item: { sym: p, children: [ { ref: q } ] } } }
+  - { label: b, tree: { item: q } }
+expect:
+  edges:
+  - a next -> b
+  trees:
+  - a (item "p" (ref "q" (mark)))
+  - b (item "q")
+  log_only:
+  - group
+  - phase
+  log:
+  - "group fix: -> start"
+  - "group fix: start -> pass @0"
+  - "phase grow: -> start"
+  - "phase grow: start -> round @0"
+  - "phase grow: round -> stable @0"
+  - "phase link: -> start"
+  - "phase link: start -> round @0"
+  - "phase link: round -> stable @0"
+  - "group fix: pass -> pass @1"
+  - "phase grow: -> start"
+  - "phase grow: start -> round @0"
+  - "phase grow: round -> stable @0"
+  - "phase link: -> start"
+  - "phase link: start -> round @0"
+  - "phase link: round -> stable @0"
+  - "group fix: pass -> stable @1"

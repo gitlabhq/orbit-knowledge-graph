@@ -12,11 +12,11 @@ use crate::{Counters, Engine, GroupRun, Id, Loc, Row, Val};
 pub struct Checkpoint {
     pub program: u64,
     pub at: Position,
-    sets: Vec<Vec<Tree>>,
+    sets: Vec<(bool, Vec<Tree>)>,
     own: Vec<Edge>,
     group: Vec<Edge>,
     fingerprints: Vec<(String, Fingerprint)>,
-    from: usize,
+    from: (usize, usize),
     rows: Vec<Row>,
     skipped: Vec<Killed>,
     cuts: Vec<Cut>,
@@ -24,19 +24,24 @@ pub struct Checkpoint {
 }
 
 impl Checkpoint {
-    pub(crate) fn keep(engine: &Engine, at: Position, from: usize, state: &mut Phases<'_>) -> Self {
-        for set in &mut state.sets {
-            if let Set::Building(_) = set {
-                let building = std::mem::replace(set, Set::Frozen(Vec::new()));
-                *set = Set::Frozen(building.into_frozen());
-            }
-        }
+    pub(crate) fn keep(
+        engine: &Engine,
+        at: Position,
+        from: (usize, usize),
+        state: &Phases<'_>,
+    ) -> Self {
         let sets = state
             .sets
             .iter()
             .map(|set| match set {
-                Set::Frozen(trees) => trees.clone(),
-                Set::Building(_) => unreachable!("every set froze above"),
+                Set::Frozen { trees, .. } => (false, trees.clone()),
+                Set::Building(trees) => (
+                    true,
+                    trees
+                        .iter()
+                        .map(|t| Tree::from(TreeSnapshot::from(&**t)))
+                        .collect(),
+                ),
             })
             .collect();
         let session = &state.session;
@@ -63,7 +68,7 @@ impl Checkpoint {
     }
 
     pub fn group_edges(&self) -> usize {
-        self.group.len() - self.from
+        self.own.len() - self.from.0 + self.group.len() - self.from.1
     }
 
     pub(crate) fn restore(
@@ -92,7 +97,13 @@ impl Checkpoint {
             from: self.from,
         };
         (
-            self.sets.into_iter().map(Set::Frozen).collect(),
+            self.sets
+                .into_iter()
+                .map(|(building, trees)| match building {
+                    true => Set::Building(trees.into_iter().map(Tree::thaw).collect()),
+                    false => Set::frozen(trees),
+                })
+                .collect(),
             session,
             done,
             resumed,
@@ -106,12 +117,15 @@ impl Checkpoint {
             sets: self
                 .sets
                 .iter()
-                .map(|trees| trees.iter().map(|t| TreeSnapshot::from(&**t)).collect())
+                .map(|(building, trees)| {
+                    let trees = trees.iter().map(|t| TreeSnapshot::from(&**t)).collect();
+                    (*building, trees)
+                })
                 .collect(),
             own: self.own.clone(),
             group: self.group.clone(),
             fingerprints: self.fingerprints.clone(),
-            from: self.from as u64,
+            from: (self.from.0 as u64, self.from.1 as u64),
             rows: self
                 .rows
                 .iter()
@@ -156,12 +170,12 @@ impl Checkpoint {
             sets: stored
                 .sets
                 .into_iter()
-                .map(|trees| trees.into_iter().map(Tree::from).collect())
+                .map(|(building, trees)| (building, trees.into_iter().map(Tree::from).collect()))
                 .collect(),
             own: stored.own,
             group: stored.group,
             fingerprints: stored.fingerprints,
-            from: stored.from as usize,
+            from: (stored.from.0 as usize, stored.from.1 as usize),
             rows: stored
                 .rows
                 .into_iter()
@@ -199,11 +213,11 @@ struct StoredRow {
 struct Stored {
     program: u64,
     at: Position,
-    sets: Vec<Vec<TreeSnapshot>>,
+    sets: Vec<(bool, Vec<TreeSnapshot>)>,
     own: Vec<Edge>,
     group: Vec<Edge>,
     fingerprints: Vec<(String, Fingerprint)>,
-    from: u64,
+    from: (u64, u64),
     rows: Vec<StoredRow>,
     skipped: Vec<(String, String, Kill)>,
     cuts: Vec<(String, String, u64, u64)>,

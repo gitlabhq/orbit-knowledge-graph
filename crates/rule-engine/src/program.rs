@@ -342,10 +342,14 @@ impl Pipeline {
     }
 
     pub fn split(&self) -> (&[Phase], &[Phase]) {
+        let grouped = self.groups.iter().map(|g| g.phases.start);
         let at = self
             .phases
             .iter()
             .position(|p| !p.per_tree())
+            .into_iter()
+            .chain(grouped)
+            .min()
             .unwrap_or(self.phases.len());
         self.phases.split_at(at)
     }

@@ -18,6 +18,7 @@ pub struct TreeData {
     pub(crate) nodes: Vec<Entry>,
     free: Vec<Id<Node>>,
     retired: Vec<Id<Node>>,
+    numbering: Numbering,
     pub root: Id<Node>,
     pub label: String,
     pub tags: FxHashMap<Id<Node>, SmallVec<[Tag; 2]>>,
@@ -30,20 +31,25 @@ pub struct TreeData {
     pub mounts: Vec<(Id<Node>, u32)>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Numbering {
+    #[default]
+    Open,
+    Preorder,
+    Kept,
+}
+
 /// A tree in stage `S`: a [`Building`] tree takes every [`crate::Edit`], and
 /// [`Tree::freeze`] turns it into a [`Frozen`] one, which takes only tags
-/// through [`tag`] and holds the index pieces built over it.
+/// through [`tag`].
 #[derive(Clone)]
 pub struct Tree<S: Stage = Frozen>(State<TreeData, S>);
 
 #[derive(Clone, Copy, Default)]
 pub struct Building;
 
-/// A frozen tree's index pieces, dropped by every write.
-#[derive(Clone, Default)]
-pub struct Frozen {
-    indexes: IndexCache,
-}
+#[derive(Clone, Copy, Default)]
+pub struct Frozen;
 
 impl Stage for Building {
     type Write = crate::Edit;
@@ -89,40 +95,67 @@ impl Tree<Building> {
         })
     }
 
-    /// Ends the tree's writes: drops removed slots, numbers the nodes in
-    /// preorder, and starts an empty index cache.
+    /// Ends the tree's writes. The first
+    /// freeze drops removed slots and numbers the nodes in preorder; a later
+    /// one keeps every id.
     pub fn freeze(mut self) -> Tree<Frozen> {
-        self.compact();
+        if self.numbering == Numbering::Open {
+            self.compact();
+            self.numbering = Numbering::Preorder;
+        }
         self.seal()
     }
 
     /// The same tree, frozen as it stands.
     fn seal(self) -> Tree<Frozen> {
-        Tree(self.0.transition(Frozen::default()))
+        Tree(self.0.transition(Frozen))
     }
 }
 
 impl Tree<Frozen> {
     pub fn thaw(self) -> Tree<Building> {
-        Tree(self.0.transition(Building))
-    }
-
-    pub(crate) fn indexes(&self) -> &IndexCache {
-        &self.0.stage.indexes
+        let mut tree = Tree(self.0.transition(Building));
+        tree.numbering = Numbering::Kept;
+        tree
     }
 }
 
-/// One tree set's trees, all in one stage.
+/// One tree set's trees, all in one stage. A frozen set holds each group's
+/// index pieces, which every write drops, and the group of each tree.
 pub enum Set {
     Building(Vec<Tree<Building>>),
-    Frozen(Vec<Tree>),
+    Frozen {
+        trees: Vec<Tree>,
+        caches: Vec<IndexCache>,
+        group: Vec<u32>,
+    },
 }
 
 impl Set {
+    pub fn frozen(trees: Vec<Tree>) -> Set {
+        let group = groups_of(&trees);
+        let caches = (0..group.last().map_or(0, |&g| g as usize + 1))
+            .map(|_| IndexCache::default())
+            .collect();
+        Set::Frozen {
+            trees,
+            caches,
+            group,
+        }
+    }
+
     pub fn part(&self) -> Part<'_> {
         match self {
             Set::Building(trees) => Part::Building(trees),
-            Set::Frozen(trees) => Part::Frozen(trees),
+            Set::Frozen {
+                trees,
+                caches,
+                group,
+            } => Part::Frozen {
+                trees,
+                caches,
+                group,
+            },
         }
     }
 
@@ -132,7 +165,7 @@ impl Set {
 
     pub fn thaw(self) -> Set {
         match self {
-            Set::Frozen(trees) => Set::Building(trees.into_iter().map(Tree::thaw).collect()),
+            Set::Frozen { trees, .. } => Set::Building(trees.into_iter().map(Tree::thaw).collect()),
             building => building,
         }
     }
@@ -141,25 +174,40 @@ impl Set {
     pub fn into_frozen(self) -> Vec<Tree> {
         match self {
             Set::Building(trees) => trees.into_iter().map(Tree::freeze).collect(),
-            Set::Frozen(trees) => trees,
+            Set::Frozen { trees, .. } => trees,
         }
     }
 }
 
-/// Tags node `node` of `group[k]`. A group's index pieces live on its host
-/// tree, `group[0]`, so the write drops them there.
-pub fn tag(group: &mut [Tree<Frozen>], k: usize, node: Id<Node>, key: u32, val: u32) {
-    group[0].0.stage = Frozen::default();
-    group[k].0.data.set_tag(node, key, val);
+pub(crate) fn groups_of<S: Stage>(trees: &[Tree<S>]) -> Vec<u32> {
+    let mut at = 0u32;
+    trees
+        .iter()
+        .enumerate()
+        .map(|(k, tree)| {
+            if k > 0 && tree.mount.is_none() {
+                at += 1;
+            }
+            at
+        })
+        .collect()
+}
+
+/// Tags node `node` of a frozen tree.
+pub fn tag(tree: &mut Tree<Frozen>, node: Id<Node>, key: u32, val: u32) {
+    tree.0.data.set_tag(node, key, val);
 }
 
 /// Freezes an input's group, its own tree first and then those mounted in
 /// it: keeps each tree's vocabulary, seats each mounted root on its mount
-/// point, and orders the mounted trees by where they sit in the group.
+/// point, and, on the group's first freeze, orders the mounted trees by
+/// where they sit in the group; a refreeze keeps every tree's place.
 pub fn freeze_group(mut group: Vec<Tree<Building>>, symbols: &crate::intern::Symbols) -> Vec<Tree> {
     group.iter_mut().for_each(|t| t.keep_vocabulary(symbols));
     seat_mounted_roots(&mut group);
-    order_mounted(&mut group);
+    if group[0].numbering == Numbering::Open {
+        order_mounted(&mut group);
+    }
     group.into_iter().map(Tree::freeze).collect()
 }
 
@@ -249,6 +297,10 @@ fn order_mounted(group: &mut Vec<Tree<Building>>) {
 }
 
 impl TreeData {
+    pub fn keeps_ids(&self) -> bool {
+        self.numbering == Numbering::Kept
+    }
+
     pub fn set_tag(&mut self, node: Id<Node>, key: u32, val: u32) {
         let tags = self.tags.entry(node).or_default();
         if let Some(tag) = tags.iter_mut().find(|tag| tag.key == key) {

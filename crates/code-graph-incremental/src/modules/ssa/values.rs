@@ -114,11 +114,11 @@ impl<'t> Values<'t> for Cx<'_, 't, Ssa> {
     fn value(&self, val: Val) -> Option<Value> {
         let k = Kinds::bound(self.kinds());
         match val {
-            Val::Type(loc) => Some(Value::Type(loc.node.get())),
+            Val::Type(loc) => Some(Value::Type(self.group_id(self.jump(loc)))),
             Val::Node(loc) => Some(match self.jump(loc) {
-                n if n.is(k.def) => Value::LocalDef(loc.node.get()),
-                n if n.is(k.name) => Value::ImportRef(loc.node.get()),
-                _ => Value::Call(loc.node.get()),
+                n if n.is(k.def) => Value::LocalDef(self.group_id(n)),
+                n if n.is(k.name) => Value::ImportRef(self.group_id(n)),
+                n => Value::Call(self.group_id(n)),
             }),
             Val::Opaque => Some(Value::Opaque),
             _ => None,
