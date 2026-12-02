@@ -1,4 +1,4 @@
-pub use crate::base::error::Error;
+pub use crate::base::error::{Error, Span};
 pub use crate::observe::{Event, Observer, Outcome, Transition, VmCounts};
 #[cfg(feature = "profile")]
 pub use crate::observe::{MemoOp, Tsv};

@@ -75,17 +75,20 @@ impl EngineBuilder {
     pub fn build(self) -> Result<Engine, Error> {
         let source = self
             .rules
-            .ok_or_else(|| Error("an engine needs rules".into()))?;
+            .ok_or_else(|| Error::new("needs_rules", "an engine needs rules"))?;
         let mut frontend = self
             .frontend
-            .ok_or_else(|| Error("an engine needs a frontend".into()))?;
+            .ok_or_else(|| Error::new("needs_frontend", "an engine needs a frontend"))?;
         let scopes: Vec<(Option<&str>, bool)> = frontend
             .scopes()
             .iter()
             .map(|scope| (scope.name, scope.reads))
             .collect();
         if scopes.is_empty() {
-            return Err(Error("an engine needs a per-input source".into()));
+            return Err(Error::new(
+                "needs_per_input_source",
+                "an engine needs a per-input source",
+            ));
         }
         let group = scopes.iter().find_map(|(scope, _)| *scope);
         let (modules, hooks): (Vec<_>, Vec<_>) = self.modules.into_iter().unzip();
@@ -107,7 +110,12 @@ impl EngineBuilder {
             let set = declared
                 .tree_set(name)
                 .filter(|&set| !declared.tree_sets[set.index()].per_input)
-                .ok_or_else(|| Error(format!("{name} is not a whole tree set")))?;
+                .ok_or_else(|| {
+                    Error::new(
+                        "not_whole_tree_set",
+                        format!("{name} is not a whole tree set"),
+                    )
+                })?;
             frontend.load(
                 name,
                 Settings {
@@ -123,7 +131,10 @@ impl EngineBuilder {
             .zip(&sets)
             .find(|(s, f)| !s.per_input && f.is_none())
         {
-            return Err(Error(format!("tree set {} has no source", missing.0.name)));
+            return Err(Error::new(
+                "tree_set_without_source",
+                format!("tree set {} has no source", missing.0.name),
+            ));
         }
         Ok(Engine {
             routes: of_source,

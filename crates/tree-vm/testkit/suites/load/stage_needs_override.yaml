@@ -34,4 +34,5 @@ modules:
         - stage: tidy
 scopes: [one]
 expect:
-  load_error: "one.yaml: settle: stage tidy: base has it already; say `override: true` to replace it"
+  load_error:
+    code: stage_needs_override

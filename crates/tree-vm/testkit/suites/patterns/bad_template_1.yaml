@@ -24,4 +24,7 @@ modules:
 inputs:
   - { label: a, tree: { a: [] } }
 expect:
-  load_error: "mark (core): mark: stage mark: \"(a $A)\": \"(a @$Z)\": at 3: unknown capture $Z"
+  load_error:
+    code: unknown_capture
+    line: 1
+    column: 4

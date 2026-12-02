@@ -393,8 +393,9 @@ impl Step<Round> {
     pub fn run(self, engine: &Engine, run: &Meter) -> Result<(Session<Grouped>, Report), Error> {
         let State { data, stage } = self.0;
         if stage.program != engine.image.program_hash {
-            return Err(Error(
-                "a checkpoint resumes only the program that kept it".into(),
+            return Err(Error::new(
+                "checkpoint_program_mismatch",
+                "a checkpoint resumes only the program that kept it",
             ));
         }
         engine.resume_phases(data, stage.at, stage.from, run)

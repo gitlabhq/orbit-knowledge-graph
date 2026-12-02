@@ -38,4 +38,5 @@ modules:
       imports: [one]
 scopes: [one, two]
 expect:
-  load_error: "imports cycle: one -> two -> one"
+  load_error:
+    code: import_cycle

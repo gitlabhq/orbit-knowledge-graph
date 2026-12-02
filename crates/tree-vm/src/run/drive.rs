@@ -125,7 +125,7 @@ impl Engine {
             .groups
             .iter()
             .find(|g| g.name == at.group)
-            .ok_or_else(|| Error(format!("no group {}", at.group)))?;
+            .ok_or_else(|| Error::new("unknown_group", format!("no group {}", at.group)))?;
         let log = Log::new(self.image.config.log && Report::KEEPS);
         let state = Machine::start(self, &log, "", machine::Run::Phases);
         let resumed = Resumed {
@@ -137,7 +137,7 @@ impl Engine {
             Ok(_) => machine::Run::Done,
             Err(_) => machine::Run::Failed,
         });
-        let (session, mut done) = ran.map_err(|killed| Error(killed.to_string()))?;
+        let (session, mut done) = ran.map_err(|killed| Error::new("killed", killed.to_string()))?;
         done.log(log.take());
         Ok((session, done))
     }

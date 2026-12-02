@@ -36,4 +36,7 @@ modules:
             - '(unit) when $Y': '(__name @$ROOT)'
 scopes: [one]
 expect:
-  load_error: "one (scoped): shape: stage s: \"(unit) when $Y\": at 12: unknown capture $Y"
+  load_error:
+    code: unknown_capture
+    line: 1
+    column: 13

@@ -110,7 +110,7 @@ enum Expects {
 #[serde(deny_unknown_fields)]
 pub struct Expect {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    load_error: Option<String>,
+    load_error: Option<LoadError>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     changed: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -188,9 +188,29 @@ impl Bound {
     }
 }
 
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LoadError {
+    code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    column: Option<u32>,
+}
+
+impl From<tree_vm::Error> for LoadError {
+    fn from(e: tree_vm::Error) -> Self {
+        Self {
+            code: e.code.to_owned(),
+            line: e.span.map(|s| s.line),
+            column: e.span.map(|s| s.column),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 struct Actual {
-    load_error: Option<String>,
+    load_error: Option<LoadError>,
     changed: Vec<String>,
     removed: Vec<String>,
     rows: Vec<RowOut>,
@@ -252,8 +272,8 @@ pub fn run(path: &str) {
     let text = std::fs::read_to_string(path).unwrap();
     let case: Case = serde_saphyr::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}"));
     if let Some(dir) = std::env::var_os("KIT_IR_DUMP") {
-        let dump =
-            build_engine(&case, config(&case, false), None).map_or_else(|e| e, |e| e.ir_dump());
+        let dump = build_engine(&case, config(&case, false), None)
+            .map_or_else(|e| e.message, |e| e.ir_dump());
         let name = path.trim_start_matches("./").replace('/', "_");
         std::fs::write(std::path::Path::new(&dir).join(name), dump).unwrap();
     }
@@ -365,7 +385,7 @@ fn build_engine(
     case: &Case,
     config: Config,
     snapshot: Option<&DirStore>,
-) -> Result<Engine, String> {
+) -> Result<Engine, tree_vm::Error> {
     let modules: Vec<(&'static str, &'static str)> = case
         .modules
         .iter()
@@ -394,9 +414,11 @@ fn build_engine(
         .module::<crate::rows::Rows>()
         .config(config);
     if let Some(store) = snapshot {
-        builder = builder.snapshot(store).map_err(|e| e.to_string())?;
+        builder = builder
+            .snapshot(store)
+            .map_err(|e| tree_vm::Error::new("snapshot", e.to_string()))?;
     }
-    builder.build().map_err(|e| e.0)
+    builder.build()
 }
 
 type Inputs = Vec<(String, String)>;
@@ -443,7 +465,7 @@ fn drive_with(
         Ok(engine) => engine,
         Err(error) => {
             let mut actual = empty();
-            actual.load_error = Some(error);
+            actual.load_error = Some(LoadError::from(error));
             return vec![actual];
         }
     };

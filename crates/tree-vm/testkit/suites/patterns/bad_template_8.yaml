@@ -24,4 +24,7 @@ modules:
 inputs:
   - { label: a, tree: { a: [] } }
 expect:
-  load_error: "mark (core): mark: stage mark: \"(a $A)\": \"(a @$A|bad)\": at 7: no definition or function bad"
+  load_error:
+    code: unknown_function
+    line: 1
+    column: 8

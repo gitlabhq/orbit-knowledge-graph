@@ -24,4 +24,7 @@ modules:
 inputs:
   - { label: a, tree: { a: [] } }
 expect:
-  load_error: "mark (core): mark: stage mark: \"(a \\\"x)\": rule \"(a \\\"x)\" at 6: expected a closing quote"
+  load_error:
+    code: syntax
+    line: 1
+    column: 7
