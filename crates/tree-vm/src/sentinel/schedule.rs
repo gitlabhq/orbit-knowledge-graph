@@ -85,7 +85,9 @@ impl Scheduler {
     {
         let order = Arc::new(Order::default());
         let failure = order.clone();
-        let run = limits.clone().cancel(Arc::new(move || failure.failed()));
+        let run = limits
+            .clone()
+            .cancel(Arc::new(move || *failure.lock() == Turn::Failed));
         run.check()?;
         let threads = match options.threads {
             0 => std::thread::available_parallelism().map_or(1, usize::from),
@@ -183,10 +185,6 @@ impl Default for Order {
 }
 
 impl Order {
-    fn failed(&self) -> bool {
-        *self.lock() == Turn::Failed
-    }
-
     fn wait(&self, position: usize) {
         drop(
             self.advanced

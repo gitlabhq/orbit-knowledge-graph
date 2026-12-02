@@ -312,7 +312,9 @@ impl<'a> Node<'a> {
         std::iter::from_fn(move || {
             let node = walk.next()?;
             if prune(node) {
-                walk.skip_subtree();
+                if let Some(node) = walk.last.take() {
+                    walk.next = walk.after(node);
+                }
             }
             Some(node)
         })
@@ -344,12 +346,6 @@ impl<'a> Walk<'a> {
             node = node.parent()?;
         }
         None
-    }
-
-    fn skip_subtree(&mut self) {
-        if let Some(node) = self.last.take() {
-            self.next = self.after(node);
-        }
     }
 }
 

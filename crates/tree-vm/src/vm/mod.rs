@@ -148,7 +148,7 @@ fn each<'t>(
     let mut acc: Option<Vals> = None;
     let mut union = Distinct::default();
     for &v in list {
-        if run.killed() {
+        if run.input.meter.killed() {
             return Vals::new();
         }
         let found = body(run, v);
@@ -193,7 +193,7 @@ fn spread(run: &mut Run<'_>, callee: Id<Entry>, mut args: Args) -> Vals {
 }
 
 fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
-    if !run.tick() {
+    if !run.input.meter.tick() {
         return Vals::new();
     }
     let deps = run.phase.deps[callee.index()];
@@ -272,7 +272,7 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
     let mut capped = false;
     let found = loop {
         let found = stacker::maybe_grow(128 * 1024, 4 * 1024 * 1024, || body(run, callee, &args));
-        if run.killed() {
+        if run.input.meter.killed() {
             let used = frame.used;
             frame.close(run, &key);
             run.used |= used;
@@ -430,7 +430,7 @@ fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals
     while fired.len() < cases.width
         && let Some(&case) = list.get(at)
     {
-        if !run.tick() {
+        if !run.input.meter.tick() {
             break;
         }
         let (pat, guard, then) = &cases.items[usize::from(case)];

@@ -105,10 +105,6 @@ impl Cases {
         self.groups[usize::from(at)]
     }
 
-    pub(crate) fn tries(&self, kind: u16) -> bool {
-        !self.by_kind.get(&kind).unwrap_or(&self.any).is_empty()
-    }
-
     pub(crate) fn calls(&self, f: &mut dyn FnMut(Id<Entry>)) {
         for (_, guard, value) in &self.items {
             if let Some(g) = guard {
@@ -220,10 +216,6 @@ impl TreeSets {
     pub fn iter(self) -> impl Iterator<Item = Id<crate::tree::symbols::TreeSet>> {
         (0..64).map(Id::new).filter(move |&set| self.has(set))
     }
-
-    fn meets(self, other: TreeSets) -> bool {
-        self.0 & other.0 != 0
-    }
 }
 
 impl Phase {
@@ -239,7 +231,7 @@ impl Phase {
     }
 
     pub fn shared(&self) -> bool {
-        self.walks.meets(self.reads)
+        self.walks.0 & self.reads.0 != 0
     }
 
     pub fn per_tree(&self) -> bool {

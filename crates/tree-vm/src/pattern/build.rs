@@ -126,7 +126,7 @@ impl Patterns<'_> {
             return Ok(Test::any());
         };
         let test = test(spec, self.symbols, Some(self.data))?;
-        self.slots.set_filter(slot, test.kinds.clone());
+        self.slots.filters[slot as usize] = test.kinds.clone();
         Ok(test)
     }
 
@@ -149,7 +149,12 @@ impl Patterns<'_> {
                 negate: false,
             },
             syntax::Kind::Name(name) if name == "_" => KindFilter::any(),
-            syntax::Kind::Name(name) if is_param(name) && self.slots.get(name).is_some() => {
+            syntax::Kind::Name(name)
+                if name
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b == b'_' || b.is_ascii_digit())
+                    && self.slots.get(name).is_some() =>
+            {
                 param = self.slots.get(name);
                 KindFilter::any()
             }
@@ -395,9 +400,4 @@ impl<'s, T> Templates<'s, T> {
             other => other.clone(),
         }
     }
-}
-
-fn is_param(name: &str) -> bool {
-    name.bytes()
-        .all(|b| b.is_ascii_uppercase() || b == b'_' || b.is_ascii_digit())
 }

@@ -221,13 +221,6 @@ impl Engine {
         self.frontend.in_set(label)
     }
 
-    pub(crate) fn set_source(
-        &self,
-        set: crate::base::id::Id<crate::tree::symbols::TreeSet>,
-    ) -> Option<&'static str> {
-        self.sets[set.index()]
-    }
-
     pub(crate) fn rules_of(
         &self,
         trees: crate::tree::Trees<'_>,

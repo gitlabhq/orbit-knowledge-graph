@@ -81,15 +81,11 @@ impl Registry {
         &self.modules[usize::from(slot)]
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.table.len()
-    }
-
     pub(crate) fn def_id(&self, def: u16) -> Id<Entry> {
-        Id::new(self.len() as u32 + u32::from(def))
+        Id::new(self.table.len() as u32 + u32::from(def))
     }
 
     pub(crate) fn def_of(&self, id: Id<Entry>) -> Option<usize> {
-        id.index().checked_sub(self.len())
+        id.index().checked_sub(self.table.len())
     }
 }

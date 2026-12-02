@@ -1151,10 +1151,10 @@ fn reach(
     hooks: &[Vec<Id<Entry>>],
     passes: &[Pass],
 ) -> (Vec<u64>, Vec<u8>, Vec<bool>) {
-    let count = registry.len() + defs.len();
+    let count = registry.table.len() + defs.len();
     let mut calls: Vec<Vec<Id<Entry>>> = vec![Vec::new(); count];
     for (at, def) in defs.iter().enumerate() {
-        def.calls(&mut |c| calls[registry.len() + at].push(c));
+        def.calls(&mut |c| calls[registry.table.len() + at].push(c));
     }
     for (at, f) in registry.table.iter().enumerate() {
         calls[at].extend(&hooks[usize::from(f.slot)]);

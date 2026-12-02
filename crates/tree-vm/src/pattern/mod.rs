@@ -71,10 +71,6 @@ impl Slots {
     pub fn filter(&self, slot: u16) -> &KindFilter {
         &self.filters[slot as usize]
     }
-
-    fn set_filter(&mut self, slot: u16, filter: KindFilter) {
-        self.filters[slot as usize] = filter;
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

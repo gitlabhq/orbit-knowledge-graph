@@ -223,12 +223,6 @@ impl TreeRun {
     }
 }
 
-fn group_len(trees: Trees<'_>, ti: Id<Tree>, end: u32) -> u32 {
-    1 + (ti.get() + 1..end)
-        .take_while(|&t| trees.get(Id::new(t)).mount.is_some())
-        .count() as u32
-}
-
 fn walk_shared(
     phase: &Phase,
     round: usize,
@@ -253,7 +247,10 @@ fn walk_shared(
     Scheduler::ambient()
         .map(at.to_vec(), |top| {
             let end = trees.range(trees.set_of(top)).end;
-            let len = group_len(trees, top, end);
+            let len = 1
+                + (top.get() + 1..end)
+                    .take_while(|&t| trees.get(Id::new(t)).mount.is_some())
+                    .count() as u32;
             let budget = scope.derive(
                 &engine.image.config,
                 phase.label,
@@ -682,7 +679,7 @@ fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>) -> Writes<Buildin
                     && passes[pass].repeat
                     && rounds + 1 < crate::program::MAX_FIXPOINT_ROUNDS;
                 *state = match again {
-                    true if !run.step() => At::Ended,
+                    true if !run.input.meter.check() => At::Ended,
                     true => At::Load {
                         pass,
                         rounds: rounds + 1,
@@ -705,12 +702,19 @@ fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>) -> Writes<Buildin
                 (passes[*pass], nodes[*at - 1])
             }
         };
-        if !run.step() {
+        if !run.input.meter.check() {
             *state = At::Ended;
             return Vec::new();
         }
         let tree = run.input.trees.get(run.input.ti);
-        if tree.is_removed(node) || !pass.cases.tries(tree.node(node).kind) {
+        if tree.is_removed(node)
+            || pass
+                .cases
+                .by_kind
+                .get(&tree.node(node).kind)
+                .unwrap_or(&pass.cases.any)
+                .is_empty()
+        {
             continue;
         }
         let ti = run.input.ti;

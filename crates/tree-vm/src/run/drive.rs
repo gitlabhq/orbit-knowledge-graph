@@ -163,7 +163,7 @@ impl Engine {
         let mut built: Vec<Option<Tree<Building>>> = Vec::new();
         let mut cuts = Vec::new();
         for set in 0..self.image.symbols.tree_sets().len() {
-            let Some(name) = self.set_source(crate::base::id::Id::new(set as u32)) else {
+            let Some(name) = self.sets[set] else {
                 built.push(None);
                 continue;
             };

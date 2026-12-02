@@ -140,7 +140,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
     }
 
     pub fn tick(&self) -> bool {
-        self.run.tick()
+        self.run.input.meter.tick()
     }
 
     pub(crate) fn loc(&self, node: Id<crate::tree::NodeSpec>) -> Loc {

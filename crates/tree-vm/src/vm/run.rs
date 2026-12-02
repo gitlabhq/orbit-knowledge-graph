@@ -338,18 +338,6 @@ impl<'t> Run<'t> {
             .sym_of(loc.node, self.symbols())
     }
 
-    pub(crate) fn step(&self) -> bool {
-        self.input.meter.check()
-    }
-
-    pub(crate) fn tick(&self) -> bool {
-        self.input.meter.tick()
-    }
-
-    pub(crate) fn killed(&self) -> bool {
-        self.input.meter.killed()
-    }
-
     pub(crate) fn cursor(&self, at: Loc) -> Node<'t> {
         Node::new(self.input.trees, at.ti, at.node).metered(self.input.meter)
     }
