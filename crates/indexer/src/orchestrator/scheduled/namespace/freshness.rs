@@ -1,12 +1,12 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
 use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
 use clickhouse_client::FromArrowColumn;
-use ontology::EtlScope;
 use ontology::pipelines::PipelineDescriptor;
+use ontology::{EtlScope, ReindexSource};
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::{Histogram, ObservableGauge};
 use orbit_migrations::catalog::OntologyCatalog;
@@ -15,7 +15,7 @@ use orbit_observability::indexer::sdlc;
 use orbit_server_config::{NamespaceFreshnessConfig, ScheduleConfiguration};
 use parking_lot::Mutex;
 
-use super::datalake::NamespaceChangeQuery;
+use super::datalake::render_change_query;
 use crate::checkpoint::{
     Checkpoint, CheckpointStore, ClickHouseCheckpointStore, GLOBAL_SCOPE_KEY, NAMESPACE_KEY_PREFIX,
     namespace_position_key,
@@ -32,6 +32,9 @@ const FRESHNESS_QUERY_SQL: &str = r#"SELECT root_path, target, max(watermark) AS
 FROM changed
 WHERE root_path IN (SELECT traversal_path FROM enabled)
 GROUP BY root_path, target"#;
+
+const EXISTING_TABLES_SQL: &str = "SELECT name FROM system.tables \
+WHERE database = currentDatabase() AND name IN {tables:Array(String)}";
 
 static ENABLED_ROOTS_SQL: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -129,33 +132,54 @@ impl NamespaceFreshness {
             .collect())
     }
 
+    async fn existing_sources(
+        &self,
+        ontology: &ontology::Ontology,
+    ) -> Result<BTreeSet<ReindexSource>, TaskError> {
+        let sources = ontology.reindex_sources();
+        let tables: BTreeSet<&str> = sources.iter().map(|source| source.table.as_str()).collect();
+        let batches = self
+            .datalake
+            .query(EXISTING_TABLES_SQL)
+            .param("tables", &tables)
+            .fetch_arrow()
+            .await
+            .map_err(TaskError::new)?;
+        let existing: HashSet<String> = String::extract_column(&batches, 0)
+            .map_err(TaskError::new)?
+            .into_iter()
+            .collect();
+        Ok(sources
+            .into_iter()
+            .filter(|source| existing.contains(&source.table))
+            .collect())
+    }
+
     async fn latest_changes(
         &self,
         ontology: &ontology::Ontology,
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> Result<LatestChanges, TaskError> {
-        let batches =
-            NamespaceChangeQuery::with_select(FRESHNESS_QUERY_SQL, ontology.reindex_sources())
-                .fetch_from_existing_tables(
-                    &self.datalake,
-                    &from.format(TIMESTAMP_FORMAT).to_string(),
-                    &to.format(TIMESTAMP_FORMAT).to_string(),
-                )
-                .await
-                .map_err(TaskError::new)?;
+        let sources = self.existing_sources(ontology).await?;
+        if sources.is_empty() {
+            return Ok(LatestChanges::new());
+        }
+        let batches = self
+            .datalake
+            .query(&render_change_query(FRESHNESS_QUERY_SQL, &sources))
+            .param("lower", from.format(TIMESTAMP_FORMAT).to_string())
+            .param("upper", to.format(TIMESTAMP_FORMAT).to_string())
+            .fetch_arrow()
+            .await
+            .map_err(TaskError::new)?;
         let paths = String::extract_column(&batches, 0).map_err(TaskError::new)?;
         let targets = String::extract_column(&batches, 1).map_err(TaskError::new)?;
         let latest = DateTime::<Utc>::extract_column(&batches, 2).map_err(TaskError::new)?;
 
         let mut changes = LatestChanges::new();
         for ((path, target), latest) in paths.into_iter().zip(targets).zip(latest) {
-            let newest = changes
-                .entry(path)
-                .or_default()
-                .entry(target)
-                .or_insert(latest);
-            *newest = latest.max(*newest);
+            changes.entry(path).or_default().insert(target, latest);
         }
         Ok(changes)
     }

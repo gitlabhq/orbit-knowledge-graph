@@ -103,6 +103,13 @@ impl Checkpoint {
         }
     }
 
+    pub fn completed(watermark: DateTime<Utc>, indexed_at: DateTime<Utc>) -> Self {
+        Self {
+            indexed_at: Some(indexed_at),
+            ..Self::new(watermark)
+        }
+    }
+
     pub fn indexing_mode(&self) -> IndexingMode {
         match self.indexed_at {
             Some(_) => IndexingMode::Incremental,

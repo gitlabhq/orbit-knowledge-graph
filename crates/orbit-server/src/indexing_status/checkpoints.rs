@@ -50,9 +50,9 @@ pub struct PlanCheckpoints {
 impl PlanCheckpoints {
     pub fn is_source_unavailable(&self, plan: &str) -> bool {
         self.by_plan.get(plan).is_some_and(|checkpoint| {
-            let mut stored = Checkpoint::new(checkpoint.watermark);
-            stored.indexed_at = checkpoint.indexed_at;
-            stored.is_source_unavailable()
+            checkpoint.indexed_at.is_some_and(|indexed_at| {
+                Checkpoint::completed(checkpoint.watermark, indexed_at).is_source_unavailable()
+            })
         })
     }
 
