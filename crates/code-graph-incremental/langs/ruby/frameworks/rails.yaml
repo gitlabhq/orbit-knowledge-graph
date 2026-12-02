@@ -1,7 +1,9 @@
 module:
   name: ruby_rails
   layer: languages
-  applies: { scope: ruby }
+  applies:
+    scope: ruby
+    when: ['(__dir "config" (__file "application.rb"))', '(__dir "app" (__dir "models"))', '(__dir "app" (__dir "controllers"))']
   imports: [ruby]
 
 data:

@@ -40,6 +40,7 @@ pub struct TreeData {
     pub origin: Option<std::sync::Arc<crate::base::error::Origin>>,
     pub mount: Option<Mount>,
     pub mounts: Vec<(Id<NodeSpec>, u32)>,
+    pub guards: u32,
 }
 
 #[derive(

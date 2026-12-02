@@ -47,6 +47,18 @@ impl Engine {
         open: impl FnOnce(&[String]) -> Result<I, E>,
         limits: &Meter,
     ) -> Result<(Session, Report), E> {
+        let guards = self.guards(entries, limits)?;
+        let flipped: Vec<String> = (session.trees.iter())
+            .filter(|tree| tree.mount.is_none())
+            .filter(|tree| {
+                let route = self.frontend.route(&tree.label).unwrap_or(0);
+                self.rules(route, tree.guards) != self.rules(route, guards)
+            })
+            .map(|tree| tree.label.clone())
+            .collect();
+        for label in &flipped {
+            session.fingerprints.remove(label);
+        }
         let (listed, removed) = session.diff(entries);
         let source = open(&listed)?;
         let mut report = Report {
@@ -110,7 +122,8 @@ impl Engine {
                 label,
                 text: Some(text),
             };
-            let ran: Ran = self.build_input(input, limits).and_then(|(tree, cut)| {
+            let ran: Ran = self.build_input(input, limits).and_then(|(mut tree, cut)| {
+                tree.guards = guards;
                 let (trees, edges, mut report) = self.run_tree(tree, limits)?;
                 report.cuts.extend(cut);
                 Ok((trees, edges, report))
@@ -144,8 +157,9 @@ impl Engine {
                 Some(Outcome::Failed(reason)) => reason.as_str(),
                 None => "",
             };
-            if let Some(stub) = self.stub(label, about.bytes, reason) {
-                let tree = stub.0.freeze();
+            if let Some(TreeBuilder(mut stub)) = self.stub(label, about.bytes, reason) {
+                stub.guards = guards;
+                let tree = stub.freeze();
                 let label = tree.label.clone();
                 session.push(&label, vec![tree], Vec::new());
             }
@@ -160,6 +174,39 @@ impl Engine {
         let (session, done) = self.group_phases(data, limits)?;
         report.add(done);
         Ok((session, report))
+    }
+
+    fn guards(&self, entries: &[(&str, Fingerprint)], limits: &Meter) -> Result<u32, Stop> {
+        let pipeline = &self.image.pipeline;
+        let Some(set) = pipeline.guard_set else {
+            return Ok(0);
+        };
+        let name = self.sets[set.index()].expect("a whole tree set has a source");
+        let inputs: Vec<Input> = (entries.iter())
+            .map(|&(label, _)| Input { label, text: None })
+            .collect();
+        let (TreeBuilder(tree), _) = self.frontend.build(
+            Route::Set(name),
+            &inputs,
+            self.vocab(),
+            &self.image.config,
+            limits,
+        )?;
+        let tree = tree.freeze();
+        let (mut caps, mut mask) = (Vec::new(), 0);
+        for node in tree.root().subtree() {
+            for (bit, when) in pipeline.guards.iter().enumerate() {
+                let symbols = &self.image.symbols;
+                if mask >> bit & 1 == 0
+                    && when
+                        .iter()
+                        .any(|m| m.capture(symbols, node, &mut caps, &[]))
+                {
+                    mask |= 1 << bit;
+                }
+            }
+        }
+        Ok(mask)
     }
 
     fn unread(&self, label: &str, report: &mut Report) -> Outcome {

@@ -31,7 +31,7 @@ fixtures:
         end
       end
 
-  - path: app/local_external_client.rb
+  - path: app/models/local_external_client.rb
     content: |
       require "local_external_client"
 

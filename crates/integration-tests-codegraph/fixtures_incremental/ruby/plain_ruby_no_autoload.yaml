@@ -1,0 +1,28 @@
+name: Plain Ruby without a Rails layout emits no autoload imports
+
+fixtures:
+  - path: lib/runner.rb
+    content: |
+      class Runner < Base
+        def run
+          Faraday.new
+          Client.fetch
+          Api::Client.new
+          Api::LIMIT
+        end
+      end
+
+tests:
+  - name: "the runner is indexed"
+    query: |
+      MATCH (d:Definition) WHERE d.fqn = 'Runner::run'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+
+  - name: "constant references are not autoload imports"
+    query: |
+      MATCH (s:ImportedSymbol) WHERE s.import_type = 'Autoload'
+      RETURN s.identifier_name AS name
+    assert:
+      - { row_count: 0 }

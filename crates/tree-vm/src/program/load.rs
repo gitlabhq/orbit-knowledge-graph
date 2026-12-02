@@ -18,7 +18,7 @@ pub(crate) fn load(
     scopes: &[(Option<&str>, bool)],
     registered: Vec<Registration>,
     config: Config,
-) -> Result<(Image, Vec<usize>), Error> {
+) -> Result<(Image, Vec<Vec<(u32, usize)>>), Error> {
     let pipeline = yaml::load("pipeline.yaml", source.pipeline)?;
     let docs = (source.modules.iter())
         .map(|&(path, text)| yaml::load(path, text).map_err(|e| e.context(format_args!("{path}"))))
@@ -26,7 +26,7 @@ pub(crate) fn load(
     let named: Vec<_> = (source.modules.iter().zip(&docs))
         .map(|(&(path, _), doc)| (path, doc.root()))
         .collect();
-    let (modules, of_source) = read::load(pipeline.root(), &named, scopes)?;
+    let (modules, routes) = read::load(pipeline.root(), &named, scopes)?;
     let declared = Pipeline::declare(&symbols, &modules)?;
     let pipeline = Pipeline::build(&symbols, &declared, &modules, registered)?;
     pipeline.validate(&declared)?;
@@ -38,7 +38,7 @@ pub(crate) fn load(
         config,
         pipeline,
     };
-    Ok((image, of_source))
+    Ok((image, routes))
 }
 
 fn hash(source: &PipelineSource, scopes: &[(Option<&str>, bool)]) -> u64 {

@@ -316,6 +316,8 @@ pub struct Pipeline {
     pub(crate) parse: Budgeted,
     pub(crate) stubs: Option<StubSpec>,
     pub(crate) labels: std::sync::Arc<Labels>,
+    pub(crate) guards: Vec<Vec<Match>>,
+    pub(crate) guard_set: Option<Id<crate::tree::symbols::TreeSet>>,
 }
 
 pub struct Labels {

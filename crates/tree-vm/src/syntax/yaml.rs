@@ -236,6 +236,7 @@ const SCHEMA: &[(&str, &[Key])] = &[
             ("groups", Of::Seq("group"), None, BAD),
             ("parse", Of::Map("budget"), None, BAD),
             ("stubs", Of::Map("stubs"), None, BAD),
+            ("guards", Of::Str, None, BAD),
         ],
     ),
     (
@@ -314,7 +315,10 @@ const SCHEMA: &[(&str, &[Key])] = &[
     ),
     (
         "applies",
-        &[("scope", Of::Names, Some("bad_applies"), "bad_applies")],
+        &[
+            ("scope", Of::Names, Some("bad_applies"), "bad_applies"),
+            ("when", Of::Names, None, "bad_guard"),
+        ],
     ),
     (
         "stage",

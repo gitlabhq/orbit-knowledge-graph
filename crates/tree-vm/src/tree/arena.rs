@@ -55,6 +55,7 @@ impl Tree<Building> {
             origin: None,
             mount: None,
             mounts: Vec::new(),
+            guards: 0,
         })
     }
 

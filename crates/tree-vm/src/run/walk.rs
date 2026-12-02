@@ -694,6 +694,7 @@ fn mount(
     let mut tree = Tree::new(point);
     tree.label = host.label.clone();
     tree.source = host.source.clone();
+    tree.guards = host.guards;
     let root = tree.root().index();
     tree.graft(root, Some(&sub), sub.root, |tree, into, _, node| {
         tree.append(into, shifted(node, &base))

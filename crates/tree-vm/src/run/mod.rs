@@ -81,7 +81,7 @@ pub trait Frontend: Send + Sync {
 }
 
 pub struct Engine {
-    pub(crate) routes: Vec<usize>,
+    pub(crate) routes: Vec<Vec<(u32, usize)>>,
     pub(crate) sets: Vec<Option<&'static str>>,
     pub(crate) image: Image,
     pub(crate) hooks: Vec<Hooks>,
@@ -279,16 +279,22 @@ impl Engine {
 
     pub(crate) fn rules_of(&self, trees: Trees<'_>, ti: Id<Tree>) -> usize {
         let tree = trees.get(ti);
-        if let Some(m) = tree.mount {
-            let route = self
-                .frontend
-                .named(self.image.symbols.syms.name(m.frontend));
-            return self.routes[route.unwrap_or(0)];
-        }
-        match trees.set_of(ti) == self.image.declared.input_set() {
-            true => self.routes[self.frontend.route(&tree.label).unwrap_or(0)],
-            false => self.image.whole_rules,
-        }
+        let route = match tree.mount {
+            Some(m) => (self.frontend).named(self.image.symbols.syms.name(m.frontend)),
+            None if trees.set_of(ti) == self.image.declared.input_set() => {
+                self.frontend.route(&tree.label)
+            }
+            None => return self.image.whole_rules,
+        };
+        self.rules(route.unwrap_or(0), tree.guards)
+    }
+
+    pub(crate) fn rules(&self, route: usize, guards: u32) -> usize {
+        let variants = &self.routes[route];
+        let bits = variants.iter().fold(0, |bits, (mask, _)| bits | mask);
+        (variants.iter())
+            .find(|(mask, _)| *mask == guards & bits)
+            .map_or(variants[0].1, |&(_, at)| at)
     }
 }
 

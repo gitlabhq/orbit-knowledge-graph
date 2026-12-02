@@ -21,6 +21,7 @@ pub(crate) struct Modules<'a> {
     composed: HashMap<(Option<u8>, usize), Shapes>,
     pub(crate) shared: Vec<usize>,
     pub(crate) sets: Vec<(Vec<usize>, Vec<&'a str>)>,
+    pub(crate) guards: Vec<Vec<Node<'a>>>,
 }
 
 #[derive(PartialEq)]
@@ -46,6 +47,7 @@ struct Module<'a> {
     layer: &'a str,
     rank: usize,
     applies: Applies<'a>,
+    when: Vec<Node<'a>>,
     imports: Vec<&'a str>,
     top: Node<'a>,
     head: Node<'a>,
@@ -67,7 +69,7 @@ pub(crate) fn load<'a>(
     pipeline: Node<'a>,
     docs: &[(&'a str, Node<'a>)],
     scopes: &[(Option<&str>, bool)],
-) -> R<(Modules<'a>, Vec<usize>)> {
+) -> R<(Modules<'a>, Vec<Vec<(u32, usize)>>)> {
     check(pipeline, "pipeline")?;
     let layers = strs(get(pipeline, "layers"));
     let phases: Vec<Node<'a>> = get(pipeline, "phases")
@@ -109,6 +111,7 @@ pub(crate) fn load<'a>(
         composed: HashMap::new(),
         shared: Vec::new(),
         sets: Vec::new(),
+        guards: Vec::new(),
     };
     let tree_sets: Vec<(&str, Node<'a>)> = get(pipeline, "tree_sets")
         .into_iter()
@@ -127,18 +130,47 @@ pub(crate) fn load<'a>(
     let (inputs, whole) = (walking(true), walking(false));
     out.shared = out.linearize(&out.roots(|a| *a == Applies::All))?;
     out.scope_all(&out.shared.clone())?;
-    let mut of_source = Vec::new();
+    let guarded: Vec<usize> = (0..out.modules.len())
+        .filter(|&m| !out.modules[m].when.is_empty())
+        .collect();
+    if let Some(&m) = guarded.get(16) {
+        return Err(fail(
+            out.modules[m].head,
+            "too_many_guards",
+            "at most 16 modules carry a guard",
+        ));
+    }
+    out.guards = (guarded.iter())
+        .map(|&m| out.modules[m].when.clone())
+        .collect();
+    let mut routes = Vec::new();
     for (scope, _) in scopes {
-        let order = out.linearize(&out.roots(|a| a.selects(*scope)))?;
-        let at = match out.sets.iter().position(|(o, _)| *o == order) {
-            Some(at) => at,
-            None => {
-                out.scope_all(&order)?;
-                out.sets.push((order, inputs.clone()));
-                out.sets.len() - 1
-            }
-        };
-        of_source.push(at);
+        let mine: Vec<usize> = (0..guarded.len())
+            .filter(|&g| out.modules[guarded[g]].applies.selects(*scope))
+            .collect();
+        let mut variants = Vec::new();
+        for pick in 0..1u32 << mine.len() {
+            let mask = (0..mine.len())
+                .filter(|b| pick >> b & 1 == 1)
+                .fold(0, |mask, b| mask | 1 << mine[b]);
+            let off = |m: usize| {
+                (guarded.iter().position(|&g| g == m)).is_some_and(|g| mask >> g & 1 == 0)
+            };
+            let roots: Vec<usize> = (out.roots(|a| a.selects(*scope)).into_iter())
+                .filter(|&m| !off(m))
+                .collect();
+            let order = out.linearize(&roots)?;
+            let at = match out.sets.iter().position(|(o, _)| *o == order) {
+                Some(at) => at,
+                None => {
+                    out.scope_all(&order)?;
+                    out.sets.push((order, inputs.clone()));
+                    out.sets.len() - 1
+                }
+            };
+            variants.push((mask, at));
+        }
+        routes.push(variants);
     }
     let read: Vec<Option<&str>> = (scopes.iter())
         .filter(|(_, r)| *r)
@@ -148,7 +180,7 @@ pub(crate) fn load<'a>(
     out.scope_all(&order)?;
     out.sets.push((order, whole));
     out.compose();
-    Ok((out, of_source))
+    Ok((out, routes))
 }
 
 fn module<'a>(layers: &[&str], path: &'a str, top: Node<'a>) -> R<Module<'a>> {
@@ -166,6 +198,13 @@ fn module<'a>(layers: &[&str], path: &'a str, top: Node<'a>) -> R<Module<'a>> {
             format!("layer {layer} is not in pipeline.yaml layers"),
         )
     })?;
+    let when =
+        (get(head, "applies").and_then(|a| get(a, "when"))).map_or_else(Vec::new, |w| {
+            match w.is(SEQ) {
+                true => w.children().collect(),
+                false => vec![w],
+            }
+        });
     let applies = match get(head, "applies") {
         None => Applies::Imported,
         Some(v) if str(v) == Some("all") => Applies::All,
@@ -182,6 +221,7 @@ fn module<'a>(layers: &[&str], path: &'a str, top: Node<'a>) -> R<Module<'a>> {
         layer,
         rank,
         applies,
+        when,
         imports: strs(get(head, "imports")),
         top,
         head,

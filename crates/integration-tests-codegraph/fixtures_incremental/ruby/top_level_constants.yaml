@@ -8,7 +8,7 @@ name: "Ruby constant definitions — covers gitlab-org/gitlab#600282 and gitlab-
 # a result. Lowercase locals must not be indexed.
 
 fixtures:
-  - path: lib/top_level.rb
+  - path: app/models/top_level.rb
     content: |
       TOP_LEVEL_LIMIT = 100
       DEFAULT_GREETING = "hello"
@@ -17,7 +17,7 @@ fixtures:
       counter = 0
       result = counter + TOP_LEVEL_LIMIT
 
-  - path: lib/security/project_tracked_context.rb
+  - path: app/models/security/project_tracked_context.rb
     content: |
       module Security
         class ProjectTrackedContext
@@ -36,7 +36,7 @@ fixtures:
         end
       end
 
-  - path: lib/deeply_nested.rb
+  - path: app/models/deeply_nested.rb
     content: |
       module Outer
         module Middle
@@ -50,7 +50,7 @@ fixtures:
         end
       end
 
-  - path: lib/qualified_assignment.rb
+  - path: app/models/qualified_assignment.rb
     content: |
       module Registry
       end
@@ -58,7 +58,7 @@ fixtures:
       Registry::DEFAULT_TIMEOUT = 30
       Registry::FEATURES = [:fast, :safe]
 
-  - path: lib/mixed_kinds.rb
+  - path: app/models/mixed_kinds.rb
     content: |
       class Mixed
         TYPED_CONST = 5
@@ -79,7 +79,7 @@ fixtures:
         local_var = 99
       end
 
-  - path: lib/singleton_constants.rb
+  - path: app/models/singleton_constants.rb
     content: |
       class WithSingleton
         OUTER_CONST = 1
@@ -89,7 +89,7 @@ fixtures:
         end
       end
 
-  - path: lib/constant_users.rb
+  - path: app/models/constant_users.rb
     content: |
       require_relative "security/project_tracked_context"
       require_relative "deeply_nested"
@@ -129,7 +129,7 @@ tests:
   - name: "top-level constants have FQN equal to their name"
     query: |
       MATCH (d:Definition)
-      WHERE d.file_path = 'lib/top_level.rb'
+      WHERE d.file_path = 'app/models/top_level.rb'
         AND d.definition_type = 'Constant'
       RETURN d.fqn AS fqn
     assert:
@@ -150,12 +150,12 @@ tests:
       RETURN d.fqn AS fqn, d.file_path AS file_path
     assert:
       - { row_count: 1 }
-      - { row: { fqn: "Security::ProjectTrackedContext::MAX_TRACKED_REFS_PER_PROJECT", file_path: "lib/security/project_tracked_context.rb" } }
+      - { row: { fqn: "Security::ProjectTrackedContext::MAX_TRACKED_REFS_PER_PROJECT", file_path: "app/models/security/project_tracked_context.rb" } }
 
   - name: "all constants in ProjectTrackedContext are indexed"
     query: |
       MATCH (d:Definition)
-      WHERE d.file_path = 'lib/security/project_tracked_context.rb'
+      WHERE d.file_path = 'app/models/security/project_tracked_context.rb'
         AND d.definition_type = 'Constant'
       RETURN d.fqn AS fqn
     assert:
@@ -171,7 +171,7 @@ tests:
   - name: "deeply nested constants carry every enclosing scope"
     query: |
       MATCH (d:Definition)
-      WHERE d.file_path = 'lib/deeply_nested.rb'
+      WHERE d.file_path = 'app/models/deeply_nested.rb'
         AND d.definition_type = 'Constant'
       RETURN d.fqn AS fqn
     assert:
@@ -186,7 +186,7 @@ tests:
   - name: "qualified constant assignments are indexed"
     query: |
       MATCH (d:Definition)
-      WHERE d.file_path = 'lib/qualified_assignment.rb'
+      WHERE d.file_path = 'app/models/qualified_assignment.rb'
         AND d.definition_type = 'Constant'
       RETURN d.name AS name
     assert:
@@ -206,7 +206,7 @@ tests:
   - name: "constants of every value-literal RHS kind are indexed"
     query: |
       MATCH (d:Definition)
-      WHERE d.file_path = 'lib/mixed_kinds.rb'
+      WHERE d.file_path = 'app/models/mixed_kinds.rb'
         AND d.definition_type = 'Constant'
       RETURN d.fqn AS fqn
     assert:
@@ -233,7 +233,7 @@ tests:
   - name: "constant inside class << self stays under the enclosing class"
     query: |
       MATCH (d:Definition)
-      WHERE d.file_path = 'lib/singleton_constants.rb'
+      WHERE d.file_path = 'app/models/singleton_constants.rb'
         AND d.definition_type = 'Constant'
       RETURN d.fqn AS fqn
     assert:
@@ -257,7 +257,7 @@ tests:
   - name: "the bare `counter` local is not promoted to a Definition"
     query: |
       MATCH (d:Definition)
-      WHERE d.file_path = 'lib/top_level.rb'
+      WHERE d.file_path = 'app/models/top_level.rb'
         AND d.name = 'counter'
       RETURN d.name AS name
     assert:
@@ -306,7 +306,7 @@ tests:
   - name: "ContextUser methods are indexed"
     query: |
       MATCH (d:Definition)
-      WHERE d.file_path = 'lib/constant_users.rb'
+      WHERE d.file_path = 'app/models/constant_users.rb'
         AND d.definition_type = 'Method'
       RETURN d.fqn AS fqn
     assert:
