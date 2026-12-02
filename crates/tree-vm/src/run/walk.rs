@@ -5,7 +5,7 @@ use crate::base::id::Id;
 use crate::observe::{Event, VmCounts};
 use crate::pattern::{self, Cap, Nodes, Pat};
 use crate::program::out::Out;
-use crate::program::{MAX_FIXPOINT_ROUNDS, Pass, Phase, Template, TreeSets};
+use crate::program::{Pass, Phase, Template, TreeSets};
 use crate::run::{Engine, Log};
 use crate::sentinel::schedule::Scheduler;
 use crate::sentinel::{Axis, Meter, Stop};
@@ -15,7 +15,8 @@ use crate::tree::symbols::Symbols;
 use crate::tree::value::Loc;
 use crate::tree::{Building, Edge, Frozen, IndexCache, NodeSpec, Part, Set, Tree, TreeData, Trees};
 use crate::vm;
-use crate::vm::run::{Indexed, Reading, Run};
+use crate::vm::fixpoint::Fixpoint;
+use crate::vm::run::{Indexed, Reading, Rules, Run};
 
 pub(crate) trait Walker: Send + Sync {
     fn phase(
@@ -92,10 +93,9 @@ impl Walker for PhaseWalk {
                 .filter(|e| !known.contains(e) && seen.insert(*e))
                 .collect::<Vec<Edge>>()
         };
-        let mut n = 0;
-        let mut round;
+        let mut fixpoint = Fixpoint::rounds();
         let end = loop {
-            round = n;
+            let n = fixpoint.round() as usize;
             let from = if n == 0 { "start" } else { "round" };
             log.go("phase", of, from, "round", Some(n));
             log.go("round", of, "", "pending", Some(n));
@@ -105,7 +105,11 @@ impl Walker for PhaseWalk {
                     let graph = Graph::new(attrs, base.iter().copied().flatten().chain(&last));
                     let parts = parts(sets);
                     let at: Vec<Id<Tree>> = pending.iter().map(|&i| walk[i]).collect();
-                    walk_shared(phase, n, &parts, reads, &at, &graph, engine, &scope)
+                    let trees = Trees::Sets(&parts, reads);
+                    let rules: Vec<usize> = (0..parts.iter().map(|p| p.len()).sum::<usize>())
+                        .map(|ti| engine.rules_of(trees, Id::new(ti as u32)))
+                        .collect();
+                    walk_shared(phase, n, &parts, reads, &at, &graph, engine, &scope, &rules)
                 }
                 false => walk_own(phase, n, sets, engine, &scope),
             };
@@ -145,12 +149,11 @@ impl Walker for PhaseWalk {
                 dirty: pending.len(),
                 edges: last.len(),
             });
-            n += 1;
             if !phase.until_stable || pending.is_empty() {
                 break Ok(None);
             }
-            if n == MAX_FIXPOINT_ROUNDS as usize {
-                break Ok(Some(n));
+            if !fixpoint.again() {
+                break Ok(Some(fixpoint.cut(phase.name.clone())));
             }
         };
         let mut out = Out {
@@ -163,18 +166,10 @@ impl Walker for PhaseWalk {
         }
         let (to, end) = match end {
             Ok(None) => ("stable", End::Stable(out)),
-            Ok(Some(rounds)) => {
-                let cut = Stop::cut(
-                    phase.name.clone(),
-                    "",
-                    rounds as u64,
-                    MAX_FIXPOINT_ROUNDS as u64,
-                );
-                ("capped", End::Capped { out, cut })
-            }
+            Ok(Some(cut)) => ("capped", End::Capped { out, cut }),
             Err(killed) => ("killed", End::Killed { killed, kept: out }),
         };
-        log.go("phase", of, "round", to, Some(round));
+        log.go("phase", of, "round", to, Some(fixpoint.round() as usize));
         Ok(end)
     }
 }
@@ -190,7 +185,7 @@ impl TreeRun {
     fn add(&mut self, run: &mut Run<'_>) -> Result<(), Stop> {
         self.memo_entries += run.memo.entries.len() as u64;
         self.out.extend(run.end()?);
-        self.reads.extend(run.graph_reads.take());
+        self.reads.extend(std::mem::take(&mut run.graph_reads));
         Ok(())
     }
 
@@ -355,6 +350,7 @@ fn walk_shared(
     graph: &Graph,
     engine: &Engine,
     scope: &Meter,
+    rules: &[usize],
 ) -> Result<Vec<TreeRun>, Stop> {
     let trees = Trees::Sets(parts, reads);
     Scheduler::ambient()
@@ -365,6 +361,7 @@ fn walk_shared(
                     .take_while(|&t| trees.get(Id::new(t)).mount.is_some())
                     .count();
             let mut group = Shared { parts, len };
+            let at = top.index();
             walk_group(
                 phase,
                 round,
@@ -374,6 +371,7 @@ fn walk_shared(
                 top.get(),
                 reads,
                 Some(graph),
+                (&rules[..at], &rules[at + len..]),
             )
         })
         .into_iter()
@@ -388,6 +386,18 @@ fn walk_own(
     scope: &Meter,
 ) -> Result<Vec<TreeRun>, Stop> {
     let set = phase.walks.iter().next().expect("a phase walks a tree set");
+    let rules = {
+        let parts = parts(sets);
+        let trees = Trees::Sets(&parts, 0);
+        let start: usize = sets[..set.index()].iter().map(Set::len).sum();
+        let end = start + sets[set.index()].len();
+        let total: usize = sets.iter().map(Set::len).sum();
+        let of = |r: std::ops::Range<usize>| {
+            r.map(|ti| engine.rules_of(trees, Id::new(ti as u32)))
+                .collect::<Vec<usize>>()
+        };
+        [of(0..start), of(end..total)]
+    };
     let (before, rest) = sets.split_at_mut(set.index());
     let (mine, after) = rest.split_first_mut().expect("every tree set has an entry");
     let at = Around {
@@ -395,6 +405,7 @@ fn walk_own(
         after,
         start: before.iter().map(|s| s.len() as u32).sum(),
         reads: phase.reads.0 | TreeSets::only(set).0,
+        rules,
     };
     match mine {
         Set::Building(trees) => walk_set(phase, round, engine, scope, &at, trees, &mut Vec::new()),
@@ -409,6 +420,7 @@ struct Around<'a> {
     after: &'a [Set],
     start: u32,
     reads: u64,
+    rules: [Vec<usize>; 2],
 }
 
 fn walk_set<S: Send + Sync>(
@@ -443,7 +455,15 @@ where
                 ones,
             };
             let done = walk_group(
-                phase, round, engine, scope, &mut own, at.start, at.reads, None,
+                phase,
+                round,
+                engine,
+                scope,
+                &mut own,
+                at.start,
+                at.reads,
+                None,
+                (&at.rules[0], &at.rules[1]),
             );
             (own.trees, done)
         },
@@ -475,6 +495,7 @@ fn walk_group(
     start: u32,
     reads: u64,
     graph: Option<&Graph>,
+    around: (&[usize], &[usize]),
 ) -> Result<TreeRun, Stop> {
     let label = Trees::Sets(&group.view(), reads)
         .get(Id::new(start))
@@ -501,21 +522,21 @@ fn walk_group(
             let plan = walks(phase, engine, Trees::Sets(&group.view(), reads), ti);
             for (rules, passes) in plan {
                 'passes: for pass in passes {
-                    let (mut nodes, mut at, mut rounds, mut replaced) = (None, 0, 0, false);
+                    let (mut nodes, mut at, mut fixpoint, mut replaced) =
+                        (None, 0, Fixpoint::rounds(), false);
                     loop {
                         let (writes, ended) = {
                             let parts = group.view();
                             let trees = Trees::Sets(&parts, reads);
-                            let rules_of = |t: Trees<'_>, ti| engine.rules_of(t, ti);
-                            let indexed = Indexed::new(
-                                phase,
-                                trees,
-                                image,
-                                &engine.hooks,
-                                &engine.observer,
-                                &rules_of,
-                                scope,
-                            );
+                            let mine: Vec<usize> = (0..group.len() as u32)
+                                .map(|j| engine.rules_of(trees, Id::new(start + j)))
+                                .collect();
+                            let per_tree = Rules {
+                                before: around.0,
+                                mine: &mine,
+                                after: around.1,
+                            };
+                            let indexed = Indexed::new(image, per_tree, scope);
                             let input = Reading {
                                 trees,
                                 ti,
@@ -532,10 +553,7 @@ fn walk_group(
                                 let nodes =
                                     nodes.get_or_insert_with(|| order(trees, ti, pass, &meter));
                                 if at == nodes.len() {
-                                    if !(replaced
-                                        && pass.repeat
-                                        && rounds + 1 < MAX_FIXPOINT_ROUNDS)
-                                    {
+                                    if !(replaced && pass.repeat && fixpoint.again()) {
                                         found.1 = Some(false);
                                         break;
                                     }
@@ -543,8 +561,8 @@ fn walk_group(
                                         found.1 = Some(true);
                                         break;
                                     }
-                                    (*nodes, at, rounds, replaced) =
-                                        (order(trees, ti, pass, &meter), 0, rounds + 1, false);
+                                    (*nodes, at, replaced) =
+                                        (order(trees, ti, pass, &meter), 0, false);
                                     continue;
                                 }
                                 if !meter.flush() {

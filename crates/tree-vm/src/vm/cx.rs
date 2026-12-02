@@ -1,20 +1,18 @@
 use std::any::Any;
 use std::marker::PhantomData;
 
-use rustc_hash::FxHashMap;
-
 use crate::base::id::Id;
 #[cfg(feature = "profile")]
 use crate::observe::Event;
 use crate::program::host::{Arg, Entry, Kind, Registration};
 use crate::program::out::Row;
 use crate::sentinel::{Axis, Stop};
+use crate::tree::Edge;
 use crate::tree::Node;
 use crate::tree::edit::Edit;
 use crate::tree::value::Loc;
 use crate::tree::value::Val;
 use crate::tree::value::Vals;
-use crate::tree::{Edge, EdgeKind};
 use crate::vm::run::Run;
 
 pub trait Module: Sized + 'static {
@@ -44,11 +42,22 @@ pub(crate) struct Hooks {
     pub(crate) finish: fn(&mut Run<'_>, u8),
 }
 
-pub(crate) const fn register<M: Module>() -> (Registration, Hooks) {
+pub(crate) fn register<M: Module>() -> (Registration, Hooks) {
+    let functions = M::functions()
+        .iter()
+        .enumerate()
+        .map(|(index, f)| Entry {
+            slot: 0,
+            index: index as u16,
+            name: f.name,
+            sig: f.sig,
+            kind: f.kind,
+        })
+        .collect();
     (
         Registration {
             name: M::NAME,
-            describe: describe::<M>,
+            functions,
             kinds: M::KINDS,
             tags: M::TAGS,
             defs: M::DEFS,
@@ -62,35 +71,21 @@ pub(crate) const fn register<M: Module>() -> (Registration, Hooks) {
     )
 }
 
-pub(crate) fn new_state<M: Module>() -> Box<dyn Any> {
+fn new_state<M: Module>() -> Box<dyn Any> {
     Box::new(M::State::default())
 }
 
-pub(crate) fn describe<M: Module>(slot: u8) -> Vec<Entry> {
-    M::functions()
-        .iter()
-        .enumerate()
-        .map(|(index, f)| Entry {
-            slot,
-            index: index as u16,
-            name: f.name,
-            sig: f.sig,
-            kind: f.kind,
-        })
-        .collect()
-}
-
-pub(crate) fn invoke<M: Module>(run: &mut Run<'_>, slot: u8, index: u16, args: &[Vals]) -> Vals {
+fn invoke<M: Module>(run: &mut Run<'_>, slot: u8, index: u16, args: &[Vals]) -> Vals {
     (M::functions()[usize::from(index)].call)(&mut Cx::new(run, slot), args)
 }
 
-pub(crate) fn start<M: Module>(run: &mut Run<'_>, slot: u8, root: Id<crate::tree::NodeSpec>) {
+fn start<M: Module>(run: &mut Run<'_>, slot: u8, root: Id<crate::tree::NodeSpec>) {
     let mut cx = Cx::new(run, slot);
     let root = cx.at(root).host_root();
     M::start(&mut cx, root);
 }
 
-pub(crate) fn finish<M: Module>(run: &mut Run<'_>, slot: u8) {
+fn finish<M: Module>(run: &mut Run<'_>, slot: u8) {
     M::finish(&mut Cx::new(run, slot));
 }
 
@@ -188,15 +183,6 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.run.text_of(val)
     }
 
-    pub(crate) fn edge_targets(
-        &self,
-        kind: EdgeKind,
-        key: Option<u8>,
-        from: Loc,
-    ) -> impl Iterator<Item = Loc> + use<'t, M> {
-        self.run.edge_targets(kind, key, from)
-    }
-
     pub fn state(&mut self) -> &mut M::State {
         self.run.used |= 1u64 << self.slot;
         self.slot_state()
@@ -261,14 +247,6 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.run.scope_above(at)
     }
 
-    pub(crate) fn piece(
-        &self,
-        ti: Id<crate::tree::Tree>,
-        id: Id<crate::program::expr::IndexSpec>,
-    ) -> Option<(Id<crate::tree::Tree>, &'t crate::tree::Piece)> {
-        Some(self.run.input.indexed?.piece(ti, id))
-    }
-
     #[cfg_attr(
         not(feature = "profile"),
         expect(unused_variables, reason = "only the profile feature reads selects")
@@ -285,21 +263,5 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
             scanned,
             matched,
         });
-    }
-
-    pub(crate) fn set_index(
-        &self,
-        set: Id<crate::tree::symbols::TreeSet>,
-        id: Id<crate::program::expr::IndexSpec>,
-    ) -> Option<&'t FxHashMap<u32, Vec<Loc>>> {
-        Some(self.run.input.indexed?.set_index(set, id))
-    }
-
-    pub(crate) fn tails(
-        &self,
-        set: Id<crate::tree::symbols::TreeSet>,
-        id: Id<crate::program::expr::IndexSpec>,
-    ) -> Option<&'t FxHashMap<u32, Vec<u32>>> {
-        Some(self.run.input.indexed?.tails(set, id))
     }
 }

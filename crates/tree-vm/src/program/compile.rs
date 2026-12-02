@@ -7,8 +7,8 @@ use crate::pattern::{self, Shapes, Slots, Tpl};
 use crate::program::expr::{Expr, IndexSpec, Scope, bare as unwrapped, word};
 use crate::program::host::{Entry, Kind, Registration, Registry};
 use crate::program::{
-    BudgetSpec, Budgeted, Cache, Cases, DataSpec, Def, Group, Indexer, Labels, MAX_FIXPOINT_ROUNDS,
-    Match, Pass, Phase, Pipeline, Roles, StubSpec, Template, TreeSets,
+    BudgetSpec, Budgeted, Cache, Cases, DataSpec, Def, Group, Indexer, Labels, Match, Pass, Phase,
+    Pipeline, Roles, StubSpec, Template, TreeSets,
 };
 use crate::syntax::Parsed;
 use crate::syntax::parse::{Rule, child, first, rule, text};
@@ -360,7 +360,7 @@ fn group(n: Node<'_>, phases: &[Phase]) -> R<Group> {
     Ok(Group {
         name: name.to_owned(),
         phases: start..end,
-        max_passes: max_passes.unwrap_or(MAX_FIXPOINT_ROUNDS as usize),
+        max_passes: max_passes.unwrap_or(crate::vm::fixpoint::Fixpoint::ROUNDS as usize),
     })
 }
 

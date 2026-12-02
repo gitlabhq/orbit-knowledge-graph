@@ -26,7 +26,7 @@ pub enum Arg {
 
 pub(crate) struct Registration {
     pub(crate) name: &'static str,
-    pub(crate) describe: fn(u8) -> Vec<Entry>,
+    pub(crate) functions: Vec<Entry>,
     pub(crate) kinds: &'static [&'static str],
     pub(crate) tags: &'static [&'static str],
     pub(crate) defs: &'static [&'static str],
@@ -52,11 +52,15 @@ pub(crate) struct Registry {
 }
 
 impl Registry {
-    pub fn new(modules: Vec<Registration>) -> Self {
+    pub fn new(mut modules: Vec<Registration>) -> Self {
         assert!(modules.len() <= SLOTS);
         let mut table = Vec::new();
-        for (slot, m) in modules.iter().enumerate() {
-            table.extend((m.describe)(slot as u8));
+        for (slot, m) in modules.iter_mut().enumerate() {
+            let functions = std::mem::take(&mut m.functions);
+            table.extend(functions.into_iter().map(|f| Entry {
+                slot: slot as u8,
+                ..f
+            }));
         }
         Self { modules, table }
     }

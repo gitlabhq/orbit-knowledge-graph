@@ -1,10 +1,11 @@
-use std::{any::Any, cell::Cell, collections::VecDeque};
+use std::{any::Any, cell::Cell, collections::VecDeque, sync::OnceLock};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::base::id::Id;
 use crate::observe::{Event, Observed};
+use crate::program::expr::IndexSpec;
 use crate::program::host::Arg;
 use crate::program::host::Entry;
 use crate::program::image::Image;
@@ -12,166 +13,84 @@ use crate::program::out::Out;
 use crate::program::out::WHOLE;
 use crate::program::{self, Key, Phase};
 use crate::sentinel::{Meter, Stop};
-use crate::tree::GroupIds;
-use crate::tree::Node;
-use crate::tree::Tree;
-use crate::tree::Trees;
 use crate::tree::graph::Graph;
+use crate::tree::symbols::TreeSet;
 use crate::tree::value::Loc;
 use crate::tree::value::Val;
 use crate::tree::value::Vals;
+use crate::tree::{EdgeKind, GroupIds, IndexCache, Node, Piece, Tree, Trees};
 use crate::vm;
 use crate::vm::cx::Hooks;
 
+pub(crate) struct Lazy<K, V>(Box<[OnceLock<FxHashMap<K, V>>]>);
+
+impl<K, V> Lazy<K, V> {
+    fn new(slots: usize) -> Self {
+        Self((0..slots).map(|_| OnceLock::new()).collect())
+    }
+
+    fn get(&self, at: usize, build: impl FnOnce() -> FxHashMap<K, V>) -> &FxHashMap<K, V> {
+        self.0[at].get_or_init(build)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Rules<'t> {
+    pub(crate) before: &'t [usize],
+    pub(crate) mine: &'t [usize],
+    pub(crate) after: &'t [usize],
+}
+
+impl Rules<'_> {
+    fn of(self, ti: Id<Tree>) -> usize {
+        let at = ti.index();
+        let (before, mine) = (self.before.len(), self.mine.len());
+        match at {
+            _ if at < before => self.before[at],
+            _ if at < before + mine => self.mine[at - before],
+            _ => self.after[at - before - mine],
+        }
+    }
+}
+
 pub struct Indexed<'t> {
-    building: crate::tree::IndexCache,
-    pub(crate) phase: &'t Phase,
-    pub(crate) trees: Trees<'t>,
-    pub(crate) image: &'t Image,
-    pub(crate) hooks: &'t [Hooks],
-    pub(crate) observer: &'t Observed,
-    pub(crate) rules_of: &'t (dyn Fn(Trees<'_>, Id<Tree>) -> usize + Sync),
-    pub(crate) budget: &'t Meter,
-    pub(crate) set_index: Box<[std::sync::OnceLock<FxHashMap<u32, Vec<Loc>>>]>,
-    tails: Box<[std::sync::OnceLock<FxHashMap<u32, Vec<u32>>>]>,
+    building: IndexCache,
+    rules: Rules<'t>,
+    budget: &'t Meter,
+    set_index: Lazy<u32, Vec<Loc>>,
+    tails: Lazy<u32, Vec<u32>>,
 }
 
 impl<'t> Indexed<'t> {
-    pub(crate) fn new(
-        phase: &'t Phase,
-        trees: Trees<'t>,
-        image: &'t Image,
-        hooks: &'t [Hooks],
-        observer: &'t Observed,
-        rules_of: &'t (dyn Fn(Trees<'_>, Id<Tree>) -> usize + Sync),
-        budget: &'t Meter,
-    ) -> Self {
+    pub(crate) fn new(image: &Image, rules: Rules<'t>, budget: &'t Meter) -> Self {
+        let slots = image.pipeline.index_count * image.declared.tree_sets.len();
         Self {
-            building: Default::default(),
-            phase,
-            trees,
-            image,
-            hooks,
-            observer,
-            rules_of,
+            building: IndexCache::default(),
+            rules,
             budget,
-            set_index: (0..image.pipeline.index_count * image.declared.tree_sets.len())
-                .map(|_| std::sync::OnceLock::new())
-                .collect(),
-            tails: (0..image.pipeline.index_count * image.declared.tree_sets.len())
-                .map(|_| std::sync::OnceLock::new())
-                .collect(),
+            set_index: Lazy::new(slots),
+            tails: Lazy::new(slots),
         }
-    }
-
-    pub(crate) fn piece(
-        &self,
-        ti: Id<Tree>,
-        id: crate::base::id::Id<crate::program::expr::IndexSpec>,
-    ) -> (Id<Tree>, &crate::tree::Piece) {
-        let (trees, image, phase, budget) = (self.trees, self.image, self.phase, self.budget);
-        let ti = Id::new(ti.get() - trees.get(ti).mount.map_or(0, |m| m.pos));
-        let piece = trees.indexes(ti).unwrap_or(&self.building).piece(
-            image.pipeline.index_count,
-            id.index(),
-            || {
-                let meter = budget.clone();
-                let input = Reading {
-                    trees,
-                    ti,
-                    rules: (self.rules_of)(trees, ti),
-                    graph: None,
-                    indexed: None,
-                    meter: &meter,
-                };
-                let mut run = Run::new(input, phase, image, self.hooks, self.observer);
-                let root = run.cursor(Loc {
-                    ti,
-                    node: Id::new(0),
-                });
-                vm::piece(&mut run, root, id)
-            },
-        );
-        (ti, piece)
-    }
-
-    pub(crate) fn set_index(
-        &self,
-        set: Id<crate::tree::symbols::TreeSet>,
-        id: crate::base::id::Id<crate::program::expr::IndexSpec>,
-    ) -> &FxHashMap<u32, Vec<Loc>> {
-        self.set_index[set.index() * self.image.pipeline.index_count + id.index()].get_or_init(
-            || {
-                let mut map: FxHashMap<u32, Vec<Loc>> = FxHashMap::default();
-                for ti in self.trees.range(set).map(Id::new) {
-                    if self.trees.get(ti).mount.is_some() {
-                        continue;
-                    }
-                    for (&(anchor, key), nodes) in self.piece(ti, id).1 {
-                        if anchor == (WHOLE, Id::new(WHOLE)) {
-                            map.entry(key)
-                                .or_default()
-                                .extend(nodes.iter().map(|&(pos, node)| Loc {
-                                    ti: Id::new(ti.get() + pos),
-                                    node,
-                                }));
-                        }
-                    }
-                }
-                map
-            },
-        )
-    }
-
-    pub(crate) fn tails(
-        &self,
-        set: Id<crate::tree::symbols::TreeSet>,
-        id: crate::base::id::Id<crate::program::expr::IndexSpec>,
-    ) -> &FxHashMap<u32, Vec<u32>> {
-        self.tails[set.index() * self.image.pipeline.index_count + id.index()].get_or_init(|| {
-            let syms = &self.image.symbols.syms;
-            let mut keys: Vec<u32> = self.set_index(set, id).keys().copied().collect();
-            keys.sort_unstable();
-            let mut map: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
-            for key in keys {
-                let text = syms.name(key).to_string();
-                for (at, _) in text.match_indices('/') {
-                    let lead = syms.intern(&text[..at]);
-                    map.entry(syms.intern(&text[at + 1..]))
-                        .or_default()
-                        .push(lead);
-                }
-            }
-            map
-        })
     }
 }
 
-pub(crate) enum Memo {
-    Done {
-        vals: Vals,
-        deps: u64,
-        stamp: u64,
-        within: Option<(u64, Vec<Key>)>,
-        #[cfg_attr(
-            not(feature = "profile"),
-            expect(dead_code, reason = "only the profile feature reads it")
-        )]
-        capped: bool,
-        hit: Cell<bool>,
-    },
+pub(crate) struct Memo {
+    pub(crate) vals: Vals,
+    pub(crate) deps: u64,
+    pub(crate) stamp: u64,
+    pub(crate) within: Option<(u64, Vec<Key>)>,
+    #[cfg_attr(
+        not(feature = "profile"),
+        expect(dead_code, reason = "only the profile feature reads it")
+    )]
+    pub(crate) capped: bool,
+    pub(crate) hit: Cell<bool>,
 }
 
 impl Memo {
     pub(crate) fn fresh(&self, epochs: &[u64], round: u64) -> bool {
-        match self {
-            Memo::Done {
-                deps,
-                stamp: at,
-                within,
-                ..
-            } => stamp(epochs, *deps) == *at && within.as_ref().is_none_or(|(r, _)| *r == round),
-        }
+        stamp(epochs, self.deps) == self.stamp
+            && self.within.as_ref().is_none_or(|(r, _)| *r == round)
     }
 }
 
@@ -195,8 +114,8 @@ impl Table {
         while clock.len() > bound as usize {
             let Some(key) = clock.pop_front() else { break };
             match self.entries.get(&key) {
-                Some(Memo::Done { hit, .. }) if hit.get() => {
-                    hit.set(false);
+                Some(memo) if memo.hit.get() => {
+                    memo.hit.set(false);
                     clock.push_back(key);
                 }
                 Some(_) => {
@@ -224,7 +143,7 @@ pub struct Run<'t> {
     pub(crate) image: &'t Image,
     pub(crate) hooks: &'t [Hooks],
     pub(crate) observer: &'t Observed,
-    pub(crate) graph_reads: std::cell::RefCell<Vec<crate::tree::graph::End>>,
+    pub(crate) graph_reads: Vec<crate::tree::graph::End>,
     pub(crate) out: Out,
     pub(crate) states: Box<[Box<dyn Any>]>,
     pub(crate) epochs: Box<[u64]>,
@@ -238,7 +157,7 @@ pub struct Run<'t> {
     pub(crate) scopes: FxHashMap<Loc, Option<Loc>>,
     pub(crate) group_order: std::cell::OnceCell<GroupIds>,
     counts: std::cell::RefCell<Vec<crate::program::counters::Counts>>,
-    fires: std::cell::Cell<u64>,
+    fires: Cell<u64>,
 }
 
 impl<'t> Run<'t> {
@@ -261,7 +180,7 @@ impl<'t> Run<'t> {
             image,
             hooks,
             observer,
-            graph_reads: Default::default(),
+            graph_reads: Vec::new(),
             out: Out::default(),
             states: hooks.iter().map(|m| (m.state)()).collect(),
             epochs: vec![0; hooks.len()].into(),
@@ -407,20 +326,107 @@ impl<'t> Run<'t> {
     }
 
     pub(crate) fn edge_targets(
-        &self,
-        kind: crate::tree::EdgeKind,
+        &mut self,
+        kind: EdgeKind,
         key: Option<u8>,
         from: Loc,
     ) -> impl Iterator<Item = Loc> + use<'t> {
-        self.graph_reads
-            .borrow_mut()
-            .push((kind, from.ti, from.node));
+        self.graph_reads.push((kind, from.ti, from.node));
         let (all, keyed): (&[Loc], &[(Loc, Loc)]) = match (self.input.graph, key) {
             (None, _) => (&[], &[]),
             (Some(g), None) => (g.targets(kind, from), &[]),
             (Some(g), Some(slot)) => (&[], g.by_attribute(usize::from(slot), kind, from)),
         };
         all.iter().copied().chain(keyed.iter().map(|&(_, to)| to))
+    }
+
+    pub(crate) fn piece(&self, ti: Id<Tree>, id: Id<IndexSpec>) -> Option<(Id<Tree>, &'t Piece)> {
+        let ix = self.input.indexed?;
+        let trees = self.input.trees;
+        let ti = Id::new(ti.get() - trees.get(ti).mount.map_or(0, |m| m.pos));
+        let piece = trees.indexes(ti).unwrap_or(&ix.building).piece(
+            self.image.pipeline.index_count,
+            id.index(),
+            || {
+                let meter = ix.budget.clone();
+                let input = Reading {
+                    trees,
+                    ti,
+                    rules: ix.rules.of(ti),
+                    graph: None,
+                    indexed: None,
+                    meter: &meter,
+                };
+                let mut run = Run::new(input, self.phase, self.image, self.hooks, self.observer);
+                let root = run.cursor(Loc {
+                    ti,
+                    node: Id::new(0),
+                });
+                vm::piece(&mut run, root, id)
+            },
+        );
+        Some((ti, piece))
+    }
+
+    pub(crate) fn set_index(
+        &self,
+        set: Id<TreeSet>,
+        id: Id<IndexSpec>,
+    ) -> Option<&'t FxHashMap<u32, Vec<Loc>>> {
+        let ix = self.input.indexed?;
+        let at = set.index() * self.image.pipeline.index_count + id.index();
+        Some(ix.set_index.get(at, || {
+            let trees = self.input.trees;
+            let mut map: FxHashMap<u32, Vec<Loc>> = FxHashMap::default();
+            for ti in trees.range(set).map(Id::new) {
+                if trees.get(ti).mount.is_some() {
+                    continue;
+                }
+                let Some((_, piece)) = self.piece(ti, id) else {
+                    continue;
+                };
+                for (&(anchor, key), nodes) in piece {
+                    if anchor == (WHOLE, Id::new(WHOLE)) {
+                        map.entry(key)
+                            .or_default()
+                            .extend(nodes.iter().map(|&(pos, node)| Loc {
+                                ti: Id::new(ti.get() + pos),
+                                node,
+                            }));
+                    }
+                }
+            }
+            map
+        }))
+    }
+
+    pub(crate) fn tails(
+        &self,
+        set: Id<TreeSet>,
+        id: Id<IndexSpec>,
+    ) -> Option<&'t FxHashMap<u32, Vec<u32>>> {
+        let ix = self.input.indexed?;
+        let at = set.index() * self.image.pipeline.index_count + id.index();
+        Some(ix.tails.get(at, || {
+            let syms = &self.image.symbols.syms;
+            let mut keys: Vec<u32> = self
+                .set_index(set, id)
+                .into_iter()
+                .flat_map(|m| m.keys().copied())
+                .collect();
+            keys.sort_unstable();
+            let mut map: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+            for key in keys {
+                let text = syms.name(key).to_string();
+                for (at, _) in text.match_indices('/') {
+                    let lead = syms.intern(&text[..at]);
+                    map.entry(syms.intern(&text[at + 1..]))
+                        .or_default()
+                        .push(lead);
+                }
+            }
+            map
+        }))
     }
 
     pub(crate) fn scope_above(&mut self, at: Loc) -> Option<Loc> {
