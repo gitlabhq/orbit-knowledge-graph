@@ -43,31 +43,36 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
         self.write().walking = true;
         let k = self.state().k;
         let root = self.root().host_root();
-        let mut stack: Vec<Step> = root
-            .children_rev()
-            .map(|c| Step::Visit(self.groups().id(c)))
-            .collect();
-        while let Some(step) = stack.pop() {
-            let chain = matches!(step, Step::Visit(n) if {
-                let c = self.jump(self.groups().loc(n));
-                c.is(k.member) || c.is(k.object)
-            });
-            if !chain && !self.state().chains.is_empty() {
-                self.state().chains.clear();
+        self.span("ssa visit", |cx| {
+            let mut stack: Vec<Step> = root
+                .children_rev()
+                .map(|c| Step::Visit(cx.groups().id(c)))
+                .collect();
+            while let Some(step) = stack.pop() {
+                let chain = matches!(step, Step::Visit(n) if {
+                    let c = cx.jump(cx.groups().loc(n));
+                    c.is(k.member) || c.is(k.object)
+                });
+                if !chain && !cx.state().chains.is_empty() {
+                    cx.state().chains.clear();
+                }
+                match step {
+                    Step::Visit(node) => cx.visit(cx.jump(cx.groups().loc(node)), &mut stack),
+                    Step::Do(act) => cx.act(act),
+                }
             }
-            match step {
-                Step::Visit(node) => self.visit(self.jump(self.groups().loc(node)), &mut stack),
-                Step::Do(act) => self.act(act),
+        });
+        self.span("ssa seal", |cx| cx.write().graph.seal_remaining());
+        self.span("ssa phi sccs", |cx| {
+            cx.write().graph.remove_redundant_phi_sccs()
+        });
+        self.span("ssa deferred", |cx| {
+            let pending: Vec<u32> = cx.write().pending.keys().copied().collect();
+            for call in pending {
+                let found = cx.deferred(cx.jump(cx.groups().loc(call)));
+                cx.write().late.insert(call, found);
             }
-        }
-        let s = self.write();
-        s.graph.seal_remaining();
-        s.graph.remove_redundant_phi_sccs();
-        let pending: Vec<u32> = s.pending.keys().copied().collect();
-        for call in pending {
-            let found = self.deferred(self.jump(self.groups().loc(call)));
-            self.write().late.insert(call, found);
-        }
+        });
         let s = self.write();
         s.chains.clear();
         s.walking = false;
@@ -295,8 +300,8 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
             self.bind(c, &[target], None);
             return skip;
         }
-        if parent.is_some_and(|p| p.is(k.def) && k.class_like().iter().any(|&kind| p.has(kind)))
-            && c.sym_opt().is_none()
+        if c.sym_opt().is_none()
+            && parent.is_some_and(|p| p.is(k.def) && k.class_like().iter().any(|&kind| p.has(kind)))
         {
             return skip;
         }

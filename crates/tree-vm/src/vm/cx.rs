@@ -135,6 +135,11 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.each(vals).filter_map(|v| v.loc())
     }
 
+    pub fn span<T>(&mut self, what: &str, f: impl FnOnce(&mut Self) -> T) -> T {
+        let o = self.run.observer;
+        o.span(what, || f(self))
+    }
+
     pub fn tick(&self) -> bool {
         self.run.input.meter.tick()
     }
