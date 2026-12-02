@@ -293,6 +293,10 @@ impl Limits {
         self.0.step(steps)
     }
 
+    pub fn steps_spent(&self) -> u64 {
+        self.0.steps_spent()
+    }
+
     pub fn input(&self, config: &Config, label: &'static str, path: &str, key: &str) -> Self {
         self.derive(config, label, Some(key), Of::Input(path))
     }
