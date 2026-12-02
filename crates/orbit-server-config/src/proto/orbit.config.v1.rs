@@ -1042,7 +1042,8 @@ impl ::prost::Name for Deployment {
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Analytics {
-    /// Unset follows the GitLab product usage data setting.
+    /// Deprecated: use consent. true is always, false is never.
+    #[deprecated]
     #[prost(bool, optional, tag = "1")]
     pub enabled: ::core::option::Option<bool>,
     #[prost(string, optional, tag = "2")]
@@ -1051,6 +1052,9 @@ pub struct Analytics {
     pub deployment: ::core::option::Option<Deployment>,
     #[prost(string, optional, tag = "4")]
     pub local_collector_url: ::core::option::Option<::prost::alloc::string::String>,
+    /// Unset follows the GitLab product usage data setting.
+    #[prost(enumeration = "AnalyticsConsent", optional, tag = "5")]
+    pub consent: ::core::option::Option<i32>,
 }
 impl ::prost::Name for Analytics {
     const NAME: &'static str = "Analytics";
@@ -1251,6 +1255,35 @@ impl DeploymentEnvironment {
             "development" => Some(Self::Development),
             "staging" => Some(Self::Staging),
             "production" => Some(Self::Production),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum AnalyticsConsent {
+    FollowGitlab = 0,
+    Always = 1,
+    Never = 2,
+}
+impl AnalyticsConsent {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::FollowGitlab => "follow_gitlab",
+            Self::Always => "always",
+            Self::Never => "never",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "follow_gitlab" => Some(Self::FollowGitlab),
+            "always" => Some(Self::Always),
+            "never" => Some(Self::Never),
             _ => None,
         }
     }

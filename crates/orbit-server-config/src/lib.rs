@@ -31,7 +31,9 @@ pub mod secrets;
 pub mod tls;
 pub mod undeclared;
 
-pub use analytics::{AnalyticsConfig, DeploymentConfig, DeploymentEnvironment, DeploymentKind};
+pub use analytics::{
+    AnalyticsConfig, AnalyticsConsent, DeploymentConfig, DeploymentEnvironment, DeploymentKind,
+};
 pub use app::{AppConfig, ConfigError, EMBEDDED_DEFAULTS, SECRET_FILE_DIR, SharedAppConfig};
 pub use billing::{BillingAuthMode, BillingConfig, QuotaAuthMode, QuotaConfig, QuotaConfigError};
 pub use clickhouse::{ClickHouseConfiguration, ConfigurationError, ProfilingConfig};

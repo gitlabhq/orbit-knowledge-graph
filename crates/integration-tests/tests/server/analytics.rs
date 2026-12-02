@@ -5,7 +5,7 @@ use orbit_analytics::{
     AnalyticsTracker, OrbitCommonContext, OrbitQueryContext, SnowplowAnalyticsTracker,
     orbit_common, orbit_query,
 };
-use orbit_server_config::AppConfig;
+use orbit_server_config::{AnalyticsConsent, AppConfig};
 use serde_json::Value;
 use testcontainers::core::{ContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
@@ -281,7 +281,7 @@ async fn analytics_tracker_delivers_a_partial_batch_without_flush() {
     let micro = start_micro(&http).await;
 
     let mut config = AppConfig::embedded_defaults().analytics;
-    config.enabled = Some(true);
+    config.consent = AnalyticsConsent::Always;
     config.collector_url = micro.base_url.clone();
     let tracker = SnowplowAnalyticsTracker::from_config(&config).expect("tracker build");
 

@@ -236,6 +236,7 @@ pub enum ConfigError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AnalyticsConsent;
     use crate::engine::EngineConfiguration;
 
     const OVERLAY_BASE: &str = r#"
@@ -275,10 +276,33 @@ graph:
     }
 
     #[test]
-    fn an_analytics_overlay_replaces_the_unset_default() {
-        let config = AppConfig::with_overlay("analytics:\n  enabled: false\n").unwrap();
+    fn an_analytics_overlay_sets_the_consent() {
+        for (yaml, want) in [
+            ("consent: always", AnalyticsConsent::Always),
+            ("consent: never", AnalyticsConsent::Never),
+            ("consent: follow_gitlab", AnalyticsConsent::FollowGitlab),
+            ("enabled: true", AnalyticsConsent::Always),
+            ("enabled: false", AnalyticsConsent::Never),
+        ] {
+            let config = AppConfig::with_overlay(&format!("analytics:\n  {yaml}\n")).unwrap();
 
-        assert_eq!(config.analytics.enabled, Some(false));
+            assert_eq!(config.analytics.consent, want, "{yaml}");
+        }
+    }
+
+    #[test]
+    fn analytics_consent_rejects_the_deprecated_enabled_beside_it() {
+        let err =
+            AppConfig::with_overlay("analytics:\n  consent: follow_gitlab\n  enabled: true\n")
+                .unwrap_err();
+
+        assert!(
+            matches!(
+                err,
+                ConfigError::Convert(crate::convert::ConvertError::AnalyticsConsentConflict)
+            ),
+            "{err}"
+        );
     }
 
     fn address(value: &str) -> SocketAddr {
