@@ -59,7 +59,7 @@ impl Engine {
             })
             .collect();
         let entries = &entries[..];
-        let (listed, removed) = session.diff(entries);
+        let (listed, removed) = self.observer.span("session diff", || session.diff(entries));
         let source = open(&listed)?;
         let mut report = Report {
             removed,
@@ -488,6 +488,10 @@ impl Engine {
     }
 
     fn freeze_input(&self, trees: Set) -> Vec<Tree> {
+        self.observer.span("freeze", || self.freeze_set(trees))
+    }
+
+    fn freeze_set(&self, trees: Set) -> Vec<Tree> {
         let trees = match trees {
             Set::Building(trees) => trees,
             Set::Frozen { trees, .. } => return trees,

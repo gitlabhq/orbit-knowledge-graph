@@ -79,6 +79,7 @@ enum Frame {
     Fn(Id<Entry>),
     Rule(usize),
     Index(Id<IndexSpec>),
+    Engine(usize),
 }
 
 struct Open {
@@ -115,6 +116,23 @@ struct Run {
 }
 
 impl Run {
+    fn fresh(tsv: &Tsv, labels: Arc<Labels>, phase: &str) -> Self {
+        Self {
+            labels,
+            phase: phase.to_string(),
+            table: Table::default(),
+            stack: Stack::default(),
+            rules: FxHashMap::default(),
+            kept: FxHashMap::default(),
+            lookups: FxHashMap::default(),
+            memo: [0; 2],
+            trace: (!tsv.trace.is_empty()).then_some(Recording {
+                depth: 0,
+                firing: None,
+            }),
+        }
+    }
+
     fn caller(&self) -> Option<Frame> {
         self.stack.open.last().map(|o| o.frame)
     }
@@ -301,6 +319,7 @@ impl Run {
             Frame::Fn(id) => clean(self.labels.function(id)),
             Frame::Rule(id) => format!("rule {}", cut(self.rules.get(&id).map_or("", |s| s), 60)),
             Frame::Index(id) => clean(self.labels.index(id)),
+            Frame::Engine(id) => format!("engine {}", self.rules.get(&id).map_or("", |s| s)),
         };
         let phase = &tree.phase;
         let root = format!("[{phase}]");
@@ -403,6 +422,7 @@ struct Thread {
     tree: Option<Tree>,
     vm: Option<(String, Option<usize>, String)>,
     runs: Vec<Run>,
+    engine: Option<Run>,
 }
 
 #[derive(Default)]
@@ -467,20 +487,7 @@ impl Profile {
                 phase,
                 begin: true,
                 ..
-            } => t.runs.push(Run {
-                labels: labels.clone(),
-                phase: phase.to_string(),
-                table: Table::default(),
-                stack: Stack::default(),
-                rules: FxHashMap::default(),
-                kept: FxHashMap::default(),
-                lookups: FxHashMap::default(),
-                memo: [0; 2],
-                trace: (!tsv.trace.is_empty()).then_some(Recording {
-                    depth: 0,
-                    firing: None,
-                }),
-            }),
+            } => t.runs.push(Run::fresh(tsv, labels.clone(), phase)),
             Event::Run {
                 phase,
                 tree,
@@ -562,6 +569,42 @@ impl Profile {
                 tsv.write(&[(Stream::Vm, &row)], false);
             }
             Event::Killed(killed) => self.tree_end(tsv, group, t, Some(killed)),
+            Event::Engine { what, begin } => {
+                let frame = Frame::Engine(FxBuildHasher.hash_one(what) as usize);
+                let phase = t.vm.as_ref().map_or("engine", |v| v.0.as_str()).to_string();
+                let run = match t.runs.last_mut() {
+                    Some(r) if begin || r.stack.open.iter().any(|o| o.frame == frame) => r,
+                    _ => t.engine.get_or_insert_with(|| {
+                        let labels = Labels {
+                            functions: Box::default(),
+                            indexes: Box::default(),
+                        };
+                        Run::fresh(tsv, Arc::new(labels), &phase)
+                    }),
+                };
+                let Frame::Engine(id) = frame else { return };
+                run.rules.entry(id).or_insert_with(|| what.into());
+                match begin {
+                    true => run.open(frame),
+                    false => {
+                        let own = run.close(frame).map_or(0, |(_, own)| own);
+                        let d = run.def(frame);
+                        (d[CALLS], d[SELF]) = (d[CALLS] + 1, d[SELF] + own);
+                    }
+                }
+                if t.engine.as_ref().is_some_and(|r| r.stack.open.is_empty())
+                    && let Some(run) = t.engine.take()
+                {
+                    match &mut t.tree {
+                        Some(rows) => run.end(tsv, rows),
+                        None => {
+                            let mut rows = Tree::new(&phase, "engine");
+                            run.end(tsv, &mut rows);
+                            rows.write(tsv, None);
+                        }
+                    }
+                }
+            }
             e => {
                 if let Some(run) = t.runs.last_mut() {
                     trace(tsv, run, e);
