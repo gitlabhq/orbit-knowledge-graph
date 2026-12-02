@@ -14,6 +14,11 @@ data:
     cattr_writer]
   plural_associations: [has_many, has_and_belongs_to_many]
 
+shapes:
+  'override autoload(S)': '(__import (__source @$S | regex_replace("::[^:]+$", "")) (__source_path @$S | strip("::") | replace("::", "/") | regex_replace("([a-z0-9])([A-Z])", "${1}_${2}") | lowercase) (__name @$S | strip("::") | split_last("::")))'
+  'override autoload_receiver(R)': '(__import (__source @$R $R) (__source_path @$R | strip("::") | replace("::", "/") | regex_replace("([a-z0-9])([A-Z])", "${1}_${2}") | lowercase) (__name @$R | split_last("::")))'
+  'override autoload_constant(S)': '(__import (__source @$S | regex_replace("(::)?[^:]+$", "")) (__source_path @$S | regex_replace("::[^:]+$", "") | strip("::") | replace("::", "/") | regex_replace("([a-z0-9])([A-Z])", "${1}_${2}") | lowercase) (__name @$S | split_last("::")))'
+
 define:
   modules(ROOT):
     '(__import)': 'super(ROOT) or file(select(files, ''(__source_file (__def $N:__defname))'' by $N | regex_replace("([a-z0-9])([A-Z])", "${1}_${2}") | lowercase, $ROOT | tag("resolved_source") | split_first("/")))'

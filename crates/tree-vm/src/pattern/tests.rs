@@ -19,6 +19,7 @@ fn template_texts_are_indexed_in_source_order() {
     let tp: Tpl<String> = template(spec.top(), &slots, &symbols, &shapes, &mut |n, _| {
         Ok::<_, Error>(text(n).to_owned())
     })
+    .unwrap()
     .unwrap();
     assert_eq!(tp.texts(), ["@$A|f", "@$ROOT", "@$A"]);
 }
