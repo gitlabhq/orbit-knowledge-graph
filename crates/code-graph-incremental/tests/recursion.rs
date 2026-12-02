@@ -55,9 +55,9 @@ fn reaches_the_root(depth: usize) -> bool {
         let (state, report) =
             driver::index(&engine, &common::walk(repo.path()), &Limits::none()).unwrap();
         assert!(
-            report.skipped.is_empty(),
+            report.kills.is_empty(),
             "{:?}",
-            report.skipped.first().map(|k| k.to_string())
+            report.kills.first().map(|k| k.to_string())
         );
         let name = engine.vocab().known_kind("__name");
         state

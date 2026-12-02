@@ -247,6 +247,10 @@ impl tree_vm::ext::Frontend for CodeGraph {
             .position(|&(l, reads)| reads && l == language)
     }
 
+    fn candidate(&self, label: &str) -> bool {
+        SupportLang::from_path(label).is_some()
+    }
+
     fn in_set(&self, label: &str) -> bool {
         self.project.as_ref().is_some_and(|p| p.accepts(label))
     }
@@ -293,7 +297,8 @@ impl tree_vm::ext::Frontend for CodeGraph {
     }
 
     fn frozen(&self, label: &str, vocab: tree_vm::ext::Vocab<'_>) -> Vec<(u32, u32)> {
-        crate::driver::language_tag(label, vocab)
+        SupportLang::from_path(label)
+            .map(|language| (vocab.sym("language"), vocab.sym(language.into())))
             .into_iter()
             .collect()
     }

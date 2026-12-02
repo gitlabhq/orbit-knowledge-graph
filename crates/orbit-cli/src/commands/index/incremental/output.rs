@@ -2,7 +2,7 @@ use anyhow::Result;
 use arrow::array::{BooleanArray, Int64Array, StringArray};
 use arrow::record_batch::RecordBatch;
 use code_graph_incremental::backend::tables::{Scope, Tables};
-use code_graph_incremental::driver::{FileStats, Report};
+use code_graph_incremental::driver::Report;
 use code_graph_incremental::language::SupportLang;
 use code_graph_incremental::{Envelope, Scalar, State};
 use orbit_arrow::ArrowUtils;
@@ -137,7 +137,7 @@ pub(super) fn family_output(
     FamilyOutput {
         family: family.group().to_string(),
         files,
-        skipped_files: report.skipped.len(),
+        skipped_files: report.kills.len(),
         slowest_files: match stats {
             true => slowest_files(report, 20),
             false => Vec::new(),
@@ -146,15 +146,17 @@ pub(super) fn family_output(
 }
 
 fn slowest_files(report: &Report, count: usize) -> Vec<SlowFile> {
-    let mut files: Vec<(&String, &FileStats)> = report.files.iter().collect();
-    files.sort_by_key(|(_, timing)| std::cmp::Reverse(timing.parse));
+    let mut files: Vec<&tree_vm::ext::Parsed> = report.inputs.iter().collect();
+    files.sort_by_key(|input| std::cmp::Reverse(input.elapsed));
     files
         .into_iter()
         .take(count)
-        .map(|(path, timing)| SlowFile {
-            path: path.clone(),
-            language: <&str>::from(timing.language).to_owned(),
-            ms: timing.parse.as_secs_f64() * 1000.0,
+        .filter_map(|input| {
+            Some(SlowFile {
+                path: input.label.clone(),
+                language: <&str>::from(SupportLang::from_path(&input.label)?).to_owned(),
+                ms: input.elapsed.as_secs_f64() * 1000.0,
+            })
         })
         .collect()
 }

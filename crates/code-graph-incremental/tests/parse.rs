@@ -67,11 +67,7 @@ fn unread_sources_and_manifests_remain_in_the_graph_and_report() {
         .build()
         .unwrap();
     let (state, report) = driver::index(&engine, &repository, &Limits::none()).unwrap();
-    assert_eq!(report.unread_files, ["main.ts", "package.json"]);
-    assert!(
-        state.configs.is_empty(),
-        "unread manifests must not become SourceFile inputs"
-    );
+    assert_eq!(report.unread, ["main.ts", "package.json"]);
     assert_eq!(state.session.len(), 2);
     for root in state.session.nodes() {
         let reason = root.tag(engine.vocab().known_sym("reason")).unwrap();

@@ -9,15 +9,15 @@ use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use crate::driver::{Report, State};
 use crate::error::Error;
 use tree_vm::Engine;
+use tree_vm::Fingerprint;
 use tree_vm::Function;
 use tree_vm::Limits;
 use tree_vm::Session;
-use tree_vm::Step;
 use tree_vm::Val;
 use tree_vm::ext::Loc;
 use tree_vm::ext::function;
+use tree_vm::ext::{About, Source};
 use tree_vm::ext::{Cx, Module, Row, Vals};
-use tree_vm::step::Inputs;
 
 pub struct Rows;
 
@@ -475,30 +475,52 @@ pub fn export_directories(
         only: Some(&none),
     };
     let tables = |engine: &Engine| Tables::load(engine, ontology, &ExportConfig::default());
-    export_unparsed(tables, envelope, &scope, |engine, step| {
-        for path in paths {
-            step.push(crate::driver::stub(engine.vocab(), path, 0, ""));
-        }
-    })
+    let entries: Vec<(&str, Fingerprint)> = paths
+        .iter()
+        .map(|path| (*path, Fingerprint::of(b"")))
+        .collect();
+    export_unparsed(tables, envelope, &scope, &entries, Listed)
+}
+
+struct Listed;
+
+impl Source for Listed {
+    fn about(&self, _: &str) -> Option<About> {
+        Some(About {
+            bytes: 0,
+            skip: Some(String::new()),
+        })
+    }
+
+    fn read(&self, _: &str) -> Option<String> {
+        None
+    }
 }
 
 pub(crate) fn export_unparsed(
     tables: impl FnOnce(&Engine) -> Result<Tables, tree_vm::Error>,
     envelope: &Envelope,
     scope: &Scope,
-    fill: impl FnOnce(&Engine, &mut Step<Inputs>),
+    entries: &[(&str, Fingerprint)],
+    source: impl Source,
 ) -> Result<Vec<(String, RecordBatch)>, Error> {
     let engine =
         crate::CodeGraph::engine(crate::language::SupportLang::Markdown.group()).build()?;
     let tables = tables(&engine)?;
-    let mut step = engine.reindex(Session::default(), &[]).inputs_done();
-    fill(&engine, &mut step);
-    let mut report = Report::default();
-    let state = State {
-        session: crate::driver::finish(&engine, step, &[], &Limits::none(), &mut report)?,
-        ..State::default()
-    };
-    export(&engine, &state, &report, &tables, envelope, scope)
+    let (session, report) = engine.index(
+        Session::default(),
+        entries,
+        |_| Ok::<_, Error>(source),
+        &Limits::none(),
+    )?;
+    export(
+        &engine,
+        &State { session },
+        &report,
+        &tables,
+        envelope,
+        scope,
+    )
 }
 
 struct Sink<'a> {

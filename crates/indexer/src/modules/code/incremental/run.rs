@@ -1,10 +1,11 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::super::pipeline::IndexingReport;
 use code_graph::v2::pipeline::{FileTimingEntry, LanguageTimings};
 use code_graph::v2::{OnBatch, SinkError};
-use code_graph_incremental::driver::{self, FileStats};
+use code_graph_incremental::driver;
+use code_graph_incremental::language::SupportLang;
 use code_graph_incremental::{Envelope, Error, Scalar, backend::tables::ExportConfig};
 
 use super::super::{
@@ -152,7 +153,7 @@ pub(in crate::modules::code) fn run(
             });
         }
     };
-    stats.slowest_files = file_timings(report.files);
+    stats.slowest_files = file_timings(&report.inputs);
     stats.language_timings = language_timings(&stats.slowest_files);
     stats.slowest_files.truncate(SLOWEST_FILES);
     stats.phase_timings.total_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -161,17 +162,17 @@ pub(in crate::modules::code) fn run(
         stats,
         errors: Vec::new(),
         skipped: report
-            .skipped
+            .kills
             .into_iter()
             .map(|k| skipped_file(&k.label, k.path.clone(), k.to_string()))
             .collect(),
         limited: report
-            .limited
+            .cuts
             .into_iter()
             .map(|c| skipped_file(&c.label, c.path.clone(), c.to_string()))
             .collect(),
         faults: report
-            .unread_files
+            .unread
             .into_iter()
             .map(|path| FaultedFile {
                 path,
@@ -208,19 +209,19 @@ fn skipped_file(label: &str, path: String, detail: String) -> code_graph::v2::er
 
 const SLOWEST_FILES: usize = 100;
 
-fn file_timings(files: HashMap<String, FileStats>) -> Vec<FileTimingEntry> {
-    let mut entries: Vec<_> = files
-        .into_iter()
-        .map(|(path, stats)| {
-            let parse_ms = stats.parse.as_secs_f64() * 1000.0;
-            FileTimingEntry {
-                path,
-                size_bytes: stats.bytes,
+fn file_timings(inputs: &[tree_vm::ext::Parsed]) -> Vec<FileTimingEntry> {
+    let mut entries: Vec<_> = inputs
+        .iter()
+        .filter_map(|input| {
+            let parse_ms = input.elapsed.as_secs_f64() * 1000.0;
+            Some(FileTimingEntry {
+                path: input.label.clone(),
+                size_bytes: input.bytes,
                 parse_ms,
                 resolve_ms: 0.0,
                 total_ms: parse_ms,
-                language: <&str>::from(stats.language).to_owned(),
-            }
+                language: <&str>::from(SupportLang::from_path(&input.label)?).to_owned(),
+            })
         })
         .collect();
     entries.sort_by(|a, b| b.total_ms.total_cmp(&a.total_ms));

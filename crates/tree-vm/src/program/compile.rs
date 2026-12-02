@@ -123,6 +123,7 @@ impl Pipeline {
                 ),
                 key: spec.parse.tree.clone(),
             },
+            stubs: spec.stubs.clone(),
         })
     }
 

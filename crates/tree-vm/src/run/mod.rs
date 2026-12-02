@@ -41,6 +41,10 @@ pub trait Frontend: Send + Sync {
 
     fn route(&self, label: &str) -> Option<usize>;
 
+    fn candidate(&self, label: &str) -> bool {
+        self.route(label).is_some()
+    }
+
     fn in_set(&self, _label: &str) -> bool {
         false
     }

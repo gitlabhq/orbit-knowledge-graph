@@ -86,14 +86,13 @@ impl Engine {
     pub(crate) fn group_phases(
         &self,
         data: RunData,
-        inputs: &[Input<'_>],
         run: &Limits,
     ) -> Result<(Session<Grouped>, Report), Killed> {
         let log = Log::new(self.image.config.log && Report::KEEPS);
         let state = Machine::start(self, &log, "", machine::Run::Phases);
         let RunData { session, done, .. } = data;
         let ran = self
-            .whole_sets(session, inputs, run)
+            .whole_sets(session, run)
             .and_then(|(sets, session, cuts)| {
                 let mut done = done;
                 done.cuts.extend(cuts);
@@ -146,7 +145,6 @@ impl Engine {
     fn whole_sets(
         &self,
         mut session: Session<Reindexing>,
-        inputs: &[Input<'_>],
         run: &Limits,
     ) -> Result<WholeSets, Killed> {
         let input = self.image.symbols.input_set().index();
@@ -157,7 +155,10 @@ impl Engine {
                 label: &tree.label,
                 text: None,
             })
-            .chain(inputs.iter().copied())
+            .chain(session.texts.iter().map(|(label, text)| Input {
+                label,
+                text: Some(text),
+            }))
             .collect();
         let mut built: Vec<Option<Tree<Building>>> = Vec::new();
         let mut cuts = Vec::new();

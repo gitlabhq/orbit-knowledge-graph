@@ -34,6 +34,18 @@ pub struct Pipeline {
     pub groups: Vec<Group>,
     #[serde(default)]
     pub parse: BudgetSpec,
+    #[serde(default)]
+    pub stubs: Option<StubSpec>,
+}
+
+#[derive(serde::Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct StubSpec {
+    pub kind: String,
+    pub tag: String,
+    pub unread: String,
+    pub killed: BTreeMap<String, String>,
+    pub other: String,
 }
 
 #[derive(serde::Deserialize)]

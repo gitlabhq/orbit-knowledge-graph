@@ -547,7 +547,7 @@ fn index(driven: &mut Driven, inputs: &Inputs, actual: &mut Actual) {
     reindex.inputs(&inputs, &run);
     let (grouped, done) = reindex
         .inputs_done()
-        .run(engine, &[], &run)
+        .run(engine, &run)
         .unwrap_or_else(|killed| panic!("the group-wide phases stopped: {killed}"));
     let counters = &done.counters;
     actual.kills.extend(done.kills.iter().map(kill_text));

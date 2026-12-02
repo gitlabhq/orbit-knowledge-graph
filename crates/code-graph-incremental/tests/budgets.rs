@@ -53,7 +53,7 @@ fn per_file_budgets_count_thread_cpu_time_not_time_asleep() {
     let (_, report) =
         driver::index(&engine, &common::walk(repo.path()), &sleeps_past_budget()).unwrap();
 
-    assert_eq!(skipped(&report.skipped), Vec::<(&str, &str)>::new());
+    assert_eq!(skipped(&report.kills), Vec::<(&str, &str)>::new());
 }
 
 fn repeat(n: usize, text: &str) -> String {
@@ -78,9 +78,9 @@ fn a_time_budget_kills_with_its_label() {
 
     let (_, report) = driver::index(&engine, &common::walk(repo.path()), &Limits::none()).unwrap();
 
-    assert_eq!(skipped(&report.skipped), [("rewrite", "table.py")]);
+    assert_eq!(skipped(&report.kills), [("rewrite", "table.py")]);
     assert!(matches!(
-        report.skipped[0].kill,
+        report.kills[0].kill,
         Kill::Timeout { budget, .. } if budget.to_string() == "0ms"
     ));
 }

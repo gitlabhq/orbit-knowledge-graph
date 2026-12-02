@@ -96,8 +96,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         serde_json::to_string_pretty(&serde_json::json!({
             "repository": root, "output": output, "elapsed_seconds": started.elapsed().as_secs_f64(),
             "selected_files": selected_files, "rows": counts,
-            "skipped": report.skipped.iter().map(ToString::to_string).collect::<Vec<_>>(),
-            "unread_files": report.unread_files,
+            "skipped": report.kills.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            "unread_files": report.unread,
         }))?
     );
     Ok(())

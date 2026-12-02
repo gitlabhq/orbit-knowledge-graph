@@ -419,18 +419,41 @@ impl Indexing {
             .collect();
         current.sort_unstable();
         current.dedup();
-        let reindex = state.reindex(engine, &input::fingerprints(&self.root, &current)?);
-        let repository = input::paths(&self.root, reindex.changed().to_vec())?;
-        let removed = reindex.removed().to_vec();
-        let (state, report) = reindex
-            .run(engine, &repository, &self.run)
+        let entries = input::fingerprints(&self.root, &current)?;
+        let root = &self.root;
+        let (state, report) = state
+            .reindex(
+                engine,
+                &entries,
+                |changed| {
+                    input::paths(root, changed.to_vec())
+                        .map(code_graph_incremental::driver::Files::new)
+                        .map_err(Indexed::Open)
+                },
+                &self.run,
+            )
             .map_err(|error| match error {
-                code_graph_incremental::Error::Reindex { .. } => anyhow::Error::new(error)
-                    .context("the saved index is unchanged; run `orbit index` to reindex"),
-                error => error.into(),
+                Indexed::Open(error) => error,
+                Indexed::Engine(error @ code_graph_incremental::Error::Reindex { .. }) => {
+                    anyhow::Error::new(error)
+                        .context("the saved index is unchanged; run `orbit index` to reindex")
+                }
+                Indexed::Engine(error) => error.into(),
             })?;
+        let removed = report.removed.clone();
         self.bars.inspect(FamilyBars::done);
         Ok((state, report, removed))
+    }
+}
+
+enum Indexed {
+    Open(anyhow::Error),
+    Engine(code_graph_incremental::Error),
+}
+
+impl From<code_graph_incremental::Error> for Indexed {
+    fn from(error: code_graph_incremental::Error) -> Self {
+        Self::Engine(error)
     }
 }
 

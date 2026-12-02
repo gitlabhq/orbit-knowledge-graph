@@ -68,15 +68,13 @@ pub fn repository<E: std::fmt::Display>(
                     Ok(tables)
                 };
                 let scope = crate::backend::tables::Scope::all();
-                crate::backend::tables::export_unparsed(tables, envelope, &scope, |engine, step| {
-                    super::unparsed(
-                        engine,
-                        &repository,
-                        step,
-                        &std::collections::HashSet::new(),
-                        &super::Outcomes::listed(&repository),
-                    )
-                })
+                crate::backend::tables::export_unparsed(
+                    tables,
+                    envelope,
+                    &scope,
+                    &[],
+                    super::Files::new(&*repository),
+                )
             },
             |_, batches| emit(batches),
         )?;
@@ -101,7 +99,7 @@ pub fn repository<E: std::fmt::Display>(
                 .build()?;
             (options.phase_started)(family, "index", file_count);
             let (graph, mut report) = super::index(&engine, &repository, run)?;
-            report.unread_files.retain(|path| owns(family, path));
+            report.unread.retain(|path| owns(family, path));
             run.check()?;
             let mut tables =
                 crate::backend::tables::Tables::load(&engine, ontology, export_config)?;
@@ -117,17 +115,18 @@ pub fn repository<E: std::fmt::Display>(
             )?;
             Ok::<_, Error>((report, batches))
         },
-        |_, (report, batches)| {
+        |_, (mut report, batches): (Report, _)| {
             emit(batches)?;
             (options.family_finished)();
+            report.rows = Vec::new();
             Ok(report)
         },
     )?;
     for report in reports {
-        result.skipped.extend(report.skipped);
-        result.limited.extend(report.limited);
-        result.unread_files.extend(report.unread_files);
-        result.files.extend(report.files);
+        result.kills.extend(report.kills);
+        result.cuts.extend(report.cuts);
+        result.unread.extend(report.unread);
+        result.inputs.extend(report.inputs);
     }
     Ok(result)
 }

@@ -15,7 +15,7 @@ use crate::tree::symbols::{Interner, Symbols, Vocab};
 use crate::tree::value::Loc;
 use crate::tree::{Edge, Mount, Node, NodeSpec, Tag, Tree, TreeData, Trees};
 
-pub const SNAPSHOT_VERSION: u32 = 27;
+pub const SNAPSHOT_VERSION: u32 = 28;
 
 const TREES_PER_BLOCK: usize = 64;
 
@@ -61,6 +61,7 @@ pub struct SessionData {
     pub(crate) fingerprints: FxHashMap<String, Fingerprint>,
     pub(crate) sets: Vec<Vec<Tree>>,
     pub(crate) input: usize,
+    pub(crate) texts: Vec<(String, String)>,
 }
 
 pub struct Session<S: Stage = Indexed>(State<SessionData, S>);
@@ -246,6 +247,7 @@ impl Session {
             .cloned()
             .collect();
         session.retain(|label| !gone.contains(label));
+        session.texts.retain(|(label, _)| !gone.contains(label));
         session
     }
 }
@@ -359,6 +361,7 @@ impl Session {
         };
         let shared = Shared {
             symbols: SymbolsSnapshot::from(&image.symbols),
+            texts: self.texts.clone(),
             client: client.to_vec(),
         };
         let mut out = zstd::Encoder::new(Vec::new(), 3)?;
@@ -503,6 +506,7 @@ impl SessionData {
 
 pub struct Opened {
     pub(crate) symbols: Symbols,
+    texts: Vec<(String, String)>,
     pub client: Vec<u8>,
     program_hash: u64,
     index: Index,
@@ -514,6 +518,7 @@ impl Opened {
         let shared: Shared = read_frame(&mut input, &mut rkyv::util::AlignedVec::new())?;
         Ok(Self {
             symbols: Symbols::from(shared.symbols),
+            texts: shared.texts,
             client: shared.client,
             program_hash,
             index,
@@ -599,6 +604,7 @@ impl Opened {
         }
         let mut session = SessionData {
             fingerprints: index.fingerprints.into_iter().collect(),
+            texts: self.texts,
             ..SessionData::default()
         };
         for (tree, label) in stored.into_iter().zip(&index.labels) {
@@ -758,6 +764,7 @@ struct Index {
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 struct Shared {
     symbols: SymbolsSnapshot,
+    texts: Vec<(String, String)>,
     client: Vec<u8>,
 }
 

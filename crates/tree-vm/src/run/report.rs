@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use crate::observe::Transition;
 use crate::program::counters::Counters;
 use crate::program::out::Row;
@@ -6,6 +8,10 @@ use crate::sentinel::{Cut, Killed};
 
 #[derive(Default)]
 pub struct Report {
+    pub changed: Vec<String>,
+    pub removed: Vec<String>,
+    pub inputs: Vec<Parsed>,
+    pub unread: Vec<String>,
     pub rows: Vec<Row>,
     pub kills: Vec<Killed>,
     pub cuts: Vec<Cut>,
@@ -16,10 +22,20 @@ pub struct Report {
     pub checkpoints: Vec<Step<Round>>,
 }
 
+pub struct Parsed {
+    pub label: String,
+    pub bytes: u64,
+    pub elapsed: Duration,
+}
+
 impl Report {
     pub(crate) const KEEPS: bool = cfg!(feature = "testkit");
 
     pub(crate) fn add(&mut self, mut other: Report) {
+        self.changed.append(&mut other.changed);
+        self.removed.append(&mut other.removed);
+        self.inputs.append(&mut other.inputs);
+        self.unread.append(&mut other.unread);
         self.rows.append(&mut other.rows);
         self.kills.append(&mut other.kills);
         self.cuts.append(&mut other.cuts);

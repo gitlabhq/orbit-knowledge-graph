@@ -223,7 +223,7 @@ fn check(
     assert_files(
         "skipped",
         report
-            .skipped
+            .kills
             .iter()
             .map(|k| (k.path.as_str(), k.label.as_ref()))
             .collect(),
@@ -232,7 +232,7 @@ fn check(
     assert_files(
         "limited",
         report
-            .limited
+            .cuts
             .iter()
             .map(|c| (c.path.as_str(), c.label.as_ref()))
             .collect(),

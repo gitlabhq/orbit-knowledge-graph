@@ -414,10 +414,10 @@ fn cross_file_timeout_still_exports_every_family() {
     let mut definitions = definitions.into_inner().unwrap();
     definitions.sort();
     assert_eq!(definitions, ["python_function", "typescriptFunction"]);
-    assert_eq!(report.skipped.len(), 2);
+    assert_eq!(report.kills.len(), 2);
     assert!(
         report
-            .skipped
+            .kills
             .iter()
             .all(|skip| skip.label == "resolve" && skip.kill != tree_vm::Kill::Cancelled)
     );

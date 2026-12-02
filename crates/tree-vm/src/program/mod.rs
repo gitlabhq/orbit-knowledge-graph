@@ -287,6 +287,7 @@ pub struct Pipeline {
     pub(crate) hooks: Vec<Vec<Id<Entry>>>,
     pub(crate) mount: u16,
     pub(crate) parse: Budgeted,
+    pub(crate) stubs: Option<crate::syntax::StubSpec>,
 }
 
 pub(crate) struct Budgeted {

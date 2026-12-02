@@ -51,6 +51,12 @@ modules:
     tags: { scoped: scoped, hoisted: hoisted, lifted: lifted, implicit_self: implicit_self, type_only: type_only, weak: weak, outer: outer }
 
 parse: { label: parse, tree: file_parse_ms }
+stubs:
+  kind: __source_file
+  tag: reason
+  unread: fault_file_read
+  killed: { parse: skip_timeout_parse, stack: skip_stack_limit, edges: skip_too_many_edges, rewrite: skip_timeout_walk, link: skip_timeout_ssa }
+  other: skip_timeout_sentinel
 
 phases:
   - { name: canonicalize, walks: [files], order: children_first, budget: { label: rewrite, tree: file_rewrite_ms } }

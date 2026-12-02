@@ -21,7 +21,7 @@ def run():
 
 fn rewrite_repo(engine: &Engine, root: &Path) -> (State, Vec<Killed>) {
     let (state, report) = driver::index(engine, &common::walk(root), &Limits::none()).unwrap();
-    (state, report.skipped)
+    (state, report.kills)
 }
 
 fn python_env(limits: Config) -> Engine {
