@@ -202,7 +202,18 @@ fn spread(run: &mut Run<'_>, callee: Id<Entry>, mut args: Args) -> Vals {
         return cached(run, callee, args);
     };
     let list = std::mem::take(&mut args[at]);
+    // A def with only kind cases yields nothing for a root of any other kind.
+    let cases = registry
+        .def_of(callee)
+        .map(|def| &run.image.pipeline.defs[def].cases)
+        .filter(|cases| cases.any.is_empty());
     each(run, &list, Combine::Union, |run, v| {
+        if let Some(cases) = cases
+            && v.loc()
+                .is_none_or(|at| !cases.by_kind.contains_key(&run.cursor(at).kind()))
+        {
+            return Vals::new();
+        }
         args[at] = SmallVec::from_elem(v, 1);
         cached(run, callee, args.clone())
     })
