@@ -25,16 +25,19 @@ impl Counts {
     Clone, Debug, Default, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
 )]
 pub struct Counters {
-    pub entries: BTreeMap<(String, String), Counts>,
+    pub entries: BTreeMap<(String, String, String), Counts>,
     pub fires: BTreeMap<String, u64>,
 }
 
 impl Counters {
-    pub fn get(&self, phase: &str, name: &str) -> Counts {
-        self.entries
-            .get(&(phase.to_string(), name.to_string()))
-            .copied()
-            .unwrap_or_default()
+    pub fn get(&self, tree: Option<&str>, phase: &str, name: &str) -> Counts {
+        let mut sum = Counts::default();
+        for ((t, p, n), counts) in &self.entries {
+            if p == phase && n == name && tree.is_none_or(|tree| tree == t) {
+                sum.add(counts);
+            }
+        }
+        sum
     }
 
     pub fn add(&mut self, other: &Counters) {

@@ -159,7 +159,24 @@ pub struct GraphCheck {
     #[serde(default)]
     pub nodes: BTreeMap<String, NodesCheck>,
     #[serde(default)]
-    pub counters: BTreeMap<String, BTreeMap<String, Bound>>,
+    pub counters: Vec<CounterCheck>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CounterCheck {
+    #[serde(default)]
+    pub tree: Option<String>,
+    pub phase: String,
+    pub sum: Vec<String>,
+    #[serde(default)]
+    pub calls: Option<Bound>,
+    #[serde(default)]
+    pub hits: Option<Bound>,
+    #[serde(default)]
+    pub misses: Option<Bound>,
+    #[serde(default)]
+    pub cycles: Option<Bound>,
 }
 
 impl GraphCheck {

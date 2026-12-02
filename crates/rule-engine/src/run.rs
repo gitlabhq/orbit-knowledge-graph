@@ -508,13 +508,14 @@ impl<'t> Run<'t> {
         }
         let mut seen = FxHashSet::default();
         self.out.edges.retain(|e| seen.insert(*e));
+        let tree = self.input.trees.get(self.input.ti).label.clone();
         for (id, counts) in self.counts.take().into_iter().enumerate() {
             if counts != crate::Counts::default() {
                 let name = fn_name(self.engine, self.phase, Id::new(id as u32));
                 self.out
                     .counters
                     .entries
-                    .insert((self.phase.name.clone(), name), counts);
+                    .insert((tree.clone(), self.phase.name.clone(), name), counts);
             }
         }
         if self.fires.get() > 0 {

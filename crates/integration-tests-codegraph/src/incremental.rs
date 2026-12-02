@@ -359,22 +359,29 @@ fn check_graph(
             ));
         }
     }
-    for (name, keys) in &graph.counters {
-        let (phase, def) = name
-            .split_once('.')
-            .unwrap_or_else(|| panic!("a counter is phase.definition, not {name}"));
-        let counts = report.counters.get(phase, def);
-        for (key, bound) in keys {
-            let n = match key.as_str() {
-                "calls" => counts.calls,
-                "hits" => counts.hits,
-                "misses" => counts.misses,
-                "cycles" => counts.cycles,
-                other => panic!("no counter {other}"),
-            };
-            if !bound.holds(n) {
+    for check in &graph.counters {
+        let mut total = rule_engine::Counts::default();
+        for def in &check.sum {
+            let c = report
+                .counters
+                .get(check.tree.as_deref(), &check.phase, def);
+            total.calls += c.calls;
+            total.hits += c.hits;
+            total.misses += c.misses;
+            total.cycles += c.cycles;
+        }
+        for (key, bound, n) in [
+            ("calls", &check.calls, total.calls),
+            ("hits", &check.hits, total.hits),
+            ("misses", &check.misses, total.misses),
+            ("cycles", &check.cycles, total.cycles),
+        ] {
+            if let Some(bound) = bound
+                && !bound.holds(n)
+            {
+                let at = check.tree.as_deref().unwrap_or("every tree");
                 failures.push(failure(
-                    format!("counters {name}.{key}"),
+                    format!("counters {} {:?} {key} in {at}", check.phase, check.sum),
                     format!("{n}, expected {bound:?}"),
                 ));
             }

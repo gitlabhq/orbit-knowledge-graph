@@ -607,22 +607,19 @@ fn index(driven: &mut Driven, inputs: &Inputs, actual: &mut Actual) {
 }
 
 fn counter_text(counters: &Counters) -> BTreeMap<String, BTreeMap<String, u64>> {
-    counters
-        .entries
-        .iter()
-        .map(|((phase, name), c)| {
-            let keys = [
-                ("calls", c.calls),
-                ("hits", c.hits),
-                ("misses", c.misses),
-                ("cycles", c.cycles),
-            ];
-            (
-                format!("{phase}.{name}"),
-                keys.iter().map(|(k, n)| (k.to_string(), *n)).collect(),
-            )
-        })
-        .collect()
+    let mut out: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
+    for ((_, phase, name), c) in &counters.entries {
+        let entry = out.entry(format!("{phase}.{name}")).or_default();
+        for (k, n) in [
+            ("calls", c.calls),
+            ("hits", c.hits),
+            ("misses", c.misses),
+            ("cycles", c.cycles),
+        ] {
+            *entry.entry(k.to_string()).or_default() += n;
+        }
+    }
+    out
 }
 
 fn kill_text(k: &Killed) -> String {

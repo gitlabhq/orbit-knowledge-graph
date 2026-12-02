@@ -630,7 +630,7 @@ fixtures:
 
 graph:
   counters:
-    resolve.member_for: { calls: "<= 200" }
-    resolve.meaning: { calls: "<= 200" }
-    resolve.free_member: { calls: "<= 200" }
-    resolve.free_meaning: { calls: "<= 200" }
+    - tree: main.rb
+      phase: resolve
+      sum: [member_for, meaning, free_member, free_meaning]
+      calls: "<= 200"

@@ -1206,4 +1206,4 @@ fixtures:
 
 graph:
   counters:
-    resolve.file_at: { calls: "<= 400" }
+    - { tree: main.rb, phase: resolve, sum: [file_at], calls: "<= 400" }
