@@ -131,10 +131,20 @@ fn index_and_check(yaml: &str, budget: Option<&Meter>) -> Result<(), Error> {
         .collect();
     let lang_id = detect_lang(&suite, &paths);
     let ontology = Arc::new(Ontology::load_embedded().expect("embedded ontology"));
-    let engine = code_graph_incremental::CodeGraph::engine(lang_id.group())
-        .config(suite_limits(&suite))
-        .build()
-        .expect("rules compile");
+    let engine =
+        code_graph_incremental::CodeGraph::engine(lang_id.group()).config(suite_limits(&suite));
+    #[cfg(feature = "profile")]
+    let engine = match std::env::var_os("CGI_OBSERVE_DIR") {
+        Some(dir) => {
+            let name = suite
+                .name
+                .replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+            let dir = std::path::Path::new(&dir).join(name);
+            engine.observer(driver::observe(&dir).expect("observer"))
+        }
+        None => engine,
+    };
+    let engine = engine.build().expect("rules compile");
 
     let repository = Arc::new(
         orbit_utils::vfs::Vfs::load(

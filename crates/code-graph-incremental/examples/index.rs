@@ -35,15 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     #[cfg(feature = "profile")]
     let observer: Arc<dyn tree_vm::Observer> = match std::env::var_os("CGI_OBSERVE_DIR") {
-        Some(dir) => {
-            let every = setting("CGI_OBSERVE_SAMPLE_MS", 1000) as u64;
-            let trace = std::env::var("CGI_TRACE").unwrap_or_default();
-            tree_vm::Tsv::new(
-                dir.as_ref(),
-                std::time::Duration::from_millis(every),
-                &trace,
-            )?
-        }
+        Some(dir) => driver::observe(dir.as_ref())?,
         None => Arc::new(()),
     };
     #[cfg(not(feature = "profile"))]
