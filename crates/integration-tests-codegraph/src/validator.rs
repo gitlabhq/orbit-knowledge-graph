@@ -659,7 +659,7 @@ pub fn load_suite(yaml: &str) -> Option<TestSuite> {
             test.name
         );
     }
-    if suite.tests.iter().all(|t| t.skip) && suite.steps.is_empty() {
+    if suite.tests.iter().all(|t| t.skip) && suite.steps.is_empty() && suite.rows.is_empty() {
         eprintln!(
             "[PASS] Suite: {} ({} tests, all skipped)",
             suite.name,

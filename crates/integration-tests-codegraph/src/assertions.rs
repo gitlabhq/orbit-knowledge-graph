@@ -1,6 +1,6 @@
 use serde::Deserialize;
 use serde::de;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -11,8 +11,10 @@ pub struct FixtureFile {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawFixtureFile {
     path: String,
+
     #[serde(default, deserialize_with = "optional_joined_parts")]
     content: Option<String>,
     content_base64: Option<String>,
@@ -83,6 +85,7 @@ fn joined_parts<'de, D: de::Deserializer<'de>>(deserializer: D) -> Result<String
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TestSuite {
     pub name: String,
     #[serde(default)]
@@ -102,6 +105,12 @@ pub struct TestSuite {
     /// at a small depth that the per-file budgets still walk in time.
     #[serde(default)]
     pub max_tree_depth: Option<usize>,
+    /// Per-budget millisecond overrides on top of `limits`, by budget name.
+    #[serde(default)]
+    pub budgets: BTreeMap<String, u64>,
+    /// Checks on the exported Arrow rows of the first index, by table.
+    #[serde(default)]
+    pub rows: BTreeMap<String, Vec<RowsCheck>>,
     /// The files the budgets must skip, each with the label of the limit
     /// that stopped it when one guard must fire; the suite fails when the
     /// engine skips any other set.
@@ -111,6 +120,7 @@ pub struct TestSuite {
     /// `skipped`; the suite fails when the engine limits any other set.
     #[serde(default)]
     pub limited: Vec<SkippedFile>,
+    #[serde(default)]
     pub tests: Vec<TestCase>,
     /// Incremental re-index steps; only the incremental runner executes them.
     #[serde(default)]
@@ -118,6 +128,7 @@ pub struct TestSuite {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IncrementalStep {
     pub name: String,
     /// Save the graph and reload it from the snapshot before this step.
@@ -131,6 +142,25 @@ pub struct IncrementalStep {
     pub remove: Vec<String>,
     #[serde(default)]
     pub tests: Vec<TestCase>,
+    #[serde(default)]
+    pub rows: BTreeMap<String, Vec<RowsCheck>>,
+}
+
+/// The rows of one table, as display strings of `columns`, sorted: kept
+/// where every `where` column has its value, deduplicated when `distinct`,
+/// then compared with `equals` or counted against `count`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RowsCheck {
+    pub columns: Vec<String>,
+    #[serde(default, rename = "where")]
+    pub filter: BTreeMap<String, String>,
+    #[serde(default)]
+    pub distinct: bool,
+    #[serde(default)]
+    pub equals: Option<Vec<Vec<String>>>,
+    #[serde(default)]
+    pub count: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

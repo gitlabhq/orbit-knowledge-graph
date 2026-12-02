@@ -33,7 +33,11 @@ impl orbit_utils::vfs::Pass for FixturePolicy {
     }
 }
 
-use super::assertions::{SkippedFile, TestCase, TestSuite};
+use std::collections::BTreeMap;
+
+use arrow::record_batch::RecordBatch;
+
+use super::assertions::{RowsCheck, SkippedFile, TestCase, TestSuite};
 use super::validator::create_test_db;
 use super::validator::{Failure, load_suite, report, run_suite, write_fixtures, write_suite_files};
 
@@ -68,10 +72,14 @@ fn suite_limits(suite: &TestSuite) -> Config {
         Some("default") => default_limits(),
         Some(other) => panic!("suite {:?}: unknown limits {other:?}", suite.name),
     };
-    Config {
+    let limits = Config {
         max_tree_depth: suite.max_tree_depth.unwrap_or(limits.max_tree_depth),
         ..limits
-    }
+    };
+    suite
+        .budgets
+        .iter()
+        .fold(limits, |limits, (name, &ms)| limits.with(name, ms))
 }
 
 /// The production budgets, from the embedded config/default.yaml the
@@ -157,6 +165,7 @@ fn index_and_check(yaml: &str, budget: Option<&Sentinel>) -> Result<(), Error> {
         graph,
         &ontology,
         &suite.tests,
+        &suite.rows,
         &suite.skipped,
         &suite.limited,
     );
@@ -184,7 +193,8 @@ fn index_and_check(yaml: &str, budget: Option<&Sentinel>) -> Result<(), Error> {
             .expect("load changed fixtures"),
         );
         let graph = driver::reindex(&engine, &changes, state, &run(&engine))?;
-        let (next, step_failures) = check(&engine, graph, &ontology, &step.tests, &[], &[]);
+        let (next, step_failures) =
+            check(&engine, graph, &ontology, &step.tests, &step.rows, &[], &[]);
         state = next;
         failures.extend(step_failures);
     }
@@ -199,6 +209,7 @@ fn check(
     (state, report): (State, Report),
     ontology: &Arc<Ontology>,
     tests: &[TestCase],
+    rows: &BTreeMap<String, Vec<RowsCheck>>,
     skipped: &[SkippedFile],
     limited: &[SkippedFile],
 ) -> (State, Vec<Failure>) {
@@ -229,6 +240,7 @@ fn check(
     let plan = Tables::load(engine, ontology, &Default::default()).expect("export rules");
     let tables =
         tables::export(engine, &state, &report, &plan, &envelope, &Scope::all()).expect("export");
+    let mut failures = check_rows(&tables, rows);
     for (table, batch) in tables {
         db.insert_batch(&table, &batch).expect("insert into DuckDB");
     }
@@ -240,12 +252,101 @@ fn check(
         trace: false,
         limits: None,
         max_tree_depth: None,
+        budgets: BTreeMap::new(),
+        rows: BTreeMap::new(),
         skipped: Vec::new(),
         limited: Vec::new(),
         tests: tests.to_vec(),
         steps: Vec::new(),
     };
-    (state, run_suite(&suite, &db, ontology))
+    failures.extend(run_suite(&suite, &db, ontology));
+    (state, failures)
+}
+
+fn failure(test: String, message: String) -> Failure {
+    Failure {
+        test,
+        severity: Default::default(),
+        message,
+    }
+}
+
+/// Fails each `rows` check the exported tables break.
+fn check_rows(
+    tables: &[(String, RecordBatch)],
+    checks: &BTreeMap<String, Vec<RowsCheck>>,
+) -> Vec<Failure> {
+    let mut failures = Vec::new();
+    for (table, checks) in checks {
+        let batches: Vec<&RecordBatch> = tables
+            .iter()
+            .filter(|(name, _)| name == table)
+            .map(|(_, batch)| batch)
+            .collect();
+        if batches.is_empty() {
+            failures.push(failure(format!("rows {table}"), "no such table".into()));
+            continue;
+        }
+        for check in checks {
+            let test = format!("rows {table} {:?}", check.columns);
+            match table_rows(&batches, check) {
+                Err(message) => failures.push(failure(test, message)),
+                Ok(found) => {
+                    if let Some(want) = check.equals.as_ref().filter(|want| **want != found) {
+                        failures.push(failure(
+                            test.clone(),
+                            format!("{found:?}, expected {want:?}"),
+                        ));
+                    }
+                    if let Some(want) = check.count.filter(|want| *want != found.len()) {
+                        failures.push(failure(
+                            test,
+                            format!("{} rows, expected {want}", found.len()),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    failures
+}
+
+fn table_rows(batches: &[&RecordBatch], check: &RowsCheck) -> Result<Vec<Vec<String>>, String> {
+    let shown: Vec<&String> = check.columns.iter().chain(check.filter.keys()).collect();
+    let mut found = Vec::new();
+    for batch in batches {
+        let columns = shown
+            .iter()
+            .map(|name| {
+                batch
+                    .column_by_name(name)
+                    .ok_or_else(|| format!("no column {name}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for row in 0..batch.num_rows() {
+            let values: Vec<String> = columns
+                .iter()
+                .map(|array| {
+                    arrow::util::display::array_value_to_string(array.as_ref(), row)
+                        .map_err(|e| e.to_string())
+                })
+                .collect::<Result<_, _>>()?;
+            let (kept, filtered) = values.split_at(check.columns.len());
+            if check
+                .filter
+                .values()
+                .zip(filtered)
+                .all(|(want, got)| want == got)
+            {
+                found.push(kept.to_vec());
+            }
+        }
+    }
+    found.sort();
+    if check.distinct {
+        found.dedup();
+    }
+    Ok(found)
 }
 
 /// Fails unless the files the budgets `kind` (skipped or limited) are the
