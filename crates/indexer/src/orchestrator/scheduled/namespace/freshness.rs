@@ -33,7 +33,7 @@ FROM changed
 WHERE root_path IN (SELECT traversal_path FROM enabled)
 GROUP BY root_path, target"#;
 
-const EXISTING_TABLES_SQL: &str = "SELECT name FROM system.tables \
+pub const EXISTING_TABLES_SQL: &str = "SELECT name FROM system.tables \
 WHERE database = currentDatabase() AND name IN {tables:Array(String)}";
 
 static ENABLED_ROOTS_SQL: LazyLock<String> = LazyLock::new(|| {
