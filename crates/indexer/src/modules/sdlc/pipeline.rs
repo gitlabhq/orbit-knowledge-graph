@@ -118,27 +118,6 @@ impl Page {
     fn bytes(&self) -> u64 {
         self.batches.iter().map(batch_slice_bytes).sum()
     }
-
-    fn hold_back_last_key(&mut self, sort_key: &[String]) -> Result<bool, HandlerError> {
-        let Some(last) = self.batches.last() else {
-            return Ok(false);
-        };
-        let last_key = Cursor::key_at(last, sort_key, last.num_rows() - 1)?;
-        for index in (0..self.batches.len()).rev() {
-            let batch = &self.batches[index];
-            let mut kept = batch.num_rows();
-            while kept > 0 && Cursor::key_at(batch, sort_key, kept - 1)? == last_key {
-                kept -= 1;
-            }
-            if kept > 0 {
-                let batch = batch.slice(0, kept);
-                self.batches.truncate(index);
-                self.batches.push(batch);
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
 }
 
 pub(in crate::modules::sdlc) struct PipelineContext {
@@ -216,25 +195,9 @@ impl Pipeline {
 
         let mut page_number: u64 = 0;
         while !page.is_empty() {
-            let rows_in_page = page.rows();
-            let full_page = rows_in_page >= base_query.batch_size() || page.truncated;
-            if full_page && !page.hold_back_last_key(&plan.sort_key)? && !page.truncated {
-                base_query.set_batch_size(base_query.batch_size().saturating_mul(2));
-                page = self
-                    .extract_batch(
-                        transform.name(),
-                        &self.page_sql(&base_query, &plan.sort_key, &cursor)?,
-                        params.clone(),
-                        block_size,
-                    )
-                    .await?;
-                stats.extract_ms += page.extract_elapsed.as_millis() as u64;
-                continue;
-            }
             page_number += 1;
-            let has_more = full_page || base_query.reads_keys_first();
-            let rows_in_page = page.rows();
 
+            let rows_in_page = page.rows();
             let bytes_in_page = page.bytes();
             stats.read_rows += rows_in_page;
             stats.read_bytes += bytes_in_page;
@@ -250,8 +213,11 @@ impl Pipeline {
                 .last()
                 .expect("non-empty page has a last block");
             cursor = cursor.advance(last_block, &plan.sort_key)?;
+            let has_more = rows_in_page >= base_query.batch_size()
+                || page.truncated
+                || base_query.reads_keys_first();
             base_query.set_batch_size(next_page_limit(
-                base_query.batch_size().min(plan_limit),
+                base_query.batch_size(),
                 plan_limit,
                 rows_in_page,
                 bytes_in_page,
@@ -798,8 +764,8 @@ mod tests {
         assert_eq!(history.len(), 2, "should checkpoint after each batch");
         assert_eq!(
             history[0].resume_cursor(),
-            ["9"],
-            "a full page holds its last key back, so the cursor stops before id=10"
+            ["10"],
+            "first checkpoint should record cursor from batch 1 (last id=10)"
         );
         assert_eq!(
             history[1].resume_cursor(),

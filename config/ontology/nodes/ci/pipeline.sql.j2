@@ -35,9 +35,9 @@ WITH page AS (
       FROM siphon_p_ci_pipelines
       WHERE {{ page_filter }}
       ORDER BY traversal_path, id, partition_id
-      LIMIT {{batch_size}})
+      LIMIT {{batch_size}} WITH TIES)
   ORDER BY traversal_path, id, partition_id
-  LIMIT {{batch_size}} )
+  LIMIT {{batch_size}} WITH TIES )
 SELECT
   page.*,
   coalesce(metadata.name, '') AS name

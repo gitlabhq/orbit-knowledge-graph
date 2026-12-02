@@ -181,10 +181,7 @@ pub async fn finding_pages_read_wide_columns_only_for_the_returned_rows(ctx: &Te
     let [page_count, read_bytes, result_bytes] = pages[..] else {
         panic!("three page statistics");
     };
-    assert_eq!(
-        page_count,
-        (WIDE_PARTS * WIDE_ROWS_PER_PART).div_ceil(WIDE_PAGE_SIZE - 1)
-    );
+    assert_eq!(page_count, WIDE_PARTS * WIDE_ROWS_PER_PART / WIDE_PAGE_SIZE);
     assert!(
         read_bytes < 3 * result_bytes,
         "pages read {read_bytes} bytes to return {result_bytes} bytes"
@@ -281,7 +278,7 @@ pub async fn finding_pages_do_not_read_ahead_in_every_part(ctx: &TestContext) {
     let [read_rows, result_rows] = pages[..] else {
         panic!("two page statistics");
     };
-    assert!(result_rows >= ORDERED_PARTS * ORDERED_ROWS_PER_PART);
+    assert_eq!(result_rows, ORDERED_PARTS * ORDERED_ROWS_PER_PART);
     assert!(
         read_rows < 8 * result_rows,
         "pages read {read_rows} rows to return {result_rows} rows"
@@ -303,9 +300,7 @@ async fn seed_tombstone(ctx: &TestContext, id: i64) {
     .await;
 }
 
-pub async fn full_load_hides_sessions_whose_newest_version_is_an_unmerged_tombstone(
-    ctx: &TestContext,
-) {
+async fn live_session_ids_after_tombstones(ctx: &TestContext, batch_size: u64) -> Vec<i64> {
     ctx.execute("SYSTEM STOP MERGES siphon_ai_governance_sessions")
         .await;
     ctx.execute(&format!("SYSTEM STOP MERGES {}", t("gl_agent_session")))
@@ -315,7 +310,7 @@ pub async fn full_load_hides_sessions_whose_newest_version_is_an_unmerged_tombst
         seed_tombstone(ctx, id).await;
     }
 
-    entity_handler_with_batch_size(ctx, "AgentSession", 100)
+    entity_handler_with_batch_size(ctx, "AgentSession", batch_size)
         .await
         .handle(handler_context(), namespace_envelope(1, 100))
         .await
@@ -328,36 +323,38 @@ pub async fn full_load_hides_sessions_whose_newest_version_is_an_unmerged_tombst
         ))
         .await;
     let ids = ArrowUtils::get_column_by_name::<Int64Array>(&result[0], "id").expect("id column");
+    (0..ids.len()).map(|i| ids.value(i)).collect()
+}
+
+pub async fn full_load_hides_sessions_whose_newest_version_is_an_unmerged_tombstone(
+    ctx: &TestContext,
+) {
     assert_eq!(
-        (0..ids.len()).map(|i| ids.value(i)).collect::<Vec<_>>(),
+        live_session_ids_after_tombstones(ctx, 100).await,
         vec![0, 1, 3, 4, 7, 8],
         "a session with a newer tombstone in another part must not be readable as live"
     );
 }
 
-pub async fn a_tombstone_behind_a_page_boundary_still_hides_its_session(ctx: &TestContext) {
-    ctx.execute("SYSTEM STOP MERGES siphon_ai_governance_sessions")
-        .await;
-    ctx.execute(&format!("SYSTEM STOP MERGES {}", t("gl_agent_session")))
-        .await;
-    seed_tombstone(ctx, 5).await;
-    seed_sessions(ctx).await;
-    for id in [2, 3] {
-        seed_tombstone(ctx, id).await;
-    }
-
-    index_agent_sessions(ctx).await;
-
-    let result = ctx
-        .query(&format!(
-            "SELECT id FROM {} FINAL WHERE _deleted = false ORDER BY id",
-            t("gl_agent_session")
-        ))
-        .await;
-    let ids = ArrowUtils::get_column_by_name::<Int64Array>(&result[0], "id").expect("id column");
+pub async fn pages_keep_every_version_of_their_last_key(ctx: &TestContext) {
     assert_eq!(
-        (0..ids.len()).map(|i| ids.value(i)).collect::<Vec<_>>(),
-        vec![0, 1, 4, 6, 7, 8],
-        "a tombstone that the page limit cut off must still reach the graph"
+        live_session_ids_after_tombstones(ctx, PAGE_SIZE).await,
+        vec![0, 1, 3, 4, 7, 8],
+    );
+
+    ctx.execute("SYSTEM FLUSH LOGS").await;
+    let rows_returned = u64_values(
+        ctx,
+        "SELECT sum(result_rows) AS rows_returned FROM system.query_log \
+         WHERE type = 'QueryFinish' AND current_database = currentDatabase() \
+           AND query LIKE '%FROM siphon_ai_governance_sessions%LIMIT%' \
+           AND query NOT LIKE '%system.query_log%'",
+        &["rows_returned"],
+    )
+    .await;
+    assert_eq!(
+        rows_returned,
+        vec![(SESSIONS.len() + 3) as u64],
+        "every version of a key that a page boundary splits must still be read"
     );
 }
