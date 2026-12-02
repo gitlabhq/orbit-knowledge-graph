@@ -240,6 +240,7 @@ pub(super) struct Reading<'t> {
 
 /// A row a rule wrote at `at`: the values of its shape's columns, then the
 /// values only its id reads.
+#[derive(Clone)]
 pub struct Row {
     pub shape: Id<crate::RowShape>,
     pub at: Loc,
@@ -252,6 +253,7 @@ pub struct Row {
 pub struct Out {
     pub edges: Vec<Edge>,
     pub rows: Vec<Row>,
+    pub counters: crate::Counters,
     pub(super) writes: Writes<Building>,
 }
 
@@ -259,6 +261,7 @@ impl Out {
     pub fn extend(&mut self, from: Out) {
         self.edges.extend(from.edges);
         self.rows.extend(from.rows);
+        self.counters.add(&from.counters);
     }
 }
 
@@ -289,6 +292,8 @@ pub struct Run<'t> {
     /// The run's group's nodes in order across its mounted trees, built on
     /// first use; none when the group mounts no tree.
     pub(super) group_order: std::cell::OnceCell<GroupIds>,
+    counters: std::cell::RefCell<crate::Counters>,
+    fires: std::cell::Cell<u64>,
 }
 
 /// A group's nodes numbered in tree order across the trees mounted in it; a
@@ -345,6 +350,8 @@ impl<'t> Run<'t> {
             scratch: Vec::new(),
             scopes: FxHashMap::default(),
             group_order: std::cell::OnceCell::new(),
+            counters: Default::default(),
+            fires: Default::default(),
         }
     }
 
@@ -374,6 +381,17 @@ impl<'t> Run<'t> {
     }
 
     pub(super) fn on(&self, e: Event<'_>) {
+        let count = |id: Id<crate::Entry>, f: fn(&mut crate::Counts)| {
+            self.counters.borrow_mut().count(id, f);
+        };
+        match &e {
+            Event::Open(id) => count(*id, |c| c.calls += 1),
+            Event::Hit { key, .. } => count(key.0, |c| c.hits += 1),
+            Event::Miss { key, .. } => count(key.0, |c| c.misses += 1),
+            Event::Rerun { key, .. } => count(key.0, |c| c.cycles += 1),
+            Event::RuleClose { fired: true, .. } => self.fires.set(self.fires.get() + 1),
+            _ => {}
+        }
         self.engine.on(e);
     }
 
@@ -489,6 +507,11 @@ impl<'t> Run<'t> {
         }
         let mut seen = FxHashSet::default();
         self.out.edges.retain(|e| seen.insert(*e));
+        self.out.counters = self.counters.take();
+        if self.fires.get() > 0 {
+            let label = self.input.trees.get(self.input.ti).label.clone();
+            self.out.counters.fires.insert(label, self.fires.take());
+        }
         Ok(std::mem::take(&mut self.out))
     }
 

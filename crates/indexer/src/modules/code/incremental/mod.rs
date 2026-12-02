@@ -38,6 +38,7 @@ pub(super) fn limits(config: &CodeIndexingPipelineConfig) -> rule_engine::Config
         max_tree_depth: config.max_tree_depth,
         max_set_input_bytes: config.max_manifest_bytes,
         max_tree_edges: config.max_file_edges,
+        ..rule_engine::Config::UNLIMITED
     }
 }
 

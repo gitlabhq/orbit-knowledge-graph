@@ -10,7 +10,7 @@ use cpu_time::ThreadTime;
 
 /// A budget in time, or in `Meter` steps for runs that must kill at the
 /// same point on every machine.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub enum Budget {
     Millis(u64),
     Steps(u64),
@@ -26,7 +26,7 @@ impl std::fmt::Display for Budget {
 }
 
 /// Why a run stopped short.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub enum Kill {
     Cancelled,
     Timeout { spent: Budget, budget: Budget },

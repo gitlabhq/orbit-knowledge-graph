@@ -12,7 +12,7 @@ use super::pattern::{self, Cap, Nodes, Pat};
 use super::program::{Pass, Phase, Scratch, Template};
 use super::{Cursor, Edit, Graph, Indexed, Loc, Out, Reading, Run, Tag, Tree, Trees, WHOLE, vm};
 use crate::intern::Symbols;
-use crate::machine::{self, Checkpoint, Machine};
+use crate::machine::{self, Log, Machine, Mark};
 use crate::sentinel::{Kill, Killed, Meter, Sentinel};
 use crate::state::{Stage, Writes};
 use crate::tree::Edge;
@@ -32,9 +32,10 @@ pub fn run_phase(
     base: &[&[Edge]],
     engine: &Engine,
     budget: &Sentinel,
+    log: &Log,
 ) -> Result<machine::End, Killed> {
     budget.check()?;
-    let mut state = Machine::start(engine, &phase.name, machine::Phase::Start);
+    let mut state = Machine::start(engine, log, &phase.name, machine::Phase::Start);
     let scope = scope_budget(phase, engine, budget);
     let known: FxHashSet<Edge> = base.iter().copied().flatten().copied().collect();
     let walk: Vec<Id<Tree>> = {
@@ -50,6 +51,7 @@ pub fn run_phase(
     let mut runs: Vec<Option<TreeRun>> = walk.iter().map(|_| None).collect();
     let mut pending: Vec<usize> = (0..walk.len()).collect();
     let mut last: Vec<Edge> = Vec::new();
+    let mut counters = crate::Counters::default();
     let found_in = |runs: &[Option<TreeRun>]| {
         let mut seen = FxHashSet::default();
         runs.iter()
@@ -66,6 +68,7 @@ pub fn run_phase(
         });
         let mut round = Machine::start(
             engine,
+            log,
             &phase.name,
             machine::Round::Pending {
                 n,
@@ -88,6 +91,7 @@ pub fn run_phase(
             Err(killed) => return Err(killed),
         };
         for (&i, mut run) in pending.iter().zip(done) {
+            counters.add(&std::mem::take(&mut run.out.counters));
             let mut seen = FxHashSet::default();
             run.out
                 .edges
@@ -113,7 +117,7 @@ pub fn run_phase(
             .collect();
         round.end(machine::Round::Committed(n));
         let dirty: Vec<Id<Tree>> = pending.iter().map(|&i| walk[i]).collect();
-        engine.on(Event::Checkpoint(Checkpoint {
+        engine.on(Event::Checkpoint(Mark {
             machine: "round",
             of: &phase.name,
             at: n,
@@ -130,6 +134,7 @@ pub fn run_phase(
     };
     let mut out = Out {
         edges: found_in(&runs),
+        counters,
         ..Out::default()
     };
     for run in runs.into_iter().flatten() {

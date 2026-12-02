@@ -18,20 +18,21 @@ pub trait Status {
 
 pub(crate) struct Machine<'e, S: Status> {
     engine: &'e Engine,
+    log: &'e Log,
     of: &'e str,
     pub(crate) at: S,
 }
 
 impl<'e, S: Status> Machine<'e, S> {
-    pub(crate) fn start(engine: &'e Engine, of: &'e str, at: S) -> Self {
-        engine.on(Event::Transition(Transition {
-            machine: S::MACHINE,
+    pub(crate) fn start(engine: &'e Engine, log: &'e Log, of: &'e str, at: S) -> Self {
+        let machine = Self {
+            engine,
+            log,
             of,
-            at: at.at(),
-            from: "",
-            to: at.name(),
-        }));
-        Self { engine, of, at }
+            at,
+        };
+        machine.record("", machine.at.name(), machine.at.at());
+        machine
     }
 
     pub(crate) fn go(&mut self, to: S) {
@@ -57,36 +58,76 @@ impl<'e, S: Status> Machine<'e, S> {
             self.at.name(),
             to.name()
         );
-        self.engine.on(Event::Transition(Transition {
-            machine: S::MACHINE,
-            of: self.of,
-            at: to.at().or(self.at.at()),
-            from: self.at.name(),
-            to: to.name(),
-        }));
+        self.record(self.at.name(), to.name(), to.at().or(self.at.at()));
         self.at = to;
     }
 
-    pub(crate) fn checkpoint(&self, checkpoint: Checkpoint<'_>) {
+    fn record(&self, from: &'static str, to: &'static str, at: Option<usize>) {
+        let transition = Transition {
+            machine: S::MACHINE,
+            of: self.of.to_string(),
+            at,
+            from,
+            to,
+        };
+        self.engine.on(Event::Transition(&transition));
+        self.log.push(transition);
+    }
+
+    pub(crate) fn checkpoint(&self, checkpoint: Mark<'_>) {
         self.engine.on(Event::Checkpoint(checkpoint));
     }
 }
 
-#[derive(Clone, Copy)]
-#[cfg_attr(
-    not(feature = "profile"),
-    expect(dead_code, reason = "only the profile feature reads events")
-)]
-pub(crate) struct Transition<'a> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Transition {
     pub machine: &'static str,
-    pub of: &'a str,
+    pub of: String,
     pub at: Option<usize>,
     pub from: &'static str,
     pub to: &'static str,
 }
 
+impl std::fmt::Display for Transition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let of = match self.of.is_empty() {
+            true => String::new(),
+            false => format!(" {}", self.of),
+        };
+        let from = match self.from.is_empty() {
+            true => String::new(),
+            false => format!("{} ", self.from),
+        };
+        write!(f, "{}{of}: {from}-> {}", self.machine, self.to)?;
+        match self.at {
+            Some(at) => write!(f, " @{at}"),
+            None => Ok(()),
+        }
+    }
+}
+
+pub(crate) struct Log(Option<std::cell::RefCell<Vec<Transition>>>);
+
+impl Log {
+    pub(crate) fn new(keep: bool) -> Self {
+        Self(keep.then(Default::default))
+    }
+
+    fn push(&self, transition: Transition) {
+        if let Some(log) = &self.0 {
+            log.borrow_mut().push(transition);
+        }
+    }
+
+    pub(crate) fn take(self) -> Vec<Transition> {
+        self.0
+            .map(std::cell::RefCell::into_inner)
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Clone, Copy)]
-pub struct Checkpoint<'a> {
+pub struct Mark<'a> {
     pub machine: &'static str,
     pub of: &'a str,
     pub at: usize,
@@ -207,7 +248,7 @@ impl Status for Group {
 
     fn allows(&self, to: &Self) -> bool {
         match (self, to) {
-            (Group::Start, Group::Pass(0)) => true,
+            (Group::Start, Group::Pass(_)) => true,
             (Group::Pass(n), Group::Pass(m)) => *m == n + 1,
             (Group::Pass(_), Group::Stable | Group::Capped | Group::Killed) => true,
             _ => false,

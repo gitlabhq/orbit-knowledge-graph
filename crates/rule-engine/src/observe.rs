@@ -154,8 +154,8 @@ pub(crate) enum Event<'a> {
         matched: u32,
     },
     Emit(&'a Edge),
-    Transition(crate::machine::Transition<'a>),
-    Checkpoint(crate::machine::Checkpoint<'a>),
+    Transition(&'a crate::machine::Transition),
+    Checkpoint(crate::machine::Mark<'a>),
     /// A phase starts walking the tree `label` and those mounted in it.
     TreeStart {
         phase: &'a str,

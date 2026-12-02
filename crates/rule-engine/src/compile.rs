@@ -197,6 +197,9 @@ fn group(spec: &spec::Group, phases: &[Phase]) -> R<Group> {
     Ok(Group {
         name: spec.name.clone(),
         phases: start..end,
+        max_passes: spec
+            .max_passes
+            .unwrap_or(crate::MAX_FIXPOINT_ROUNDS as usize),
     })
 }
 

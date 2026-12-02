@@ -536,11 +536,11 @@ impl Profile {
                         self.rounds().insert(t.of.to_string(), t.at.unwrap_or(0));
                     }
                     ("phase", "stable" | "capped" | "killed") => {
-                        self.rounds().remove(t.of);
+                        self.rounds().remove(t.of.as_str());
                     }
                     _ => {}
                 }
-                self.transition(sink, (t.of, t.at, ""), t.machine, (t.from, t.to));
+                self.transition(sink, (&t.of, t.at, ""), t.machine, (t.from, t.to));
                 if t.machine == "phase" && !t.from.is_empty() && t.to != "round" {
                     sink.write(&[], true);
                 }

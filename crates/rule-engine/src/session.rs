@@ -56,7 +56,7 @@ pub struct SessionData {
     /// so a reindex drops them first.
     pub group: Vec<Edge>,
     /// The fingerprint of each input, by label.
-    fingerprints: FxHashMap<String, Fingerprint>,
+    pub(crate) fingerprints: FxHashMap<String, Fingerprint>,
 }
 
 /// A session in stage `S`: [`Indexed`] it can be written to a store; its
@@ -172,6 +172,17 @@ impl Session<Reindexing> {
     /// The labels the session held that are no longer among the entries.
     pub fn removed(&self) -> &[String] {
         &self.0.stage.removed
+    }
+
+    pub(crate) fn resumed(data: SessionData) -> Self {
+        Session(State {
+            data,
+            stage: Reindexing {
+                changed: Vec::new(),
+                removed: Vec::new(),
+                pending: FxHashMap::default(),
+            },
+        })
     }
 
     pub(crate) fn grouped(self) -> Session<Grouped> {
@@ -596,7 +607,7 @@ struct SnapshotNode {
 }
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
-struct TreeSnapshot {
+pub(crate) struct TreeSnapshot {
     nodes: Vec<SnapshotNode>,
     label: String,
     tags: Vec<(Id<Node>, Vec<Tag>)>,

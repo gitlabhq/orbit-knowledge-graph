@@ -307,6 +307,7 @@ impl Phase {
 pub struct Group {
     pub name: String,
     pub phases: std::ops::Range<usize>,
+    pub max_passes: usize,
 }
 
 pub struct Pipeline {

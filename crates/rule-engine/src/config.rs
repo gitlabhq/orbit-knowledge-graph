@@ -11,6 +11,32 @@ pub struct Config {
     pub max_tree_depth: usize,
     pub max_tree_edges: usize,
     pub max_set_input_bytes: u64,
+    pub log: bool,
+    pub checkpoints: Keep,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Keep {
+    #[default]
+    None,
+    Every,
+    At(Vec<Position>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub struct Position {
+    pub group: String,
+    pub pass: usize,
+}
+
+impl Keep {
+    pub fn keeps(&self, at: &Position) -> bool {
+        match self {
+            Keep::None => false,
+            Keep::Every => true,
+            Keep::At(positions) => positions.contains(at),
+        }
+    }
 }
 
 impl Config {
@@ -20,6 +46,8 @@ impl Config {
         max_tree_depth: 0,
         max_tree_edges: 0,
         max_set_input_bytes: 0,
+        log: false,
+        checkpoints: Keep::None,
     };
 
     pub fn budget(&self, name: &str) -> Option<Budget> {

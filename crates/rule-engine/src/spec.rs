@@ -38,6 +38,8 @@ pub struct Group {
     pub name: String,
     pub phases: Vec<String>,
     pub until: String,
+    #[serde(default)]
+    pub max_passes: Option<usize>,
 }
 
 /// How pipeline.yaml fills one module's kind and tag roles.
