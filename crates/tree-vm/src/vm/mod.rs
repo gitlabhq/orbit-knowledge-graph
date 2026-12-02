@@ -1,4 +1,5 @@
 pub(crate) mod cx;
+pub(crate) mod fixpoint;
 pub(crate) mod macros;
 pub(crate) mod run;
 
@@ -9,23 +10,25 @@ use smallvec::SmallVec;
 use crate::base::id::Id;
 #[cfg(feature = "profile")]
 use crate::observe::{Event, MemoOp};
-use crate::program::Cache;
-use crate::program::MAX_FIXPOINT_ROUNDS;
 use crate::program::expr::Expr;
 use crate::program::host::Arg;
 use crate::program::host::Entry;
 use crate::program::host::Kind;
 use crate::program::out::WHOLE;
+use crate::program::{Cache, Key};
 use crate::program::{Cases, Match, Scratch};
 use crate::tree::Node;
 use crate::tree::value::Distinct;
 use crate::tree::value::Loc;
 use crate::tree::value::Val;
 use crate::tree::value::Vals;
+use crate::vm::fixpoint::Fixpoint;
 use crate::vm::run::Memo;
 use crate::vm::run::Run;
 
 type Args = SmallVec<[Vals; 3]>;
+
+type Bound = SmallVec<[(u16, u16); 2]>;
 
 #[derive(Clone, Copy)]
 enum Combine {
@@ -108,7 +111,13 @@ fn value<'t>(run: &mut Run<'t>, expr: &'t Expr, env: &mut [Vals]) -> Vals {
         Expr::Lit(val) => SmallVec::from_elem(*val, 1),
         Expr::Empty => Vals::new(),
         Expr::Data(at) => run.image.pipeline.data[run.input.rules][usize::from(*at)].clone(),
-        Expr::Edges(kind, lacking) => edge_targets(run, *kind, *lacking, &env[0]),
+        Expr::Edges(kind, lacking) => {
+            let mut out = Vals::new();
+            for at in env[0].iter().filter_map(|v| v.loc()) {
+                out.extend(run.edge_targets(*kind, *lacking, at).map(Val::Node));
+            }
+            out
+        }
         Expr::Union(parts) => {
             let mut out = Vals::new();
             for part in parts.iter() {
@@ -203,85 +212,18 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
     if !run.input.meter.tick() {
         return Vals::new();
     }
-    let deps = run.phase.deps[callee.index()];
     let key = match run.registry().def_of(callee) {
         Some(def) => (callee, run.image.pipeline.defs[def].key(&args)),
         None => {
             let f = run.registry().function(callee);
             if matches!(f.kind, Kind::Effect | Kind::Inline) {
-                run.count(callee, |c| c.calls += 1);
-                #[cfg(feature = "profile")]
-                run.on(Event::Call {
-                    id: callee,
-                    begin: true,
-                });
-                let found = invoke(run, callee, &args);
-                #[cfg(feature = "profile")]
-                run.on(Event::Native {
-                    id: callee,
-                    kind: f.kind,
-                    args: &args,
-                    found: &found,
-                });
-                #[cfg(feature = "profile")]
-                run.on(Event::Call {
-                    id: callee,
-                    begin: false,
-                });
-                return found;
+                return uncached(run, callee, &args);
             }
             run.key(callee, f, &args)
         }
     };
-    if let Some(partial) = run.memo.open.get(&key) {
-        if run.registry().def_of(callee).is_none() && run.reinvoking.insert(key.clone()) {
-            let found = invoke(run, callee, &args);
-            run.reinvoking.remove(&key);
-            return found;
-        }
-        let partial = partial.clone();
-        #[cfg(feature = "profile")]
-        run.on(Event::Memo {
-            op: MemoOp::Busy,
-            key: &key,
-            vals: &partial,
-        });
-        run.cycle_reads.insert(key);
-        run.used |= deps;
-        return partial;
-    }
-    match run.memo.entries.get(&key) {
-        Some(
-            memo @ Memo::Done {
-                vals,
-                deps,
-                #[cfg(feature = "profile")]
-                stamp,
-                within,
-                hit,
-                ..
-            },
-        ) if memo.fresh(&run.epochs, run.round) => {
-            hit.set(true);
-            let vals = vals.clone();
-            run.count(key.0, |c| c.hits += 1);
-            #[cfg(feature = "profile")]
-            run.on(Event::Memo {
-                op: MemoOp::Hit {
-                    deps: *deps,
-                    stamp: *stamp,
-                },
-                key: &key,
-                vals: &vals,
-            });
-            run.used |= *deps;
-            if let Some((_, read)) = within {
-                let read = read.clone();
-                run.cycle_reads.extend(read);
-            }
-            return vals;
-        }
-        Some(_) | None => {}
+    if let Some(found) = reuse(run, callee, &key, &args) {
+        return found;
     }
     run.sweep();
     run.count(key.0, |c| c.misses += 1);
@@ -292,47 +234,13 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
         vals: &Vals::new(),
     });
     let frame = Frame::open(run, &key);
-    let mut rounds = 0;
-    let mut capped = false;
-    let found = loop {
-        let found = stacker::maybe_grow(128 * 1024, 4 * 1024 * 1024, || body(run, callee, &args));
-        if run.input.meter.killed() {
-            let used = frame.used;
-            frame.close(run, &key);
-            run.used |= used;
-            return Vals::new();
-        }
-        let heads = run.cycle_reads.remove(&key);
-        let grew = heads
-            && run.cycle_reads.is_empty()
-            && run.memo.open.get(&key).is_some_and(|partial| {
-                !(found.len() == partial.len() && found.iter().all(|v| partial.contains(v)))
-            });
-        if grew && rounds == MAX_FIXPOINT_ROUNDS {
-            #[cfg(feature = "profile")]
-            run.on(Event::Memo {
-                op: MemoOp::Capped,
-                key: &key,
-                vals: &Vals::new(),
-            });
-            capped = true;
-        } else if grew {
-            run.count(key.0, |c| c.cycles += 1);
-            #[cfg(feature = "profile")]
-            run.on(Event::Memo {
-                op: MemoOp::Rerun,
-                key: &key,
-                vals: &found,
-            });
-            run.memo.open.insert(key.clone(), found);
-            run.round += 1;
-            rounds += 1;
-            continue;
-        }
-        break found;
-    };
+    let settled = settle(run, callee, &key, &args);
     let (written, used) = (frame.written, frame.used);
     let read = frame.close(run, &key);
+    let Some((found, capped)) = settled else {
+        run.used |= used;
+        return Vals::new();
+    };
     let cache = match run.registry().def_of(callee) {
         Some(def) => run.image.pipeline.defs[def].cache,
         None => Cache::On,
@@ -348,57 +256,154 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
     } else if cache == Cache::Off {
         run.memo.remove(&key);
     } else {
-        let stamp = run.stamp(run.used);
-        let provisional = !read.is_empty();
-        let within = provisional.then_some((run.round, read));
-        let memo = Memo::Done {
-            vals: found.clone(),
-            deps: run.used,
-            stamp,
-            within,
-            capped,
-            hit: Cell::new(false),
-        };
-        #[cfg(feature = "profile")]
-        {
-            let Memo::Done {
-                vals,
-                deps,
-                stamp,
-                within,
-                capped,
-                ..
-            } = &memo;
-            run.on(Event::Stored {
-                key: &key,
-                vals,
-                deps: *deps,
-                stamp: *stamp,
-                within,
-                capped: *capped,
-                size: std::mem::size_of::<(crate::program::Key, Memo)>(),
-            });
-        }
-        run.memo.entries.insert(key.clone(), memo);
-        if let Cache::Lru(bound) = cache
-            && !provisional
-        {
-            run.memo.bound(key, bound);
-        }
+        store(run, key, &found, read, capped, cache);
     }
     run.used |= used;
     found
 }
 
+fn uncached(run: &mut Run<'_>, callee: Id<Entry>, args: &[Vals]) -> Vals {
+    run.count(callee, |c| c.calls += 1);
+    #[cfg(feature = "profile")]
+    run.on(Event::Call {
+        id: callee,
+        begin: true,
+    });
+    let found = invoke(run, callee, args);
+    #[cfg(feature = "profile")]
+    {
+        let kind = run.registry().function(callee).kind;
+        run.on(Event::Native {
+            id: callee,
+            kind,
+            args,
+            found: &found,
+        });
+        run.on(Event::Call {
+            id: callee,
+            begin: false,
+        });
+    }
+    found
+}
+
+fn reuse(run: &mut Run<'_>, callee: Id<Entry>, key: &Key, args: &[Vals]) -> Option<Vals> {
+    if let Some(partial) = run.memo.open.get(key) {
+        if run.registry().def_of(callee).is_none() && run.reinvoking.insert(key.clone()) {
+            let found = invoke(run, callee, args);
+            run.reinvoking.remove(key);
+            return Some(found);
+        }
+        let partial = partial.clone();
+        #[cfg(feature = "profile")]
+        run.on(Event::Memo {
+            op: MemoOp::Busy,
+            key,
+            vals: &partial,
+        });
+        run.cycle_reads.insert(key.clone());
+        run.used |= run.phase.deps[callee.index()];
+        return Some(partial);
+    }
+    let memo = run.memo.entries.get(key)?;
+    if !memo.fresh(&run.epochs, run.round) {
+        return None;
+    }
+    memo.hit.set(true);
+    let (vals, deps) = (memo.vals.clone(), memo.deps);
+    let read = memo.within.as_ref().map(|(_, read)| read.clone());
+    run.count(key.0, |c| c.hits += 1);
+    #[cfg(feature = "profile")]
+    run.on(Event::Memo {
+        op: MemoOp::Hit {
+            deps,
+            stamp: run.memo.entries[key].stamp,
+        },
+        key,
+        vals: &vals,
+    });
+    run.used |= deps;
+    if let Some(read) = read {
+        run.cycle_reads.extend(read);
+    }
+    Some(vals)
+}
+
+fn settle(run: &mut Run<'_>, callee: Id<Entry>, key: &Key, args: &[Vals]) -> Option<(Vals, bool)> {
+    let mut fixpoint = Fixpoint::reruns();
+    loop {
+        let found = stacker::maybe_grow(128 * 1024, 4 * 1024 * 1024, || body(run, callee, args));
+        if run.input.meter.killed() {
+            return None;
+        }
+        let heads = run.cycle_reads.remove(key);
+        let grew = heads
+            && run.cycle_reads.is_empty()
+            && run.memo.open.get(key).is_some_and(|partial| {
+                !(found.len() == partial.len() && found.iter().all(|v| partial.contains(v)))
+            });
+        if !grew {
+            return Some((found, false));
+        }
+        if !fixpoint.again() {
+            #[cfg(feature = "profile")]
+            run.on(Event::Memo {
+                op: MemoOp::Capped,
+                key,
+                vals: &Vals::new(),
+            });
+            return Some((found, true));
+        }
+        run.count(key.0, |c| c.cycles += 1);
+        #[cfg(feature = "profile")]
+        run.on(Event::Memo {
+            op: MemoOp::Rerun,
+            key,
+            vals: &found,
+        });
+        run.memo.open.insert(key.clone(), found);
+        run.round += 1;
+    }
+}
+
+fn store(run: &mut Run<'_>, key: Key, found: &Vals, read: Vec<Key>, capped: bool, cache: Cache) {
+    let stamp = run.stamp(run.used);
+    let provisional = !read.is_empty();
+    let memo = Memo {
+        vals: found.clone(),
+        deps: run.used,
+        stamp,
+        within: provisional.then_some((run.round, read)),
+        capped,
+        hit: Cell::new(false),
+    };
+    #[cfg(feature = "profile")]
+    run.on(Event::Stored {
+        key: &key,
+        vals: &memo.vals,
+        deps: memo.deps,
+        stamp: memo.stamp,
+        within: &memo.within,
+        capped: memo.capped,
+        size: std::mem::size_of::<(Key, Memo)>(),
+    });
+    run.memo.entries.insert(key.clone(), memo);
+    if let Cache::Lru(bound) = cache
+        && !provisional
+    {
+        run.memo.bound(key, bound);
+    }
+}
+
 #[must_use]
 struct Frame {
     written: u64,
-    outer: rustc_hash::FxHashSet<crate::program::Key>,
+    outer: rustc_hash::FxHashSet<Key>,
     used: u64,
 }
 
 impl Frame {
-    fn open(run: &mut Run<'_>, key: &crate::program::Key) -> Self {
+    fn open(run: &mut Run<'_>, key: &Key) -> Self {
         run.count(key.0, |c| c.calls += 1);
         #[cfg(feature = "profile")]
         run.on(Event::Call {
@@ -413,7 +418,7 @@ impl Frame {
         }
     }
 
-    fn close(self, run: &mut Run<'_>, key: &crate::program::Key) -> Vec<crate::program::Key> {
+    fn close(self, run: &mut Run<'_>, key: &Key) -> Vec<Key> {
         run.memo.open.remove(key);
         #[cfg(feature = "profile")]
         run.on(Event::Call {
@@ -445,23 +450,7 @@ fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals
         .unwrap_or(&cases.any);
     let mut w = run.scratch.pop().unwrap_or_else(|| Scratch::new(0));
     w.reset(slots.max(args.len()));
-    let symbols = run.symbols();
-    let bound: SmallVec<[(u16, u16); 2]> = args
-        .iter()
-        .filter(|_| cases.binds_kinds)
-        .enumerate()
-        .skip(1)
-        .flat_map(|(slot, vals)| {
-            vals.iter().filter_map(move |&v| match v {
-                Val::Kind(kind) => Some((slot as u16, kind)),
-                Val::Sym(sym) => match symbols.kinds.get(symbols.syms.name(sym)) {
-                    0 => None,
-                    kind => Some((slot as u16, kind)),
-                },
-                _ => None,
-            })
-        })
-        .collect();
+    let bound = bound_kinds(run, cases, args);
     let mut fired: SmallVec<[u16; 4]> = SmallVec::new();
     let mut out = Vals::new();
     let mut at = 0;
@@ -471,65 +460,15 @@ fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals
         if !run.input.meter.tick() {
             break;
         }
-        let (pat, guard, then) = &cases.items[usize::from(case)];
         if fired.contains(&cases.group(case)) {
             at += 1;
             continue;
         }
-        #[cfg(feature = "profile")]
-        if let Some(m) = pat {
-            run.on(Event::Rule {
-                src: &m.src,
-                fired: None,
-            });
-        }
-        let matched = match (pat, node) {
-            (Some(m), Some(h)) => {
-                w.matches(run, m, run.cursor(h), &bound)
-                    && m.edge.is_none_or(|(kind, lacking)| {
-                        !edge_targets(run, kind, lacking, &w.vals[0]).is_empty()
-                    })
-            }
-            (Some(_), None) => false,
-            (None, _) => {
-                if let Some(first) = args.first() {
-                    w.vals[0] = first.clone();
-                }
-                true
-            }
-        };
-        #[cfg(feature = "profile")]
-        run.on(Event::Case {
-            src: pat.as_ref().map(|m| &*m.src),
-            group: cases.group(case),
-            at,
-            matched,
-        });
-        if !matched {
+        let Some(found) = try_case(run, cases, case, at, node, args, &bound, &mut w) else {
             attempted(run, cases, case, false);
             at += 1;
             continue;
-        }
-        if args.len() > 1 {
-            w.vals[1..args.len()].clone_from_slice(&args[1..]);
-        }
-        if let Some(g) = guard {
-            let holds = value(run, g, &mut w.vals);
-            #[cfg(feature = "profile")]
-            run.on(Event::Guard { at, holds: &holds });
-            if !Val::truthy(&holds) {
-                attempted(run, cases, case, false);
-                at += 1;
-                continue;
-            }
-        }
-        let found = value(run, then, &mut w.vals);
-        #[cfg(feature = "profile")]
-        run.on(Event::Value {
-            group: cases.group(case),
-            at,
-            found: &found,
-        });
+        };
         attempted(run, cases, case, true);
         out = match out.is_empty() {
             true => found,
@@ -549,6 +488,98 @@ fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals
     out
 }
 
+fn bound_kinds(run: &Run<'_>, cases: &Cases, args: &[Vals]) -> Bound {
+    let symbols = run.symbols();
+    args.iter()
+        .filter(|_| cases.binds_kinds)
+        .enumerate()
+        .skip(1)
+        .flat_map(|(slot, vals)| {
+            vals.iter().filter_map(move |&v| match v {
+                Val::Kind(kind) => Some((slot as u16, kind)),
+                Val::Sym(sym) => match symbols.kinds.get(symbols.syms.name(sym)) {
+                    0 => None,
+                    kind => Some((slot as u16, kind)),
+                },
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+#[expect(clippy::too_many_arguments, reason = "one case attempt's inputs")]
+#[cfg_attr(
+    not(feature = "profile"),
+    expect(unused_variables, reason = "only the profile feature reads at")
+)]
+fn try_case<'t>(
+    run: &mut Run<'t>,
+    cases: &'t Cases,
+    case: u16,
+    at: usize,
+    node: Option<Loc>,
+    args: &[Vals],
+    bound: &Bound,
+    w: &mut Scratch,
+) -> Option<Vals> {
+    let (pat, guard, then) = &cases.items[usize::from(case)];
+    #[cfg(feature = "profile")]
+    if let Some(m) = pat {
+        run.on(Event::Rule {
+            src: &m.src,
+            fired: None,
+        });
+    }
+    let matched = match (pat, node) {
+        (Some(m), Some(h)) => {
+            w.matches(run, m, run.cursor(h), bound)
+                && m.edge.is_none_or(|(kind, lacking)| {
+                    let mut any = false;
+                    for root in w.vals[0].iter().filter_map(|v| v.loc()) {
+                        any |= run.edge_targets(kind, lacking, root).next().is_some();
+                    }
+                    any
+                })
+        }
+        (Some(_), None) => false,
+        (None, _) => {
+            if let Some(first) = args.first() {
+                w.vals[0] = first.clone();
+            }
+            true
+        }
+    };
+    #[cfg(feature = "profile")]
+    run.on(Event::Case {
+        src: pat.as_ref().map(|m| &*m.src),
+        group: cases.group(case),
+        at,
+        matched,
+    });
+    if !matched {
+        return None;
+    }
+    if args.len() > 1 {
+        w.vals[1..args.len()].clone_from_slice(&args[1..]);
+    }
+    if let Some(g) = guard {
+        let holds = value(run, g, &mut w.vals);
+        #[cfg(feature = "profile")]
+        run.on(Event::Guard { at, holds: &holds });
+        if !Val::truthy(&holds) {
+            return None;
+        }
+    }
+    let found = value(run, then, &mut w.vals);
+    #[cfg(feature = "profile")]
+    run.on(Event::Value {
+        group: cases.group(case),
+        at,
+        found: &found,
+    });
+    Some(found)
+}
+
 fn invoke(run: &mut Run<'_>, id: Id<Entry>, args: &[Vals]) -> Vals {
     let f = run.registry().function(id);
     (run.hooks[usize::from(f.slot)].invoke)(run, f.slot, f.index, args)
@@ -566,19 +597,6 @@ fn attempted(run: &mut Run<'_>, cases: &Cases, case: u16, fired: bool) {
             fired: Some(fired),
         });
     }
-}
-
-fn edge_targets(
-    run: &Run<'_>,
-    kind: crate::tree::EdgeKind,
-    lacking: Option<u8>,
-    roots: &Vals,
-) -> Vals {
-    let mut out = Vals::new();
-    for at in roots.iter().filter_map(|v| v.loc()) {
-        out.extend(run.edge_targets(kind, lacking, at).map(Val::Node));
-    }
-    out
 }
 
 pub(crate) fn piece<'t>(

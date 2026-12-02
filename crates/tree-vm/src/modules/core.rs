@@ -102,8 +102,8 @@ static FUNCTIONS: &[Function<Core>] = &[
         let key = (number(&a[2]) as u8).checked_sub(1);
         let mut out = Distinct::default();
         for at in cx.nodes(&a[0]) {
-            cx.each(cx.edge_targets(kind, key, at))
-                .for_each(|to| out.push(Val::Node(to)));
+            let targets = cx.run.edge_targets(kind, key, at);
+            cx.each(targets).for_each(|to| out.push(Val::Node(to)));
         }
         out.into_vals()
     }),
@@ -185,7 +185,7 @@ fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
     if let Some(set) = region.checked_sub(SETS) {
         for &k in cx.each(&a[3]) {
             let Some(key) = cx.text(k) else { continue };
-            let found = cx.set_index(Id::new(set), id).and_then(|f| f.get(&key));
+            let found = cx.run.set_index(Id::new(set), id).and_then(|f| f.get(&key));
             scanned += found.map_or(0, Vec::len);
             for &found in cx.each(found.into_iter().flatten()) {
                 out.push(Val::Node(found));
@@ -194,7 +194,7 @@ fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
         return selected(cx, id, scanned, out);
     }
     for at in cx.nodes(&a[0]) {
-        let Some((top, piece)) = cx.piece(at.ti, id) else {
+        let Some((top, piece)) = cx.run.piece(at.ti, id) else {
             break;
         };
         let whole = region == UNDER;
@@ -242,7 +242,7 @@ fn leads(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
     };
     for &k in cx.each(&a[3]) {
         let Some(tail) = cx.text(k) else { continue };
-        let found = cx.tails(Id::new(set), id).and_then(|t| t.get(&tail));
+        let found = cx.run.tails(Id::new(set), id).and_then(|t| t.get(&tail));
         for &lead in found.into_iter().flatten() {
             out.push(Val::Sym(lead));
         }
