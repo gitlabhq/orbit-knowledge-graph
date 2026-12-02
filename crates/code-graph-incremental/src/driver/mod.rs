@@ -89,10 +89,12 @@ impl State {
             .iter()
             .map(|(path, print)| (path.as_str(), *print))
             .collect();
+        let fresh = self.session.trees.is_empty();
         let session = std::mem::take(&mut self.session).diff(&entries);
         Reindex {
             state: self,
             session,
+            fresh,
         }
     }
 }
@@ -101,6 +103,7 @@ impl State {
 pub struct Reindex {
     state: State,
     session: Session<Reindexing>,
+    fresh: bool,
 }
 
 impl Reindex {
@@ -121,9 +124,26 @@ impl Reindex {
         repository: &orbit_utils::vfs::Vfs<()>,
         run: &Sentinel,
     ) -> Result<(State, Report), Error> {
+        let fresh = self.fresh;
+        self.apply(engine, repository, run)
+            .map_err(|cause| match fresh {
+                true => cause,
+                false => Error::Reindex {
+                    cause: Box::new(cause),
+                },
+            })
+    }
+
+    fn apply(
+        self,
+        engine: &Engine,
+        repository: &orbit_utils::vfs::Vfs<()>,
+        run: &Sentinel,
+    ) -> Result<(State, Report), Error> {
         let Reindex {
             mut state,
             mut session,
+            ..
         } = self;
         let mut report = Report::default();
         let mut outcomes = Outcomes::default();

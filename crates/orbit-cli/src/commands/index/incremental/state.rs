@@ -426,7 +426,13 @@ impl Indexing {
         let reindex = state.reindex(&input::fingerprints(&self.root, &current)?);
         let repository = input::paths(&self.root, reindex.changed().to_vec())?;
         let removed = reindex.removed().to_vec();
-        let (state, report) = reindex.run(engine, &repository, &self.run)?;
+        let (state, report) = reindex
+            .run(engine, &repository, &self.run)
+            .map_err(|error| match error {
+                code_graph_incremental::Error::Reindex { .. } => anyhow::Error::new(error)
+                    .context("the saved index is unchanged; run `orbit index` to reindex"),
+                error => error.into(),
+            })?;
         self.bars.inspect(FamilyBars::done);
         Ok((state, report, removed))
     }

@@ -125,6 +125,30 @@ fn reindex_after_load_keeps_resolution_and_names() {
 }
 
 #[test]
+fn a_failed_reindex_says_the_session_was_dropped() {
+    let repo = tempfile::tempdir().unwrap();
+    write(repo.path(), &[("main.py", MAIN), ("utils.py", UTILS)]);
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
+        .build()
+        .unwrap();
+    let state = index(&engine, repo.path());
+    write(repo.path(), &[("utils.py", UTILS_EXTRA)]);
+    let cancelled = Sentinel::disabled().with_cancellation(std::sync::Arc::new(|| true));
+    let Err(error) = driver::reindex(&engine, &common::walk(repo.path()), state, &cancelled) else {
+        panic!("a cancelled reindex fails");
+    };
+    assert!(matches!(
+        error,
+        code_graph_incremental::Error::Reindex { .. }
+    ));
+    assert!(
+        error
+            .to_string()
+            .contains("reload the last snapshot or reindex")
+    );
+}
+
+#[test]
 fn removed_files_leave_the_graph_and_dependents_are_revisited() {
     let repo = tempfile::tempdir().unwrap();
     write(repo.path(), &[("main.py", MAIN), ("utils.py", UTILS)]);

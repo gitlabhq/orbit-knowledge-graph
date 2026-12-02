@@ -10,6 +10,9 @@ pub enum Error {
         family: &'static str,
         message: String,
     },
+    Reindex {
+        cause: Box<Error>,
+    },
 }
 
 impl std::fmt::Display for Error {
@@ -19,6 +22,10 @@ impl std::fmt::Display for Error {
             Self::Killed(k) => write!(f, "budget: {k}"),
             Self::Export(e) => write!(f, "export: {e}"),
             Self::Panic { family, message } => write!(f, "{family} panicked: {message}"),
+            Self::Reindex { cause } => write!(
+                f,
+                "reindex failed and dropped the session; reload the last snapshot or reindex: {cause}"
+            ),
         }
     }
 }
