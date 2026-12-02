@@ -16,6 +16,9 @@ use crate::engine::{
     NamespaceFreshnessConfig, ScheduleConfig, ScheduleConfiguration, ScheduledTasksConfiguration,
     SiphonRouterConfig, StaleEdgeReconciliationConfig, SubscriptionConfig, TableCleanupConfig,
 };
+use crate::engine_next::{
+    EngineNextConfiguration, EngineNextLane, EngineNextNats, EngineNextTimer,
+};
 use crate::features::{Feature, FeatureScope, FeaturesConfig};
 use crate::gitlab::{GitlabConfig, JwtConfig};
 use crate::grpc::GrpcConfig;
@@ -106,6 +109,7 @@ impl TryFrom<proto::Config> for AppConfig {
             billing: billing(present(config.billing))?,
             features: features(config.features),
             object_storage: object_storage(present(config.object_storage))?,
+            engine_next: config.engine_next.map(engine_next).transpose()?,
         })
     }
 }
@@ -242,21 +246,65 @@ fn engine(value: proto::Engine) -> Result<EngineConfiguration> {
         modules: value
             .modules
             .into_iter()
-            .map(indexer_module)
+            .map(|module| indexer_module(module, "engine.modules"))
             .collect::<Result<_>>()?,
     })
 }
 
-fn indexer_module(value: i32) -> Result<IndexerModule> {
+fn indexer_module(value: i32, field: &'static str) -> Result<IndexerModule> {
     match proto::IndexerModule::try_from(value) {
         Ok(proto::IndexerModule::Sdlc) => Ok(IndexerModule::Sdlc),
         Ok(proto::IndexerModule::Code) => Ok(IndexerModule::Code),
         Ok(proto::IndexerModule::NamespaceDeletion) => Ok(IndexerModule::NamespaceDeletion),
-        Err(_) => Err(ConvertError::UnknownEnum {
-            field: "engine.modules",
-            value,
-        }),
+        Err(_) => Err(ConvertError::UnknownEnum { field, value }),
     }
+}
+
+fn engine_next(value: proto::EngineNext) -> Result<EngineNextConfiguration> {
+    let modules = value
+        .modules
+        .into_iter()
+        .map(|module| indexer_module(module, "engine_next.modules"))
+        .collect::<Result<_>>()?;
+    let timers = value
+        .timers
+        .into_iter()
+        .map(|(name, timer)| {
+            (
+                name,
+                EngineNextTimer {
+                    every: present(timer.every),
+                },
+            )
+        })
+        .collect();
+    let lanes = value
+        .lanes
+        .into_iter()
+        .map(|(lane, config)| {
+            let config = EngineNextLane {
+                slots: present(config.slots),
+                timeout: present(config.timeout),
+                max_age: config.max_age,
+                on_timeout: config.on_timeout,
+            };
+            (lane, config)
+        })
+        .collect();
+    let nats = value.nats.unwrap_or_default();
+    Ok(EngineNextConfiguration {
+        modules,
+        planner: value.planner.unwrap_or(false),
+        timers,
+        lanes,
+        nats: EngineNextNats {
+            replicas: nats.replicas,
+            ack_wait: nats.ack_wait,
+            idle_poll: nats.idle_poll,
+            fetch_expires: nats.fetch_expires,
+            stream_check: nats.stream_check,
+        },
+    })
 }
 
 fn code_indexing_pipeline(value: proto::CodeIndexingPipeline) -> CodeIndexingPipelineConfig {
