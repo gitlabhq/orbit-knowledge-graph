@@ -5,13 +5,8 @@ pub enum Error {
     Load(tree_vm::Error),
     Killed(Killed),
     Export(arrow::error::ArrowError),
-    Panic {
-        family: &'static str,
-        message: String,
-    },
-    Reindex {
-        cause: Box<Error>,
-    },
+    Panic { family: String, message: String },
+    Reindex { cause: Box<Error> },
 }
 
 impl std::fmt::Display for Error {
@@ -46,5 +41,14 @@ impl From<Killed> for Error {
 impl From<arrow::error::ArrowError> for Error {
     fn from(e: arrow::error::ArrowError) -> Self {
         Self::Export(e)
+    }
+}
+
+impl From<tree_vm::ext::Panicked> for Error {
+    fn from(p: tree_vm::ext::Panicked) -> Self {
+        Self::Panic {
+            family: p.group,
+            message: p.message,
+        }
     }
 }

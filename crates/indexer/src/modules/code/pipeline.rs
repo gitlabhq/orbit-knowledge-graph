@@ -643,9 +643,12 @@ impl CodeIndexer {
         };
         let options = super::incremental::Options {
             limits,
-            worker_threads: legacy_config.worker_threads,
-            concurrent_families: legacy_config.concurrent_languages(),
-            small_family_files: self.small_repo_max_files,
+            groups: tree_vm::Groups {
+                threads: legacy_config.worker_threads,
+                concurrent: legacy_config.concurrent_languages(),
+                small_inputs: self.small_repo_max_files,
+                ..tree_vm::Groups::default()
+            },
             batch_bytes: orbit_arrow::BATCH_BYTES,
             cancelled: Arc::new(move || cancel.is_cancelled()),
             family_finished: Arc::new(move || progress.family_finished()),

@@ -184,9 +184,12 @@ fn rows(batch: &RecordBatch, names: &[&str]) -> Vec<Vec<String>> {
 fn options() -> driver::Options {
     driver::Options {
         limits: Config::UNLIMITED,
-        worker_threads: 0,
-        concurrent_families: 2,
-        small_family_files: 0,
+        groups: tree_vm::Groups {
+            threads: 0,
+            concurrent: 2,
+            small_inputs: 0,
+            ..tree_vm::Groups::default()
+        },
         batch_bytes: orbit_arrow::BATCH_BYTES,
         cancelled: std::sync::Arc::new(|| false),
         family_finished: std::sync::Arc::new(|| {}),
@@ -217,9 +220,12 @@ fn families_follow_the_worker_budget_and_the_family_cap() {
         driver::repository(
             common::walk(repo.path()),
             driver::Options {
-                worker_threads,
-                concurrent_families: cap,
-                small_family_files,
+                groups: tree_vm::Groups {
+                    threads: worker_threads,
+                    concurrent: cap,
+                    small_inputs: small_family_files,
+                    ..tree_vm::Groups::default()
+                },
                 cancelled: Arc::new({
                     let (finished, arrivals) = (finished.clone(), arrivals.clone());
                     move || {
@@ -294,7 +300,10 @@ fn a_family_panic_ends_the_run_with_a_typed_error() {
     let result = driver::repository(
         common::walk(repo.path()),
         driver::Options {
-            concurrent_families: 1,
+            groups: tree_vm::Groups {
+                concurrent: 1,
+                ..options().groups
+            },
             ..options()
         },
         &envelope(),

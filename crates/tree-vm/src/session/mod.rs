@@ -3,13 +3,13 @@ pub use dir::{DirStore, Snapshot, Staged};
 
 use std::io::{self, Read, Write};
 
-use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::base::id::Id;
 use crate::base::state::{Stage, State};
 use crate::program::image::Image;
+use crate::run::schedule::Scheduler;
 use crate::tree::edge::EdgeKind;
 use crate::tree::symbols::{Interner, Symbols, Vocab};
 use crate::tree::value::Loc;
@@ -338,13 +338,14 @@ impl Session {
             Some(touched) => self.unchanged_blocks(store, since, buckets, touched),
             None => FxHashMap::default(),
         };
-        let blocks: Vec<(u32, String)> = self
-            .buckets(buckets)
-            .into_par_iter()
-            .map(|(bucket, trees)| match kept.get(&bucket) {
-                Some(name) => Ok((bucket, name.clone())),
-                None => Ok((bucket, self.put_block(store, &trees)?)),
+        let blocks: Vec<(u32, String)> = Scheduler::ambient()
+            .map(self.buckets(buckets), |(bucket, trees)| {
+                match kept.get(&bucket) {
+                    Some(name) => Ok((bucket, name.clone())),
+                    None => Ok((bucket, self.put_block(store, &trees)?)),
+                }
             })
+            .into_iter()
             .collect::<io::Result<_>>()?;
         let index = Index {
             labels: self.trees.iter().map(|tree| tree.label.clone()).collect(),
@@ -552,10 +553,11 @@ impl Opened {
             let ti = Id::new(u32::try_from(ti).expect("tree index exceeds u32"));
             position.insert((label.as_str(), pos), ti);
         }
-        let blocks: Vec<Block> = index
-            .blocks
-            .par_iter()
-            .map(|(_, name)| read_block(store, name))
+        let blocks: Vec<Block> = Scheduler::ambient()
+            .map(index.blocks.iter().collect(), |(_, name)| {
+                read_block(store, name)
+            })
+            .into_iter()
             .collect::<io::Result<_>>()?;
         let mut stored: Vec<Option<StoredTree>> = (0..index.labels.len()).map(|_| None).collect();
         for block in blocks {

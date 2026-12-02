@@ -706,9 +706,12 @@ fn config() -> CodeIndexingPipelineConfig {
 fn options() -> Options {
     Options {
         limits: tree_vm::Config::UNLIMITED,
-        worker_threads: config().worker_threads,
-        concurrent_families: code_graph::v2::PipelineConfig::default().concurrent_languages(),
-        small_family_files: config().small_repo_max_files,
+        groups: tree_vm::Groups {
+            threads: config().worker_threads,
+            concurrent: code_graph::v2::PipelineConfig::default().concurrent_languages(),
+            small_inputs: config().small_repo_max_files,
+            ..tree_vm::Groups::default()
+        },
         batch_bytes: orbit_arrow::BATCH_BYTES,
         cancelled: Arc::new(|| false),
         family_finished: Arc::new(|| {}),

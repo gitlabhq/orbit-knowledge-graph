@@ -214,7 +214,10 @@ impl Sentinel {
     }
 
     pub fn with_cancellation(mut self, cancelled: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
-        self.cancelled = Some(cancelled);
+        self.cancelled = Some(match self.cancelled.take() {
+            Some(prior) => Arc::new(move || cancelled() || prior()),
+            None => cancelled,
+        });
         self
     }
 

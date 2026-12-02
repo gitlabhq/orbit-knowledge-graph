@@ -234,7 +234,7 @@ fn insert(
     let run = run
         .clone()
         .per_input(crate::frontend::PARSE, "file_parse_ms");
-    let ran = reindex.inputs(&inputs, &tree_vm::Scheduler::pool(), &run);
+    let ran = reindex.inputs(&inputs, &run);
     let done = files
         .iter()
         .zip(ran)

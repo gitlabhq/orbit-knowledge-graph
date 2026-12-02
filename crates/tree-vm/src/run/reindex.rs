@@ -80,10 +80,9 @@ impl<'e> Reindex<'e> {
     pub fn inputs(
         &mut self,
         inputs: &[Input<'_>],
-        scheduler: &Scheduler,
         limits: &Limits,
     ) -> Vec<(Duration, Result<(), Killed>)> {
-        let ran = scheduler.each(inputs.len(), |at| {
+        let ran = Scheduler::ambient().each(inputs.len(), |at| {
             let started = Instant::now();
             let ran = self.one(inputs[at], limits);
             (started.elapsed(), ran)

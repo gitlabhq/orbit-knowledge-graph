@@ -35,9 +35,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let options = driver::Options {
         limits: Config::UNLIMITED,
-        worker_threads: setting("CGI_WORKER_THREADS", 0),
-        concurrent_families: setting("CGI_CONCURRENT_FAMILIES", 2),
-        small_family_files: 0,
+        groups: tree_vm::Groups {
+            threads: setting("CGI_WORKER_THREADS", 0),
+            concurrent: setting("CGI_CONCURRENT_FAMILIES", 2),
+            small_inputs: 0,
+            ..tree_vm::Groups::default()
+        },
         batch_bytes: orbit_arrow::BATCH_BYTES,
         cancelled: Arc::new(|| false),
         family_finished: Arc::new(move || {

@@ -1,4 +1,3 @@
-use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
@@ -11,6 +10,7 @@ use crate::program::out::Out;
 use crate::program::{Pass, Phase, Template};
 use crate::run::Engine;
 use crate::run::machine::{self, Log, Machine};
+use crate::run::schedule::Scheduler;
 use crate::sentinel::{Kill, Killed, Limits, Of, TreeMeter};
 use crate::tree::Edge;
 use crate::tree::Tree;
@@ -250,8 +250,8 @@ fn walk_shared(
         &rules_of,
         &scope.run,
     );
-    at.par_iter()
-        .map(|&top| {
+    Scheduler::ambient()
+        .map(at.to_vec(), |top| {
             let end = trees.range(trees.set_of(top)).end;
             let len = group_len(trees, top, end);
             let budget = scope.derive(
@@ -297,7 +297,6 @@ fn walk_shared(
             })();
             engine.exit(walked, done.counts(&meter)).map(|()| done)
         })
-        .collect::<Vec<_>>()
         .into_iter()
         .collect()
 }
@@ -350,11 +349,10 @@ fn walk_set<S: Commit>(
     caches.resize_with(groups.len(), IndexCache::default);
     let mut offsets = Vec::with_capacity(groups.len());
     let mut walked = Vec::with_capacity(groups.len());
-    groups
-        .par_iter_mut()
-        .zip(caches.par_iter_mut())
-        .map(|(group, cache)| walk_group(phase, round, engine, scope, around, group, cache))
-        .collect_into_vec(&mut walked);
+    walked.extend(Scheduler::ambient().map(
+        groups.iter_mut().zip(caches.iter_mut()).collect(),
+        |(group, cache)| walk_group(phase, round, engine, scope, around, group, cache),
+    ));
     let mut at = start;
     for group in &groups {
         offsets.push(at);
