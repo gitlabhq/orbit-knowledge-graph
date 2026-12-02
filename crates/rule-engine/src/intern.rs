@@ -17,7 +17,6 @@ impl Default for Interner {
 }
 
 impl Interner {
-    /// Distinct per interner, so caches keyed on interned ids never mix two.
     pub fn id(&self) -> u64 {
         self.id
     }
@@ -42,7 +41,6 @@ impl Interner {
         self.rodeo.try_resolve(&spur)
     }
 
-    /// Every interned string, in id order.
     pub fn names(&self) -> Vec<String> {
         let mut pairs: Vec<(usize, &str)> = self
             .rodeo
@@ -68,13 +66,11 @@ pub struct Symbols {
     pub syms: Interner,
     pub edges: Interner,
     pub lists: Lists,
-    /// The canonical kinds pipeline.yaml declares, by name.
     pub vocabulary: Interner,
     pub edge_attributes: std::sync::OnceLock<Vec<crate::edge::EdgeAttribute>>,
     pub tree_sets: std::sync::OnceLock<Vec<TreeSet>>,
 }
 
-/// Lists of values, each interned once, so a list value stays one word.
 #[derive(Default)]
 pub struct Lists(std::sync::Mutex<ListTable>);
 
@@ -101,8 +97,6 @@ impl Lists {
     }
 }
 
-/// A set of trees phases walk and read: one tree per input, or the
-/// trees a set frontend builds from the whole input.
 #[derive(Clone, Debug)]
 pub struct TreeSet {
     pub name: String,
@@ -136,7 +130,6 @@ impl Symbols {
         self.fields.resolve(f as u32)
     }
 
-    /// A declared edge kind by name.
     pub fn edge_kind(&self, name: &str) -> Option<crate::edge::EdgeKind> {
         match self.edges.lookup(name) {
             0 => None,
@@ -163,7 +156,6 @@ impl Symbols {
             .map(|set| crate::Id::new(set as u32))
     }
 
-    /// The set inputs build into.
     pub fn input_set(&self) -> crate::Id<TreeSet> {
         let set = self
             .tree_sets()

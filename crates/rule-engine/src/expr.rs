@@ -16,8 +16,6 @@ pub enum Expr {
     Empty,
     Data(u16),
     Union(Box<[Expr]>),
-    /// A call of `f`, or of what the phase and scope shadow it with
-    /// unless `direct`, as a redefinition's `super` is.
     Call {
         f: Id<Entry>,
         direct: bool,
@@ -25,20 +23,15 @@ pub enum Expr {
     },
     Or(Box<Expr>, Box<Expr>),
     First(Box<Expr>, u16, Box<Expr>),
-    /// The values every element's body yields.
     Every(Box<Expr>, u16, Box<Expr>),
-    /// Only edge steps build this, so no value a rule sees repeats.
     Edges(EdgeKind, Option<u8>),
 }
 
-/// A `select` pattern and its key, shared by every phase so trees can keep
-/// one piece per index; indexes written alike are one.
 #[derive(Clone)]
 pub struct IndexSpec {
     pub pattern: spec::Pattern,
     pub key: Option<spec::Expr>,
     pub label: (String, Option<String>),
-    /// The scope whose definitions the key may call.
     pub owner: Option<u8>,
 }
 
@@ -49,21 +42,15 @@ pub struct Scope<'a> {
     pub symbols: &'a Symbols,
     pub data: &'a HashMap<String, u16>,
     pub defs: &'a HashMap<String, (u16, usize)>,
-    /// Per scope: its own definitions, found before shared ones.
     pub locals: &'a [HashMap<String, (u16, usize)>],
-    /// The scope whose rules compile, if any.
     pub owner: Option<u8>,
     pub indexes: &'a RefCell<Vec<IndexSpec>>,
-    /// Each row shape's id and value names, by shape name.
     pub tables: &'a HashMap<String, (u16, Vec<String>)>,
     pub effects: bool,
-    /// In a scope's redefinition: the shared definition and its arity.
     pub shared: Option<(u16, usize)>,
 }
 
 impl Expr {
-    /// Every module function and YAML function this expression calls, with
-    /// the call's arguments.
     pub fn calls(&self, f: &mut dyn FnMut(Id<Entry>)) {
         match self {
             Expr::Call { f: id, args, .. } => {
@@ -124,7 +111,6 @@ impl Scope<'_> {
         self.slots.borrow().get(name)
     }
 
-    /// The piped value, then every argument, each an expression.
     fn plain(&self, call: &spec::Call) -> Result<Vec<Expr>, Error> {
         let at = call.at;
         let mut args = Vec::new();
@@ -217,10 +203,6 @@ impl Scope<'_> {
         })
     }
 
-    /// A call's arguments, each read as its signature says: an expression,
-    /// an edge kind's name, a declared index, or a row shape's name whose
-    /// values follow as `name: value`, in the shape's order and empty where
-    /// not given. An index that ends the call is keyed by the empty text.
     fn typed_args(&self, sig: &[Arg], call: &spec::Call) -> Result<Vec<Expr>, Error> {
         let at = call.at;
         let mut args = Vec::new();
@@ -330,8 +312,6 @@ impl Scope<'_> {
         Ok(args)
     }
 
-    /// `first(list, x => body)`: the first element's body that is not empty.
-    /// `every(list, x => body)`: the values every element's body yields.
     fn each(&self, call: &spec::Call) -> Result<Expr, Error> {
         let at = call.at;
         let shape = || at.error(format!("{}(list, x => body)", call.name));
@@ -351,7 +331,6 @@ impl Scope<'_> {
         })
     }
 
-    /// The id of an index, declared once across the rules.
     fn index(&self, index: &spec::Index, keyless: bool) -> u32 {
         let (key, label) = match keyless {
             true => (

@@ -1,7 +1,3 @@
-//! A run's trees and edges, and their encoding: an index plus blocks of
-//! about [`TREES_PER_BLOCK`] trees, grouped by a hash of their label and
-//! named by a hash of their content, in a store the client provides.
-
 use std::io::{self, Read, Write};
 
 use rayon::prelude::*;
@@ -13,63 +9,42 @@ use crate::state::{Stage, State};
 use crate::tree::{Edge, Mount, Node, Tag, Tree, TreeData};
 use crate::{Engine, Id};
 
-/// Bump when any encoded struct changes shape; an older snapshot then fails
-/// with a clear message instead of a decode error.
 pub const SNAPSHOT_VERSION: u32 = 27;
 
 const TREES_PER_BLOCK: usize = 64;
 
-/// Named byte blobs: where a session's index and blocks live.
 pub trait Store: Sync {
     fn get(&self, name: &str) -> io::Result<Vec<u8>>;
-    /// Writes `bytes` under `name` so a reader sees all of them or none.
     fn put(&self, name: &str, bytes: &[u8]) -> io::Result<()>;
     fn has(&self, name: &str) -> bool;
     fn remove(&self, name: &str) -> io::Result<()>;
     fn rename(&self, from: &str, to: &str) -> io::Result<()>;
-    /// The names of the blocks in the store.
     fn blocks(&self) -> io::Result<Vec<String>>;
 }
 
-/// The prefix of every block name.
 pub const BLOCK: &str = "block/";
 
-/// What a caller knows of an input's content without reading it: a git blob
-/// id, or the [`fingerprint`] of its bytes.
 pub type Fingerprint = [u8; 20];
 
-/// The fingerprint of `bytes`.
 pub fn fingerprint(bytes: &[u8]) -> Fingerprint {
     let mut out = [0; 20];
     out[..16].copy_from_slice(&twox_hash::XxHash3_128::oneshot(bytes).to_le_bytes());
     out
 }
 
-/// A run's trees and edges, and the fingerprint of each input they were
-/// built from.
 #[derive(Default)]
 pub struct SessionData {
     pub trees: Vec<Tree>,
-    /// The edges each tree's own per-tree phases wrote.
     pub own: Vec<Edge>,
-    /// The edges the group-wide phases wrote; each run writes them again,
-    /// so a reindex drops them first.
     pub group: Vec<Edge>,
-    /// The fingerprint of each input, by label.
     pub(crate) fingerprints: FxHashMap<String, Fingerprint>,
 }
 
-/// A session in stage `S`: [`Indexed`] it can be written to a store; its
-/// [`Session::diff`] makes it [`Reindexing`], which takes trees and edges
-/// until the group-wide phases make it [`Grouped`], which
-/// [`Session::indexed`] ends.
 pub struct Session<S: Stage = Indexed>(State<SessionData, S>);
 
 #[derive(Default)]
 pub struct Indexed;
 
-/// The labels a reindex builds again and the labels it dropped, and the
-/// fingerprint each label it builds gets.
 pub struct Reindexing {
     changed: Vec<String>,
     removed: Vec<String>,
@@ -81,7 +56,6 @@ impl Stage for Indexed {
     const NAME: &'static str = "indexed";
 }
 
-/// A reindex whose group-wide phases ran.
 pub struct Grouped;
 
 impl Stage for Grouped {
@@ -118,17 +92,12 @@ impl std::ops::DerefMut for Session<Reindexing> {
 }
 
 impl SessionData {
-    /// Every edge, the trees' own first.
     pub fn edges(&self) -> impl Iterator<Item = &Edge> {
         self.own.iter().chain(&self.group)
     }
 }
 
 impl Session {
-    /// Starts a reindex over `entries`, every input there is now with its
-    /// fingerprint: an input that is new or whose fingerprint changed is
-    /// built again, and an input the session holds that is not among them is
-    /// removed. The trees of both leave the session.
     pub fn diff(self, entries: &[(&str, Fingerprint)]) -> Session<Reindexing> {
         let now: FxHashMap<&str, &Fingerprint> = entries.iter().map(|(l, f)| (*l, f)).collect();
         let changed: Vec<String> = entries
@@ -164,12 +133,10 @@ impl Session {
 }
 
 impl Session<Reindexing> {
-    /// The labels to build again, in the order of the entries.
     pub fn changed(&self) -> &[String] {
         &self.0.stage.changed
     }
 
-    /// The labels the session held that are no longer among the entries.
     pub fn removed(&self) -> &[String] {
         &self.0.stage.removed
     }
@@ -189,8 +156,6 @@ impl Session<Reindexing> {
         Session(self.0.transition(Grouped))
     }
 
-    /// Adds the group of trees built from the input `label` with their own
-    /// edges, which number them from 0.
     pub fn push(&mut self, label: &str, trees: Vec<Tree>, edges: Vec<Edge>) {
         if let Some(print) = self.0.stage.pending.get(label).copied() {
             self.fingerprints.insert(label.to_string(), print);
@@ -204,8 +169,6 @@ impl Session<Reindexing> {
         }));
     }
 
-    /// Keeps the trees whose label `keep` accepts and the per-tree edges
-    /// between them.
     fn retain(&mut self, keep: impl Fn(&str) -> bool) {
         self.fingerprints.retain(|label, _| keep(label));
         let mut to: Vec<Option<Id<Tree>>> = Vec::with_capacity(self.trees.len());
@@ -232,17 +195,12 @@ impl Session<Reindexing> {
 }
 
 impl Session<Grouped> {
-    /// Ends the reindex.
     pub fn indexed(self) -> Session {
         Session(self.0.transition(Indexed))
     }
 }
 
 impl Session {
-    /// Writes the blocks and then the index `name`, carrying the client's
-    /// own bytes. With `touched`, the trees that changed since the session
-    /// was read from index `since`, a block holding none of them and the same
-    /// trees as before is kept without being encoded.
     pub fn write(
         &self,
         engine: &Engine,
@@ -292,7 +250,6 @@ impl Session {
         store.put(name, &out.finish()?)
     }
 
-    /// Removes the blocks that none of the indexes `live` refers to.
     pub fn sweep(store: &dyn Store, live: &[&str]) -> io::Result<()> {
         let mut referenced = FxHashSet::default();
         for name in live {
@@ -312,15 +269,12 @@ impl Session {
         Ok(())
     }
 
-    /// The labels of index `name`, in tree order, without reading its blocks.
     pub fn labels(store: &dyn Store, name: &str) -> io::Result<Vec<String>> {
         Ok(Opened::index(store, name)?.1.labels)
     }
 }
 
 impl SessionData {
-    /// The blocks of index `since` that still hold exactly the same trees,
-    /// none of them touched, by bucket.
     fn unchanged_blocks(
         &self,
         store: &dyn Store,
@@ -349,7 +303,6 @@ impl SessionData {
             .collect()
     }
 
-    /// The tree indices of each non-empty bucket.
     fn buckets(&self, buckets: u32) -> Vec<(u32, Vec<Id<Tree>>)> {
         let mut blocks: FxHashMap<u32, Vec<Id<Tree>>> = FxHashMap::default();
         for (ti, tree) in self.trees.iter().enumerate() {
@@ -429,8 +382,6 @@ impl SessionData {
     }
 }
 
-/// An index read from a store: the interner the engine that reads its
-/// blocks must be built over, and the client's own bytes.
 pub struct Opened {
     pub symbols: Symbols,
     pub client: Vec<u8>,
@@ -468,8 +419,6 @@ impl Opened {
         Ok((input, index, u64::from_le_bytes(hash)))
     }
 
-    /// The session, its blocks read through `engine`, which must run the
-    /// program that wrote it.
     pub fn read(self, store: &dyn Store, engine: &Engine) -> io::Result<Session> {
         if self.program_hash != engine.program_hash {
             return Err(invalid("snapshot was written by a different rule program"));
@@ -665,9 +614,6 @@ impl From<TreeSnapshot> for Tree {
     }
 }
 
-/// One tree as a block stores it. Every tree it refers to, itself
-/// included, is an index into the block's `paths`, so the block does not
-/// change when other trees move in the tree list.
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 struct StoredTree {
     tree: TreeSnapshot,
@@ -677,7 +623,6 @@ struct StoredTree {
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 struct Block {
-    /// Each tree as its label and its position in its group.
     paths: Vec<(String, u32)>,
     trees: Vec<StoredTree>,
 }
@@ -744,7 +689,6 @@ fn read_block(store: &dyn Store, name: &str) -> io::Result<Block> {
     rkyv::from_bytes::<Block, Error>(&bytes).map_err(io::Error::other)
 }
 
-/// Every tree `tree` refers to.
 fn references(tree: &StoredTree) -> impl Iterator<Item = Id<Tree>> + '_ {
     tree.edges
         .iter()
@@ -752,8 +696,6 @@ fn references(tree: &StoredTree) -> impl Iterator<Item = Id<Tree>> + '_ {
         .flat_map(|e| [e.from_tree, e.to_tree])
 }
 
-/// Rewrites every tree reference in `tree` through `to`; `None` when `to`
-/// has no number for one of them.
 fn renumber(tree: &mut StoredTree, to: impl Fn(Id<Tree>) -> Option<Id<Tree>>) -> Option<()> {
     for edge in tree.edges.iter_mut().chain(&mut tree.group) {
         edge.from_tree = to(edge.from_tree)?;

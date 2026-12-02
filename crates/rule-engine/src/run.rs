@@ -1,5 +1,3 @@
-//! One phase run over one tree: navigation, the budget, edges written, module state, and the memo.
-
 use std::{any::Any, cell::Cell, collections::VecDeque};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -12,13 +10,8 @@ use crate::sentinel::{Killed, Meter, Sentinel};
 use crate::state::Writes;
 use crate::tree::{Building, Edge, Node, Tree};
 
-/// The anchor under which a piece files every match of a tree.
 pub const WHOLE: u32 = u32::MAX;
 
-/// What a run needs to build index pieces on demand, and the run's
-/// set-wide directory of each index, merged from the trees' pieces. A
-/// frozen group's pieces live on its host tree; a building group's, which
-/// the next write ends, live here.
 pub struct Indexed<'t> {
     building: crate::tree::IndexCache,
     pub(super) phase: &'t Phase,
@@ -26,8 +19,6 @@ pub struct Indexed<'t> {
     pub(super) engine: &'t Engine,
     pub(super) budget: &'t Sentinel,
     pub(super) set_index: Box<[std::sync::OnceLock<FxHashMap<u32, Vec<Loc>>>]>,
-    /// Per set index, each key's tails after a `/`, to the leading parts
-    /// before it.
     tails: Box<[std::sync::OnceLock<FxHashMap<u32, Vec<u32>>>]>,
 }
 
@@ -53,8 +44,6 @@ impl<'t> Indexed<'t> {
         }
     }
 
-    /// The piece of index `id` of the tree `ti` is in, and where the
-    /// group's own tree is.
     pub(super) fn piece(
         &self,
         ti: Id<Tree>,
@@ -114,8 +103,6 @@ impl<'t> Indexed<'t> {
         )
     }
 
-    /// The set index's keys by tail: for a key `a/b/c`, `b/c` to `a` and
-    /// `c` to `a/b`, leading parts in key order.
     pub(super) fn tails(
         &self,
         set: Id<crate::intern::TreeSet>,
@@ -140,24 +127,18 @@ impl<'t> Indexed<'t> {
     }
 }
 
-/// Module state slots; a dependency set is a `u64` mask over them.
 pub(super) const SLOTS: usize = 64;
 
 pub(crate) type Key = (Id<Entry>, SmallVec<[Val; 4]>);
 
-/// A bound on reruns of one cycle; sets only grow, so a cycle over finite
-/// trees converges well before it.
 pub(super) const MAX_FIXPOINT_ROUNDS: u32 = 64;
 
 pub(crate) enum Memo {
-    /// A result; `within` holds, for a result that read unfinished calls, the
-    /// fixpoint round it belongs to and those calls.
     Done {
         vals: Vals,
         deps: u64,
         stamp: u64,
         within: Option<(u64, Vec<Key>)>,
-        /// The fixpoint stopped at its round cap before it settled.
         #[cfg_attr(
             not(feature = "profile"),
             expect(dead_code, reason = "only the profile feature reads events")
@@ -168,8 +149,6 @@ pub(crate) enum Memo {
 }
 
 impl Memo {
-    /// Whether a lookup may serve the entry and a sweep keeps it: no state it
-    /// read was written since, and a provisional result is of the current round.
     pub(super) fn fresh(&self, epochs: &[u64], round: u64) -> bool {
         match self {
             Memo::Done {
@@ -182,17 +161,11 @@ impl Memo {
     }
 }
 
-/// Results by call, kept as each definition's `cache:` says, and the calls
-/// in progress with their partial results, which guard cycles whether or not
-/// the callee caches. An entry that read state stays until a sweep finds that
-/// state written; sweeps run when the table doubles, so stale entries cost
-/// amortized constant time.
 #[derive(Default)]
 pub(crate) struct Table {
     pub(super) entries: FxHashMap<Key, Memo>,
     pub(super) open: FxHashMap<Key, Vals>,
     pub(super) swept: usize,
-    /// Per bounded callee, its stored keys in CLOCK order.
     clocks: FxHashMap<Id<Entry>, VecDeque<Key>>,
 }
 
@@ -202,10 +175,6 @@ impl Table {
         self.swept = self.swept.min(self.entries.len());
     }
 
-    /// Queues a settled result of a callee bounded to `bound` results and
-    /// evicts past the bound, CLOCK order: a result hit since its last pass
-    /// gets another. Provisional results of an unfinished cycle never queue;
-    /// they hold for their round only.
     pub(super) fn bound(&mut self, key: Key, bound: u32) {
         let clock = self.clocks.entry(key.0).or_default();
         clock.push_back(key);
@@ -226,20 +195,15 @@ impl Table {
     }
 }
 
-/// What a run reads besides its phase and engine.
 pub(super) struct Reading<'t> {
     pub(super) trees: Trees<'t>,
-    /// The tree the run walks.
     pub(super) ti: Id<Tree>,
-    /// The rule set the run's tree runs.
     pub(super) rules: usize,
     pub(super) graph: Option<&'t Graph>,
     pub(super) indexed: Option<&'t Indexed<'t>>,
     pub(super) meter: &'t Meter<'t>,
 }
 
-/// A row a rule wrote at `at`: the values of its shape's columns, then the
-/// values only its id reads.
 #[derive(Clone)]
 pub struct Row {
     pub shape: Id<crate::RowShape>,
@@ -247,8 +211,6 @@ pub struct Row {
     pub values: Box<[Option<Val>]>,
 }
 
-/// What rules emit: edges and rows land when the phase ends, tree writes
-/// once the node being fired is done.
 #[derive(Default)]
 pub struct Out {
     pub edges: Vec<Edge>,
@@ -265,46 +227,33 @@ impl Out {
     }
 }
 
-/// One phase run over one tree: navigation, the budget, the edges written,
-/// one state slot per module, and the memo.
 pub struct Run<'t> {
     pub(super) input: Reading<'t>,
     pub(super) phase: &'t Phase,
     pub(super) engine: &'t Engine,
-    /// The graph ends the run looked edges up by.
     pub(super) graph_reads: std::cell::RefCell<Vec<super::graph::End>>,
     pub(super) out: Out,
     pub(super) states: Box<[Box<dyn Any>]>,
     pub(super) epochs: Box<[u64]>,
     pub(super) written: u64,
-    /// The state slots the innermost unfinished call has read; its result's dependencies.
     pub(super) used: u64,
     pub(super) memo: Table,
-    /// The unfinished calls that results of the current cycle read.
     pub(super) cycle_reads: FxHashSet<Key>,
     pub(super) reinvoking: FxHashSet<Key>,
-    /// Bumped each time a cycle head reruns, retiring results of the last round.
     pub(super) round: u64,
-    /// Case scratch spaces kept for reuse.
     pub(super) scratch: Vec<program::Scratch>,
-    /// Each node's nearest ancestor that is a scope or the root, filled on use.
     pub(super) scopes: FxHashMap<Loc, Option<Loc>>,
-    /// The run's group's nodes in order across its mounted trees, built on
-    /// first use; none when the group mounts no tree.
     pub(super) group_order: std::cell::OnceCell<GroupIds>,
     counts: std::cell::RefCell<Vec<crate::Counts>>,
     fires: std::cell::Cell<u64>,
 }
 
-/// A group's nodes numbered in tree order across the trees mounted in it; a
-/// group that mounts none keeps its own node indexes.
 #[derive(Clone)]
 pub struct GroupIds {
     ti: Id<Tree>,
     order: Option<std::rc::Rc<Order>>,
 }
 
-/// A group's nodes in tree order, and each node's place in it.
 struct Order {
     locs: Vec<Loc>,
     ids: FxHashMap<Loc, u32>,
@@ -355,7 +304,6 @@ impl<'t> Run<'t> {
         }
     }
 
-    /// The numbering of the run's group's nodes, built on first use.
     pub(super) fn group_ids(&self) -> GroupIds {
         self.group_order
             .get_or_init(|| {
@@ -407,7 +355,6 @@ impl<'t> Run<'t> {
         &self.engine.pipeline.registry
     }
 
-    /// The function a call of `id` runs in this phase and the tree's scope.
     pub(super) fn shadow(&self, id: Id<Entry>) -> Id<Entry> {
         self.phase.shadows[self.input.rules]
             .get(&id)
@@ -419,8 +366,6 @@ impl<'t> Run<'t> {
         &self.engine.symbols
     }
 
-    /// A node's text as a symbol: its own symbol, or its source text.
-    /// A value's text: a symbol as is, or a node's own text.
     pub(crate) fn text_of(&self, val: Val) -> Option<u32> {
         match val {
             Val::Sym(sym) => Some(sym),
@@ -436,12 +381,10 @@ impl<'t> Run<'t> {
             .sym_of(loc.node, self.symbols())
     }
 
-    /// Checks the budget now; whether the run goes on.
     pub(super) fn step(&self) -> bool {
         self.input.meter.check()
     }
 
-    /// Counts a call or case try; whether the run goes on.
     pub(super) fn tick(&self) -> bool {
         self.input.meter.tick()
     }
@@ -479,13 +422,10 @@ impl<'t> Run<'t> {
         table.swept = table.entries.len();
     }
 
-    /// A module function's result, cached; it stays valid until a state the
-    /// function can read is written.
     pub(super) fn call(&mut self, id: Id<Entry>, args: &[Vals]) -> Vals {
         vm::call(self, id, args)
     }
 
-    /// Starts the phase's modules on the run's tree.
     pub(super) fn start_modules(&mut self) {
         let (phase, registry) = (self.phase, self.registry());
         for &slot in &phase.modules {
@@ -493,8 +433,6 @@ impl<'t> Run<'t> {
         }
     }
 
-    /// Finishes the phase's modules; what the run emitted, edges without
-    /// repeats, unless it was stopped.
     pub(super) fn end(&mut self) -> Result<Out, Killed> {
         if let Some(killed) = self.input.meter.take() {
             return Err(killed);
@@ -525,8 +463,6 @@ impl<'t> Run<'t> {
         Ok(std::mem::take(&mut self.out))
     }
 
-    /// The targets of `from`'s edges of `kind`, or of those lacking attribute
-    /// `key`, in the graph so far; records the read.
     pub(super) fn edge_targets(
         &self,
         kind: crate::tree::EdgeKind,
@@ -588,7 +524,6 @@ pub(super) fn stamp(epochs: &[u64], mut deps: u64) -> u64 {
     sum
 }
 
-/// A tag on `at`, or on the first node of kind `on` under it; any phase writes it.
 pub struct Tag {
     pub at: Id<Node>,
     pub key: u32,
@@ -596,9 +531,6 @@ pub struct Tag {
     pub val: u32,
 }
 
-/// A write to a building tree, in the order the node made them: a tag, a
-/// template built at `at` from the first symbol of each of its sets, or a
-/// parse of `at`'s text with the frontend `frontend` names, grafted under it.
 pub enum Edit {
     Tag(Tag),
     Build {

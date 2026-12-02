@@ -43,7 +43,6 @@ pub enum SupportLang {
     Zig,
 }
 
-/// A language's files, from the `files:` block of its module's header.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LangEntry {
@@ -52,14 +51,10 @@ pub struct LangEntry {
     file_names: Option<FileNames>,
     #[serde(default)]
     aliases: Vec<String>,
-    /// Languages whose code the language's files carry, parsed in place.
     #[serde(default)]
     embeds: Vec<SupportLang>,
 }
 
-/// Case-insensitive file-name rules for languages whose files often carry no
-/// language extension (`Dockerfile`, `app.Dockerfile`, `Dockerfile.dev`).
-/// They apply only when the file's extension names no language.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileNames {
@@ -69,7 +64,6 @@ struct FileNames {
     prefixes: Vec<String>,
     #[serde(default)]
     suffixes: Vec<String>,
-    /// Extensions that mark a template or backup, never the language itself.
     #[serde(default)]
     ignored_extensions: Vec<String>,
 }
@@ -104,7 +98,6 @@ struct ModuleHead {
     files: Option<LangEntry>,
 }
 
-/// Every language whose module declares `files:`, in module path order.
 static LANGUAGES: std::sync::LazyLock<Vec<(SupportLang, LangEntry)>> =
     std::sync::LazyLock::new(|| {
         crate::config::modules()
@@ -123,7 +116,6 @@ static LANGUAGES: std::sync::LazyLock<Vec<(SupportLang, LangEntry)>> =
             .collect()
     });
 
-/// Groups of languages that index together, from `config/groups.yaml`.
 static GROUPS: std::sync::LazyLock<std::collections::BTreeMap<String, Vec<SupportLang>>> =
     std::sync::LazyLock::new(|| {
         orbit_utils::yaml::from_str(include_str!("../config/groups.yaml"))
@@ -161,8 +153,6 @@ impl SupportLang {
             .map(|(lang, _)| lang)
     }
 
-    /// The group this language indexes with, from `config/groups.yaml`; a
-    /// language in none stands alone under its own name.
     pub fn group(self) -> &'static str {
         GROUPS
             .iter()
@@ -170,8 +160,6 @@ impl SupportLang {
             .map_or_else(|| self.into(), |(name, _)| name.as_str())
     }
 
-    /// The language that stands for a group name (`js_ts`, `rust`): the
-    /// group's first member, or the language itself.
     pub fn from_group(name: &str) -> Option<Self> {
         match GROUPS.get(name) {
             Some(members) => members.first().copied(),
@@ -181,15 +169,12 @@ impl SupportLang {
         }
     }
 
-    /// The group's members in declared order; a standalone language alone.
     pub fn group_members(self) -> Vec<Self> {
         GROUPS
             .get(self.group())
             .map_or_else(|| vec![self], Clone::clone)
     }
 
-    /// Resolve a language from a user-provided string like "js", "python", "rs", "typescript":
-    /// its module's aliases first, then its extensions.
     pub fn from_alias(s: &str) -> Option<Self> {
         let lower = s.to_ascii_lowercase();
         all_languages()
@@ -199,14 +184,9 @@ impl SupportLang {
     }
 }
 
-/// The code graph client: the engines it builds and its hooks into a run.
 pub struct CodeGraph;
 
 impl CodeGraph {
-    /// The code-indexing engine for `group`, a group of `config/groups.yaml`
-    /// or a language standing alone: a source per member in declared order,
-    /// each running its language's modules, one per language the members
-    /// embed, and the project tree, over the code pipeline.
     pub fn engine(group: &str) -> rule_engine::EngineBuilder {
         let members = GROUPS
             .get(group)

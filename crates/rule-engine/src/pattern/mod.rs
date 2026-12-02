@@ -13,10 +13,8 @@ pub use build::{Data, Shapes, pattern, template};
 pub use matching::{anchor, anchor_kinds, binds_kinds, matches};
 pub use template::build;
 
-/// A capture's matched nodes.
 pub type Cap = SmallVec<[crate::Loc; 1]>;
 
-/// A template's captured nodes, all in the tree it builds in.
 pub type Nodes = SmallVec<[crate::Id<crate::tree::Node>; 1]>;
 
 #[derive(Clone)]
@@ -39,8 +37,6 @@ impl Slots {
         }
     }
 
-    /// Slots whose first names a definition's parameters: the first is the
-    /// matched node, the rest follow it.
     pub fn params(params: &[String]) -> Self {
         let mut slots = Self::new();
         if let Some((first, rest)) = params.split_first() {
@@ -144,15 +140,11 @@ pub enum Text {
     Regex(regex::Regex),
 }
 
-/// Node flags a pattern can test with `#name`; any other `#name` is a tag.
-/// `root` is the root of a tree no other tree mounts, `mount_root` the root
-/// of a mounted tree.
 pub const FLAGS: [&str; 6] = ["lifted", "labelled", "named", "synth", "root", "mount_root"];
 
 pub enum Pat {
     Node {
         kind: KindFilter,
-        /// A definition parameter whose bound kinds the node must have.
         param: Option<u16>,
         field: u16,
         text: Text,
@@ -175,8 +167,6 @@ pub enum Pat {
         test: Test,
     },
     Not(Box<Pat>),
-    /// `**/P` matches when a descendant matches P; `**!k|k/P` does not
-    /// enter nodes of the listed kinds.
     Desc(Box<Pat>, KindFilter),
 }
 

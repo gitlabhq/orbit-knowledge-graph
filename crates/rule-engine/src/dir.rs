@@ -1,6 +1,3 @@
-//! The default store: a snapshot's directory, and the snapshot's stages as
-//! a staged index is written beside the live one and swapped in.
-
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -11,15 +8,12 @@ use crate::state::{Stage, State};
 use crate::tree::Tree;
 use crate::{Engine, Id};
 
-/// A snapshot's directory: indexes as files in it, blocks in a directory
-/// named after the live index.
 pub struct DirStore {
     dir: PathBuf,
     blocks: PathBuf,
 }
 
 impl DirStore {
-    /// The store of the snapshot at `path`, and the name of its index.
     pub fn at(path: &Path) -> (Self, String) {
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let store = Self {
@@ -80,19 +74,12 @@ impl Store for DirStore {
 }
 
 impl Session {
-    /// Saves the session as the index file at `path` plus its blocks in a
-    /// directory beside it, and removes the blocks nothing refers to.
     pub fn save(&self, engine: &Engine, path: &Path, client: &[u8]) -> io::Result<()> {
         let (store, name) = DirStore::at(path);
         self.write(engine, &store, &name, &name, None, client)?;
         Session::sweep(&store, &[&name])
     }
 
-    /// Writes the blocks beside `snapshot` and the index to `staged`; the
-    /// live index stays as it was until [`Snapshot::commit`] puts the staged
-    /// one in its place. With `touched`, the trees that changed since the
-    /// session was read from the snapshot, a block with none of them keeps
-    /// its stored bytes.
     pub fn stage(
         &self,
         engine: &Engine,
@@ -112,10 +99,6 @@ impl Session {
     }
 }
 
-/// The live index file of a snapshot in stage `S`: [`Open`] as found,
-/// [`Staged`] with a new index written beside it, [`Committed`] once the new
-/// index replaced it. Dropping a staged snapshot discards the new index and
-/// the blocks only it refers to.
 pub struct Snapshot<S: Stage>(State<PathBuf, S>);
 
 pub struct Open;
@@ -160,13 +143,10 @@ impl Snapshot<Open> {
 }
 
 impl Snapshot<Staged> {
-    /// The staged index file.
     pub fn staged(&self) -> &Path {
         &self.0.stage.index
     }
 
-    /// Puts the staged index in place and removes the blocks the old one
-    /// alone referred to.
     pub fn commit(mut self) -> io::Result<Snapshot<Committed>> {
         let (store, name) = DirStore::at(&self);
         store.rename(&file_name(&self.0.stage.index), &name)?;

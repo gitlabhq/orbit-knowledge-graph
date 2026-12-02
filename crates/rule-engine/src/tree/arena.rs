@@ -63,7 +63,6 @@ impl Tree<Building> {
         Self::with_capacity(1, root_node)
     }
 
-    /// An input's tree: its root over `source`, labelled with the input's label.
     pub fn for_source(capacity: usize, root_node: Node, label: &str, source: &str) -> Self {
         let mut tree = Self::with_capacity(capacity, root_node);
         tree.label = label.to_string();
@@ -71,8 +70,6 @@ impl Tree<Building> {
         tree
     }
 
-    /// A frozen tree from stored nodes as (id, node, parent) in preorder,
-    /// kept at their ids; a slot no node names is removed.
     pub(crate) fn restore(
         label: String,
         slots: usize,
@@ -146,7 +143,6 @@ where
         &mut self.nodes[id.index()].node
     }
 
-    /// A node under no parent, to attach later.
     pub(crate) fn new_node(&mut self, node: Node) -> Id<Node> {
         if let Some(id) = self.free.pop() {
             self.nodes[id.index()] = Entry::new(node);
@@ -156,7 +152,6 @@ where
         Id::new(self.nodes.len() as u32 - 1)
     }
 
-    /// Makes the slots removed so far reusable. A caller holding ids across removals calls this once it drops them.
     pub(crate) fn recycle(&mut self) {
         let data = &mut **self;
         match data.numbering {
@@ -171,8 +166,6 @@ where
         id
     }
 
-    /// Copies the subtree at `root` of `src`, or of this tree without `src`,
-    /// under `parent`: `place(tree, parent, from, node)` appends each node.
     pub(crate) fn graft(
         &mut self,
         parent: Id<Node>,
@@ -188,7 +181,6 @@ where
             let mut child = tree.first_child(from);
             while let Some(c) = child {
                 child = tree.next_sibling(c);
-                // Copying into its own subtree, the copy's root is a child too.
                 if src.is_some() || c != top {
                     kids.push((c, *tree.node(c)));
                 }
@@ -201,7 +193,6 @@ where
         top
     }
 
-    /// Makes the detached `child` the last child of `parent`.
     pub(crate) fn attach(&mut self, parent: Id<Node>, child: Id<Node>) {
         let last = self.nodes[parent.index()].last_child;
         let entry = &mut self.nodes[child.index()];
@@ -214,7 +205,6 @@ where
         self.nodes[parent.index()].last_child = child;
     }
 
-    /// Puts the detached `node` before `sibling`, which has a parent.
     pub(crate) fn insert_before(&mut self, sibling: Id<Node>, node: Id<Node>) {
         let parent = self.nodes[sibling.index()].parent;
         let previous = self.nodes[sibling.index()].previous_sibling;
@@ -248,7 +238,6 @@ where
         entry.next_sibling = NONE;
     }
 
-    /// Detaches `id` and removes it and everything under it, tags included.
     pub(crate) fn remove_subtree(&mut self, id: Id<Node>) {
         self.detach(id);
         let mut pending = vec![id];
@@ -264,7 +253,6 @@ where
         }
     }
 
-    /// Puts the detached `replacements` where `target` was and removes it.
     pub(crate) fn replace(&mut self, target: Id<Node>, replacements: Vec<Id<Node>>) {
         let field = self.node(target).field;
         if target == self.root && replacements.len() != 1 {
@@ -286,7 +274,6 @@ where
         self.remove_subtree(target);
     }
 
-    /// Drops removed slots and numbers the nodes in preorder.
     pub(crate) fn compact(&mut self) {
         let order: Vec<Id<Node>> = self.root().subtree().map(|c| c.index()).collect();
         let mut map = vec![NONE; self.nodes.len()];

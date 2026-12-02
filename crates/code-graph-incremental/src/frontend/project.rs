@@ -1,7 +1,3 @@
-//! Project frontends turn a whole project into one tree: its paths, and the
-//! files a frontend reads by name. The project tree is the first: a tree of
-//! directories and files, with each named manifest's contents inlined.
-
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use rule_engine::intern::Symbols;
@@ -13,22 +9,17 @@ use rule_engine::{Config, Input, Settings, Source};
 #[derive(Clone)]
 pub enum ParseFormat {
     Json,
-    /// JSON with comments and trailing commas, as in `tsconfig.json`.
     Jsonc,
     Toml,
     Raw(regex::Regex),
 }
 
-/// A manifest the project tree inlines, by file name or glob, and how to
-/// read it.
 #[derive(Clone)]
 pub struct ParseFile {
     pub name: globset::GlobMatcher,
     pub format: ParseFormat,
 }
 
-/// A tree of the project's directories and files; a file named in
-/// `parse_files` gets its contents inlined under it.
 #[derive(Default)]
 pub struct ProjectTree {
     pub parse_files: Vec<ParseFile>,
@@ -207,8 +198,6 @@ fn inline_config(
     }
 }
 
-/// JSONC as strict JSON: comments become spaces and a comma before a closing
-/// bracket goes.
 fn strict_json(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
     let mut chars = src.chars().peekable();

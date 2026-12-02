@@ -85,16 +85,10 @@ pub struct State {
     bound: FxHashSet<u32>,
     walking: bool,
     walked: bool,
-    /// What each reference saw when the walk passed it.
     seen: FxHashMap<u32, Vals>,
-    /// References read before the walk entered their definition.
     read_outside: FxHashSet<u32>,
-    /// A deferred call's values, once the walk has seen every assignment.
     late: FxHashMap<u32, Vals>,
-    /// The wildcard imports in force at each call.
     wild_at: FxHashMap<u32, Rc<Vec<u32>>>,
-    /// The binding each member-chain object stands for; valid only until
-    /// the walk takes a step that is not a chain node.
     chains: FxHashMap<u32, u32>,
 }
 
@@ -408,7 +402,6 @@ fn is_class(k: Kinds, c: Cursor<'_>) -> bool {
         .any(|n| class_like.iter().any(|&kind| n.is(kind)))
 }
 
-/// The last named child that is not a side effect and stands for its parent.
 fn tail_child(k: Kinds, node: Cursor<'_>) -> Option<Cursor<'_>> {
     node.children()
         .filter(|c| c.named() && !c.is(k.side_effect))

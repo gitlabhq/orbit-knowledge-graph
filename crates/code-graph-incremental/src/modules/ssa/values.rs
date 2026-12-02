@@ -48,8 +48,6 @@ impl<'t> Values<'t> for Cx<'_, 't, Ssa> {
         tracked.then_some((root, member.sym()))
     }
 
-    /// The binding a chain object stands for, or 0: its name's binding, or
-    /// the field its inner member reads off the object below it.
     fn object_binding(&mut self, object: Cursor<'_>) -> u32 {
         let k = self.state().k;
         let mut path = SmallVec::<[(u32, u32); 4]>::new();

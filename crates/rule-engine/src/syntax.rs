@@ -1,6 +1,3 @@
-//! Parses the strings of a rule file into their specs with one grammar,
-//! `rules.pest`.
-
 use pest::Parser;
 use pest::iterators::Pair;
 
@@ -40,7 +37,6 @@ fn parse<'i>(entry: Rule, what: &str, src: &'i str) -> Result<P<'i>, Error> {
     Ok(pairs.next().expect("the grammar's entry rules match once"))
 }
 
-/// What an expected rule is, for errors.
 fn words(expected: Rule) -> &'static str {
     match expected {
         Rule::EOI => "the end",
@@ -70,7 +66,6 @@ fn words(expected: Rule) -> &'static str {
     }
 }
 
-/// `pattern [--kind [!attribute]--> $T] [when guard]`, or `_ [when guard]`.
 pub fn rule(src: &str) -> Result<RuleSpec, Error> {
     let src = src.trim();
     let mut spec = RuleSpec {
@@ -103,7 +98,6 @@ pub fn rule(src: &str) -> Result<RuleSpec, Error> {
     Ok(spec)
 }
 
-/// A rewrite's value: a call, or templates, `unique` and notes.
 pub fn rewrite(src: &str) -> Result<Rewrite, Error> {
     let top = inner(parse(Rule::rewrite, "rewrite", src)?)
         .next()
@@ -144,7 +138,6 @@ pub fn expression(src: &str) -> Result<Line, Error> {
     })
 }
 
-/// `name(a, b)`: the name and its parameters.
 pub fn head(src: &str) -> Result<(String, Vec<String>), Error> {
     let mut parts = inner(parse(Rule::head, "head", src)?);
     let name = text(parts.next());
@@ -155,7 +148,6 @@ pub fn head(src: &str) -> Result<(String, Vec<String>), Error> {
     Ok((name, params))
 }
 
-/// `mod.module.function` or a definition's name.
 pub fn function(src: &str) -> Result<(Option<String>, String), Error> {
     let p = inner(parse(Rule::function, "function", src)?)
         .next()
@@ -163,7 +155,6 @@ pub fn function(src: &str) -> Result<(Option<String>, String), Error> {
     Ok(path(p))
 }
 
-/// A pair's parts, without the closing parentheses the grammar names for errors.
 fn inner(p: P<'_>) -> impl Iterator<Item = P<'_>> {
     p.into_inner()
         .filter(|p| !matches!(p.as_rule(), Rule::close | Rule::colon | Rule::quote_end))
@@ -478,7 +469,6 @@ fn arg(p: P<'_>) -> Arg {
             let text = at.as_str().to_owned();
             let pattern = pattern(at);
             let key_text = parts.next().map(|k| k.as_str().trim().to_owned());
-            // Parsed again on its own, so its offsets index the key as the label shows it.
             let key = key_text
                 .as_deref()
                 .map(|k| expression(k).expect("the key parsed once").expr);

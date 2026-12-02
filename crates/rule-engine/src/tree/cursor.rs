@@ -3,14 +3,11 @@ use crate::Id;
 use crate::intern::TreeSet;
 use crate::sentinel::Meter;
 
-/// The trees a walk reaches by tree index: every tree set's trees, in the
-/// pipeline's order and numbered across the sets, and which sets it reads.
 pub enum Trees<'a> {
     One(&'a TreeData),
     Sets(&'a [Part<'a>], u64),
 }
 
-/// One tree set's trees, in either stage.
 #[derive(Clone, Copy)]
 pub enum Part<'a> {
     Building(&'a [Tree<Building>]),
@@ -77,7 +74,6 @@ impl<'a> Trees<'a> {
         }
     }
 
-    /// The index cache of tree `ti`'s group, when its set holds one.
     pub(crate) fn indexes(self, ti: Id<Tree>) -> Option<&'a IndexCache> {
         let Trees::Sets(sets, _) = self else {
             return None;
@@ -95,7 +91,6 @@ impl<'a> Trees<'a> {
         panic!("tree index {ti} names no tree")
     }
 
-    /// The set tree `ti` belongs to.
     pub fn set_of(self, ti: Id<Tree>) -> Id<TreeSet> {
         match self {
             Trees::One(_) => Id::new(0),
@@ -112,7 +107,6 @@ impl<'a> Trees<'a> {
         }
     }
 
-    /// The tree indexes of set `set`'s trees, if the walk reads it.
     pub fn range(self, set: Id<TreeSet>) -> std::ops::Range<u32> {
         let set = set.index();
         match self {
@@ -130,11 +124,9 @@ pub struct Cursor<'a> {
     trees: Trees<'a>,
     ti: Id<Tree>,
     id: Id<Node>,
-    /// The run's budget; iterating steps count against it and end once it is killed.
     meter: Option<&'a Meter<'a>>,
 }
 
-/// Cursors cross threads once trees are shared between workers.
 const _: fn() = || {
     fn shared<T: Send + Sync>() {}
     shared::<Cursor<'_>>();
@@ -187,15 +179,11 @@ impl<'a> Cursor<'a> {
     pub fn size(self) -> u32 {
         self.descendants().count() as u32 + 1
     }
-    /// The node's parent; a mounted tree's root has its mount point's
-    /// parent when the cursor reaches more than one tree.
     pub fn parent(self) -> Option<Self> {
         let me = self.slot().unwrap_or(self);
         me.tree().parent(me.id).map(|id| me.at(id))
     }
 
-    /// The node's children; a mount point stands for the root of the tree
-    /// mounted there when the cursor reaches more than one tree.
     pub fn children(self) -> impl Iterator<Item = Self> + 'a {
         std::iter::successors(self.first_child(), |c| c.next_sibling())
             .take_while(move |_| self.go())
@@ -222,7 +210,6 @@ impl<'a> Cursor<'a> {
         matches!(self.trees, Trees::Sets(..))
     }
 
-    /// Node `id` of this tree, or the root of the tree mounted there.
     fn at(self, id: Id<Node>) -> Self {
         let tree = self.tree();
         match tree.mounts.iter().find(|&&(at, _)| at == id) {
@@ -238,7 +225,6 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    /// The mount point in the host tree, for the root of a mounted tree.
     fn slot(self) -> Option<Self> {
         let tree = self.tree();
         let m = tree
@@ -250,7 +236,6 @@ impl<'a> Cursor<'a> {
         Some(Self { ti, id: at, ..self })
     }
 
-    /// The root of the group the node is in: its host tree's, through mounts.
     pub fn host_root(self) -> Self {
         let tree = self.tree();
         let ti =

@@ -3,7 +3,6 @@ use crate::Loc;
 use crate::intern::Symbols;
 use crate::tree::{Cursor, Node};
 
-/// `$ROOT` is pinned to `anchor`, or to `at` without one, and bound to it on a match.
 pub fn matches(
     at: Cursor<'_>,
     symbols: &Symbols,
@@ -68,10 +67,7 @@ pub fn anchor_kinds(p: &Pat) -> Option<(u8, &KindFilter)> {
 struct Matcher<'a, 't> {
     symbols: &'a Symbols,
     root: Loc,
-    /// The anchor and its ancestors below the matched node: a kid pattern
-    /// that holds `$ROOT` can only match the one of these under its parent.
     path: smallvec::SmallVec<[Cursor<'t>; 8]>,
-    /// The kinds each definition parameter is bound to, as (slot, kind).
     bound: &'a [(u16, u16)],
 }
 
@@ -267,7 +263,6 @@ fn clear(p: &Pat, caps: &mut [Cap]) {
     }
 }
 
-/// Whether a pattern takes a node kind from a definition parameter.
 pub fn binds_kinds(p: &Pat) -> bool {
     match p {
         Pat::Node { param, kids, .. } => param.is_some() || kids.iter().any(binds_kinds),

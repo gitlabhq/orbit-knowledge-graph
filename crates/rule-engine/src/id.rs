@@ -1,6 +1,5 @@
 use std::marker::PhantomData;
 
-/// A dense id of a `T`: its index in the table that holds the `T`s.
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct Id<T>(u32, PhantomData<fn() -> T>);
 

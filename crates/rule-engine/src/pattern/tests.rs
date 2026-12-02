@@ -2,7 +2,6 @@ use super::*;
 use crate::Error;
 use crate::intern::Symbols;
 
-/// An expression on a capture, as `$X|f|g`.
 fn show(e: &crate::spec::Expr) -> String {
     use crate::spec::Expr;
     match e {

@@ -1,4 +1,3 @@
-/// An edge kind: its name's id in `Symbols::edges`, declared in pipeline.yaml.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
 )]
@@ -13,7 +12,6 @@ pub struct Edge {
     pub to_tree: crate::Id<crate::tree::Tree>,
     pub to_node: crate::Id<crate::tree::Node>,
     pub kind: EdgeKind,
-    /// Each attribute value plus one; 0 means the edge lacks it.
     pub attrs: [u32; EDGE_ATTRIBUTES],
 }
 

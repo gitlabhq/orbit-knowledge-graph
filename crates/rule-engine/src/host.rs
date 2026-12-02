@@ -1,5 +1,3 @@
-//! The module host API: modules, their functions, the registry that links them, and the context a function runs in.
-
 use std::any::Any;
 use std::marker::PhantomData;
 
@@ -13,33 +11,22 @@ use crate::tree::{Edge, EdgeKind};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Pure,
-    /// Pure and cheap: called each time, never cached.
     Inline,
     Flow,
     Effect,
 }
 
-/// Where region values for tree sets start.
 pub const SETS: u32 = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Arg {
     One,
     Set,
-    /// An edge kind's name, a number once the rules load.
     Edge,
-    /// `from`, or a node edge attribute's name: 0, or the attribute's slot
-    /// plus one, once the rules load.
     EdgeKey,
-    /// `owned(x)`, `under(x)`, or a tree set's name: x, then 0, 1, or
-    /// `SETS` plus the set, once the rules load.
     Region,
-    /// `'pattern' [by key]`: a declared index, its id once the rules load.
     Pattern,
-    /// A row shape's name, a number once the rules load; the call's named
-    /// arguments then give the shape's values, in its order.
     Shape,
-    /// Any further sets, last in a signature.
     Rest,
 }
 
@@ -49,12 +36,8 @@ pub trait Module: Sized + 'static {
     fn functions() -> &'static [Function<Self>];
     fn start<'t>(_cx: &mut Cx<'_, 't, Self>, _root: Cursor<'t>) {}
     fn finish(_cx: &mut Cx<'_, '_, Self>) {}
-    /// The node kinds the module recognizes, by role; pipeline.yaml binds each
-    /// role to a kind of the vocabulary.
     const KINDS: &'static [&'static str] = &[];
-    /// The tags the module reads, by role, bound the same way.
     const TAGS: &'static [&'static str] = &[];
-    /// The rule definitions the module calls by name.
     const DEFS: &'static [&'static str] = &[];
 }
 
@@ -134,13 +117,11 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// The kind of argument `at`; past the signature, its last.
     pub fn arg(&self, at: usize) -> Arg {
         self.sig[at.min(self.sig.len().saturating_sub(1))]
     }
 }
 
-/// A mounted module list and its functions, numbered in module order.
 pub(crate) struct Registry {
     pub(super) modules: Vec<Registration>,
     pub(super) table: Vec<Entry>,
@@ -176,23 +157,19 @@ impl Registry {
         &self.modules[usize::from(slot)]
     }
 
-    /// How many functions the mounted modules declare.
     pub(crate) fn len(&self) -> usize {
         self.table.len()
     }
 
-    /// The id of definition `def`; definitions follow the module functions.
     pub(super) fn def_id(&self, def: u16) -> Id<Entry> {
         Id::new(self.len() as u32 + u32::from(def))
     }
 
-    /// The definition `id` names, if it names one.
     pub(super) fn def_of(&self, id: Id<Entry>) -> Option<usize> {
         id.index().checked_sub(self.len())
     }
 }
 
-/// the engine, edges, and the budget.
 pub struct Cx<'r, 't, M: Module> {
     pub(super) run: &'r mut Run<'t>,
     pub(super) slot: u8,
@@ -220,17 +197,14 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.run.cursor(loc)
     }
 
-    /// The root of the run's group, whose subtree reaches the trees mounted in it.
     pub fn host_root(&self) -> Cursor<'t> {
         self.at(Id::new(0)).host_root()
     }
 
-    /// The numbering of the run's group's nodes across its mounted trees.
     pub fn group_ids(&self) -> super::GroupIds {
         self.run.group_ids()
     }
 
-    /// Node `c`'s number in the run's group, as [`Cx::group_ids`] numbers it.
     pub fn group_id(&self, c: Cursor<'_>) -> u32 {
         self.run.group_ids().id(c)
     }
@@ -243,18 +217,14 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.run.cursor(self.group_loc(id))
     }
 
-    /// `items`, ending early once the run's budget is spent; the run then
-    /// unwinds and discards what the call returns.
     pub fn each<I: IntoIterator>(&self, items: I) -> impl Iterator<Item = I::Item> + use<'t, M, I> {
         self.run.input.meter.each(items)
     }
 
-    /// The nodes among `vals`, ending early like `each`.
     pub fn nodes<'v>(&self, vals: &'v Vals) -> impl Iterator<Item = Loc> + use<'v, 't, M> {
         self.each(vals).filter_map(|v| v.loc())
     }
 
-    /// Counts one step of a native work list; whether the run goes on.
     pub fn tick(&self) -> bool {
         self.run.tick()
     }
@@ -270,7 +240,6 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.run.symbols()
     }
 
-    /// The kind ids bound to the module's `KINDS` roles, in their order.
     pub fn kinds(&self) -> &'t [u16] {
         self.run
             .phase
@@ -279,7 +248,6 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
             .map_or(&[], |r| &r.kinds)
     }
 
-    /// The tag ids bound to the module's `TAGS` roles, in their order.
     pub fn tags(&self) -> &'t [u32] {
         self.run
             .phase
@@ -288,13 +256,10 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
             .map_or(&[], |r| &r.tags)
     }
 
-    /// A value's text: a symbol as is, or a node's own text.
     pub fn text(&self, val: Val) -> Option<u32> {
         self.run.text_of(val)
     }
 
-    /// The targets of `from`'s edges of `kind`, or of those lacking attribute
-    /// `key`, in the graph so far.
     pub fn edge_targets(
         &self,
         kind: EdgeKind,
@@ -309,8 +274,6 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.slot_state()
     }
 
-    /// The state, read only for facts that never change once set; such a
-    /// read leaves the caller's result valid across later writes.
     pub fn settled(&mut self) -> &M::State {
         self.slot_state()
     }
@@ -328,7 +291,6 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
             .expect("each slot holds its module's state")
     }
 
-    /// Calls the rule definition `name`, one of the module's `DEFS`.
     pub fn def(&mut self, name: &str, args: &[Vals]) -> Vals {
         let at = M::DEFS
             .iter()
@@ -358,24 +320,19 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         }
     }
 
-    /// Emits a row; like a state write, it keeps the calls around it from being cached.
     pub fn emit_row(&mut self, row: Row) {
         self.run.written += 1;
         self.run.out.rows.push(row);
     }
 
-    /// Edits the run's tree once the node being fired is done.
     pub fn edit(&mut self, edit: Edit) {
         self.run.out.writes.push(edit);
     }
 
-    /// The innermost scope above `at`, or none at the root.
     pub fn scope_above(&mut self, at: Loc) -> Option<Loc> {
         self.run.scope_above(at)
     }
 
-    /// The piece of a declared rule index of the group tree `ti` is in, and
-    /// where the group's own tree is, in a run that has them.
     pub fn piece(
         &self,
         ti: Id<crate::tree::Tree>,
@@ -384,7 +341,6 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         Some(self.run.input.indexed?.piece(ti, id))
     }
 
-    /// Reports a `select` of index `index` to the run's observer.
     pub fn observe_select(
         &mut self,
         index: Id<crate::expr::IndexSpec>,
@@ -398,7 +354,6 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         });
     }
 
-    /// A declared rule index's whole-tree matches across a tree set, by key.
     pub fn set_index(
         &self,
         set: Id<crate::intern::TreeSet>,
@@ -407,8 +362,6 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         Some(self.run.input.indexed?.set_index(set, id))
     }
 
-    /// A declared rule index's keys across a tree set, by their tails after
-    /// a `/`, to the parts before.
     pub fn tails(
         &self,
         set: Id<crate::intern::TreeSet>,

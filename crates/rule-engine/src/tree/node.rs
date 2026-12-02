@@ -56,8 +56,6 @@ impl<S: Stage> Tree<S>
 where
     Self: Editable,
 {
-    /// Keeps only the vocabulary's nodes with their text turned into
-    /// symbols, and drops the source.
     pub fn keep_vocabulary(&mut self, symbols: &Symbols) {
         let order: Vec<_> = self.root().descendants().map(|c| c.index()).collect();
         for id in order {

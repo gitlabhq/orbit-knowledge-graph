@@ -1,16 +1,8 @@
-//! Builds a tree's SSA in one walk over its canonical shapes, on the first
-//! query, and records what each reference sees. The shapes carry the
-//! meaning: imports bind names, named defs open scopes, bindings write their
-//! right-hand side after visiting it, branches fork and join, loops get
-//! headers, and a call whose callee is assigned later waits for the walk's end.
-
 use smallvec::SmallVec;
 
 use super::{Flow, Names, Ssa, Values};
 use rule_engine::{Cursor, Cx, Val, Vals, one};
 
-/// What runs when the walk leaves a node, or between a node's first child
-/// group and the rest.
 pub(super) enum Act {
     Leave,
     Fork(Option<u32>),
@@ -43,7 +35,6 @@ pub(super) trait Walk<'t> {
 }
 
 impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
-    /// Walks the tree once; later reads answer from what it recorded.
     fn walked(&mut self) {
         if self.state().walked || self.state().walking {
             return;
@@ -282,15 +273,12 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
         }
     }
 
-    /// A call that is not a dispatch through a receiver; `defer` decides
-    /// whether its callee or its receiver waits for later assignments.
     fn deferrable(&mut self, call: Cursor<'t>) -> bool {
         let k = self.state().k;
         call.child(k.callee)
             .is_some_and(|callee| !callee.child(k.member).is_some_and(|m| m.has(k.dispatch)))
     }
 
-    /// What a binding writes and in which order its children are visited.
     fn binding_order(
         &mut self,
         c: Cursor<'t>,

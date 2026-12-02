@@ -1,7 +1,3 @@
-//! Runs a phase over tree sets. A pass fires its cases at each node in
-//! order; edges and rows land when a round ends, tree writes before the next
-//! node, since the walk reads the tree it writes.
-
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
@@ -19,13 +15,6 @@ use crate::tree::Edge;
 use crate::tree::{Building, Frozen, IndexCache, Node, Part, Set, TreeData};
 use crate::{Engine, Id};
 
-/// Runs `phase` over `sets`, one entry per tree set, each set's trees
-/// numbered after the sets before it; `base` holds the edges the trees
-/// already have. A group of trees, a tree and those mounted in it, walk
-/// together in order. A phase whose walks read its own trees reruns, while
-/// it is `until_stable`, the groups that read an end of an edge the last
-/// round added or dropped; any other phase may write the trees it walks and
-/// mount new ones.
 pub fn run_phase(
     phase: &Phase,
     sets: &mut [Set],
@@ -157,7 +146,6 @@ pub fn run_phase(
     Ok(end)
 }
 
-/// What one group's walk of a phase wrote, and the graph ends it read.
 #[derive(Default)]
 struct TreeRun {
     out: Out,
@@ -173,16 +161,12 @@ impl TreeRun {
     }
 }
 
-/// The number of trees of the group whose own tree is `ti`: it and the trees
-/// mounted in it, which follow it.
 fn group_len(trees: Trees<'_>, ti: Id<Tree>, end: u32) -> u32 {
     1 + (ti.get() + 1..end)
         .take_while(|&t| trees.get(Id::new(t)).mount.is_some())
         .count() as u32
 }
 
-/// Walks the groups whose own trees are `at` in place, each reading every
-/// tree of the sets the phase reads and the edges of `graph`.
 fn walk_shared(
     phase: &Phase,
     sets: &[Set],
@@ -232,9 +216,6 @@ fn walk_shared(
         .collect()
 }
 
-/// Walks each group of the one set the phase walks, committing its writes
-/// between segments; a group's trees see each other and the sets the phase
-/// reads. A tree a walk mounts joins its group and walks in turn.
 fn walk_own(
     phase: &Phase,
     sets: &mut [Set],
@@ -260,7 +241,6 @@ fn walk_own(
     }
 }
 
-/// Walks each group of `mine`, the set `around` surrounds.
 fn walk_set<S: Commit>(
     phase: &Phase,
     engine: &Engine,
@@ -308,17 +288,13 @@ fn walk_set<S: Commit>(
         .collect()
 }
 
-/// The tree sets around the one a phase walks, and how its walks see them.
 struct Around<'a> {
     before: &'a [Set],
     after: &'a [Set],
-    /// Where the walked group's trees start in the walk's view.
     start: u32,
     reads: u64,
 }
 
-/// Walks one group's trees in order, `group[0]` its own; edges name the trees
-/// from `around.start`, as the walk's view numbers them.
 fn walk_group<S: Commit>(
     phase: &Phase,
     engine: &Engine,
@@ -383,7 +359,6 @@ fn walk_group<S: Commit>(
     Ok(done)
 }
 
-/// Ends a group's walk: the stop its budget hit, if any, else the group's event.
 fn group_end(engine: &Engine, meter: &Meter<'_>) -> Result<(), Killed> {
     match meter.take() {
         Some(killed) => Err(engine.killed(killed)),
@@ -394,7 +369,6 @@ fn group_end(engine: &Engine, meter: &Meter<'_>) -> Result<(), Killed> {
     }
 }
 
-/// Every tree set's trees, with `group`'s trees alone in place of its own set.
 fn view<'a>(before: &'a [Set], group: Part<'a>, after: &'a [Set]) -> SmallVec<[Part<'a>; 4]> {
     let mut parts: SmallVec<[Part; 4]> = before.iter().map(Set::part).collect();
     parts.push(group);
@@ -402,15 +376,11 @@ fn view<'a>(before: &'a [Set], group: Part<'a>, after: &'a [Set]) -> SmallVec<[P
     parts
 }
 
-/// How a phase's writes land on trees in stage `S`.
 trait Commit: Stage + Sized + Send + Sync {
     fn part<'a>(trees: &'a [Tree<Self>], cache: &'a IndexCache, group: &'a [u32]) -> Part<'a>;
 
-    /// The write `edit` makes in this stage, if it makes one.
     fn take(edit: Edit) -> Option<Self::Write>;
 
-    /// Applies one node's writes to `group[k]` in order; whether a build
-    /// replaced it.
     fn commit(
         group: &mut Vec<Tree<Self>>,
         k: usize,
@@ -420,7 +390,6 @@ trait Commit: Stage + Sized + Send + Sync {
         writes: Writes<Self>,
     ) -> bool;
 
-    /// Ends a tree's walk, once no id the walk held is live.
     fn walked(_: &mut Tree<Self>) {}
 }
 
@@ -433,7 +402,6 @@ impl Commit for Building {
         Some(edit)
     }
 
-    /// Builds read their case's captures before any write lands.
     fn commit(
         group: &mut Vec<Tree<Building>>,
         k: usize,
@@ -513,8 +481,6 @@ fn tag(tree: &mut Tree<Building>, Tag { at, key, on, val }: Tag) {
     tree.set_tag(at, key, val);
 }
 
-/// The walks of tree `ti`, as (rules, passes): a mounted tree first runs the
-/// passes its group's rules run inside mounted trees, then its own rules'.
 fn walks<'p>(
     phase: &'p Phase,
     engine: &Engine,
@@ -532,13 +498,11 @@ fn walks<'p>(
     out
 }
 
-/// A walk of passes over one tree's own nodes.
 struct Walk<'p> {
     passes: Vec<&'p Pass>,
     at: At,
 }
 
-/// Where a walk is: about to list a pass's nodes, firing them, or done.
 enum At {
     Load {
         pass: usize,
@@ -566,8 +530,6 @@ impl<'p> Walk<'p> {
         matches!(self.at, At::Ended)
     }
 
-    /// Applies the last segment's writes with the pass that made them;
-    /// `apply` says whether they replaced a node.
     fn commit(&mut self, apply: impl FnOnce(&'p Pass) -> bool) {
         if let At::Firing { pass, replaced, .. } = &mut self.at {
             *replaced |= apply(self.passes[*pass]);
@@ -575,9 +537,6 @@ impl<'p> Walk<'p> {
     }
 }
 
-/// Fires the walk from where it is until a node writes the tree, the pass
-/// ends or the walk ends; the writes. A repeating pass walks again while it
-/// replaces nodes.
 fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>) -> Writes<Building> {
     let Walk { passes, at: state } = walk;
     loop {
@@ -659,12 +618,8 @@ fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>) -> Writes<Buildin
     }
 }
 
-/// How deep mounts nest: a parse under this many is skipped.
 const MAX_MOUNT_DEPTH: usize = 8;
 
-/// Parses node `at` of `group[k]` with the frontend `name` names into a new
-/// tree, its spans placed in the group, mounted at a mount point appended
-/// under the node.
 fn mount(
     group: &mut Vec<Tree<Building>>,
     k: usize,
@@ -718,7 +673,6 @@ fn mount(
     group.push(tree);
 }
 
-/// A node of a tree parsed from `base`'s text, placed in `base`'s group.
 fn shifted(mut node: crate::tree::Node, base: &crate::tree::Node) -> crate::tree::Node {
     if node.start_row == 0 {
         node.start_col += base.start_col;
@@ -733,7 +687,6 @@ fn shifted(mut node: crate::tree::Node, base: &crate::tree::Node) -> crate::tree
     node
 }
 
-/// The captures of a template's case at `at`, slot 0 holding the node.
 fn captures(
     tree: &TreeData,
     symbols: &Symbols,
@@ -756,9 +709,6 @@ fn captures(
     nodes
 }
 
-/// Builds a template at `at`, its tag values then its texts in `syms`:
-/// appended under the node, or in its place unless `unique` finds a sibling
-/// with the same key. Whether it replaced the node.
 fn build(
     tree: &mut Tree<Building>,
     symbols: &Symbols,
@@ -806,8 +756,6 @@ fn build(
     true
 }
 
-/// The first node of `kind` at or under `at` in source order; `at` itself
-/// for kind 0 or when there is none.
 fn first_of_kind(tree: &TreeData, at: Id<Node>, kind: u16) -> Id<Node> {
     if kind == 0 {
         return at;
@@ -818,8 +766,6 @@ fn first_of_kind(tree: &TreeData, at: Id<Node>, kind: u16) -> Id<Node> {
         .map_or(at, |n| n.index())
 }
 
-/// Whether a sibling of `target` matching `unique` has the built node's key:
-/// the text of the node `$ROOT` holds, `depth` levels under the matched node.
 fn taken(
     tree: &TreeData,
     symbols: &Symbols,
@@ -874,9 +820,6 @@ fn keyed_under(tree: &TreeData, at: Id<Node>, depth: u8, kind: u16, out: &mut Ve
     }
 }
 
-/// One group's piece of the declared index `id`, over its own tree from `root`
-/// and the trees mounted in it: each match filed under its innermost
-/// enclosing scope and under the whole group, as positions in the group.
 pub(super) fn piece<'t>(
     phase: &'t Phase,
     run: &mut Run<'t>,
@@ -915,8 +858,6 @@ pub(super) fn piece<'t>(
     out
 }
 
-/// The phase's per-tree budget, on thread CPU time; unbounded when the phase
-/// declares none.
 fn tree_budget(phase: &Phase, engine: &Engine, label: &str) -> Sentinel {
     let budget = phase
         .budget
@@ -926,7 +867,6 @@ fn tree_budget(phase: &Phase, engine: &Engine, label: &str) -> Sentinel {
     Sentinel::new(phase.label, label, budget).on_thread_cpu()
 }
 
-/// A phase's per-scope budget, a child of `run`.
 pub fn scope_budget(phase: &Phase, engine: &Engine, run: &Sentinel) -> Sentinel {
     let budget = phase
         .budget

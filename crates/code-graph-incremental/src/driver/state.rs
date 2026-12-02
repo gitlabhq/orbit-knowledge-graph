@@ -1,7 +1,3 @@
-//! The graph a run builds, the manifests the resolver read, and its
-//! snapshot: the engine's session in a directory store, the manifests
-//! carried as the client's bytes of its index.
-
 use std::io;
 use std::path::Path;
 
@@ -29,16 +25,11 @@ impl From<(String, String)> for SourceFile {
 #[derive(Default)]
 pub struct State {
     pub session: Session,
-    /// Manifest files (`parse_files`) the resolver reads for module roots.
     pub configs: Vec<SourceFile>,
-    /// Per tree set, the trees of the last run's whole sets; rebuilt by every
-    /// run, so snapshots leave them out.
     pub sets: Vec<Vec<Tree>>,
 }
 
 impl State {
-    /// Every tree set's trees, in the pipeline's order: the files in the set
-    /// they parse into, and the last run's trees in the others.
     pub fn parts(&self, input: usize) -> Vec<Part<'_>> {
         let count = self.sets.len().max(input + 1);
         (0..count)
@@ -49,14 +40,10 @@ impl State {
             .collect()
     }
 
-    /// Saves the graph as the index file at `path` plus its blocks in a
-    /// directory beside it, and removes the blocks nothing refers to.
     pub fn save(&self, engine: &Engine, path: &Path) -> io::Result<()> {
         self.session.save(engine, path, &self.client()?)
     }
 
-    /// Stages the graph beside the snapshot at `path`, as
-    /// [`Session::stage`] does.
     pub fn stage(
         &self,
         engine: &Engine,
@@ -68,7 +55,6 @@ impl State {
             .stage(engine, Snapshot::at(path), staged, touched, &self.client()?)
     }
 
-    /// The manifests, as the client's bytes of the index.
     fn client(&self) -> io::Result<rkyv::util::AlignedVec> {
         let configs: Vec<(String, String)> = self
             .configs
@@ -78,8 +64,6 @@ impl State {
         rkyv::to_bytes::<rkyv::rancor::BoxedError>(&configs).map_err(io::Error::other)
     }
 
-    /// The labels of the snapshot at `path`, in tree order, without reading
-    /// its blocks.
     pub fn labels(path: &Path) -> io::Result<Vec<String>> {
         let (store, name) = DirStore::at(path);
         Session::labels(&store, &name)

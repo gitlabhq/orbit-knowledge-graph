@@ -34,8 +34,6 @@ stages:
         - '(identifier) when top($ROOT)': '(__name @$ROOT)'
 ";
 
-/// Whether the identifier at the bottom of `depth` nested arrays reaches the
-/// root through one cached call per level, on a rayon worker's stack.
 fn reaches_the_root(depth: usize) -> bool {
     let source = format!("x = {}y{};\n", "[".repeat(depth), "]".repeat(depth));
     let pool = rayon::ThreadPoolBuilder::new()

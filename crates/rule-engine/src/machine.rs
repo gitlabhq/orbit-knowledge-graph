@@ -10,9 +10,7 @@ pub trait Status {
     fn at(&self) -> Option<usize> {
         None
     }
-    /// Whether the machine may move from this state to `to`.
     fn allows(&self, to: &Self) -> bool;
-    /// Whether the machine ends in this state.
     fn terminal(&self) -> bool;
 }
 
@@ -287,8 +285,6 @@ impl Status for Run {
     }
 }
 
-/// How a phase ended, and what it wrote: a capped or killed phase's output
-/// is its last committed round's, not a fixpoint.
 pub enum End {
     Stable(Out),
     Capped { out: Out, cut: Cut },

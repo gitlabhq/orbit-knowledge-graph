@@ -10,8 +10,6 @@ fn error(what: impl Into<String>) -> Error {
     Error(what.into())
 }
 
-/// A pattern over `symbols`, adding its captures to `slots`; `data` gives each
-/// `%name` its values.
 pub fn pattern(spec: &spec::Pattern, slots: &mut Slots, symbols: &Symbols, data: Data) -> R<Pat> {
     match spec {
         spec::Pattern::Node { .. } | spec::Pattern::Cap { .. } => Patterns {
@@ -26,8 +24,6 @@ pub fn pattern(spec: &spec::Pattern, slots: &mut Slots, symbols: &Symbols, data:
 
 pub type Shapes = std::collections::BTreeMap<String, spec::Shape>;
 
-/// A template over the captures of `slots`, each `%name(args)` the body of
-/// that shape; `text` compiles each text expression.
 pub fn template<T>(
     spec: &spec::Template,
     slots: &Slots,
@@ -224,14 +220,12 @@ struct Templates<'s, T> {
     slots: &'s Slots,
     symbols: &'s Symbols,
     shapes: &'s Shapes,
-    /// Inside a shape's body: each parameter's argument.
     args: Vec<(&'s str, &'s spec::ShapeArg)>,
     text: &'s mut dyn FnMut(&spec::Expr) -> R<T>,
     texts: usize,
 }
 
 impl<'s, T> Templates<'s, T> {
-    /// The capture a name in the template stands for, and whether it is variadic.
     fn arg<'n>(&self, name: &'n str) -> (&'n str, bool)
     where
         's: 'n,
@@ -379,7 +373,6 @@ impl<'s, T> Templates<'s, T> {
         })
     }
 
-    /// A text expression of a shape's body, over its arguments' captures.
     fn renamed(&self, e: &spec::Expr) -> spec::Expr {
         let each = |e: &spec::Expr| self.renamed(e);
         match e {
@@ -404,7 +397,6 @@ impl<'s, T> Templates<'s, T> {
     }
 }
 
-/// Whether a kind name is a definition parameter: written in capitals.
 fn is_param(name: &str) -> bool {
     name.bytes()
         .all(|b| b.is_ascii_uppercase() || b == b'_' || b.is_ascii_digit())

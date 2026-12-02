@@ -33,7 +33,6 @@ pub struct FileStats {
     pub parse: Duration,
 }
 
-/// The files a repository offers for indexing, in its order, up to `max_files`.
 pub fn candidates(
     repository: &orbit_utils::vfs::Vfs<()>,
     max_files: usize,
@@ -48,7 +47,6 @@ pub fn candidates(
         })
 }
 
-/// Indexes the files of `repository` into a fresh graph.
 pub fn index(
     engine: &Engine,
     repository: &orbit_utils::vfs::Vfs<()>,
@@ -57,9 +55,6 @@ pub fn index(
     reindex(engine, repository, State::default(), run)
 }
 
-/// Reindexes `state` against `repository`, every file there is now, each
-/// fingerprinted by its content: changed files are read again and files
-/// gone from it leave the graph.
 pub fn reindex(
     engine: &Engine,
     repository: &orbit_utils::vfs::Vfs<()>,
@@ -71,7 +66,6 @@ pub fn reindex(
         .run(engine, repository, run)
 }
 
-/// Every file of `repository` with the fingerprint of its content.
 pub fn fingerprints(repository: &orbit_utils::vfs::Vfs<()>) -> Vec<(String, Fingerprint)> {
     repository
         .files()
@@ -83,8 +77,6 @@ pub fn fingerprints(repository: &orbit_utils::vfs::Vfs<()>) -> Vec<(String, Fing
 }
 
 impl State {
-    /// Starts a reindex over `entries`, every file there is now with its
-    /// fingerprint; [`Reindex::changed`] names the files to read.
     pub fn reindex(mut self, entries: &[(String, Fingerprint)]) -> Reindex {
         let entries: Vec<(&str, Fingerprint)> = entries
             .iter()
@@ -100,7 +92,6 @@ impl State {
     }
 }
 
-/// A reindex between its diff and its run.
 pub struct Reindex {
     state: State,
     session: Session<Reindexing>,
@@ -108,17 +99,14 @@ pub struct Reindex {
 }
 
 impl Reindex {
-    /// The files that are new or changed, to read for [`Reindex::run`].
     pub fn changed(&self) -> &[String] {
         self.session.changed()
     }
 
-    /// The files the graph held that are gone.
     pub fn removed(&self) -> &[String] {
         self.session.removed()
     }
 
-    /// Indexes the changed files, read from `repository`, into the graph.
     pub fn run(
         self,
         engine: &Engine,
@@ -175,8 +163,6 @@ impl Reindex {
     }
 }
 
-/// How the driver settled one repository file, ranked so a later, stronger
-/// outcome replaces a weaker one.
 #[derive(Clone, Copy)]
 enum FileOutcome {
     Unread,
@@ -275,8 +261,6 @@ fn insert(
     Ok(())
 }
 
-/// A file's trees, its own and those mounted in it, their edges, and the
-/// limits that cut its parse and its phases.
 type Parsed = (Vec<Tree>, Vec<Edge>, Vec<Cut>, rule_engine::Counters);
 
 fn one_file(engine: &Engine, file: &SourceFile, run: &Sentinel) -> Result<Parsed, Killed> {
@@ -290,8 +274,6 @@ fn one_file(engine: &Engine, file: &SourceFile, run: &Sentinel) -> Result<Parsed
     ))
 }
 
-/// Runs the phases after the per-file ones over `session` and the whole
-/// tree sets built from it and `configs`; the whole sets' trees.
 pub fn finish(
     engine: &Engine,
     session: Session<Reindexing>,
@@ -314,7 +296,6 @@ pub fn finish(
     Ok((session, done.sets))
 }
 
-/// The family's source files and manifests, read; unreadable ones are reported.
 fn sources(
     engine: &Engine,
     repository: &orbit_utils::vfs::Vfs<()>,
@@ -376,7 +357,6 @@ fn sources(
     (files, configs)
 }
 
-/// A `File` row for every repository file that has no tree, with the reason.
 fn unparsed(
     engine: &Engine,
     repository: &orbit_utils::vfs::Vfs<()>,
@@ -405,7 +385,6 @@ fn unparsed(
     }
 }
 
-/// Tags the root with its path's language, after the build phases that may replace the root.
 pub(crate) fn tag_language(group: &mut [Tree], lang: &rule_engine::intern::Symbols) {
     if let Some(language) = SupportLang::from_path(&group[0].label) {
         let language: &str = language.into();
@@ -415,8 +394,6 @@ pub(crate) fn tag_language(group: &mut [Tree], lang: &rule_engine::intern::Symbo
     }
 }
 
-/// The tree of a file the engine did not parse: a bare `__source_file` root
-/// named by its path, tagged with the reason when there is one.
 pub(crate) fn stub(
     lang: &rule_engine::intern::Symbols,
     path: &str,
@@ -441,7 +418,6 @@ pub(crate) fn stub(
     tree.freeze()
 }
 
-/// The `File` row's reason for a file a budget or cap stopped, by the stop's label.
 fn skip_word(label: &str) -> &'static str {
     match label {
         "parse" => "skip_timeout_parse",

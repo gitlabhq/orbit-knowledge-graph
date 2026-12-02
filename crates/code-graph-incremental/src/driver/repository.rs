@@ -177,8 +177,6 @@ pub fn repository<E: std::fmt::Display>(
     Ok(result)
 }
 
-/// Whose turn it is to emit: families emit in order, and a failure ends
-/// every turn.
 #[derive(Default)]
 struct Order {
     turn: std::sync::Mutex<Turn>,
@@ -206,7 +204,6 @@ impl Order {
         *self.lock() == Turn::Failed
     }
 
-    /// Waits until it is family `index`'s turn or a family failed.
     fn wait(&self, index: usize) {
         drop(
             self.advanced
@@ -219,8 +216,6 @@ impl Order {
     }
 }
 
-/// A family's turn: dropped, it passes the turn on if the family succeeded
-/// and ends every turn otherwise.
 struct TurnGuard<'a> {
     order: &'a Order,
     ok: bool,

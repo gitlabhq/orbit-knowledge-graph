@@ -1,35 +1,26 @@
-//! Program construction: rule files are read, composed into rule sets,
-//! built into the pipeline, and validated, each step consuming the last.
-
 use crate::host::Registration;
 use crate::intern::Symbols;
 use crate::read::Read;
 use crate::state::{Stage, State};
 use crate::{Error, Pipeline, PipelineSource};
 
-/// What every step reads: the interner the program compiles into, and the
-/// hash of the rule sources and scopes it compiles from.
 pub(crate) struct Rules {
     pub(crate) symbols: Symbols,
     pub(crate) hash: u64,
 }
 
-/// The rule files, read and checked one by one.
 pub(crate) struct Modules(Read);
 
-/// The rule sets, one per distinct source scope plus the whole sets'.
 pub(crate) struct Composed {
     program: crate::spec::Program,
     of_source: Vec<usize>,
 }
 
-/// The pipeline compiled against the native modules.
 pub(crate) struct Built {
     pipeline: Pipeline,
     of_source: Vec<usize>,
 }
 
-/// A pipeline that keeps every invariant, with each source's rule set.
 pub(crate) struct Validated {
     pub(crate) pipeline: Pipeline,
     pub(crate) of_source: Vec<usize>,

@@ -1,8 +1,3 @@
-//! The rule evaluator: expressions evaluate recursively on the native stack.
-//! A cached call, to a definition or a module function, grows the stack when
-//! it runs low, and a cycle through it reruns its body until its value stops
-//! growing.
-
 use std::cell::Cell;
 
 use smallvec::SmallVec;
@@ -15,17 +10,13 @@ use super::{Arg, Distinct, Entry, Id, Kind, Loc, MAX_FIXPOINT_ROUNDS, Memo, Run,
 
 type Args = SmallVec<[Vals; 3]>;
 
-/// How a loop combines its bodies' values.
 #[derive(Clone, Copy)]
 enum Combine {
-    /// The first value that is not empty.
     First,
-    /// The values every body yields.
     Every,
     Union,
 }
 
-/// The value of `expr` with `caps` as its slots.
 pub(super) fn eval<'t>(run: &mut Run<'t>, expr: &'t Expr, caps: &[Vals]) -> Vals {
     let mut w = run.scratch.pop().unwrap_or_else(|| Scratch::new(0));
     w.vals.clear();
@@ -35,13 +26,11 @@ pub(super) fn eval<'t>(run: &mut Run<'t>, expr: &'t Expr, caps: &[Vals]) -> Vals
     found
 }
 
-/// The value of a call to module function `id`, as module code makes it.
 pub(super) fn call(run: &mut Run<'_>, id: Id<Entry>, args: &[Vals]) -> Vals {
     let id = run.shadow(id);
     cached(run, id, args.iter().cloned().collect())
 }
 
-/// Fires `cases` at `node`: each group's first case that holds.
 pub(super) fn fire<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, node: Loc) {
     run.on(Event::FiringStart {
         site: run.site(),
@@ -97,7 +86,6 @@ fn value<'t>(run: &mut Run<'t>, expr: &'t Expr, env: &mut [Vals]) -> Vals {
     }
 }
 
-/// Runs `body` on each value of `list`, combining its values as `how` says.
 fn each<'t>(
     run: &mut Run<'t>,
     list: &Vals,
@@ -130,8 +118,6 @@ fn each<'t>(
     }
 }
 
-/// Calls `callee`, once per value of the first argument it takes one value
-/// of but was given another number of.
 fn spread(run: &mut Run<'_>, callee: Id<Entry>, mut args: Args) -> Vals {
     let registry = run.registry();
     let at = match registry.def_of(callee) {
@@ -153,8 +139,6 @@ fn spread(run: &mut Run<'_>, callee: Id<Entry>, mut args: Args) -> Vals {
     })
 }
 
-/// A call's value: a bound function's provider, an uncached function's value,
-/// or a cached call's, computed to a fixpoint when a cycle runs through it.
 fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
     if !run.tick() {
         return Vals::new();
@@ -309,8 +293,6 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
     found
 }
 
-/// A cached call's frame: the entry it holds open, and the caller's cycle
-/// reads and dependencies, which it sets aside until it closes.
 #[must_use]
 struct Frame {
     written: u64,
@@ -329,8 +311,6 @@ impl Frame {
         }
     }
 
-    /// Drops the open entry and gives the caller's cycle reads back; the
-    /// cycle reads the call made.
     fn close(self, run: &mut Run<'_>, key: &super::Key) -> Vec<super::Key> {
         run.memo.open.remove(key);
         run.on(Event::Close(key.0));
@@ -340,7 +320,6 @@ impl Frame {
     }
 }
 
-/// A cached call's body: a definition's cases, or a module function.
 fn body(run: &mut Run<'_>, callee: Id<Entry>, args: &[Vals]) -> Vals {
     let phase = run.phase;
     match run.registry().def_of(callee) {
@@ -352,8 +331,6 @@ fn body(run: &mut Run<'_>, callee: Id<Entry>, args: &[Vals]) -> Vals {
     }
 }
 
-/// Tries cases in order on `args`, whose first set holds one value: in each
-/// group, the first whose pattern matches and whose guard holds gives its value.
 fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals]) -> Vals {
     let node = args.first().and_then(|a| a.first()).and_then(|v| v.loc());
     let kind = node.map(|h| run.cursor(h).kind());
@@ -460,13 +437,11 @@ fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals
     out
 }
 
-/// Runs module function `id` natively.
 fn invoke(run: &mut Run<'_>, id: Id<Entry>, args: &[Vals]) -> Vals {
     let f = run.registry().function(id);
     (run.registry().module(f.slot).invoke)(run, f.slot, f.index, args)
 }
 
-/// Ends one attempt of case `case`.
 fn attempted(run: &mut Run<'_>, cases: &Cases, case: u16, fired: bool) {
     if let Some(m) = &cases.items[usize::from(case)].0 {
         run.on(Event::RuleClose { rule: m, fired });

@@ -1,10 +1,3 @@
-//! A record of the rule evaluator for the firings `CGI_TRACE` selects.
-//! `CGI_TRACE` lists firings as `<phase>:<tree label>:<node>`, comma
-//! separated, with `*` for any phase, label or node. Each selected firing's
-//! calls, memo outcomes, native calls, cases and edges are appended,
-//! one firing at a time, to `CGI_TRACE_OUT` (default `cgi-trace.txt`), which
-//! the first firing of the process truncates.
-
 use std::cell::RefCell;
 use std::fmt::{self, Write as _};
 use std::io::Write as _;
@@ -47,7 +40,6 @@ impl Selector {
     }
 }
 
-/// The output file, opened on the first firing, and each firing's count so far.
 #[derive(Default)]
 struct Sink {
     file: Option<std::fs::File>,
@@ -56,8 +48,6 @@ struct Sink {
 
 static SINK: LazyLock<Mutex<Sink>> = LazyLock::new(Mutex::default);
 
-/// One run's state: its firing depth, and the firing being recorded, its
-/// record so far, and its depth.
 #[derive(Default)]
 struct Recording {
     depth: u32,
@@ -94,12 +84,9 @@ impl Recording {
 }
 
 thread_local! {
-    /// The open runs of this thread, innermost last.
     static RUNS: RefCell<Vec<Recording>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Records the firings `CGI_TRACE` selects, one at a time; a firing nested
-/// in a recorded one is part of its record.
 pub(crate) struct Trace {
     selectors: Vec<Selector>,
 }
@@ -299,7 +286,6 @@ fn record(r: &mut Recording, e: Event<'_>) {
     }
 }
 
-/// A value set as `[N(tree:node),S(sym),...]`.
 struct Shown<'a>(&'a [Val]);
 
 impl fmt::Display for Shown<'_> {

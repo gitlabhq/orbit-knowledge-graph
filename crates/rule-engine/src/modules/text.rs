@@ -104,7 +104,6 @@ static FUNCTIONS: &[Function<Text>] = &[
 
 const MAX_REGEX_LOOP_PASSES: usize = 64;
 
-/// A text function's arguments, read as texts.
 pub struct Opts<'s> {
     pub symbols: &'s Symbols,
     pub args: &'s [Vals],
@@ -115,7 +114,6 @@ impl<'s> Opts<'s> {
         self.args[at].first().map_or("", |&v| lit(self.symbols, v))
     }
 
-    /// Unquoted numbers arrive as their own value in a `Sym`, not interned.
     pub fn num(&self, at: usize) -> usize {
         match self.args[at].first() {
             Some(&Val::Sym(n)) => n as usize,
@@ -147,8 +145,6 @@ fn lit(symbols: &Symbols, v: Val) -> &str {
     }
 }
 
-/// The call's arguments with each node after the first read as its text,
-/// since a text function's parameters are texts; copied only when needed.
 fn params<'a, M: Module>(cx: &Cx<'_, '_, M>, a: &'a [Vals]) -> Cow<'a, [Vals]> {
     let node = |v: &Val| matches!(v, Val::Node(_) | Val::Type(_));
     if !a.iter().skip(1).any(|vals| cx.each(vals).any(node)) {
@@ -187,10 +183,8 @@ fn sym(symbols: &Symbols, s: &str) -> Vals {
     }
 }
 
-/// An edit of a text under its call's arguments.
 pub type Edit = for<'s> fn(&'s str, &Opts<'s>) -> Cow<'s, str>;
 
-/// The call's first argument as text, edited by `f`; nothing for no text.
 pub fn edit<M: Module>(cx: &Cx<'_, '_, M>, a: &[Vals], f: Edit) -> Vals {
     let symbols = cx.symbols();
     let args = params(cx, a);
@@ -223,7 +217,6 @@ fn at<'t>(
     }
 }
 
-/// A shared instance keeps one warm matcher cache; a cloned Regex starts with an empty one.
 fn regex(src: &str) -> Option<std::rc::Rc<Regex>> {
     thread_local! {
         static CACHE: RefCell<FxHashMap<Box<str>, Option<std::rc::Rc<Regex>>>> = RefCell::default();

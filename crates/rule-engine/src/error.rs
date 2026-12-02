@@ -1,4 +1,3 @@
-/// A pipeline, rule module, or source that does not load.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error(pub String);
 

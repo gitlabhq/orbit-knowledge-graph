@@ -1,6 +1,3 @@
-//! Cooperative deadlines: hot loops call `check()`, and past the budget it
-//! returns `Killed` and the caller unwinds.
-
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -8,8 +5,6 @@ use std::time::{Duration, Instant};
 
 use cpu_time::ThreadTime;
 
-/// A budget in time, or in `Meter` steps for runs that must kill at the
-/// same point on every machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub enum Budget {
     Millis(u64),
@@ -25,7 +20,6 @@ impl std::fmt::Display for Budget {
     }
 }
 
-/// Why a run stopped short.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub enum Kill {
     Cancelled,
@@ -35,7 +29,6 @@ pub enum Kill {
     Failed,
 }
 
-/// A run of `label` over `path` the engine stopped; its output is dropped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Killed {
     pub label: Cow<'static, str>,
@@ -79,7 +72,6 @@ impl std::fmt::Display for Killed {
     }
 }
 
-/// A limit that `path` reached in `label`: the engine kept what came before it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cut {
     pub label: Cow<'static, str>,
@@ -157,7 +149,6 @@ impl Clock {
     }
 }
 
-/// A step budget: the steps spent so far against the steps allowed.
 #[derive(Clone)]
 struct Steps {
     spent: Arc<AtomicU64>,
@@ -168,7 +159,6 @@ struct Steps {
 pub struct Sentinel {
     started: Clock,
     time: Option<Duration>,
-    /// This sentinel's step budget and its ancestors'; a step spends on each.
     steps: Vec<Steps>,
     label: &'static str,
     path: String,
@@ -230,7 +220,6 @@ impl Sentinel {
             .map_or(0, |budget| budget.spent.load(Relaxed))
     }
 
-    /// Spends `steps` against every step budget, then checks.
     pub fn step(&self, steps: u64) -> Result<(), Killed> {
         for budget in &self.steps {
             budget.spent.fetch_add(steps, Relaxed);
@@ -266,13 +255,8 @@ impl Sentinel {
     }
 }
 
-/// Steps between checks of a `Meter`.
 pub const CHECK_EVERY: u32 = 4096;
 
-/// One run's budget as its loops see it: every step counts, every
-/// `CHECK_EVERY`th spends the steps on the sentinels and checks them, and
-/// the first kill sticks. Atomic so cursors holding it stay `Send` and
-/// `Sync`.
 pub struct Meter<'a> {
     budget: &'a Sentinel,
     tree: &'a Sentinel,
@@ -282,9 +266,6 @@ pub struct Meter<'a> {
     state: Mutex<MeterState>,
 }
 
-/// Where a meter's run is: going on, stopped by a kill nobody took yet, or
-/// stopped and its kill taken. `Meter::stopped` caches whether it left
-/// `Running`.
 enum MeterState {
     Running,
     Killed(Killed),
@@ -303,7 +284,6 @@ impl<'a> Meter<'a> {
         }
     }
 
-    /// Counts a step; whether the run goes on.
     #[inline]
     pub fn tick(&self) -> bool {
         let ticks = self.ticks.load(Relaxed).wrapping_add(1);
@@ -314,8 +294,6 @@ impl<'a> Meter<'a> {
         }
     }
 
-    /// Spends the steps counted since the last check and checks the
-    /// sentinels now; whether the run goes on.
     pub fn check(&self) -> bool {
         let ticks = self.ticks.load(Relaxed);
         let steps = u64::from(ticks.wrapping_sub(self.spent.swap(ticks, Relaxed)));
@@ -345,7 +323,6 @@ impl<'a> Meter<'a> {
         self.stopped.load(Relaxed)
     }
 
-    /// The kill, once: a second take, or a take of a running meter, is `None`.
     pub fn take(&self) -> Option<Killed> {
         let mut state = self.lock();
         match std::mem::replace(&mut *state, MeterState::Reported) {
@@ -364,7 +341,6 @@ impl<'a> Meter<'a> {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// `items`, ending early once the run is killed.
     pub fn each<I: IntoIterator>(
         &self,
         items: I,

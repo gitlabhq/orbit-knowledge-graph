@@ -1,8 +1,3 @@
-//! The profiler: with `CGI_OBSERVE_DIR` set, each thread keeps its open frames
-//! and the counters of the one tree it walks, and writes them to the sink's
-//! streams when the tree ends or its budget kills it. Driver transitions go
-//! to `transitions.tsv` as they happen.
-
 use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::hash::BuildHasher as _;
@@ -22,7 +17,6 @@ use crate::sentinel::Kill;
 
 pub use super::sink::flush;
 
-/// Stack depth past which deeper frames fold into the frame at this depth.
 const MAX_DEPTH: usize = 48;
 
 #[derive(Default, Clone, Copy)]
@@ -35,8 +29,6 @@ struct Def {
     never_reused: u64,
     bytes: u64,
     self_ns: u64,
-    /// Hits by reuse distance, the callee's lookups since the result was
-    /// last stored or hit: up to 64, 1k, 16k, and beyond.
     distance: [u64; 4],
 }
 
@@ -56,11 +48,9 @@ impl Def {
     }
 }
 
-/// One caller -> callee edge of the weighted call graph.
 #[derive(Default, Clone, Copy)]
 struct Call {
     calls: u64,
-    /// Time in the callee under this caller, outermost calls only.
     incl_ns: u64,
     self_ns: u64,
     cycle_hits: u64,
@@ -82,13 +72,11 @@ struct Select {
     matched: u64,
 }
 
-/// The counters of the tree a thread walks, by name.
 struct TreeRows {
     phase: String,
     label: String,
     defs: FxHashMap<String, Def>,
     calls: FxHashMap<(String, String), Call>,
-    /// Self ns per stack, `[phase];frame;frame`.
     stacks: FxHashMap<String, u64>,
     selects: FxHashMap<String, Select>,
 }
@@ -105,7 +93,6 @@ impl TreeRows {
         }
     }
 
-    /// Writes the tree's rows, and its kill if one stopped it, and flushes.
     fn write(self, sink: &Sink, killed: Option<&Killed>) {
         let (tree, phase) = (&self.label, &self.phase);
         let mut counters = String::new();
@@ -173,7 +160,6 @@ impl TreeRows {
     }
 }
 
-/// A call-graph frame: a computed call, or one attempt of a rule.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Frame {
     Fn(Id<Entry>),
@@ -182,8 +168,6 @@ enum Frame {
 
 const ROOT: u32 = u32::MAX;
 
-/// An open frame: its stack-tree node, start, and the time of the frames
-/// under it, all of them and the function frames only.
 struct Open {
     frame: Frame,
     node: u32,
@@ -192,30 +176,22 @@ struct Open {
     inner_fns: u64,
 }
 
-/// One run's counters, keyed by the run's ids until its end names them.
 #[derive(Default)]
 struct RunCounters {
     defs: FxHashMap<Id<Entry>, Def>,
     rules: FxHashMap<usize, (Box<str>, Def)>,
     stack: Vec<Open>,
-    /// Open frames per call edge, so inclusive time counts the outermost only.
     open_calls: FxHashMap<(Option<Frame>, Frame), u32>,
     calls: FxHashMap<(Option<Frame>, Frame), Call>,
-    /// The stack tree: parent node, frame, self ns.
     nodes: Vec<(u32, Frame, u64)>,
     children: FxHashMap<(u32, Frame), u32>,
-    /// Per kept result's hash: its callee, the callee's lookup count when it
-    /// was last stored or hit, and whether a read reused it.
     kept: FxHashMap<u64, (Id<Entry>, u64, bool)>,
-    /// Lookups per callee.
     lookups: FxHashMap<Id<Entry>, u64>,
     selects: FxHashMap<crate::Id<crate::expr::IndexSpec>, Select>,
-    /// Memo entries and bytes this run added to the sink's gauges.
     memo: (i64, i64),
 }
 
 impl RunCounters {
-    /// Counts a lookup of `id` and gives the new count.
     fn lookup(&mut self, id: Id<Entry>) -> u64 {
         let n = self.lookups.entry(id).or_default();
         *n += 1;
@@ -289,7 +265,6 @@ impl RunCounters {
         }
     }
 
-    /// A call answered from the memo: a kept result or a running cycle head.
     fn reached(&mut self, key: &Key) -> &mut Call {
         self.defs.entry(key.0).or_default().calls += 1;
         let c = self
@@ -321,8 +296,6 @@ impl RunCounters {
         });
     }
 
-    /// Closes `frame` and any frame a stopped run left open above it; its
-    /// time outside function frames, and its own time.
     fn close(&mut self, frame: Frame) -> Option<(u64, u64)> {
         let at = self.stack.iter().rposition(|o| o.frame == frame)?;
         while self.stack.len() > at + 1 {
@@ -376,7 +349,6 @@ impl RunCounters {
         d.self_ns += own;
     }
 
-    /// Adds the run's counters to `tree` by name and gives back its memo gauges.
     fn end(mut self, sink: &Sink, site: Site, tree: &mut TreeRows) {
         let (engine, phase) = (site.engine, site.phase);
         for (_, (id, _, read)) in self.kept.drain() {
@@ -424,7 +396,6 @@ impl RunCounters {
     }
 }
 
-/// Approximate bytes of one memo entry: its slot, key and value storage.
 fn bytes(key: &Key, memo: &Memo) -> u64 {
     let val = std::mem::size_of::<Val>();
     let spilled = |vals: &Vals| match vals.spilled() {
@@ -447,7 +418,6 @@ fn bytes(key: &Key, memo: &Memo) -> u64 {
     (std::mem::size_of::<(Key, Memo)>() + 1 + key_heap(key) + held) as u64
 }
 
-/// One thread's open tree and runs, innermost last.
 #[derive(Default)]
 struct Thread {
     tree: Option<TreeRows>,
@@ -458,11 +428,9 @@ thread_local! {
     static THREAD: RefCell<Thread> = RefCell::default();
 }
 
-/// The profiler of one engine, whose group names its transitions.
 pub(crate) struct Profile {
     sink: Option<&'static Sink>,
     group: String,
-    /// The round each shared phase is in.
     rounds: Mutex<FxHashMap<String, usize>>,
 }
 
@@ -593,7 +561,6 @@ fn ms(ns: u64) -> f64 {
     ns as f64 / 1e6
 }
 
-/// `s` with the tabs and line breaks a TSV field cannot hold as spaces.
 fn clean(s: &str) -> String {
     s.replace(['\t', '\n', '\r'], " ")
 }

@@ -1,6 +1,3 @@
-//! The edges between the trees of a run: the edges written so far, kept
-//! so a phase can follow them from node to node, across trees.
-
 use std::sync::OnceLock;
 
 use rustc_hash::FxHashMap;
@@ -10,7 +7,6 @@ use super::Loc;
 use crate::intern::Symbols;
 use crate::tree::{Edge, EdgeAttribute, EdgeKind};
 
-/// An edge's kind, tree and node at one end.
 pub type End = (
     EdgeKind,
     crate::Id<crate::tree::Tree>,
@@ -25,7 +21,6 @@ pub struct Graph {
     by_attribute: Vec<OnceLock<FxHashMap<End, SmallVec<[(Loc, Loc); 1]>>>>,
 }
 
-/// Every end a graph read can look an edge up by: its source, its target,
 pub fn ends<'a>(attributes: &'a [EdgeAttribute], e: &'a Edge) -> impl Iterator<Item = End> + 'a {
     let at = attributes
         .iter()
@@ -55,7 +50,6 @@ impl Graph {
         }
     }
 
-    /// The targets of `from`'s edges of `kind`.
     pub fn targets(&self, kind: EdgeKind, at: Loc) -> &[Loc] {
         let outgoing = self.outgoing.get_or_init(|| {
             let mut index: FxHashMap<End, SmallVec<[Loc; 2]>> = FxHashMap::default();

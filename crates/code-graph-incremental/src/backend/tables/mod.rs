@@ -1,6 +1,3 @@
-//! The rows of the `export` phase as the ontology's local tables: batched by
-//! table, with the envelope's columns and ids, checked against the ontology.
-
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 
@@ -17,8 +14,6 @@ use rule_engine::sentinel::Sentinel;
 use rule_engine::session::{Reindexing, Session};
 use rule_engine::{Cx, Function, Loc, Module, Row, Trees, Val, Vals};
 
-/// The rows backend: rules write rows with `row(shape, node, column: value,
-/// ...)`, and each run keeps them until the export takes them.
 pub struct Rows;
 
 impl Module for Rows {
@@ -35,8 +30,6 @@ static FUNCTIONS: &[Function<Rows>] = &[function!(Effect, "row", [shape, set, re
     Vals::new()
 })];
 
-/// One row per combination of the column values; a column with no value is
-/// empty.
 fn write_rows(cx: &mut Cx<'_, '_, Rows>, a: &[Vals]) {
     let Some(at) = a[1].first().and_then(|v| v.loc()) else {
         return;
@@ -64,14 +57,11 @@ fn write_rows(cx: &mut Cx<'_, '_, Rows>, a: &[Vals]) {
     }
 }
 
-/// Per-table column specs that replace the ontology's, such as the indexer's
-/// dictionary-encoded strings and version columns.
 #[derive(Clone, Default)]
 pub struct ExportConfig {
     pub schemas: std::collections::HashMap<String, Vec<ColumnSpec>>,
 }
 
-/// A value the caller hands in with every export.
 #[derive(Clone, Copy)]
 pub enum Scalar<'a> {
     Int(i64),
@@ -110,9 +100,6 @@ impl Scalar<'_> {
     }
 }
 
-/// Named values every row carries, such as the project and branch being
-/// indexed. A column no rule sets comes from here, and a value here wins over
-/// a rule's own.
 #[derive(Clone)]
 pub struct Envelope<'a> {
     values: Vec<(&'a str, Scalar<'a>)>,
@@ -145,9 +132,6 @@ impl<'a> Envelope<'a> {
         Ok(())
     }
 
-    /// `FxHash` over `[prefix values.., seed, parts..]`, sign bit cleared: the
-    /// same computation as code-graph's `compute_id`, so the same inputs give
-    /// the same id in both pipelines.
     fn id(&self, prefix: &[String], seed: &str, parts: &[String]) -> i64 {
         let prefix: Vec<String> = prefix
             .iter()
@@ -166,8 +150,6 @@ impl<'a> Envelope<'a> {
     }
 }
 
-/// Which rows an export writes: directories, the files this family owns, and
-/// with `only` just the rows of those trees and the edges touching them.
 pub struct Scope<'a> {
     pub include_directories: bool,
     pub owns_file: &'a dyn Fn(&str) -> bool,
@@ -198,7 +180,6 @@ impl Scope<'_> {
     }
 }
 
-/// The sink's section of the export rules: the table each row shape fills.
 const SECTION: &str = include_str!("../../../config/tables.yaml");
 
 #[derive(serde::Deserialize)]
@@ -208,9 +189,6 @@ struct Section {
     shapes: std::collections::BTreeMap<String, ShapeSpec>,
 }
 
-/// A row shape's table; values that only its id reads, how the id is made
-/// from value names, the table each expected column's value must be a row
-/// of, and the column whose rows a row follows.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ShapeSpec {
@@ -230,7 +208,6 @@ struct IdSpec {
     parts: Vec<String>,
 }
 
-/// A row shape as the sink writes it, each name an index into a row's values.
 struct Shape {
     table: usize,
     columns: Vec<(usize, String)>,
@@ -294,7 +271,6 @@ struct Table {
     specs: Vec<ColumnSpec>,
 }
 
-/// The ontology's local tables as the export rules fill them.
 pub struct Tables {
     tables: Vec<Table>,
     shapes: Vec<Shape>,
@@ -369,8 +345,6 @@ fn check_shape(table: &Table, shape: &Shape) -> Result<(), rule_engine::Error> {
 }
 
 impl Tables {
-    /// The ontology's tables, with `config`'s column specs in place of the
-    /// ontology's where it gives them.
     pub fn load(
         engine: &Engine,
         ontology: &Ontology,
@@ -496,7 +470,6 @@ pub fn export(
     .write(scope, &report.rows)
 }
 
-/// The directories that hold `paths`, and the edges between them.
 pub fn export_directories(
     paths: &[&str],
     ontology: &Ontology,
@@ -517,8 +490,6 @@ pub fn export_directories(
     })
 }
 
-/// Exports the trees `fill` puts in an empty state through the project
-/// phases alone, for input no language family indexes.
 pub(crate) fn export_unparsed(
     tables: impl FnOnce(&Engine) -> Result<Tables, rule_engine::Error>,
     envelope: &Envelope,
@@ -548,7 +519,6 @@ struct Sink<'a> {
     envelope: &'a Envelope<'a>,
 }
 
-/// A row's id, its table, and whether it is written.
 type Ids = FxHashMap<Loc, (i64, usize, bool)>;
 
 impl Sink<'_> {
@@ -634,8 +604,6 @@ impl Sink<'_> {
         Ok(out)
     }
 
-    /// The nodes an edge row's integer columns stand for, when each has a
-    /// row of the expected table.
     fn endpoints(
         &self,
         table: &Table,

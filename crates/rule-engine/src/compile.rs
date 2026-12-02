@@ -1,7 +1,3 @@
-//! Builds phases from a `spec::Program`. Every rule is a case whose value is
-//! an expression; what a rule writes (edges, rows, tags, trees) is an op in
-//! that expression.
-
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -24,14 +20,11 @@ fn error(what: impl Into<String>) -> Error {
     Error(what.into())
 }
 
-/// The error of a string's value, after the string: offsets in it index the string.
 fn within(src: &str) -> impl Fn(Error) -> Error + '_ {
     move |e| error(format!("{src:?}: {}", e.0))
 }
 
 impl Pipeline {
-    /// Compiles `program` against the mounted `modules`; a tree's rules are
-    /// its rule set's entry in `program.sets`.
     pub(crate) fn build(
         symbols: &Symbols,
         program: &Program,
@@ -117,7 +110,6 @@ impl Pipeline {
         })
     }
 
-    /// Checks the invariants no compiled pipeline may break.
     pub(crate) fn validate(&self, symbols: &Symbols) -> R<()> {
         self.phases.iter().try_for_each(check_walks)?;
         let (own, rest) = self.split();
@@ -205,7 +197,6 @@ fn group(spec: &spec::Group, phases: &[Phase]) -> R<Group> {
     })
 }
 
-/// The ids pipeline.yaml binds to one user's kind and tag roles.
 fn bind_roles(
     spec: &spec::Pipeline,
     symbols: &Symbols,
@@ -239,8 +230,6 @@ fn bind_roles(
     Ok(Roles { kinds, tags })
 }
 
-/// Each scope's data values, in `names` order; empty where neither the
-/// scope nor the shared rules give one.
 fn data_values(
     merged: &[BTreeMap<String, DataSpec>],
     names: &BTreeSet<&String>,
@@ -300,7 +289,6 @@ fn edge_attributes(spec: &spec::Pipeline) -> R<Vec<EdgeAttribute>> {
         .collect()
 }
 
-/// The tree sets pipeline.yaml declares; exactly one is per input.
 fn declared_tree_sets(spec: &spec::Pipeline) -> R<Vec<TreeSet>> {
     let sets = spec
         .tree_sets
@@ -319,8 +307,6 @@ fn declared_tree_sets(spec: &spec::Pipeline) -> R<Vec<TreeSet>> {
     }
 }
 
-/// Whether a phase walks children first, and whether it reruns until its
-/// edges stop changing.
 fn walk_of(spec: &spec::Phase) -> R<(bool, bool)> {
     let unknown =
         |what: &str, value: &str| error(format!("phase {}: unknown {what}: {value}", spec.name));
@@ -362,30 +348,23 @@ fn check_walks(phase: &Phase) -> R<()> {
     }
 }
 
-/// A rule of a pass, as written.
 #[derive(Clone, Copy)]
 enum Written<'p> {
     Rewrite(&'p Pair<Rewrite>, &'p Section),
     Group(&'p Pair<spec::Value>),
 }
 
-/// One case of a pass to compile: the rule, its scope, and its file's shapes.
 type Case<'p> = (Written<'p>, Option<u8>, &'p Shapes);
 
-/// Which function stands for which.
 type Shadows = HashMap<Id<Entry>, Id<Entry>>;
 
-/// What compiling the rules reads: the modules, the definitions and data,
-/// and the declared indexes and row shapes the rules add to.
 struct Compiler<'a> {
     registry: &'a Registry,
     program: &'a Program,
     modules: Vec<String>,
     data: &'a HashMap<String, u16>,
-    /// Each scope's data, the shared values overridden by its own.
     values: &'a [BTreeMap<String, DataSpec>],
     defs: HashMap<String, (u16, usize)>,
-    /// The definitions only phases give, and their arity.
     phased: Vec<(String, usize)>,
     locals: Vec<HashMap<String, (u16, usize)>>,
     symbols: &'a Symbols,
@@ -394,8 +373,6 @@ struct Compiler<'a> {
 }
 
 impl<'a> Compiler<'a> {
-    /// Numbers the definitions: the shared ones, then those only phases
-    /// give, then each scope's own.
     fn new(
         registry: &'a Registry,
         program: &'a Program,
@@ -482,7 +459,6 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    /// A call to one of the core module's functions.
     fn core(&self, name: &str, args: Vec<Expr>) -> Expr {
         let f = self
             .registry
@@ -495,8 +471,6 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    /// The scopes a rule of `owner` compiles for: a shared pattern that
-    /// reads data compiles once per scope, since each has its own.
     fn owners(&self, pattern: &spec::Pattern, owner: Option<u8>) -> Vec<Option<u8>> {
         let read = Cell::new(false);
         let probe = |_: &str| {
@@ -512,7 +486,6 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    /// A pattern over `owner`'s data, its first slots `params`.
     fn matcher(
         &self,
         pattern: &spec::Pattern,
@@ -550,7 +523,6 @@ impl<'a> Compiler<'a> {
         })
     }
 
-    /// The definitions a phase gives: each to the function it names.
     fn defines(&self, spec: &spec::Phase) -> R<HashMap<Id<Entry>, Id<Entry>>> {
         let registry = self.registry;
         let mut defines = HashMap::new();
@@ -586,7 +558,6 @@ impl<'a> Compiler<'a> {
         Ok(defines)
     }
 
-    /// Per module, the shared definitions its `DEFS` name.
     fn hooks(&self) -> R<Vec<Vec<Id<Entry>>>> {
         self.registry
             .modules
@@ -606,9 +577,6 @@ impl<'a> Compiler<'a> {
             .collect()
     }
 
-    /// The shared definitions, then each scope's own, in the order `new`
-    /// numbered them; and per scope, which shared definition its own
-    /// replaces.
     fn defs(&self) -> R<(Vec<Def>, Vec<Shadows>)> {
         let mut defs = Vec::new();
         let mut latest: HashMap<&str, (u16, usize)> = HashMap::new();
@@ -644,7 +612,6 @@ impl<'a> Compiler<'a> {
         Ok((defs, overrides))
     }
 
-    /// The definition `d` replaces, which keeps its arity.
     fn replaced(
         &self,
         chain: &HashMap<&str, (u16, usize)>,
@@ -808,10 +775,6 @@ impl<'a> Compiler<'a> {
         Ok(phase)
     }
 
-    /// One pass over `sections`, each with the scope whose rules it holds
-    /// and its file's shapes. A stage's rewrites are each their own group,
-    /// and a replacing one stops its node; a group section's rules join the
-    /// group of its name, a scope's before the shared ones.
     fn pass(&self, sections: &[(&'a Section, Option<u8>, &'a Shapes)], post: bool) -> R<Pass> {
         let mut groups: Vec<(Option<&str>, Vec<Case>)> = Vec::new();
         for &(section, owner, shapes) in sections {
@@ -872,8 +835,6 @@ impl<'a> Compiler<'a> {
         Ok(pass)
     }
 
-    /// One case of `pass`: its match, guard and value, and whether it stops
-    /// its node.
     fn case(
         &self,
         rule: Written,
@@ -942,8 +903,6 @@ impl<'a> Compiler<'a> {
         Ok((m, guard, value, stop))
     }
 
-    /// A rewrite's value: an expression, or a `build` per template and a
-    /// `tag` per note not set on a replacing build.
     fn rewrite(
         &self,
         value: &Rewrite,
@@ -1037,7 +996,6 @@ impl<'a> Compiler<'a> {
         Ok((edge, lacking))
     }
 
-    /// A group rule's value: the union of its expressions or edges.
     fn values_of(&self, value: &spec::Value, slots: &RefCell<Slots>, owner: Option<u8>) -> R<Expr> {
         let scope = self.scope(slots, true, None, owner);
         let parts = match value {
@@ -1053,8 +1011,6 @@ impl<'a> Compiler<'a> {
         Ok(union(parts))
     }
 
-    /// An edge's write: from the innermost scope above the node unless it
-    /// names `from`.
     fn edge(&self, edge: &spec::Edge, scope: &Scope) -> R<Expr> {
         let (kind, _) = self.edge_step(&edge.kind, None)?;
         let declared = self.symbols.edge_attributes();
@@ -1113,8 +1069,6 @@ impl<'a> Compiler<'a> {
         ))
     }
 
-    /// Every declared index, compiled for every scope its pattern reads
-    /// data of. Compiling a key can declare no further index.
     fn indexers(&self) -> R<Vec<Indexer>> {
         let indexes = self.indexes.borrow().clone();
         let mut out = Vec::new();
@@ -1145,14 +1099,10 @@ impl<'a> Compiler<'a> {
     }
 }
 
-/// An expression of a line, its errors after the line.
 fn expr(scope: &Scope, line: &Line) -> R<Expr> {
     scope.expr(&line.expr).map_err(within(&line.src))
 }
 
-/// Per scope, then for trees of no scope: each redefined definition's
-/// redefinition, and each definition the phase defines, by the scope's
-/// own redefinition of it where the scope has one.
 fn shadows(
     binds: &HashMap<Id<Entry>, Id<Entry>>,
     overrides: &[HashMap<Id<Entry>, Id<Entry>>],
@@ -1173,9 +1123,6 @@ fn shadows(
         .collect()
 }
 
-/// Per function, the module states it can read through its calls and
-/// shadows; the modules the phase's passes reach, in slot order; and which
-/// functions they reach.
 fn reach(
     registry: &Registry,
     defs: &[Def],
@@ -1243,10 +1190,8 @@ fn reach(
     )
 }
 
-/// Each row shape's id and value names, by shape name.
 type Tables = HashMap<String, (u16, Vec<String>)>;
 
-/// The row shapes, in name order, and their ids and value names by name.
 fn row_shapes(specs: &BTreeMap<String, Vec<String>>) -> (Vec<RowShape>, Tables) {
     let rows: Vec<RowShape> = specs
         .iter()
@@ -1263,10 +1208,6 @@ fn row_shapes(specs: &BTreeMap<String, Vec<String>>) -> (Vec<RowShape>, Tables) 
     (rows, tables)
 }
 
-/// Fails when a stage sets a tag that a later rule always overwrites: the
-/// later rule matches every node of its kind, so an earlier rule anchored at
-/// that kind that writes a different value to the same tag never stays,
-/// since the last write wins. The general rule belongs first.
 fn cancelled_tags(stage: &Section, pairs: &[Pair<Rewrite>]) -> R<()> {
     let notes = |pair: &Pair<Rewrite>| match &pair.value {
         Rewrite::Build { notes, .. } => notes.clone(),
@@ -1301,7 +1242,6 @@ fn cancelled_tags(stage: &Section, pairs: &[Pair<Rewrite>]) -> R<()> {
     Ok(())
 }
 
-/// The kind name a pattern is anchored at, as written.
 fn anchor(p: &spec::Pattern) -> Option<&str> {
     fn named(test: &Option<spec::Test>) -> Option<&str> {
         match test {
@@ -1334,7 +1274,6 @@ fn anchor(p: &spec::Pattern) -> Option<&str> {
     }
 }
 
-/// The kind a pattern that matches every node of it is anchored at.
 fn bare(p: &spec::Pattern) -> Option<&str> {
     match p {
         spec::Pattern::Node { items, .. } if !items.is_empty() => None,
@@ -1345,7 +1284,6 @@ fn bare(p: &spec::Pattern) -> Option<&str> {
     }
 }
 
-/// One expression for several writes.
 fn union(mut parts: Vec<Expr>) -> Expr {
     match parts.len() {
         0 => Expr::Empty,

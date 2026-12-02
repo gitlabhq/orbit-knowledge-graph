@@ -1,6 +1,3 @@
-//! A compiled pipeline: phases of passes, each pass ordered cases whose
-//! values are expressions, and the definitions those expressions call.
-
 use std::collections::{BTreeMap, HashMap};
 
 use smallvec::SmallVec;
@@ -11,8 +8,6 @@ use super::spec::DataSpec;
 use super::{Cursor, Entry, Id, Run, Val, Vals};
 use crate::intern::Symbols;
 
-/// The budgets of a phase, by `Limits` field name: one per tree, and one for
-/// the whole scope.
 #[derive(serde::Deserialize, Default, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct BudgetSpec {
@@ -21,7 +16,6 @@ pub struct BudgetSpec {
     pub scope: Option<String>,
 }
 
-/// A pattern anchored at some node kinds, for one scope or all.
 pub(crate) struct Match {
     #[cfg_attr(
         not(feature = "profile"),
@@ -37,7 +31,6 @@ pub(crate) struct Match {
 }
 
 impl Match {
-    /// Whether the pattern matches at `c`, filling `caps` with its captures.
     pub(super) fn capture(
         &self,
         symbols: &Symbols,
@@ -59,13 +52,8 @@ impl Match {
     }
 }
 
-/// A case: its match (none for `_`, which takes any value), guard and value.
 pub(super) type Case = (Option<Match>, Option<Expr>, Expr);
 
-/// Ordered cases, each anchored at some node kinds or at any. `by_kind`
-/// lists, per kind, the cases a node of that kind tries in order: the kind's
-/// own merged with `any`, the cases for every kind. At a node, each group's
-/// first case that holds fires, and a stopping case ends the node.
 pub(crate) struct Cases {
     pub(super) items: Vec<Case>,
     groups: Vec<u16>,
@@ -73,12 +61,10 @@ pub(crate) struct Cases {
     pub(super) stops: Vec<bool>,
     pub(super) by_kind: HashMap<u16, Vec<u16>>,
     pub(super) any: Vec<u16>,
-    /// Whether a case's pattern takes a kind from a parameter.
     pub(super) binds_kinds: bool,
 }
 
 impl Cases {
-    /// Cases in their groups, in order; `stops` marks the stopping ones.
     pub(super) fn new(items: Vec<(u16, Case)>, stops: Vec<bool>) -> Self {
         let (groups, items): (Vec<u16>, Vec<Case>) = items.into_iter().unzip();
         let mut by_kind: HashMap<u16, Vec<u16>> = HashMap::new();
@@ -111,7 +97,6 @@ impl Cases {
         self.groups[usize::from(at)]
     }
 
-    /// Whether a node of `kind` has any case to try.
     pub(super) fn tries(&self, kind: u16) -> bool {
         !self.by_kind.get(&kind).unwrap_or(&self.any).is_empty()
     }
@@ -126,10 +111,6 @@ impl Cases {
     }
 }
 
-/// A tree a case builds once it fires, with its case's captures: in place
-/// of the node, or appended under it. The `build` op that writes it gives the
-/// tag values, then the template's texts. Tags go on the built node, or on
-/// the first node of `tag_on`'s kind under it.
 pub(super) struct Template {
     pub(super) case: u16,
     pub(super) tpl: Tpl<Expr>,
@@ -139,23 +120,16 @@ pub(super) struct Template {
     pub(super) tag_on: Option<u16>,
 }
 
-/// One walk over a tree: the cases fired at each node, in source order or
-/// children first. A repeating pass reruns until it replaces nothing.
 pub(super) struct Pass {
     pub(super) cases: Cases,
     pub(super) slots: usize,
     pub(super) templates: Vec<Template>,
     pub(super) post: bool,
     pub(super) repeat: bool,
-    /// Every tag key the pass can set.
     pub(super) tag_keys: Vec<u32>,
-    /// Whether a rule of the pass parses text into a mounted tree.
     pub(super) parses: bool,
 }
 
-/// A named set of cases, tried in order on each value of its first argument,
-/// the first case whose pattern and guard match giving the value; a plain
-/// expression is one case that always matches.
 pub struct Def {
     pub(super) name: Box<str>,
     pub(super) cases: Cases,
@@ -178,12 +152,10 @@ impl Def {
     }
 }
 
-/// A declared index compiled for one scope, or for all.
 pub(super) struct Indexer {
     pub(super) at: Match,
     pub(super) id: Id<IndexSpec>,
     pub(super) key: Expr,
-    /// The declared pattern and key, as written.
     #[cfg_attr(
         not(feature = "profile"),
         expect(dead_code, reason = "only the profiler names indexes")
@@ -191,15 +163,12 @@ pub(super) struct Indexer {
     pub(super) label: Box<str>,
 }
 
-/// A row shape: its name and the names of the values a row carries, in
-/// order. What a row means is the sink's business.
 #[derive(Clone)]
 pub struct RowShape {
     pub name: String,
     pub values: Vec<String>,
 }
 
-/// A module's roles, resolved to ids.
 #[derive(Clone, Default)]
 pub struct Roles {
     pub kinds: Vec<u16>,
@@ -213,26 +182,18 @@ pub struct Phase {
     pub walks: TreeSets,
     pub reads: TreeSets,
     pub(super) input: Id<crate::intern::TreeSet>,
-    /// Reruns over the trees until its edges stop changing.
     pub until_stable: bool,
     pub(crate) declared_builds: bool,
     pub(super) modules: Vec<u8>,
     pub(super) data: Vec<Vec<Vals>>,
-    /// Every definition, compiled once for the pipeline and shared.
     pub(super) defs: std::sync::Arc<[Def]>,
-    /// Per function: the module states it can read through its calls and shadows.
     pub(super) deps: Vec<u64>,
-    /// Per scope, then for trees of no scope: the function each call runs
-    /// in place of the one it names.
     pub(super) shadows: Vec<HashMap<Id<Entry>, Id<Entry>>>,
     pub(super) enclosing: Vec<u16>,
     pub(super) roles: Vec<Roles>,
     pub(super) indexers: std::sync::Arc<[Indexer]>,
     pub(super) passes: Vec<Pass>,
-    /// Per scope: its passes, in order.
     pub(super) by_lang: Vec<Vec<u16>>,
-    /// Per scope: the passes it runs over the trees mounted in its trees,
-    /// before each tree's own.
     pub(super) mounted_by_lang: Vec<Vec<u16>>,
 }
 
@@ -293,7 +254,6 @@ impl Phase {
             .map(|&at| &self.passes[usize::from(at)])
     }
 
-    /// Whether the phase builds or mounts trees, so it runs before they freeze.
     pub fn builds(&self) -> bool {
         self.declared_builds
             || self
@@ -313,23 +273,18 @@ pub struct Pipeline {
     pub(crate) registry: crate::host::Registry,
     pub phases: Vec<Phase>,
     pub groups: Vec<Group>,
-    /// The number of declared indexes, the same for every phase.
     pub(super) index_count: usize,
     pub rows: Vec<RowShape>,
     pub(super) settings: Vec<BTreeMap<String, DataSpec>>,
-    /// Per module: the definitions its `DEFS` name.
     pub(super) hooks: Vec<Vec<Id<Entry>>>,
-    /// The kind of the leaf a mounted tree hangs from, bound to core's `mount` role.
     pub(crate) mount: u16,
 }
 
 impl Pipeline {
-    /// A scope's setting as written: its own value, or the shared default.
     pub fn setting(&self, rules: usize, name: &str) -> Option<&DataSpec> {
         self.settings.get(rules)?.get(name)
     }
 
-    /// Where `phases` stop building trees: the trees freeze before that phase.
     pub fn frozen(phases: &[Phase]) -> usize {
         phases
             .iter()
@@ -355,14 +310,12 @@ impl Pipeline {
     }
 }
 
-/// A case's captures, and the slot values the rules read them as.
 pub(super) struct Scratch {
     caps: Vec<Cap>,
     pub(super) vals: Vec<Vals>,
 }
 
 impl Scratch {
-    /// Ready for `slots` captures, every one empty, keeping its buffers.
     pub(super) fn reset(&mut self, slots: usize) {
         if self.vals.len() < slots {
             self.vals.resize(slots, Vals::new());
@@ -377,8 +330,6 @@ impl Scratch {
         }
     }
 
-    /// Whether `at` matches at `c`; slot 0 holds `c`, and each capture slot
-    /// the captured nodes its kind test admits.
     pub(super) fn matches(
         &mut self,
         run: &Run<'_>,

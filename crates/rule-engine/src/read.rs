@@ -1,8 +1,3 @@
-//! Reads pipeline.yaml and the rule modules into a `spec::Program`. A rule
-//! set is the modules that apply to its trees, with their imports, composed
-//! in layer order: later modules override data and definitions and place
-//! their stages among the earlier ones.
-
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -21,13 +16,11 @@ fn from_yaml<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, serde_saph
     serde_saphyr::from_str_with_options(text, serde_saphyr::options! { strict_booleans: true })
 }
 
-/// pipeline.yaml and every module file, read and checked, before composing.
 pub(crate) struct Read {
     pipeline: Pipeline,
     loader: Loader,
 }
 
-/// Reads pipeline.yaml and every module file, by path.
 pub(crate) fn read(pipeline: &str, modules: &[(&str, &str)]) -> R<Read> {
     let pipeline: Pipeline = from_yaml(pipeline)?;
     let modules = modules
@@ -60,9 +53,6 @@ pub(crate) fn read(pipeline: &str, modules: &[(&str, &str)]) -> R<Read> {
     Ok(Read { pipeline, loader })
 }
 
-/// The program, and per source, given as its scope and whether it reads
-/// inputs, the rule set its trees run. The last rule set is for the trees of
-/// whole sets: the modules of every scope the reading sources run.
 pub(crate) fn compose(read: Read, scopes: &[(Option<&str>, bool)]) -> R<(Program, Vec<usize>)> {
     let Read {
         pipeline,
@@ -122,11 +112,8 @@ fn err(msg: impl Into<String>) -> Error {
 
 #[derive(PartialEq)]
 enum Applies {
-    /// Every tree.
     All,
-    /// The trees of these scopes.
     Scopes(Vec<String>),
-    /// Only the trees of the modules that import it.
     Imported,
 }
 
@@ -140,7 +127,6 @@ impl Applies {
     }
 }
 
-/// A stage as a module writes it, with where it goes.
 struct Stage {
     section: Section,
     before: Option<String>,
@@ -251,7 +237,6 @@ impl Module {
     }
 }
 
-/// What a module sees: its imports' and its own data, shapes and fragments.
 #[derive(Default, Clone)]
 struct Scope {
     data: BTreeMap<String, DataSpec>,
@@ -281,8 +266,6 @@ impl Loader {
         })
     }
 
-    /// The modules `roots` apply, with what they import: by layer, each
-    /// module's imports before it, then as listed.
     fn linearize(&self, roots: &[usize]) -> R<Vec<usize>> {
         let mut out = Vec::new();
         let mut path = Vec::new();
@@ -377,9 +360,6 @@ impl Loader {
         Ok(scope)
     }
 
-    /// The rule set of `order`: the data of all its modules, their stages
-    /// in the phases that walk its trees, and the definitions of those not
-    /// in `shared`.
     fn compose(&mut self, order: &[usize], shared: &[usize], phases: &[&str]) -> R<Set> {
         let mut set = Set::default();
         let mut data_from: HashMap<String, usize> = HashMap::new();
@@ -466,9 +446,6 @@ impl Loader {
     }
 }
 
-/// Places a module's stages in its phase: where `before` or `after` says,
-/// else after the module's previous stage, else last. A stage of a name
-/// already placed replaces it only when it says `override: true`.
 fn place(
     list: &mut Vec<Placed>,
     stages: Vec<Stage>,
@@ -526,8 +503,6 @@ fn place(
     Ok(())
 }
 
-/// A data entry's value, and whether a list joins the earlier one instead
-/// of replacing it: `{ extend: true, items: [...] }`.
 fn datum(v: &Value) -> R<(&Value, bool)> {
     match v {
         Value::Object(map) => {
@@ -540,8 +515,6 @@ fn datum(v: &Value) -> R<(&Value, bool)> {
     }
 }
 
-/// `[override ]name(params): expression` or a map of cases; a map may set
-/// `cache:` and `keep: tree`, with the expression or cases under `body:`.
 fn define(module: &Module, head: &str, body: &Value) -> R<Def> {
     let at = |e: Error| err(format!("{}: define {head}: {}", module.path, e.0));
     let (replaces, written) = match head.strip_prefix("override ") {
@@ -593,7 +566,6 @@ fn define(module: &Module, head: &str, body: &Value) -> R<Def> {
     })
 }
 
-/// `off`, `on`, or `lru(n)` with n above zero.
 fn cache(v: &Value) -> R<Cache> {
     let bound = |s: &str| {
         s.strip_prefix("lru(")?
@@ -638,8 +610,6 @@ fn calls_super(body: &DefBody) -> bool {
     }
 }
 
-/// A phase's section: a list of stages, a map from group name to rules,
-/// or a plain list of rewrites.
 fn sections(module: &Module, scope: &Scope, phase: &str, section: Value) -> R<Vec<Stage>> {
     let at = format!("{}: {phase}", module.origin());
     let plain = |name: String, rules: Rules| Stage {
@@ -797,8 +767,6 @@ fn rewrite(value: Value) -> R<Rewrite> {
     }
 }
 
-/// A group rule's value by its shape: a map from edge kinds to targets, or
-/// expressions.
 fn group_value(value: Value) -> R<GroupValue> {
     match value {
         Value::Object(map) => {
@@ -836,7 +804,6 @@ fn expressions(value: Value, out: &mut Vec<Line>) -> R<()> {
     Ok(())
 }
 
-/// An edge: its target, or a map of to, from and attributes.
 fn edge(kind: &str, value: Value) -> R<Edge> {
     let text = |v: Value| match v {
         Value::String(s) => syntax::expression(&s),
@@ -868,8 +835,6 @@ fn edge(kind: &str, value: Value) -> R<Edge> {
     })
 }
 
-/// A data value, with each `%name` item replaced by that data's value: the
-/// same module's first, then what it imports. A list reference splices in.
 fn data_spec(
     v: &Value,
     raw: &Map<String, Value>,

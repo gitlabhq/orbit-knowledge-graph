@@ -1,6 +1,3 @@
-//! The two runs a client drives: one input's per-tree phases, and the
-//! group-wide phases after them over a whole session.
-
 use rustc_hash::FxHashSet;
 
 use crate::checkpoint::Checkpoint;
@@ -12,26 +9,20 @@ use crate::session::{Grouped, Reindexing, Session};
 use crate::tree::{Building, Edge, Set, Tree};
 use crate::{Counters, Engine, Error, Input, Phase, Pipeline, Row, run_phase};
 
-/// What the group-wide phases produced.
 #[derive(Default)]
 pub struct GroupRun {
-    /// Per tree set, the trees of the whole sets, the input set's left empty.
     pub sets: Vec<Vec<Tree>>,
     pub rows: Vec<Row>,
-    /// The runs a phase stopped.
     pub skipped: Vec<Killed>,
-    /// The limits the whole sets' sources reached.
     pub cuts: Vec<Cut>,
     pub log: Vec<Transition>,
     pub checkpoints: Vec<Checkpoint>,
     pub counters: Counters,
 }
 
-/// What the per-tree phases produced over one input.
 pub struct InputRun {
     pub trees: Vec<Tree>,
     pub edges: Vec<Edge>,
-    /// The phases that reached their round cap.
     pub cuts: Vec<Cut>,
     pub log: Vec<Transition>,
     pub counters: Counters,
@@ -53,9 +44,6 @@ pub(crate) struct Resumed {
 type WholeSets = (Vec<Set>, Session<Reindexing>, Vec<Cut>);
 
 impl Engine {
-    /// Runs the per-tree phases over the tree built from one input; the
-    /// trees of its group, frozen, their edges, and the phases that reached
-    /// their round cap. A kill drops them all.
     pub fn run_tree(&self, tree: Tree<Building>, run: &Sentinel) -> Result<InputRun, Killed> {
         let label = tree.label.clone();
         let log = Log::new(self.config.log);
@@ -116,8 +104,6 @@ impl Engine {
         })
     }
 
-    /// Runs the group-wide phases over `session`'s trees and
-    /// the whole sets their sources build from those trees and `inputs`.
     pub fn run_group(
         &self,
         session: Session<Reindexing>,

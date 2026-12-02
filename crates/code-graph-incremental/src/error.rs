@@ -1,6 +1,5 @@
 use rule_engine::sentinel::Killed;
 
-/// Anything a pipeline run can fail with.
 #[derive(Debug)]
 pub enum Error {
     Load(rule_engine::Error),

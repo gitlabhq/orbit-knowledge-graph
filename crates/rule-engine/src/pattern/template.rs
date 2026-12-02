@@ -174,7 +174,6 @@ impl<T> Builder<'_, T> {
     }
 }
 
-/// Moving a capture that holds, or sits inside, another used capture would tear that one apart.
 fn movable<T>(tree: &TreeData, tpl: &Tpl<T>, caps: &[Nodes], target: Id<Node>) -> Vec<Id<Node>> {
     let mut used = Vec::new();
     uses(tree, tpl, caps, &mut used);

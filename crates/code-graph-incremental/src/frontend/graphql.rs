@@ -1,7 +1,3 @@
-//! Reads a GraphQL document: JavaScript imports a `.graphql` file as its
-//! default export, so the reader keeps only the named operations and
-//! fragments the document declares.
-
 use std::sync::LazyLock;
 
 use orbit_utils::markdown::LineIndex;
@@ -16,8 +12,6 @@ static OPERATION: LazyLock<regex::Regex> = LazyLock::new(|| {
     .expect("a valid pattern")
 });
 
-/// A document's tree: a `graphql_document` node over the file holding a
-/// `graphql_operation` node named by each operation or fragment.
 pub fn parse(source: &str, lang: &Symbols, label: &str) -> Tree<Building> {
     let lines = LineIndex::new(source);
     let node = |kind, sym, start, end| super::spanned(&lines, source, kind, sym, start, end);

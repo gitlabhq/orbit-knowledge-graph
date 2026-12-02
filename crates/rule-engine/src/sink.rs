@@ -1,8 +1,3 @@
-//! The TSV streams the profiler writes to `CGI_OBSERVE_DIR`, one file per
-//! stream with a header row. Rows are buffered and flushed when a tree ends,
-//! so a run killed at any point leaves whole rows. A thread samples memory
-//! every `CGI_OBSERVE_SAMPLE_MS` (default 1000) into `memory.tsv`.
-
 use std::fs::File;
 use std::io::{BufWriter, Write as _};
 use std::path::PathBuf;
@@ -48,7 +43,6 @@ const STREAMS: [(&str, &str); 8] = [
 pub(crate) struct Sink {
     start: Instant,
     files: Mutex<Vec<BufWriter<File>>>,
-    /// Memo entries and their bytes stored by the runs still open.
     pub(crate) memo_entries: AtomicI64,
     pub(crate) memo_bytes: AtomicI64,
 }
@@ -83,7 +77,6 @@ impl Sink {
         self.start.elapsed().as_secs_f64() * 1e3
     }
 
-    /// Appends each stream's rows, then flushes every stream if `flush`.
     pub(crate) fn write(&self, rows: &[(Stream, &str)], flush: bool) {
         let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
         for &(stream, text) in rows {
@@ -99,7 +92,6 @@ impl Sink {
     }
 }
 
-/// Flushes every stream; a no-op without `CGI_OBSERVE_DIR`.
 pub fn flush() {
     if let Some(sink) = &*SINK {
         sink.write(&[], true);
@@ -121,7 +113,6 @@ fn sample(every: Duration) {
     }
 }
 
-/// Resident and physical-footprint bytes of this process.
 #[cfg(target_os = "macos")]
 fn usage() -> (u64, u64) {
     use libproc::pid_rusage::{RUsageInfoV2, pidrusage};
@@ -129,7 +120,6 @@ fn usage() -> (u64, u64) {
         .map_or((0, 0), |u| (u.ri_resident_size, u.ri_phys_footprint))
 }
 
-/// Resident bytes of this process, twice: Linux has no footprint.
 #[cfg(not(target_os = "macos"))]
 fn usage() -> (u64, u64) {
     let rss = std::fs::read_to_string("/proc/self/status")

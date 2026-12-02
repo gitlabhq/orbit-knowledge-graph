@@ -1,6 +1,3 @@
-//! Reads a Vue single-file component: each `<script>` block, with its
-//! language, for the script's own frontend to parse in place.
-
 use std::sync::LazyLock;
 
 use orbit_utils::markdown::LineIndex;
@@ -16,9 +13,6 @@ static LANG: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r#"\blang\s*=\s*["']?([A-Za-z]+)"#).expect("a valid pattern")
 });
 
-/// A component's tree: the document, and a `vue_script` node over each
-/// script block's contents holding a `vue_lang` node that names its
-/// language, `js` when the block names none.
 pub fn parse(source: &str, lang: &Symbols, label: &str) -> Tree<Building> {
     let lines = LineIndex::new(source);
     let node = |kind, sym, start, end| super::spanned(&lines, source, kind, sym, start, end);

@@ -2,8 +2,6 @@ use std::collections::BTreeMap;
 
 use crate::sentinel::Budget;
 
-/// What an engine may spend: budgets by the names a pipeline gives them, and
-/// caps; a budget name without an entry is unbounded, and a cap of 0 is none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub budgets: BTreeMap<String, Budget>,

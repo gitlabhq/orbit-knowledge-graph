@@ -1,15 +1,3 @@
-//! Runs every incremental fixture suite in one process and compares the
-//! failures with a saved list.
-//!
-//! `cargo run -q -p integration-tests-codegraph --profile gate --no-default-features --example gate -- [--save FILE] [--base FILE] [NAME...] 2>LOG`
-//!
-//! With `CGI_RULES_DIR` set to the crate dir of code-graph-incremental, rules
-//! and fixtures are read from disk under it, so a YAML change needs no
-//! rebuild and one binary serves every worktree with the same Rust. A suite
-//! spending more than `CGI_SUITE_STEPS` (`STEPS` by default) engine
-//! steps counts as a timeout; one still running after `BACKSTOP` of wall
-//! time counts as hung.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -172,8 +160,6 @@ fn main() {
 type Queue = Arc<Mutex<Vec<(String, PathBuf)>>>;
 type Running = Arc<Mutex<BTreeMap<String, Instant>>>;
 
-/// Runs queued suites one at a time on a one-thread pool, so a suite never
-/// runs another suite's work while it waits on its own.
 fn work(queue: &Queue, running: &Running, done: &mpsc::Sender<Done>, limit: u64) {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
@@ -222,7 +208,6 @@ fn join(names: &[&String]) -> String {
         .join(" ")
 }
 
-/// Every suite file under `dir`, named as the test harness names it.
 fn find(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
     for entry in std::fs::read_dir(dir).expect("fixture dir").flatten() {
         let path = entry.path();

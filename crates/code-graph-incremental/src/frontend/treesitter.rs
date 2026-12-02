@@ -52,8 +52,6 @@ fn node(ts: tree_sitter::Node, kind: u16, field: u16, sym: u32) -> Node {
     }
 }
 
-/// The tree, and the source's real depth when it passed `max_depth` and the
-/// nodes below the cut were left out.
 fn from_tree_sitter(
     source: &str,
     ts_tree: &tree_sitter::Tree,
@@ -173,7 +171,6 @@ pub(crate) fn parse(
     parse_with_sentinel(source, language, lang, label, &sentinel, 0).map(|(tree, _)| tree)
 }
 
-/// `None` from tree-sitter means its own timeout or cancellation tripped.
 pub fn parse_with_sentinel(
     source: &str,
     support_lang: SupportLang,

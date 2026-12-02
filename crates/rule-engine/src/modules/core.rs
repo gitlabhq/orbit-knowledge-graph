@@ -1,7 +1,3 @@
-//! The rules' common vocabulary: set operations, tree navigation, the graph
-//! and declared indexes, and the writes a rule makes. Literal arguments
-//! (edge kinds, index, row shape and template ids) arrive as numbers.
-
 use crate::function;
 use crate::tree::{Edge, EdgeKind};
 use crate::{Cx, Distinct, Edit, Function, Id, Loc, Module, SETS, Tag, Val, Vals, WHOLE, one};
@@ -171,8 +167,6 @@ static FUNCTIONS: &[Function<Core>] = &[
     }),
 ];
 
-/// The matches of index `a[2]` for keys `a[3]`: owned by a node of `a[0]`,
-/// under one, or in the trees of a set the walk reads, as region `a[1]` says.
 fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
     let (region, id) = (number(&a[1]), Id::new(number(&a[2])));
     let (mut out, mut scanned) = (Distinct::default(), 0);
@@ -228,7 +222,6 @@ fn selected(
     vals
 }
 
-/// For each key `t`, the `p` of every set index key `p/t`.
 fn leads(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
     let (region, id) = (number(&a[1]), Id::new(number(&a[2])));
     let mut out = Distinct::default();
@@ -263,7 +256,6 @@ fn edge_kind(vals: &Vals) -> EdgeKind {
     EdgeKind(number(vals) as u16)
 }
 
-/// The first symbol of a set: a symbol, or a node's own text.
 fn first_sym(cx: &Cx<'_, '_, Core>, vals: &Vals) -> Option<u32> {
     vals.iter().find_map(|&v| match v {
         Val::Sym(_) | Val::Node(_) => cx.text(v),

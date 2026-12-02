@@ -1,7 +1,3 @@
-//! The same YAML suites, indexed by `code-graph-incremental` instead of
-//! `code-graph`: fixtures on disk, production's walk, the full pipeline
-//! into a fresh DuckDB, then the suite's queries.
-
 use std::sync::Arc;
 
 use code_graph_incremental::backend::tables::{self, Scope, Tables};
@@ -82,8 +78,6 @@ fn suite_limits(suite: &TestSuite) -> Config {
         .fold(limits, |limits, (name, &ms)| limits.with(name, ms))
 }
 
-/// The production budgets, from the embedded config/default.yaml the
-/// server starts from.
 fn default_limits() -> Config {
     let pipeline = orbit_server_config::app::AppConfig::embedded_defaults()
         .engine
@@ -123,9 +117,6 @@ pub fn run_incremental_suite(yaml: &str) {
         .expect("suite exceeded the total budget");
 }
 
-/// Runs one suite in the caller's one-thread pool, killing its indexing runs
-/// once the suite has spent the step budget of `run`; panics with the
-/// suite's failures.
 pub fn check_incremental_suite(yaml: &str, run: &Sentinel) -> Result<(), Error> {
     index_and_check(yaml, Some(run))
 }
@@ -218,8 +209,6 @@ fn index_and_check(yaml: &str, budget: Option<&Sentinel>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Exports the graph into a fresh DuckDB and runs `tests` against it; the
-/// graph comes back for the next step.
 fn check(
     engine: &Engine,
     (state, report): (State, Report),
@@ -390,7 +379,6 @@ fn check_graph(
     failures
 }
 
-/// Fails each `rows` check the exported tables break.
 fn check_rows(
     tables: &[(String, RecordBatch)],
     checks: &BTreeMap<String, Vec<RowsCheck>>,
@@ -468,8 +456,6 @@ fn table_rows(batches: &[&RecordBatch], check: &RowsCheck) -> Result<Vec<Vec<Str
     Ok(found)
 }
 
-/// Fails unless the files the budgets `kind` (skipped or limited) are the
-/// `expected` ones, each with its label when the suite names one.
 fn assert_files(kind: &str, mut found: Vec<(&str, &str)>, expected: &[SkippedFile]) {
     let mut expected: Vec<&SkippedFile> = expected.iter().collect();
     expected.sort_unstable_by(|a, b| a.path.cmp(&b.path));

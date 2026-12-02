@@ -286,7 +286,6 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
         !targets.is_empty()
     }
 
-    // The preheader of the innermost loop that never assigns the name keeps reads off unfinished phis.
     fn name_block(&mut self, name: u32) -> BlockId {
         let s = self.state();
         let assigned = s.assigned.get(&name).map_or(&[][..], Vec::as_slice);

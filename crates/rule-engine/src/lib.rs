@@ -103,7 +103,6 @@ pub enum Val {
     Sym(u32),
     Kind(u16),
     Bool(bool),
-    /// A list of values as one value, by its id in `Symbols::lists`.
     List(u32),
     Opaque,
 }
@@ -119,8 +118,6 @@ impl Val {
     }
 }
 
-/// Distinct values in first-seen order; past a few it keeps a hash set, so
-/// building a large set stays linear.
 #[derive(Default)]
 pub struct Distinct {
     vals: Vals,
@@ -128,7 +125,6 @@ pub struct Distinct {
 }
 
 impl Distinct {
-    /// Starts from `vals`, which must hold no repeats.
     pub fn of(vals: Vals) -> Self {
         let mut d = Self { vals, seen: None };
         d.index();

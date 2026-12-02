@@ -1,6 +1,3 @@
-//! Sources turn a source file into a tree for the engine. An engine mounts
-//! one per language it reads; a file goes to the first that accepts it.
-
 pub mod graphql;
 pub mod markdown;
 pub mod project;
@@ -14,10 +11,8 @@ use rule_engine::sentinel::{Cut, Killed, Sentinel};
 use rule_engine::tree::{Building, Node, Tree};
 use rule_engine::{Config, Engine, Input, Source};
 
-/// The parse budget's label, which reports name a parse timeout by.
 const PARSE: &str = "parse";
 
-/// A tree-sitter grammar's source.
 pub struct TreeSitter {
     pub language: SupportLang,
 }
@@ -46,7 +41,6 @@ impl Source for TreeSitter {
     }
 }
 
-/// A hand-written reader: markdown, Vue or GraphQL.
 pub struct Reader {
     pub language: SupportLang,
     read: fn(&str, &Symbols, &str) -> Tree<Building>,
@@ -77,7 +71,6 @@ impl Source for Reader {
     }
 }
 
-/// A named node over `source[start..end]`, positioned by `lines`.
 pub(crate) fn spanned(
     lines: &LineIndex,
     source: &str,
@@ -102,7 +95,6 @@ pub(crate) fn spanned(
     }
 }
 
-/// The frontend a language's files parse with.
 pub fn for_language(language: SupportLang) -> Box<dyn Source> {
     match language {
         SupportLang::Markdown => Box::new(Reader {
@@ -121,8 +113,6 @@ pub fn for_language(language: SupportLang) -> Box<dyn Source> {
     }
 }
 
-/// Parses a file with the source that reads it, or the engine's first,
-/// under the parse budget.
 pub fn parse(
     engine: &Engine,
     path: &str,

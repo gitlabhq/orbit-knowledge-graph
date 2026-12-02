@@ -1,5 +1,3 @@
-//! Text functions that know code: qualified names and source paths.
-
 use std::borrow::Cow;
 
 use rule_engine::modules::text::{Opts, edit};

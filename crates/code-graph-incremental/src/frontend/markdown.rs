@@ -107,16 +107,12 @@ pub fn parse(source: &str, lang: &Symbols, label: &str) -> Tree<Building> {
     tree
 }
 
-/// A fenced code block: its language, and the byte range of its contents.
 struct Fence<'a> {
     info: &'a str,
     start: usize,
     end: usize,
 }
 
-/// Each fenced code block that names a language, in order. A fence is three
-/// or more backticks or tildes, indented less than four spaces, closed by a
-/// line of at least as many of the same character.
 fn fences(source: &str) -> Vec<Fence<'_>> {
     let mut out = Vec::new();
     let mut open: Option<(char, usize, &str, usize)> = None;
