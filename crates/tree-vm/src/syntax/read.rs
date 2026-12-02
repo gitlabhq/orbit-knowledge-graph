@@ -18,6 +18,7 @@ pub(crate) struct Modules<'a> {
     modules: Vec<Module<'a>>,
     by_name: HashMap<&'a str, usize>,
     scopes: HashMap<usize, Scope<'a>>,
+    composed: HashMap<(Option<u8>, usize), Shapes>,
     pub(crate) shared: Vec<usize>,
     pub(crate) sets: Vec<(Vec<usize>, Vec<&'a str>)>,
 }
@@ -53,7 +54,8 @@ struct Module<'a> {
 #[derive(Default, Clone)]
 struct Scope<'a> {
     data: BTreeMap<String, DataSpec>,
-    shapes: Arc<Shapes>,
+    shapes: Arc<BTreeMap<String, (usize, Shape)>>,
+    overrides: Vec<(String, usize)>,
     fragments: HashMap<&'a str, Node<'a>>,
 }
 
@@ -104,6 +106,7 @@ pub(crate) fn load<'a>(
         modules,
         by_name,
         scopes: HashMap::new(),
+        composed: HashMap::new(),
         shared: Vec::new(),
         sets: Vec::new(),
     };
@@ -144,6 +147,7 @@ pub(crate) fn load<'a>(
     let order = out.linearize(&out.roots(|a| read.iter().any(|l| a.selects(*l))))?;
     out.scope_all(&order)?;
     out.sets.push((order, whole));
+    out.compose();
     Ok((out, of_source))
 }
 
@@ -291,16 +295,49 @@ impl<'a> Modules<'a> {
         for (head, body) in section(module.top, "shapes") {
             let at = |e: Error| locate(body)(e).context(format!("{path}: shape {head}"));
             let key = body.parent().expect("a value sits in an entry");
-            let (_, shape, params) = signature(key).map_err(at)?;
-            let Some(src) = str(body) else {
-                return Err(fail(
-                    body,
-                    "shape_not_template",
-                    format!("{path}: shape {shape} is a template string"),
-                ));
+            let (replaces, shape, params) = signature(key).map_err(at)?;
+            let src = match (body.kind(), str(body)) {
+                (NULL, _) => "",
+                (_, Some(src)) => src,
+                (_, None) => {
+                    return Err(fail(
+                        body,
+                        "shape_not_template",
+                        format!("{path}: shape {shape} is a template string"),
+                    ));
+                }
             };
-            let body = rule(Rule::template, "template", body, src).map_err(at)?;
-            shapes.insert(shape, Shape { params, body });
+            let fail = |code: &'static str, why: String| {
+                fail(key, code, format!("{path}: shape {shape}: {why}"))
+            };
+            match (shapes.get(&shape), replaces) {
+                (Some((from, _)), false) => {
+                    return Err(fail(
+                        "shape_needs_override",
+                        format!(
+                            "{} has it already; say `override {shape}` to replace it",
+                            self.modules[*from].name
+                        ),
+                    ));
+                }
+                (None, true) => {
+                    return Err(fail("override_of_nothing", "overrides no shape".into()));
+                }
+                (Some((_, old)), true) if old.params.len() != params.len() => {
+                    let takes = old.params.len();
+                    return Err(fail(
+                        "override_keeps_arity",
+                        format!("the shape takes {takes} parameters"),
+                    ));
+                }
+                (Some(&(from, _)), true) => scope.overrides.push((shape.clone(), from)),
+                (None, false) => {}
+            }
+            let body = (!src.trim().is_empty())
+                .then(|| rule(Rule::template, "template", body, src))
+                .transpose()
+                .map_err(at)?;
+            shapes.insert(shape, (m, Shape { params, body }));
         }
         scope.shapes = Arc::new(shapes);
         scope.fragments.extend(section(module.top, "fragments"));
@@ -308,8 +345,29 @@ impl<'a> Modules<'a> {
         Ok(scope)
     }
 
-    pub(crate) fn shapes(&self, m: usize) -> &Shapes {
-        &self.scopes[&m].shapes
+    fn compose(&mut self) {
+        let orders = std::iter::once((None, &self.shared))
+            .chain((self.sets.iter().enumerate()).map(|(at, (order, _))| (Some(at as u8), order)));
+        let mut composed = HashMap::new();
+        for (owner, order) in orders {
+            for &m in order {
+                let mut mine = self.scopes[&m].shapes.as_ref().clone();
+                for &o in order {
+                    for (name, base) in &self.scopes[&o].overrides {
+                        if mine.get(name).is_some_and(|(from, _)| from == base) {
+                            mine.insert(name.clone(), self.scopes[&o].shapes[name].clone());
+                        }
+                    }
+                }
+                let shapes = mine.into_iter().map(|(k, (_, s))| (k, s)).collect();
+                composed.insert((owner, m), shapes);
+            }
+        }
+        self.composed = composed;
+    }
+
+    pub(crate) fn shapes(&self, owner: Option<u8>, m: usize) -> &Shapes {
+        &self.composed[&(owner, m)]
     }
 
     pub(crate) fn origin(&self, m: usize) -> String {

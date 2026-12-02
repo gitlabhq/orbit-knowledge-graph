@@ -1039,7 +1039,7 @@ impl<'a> Compiler<'a> {
                 origin: origin.clone(),
                 repeat: stage.is(MAP) && flag(stage, "repeat"),
                 owner,
-                shapes: self.m.shapes(m),
+                shapes: self.m.shapes(owner, m),
             });
         }
         if !group {
@@ -1199,6 +1199,7 @@ impl<'a> Compiler<'a> {
             |n: Node<'_>, renames: &[(&str, &str)]| Scope { renames, ..scope }.expr(n);
         let tpls: Vec<Tpl<Expr>> = (tpls.into_iter())
             .map(|t| pattern::template(t, &m.slots, self.symbols, shapes, &mut text_of))
+            .filter_map(Result::transpose)
             .collect::<R<_>>()?;
         let (mut tag_on, mut tags) = (None, Vec::new());
         for note in notes {

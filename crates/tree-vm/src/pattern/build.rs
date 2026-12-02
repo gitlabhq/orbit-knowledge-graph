@@ -28,7 +28,7 @@ pub type Shapes = std::collections::BTreeMap<String, Shape>;
 #[derive(Debug, Clone)]
 pub struct Shape {
     pub params: Vec<String>,
-    pub body: crate::syntax::Parsed,
+    pub body: Option<crate::syntax::Parsed>,
 }
 
 pub fn template<'s, T>(
@@ -37,7 +37,8 @@ pub fn template<'s, T>(
     symbols: &'s Symbols,
     shapes: &'s Shapes,
     text: &mut dyn FnMut(Node<'s>, &Renames<'s>) -> R<T>,
-) -> R<Tpl<T>> {
+) -> R<Option<Tpl<T>>> {
+    let mut out = Vec::new();
     Templates {
         slots,
         symbols,
@@ -46,7 +47,8 @@ pub fn template<'s, T>(
         text,
         texts: 0,
     }
-    .element(spec, 0)
+    .element(spec, 0, &mut out)?;
+    Ok(out.pop())
 }
 
 fn data_values(data: Data, name: &str) -> R<Vec<String>> {
@@ -250,10 +252,13 @@ impl<'s, T> Templates<'s, '_, T> {
         })
     }
 
-    fn element(&mut self, n: Node<'s>, field: u16) -> R<Tpl<T>> {
+    fn element(&mut self, n: Node<'s>, field: u16, out: &mut Vec<Tpl<T>>) -> R<()> {
+        if rule(n) == Rule::t_shape {
+            return self.shape(n, field, out);
+        }
         let symbols = self.symbols;
         let rekind = child(n, Rule::rekind);
-        Ok(match rule(n) {
+        out.push(match rule(n) {
             Rule::t_node => self.node(n, field)?,
             Rule::t_var => self.var(n, child(n, Rule::test), rekind)?,
             Rule::t_cap if self.arg(text(first(n))).1 => self.var(n, None, rekind)?,
@@ -268,51 +273,58 @@ impl<'s, T> Templates<'s, '_, T> {
                     rekind: rekind.map(|r| symbols.kinds.intern(text(rekinded(r)))),
                 }
             }
-            Rule::t_spread => Tpl::Spread {
-                slot: self.slot(n)?,
-                kids: n
-                    .children()
-                    .skip(1)
-                    .map(|k| self.element(k, 0))
-                    .collect::<R<Vec<_>>>()?
-                    .into(),
-            },
-            Rule::t_shape => {
-                let name = text(first(n));
-                let shape = self.shapes.get(name).ok_or_else(|| {
-                    fail(n, "unknown_shape", format_args!("unknown shape %{name}"))
-                })?;
-                let args: Vec<Node<'s>> = n.children().skip(1).collect();
-                if args.len() != shape.params.len() {
-                    let takes = shape.params.len();
-                    return Err(fail(
-                        n,
-                        "shape_arity",
-                        format_args!("%{name} takes {takes} arguments"),
-                    ));
+            Rule::t_spread => {
+                let mut kids = Vec::new();
+                for k in n.children().skip(1) {
+                    self.element(k, 0, &mut kids)?;
                 }
-                let bound = shape
-                    .params
-                    .iter()
-                    .zip(args)
-                    .map(|(param, a)| {
-                        let variadic = child(a, Rule::variadic).is_some();
-                        let arg = text(a.children().last().expect("an argument names a capture"));
-                        (param.as_str(), arg, variadic)
-                    })
-                    .collect();
-                let outer = std::mem::replace(&mut self.args, bound);
-                let body = self.element(shape.body.top(), field);
-                self.args = outer;
-                body.map_err(|e| {
-                    fail(
-                        n,
-                        e.code,
-                        format_args!("%{name} {:?}: {}", shape.body.src(), e.message),
-                    )
-                })?
+                Tpl::Spread {
+                    slot: self.slot(n)?,
+                    kids: kids.into(),
+                }
             }
             other => unreachable!("{other:?} is not a template"),
+        });
+        Ok(())
+    }
+
+    fn shape(&mut self, n: Node<'s>, field: u16, out: &mut Vec<Tpl<T>>) -> R<()> {
+        let name = text(first(n));
+        let shapes = self.shapes;
+        let shape = shapes
+            .get(name)
+            .ok_or_else(|| fail(n, "unknown_shape", format_args!("unknown shape %{name}")))?;
+        let args: Vec<Node<'s>> = n.children().skip(1).collect();
+        if args.len() != shape.params.len() {
+            let takes = shape.params.len();
+            return Err(fail(
+                n,
+                "shape_arity",
+                format_args!("%{name} takes {takes} arguments"),
+            ));
+        }
+        let bound = shape
+            .params
+            .iter()
+            .zip(args)
+            .map(|(param, a)| {
+                let variadic = child(a, Rule::variadic).is_some();
+                let arg = text(a.children().last().expect("an argument names a capture"));
+                (param.as_str(), arg, variadic)
+            })
+            .collect();
+        let Some(body) = &shape.body else {
+            return Ok(());
+        };
+        let outer = std::mem::replace(&mut self.args, bound);
+        let built = self.element(body.top(), field, out);
+        self.args = outer;
+        built.map_err(|e| {
+            fail(
+                n,
+                e.code,
+                format_args!("%{name} {:?}: {}", body.src(), e.message),
+            )
         })
     }
 
@@ -362,9 +374,9 @@ impl<'s, T> Templates<'s, '_, T> {
                 Rule::t_field => {
                     let field = symbols.fields.intern(text(first(item)));
                     let kid = item.children().last().expect("a field holds an element");
-                    kids.push(self.element(kid, field)?);
+                    self.element(kid, field, &mut kids)?;
                 }
-                _ => kids.push(self.element(item, 0)?),
+                _ => self.element(item, 0, &mut kids)?,
             }
         }
         let labelled = match text_of {
