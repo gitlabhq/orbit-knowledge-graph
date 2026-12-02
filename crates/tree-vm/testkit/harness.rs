@@ -297,6 +297,7 @@ pub fn run(path: &str) {
 fn pooled<T: Send>(threads: usize, f: impl FnOnce() -> T + Send) -> T {
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
+        .stack_size(64 * 1024 * 1024)
         .build()
         .unwrap()
         .install(f)
