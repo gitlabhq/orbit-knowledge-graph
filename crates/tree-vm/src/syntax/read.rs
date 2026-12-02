@@ -4,10 +4,10 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use crate::base::error::Error;
-use crate::syntax::grammar;
+use crate::syntax::parse::{self, Rule, parse};
 use crate::syntax::{
-    Arg, Cache, DataSpec, Def, DefBody, Edge, Expr, Line, Pair, Pipeline, Placed, Program, Rewrite,
-    Rules, Section, Set, Shape, Value as GroupValue,
+    Cache, DataSpec, Def, DefBody, Edge, Pair, Parsed, Pipeline, Placed, Program, Rules, Section,
+    Set, Shape, Value as GroupValue,
 };
 
 type R<T> = Result<T, Error>;
@@ -334,21 +334,14 @@ impl Loader {
         }
         for (head, body) in &module.shapes {
             let at = |e: Error| Error::new(format!("{path}: shape {head}: {}", e.0));
-            let (shape, params) = grammar::head(head).map_err(at)?;
+            let (shape, params) = signature(head).map_err(at)?;
             let Value::String(body) = body else {
                 return Err(Error::new(format!(
                     "{path}: shape {shape} is a template string"
                 )));
             };
-            let template = grammar::template_of(body).map_err(at)?;
-            shapes.insert(
-                shape,
-                Shape {
-                    params,
-                    body: template,
-                    src: body.clone(),
-                },
-            );
+            let body = parse(Rule::template, "template", body).map_err(at)?;
+            shapes.insert(shape, Shape { params, body });
         }
         scope.shapes = Arc::new(shapes);
         scope
@@ -368,7 +361,10 @@ impl Loader {
             let is_shared = shared.contains(&m);
             let module = &self.modules[m];
             for (name, shape) in scope.shapes.iter() {
-                if shapes.get(name).is_some_and(|old| old.src != shape.src) {
+                if shapes
+                    .get(name)
+                    .is_some_and(|old| old.body.src() != shape.body.src())
+                {
                     return Err(Error::new(format!("shape %{name} is defined twice")));
                 }
                 shapes.insert(name.clone(), shape.clone());
@@ -520,7 +516,7 @@ fn define(module: &Module, head: &str, body: &Value) -> R<Def> {
         Some(rest) => (true, rest),
         None => (false, head),
     };
-    let (name, params) = grammar::head(written).map_err(at)?;
+    let (name, params) = signature(written).map_err(at)?;
     let (body, cache) = match body {
         Value::Object(map) if map.contains_key("body") => {
             let unknown = map
@@ -540,15 +536,14 @@ fn define(module: &Module, head: &str, body: &Value) -> R<Def> {
         _ => (body, Cache::default()),
     };
     let body = match body {
-        Value::String(expr) => DefBody::Expr(grammar::expression(expr).map_err(at)?),
+        Value::String(expr) => DefBody::Expr(expression(expr).map_err(at)?),
         Value::Object(cases) => DefBody::Cases(
             cases
                 .iter()
                 .map(|(rule, value)| match value {
-                    Value::String(value) => Ok((
-                        grammar::rule(rule).map_err(at)?,
-                        grammar::expression(value).map_err(at)?,
-                    )),
+                    Value::String(value) => {
+                        Ok((line(rule).map_err(at)?, expression(value).map_err(at)?))
+                    }
                     _ => Err(at(Error::new("a case is pattern: expression"))),
                 })
                 .collect::<R<_>>()?,
@@ -588,26 +583,38 @@ fn cache(v: &Value) -> R<Cache> {
     }
 }
 
+fn signature(src: &str) -> R<(String, Vec<String>)> {
+    let parsed = parse(Rule::head, "head", src)?;
+    let mut parts = parsed.root().children();
+    let name = parse::text(parts.next().expect("a head names its definition")).to_owned();
+    let params = parts
+        .map(|p| parse::text(parse::first(p)).to_owned())
+        .collect();
+    Ok((name, params))
+}
+
+fn line(src: &str) -> R<Parsed> {
+    parse(Rule::line, "rule", src.trim())
+}
+
+fn expression(src: &str) -> R<Parsed> {
+    parse(Rule::value, "expression", src)
+}
+
 fn calls_super(body: &DefBody) -> bool {
-    fn expr(e: &Expr) -> bool {
-        match e {
-            Expr::Call(call) => {
-                (call.module.is_none() && call.name == "super")
-                    || call.piped.as_deref().is_some_and(expr)
-                    || call.args.iter().any(|a| match a {
-                        Arg::Expr(e) | Arg::Lambda(_, e) | Arg::Named(_, e) => expr(e),
-                        Arg::Index(i) => i.key.as_ref().is_some_and(expr),
-                    })
+    let calls = |p: &Parsed| {
+        p.root().descendants().any(|n| {
+            parse::rule(n) == Rule::call && {
+                let path = parse::first(n);
+                parse::rule(path) == Rule::name && parse::text(path) == "super"
             }
-            Expr::Or(a, b) => expr(a) || expr(b),
-            _ => false,
-        }
-    }
+        })
+    };
     match body {
-        DefBody::Expr(line) => expr(&line.expr),
+        DefBody::Expr(value) => calls(value),
         DefBody::Cases(cases) => cases
             .iter()
-            .any(|(rule, line)| expr(&line.expr) || rule.when.as_ref().is_some_and(expr)),
+            .any(|(rule, value)| calls(value) || calls(rule)),
     }
 }
 
@@ -756,7 +763,7 @@ fn pairs_of<V>(
             other => other.to_string(),
         };
         out.push(Pair {
-            rule: grammar::rule(&key).map_err(fail)?,
+            rule: line(&key).map_err(fail)?,
             value: value(v).map_err(fail)?,
             origin: at.to_owned(),
             text,
@@ -769,9 +776,9 @@ fn is_stage(v: &Value) -> bool {
     matches!(v, Value::Object(m) if m.contains_key("stage"))
 }
 
-fn rewrite(value: Value) -> R<Rewrite> {
+fn rewrite(value: Value) -> R<Parsed> {
     match value {
-        Value::String(value) => grammar::rewrite(&value),
+        Value::String(value) => parse(Rule::rewrite, "rewrite", &value),
         _ => Err(Error::new("a rewrite is pattern: template")),
     }
 }
@@ -800,9 +807,9 @@ fn group_value(value: Value) -> R<GroupValue> {
     }
 }
 
-fn expressions(value: Value, out: &mut Vec<Line>) -> R<()> {
+fn expressions(value: Value, out: &mut Vec<Parsed>) -> R<()> {
     match value {
-        Value::String(src) => out.push(grammar::expression(&src)?),
+        Value::String(src) => out.push(expression(&src)?),
         Value::Array(items) => {
             for item in items {
                 expressions(item, out)?;
@@ -815,7 +822,7 @@ fn expressions(value: Value, out: &mut Vec<Line>) -> R<()> {
 
 fn edge(kind: &str, value: Value) -> R<Edge> {
     let text = |v: Value| match v {
-        Value::String(s) => grammar::expression(&s),
+        Value::String(s) => expression(&s),
         _ => Err(Error::new("an edge field is an expression")),
     };
     let (mut to, mut from, mut attributes) = (None, None, Vec::new());

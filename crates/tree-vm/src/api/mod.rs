@@ -7,6 +7,7 @@ pub mod stock;
 #[doc(hidden)]
 pub use crate::program::host::{Arg, Kind};
 #[cfg(feature = "testkit")]
+#[cfg(feature = "testkit")]
 pub use crate::tree::Vocabulary;
 pub use crate::tree::value::Val;
 #[doc(hidden)]

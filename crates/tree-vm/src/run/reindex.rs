@@ -6,7 +6,7 @@ use crate::run::Engine;
 use crate::run::Input;
 use crate::run::report::{Parsed, Report};
 use crate::sentinel::schedule::Scheduler;
-use crate::sentinel::{Cut, Kill, Limits};
+use crate::sentinel::{Meter, Stop};
 use crate::session::{Fingerprint, Session};
 use crate::tree::{Edge, NodeSpec, Set, Tree, TreeBuilder};
 
@@ -48,12 +48,12 @@ enum Outcome {
 }
 
 impl Engine {
-    pub fn index<I: Source, E: From<Kill>>(
+    pub fn index<I: Source, E: From<Stop>>(
         &self,
         session: Session,
         entries: &[(&str, Fingerprint)],
         open: impl FnOnce(&[String]) -> Result<I, E>,
-        limits: &Limits,
+        limits: &Meter,
     ) -> Result<(Session, Report), E> {
         let mut reindex = self.reindex(session, entries);
         let source = open(&reindex.changed)?;
@@ -97,9 +97,7 @@ impl Engine {
             bytes = bytes.saturating_add(about.bytes);
             let cap = config.max_set_input_bytes;
             if cap > 0 && bytes > cap {
-                report
-                    .cuts
-                    .push(Cut::new("manifests", label, bytes as usize, cap as usize));
+                report.cuts.push(Stop::cut("manifests", label, bytes, cap));
                 break;
             }
             match source.read(label) {
@@ -122,7 +120,7 @@ impl Engine {
             })
             .collect();
         let ran = reindex.inputs(&inputs, limits);
-        limits.check()?;
+        limits.spend(0)?;
         for ((label, text), (elapsed, result)) in parse.iter().zip(ran) {
             report.inputs.push(Parsed {
                 label: label.to_string(),
@@ -210,8 +208,8 @@ impl<'e> Reindex<'e> {
     fn inputs(
         &mut self,
         inputs: &[Input<'_>],
-        limits: &Limits,
-    ) -> Vec<(Duration, Result<(), Kill>)> {
+        limits: &Meter,
+    ) -> Vec<(Duration, Result<(), Stop>)> {
         let ran = Scheduler::ambient().each(inputs.len(), |at| {
             let started = Instant::now();
             let ran = self.one(inputs[at], limits);
@@ -225,7 +223,7 @@ impl<'e> Reindex<'e> {
             .collect()
     }
 
-    fn one(&self, input: Input<'_>, limits: &Limits) -> (Ran, Result<(), Kill>) {
+    fn one(&self, input: Input<'_>, limits: &Meter) -> (Ran, Result<(), Stop>) {
         let mut report = Report::default();
         let ran = self
             .engine

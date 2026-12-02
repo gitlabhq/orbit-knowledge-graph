@@ -1,7 +1,7 @@
 use super::{Editable, Tree, TreeData};
 use crate::base::id::Id;
 use crate::base::state::Stage;
-use crate::tree::symbols::Symbols;
+use crate::tree::symbols::{Symbols, Vocab};
 
 #[derive(Clone, Copy, Debug, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct Tag {
@@ -27,10 +27,10 @@ pub struct NodeSpec {
 }
 
 impl TreeData {
-    pub fn text<'a>(&'a self, id: Id<NodeSpec>, symbols: &'a Symbols) -> &'a str {
+    pub(crate) fn text<'a>(&'a self, id: Id<NodeSpec>, symbols: &'a Symbols) -> &'a str {
         let node = self.node(id);
         if node.sym != 0 {
-            return symbols.syms.resolve(node.sym);
+            return symbols.syms.name(node.sym);
         }
         if node.synth || !node.named {
             return "";
@@ -40,7 +40,7 @@ impl TreeData {
             .unwrap_or("")
     }
 
-    pub fn sym_of(&self, id: Id<NodeSpec>, symbols: &Symbols) -> u32 {
+    pub(crate) fn sym_of(&self, id: Id<NodeSpec>, symbols: &Symbols) -> u32 {
         let node = self.node(id);
         if node.sym != 0 {
             return node.sym;
@@ -56,13 +56,13 @@ impl<S: Stage> Tree<S>
 where
     Self: Editable,
 {
-    pub fn keep_vocabulary(&mut self, symbols: &Symbols) {
+    pub fn keep_vocabulary(&mut self, vocab: Vocab) {
         let order: Vec<_> = self.root().descendants().map(|c| c.index()).collect();
         for id in order {
-            if !symbols.in_vocabulary(self.node(id).kind) {
+            if !vocab.in_vocabulary(self.node(id).kind) {
                 let children: Vec<_> = self.cursor(id).children().map(|c| c.index()).collect();
                 for child in children {
-                    if symbols.in_vocabulary(self.node(child).kind) {
+                    if vocab.in_vocabulary(self.node(child).kind) {
                         self.node_mut(child).lifted = true;
                     }
                     self.detach(child);
@@ -75,7 +75,7 @@ where
         }
         let order: Vec<_> = self.root().subtree().map(|c| c.index()).collect();
         for id in order {
-            let sym = self.sym_of(id, symbols);
+            let sym = self.sym_of(id, vocab.symbols);
             self.node_mut(id).sym = sym;
         }
         self.source = std::sync::Arc::from("");

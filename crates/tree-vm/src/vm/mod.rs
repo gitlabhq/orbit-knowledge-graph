@@ -416,7 +416,7 @@ fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals
         .flat_map(|(slot, vals)| {
             vals.iter().filter_map(move |&v| match v {
                 Val::Kind(kind) => Some((slot as u16, kind)),
-                Val::Sym(sym) => match symbols.lookup_kind(symbols.syms.resolve(sym)) {
+                Val::Sym(sym) => match symbols.kinds.get(symbols.syms.name(sym)) {
                     0 => None,
                     kind => Some((slot as u16, kind)),
                 },

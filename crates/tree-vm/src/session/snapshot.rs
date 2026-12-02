@@ -14,14 +14,14 @@ use crate::run::reindex::RunData;
 use crate::run::report::Report;
 use crate::sentinel::config::Position;
 use crate::sentinel::schedule::Scheduler;
-use crate::sentinel::{Cut, Kill, Limits, Reason};
+use crate::sentinel::{Axis, Meter, Stop};
 use crate::session::{Pending, Session, Store};
 use crate::tree::symbols::{Interner, Symbols};
 use crate::tree::{Edge, Set, Tree, TreeData};
 
 pub(crate) const BLOCK: &str = "block/";
 
-const VERSION: u32 = 30;
+const VERSION: u32 = 31;
 
 const TREES_PER_BLOCK: usize = 64;
 
@@ -29,7 +29,7 @@ const TREES_PER_BLOCK: usize = 64;
 pub struct Snapshot {
     program: u64,
     session: Session,
-    symbols: [Vec<String>; 4],
+    symbols: [Vec<String>; 3],
     labels: Vec<String>,
     blocks: Vec<(u32, String)>,
     paused: Option<Paused>,
@@ -41,7 +41,7 @@ pub(crate) struct Paused {
     from: (u64, u64),
     sets: Vec<(bool, Vec<TreeData>)>,
     rows: Vec<Row>,
-    kills: Vec<(String, String, Reason)>,
+    kills: Vec<(String, String, Axis, u64, u64)>,
     cuts: Vec<(String, String, u64, u64)>,
     counters: Counters,
 }
@@ -86,7 +86,7 @@ impl Snapshot {
         })
     }
 
-    pub fn run(self, engine: &Engine, limits: &Limits) -> Result<(Session, Report), Error> {
+    pub fn run(self, engine: &Engine, limits: &Meter) -> Result<(Session, Report), Error> {
         let Some(paused) = self.paused else {
             return Err(Error("the snapshot holds no paused run".into()));
         };
@@ -111,14 +111,14 @@ impl Snapshot {
             kills: paused
                 .kills
                 .into_iter()
-                .map(|(label, path, reason)| Kill::new(label, &path, reason))
+                .map(|(label, path, axis, spent, limit)| {
+                    Stop::new(label, &path, axis, spent, limit)
+                })
                 .collect(),
             cuts: paused
                 .cuts
                 .into_iter()
-                .map(|(label, path, observed, cap)| {
-                    Cut::new(label, &path, observed as usize, cap as usize)
-                })
+                .map(|(label, path, spent, limit)| Stop::cut(label, &path, spent, limit))
                 .collect(),
             counters: paused.counters,
             ..Report::default()
@@ -171,19 +171,20 @@ impl Snapshot {
                 kills: done
                     .kills
                     .iter()
-                    .map(|k| (k.label.to_string(), k.path.clone(), k.reason))
+                    .map(|k| {
+                        (
+                            k.label.to_string(),
+                            k.path.clone(),
+                            k.axis,
+                            k.spent,
+                            k.limit,
+                        )
+                    })
                     .collect(),
                 cuts: done
                     .cuts
                     .iter()
-                    .map(|c| {
-                        (
-                            c.label.to_string(),
-                            c.path.clone(),
-                            c.observed as u64,
-                            c.cap as u64,
-                        )
-                    })
+                    .map(|c| (c.label.to_string(), c.path.clone(), c.spent, c.limit))
                     .collect(),
                 counters: done.counters.clone(),
             }),
@@ -218,12 +219,10 @@ impl Session {
                 ..Session::default()
             },
             symbols: [
-                &symbols.kinds,
-                &symbols.fields,
-                &symbols.syms,
-                &symbols.edges,
-            ]
-            .map(Interner::names),
+                symbols.kinds.names(),
+                symbols.fields.names(),
+                symbols.syms.names(),
+            ],
             labels: self.trees.iter().map(|tree| tree.label.clone()).collect(),
             blocks,
             paused: None,
@@ -239,18 +238,11 @@ impl Session {
     }
 
     pub(crate) fn symbols(store: &dyn Store) -> io::Result<Symbols> {
-        let [kinds, fields, syms, edges] = Snapshot::read(store)?.symbols.map(|names| {
-            let interner = Interner::default();
-            for name in &names {
-                interner.intern(name);
-            }
-            interner
-        });
+        let [kinds, fields, syms] = Snapshot::read(store)?.symbols;
         Ok(Symbols {
-            kinds,
-            fields,
-            syms,
-            edges,
+            kinds: interner(&kinds),
+            fields: interner(&fields),
+            syms: interner(&syms),
             ..Symbols::default()
         })
     }
@@ -464,6 +456,14 @@ fn aligned(bytes: &[u8]) -> AlignedVec<16> {
     let mut out = AlignedVec::new();
     out.extend_from_slice(bytes);
     out
+}
+
+fn interner<K: Copy + Default + TryFrom<u32> + Into<u32>>(names: &[String]) -> Interner<K> {
+    let interner = Interner::default();
+    for name in names {
+        interner.intern(name);
+    }
+    interner
 }
 
 fn invalid(message: String) -> io::Error {

@@ -11,7 +11,7 @@ use crate::error::Error;
 use tree_vm::Engine;
 use tree_vm::Fingerprint;
 use tree_vm::Function;
-use tree_vm::Limits;
+use tree_vm::Meter;
 use tree_vm::Session;
 use tree_vm::Val;
 use tree_vm::ext::Loc;
@@ -511,7 +511,7 @@ pub(crate) fn export_unparsed(
         Session::default(),
         entries,
         |_| Ok::<_, Error>(source),
-        &Limits::none(),
+        &Meter::none(),
     )?;
     export(&engine, &session, &report, &tables, envelope, scope)
 }

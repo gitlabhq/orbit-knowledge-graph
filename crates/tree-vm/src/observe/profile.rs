@@ -10,12 +10,12 @@ use rustc_hash::{FxBuildHasher, FxHashMap};
 use crate::observe::sink::{SINK, Sink, Stream};
 use crate::observe::{Cached, Event, Observer, Outcome, Site, Vm};
 use crate::program::Match;
-use crate::sentinel::Kill;
+use crate::sentinel::Stop;
 
 use crate::base::id::Id;
 use crate::program::Key;
 use crate::program::host::Entry;
-use crate::sentinel::Reason;
+use crate::sentinel::Axis;
 use crate::tree::value::Val;
 use crate::tree::value::Vals;
 
@@ -97,7 +97,7 @@ impl TreeRows {
         }
     }
 
-    fn write(self, sink: &Sink, killed: Option<&Kill>) {
+    fn write(self, sink: &Sink, killed: Option<&Stop>) {
         let (tree, phase) = (&self.label, &self.phase);
         let mut counters = String::new();
         for (name, d) in &self.defs {
@@ -142,10 +142,10 @@ impl TreeRows {
             );
         }
         let kills = killed.map_or_else(String::new, |k| {
-            let (cause, spent, budget) = match k.reason {
-                Reason::Cancelled => ("cancelled".to_string(), String::new(), String::new()),
-                Reason::Timeout { spent, budget } => {
-                    (clean(&k.label), spent.to_string(), budget.to_string())
+            let (cause, spent, budget) = match k.axis {
+                Axis::Cancel => ("cancelled".to_string(), String::new(), String::new()),
+                Axis::Millis | Axis::Steps => {
+                    (clean(&k.label), k.axis.show(k.spent), k.axis.show(k.limit))
                 }
                 _ => (clean(&k.label), String::new(), String::new()),
             };
@@ -465,7 +465,7 @@ impl Profile {
         sink.write(&[(Stream::Transitions, &row)], false);
     }
 
-    fn tree_end(&self, sink: &Sink, t: &mut Thread, killed: Option<&Kill>) {
+    fn tree_end(&self, sink: &Sink, t: &mut Thread, killed: Option<&Stop>) {
         let tree = t.tree.take();
         let Some(tree) = tree.or_else(|| killed.map(|k| TreeRows::new("", &k.path))) else {
             return;

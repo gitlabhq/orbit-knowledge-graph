@@ -17,7 +17,7 @@ pub type Cap = SmallVec<[crate::tree::value::Loc; 1]>;
 
 pub type Nodes = SmallVec<[crate::base::id::Id<crate::tree::NodeSpec>; 1]>;
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Slots {
     names: Vec<Box<str>>,
     filters: Vec<KindFilter>,
@@ -125,6 +125,7 @@ impl Test {
     }
 }
 
+#[derive(Debug)]
 pub enum Text {
     Any,
     Syms(Box<[u32]>),
@@ -134,6 +135,7 @@ pub enum Text {
 
 pub const FLAGS: [&str; 6] = ["lifted", "labelled", "named", "synth", "root", "mount_root"];
 
+#[derive(Debug)]
 pub enum Pat {
     NodeSpec {
         kind: KindFilter,
@@ -162,12 +164,14 @@ pub enum Pat {
     Desc(Box<Pat>, KindFilter),
 }
 
+#[derive(Debug)]
 pub enum TplText<T> {
     None,
     Lit(u32),
     Expr { slot: u16, index: usize, expr: T },
 }
 
+#[derive(Debug)]
 pub enum Tpl<T> {
     NodeSpec {
         kind: u16,

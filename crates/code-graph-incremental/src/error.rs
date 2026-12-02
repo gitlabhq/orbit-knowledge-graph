@@ -1,9 +1,9 @@
-use tree_vm::ext::Kill;
+use tree_vm::ext::Stop;
 
 #[derive(Debug)]
 pub enum Error {
     Load(tree_vm::Error),
-    Killed(Kill),
+    Killed(Stop),
     Export(arrow::error::ArrowError),
     Panic { family: String, message: String },
     Reindex { cause: Box<Error> },
@@ -32,8 +32,8 @@ impl From<tree_vm::Error> for Error {
     }
 }
 
-impl From<Kill> for Error {
-    fn from(k: Kill) -> Self {
+impl From<Stop> for Error {
+    fn from(k: Stop) -> Self {
         Self::Killed(k)
     }
 }

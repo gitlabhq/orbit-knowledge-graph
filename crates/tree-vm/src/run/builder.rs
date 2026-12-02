@@ -7,7 +7,7 @@ use crate::program::image::Image;
 use crate::program::load::{PipelineSource, Program, Rules, Validated};
 use crate::run::{Engine, Frontend, Input, Route};
 use crate::sentinel::config::Config;
-use crate::sentinel::{Cut, Kill, Limits, Of};
+use crate::sentinel::{Meter, Stop};
 use crate::syntax::DataSpec;
 use crate::tree::symbols::{Symbols, Vocab};
 use crate::tree::{Building, Tree, TreeBuilder};
@@ -88,6 +88,7 @@ impl EngineBuilder {
             stage:
                 Validated {
                     pipeline,
+                    declared,
                     of_source,
                     whole_rules,
                 },
@@ -95,12 +96,11 @@ impl EngineBuilder {
             .compose(&scopes)?
             .build(modules)?
             .validate()?;
-        let mut sets: Vec<Option<&'static str>> =
-            symbols.tree_sets().iter().map(|_| None).collect();
+        let mut sets: Vec<Option<&'static str>> = declared.tree_sets.iter().map(|_| None).collect();
         for name in frontend.sets() {
-            let set = symbols
+            let set = declared
                 .tree_set(name)
-                .filter(|&set| !symbols.tree_sets()[set.index()].per_input)
+                .filter(|&set| !declared.tree_sets[set.index()].per_input)
                 .ok_or_else(|| Error(format!("{name} is not a whole tree set")))?;
             frontend.load(
                 name,
@@ -111,8 +111,8 @@ impl EngineBuilder {
             )?;
             sets[set.index()] = Some(name);
         }
-        if let Some(missing) = symbols
-            .tree_sets()
+        if let Some(missing) = declared
+            .tree_sets
             .iter()
             .zip(&sets)
             .find(|(s, f)| !s.per_input && f.is_none())
@@ -125,6 +125,7 @@ impl EngineBuilder {
             hooks,
             image: Image {
                 symbols,
+                declared,
                 config: self.config,
                 pipeline,
                 whole_rules,
@@ -146,7 +147,7 @@ impl Engine {
         crate::observe::Observer::on(&self.observer, e);
     }
 
-    pub(crate) fn exit<T>(&self, walked: Result<T, Kill>, counts: VmCounts) -> Result<T, Kill> {
+    pub(crate) fn exit<T>(&self, walked: Result<T, Stop>, counts: VmCounts) -> Result<T, Stop> {
         let outcome = match walked {
             Ok(_) => Outcome::Done,
             Err(_) => Outcome::Killed,
@@ -156,7 +157,7 @@ impl Engine {
         walked
     }
 
-    pub(crate) fn killed(&self, killed: Kill) -> Kill {
+    pub(crate) fn killed(&self, killed: Stop) -> Stop {
         self.on(crate::observe::Event::Killed(&killed));
         killed
     }
@@ -174,8 +175,8 @@ impl Engine {
     pub(crate) fn build_input(
         &self,
         input: Input<'_>,
-        budget: &Limits,
-    ) -> Result<(Tree<Building>, Option<Cut>), Kill> {
+        budget: &Meter,
+    ) -> Result<(Tree<Building>, Option<Stop>), Stop> {
         let log = crate::run::machine::Log::new(false);
         let state = crate::run::machine::Machine::start(
             self,
@@ -190,17 +191,12 @@ impl Engine {
         }));
         let parse = &self.image.pipeline.parse;
         let budget = match &parse.key {
-            Some(key) => budget.derive(
-                &self.image.config,
-                parse.label,
-                Some(key),
-                Of::Input(input.label),
-            ),
+            Some(key) => budget.input(&self.image.config, parse.label, key, input.label),
             None => budget.clone(),
         };
         let budget = &budget;
         let route = Route::Input(self.frontend.route(input.label).unwrap_or(0));
-        let built = budget.check().and_then(|()| {
+        let built = budget.spend(0).and_then(|()| {
             self.frontend
                 .build(route, &[input], self.vocab(), &self.image.config, budget)
         });
@@ -210,7 +206,10 @@ impl Engine {
     }
 
     pub fn vocab(&self) -> Vocab<'_> {
-        Vocab(&self.image.symbols)
+        Vocab {
+            symbols: &self.image.symbols,
+            declared: &self.image.declared,
+        }
     }
 
     pub fn reads(&self, label: &str) -> bool {
@@ -230,10 +229,10 @@ impl Engine {
         if let Some(m) = tree.mount {
             let route = self
                 .frontend
-                .named(self.image.symbols.syms.resolve(m.frontend));
+                .named(self.image.symbols.syms.name(m.frontend));
             return self.routes[route.unwrap_or(0)];
         }
-        match trees.set_of(ti) == self.image.symbols.input_set() {
+        match trees.set_of(ti) == self.image.declared.input_set() {
             true => self.routes[self.frontend.route(&tree.label).unwrap_or(0)],
             false => self.image.whole_rules,
         }

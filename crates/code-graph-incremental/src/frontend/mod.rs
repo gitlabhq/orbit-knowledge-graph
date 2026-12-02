@@ -6,9 +6,9 @@ pub mod vue;
 
 use crate::language::SupportLang;
 use orbit_utils::markdown::LineIndex;
-use tree_vm::Limits;
+use tree_vm::Meter;
 use tree_vm::ext::Input;
-use tree_vm::ext::{Cut, Kill};
+use tree_vm::ext::Stop;
 use tree_vm::ext::{NodeSpec, TreeBuilder, Vocab};
 use tree_vm::{Config, Engine};
 
@@ -17,8 +17,8 @@ pub fn build(
     input: Input<'_>,
     lang: Vocab<'_>,
     config: &Config,
-    limits: &Limits,
-) -> Result<(TreeBuilder, Option<Cut>), Kill> {
+    limits: &Meter,
+) -> Result<(TreeBuilder, Option<Stop>), Stop> {
     let source = input.text.unwrap_or("");
     let read: fn(&str, Vocab<'_>, &str) -> TreeBuilder = match language {
         SupportLang::Markdown => markdown::parse,
@@ -36,7 +36,7 @@ pub fn build(
         }
     };
     let tree = read(source, lang, input.label);
-    limits.check()?;
+    limits.spend(0)?;
     Ok((tree, None))
 }
 
@@ -68,8 +68,8 @@ pub fn parse(
     engine: &Engine,
     path: &str,
     source: &str,
-    run: &Limits,
-) -> Result<(TreeBuilder, Option<Cut>), Kill> {
+    run: &Meter,
+) -> Result<(TreeBuilder, Option<Stop>), Stop> {
     let input = Input {
         label: path,
         text: Some(source),

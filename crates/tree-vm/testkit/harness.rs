@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use tree_vm::Limits;
+use tree_vm::Meter;
 use tree_vm::Node;
 use tree_vm::ext::Attr;
 use tree_vm::ext::Vocab;
 use tree_vm::ext::{About, Row, Source};
-use tree_vm::ext::{Cut, Kill};
+use tree_vm::ext::{Axis, Keep, Position, Stop};
 use tree_vm::stock::{Core, Text};
 use tree_vm::{Config, Counters, Engine, Report, Transition, Val};
 use tree_vm::{DirStore, Fingerprint, Session};
@@ -251,6 +251,12 @@ impl Drop for Dir {
 pub fn run(path: &str) {
     let text = std::fs::read_to_string(path).unwrap();
     let case: Case = serde_saphyr::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}"));
+    if let Some(dir) = std::env::var_os("KIT_IR_DUMP") {
+        let dump =
+            build_engine(&case, config(&case, false), None).map_or_else(|e| e, |e| e.ir_dump());
+        let name = path.trim_start_matches("./").replace('/', "_");
+        std::fs::write(std::path::Path::new(&dir).join(name), dump).unwrap();
+    }
     let steps = match case.steps.is_empty() {
         true => vec![Step::Index],
         false => case.steps.clone(),
@@ -310,28 +316,44 @@ fn has_groups(case: &Case) -> bool {
 fn config(case: &Case, keep_every: bool) -> Config {
     let mut config = Config::UNLIMITED;
     for (name, budget) in &case.config.budgets {
-        config = config.with_steps(name, budget.steps);
+        config = config.budget(name, Axis::Steps, budget.steps);
     }
     config.max_inputs = case.config.max_inputs;
     config.max_tree_depth = case.config.max_tree_depth;
     config.max_tree_edges = case.config.max_tree_edges;
     config.log = true;
     match (keep_every, &case.config.checkpoints) {
-        (true, _) => config.keep_every(),
+        (true, _) => Config {
+            checkpoints: Keep::Every,
+            ..config
+        },
         (false, None) => config,
         (false, Some(Kept::Every(every))) => {
             assert_eq!(
                 every, "every",
                 "checkpoints is `every` or a list of group@pass"
             );
-            config.keep_every()
+            Config {
+                checkpoints: Keep::Every,
+                ..config
+            }
         }
-        (false, Some(Kept::At(at))) => at.iter().fold(config, |config, text| {
-            let (group, pass) = text
-                .split_once('@')
-                .unwrap_or_else(|| panic!("a checkpoint is group@pass, not {text}"));
-            config.keep_at(group, pass.parse().unwrap())
-        }),
+        (false, Some(Kept::At(at))) => Config {
+            checkpoints: Keep::At(
+                at.iter()
+                    .map(|text| {
+                        let (group, pass) = text
+                            .split_once('@')
+                            .unwrap_or_else(|| panic!("a checkpoint is group@pass, not {text}"));
+                        Position {
+                            group: group.to_string(),
+                            pass: pass.parse().unwrap(),
+                        }
+                    })
+                    .collect(),
+            ),
+            ..config
+        },
     }
 }
 
@@ -526,8 +548,8 @@ fn index(driven: &mut Driven, inputs: &Inputs, actual: &mut Actual) {
         .index(
             std::mem::take(&mut driven.session),
             &entries,
-            |_| Ok::<_, Kill>(texts),
-            &Limits::none(),
+            |_| Ok::<_, Stop>(texts),
+            &Meter::none(),
         )
         .unwrap_or_else(|killed| panic!("the group-wide phases stopped: {killed}"));
     actual.changed = done.changed.clone();
@@ -584,11 +606,11 @@ fn counter_text(counters: &Counters) -> BTreeMap<String, BTreeMap<String, u64>> 
     out
 }
 
-fn kill_text(k: &Kill) -> String {
+fn kill_text(k: &Stop) -> String {
     k.to_string()
 }
 
-fn cut_text(c: &Cut) -> String {
+fn cut_text(c: &Stop) -> String {
     c.to_string()
 }
 
@@ -726,7 +748,7 @@ fn resumes(case: &Case, steps: &[Step], straight: &[Actual]) {
             let checkpoint = tree_vm::Snapshot::from_bytes(&bytes).unwrap();
             let at = checkpoint.at().expect("a checkpoint is paused").clone();
             let name = format!("{}@{}", at.group, at.pass);
-            let (session, resumed) = checkpoint.run(&driven.engine, &Limits::none()).unwrap();
+            let (session, resumed) = checkpoint.run(&driven.engine, &Meter::none()).unwrap();
             let mut got = empty();
             render(&driven.engine, &session, &mut got);
             got.rows = rows(&driven.engine, &session, &resumed.rows);
