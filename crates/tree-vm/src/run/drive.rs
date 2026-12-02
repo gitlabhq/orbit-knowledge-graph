@@ -11,7 +11,7 @@ use crate::run::machine::{self, End, Log, Machine};
 use crate::run::reindex::{RunData, Step};
 use crate::run::report::Report;
 use crate::sentinel::config::Position;
-use crate::sentinel::{Cut, Killed, Limits};
+use crate::sentinel::{Cut, Kill, Limits};
 use crate::session::{Grouped, Reindexing, Session};
 use crate::tree::{Building, Edge, Set, Tree};
 
@@ -29,7 +29,7 @@ impl Engine {
         tree: Tree<Building>,
         run: &Limits,
         report: &mut Report,
-    ) -> Result<(Vec<Tree>, Vec<Edge>), Killed> {
+    ) -> Result<(Vec<Tree>, Vec<Edge>), Kill> {
         let label = tree.label.clone();
         let log = Log::new(self.image.config.log && Report::KEEPS);
         let state = Machine::start(self, &log, &label, machine::Run::Phases);
@@ -48,7 +48,7 @@ impl Engine {
         run: &Limits,
         log: &Log,
         report: &mut Report,
-    ) -> Result<(Vec<Tree>, Vec<Edge>), Killed> {
+    ) -> Result<(Vec<Tree>, Vec<Edge>), Kill> {
         let (own, _) = self.image.pipeline.split();
         let input = self.image.symbols.input_set().index();
         let mut sets: Vec<Set> = self
@@ -87,7 +87,7 @@ impl Engine {
         &self,
         data: RunData,
         run: &Limits,
-    ) -> Result<(Session<Grouped>, Report), Killed> {
+    ) -> Result<(Session<Grouped>, Report), Kill> {
         let log = Log::new(self.image.config.log && Report::KEEPS);
         let state = Machine::start(self, &log, "", machine::Run::Phases);
         let RunData { session, done, .. } = data;
@@ -146,7 +146,7 @@ impl Engine {
         &self,
         mut session: Session<Reindexing>,
         run: &Limits,
-    ) -> Result<WholeSets, Killed> {
+    ) -> Result<WholeSets, Kill> {
         let input = self.image.symbols.input_set().index();
         let all: Vec<Input> = session
             .trees
@@ -196,7 +196,7 @@ impl Engine {
         mut state: RunData,
         log: &Log,
         run: &Limits,
-    ) -> Result<(Session<Grouped>, Report), Killed> {
+    ) -> Result<(Session<Grouped>, Report), Kill> {
         while at < self.image.pipeline.phases.len() {
             match self.image.pipeline.group_at(at) {
                 Some(group) => {
@@ -237,7 +237,7 @@ impl Engine {
         state: &mut RunData,
         log: &Log,
         run: &Limits,
-    ) -> Result<End, Killed> {
+    ) -> Result<End, Kill> {
         let input = self.image.symbols.input_set();
         for (at, set) in state.sets.iter_mut().enumerate() {
             let walked = phase.walks.has(crate::base::id::Id::new(at as u32));
@@ -326,7 +326,7 @@ impl Engine {
         state: &mut RunData,
         log: &Log,
         run: &Limits,
-    ) -> Result<(), Killed> {
+    ) -> Result<(), Kill> {
         let mut machine = Machine::start(self, log, &group.name, machine::Group::Start);
         let from = resumed.map_or((state.session.own.len(), state.session.group.len()), |r| {
             r.from

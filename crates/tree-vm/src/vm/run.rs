@@ -11,7 +11,7 @@ use crate::program::image::Image;
 use crate::program::out::Out;
 use crate::program::out::WHOLE;
 use crate::program::{self, Key, Phase};
-use crate::sentinel::{Killed, Sentinel, TreeMeter};
+use crate::sentinel::{Kill, Sentinel, TreeMeter};
 use crate::tree::GroupIds;
 use crate::tree::Node;
 use crate::tree::Tree;
@@ -390,7 +390,7 @@ impl<'t> Run<'t> {
         }
     }
 
-    pub(crate) fn end(&mut self) -> Result<Out, Killed> {
+    pub(crate) fn end(&mut self) -> Result<Out, Kill> {
         if let Some(killed) = self.input.meter.take() {
             return Err(killed);
         }

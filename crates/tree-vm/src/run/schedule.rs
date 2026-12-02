@@ -3,7 +3,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use rayon::prelude::*;
 
 use crate::base::error::Error;
-use crate::sentinel::{Killed, Limits};
+use crate::sentinel::{Kill, Limits};
 
 pub struct Scheduler {
     pool: Option<rayon::ThreadPool>,
@@ -81,7 +81,7 @@ impl Scheduler {
     where
         T: Send,
         R: Send,
-        E: Send + From<Killed> + From<Panicked> + From<Error>,
+        E: Send + From<Kill> + From<Panicked> + From<Error>,
     {
         let order = Arc::new(Order::default());
         let failure = order.clone();

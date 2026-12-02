@@ -91,11 +91,11 @@ impl State {
 
 enum Indexing<E> {
     Open(E),
-    Killed(tree_vm::Killed),
+    Killed(tree_vm::ext::Kill),
 }
 
-impl<E> From<tree_vm::Killed> for Indexing<E> {
-    fn from(killed: tree_vm::Killed) -> Self {
+impl<E> From<tree_vm::ext::Kill> for Indexing<E> {
+    fn from(killed: tree_vm::ext::Kill) -> Self {
         Self::Killed(killed)
     }
 }

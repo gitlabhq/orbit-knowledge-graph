@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use tree_vm::Limits;
 use tree_vm::Node;
 use tree_vm::ext::Attr;
 use tree_vm::ext::Vocab;
+use tree_vm::ext::{Cut, Kill};
 use tree_vm::ext::{Input, Row};
 use tree_vm::stock::{Core, Text};
 use tree_vm::{Config, Counters, Engine, Report, Transition, Val};
-use tree_vm::{Cut, Killed, Limits};
 use tree_vm::{Fingerprint, Opened, Session};
 
 use crate::inline::{Content, Generate, Inline, Spec};
@@ -584,7 +585,7 @@ fn counter_text(counters: &Counters) -> BTreeMap<String, BTreeMap<String, u64>> 
     out
 }
 
-fn kill_text(k: &Killed) -> String {
+fn kill_text(k: &Kill) -> String {
     k.to_string()
 }
 

@@ -4,7 +4,7 @@ use crate::observe::Transition;
 use crate::program::counters::Counters;
 use crate::program::out::Row;
 use crate::run::reindex::{Round, Step};
-use crate::sentinel::{Cut, Killed};
+use crate::sentinel::{Cut, Kill};
 
 #[derive(Default)]
 pub struct Report {
@@ -13,7 +13,7 @@ pub struct Report {
     pub inputs: Vec<Parsed>,
     pub unread: Vec<String>,
     pub rows: Vec<Row>,
-    pub kills: Vec<Killed>,
+    pub kills: Vec<Kill>,
     pub cuts: Vec<Cut>,
     pub counters: Counters,
     #[cfg(feature = "testkit")]

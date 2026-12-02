@@ -5,6 +5,7 @@ pub use crate::run::reindex::{About, Source};
 pub use crate::run::report::Parsed;
 pub use crate::run::schedule::Panicked;
 pub use crate::run::{Frontend, Input, Route, Scope};
+pub use crate::sentinel::{Cut, Kill, Reason};
 pub use crate::session::Attr;
 pub use crate::tree::value::{Loc, Vals};
 pub use crate::tree::{NodeRef, NodeSpec, TreeBuilder, Vocab};

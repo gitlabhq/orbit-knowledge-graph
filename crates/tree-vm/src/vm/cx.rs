@@ -7,7 +7,7 @@ use crate::base::id::Id;
 use crate::observe::Event;
 use crate::program::host::{Arg, Entry, Kind, Registration};
 use crate::program::out::Row;
-use crate::sentinel::{Kill, Killed};
+use crate::sentinel::{Kill, Reason};
 use crate::tree::Node;
 use crate::tree::edit::Edit;
 use crate::tree::value::Loc;
@@ -231,10 +231,10 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         );
         if cap != 0 && count > cap {
             let path = &self.tree().label;
-            self.run.input.meter.kill(Killed::new(
+            self.run.input.meter.kill(Kill::new(
                 "edges",
                 path,
-                Kill::Reached {
+                Reason::Reached {
                     observed: count,
                     cap,
                 },

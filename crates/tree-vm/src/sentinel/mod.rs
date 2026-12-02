@@ -25,7 +25,7 @@ impl std::fmt::Display for Budget {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
-pub enum Kill {
+pub enum Reason {
     Cancelled,
     Timeout { spent: Budget, budget: Budget },
     Reached { observed: usize, cap: usize },
@@ -34,42 +34,42 @@ pub enum Kill {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Killed {
+pub struct Kill {
     pub label: Cow<'static, str>,
     pub path: String,
-    pub kill: Kill,
+    pub reason: Reason,
 }
 
-impl Killed {
-    pub fn new(label: impl Into<Cow<'static, str>>, path: &str, kill: Kill) -> Self {
+impl Kill {
+    pub fn new(label: impl Into<Cow<'static, str>>, path: &str, reason: Reason) -> Self {
         Self {
             label: label.into(),
             path: path.to_string(),
-            kill,
+            reason,
         }
     }
 }
 
-impl std::fmt::Display for Killed {
+impl std::fmt::Display for Kill {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (label, path) = (&self.label, &self.path);
-        match (self.kill, path.is_empty()) {
-            (Kill::Cancelled, _) => write!(f, "{label} cancelled"),
-            (Kill::Reached { observed, cap }, _) => reached(f, label, path, observed, cap),
-            (Kill::Below { left, reserve }, true) => write!(
+        match (self.reason, path.is_empty()) {
+            (Reason::Cancelled, _) => write!(f, "{label} cancelled"),
+            (Reason::Reached { observed, cap }, _) => reached(f, label, path, observed, cap),
+            (Reason::Below { left, reserve }, true) => write!(
                 f,
                 "{label} had {left} bytes left against a reserve of {reserve}"
             ),
-            (Kill::Below { left, reserve }, false) => write!(
+            (Reason::Below { left, reserve }, false) => write!(
                 f,
                 "{path} had {left} bytes of {label} left against a reserve of {reserve}"
             ),
-            (Kill::Failed, true) => write!(f, "{label} returned no result"),
-            (Kill::Failed, false) => write!(f, "{label} returned no result for {path}"),
-            (Kill::Timeout { spent, budget }, true) => {
+            (Reason::Failed, true) => write!(f, "{label} returned no result"),
+            (Reason::Failed, false) => write!(f, "{label} returned no result for {path}"),
+            (Reason::Timeout { spent, budget }, true) => {
                 write!(f, "{label} ran {spent} against a {budget} budget")
             }
-            (Kill::Timeout { spent, budget }, false) => {
+            (Reason::Timeout { spent, budget }, false) => {
                 write!(f, "{path} ran {spent} in {label} against a {budget} budget")
             }
         }
@@ -122,7 +122,7 @@ fn reached(
     }
 }
 
-impl std::error::Error for Killed {}
+impl std::error::Error for Kill {}
 
 #[derive(Clone, Copy)]
 enum Clock {
@@ -227,7 +227,7 @@ impl Sentinel {
             .map_or(0, |budget| budget.spent.load(Relaxed))
     }
 
-    pub fn step(&self, steps: u64) -> Result<(), Killed> {
+    pub fn step(&self, steps: u64) -> Result<(), Kill> {
         for budget in &self.steps {
             budget.spent.fetch_add(steps, Relaxed);
         }
@@ -235,7 +235,7 @@ impl Sentinel {
     }
 
     #[inline]
-    pub fn check(&self) -> Result<(), Killed> {
+    pub fn check(&self) -> Result<(), Kill> {
         let over = self
             .steps
             .iter()
@@ -254,11 +254,11 @@ impl Sentinel {
             });
         let cancelled = self.cancelled.as_ref().is_some_and(|cancelled| cancelled());
         let kill = match over {
-            _ if cancelled => Kill::Cancelled,
-            Some((spent, budget)) => Kill::Timeout { spent, budget },
+            _ if cancelled => Reason::Cancelled,
+            Some((spent, budget)) => Reason::Timeout { spent, budget },
             None => return Ok(()),
         };
-        Err(Killed::new(self.label, &self.path, kill))
+        Err(Kill::new(self.label, &self.path, kill))
     }
 }
 
@@ -274,11 +274,11 @@ pub(crate) enum Of<'a> {
 }
 
 impl Limits {
-    pub fn check(&self) -> Result<(), Killed> {
+    pub fn check(&self) -> Result<(), Kill> {
         self.run.check()
     }
 
-    pub fn step(&self, steps: u64) -> Result<(), Killed> {
+    pub fn step(&self, steps: u64) -> Result<(), Kill> {
         self.run.step(steps)
     }
 
@@ -339,7 +339,7 @@ pub struct TreeMeter<'a> {
 
 enum MeterState {
     Running,
-    Killed(Killed),
+    Killed(Kill),
     Reported,
 }
 
@@ -385,7 +385,7 @@ impl<'a> TreeMeter<'a> {
         u64::from(self.ticks.load(Relaxed))
     }
 
-    pub fn kill(&self, killed: Killed) {
+    pub fn kill(&self, killed: Kill) {
         let mut state = self.lock();
         if let MeterState::Running = *state {
             *state = MeterState::Killed(killed);
@@ -398,7 +398,7 @@ impl<'a> TreeMeter<'a> {
         self.stopped.load(Relaxed)
     }
 
-    pub fn take(&self) -> Option<Killed> {
+    pub fn take(&self) -> Option<Kill> {
         let mut state = self.lock();
         match std::mem::replace(&mut *state, MeterState::Reported) {
             MeterState::Killed(killed) => Some(killed),
@@ -432,16 +432,16 @@ mod tests {
     fn a_stop_reports_the_values_it_saw() {
         let texts = [
             Cut::new("depth", "a.py", 1_100, 1_024).to_string(),
-            Killed::new(
+            Kill::new(
                 "stack",
                 "a.py",
-                Kill::Below {
+                Reason::Below {
                     left: 1_000,
                     reserve: 2_000,
                 },
             )
             .to_string(),
-            Killed::new("parse", "a.py", Kill::Failed).to_string(),
+            Kill::new("parse", "a.py", Reason::Failed).to_string(),
         ];
         assert_eq!(
             texts,
@@ -494,10 +494,10 @@ mod tests {
         assert!(tree.step(10).is_ok());
         let k = tree.step(1).unwrap_err();
         assert_eq!(
-            (k.label.as_ref(), k.kill),
+            (k.label.as_ref(), k.reason),
             (
                 "walk",
-                Kill::Timeout {
+                Reason::Timeout {
                     spent: Budget::Steps(11),
                     budget: Budget::Steps(10)
                 }
@@ -513,6 +513,6 @@ mod tests {
     #[test]
     fn cancellation_trips_an_unbounded_sentinel() {
         let s = Sentinel::disabled().with_cancellation(Arc::new(|| true));
-        assert_eq!(s.check().unwrap_err().kill, Kill::Cancelled);
+        assert_eq!(s.check().unwrap_err().reason, Reason::Cancelled);
     }
 }

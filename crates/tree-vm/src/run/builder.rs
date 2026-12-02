@@ -7,7 +7,7 @@ use crate::program::image::Image;
 use crate::program::load::{PipelineSource, Program, Rules, Validated};
 use crate::run::{Engine, Frontend, Input, Route};
 use crate::sentinel::config::Config;
-use crate::sentinel::{Cut, Killed, Limits, Of};
+use crate::sentinel::{Cut, Kill, Limits, Of};
 use crate::syntax::DataSpec;
 use crate::tree::symbols::{Symbols, Vocab};
 use crate::tree::{Building, Tree, TreeBuilder};
@@ -146,7 +146,7 @@ impl Engine {
         crate::observe::Observer::on(&self.observer, e);
     }
 
-    pub(crate) fn exit<T>(&self, walked: Result<T, Killed>, counts: VmCounts) -> Result<T, Killed> {
+    pub(crate) fn exit<T>(&self, walked: Result<T, Kill>, counts: VmCounts) -> Result<T, Kill> {
         let outcome = match walked {
             Ok(_) => Outcome::Done,
             Err(_) => Outcome::Killed,
@@ -156,7 +156,7 @@ impl Engine {
         walked
     }
 
-    pub(crate) fn killed(&self, killed: Killed) -> Killed {
+    pub(crate) fn killed(&self, killed: Kill) -> Kill {
         self.on(crate::observe::Event::Killed(&killed));
         killed
     }
@@ -175,7 +175,7 @@ impl Engine {
         &self,
         input: Input<'_>,
         budget: &Limits,
-    ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
+    ) -> Result<(Tree<Building>, Option<Cut>), Kill> {
         let log = crate::run::machine::Log::new(false);
         let state = crate::run::machine::Machine::start(
             self,

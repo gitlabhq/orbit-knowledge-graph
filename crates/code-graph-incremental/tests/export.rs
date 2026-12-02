@@ -419,7 +419,7 @@ fn cross_file_timeout_still_exports_every_family() {
         report
             .kills
             .iter()
-            .all(|skip| skip.label == "resolve" && skip.kill != tree_vm::Kill::Cancelled)
+            .all(|skip| skip.label == "resolve" && skip.reason != tree_vm::ext::Reason::Cancelled)
     );
 }
 

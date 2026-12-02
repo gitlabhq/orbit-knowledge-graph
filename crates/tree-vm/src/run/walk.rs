@@ -11,7 +11,7 @@ use crate::program::{Pass, Phase, Template};
 use crate::run::Engine;
 use crate::run::machine::{self, Log, Machine};
 use crate::run::schedule::Scheduler;
-use crate::sentinel::{Kill, Killed, Limits, Of, TreeMeter};
+use crate::sentinel::{Kill, Limits, Of, Reason, TreeMeter};
 use crate::tree::Edge;
 use crate::tree::Tree;
 use crate::tree::Trees;
@@ -36,7 +36,7 @@ pub(crate) trait Walker: Send + Sync {
         engine: &Engine,
         limits: &Limits,
         log: &Log,
-    ) -> Result<machine::End, Killed>;
+    ) -> Result<machine::End, Kill>;
 }
 
 pub(crate) struct PhaseWalk;
@@ -50,7 +50,7 @@ impl Walker for PhaseWalk {
         engine: &Engine,
         limits: &Limits,
         log: &Log,
-    ) -> Result<machine::End, Killed> {
+    ) -> Result<machine::End, Kill> {
         run_phase(phase, sets, base, engine, limits, log)
     }
 }
@@ -62,7 +62,7 @@ fn run_phase(
     engine: &Engine,
     budget: &Limits,
     log: &Log,
-) -> Result<machine::End, Killed> {
+) -> Result<machine::End, Kill> {
     budget.check()?;
     let mut state = Machine::start(engine, log, &phase.name, machine::Phase::Start);
     let scope = budget.derive(
@@ -123,7 +123,7 @@ fn run_phase(
         };
         let done = match done {
             Ok(done) => done,
-            Err(killed) if killed.kill != Kill::Cancelled => break Err(killed),
+            Err(killed) if killed.reason != Reason::Cancelled => break Err(killed),
             Err(killed) => return Err(killed),
         };
         for (&i, mut run) in pending.iter().zip(done) {
@@ -201,7 +201,7 @@ struct TreeRun {
 }
 
 impl TreeRun {
-    fn add(&mut self, run: &mut Run<'_>) -> Result<(), Killed> {
+    fn add(&mut self, run: &mut Run<'_>) -> Result<(), Kill> {
         self.memo_entries += run.memo.entries.len() as u64;
         self.out.extend(run.end()?);
         self.reads.extend(run.graph_reads.take());
@@ -237,7 +237,7 @@ fn walk_shared(
     graph: &Graph,
     engine: &Engine,
     scope: &Limits,
-) -> Result<Vec<TreeRun>, Killed> {
+) -> Result<Vec<TreeRun>, Kill> {
     let parts: SmallVec<[Part; 4]> = sets.iter().map(Set::part).collect();
     let trees = Trees::Sets(&parts, phase.walks.0 | phase.reads.0);
     let rules_of = |t: Trees<'_>, ti| engine.rules_of(t, ti);
@@ -307,7 +307,7 @@ fn walk_own(
     sets: &mut [Set],
     engine: &Engine,
     scope: &Limits,
-) -> Result<Vec<TreeRun>, Killed> {
+) -> Result<Vec<TreeRun>, Kill> {
     let set = phase.walks.iter().next().expect("a phase walks a tree set");
     let (before, rest) = sets.split_at_mut(set.index());
     let (mine, after) = rest.split_first_mut().expect("every tree set has an entry");
@@ -335,7 +335,7 @@ fn walk_set<S: Commit>(
     around: &Around<'_>,
     mine: &mut Vec<Tree<S>>,
     caches: Option<&mut Vec<IndexCache>>,
-) -> Result<Vec<TreeRun>, Killed> {
+) -> Result<Vec<TreeRun>, Kill> {
     let start = around.start;
     let mut groups: Vec<Vec<Tree<S>>> = Vec::new();
     for tree in std::mem::take(mine) {
@@ -389,7 +389,7 @@ fn walk_group<S: Commit>(
     around: &Around<'_>,
     group: &mut Vec<Tree<S>>,
     cache: &mut IndexCache,
-) -> Result<TreeRun, Killed> {
+) -> Result<TreeRun, Kill> {
     let &Around {
         before,
         after,
@@ -464,7 +464,7 @@ fn walk_group<S: Commit>(
     engine.exit(walked, done.counts(&meter)).map(|()| done)
 }
 
-fn group_end(meter: &TreeMeter<'_>) -> Result<(), Killed> {
+fn group_end(meter: &TreeMeter<'_>) -> Result<(), Kill> {
     match meter.take() {
         Some(killed) => Err(killed),
         None => Ok(()),

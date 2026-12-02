@@ -278,7 +278,7 @@ impl tree_vm::ext::Frontend for CodeGraph {
         vocab: tree_vm::ext::Vocab<'_>,
         config: &tree_vm::Config,
         limits: &tree_vm::Limits,
-    ) -> Result<(tree_vm::ext::TreeBuilder, Option<tree_vm::Cut>), tree_vm::Killed> {
+    ) -> Result<(tree_vm::ext::TreeBuilder, Option<tree_vm::ext::Cut>), tree_vm::ext::Kill> {
         match route {
             tree_vm::ext::Route::Set(_) => {
                 let project = self

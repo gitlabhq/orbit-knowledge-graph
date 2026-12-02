@@ -12,7 +12,7 @@ use crate::program::host::Entry;
 use crate::program::host::Kind;
 use crate::program::image::Image;
 use crate::program::{Cases, Match};
-use crate::sentinel::Killed;
+use crate::sentinel::Kill;
 use crate::tree::value::Vals;
 use crate::tree::{Edge, Tree};
 
@@ -167,7 +167,7 @@ pub(crate) enum Event<'a> {
     Transition(&'a Transition),
     Checkpoint(Mark<'a>),
     Vm(Vm<'a>),
-    Killed(&'a Killed),
+    Killed(&'a Kill),
 }
 
 #[derive(Clone, Copy)]

@@ -2,8 +2,8 @@ use std::ops::ControlFlow;
 
 use crate::language::SupportLang;
 use tree_vm::ext::Vocab;
+use tree_vm::ext::{Cut, Kill, Reason};
 use tree_vm::ext::{NodeSpec, TreeBuilder};
-use tree_vm::{Cut, Kill, Killed};
 
 fn grammar(lang: SupportLang) -> tree_sitter::Language {
     match lang {
@@ -165,7 +165,7 @@ pub(crate) fn parse(
     language: SupportLang,
     lang: Vocab<'_>,
     label: &str,
-) -> Result<TreeBuilder, Killed> {
+) -> Result<TreeBuilder, Kill> {
     let sentinel = tree_vm::Limits::none();
     parse_with_sentinel(source, language, lang, label, &sentinel, 0).map(|(tree, _)| tree)
 }
@@ -177,7 +177,7 @@ pub fn parse_with_sentinel(
     label: &str,
     sentinel: &tree_vm::Limits,
     max_depth: usize,
-) -> Result<(TreeBuilder, Option<Cut>), Killed> {
+) -> Result<(TreeBuilder, Option<Cut>), Kill> {
     sentinel.check()?;
     CACHE.with(|cache| {
         let mut c = cache.borrow_mut();
@@ -189,7 +189,7 @@ pub fn parse_with_sentinel(
             let stop = match sentinel.step(1) {
                 Ok(()) => match guard(state.current_byte_offset()) {
                     ControlFlow::Continue(()) => return ControlFlow::Continue(()),
-                    ControlFlow::Break((reason, stop)) => Killed::new(reason, label, stop),
+                    ControlFlow::Break((reason, stop)) => Kill::new(reason, label, stop),
                 },
                 Err(error) => error,
             };
@@ -202,7 +202,7 @@ pub fn parse_with_sentinel(
         let ts_tree = c
             .parser
             .parse_with_options(&mut input, None, Some(options))
-            .ok_or_else(|| stopped.unwrap_or_else(|| Killed::new("parse", label, Kill::Failed)))?;
+            .ok_or_else(|| stopped.unwrap_or_else(|| Kill::new("parse", label, Reason::Failed)))?;
         sentinel.check()?;
         let (tree, depth) = from_tree_sitter(
             source, &ts_tree, lang, &c.kinds, &c.fields, label, max_depth,
@@ -216,12 +216,12 @@ pub fn parse_with_sentinel(
 const MAX_STALL: usize = 100_000;
 const PARSE_STACK_RESERVE: usize = 256 * 1024;
 
-fn parse_guard() -> impl FnMut(usize) -> ControlFlow<(&'static str, Kill)> {
+fn parse_guard() -> impl FnMut(usize) -> ControlFlow<(&'static str, Reason)> {
     let (mut last_offset, mut stalled) = (usize::MAX, 0);
     move |offset| {
         if let Some(left) = stacker::remaining_stack().filter(|&left| left < PARSE_STACK_RESERVE) {
             let reserve = PARSE_STACK_RESERVE;
-            return ControlFlow::Break(("stack", Kill::Below { left, reserve }));
+            return ControlFlow::Break(("stack", Reason::Below { left, reserve }));
         }
         if offset != last_offset {
             (last_offset, stalled) = (offset, 0);
@@ -231,7 +231,7 @@ fn parse_guard() -> impl FnMut(usize) -> ControlFlow<(&'static str, Kill)> {
         match stalled > MAX_STALL {
             true => ControlFlow::Break((
                 "parse",
-                Kill::Reached {
+                Reason::Reached {
                     observed: stalled,
                     cap: MAX_STALL,
                 },
@@ -278,7 +278,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(killed.label, "stack");
-        assert!(matches!(killed.kill, Kill::Below { left, reserve } if left < reserve));
+        assert!(matches!(killed.reason, Reason::Below { left, reserve } if left < reserve));
     }
 
     #[test]
@@ -337,7 +337,7 @@ mod tests {
         )
         .err()
         .unwrap();
-        assert_eq!(error.kill, Kill::Cancelled);
+        assert_eq!(error.reason, Reason::Cancelled);
         assert!(checks.load(Ordering::Relaxed) >= 2);
         assert!(
             parse(

@@ -1,7 +1,7 @@
 use crate::observe::{Event, Mark, Transition};
 use crate::program::out::Out;
 use crate::run::Engine;
-use crate::sentinel::{Cut, Killed};
+use crate::sentinel::{Cut, Kill};
 
 pub trait Status {
     const MACHINE: &'static str;
@@ -251,7 +251,7 @@ impl Status for Run {
 pub enum End {
     Stable(Out),
     Capped { out: Out, cut: Cut },
-    Killed { killed: Killed, kept: Out },
+    Killed { killed: Kill, kept: Out },
 }
 
 impl End {

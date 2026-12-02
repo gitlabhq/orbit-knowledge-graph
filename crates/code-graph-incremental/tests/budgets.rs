@@ -5,7 +5,8 @@ use std::time::Duration;
 use code_graph_incremental::driver;
 use code_graph_incremental::language::SupportLang;
 use tree_vm::Config;
-use tree_vm::{Kill, Killed, Limits};
+use tree_vm::Limits;
+use tree_vm::ext::{Kill, Reason};
 mod common;
 
 const MAIN: &str = "\
@@ -80,8 +81,8 @@ fn a_time_budget_kills_with_its_label() {
 
     assert_eq!(skipped(&report.kills), [("rewrite", "table.py")]);
     assert!(matches!(
-        report.kills[0].kill,
-        Kill::Timeout { budget, .. } if budget.to_string() == "0ms"
+        report.kills[0].reason,
+        Reason::Timeout { budget, .. } if budget.to_string() == "0ms"
     ));
 }
 
@@ -91,7 +92,7 @@ fn write_all(root: &Path, files: &[(&str, &str)]) {
     }
 }
 
-fn skipped(killed: &[Killed]) -> Vec<(&str, &str)> {
+fn skipped(killed: &[Kill]) -> Vec<(&str, &str)> {
     let mut found: Vec<_> = killed
         .iter()
         .map(|k| (k.label.as_ref(), k.path.as_str()))

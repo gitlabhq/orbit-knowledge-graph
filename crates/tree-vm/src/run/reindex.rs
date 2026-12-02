@@ -13,7 +13,7 @@ use crate::run::Input;
 use crate::run::report::{Parsed, Report};
 use crate::run::schedule::Scheduler;
 use crate::sentinel::config::Position;
-use crate::sentinel::{Cut, Kill, Killed, Limits};
+use crate::sentinel::{Cut, Kill, Limits, Reason};
 use crate::session::{Fingerprint, Grouped, Reindexing, Session, SessionData, TreeSnapshot};
 use crate::tree::value::Loc;
 use crate::tree::value::Val;
@@ -75,7 +75,7 @@ enum Outcome {
 }
 
 impl Engine {
-    pub fn index<I: Source, E: From<Killed>>(
+    pub fn index<I: Source, E: From<Kill>>(
         &self,
         session: Session,
         entries: &[(&str, Fingerprint)],
@@ -241,7 +241,7 @@ impl<'e> Reindex<'e> {
         &mut self,
         inputs: &[Input<'_>],
         limits: &Limits,
-    ) -> Vec<(Duration, Result<(), Killed>)> {
+    ) -> Vec<(Duration, Result<(), Kill>)> {
         let ran = Scheduler::ambient().each(inputs.len(), |at| {
             let started = Instant::now();
             let ran = self.one(inputs[at], limits);
@@ -255,7 +255,7 @@ impl<'e> Reindex<'e> {
             .collect()
     }
 
-    fn one(&self, input: Input<'_>, limits: &Limits) -> (Ran, Result<(), Killed>) {
+    fn one(&self, input: Input<'_>, limits: &Limits) -> (Ran, Result<(), Kill>) {
         let mut report = Report::default();
         let ran = self
             .engine
@@ -322,7 +322,7 @@ impl Step<Inputs> {
         self.0.data.session.push(&label, vec![tree], Vec::new());
     }
 
-    pub fn run(self, engine: &Engine, run: &Limits) -> Result<(Session<Grouped>, Report), Killed> {
+    pub fn run(self, engine: &Engine, run: &Limits) -> Result<(Session<Grouped>, Report), Kill> {
         engine.group_phases(self.0.data, run)
     }
 }
@@ -447,7 +447,7 @@ impl Step<Round> {
                 .done
                 .kills
                 .iter()
-                .map(|k| (k.label.to_string(), k.path.clone(), k.kill))
+                .map(|k| (k.label.to_string(), k.path.clone(), k.reason))
                 .collect(),
             cuts: data
                 .done
@@ -506,7 +506,7 @@ impl Step<Round> {
             kills: stored
                 .skipped
                 .into_iter()
-                .map(|(label, path, kill)| Killed::new(label, &path, kill))
+                .map(|(label, path, kill)| Kill::new(label, &path, kill))
                 .collect(),
             cuts: stored
                 .cuts
@@ -551,7 +551,7 @@ struct Stored {
     texts: Vec<(String, String)>,
     from: (u64, u64),
     rows: Vec<StoredRow>,
-    skipped: Vec<(String, String, Kill)>,
+    skipped: Vec<(String, String, Reason)>,
     cuts: Vec<(String, String, u64, u64)>,
     counters: Counters,
 }

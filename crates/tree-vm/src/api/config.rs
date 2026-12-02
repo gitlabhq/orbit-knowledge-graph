@@ -4,5 +4,5 @@ pub use crate::observe::Transition;
 #[cfg(feature = "profile")]
 pub use crate::observe::profile::flush;
 pub use crate::program::counters::Counters;
+pub use crate::sentinel::Limits;
 pub use crate::sentinel::config::Config;
-pub use crate::sentinel::{Cut, Kill, Killed, Limits};

@@ -3,7 +3,8 @@ use std::path::Path;
 use code_graph_incremental::driver;
 use code_graph_incremental::driver::State;
 use code_graph_incremental::language::SupportLang;
-use tree_vm::{Config, Engine, Killed, Limits};
+use tree_vm::ext::Kill;
+use tree_vm::{Config, Engine, Limits};
 mod common;
 
 const MAIN: &str = "\
@@ -19,7 +20,7 @@ def run():
     g.greet(os.getcwd())
 ";
 
-fn rewrite_repo(engine: &Engine, root: &Path) -> (State, Vec<Killed>) {
+fn rewrite_repo(engine: &Engine, root: &Path) -> (State, Vec<Kill>) {
     let (state, report) = driver::index(engine, &common::walk(root), &Limits::none()).unwrap();
     (state, report.kills)
 }
