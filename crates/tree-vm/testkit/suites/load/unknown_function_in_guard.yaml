@@ -38,5 +38,5 @@ scopes: [one]
 expect:
   load_error:
     code: unknown_function
-    line: 1
-    column: 13
+    line: 9
+    column: 24

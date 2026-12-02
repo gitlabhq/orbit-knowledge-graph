@@ -35,3 +35,5 @@ scopes: [one]
 expect:
   load_error:
     code: override_keeps_arity
+    line: 6
+    column: 3

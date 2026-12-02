@@ -26,3 +26,5 @@ inputs:
 expect:
   load_error:
     code: optional_not_node
+    line: 9
+    column: 11

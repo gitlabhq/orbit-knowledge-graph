@@ -26,5 +26,5 @@ inputs:
 expect:
   load_error:
     code: syntax
-    line: 1
-    column: 5
+    line: 9
+    column: 16

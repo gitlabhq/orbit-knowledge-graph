@@ -26,3 +26,5 @@ inputs:
 expect:
   load_error:
     code: pattern_start
+    line: 9
+    column: 11
