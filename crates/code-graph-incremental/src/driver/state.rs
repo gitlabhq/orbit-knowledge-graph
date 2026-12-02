@@ -4,12 +4,12 @@ use std::path::Path;
 use rustc_hash::FxHashSet;
 
 use crate::language::SupportLang;
-use rule_engine::Engine;
-use rule_engine::dir::{DirStore, Snapshot, Staged};
-use rule_engine::session::{Opened, Session};
-use rule_engine::tree::{Part, Tree};
+use tree_vm::Engine;
+use tree_vm::dir::{DirStore, Snapshot, Staged};
+use tree_vm::session::{Opened, Session};
+use tree_vm::tree::{Part, Tree};
 
-pub use rule_engine::session::SNAPSHOT_VERSION;
+pub use tree_vm::session::SNAPSHOT_VERSION;
 
 pub struct SourceFile {
     pub path: String,
@@ -49,7 +49,7 @@ impl State {
         engine: &Engine,
         path: &Path,
         staged: &Path,
-        touched: Option<&FxHashSet<rule_engine::Id<rule_engine::tree::Tree>>>,
+        touched: Option<&FxHashSet<tree_vm::Id<tree_vm::tree::Tree>>>,
     ) -> io::Result<Snapshot<Staged>> {
         self.session
             .stage(engine, Snapshot::at(path), staged, touched, &self.client()?)

@@ -6,7 +6,7 @@ use orbit_utils::{
     vfs::{Vfs, sources::Directory},
     vfs_policies::CodePolicy,
 };
-use rule_engine::Config;
+use tree_vm::Config;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
@@ -86,7 +86,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
     #[cfg(feature = "profile")]
-    rule_engine::profile::flush();
+    tree_vm::profile::flush();
     let (counts, _) = written.into_inner().map_err(|error| error.to_string())?;
     println!(
         "{}",

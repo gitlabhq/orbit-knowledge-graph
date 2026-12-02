@@ -4,7 +4,7 @@ use arrow::record_batch::RecordBatch;
 use code_graph_incremental::backend::tables::{self, ExportConfig, Scope, Tables};
 use code_graph_incremental::language::SupportLang;
 use code_graph_incremental::{Envelope, Error, Scalar, driver};
-use rule_engine::{Config, Engine, sentinel::Sentinel};
+use tree_vm::{Config, Engine, sentinel::Sentinel};
 mod common;
 use ontology::Ontology;
 
@@ -410,8 +410,7 @@ fn cross_file_timeout_still_exports_every_family() {
         report
             .skipped
             .iter()
-            .all(|skip| skip.label == "resolve"
-                && skip.kill != rule_engine::sentinel::Kill::Cancelled)
+            .all(|skip| skip.label == "resolve" && skip.kill != tree_vm::sentinel::Kill::Cancelled)
     );
 }
 
@@ -505,7 +504,7 @@ fn exporting_some_trees_matches_the_full_export_of_those_files() {
         .trees
         .iter()
         .position(|tree| tree.label == "main.py")
-        .map(|ti| rule_engine::Id::new(ti as u32))
+        .map(|ti| tree_vm::Id::new(ti as u32))
         .unwrap();
     let export = |only: Option<&rustc_hash::FxHashSet<_>>| Exported {
         tables: tables::export(

@@ -1,15 +1,15 @@
 use std::collections::BTreeMap;
 
 use rayon::prelude::*;
-use rule_engine::modules::{core::Core, text::Text};
-use rule_engine::sentinel::{Budget, Cut, Killed, Sentinel};
-use rule_engine::session::{self, Fingerprint, Opened, Session};
-use rule_engine::tree::{Cursor, Tree};
-use rule_engine::{
+use serde::{Deserialize, Serialize};
+use tree_vm::modules::{core::Core, text::Text};
+use tree_vm::sentinel::{Budget, Cut, Killed, Sentinel};
+use tree_vm::session::{self, Fingerprint, Opened, Session};
+use tree_vm::tree::{Cursor, Tree};
+use tree_vm::{
     Checkpoint, Config, Counters, Engine, GroupRun, Id, Input, Keep, Loc, PipelineSource, Position,
     Row, Transition, Val,
 };
-use serde::{Deserialize, Serialize};
 
 use crate::inline::{Content, Generate, Inline, Spec, Whole};
 
@@ -305,7 +305,7 @@ fn pooled<T: Send>(threads: usize, f: impl FnOnce() -> T + Send) -> T {
 }
 
 fn has_groups(case: &Case) -> bool {
-    serde_saphyr::from_str::<rule_engine::spec::Pipeline>(&case.pipeline)
+    serde_saphyr::from_str::<tree_vm::spec::Pipeline>(&case.pipeline)
         .is_ok_and(|p| !p.groups.is_empty())
 }
 
@@ -351,7 +351,7 @@ fn leak(s: String) -> &'static str {
 fn build_engine(
     case: &Case,
     config: Config,
-    symbols: Option<rule_engine::intern::Symbols>,
+    symbols: Option<tree_vm::intern::Symbols>,
 ) -> Result<Engine, String> {
     let modules: Vec<(&'static str, &'static str)> = case
         .modules
@@ -482,7 +482,7 @@ fn drive_with(
                     .session
                     .stage(
                         &driven.engine,
-                        rule_engine::dir::Snapshot::at(&path),
+                        tree_vm::dir::Snapshot::at(&path),
                         &path.with_extension("staged"),
                         staging.touched.then_some(&touched),
                         b"",
@@ -493,7 +493,7 @@ fn drive_with(
                 }
             }
             Step::Load => {
-                let (store, name) = rule_engine::dir::DirStore::at(&path);
+                let (store, name) = tree_vm::dir::DirStore::at(&path);
                 let opened = Opened::open(&store, &name).unwrap();
                 let engine =
                     build_engine(case, config(case, keep.clone()), Some(opened.symbols)).unwrap();
@@ -791,7 +791,7 @@ fn render(engine: &Engine, session: &Session, whole: &[Vec<Tree>], actual: &mut 
     actual.trees = shapes;
 }
 
-fn shape(at: Cursor, symbols: &rule_engine::intern::Symbols) -> String {
+fn shape(at: Cursor, symbols: &tree_vm::intern::Symbols) -> String {
     let mut out = match at.named() {
         true => symbols.kind_name(at.kind()).to_string(),
         false => format!("{:?}", symbols.kind_name(at.kind())),

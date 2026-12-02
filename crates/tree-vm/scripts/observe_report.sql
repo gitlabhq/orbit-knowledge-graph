@@ -1,5 +1,5 @@
 -- Saved queries over the CGI_OBSERVE_DIR streams. Run from the stream directory:
---   cd $CGI_OBSERVE_DIR && duckdb -c ".read ~/Desktop/codegraph-rule-engine/scripts/observe_report.sql" -c "FROM top_self"
+--   cd $CGI_OBSERVE_DIR && duckdb -c ".read ~/Desktop/codegraph-tree-vm/scripts/observe_report.sql" -c "FROM top_self"
 -- Views: top_self, memo_waste_by_definition, memo_waste_by_tree, top_trees_by_memo_bytes,
 -- memory_by_phase, kills.
 

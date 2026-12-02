@@ -9,7 +9,7 @@ use orbit_utils::vfs::{
     sources::{Diff, Directory},
 };
 use orbit_utils::vfs_policies::CodePolicy;
-use rule_engine::session::{Fingerprint, fingerprint};
+use tree_vm::session::{Fingerprint, fingerprint};
 
 use crate::workspace;
 

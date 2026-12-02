@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use cpu_time::ThreadTime;
 
 #[cfg(feature = "profile")]
-use rule_engine::profile;
-use rule_engine::sentinel::{Budget, Sentinel};
+use tree_vm::profile;
+use tree_vm::sentinel::{Budget, Sentinel};
 
 const STEPS: u64 = 500_000_000;
 const BACKSTOP: Duration = Duration::from_secs(60);

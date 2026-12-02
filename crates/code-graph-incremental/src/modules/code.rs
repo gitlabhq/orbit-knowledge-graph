@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
-use rule_engine::modules::text::{Opts, edit};
-use rule_engine::{Function, Module, function};
+use tree_vm::modules::text::{Opts, edit};
+use tree_vm::{Function, Module, function};
 
 pub struct Code;
 
@@ -69,8 +69,8 @@ fn collapse_index<'s>(s: &'s str, o: &Opts<'s>) -> Cow<'s, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rule_engine::intern::Symbols;
-    use rule_engine::{Val, Vals, one};
+    use tree_vm::intern::Symbols;
+    use tree_vm::{Val, Vals, one};
 
     fn opts<'s>(lang: &'s Symbols, args: &'s [Vals]) -> Opts<'s> {
         Opts {

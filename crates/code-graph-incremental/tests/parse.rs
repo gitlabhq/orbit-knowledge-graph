@@ -3,8 +3,8 @@ use std::path::Path;
 use code_graph_incremental::language::{SupportLang, all_languages};
 use code_graph_incremental::{driver, frontend};
 use orbit_utils::vfs::{Decision, Vfs};
-use rule_engine::tree::{Building, Tree, TreeData};
-use rule_engine::{Config, Engine, sentinel::Sentinel};
+use tree_vm::tree::{Building, Tree, TreeData};
+use tree_vm::{Config, Engine, sentinel::Sentinel};
 mod common;
 
 fn write_all(root: &Path, files: &[(&str, &[u8])]) {

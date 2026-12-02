@@ -22,8 +22,8 @@ mod tests;
 
 pub type Repository = Arc<Vfs<()>>;
 
-pub(super) fn limits(config: &CodeIndexingPipelineConfig) -> rule_engine::Config {
-    rule_engine::Config {
+pub(super) fn limits(config: &CodeIndexingPipelineConfig) -> tree_vm::Config {
+    tree_vm::Config {
         budgets: budgets(&[
             ("file_parse_ms", config.per_file_parse_timeout_ms),
             ("file_rewrite_ms", config.per_file_walk_timeout_ms),
@@ -38,17 +38,15 @@ pub(super) fn limits(config: &CodeIndexingPipelineConfig) -> rule_engine::Config
         max_tree_depth: config.max_tree_depth,
         max_set_input_bytes: config.max_manifest_bytes,
         max_tree_edges: config.max_file_edges,
-        ..rule_engine::Config::UNLIMITED
+        ..tree_vm::Config::UNLIMITED
     }
 }
 
 /// The configured budgets by name, leaving out the zeros that mean unbounded.
-fn budgets(
-    ms: &[(&str, u64)],
-) -> std::collections::BTreeMap<String, rule_engine::sentinel::Budget> {
+fn budgets(ms: &[(&str, u64)]) -> std::collections::BTreeMap<String, tree_vm::sentinel::Budget> {
     ms.iter()
         .filter(|(_, ms)| *ms != 0)
-        .map(|&(name, ms)| (name.to_string(), rule_engine::sentinel::Budget::Millis(ms)))
+        .map(|&(name, ms)| (name.to_string(), tree_vm::sentinel::Budget::Millis(ms)))
         .collect()
 }
 

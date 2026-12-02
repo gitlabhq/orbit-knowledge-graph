@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use code_graph_incremental::driver;
 use code_graph_incremental::language::SupportLang;
-use rule_engine::Config;
-use rule_engine::sentinel::{Budget, Kill, Killed, Sentinel};
+use tree_vm::Config;
+use tree_vm::sentinel::{Budget, Kill, Killed, Sentinel};
 mod common;
 
 const MAIN: &str = "\

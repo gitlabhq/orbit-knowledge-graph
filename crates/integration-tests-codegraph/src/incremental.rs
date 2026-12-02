@@ -5,7 +5,7 @@ use code_graph_incremental::driver::{self, Report};
 use code_graph_incremental::language::SupportLang;
 use code_graph_incremental::{Envelope, Error, Scalar, State};
 use ontology::Ontology;
-use rule_engine::{Config, Engine, sentinel::Sentinel};
+use tree_vm::{Config, Engine, sentinel::Sentinel};
 
 struct FixturePolicy;
 
@@ -286,7 +286,7 @@ fn check_graph(
     graph: &GraphCheck,
 ) -> Vec<Failure> {
     let symbols = &engine.symbols;
-    let label = |c: rule_engine::tree::Cursor| {
+    let label = |c: tree_vm::tree::Cursor| {
         let sym = c
             .child_sym(symbols.lookup_kind("__defname"))
             .or(c.child_sym(symbols.lookup_kind("__name")))
@@ -349,7 +349,7 @@ fn check_graph(
         }
     }
     for check in &graph.counters {
-        let mut total = rule_engine::Counts::default();
+        let mut total = tree_vm::Counts::default();
         for def in &check.sum {
             let c = report
                 .counters

@@ -1,8 +1,8 @@
 use code_graph_incremental::language::SupportLang;
 use code_graph_incremental::{driver, frontend};
-use rule_engine::PipelineSource;
-use rule_engine::modules::core::Core;
-use rule_engine::{Config, Engine, sentinel::Sentinel};
+use tree_vm::PipelineSource;
+use tree_vm::modules::core::Core;
+use tree_vm::{Config, Engine, sentinel::Sentinel};
 mod common;
 
 const PIPELINE: &str = "

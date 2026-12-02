@@ -2,8 +2,8 @@ use std::path::Path;
 
 use code_graph_incremental::driver;
 use code_graph_incremental::language::SupportLang;
-use rule_engine::tree::Tree;
-use rule_engine::{Config, Engine, sentinel::Killed, sentinel::Sentinel};
+use tree_vm::tree::Tree;
+use tree_vm::{Config, Engine, sentinel::Killed, sentinel::Sentinel};
 mod common;
 
 const MAIN: &str = "\

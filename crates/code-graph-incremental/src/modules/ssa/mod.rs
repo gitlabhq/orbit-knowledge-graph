@@ -12,8 +12,8 @@ use smallvec::SmallVec;
 
 pub use graph::{BlockId, SsaEngine, Value};
 use names::Names;
-use rule_engine::function;
-use rule_engine::{Cursor, Cx, Function, Module, Val, Vals, of, yes};
+use tree_vm::function;
+use tree_vm::{Cursor, Cx, Function, Module, Val, Vals, of, yes};
 use values::Values;
 use walk::Walk;
 
@@ -149,7 +149,7 @@ static FUNCTIONS: &[Function<Ssa>] = &[
             true => cx.target(c),
             false => cx.field_slot(c),
         };
-        slot.map_or_else(Vals::new, |slot| rule_engine::one(Val::Sym(slot)))
+        slot.map_or_else(Vals::new, |slot| tree_vm::one(Val::Sym(slot)))
     }),
     function!(Flow, "pending", [one], |cx, a| {
         cx.walked();

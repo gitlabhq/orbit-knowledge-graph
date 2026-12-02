@@ -8,9 +8,9 @@ use arrow::record_batch::RecordBatch;
 use code_graph_incremental::State;
 use code_graph_incremental::driver::Report;
 use code_graph_incremental::language::SupportLang;
-use rule_engine::dir::{Snapshot, Staged};
-use rule_engine::{Engine, sentinel::Budget, sentinel::Sentinel};
 use rustc_hash::FxHashSet;
+use tree_vm::dir::{Snapshot, Staged};
+use tree_vm::{Engine, sentinel::Budget, sentinel::Sentinel};
 
 use super::input;
 use super::output::{self, Exporter, FamilyOutput, Replacement};

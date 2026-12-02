@@ -8,11 +8,11 @@ use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 use crate::driver::{Report, State};
 use crate::error::Error;
-use rule_engine::Engine;
-use rule_engine::function;
-use rule_engine::sentinel::Sentinel;
-use rule_engine::session::{Reindexing, Session};
-use rule_engine::{Cx, Function, Loc, Module, Row, Trees, Val, Vals};
+use tree_vm::Engine;
+use tree_vm::function;
+use tree_vm::sentinel::Sentinel;
+use tree_vm::session::{Reindexing, Session};
+use tree_vm::{Cx, Function, Loc, Module, Row, Trees, Val, Vals};
 
 pub struct Rows;
 
@@ -50,7 +50,7 @@ fn write_rows(cx: &mut Cx<'_, '_, Rows>, a: &[Vals]) {
             })
             .collect();
         cx.emit_row(Row {
-            shape: rule_engine::Id::new(shape),
+            shape: tree_vm::Id::new(shape),
             at,
             values,
         });
@@ -123,7 +123,7 @@ impl<'a> Envelope<'a> {
         for name in &tables.envelope {
             if self.get(name).is_none() {
                 let given: Vec<&str> = self.values.iter().map(|(n, _)| *n).collect();
-                return Err(rule_engine::Error(format!(
+                return Err(tree_vm::Error(format!(
                     "export refers to envelope value '{name}' but the caller gave {given:?}"
                 ))
                 .into());
@@ -153,7 +153,7 @@ impl<'a> Envelope<'a> {
 pub struct Scope<'a> {
     pub include_directories: bool,
     pub owns_file: &'a dyn Fn(&str) -> bool,
-    pub only: Option<&'a FxHashSet<rule_engine::Id<rule_engine::tree::Tree>>>,
+    pub only: Option<&'a FxHashSet<tree_vm::Id<tree_vm::tree::Tree>>>,
 }
 
 impl Scope<'_> {
@@ -165,12 +165,7 @@ impl Scope<'_> {
         }
     }
 
-    fn writes(
-        &self,
-        entity: &str,
-        ti: rule_engine::Id<rule_engine::tree::Tree>,
-        label: &str,
-    ) -> bool {
+    fn writes(&self, entity: &str, ti: tree_vm::Id<tree_vm::tree::Tree>, label: &str) -> bool {
         let in_only = self.only.is_none_or(|only| only.contains(&ti));
         match entity {
             "Directory" => self.include_directories,
@@ -222,12 +217,12 @@ impl Shape {
         values: &[String],
         spec: &ShapeSpec,
         table: usize,
-    ) -> Result<Self, rule_engine::Error> {
+    ) -> Result<Self, tree_vm::Error> {
         let find = |what: &str| {
             values
                 .iter()
                 .position(|v| v == what)
-                .ok_or_else(|| rule_engine::Error(format!("row shape {name}: no value {what}")))
+                .ok_or_else(|| tree_vm::Error(format!("row shape {name}: no value {what}")))
         };
         for key in &spec.keys {
             find(key)?;
@@ -252,7 +247,7 @@ impl Shape {
                 .expect
                 .iter()
                 .map(|(c, t)| Ok((find(c)?, t.clone())))
-                .collect::<Result<_, rule_engine::Error>>()?,
+                .collect::<Result<_, tree_vm::Error>>()?,
             follows: spec.follows.as_deref().map(find).transpose()?,
         })
     }
@@ -296,12 +291,10 @@ fn column_type(data_type: DataType) -> ColumnType {
     }
 }
 
-fn check_schema(mapped: &[ColumnSpec], schema: &[ColumnSpec]) -> Result<(), rule_engine::Error> {
+fn check_schema(mapped: &[ColumnSpec], schema: &[ColumnSpec]) -> Result<(), tree_vm::Error> {
     let names: FxHashSet<_> = schema.iter().map(|spec| &spec.name).collect();
     if names.len() != schema.len() {
-        return Err(rule_engine::Error(
-            "duplicate export schema column".to_string(),
-        ));
+        return Err(tree_vm::Error("duplicate export schema column".to_string()));
     }
     for column in mapped {
         if !schema.iter().any(|spec| {
@@ -313,7 +306,7 @@ fn check_schema(mapped: &[ColumnSpec], schema: &[ColumnSpec]) -> Result<(), rule
                         (ColumnType::Str, ColumnType::DictStr)
                     ))
         }) {
-            return Err(rule_engine::Error(format!(
+            return Err(tree_vm::Error(format!(
                 "incompatible export schema column '{}'",
                 column.name
             )));
@@ -322,11 +315,11 @@ fn check_schema(mapped: &[ColumnSpec], schema: &[ColumnSpec]) -> Result<(), rule
     Ok(())
 }
 
-fn check_shape(table: &Table, shape: &Shape) -> Result<(), rule_engine::Error> {
+fn check_shape(table: &Table, shape: &Shape) -> Result<(), tree_vm::Error> {
     let has_id = table.specs.iter().any(|s| s.name == "id");
     if has_id != shape.id.is_some() {
         let need = if has_id { "need" } else { "take no" };
-        return Err(rule_engine::Error(format!(
+        return Err(tree_vm::Error(format!(
             "export rows of '{}' {need} an id",
             table.name
         )));
@@ -336,7 +329,7 @@ fn check_shape(table: &Table, shape: &Shape) -> Result<(), rule_engine::Error> {
         .iter()
         .find(|(_, c)| !table.specs.iter().any(|s| s.name == *c))
     {
-        return Err(rule_engine::Error(format!(
+        return Err(tree_vm::Error(format!(
             "export rows of '{}' set unknown column '{name}'",
             table.name
         )));
@@ -349,17 +342,17 @@ impl Tables {
         engine: &Engine,
         ontology: &Ontology,
         config: &ExportConfig,
-    ) -> Result<Self, rule_engine::Error> {
+    ) -> Result<Self, tree_vm::Error> {
         let mut tables = Vec::new();
         for name in ontology.local_entity_names() {
             let table = ontology
                 .get_node(name)
-                .ok_or_else(|| rule_engine::Error(format!("ontology has no node '{name}'")))?
+                .ok_or_else(|| tree_vm::Error(format!("ontology has no node '{name}'")))?
                 .destination_table
                 .clone();
             let specs = ontology
                 .local_entity_fields(name)
-                .ok_or_else(|| rule_engine::Error(format!("'{name}' is not a local entity")))?
+                .ok_or_else(|| tree_vm::Error(format!("'{name}' is not a local entity")))?
                 .iter()
                 .map(|f| column(&f.name, f.data_type, f.nullable))
                 .collect();
@@ -372,7 +365,7 @@ impl Tables {
         tables.push(Table {
             name: ontology
                 .local_edge_table_name()
-                .ok_or_else(|| rule_engine::Error("ontology has no local edge table".to_string()))?
+                .ok_or_else(|| tree_vm::Error("ontology has no local edge table".to_string()))?
                 .to_string(),
             entity: String::new(),
             specs: ontology
@@ -388,11 +381,12 @@ impl Tables {
             }
         }
         let section: Section = orbit_utils::yaml::from_str(SECTION)
-            .map_err(|e| rule_engine::Error(format!("config/tables.yaml: {e}")))?;
+            .map_err(|e| tree_vm::Error(format!("config/tables.yaml: {e}")))?;
         let index = |name: &str| {
-            tables.iter().position(|t| t.name == name).ok_or_else(|| {
-                rule_engine::Error(format!("export rule names unknown table '{name}'"))
-            })
+            tables
+                .iter()
+                .position(|t| t.name == name)
+                .ok_or_else(|| tree_vm::Error(format!("export rule names unknown table '{name}'")))
         };
         let rows = engine.row_shapes();
         if let Some(extra) = section
@@ -400,7 +394,7 @@ impl Tables {
             .keys()
             .find(|name| !rows.iter().any(|r| r.name == **name))
         {
-            return Err(rule_engine::Error(format!(
+            return Err(tree_vm::Error(format!(
                 "config/tables.yaml: no row shape {extra}"
             )));
         }
@@ -408,7 +402,7 @@ impl Tables {
             .iter()
             .map(|row| {
                 let spec = section.shapes.get(&row.name).ok_or_else(|| {
-                    rule_engine::Error(format!("row shape {} fills no table", row.name))
+                    tree_vm::Error(format!("row shape {} fills no table", row.name))
                 })?;
                 let shape = Shape::new(&row.name, &row.values, spec, index(&spec.table)?)?;
                 check_shape(&tables[shape.table], &shape)?;
@@ -417,12 +411,12 @@ impl Tables {
                 }
                 Ok(shape)
             })
-            .collect::<Result<Vec<_>, rule_engine::Error>>()?;
+            .collect::<Result<Vec<_>, tree_vm::Error>>()?;
         let mut envelope: Vec<String> = Vec::new();
         for (at, table) in tables.iter().enumerate() {
             let rows: Vec<&Shape> = shapes.iter().filter(|s| s.table == at).collect();
             if rows.is_empty() {
-                return Err(rule_engine::Error(format!(
+                return Err(tree_vm::Error(format!(
                     "no export rule writes table '{}'",
                     table.name
                 )));
@@ -491,7 +485,7 @@ pub fn export_directories(
 }
 
 pub(crate) fn export_unparsed(
-    tables: impl FnOnce(&Engine) -> Result<Tables, rule_engine::Error>,
+    tables: impl FnOnce(&Engine) -> Result<Tables, tree_vm::Error>,
     envelope: &Envelope,
     scope: &Scope,
     fill: impl FnOnce(&Engine, &mut Session<Reindexing>),
@@ -650,7 +644,7 @@ impl Sink<'_> {
                     (ColumnType::Int | ColumnType::TimestampMicros, value) => {
                         let found = self.text(value);
                         Scalar::Int(found.parse().map_err(|_| {
-                            rule_engine::Error(format!(
+                            tree_vm::Error(format!(
                                 "export column {}.{} is not a number: {found:?}",
                                 table.name, spec.name
                             ))
@@ -664,7 +658,7 @@ impl Sink<'_> {
                 },
                 (None, None) if spec.name == "id" => Scalar::Int(id.unwrap_or_default()),
                 (None, None) => {
-                    return Err(rule_engine::Error(format!(
+                    return Err(tree_vm::Error(format!(
                         "export column {}.{} has no value",
                         table.name, spec.name
                     ))

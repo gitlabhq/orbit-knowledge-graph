@@ -187,12 +187,12 @@ impl SupportLang {
 pub struct CodeGraph;
 
 impl CodeGraph {
-    pub fn engine(group: &str) -> rule_engine::EngineBuilder {
+    pub fn engine(group: &str) -> tree_vm::EngineBuilder {
         let members = GROUPS
             .get(group)
             .cloned()
             .unwrap_or_else(|| SupportLang::from_group(group).into_iter().collect());
-        let rules = rule_engine::PipelineSource {
+        let rules = tree_vm::PipelineSource {
             pipeline: crate::config::source("config/pipeline.yaml", crate::config::PIPELINE),
             modules: crate::config::modules(),
         };
@@ -202,7 +202,7 @@ impl CodeGraph {
             .filter(|l| !members.contains(l))
             .collect();
         let project = Box::new(crate::frontend::project::ProjectTree::default());
-        let builder = crate::modules::mount(rule_engine::Engine::builder())
+        let builder = crate::modules::mount(tree_vm::Engine::builder())
             .frontend(Box::new(CodeGraph))
             .rules(rules)
             .source(project, None);
@@ -218,8 +218,8 @@ impl CodeGraph {
     }
 }
 
-impl rule_engine::Frontend for CodeGraph {
-    fn frozen(&self, group: &mut [rule_engine::Tree], lang: &rule_engine::intern::Symbols) {
+impl tree_vm::Frontend for CodeGraph {
+    fn frozen(&self, group: &mut [tree_vm::Tree], lang: &tree_vm::intern::Symbols) {
         crate::driver::tag_language(group, lang);
     }
 }

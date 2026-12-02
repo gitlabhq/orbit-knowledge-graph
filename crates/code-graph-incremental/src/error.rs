@@ -1,8 +1,8 @@
-use rule_engine::sentinel::Killed;
+use tree_vm::sentinel::Killed;
 
 #[derive(Debug)]
 pub enum Error {
-    Load(rule_engine::Error),
+    Load(tree_vm::Error),
     Killed(Killed),
     Export(arrow::error::ArrowError),
     Panic {
@@ -31,8 +31,8 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-impl From<rule_engine::Error> for Error {
-    fn from(e: rule_engine::Error) -> Self {
+impl From<tree_vm::Error> for Error {
+    fn from(e: tree_vm::Error) -> Self {
         Self::Load(e)
     }
 }

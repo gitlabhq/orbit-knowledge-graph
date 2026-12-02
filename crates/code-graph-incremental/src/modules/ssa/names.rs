@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use super::{BlockId, Flow, Frame, Key, Kinds, Ssa, Value, Values};
-use rule_engine::{Cursor, Cx, Vals};
+use tree_vm::{Cursor, Cx, Vals};
 
 pub(super) trait Names<'t> {
     fn key(&mut self, key: Key) -> u32;

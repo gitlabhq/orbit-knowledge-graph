@@ -108,7 +108,7 @@ struct Timings {
     limited_reasons: Vec<&'static str>,
 }
 
-async fn timings_for(files: &[(&str, &[u8])], limits: rule_engine::Config) -> Timings {
+async fn timings_for(files: &[(&str, &[u8])], limits: tree_vm::Config) -> Timings {
     let mut options = options();
     options.limits = limits;
     let sink = Arc::new(|_: &str, _: RecordBatch| Ok(()));
@@ -167,7 +167,7 @@ async fn language_timings_skip_excluded_and_binary_files() {
         ("root/vendor.min.js", b"function v(){}\n"),
         ("root/blob.js", b"function b(){}\0\0\0"),
     ];
-    let timings = timings_for(files, rule_engine::Config::UNLIMITED).await;
+    let timings = timings_for(files, tree_vm::Config::UNLIMITED).await;
     assert_eq!(timings.languages, [("javascript".to_owned(), 1)]);
     assert_eq!(timings.slowest_paths, ["a.ts"]);
 }
@@ -179,9 +179,9 @@ async fn language_timings_exclude_files_beyond_max_files() {
         ("root/b.js", b"function b() {}\n"),
         ("root/c.js", b"function c() {}\n"),
     ];
-    let limits = rule_engine::Config {
+    let limits = tree_vm::Config {
         max_inputs: 1,
-        ..rule_engine::Config::UNLIMITED
+        ..tree_vm::Config::UNLIMITED
     };
     let timings = timings_for(files, limits).await;
     assert_eq!(timings.languages, [("javascript".to_owned(), 1)]);
@@ -200,9 +200,9 @@ async fn files_nested_past_the_default_depth_limit_are_indexed_up_to_the_limit()
         ("root/nested.js", nested.as_bytes()),
         ("root/flat.js", b"function flat() {}\n"),
     ];
-    let limits = rule_engine::Config {
+    let limits = tree_vm::Config {
         max_tree_depth: limits(&config()).max_tree_depth,
-        ..rule_engine::Config::UNLIMITED
+        ..tree_vm::Config::UNLIMITED
     };
     let timings = timings_for(files, limits).await;
     assert!(timings.skipped_paths.is_empty());
@@ -215,9 +215,9 @@ async fn a_long_operator_chain_is_indexed_under_the_default_depth_limit() {
     let terms = vec!["c"; 5_000].join(" +\n");
     let source = format!("function t() {{}}\nfunction f(c) {{\nt();\nreturn {terms};\n}}\n");
     let files: &[(&str, &[u8])] = &[("root/sum.js", source.as_bytes())];
-    let limits = rule_engine::Config {
+    let limits = tree_vm::Config {
         max_tree_depth: limits(&config()).max_tree_depth,
-        ..rule_engine::Config::UNLIMITED
+        ..tree_vm::Config::UNLIMITED
     };
     let timings = timings_for(files, limits).await;
     assert!(timings.skipped_paths.is_empty());
@@ -236,9 +236,9 @@ async fn a_long_or_pattern_is_indexed_under_the_default_depth_limit() {
         codes.join("\n            or ")
     );
     let files: &[(&str, &[u8])] = &[("root/Facts.cs", source.as_bytes())];
-    let limits = rule_engine::Config {
+    let limits = tree_vm::Config {
         max_tree_depth: limits(&config()).max_tree_depth,
-        ..rule_engine::Config::UNLIMITED
+        ..tree_vm::Config::UNLIMITED
     };
     let timings = timings_for(files, limits).await;
     assert!(timings.skipped_paths.is_empty());
@@ -252,7 +252,7 @@ async fn a_deep_relative_import_stays_inside_the_rewrite_budget() {
         ".".repeat(60_000)
     );
     let files: &[(&str, &[u8])] = &[("root/main.py", deep.as_bytes())];
-    let limits = rule_engine::Config::UNLIMITED.with("file_rewrite_ms", 2_000);
+    let limits = tree_vm::Config::UNLIMITED.with("file_rewrite_ms", 2_000);
     let timings = timings_for(files, limits).await;
     assert_eq!(timings.skipped_paths, Vec::<String>::new());
     assert_eq!(timings.languages, [("python".to_owned(), 1)]);
@@ -285,7 +285,7 @@ async fn the_cross_file_budget_stops_package_reexports() {
         "namespace Big;",
         "public class NAME {}\n",
     );
-    let limits = rule_engine::Config::UNLIMITED.with("cross_file_resolve_ms", 1);
+    let limits = tree_vm::Config::UNLIMITED.with("cross_file_resolve_ms", 1);
     let timings = timings_for(&as_files(&files), limits.clone()).await;
     assert_eq!(timings.skipped_paths, [""]);
     assert_eq!(timings.skipped_reasons, ["timeout_cross_file"]);
@@ -301,8 +301,8 @@ async fn cross_file_resolution_stops_at_the_name_limit() {
         "namespace Big;",
         "public class NAME {}\n",
     );
-    let limits = rule_engine::Config {
-        ..rule_engine::Config::UNLIMITED
+    let limits = tree_vm::Config {
+        ..tree_vm::Config::UNLIMITED
     };
     let timings = timings_for(&as_files(&files), limits.clone()).await;
     assert_eq!(timings.skipped_paths, [""]);
@@ -313,7 +313,7 @@ async fn cross_file_resolution_stops_at_the_name_limit() {
 
 #[tokio::test]
 async fn a_package_shared_by_many_files_resolves_inside_the_cross_file_budget() {
-    let limits = rule_engine::Config::UNLIMITED.with("cross_file_resolve_ms", 60_000);
+    let limits = tree_vm::Config::UNLIMITED.with("cross_file_resolve_ms", 60_000);
     for (path, header, class) in [
         ("Big/F{}.cs", "namespace Big;", "public class NAME {}\n"),
         ("big/F{}.scala", "package big", "class NAME\n"),
@@ -334,7 +334,7 @@ async fn a_read_inside_deeply_nested_loops_links_inside_the_budget() {
         "}\n".repeat(2_000)
     );
     let files: &[(&str, &[u8])] = &[("root/loops.js", nested.as_bytes())];
-    let limits = rule_engine::Config::UNLIMITED.with("file_link_ms", 5_000);
+    let limits = tree_vm::Config::UNLIMITED.with("file_link_ms", 5_000);
     let timings = timings_for(files, limits).await;
     assert_eq!(timings.skipped_paths, Vec::<String>::new());
 }
@@ -347,7 +347,7 @@ async fn a_value_copied_into_its_own_fields_links_without_a_copy_limit() {
         ("root/src/lib.rs", body.as_bytes()),
         ("root/src/flat.rs", b"fn flat() {}\n"),
     ];
-    let timings = timings_for(files, rule_engine::Config::UNLIMITED).await;
+    let timings = timings_for(files, tree_vm::Config::UNLIMITED).await;
     assert!(timings.skipped_paths.is_empty());
     assert!(timings.limited_reasons.is_empty());
 }
@@ -364,15 +364,15 @@ async fn a_file_with_more_edges_than_the_limit_is_skipped() {
         ("root/wide.js", wide.as_bytes()),
         ("root/flat.js", b"function flat() {}\n"),
     ];
-    let limits = rule_engine::Config {
+    let limits = tree_vm::Config {
         max_tree_edges: 1_000,
-        ..rule_engine::Config::UNLIMITED
+        ..tree_vm::Config::UNLIMITED
     };
     assert_eq!(
         timings_for(files, limits.clone()).await.skipped_paths,
         ["wide.js"]
     );
-    let unlimited = timings_for(files, rule_engine::Config::UNLIMITED).await;
+    let unlimited = timings_for(files, tree_vm::Config::UNLIMITED).await;
     assert!(unlimited.skipped_paths.is_empty());
     let timings = timings_for(files, limits).await;
     assert_eq!(timings.skipped_reasons, ["too_many_edges"]);
@@ -384,7 +384,7 @@ async fn language_timings_exclude_files_killed_by_the_parse_budget() {
         ("root/a.js", b"function a() {}\n"),
         ("root/b.js", b"function b() {}\n"),
     ];
-    let limits = rule_engine::Config::UNLIMITED.with("file_parse_ms", 0);
+    let limits = tree_vm::Config::UNLIMITED.with("file_parse_ms", 0);
     let timings = timings_for(files, limits).await;
     assert_eq!(timings.errors, 0);
     assert_eq!(timings.skipped_paths, ["a.js", "b.js"]);
@@ -398,7 +398,7 @@ async fn language_timings_keep_files_killed_by_the_resolve_budget() {
         ("root/a.js", b"function a() {}\n"),
         ("root/b.js", b"function b() {}\n"),
     ];
-    let limits = rule_engine::Config::UNLIMITED.with("file_resolve_ms", 0);
+    let limits = tree_vm::Config::UNLIMITED.with("file_resolve_ms", 0);
     let timings = timings_for(files, limits).await;
     assert_eq!(timings.errors, 0);
     assert_eq!(timings.skipped_paths, ["a.js", "b.js"]);
@@ -705,7 +705,7 @@ fn config() -> CodeIndexingPipelineConfig {
 
 fn options() -> Options {
     Options {
-        limits: rule_engine::Config::UNLIMITED,
+        limits: tree_vm::Config::UNLIMITED,
         worker_threads: config().worker_threads,
         concurrent_families: code_graph::v2::PipelineConfig::default().concurrent_languages(),
         small_family_files: config().small_repo_max_files,
@@ -735,7 +735,7 @@ fn engine_limits_come_from_the_server_config_and_zero_means_no_limit() {
             configured.per_file_timeout_ms,
             configured.cross_file_resolve_timeout_ms,
         ]
-        .map(|ms| Some(rule_engine::sentinel::Budget::Millis(ms)))
+        .map(|ms| Some(tree_vm::sentinel::Budget::Millis(ms)))
     );
     assert_eq!(mapped.max_inputs, configured.max_files);
     assert_eq!(mapped.max_tree_depth, configured.max_tree_depth);
@@ -754,7 +754,7 @@ fn engine_limits_come_from_the_server_config_and_zero_means_no_limit() {
         max_file_edges: 0,
         ..configured
     });
-    assert_eq!(unlimited, rule_engine::Config::UNLIMITED);
+    assert_eq!(unlimited, tree_vm::Config::UNLIMITED);
 }
 
 #[tokio::test]
@@ -896,9 +896,9 @@ async fn manifests_past_the_byte_limit_are_reported_and_not_read() {
         ("root/c/package.json", manifest),
         ("root/a/index.js", b"export function a() {}\n"),
     ];
-    let limits = rule_engine::Config {
+    let limits = tree_vm::Config {
         max_set_input_bytes: 2 * manifest.len() as u64,
-        ..rule_engine::Config::UNLIMITED
+        ..tree_vm::Config::UNLIMITED
     };
     let timings = timings_for(files, limits).await;
     assert!(timings.skipped_paths.is_empty());
@@ -926,7 +926,7 @@ async fn nested_definitions_index_without_a_member_limit() {
         .iter()
         .map(|(path, source)| (path.as_str(), source.as_bytes()))
         .collect();
-    let timings = timings_for(&files, rule_engine::Config::UNLIMITED).await;
+    let timings = timings_for(&files, tree_vm::Config::UNLIMITED).await;
     assert!(timings.skipped_paths.is_empty());
     assert_eq!(timings.limited_reasons, vec!["fqn_truncated"; 26]);
     assert_eq!(timings.errors, 0);
@@ -939,7 +939,7 @@ async fn qualified_names_past_the_segment_limit_keep_their_innermost_segments() 
         .collect();
     let source = format!("{opens}{}", "}\n".repeat(70));
     let files: &[(&str, &[u8])] = &[("root/deep.js", source.as_bytes())];
-    let timings = timings_for(files, rule_engine::Config::UNLIMITED).await;
+    let timings = timings_for(files, tree_vm::Config::UNLIMITED).await;
     assert!(timings.skipped_paths.is_empty());
     assert_eq!(timings.limited_reasons, ["fqn_truncated"]);
     assert_eq!(timings.errors, 0);

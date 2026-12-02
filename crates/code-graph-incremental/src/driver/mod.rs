@@ -11,11 +11,11 @@ pub use state::{SNAPSHOT_VERSION, SourceFile, State};
 
 use crate::error::Error;
 use crate::language::SupportLang;
-use rule_engine::Input;
-use rule_engine::sentinel::{Cut, Killed, Sentinel};
-use rule_engine::session::{Fingerprint, Grouped, Reindexing, Session, fingerprint};
-use rule_engine::tree::{Edge, Tree};
-use rule_engine::{Engine, Row};
+use tree_vm::Input;
+use tree_vm::sentinel::{Cut, Killed, Sentinel};
+use tree_vm::session::{Fingerprint, Grouped, Reindexing, Session, fingerprint};
+use tree_vm::tree::{Edge, Tree};
+use tree_vm::{Engine, Row};
 
 #[derive(Default)]
 pub struct Report {
@@ -24,7 +24,7 @@ pub struct Report {
     pub unread_files: Vec<String>,
     pub files: HashMap<String, FileStats>,
     pub rows: Vec<Row>,
-    pub counters: rule_engine::Counters,
+    pub counters: tree_vm::Counters,
 }
 
 pub struct FileStats {
@@ -261,7 +261,7 @@ fn insert(
     Ok(())
 }
 
-type Parsed = (Vec<Tree>, Vec<Edge>, Vec<Cut>, rule_engine::Counters);
+type Parsed = (Vec<Tree>, Vec<Edge>, Vec<Cut>, tree_vm::Counters);
 
 fn one_file(engine: &Engine, file: &SourceFile, run: &Sentinel) -> Result<Parsed, Killed> {
     let (tree, cut) = crate::frontend::parse(engine, &file.path, &file.content, run)?;
@@ -385,22 +385,17 @@ fn unparsed(
     }
 }
 
-pub(crate) fn tag_language(group: &mut [Tree], lang: &rule_engine::intern::Symbols) {
+pub(crate) fn tag_language(group: &mut [Tree], lang: &tree_vm::intern::Symbols) {
     if let Some(language) = SupportLang::from_path(&group[0].label) {
         let language: &str = language.into();
         let (key, val) = (lang.syms.intern("language"), lang.syms.intern(language));
         let root = group[0].root().index();
-        rule_engine::tree::tag(&mut group[0], root, key, val);
+        tree_vm::tree::tag(&mut group[0], root, key, val);
     }
 }
 
-pub(crate) fn stub(
-    lang: &rule_engine::intern::Symbols,
-    path: &str,
-    size: u64,
-    reason: &str,
-) -> Tree {
-    let mut tree = Tree::new(rule_engine::tree::Node {
+pub(crate) fn stub(lang: &tree_vm::intern::Symbols, path: &str, size: u64, reason: &str) -> Tree {
+    let mut tree = Tree::new(tree_vm::tree::Node {
         kind: lang.intern_kind("__source_file"),
         named: true,
         sym: lang.syms.intern(path),
@@ -410,7 +405,7 @@ pub(crate) fn stub(
     tree.label = path.to_string();
     if !reason.is_empty() {
         tree.set_tag(
-            rule_engine::Id::new(0),
+            tree_vm::Id::new(0),
             lang.syms.intern("reason"),
             lang.syms.intern(reason),
         );

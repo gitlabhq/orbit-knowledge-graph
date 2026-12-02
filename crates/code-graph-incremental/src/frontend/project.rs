@@ -1,10 +1,10 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use rule_engine::intern::Symbols;
-use rule_engine::sentinel::{Cut, Killed, Sentinel};
-use rule_engine::spec::DataSpec;
-use rule_engine::tree::{Building, Node, Tree};
-use rule_engine::{Config, Input, Settings, Source};
+use tree_vm::intern::Symbols;
+use tree_vm::sentinel::{Cut, Killed, Sentinel};
+use tree_vm::spec::DataSpec;
+use tree_vm::tree::{Building, Node, Tree};
+use tree_vm::{Config, Input, Settings, Source};
 
 #[derive(Clone)]
 pub enum ParseFormat {
@@ -30,7 +30,7 @@ impl Source for ProjectTree {
         Some("project")
     }
 
-    fn load(&mut self, settings: Settings<'_>) -> Result<(), rule_engine::Error> {
+    fn load(&mut self, settings: Settings<'_>) -> Result<(), tree_vm::Error> {
         if let Some(DataSpec::List(entries)) = settings.get("parse_files") {
             for entry in entries {
                 let texts = entry.texts();
@@ -42,16 +42,15 @@ impl Source for ProjectTree {
                     [name, "raw", extract] => {
                         (*name, ParseFormat::Raw(regex::Regex::new(extract)?))
                     }
-                    _ => return Err(rule_engine::Error(format!("parse_files entry {fields:?}"))),
+                    _ => return Err(tree_vm::Error(format!("parse_files entry {fields:?}"))),
                 };
                 if !self
                     .parse_files
                     .iter()
                     .any(|p| p.name.glob().glob() == name)
                 {
-                    let glob = globset::Glob::new(name).map_err(|e| {
-                        rule_engine::Error(format!("parse_files name {name:?}: {e}"))
-                    })?;
+                    let glob = globset::Glob::new(name)
+                        .map_err(|e| tree_vm::Error(format!("parse_files name {name:?}: {e}")))?;
                     self.parse_files.push(ParseFile {
                         name: glob.compile_matcher(),
                         format,
@@ -157,7 +156,7 @@ fn leaf(kind: u16, sym: u32) -> Node {
 fn inline_config(
     content: &str,
     format: &ParseFormat,
-    parent: rule_engine::Id<rule_engine::tree::Node>,
+    parent: tree_vm::Id<tree_vm::tree::Node>,
     tree: &mut Tree<Building>,
     lang: &Symbols,
 ) {
@@ -267,7 +266,7 @@ fn toml_to_json(v: toml::Value) -> serde_json::Value {
 
 fn emit_json_value(
     val: &serde_json::Value,
-    parent: rule_engine::Id<rule_engine::tree::Node>,
+    parent: tree_vm::Id<tree_vm::tree::Node>,
     tree: &mut Tree<Building>,
     lang: &Symbols,
 ) {

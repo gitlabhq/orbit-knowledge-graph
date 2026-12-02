@@ -1,8 +1,8 @@
 pub mod code;
 pub mod ssa;
 
-use rule_engine::EngineBuilder;
-use rule_engine::modules::{core::Core, text::Text};
+use tree_vm::EngineBuilder;
+use tree_vm::modules::{core::Core, text::Text};
 
 pub fn mount(builder: EngineBuilder) -> EngineBuilder {
     builder

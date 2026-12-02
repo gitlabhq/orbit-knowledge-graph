@@ -1,7 +1,7 @@
 use smallvec::SmallVec;
 
 use super::{Flow, Names, Ssa, Values};
-use rule_engine::{Cursor, Cx, Val, Vals, one};
+use tree_vm::{Cursor, Cx, Val, Vals, one};
 
 pub(super) enum Act {
     Leave,

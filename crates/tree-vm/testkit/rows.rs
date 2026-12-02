@@ -1,4 +1,4 @@
-use rule_engine::{Cx, Function, Module, Row, Val, Vals, function};
+use tree_vm::{Cx, Function, Module, Row, Val, Vals, function};
 
 pub struct Rows;
 
@@ -22,7 +22,7 @@ fn write(cx: &mut Cx<'_, '_, Rows>, a: &[Vals]) {
         return;
     };
     cx.emit_row(Row {
-        shape: rule_engine::Id::new(shape),
+        shape: tree_vm::Id::new(shape),
         at,
         values: a[2..].iter().map(|v| v.first().copied()).collect(),
     });

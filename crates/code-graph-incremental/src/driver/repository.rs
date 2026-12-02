@@ -5,9 +5,9 @@ use super::Report;
 use crate::language::SupportLang;
 use crate::{Envelope, Error};
 use arrow::record_batch::RecordBatch;
-use rule_engine::sentinel::Sentinel;
-use rule_engine::{Config, Engine};
 use rustc_hash::FxHashSet;
+use tree_vm::sentinel::Sentinel;
+use tree_vm::{Config, Engine};
 
 pub const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
 
@@ -243,7 +243,7 @@ fn on_worker_pool<T: Send>(
             .num_threads(threads)
             .stack_size(WORKER_STACK_BYTES)
             .build()
-            .map_err(|error| rule_engine::Error(error.to_string()))?
+            .map_err(|error| tree_vm::Error(error.to_string()))?
             .install(work)
     }))
     .unwrap_or_else(|payload| {

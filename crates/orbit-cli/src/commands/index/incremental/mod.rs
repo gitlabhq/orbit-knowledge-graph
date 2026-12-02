@@ -475,11 +475,7 @@ pub(crate) fn refresh_now(repo: PathBuf, db: Option<PathBuf>, files: Vec<String>
             Ok(state::Indexing {
                 root: git.repo_path.clone(),
                 paths,
-                run: rule_engine::sentinel::Sentinel::new(
-                    "run",
-                    "",
-                    engine.config.budget("total_ms"),
-                ),
+                run: tree_vm::sentinel::Sentinel::new("run", "", engine.config.budget("total_ms")),
                 bars: None,
             })
         },

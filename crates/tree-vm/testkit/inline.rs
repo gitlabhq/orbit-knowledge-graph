@@ -1,8 +1,8 @@
-use rule_engine::intern::Symbols;
-use rule_engine::sentinel::{Cut, Killed, Sentinel};
-use rule_engine::tree::{Building, Node, Tree};
-use rule_engine::{Config, Input, Source};
 use serde::{Deserialize, Serialize};
+use tree_vm::intern::Symbols;
+use tree_vm::sentinel::{Cut, Killed, Sentinel};
+use tree_vm::tree::{Building, Node, Tree};
+use tree_vm::{Config, Input, Source};
 
 pub type Spec = serde_json::Value;
 

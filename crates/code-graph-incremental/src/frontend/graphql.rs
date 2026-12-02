@@ -2,8 +2,8 @@ use std::sync::LazyLock;
 
 use orbit_utils::markdown::LineIndex;
 
-use rule_engine::intern::Symbols;
-use rule_engine::tree::{Building, Tree};
+use tree_vm::intern::Symbols;
+use tree_vm::tree::{Building, Tree};
 
 static OPERATION: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(

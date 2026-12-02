@@ -8,7 +8,7 @@ license = "LicenseRef-EE"
 workspace = true
 
 [features]
-profile = ["rule-engine/profile"]
+profile = ["tree-vm/profile"]
 
 [dependencies]
 arrow = { workspace = true }
@@ -17,7 +17,7 @@ globset = { workspace = true }
 regex = { workspace = true }
 rayon = { workspace = true }
 rkyv = { workspace = true }
-rule-engine = { path = "../rule-engine" }
+tree-vm = { path = "../tree-vm" }
 rustc-hash = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }

@@ -1516,7 +1516,6 @@ dependencies = [
  "rayon",
  "regex",
  "rkyv",
- "rule-engine",
  "rustc-hash 2.1.3",
  "serde",
  "serde_json",
@@ -1548,6 +1547,7 @@ dependencies = [
  "tree-sitter-swift",
  "tree-sitter-typescript",
  "tree-sitter-zig",
+ "tree-vm",
  "twox-hash",
  "zstd 0.14.3",
 ]
@@ -3414,7 +3414,6 @@ dependencies = [
  "query-data-model",
  "rand 0.10.2",
  "regex",
- "rule-engine",
  "rustc-hash 2.1.3",
  "serde",
  "serde_json",
@@ -3428,6 +3427,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "tree-vm",
  "uuid",
  "zstd 0.14.3",
 ]
@@ -3618,11 +3618,11 @@ dependencies = [
  "orbit-utils",
  "rayon",
  "regex",
- "rule-engine",
  "serde",
  "serde_json",
  "tabled",
  "tempfile",
+ "tree-vm",
 ]
 
 [[package]]
@@ -5004,7 +5004,6 @@ dependencies = [
  "rand 0.10.2",
  "regex",
  "reqwest 0.13.4",
- "rule-engine",
  "rust-embed",
  "rustc-hash 2.1.3",
  "rustix",
@@ -5019,6 +5018,7 @@ dependencies = [
  "toon-format",
  "tracing",
  "tracing-subscriber",
+ "tree-vm",
  "uuid",
 ]
 
@@ -7826,28 +7826,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rule-engine"
-version = "0.1.0"
-dependencies = [
- "cpu-time",
- "lasso",
- "libproc",
- "pest",
- "pest_derive",
- "rayon",
- "regex",
- "rkyv",
- "rustc-hash 2.1.3",
- "serde",
- "serde-saphyr 1.1.0",
- "serde_json",
- "smallvec",
- "stacker",
- "twox-hash",
- "zstd 0.14.3",
-]
-
-[[package]]
 name = "rust-embed"
 version = "8.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9764,6 +9742,28 @@ checksum = "ab11fc124851b0db4dd5e55983bbd9631192e93238389dcd44521715e5d53e28"
 dependencies = [
  "cc",
  "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-vm"
+version = "0.1.0"
+dependencies = [
+ "cpu-time",
+ "lasso",
+ "libproc",
+ "pest",
+ "pest_derive",
+ "rayon",
+ "regex",
+ "rkyv",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde-saphyr 1.1.0",
+ "serde_json",
+ "smallvec",
+ "stacker",
+ "twox-hash",
+ "zstd 0.14.3",
 ]
 
 [[package]]

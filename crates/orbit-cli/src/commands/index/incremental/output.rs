@@ -6,8 +6,8 @@ use code_graph_incremental::driver::{FileStats, Report};
 use code_graph_incremental::language::SupportLang;
 use code_graph_incremental::{Envelope, Scalar, State};
 use orbit_arrow::ArrowUtils;
-use rule_engine::Engine;
 use rustc_hash::FxHashSet;
+use tree_vm::Engine;
 
 use crate::database::GraphWriter;
 use crate::workspace::GitInfo;
@@ -199,13 +199,13 @@ pub(super) fn replacement(
         .map(|node| node.destination_table.as_str());
     let mut rows = Vec::new();
     let mut edges = Vec::new();
-    let only: FxHashSet<rule_engine::Id<rule_engine::tree::Tree>> = state
+    let only: FxHashSet<tree_vm::Id<tree_vm::tree::Tree>> = state
         .session
         .trees
         .iter()
         .enumerate()
         .filter(|(_, tree)| files.contains(tree.label.as_str()))
-        .map(|(index, _)| rule_engine::Id::new(index as u32))
+        .map(|(index, _)| tree_vm::Id::new(index as u32))
         .collect();
     let scope = Scope {
         include_directories: false,

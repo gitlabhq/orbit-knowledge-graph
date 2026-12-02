@@ -4,7 +4,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::{SmallVec, smallvec};
 
 use super::{Key, Kinds, Names, Ssa, Value};
-use rule_engine::{Cursor, Cx, Val};
+use tree_vm::{Cursor, Cx, Val};
 
 type Fields = FxHashMap<u32, u32>;
 

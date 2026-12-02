@@ -6,10 +6,10 @@ pub mod vue;
 
 use crate::language::SupportLang;
 use orbit_utils::markdown::LineIndex;
-use rule_engine::intern::Symbols;
-use rule_engine::sentinel::{Cut, Killed, Sentinel};
-use rule_engine::tree::{Building, Node, Tree};
-use rule_engine::{Config, Engine, Input, Source};
+use tree_vm::intern::Symbols;
+use tree_vm::sentinel::{Cut, Killed, Sentinel};
+use tree_vm::tree::{Building, Node, Tree};
+use tree_vm::{Config, Engine, Input, Source};
 
 const PARSE: &str = "parse";
 
