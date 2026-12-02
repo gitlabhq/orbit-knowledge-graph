@@ -552,11 +552,12 @@ mod tests {
     }
 
     #[test]
-    fn billing_observer_drops_saas_event_with_half_billing_entity_pair() {
+    fn billing_observer_drops_saas_event_with_invalid_billing_entity_pair() {
         for (entity_type, entity_id) in [
             (Some("top_level_group".into()), None),
             (None, Some(42)),
             (Some(String::new()), Some(42)),
+            (Some("organization".into()), Some(42)),
             (Some("top_level_group".into()), Some(0)),
         ] {
             let tracker = Arc::new(InMemoryBillingTracker::default());

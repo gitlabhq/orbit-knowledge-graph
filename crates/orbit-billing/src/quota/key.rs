@@ -3,6 +3,8 @@ use secrecy::SecretString;
 use super::inputs::QuotaCheckInputs;
 use crate::constants;
 
+const ALLOWED_BILLING_ENTITY_TYPES: &[&str] = &["top_level_group"];
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct CacheKey {
     pub realm: String,
@@ -40,7 +42,8 @@ impl CdotRequest {
             match (&inputs.billing_entity_type, inputs.billing_entity_id) {
                 (None, None) => (None, None),
                 (Some(entity_type), Some(entity_id))
-                    if !entity_type.is_empty() && entity_id > 0 =>
+                    if ALLOWED_BILLING_ENTITY_TYPES.contains(&entity_type.as_str())
+                        && entity_id > 0 =>
                 {
                     (Some(entity_type.clone()), Some(entity_id.to_string()))
                 }
@@ -255,6 +258,7 @@ mod tests {
             (Some("top_level_group".into()), None),
             (None, Some(42)),
             (Some(String::new()), Some(42)),
+            (Some("organization".into()), Some(42)),
             (Some("top_level_group".into()), Some(0)),
             (Some("top_level_group".into()), Some(-1)),
         ] {
