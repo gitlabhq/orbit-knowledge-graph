@@ -131,7 +131,8 @@ pub struct TestSuite {
 #[serde(deny_unknown_fields)]
 pub struct IncrementalStep {
     pub name: String,
-    /// Save the graph and reload it from the snapshot before this step.
+    /// Save the graph and reload it from the snapshot before this step; a
+    /// later snapshot step stages over the suite's snapshot, as a reindex does.
     #[serde(default)]
     pub snapshot: bool,
     #[serde(default)]

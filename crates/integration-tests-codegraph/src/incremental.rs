@@ -170,12 +170,19 @@ fn index_and_check(yaml: &str, budget: Option<&Sentinel>) -> Result<(), Error> {
         &suite.limited,
     );
     let mut engine = engine;
+    let snapshots = tempfile::tempdir().expect("snapshot directory");
+    let snapshot = snapshots.path().join("graph.bin");
 
     for step in &suite.steps {
         if step.snapshot {
-            let snapshot = tempfile::tempdir().expect("snapshot directory");
-            let snapshot = snapshot.path().join("graph.bin");
-            state.save(&engine, &snapshot).expect("save snapshot");
+            if snapshot.exists() {
+                state
+                    .stage(&engine, &snapshot, &snapshot.with_extension("staged"), None)
+                    .and_then(|staged| staged.commit())
+                    .expect("stage snapshot");
+            } else {
+                state.save(&engine, &snapshot).expect("save snapshot");
+            }
             (engine, state) = State::load(&snapshot, lang_id).expect("load snapshot");
         }
         for removed in &step.remove {
