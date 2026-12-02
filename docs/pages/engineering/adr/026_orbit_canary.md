@@ -207,7 +207,6 @@ It becomes possible when authorization moves to a service-neutral internal API (
 
 ## Open questions
 
-- Who pays for the canary's ClickHouse storage and node pool, and which quotas it uses.
 - How team members who work outside the allowlist, such as in support, opt out of the canary.
 
 ## Related issues
