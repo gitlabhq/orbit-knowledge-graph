@@ -19,6 +19,9 @@ pub enum WriteError {
     #[error("graph store throttled the write: {0}")]
     Throttled(String),
 
+    #[error("graph store connection failed: {0}")]
+    Disconnected(String),
+
     #[error("graph store unavailable: {0}")]
     Unavailable(String),
 }

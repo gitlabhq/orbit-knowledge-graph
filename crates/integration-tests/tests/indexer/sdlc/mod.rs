@@ -29,6 +29,8 @@ async fn global_indexing() {
         partitioning::unfinished_partition_blocks_parent_consolidation,
         partitioning::present_parent_takes_single_pull_path_and_honors_floor,
         partitioning::span_smaller_than_partition_count_falls_back_to_single_run,
+        partitioning::an_unreachable_checkpoint_store_backs_off_the_partitioned_load,
+        partitioning::an_unreachable_graph_writer_backs_off_the_partitioned_load,
         first_pass::completed_first_pass_resets_attempts_and_sets_indexed_at,
         first_pass::unfinished_first_pass_counts_each_attempt_with_a_session_query_cache,
         first_pass::incremental_run_keeps_indexed_at_and_ends_with_zero_attempts,
