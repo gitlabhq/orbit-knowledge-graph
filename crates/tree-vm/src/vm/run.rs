@@ -57,17 +57,30 @@ pub struct Indexed<'t> {
     building: IndexCache,
     rules: Rules<'t>,
     budget: &'t Meter,
-    set_index: Lazy<u32, Vec<Loc>>,
-    tails: Lazy<u32, Vec<u32>>,
+    sets: &'t SetMaps,
 }
 
 impl<'t> Indexed<'t> {
-    pub(crate) fn new(image: &Image, rules: Rules<'t>, budget: &'t Meter) -> Self {
-        let slots = image.pipeline.index_count * image.declared.tree_sets.len();
+    pub(crate) fn new(rules: Rules<'t>, budget: &'t Meter, sets: &'t SetMaps) -> Self {
         Self {
             building: IndexCache::default(),
             rules,
             budget,
+            sets,
+        }
+    }
+}
+
+/// Whole-set index maps; valid while no tree in any set changes.
+pub(crate) struct SetMaps {
+    set_index: Lazy<u32, Vec<Loc>>,
+    tails: Lazy<u32, Vec<u32>>,
+}
+
+impl SetMaps {
+    pub(crate) fn new(image: &Image) -> Self {
+        let slots = image.pipeline.index_count * image.declared.tree_sets.len();
+        Self {
             set_index: Lazy::new(slots),
             tails: Lazy::new(slots),
         }
@@ -388,7 +401,7 @@ impl<'t> Run<'t> {
     ) -> Option<&'t FxHashMap<u32, Vec<Loc>>> {
         let ix = self.input.indexed?;
         let at = set.index() * self.image.pipeline.index_count + id.index();
-        Some(ix.set_index.get(at, || {
+        Some(ix.sets.set_index.get(at, || {
             let trees = self.input.trees;
             let mut map: FxHashMap<u32, Vec<Loc>> = FxHashMap::default();
             for ti in trees.range(set).map(Id::new) {
@@ -420,7 +433,7 @@ impl<'t> Run<'t> {
     ) -> Option<&'t FxHashMap<u32, Vec<u32>>> {
         let ix = self.input.indexed?;
         let at = set.index() * self.image.pipeline.index_count + id.index();
-        Some(ix.tails.get(at, || {
+        Some(ix.sets.tails.get(at, || {
             let syms = &self.image.symbols.syms;
             let mut keys: Vec<u32> = self
                 .set_index(set, id)

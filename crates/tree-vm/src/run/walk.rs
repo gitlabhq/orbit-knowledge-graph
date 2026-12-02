@@ -16,7 +16,7 @@ use crate::tree::value::Loc;
 use crate::tree::{Building, Edge, Frozen, IndexCache, NodeSpec, Part, Set, Tree, TreeData, Trees};
 use crate::vm;
 use crate::vm::fixpoint::Fixpoint;
-use crate::vm::run::{Indexed, Reading, Rules, Run};
+use crate::vm::run::{Indexed, Reading, Rules, Run, SetMaps};
 
 pub(crate) trait Walker: Send + Sync {
     fn phase(
@@ -94,6 +94,7 @@ impl Walker for PhaseWalk {
                 .collect::<Vec<Edge>>()
         };
         let mut fixpoint = Fixpoint::rounds();
+        let maps = SetMaps::new(&engine.image);
         let end = loop {
             let n = fixpoint.round() as usize;
             let from = if n == 0 { "start" } else { "round" };
@@ -109,7 +110,17 @@ impl Walker for PhaseWalk {
                     let rules: Vec<usize> = (0..parts.iter().map(|p| p.len()).sum::<usize>())
                         .map(|ti| engine.rules_of(trees, Id::new(ti as u32)))
                         .collect();
-                    walk_shared(phase, n, &parts, reads, &at, &graph, engine, &scope, &rules)
+                    walk_shared(
+                        phase,
+                        n,
+                        &parts,
+                        reads,
+                        &at,
+                        (&graph, &maps),
+                        engine,
+                        &scope,
+                        &rules,
+                    )
                 }
                 false => walk_own(phase, n, sets, engine, &scope),
             };
@@ -356,7 +367,7 @@ fn walk_shared(
     parts: &[Part<'_>],
     reads: u64,
     at: &[Id<Tree>],
-    graph: &Graph,
+    (graph, sets): (&Graph, &SetMaps),
     engine: &Engine,
     scope: &Meter,
     rules: &[usize],
@@ -379,7 +390,7 @@ fn walk_shared(
                 &mut group,
                 top.get(),
                 reads,
-                Some(graph),
+                Some((graph, sets)),
                 (&rules[..at], &rules[at + len..]),
             )
         })
@@ -503,9 +514,10 @@ fn walk_group(
     group: &mut impl Group,
     start: u32,
     reads: u64,
-    graph: Option<&Graph>,
+    shared: Option<(&Graph, &SetMaps)>,
     around: (&[usize], &[usize]),
 ) -> Result<TreeRun, Stop> {
+    let graph = shared.map(|(graph, _)| graph);
     let label = Trees::Sets(&group.view(), reads)
         .get(Id::new(start))
         .label
@@ -554,8 +566,15 @@ fn walk_group(
                                 after: around.1,
                             };
                             let o = &engine.observer;
-                            let indexed =
-                                o.span("indexed", || Indexed::new(image, per_tree, scope));
+                            let own;
+                            let sets = match shared {
+                                Some((_, sets)) => sets,
+                                None => {
+                                    own = SetMaps::new(image);
+                                    &own
+                                }
+                            };
+                            let indexed = o.span("indexed", || Indexed::new(per_tree, scope, sets));
                             let input = Reading {
                                 trees,
                                 ti,
