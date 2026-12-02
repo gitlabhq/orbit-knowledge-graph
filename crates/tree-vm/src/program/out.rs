@@ -6,7 +6,7 @@ use crate::tree::{Building, Edge};
 
 pub const WHOLE: u32 = u32::MAX;
 
-#[derive(Clone)]
+#[derive(Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct Row {
     pub(crate) shape: Id<crate::program::RowShape>,
     pub at: Loc,

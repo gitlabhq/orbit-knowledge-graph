@@ -616,7 +616,9 @@ fn index(driven: &mut Driven, inputs: &Inputs, actual: &mut Actual) {
         .checkpoints
         .iter()
         .map(|c| CheckpointOut {
-            at: format!("{}@{}", c.at().group, c.at().pass),
+            at: c
+                .at()
+                .map_or(String::new(), |at| format!("{}@{}", at.group, at.pass)),
             group_edges: c.group_edges(),
         })
         .collect();
@@ -795,10 +797,10 @@ fn resumes(case: &Case, steps: &[Step], straight: &[Actual]) {
         let want = &straight[at];
         for kept in &done.checkpoints {
             let bytes = kept.to_bytes().unwrap();
-            let checkpoint = tree_vm::Step::<tree_vm::step::Round>::from_bytes(&bytes).unwrap();
-            let name = format!("{}@{}", checkpoint.at().group, checkpoint.at().pass);
-            let (grouped, resumed) = checkpoint.run(&driven.engine, &Meter::none()).unwrap();
-            let session = grouped.indexed();
+            let checkpoint = tree_vm::Snapshot::from_bytes(&bytes).unwrap();
+            let at = checkpoint.at().expect("a checkpoint is paused").clone();
+            let name = format!("{}@{}", at.group, at.pass);
+            let (session, resumed) = checkpoint.run(&driven.engine, &Meter::none()).unwrap();
             let mut got = empty();
             render(&driven.engine, &session, &mut got);
             got.rows = rows(&driven.engine, &session, &resumed.rows);
@@ -807,20 +809,17 @@ fn resumes(case: &Case, steps: &[Step], straight: &[Actual]) {
             assert_eq!(got.tags, want.tags, "resume from {name}: tags");
             let log = log_steps(&resumed.log);
             let is_pass = |l: &LogStep| {
-                l.machine == "group"
-                    && l.of == kept.at().group
-                    && l.to == "pass"
-                    && l.at == Some(kept.at().pass)
+                l.machine == "group" && l.of == at.group && l.to == "pass" && l.at == Some(at.pass)
             };
             let tail = log
                 .iter()
                 .position(is_pass)
-                .unwrap_or_else(|| panic!("resume from {name}: no pass {}", kept.at().pass));
+                .unwrap_or_else(|| panic!("resume from {name}: no pass {}", at.pass));
             let from = want
                 .log
                 .iter()
                 .position(is_pass)
-                .unwrap_or_else(|| panic!("straight run has no pass {}", kept.at().pass));
+                .unwrap_or_else(|| panic!("straight run has no pass {}", at.pass));
             assert_eq!(
                 &log[tail + 1..],
                 &want.log[from + 1..],

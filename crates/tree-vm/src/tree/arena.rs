@@ -1,13 +1,12 @@
 use rustc_hash::FxHashMap;
-use smallvec::SmallVec;
 
-use super::{Building, Editable, NodeSpec, Numbering, Tag, Tree, TreeData};
+use super::{Building, Editable, NodeSpec, Numbering, Tree, TreeData};
 use crate::base::id::Id;
 use crate::base::state::Stage;
 
 pub(crate) const NONE: Id<NodeSpec> = Id::new(u32::MAX);
 
-#[derive(Clone)]
+#[derive(Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub(crate) struct Entry {
     node: NodeSpec,
     parent: Id<NodeSpec>,
@@ -68,40 +67,6 @@ impl Tree<Building> {
         tree.label = label.to_string();
         tree.source = std::sync::Arc::from(source);
         tree
-    }
-
-    pub(crate) fn restore(
-        label: String,
-        slots: usize,
-        root: Id<NodeSpec>,
-        stored: Vec<(Id<NodeSpec>, NodeSpec, Id<NodeSpec>)>,
-        tags: FxHashMap<Id<NodeSpec>, SmallVec<[Tag; 2]>>,
-        mount: (Option<super::Mount>, Vec<(Id<NodeSpec>, u32)>),
-    ) -> Tree {
-        let mut tree = Self::new(NodeSpec::default());
-        tree.nodes = (0..slots as u32).map(Id::new).map(Entry::removed).collect();
-        tree.root = root;
-        tree.label = label;
-        tree.tags = tags;
-        for &(id, node, _) in &stored {
-            tree.nodes[id.index()] = Entry::new(node);
-        }
-        tree.numbering = match slots == stored.len()
-            && stored
-                .iter()
-                .enumerate()
-                .all(|(at, (id, ..))| id.index() == at)
-        {
-            true => Numbering::Preorder,
-            false => Numbering::Kept,
-        };
-        for &(id, _, parent) in &stored {
-            if parent != NONE {
-                tree.attach(parent, id);
-            }
-        }
-        (tree.mount, tree.mounts) = mount;
-        tree.seal()
     }
 }
 

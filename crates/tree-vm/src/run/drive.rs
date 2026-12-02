@@ -8,11 +8,11 @@ use crate::program::Pipeline;
 use crate::run::Engine;
 use crate::run::Input;
 use crate::run::machine::{self, End, Log, Machine};
-use crate::run::reindex::{RunData, Step};
+use crate::run::reindex::RunData;
 use crate::run::report::Report;
 use crate::sentinel::config::Position;
 use crate::sentinel::{Meter, Stop};
-use crate::session::{Grouped, Reindexing, Session};
+use crate::session::{Session, Snapshot};
 use crate::tree::{Building, Edge, Set, Tree};
 
 #[derive(Clone, Copy)]
@@ -21,7 +21,7 @@ pub(crate) struct Resumed {
     pub(crate) from: (usize, usize),
 }
 
-type WholeSets = (Vec<Set>, Session<Reindexing>, Vec<Stop>);
+type WholeSets = (Vec<Set>, Session, Vec<Stop>);
 
 impl Engine {
     pub(crate) fn run_tree(
@@ -87,7 +87,7 @@ impl Engine {
         &self,
         data: RunData,
         run: &Meter,
-    ) -> Result<(Session<Grouped>, Report), Stop> {
+    ) -> Result<(Session, Report), Stop> {
         let log = Log::new(self.image.config.log && Report::KEEPS);
         let state = Machine::start(self, &log, "", machine::Run::Phases);
         let RunData { session, done, .. } = data;
@@ -118,7 +118,7 @@ impl Engine {
         at: Position,
         from: (usize, usize),
         run: &Meter,
-    ) -> Result<(Session<Grouped>, Report), Error> {
+    ) -> Result<(Session, Report), Error> {
         let group = self
             .image
             .pipeline
@@ -142,7 +142,7 @@ impl Engine {
         Ok((session, done))
     }
 
-    fn whole_sets(&self, mut session: Session<Reindexing>, run: &Meter) -> Result<WholeSets, Stop> {
+    fn whole_sets(&self, mut session: Session, run: &Meter) -> Result<WholeSets, Stop> {
         let input = self.image.declared.input_set().index();
         let all: Vec<Input> = session
             .trees
@@ -192,7 +192,7 @@ impl Engine {
         mut state: RunData,
         log: &Log,
         run: &Meter,
-    ) -> Result<(Session<Grouped>, Report), Stop> {
+    ) -> Result<(Session, Report), Stop> {
         while at < self.image.pipeline.phases.len() {
             match self.image.pipeline.group_at(at) {
                 Some(group) => {
@@ -237,7 +237,7 @@ impl Engine {
             false => session.linked(),
         };
         session.touched.extend(touched);
-        Ok((session.grouped(), done))
+        Ok((session, done))
     }
 
     fn step(
@@ -276,8 +276,7 @@ impl Engine {
                         let g = before.partition_point(|&s| s <= ti.get()) - 1;
                         crate::base::id::Id::new(after[g] + ti.get() - before[g])
                     };
-                    let data: &mut crate::session::SessionData = session;
-                    for e in data.own.iter_mut().chain(&mut data.group) {
+                    for e in session.own.iter_mut().chain(&mut session.group) {
                         (e.from_tree, e.to_tree) = (to(e.from_tree), to(e.to_tree));
                     }
                 }
@@ -352,7 +351,7 @@ impl Engine {
                 && resumed.is_none_or(|r| r.pass != n)
                 && self.image.config.checkpoints.keeps(&at)
             {
-                let kept = Step::kept(self, at, from, state);
+                let kept = Snapshot::paused(self, at, from, state);
                 state.done.keep(kept);
             }
             machine.go(machine::Group::Pass(n));
@@ -406,7 +405,7 @@ impl Engine {
     }
 }
 
-fn pass_edges(session: &Session<Reindexing>, from: (usize, usize)) -> Vec<Edge> {
+fn pass_edges(session: &Session, from: (usize, usize)) -> Vec<Edge> {
     session.own[from.0..]
         .iter()
         .chain(&session.group[from.1..])

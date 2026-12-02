@@ -2,7 +2,6 @@ mod config;
 mod engine;
 pub mod ext;
 mod session;
-pub mod step;
 pub mod stock;
 
 #[doc(hidden)]

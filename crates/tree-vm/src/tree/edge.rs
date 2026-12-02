@@ -49,12 +49,6 @@ impl Edge {
         self.attrs[slot] = value + 1;
         self
     }
-    pub fn from_fi(&self) -> usize {
-        self.from_tree.index()
-    }
-    pub fn to_fi(&self) -> usize {
-        self.to_tree.index()
-    }
     pub fn from_loc(&self) -> crate::tree::value::Loc {
         crate::tree::value::Loc {
             ti: self.from_tree,

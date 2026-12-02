@@ -3,7 +3,6 @@ use std::time::Duration;
 use crate::observe::Transition;
 use crate::program::counters::Counters;
 use crate::program::out::Row;
-use crate::run::reindex::{Round, Step};
 use crate::sentinel::Stop;
 
 #[derive(Default)]
@@ -19,7 +18,7 @@ pub struct Report {
     #[cfg(feature = "testkit")]
     pub log: Vec<Transition>,
     #[cfg(feature = "testkit")]
-    pub checkpoints: Vec<Step<Round>>,
+    pub checkpoints: Vec<crate::session::Snapshot>,
 }
 
 pub struct Parsed {
@@ -60,7 +59,7 @@ impl Report {
         not(feature = "testkit"),
         expect(unused_variables, reason = "checkpoints are a testkit field")
     )]
-    pub(crate) fn keep(&mut self, step: Step<Round>) {
+    pub(crate) fn keep(&mut self, step: crate::session::Snapshot) {
         #[cfg(feature = "testkit")]
         self.checkpoints.push(step);
     }
