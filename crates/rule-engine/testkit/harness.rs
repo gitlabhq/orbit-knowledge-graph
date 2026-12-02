@@ -1,11 +1,9 @@
 use std::collections::BTreeMap;
-use std::io;
-use std::sync::Mutex;
 
 use rayon::prelude::*;
 use rule_engine::modules::{core::Core, text::Text};
 use rule_engine::sentinel::{Budget, Cut, Killed, Sentinel};
-use rule_engine::session::{self, Fingerprint, Opened, Session, Store};
+use rule_engine::session::{self, Fingerprint, Opened, Session};
 use rule_engine::tree::{Cursor, Tree};
 use rule_engine::{
     Checkpoint, Config, Counters, Engine, GroupRun, Id, Input, Keep, Loc, PipelineSource, Position,
@@ -38,6 +36,8 @@ struct Case {
 #[serde(deny_unknown_fields)]
 struct InputSpec {
     label: String,
+    #[serde(default)]
+    copies: Option<usize>,
     #[serde(default)]
     tree: Option<Spec>,
     #[serde(default)]
@@ -80,7 +80,16 @@ enum Step {
     Index,
     Reindex(Reindex),
     Save,
+    Stage(Staging),
     Load,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Staging {
+    #[serde(default)]
+    touched: bool,
+    commit: bool,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -119,6 +128,8 @@ pub struct Expect {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trees: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    trees_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     log_only: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     log: Option<Vec<String>>,
@@ -135,7 +146,11 @@ pub struct Expect {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fires: Option<BTreeMap<String, u64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    blocks_written: Option<usize>,
+    blocks_added: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blocks_removed: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    index_changed: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,55 +205,48 @@ struct Actual {
     cuts: Vec<String>,
     counters: BTreeMap<String, BTreeMap<String, u64>>,
     fires: BTreeMap<String, u64>,
-    blocks_written: usize,
+    blocks_added: usize,
+    blocks_removed: usize,
+    index_changed: bool,
 }
 
-#[derive(Default)]
-struct Memory(Mutex<BTreeMap<String, Vec<u8>>>);
+struct Dir(std::path::PathBuf);
 
-impl Store for Memory {
-    fn get(&self, name: &str) -> io::Result<Vec<u8>> {
-        self.0
-            .lock()
-            .unwrap()
-            .get(name)
-            .cloned()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name.to_string()))
+impl Dir {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("testkit-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
     }
 
-    fn put(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
-        self.0
-            .lock()
-            .unwrap()
-            .insert(name.to_string(), bytes.to_vec());
-        Ok(())
+    fn snapshot(&self) -> std::path::PathBuf {
+        self.0.join("graph.bin")
     }
 
-    fn has(&self, name: &str) -> bool {
-        self.0.lock().unwrap().contains_key(name)
+    fn files(&self) -> BTreeMap<String, Vec<u8>> {
+        let mut out = BTreeMap::new();
+        let mut stack = vec![self.0.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                match path.is_dir() {
+                    true => stack.push(path),
+                    false => {
+                        let name = path.strip_prefix(&self.0).unwrap().display().to_string();
+                        out.insert(name, std::fs::read(&path).unwrap());
+                    }
+                }
+            }
+        }
+        out
     }
+}
 
-    fn remove(&self, name: &str) -> io::Result<()> {
-        self.0.lock().unwrap().remove(name);
-        Ok(())
-    }
-
-    fn rename(&self, from: &str, to: &str) -> io::Result<()> {
-        let mut map = self.0.lock().unwrap();
-        let bytes = map.remove(from).unwrap();
-        map.insert(to.to_string(), bytes);
-        Ok(())
-    }
-
-    fn blocks(&self) -> io::Result<Vec<String>> {
-        Ok(self
-            .0
-            .lock()
-            .unwrap()
-            .keys()
-            .filter(|k| k.starts_with(session::BLOCK))
-            .cloned()
-            .collect())
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -272,7 +280,12 @@ pub fn run(path: &str) {
         expects.len()
     );
     if std::env::var_os("KIT_BLESS").is_some() {
-        let blessed: Vec<Expect> = expects.iter().zip(&one).map(|(e, a)| bless(e, a)).collect();
+        let lone = expects.len() == 1;
+        let blessed: Vec<Expect> = expects
+            .iter()
+            .zip(&one)
+            .map(|(e, a)| bless(e, a, lone))
+            .collect();
         if blessed != expects {
             write_expect(path, &text, &blessed);
         }
@@ -380,6 +393,20 @@ fn build_engine(
 
 type Inputs = Vec<(String, String)>;
 
+fn expanded(specs: &[InputSpec]) -> Inputs {
+    specs
+        .iter()
+        .flat_map(|spec| {
+            let text = text_of(spec);
+            let labels: Vec<String> = match spec.copies {
+                Some(n) => (0..n).map(|i| format!("{}{i}", spec.label)).collect(),
+                None => vec![spec.label.clone()],
+            };
+            labels.into_iter().map(move |l| (l, text.clone()))
+        })
+        .collect()
+}
+
 fn text_of(input: &InputSpec) -> String {
     serde_json::to_string(&Content {
         tree: input.tree.clone(),
@@ -393,6 +420,7 @@ struct Driven {
     session: Session,
     whole: Vec<Vec<Tree>>,
     group: Option<GroupRun>,
+    changed: Vec<String>,
 }
 
 fn drive(case: &Case, steps: &[Step], keep: Option<Keep>) -> Vec<Actual> {
@@ -413,52 +441,76 @@ fn drive_with(
             return vec![actual];
         }
     };
-    let mut inputs: Inputs = case
-        .inputs
-        .iter()
-        .map(|i| (i.label.clone(), text_of(i)))
-        .collect();
+    let mut inputs: Inputs = expanded(&case.inputs);
     let mut driven = Driven {
         engine,
         session: Session::default(),
         whole: Vec::new(),
         group: None,
+        changed: Vec::new(),
     };
-    let store = Memory::default();
+    let dir = Dir::new();
+    let path = dir.snapshot();
     let mut out = Vec::new();
     for step in steps {
         let mut actual = empty();
+        let before = dir.files();
+        driven.group = None;
         match step {
             Step::Index => index(&mut driven, &inputs, &mut actual),
             Step::Reindex(change) => {
-                for input in &change.change {
-                    let text = text_of(input);
-                    match inputs.iter_mut().find(|(l, _)| *l == input.label) {
+                for (label, text) in expanded(&change.change) {
+                    match inputs.iter_mut().find(|(l, _)| *l == label) {
                         Some(held) => held.1 = text,
-                        None => inputs.push((input.label.clone(), text)),
+                        None => inputs.push((label, text)),
                     }
                 }
                 inputs.retain(|(l, _)| !change.remove.contains(l));
                 index(&mut driven, &inputs, &mut actual);
             }
-            Step::Save => {
-                let before = store.blocks().unwrap().len();
-                driven
+            Step::Save => driven.session.save(&driven.engine, &path, b"").unwrap(),
+            Step::Stage(staging) => {
+                let touched: rustc_hash::FxHashSet<Id<Tree>> = driven
                     .session
-                    .write(&driven.engine, &store, "index", "index", None, b"")
+                    .trees
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| driven.changed.contains(&t.label))
+                    .map(|(ti, _)| Id::new(ti as u32))
+                    .collect();
+                let staged = driven
+                    .session
+                    .stage(
+                        &driven.engine,
+                        rule_engine::dir::Snapshot::at(&path),
+                        &path.with_extension("staged"),
+                        staging.touched.then_some(&touched),
+                        b"",
+                    )
                     .unwrap();
-                actual.blocks_written = store.blocks().unwrap().len() - before;
+                if staging.commit {
+                    staged.commit().unwrap();
+                }
             }
             Step::Load => {
-                let opened = Opened::open(&store, "index").unwrap();
+                let (store, name) = rule_engine::dir::DirStore::at(&path);
+                let opened = Opened::open(&store, &name).unwrap();
                 let engine =
                     build_engine(case, config(case, keep.clone()), Some(opened.symbols)).unwrap();
-                let opened = Opened::open(&store, "index").unwrap();
+                let opened = Opened::open(&store, &name).unwrap();
                 driven.session = opened.read(&store, &engine).unwrap();
                 driven.engine = engine;
                 driven.group = None;
             }
         }
+        let after = dir.files();
+        let blocks = |files: &BTreeMap<String, Vec<u8>>| -> std::collections::BTreeSet<String> {
+            files.keys().filter(|k| k.contains('/')).cloned().collect()
+        };
+        let (was, now) = (blocks(&before), blocks(&after));
+        actual.blocks_added = now.difference(&was).count();
+        actual.blocks_removed = was.difference(&now).count();
+        actual.index_changed = before.get("graph.bin") != after.get("graph.bin");
         render(&driven.engine, &driven.session, &driven.whole, &mut actual);
         each(&driven);
         out.push(actual);
@@ -481,7 +533,9 @@ fn empty() -> Actual {
         cuts: Vec::new(),
         counters: BTreeMap::new(),
         fires: BTreeMap::new(),
-        blocks_written: 0,
+        blocks_added: 0,
+        blocks_removed: 0,
+        index_changed: false,
     }
 }
 
@@ -493,6 +547,7 @@ fn index(driven: &mut Driven, inputs: &Inputs, actual: &mut Actual) {
         .collect();
     let mut reindex = std::mem::take(&mut driven.session).diff(&entries);
     actual.changed = reindex.changed().to_vec();
+    driven.changed = actual.changed.clone();
     actual.removed = reindex.removed().to_vec();
     let run = Sentinel::disabled();
     let texts: BTreeMap<&str, &str> = inputs
@@ -807,8 +862,8 @@ fn resumes(case: &Case, steps: &[Step], straight: &[Actual]) {
     );
 }
 
-fn bless(want: &Expect, got: &Actual) -> Expect {
-    let any = *want == Expect::default();
+fn bless(want: &Expect, got: &Actual, lone: bool) -> Expect {
+    let any = lone && *want == Expect::default();
     let keep = |set: bool| set || any;
     let mut e = Expect::default();
     if got.load_error.is_some() {
@@ -835,6 +890,9 @@ fn bless(want: &Expect, got: &Actual) -> Expect {
     }
     if want.trees.is_some() {
         e.trees = Some(got.trees.clone());
+    }
+    if want.trees_count.is_some() {
+        e.trees_count = Some(got.trees.len());
     }
     e.log_only = want.log_only.clone();
     if want.log.is_some() {
@@ -872,8 +930,14 @@ fn bless(want: &Expect, got: &Actual) -> Expect {
     if want.fires.is_some() {
         e.fires = Some(got.fires.clone());
     }
-    if want.blocks_written.is_some() {
-        e.blocks_written = Some(got.blocks_written);
+    if want.blocks_added.is_some() {
+        e.blocks_added = Some(got.blocks_added);
+    }
+    if want.blocks_removed.is_some() {
+        e.blocks_removed = Some(got.blocks_removed);
+    }
+    if want.index_changed.is_some() {
+        e.index_changed = Some(got.index_changed);
     }
     e
 }
@@ -930,20 +994,19 @@ fn check(path: &str, at: usize, want: &Expect, got: &Actual) {
     same!(kills);
     same!(cuts);
     same!(fires);
+    if let Some(n) = want.trees_count
+        && n != got.trees.len()
+    {
+        fail("trees_count", n.to_string(), got.trees.len().to_string());
+    }
     if let Some(n) = want.edges_count
         && n != got.edges.len()
     {
         fail("edges_count", n.to_string(), got.edges.len().to_string());
     }
-    if let Some(n) = want.blocks_written
-        && n != got.blocks_written
-    {
-        fail(
-            "blocks_written",
-            n.to_string(),
-            got.blocks_written.to_string(),
-        );
-    }
+    same!(blocks_added);
+    same!(blocks_removed);
+    same!(index_changed);
     let log = filtered(&got.log, want.log_only.as_deref());
     if let Some(w) = &want.log
         && *w != log

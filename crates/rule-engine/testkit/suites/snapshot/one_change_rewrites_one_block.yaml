@@ -1,0 +1,44 @@
+name: saving after one input changes replaces one block of many
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: [points]
+  tree_sets: { each: per_input }
+  kinds: [unit, item, ref, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    stages:
+      mark:
+        - stage: mark
+          rewrite:
+            - '$I:item': '#name=@$I'
+inputs:
+  - { label: m, copies: 300, tree: { unit: [ { item: p } ] } }
+steps:
+  - index
+  - save
+  - load
+  - reindex:
+      change:
+        - { label: m7, tree: { unit: [ { item: q } ] } }
+  - save
+  - load
+expect:
+  - {}
+  - blocks_added: 8
+  - {}
+  - changed:
+    - m7
+  - blocks_added: 1
+    blocks_removed: 1
+    index_changed: true
+  - trees_count: 300

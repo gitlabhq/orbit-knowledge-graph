@@ -1,0 +1,57 @@
+name: a removed input leaves the graph after a load, with every edge into it
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: [next, reach]
+  tree_sets: { each: per_input }
+  kinds: [unit, item, ref, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: link, walks: [each], reads: [each] }
+    - { name: close, walks: [each], reads: [each] }
+  groups:
+    - { name: fix, phases: [close], until: stable }
+modules:
+  chain.yaml: |
+    module:
+      name: chain
+      layer: core
+      applies: all
+    stages:
+      link:
+        next:
+          - '(item $R:ref)':
+              next: { from: $ROOT, to: "select(each, '(item)' by @$ROOT, @$R)" }
+      close:
+        hop:
+          - '(item)':
+              reach: { from: $ROOT, to: '$ROOT | follow(next, from)' }
+        extend:
+          - '(item)':
+              reach: { from: $ROOT, to: '$ROOT | follow(next, from) | follow(reach, from)' }
+inputs:
+  - { label: a, tree: { item: { sym: p, children: [ { ref: q } ] } } }
+  - { label: b, tree: { item: { sym: q, children: [ { ref: r } ] } } }
+  - { label: c, tree: { item: r } }
+steps:
+  - index
+  - save
+  - load
+  - reindex: { remove: [b] }
+expect:
+  - edges:
+    - a next -> b
+    - a reach -> b
+    - a reach -> c
+    - b next -> c
+    - b reach -> c
+  - {}
+  - {}
+  - removed:
+    - b
+    edges: []
+    trees:
+    - a (item "p" (ref "q"))
+    - c (item "r")

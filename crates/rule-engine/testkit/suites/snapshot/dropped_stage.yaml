@@ -1,0 +1,42 @@
+name: a dropped stage leaves the live snapshot and its blocks as they were
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: [points]
+  tree_sets: { each: per_input }
+  kinds: [unit, item, ref, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    stages:
+      mark:
+        - stage: mark
+          rewrite:
+            - '$I:item': '#name=@$I'
+inputs:
+  - { label: a, tree: { unit: [ { item: p } ] } }
+steps:
+  - index
+  - save
+  - load
+  - reindex:
+      change:
+        - { label: a, tree: { unit: [ { item: q } ] } }
+  - stage: { commit: false }
+expect:
+  - {}
+  - blocks_added: 1
+  - {}
+  - changed:
+    - a
+  - blocks_added: 0
+    blocks_removed: 0
+    index_changed: false
