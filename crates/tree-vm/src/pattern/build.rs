@@ -6,10 +6,6 @@ use crate::tree::symbols::Symbols;
 type R<T> = Result<T, Error>;
 pub type Data<'s> = &'s dyn Fn(&str) -> Option<Vec<String>>;
 
-fn error(what: impl Into<String>) -> Error {
-    Error(what.into())
-}
-
 pub fn pattern(spec: &syntax::Pattern, slots: &mut Slots, symbols: &Symbols, data: Data) -> R<Pat> {
     match spec {
         syntax::Pattern::NodeSpec { .. } | syntax::Pattern::Cap { .. } => Patterns {
@@ -18,7 +14,7 @@ pub fn pattern(spec: &syntax::Pattern, slots: &mut Slots, symbols: &Symbols, dat
             data,
         }
         .element(spec, 0),
-        _ => Err(error("a pattern starts with a node or a capture")),
+        _ => Err(Error::new("a pattern starts with a node or a capture")),
     }
 }
 
@@ -43,7 +39,7 @@ pub fn template<T>(
 }
 
 fn data_values(data: Data, name: &str) -> R<Vec<String>> {
-    data(name).ok_or_else(|| error(format!("unknown data %{name}")))
+    data(name).ok_or_else(|| Error::new(format!("unknown data %{name}")))
 }
 
 fn test(spec: &syntax::Test, symbols: &Symbols, data: Option<Data>) -> R<Test> {
@@ -51,7 +47,7 @@ fn test(spec: &syntax::Test, symbols: &Symbols, data: Option<Data>) -> R<Test> {
     for kind in &spec.kinds {
         match kind {
             syntax::Kind::Data(name) => {
-                let data = data.ok_or_else(|| error("data is not available here"))?;
+                let data = data.ok_or_else(|| Error::new("data is not available here"))?;
                 kinds.extend(
                     data_values(data, name)?
                         .iter()
@@ -195,7 +191,9 @@ impl Patterns<'_> {
                             Pat::NodeSpec { optional, .. } | Pat::Cap { optional, .. } => {
                                 *optional = true
                             }
-                            _ => return Err(error("only a node or a capture can be optional")),
+                            _ => {
+                                return Err(Error::new("only a node or a capture can be optional"));
+                            }
                         }
                     }
                     kids.push(kid);

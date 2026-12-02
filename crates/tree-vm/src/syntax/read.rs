@@ -30,7 +30,7 @@ pub(crate) fn read(pipeline: &str, modules: &[(&str, &str)]) -> R<Read> {
     let mut by_name = HashMap::new();
     for (at, m) in modules.iter().enumerate() {
         if let Some(other) = by_name.insert(m.name.clone(), at) {
-            return Err(err(format!(
+            return Err(Error::new(format!(
                 "{} and {}: two modules named {}",
                 modules[other].path, m.path, m.name
             )));
@@ -42,7 +42,7 @@ pub(crate) fn read(pipeline: &str, modules: &[(&str, &str)]) -> R<Read> {
             .keys()
             .find(|k| !pipeline.phases.iter().any(|p| p.name == **k))
         {
-            return Err(err(format!("{}: stages: no phase {phase}", m.path)));
+            return Err(Error::new(format!("{}: stages: no phase {phase}", m.path)));
         }
     }
     let loader = Loader {
@@ -106,10 +106,6 @@ pub(crate) fn compose(read: Read, scopes: &[(Option<&str>, bool)]) -> R<(Program
     ))
 }
 
-fn err(msg: impl Into<String>) -> Error {
-    Error(msg.into())
-}
-
 #[derive(PartialEq)]
 enum Applies {
     All,
@@ -151,7 +147,7 @@ struct Module {
 
 impl Module {
     fn read(layers: &[String], path: &str, yaml: &str) -> R<Self> {
-        let at = |what: String| err(format!("{path}: {what}"));
+        let at = |what: String| Error::new(format!("{path}: {what}"));
         let mut top = match from_yaml::<Value>(yaml).map_err(|e| at(format!("yaml: {e}")))? {
             Value::Object(top) => top,
             _ => return Err(at("expected a mapping".into())),
@@ -259,7 +255,7 @@ impl Loader {
 
     fn named(&self, from: usize, name: &str) -> R<usize> {
         self.by_name.get(name).copied().ok_or_else(|| {
-            err(format!(
+            Error::new(format!(
                 "{}: imports {name}, which no module is",
                 self.modules[from].path
             ))
@@ -278,7 +274,7 @@ impl Loader {
             match (self.modules[m].applies == Applies::All, own) {
                 (false, None) => own = Some(m),
                 (true, Some(own)) => {
-                    return Err(err(format!(
+                    return Err(Error::new(format!(
                         "{} applies to every tree, so its layer comes before {}'s",
                         self.modules[m].name, self.modules[own].name
                     )));
@@ -299,13 +295,13 @@ impl Loader {
                 .chain([&m])
                 .map(|&p| self.modules[p].name.as_str())
                 .collect();
-            return Err(err(format!("imports cycle: {}", cycle.join(" -> "))));
+            return Err(Error::new(format!("imports cycle: {}", cycle.join(" -> "))));
         }
         path.push(m);
         for name in &self.modules[m].imports {
             let import = self.named(m, name)?;
             if self.modules[import].rank > self.modules[m].rank {
-                return Err(err(format!(
+                return Err(Error::new(format!(
                     "{} (layer {}) imports {name} of the later layer {}",
                     self.modules[m].name, self.modules[m].layer, self.modules[import].layer
                 )));
@@ -333,14 +329,16 @@ impl Loader {
         let path = &module.path;
         for (k, raw) in &module.data {
             let spec = data_spec(datum(raw)?.0, &module.data, &scope.data, 0)
-                .map_err(|e| err(format!("{path}: data {k}: {}", e.0)))?;
+                .map_err(|e| Error::new(format!("{path}: data {k}: {}", e.0)))?;
             scope.data.insert(k.clone(), spec);
         }
         for (head, body) in &module.shapes {
-            let at = |e: Error| err(format!("{path}: shape {head}: {}", e.0));
+            let at = |e: Error| Error::new(format!("{path}: shape {head}: {}", e.0));
             let (shape, params) = grammar::head(head).map_err(at)?;
             let Value::String(body) = body else {
-                return Err(err(format!("{path}: shape {shape} is a template string")));
+                return Err(Error::new(format!(
+                    "{path}: shape {shape} is a template string"
+                )));
             };
             let template = grammar::template_of(body).map_err(at)?;
             shapes.insert(
@@ -371,7 +369,7 @@ impl Loader {
             let module = &self.modules[m];
             for (name, shape) in scope.shapes.iter() {
                 if shapes.get(name).is_some_and(|old| old.src != shape.src) {
-                    return Err(err(format!("shape %{name} is defined twice")));
+                    return Err(Error::new(format!("shape %{name} is defined twice")));
                 }
                 shapes.insert(name.clone(), shape.clone());
             }
@@ -380,7 +378,7 @@ impl Loader {
                 if let Some(&other) = data_from.get(k) {
                     let prior = &self.modules[other];
                     if prior.rank == module.rank && !extend {
-                        return Err(err(format!(
+                        return Err(Error::new(format!(
                             "data {k}: {} and {} set it in one layer",
                             prior.name, module.name
                         )));
@@ -396,7 +394,7 @@ impl Loader {
                         }
                     }
                     (true, Some(_), _) => {
-                        return Err(err(format!(
+                        return Err(Error::new(format!(
                             "{}: data {k}: extend joins two lists",
                             module.path
                         )));
@@ -408,20 +406,20 @@ impl Loader {
             }
             for (name, rows) in &module.rows {
                 if set.rows.insert(name.clone(), rows.clone()).is_some() {
-                    return Err(err(format!("rows {name} is defined twice")));
+                    return Err(Error::new(format!("rows {name} is defined twice")));
                 }
             }
             for (head, body) in &module.defines {
                 let def = define(module, head, body)?;
                 match def_from.get(&def.name).copied() {
                     Some(other) if !def.replaces && !calls_super(&def.body) => {
-                        return Err(err(format!(
+                        return Err(Error::new(format!(
                             "{}: define {}: {} defines it already; say `override {}` to replace it",
                             module.path, def.name, self.modules[other].name, def.name
                         )));
                     }
                     None if def.replaces => {
-                        return Err(err(format!(
+                        return Err(Error::new(format!(
                             "{}: define {}: overrides no definition",
                             module.path, def.name
                         )));
@@ -457,7 +455,8 @@ fn place(
     let mut previous: Option<usize> = None;
     for stage in stages {
         let name = stage.section.name.clone();
-        let fail = |why: String| err(format!("{}: {phase}: stage {name}: {why}", module.path));
+        let fail =
+            |why: String| Error::new(format!("{}: {phase}: stage {name}: {why}", module.path));
         let existing = list.iter().position(|p| p.section.name == name);
         match existing {
             Some(at) if !stage.replaces => {
@@ -508,7 +507,7 @@ fn datum(v: &Value) -> R<(&Value, bool)> {
         Value::Object(map) => {
             let items = map
                 .get("items")
-                .ok_or_else(|| err("an extended list gives its items"))?;
+                .ok_or_else(|| Error::new("an extended list gives its items"))?;
             Ok((items, matches!(map.get("extend"), Some(Value::Bool(true)))))
         }
         _ => Ok((v, false)),
@@ -516,7 +515,7 @@ fn datum(v: &Value) -> R<(&Value, bool)> {
 }
 
 fn define(module: &Module, head: &str, body: &Value) -> R<Def> {
-    let at = |e: Error| err(format!("{}: define {head}: {}", module.path, e.0));
+    let at = |e: Error| Error::new(format!("{}: define {head}: {}", module.path, e.0));
     let (replaces, written) = match head.strip_prefix("override ") {
         Some(rest) => (true, rest),
         None => (false, head),
@@ -528,12 +527,12 @@ fn define(module: &Module, head: &str, body: &Value) -> R<Def> {
                 .keys()
                 .find(|k| !matches!(k.as_str(), "body" | "cache" | "keep"));
             if let Some(key) = unknown {
-                return Err(at(err(format!("unknown key {key}"))));
+                return Err(at(Error::new(format!("unknown key {key}"))));
             }
             match map.get("keep") {
                 None => {}
                 Some(Value::String(keep)) if keep == "tree" => {}
-                Some(other) => return Err(at(err(format!("keep: {other} is not tree")))),
+                Some(other) => return Err(at(Error::new(format!("keep: {other} is not tree")))),
             }
             let cache = map.get("cache").map(cache).transpose().map_err(at)?;
             (&map["body"], cache.unwrap_or_default())
@@ -550,11 +549,11 @@ fn define(module: &Module, head: &str, body: &Value) -> R<Def> {
                         grammar::rule(rule).map_err(at)?,
                         grammar::expression(value).map_err(at)?,
                     )),
-                    _ => Err(at(err("a case is pattern: expression"))),
+                    _ => Err(at(Error::new("a case is pattern: expression"))),
                 })
                 .collect::<R<_>>()?,
         ),
-        _ => return Err(at(err("expected an expression or a map of cases"))),
+        _ => return Err(at(Error::new("expected an expression or a map of cases"))),
     };
     Ok(Def {
         name,
@@ -582,8 +581,10 @@ fn cache(v: &Value) -> R<Cache> {
         Value::Bool(true) => Ok(Cache::On),
         Value::String(s) => bound(s)
             .map(Cache::Lru)
-            .ok_or_else(|| err(format!("cache: {s} is not off, on or lru(n)"))),
-        other => Err(err(format!("cache: {other} is not off, on or lru(n)"))),
+            .ok_or_else(|| Error::new(format!("cache: {s} is not off, on or lru(n)"))),
+        other => Err(Error::new(format!(
+            "cache: {other} is not off, on or lru(n)"
+        ))),
     }
 }
 
@@ -644,18 +645,20 @@ fn sections(module: &Module, scope: &Scope, phase: &str, section: Value) -> R<Ve
             Ok(vec![plain(phase.to_owned(), rules)])
         }
         Value::Null => Ok(Vec::new()),
-        _ => Err(err(format!("{at}: expected stages, groups or rewrites"))),
+        _ => Err(Error::new(format!(
+            "{at}: expected stages, groups or rewrites"
+        ))),
     }
 }
 
 fn fragment<'s>(at: &str, scope: &'s Scope, used: &str, depth: usize) -> R<&'s Value> {
     if depth > 16 {
-        return Err(err(format!("{at}: use is nested too deep")));
+        return Err(Error::new(format!("{at}: use is nested too deep")));
     }
     scope
         .fragments
         .get(used)
-        .ok_or_else(|| err(format!("{at}: unknown fragment {used}")))
+        .ok_or_else(|| Error::new(format!("{at}: unknown fragment {used}")))
 }
 
 fn stage(
@@ -667,11 +670,11 @@ fn stage(
     depth: usize,
 ) -> R<()> {
     let Value::Object(mut map) = item else {
-        return Err(err(format!("{at}: a stage is a mapping")));
+        return Err(Error::new(format!("{at}: a stage is a mapping")));
     };
     if let Some(Value::String(used)) = map.remove("use") {
         let Value::Array(items) = fragment(at, scope, &used, depth)?.clone() else {
-            return Err(err(format!("{at}: fragment {used} is a list")));
+            return Err(Error::new(format!("{at}: fragment {used} is a list")));
         };
         for item in items {
             stage(at, module, scope, item, out, depth + 1)?;
@@ -680,19 +683,25 @@ fn stage(
     }
     let name = match map.remove("stage") {
         Some(Value::String(name)) => name,
-        _ => return Err(err(format!("{at}: a stage has a name: `stage: <name>`"))),
+        _ => {
+            return Err(Error::new(format!(
+                "{at}: a stage has a name: `stage: <name>`"
+            )));
+        }
     };
     let mut flag = |key: &str| matches!(map.remove(key), Some(Value::Bool(true)));
     let (repeat, mounted, replaces) = (flag("repeat"), flag("mounted"), flag("override"));
     let mut target = |key: &str| match map.remove(key) {
         None => Ok(None),
         Some(Value::String(s)) => Ok(Some(s)),
-        Some(_) => Err(err(format!("{at}: stage {name}: {key} names a stage"))),
+        Some(_) => Err(Error::new(format!(
+            "{at}: stage {name}: {key} names a stage"
+        ))),
     };
     let (before, after) = (target("before")?, target("after")?);
     let pairs = map.remove("rewrite").unwrap_or(Value::Array(Vec::new()));
     if let Some(key) = map.keys().next() {
-        return Err(err(format!("{at}: stage {name}: unknown key {key}")));
+        return Err(Error::new(format!("{at}: stage {name}: unknown key {key}")));
     }
     let rules = pairs_of(&format!("{at}: stage {name}"), scope, pairs, depth, rewrite)?;
     out.push(Stage {
@@ -718,30 +727,30 @@ fn pairs_of<V>(
     value: fn(Value) -> R<V>,
 ) -> R<Vec<Pair<V>>> {
     let Value::Array(items) = list else {
-        return Err(err(format!(
+        return Err(Error::new(format!(
             "{at}: expected a list of pattern: value pairs"
         )));
     };
     let mut out = Vec::new();
     for item in items {
         let Value::Object(map) = item else {
-            return Err(err(format!("{at}: each entry is pattern: value")));
+            return Err(Error::new(format!("{at}: each entry is pattern: value")));
         };
         if map.len() != 1 {
-            return Err(err(format!(
+            return Err(Error::new(format!(
                 "{at}: each entry holds one pattern: value pair"
             )));
         }
         let (key, v) = map.into_iter().next().expect("one entry");
         if key == "use" {
             let Value::String(used) = v else {
-                return Err(err(format!("{at}: use names a fragment")));
+                return Err(Error::new(format!("{at}: use names a fragment")));
             };
             let pairs = fragment(at, scope, &used, depth)?.clone();
             out.extend(pairs_of(at, scope, pairs, depth + 1, value)?);
             continue;
         }
-        let fail = |e: Error| err(format!("{at}: {key:?}: {}", e.0));
+        let fail = |e: Error| Error::new(format!("{at}: {key:?}: {}", e.0));
         let text = match &v {
             Value::String(s) => s.clone(),
             other => other.to_string(),
@@ -763,7 +772,7 @@ fn is_stage(v: &Value) -> bool {
 fn rewrite(value: Value) -> R<Rewrite> {
     match value {
         Value::String(value) => grammar::rewrite(&value),
-        _ => Err(err("a rewrite is pattern: template")),
+        _ => Err(Error::new("a rewrite is pattern: template")),
     }
 }
 
@@ -799,7 +808,7 @@ fn expressions(value: Value, out: &mut Vec<Line>) -> R<()> {
                 expressions(item, out)?;
             }
         }
-        _ => return Err(err("a value is an expression or a list of them")),
+        _ => return Err(Error::new("a value is an expression or a list of them")),
     }
     Ok(())
 }
@@ -807,7 +816,7 @@ fn expressions(value: Value, out: &mut Vec<Line>) -> R<()> {
 fn edge(kind: &str, value: Value) -> R<Edge> {
     let text = |v: Value| match v {
         Value::String(s) => grammar::expression(&s),
-        _ => Err(err("an edge field is an expression")),
+        _ => Err(Error::new("an edge field is an expression")),
     };
     let (mut to, mut from, mut attributes) = (None, None, Vec::new());
     match value {
@@ -822,14 +831,14 @@ fn edge(kind: &str, value: Value) -> R<Edge> {
             }
         }
         _ => {
-            return Err(err(
+            return Err(Error::new(
                 "an edge is an expression or a map of to, from and attributes",
             ));
         }
     }
     Ok(Edge {
         kind: kind.to_owned(),
-        to: to.ok_or_else(|| err("an edge needs to:"))?,
+        to: to.ok_or_else(|| Error::new("an edge needs to:"))?,
         from,
         attributes,
     })
@@ -842,14 +851,14 @@ fn data_spec(
     depth: usize,
 ) -> R<DataSpec> {
     if depth > 16 {
-        return Err(err("data references are nested too deep"));
+        return Err(Error::new("data references are nested too deep"));
     }
     Ok(match v {
         Value::Bool(b) => DataSpec::Bool(*b),
         Value::Number(n) => DataSpec::Num(
             n.as_u64()
                 .and_then(|n| u32::try_from(n).ok())
-                .ok_or_else(|| err("a number is a u32"))?,
+                .ok_or_else(|| Error::new("a number is a u32"))?,
         ),
         Value::String(s) => match s.strip_prefix('%') {
             Some(r) => match raw.get(r) {
@@ -857,7 +866,7 @@ fn data_spec(
                 None => used
                     .get(r)
                     .cloned()
-                    .ok_or_else(|| err(format!("unknown data %{r}")))?,
+                    .ok_or_else(|| Error::new(format!("unknown data %{r}")))?,
             },
             None => DataSpec::Str(s.clone()),
         },
@@ -874,6 +883,6 @@ fn data_spec(
             }
             DataSpec::List(out)
         }
-        _ => return Err(err("data is a bool, number, string or list")),
+        _ => return Err(Error::new("data is a bool, number, string or list")),
     })
 }
