@@ -8,7 +8,7 @@ use crate::language::SupportLang;
 use orbit_utils::markdown::LineIndex;
 use tree_vm::ext::Input;
 use tree_vm::ext::{NodeSpec, TreeBuilder, Vocab};
-use tree_vm::{Config, Engine, Meter};
+use tree_vm::{Config, Engine};
 use tree_vm::{Cut, Killed, Limits};
 
 pub(crate) const PARSE: &str = "parse";
@@ -18,7 +18,7 @@ pub fn build(
     input: Input<'_>,
     lang: Vocab<'_>,
     config: &Config,
-    meter: &dyn Meter,
+    limits: &Limits,
 ) -> Result<(TreeBuilder, Option<Cut>), Killed> {
     let source = input.text.unwrap_or("");
     let read: fn(&str, Vocab<'_>, &str) -> TreeBuilder = match language {
@@ -31,13 +31,13 @@ pub fn build(
                 language,
                 lang,
                 input.label,
-                meter,
+                limits,
                 config.max_tree_depth,
             );
         }
     };
     let tree = read(source, lang, input.label);
-    meter.check()?;
+    limits.check()?;
     Ok((tree, None))
 }
 

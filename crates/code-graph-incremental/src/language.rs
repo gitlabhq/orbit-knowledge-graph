@@ -273,7 +273,7 @@ impl tree_vm::ext::Frontend for CodeGraph {
         inputs: &[tree_vm::ext::Input<'_>],
         vocab: tree_vm::ext::Vocab<'_>,
         config: &tree_vm::Config,
-        meter: &dyn tree_vm::Meter,
+        limits: &tree_vm::Limits,
     ) -> Result<(tree_vm::ext::TreeBuilder, Option<tree_vm::Cut>), tree_vm::Killed> {
         match route {
             tree_vm::ext::Route::Set(_) => {
@@ -287,7 +287,7 @@ impl tree_vm::ext::Frontend for CodeGraph {
                 let [input] = inputs else {
                     unreachable!("a per-input route builds one input")
                 };
-                crate::frontend::build(self.routes[at].0, *input, vocab, config, meter)
+                crate::frontend::build(self.routes[at].0, *input, vocab, config, limits)
             }
         }
     }

@@ -23,31 +23,28 @@ mod tests;
 pub type Repository = Arc<Vfs<()>>;
 
 pub(super) fn limits(config: &CodeIndexingPipelineConfig) -> tree_vm::Config {
-    tree_vm::Config {
-        budgets: budgets(&[
-            ("file_parse_ms", config.per_file_parse_timeout_ms),
-            ("file_rewrite_ms", config.per_file_walk_timeout_ms),
-            ("file_link_ms", config.per_file_ssa_timeout_ms),
-            ("file_resolve_ms", config.per_file_timeout_ms),
-            (
-                "cross_file_resolve_ms",
-                config.cross_file_resolve_timeout_ms,
-            ),
-        ]),
+    let config_without_budgets = tree_vm::Config {
         max_inputs: config.max_files,
         max_tree_depth: config.max_tree_depth,
         max_set_input_bytes: config.max_manifest_bytes,
         max_tree_edges: config.max_file_edges,
         ..tree_vm::Config::UNLIMITED
-    }
-}
-
-/// The configured budgets by name, leaving out the zeros that mean unbounded.
-fn budgets(ms: &[(&str, u64)]) -> std::collections::BTreeMap<String, tree_vm::Budget> {
-    ms.iter()
-        .filter(|(_, ms)| *ms != 0)
-        .map(|&(name, ms)| (name.to_string(), tree_vm::Budget::Millis(ms)))
-        .collect()
+    };
+    [
+        ("file_parse_ms", config.per_file_parse_timeout_ms),
+        ("file_rewrite_ms", config.per_file_walk_timeout_ms),
+        ("file_link_ms", config.per_file_ssa_timeout_ms),
+        ("file_resolve_ms", config.per_file_timeout_ms),
+        (
+            "cross_file_resolve_ms",
+            config.cross_file_resolve_timeout_ms,
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, ms)| *ms != 0)
+    .fold(config_without_budgets, |limits, (name, ms)| {
+        limits.with(name, ms)
+    })
 }
 
 pub(super) async fn load(

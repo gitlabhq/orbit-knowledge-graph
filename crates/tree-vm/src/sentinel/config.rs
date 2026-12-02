@@ -57,4 +57,21 @@ impl Config {
         self.budgets.insert(name.to_string(), Budget::Steps(steps));
         self
     }
+
+    pub fn keep_every(mut self) -> Self {
+        self.checkpoints = Keep::Every;
+        self
+    }
+
+    pub fn keep_at(mut self, group: &str, pass: usize) -> Self {
+        let at = Position {
+            group: group.to_string(),
+            pass,
+        };
+        match &mut self.checkpoints {
+            Keep::At(positions) => positions.push(at),
+            keep => *keep = Keep::At(vec![at]),
+        }
+        self
+    }
 }

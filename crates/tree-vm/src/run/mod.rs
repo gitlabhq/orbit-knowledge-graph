@@ -10,7 +10,7 @@ use crate::base::error::Error;
 use crate::program::image::Image;
 use crate::run::builder::Settings;
 use crate::sentinel::config::Config;
-use crate::sentinel::{Cut, Killed, Meter};
+use crate::sentinel::{Cut, Killed, Limits};
 use crate::tree::TreeBuilder;
 use crate::tree::symbols::Vocab;
 use crate::vm::cx::Hooks;
@@ -59,7 +59,7 @@ pub trait Frontend: Send + Sync {
         inputs: &[Input<'_>],
         vocab: Vocab<'_>,
         config: &Config,
-        meter: &dyn Meter,
+        limits: &Limits,
     ) -> Result<(TreeBuilder, Option<Cut>), Killed>;
 
     fn frozen(&self, _label: &str, _vocab: Vocab<'_>) -> Vec<(u32, u32)> {

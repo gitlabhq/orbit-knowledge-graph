@@ -7,7 +7,7 @@ use crate::program::image::Image;
 use crate::program::load::{PipelineSource, Program, Rules, Validated};
 use crate::run::{Engine, Frontend, Input, Route};
 use crate::sentinel::config::Config;
-use crate::sentinel::{Cut, Killed, Limits, Meter};
+use crate::sentinel::{Cut, Killed, Limits};
 use crate::syntax::DataSpec;
 use crate::tree::symbols::{Symbols, Vocab};
 use crate::tree::{Building, Tree, TreeBuilder};

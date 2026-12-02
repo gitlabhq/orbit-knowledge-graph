@@ -175,7 +175,7 @@ pub fn parse_with_sentinel(
     support_lang: SupportLang,
     lang: Vocab<'_>,
     label: &str,
-    sentinel: &dyn tree_vm::Meter,
+    sentinel: &tree_vm::Limits,
     max_depth: usize,
 ) -> Result<(TreeBuilder, Option<Cut>), Killed> {
     sentinel.check()?;

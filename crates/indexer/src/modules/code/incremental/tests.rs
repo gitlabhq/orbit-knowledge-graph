@@ -722,11 +722,20 @@ fn engine_limits_come_from_the_server_config_and_zero_means_no_limit() {
     let mapped = limits(&configured);
     assert_eq!(
         [
-            mapped.budgets.get("file_parse_ms").copied(),
-            mapped.budgets.get("file_rewrite_ms").copied(),
-            mapped.budgets.get("file_link_ms").copied(),
-            mapped.budgets.get("file_resolve_ms").copied(),
-            mapped.budgets.get("cross_file_resolve_ms").copied(),
+            mapped.budgets.get("file_parse_ms").map(ToString::to_string),
+            mapped
+                .budgets
+                .get("file_rewrite_ms")
+                .map(ToString::to_string),
+            mapped.budgets.get("file_link_ms").map(ToString::to_string),
+            mapped
+                .budgets
+                .get("file_resolve_ms")
+                .map(ToString::to_string),
+            mapped
+                .budgets
+                .get("cross_file_resolve_ms")
+                .map(ToString::to_string),
         ],
         [
             configured.per_file_parse_timeout_ms,
@@ -735,7 +744,7 @@ fn engine_limits_come_from_the_server_config_and_zero_means_no_limit() {
             configured.per_file_timeout_ms,
             configured.cross_file_resolve_timeout_ms,
         ]
-        .map(|ms| Some(tree_vm::Budget::Millis(ms)))
+        .map(|ms| Some(format!("{ms}ms")))
     );
     assert_eq!(mapped.max_inputs, configured.max_files);
     assert_eq!(mapped.max_tree_depth, configured.max_tree_depth);

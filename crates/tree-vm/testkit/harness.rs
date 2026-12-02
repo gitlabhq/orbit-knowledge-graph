@@ -5,8 +5,8 @@ use tree_vm::Node;
 use tree_vm::ext::Vocab;
 use tree_vm::ext::{Input, Row};
 use tree_vm::stock::{Core, Text};
-use tree_vm::{Attr, Config, Counters, Engine, Keep, Position, Report, Transition, Val};
-use tree_vm::{Budget, Cut, Killed, Limits};
+use tree_vm::{Attr, Config, Counters, Engine, Report, Transition, Val};
+use tree_vm::{Cut, Killed, Limits};
 use tree_vm::{Fingerprint, Opened, Session};
 
 use crate::inline::{Content, Generate, Inline, Spec};
@@ -256,8 +256,8 @@ pub fn run(path: &str) {
         false => case.steps.clone(),
     };
     let wide = case.config.parallelism.unwrap_or(4);
-    let one = pooled(1, || drive(&case, &steps, None));
-    let many = pooled(wide, || drive(&case, &steps, None));
+    let one = pooled(1, || drive(&case, &steps, false));
+    let many = pooled(wide, || drive(&case, &steps, false));
     assert!(
         one == many,
         "{path}: parallelism 1 and {wide} differ:\n{}",
@@ -306,38 +306,31 @@ fn has_groups(case: &Case) -> bool {
     serde_saphyr::from_str::<tree_vm::Pipeline>(&case.pipeline).is_ok_and(|p| !p.groups.is_empty())
 }
 
-fn config(case: &Case, keep: Option<Keep>) -> Config {
+fn config(case: &Case, keep_every: bool) -> Config {
     let mut config = Config::UNLIMITED;
     for (name, budget) in &case.config.budgets {
-        config
-            .budgets
-            .insert(name.clone(), Budget::Steps(budget.steps));
+        config = config.with_steps(name, budget.steps);
     }
     config.max_inputs = case.config.max_inputs;
     config.max_tree_depth = case.config.max_tree_depth;
     config.max_tree_edges = case.config.max_tree_edges;
     config.log = true;
-    config.checkpoints = keep.unwrap_or_else(|| match &case.config.checkpoints {
-        None => Keep::None,
-        Some(Kept::Every(every)) => {
+    match (keep_every, &case.config.checkpoints) {
+        (true, _) => config.keep_every(),
+        (false, None) => config,
+        (false, Some(Kept::Every(every))) => {
             assert_eq!(
                 every, "every",
                 "checkpoints is `every` or a list of group@pass"
             );
-            Keep::Every
+            config.keep_every()
         }
-        Some(Kept::At(at)) => Keep::At(at.iter().map(|s| position(s)).collect()),
-    });
-    config
-}
-
-fn position(text: &str) -> Position {
-    let (group, pass) = text
-        .split_once('@')
-        .unwrap_or_else(|| panic!("a checkpoint is group@pass, not {text}"));
-    Position {
-        group: group.to_string(),
-        pass: pass.parse().unwrap(),
+        (false, Some(Kept::At(at))) => at.iter().fold(config, |config, text| {
+            let (group, pass) = text
+                .split_once('@')
+                .unwrap_or_else(|| panic!("a checkpoint is group@pass, not {text}"));
+            config.keep_at(group, pass.parse().unwrap())
+        }),
     }
 }
 
@@ -414,17 +407,17 @@ struct Driven {
     changed: Vec<String>,
 }
 
-fn drive(case: &Case, steps: &[Step], keep: Option<Keep>) -> Vec<Actual> {
-    drive_with(case, steps, keep, |_| {})
+fn drive(case: &Case, steps: &[Step], keep_every: bool) -> Vec<Actual> {
+    drive_with(case, steps, keep_every, |_| {})
 }
 
 fn drive_with(
     case: &Case,
     steps: &[Step],
-    keep: Option<Keep>,
+    keep_every: bool,
     mut each: impl FnMut(&Driven),
 ) -> Vec<Actual> {
-    let engine = match build_engine(case, config(case, keep.clone()), None) {
+    let engine = match build_engine(case, config(case, keep_every), None) {
         Ok(engine) => engine,
         Err(error) => {
             let mut actual = empty();
@@ -484,7 +477,7 @@ fn drive_with(
                 let (store, name) = tree_vm::DirStore::at(&path);
                 let mut opened = Opened::open(&store, &name).unwrap();
                 let engine =
-                    build_engine(case, config(case, keep.clone()), Some(&mut opened)).unwrap();
+                    build_engine(case, config(case, keep_every), Some(&mut opened)).unwrap();
                 let opened = Opened::open(&store, &name).unwrap();
                 driven.session = opened.read(&store, &engine).unwrap();
                 driven.engine = engine;
@@ -721,7 +714,7 @@ fn shape(at: Node, vocab: Vocab<'_>) -> String {
 
 fn resumes(case: &Case, steps: &[Step], straight: &[Actual]) {
     let (mut at, mut resumed) = (0, 0);
-    drive_with(case, steps, Some(Keep::Every), |driven| {
+    drive_with(case, steps, true, |driven| {
         let Some(done) = &driven.group else {
             at += 1;
             return;

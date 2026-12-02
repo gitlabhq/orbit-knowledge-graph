@@ -265,40 +265,6 @@ pub struct Limits {
     input: Option<(&'static str, String)>,
 }
 
-pub trait Meter: Sync {
-    fn check(&self) -> Result<(), Killed>;
-    fn step(&self, steps: u64) -> Result<(), Killed>;
-    fn steps_spent(&self) -> u64;
-}
-
-impl Meter for Sentinel {
-    fn check(&self) -> Result<(), Killed> {
-        Sentinel::check(self)
-    }
-
-    fn step(&self, steps: u64) -> Result<(), Killed> {
-        Sentinel::step(self, steps)
-    }
-
-    fn steps_spent(&self) -> u64 {
-        Sentinel::steps_spent(self)
-    }
-}
-
-impl Meter for Limits {
-    fn check(&self) -> Result<(), Killed> {
-        self.run.check()
-    }
-
-    fn step(&self, steps: u64) -> Result<(), Killed> {
-        self.run.step(steps)
-    }
-
-    fn steps_spent(&self) -> u64 {
-        self.run.steps_spent()
-    }
-}
-
 pub(crate) enum Of<'a> {
     Scope,
     Tree(&'a str),
@@ -306,6 +272,18 @@ pub(crate) enum Of<'a> {
 }
 
 impl Limits {
+    pub fn check(&self) -> Result<(), Killed> {
+        self.run.check()
+    }
+
+    pub fn step(&self, steps: u64) -> Result<(), Killed> {
+        self.run.step(steps)
+    }
+
+    pub fn steps_spent(&self) -> u64 {
+        self.run.steps_spent()
+    }
+
     pub fn of(config: &Config) -> Self {
         Self::none().derive(config, "run", Some("total_ms"), Of::Scope)
     }

@@ -11,7 +11,7 @@ use crate::program::out::Out;
 use crate::program::{Pass, Phase, Template};
 use crate::run::Engine;
 use crate::run::machine::{self, Log, Machine};
-use crate::sentinel::{Kill, Killed, Limits, Meter, Of, TreeMeter};
+use crate::sentinel::{Kill, Killed, Limits, Of, TreeMeter};
 use crate::tree::Edge;
 use crate::tree::Tree;
 use crate::tree::Trees;
