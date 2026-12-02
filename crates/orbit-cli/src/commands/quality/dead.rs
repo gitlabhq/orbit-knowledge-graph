@@ -22,12 +22,6 @@ pub(super) enum DeadScope<'a> {
     Names(&'a HashSet<String>),
 }
 
-/// Functions nothing refers to. A function counts as referenced when the
-/// graph has a call, import, or extension edge to it, or when its name
-/// appears anywhere else in the commit's tracked files. Only `Function`
-/// definitions are checked: a call through a receiver or an interface often
-/// has no edge to its method. Test code (by path) and the repository's
-/// `dead.ignore` names and paths are left out.
 pub(super) fn dead_functions(
     graph: &Graph,
     repo: &Path,

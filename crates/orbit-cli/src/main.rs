@@ -630,36 +630,59 @@ struct ListArgs {
     long_about = "Report code quality from the local code graph: dependency cycles between directories (with a definition to move that would break each one, when there is one), layer and forbidden-symbol rules from .gitlab/orbit-quality.yml, shallow modules, coupling hotspots, and functions nothing references. With --gate, indexes the merge base with BASE in a temporary worktree and compares the two graphs, following renames; gates only the selected rules and exits 3 (errors exit 1) when the commits since BASE add a finding. Nightly: set ORBIT_NIGHTLY=1."
 )]
 struct QualityArgs {
-    /// Rules to run (repeatable). Default: all of them.
-    #[arg(value_enum, value_name = "RULE")]
+    #[arg(
+        value_enum,
+        value_name = "RULE",
+        help = "Rules to run (repeatable). Default: all of them."
+    )]
     rules: Vec<commands::quality::Rule>,
 
-    /// Compare against BASE, such as `origin/main`, for --gate. Uncommitted edits are not included.
-    #[arg(long, value_name = "BASE")]
+    #[arg(
+        long,
+        value_name = "BASE",
+        help = "Compare against BASE, such as `origin/main`, for --gate. Uncommitted edits are not included."
+    )]
     diff: Option<String>,
 
-    /// Exit 3 when the commits since BASE add a finding for any selected rule (layer or forbidden-symbol violation, cycle edge, shallow module, or unreferenced function). Indexes the merge base in a temporary worktree and follows renames.
-    #[arg(long, requires = "diff")]
+    #[arg(
+        long,
+        requires = "diff",
+        help = "Exit 3 when the commits since BASE add a finding for any selected rule (layer or forbidden-symbol violation, cycle edge, shallow module, or unreferenced function). Indexes the merge base in a temporary worktree and follows renames."
+    )]
     gate: bool,
 
-    /// Group files into modules by their first N directories instead of their own directory.
-    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..))]
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = clap::value_parser!(u16).range(1..),
+        help = "Group files into modules by their first N directories instead of their own directory."
+    )]
     depth: Option<u16>,
 
-    /// Rows to show per section.
-    #[arg(long, default_value_t = 10)]
+    #[arg(long, default_value_t = 10, help = "Rows to show per section.")]
     limit: usize,
 
-    /// Output format.
-    #[arg(long, short = 'F', value_enum, default_value = "text")]
+    #[arg(
+        long,
+        short = 'F',
+        value_enum,
+        default_value = "text",
+        help = "Output format."
+    )]
     format: commands::quality::Format,
 
-    /// Repository path (default: current directory).
-    #[arg(long, value_name = "PATH")]
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Repository path (default: current directory)."
+    )]
     repo: Option<PathBuf>,
 
-    /// Read a specific revision DuckDB file.
-    #[arg(long, value_name = "PATH")]
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Read a specific revision DuckDB file."
+    )]
     db: Option<PathBuf>,
 }
 

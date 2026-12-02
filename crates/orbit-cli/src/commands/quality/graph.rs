@@ -16,8 +16,6 @@ impl Graph<'_> {
     }
 }
 
-/// Test and vendored code: the shared search corpus policy by path, plus the
-/// repository's `test_paths` globs and `test_symbols` patterns on the fqn.
 pub(super) fn test_code(path: &str, fqn: &str) -> String {
     let Some(TestCode { paths, symbols }) = TEST_CODE.get() else {
         return format!("COALESCE({}, FALSE)", excluded_path_predicate(path));
@@ -74,8 +72,6 @@ pub(super) fn module_of(path: &str, depth: Option<usize>) -> String {
     }
 }
 
-/// Symbols each file uses, from the graph: the paths it imports, and the
-/// definitions its code calls or extends wherever the graph resolved them.
 pub(super) fn all_modules(
     graph: &Graph,
     depth: Option<usize>,

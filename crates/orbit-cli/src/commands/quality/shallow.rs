@@ -20,10 +20,6 @@ pub(super) struct Shallow {
     pub(super) examples: Vec<String>,
 }
 
-/// Pairs of modules where `caller` uses `max_used_share` or more of
-/// `module`'s functions and types: the module hands out most of what it
-/// has, instead of hiding it behind a few entry points. A module and its own
-/// parent or child directory are left out, since they are one unit.
 pub(super) fn shallow_modules(
     graph: &Graph,
     config: &layers::ShallowConfig,

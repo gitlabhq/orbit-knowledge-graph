@@ -980,11 +980,6 @@ billing-boundary-check:
     - cargo nextest run --profile ci -p integration-tests --test billing_boundary
     - sccache --show-stats || true
 
-# Fails when the MR adds a dependency that breaks a rule in
-# .gitlab/orbit-quality.yml, closes a dependency cycle, or makes a module
-# shallow (one caller uses most of its functions and types). Existing
-# findings do not fail it.
-# allow_failure until it has run quietly on real MRs.
 orbit-quality-gate:
   stage: test
   extends:
