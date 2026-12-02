@@ -164,7 +164,7 @@ impl Engine {
         }
     }
 
-    pub fn build_input(
+    pub(crate) fn build_input(
         &self,
         input: Input<'_>,
         budget: &Limits,
