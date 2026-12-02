@@ -20,9 +20,9 @@ WITH
       FROM siphon_notes
       WHERE {{ page_filter }}
       ORDER BY traversal_path, id
-      LIMIT {{batch_size}})
+      LIMIT {{batch_size}} WITH TIES)
   ORDER BY traversal_path, id
-  LIMIT {{batch_size}}),
+  LIMIT {{batch_size}} WITH TIES),
   _e0 AS (SELECT
     note_id AS id,
     argMax(action, {{version_column}}) AS action
