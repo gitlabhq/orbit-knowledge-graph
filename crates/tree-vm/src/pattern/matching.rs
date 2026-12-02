@@ -1,12 +1,12 @@
 use super::{Cap, KindFilter, Pat, Text};
 use crate::Loc;
 use crate::tree::symbols::Symbols;
-use crate::tree::{Cursor, Node};
+use crate::tree::{Node, NodeSpec};
 
 pub fn matches(
-    at: Cursor<'_>,
+    at: Node<'_>,
     symbols: &Symbols,
-    anchor: Option<Cursor<'_>>,
+    anchor: Option<Node<'_>>,
     p: &Pat,
     caps: &mut [Cap],
     bound: &[(u16, u16)],
@@ -50,13 +50,13 @@ pub fn anchor_kinds(p: &Pat) -> Option<(u8, &KindFilter)> {
                 ..
             } => Some((depth, own(guard.as_deref()).unwrap_or(&test.kinds))),
             Pat::Cap { guard: Some(g), .. } => root(g, depth),
-            Pat::Node { kids, .. } => kids.iter().find_map(|kid| root(kid, depth + 1)),
+            Pat::NodeSpec { kids, .. } => kids.iter().find_map(|kid| root(kid, depth + 1)),
             _ => None,
         }
     }
     fn own(p: Option<&Pat>) -> Option<&KindFilter> {
         match p? {
-            Pat::Node { kind, .. } => Some(kind),
+            Pat::NodeSpec { kind, .. } => Some(kind),
             Pat::Cap { test, guard, .. } => own(guard.as_deref()).or(Some(&test.kinds)),
             _ => None,
         }
@@ -67,15 +67,15 @@ pub fn anchor_kinds(p: &Pat) -> Option<(u8, &KindFilter)> {
 struct Matcher<'a, 't> {
     symbols: &'a Symbols,
     root: Loc,
-    path: smallvec::SmallVec<[Cursor<'t>; 8]>,
+    path: smallvec::SmallVec<[Node<'t>; 8]>,
     bound: &'a [(u16, u16)],
 }
 
 impl<'t> Matcher<'_, 't> {
-    fn at(&self, c: Cursor<'t>, p: &Pat, caps: &mut [Cap]) -> bool {
+    fn at(&self, c: Node<'t>, p: &Pat, caps: &mut [Cap]) -> bool {
         let n = c.node();
         match p {
-            Pat::Node {
+            Pat::NodeSpec {
                 kind,
                 param,
                 field,
@@ -131,7 +131,7 @@ impl<'t> Matcher<'_, 't> {
         }
     }
 
-    fn text(&self, c: Cursor<'t>, n: &Node, text: &Text) -> bool {
+    fn text(&self, c: Node<'t>, n: &NodeSpec, text: &Text) -> bool {
         let syms = &self.symbols.syms;
         let own = || c.tree().text(c.index(), self.symbols);
         match text {
@@ -146,14 +146,14 @@ impl<'t> Matcher<'_, 't> {
         }
     }
 
-    fn kids(&self, c: Cursor<'t>, kids: &[Pat], caps: &mut [Cap]) -> bool {
+    fn kids(&self, c: Node<'t>, kids: &[Pat], caps: &mut [Cap]) -> bool {
         let mut next = c.first_child();
         for (k, kid) in kids.iter().enumerate() {
             match kid {
                 Pat::Var { slot, field, test } => {
                     let stop = kids[k + 1..]
                         .iter()
-                        .find(|p| matches!(p, Pat::Node { .. } | Pat::Cap { .. }));
+                        .find(|p| matches!(p, Pat::NodeSpec { .. } | Pat::Cap { .. }));
                     caps[*slot as usize].clear();
                     while let Some(child) = next {
                         if stop.is_some_and(|s| self.at(child, s, caps)) {
@@ -183,7 +183,7 @@ impl<'t> Matcher<'_, 't> {
                         return false;
                     }
                 }
-                Pat::Node { optional, .. } | Pat::Cap { optional, .. }
+                Pat::NodeSpec { optional, .. } | Pat::Cap { optional, .. }
                     if !self.path.is_empty() && holds_root(kid) =>
                 {
                     let pinned = self
@@ -198,7 +198,7 @@ impl<'t> Matcher<'_, 't> {
                         None => return false,
                     }
                 }
-                Pat::Node { optional, .. } | Pat::Cap { optional, .. } => {
+                Pat::NodeSpec { optional, .. } | Pat::Cap { optional, .. } => {
                     let from = next;
                     let mut found = false;
                     while let Some(child) = next {
@@ -222,14 +222,14 @@ impl<'t> Matcher<'_, 't> {
     }
 }
 
-fn tagged(c: Cursor<'_>, tags: &[(u32, bool)]) -> bool {
+fn tagged(c: Node<'_>, tags: &[(u32, bool)]) -> bool {
     if tags.is_empty() {
         return true;
     }
     tags.iter().all(|&(key, present)| c.has_tag(key) == present)
 }
 
-fn reaches(mut from: Option<Cursor<'_>>, to: Cursor<'_>) -> bool {
+fn reaches(mut from: Option<Node<'_>>, to: Node<'_>) -> bool {
     while let Some(n) = from {
         if n.loc() == to.loc() {
             return true;
@@ -243,7 +243,7 @@ fn holds_root(p: &Pat) -> bool {
     match p {
         Pat::Cap { slot: 0, .. } => true,
         Pat::Cap { guard, .. } => guard.as_deref().is_some_and(holds_root),
-        Pat::Node { kids, .. } => kids.iter().any(holds_root),
+        Pat::NodeSpec { kids, .. } => kids.iter().any(holds_root),
         Pat::Not(inner) | Pat::Desc(inner, _) => holds_root(inner),
         Pat::Var { .. } => false,
     }
@@ -258,14 +258,14 @@ fn clear(p: &Pat, caps: &mut [Cap]) {
             }
         }
         Pat::Var { slot, .. } => caps[*slot as usize].clear(),
-        Pat::Node { kids, .. } => kids.iter().for_each(|kid| clear(kid, caps)),
+        Pat::NodeSpec { kids, .. } => kids.iter().for_each(|kid| clear(kid, caps)),
         Pat::Not(inner) | Pat::Desc(inner, _) => clear(inner, caps),
     }
 }
 
 pub fn binds_kinds(p: &Pat) -> bool {
     match p {
-        Pat::Node { param, kids, .. } => param.is_some() || kids.iter().any(binds_kinds),
+        Pat::NodeSpec { param, kids, .. } => param.is_some() || kids.iter().any(binds_kinds),
         Pat::Cap { guard, .. } => guard.as_deref().is_some_and(binds_kinds),
         Pat::Not(p) | Pat::Desc(p, _) => binds_kinds(p),
         Pat::Var { .. } => false,

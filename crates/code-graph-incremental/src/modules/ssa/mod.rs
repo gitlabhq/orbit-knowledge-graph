@@ -13,7 +13,7 @@ use smallvec::SmallVec;
 pub use graph::{BlockId, SsaEngine, Value};
 use names::Names;
 use tree_vm::function;
-use tree_vm::{Cursor, Cx, Function, Module, Val, Vals, of, yes};
+use tree_vm::{Cx, Function, Module, Node, Val, Vals, of, yes};
 use values::Values;
 use walk::Walk;
 
@@ -104,7 +104,7 @@ impl Module for Ssa {
     const TAGS: &'static [&'static str] = Tags::NAMES;
     const DEFS: &'static [&'static str] = &["value_of", "valued", "source"];
 
-    fn start<'t>(cx: &mut Cx<'_, 't, Self>, root: Cursor<'t>) {
+    fn start<'t>(cx: &mut Cx<'_, 't, Self>, root: Node<'t>) {
         let wildcard = cx.symbols().syms.intern("*");
         let label = root.sym();
         let (k, t) = (Kinds::bound(cx.kinds()), Tags::bound(cx.tags()));
@@ -174,14 +174,14 @@ static FUNCTIONS: &[Function<Ssa>] = &[
 
 pub(super) trait Flow<'t> {
     fn vals(&self, values: &[Value]) -> Vals;
-    fn fork(&mut self, sink: Option<Cursor<'t>>);
-    fn yields(&mut self, values: &[Val], from: Option<Cursor<'t>>);
+    fn fork(&mut self, sink: Option<Node<'t>>);
+    fn yields(&mut self, values: &[Val], from: Option<Node<'t>>);
     fn join(&mut self);
-    fn loop_header(&mut self, c: Cursor<'t>);
+    fn loop_header(&mut self, c: Node<'t>);
     fn leave(&mut self);
-    fn defer(&mut self, call: Cursor<'t>);
-    fn deferred(&mut self, call: Cursor<'t>) -> Vals;
-    fn pending(&mut self, callee: Cursor<'t>) -> Option<Value>;
+    fn defer(&mut self, call: Node<'t>);
+    fn deferred(&mut self, call: Node<'t>) -> Vals;
+    fn pending(&mut self, callee: Node<'t>) -> Option<Value>;
 }
 
 impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
@@ -199,7 +199,7 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
             .collect()
     }
 
-    fn fork(&mut self, sink: Option<Cursor<'t>>) {
+    fn fork(&mut self, sink: Option<Node<'t>>) {
         let k = self.state().k;
         let id = sink.map(|c| self.group_id(c));
         let s = self.write();
@@ -225,7 +225,7 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
         });
     }
 
-    fn yields(&mut self, values: &[Val], from: Option<Cursor<'t>>) {
+    fn yields(&mut self, values: &[Val], from: Option<Node<'t>>) {
         let sink = self.state().frames.iter().rev().find_map(|f| match f {
             Frame::Branch { sink, .. } => Some(*sink),
             _ => None,
@@ -245,7 +245,7 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
         }
     }
 
-    fn loop_header(&mut self, c: Cursor<'t>) {
+    fn loop_header(&mut self, c: Node<'t>) {
         if self.state().loop_ends.is_empty() {
             let (ends, assigned) =
                 loop_spans(self.state().k, self.host_root(), |c| self.group_id(c));
@@ -296,7 +296,7 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
         }
     }
 
-    fn defer(&mut self, call: Cursor<'t>) {
+    fn defer(&mut self, call: Node<'t>) {
         let k = self.state().k;
         let Some(callee) = call.child(k.callee) else {
             return;
@@ -324,7 +324,7 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
         }
     }
 
-    fn deferred(&mut self, call: Cursor<'t>) -> Vals {
+    fn deferred(&mut self, call: Node<'t>) -> Vals {
         let id = self.group_id(call);
         let Some(pending) = self.state().pending.get(&id).cloned() else {
             return Vals::new();
@@ -347,7 +347,7 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
         self.vals(&found)
     }
 
-    fn pending(&mut self, callee: Cursor<'t>) -> Option<Value> {
+    fn pending(&mut self, callee: Node<'t>) -> Option<Value> {
         if let Some(slot) = self.field_slot(callee) {
             return Some(self.read_value(slot));
         }
@@ -357,8 +357,8 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
 
 fn loop_spans<'t>(
     k: Kinds,
-    root: Cursor<'t>,
-    id: impl Fn(Cursor<'t>) -> u32,
+    root: Node<'t>,
+    id: impl Fn(Node<'t>) -> u32,
 ) -> (FxHashMap<u32, u32>, FxHashMap<u32, Vec<u32>>) {
     let (mut ends, mut assigned) = (FxHashMap::default(), FxHashMap::<u32, Vec<u32>>::default());
     let mut stack = vec![(root, false)];
@@ -396,23 +396,23 @@ fn is_name_text(text: &str) -> bool {
             .any(|c| c.is_whitespace() || "()[]{}<>*&,;'\"=+/%^|~".contains(c))
 }
 
-fn is_class(k: Kinds, c: Cursor<'_>) -> bool {
+fn is_class(k: Kinds, c: Node<'_>) -> bool {
     let class_like = k.class_like();
     c.children()
         .any(|n| class_like.iter().any(|&kind| n.is(kind)))
 }
 
-fn tail_child(k: Kinds, node: Cursor<'_>) -> Option<Cursor<'_>> {
+fn tail_child(k: Kinds, node: Node<'_>) -> Option<Node<'_>> {
     node.children()
         .filter(|c| c.named() && !c.is(k.side_effect))
         .last()
         .filter(|c| !(node.labelled() && c.lifted()))
 }
 
-fn node<'t, M: Module>(cx: &Cx<'_, 't, M>, args: &[Vals], at: usize) -> Cursor<'t> {
+fn node<'t, M: Module>(cx: &Cx<'_, 't, M>, args: &[Vals], at: usize) -> Node<'t> {
     cx.jump(args[at][0].loc().expect("this argument is a node"))
 }
 
-fn top_level(root: Cursor<'_>, source_file: u16) -> impl Iterator<Item = Cursor<'_>> {
+fn top_level(root: Node<'_>, source_file: u16) -> impl Iterator<Item = Node<'_>> {
     std::iter::once(root).chain(root.children().filter(move |c| c.is(source_file)))
 }

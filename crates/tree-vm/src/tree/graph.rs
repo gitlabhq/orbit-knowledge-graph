@@ -10,7 +10,7 @@ use crate::tree::{Edge, EdgeAttribute, EdgeKind};
 pub type End = (
     EdgeKind,
     crate::Id<crate::tree::Tree>,
-    crate::Id<crate::tree::Node>,
+    crate::Id<crate::tree::NodeSpec>,
 );
 
 #[derive(Default)]

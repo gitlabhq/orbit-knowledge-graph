@@ -160,11 +160,17 @@ impl Engine {
         let mut built: Vec<Option<Tree<Building>>> = Vec::new();
         let mut cuts = Vec::new();
         for set in 0..self.symbols.tree_sets().len() {
-            let Some(source) = self.set_source(crate::Id::new(set as u32)) else {
+            let Some(name) = self.set_source(crate::Id::new(set as u32)) else {
                 built.push(None);
                 continue;
             };
-            let (tree, limit) = source.build(&all, &self.symbols, &self.config, run)?;
+            let (crate::tree::TreeBuilder(tree), limit) = self.frontend.build(
+                crate::run::Route::Set(name),
+                &all,
+                self.vocab(),
+                &self.config,
+                run,
+            )?;
             cuts.extend(limit);
             built.push(Some(tree));
         }
@@ -299,7 +305,10 @@ impl Engine {
         let mut out = Vec::new();
         for group in groups {
             let mut group = crate::tree::freeze_group(group, &self.symbols);
-            self.frontend.frozen(&mut group, &self.symbols);
+            let root = group[0].root;
+            for (key, val) in self.frontend.frozen(&group[0].label, self.vocab()) {
+                crate::tree::tag(&mut group[0], root, key, val);
+            }
             out.append(&mut group);
         }
         out

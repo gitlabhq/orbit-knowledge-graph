@@ -1,8 +1,8 @@
 use crate::Id;
-use crate::tree::Node;
+use crate::tree::NodeSpec;
 
 pub struct Tag {
-    pub at: Id<Node>,
+    pub at: Id<NodeSpec>,
     pub key: u32,
     pub on: u16,
     pub val: u32,
@@ -12,11 +12,11 @@ pub enum Edit {
     Tag(Tag),
     Build {
         template: u16,
-        at: Id<Node>,
+        at: Id<NodeSpec>,
         syms: Vec<Option<u32>>,
     },
     Parse {
-        at: Id<Node>,
+        at: Id<NodeSpec>,
         frontend: u32,
     },
 }

@@ -3,10 +3,10 @@ use std::marker::PhantomData;
 
 use rustc_hash::FxHashMap;
 
-use crate::Cursor;
 use crate::Edit;
 use crate::Id;
 use crate::Loc;
+use crate::Node;
 use crate::Row;
 use crate::Val;
 use crate::Vals;
@@ -20,7 +20,7 @@ pub trait Module: Sized + 'static {
     const NAME: &'static str;
     type State: Default + 'static;
     fn functions() -> &'static [Function<Self>];
-    fn start<'t>(_cx: &mut Cx<'_, 't, Self>, _root: Cursor<'t>) {}
+    fn start<'t>(_cx: &mut Cx<'_, 't, Self>, _root: Node<'t>) {}
     fn finish(_cx: &mut Cx<'_, '_, Self>) {}
     const KINDS: &'static [&'static str] = &[];
     const TAGS: &'static [&'static str] = &[];
@@ -39,7 +39,7 @@ pub struct Function<M: Module> {
 pub(crate) struct Hooks {
     pub(crate) state: fn() -> Box<dyn Any>,
     pub(crate) invoke: fn(&mut Run<'_>, u8, u16, &[Vals]) -> Vals,
-    pub(crate) start: fn(&mut Run<'_>, u8, Id<crate::tree::Node>),
+    pub(crate) start: fn(&mut Run<'_>, u8, Id<crate::tree::NodeSpec>),
     pub(crate) finish: fn(&mut Run<'_>, u8),
 }
 
@@ -83,7 +83,7 @@ pub(crate) fn invoke<M: Module>(run: &mut Run<'_>, slot: u8, index: u16, args: &
     (M::functions()[usize::from(index)].call)(&mut Cx::new(run, slot), args)
 }
 
-pub(crate) fn start<M: Module>(run: &mut Run<'_>, slot: u8, root: Id<crate::tree::Node>) {
+pub(crate) fn start<M: Module>(run: &mut Run<'_>, slot: u8, root: Id<crate::tree::NodeSpec>) {
     let mut cx = Cx::new(run, slot);
     let root = cx.at(root).host_root();
     M::start(&mut cx, root);
@@ -112,15 +112,15 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.run.input.trees.get(self.run.input.ti)
     }
 
-    pub fn at(&self, node: Id<crate::tree::Node>) -> Cursor<'t> {
+    pub fn at(&self, node: Id<crate::tree::NodeSpec>) -> Node<'t> {
         self.run.cursor(self.loc(node))
     }
 
-    pub fn jump(&self, loc: Loc) -> Cursor<'t> {
+    pub fn jump(&self, loc: Loc) -> Node<'t> {
         self.run.cursor(loc)
     }
 
-    pub fn host_root(&self) -> Cursor<'t> {
+    pub fn host_root(&self) -> Node<'t> {
         self.at(Id::new(0)).host_root()
     }
 
@@ -128,7 +128,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.run.group_ids()
     }
 
-    pub fn group_id(&self, c: Cursor<'_>) -> u32 {
+    pub fn group_id(&self, c: Node<'_>) -> u32 {
         self.run.group_ids().id(c)
     }
 
@@ -136,7 +136,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.run.group_ids().loc(id)
     }
 
-    pub fn group_at(&self, id: u32) -> Cursor<'t> {
+    pub fn group_at(&self, id: u32) -> Node<'t> {
         self.run.cursor(self.group_loc(id))
     }
 
@@ -152,7 +152,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.run.tick()
     }
 
-    pub fn loc(&self, node: Id<crate::tree::Node>) -> Loc {
+    pub fn loc(&self, node: Id<crate::tree::NodeSpec>) -> Loc {
         Loc {
             ti: self.run.input.ti,
             node,

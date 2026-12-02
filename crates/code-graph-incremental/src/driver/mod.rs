@@ -12,7 +12,7 @@ use crate::language::SupportLang;
 use tree_vm::Input;
 use tree_vm::sentinel::{Cut, Killed, Limits};
 use tree_vm::session::{Fingerprint, Grouped, Session, fingerprint};
-use tree_vm::tree::Tree;
+use tree_vm::tree::{NodeSpec, Tree, TreeBuilder, Vocab};
 use tree_vm::{Engine, Inputs, Meter, Row, Step};
 
 #[derive(Default)]
@@ -361,43 +361,34 @@ fn unparsed(
             Some(outcome) => outcome.reason(),
             None => String::new(),
         };
-        let mut tree = [crate::driver::stub(
-            &engine.symbols,
-            path,
-            file.size,
-            &reason,
-        )];
-        tag_language(&mut tree, &engine.symbols);
-        step.push(path, tree.into());
+        let mut tree = stub(engine.vocab(), path, file.size, &reason);
+        if let Some((key, val)) = language_tag(path, engine.vocab()) {
+            let root = tree.root();
+            tree.tag(root, key, val);
+        }
+        step.push(tree);
     }
 }
 
-pub(crate) fn tag_language(group: &mut [Tree], lang: &tree_vm::tree::Symbols) {
-    if let Some(language) = SupportLang::from_path(&group[0].label) {
-        let language: &str = language.into();
-        let (key, val) = (lang.syms.intern("language"), lang.syms.intern(language));
-        let root = group[0].root().index();
-        tree_vm::tree::tag(&mut group[0], root, key, val);
-    }
+pub(crate) fn language_tag(label: &str, lang: Vocab<'_>) -> Option<(u32, u32)> {
+    let language: &str = SupportLang::from_path(label)?.into();
+    Some((lang.sym("language"), lang.sym(language)))
 }
 
-pub(crate) fn stub(lang: &tree_vm::tree::Symbols, path: &str, size: u64, reason: &str) -> Tree {
-    let mut tree = Tree::new(tree_vm::tree::Node {
-        kind: lang.intern_kind("__source_file"),
+pub(crate) fn stub(lang: Vocab<'_>, path: &str, size: u64, reason: &str) -> TreeBuilder {
+    let root = NodeSpec {
+        kind: lang.kind("__source_file"),
         named: true,
-        sym: lang.syms.intern(path),
+        sym: lang.sym(path),
         end: size as u32,
         ..Default::default()
-    });
-    tree.label = path.to_string();
+    };
+    let mut tree = TreeBuilder::new(1, root, path, "");
     if !reason.is_empty() {
-        tree.set_tag(
-            tree_vm::Id::new(0),
-            lang.syms.intern("reason"),
-            lang.syms.intern(reason),
-        );
+        let root = tree.root();
+        tree.tag(root, lang.sym("reason"), lang.sym(reason));
     }
-    tree.freeze()
+    tree
 }
 
 fn skip_word(label: &str) -> &'static str {

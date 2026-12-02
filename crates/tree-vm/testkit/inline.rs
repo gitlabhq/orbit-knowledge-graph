@@ -1,8 +1,7 @@
 use serde::{Deserialize, Serialize};
 use tree_vm::sentinel::{Cut, Killed};
-use tree_vm::tree::Symbols;
-use tree_vm::tree::{Building, Node, Tree};
-use tree_vm::{Config, Input, Source};
+use tree_vm::tree::{NodeSpec, TreeBuilder, Vocab};
+use tree_vm::{Config, Frontend, Input, Meter, Route, Scope};
 
 pub type Spec = serde_json::Value;
 
@@ -27,23 +26,54 @@ pub struct Generate {
 }
 
 pub struct Inline {
-    pub scope: Option<String>,
+    pub scopes: Vec<&'static str>,
+    pub whole: Vec<(&'static str, Spec)>,
 }
 
-impl Source for Inline {
-    fn accepts(&self, label: &str) -> bool {
-        self.scope
-            .as_ref()
-            .is_none_or(|scope| label.split('/').next() == Some(scope.as_str()))
+impl Frontend for Inline {
+    fn scopes(&self) -> Vec<Scope> {
+        let scoped = self.scopes.iter().map(|&scope| Scope {
+            name: Some(scope),
+            reads: true,
+        });
+        scoped
+            .chain(std::iter::once(Scope {
+                name: None,
+                reads: true,
+            }))
+            .collect()
+    }
+
+    fn sets(&self) -> Vec<&'static str> {
+        self.whole.iter().map(|(set, _)| *set).collect()
+    }
+
+    fn route(&self, label: &str) -> Option<usize> {
+        let top = label.split('/').next();
+        Some(
+            self.scopes
+                .iter()
+                .position(|&scope| top == Some(scope))
+                .unwrap_or(self.scopes.len()),
+        )
     }
 
     fn build(
         &self,
+        route: Route<'_>,
         inputs: &[Input<'_>],
-        symbols: &Symbols,
+        vocab: Vocab<'_>,
         _: &Config,
-        _: &dyn tree_vm::Meter,
-    ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
+        _: &dyn Meter,
+    ) -> Result<(TreeBuilder, Option<Cut>), Killed> {
+        if let Route::Set(set) = route {
+            let (_, tree) = self
+                .whole
+                .iter()
+                .find(|(s, _)| *s == set)
+                .expect("a declared set");
+            return Ok((build(tree, set, vocab), None));
+        }
         let input = inputs[0];
         let content: Content =
             serde_json::from_str(input.text.expect("inline inputs carry their text"))
@@ -53,32 +83,7 @@ impl Source for Inline {
             (None, Some(g)) => generated(&g),
             _ => panic!("{}: give either tree or generate", input.label),
         };
-        Ok((build(&spec, input.label, symbols), None))
-    }
-}
-
-pub struct Whole {
-    pub set: String,
-    pub tree: Spec,
-}
-
-impl Source for Whole {
-    fn set(&self) -> Option<&str> {
-        Some(&self.set)
-    }
-
-    fn accepts(&self, _: &str) -> bool {
-        false
-    }
-
-    fn build(
-        &self,
-        _: &[Input<'_>],
-        symbols: &Symbols,
-        _: &Config,
-        _: &dyn tree_vm::Meter,
-    ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
-        Ok((build(&self.tree, &self.set, symbols), None))
+        Ok((build(&spec, input.label, vocab), None))
     }
 }
 
@@ -145,7 +150,7 @@ fn text<'s>(kind: &str, key: &str, v: &'s Spec) -> &'s str {
         .unwrap_or_else(|| panic!("{kind}: {key} is text, not {v}"))
 }
 
-fn build(spec: &Spec, label: &str, symbols: &Symbols) -> Tree<Building> {
+fn build(spec: &Spec, label: &str, vocab: Vocab<'_>) -> TreeBuilder {
     let mut count = 0;
     let mut stack = vec![spec];
     while let Some(s) = stack.pop() {
@@ -155,29 +160,29 @@ fn build(spec: &Spec, label: &str, symbols: &Symbols) -> Tree<Building> {
     let source = " ".repeat(count);
     let node = |spec: &Spec, at: u32| {
         let parts = parts(spec);
-        let kind = symbols.intern_kind(parts.kind);
+        let kind = vocab.kind(parts.kind);
         assert!(
-            symbols.in_vocabulary(kind),
+            vocab.in_vocabulary(kind),
             "{label}: kind {:?} is not in the pipeline's kinds, so freezing would drop it; declare it there, unquoted",
             parts.kind
         );
-        Node {
+        NodeSpec {
             kind,
-            field: parts.field.map_or(0, |f| symbols.intern_field(f)),
-            sym: parts.sym.map_or(0, |s| symbols.syms.intern(s)),
+            field: parts.field.map_or(0, |f| vocab.field(f)),
+            sym: parts.sym.map_or(0, |s| vocab.sym(s)),
             start: at,
             end: at,
             named: parts.named,
-            ..Node::default()
+            ..NodeSpec::default()
         }
     };
-    let mut tree = Tree::for_source(count, node(spec, 0), label, &source);
+    let mut tree = TreeBuilder::new(count, node(spec, 0), label, &source);
     let mut next = 1;
-    let mut stack = vec![(tree.root, spec)];
+    let mut stack = vec![(tree.root(), spec)];
     while let Some((parent, s)) = stack.pop() {
         let mut added = Vec::new();
         for kid in parts(s).kids {
-            let id = tree.append(parent, node(kid, next));
+            let id = tree.node(parent, node(kid, next));
             next += 1;
             added.push((id, kid));
         }

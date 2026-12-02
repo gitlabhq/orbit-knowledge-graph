@@ -286,7 +286,7 @@ fn check_graph(
     graph: &GraphCheck,
 ) -> Vec<Failure> {
     let symbols = &engine.symbols;
-    let label = |c: tree_vm::tree::Cursor| {
+    let label = |c: tree_vm::tree::Node| {
         let sym = c
             .child_sym(symbols.lookup_kind("__defname"))
             .or(c.child_sym(symbols.lookup_kind("__name")))

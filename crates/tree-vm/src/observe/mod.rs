@@ -90,7 +90,7 @@ pub(crate) enum Event<'a> {
     FiringStart {
         site: Site<'a>,
         label: &'a str,
-        node: crate::Id<crate::tree::Node>,
+        node: crate::Id<crate::tree::NodeSpec>,
     },
     FiringEnd,
     Open(Id<Entry>),

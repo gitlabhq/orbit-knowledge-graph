@@ -12,7 +12,7 @@ fn error(what: impl Into<String>) -> Error {
 
 pub fn pattern(spec: &syntax::Pattern, slots: &mut Slots, symbols: &Symbols, data: Data) -> R<Pat> {
     match spec {
-        syntax::Pattern::Node { .. } | syntax::Pattern::Cap { .. } => Patterns {
+        syntax::Pattern::NodeSpec { .. } | syntax::Pattern::Cap { .. } => Patterns {
             slots,
             symbols,
             data,
@@ -82,7 +82,7 @@ struct Patterns<'s> {
 impl Patterns<'_> {
     fn element(&mut self, spec: &syntax::Pattern, field: u16) -> R<Pat> {
         Ok(match spec {
-            syntax::Pattern::Node {
+            syntax::Pattern::NodeSpec {
                 kind,
                 optional,
                 items,
@@ -192,7 +192,7 @@ impl Patterns<'_> {
                     let mut kid = self.element(pattern, field)?;
                     if *optional {
                         match &mut kid {
-                            Pat::Node { optional, .. } | Pat::Cap { optional, .. } => {
+                            Pat::NodeSpec { optional, .. } | Pat::Cap { optional, .. } => {
                                 *optional = true
                             }
                             _ => return Err(error("only a node or a capture can be optional")),
@@ -202,7 +202,7 @@ impl Patterns<'_> {
                 }
             }
         }
-        Ok(Pat::Node {
+        Ok(Pat::NodeSpec {
             kind,
             param,
             field,
@@ -245,7 +245,7 @@ impl<'s, T> Templates<'s, T> {
     fn element(&mut self, spec: &'s syntax::Template, field: u16) -> R<Tpl<T>> {
         let symbols = self.symbols;
         Ok(match spec {
-            syntax::Template::Node {
+            syntax::Template::NodeSpec {
                 kind,
                 at,
                 optional,
@@ -363,7 +363,7 @@ impl<'s, T> Templates<'s, T> {
                 .any(|kid| matches!(kid, Tpl::Cap { slot: s, .. } if *s == slot)),
             _ => false,
         };
-        Ok(Tpl::Node {
+        Ok(Tpl::NodeSpec {
             kind,
             field,
             text,

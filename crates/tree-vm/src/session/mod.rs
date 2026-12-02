@@ -11,7 +11,7 @@ use crate::Id;
 use crate::base::state::{Stage, State};
 use crate::program::image::Image;
 use crate::tree::symbols::{Interner, Symbols};
-use crate::tree::{Edge, Mount, Node, Tag, Tree, TreeData};
+use crate::tree::{Edge, Mount, NodeSpec, Tag, Tree, TreeData};
 
 pub const SNAPSHOT_VERSION: u32 = 27;
 
@@ -550,13 +550,13 @@ impl From<SymbolsSnapshot> for Symbols {
     }
 }
 
-const NONE: Id<Node> = Id::new(u32::MAX);
+const NONE: Id<NodeSpec> = Id::new(u32::MAX);
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 struct SnapshotNode {
-    id: Id<Node>,
-    node: Node,
-    parent: Id<Node>,
+    id: Id<NodeSpec>,
+    node: NodeSpec,
+    parent: Id<NodeSpec>,
 }
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
@@ -564,9 +564,9 @@ pub(crate) struct TreeSnapshot {
     nodes: Vec<SnapshotNode>,
     slots: u32,
     label: String,
-    tags: Vec<(Id<Node>, Vec<Tag>)>,
+    tags: Vec<(Id<NodeSpec>, Vec<Tag>)>,
     mount: Option<Mount>,
-    mounts: Vec<(Id<Node>, u32)>,
+    mounts: Vec<(Id<NodeSpec>, u32)>,
 }
 
 impl From<&TreeData> for TreeSnapshot {
@@ -579,7 +579,7 @@ impl From<&TreeData> for TreeSnapshot {
                 parent: id.parent().map_or(NONE, |p| p.index()),
             });
         }
-        let mut tags: Vec<(Id<Node>, Vec<Tag>)> = tree
+        let mut tags: Vec<(Id<NodeSpec>, Vec<Tag>)> = tree
             .tags
             .iter()
             .map(|(&node, tags)| (node, tags.to_vec()))
@@ -599,7 +599,7 @@ impl From<&TreeData> for TreeSnapshot {
 impl From<TreeSnapshot> for Tree {
     fn from(snap: TreeSnapshot) -> Self {
         if snap.nodes.is_empty() {
-            return Tree::new(Node::default()).freeze();
+            return Tree::new(NodeSpec::default()).freeze();
         }
         let (mount, mounts) = (snap.mount, snap.mounts);
         let slots = snap.slots as usize;

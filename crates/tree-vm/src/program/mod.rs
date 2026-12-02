@@ -10,9 +10,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use smallvec::SmallVec;
 
-use crate::Cursor;
 use crate::Entry;
 use crate::Id;
+use crate::Node;
 use crate::Val;
 use crate::Vals;
 use crate::pattern::{self, Cap, Pat, Slots, Tpl};
@@ -42,7 +42,7 @@ impl Match {
     pub(crate) fn capture(
         &self,
         symbols: &Symbols,
-        c: Cursor<'_>,
+        c: Node<'_>,
         caps: &mut Vec<Cap>,
         bound: &[(u16, u16)],
     ) -> bool {

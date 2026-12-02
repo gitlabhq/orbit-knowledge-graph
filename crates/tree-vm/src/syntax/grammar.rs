@@ -199,7 +199,7 @@ fn pattern(p: P<'_>) -> Pattern {
             let kind = kind(parts.next().expect("a node has a kind"));
             let optional = parts.next_if(|p| p.as_rule() == Rule::optional).is_some();
             let items = parts.map(item).collect();
-            Pattern::Node {
+            Pattern::NodeSpec {
                 kind,
                 optional,
                 items,
@@ -316,7 +316,7 @@ fn template(p: P<'_>) -> Template {
                     },
                 })
                 .collect();
-            Template::Node {
+            Template::NodeSpec {
                 kind,
                 at,
                 optional,

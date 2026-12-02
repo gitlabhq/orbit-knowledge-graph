@@ -169,3 +169,50 @@ impl Symbols {
         self.edge_attributes().iter().position(|a| a.name == name)
     }
 }
+
+#[derive(Clone, Copy)]
+pub struct Vocab<'a>(pub(crate) &'a Symbols);
+
+impl<'a> From<&'a Symbols> for Vocab<'a> {
+    fn from(symbols: &'a Symbols) -> Self {
+        Vocab(symbols)
+    }
+}
+
+impl<'a> Vocab<'a> {
+    pub fn id(self) -> u64 {
+        self.0.kinds.id()
+    }
+
+    pub fn sym(self, text: &str) -> u32 {
+        self.0.syms.intern(text)
+    }
+
+    pub fn text(self, sym: u32) -> &'a str {
+        self.0.syms.resolve(sym)
+    }
+
+    pub fn kind(self, name: &str) -> u16 {
+        self.0.intern_kind(name)
+    }
+
+    pub fn known_kind(self, name: &str) -> u16 {
+        self.0.lookup_kind(name)
+    }
+
+    pub fn kind_name(self, kind: u16) -> &'a str {
+        self.0.kind_name(kind)
+    }
+
+    pub fn field(self, name: &str) -> u16 {
+        self.0.intern_field(name)
+    }
+
+    pub fn field_name(self, field: u16) -> &'a str {
+        self.0.field_name(field)
+    }
+
+    pub fn in_vocabulary(self, kind: u16) -> bool {
+        self.0.in_vocabulary(kind)
+    }
+}

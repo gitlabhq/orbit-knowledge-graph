@@ -259,7 +259,7 @@ pub enum Text {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pattern {
-    Node {
+    NodeSpec {
         kind: Kind,
         optional: bool,
         items: Vec<Item>,
@@ -297,7 +297,7 @@ pub enum Item {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Template {
-    Node {
+    NodeSpec {
         kind: String,
         at: At,
         optional: bool,

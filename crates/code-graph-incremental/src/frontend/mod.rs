@@ -7,68 +7,37 @@ pub mod vue;
 use crate::language::SupportLang;
 use orbit_utils::markdown::LineIndex;
 use tree_vm::sentinel::{Cut, Killed, Limits};
-use tree_vm::tree::Symbols;
-use tree_vm::tree::{Building, Node, Tree};
-use tree_vm::{Config, Engine, Input, Source};
+use tree_vm::tree::{Building, NodeSpec, Tree, TreeBuilder, Vocab};
+use tree_vm::{Config, Engine, Input, Meter};
 
 pub(crate) const PARSE: &str = "parse";
 
-pub struct TreeSitter {
-    pub language: SupportLang,
-}
-
-impl Source for TreeSitter {
-    fn accepts(&self, path: &str) -> bool {
-        SupportLang::from_path(path) == Some(self.language)
-    }
-
-    fn named(&self, name: &str) -> bool {
-        SupportLang::from_alias(name) == Some(self.language)
-    }
-
-    fn build(
-        &self,
-        inputs: &[Input<'_>],
-        lang: &Symbols,
-        config: &Config,
-        budget: &dyn tree_vm::Meter,
-    ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
-        let [input] = inputs else {
-            unreachable!("a per-input source builds one input")
-        };
-        let (source, depth) = (input.text.unwrap_or(""), config.max_tree_depth);
-        treesitter::parse_with_sentinel(source, self.language, lang, input.label, budget, depth)
-    }
-}
-
-pub struct Reader {
-    pub language: SupportLang,
-    read: fn(&str, &Symbols, &str) -> Tree<Building>,
-}
-
-impl Source for Reader {
-    fn accepts(&self, path: &str) -> bool {
-        SupportLang::from_path(path) == Some(self.language)
-    }
-
-    fn named(&self, name: &str) -> bool {
-        SupportLang::from_alias(name) == Some(self.language)
-    }
-
-    fn build(
-        &self,
-        inputs: &[Input<'_>],
-        lang: &Symbols,
-        _: &Config,
-        budget: &dyn tree_vm::Meter,
-    ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
-        let [input] = inputs else {
-            unreachable!("a per-input source builds one input")
-        };
-        let tree = (self.read)(input.text.unwrap_or(""), lang, input.label);
-        budget.check()?;
-        Ok((tree, None))
-    }
+pub fn build(
+    language: SupportLang,
+    input: Input<'_>,
+    lang: Vocab<'_>,
+    config: &Config,
+    meter: &dyn Meter,
+) -> Result<(TreeBuilder, Option<Cut>), Killed> {
+    let source = input.text.unwrap_or("");
+    let read: fn(&str, Vocab<'_>, &str) -> TreeBuilder = match language {
+        SupportLang::Markdown => markdown::parse,
+        SupportLang::Vue => vue::parse,
+        SupportLang::GraphQl => graphql::parse,
+        language => {
+            return treesitter::parse_with_sentinel(
+                source,
+                language,
+                lang,
+                input.label,
+                meter,
+                config.max_tree_depth,
+            );
+        }
+    };
+    let tree = read(source, lang, input.label);
+    meter.check()?;
+    Ok((tree, None))
 }
 
 pub(crate) fn spanned(
@@ -78,10 +47,10 @@ pub(crate) fn spanned(
     sym: u32,
     start: usize,
     end: usize,
-) -> Node {
+) -> NodeSpec {
     let (start_row, start_col) = lines.position(start);
     let (end_row, end_col) = lines.end_position(source, end);
-    Node {
+    NodeSpec {
         kind,
         named: true,
         sym,
@@ -92,24 +61,6 @@ pub(crate) fn spanned(
         end_row: end_row as u32,
         end_col: end_col as u32,
         ..Default::default()
-    }
-}
-
-pub fn for_language(language: SupportLang) -> Box<dyn Source> {
-    match language {
-        SupportLang::Markdown => Box::new(Reader {
-            language,
-            read: markdown::parse,
-        }),
-        SupportLang::Vue => Box::new(Reader {
-            language,
-            read: vue::parse,
-        }),
-        SupportLang::GraphQl => Box::new(Reader {
-            language,
-            read: graphql::parse,
-        }),
-        language => Box::new(TreeSitter { language }),
     }
 }
 

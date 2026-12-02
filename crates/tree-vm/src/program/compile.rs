@@ -1267,14 +1267,14 @@ fn anchor(p: &syntax::Pattern) -> Option<&str> {
         }
     }
     match p {
-        syntax::Pattern::Node {
+        syntax::Pattern::NodeSpec {
             kind: syntax::Kind::Name(kind),
             ..
         } => Some(kind),
         syntax::Pattern::Cap {
             guard: Some(guard), ..
         } => match &**guard {
-            syntax::Pattern::Node {
+            syntax::Pattern::NodeSpec {
                 kind: syntax::Kind::Name(kind),
                 ..
             } => Some(kind),
@@ -1287,10 +1287,12 @@ fn anchor(p: &syntax::Pattern) -> Option<&str> {
 
 fn bare(p: &syntax::Pattern) -> Option<&str> {
     match p {
-        syntax::Pattern::Node { items, .. } if !items.is_empty() => None,
+        syntax::Pattern::NodeSpec { items, .. } if !items.is_empty() => None,
         syntax::Pattern::Cap {
             guard: Some(guard), ..
-        } if !matches!(&**guard, syntax::Pattern::Node { items, .. } if items.is_empty()) => None,
+        } if !matches!(&**guard, syntax::Pattern::NodeSpec { items, .. } if items.is_empty()) => {
+            None
+        }
         _ => anchor(p),
     }
 }

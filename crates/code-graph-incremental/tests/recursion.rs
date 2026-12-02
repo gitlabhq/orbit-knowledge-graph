@@ -1,5 +1,5 @@
+use code_graph_incremental::driver;
 use code_graph_incremental::language::SupportLang;
-use code_graph_incremental::{driver, frontend};
 use tree_vm::PipelineSource;
 use tree_vm::modules::core::Core;
 use tree_vm::{Config, Engine, sentinel::Limits};
@@ -47,10 +47,9 @@ fn reaches_the_root(depth: usize) -> bool {
                 pipeline: PIPELINE,
                 modules: &[("javascript.yaml", RULES)],
             })
-            .source(
-                frontend::for_language(SupportLang::JavaScript),
-                Some("javascript"),
-            )
+            .frontend(code_graph_incremental::CodeGraph::languages(&[
+                SupportLang::JavaScript,
+            ]))
             .module::<Core>()
             .config(Config::UNLIMITED)
             .build()

@@ -4,13 +4,13 @@ use serde::{Deserialize, Serialize};
 use tree_vm::modules::{core::Core, text::Text};
 use tree_vm::sentinel::{Budget, Cut, Killed, Limits};
 use tree_vm::session::{self, Fingerprint, Opened, Session};
-use tree_vm::tree::{Cursor, Tree};
+use tree_vm::tree::{Node, Tree};
 use tree_vm::{
     Config, Counters, Engine, Id, Input, Keep, Loc, PipelineSource, Position, Report, Row,
     Transition, Val,
 };
 
-use crate::inline::{Content, Generate, Inline, Spec, Whole};
+use crate::inline::{Content, Generate, Inline, Spec};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -361,29 +361,25 @@ fn build_engine(
         pipeline: leak(case.pipeline.clone()),
         modules: Box::leak(modules.into_boxed_slice()),
     };
-    let mut builder = Engine::builder().rules(rules);
-    for scope in &case.scopes {
-        let scope: &'static str = leak(scope.clone());
-        let source = Inline {
-            scope: Some(scope.to_string()),
-        };
-        builder = builder.source(Box::new(source), Some(scope));
-    }
-    let mut builder = builder
-        .source(Box::new(Inline { scope: None }), None)
+    let frontend = Inline {
+        scopes: case
+            .scopes
+            .iter()
+            .map(|scope| leak(scope.clone()))
+            .collect(),
+        whole: case
+            .whole
+            .iter()
+            .map(|(set, tree)| (leak(set.clone()), tree.clone()))
+            .collect(),
+    };
+    let mut builder = Engine::builder()
+        .rules(rules)
+        .frontend(frontend)
         .module::<Core>()
         .module::<Text>()
         .module::<crate::rows::Rows>()
         .config(config);
-    for (set, tree) in &case.whole {
-        builder = builder.source(
-            Box::new(Whole {
-                set: set.clone(),
-                tree: tree.clone(),
-            }),
-            None,
-        );
-    }
     if let Some(symbols) = symbols {
         builder = builder.symbols(symbols);
     }
@@ -628,7 +624,7 @@ fn address(trees: &[&Tree], loc: Loc) -> String {
         return format!("#{}/{}", loc.ti.get(), loc.node.get());
     };
     let mut path = Vec::new();
-    let mut at: Cursor = tree.cursor(loc.node);
+    let mut at: Node = tree.cursor(loc.node);
     while let Some(parent) = at.parent() {
         let k = parent
             .children()
@@ -771,7 +767,7 @@ fn render(engine: &Engine, session: &Session, whole: &[Vec<Tree>], actual: &mut 
     actual.trees = shapes;
 }
 
-fn shape(at: Cursor, symbols: &tree_vm::tree::Symbols) -> String {
+fn shape(at: Node, symbols: &tree_vm::tree::Symbols) -> String {
     let mut out = match at.named() {
         true => symbols.kind_name(at.kind()).to_string(),
         false => format!("{:?}", symbols.kind_name(at.kind())),

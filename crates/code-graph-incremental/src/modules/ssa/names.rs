@@ -1,34 +1,34 @@
 use std::rc::Rc;
 
 use super::{BlockId, Flow, Frame, Key, Kinds, Ssa, Value, Values};
-use tree_vm::{Cursor, Cx, Vals};
+use tree_vm::{Cx, Node, Vals};
 
 pub(super) trait Names<'t> {
     fn key(&mut self, key: Key) -> u32;
     fn binding(&mut self, name: u32) -> u32;
     fn bind_name(&mut self, name: u32, binding: u32);
-    fn declare(&mut self, node: Cursor<'_>, name: u32) -> u32;
-    fn define(&mut self, node: Cursor<'_>, name: u32, value: Value);
+    fn declare(&mut self, node: Node<'_>, name: u32) -> u32;
+    fn define(&mut self, node: Node<'_>, name: u32, value: Value);
     fn lookup_static(&mut self, name: u32) -> Option<Value>;
     fn bound_at(&mut self, name: u32, at: usize) -> Option<u32>;
     fn scope(
         &mut self,
-        scope: Cursor<'t>,
+        scope: Node<'t>,
         label: Option<u32>,
         hoisted: bool,
         resume: Option<BlockId>,
     );
-    fn predeclare(&mut self, scope: Cursor<'t>);
-    fn declare_def(&mut self, def: Cursor<'t>);
-    fn enter_def(&mut self, def: Cursor<'t>, scoped: Option<Option<u32>>);
-    fn bind_import(&mut self, import: Cursor<'t>, shadows: bool, type_only: u32);
-    fn inline_module(&mut self, import: Cursor<'t>) -> Option<Cursor<'t>>;
-    fn bind_from_def(&mut self, module: Cursor<'t>, name: Cursor<'t>, local: u32) -> bool;
+    fn predeclare(&mut self, scope: Node<'t>);
+    fn declare_def(&mut self, def: Node<'t>);
+    fn enter_def(&mut self, def: Node<'t>, scoped: Option<Option<u32>>);
+    fn bind_import(&mut self, import: Node<'t>, shadows: bool, type_only: u32);
+    fn inline_module(&mut self, import: Node<'t>) -> Option<Node<'t>>;
+    fn bind_from_def(&mut self, module: Node<'t>, name: Node<'t>, local: u32) -> bool;
     fn name_block(&mut self, name: u32) -> BlockId;
     fn read_value(&mut self, binding: u32) -> Value;
     fn read_phi(&mut self, name: u32) -> Option<Value>;
     fn lookup(&mut self, name: u32) -> Vec<Value>;
-    fn read(&mut self, c: Cursor<'t>) -> Vals;
+    fn read(&mut self, c: Node<'t>) -> Vals;
 }
 
 impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
@@ -57,7 +57,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
         }
     }
 
-    fn declare(&mut self, node: Cursor<'_>, name: u32) -> u32 {
+    fn declare(&mut self, node: Node<'_>, name: u32) -> u32 {
         let k = self.state().k;
         let binding = match node.child_sym(k.declaration) {
             Some(_) => self.binding(name),
@@ -67,7 +67,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
         binding
     }
 
-    fn define(&mut self, node: Cursor<'_>, name: u32, value: Value) {
+    fn define(&mut self, node: Node<'_>, name: u32, value: Value) {
         let binding = self.declare(node, name);
         let s = self.write();
         s.graph.write_variable(binding, s.cur, value.clone());
@@ -103,7 +103,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
 
     fn scope(
         &mut self,
-        scope: Cursor<'t>,
+        scope: Node<'t>,
         label: Option<u32>,
         hoisted: bool,
         resume: Option<BlockId>,
@@ -120,9 +120,8 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
         if label == 0 {
             return;
         }
-        let boundary = move |n: Cursor<'_>| {
-            n.is(k.def) || n.is(k.lambda) || (n.is(k.scope) && n.sym() == label)
-        };
+        let boundary =
+            move |n: Node<'_>| n.is(k.def) || n.is(k.lambda) || (n.is(k.scope) && n.sym() == label);
         let mut declarations: Vec<_> = scope
             .descendants_pruned(boundary)
             .filter(|n| n.child_sym(k.declaration) == Some(label))
@@ -154,7 +153,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
         }
     }
 
-    fn predeclare(&mut self, scope: Cursor<'t>) {
+    fn predeclare(&mut self, scope: Node<'t>) {
         let k = self.state().k;
         for def in scope
             .children()
@@ -164,7 +163,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
         }
     }
 
-    fn declare_def(&mut self, def: Cursor<'t>) {
+    fn declare_def(&mut self, def: Node<'t>) {
         let k = self.state().k;
         let Some(name) = def.child_sym(k.defname) else {
             return;
@@ -178,7 +177,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
         }
     }
 
-    fn enter_def(&mut self, def: Cursor<'t>, scoped: Option<Option<u32>>) {
+    fn enter_def(&mut self, def: Node<'t>, scoped: Option<Option<u32>>) {
         let (k, t) = (self.state().k, self.state().t);
         if def.child_sym(k.defname).is_none() {
             return;
@@ -192,7 +191,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
         }
     }
 
-    fn bind_import(&mut self, import: Cursor<'t>, shadows: bool, type_only: u32) {
+    fn bind_import(&mut self, import: Node<'t>, shadows: bool, type_only: u32) {
         let k = self.state().k;
         let id = self.group_id(import);
         if !self.write().bound.insert(id) {
@@ -236,7 +235,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
         }
     }
 
-    fn inline_module(&mut self, import: Cursor<'t>) -> Option<Cursor<'t>> {
+    fn inline_module(&mut self, import: Node<'t>) -> Option<Node<'t>> {
         let k = self.state().k;
         let syms = &self.symbols().syms;
         let path = import
@@ -259,7 +258,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
         Some(module)
     }
 
-    fn bind_from_def(&mut self, module: Cursor<'t>, name: Cursor<'t>, local: u32) -> bool {
+    fn bind_from_def(&mut self, module: Node<'t>, name: Node<'t>, local: u32) -> bool {
         let k = self.state().k;
         let targets: Vec<(u32, u32)> = match name.sym() == self.state().wildcard {
             true => module
@@ -324,7 +323,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
         Vec::new()
     }
 
-    fn read(&mut self, c: Cursor<'t>) -> Vals {
+    fn read(&mut self, c: Node<'t>) -> Vals {
         let k = self.state().k;
         if c.has(k.qualifier) {
             let found = self.lookup_static(c.sym());
@@ -343,7 +342,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
     }
 }
 
-fn child_def(k: Kinds, module: Cursor<'_>, name: u32) -> Option<Cursor<'_>> {
+fn child_def(k: Kinds, module: Node<'_>, name: u32) -> Option<Node<'_>> {
     module
         .children()
         .find(|d| d.is(k.def) && d.child_sym(k.defname) == Some(name))

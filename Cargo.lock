@@ -9762,6 +9762,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "stacker",
+ "tree-vm",
  "twox-hash",
  "zstd 0.14.3",
 ]

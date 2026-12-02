@@ -3,21 +3,21 @@ use u32;
 use super::{Nodes, Tpl, TplText};
 use crate::Id;
 use crate::tree::symbols::Symbols;
-use crate::tree::{Building, Node, Tree, TreeData};
+use crate::tree::{Building, NodeSpec, Tree, TreeData};
 
 pub fn build<T>(
     tree: &mut Tree<Building>,
     symbols: &Symbols,
-    parent: Id<Node>,
+    parent: Id<NodeSpec>,
     tpl: &Tpl<T>,
     caps: &[Nodes],
-    mv: Option<Id<Node>>,
+    mv: Option<Id<NodeSpec>>,
     text: &mut dyn FnMut(usize, &T) -> u32,
-) -> Vec<Id<Node>> {
+) -> Vec<Id<NodeSpec>> {
     let span = caps
         .first()
         .and_then(|root| root.first())
-        .map_or_else(Node::default, |&root| *tree.node(root));
+        .map_or_else(NodeSpec::default, |&root| *tree.node(root));
     let movable = mv.map_or_else(Vec::new, |target| movable(tree, tpl, caps, target));
     let last = tree.last_child(parent);
     let mut b = Builder {
@@ -42,12 +42,12 @@ struct Builder<'a, T> {
     symbols: &'a Symbols,
     caps: &'a [Nodes],
     text: &'a mut dyn FnMut(usize, &T) -> u32,
-    span: Node,
-    movable: Vec<Id<Node>>,
+    span: NodeSpec,
+    movable: Vec<Id<NodeSpec>>,
 }
 
 impl<T> Builder<'_, T> {
-    fn tpl(&mut self, tpl: &Tpl<T>, parent: Id<Node>) {
+    fn tpl(&mut self, tpl: &Tpl<T>, parent: Id<NodeSpec>) {
         let caps = self.caps;
         match tpl {
             Tpl::Cap {
@@ -83,7 +83,7 @@ impl<T> Builder<'_, T> {
                         if sym != 0 {
                             self.tree.append(
                                 parent,
-                                Node {
+                                NodeSpec {
                                     kind: rekind.unwrap_or(n.kind),
                                     field: 0,
                                     named: true,
@@ -110,7 +110,7 @@ impl<T> Builder<'_, T> {
                     self.tpl(kid, at);
                 }
             }
-            Tpl::Node {
+            Tpl::NodeSpec {
                 kind,
                 field,
                 text,
@@ -139,7 +139,7 @@ impl<T> Builder<'_, T> {
                 let s = self.span;
                 let at = self.tree.append(
                     parent,
-                    Node {
+                    NodeSpec {
                         kind: *kind,
                         field: *field,
                         named: true,
@@ -157,14 +157,14 @@ impl<T> Builder<'_, T> {
         }
     }
 
-    fn rekind(&mut self, id: Id<Node>, kind: u16) {
+    fn rekind(&mut self, id: Id<NodeSpec>, kind: u16) {
         let sym = self.tree.sym_of(id, self.symbols);
         let n = self.tree.node_mut(id);
         n.kind = kind;
         n.sym = sym;
     }
 
-    fn place(&mut self, src: Id<Node>, parent: Id<Node>) -> Id<Node> {
+    fn place(&mut self, src: Id<NodeSpec>, parent: Id<NodeSpec>) -> Id<NodeSpec> {
         if self.movable.binary_search(&src).is_err() {
             return copy(self.tree, src, parent);
         }
@@ -174,7 +174,12 @@ impl<T> Builder<'_, T> {
     }
 }
 
-fn movable<T>(tree: &TreeData, tpl: &Tpl<T>, caps: &[Nodes], target: Id<Node>) -> Vec<Id<Node>> {
+fn movable<T>(
+    tree: &TreeData,
+    tpl: &Tpl<T>,
+    caps: &[Nodes],
+    target: Id<NodeSpec>,
+) -> Vec<Id<NodeSpec>> {
     let mut used = Vec::new();
     uses(tree, tpl, caps, &mut used);
     used.sort_unstable();
@@ -207,7 +212,7 @@ fn movable<T>(tree: &TreeData, tpl: &Tpl<T>, caps: &[Nodes], target: Id<Node>) -
         .collect()
 }
 
-fn uses<T>(tree: &TreeData, tpl: &Tpl<T>, caps: &[Nodes], out: &mut Vec<Id<Node>>) {
+fn uses<T>(tree: &TreeData, tpl: &Tpl<T>, caps: &[Nodes], out: &mut Vec<Id<NodeSpec>>) {
     match tpl {
         Tpl::Cap { slot, .. } => out.extend(caps[*slot as usize].first()),
         Tpl::Var {
@@ -225,11 +230,11 @@ fn uses<T>(tree: &TreeData, tpl: &Tpl<T>, caps: &[Nodes], out: &mut Vec<Id<Node>
             out.extend(caps[*slot as usize].first());
             kids.iter().for_each(|kid| uses(tree, kid, caps, out));
         }
-        Tpl::Node { kids, .. } => kids.iter().for_each(|kid| uses(tree, kid, caps, out)),
+        Tpl::NodeSpec { kids, .. } => kids.iter().for_each(|kid| uses(tree, kid, caps, out)),
     }
 }
 
-fn copy(tree: &mut Tree<Building>, src: Id<Node>, parent: Id<Node>) -> Id<Node> {
+fn copy(tree: &mut Tree<Building>, src: Id<NodeSpec>, parent: Id<NodeSpec>) -> Id<NodeSpec> {
     tree.graft(parent, None, src, |tree, into, from, node| {
         let id = tree.append(into, node);
         copy_tags(tree, from, id);
@@ -237,7 +242,7 @@ fn copy(tree: &mut Tree<Building>, src: Id<Node>, parent: Id<Node>) -> Id<Node> 
     })
 }
 
-fn copy_tags(tree: &mut Tree<Building>, from: Id<Node>, to: Id<Node>) {
+fn copy_tags(tree: &mut Tree<Building>, from: Id<NodeSpec>, to: Id<NodeSpec>) {
     if let Some(tags) = tree.tags.get(&from) {
         let tags = tags.clone();
         tree.tags.insert(to, tags);

@@ -1,4 +1,4 @@
-use super::{Building, Frozen, IndexCache, Node, Tree, TreeData};
+use super::{Building, Frozen, IndexCache, NodeSpec, Tree, TreeData};
 use crate::Id;
 use crate::sentinel::TreeMeter;
 use crate::tree::symbols::TreeSet;
@@ -120,27 +120,30 @@ impl<'a> Trees<'a> {
     }
 }
 
-pub struct Cursor<'a> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NodeKey(pub(crate) Id<NodeSpec>);
+
+pub struct Node<'a> {
     trees: Trees<'a>,
     ti: Id<Tree>,
-    id: Id<Node>,
+    id: Id<NodeSpec>,
     meter: Option<&'a TreeMeter<'a>>,
 }
 
 const _: fn() = || {
     fn shared<T: Send + Sync>() {}
-    shared::<Cursor<'_>>();
+    shared::<Node<'_>>();
 };
 
-impl Copy for Cursor<'_> {}
-impl Clone for Cursor<'_> {
+impl Copy for Node<'_> {}
+impl Clone for Node<'_> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<'a> Cursor<'a> {
-    pub fn new(trees: Trees<'a>, ti: Id<Tree>, id: Id<Node>) -> Self {
+impl<'a> Node<'a> {
+    pub fn new(trees: Trees<'a>, ti: Id<Tree>, id: Id<NodeSpec>) -> Self {
         Self {
             trees,
             ti,
@@ -161,11 +164,20 @@ impl<'a> Cursor<'a> {
     pub(crate) fn tree(self) -> &'a TreeData {
         self.trees.get(self.ti)
     }
-    pub fn node(self) -> &'a Node {
+    pub fn node(self) -> &'a NodeSpec {
         self.tree().node(self.id)
     }
-    pub fn index(self) -> Id<Node> {
+    pub fn index(self) -> Id<NodeSpec> {
         self.id
+    }
+    pub fn key(self) -> NodeKey {
+        NodeKey(self.id)
+    }
+    pub fn label(self) -> &'a str {
+        &self.tree().label
+    }
+    pub fn text(self, vocab: crate::tree::symbols::Vocab<'a>) -> &'a str {
+        self.tree().text(self.id, vocab.0)
     }
     pub fn ti(self) -> Id<Tree> {
         self.ti
@@ -210,7 +222,7 @@ impl<'a> Cursor<'a> {
         matches!(self.trees, Trees::Sets(..))
     }
 
-    fn at(self, id: Id<Node>) -> Self {
+    fn at(self, id: Id<NodeSpec>) -> Self {
         let tree = self.tree();
         match tree.mounts.iter().find(|&&(at, _)| at == id) {
             Some(&(_, pos)) if self.crosses() => {
@@ -247,7 +259,7 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    pub fn loc(self) -> (Id<Tree>, Id<Node>) {
+    pub fn loc(self) -> (Id<Tree>, Id<NodeSpec>) {
         (self.ti, self.id)
     }
 
@@ -267,7 +279,7 @@ impl<'a> Cursor<'a> {
             last: None,
         }
     }
-    pub fn jump(self, ti: Id<Tree>, id: Id<Node>) -> Self {
+    pub fn jump(self, ti: Id<Tree>, id: Id<NodeSpec>) -> Self {
         Self { ti, id, ..self }
     }
 
@@ -287,13 +299,13 @@ impl<'a> Cursor<'a> {
 }
 
 struct Walk<'a> {
-    root: Cursor<'a>,
-    next: Option<Cursor<'a>>,
-    last: Option<Cursor<'a>>,
+    root: Node<'a>,
+    next: Option<Node<'a>>,
+    last: Option<Node<'a>>,
 }
 
 impl<'a> Iterator for Walk<'a> {
-    type Item = Cursor<'a>;
+    type Item = Node<'a>;
     fn next(&mut self) -> Option<Self::Item> {
         let node = self.next.filter(|node| node.go())?;
         self.next = node.first_child().or_else(|| self.after(node));
@@ -303,7 +315,7 @@ impl<'a> Iterator for Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    fn after(&self, mut node: Cursor<'a>) -> Option<Cursor<'a>> {
+    fn after(&self, mut node: Node<'a>) -> Option<Node<'a>> {
         while node.loc() != self.root.loc() {
             if let Some(next) = node.next_sibling() {
                 return Some(next);
@@ -321,10 +333,10 @@ impl<'a> Walk<'a> {
 }
 
 impl TreeData {
-    pub fn cursor(&self, id: Id<Node>) -> Cursor<'_> {
-        Cursor::new(Trees::One(self), Id::default(), id)
+    pub fn cursor(&self, id: Id<NodeSpec>) -> Node<'_> {
+        Node::new(Trees::One(self), Id::default(), id)
     }
-    pub fn root(&self) -> Cursor<'_> {
+    pub fn root(&self) -> Node<'_> {
         self.cursor(self.root)
     }
     pub fn node_count(&self) -> u32 {
@@ -332,7 +344,7 @@ impl TreeData {
     }
 }
 
-impl<'a> Cursor<'a> {
+impl<'a> Node<'a> {
     pub fn kind(self) -> u16 {
         self.node().kind
     }

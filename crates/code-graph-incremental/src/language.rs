@@ -184,9 +184,19 @@ impl SupportLang {
     }
 }
 
-pub struct CodeGraph;
+pub struct CodeGraph {
+    project: Option<crate::frontend::project::ProjectTree>,
+    routes: Vec<(SupportLang, bool)>,
+}
 
 impl CodeGraph {
+    pub fn languages(languages: &[SupportLang]) -> Self {
+        CodeGraph {
+            project: None,
+            routes: languages.iter().map(|&l| (l, true)).collect(),
+        }
+    }
+
     pub fn engine(group: &str) -> tree_vm::EngineBuilder {
         let members = GROUPS
             .get(group)
@@ -201,25 +211,90 @@ impl CodeGraph {
             .flat_map(|m| entry(*m).embeds.iter().copied())
             .filter(|l| !members.contains(l))
             .collect();
-        let project = Box::new(crate::frontend::project::ProjectTree::default());
-        let builder = crate::modules::mount(tree_vm::Engine::builder())
-            .frontend(Box::new(CodeGraph))
+        let routes = members
+            .iter()
+            .map(|&m| (m, true))
+            .chain(embedded.into_iter().map(|l| (l, false)))
+            .collect();
+        let frontend = CodeGraph {
+            project: Some(crate::frontend::project::ProjectTree::default()),
+            routes,
+        };
+        crate::modules::mount(tree_vm::Engine::builder())
+            .frontend(frontend)
             .rules(rules)
-            .source(project, None);
-        let builder = members.into_iter().fold(builder, |builder, member| {
-            builder.source(crate::frontend::for_language(member), Some(member.into()))
-        });
-        embedded.into_iter().fold(builder, |builder, language| {
-            builder.embedded(
-                crate::frontend::for_language(language),
-                Some(language.into()),
-            )
-        })
     }
 }
 
 impl tree_vm::Frontend for CodeGraph {
-    fn frozen(&self, group: &mut [tree_vm::Tree], lang: &tree_vm::tree::Symbols) {
-        crate::driver::tag_language(group, lang);
+    fn scopes(&self) -> Vec<tree_vm::Scope> {
+        self.routes
+            .iter()
+            .map(|&(language, reads)| tree_vm::Scope {
+                name: Some(language.into()),
+                reads,
+            })
+            .collect()
+    }
+
+    fn sets(&self) -> Vec<&'static str> {
+        self.project.iter().map(|_| "project").collect()
+    }
+
+    fn route(&self, label: &str) -> Option<usize> {
+        let language = SupportLang::from_path(label)?;
+        self.routes
+            .iter()
+            .position(|&(l, reads)| reads && l == language)
+    }
+
+    fn in_set(&self, label: &str) -> bool {
+        self.project.as_ref().is_some_and(|p| p.accepts(label))
+    }
+
+    fn named(&self, name: &str) -> Option<usize> {
+        let language = SupportLang::from_alias(name)?;
+        self.routes.iter().position(|&(l, _)| l == language)
+    }
+
+    fn load(&mut self, _: &str, settings: tree_vm::Settings<'_>) -> Result<(), tree_vm::Error> {
+        match &mut self.project {
+            Some(project) => project.load(settings),
+            None => Ok(()),
+        }
+    }
+
+    fn build(
+        &self,
+        route: tree_vm::Route<'_>,
+        inputs: &[tree_vm::Input<'_>],
+        vocab: tree_vm::tree::Vocab<'_>,
+        config: &tree_vm::Config,
+        meter: &dyn tree_vm::Meter,
+    ) -> Result<
+        (tree_vm::tree::TreeBuilder, Option<tree_vm::sentinel::Cut>),
+        tree_vm::sentinel::Killed,
+    > {
+        match route {
+            tree_vm::Route::Set(_) => {
+                let project = self
+                    .project
+                    .as_ref()
+                    .expect("a project set has a project frontend");
+                Ok((project.tree(inputs, vocab), None))
+            }
+            tree_vm::Route::Input(at) => {
+                let [input] = inputs else {
+                    unreachable!("a per-input route builds one input")
+                };
+                crate::frontend::build(self.routes[at].0, *input, vocab, config, meter)
+            }
+        }
+    }
+
+    fn frozen(&self, label: &str, vocab: tree_vm::tree::Vocab<'_>) -> Vec<(u32, u32)> {
+        crate::driver::language_tag(label, vocab)
+            .into_iter()
+            .collect()
     }
 }

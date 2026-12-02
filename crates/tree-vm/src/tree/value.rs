@@ -19,11 +19,11 @@ use crate::tree;
 )]
 pub struct Loc {
     pub ti: Id<tree::Tree>,
-    pub node: Id<tree::Node>,
+    pub node: Id<tree::NodeSpec>,
 }
 
 impl Loc {
-    pub fn new(ti: usize, node: Id<tree::Node>) -> Self {
+    pub fn new(ti: usize, node: Id<tree::NodeSpec>) -> Self {
         Self {
             ti: Id::new(u32::try_from(ti).expect("tree index exceeds u32")),
             node,
@@ -31,8 +31,8 @@ impl Loc {
     }
 }
 
-impl From<crate::tree::Cursor<'_>> for Loc {
-    fn from(c: crate::tree::Cursor<'_>) -> Self {
+impl From<crate::tree::Node<'_>> for Loc {
+    fn from(c: crate::tree::Node<'_>) -> Self {
         Self {
             ti: c.ti(),
             node: c.index(),

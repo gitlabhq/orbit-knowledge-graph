@@ -479,10 +479,7 @@ pub fn export_directories(
     let tables = |engine: &Engine| Tables::load(engine, ontology, &ExportConfig::default());
     export_unparsed(tables, envelope, &scope, |engine, step| {
         for path in paths {
-            step.push(
-                path,
-                vec![crate::driver::stub(&engine.symbols, path, 0, "")],
-            );
+            step.push(crate::driver::stub(engine.vocab(), path, 0, ""));
         }
     })
 }

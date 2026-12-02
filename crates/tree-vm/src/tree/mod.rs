@@ -2,9 +2,10 @@ pub(crate) mod edge;
 pub(crate) mod graph;
 pub(crate) mod symbols;
 pub(crate) mod value;
-pub use symbols::Symbols;
+pub use symbols::{Symbols, Vocab};
 
 mod arena;
+mod build;
 mod cursor;
 pub(crate) mod edit;
 pub(crate) mod group;
@@ -17,22 +18,23 @@ use crate::Id;
 use crate::base::state::{Stage, State};
 pub use crate::tree::edge::{EDGE_ATTRIBUTES, Edge, EdgeAttribute, EdgeKind};
 use arena::Entry;
-pub use cursor::{Cursor, Part, Trees};
+pub use build::{NodeRef, TreeBuilder};
+pub use cursor::{Node, NodeKey, Part, Trees};
 pub use group::GroupIds;
-pub use node::{Node, Tag};
+pub use node::{NodeSpec, Tag};
 
 #[derive(Clone)]
 pub struct TreeData {
     pub(crate) nodes: Vec<Entry>,
-    free: Vec<Id<Node>>,
-    retired: Vec<Id<Node>>,
+    free: Vec<Id<NodeSpec>>,
+    retired: Vec<Id<NodeSpec>>,
     numbering: Numbering,
-    pub root: Id<Node>,
+    pub root: Id<NodeSpec>,
     pub label: String,
-    pub tags: FxHashMap<Id<Node>, SmallVec<[Tag; 2]>>,
+    pub tags: FxHashMap<Id<NodeSpec>, SmallVec<[Tag; 2]>>,
     pub source: std::sync::Arc<str>,
     pub mount: Option<Mount>,
-    pub mounts: Vec<(Id<Node>, u32)>,
+    pub mounts: Vec<(Id<NodeSpec>, u32)>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -186,7 +188,7 @@ pub(crate) fn groups_of<S: Stage>(trees: &[Tree<S>]) -> Vec<u32> {
         .collect()
 }
 
-pub fn tag(tree: &mut Tree<Frozen>, node: Id<Node>, key: u32, val: u32) {
+pub fn tag(tree: &mut Tree<Frozen>, node: Id<NodeSpec>, key: u32, val: u32) {
     tree.0.data.set_tag(node, key, val);
 }
 
@@ -225,7 +227,7 @@ pub struct Mount {
     pub frontend: u32,
 }
 
-pub type Piece = FxHashMap<((u32, Id<Node>), u32), Vec<(u32, Id<Node>)>>;
+pub type Piece = FxHashMap<((u32, Id<NodeSpec>), u32), Vec<(u32, Id<NodeSpec>)>>;
 
 #[derive(Clone, Default)]
 pub struct IndexCache(std::sync::OnceLock<Box<[std::sync::OnceLock<Piece>]>>);
@@ -244,7 +246,7 @@ fn order_mounted(group: &mut Vec<Tree<Building>>) {
     }
     let order: Vec<u32> = {
         let parts = [Part::from(&group[..])];
-        Cursor::new(Trees::Sets(&parts, 1), Id::default(), group[0].root)
+        Node::new(Trees::Sets(&parts, 1), Id::default(), group[0].root)
             .subtree()
             .filter(|c| c.ti().get() != 0 && c.index() == c.tree().root)
             .map(|c| c.ti().get())
@@ -278,7 +280,7 @@ impl TreeData {
         self.numbering == Numbering::Kept
     }
 
-    pub fn set_tag(&mut self, node: Id<Node>, key: u32, val: u32) {
+    pub fn set_tag(&mut self, node: Id<NodeSpec>, key: u32, val: u32) {
         let tags = self.tags.entry(node).or_default();
         if let Some(tag) = tags.iter_mut().find(|tag| tag.key == key) {
             tag.val = val;
@@ -287,7 +289,7 @@ impl TreeData {
         }
     }
 
-    pub fn get_tag(&self, node: Id<Node>, key: u32) -> Option<u32> {
+    pub fn get_tag(&self, node: Id<NodeSpec>, key: u32) -> Option<u32> {
         self.tags
             .get(&node)
             .and_then(|tags| tags.iter().find(|tag| tag.key == key))

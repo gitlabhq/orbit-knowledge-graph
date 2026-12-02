@@ -7,7 +7,7 @@ mod tests;
 
 use smallvec::SmallVec;
 
-use crate::tree::Node;
+use crate::tree::NodeSpec;
 
 pub use build::{Shapes, pattern, template};
 pub use matching::{anchor, anchor_kinds, binds_kinds, matches};
@@ -15,7 +15,7 @@ pub use template::build;
 
 pub type Cap = SmallVec<[crate::Loc; 1]>;
 
-pub type Nodes = SmallVec<[crate::Id<crate::tree::Node>; 1]>;
+pub type Nodes = SmallVec<[crate::Id<crate::tree::NodeSpec>; 1]>;
 
 #[derive(Clone)]
 pub struct Slots {
@@ -124,7 +124,7 @@ impl Test {
         }
     }
 
-    fn admits(&self, n: &Node) -> bool {
+    fn admits(&self, n: &NodeSpec) -> bool {
         self.kinds.admits(n.kind) && (n.named || !self.named)
     }
 }
@@ -139,7 +139,7 @@ pub enum Text {
 pub const FLAGS: [&str; 6] = ["lifted", "labelled", "named", "synth", "root", "mount_root"];
 
 pub enum Pat {
-    Node {
+    NodeSpec {
         kind: KindFilter,
         param: Option<u16>,
         field: u16,
@@ -173,7 +173,7 @@ pub enum TplText<T> {
 }
 
 pub enum Tpl<T> {
-    Node {
+    NodeSpec {
         kind: u16,
         field: u16,
         text: TplText<T>,
@@ -202,7 +202,7 @@ impl<T> Tpl<T> {
     pub fn texts(&self) -> Vec<&T> {
         fn walk<'a, T>(tpl: &'a Tpl<T>, out: &mut Vec<(usize, &'a T)>) {
             match tpl {
-                Tpl::Node { text, kids, .. } => {
+                Tpl::NodeSpec { text, kids, .. } => {
                     if let TplText::Expr { index, expr, .. } = text {
                         out.push((*index, expr));
                     }

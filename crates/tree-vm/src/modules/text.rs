@@ -4,10 +4,10 @@ use std::cell::RefCell;
 use regex::Regex;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::Cursor;
 use crate::Cx;
 use crate::Function;
 use crate::Module;
+use crate::Node;
 use crate::Val;
 use crate::Vals;
 use crate::function;
@@ -208,7 +208,7 @@ pub fn edit<M: Module>(cx: &Cx<'_, '_, M>, a: &[Vals], f: Edit) -> Vals {
 fn at<'t>(
     cx: &Cx<'_, 't, Text>,
     a: &[Vals],
-    f: impl FnOnce(Cursor<'t>, &Opts) -> Option<Val>,
+    f: impl FnOnce(Node<'t>, &Opts) -> Option<Val>,
 ) -> Vals {
     let Some(loc) = a[0][0].loc() else {
         return Vals::new();
@@ -310,9 +310,9 @@ fn concat(a: Option<&str>, sep: &str, b: Option<&str>) -> String {
     }
 }
 
-fn field(c: Cursor<'_>, o: &Opts) -> Option<Val> {
+fn field(c: Node<'_>, o: &Opts) -> Option<Val> {
     let field = o.field(1);
-    let sym = |c: Cursor<'_>| c.tree().sym_of(c.index(), o.symbols);
+    let sym = |c: Node<'_>| c.tree().sym_of(c.index(), o.symbols);
     let found = c
         .children()
         .find(|k| k.node().field == field)
@@ -320,11 +320,11 @@ fn field(c: Cursor<'_>, o: &Opts) -> Option<Val> {
     Some(Val::Sym(if found != 0 { found } else { sym(c) }))
 }
 
-fn tag(c: Cursor<'_>, o: &Opts) -> Option<Val> {
+fn tag(c: Node<'_>, o: &Opts) -> Option<Val> {
     c.tag(o.key(1)).map(Val::Sym)
 }
 
-fn position(c: Cursor<'_>, o: &Opts) -> Option<Val> {
+fn position(c: Node<'_>, o: &Opts) -> Option<Val> {
     let n = match o.lit(1) {
         "start_line" => c.start_row() + 1,
         "end_line" => c.end_row() + 1,
@@ -347,7 +347,7 @@ fn position(c: Cursor<'_>, o: &Opts) -> Option<Val> {
     number(o, n)
 }
 
-fn kind_name(c: Cursor<'_>, o: &Opts) -> Option<Val> {
+fn kind_name(c: Node<'_>, o: &Opts) -> Option<Val> {
     Some(Val::Sym(
         o.symbols.syms.intern(o.symbols.kind_name(c.node().kind)),
     ))

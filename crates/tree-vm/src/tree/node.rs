@@ -10,7 +10,7 @@ pub struct Tag {
 }
 
 #[derive(Clone, Copy, Debug, Default, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
-pub struct Node {
+pub struct NodeSpec {
     pub kind: u16,
     pub field: u16,
     pub sym: u32,
@@ -27,7 +27,7 @@ pub struct Node {
 }
 
 impl TreeData {
-    pub fn text<'a>(&'a self, id: Id<Node>, symbols: &'a Symbols) -> &'a str {
+    pub fn text<'a>(&'a self, id: Id<NodeSpec>, symbols: &'a Symbols) -> &'a str {
         let node = self.node(id);
         if node.sym != 0 {
             return symbols.syms.resolve(node.sym);
@@ -40,7 +40,7 @@ impl TreeData {
             .unwrap_or("")
     }
 
-    pub fn sym_of(&self, id: Id<Node>, symbols: &Symbols) -> u32 {
+    pub fn sym_of(&self, id: Id<NodeSpec>, symbols: &Symbols) -> u32 {
         let node = self.node(id);
         if node.sym != 0 {
             return node.sym;
@@ -86,8 +86,8 @@ where
 mod tests {
     use super::*;
 
-    fn node(kind: u16, sym: u32) -> Node {
-        Node {
+    fn node(kind: u16, sym: u32) -> NodeSpec {
+        NodeSpec {
             kind,
             sym,
             named: true,
@@ -150,7 +150,7 @@ mod tests {
         let tree = tree.freeze();
         assert_eq!(
             tree.tags.keys().collect::<Vec<_>>(),
-            Vec::<&Id<Node>>::new()
+            Vec::<&Id<NodeSpec>>::new()
         );
     }
 

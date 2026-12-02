@@ -4,12 +4,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::Arg;
-use crate::Cursor;
 use crate::Entry;
 use crate::Graph;
 use crate::GroupIds;
 use crate::Id;
 use crate::Loc;
+use crate::Node;
 use crate::Out;
 use crate::Trees;
 use crate::Val;
@@ -349,8 +349,8 @@ impl<'t> Run<'t> {
         self.input.meter.killed()
     }
 
-    pub(crate) fn cursor(&self, at: Loc) -> Cursor<'t> {
-        Cursor::new(self.input.trees, at.ti, at.node).metered(self.input.meter)
+    pub(crate) fn cursor(&self, at: Loc) -> Node<'t> {
+        Node::new(self.input.trees, at.ti, at.node).metered(self.input.meter)
     }
 
     pub(crate) fn stamp(&self, deps: u64) -> u64 {

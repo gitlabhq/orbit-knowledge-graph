@@ -8,11 +8,11 @@ pub(crate) mod walk;
 
 use crate::Error;
 use crate::program::image::Image;
-use crate::run::builder::{Mounted, Settings};
+use crate::run::builder::Settings;
 use crate::sentinel::config::Config;
 use crate::sentinel::{Cut, Killed, Meter};
-use crate::tree::symbols::Symbols;
-use crate::tree::{Building, Tree};
+use crate::tree::TreeBuilder;
+use crate::tree::symbols::Vocab;
 use crate::vm::cx::Hooks;
 
 #[derive(Clone, Copy)]
@@ -21,39 +21,55 @@ pub struct Input<'a> {
     pub text: Option<&'a str>,
 }
 
-pub trait Source: Send + Sync {
-    fn set(&self) -> Option<&str> {
-        None
+pub struct Scope {
+    pub name: Option<&'static str>,
+    pub reads: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum Route<'a> {
+    Input(usize),
+    Set(&'a str),
+}
+
+pub trait Frontend: Send + Sync {
+    fn scopes(&self) -> Vec<Scope>;
+
+    fn sets(&self) -> Vec<&'static str> {
+        Vec::new()
     }
 
-    fn accepts(&self, label: &str) -> bool;
+    fn route(&self, label: &str) -> Option<usize>;
 
-    fn named(&self, _name: &str) -> bool {
+    fn in_set(&self, _label: &str) -> bool {
         false
     }
 
-    fn load(&mut self, _settings: Settings<'_>) -> Result<(), Error> {
+    fn named(&self, _name: &str) -> Option<usize> {
+        None
+    }
+
+    fn load(&mut self, _set: &str, _settings: Settings<'_>) -> Result<(), Error> {
         Ok(())
     }
 
     fn build(
         &self,
+        route: Route<'_>,
         inputs: &[Input<'_>],
-        symbols: &Symbols,
+        vocab: Vocab<'_>,
         config: &Config,
         meter: &dyn Meter,
-    ) -> Result<(Tree<Building>, Option<Cut>), Killed>;
-}
+    ) -> Result<(TreeBuilder, Option<Cut>), Killed>;
 
-pub trait Frontend: Send + Sync {
-    fn frozen(&self, _group: &mut [Tree], _lang: &Symbols) {}
+    fn frozen(&self, _label: &str, _vocab: Vocab<'_>) -> Vec<(u32, u32)> {
+        Vec::new()
+    }
 }
-
-impl Frontend for () {}
 
 pub struct Engine {
-    pub(crate) sources: Vec<Mounted>,
-    pub(crate) sets: Vec<Option<Box<dyn Source>>>,
+    pub(crate) routes: Vec<usize>,
+    pub(crate) sets: Vec<Option<&'static str>>,
     pub(crate) image: Image,
     pub(crate) hooks: Vec<Hooks>,
     pub(crate) observer: crate::observe::Active,

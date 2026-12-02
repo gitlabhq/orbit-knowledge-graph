@@ -1,9 +1,9 @@
 use orbit_utils::markdown::{self, FRONT_MATTER_FIELDS, FRONT_MATTER_NAME, LineIndex};
 
-use tree_vm::tree::Symbols;
-use tree_vm::tree::{Building, Tree};
+use tree_vm::tree::TreeBuilder;
+use tree_vm::tree::Vocab;
 
-pub fn parse(source: &str, lang: &Symbols, label: &str) -> Tree<Building> {
+pub fn parse(source: &str, lang: Vocab<'_>, label: &str) -> TreeBuilder {
     let lines = LineIndex::new(source);
     let node = |kind, sym, start, end| super::spanned(&lines, source, kind, sym, start, end);
     let document = markdown::parse(source);
@@ -20,50 +20,42 @@ pub fn parse(source: &str, lang: &Symbols, label: &str) -> Tree<Building> {
             .filter(|value| !value.is_empty())
             .count()
     });
-    let mut tree = Tree::for_source(
+    let mut tree = TreeBuilder::new(
         1 + front_matter_nodes + 4 * sections.len() + 2 * targets.len(),
-        node(
-            lang.intern_kind("document"),
-            lang.syms.intern(label),
-            0,
-            source.len(),
-        ),
+        node(lang.kind("document"), lang.sym(label), 0, source.len()),
         label,
         source,
     );
 
     if let Some(block) = document.front_matter {
         let (start, end) = (block.start, block.end);
-        let root = tree.root;
-        let id = tree.append(root, node(lang.intern_kind("front_matter"), 0, start, end));
-        let name = lang.syms.intern(FRONT_MATTER_NAME);
-        tree.append(id, node(lang.intern_kind("name"), name, start, end));
-        tree.append(id, node(lang.intern_kind("segment"), name, start, end));
+        let root = tree.root();
+        let id = tree.node(root, node(lang.kind("front_matter"), 0, start, end));
+        let name = lang.sym(FRONT_MATTER_NAME);
+        tree.node(id, node(lang.kind("name"), name, start, end));
+        tree.node(id, node(lang.kind("segment"), name, start, end));
         for (field, value) in FRONT_MATTER_FIELDS.iter().zip(&block.values) {
             if !value.is_empty() {
-                let kind = lang.intern_kind(&format!("__{}", field.column));
-                tree.append(id, node(kind, lang.syms.intern(value), start, end));
+                let kind = lang.kind(&format!("__{}", field.column));
+                tree.node(id, node(kind, lang.sym(value), start, end));
             }
         }
     }
 
     let mut ids = Vec::with_capacity(sections.len());
     for section in &sections {
-        let parent = section.parent.map_or(tree.root, |index| ids[index]);
-        let id = tree.append(
+        let parent = section.parent.map_or(tree.root(), |index| ids[index]);
+        let id = tree.node(
             parent,
-            node(lang.intern_kind("section"), 0, section.start, section.end),
+            node(lang.kind("section"), 0, section.start, section.end),
         );
         let (start, end) = (section.start, section.heading_end);
-        let name = lang.syms.intern(&section.name);
-        let segment = lang.syms.intern(&section.segment);
-        let anchor = lang.syms.intern(&section.anchor);
-        tree.append(id, node(lang.intern_kind("heading"), name, start, end));
-        tree.append(
-            id,
-            node(lang.intern_kind("section_key"), segment, start, end),
-        );
-        tree.append(id, node(lang.intern_kind("__anchor"), anchor, start, end));
+        let name = lang.sym(&section.name);
+        let segment = lang.sym(&section.segment);
+        let anchor = lang.sym(&section.anchor);
+        tree.node(id, node(lang.kind("heading"), name, start, end));
+        tree.node(id, node(lang.kind("section_key"), segment, start, end));
+        tree.node(id, node(lang.kind("__anchor"), anchor, start, end));
         ids.push(id);
     }
     for fence in fences(source) {
@@ -72,35 +64,22 @@ pub fn parse(source: &str, lang: &Symbols, label: &str) -> Tree<Building> {
             .enumerate()
             .filter(|(_, s)| s.start <= fence.start && fence.end <= s.end)
             .max_by_key(|(_, s)| s.start)
-            .map_or(tree.root, |(at, _)| ids[at]);
+            .map_or(tree.root(), |(at, _)| ids[at]);
         let (start, end) = (fence.start, fence.end);
-        let block = tree.append(parent, node(lang.intern_kind("code_block"), 0, start, end));
-        let info = lang.syms.intern(fence.info);
-        tree.append(
-            block,
-            node(lang.intern_kind("code_info"), info, start, start),
-        );
+        let block = tree.node(parent, node(lang.kind("code_block"), 0, start, end));
+        let info = lang.sym(fence.info);
+        tree.node(block, node(lang.kind("code_info"), info, start, start));
     }
     let end = source.len();
     for target in targets {
-        let link = tree.append(
-            tree.root,
-            node(
-                lang.intern_kind("__link"),
-                lang.syms.intern(&target.path),
-                end,
-                end,
-            ),
+        let link = tree.node(
+            tree.root(),
+            node(lang.kind("__link"), lang.sym(&target.path), end, end),
         );
         if let Some(anchor) = target.anchor {
-            tree.append(
+            tree.node(
                 link,
-                node(
-                    lang.intern_kind("__anchor"),
-                    lang.syms.intern(&anchor),
-                    end,
-                    end,
-                ),
+                node(lang.kind("__anchor"), lang.sym(&anchor), end, end),
             );
         }
     }

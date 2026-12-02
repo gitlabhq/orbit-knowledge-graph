@@ -2,7 +2,7 @@ use rustc_hash::FxHashMap;
 
 use crate::Id;
 use crate::Loc;
-use crate::tree::{Cursor, Tree};
+use crate::tree::{Node, Tree};
 
 #[derive(Clone)]
 pub struct GroupIds {
@@ -16,7 +16,7 @@ struct Order {
 }
 
 impl GroupIds {
-    pub(crate) fn new(ti: Id<Tree>, root: Cursor<'_>) -> Self {
+    pub(crate) fn new(ti: Id<Tree>, root: Node<'_>) -> Self {
         let tree = root.tree();
         let order = (!tree.mounts.is_empty() || tree.keeps_ids()).then(|| {
             let locs: Vec<Loc> = root.subtree().map(Loc::from).collect();
@@ -30,7 +30,7 @@ impl GroupIds {
         GroupIds { ti, order }
     }
 
-    pub fn id(&self, c: Cursor<'_>) -> u32 {
+    pub fn id(&self, c: Node<'_>) -> u32 {
         match &self.order {
             Some(order) => order.ids[&Loc::from(c)],
             None => c.index().get(),

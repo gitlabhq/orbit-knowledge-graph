@@ -2,8 +2,8 @@ use std::sync::LazyLock;
 
 use orbit_utils::markdown::LineIndex;
 
-use tree_vm::tree::Symbols;
-use tree_vm::tree::{Building, Tree};
+use tree_vm::tree::TreeBuilder;
+use tree_vm::tree::Vocab;
 
 static SCRIPT: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"(?s)<script\b([^>]*)>(.*?)</script>").expect("a valid pattern")
@@ -13,13 +13,13 @@ static LANG: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r#"\blang\s*=\s*["']?([A-Za-z]+)"#).expect("a valid pattern")
 });
 
-pub fn parse(source: &str, lang: &Symbols, label: &str) -> Tree<Building> {
+pub fn parse(source: &str, lang: Vocab<'_>, label: &str) -> TreeBuilder {
     let lines = LineIndex::new(source);
     let node = |kind, sym, start, end| super::spanned(&lines, source, kind, sym, start, end);
-    let document = lang.intern_kind("vue_document");
-    let mut tree = Tree::for_source(
+    let document = lang.kind("vue_document");
+    let mut tree = TreeBuilder::new(
         1,
-        node(document, lang.syms.intern(label), 0, source.len()),
+        node(document, lang.sym(label), 0, source.len()),
         label,
         source,
     );
@@ -32,13 +32,10 @@ pub fn parse(source: &str, lang: &Symbols, label: &str) -> Tree<Building> {
             .and_then(|c| c.get(1))
             .map_or("js", |m| m.as_str());
         let (start, end) = (body.start(), body.end());
-        let root = tree.root;
-        let script = tree.append(root, node(lang.intern_kind("vue_script"), 0, start, end));
-        let name = lang.syms.intern(name);
-        tree.append(
-            script,
-            node(lang.intern_kind("vue_lang"), name, start, start),
-        );
+        let root = tree.root();
+        let script = tree.node(root, node(lang.kind("vue_script"), 0, start, end));
+        let name = lang.sym(name);
+        tree.node(script, node(lang.kind("vue_lang"), name, start, start));
     }
     tree
 }

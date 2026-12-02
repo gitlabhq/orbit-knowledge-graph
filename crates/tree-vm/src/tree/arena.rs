@@ -1,24 +1,24 @@
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use super::{Building, Editable, Node, Numbering, Tag, Tree, TreeData};
+use super::{Building, Editable, NodeSpec, Numbering, Tag, Tree, TreeData};
 use crate::Id;
 use crate::base::state::Stage;
 
-pub(crate) const NONE: Id<Node> = Id::new(u32::MAX);
+pub(crate) const NONE: Id<NodeSpec> = Id::new(u32::MAX);
 
 #[derive(Clone)]
 pub(crate) struct Entry {
-    node: Node,
-    parent: Id<Node>,
-    first_child: Id<Node>,
-    last_child: Id<Node>,
-    next_sibling: Id<Node>,
-    previous_sibling: Id<Node>,
+    node: NodeSpec,
+    parent: Id<NodeSpec>,
+    first_child: Id<NodeSpec>,
+    last_child: Id<NodeSpec>,
+    next_sibling: Id<NodeSpec>,
+    previous_sibling: Id<NodeSpec>,
 }
 
 impl Entry {
-    fn new(node: Node) -> Self {
+    fn new(node: NodeSpec) -> Self {
         Self {
             node,
             parent: NONE,
@@ -29,20 +29,20 @@ impl Entry {
         }
     }
 
-    fn removed(id: Id<Node>) -> Self {
+    fn removed(id: Id<NodeSpec>) -> Self {
         Self {
             parent: id,
-            ..Self::new(Node::default())
+            ..Self::new(NodeSpec::default())
         }
     }
 }
 
-fn held(id: Id<Node>) -> Option<Id<Node>> {
+fn held(id: Id<NodeSpec>) -> Option<Id<NodeSpec>> {
     (id != NONE).then_some(id)
 }
 
 impl Tree<Building> {
-    pub fn with_capacity(capacity: usize, root_node: Node) -> Self {
+    pub fn with_capacity(capacity: usize, root_node: NodeSpec) -> Self {
         let mut nodes = Vec::with_capacity(capacity);
         nodes.push(Entry::new(root_node));
         Self::from_data(TreeData {
@@ -59,11 +59,11 @@ impl Tree<Building> {
         })
     }
 
-    pub fn new(root_node: Node) -> Self {
+    pub fn new(root_node: NodeSpec) -> Self {
         Self::with_capacity(1, root_node)
     }
 
-    pub fn for_source(capacity: usize, root_node: Node, label: &str, source: &str) -> Self {
+    pub fn for_source(capacity: usize, root_node: NodeSpec, label: &str, source: &str) -> Self {
         let mut tree = Self::with_capacity(capacity, root_node);
         tree.label = label.to_string();
         tree.source = std::sync::Arc::from(source);
@@ -73,12 +73,12 @@ impl Tree<Building> {
     pub(crate) fn restore(
         label: String,
         slots: usize,
-        root: Id<Node>,
-        stored: Vec<(Id<Node>, Node, Id<Node>)>,
-        tags: FxHashMap<Id<Node>, SmallVec<[Tag; 2]>>,
-        mount: (Option<super::Mount>, Vec<(Id<Node>, u32)>),
+        root: Id<NodeSpec>,
+        stored: Vec<(Id<NodeSpec>, NodeSpec, Id<NodeSpec>)>,
+        tags: FxHashMap<Id<NodeSpec>, SmallVec<[Tag; 2]>>,
+        mount: (Option<super::Mount>, Vec<(Id<NodeSpec>, u32)>),
     ) -> Tree {
-        let mut tree = Self::new(Node::default());
+        let mut tree = Self::new(NodeSpec::default());
         tree.nodes = (0..slots as u32).map(Id::new).map(Entry::removed).collect();
         tree.root = root;
         tree.label = label;
@@ -106,31 +106,31 @@ impl Tree<Building> {
 }
 
 impl TreeData {
-    pub(crate) fn node(&self, id: Id<Node>) -> &Node {
+    pub(crate) fn node(&self, id: Id<NodeSpec>) -> &NodeSpec {
         &self.nodes[id.index()].node
     }
 
-    pub(crate) fn is_removed(&self, id: Id<Node>) -> bool {
+    pub(crate) fn is_removed(&self, id: Id<NodeSpec>) -> bool {
         self.nodes[id.index()].parent == id
     }
 
-    pub(crate) fn parent(&self, id: Id<Node>) -> Option<Id<Node>> {
+    pub(crate) fn parent(&self, id: Id<NodeSpec>) -> Option<Id<NodeSpec>> {
         held(self.nodes[id.index()].parent).filter(|&parent| parent != id)
     }
 
-    pub(crate) fn first_child(&self, id: Id<Node>) -> Option<Id<Node>> {
+    pub(crate) fn first_child(&self, id: Id<NodeSpec>) -> Option<Id<NodeSpec>> {
         held(self.nodes[id.index()].first_child)
     }
 
-    pub(crate) fn last_child(&self, id: Id<Node>) -> Option<Id<Node>> {
+    pub(crate) fn last_child(&self, id: Id<NodeSpec>) -> Option<Id<NodeSpec>> {
         held(self.nodes[id.index()].last_child)
     }
 
-    pub(crate) fn next_sibling(&self, id: Id<Node>) -> Option<Id<Node>> {
+    pub(crate) fn next_sibling(&self, id: Id<NodeSpec>) -> Option<Id<NodeSpec>> {
         held(self.nodes[id.index()].next_sibling)
     }
 
-    pub(crate) fn previous_sibling(&self, id: Id<Node>) -> Option<Id<Node>> {
+    pub(crate) fn previous_sibling(&self, id: Id<NodeSpec>) -> Option<Id<NodeSpec>> {
         held(self.nodes[id.index()].previous_sibling)
     }
 }
@@ -139,11 +139,11 @@ impl<S: Stage> Tree<S>
 where
     Self: Editable,
 {
-    pub(crate) fn node_mut(&mut self, id: Id<Node>) -> &mut Node {
+    pub(crate) fn node_mut(&mut self, id: Id<NodeSpec>) -> &mut NodeSpec {
         &mut self.nodes[id.index()].node
     }
 
-    pub(crate) fn new_node(&mut self, node: Node) -> Id<Node> {
+    pub(crate) fn new_node(&mut self, node: NodeSpec) -> Id<NodeSpec> {
         if let Some(id) = self.free.pop() {
             self.nodes[id.index()] = Entry::new(node);
             return id;
@@ -160,7 +160,7 @@ where
         }
     }
 
-    pub fn append(&mut self, parent: Id<Node>, node: Node) -> Id<Node> {
+    pub fn append(&mut self, parent: Id<NodeSpec>, node: NodeSpec) -> Id<NodeSpec> {
         let id = self.new_node(node);
         self.attach(parent, id);
         id
@@ -168,11 +168,11 @@ where
 
     pub(crate) fn graft(
         &mut self,
-        parent: Id<Node>,
+        parent: Id<NodeSpec>,
         src: Option<&TreeData>,
-        root: Id<Node>,
-        mut place: impl FnMut(&mut Self, Id<Node>, Id<Node>, Node) -> Id<Node>,
-    ) -> Id<Node> {
+        root: Id<NodeSpec>,
+        mut place: impl FnMut(&mut Self, Id<NodeSpec>, Id<NodeSpec>, NodeSpec) -> Id<NodeSpec>,
+    ) -> Id<NodeSpec> {
         let node = *src.unwrap_or(&**self).node(root);
         let top = place(self, parent, root, node);
         let (mut pending, mut kids) = (vec![(root, top)], Vec::new());
@@ -193,7 +193,7 @@ where
         top
     }
 
-    pub(crate) fn attach(&mut self, parent: Id<Node>, child: Id<Node>) {
+    pub(crate) fn attach(&mut self, parent: Id<NodeSpec>, child: Id<NodeSpec>) {
         let last = self.nodes[parent.index()].last_child;
         let entry = &mut self.nodes[child.index()];
         entry.parent = parent;
@@ -205,7 +205,7 @@ where
         self.nodes[parent.index()].last_child = child;
     }
 
-    pub(crate) fn insert_before(&mut self, sibling: Id<Node>, node: Id<Node>) {
+    pub(crate) fn insert_before(&mut self, sibling: Id<NodeSpec>, node: Id<NodeSpec>) {
         let parent = self.nodes[sibling.index()].parent;
         let previous = self.nodes[sibling.index()].previous_sibling;
         let entry = &mut self.nodes[node.index()];
@@ -219,7 +219,7 @@ where
         }
     }
 
-    pub(crate) fn detach(&mut self, id: Id<Node>) {
+    pub(crate) fn detach(&mut self, id: Id<NodeSpec>) {
         let entry = &self.nodes[id.index()];
         let (parent, previous, next) = (entry.parent, entry.previous_sibling, entry.next_sibling);
         if parent != NONE {
@@ -238,7 +238,7 @@ where
         entry.next_sibling = NONE;
     }
 
-    pub(crate) fn remove_subtree(&mut self, id: Id<Node>) {
+    pub(crate) fn remove_subtree(&mut self, id: Id<NodeSpec>) {
         self.detach(id);
         let mut pending = vec![id];
         while let Some(at) = pending.pop() {
@@ -253,7 +253,7 @@ where
         }
     }
 
-    pub(crate) fn replace(&mut self, target: Id<Node>, replacements: Vec<Id<Node>>) {
+    pub(crate) fn replace(&mut self, target: Id<NodeSpec>, replacements: Vec<Id<NodeSpec>>) {
         let field = self.node(target).field;
         if target == self.root && replacements.len() != 1 {
             for node in replacements {
@@ -275,12 +275,12 @@ where
     }
 
     pub(crate) fn compact(&mut self) {
-        let order: Vec<Id<Node>> = self.root().subtree().map(|c| c.index()).collect();
+        let order: Vec<Id<NodeSpec>> = self.root().subtree().map(|c| c.index()).collect();
         let mut map = vec![NONE; self.nodes.len()];
         for (new, &old) in order.iter().enumerate() {
             map[old.index()] = Id::new(new as u32);
         }
-        let remap = |id: Id<Node>| held(id).map_or(NONE, |id| map[id.index()]);
+        let remap = |id: Id<NodeSpec>| held(id).map_or(NONE, |id| map[id.index()]);
         self.nodes = order
             .iter()
             .map(|&old| {

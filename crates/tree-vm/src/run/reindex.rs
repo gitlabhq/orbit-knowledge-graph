@@ -17,7 +17,7 @@ use crate::run::schedule::Scheduler;
 use crate::sentinel::config::Position;
 use crate::sentinel::{Cut, Kill, Killed, Limits};
 use crate::session::{Fingerprint, Grouped, Reindexing, Session, SessionData, TreeSnapshot};
-use crate::tree::{Edge, Set, Tree};
+use crate::tree::{Edge, Set, Tree, TreeBuilder};
 
 pub struct Reindex<'e> {
     engine: &'e Engine,
@@ -154,8 +154,10 @@ impl<'e> Reindex<'e> {
 }
 
 impl Step<Inputs> {
-    pub fn push(&mut self, label: &str, trees: Vec<Tree>) {
-        self.0.data.session.push(label, trees, Vec::new());
+    pub fn push(&mut self, tree: TreeBuilder) {
+        let tree = tree.0.freeze();
+        let label = tree.label.clone();
+        self.0.data.session.push(&label, vec![tree], Vec::new());
     }
 
     pub fn run(

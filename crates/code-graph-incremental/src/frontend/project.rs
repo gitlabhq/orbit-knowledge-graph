@@ -1,10 +1,9 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use tree_vm::DataSpec;
-use tree_vm::sentinel::{Cut, Killed};
-use tree_vm::tree::Symbols;
-use tree_vm::tree::{Building, Node, Tree};
-use tree_vm::{Config, Input, Settings, Source};
+use tree_vm::tree::Vocab;
+use tree_vm::tree::{NodeSpec, TreeBuilder};
+use tree_vm::{Input, Settings};
 
 #[derive(Clone)]
 pub enum ParseFormat {
@@ -25,12 +24,8 @@ pub struct ProjectTree {
     pub parse_files: Vec<ParseFile>,
 }
 
-impl Source for ProjectTree {
-    fn set(&self) -> Option<&str> {
-        Some("project")
-    }
-
-    fn load(&mut self, settings: Settings<'_>) -> Result<(), tree_vm::Error> {
+impl ProjectTree {
+    pub fn load(&mut self, settings: Settings<'_>) -> Result<(), tree_vm::Error> {
         if let Some(DataSpec::List(entries)) = settings.get("parse_files") {
             for entry in entries {
                 let texts = entry.texts();
@@ -61,24 +56,12 @@ impl Source for ProjectTree {
         Ok(())
     }
 
-    fn accepts(&self, path: &str) -> bool {
+    pub fn accepts(&self, path: &str) -> bool {
         self.parse_file(path.rsplit('/').next().unwrap_or(path))
             .is_some()
     }
 
-    fn build(
-        &self,
-        inputs: &[Input<'_>],
-        lang: &Symbols,
-        _: &Config,
-        _: &dyn tree_vm::Meter,
-    ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
-        Ok((self.tree(inputs, lang), None))
-    }
-}
-
-impl ProjectTree {
-    fn tree(&self, inputs: &[Input<'_>], lang: &Symbols) -> Tree<Building> {
+    pub fn tree(&self, inputs: &[Input<'_>], lang: Vocab<'_>) -> TreeBuilder {
         let contents: FxHashMap<&str, &str> = inputs
             .iter()
             .filter_map(|input| Some((input.label, input.text?)))
@@ -108,20 +91,20 @@ impl ProjectTree {
                 kids
             })
             .collect();
-        let mut tree = Tree::new(leaf(lang.intern_kind("__root"), 0));
+        let mut tree = TreeBuilder::new(1, leaf(lang.kind("__root"), 0), "", "");
         let mut path: Vec<&str> = Vec::new();
-        let mut stack = vec![(0, tree.root, 0)];
+        let mut stack = vec![(0, tree.root(), 0)];
         while let Some((dir, parent, next)) = stack.pop() {
             let Some(&(segment, is_file)) = kids[dir].get(next) else {
                 path.pop();
                 continue;
             };
             stack.push((dir, parent, next + 1));
-            let node = tree.append(
+            let node = tree.node(
                 parent,
                 leaf(
-                    lang.intern_kind(if is_file { "__file" } else { "__dir" }),
-                    lang.syms.intern(segment),
+                    lang.kind(if is_file { "__file" } else { "__dir" }),
+                    lang.sym(segment),
                 ),
             );
             if !is_file {
@@ -144,8 +127,8 @@ impl ProjectTree {
     }
 }
 
-fn leaf(kind: u16, sym: u32) -> Node {
-    Node {
+fn leaf(kind: u16, sym: u32) -> NodeSpec {
+    NodeSpec {
         kind,
         named: true,
         sym,
@@ -156,9 +139,9 @@ fn leaf(kind: u16, sym: u32) -> Node {
 fn inline_config(
     content: &str,
     format: &ParseFormat,
-    parent: tree_vm::Id<tree_vm::tree::Node>,
-    tree: &mut Tree<Building>,
-    lang: &Symbols,
+    parent: tree_vm::tree::NodeRef,
+    tree: &mut TreeBuilder,
+    lang: Vocab<'_>,
 ) {
     match format {
         ParseFormat::Raw(re) => {
@@ -166,14 +149,8 @@ fn inline_config(
                 let Some(key) = cap.get(1) else { continue };
                 let Some(val) = cap.get(2) else { continue };
                 let val_str = val.as_str().strip_prefix("./").unwrap_or(val.as_str());
-                let field = tree.append(
-                    parent,
-                    leaf(lang.intern_kind("__field"), lang.syms.intern(key.as_str())),
-                );
-                tree.append(
-                    field,
-                    leaf(lang.intern_kind("__str"), lang.syms.intern(val_str)),
-                );
+                let field = tree.node(parent, leaf(lang.kind("__field"), lang.sym(key.as_str())));
+                tree.node(field, leaf(lang.kind("__str"), lang.sym(val_str)));
             }
         }
         _ => {
@@ -266,42 +243,36 @@ fn toml_to_json(v: toml::Value) -> serde_json::Value {
 
 fn emit_json_value(
     val: &serde_json::Value,
-    parent: tree_vm::Id<tree_vm::tree::Node>,
-    tree: &mut Tree<Building>,
-    lang: &Symbols,
+    parent: tree_vm::tree::NodeRef,
+    tree: &mut TreeBuilder,
+    lang: Vocab<'_>,
 ) {
     match val {
         serde_json::Value::Object(map) => {
-            let obj = tree.append(parent, leaf(lang.intern_kind("__obj"), 0));
+            let obj = tree.node(parent, leaf(lang.kind("__obj"), 0));
             for (key, child) in map {
-                let field = tree.append(
-                    obj,
-                    leaf(lang.intern_kind("__field"), lang.syms.intern(key)),
-                );
+                let field = tree.node(obj, leaf(lang.kind("__field"), lang.sym(key)));
                 emit_json_value(child, field, tree, lang);
             }
         }
         serde_json::Value::Array(arr) => {
-            let arr_node = tree.append(parent, leaf(lang.intern_kind("__arr"), 0));
+            let arr_node = tree.node(parent, leaf(lang.kind("__arr"), 0));
             for child in arr {
                 emit_json_value(child, arr_node, tree, lang);
             }
         }
         serde_json::Value::String(s) => {
-            tree.append(parent, leaf(lang.intern_kind("__str"), lang.syms.intern(s)));
+            tree.node(parent, leaf(lang.kind("__str"), lang.sym(s)));
         }
         serde_json::Value::Number(n) => {
-            tree.append(
-                parent,
-                leaf(lang.intern_kind("__num"), lang.syms.intern(&n.to_string())),
-            );
+            tree.node(parent, leaf(lang.kind("__num"), lang.sym(&n.to_string())));
         }
         serde_json::Value::Bool(b) => {
-            tree.append(
+            tree.node(
                 parent,
                 leaf(
-                    lang.intern_kind("__bool"),
-                    lang.syms.intern(if *b { "true" } else { "false" }),
+                    lang.kind("__bool"),
+                    lang.sym(if *b { "true" } else { "false" }),
                 ),
             );
         }
@@ -319,12 +290,14 @@ mod tests {
         let nodes = std::thread::Builder::new()
             .stack_size(256 * 1024)
             .spawn(move || {
-                let lang = Symbols::default();
+                let lang = tree_vm::tree::Symbols::default();
                 let input = Input {
                     label: &path,
                     text: None,
                 };
-                ProjectTree::default().tree(&[input], &lang).node_count()
+                ProjectTree::default()
+                    .tree(&[input], Vocab::from(&lang))
+                    .node_count()
             })
             .unwrap()
             .join()

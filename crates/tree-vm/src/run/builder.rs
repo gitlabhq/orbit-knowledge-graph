@@ -5,12 +5,12 @@ use crate::program::Pipeline;
 use crate::program::host::Registration;
 use crate::program::image::Image;
 use crate::program::load::{PipelineSource, Program, Rules, Validated};
-use crate::run::{Engine, Frontend, Input, Source};
+use crate::run::{Engine, Frontend, Input, Route};
 use crate::sentinel::config::Config;
 use crate::sentinel::{Cut, Killed, Limits, Meter};
 use crate::syntax::DataSpec;
-use crate::tree::symbols::Symbols;
-use crate::tree::{Building, Tree};
+use crate::tree::symbols::{Symbols, Vocab};
+use crate::tree::{Building, Tree, TreeBuilder};
 use crate::vm::cx::{Hooks, Module, register};
 
 #[derive(Clone, Copy)]
@@ -25,34 +25,17 @@ impl<'a> Settings<'a> {
     }
 }
 
-pub(crate) struct Mounted {
-    pub(crate) source: Box<dyn Source>,
-    pub(crate) rules: usize,
-    reads: bool,
-}
-
 pub struct EngineBuilder {
-    sources: Vec<(Box<dyn Source>, Option<&'static str>, bool)>,
+    frontend: Option<Box<dyn Frontend>>,
     rules: Option<PipelineSource>,
     modules: Vec<(Registration, Hooks)>,
     config: Config,
     symbols: Option<Symbols>,
-    frontend: Box<dyn Frontend>,
 }
 
 impl EngineBuilder {
-    pub fn frontend(mut self, frontend: Box<dyn Frontend>) -> Self {
-        self.frontend = frontend;
-        self
-    }
-
-    pub fn source(mut self, source: Box<dyn Source>, scope: Option<&'static str>) -> Self {
-        self.sources.push((source, scope, true));
-        self
-    }
-
-    pub fn embedded(mut self, source: Box<dyn Source>, scope: Option<&'static str>) -> Self {
-        self.sources.push((source, scope, false));
+    pub fn frontend(mut self, frontend: impl Frontend + 'static) -> Self {
+        self.frontend = Some(Box::new(frontend));
         self
     }
 
@@ -80,21 +63,18 @@ impl EngineBuilder {
         let source = self
             .rules
             .ok_or_else(|| Error("an engine needs rules".into()))?;
-        let group = self.sources.iter().find_map(|(_, scope, _)| *scope);
-        let (mut whole, mut per_input) = (Vec::new(), Vec::new());
-        for (s, scope, reads) in self.sources {
-            match s.set().map(str::to_owned) {
-                Some(set) => whole.push((set, s)),
-                None => per_input.push((s, scope, reads)),
-            }
-        }
-        if per_input.is_empty() {
+        let mut frontend = self
+            .frontend
+            .ok_or_else(|| Error("an engine needs a frontend".into()))?;
+        let scopes: Vec<(Option<&str>, bool)> = frontend
+            .scopes()
+            .iter()
+            .map(|scope| (scope.name, scope.reads))
+            .collect();
+        if scopes.is_empty() {
             return Err(Error("an engine needs a per-input source".into()));
         }
-        let scopes: Vec<(Option<&str>, bool)> = per_input
-            .iter()
-            .map(|(_, scope, reads)| (*scope, *reads))
-            .collect();
+        let group = scopes.iter().find_map(|(scope, _)| *scope);
         let (modules, hooks): (Vec<_>, Vec<_>) = self.modules.into_iter().unzip();
         let State {
             data: Rules { symbols, hash },
@@ -108,27 +88,21 @@ impl EngineBuilder {
             .compose(&scopes)?
             .build(modules)?
             .validate()?;
-        let sources: Vec<Mounted> = per_input
-            .into_iter()
-            .zip(of_source)
-            .map(|((source, _, reads), rules)| Mounted {
-                source,
-                rules,
-                reads,
-            })
-            .collect();
-        let mut sets: Vec<Option<Box<dyn Source>>> =
+        let mut sets: Vec<Option<&'static str>> =
             symbols.tree_sets().iter().map(|_| None).collect();
-        for (name, mut source) in whole {
+        for name in frontend.sets() {
             let set = symbols
-                .tree_set(&name)
+                .tree_set(name)
                 .filter(|&set| !symbols.tree_sets()[set.index()].per_input)
                 .ok_or_else(|| Error(format!("{name} is not a whole tree set")))?;
-            source.load(Settings {
-                pipeline: &pipeline,
-                rules: whole_rules,
-            })?;
-            sets[set.index()] = Some(source);
+            frontend.load(
+                name,
+                Settings {
+                    pipeline: &pipeline,
+                    rules: whole_rules,
+                },
+            )?;
+            sets[set.index()] = Some(name);
         }
         if let Some(missing) = symbols
             .tree_sets()
@@ -139,7 +113,7 @@ impl EngineBuilder {
             return Err(Error(format!("tree set {} has no source", missing.0.name)));
         }
         Ok(Engine {
-            sources,
+            routes: of_source,
             sets,
             hooks,
             image: Image {
@@ -150,7 +124,7 @@ impl EngineBuilder {
                 program_hash: hash,
             },
             observer: crate::observe::active(group.unwrap_or("")),
-            frontend: self.frontend,
+            frontend,
             walker: Box::new(crate::run::walk::PhaseWalk),
         })
     }
@@ -182,12 +156,11 @@ impl Engine {
 
     pub fn builder() -> EngineBuilder {
         EngineBuilder {
-            sources: Vec::new(),
             rules: None,
             modules: Vec::new(),
             config: Config::UNLIMITED,
             symbols: None,
-            frontend: Box::new(()),
+            frontend: None,
         }
     }
 
@@ -208,45 +181,33 @@ impl Engine {
             round: None,
             tree: input.label,
         }));
-        let source = &self
-            .mounted_for(input.label)
-            .unwrap_or(&self.sources[0])
-            .source;
-        let built = budget
-            .check()
-            .and_then(|()| source.build(&[input], &self.symbols, &self.config, budget));
-        let (tree, cut) = self.exit(built, VmCounts::default())?;
+        let route = Route::Input(self.frontend.route(input.label).unwrap_or(0));
+        let built = budget.check().and_then(|()| {
+            self.frontend
+                .build(route, &[input], self.vocab(), &self.config, budget)
+        });
+        let (TreeBuilder(tree), cut) = self.exit(built, VmCounts::default())?;
         state.end(crate::run::machine::Phase::Stable);
         Ok((tree, cut))
     }
 
+    pub fn vocab(&self) -> Vocab<'_> {
+        Vocab(&self.symbols)
+    }
+
     pub fn reads(&self, label: &str) -> bool {
-        self.mounted_for(label).is_some()
+        self.frontend.route(label).is_some()
     }
 
     pub fn set_reads(&self, label: &str) -> bool {
-        self.sets.iter().flatten().any(|s| s.accepts(label))
+        self.frontend.in_set(label)
     }
 
     pub(crate) fn set_source(
         &self,
         set: crate::Id<crate::tree::symbols::TreeSet>,
-    ) -> Option<&dyn Source> {
-        self.sets[set.index()].as_deref()
-    }
-
-    fn mounted_for(&self, label: &str) -> Option<&Mounted> {
-        self.sources
-            .iter()
-            .find(|m| m.reads && m.source.accepts(label))
-    }
-
-    pub(crate) fn source_named(&self, name: &str) -> Option<&Mounted> {
-        self.sources.iter().find(|m| m.source.named(name))
-    }
-
-    fn rules_index(&self, label: &str) -> usize {
-        self.mounted_for(label).unwrap_or(&self.sources[0]).rules
+    ) -> Option<&'static str> {
+        self.sets[set.index()]
     }
 
     pub(crate) fn rules_of(
@@ -256,13 +217,11 @@ impl Engine {
     ) -> usize {
         let tree = trees.get(ti);
         if let Some(m) = tree.mount {
-            return self
-                .source_named(self.symbols.syms.resolve(m.frontend))
-                .unwrap_or(&self.sources[0])
-                .rules;
+            let route = self.frontend.named(self.symbols.syms.resolve(m.frontend));
+            return self.routes[route.unwrap_or(0)];
         }
         match trees.set_of(ti) == self.symbols.input_set() {
-            true => self.rules_index(&tree.label),
+            true => self.routes[self.frontend.route(&tree.label).unwrap_or(0)],
             false => self.whole_rules,
         }
     }

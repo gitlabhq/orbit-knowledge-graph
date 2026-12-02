@@ -21,7 +21,7 @@ use crate::sentinel::{Kill, Killed, Limits, Meter, Of, TreeMeter};
 use crate::tree::Edge;
 use crate::tree::graph::End;
 use crate::tree::symbols::Symbols;
-use crate::tree::{Building, Frozen, IndexCache, Node, Part, Set, TreeData};
+use crate::tree::{Building, Frozen, IndexCache, NodeSpec, Part, Set, TreeData};
 use crate::vm;
 use crate::vm::run::Indexed;
 use crate::vm::run::Reading;
@@ -613,7 +613,7 @@ enum At {
     Firing {
         pass: usize,
         rounds: u32,
-        nodes: Vec<Id<Node>>,
+        nodes: Vec<Id<NodeSpec>>,
         at: usize,
         replaced: bool,
     },
@@ -653,7 +653,7 @@ fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>) -> Writes<Buildin
                     .root()
                     .metered(run.input.meter);
                 let points = &run.input.trees.get(run.input.ti).mounts;
-                let mut nodes: Vec<Id<Node>> = root
+                let mut nodes: Vec<Id<NodeSpec>> = root
                     .subtree()
                     .map(|c| c.index())
                     .filter(|n| !points.iter().any(|&(at, _)| at == *n))
@@ -727,13 +727,13 @@ fn mount(
     group: &mut Vec<Tree<Building>>,
     k: usize,
     engine: &Engine,
-    at: Id<Node>,
+    at: Id<NodeSpec>,
     name: u32,
     budget: &Limits,
 ) {
     let symbols = &engine.symbols;
     let depth = std::iter::successors(group[k].mount, |m| group[m.host as usize].mount).count();
-    let Some(mounted) = engine.source_named(symbols.syms.resolve(name)) else {
+    let Some(route) = engine.frontend.named(symbols.syms.resolve(name)) else {
         return;
     };
     if depth >= MAX_MOUNT_DEPTH {
@@ -741,7 +741,7 @@ fn mount(
     }
     let host = &group[k];
     let base = *host.node(at);
-    let point = crate::tree::Node {
+    let point = crate::tree::NodeSpec {
         kind: engine.pipeline.mount,
         named: true,
         sym: 0,
@@ -752,10 +752,13 @@ fn mount(
         label: &host.label,
         text: Some(text),
     };
-    let Ok((sub, _)) = mounted
-        .source
-        .build(&[input], symbols, &engine.config, budget)
-    else {
+    let Ok((crate::tree::TreeBuilder(sub), _)) = engine.frontend.build(
+        crate::run::Route::Input(route),
+        &[input],
+        engine.vocab(),
+        &engine.config,
+        budget,
+    ) else {
         return;
     };
     let mut tree = Tree::new(point);
@@ -776,7 +779,7 @@ fn mount(
     group.push(tree);
 }
 
-fn shifted(mut node: crate::tree::Node, base: &crate::tree::Node) -> crate::tree::Node {
+fn shifted(mut node: crate::tree::NodeSpec, base: &crate::tree::NodeSpec) -> crate::tree::NodeSpec {
     if node.start_row == 0 {
         node.start_col += base.start_col;
     }
@@ -795,7 +798,7 @@ fn captures(
     symbols: &Symbols,
     pass: &Pass,
     t: &Template,
-    at: Id<Node>,
+    at: Id<NodeSpec>,
 ) -> Vec<Nodes> {
     let mut caps: Vec<Cap> = Vec::new();
     if let Some(m) = &pass.cases.items[usize::from(t.case)].0 {
@@ -816,7 +819,7 @@ fn build(
     tree: &mut Tree<Building>,
     symbols: &Symbols,
     t: &Template,
-    at: Id<Node>,
+    at: Id<NodeSpec>,
     caps: &[Nodes],
     syms: &[Option<u32>],
 ) -> bool {
@@ -832,7 +835,7 @@ fn build(
         return false;
     }
     let mv = t.unique.is_none().then_some(target);
-    let holder = tree.new_node(crate::tree::Node::default());
+    let holder = tree.new_node(crate::tree::NodeSpec::default());
     let built = pattern::build(tree, symbols, holder, &t.tpl, caps, mv, &mut |i, _| {
         texts[i]
     });
@@ -859,7 +862,7 @@ fn build(
     true
 }
 
-fn first_of_kind(tree: &TreeData, at: Id<Node>, kind: u16) -> Id<Node> {
+fn first_of_kind(tree: &TreeData, at: Id<NodeSpec>, kind: u16) -> Id<NodeSpec> {
     if kind == 0 {
         return at;
     }
@@ -872,15 +875,15 @@ fn first_of_kind(tree: &TreeData, at: Id<Node>, kind: u16) -> Id<Node> {
 fn taken(
     tree: &TreeData,
     symbols: &Symbols,
-    target: Id<Node>,
-    built: Option<Id<Node>>,
+    target: Id<NodeSpec>,
+    built: Option<Id<NodeSpec>>,
     unique: &(Pat, u8, u16, usize),
 ) -> bool {
     let (pat, depth, kind, slots) = unique;
     let Some(built) = built else {
         return false;
     };
-    let key = |at: Id<Node>| {
+    let key = |at: Id<NodeSpec>| {
         let mut keyed = Vec::new();
         keyed_under(tree, at, *depth, *kind, &mut keyed);
         keyed
@@ -911,7 +914,13 @@ fn taken(
     })
 }
 
-fn keyed_under(tree: &TreeData, at: Id<Node>, depth: u8, kind: u16, out: &mut Vec<Id<Node>>) {
+fn keyed_under(
+    tree: &TreeData,
+    at: Id<NodeSpec>,
+    depth: u8,
+    kind: u16,
+    out: &mut Vec<Id<NodeSpec>>,
+) {
     if depth == 0 {
         if tree.cursor(at).kind() == kind {
             out.push(at);

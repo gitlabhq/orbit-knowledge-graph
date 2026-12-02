@@ -7,12 +7,12 @@ use std::cell::Cell;
 use smallvec::SmallVec;
 
 use crate::Arg;
-use crate::Cursor;
 use crate::Distinct;
 use crate::Entry;
 use crate::Id;
 use crate::Kind;
 use crate::Loc;
+use crate::Node;
 use crate::Val;
 use crate::Vals;
 use crate::WHOLE;
@@ -44,7 +44,7 @@ impl Scratch {
         &mut self,
         run: &Run<'_>,
         at: &Match,
-        c: Cursor<'_>,
+        c: Node<'_>,
         bound: &[(u16, u16)],
     ) -> bool {
         if at.owner.is_some_and(|l| usize::from(l) != run.input.rules)
@@ -532,7 +532,7 @@ fn edge_targets(
 pub(crate) fn piece<'t>(
     phase: &'t Phase,
     run: &mut Run<'t>,
-    root: Cursor<'_>,
+    root: Node<'_>,
     id: Id<crate::program::expr::IndexSpec>,
 ) -> crate::tree::Piece {
     let mut out = crate::tree::Piece::default();

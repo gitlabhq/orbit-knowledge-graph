@@ -2,8 +2,8 @@ use std::ops::ControlFlow;
 
 use crate::language::SupportLang;
 use tree_vm::sentinel::{Cut, Kill, Killed};
-use tree_vm::tree::Symbols;
-use tree_vm::tree::{Building, Node, Tree};
+use tree_vm::tree::Vocab;
+use tree_vm::tree::{NodeSpec, TreeBuilder};
 
 fn grammar(lang: SupportLang) -> tree_sitter::Language {
     match lang {
@@ -35,9 +35,9 @@ fn grammar(lang: SupportLang) -> tree_sitter::Language {
     }
 }
 
-fn node(ts: tree_sitter::Node, kind: u16, field: u16, sym: u32) -> Node {
+fn node(ts: tree_sitter::Node, kind: u16, field: u16, sym: u32) -> NodeSpec {
     let (sp, ep) = (ts.start_position(), ts.end_position());
-    Node {
+    NodeSpec {
         kind,
         field,
         named: ts.is_named(),
@@ -55,38 +55,37 @@ fn node(ts: tree_sitter::Node, kind: u16, field: u16, sym: u32) -> Node {
 fn from_tree_sitter(
     source: &str,
     ts_tree: &tree_sitter::Tree,
-    lang: &Symbols,
+    lang: Vocab<'_>,
     kind_map: &[u16],
     field_map: &[u16],
     label: &str,
     max_depth: usize,
-) -> (Tree<Building>, Option<usize>) {
+) -> (TreeBuilder, Option<usize>) {
     let ts_root = ts_tree.root_node();
     let mut cursor = ts_root.walk();
 
     let kind = match ts_root.is_error() {
-        true => lang.intern_kind("__source_file"),
+        true => lang.kind("__source_file"),
         false => kind_map
             .get(ts_root.kind_id() as usize)
             .copied()
             .unwrap_or(0),
     };
     let root_sym = if !label.is_empty() {
-        lang.syms.intern(label)
+        lang.sym(label)
     } else if ts_root.is_named() {
-        lang.syms
-            .intern(&source[ts_root.start_byte()..ts_root.end_byte()])
+        lang.sym(&source[ts_root.start_byte()..ts_root.end_byte()])
     } else {
         0
     };
-    let mut tree = Tree::for_source(
+    let mut tree = TreeBuilder::new(
         ts_root.descendant_count(),
         node(ts_root, kind, 0, root_sym),
         label,
         source,
     );
 
-    let mut parent_stack = vec![(Some(tree.root), ts_root.kind_id(), 1)];
+    let mut parent_stack = vec![(Some(tree.root()), ts_root.kind_id(), 1)];
     if !cursor.goto_first_child() {
         return (tree, None);
     }
@@ -101,7 +100,7 @@ fn from_tree_sitter(
             let field = cursor
                 .field_id()
                 .map_or(0, |f| field_map.get(f.get() as usize).copied().unwrap_or(0));
-            tree.append(parent, node(ts, kind, field, 0))
+            tree.node(parent, node(ts, kind, field, 0))
         });
 
         let chained = ts.kind_id() == parent_kind && cursor.field_name() == Some("left");
@@ -131,19 +130,19 @@ struct TsCache {
 }
 
 impl TsCache {
-    fn ensure(&mut self, support_lang: SupportLang, lang: &Symbols) {
-        let key = (support_lang, lang.kinds.id());
+    fn ensure(&mut self, support_lang: SupportLang, lang: Vocab<'_>) {
+        let key = (support_lang, lang.id());
         if self.lang == Some(key) {
             return;
         }
         let ts = grammar(support_lang);
         self.kinds = (0..ts.node_kind_count() as u16)
-            .map(|id| ts.node_kind_for_id(id).map_or(0, |s| lang.intern_kind(s)))
+            .map(|id| ts.node_kind_for_id(id).map_or(0, |s| lang.kind(s)))
             .collect();
         self.fields = std::iter::once(0)
             .chain(
                 (1..=ts.field_count() as u16)
-                    .map(|id| ts.field_name_for_id(id).map_or(0, |s| lang.intern_field(s))),
+                    .map(|id| ts.field_name_for_id(id).map_or(0, |s| lang.field(s))),
             )
             .collect();
         self.parser
@@ -164,9 +163,9 @@ thread_local! {
 pub(crate) fn parse(
     source: &str,
     language: SupportLang,
-    lang: &Symbols,
+    lang: Vocab<'_>,
     label: &str,
-) -> Result<Tree<Building>, Killed> {
+) -> Result<TreeBuilder, Killed> {
     let sentinel = tree_vm::sentinel::Limits::none();
     parse_with_sentinel(source, language, lang, label, &sentinel, 0).map(|(tree, _)| tree)
 }
@@ -174,11 +173,11 @@ pub(crate) fn parse(
 pub fn parse_with_sentinel(
     source: &str,
     support_lang: SupportLang,
-    lang: &Symbols,
+    lang: Vocab<'_>,
     label: &str,
     sentinel: &dyn tree_vm::Meter,
     max_depth: usize,
-) -> Result<(Tree<Building>, Option<Cut>), Killed> {
+) -> Result<(TreeBuilder, Option<Cut>), Killed> {
     sentinel.check()?;
     CACHE.with(|cache| {
         let mut c = cache.borrow_mut();
@@ -266,7 +265,13 @@ mod tests {
         let killed = std::thread::Builder::new()
             .stack_size(224 * 1024)
             .spawn(move || {
-                parse(&source, SupportLang::Python, &Symbols::default(), "main.py").err()
+                parse(
+                    &source,
+                    SupportLang::Python,
+                    Vocab::from(&tree_vm::tree::Symbols::default()),
+                    "main.py",
+                )
+                .err()
             })
             .unwrap()
             .join()
@@ -284,7 +289,7 @@ mod tests {
         let killed = parse_with_sentinel(
             &source,
             SupportLang::JavaScript,
-            &Symbols::default(),
+            Vocab::from(&tree_vm::tree::Symbols::default()),
             "deep.js",
             &tree_vm::sentinel::Limits::none(),
             10,
@@ -302,7 +307,7 @@ mod tests {
         let killed = parse_with_sentinel(
             &source,
             SupportLang::Python,
-            &Symbols::default(),
+            Vocab::from(&tree_vm::tree::Symbols::default()),
             "deep.py",
             &tree_vm::sentinel::Limits::none(),
             10,
@@ -323,12 +328,12 @@ mod tests {
             .cancel(Arc::new(move || {
                 observed.fetch_add(1, Ordering::Relaxed) > 0
             }));
-        let lang = Symbols::default();
+        let lang = tree_vm::tree::Symbols::default();
         let source = "def example():\n    return 42\n".repeat(20000);
         let error = parse_with_sentinel(
             &source,
             SupportLang::Python,
-            &lang,
+            Vocab::from(&lang),
             "large.py",
             &sentinel,
             0,
@@ -344,7 +349,7 @@ mod tests {
             parse(
                 "def valid(): pass\n",
                 SupportLang::Python,
-                &lang,
+                Vocab::from(&lang),
                 "valid.py"
             )
             .is_ok()

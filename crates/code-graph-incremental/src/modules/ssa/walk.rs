@@ -1,7 +1,7 @@
 use smallvec::SmallVec;
 
 use super::{Flow, Names, Ssa, Values};
-use tree_vm::{Cursor, Cx, Val, Vals, one};
+use tree_vm::{Cx, Node, Val, Vals, one};
 
 pub(super) enum Act {
     Leave,
@@ -24,12 +24,12 @@ pub(super) trait Walk<'t> {
     fn walked(&mut self);
     fn act(&mut self, act: Act);
     fn def_at(&mut self, name: &str, node: u32) -> Vals;
-    fn record(&mut self, c: Cursor<'t>);
-    fn visit(&mut self, c: Cursor<'t>, stack: &mut Vec<Step>);
-    fn deferrable(&mut self, call: Cursor<'t>) -> bool;
+    fn record(&mut self, c: Node<'t>);
+    fn visit(&mut self, c: Node<'t>, stack: &mut Vec<Step>);
+    fn deferrable(&mut self, call: Node<'t>) -> bool;
     fn binding_order(
         &mut self,
-        c: Cursor<'t>,
+        c: Node<'t>,
         exits: &mut SmallVec<[Act; 2]>,
     ) -> Option<Vec<Vec<u32>>>;
 }
@@ -107,7 +107,7 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
         self.def(name, &[one(at)])
     }
 
-    fn record(&mut self, c: Cursor<'t>) {
+    fn record(&mut self, c: Node<'t>) {
         let (k, id) = (self.state().k, self.group_id(c));
         if c.sym_opt().is_some() && !self.state().read_outside.contains(&id) {
             let found = self.read(c);
@@ -119,7 +119,7 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
         }
     }
 
-    fn visit(&mut self, c: Cursor<'t>, stack: &mut Vec<Step>) {
+    fn visit(&mut self, c: Node<'t>, stack: &mut Vec<Step>) {
         let (k, t) = (self.state().k, self.state().t);
         self.record(c);
         let mut exits: SmallVec<[Act; 2]> = SmallVec::new();
@@ -127,9 +127,7 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
         let mut between: Option<Act> = None;
         let nodes = {
             let ids = self.group_ids();
-            move |it: &mut dyn Iterator<Item = Cursor<'t>>| {
-                it.map(|n| ids.id(n)).collect::<Vec<_>>()
-            }
+            move |it: &mut dyn Iterator<Item = Node<'t>>| it.map(|n| ids.id(n)).collect::<Vec<_>>()
         };
         let named = c.is(k.def) && c.child_sym(k.defname).is_some();
 
@@ -250,7 +248,7 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
 
         if let Some(groups) = &children {
             let ids = self.group_ids();
-            let visited = |n: Cursor<'t>| groups.iter().flatten().any(|&g| g == ids.id(n));
+            let visited = |n: Node<'t>| groups.iter().flatten().any(|&g| g == ids.id(n));
             let mut skipped: Vec<_> = c.children().filter(|&k| !visited(k)).collect();
             while let Some(n) = skipped.pop() {
                 self.record(n);
@@ -273,7 +271,7 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
         }
     }
 
-    fn deferrable(&mut self, call: Cursor<'t>) -> bool {
+    fn deferrable(&mut self, call: Node<'t>) -> bool {
         let k = self.state().k;
         call.child(k.callee)
             .is_some_and(|callee| !callee.child(k.member).is_some_and(|m| m.has(k.dispatch)))
@@ -281,7 +279,7 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
 
     fn binding_order(
         &mut self,
-        c: Cursor<'t>,
+        c: Node<'t>,
         exits: &mut SmallVec<[Act; 2]>,
     ) -> Option<Vec<Vec<u32>>> {
         let k = self.state().k;
