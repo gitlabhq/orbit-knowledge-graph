@@ -493,7 +493,7 @@ fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals
 
 fn invoke(run: &mut Run<'_>, id: Id<Entry>, args: &[Vals]) -> Vals {
     let f = run.registry().function(id);
-    (run.registry().module(f.slot).invoke)(run, f.slot, f.index, args)
+    (run.hooks[usize::from(f.slot)].invoke)(run, f.slot, f.index, args)
 }
 
 fn attempted(run: &mut Run<'_>, cases: &Cases, case: u16, fired: bool) {

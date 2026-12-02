@@ -183,6 +183,7 @@ fn walk_shared(
         phase,
         trees,
         &engine.image,
+        &engine.hooks,
         &engine.observer,
         &rules_of,
         scope,
@@ -210,7 +211,8 @@ fn walk_shared(
                             indexed: Some(&indexed),
                             meter: &meter,
                         };
-                        let mut run = Run::new(input, phase, &engine.image, &engine.observer);
+                        let mut run =
+                            Run::new(input, phase, &engine.image, &engine.hooks, &engine.observer);
                         run.start_modules();
                         segment(&mut run, &mut walk);
                         done.add(engine, &mut run)?;
@@ -344,6 +346,7 @@ fn walk_group<S: Commit>(
                         phase,
                         trees,
                         &engine.image,
+                        &engine.hooks,
                         &engine.observer,
                         &rules_of,
                         scope,
@@ -356,7 +359,8 @@ fn walk_group<S: Commit>(
                         indexed: Some(&indexed),
                         meter: &meter,
                     };
-                    let mut run = Run::new(input, phase, &engine.image, &engine.observer);
+                    let mut run =
+                        Run::new(input, phase, &engine.image, &engine.hooks, &engine.observer);
                     run.start_modules();
                     let writes = segment(&mut run, &mut walk);
                     done.add(engine, &mut run)?;

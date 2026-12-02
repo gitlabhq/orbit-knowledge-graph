@@ -3,6 +3,7 @@ use std::{any::Any, cell::Cell, collections::VecDeque};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
+use super::cx::Hooks;
 use super::image::Image;
 use super::observe::{Active, Event, Observer, Site};
 use super::*;
@@ -15,6 +16,7 @@ pub struct Indexed<'t> {
     pub(super) phase: &'t Phase,
     pub(super) trees: Trees<'t>,
     pub(super) image: &'t Image,
+    pub(super) hooks: &'t [Hooks],
     pub(super) observer: &'t Active,
     pub(super) rules_of: &'t (dyn Fn(Trees<'_>, Id<Tree>) -> usize + Sync),
     pub(super) budget: &'t Sentinel,
@@ -27,6 +29,7 @@ impl<'t> Indexed<'t> {
         phase: &'t Phase,
         trees: Trees<'t>,
         image: &'t Image,
+        hooks: &'t [Hooks],
         observer: &'t Active,
         rules_of: &'t (dyn Fn(Trees<'_>, Id<Tree>) -> usize + Sync),
         budget: &'t Sentinel,
@@ -36,6 +39,7 @@ impl<'t> Indexed<'t> {
             phase,
             trees,
             image,
+            hooks,
             observer,
             rules_of,
             budget,
@@ -68,7 +72,7 @@ impl<'t> Indexed<'t> {
                     indexed: None,
                     meter: &meter,
                 };
-                let mut run = Run::new(input, phase, image, self.observer);
+                let mut run = Run::new(input, phase, image, self.hooks, self.observer);
                 let root = run.cursor(Loc {
                     ti,
                     node: Id::new(0),
@@ -130,8 +134,6 @@ impl<'t> Indexed<'t> {
         })
     }
 }
-
-pub(super) const SLOTS: usize = 64;
 
 pub(crate) enum Memo {
     Done {
@@ -204,6 +206,7 @@ pub struct Run<'t> {
     pub(super) input: Reading<'t>,
     pub(super) phase: &'t Phase,
     pub(super) image: &'t Image,
+    pub(super) hooks: &'t [Hooks],
     pub(super) observer: &'t Active,
     pub(super) graph_reads: std::cell::RefCell<Vec<super::graph::End>>,
     pub(super) out: Out,
@@ -227,19 +230,20 @@ impl<'t> Run<'t> {
         input: Reading<'t>,
         phase: &'t Phase,
         image: &'t Image,
+        hooks: &'t [Hooks],
         observer: &'t Active,
     ) -> Self {
-        let registry = &image.pipeline.registry;
         Observer::on(observer, Event::RunStart);
         Self {
             input,
             phase,
             image,
+            hooks,
             observer,
             graph_reads: Default::default(),
             out: Out::default(),
-            states: registry.modules.iter().map(|m| (m.state)()).collect(),
-            epochs: vec![0; registry.modules.len()].into(),
+            states: hooks.iter().map(|m| (m.state)()).collect(),
+            epochs: vec![0; hooks.len()].into(),
             written: 0,
             used: 0,
             memo: Table::default(),
@@ -367,9 +371,9 @@ impl<'t> Run<'t> {
     }
 
     pub(super) fn start_modules(&mut self) {
-        let (phase, registry) = (self.phase, self.registry());
+        let (phase, hooks) = (self.phase, self.hooks);
         for &slot in &phase.modules {
-            (registry.module(slot).start)(self, slot, Id::new(0));
+            (hooks[usize::from(slot)].start)(self, slot, Id::new(0));
         }
     }
 
@@ -377,9 +381,9 @@ impl<'t> Run<'t> {
         if let Some(killed) = self.input.meter.take() {
             return Err(killed);
         }
-        let (phase, registry) = (self.phase, self.registry());
+        let (phase, hooks) = (self.phase, self.hooks);
         for &slot in phase.modules.iter().rev() {
-            (registry.module(slot).finish)(self, slot);
+            (hooks[usize::from(slot)].finish)(self, slot);
         }
         if let Some(killed) = self.input.meter.take() {
             return Err(killed);

@@ -1,5 +1,6 @@
 use crate::config::Config;
-use crate::host::{Module, Registration, register};
+use crate::cx::{Hooks, Module, register};
+use crate::host::Registration;
 use crate::image::Image;
 use crate::intern::Symbols;
 use crate::rules::{PipelineSource, Program, Rules, Validated};
@@ -61,6 +62,7 @@ pub struct Engine {
     pub(crate) sources: Vec<Mounted>,
     pub(crate) sets: Vec<Option<Box<dyn Source>>>,
     pub(crate) image: Image,
+    pub(crate) hooks: Vec<Hooks>,
     pub(crate) observer: crate::observe::Active,
     pub(crate) frontend: Box<dyn Frontend>,
 }
@@ -88,7 +90,7 @@ pub(crate) struct Mounted {
 pub struct EngineBuilder {
     sources: Vec<(Box<dyn Source>, Option<&'static str>, bool)>,
     rules: Option<PipelineSource>,
-    modules: Vec<Registration>,
+    modules: Vec<(Registration, Hooks)>,
     config: Config,
     symbols: Option<Symbols>,
     frontend: Box<dyn Frontend>,
@@ -149,6 +151,7 @@ impl EngineBuilder {
             .iter()
             .map(|(_, scope, reads)| (*scope, *reads))
             .collect();
+        let (modules, hooks): (Vec<_>, Vec<_>) = self.modules.into_iter().unzip();
         let State {
             data: Rules { symbols, hash },
             stage:
@@ -159,7 +162,7 @@ impl EngineBuilder {
                 },
         } = Program::read(self.symbols.unwrap_or_default(), &source, &scopes)?
             .compose(&scopes)?
-            .build(self.modules)?
+            .build(modules)?
             .validate()?;
         let sources: Vec<Mounted> = per_input
             .into_iter()
@@ -194,6 +197,7 @@ impl EngineBuilder {
         Ok(Engine {
             sources,
             sets,
+            hooks,
             image: Image {
                 symbols,
                 config: self.config,
