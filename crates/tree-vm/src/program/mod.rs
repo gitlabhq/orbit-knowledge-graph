@@ -328,13 +328,6 @@ impl Pipeline {
         self.settings.get(rules)?.get(name)
     }
 
-    pub fn frozen(phases: &[Phase]) -> usize {
-        phases
-            .iter()
-            .position(|p| !p.builds())
-            .unwrap_or(phases.len())
-    }
-
     pub fn group_at(&self, phase: usize) -> Option<&Group> {
         self.groups.iter().find(|g| g.phases.start == phase)
     }

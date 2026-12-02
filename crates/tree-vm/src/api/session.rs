@@ -3,8 +3,7 @@ pub use crate::tree::Node;
 
 use std::io;
 
-use crate::run::Engine;
-use crate::run::builder::EngineBuilder;
+use crate::run::{Engine, EngineBuilder};
 
 impl Engine {
     pub fn open(&self, store: &impl Store) -> io::Result<Session> {

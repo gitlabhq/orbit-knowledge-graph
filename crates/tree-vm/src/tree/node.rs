@@ -1,6 +1,5 @@
-use super::{Editable, Tree, TreeData};
+use super::{Building, Tree, TreeData};
 use crate::base::id::Id;
-use crate::base::state::Stage;
 use crate::tree::symbols::{Symbols, Vocab};
 
 #[derive(Clone, Copy, Debug, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
@@ -52,10 +51,7 @@ impl TreeData {
     }
 }
 
-impl<S: Stage> Tree<S>
-where
-    Self: Editable,
-{
+impl Tree<Building> {
     pub fn keep_vocabulary(&mut self, vocab: Vocab) {
         let order: Vec<_> = self.root().descendants().map(|c| c.index()).collect();
         for id in order {

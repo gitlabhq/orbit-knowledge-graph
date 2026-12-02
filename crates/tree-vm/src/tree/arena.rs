@@ -1,8 +1,7 @@
 use rustc_hash::FxHashMap;
 
-use super::{Building, Editable, NodeSpec, Numbering, Tree, TreeData};
+use super::{Building, NodeSpec, Numbering, Tree, TreeData};
 use crate::base::id::Id;
-use crate::base::state::Stage;
 
 pub(crate) const NONE: Id<NodeSpec> = Id::new(u32::MAX);
 
@@ -100,10 +99,7 @@ impl TreeData {
     }
 }
 
-impl<S: Stage> Tree<S>
-where
-    Self: Editable,
-{
+impl Tree<Building> {
     pub(crate) fn node_mut(&mut self, id: Id<NodeSpec>) -> &mut NodeSpec {
         &mut self.nodes[id.index()].node
     }

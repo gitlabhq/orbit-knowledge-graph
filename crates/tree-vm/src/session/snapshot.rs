@@ -9,9 +9,8 @@ use crate::base::id::Id;
 use crate::program::counters::Counters;
 use crate::program::image::Image;
 use crate::program::out::Row;
-use crate::run::Engine;
-use crate::run::reindex::RunData;
-use crate::run::report::Report;
+use crate::run::drive::RunData;
+use crate::run::{Engine, Report};
 use crate::sentinel::config::Position;
 use crate::sentinel::schedule::Scheduler;
 use crate::sentinel::{Axis, Meter, Stop};
@@ -99,10 +98,10 @@ impl Snapshot {
             .sets
             .into_iter()
             .map(|(building, trees)| {
-                let trees = trees.into_iter().map(Tree::from_data);
+                let trees = trees.into_iter();
                 match building {
-                    true => Set::Building(trees.collect()),
-                    false => Set::frozen(trees.map(Tree::freeze).collect()),
+                    true => Set::Building(trees.map(Tree::from_data).collect()),
+                    false => Set::frozen(trees.map(Tree::from_data).collect()),
                 }
             })
             .collect();
@@ -316,7 +315,7 @@ impl Session {
         for (tree, label) in stored.into_iter().zip(labels) {
             let (tree, own, group) =
                 tree.ok_or_else(|| invalid(format!("snapshot has no block for {label}")))?;
-            session.trees.push(Tree::from_data(tree).freeze());
+            session.trees.push(Tree::from_data(tree));
             session.own.extend(own);
             session.group.extend(group);
         }
