@@ -84,6 +84,8 @@ stages:
         replace: '(__binding @$T (__rhs $R))'
       - match: '(assignment target: (directly_assignable_expression $T:simple_identifier) result: $R)'
         replace: '(__binding @$T (__rhs @$R $R))'
+      - match: '(nil_coalescing_expression value: $A if_nil: $B)'
+        replace: '(__ssa_branch (__ssa_arm $A) (__ssa_arm $B))'
       - match: '(control_transfer_statement (throw_keyword) $$$V)'
         replace: '(__ssa_branch $$$V)'
       - match: '(if_statement $$$X)'
