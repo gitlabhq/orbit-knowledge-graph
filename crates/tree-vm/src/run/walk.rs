@@ -531,6 +531,14 @@ fn walk_group(
             let plan = walks(phase, engine, Trees::Sets(&group.view(), reads), ti);
             for (rules, passes) in plan {
                 'passes: for pass in passes {
+                    let lacking = pass.cases.any.is_empty() && {
+                        let parts = group.view();
+                        let tree = Trees::Sets(&parts, reads).get(ti);
+                        pass.cases.by_kind.keys().all(|&kind| tree.lacks(kind))
+                    };
+                    if lacking {
+                        continue;
+                    }
                     let (mut nodes, mut at, mut fixpoint, mut replaced) =
                         (None, 0, Fixpoint::rounds(), false);
                     loop {

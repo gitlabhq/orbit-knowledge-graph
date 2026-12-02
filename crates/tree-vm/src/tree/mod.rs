@@ -109,7 +109,6 @@ impl Tree<Frozen> {
     pub fn thaw(self) -> Tree<Building> {
         let mut tree = Tree::from_data(self.data);
         tree.numbering = Numbering::Kept;
-        tree.kinds = Box::default();
         tree
     }
 }
@@ -267,7 +266,7 @@ fn order_mounted(group: &mut Vec<Tree<Building>>) {
 }
 
 impl TreeData {
-    /// Only frozen trees record their kinds; an empty set means unknown.
+    /// A superset of the kinds in the tree; an empty set means unknown.
     pub(crate) fn lacks(&self, kind: u16) -> bool {
         self.mounts.is_empty()
             && !self.kinds.is_empty()
@@ -275,6 +274,19 @@ impl TreeData {
                 .kinds
                 .get(usize::from(kind / 64))
                 .is_none_or(|w| w & (1 << (kind % 64)) == 0)
+    }
+
+    pub(crate) fn note_kind(&mut self, kind: u16) {
+        if self.kinds.is_empty() {
+            return;
+        }
+        let at = usize::from(kind / 64);
+        if at >= self.kinds.len() {
+            let mut grown = self.kinds.to_vec();
+            grown.resize(at + 1, 0);
+            self.kinds = grown.into();
+        }
+        self.kinds[at] |= 1 << (kind % 64);
     }
 
     pub fn keeps_ids(&self) -> bool {
