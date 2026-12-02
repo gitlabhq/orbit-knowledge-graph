@@ -40,6 +40,35 @@ The Orbit Gateway now owns that choice.
 **We run a canary stage: a second Orbit deployment that indexes the production datalake into its own graph database.
 The Orbit Gateway sends requests from GitLab team members to the canary, and every other request to production.**
 
+### Overview
+
+```mermaid
+flowchart LR
+    accTitle: The Orbit canary stage
+    accDescr: Rails signs a token for each request. The Orbit Gateway reads the team-member claim without checking the signature and sends team members to the canary and everyone else to stable. Each stage checks the token and has its own graph database on its own ClickHouse service, its own NATS key-value buckets, and its own object storage prefix. Both stages read the shared datalake, Gitaly, and the Rails internal API, and send billing events to the shared collector.
+    R[GitLab Rails] -->|token| G[Orbit Gateway]
+    G -->|other users| SW
+    G -->|team members| CW
+    subgraph Stable
+        SW[Web servers] --> SCH[(Graph database)]
+        SI[Indexers and dispatcher] --> SCH
+        SI --> SKV[(NATS key-value buckets)]
+        SI --> SOS[(Object storage prefix)]
+    end
+    subgraph Canary
+        CW[Web servers] --> CCH[(Graph database)]
+        CI[Indexers and dispatcher] --> CCH
+        CI --> CKV[(NATS key-value buckets)]
+        CI --> COS[(Object storage prefix)]
+    end
+    DL[(Datalake)] --> SI
+    DL -->|capped| CI
+    GIT[(Gitaly and Rails internal API)] --> SI
+    GIT -->|allowlist only| CI
+    SW --> B[Billing collector]
+    CW --> B
+```
+
 ### What the canary is
 
 The canary is a full Orbit deployment in the existing Orbit clusters, staging and then production, not a separate environment:
