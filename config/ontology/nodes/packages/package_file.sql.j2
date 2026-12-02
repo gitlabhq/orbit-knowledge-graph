@@ -25,6 +25,6 @@ WHERE {{ page_filter }}
     FROM siphon_packages_package_files
     WHERE {{ page_filter }}
     ORDER BY traversal_path, id
-    LIMIT {{batch_size}})
+    LIMIT {{batch_size}} WITH TIES)
 ORDER BY traversal_path, id
-LIMIT {{batch_size}}
+LIMIT {{batch_size}} WITH TIES
