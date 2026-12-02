@@ -545,7 +545,7 @@ fn index(driven: &mut Driven, inputs: &Inputs, actual: &mut Actual) {
         .iter()
         .map(|(label, text)| (label.as_str(), session::fingerprint(text.as_bytes())))
         .collect();
-    let mut reindex = std::mem::take(&mut driven.session).diff(&entries);
+    let reindex = engine.reindex(std::mem::take(&mut driven.session), &entries);
     actual.changed = reindex.changed().to_vec();
     driven.changed = actual.changed.clone();
     actual.removed = reindex.removed().to_vec();
@@ -557,40 +557,27 @@ fn index(driven: &mut Driven, inputs: &Inputs, actual: &mut Actual) {
     let built: Vec<_> = reindex
         .changed()
         .par_iter()
-        .map(|label| {
+        .enumerate()
+        .map(|(index, label)| {
             let input = Input {
                 label,
                 text: Some(texts[label.as_str()]),
             };
-            let (tree, cut) = engine.build_input(input, &run)?;
-            engine.run_tree(tree, &run).map(|ran| (ran, cut))
+            reindex.input(index, input, &run)
         })
         .collect();
-    let mut counters = Counters::default();
-    let mut log: Vec<Transition> = Vec::new();
-    let changed = reindex.changed().to_vec();
-    for (label, built) in changed.iter().zip(built) {
-        match built {
-            Ok((ran, cut)) => {
-                log.extend(ran.log);
-                counters.add(&ran.counters);
-                actual
-                    .cuts
-                    .extend(cut.iter().chain(&ran.cuts).map(cut_text));
-                reindex.push(label, ran.trees, ran.edges);
-            }
-            Err(killed) => actual.kills.push(kill_text(&killed)),
-        }
-    }
-    let (grouped, done) = engine
-        .run_group(reindex, &[], &run)
+    actual
+        .kills
+        .extend(built.iter().filter_map(|b| b.as_ref().err()).map(kill_text));
+    let (grouped, done) = reindex
+        .inputs_done()
+        .run(&[], &run)
         .unwrap_or_else(|killed| panic!("the group-wide phases stopped: {killed}"));
-    log.extend(done.log.iter().cloned());
-    counters.add(&done.counters);
+    let counters = &done.counters;
     actual.kills.extend(done.skipped.iter().map(kill_text));
     actual.cuts.extend(done.cuts.iter().map(cut_text));
-    actual.log = log.iter().map(Transition::to_string).collect();
-    actual.counters = counter_text(&counters);
+    actual.log = done.log.iter().map(Transition::to_string).collect();
+    actual.counters = counter_text(counters);
     actual.fires = counters.fires.clone();
     actual.checkpoints = done
         .checkpoints

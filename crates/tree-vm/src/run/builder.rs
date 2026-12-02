@@ -1,5 +1,6 @@
 use crate::Error;
 use crate::base::state::State;
+use crate::observe::{Event, Outcome, Vm, VmCounts};
 use crate::program::Pipeline;
 use crate::program::host::Registration;
 use crate::program::image::Image;
@@ -163,6 +164,16 @@ impl Engine {
         crate::observe::Observer::on(&self.observer, e);
     }
 
+    pub(crate) fn exit<T>(&self, walked: Result<T, Killed>, counts: VmCounts) -> Result<T, Killed> {
+        let outcome = match walked {
+            Ok(_) => Outcome::Done,
+            Err(_) => Outcome::Killed,
+        };
+        let walked = walked.map_err(|killed| self.killed(killed));
+        self.on(Event::Vm(counts.exit(outcome)));
+        walked
+    }
+
     pub(crate) fn killed(&self, killed: Killed) -> Killed {
         self.on(crate::observe::Event::Killed(&killed));
         killed
@@ -184,7 +195,6 @@ impl Engine {
         input: Input<'_>,
         budget: &Sentinel,
     ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
-        use crate::observe::Event;
         let log = crate::run::machine::Log::new(false);
         let state = crate::run::machine::Machine::start(
             self,
@@ -192,19 +202,19 @@ impl Engine {
             "parse",
             crate::run::machine::Phase::Start,
         );
-        self.on(Event::TreeStart {
+        self.on(Event::Vm(Vm::Enter {
             phase: "parse",
-            label: input.label,
-        });
-        budget.check().map_err(|killed| self.killed(killed))?;
+            round: None,
+            tree: input.label,
+        }));
         let source = &self
             .mounted_for(input.label)
             .unwrap_or(&self.sources[0])
             .source;
-        let (tree, cut) = source
-            .build(&[input], &self.symbols, &self.config, budget)
-            .map_err(|killed| self.killed(killed))?;
-        self.on(Event::TreeEnd);
+        let built = budget
+            .check()
+            .and_then(|()| source.build(&[input], &self.symbols, &self.config, budget));
+        let (tree, cut) = self.exit(built, VmCounts::default())?;
         state.end(crate::run::machine::Phase::Stable);
         Ok((tree, cut))
     }

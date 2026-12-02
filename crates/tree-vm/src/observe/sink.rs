@@ -15,9 +15,10 @@ pub(crate) enum Stream {
     Kills,
     Memory,
     Checkpoints,
+    Vm,
 }
 
-const STREAMS: [(&str, &str); 8] = [
+const STREAMS: [(&str, &str); 9] = [
     (
         "transitions",
         "ts_ms\tgroup\tphase\tround\ttree\tevent\tfrom\tto",
@@ -38,6 +39,10 @@ const STREAMS: [(&str, &str); 8] = [
         "ts_ms\trss_bytes\tfootprint_bytes\tmemo_entries\tmemo_bytes",
     ),
     ("checkpoints", "group\tmachine\tphase\tat\tdirty\tedges"),
+    (
+        "vm",
+        "group\tphase\tround\ttree\toutcome\tsteps\tcalls\thits\tmisses\tmemo_entries",
+    ),
 ];
 
 pub(crate) struct Sink {

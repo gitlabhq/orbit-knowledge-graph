@@ -312,6 +312,10 @@ impl<'a> Meter<'a> {
         !self.killed()
     }
 
+    pub fn steps(&self) -> u64 {
+        u64::from(self.ticks.load(Relaxed))
+    }
+
     pub fn kill(&self, killed: Killed) {
         let mut state = self.lock();
         if let MeterState::Running = *state {

@@ -24,6 +24,7 @@ pub use program::{Def, RowShape, TreeSets};
 pub use run::builder::{EngineBuilder, Settings};
 pub use run::checkpoint::Checkpoint;
 pub use run::drive::{GroupRun, InputRun};
+pub use run::reindex::{Inputs, Reindex, Step};
 pub use run::{Engine, Frontend, Input, Source};
 pub use sentinel::config::{Config, Keep, Position};
 pub use syntax::DataSpec;

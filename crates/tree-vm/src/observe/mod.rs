@@ -166,12 +166,57 @@ pub(crate) enum Event<'a> {
     Emit(&'a Edge),
     Transition(&'a Transition),
     Checkpoint(Mark<'a>),
-    TreeStart {
-        phase: &'a str,
-        label: &'a str,
-    },
-    TreeEnd,
+    Vm(Vm<'a>),
     Killed(&'a Killed),
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(feature = "profile"),
+    expect(dead_code, reason = "only the profile feature reads events")
+)]
+pub(crate) enum Vm<'a> {
+    Enter {
+        phase: &'a str,
+        round: Option<usize>,
+        tree: &'a str,
+    },
+    Exit {
+        outcome: Outcome,
+        steps: u64,
+        calls: u64,
+        hits: u64,
+        misses: u64,
+        memo_entries: u64,
+    },
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct VmCounts {
+    pub steps: u64,
+    pub calls: u64,
+    pub hits: u64,
+    pub misses: u64,
+    pub memo_entries: u64,
+}
+
+impl VmCounts {
+    pub(crate) fn exit(self, outcome: Outcome) -> Vm<'static> {
+        Vm::Exit {
+            outcome,
+            steps: self.steps,
+            calls: self.calls,
+            hits: self.hits,
+            misses: self.misses,
+            memo_entries: self.memo_entries,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    Done,
+    Killed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

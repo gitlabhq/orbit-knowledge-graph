@@ -8,7 +8,7 @@ use std::time::Instant;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::observe::sink::{SINK, Sink, Stream};
-use crate::observe::{Cached, Event, Observer, Site};
+use crate::observe::{Cached, Event, Observer, Outcome, Site, Vm};
 use crate::program::Match;
 use crate::sentinel::Killed;
 
@@ -420,6 +420,7 @@ fn bytes(key: &Key, memo: Cached<'_>) -> u64 {
 #[derive(Default)]
 struct Thread {
     tree: Option<TreeRows>,
+    vm: Option<(String, Option<usize>, String)>,
     runs: Vec<RunCounters>,
 }
 
@@ -524,12 +525,36 @@ impl Profile {
                 );
                 sink.write(&[(Stream::Checkpoints, &row)], false);
             }
-            Event::TreeStart { phase, label } => {
-                t.tree = Some(TreeRows::new(phase, label));
-                let round = self.rounds().get(phase).copied();
-                self.transition(sink, (phase, round, label), "tree", ("pending", "walking"));
+            Event::Vm(Vm::Enter { phase, round, tree }) => {
+                t.tree = Some(TreeRows::new(phase, tree));
+                t.vm = Some((clean(phase), round, clean(tree)));
+                self.transition(sink, (phase, round, tree), "tree", ("pending", "walking"));
             }
-            Event::TreeEnd => self.tree_end(sink, t, None),
+            Event::Vm(Vm::Exit {
+                outcome,
+                steps,
+                calls,
+                hits,
+                misses,
+                memo_entries,
+            }) => {
+                if outcome == Outcome::Done {
+                    self.tree_end(sink, t, None);
+                }
+                let Some((phase, round, tree)) = t.vm.take() else {
+                    return;
+                };
+                let round = round.map_or_else(String::new, |r| r.to_string());
+                let outcome = match outcome {
+                    Outcome::Done => "done",
+                    Outcome::Killed => "killed",
+                };
+                let row = format!(
+                    "{}\t{phase}\t{round}\t{tree}\t{outcome}\t{steps}\t{calls}\t{hits}\t{misses}\t{memo_entries}\n",
+                    self.group
+                );
+                sink.write(&[(Stream::Vm, &row)], false);
+            }
             Event::Killed(killed) => self.tree_end(sink, t, Some(killed)),
             e => {
                 if let Some(run) = t.runs.last_mut() {
