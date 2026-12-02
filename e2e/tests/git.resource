@@ -31,6 +31,22 @@ Push Fixture To Project
         Remove Directory    ${work}    recursive=True
     END
 
+Push File To Project
+    [Documentation]    Clone ${project}, write ${content} to ${file_path}, and push it as a
+    ...                new commit on main. This is a push to the default branch of a
+    ...                project that already has history.
+    [Arguments]    ${project}    ${file_path}    ${content}
+    ${work}=    Evaluate    tempfile.mkdtemp(prefix="e2e-push-")    modules=tempfile
+    TRY
+        ${push_url}=    Build Push URL    ${project}
+        Run Git    ${work}    clone    -q    ${push_url}    .
+        Create File    ${work}/${file_path}    ${content}
+        Commit All    ${work}    fixture: add ${file_path}
+        Wait Until Keyword Succeeds    60s    5s    Push To Remote    ${work}    ${push_url}
+    FINALLY
+        Remove Directory    ${work}    recursive=True
+    END
+
 Copy Fixture Tree
     [Arguments]    ${src}    ${dst}
     ${result}=    Run Process    cp    -R    ${src}/.    ${dst}/    stderr=STDOUT
@@ -39,11 +55,15 @@ Copy Fixture Tree
 Init Repo And Commit
     [Arguments]    ${work}
     Run Git    ${work}    init    -q    -b    main
+    Commit All    ${work}    fixture: initial
+
+Commit All
+    [Arguments]    ${work}    ${message}
     Run Git    ${work}    add    -A
     ${env}=    Create Dictionary
     ...    GIT_AUTHOR_EMAIL=${GIT_AUTHOR_EMAIL}    GIT_AUTHOR_NAME=${GIT_AUTHOR_NAME}
     ...    GIT_COMMITTER_EMAIL=${GIT_AUTHOR_EMAIL}    GIT_COMMITTER_NAME=${GIT_AUTHOR_NAME}
-    ${result}=    Run Process    git    -C    ${work}    commit    -q    -m    fixture: initial
+    ${result}=    Run Process    git    -C    ${work}    commit    -q    -m    ${message}
     ...    env=${env}    stderr=STDOUT
     Should Be Equal As Integers    ${result.rc}    0    git commit failed: ${result.stdout}
 

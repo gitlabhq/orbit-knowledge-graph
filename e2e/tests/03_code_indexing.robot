@@ -22,6 +22,7 @@ ${JAVA_FIXTURE_DIR}     /fixtures/java/weather-app
 ${RUBY_FILE_COUNT}      ${8}
 ${JAVA_FILE_COUNT}      ${8}
 ${CODE_GRAPH_INCREMENTAL}       %{CODE_GRAPH_INCREMENTAL=false}
+${RUBY_ALERT_SOURCE}            module WeatherApp\n  class Alert\n    def initialize(message)\n      @message = message\n    end\n  end\nend\n
 
 
 *** Test Cases ***
@@ -126,6 +127,18 @@ Java Project Has Expected Imports
     Imports Edge Exists Between File And Imported Symbol    ${pid}
     ...    src/main/java/com/example/weather/Main.java
     ...    com.example.weather.model    Forecast
+
+Ruby Project Is Indexed Again After A Push To The Default Branch
+    [Documentation]    Push a new file to the ruby project after its first index. Rails writes a
+    ...                code indexing task for the push, Siphon streams it to NATS, and the
+    ...                dispatcher queues a new index. The new file and its class must appear.
+    ...                Keep this test last: it changes the file count of the ruby project.
+    [Tags]    code-indexing    code-graph
+    ${pid}=    Set Variable    ${RUBY_PROJECT}[id]
+    File Count For Project Is    ${pid}    ${RUBY_FILE_COUNT}
+    Push File To Project    ${RUBY_PROJECT}    lib/weather_app/alert.rb    ${RUBY_ALERT_SOURCE}
+    File Count For Project Is    ${pid}    ${RUBY_FILE_COUNT + 1}
+    Definition Exists In Project    ${pid}    WeatherApp::Alert    Class
 
 
 *** Keywords ***
