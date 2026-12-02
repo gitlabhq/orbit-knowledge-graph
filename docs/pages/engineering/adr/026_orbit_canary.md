@@ -42,7 +42,7 @@ The Orbit Gateway sends requests from GitLab team members to the canary, and eve
 
 ### What the canary is
 
-The canary is a full Orbit deployment in the existing production Orbit cluster, not a separate environment:
+The canary is a full Orbit deployment in the existing Orbit clusters, staging and then production, not a separate environment:
 
 - Its own web servers, indexers, and dispatcher.
 - Its own graph database.
@@ -50,7 +50,7 @@ The canary is a full Orbit deployment in the existing production Orbit cluster, 
 - Its own node pool, so a slow or runaway canary cannot take CPU or memory from production pods.
 
 It reads the same production datalake and the same Siphon change stream as production.
-It writes only to its own graph database and its own NATS state.
+It writes only to its own graph database, its own NATS state, and its own object storage prefix.
 
 ### Routing
 
@@ -123,6 +123,7 @@ Team members routed to the canary get complete answers inside the allowlist, and
 | Rails internal API | Shared, with the same service token; limited by the namespace allowlist |
 | Alerts | Kept, at a severity that does not page |
 | Product analytics | Off |
+| Billing events | Shared collector, one event per request, so nothing is counted twice |
 | Metrics and logs | Kept, with a canary label, so dashboards can tell the stages apart |
 
 ### Prerequisites
@@ -137,7 +138,7 @@ Each is a separate code change, made before the canary runs on the production NA
     It also stores each version's ontology once, so a different build of the same version fails at dispatcher startup.
   - The indexing locks bucket is named by schema version only.
     It also holds the locks of the scheduled dispatchers, so a canary on the same schema version would take some of production's scheduled runs.
-  The per-deployment names must also cover cleanup: after a migration, the dispatcher deletes the old version's lock bucket by name, which would delete production's live bucket.
+  The per-deployment names must also cover cleanup: when it cleans up a dropped schema version, the dispatcher deletes that version's lock bucket by name, which would delete production's live bucket.
   Production keeps its current bucket names.
 - **A namespace allowlist** for indexing.
   Empty means every enabled namespace, as today.
