@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use super::pattern::Slots;
 use super::spec;
-use super::{Arg, Entry, Id, Kind, Run, Val, Vals};
+use super::{Arg, Entry, Id, Kind, Val};
 use crate::Error;
 use crate::host::Registry;
 use crate::intern::Symbols;
@@ -64,10 +64,6 @@ impl Expr {
             }
             _ => {}
         }
-    }
-
-    pub fn eval<'t>(&'t self, cx: &mut Run<'t>, caps: &[Vals]) -> Vals {
-        super::vm::eval(cx, self, caps)
     }
 }
 

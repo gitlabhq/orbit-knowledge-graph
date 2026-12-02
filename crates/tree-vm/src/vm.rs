@@ -4,9 +4,11 @@ use smallvec::SmallVec;
 
 use super::expr::Expr;
 use super::observe::Event;
-use super::program::{Cases, Scratch};
+use super::program::{Cases, Match, Scratch};
 use super::spec::Cache;
-use super::{Arg, Distinct, Entry, Id, Kind, Loc, MAX_FIXPOINT_ROUNDS, Memo, Run, Val, Vals};
+use super::{
+    Arg, Cursor, Distinct, Entry, Id, Kind, Loc, MAX_FIXPOINT_ROUNDS, Memo, Run, Val, Vals,
+};
 
 type Args = SmallVec<[Vals; 3]>;
 
@@ -15,6 +17,43 @@ enum Combine {
     First,
     Every,
     Union,
+}
+
+impl Expr {
+    pub fn eval<'t>(&'t self, cx: &mut Run<'t>, caps: &[Vals]) -> Vals {
+        eval(cx, self, caps)
+    }
+}
+
+impl Scratch {
+    pub(super) fn matches(
+        &mut self,
+        run: &Run<'_>,
+        at: &Match,
+        c: Cursor<'_>,
+        bound: &[(u16, u16)],
+    ) -> bool {
+        if at.owner.is_some_and(|l| usize::from(l) != run.input.rules)
+            || !at.capture(run.symbols(), c, &mut self.caps, bound)
+        {
+            return false;
+        }
+        let n = at.slots.len();
+        if self.vals.len() < n {
+            self.vals.resize(n, Vals::new());
+        }
+        self.vals[0] = SmallVec::from_elem(Val::Node(c.into()), 1);
+        for slot in 1..n {
+            let filter = at.slots.filter(slot as u16);
+            self.vals[slot] = self.caps[slot]
+                .iter()
+                .copied()
+                .filter(|l| filter.admits(c.jump(l.ti, l.node).kind()))
+                .map(Val::Node)
+                .collect();
+        }
+        true
+    }
 }
 
 pub(super) fn eval<'t>(run: &mut Run<'t>, expr: &'t Expr, caps: &[Vals]) -> Vals {

@@ -5,7 +5,7 @@ use smallvec::SmallVec;
 use super::expr::{Expr, IndexSpec};
 use super::pattern::{self, Cap, Pat, Slots, Tpl};
 use super::spec::{BudgetSpec, DataSpec};
-use super::{Cursor, Entry, Id, Run, Val, Vals};
+use super::{Cursor, Entry, Id, Val, Vals};
 use crate::intern::Symbols;
 
 pub(crate) struct Match {
@@ -303,7 +303,7 @@ impl Pipeline {
 }
 
 pub(super) struct Scratch {
-    caps: Vec<Cap>,
+    pub(super) caps: Vec<Cap>,
     pub(super) vals: Vec<Vals>,
 }
 
@@ -320,34 +320,5 @@ impl Scratch {
             caps: Vec::new(),
             vals: vec![Vals::new(); slots],
         }
-    }
-
-    pub(super) fn matches(
-        &mut self,
-        run: &Run<'_>,
-        at: &Match,
-        c: Cursor<'_>,
-        bound: &[(u16, u16)],
-    ) -> bool {
-        if at.owner.is_some_and(|l| usize::from(l) != run.input.rules)
-            || !at.capture(run.symbols(), c, &mut self.caps, bound)
-        {
-            return false;
-        }
-        let n = at.slots.len();
-        if self.vals.len() < n {
-            self.vals.resize(n, Vals::new());
-        }
-        self.vals[0] = SmallVec::from_elem(Val::Node(c.into()), 1);
-        for slot in 1..n {
-            let filter = at.slots.filter(slot as u16);
-            self.vals[slot] = self.caps[slot]
-                .iter()
-                .copied()
-                .filter(|l| filter.admits(c.jump(l.ti, l.node).kind()))
-                .map(Val::Node)
-                .collect();
-        }
-        true
     }
 }
