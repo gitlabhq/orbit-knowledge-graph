@@ -23,9 +23,6 @@ struct ConfigFile {
     shallow: ShallowSpec,
 }
 
-/// When a caller module uses too much of another module's surface: the
-/// module has at least `min_surface` functions and types, and one caller
-/// uses at least `max_used_share` of them.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ShallowSpec {
@@ -78,8 +75,6 @@ impl ShallowConfig {
     }
 }
 
-/// Names and paths the dead-code check leaves out, such as entry points and
-/// test helpers. Names match whole function names; `*` is a wildcard.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DeadSpec {
@@ -174,7 +169,6 @@ impl Forbid {
         })
     }
 
-    /// The configured symbol this use matches, when the rule applies to the file.
     pub(crate) fn forbids(&self, file: &str, symbol: &str) -> Option<&str> {
         if !(self.paths.is_empty() || any(&self.paths, file)) || any(&self.only_in, file) {
             return None;

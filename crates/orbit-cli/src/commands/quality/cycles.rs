@@ -17,10 +17,6 @@ pub(super) struct ModuleEdge {
     pub(super) targets: BTreeSet<String>,
 }
 
-/// A definition that could move to break a cycle: `into` is the only module
-/// that uses it, so moving it there removes the `into -> from` dependency.
-/// It only says the dependency goes away: what the definition itself uses may
-/// still point back into `from`.
 #[derive(Debug, Clone)]
 pub(super) struct Move {
     pub(super) definition: String,
@@ -156,9 +152,6 @@ ORDER BY sf, sl, tf, tname",
     Ok(Dependencies { files, cycles })
 }
 
-/// For each cycle edge `a -> b`, the definitions in `b` that `a` uses and
-/// that nothing outside `a` uses. Moving all of them into `a` removes the
-/// edge. Edges that need the fewest moves come first.
 pub(super) fn cycle_moves(
     edges: &[ModuleEdge],
     users: &HashMap<String, (String, BTreeSet<String>)>,
@@ -190,10 +183,6 @@ pub(super) fn cycle_moves(
     best.unwrap_or_default()
 }
 
-/// Keeps a move hint only when the graph's view of who uses a definition is
-/// complete enough to trust: the definition's name appears in the commit's
-/// files no more often than the graph shows it (its own definitions plus the
-/// edges it counted). An unresolved use elsewhere voids the hint.
 pub(super) fn confirm_moves(
     mut cycles: Vec<Cycle>,
     graph: &Graph,

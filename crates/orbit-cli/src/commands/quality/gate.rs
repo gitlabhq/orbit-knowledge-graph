@@ -193,7 +193,6 @@ impl Drop for BaseGraph {
     }
 }
 
-/// Files git saw renamed between the base and HEAD, old path to new.
 pub(super) struct Renames {
     pub(super) files: HashMap<String, String>,
 }
