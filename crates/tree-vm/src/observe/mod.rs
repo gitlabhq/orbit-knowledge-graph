@@ -1,7 +1,19 @@
-use super::image::Image;
-use super::program::{Cases, Match};
-use super::sentinel::Killed;
-use super::{Entry, Id, Key, Kind, Phase, Vals};
+#[cfg(feature = "profile")]
+pub(crate) mod profile;
+#[cfg(feature = "profile")]
+pub(crate) mod sink;
+#[cfg(feature = "profile")]
+pub(crate) mod trace;
+
+use crate::Entry;
+use crate::Id;
+use crate::Kind;
+use crate::Vals;
+use crate::program::Key;
+use crate::program::Phase;
+use crate::program::image::Image;
+use crate::program::{Cases, Match};
+use crate::sentinel::Killed;
 use crate::tree::{Edge, Tree};
 
 pub(crate) trait Observer: Sync {
@@ -22,7 +34,10 @@ impl<A: Observer, B: Observer> Observer for (A, B) {
 #[cfg(not(feature = "profile"))]
 pub(crate) type Active = ();
 #[cfg(feature = "profile")]
-pub(crate) type Active = (super::profile::Profile, super::trace::Trace);
+pub(crate) type Active = (
+    crate::observe::profile::Profile,
+    crate::observe::trace::Trace,
+);
 
 #[cfg(not(feature = "profile"))]
 pub(crate) fn active(group: &'static str) -> Active {
@@ -32,8 +47,8 @@ pub(crate) fn active(group: &'static str) -> Active {
 #[cfg(feature = "profile")]
 pub(crate) fn active(group: &'static str) -> Active {
     (
-        super::profile::Profile::new(group),
-        super::trace::Trace::from_env(),
+        crate::observe::profile::Profile::new(group),
+        crate::observe::trace::Trace::from_env(),
     )
 }
 
@@ -144,7 +159,7 @@ pub(crate) enum Event<'a> {
         found: &'a Vals,
     },
     Select {
-        index: crate::Id<crate::expr::IndexSpec>,
+        index: crate::Id<crate::program::expr::IndexSpec>,
         scanned: u32,
         matched: u32,
     },

@@ -7,15 +7,19 @@ use std::time::Instant;
 
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
-use super::observe::{Cached, Event, Observer, Site};
-use super::program::Match;
-use super::sentinel::Killed;
-use super::sink::{SINK, Sink, Stream};
+use crate::observe::sink::{SINK, Sink, Stream};
+use crate::observe::{Cached, Event, Observer, Site};
+use crate::program::Match;
+use crate::sentinel::Killed;
 
-use super::{Entry, Id, Key, Val, Vals};
+use crate::Entry;
+use crate::Id;
+use crate::Val;
+use crate::Vals;
+use crate::program::Key;
 use crate::sentinel::Kill;
 
-pub use super::sink::flush;
+pub use crate::observe::sink::flush;
 
 const MAX_DEPTH: usize = 48;
 
@@ -187,7 +191,7 @@ struct RunCounters {
     children: FxHashMap<(u32, Frame), u32>,
     kept: FxHashMap<u64, (Id<Entry>, u64, bool)>,
     lookups: FxHashMap<Id<Entry>, u64>,
-    selects: FxHashMap<crate::Id<crate::expr::IndexSpec>, Select>,
+    selects: FxHashMap<crate::Id<crate::program::expr::IndexSpec>, Select>,
     memo: (i64, i64),
 }
 

@@ -86,7 +86,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
     #[cfg(feature = "profile")]
-    tree_vm::profile::flush();
+    tree_vm::flush();
     let (counts, _) = written.into_inner().map_err(|error| error.to_string())?;
     println!(
         "{}",

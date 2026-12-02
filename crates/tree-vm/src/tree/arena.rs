@@ -3,7 +3,7 @@ use smallvec::SmallVec;
 
 use super::{Building, Editable, Node, Numbering, Tag, Tree, TreeData};
 use crate::Id;
-use crate::state::Stage;
+use crate::base::state::Stage;
 
 pub(crate) const NONE: Id<Node> = Id::new(u32::MAX);
 

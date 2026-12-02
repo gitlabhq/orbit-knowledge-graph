@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 use cpu_time::ThreadTime;
 
 #[cfg(feature = "profile")]
-use tree_vm::profile;
 use tree_vm::sentinel::{Budget, Sentinel};
 
 const STEPS: u64 = 500_000_000;
@@ -153,7 +152,7 @@ fn main() {
         std::fs::write(&save, list.join("\n") + "\n").expect("save failures");
     }
     #[cfg(feature = "profile")]
-    profile::flush();
+    tree_vm::flush();
     std::process::exit(0);
 }
 

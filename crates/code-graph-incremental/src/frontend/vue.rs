@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 
 use orbit_utils::markdown::LineIndex;
 
-use tree_vm::intern::Symbols;
+use tree_vm::tree::Symbols;
 use tree_vm::tree::{Building, Tree};
 
 static SCRIPT: LazyLock<regex::Regex> = LazyLock::new(|| {

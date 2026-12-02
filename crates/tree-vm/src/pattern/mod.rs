@@ -9,7 +9,7 @@ use smallvec::SmallVec;
 
 use crate::tree::Node;
 
-pub use build::{Data, Shapes, pattern, template};
+pub use build::{Shapes, pattern, template};
 pub use matching::{anchor, anchor_kinds, binds_kinds, matches};
 pub use template::build;
 
@@ -66,10 +66,6 @@ impl Slots {
 
     pub fn len(&self) -> usize {
         self.names.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.names.is_empty()
     }
 
     pub fn filter(&self, slot: u16) -> &KindFilter {

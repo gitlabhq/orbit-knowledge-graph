@@ -1,3 +1,6 @@
+pub(crate) mod dir;
+pub use dir::{Committed, DirStore, Open, Snapshot, Staged};
+
 use std::io::{self, Read, Write};
 
 use rayon::prelude::*;
@@ -5,9 +8,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::Id;
-use crate::image::Image;
-use crate::intern::{Interner, Symbols};
-use crate::state::{Stage, State};
+use crate::base::state::{Stage, State};
+use crate::program::image::Image;
+use crate::tree::symbols::{Interner, Symbols};
 use crate::tree::{Edge, Mount, Node, Tag, Tree, TreeData};
 
 pub const SNAPSHOT_VERSION: u32 = 27;

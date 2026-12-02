@@ -69,7 +69,7 @@ fn collapse_index<'s>(s: &'s str, o: &Opts<'s>) -> Cow<'s, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tree_vm::intern::Symbols;
+    use tree_vm::tree::Symbols;
     use tree_vm::{Val, Vals, one};
 
     fn opts<'s>(lang: &'s Symbols, args: &'s [Vals]) -> Opts<'s> {

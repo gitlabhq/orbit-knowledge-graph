@@ -3,11 +3,18 @@ use std::marker::PhantomData;
 
 use rustc_hash::FxHashMap;
 
-use super::observe::Event;
-use super::*;
-use crate::host::{Arg, Entry, Kind, Registration};
+use crate::Cursor;
+use crate::Edit;
+use crate::Id;
+use crate::Loc;
+use crate::Row;
+use crate::Val;
+use crate::Vals;
+use crate::observe::Event;
+use crate::program::host::{Arg, Entry, Kind, Registration};
 use crate::sentinel::{Kill, Killed};
 use crate::tree::{Edge, EdgeKind};
+use crate::vm::run::Run;
 
 pub trait Module: Sized + 'static {
     const NAME: &'static str;
@@ -30,10 +37,10 @@ pub struct Function<M: Module> {
 }
 
 pub(crate) struct Hooks {
-    pub(super) state: fn() -> Box<dyn Any>,
-    pub(super) invoke: fn(&mut Run<'_>, u8, u16, &[Vals]) -> Vals,
-    pub(super) start: fn(&mut Run<'_>, u8, Id<crate::tree::Node>),
-    pub(super) finish: fn(&mut Run<'_>, u8),
+    pub(crate) state: fn() -> Box<dyn Any>,
+    pub(crate) invoke: fn(&mut Run<'_>, u8, u16, &[Vals]) -> Vals,
+    pub(crate) start: fn(&mut Run<'_>, u8, Id<crate::tree::Node>),
+    pub(crate) finish: fn(&mut Run<'_>, u8),
 }
 
 pub(crate) const fn register<M: Module>() -> (Registration, Hooks) {
@@ -54,11 +61,11 @@ pub(crate) const fn register<M: Module>() -> (Registration, Hooks) {
     )
 }
 
-pub(super) fn new_state<M: Module>() -> Box<dyn Any> {
+pub(crate) fn new_state<M: Module>() -> Box<dyn Any> {
     Box::new(M::State::default())
 }
 
-pub(super) fn describe<M: Module>(slot: u8) -> Vec<Entry> {
+pub(crate) fn describe<M: Module>(slot: u8) -> Vec<Entry> {
     M::functions()
         .iter()
         .enumerate()
@@ -72,28 +79,28 @@ pub(super) fn describe<M: Module>(slot: u8) -> Vec<Entry> {
         .collect()
 }
 
-pub(super) fn invoke<M: Module>(run: &mut Run<'_>, slot: u8, index: u16, args: &[Vals]) -> Vals {
+pub(crate) fn invoke<M: Module>(run: &mut Run<'_>, slot: u8, index: u16, args: &[Vals]) -> Vals {
     (M::functions()[usize::from(index)].call)(&mut Cx::new(run, slot), args)
 }
 
-pub(super) fn start<M: Module>(run: &mut Run<'_>, slot: u8, root: Id<crate::tree::Node>) {
+pub(crate) fn start<M: Module>(run: &mut Run<'_>, slot: u8, root: Id<crate::tree::Node>) {
     let mut cx = Cx::new(run, slot);
     let root = cx.at(root).host_root();
     M::start(&mut cx, root);
 }
 
-pub(super) fn finish<M: Module>(run: &mut Run<'_>, slot: u8) {
+pub(crate) fn finish<M: Module>(run: &mut Run<'_>, slot: u8) {
     M::finish(&mut Cx::new(run, slot));
 }
 
 pub struct Cx<'r, 't, M: Module> {
-    pub(super) run: &'r mut Run<'t>,
-    pub(super) slot: u8,
-    pub(super) module: PhantomData<fn() -> M>,
+    pub(crate) run: &'r mut Run<'t>,
+    pub(crate) slot: u8,
+    pub(crate) module: PhantomData<fn() -> M>,
 }
 
 impl<'r, 't, M: Module> Cx<'r, 't, M> {
-    pub(super) fn new(run: &'r mut Run<'t>, slot: u8) -> Self {
+    pub(crate) fn new(run: &'r mut Run<'t>, slot: u8) -> Self {
         Self {
             run,
             slot,
@@ -117,7 +124,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.at(Id::new(0)).host_root()
     }
 
-    pub fn group_ids(&self) -> super::GroupIds {
+    pub fn group_ids(&self) -> crate::GroupIds {
         self.run.group_ids()
     }
 
@@ -152,7 +159,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         }
     }
 
-    pub fn symbols(&self) -> &'t crate::intern::Symbols {
+    pub fn symbols(&self) -> &'t crate::tree::symbols::Symbols {
         self.run.symbols()
     }
 
@@ -201,7 +208,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.slot_state()
     }
 
-    pub(super) fn slot_state(&mut self) -> &mut M::State {
+    pub(crate) fn slot_state(&mut self) -> &mut M::State {
         self.run.states[usize::from(self.slot)]
             .downcast_mut()
             .expect("each slot holds its module's state")
@@ -252,14 +259,14 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
     pub fn piece(
         &self,
         ti: Id<crate::tree::Tree>,
-        id: Id<crate::expr::IndexSpec>,
+        id: Id<crate::program::expr::IndexSpec>,
     ) -> Option<(Id<crate::tree::Tree>, &'t crate::tree::Piece)> {
         Some(self.run.input.indexed?.piece(ti, id))
     }
 
     pub fn observe_select(
         &mut self,
-        index: Id<crate::expr::IndexSpec>,
+        index: Id<crate::program::expr::IndexSpec>,
         scanned: u32,
         matched: u32,
     ) {
@@ -272,16 +279,16 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
 
     pub fn set_index(
         &self,
-        set: Id<crate::intern::TreeSet>,
-        id: Id<crate::expr::IndexSpec>,
+        set: Id<crate::tree::symbols::TreeSet>,
+        id: Id<crate::program::expr::IndexSpec>,
     ) -> Option<&'t FxHashMap<u32, Vec<Loc>>> {
         Some(self.run.input.indexed?.set_index(set, id))
     }
 
     pub fn tails(
         &self,
-        set: Id<crate::intern::TreeSet>,
-        id: Id<crate::expr::IndexSpec>,
+        set: Id<crate::tree::symbols::TreeSet>,
+        id: Id<crate::program::expr::IndexSpec>,
     ) -> Option<&'t FxHashMap<u32, Vec<u32>>> {
         Some(self.run.input.indexed?.tails(set, id))
     }

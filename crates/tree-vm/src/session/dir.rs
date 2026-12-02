@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use rustc_hash::FxHashSet;
 
 use crate::Id;
-use crate::image::Image;
+use crate::base::state::{Stage, State};
+use crate::program::image::Image;
 use crate::session::{BLOCK, Session, Store};
-use crate::state::{Stage, State};
 use crate::tree::Tree;
 
 pub struct DirStore {

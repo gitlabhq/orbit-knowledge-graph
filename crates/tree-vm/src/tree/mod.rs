@@ -1,15 +1,21 @@
+pub(crate) mod edge;
+pub(crate) mod graph;
+pub(crate) mod symbols;
+pub(crate) mod value;
+pub use symbols::Symbols;
+
 mod arena;
 mod cursor;
 pub(crate) mod edit;
-mod group;
+pub(crate) mod group;
 mod node;
 
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use crate::Id;
-pub use crate::edge::{EDGE_ATTRIBUTES, Edge, EdgeAttribute, EdgeKind};
-use crate::state::{Stage, State};
+use crate::base::state::{Stage, State};
+pub use crate::tree::edge::{EDGE_ATTRIBUTES, Edge, EdgeAttribute, EdgeKind};
 use arena::Entry;
 pub use cursor::{Cursor, Part, Trees};
 pub use group::GroupIds;
@@ -184,7 +190,10 @@ pub fn tag(tree: &mut Tree<Frozen>, node: Id<Node>, key: u32, val: u32) {
     tree.0.data.set_tag(node, key, val);
 }
 
-pub fn freeze_group(mut group: Vec<Tree<Building>>, symbols: &crate::intern::Symbols) -> Vec<Tree> {
+pub fn freeze_group(
+    mut group: Vec<Tree<Building>>,
+    symbols: &crate::tree::symbols::Symbols,
+) -> Vec<Tree> {
     group.iter_mut().for_each(|t| t.keep_vocabulary(symbols));
     seat_mounted_roots(&mut group);
     if group[0].numbering == Numbering::Open {

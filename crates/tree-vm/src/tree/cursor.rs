@@ -1,7 +1,7 @@
 use super::{Building, Frozen, IndexCache, Node, Tree, TreeData};
 use crate::Id;
-use crate::intern::TreeSet;
 use crate::sentinel::Meter;
+use crate::tree::symbols::TreeSet;
 
 pub enum Trees<'a> {
     One(&'a TreeData),

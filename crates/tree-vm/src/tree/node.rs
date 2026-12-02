@@ -1,7 +1,7 @@
 use super::{Editable, Tree, TreeData};
 use crate::Id;
-use crate::intern::Symbols;
-use crate::state::Stage;
+use crate::base::state::Stage;
+use crate::tree::symbols::Symbols;
 
 #[derive(Clone, Copy, Debug, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct Tag {

@@ -1,6 +1,18 @@
+use crate::Cx;
+use crate::Distinct;
+use crate::Edit;
+use crate::Function;
+use crate::Id;
+use crate::Loc;
+use crate::Module;
+use crate::SETS;
+use crate::Tag;
+use crate::Val;
+use crate::Vals;
+use crate::WHOLE;
 use crate::function;
+use crate::one;
 use crate::tree::{Edge, EdgeKind};
-use crate::{Cx, Distinct, Edit, Function, Id, Loc, Module, SETS, Tag, Val, Vals, WHOLE, one};
 
 pub struct Core;
 
@@ -213,7 +225,7 @@ fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
 
 fn selected(
     cx: &mut Cx<'_, '_, Core>,
-    index: Id<crate::expr::IndexSpec>,
+    index: Id<crate::program::expr::IndexSpec>,
     scanned: usize,
     out: Distinct,
 ) -> Vals {

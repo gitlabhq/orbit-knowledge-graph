@@ -1,4 +1,4 @@
-use super::Id;
+use crate::Id;
 
 pub(crate) const SLOTS: usize = 64;
 
@@ -25,16 +25,16 @@ pub enum Arg {
 }
 
 pub(crate) struct Registration {
-    pub(super) name: &'static str,
-    pub(super) describe: fn(u8) -> Vec<Entry>,
+    pub(crate) name: &'static str,
+    pub(crate) describe: fn(u8) -> Vec<Entry>,
     pub(crate) kinds: &'static [&'static str],
     pub(crate) tags: &'static [&'static str],
     pub(crate) defs: &'static [&'static str],
 }
 
 pub struct Entry {
-    pub(super) slot: u8,
-    pub(super) index: u16,
+    pub(crate) slot: u8,
+    pub(crate) index: u16,
     pub name: &'static str,
     pub sig: &'static [Arg],
     pub kind: Kind,
@@ -47,8 +47,8 @@ impl Entry {
 }
 
 pub(crate) struct Registry {
-    pub(super) modules: Vec<Registration>,
-    pub(super) table: Vec<Entry>,
+    pub(crate) modules: Vec<Registration>,
+    pub(crate) table: Vec<Entry>,
 }
 
 impl Registry {
@@ -85,11 +85,11 @@ impl Registry {
         self.table.len()
     }
 
-    pub(super) fn def_id(&self, def: u16) -> Id<Entry> {
+    pub(crate) fn def_id(&self, def: u16) -> Id<Entry> {
         Id::new(self.len() as u32 + u32::from(def))
     }
 
-    pub(super) fn def_of(&self, id: Id<Entry>) -> Option<usize> {
+    pub(crate) fn def_of(&self, id: Id<Entry>) -> Option<usize> {
         id.index().checked_sub(self.len())
     }
 }

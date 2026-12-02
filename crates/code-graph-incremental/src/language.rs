@@ -219,7 +219,7 @@ impl CodeGraph {
 }
 
 impl tree_vm::Frontend for CodeGraph {
-    fn frozen(&self, group: &mut [tree_vm::Tree], lang: &tree_vm::intern::Symbols) {
+    fn frozen(&self, group: &mut [tree_vm::Tree], lang: &tree_vm::tree::Symbols) {
         crate::driver::tag_language(group, lang);
     }
 }

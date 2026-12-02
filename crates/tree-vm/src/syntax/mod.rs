@@ -1,3 +1,6 @@
+pub(crate) mod grammar;
+pub(crate) mod read;
+
 use std::collections::BTreeMap;
 
 #[derive(serde::Deserialize, Default, Clone)]
@@ -80,7 +83,7 @@ impl TryFrom<String> for Function {
     type Error = crate::Error;
 
     fn try_from(src: String) -> Result<Self, Self::Error> {
-        let (module, name) = super::syntax::function(&src)?;
+        let (module, name) = crate::syntax::grammar::function(&src)?;
         Ok(Self { module, name })
     }
 }

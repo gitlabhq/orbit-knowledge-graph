@@ -1,199 +1,34 @@
-mod builder;
-mod checkpoint;
-mod compile;
-mod config;
-mod counters;
-mod cx;
-pub mod dir;
-mod drive;
-pub mod edge;
-pub mod error;
-mod expr;
-mod graph;
-mod host;
-mod id;
-mod image;
-pub mod intern;
-pub mod machine;
-mod macros;
+mod base;
 pub mod modules;
-pub(crate) mod observe;
-mod out;
-pub mod pattern;
-#[cfg(feature = "profile")]
-pub mod profile;
+mod observe;
+mod pattern;
 mod program;
-mod read;
-mod rules;
 mod run;
 pub mod sentinel;
 pub mod session;
-#[cfg(feature = "profile")]
-mod sink;
-pub mod spec;
-pub mod state;
-mod syntax;
-#[cfg(feature = "profile")]
-mod trace;
+pub mod syntax;
 pub mod tree;
 mod vm;
-mod walk;
 
-use smallvec::SmallVec;
-
-pub use builder::{Engine, EngineBuilder, Frontend, Input, Settings, Source};
-pub use checkpoint::Checkpoint;
-pub use config::{Config, Keep, Position};
-pub use counters::{Counters, Counts};
-pub use cx::{Call, Cx, Function, Module};
-pub use drive::{GroupRun, InputRun};
-pub use error::Error;
-pub use graph::Graph;
-pub use host::{Arg, Entry, Kind, SETS};
-pub use id::Id;
+pub use base::error::Error;
+pub use base::id::Id;
+pub use base::state::{Stage, State, Writes};
 pub use observe::Transition;
-pub use out::{Out, Row, WHOLE};
-use program::Key;
-use program::MAX_FIXPOINT_ROUNDS;
+#[cfg(feature = "profile")]
+pub use observe::profile::flush;
+pub use program::counters::{Counters, Counts};
+pub use program::host::{Arg, Entry, Kind, SETS};
+pub use program::load::PipelineSource;
+pub use program::out::{Out, Row, WHOLE};
 pub use program::{Def, RowShape, TreeSets};
-use program::{Phase, Pipeline};
-pub use rules::PipelineSource;
-use run::{Indexed, Run};
-use run::{Memo, Reading};
+pub use run::builder::{EngineBuilder, Settings};
+pub use run::checkpoint::Checkpoint;
+pub use run::drive::{GroupRun, InputRun};
+pub use run::{Engine, Frontend, Input, Source};
+pub use sentinel::config::{Config, Keep, Position};
+pub use syntax::DataSpec;
 pub use tree::edit::{Edit, Tag};
-use walk::run_phase;
-
-pub use crate::tree::{Cursor, GroupIds, Tree, Trees};
-
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    PartialEq,
-    Eq,
-    Hash,
-    PartialOrd,
-    Ord,
-    rkyv::Archive,
-    rkyv::Serialize,
-    rkyv::Deserialize,
-)]
-pub struct Loc {
-    pub ti: Id<tree::Tree>,
-    pub node: Id<tree::Node>,
-}
-
-impl Loc {
-    pub fn new(ti: usize, node: Id<tree::Node>) -> Self {
-        Self {
-            ti: Id::new(u32::try_from(ti).expect("tree index exceeds u32")),
-            node,
-        }
-    }
-}
-
-impl From<crate::tree::Cursor<'_>> for Loc {
-    fn from(c: crate::tree::Cursor<'_>) -> Self {
-        Self {
-            ti: c.ti(),
-            node: c.index(),
-        }
-    }
-}
-
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, Hash, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
-)]
-pub enum Val {
-    Node(Loc),
-    Type(Loc),
-    Sym(u32),
-    Kind(u16),
-    Bool(bool),
-    List(u32),
-    Opaque,
-}
-
-pub type Vals = SmallVec<[Val; 2]>;
-
-impl Val {
-    pub fn loc(self) -> Option<Loc> {
-        match self {
-            Val::Node(loc) | Val::Type(loc) => Some(loc),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Default)]
-pub struct Distinct {
-    vals: Vals,
-    seen: Option<rustc_hash::FxHashSet<Val>>,
-}
-
-impl Distinct {
-    pub fn of(vals: Vals) -> Self {
-        let mut d = Self { vals, seen: None };
-        d.index();
-        d
-    }
-
-    pub fn push(&mut self, v: Val) {
-        let new = match &mut self.seen {
-            Some(seen) => seen.insert(v),
-            None => !self.vals.contains(&v),
-        };
-        if new {
-            self.vals.push(v);
-            self.index();
-        }
-    }
-
-    pub fn contains(&self, v: &Val) -> bool {
-        match &self.seen {
-            Some(seen) => seen.contains(v),
-            None => self.vals.contains(v),
-        }
-    }
-
-    pub fn into_vals(self) -> Vals {
-        self.vals
-    }
-
-    fn index(&mut self) {
-        if self.seen.is_none() && self.vals.len() > 16 {
-            self.seen = Some(self.vals.iter().copied().collect());
-        }
-    }
-}
-
-impl Extend<Val> for Distinct {
-    fn extend<I: IntoIterator<Item = Val>>(&mut self, vals: I) {
-        vals.into_iter().for_each(|v| self.push(v));
-    }
-}
-
-impl FromIterator<Val> for Distinct {
-    fn from_iter<I: IntoIterator<Item = Val>>(vals: I) -> Self {
-        let mut d = Self::default();
-        d.extend(vals);
-        d
-    }
-}
-
-pub fn truthy(vals: &[Val]) -> bool {
-    vals.iter().any(|v| *v != Val::Bool(false))
-}
-
-pub fn of(locs: impl IntoIterator<Item = impl Into<Loc>>) -> Vals {
-    locs.into_iter().map(|l| Val::Node(l.into())).collect()
-}
-
-pub fn yes(ok: bool) -> Vals {
-    SmallVec::from_elem(Val::Bool(ok), 1)
-}
-
-pub fn one(val: Val) -> Vals {
-    SmallVec::from_elem(val, 1)
-}
+pub use tree::graph::Graph;
+pub use tree::value::{Distinct, Loc, Val, Vals, of, one, truthy, yes};
+pub use tree::{Cursor, GroupIds, Tree, Trees};
+pub use vm::cx::{Call, Cx, Function, Module};

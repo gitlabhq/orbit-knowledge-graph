@@ -2,12 +2,18 @@ use std::io;
 
 use rustc_hash::FxHashMap;
 
-use crate::config::Position;
-use crate::drive::{Phases, Resumed};
+use crate::Counters;
+use crate::Engine;
+use crate::GroupRun;
+use crate::Id;
+use crate::Loc;
+use crate::Row;
+use crate::Val;
+use crate::run::drive::{Phases, Resumed};
+use crate::sentinel::config::Position;
 use crate::sentinel::{Cut, Kill, Killed};
 use crate::session::{Fingerprint, Session, SessionData, TreeSnapshot};
 use crate::tree::{Edge, Set, Tree};
-use crate::{Counters, Engine, GroupRun, Id, Loc, Row, Val};
 
 pub struct Checkpoint {
     pub program: u64,

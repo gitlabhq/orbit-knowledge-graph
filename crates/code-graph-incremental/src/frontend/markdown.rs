@@ -1,6 +1,6 @@
 use orbit_utils::markdown::{self, FRONT_MATTER_FIELDS, FRONT_MATTER_NAME, LineIndex};
 
-use tree_vm::intern::Symbols;
+use tree_vm::tree::Symbols;
 use tree_vm::tree::{Building, Tree};
 
 pub fn parse(source: &str, lang: &Symbols, label: &str) -> Tree<Building> {

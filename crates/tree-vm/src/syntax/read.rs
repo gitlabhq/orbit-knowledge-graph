@@ -3,12 +3,12 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
-use super::spec::{
+use crate::Error;
+use crate::syntax::grammar;
+use crate::syntax::{
     Arg, Cache, DataSpec, Def, DefBody, Edge, Expr, Line, Pair, Pipeline, Placed, Program, Rewrite,
     Rules, Section, Set, Shape, Value as GroupValue,
 };
-use super::syntax;
-use crate::Error;
 
 type R<T> = Result<T, Error>;
 
@@ -338,11 +338,11 @@ impl Loader {
         }
         for (head, body) in &module.shapes {
             let at = |e: Error| err(format!("{path}: shape {head}: {}", e.0));
-            let (shape, params) = syntax::head(head).map_err(at)?;
+            let (shape, params) = grammar::head(head).map_err(at)?;
             let Value::String(body) = body else {
                 return Err(err(format!("{path}: shape {shape} is a template string")));
             };
-            let template = syntax::template_of(body).map_err(at)?;
+            let template = grammar::template_of(body).map_err(at)?;
             shapes.insert(
                 shape,
                 Shape {
@@ -521,7 +521,7 @@ fn define(module: &Module, head: &str, body: &Value) -> R<Def> {
         Some(rest) => (true, rest),
         None => (false, head),
     };
-    let (name, params) = syntax::head(written).map_err(at)?;
+    let (name, params) = grammar::head(written).map_err(at)?;
     let (body, cache) = match body {
         Value::Object(map) if map.contains_key("body") => {
             let unknown = map
@@ -541,14 +541,14 @@ fn define(module: &Module, head: &str, body: &Value) -> R<Def> {
         _ => (body, Cache::default()),
     };
     let body = match body {
-        Value::String(expr) => DefBody::Expr(syntax::expression(expr).map_err(at)?),
+        Value::String(expr) => DefBody::Expr(grammar::expression(expr).map_err(at)?),
         Value::Object(cases) => DefBody::Cases(
             cases
                 .iter()
                 .map(|(rule, value)| match value {
                     Value::String(value) => Ok((
-                        syntax::rule(rule).map_err(at)?,
-                        syntax::expression(value).map_err(at)?,
+                        grammar::rule(rule).map_err(at)?,
+                        grammar::expression(value).map_err(at)?,
                     )),
                     _ => Err(at(err("a case is pattern: expression"))),
                 })
@@ -747,7 +747,7 @@ fn pairs_of<V>(
             other => other.to_string(),
         };
         out.push(Pair {
-            rule: syntax::rule(&key).map_err(fail)?,
+            rule: grammar::rule(&key).map_err(fail)?,
             value: value(v).map_err(fail)?,
             origin: at.to_owned(),
             text,
@@ -762,7 +762,7 @@ fn is_stage(v: &Value) -> bool {
 
 fn rewrite(value: Value) -> R<Rewrite> {
     match value {
-        Value::String(value) => syntax::rewrite(&value),
+        Value::String(value) => grammar::rewrite(&value),
         _ => Err(err("a rewrite is pattern: template")),
     }
 }
@@ -793,7 +793,7 @@ fn group_value(value: Value) -> R<GroupValue> {
 
 fn expressions(value: Value, out: &mut Vec<Line>) -> R<()> {
     match value {
-        Value::String(src) => out.push(syntax::expression(&src)?),
+        Value::String(src) => out.push(grammar::expression(&src)?),
         Value::Array(items) => {
             for item in items {
                 expressions(item, out)?;
@@ -806,7 +806,7 @@ fn expressions(value: Value, out: &mut Vec<Line>) -> R<()> {
 
 fn edge(kind: &str, value: Value) -> R<Edge> {
     let text = |v: Value| match v {
-        Value::String(s) => syntax::expression(&s),
+        Value::String(s) => grammar::expression(&s),
         _ => Err(err("an edge field is an expression")),
     };
     let (mut to, mut from, mut attributes) = (None, None, Vec::new());

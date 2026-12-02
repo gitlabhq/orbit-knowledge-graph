@@ -1,7 +1,8 @@
-use crate::config::Config;
-use crate::intern::Symbols;
+use crate::Entry;
+use crate::Id;
 use crate::program::{Phase, Pipeline};
-use crate::{Entry, Id};
+use crate::sentinel::config::Config;
+use crate::tree::symbols::Symbols;
 
 pub struct Image {
     pub symbols: Symbols,

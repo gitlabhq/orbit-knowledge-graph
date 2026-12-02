@@ -1,8 +1,8 @@
 use std::ops::ControlFlow;
 
 use crate::language::SupportLang;
-use tree_vm::intern::Symbols;
 use tree_vm::sentinel::{Cut, Kill, Killed};
+use tree_vm::tree::Symbols;
 use tree_vm::tree::{Building, Node, Tree};
 
 fn grammar(lang: SupportLang) -> tree_sitter::Language {

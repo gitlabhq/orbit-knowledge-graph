@@ -1,14 +1,28 @@
+pub(crate) mod cx;
+pub(crate) mod macros;
+pub(crate) mod run;
+
 use std::cell::Cell;
 
 use smallvec::SmallVec;
 
-use super::expr::Expr;
-use super::observe::{Cached, Event};
-use super::program::{Cases, Match, Phase, Scratch};
-use super::spec::Cache;
-use super::{
-    Arg, Cursor, Distinct, Entry, Id, Kind, Loc, MAX_FIXPOINT_ROUNDS, Memo, Run, Val, Vals, WHOLE,
-};
+use crate::Arg;
+use crate::Cursor;
+use crate::Distinct;
+use crate::Entry;
+use crate::Id;
+use crate::Kind;
+use crate::Loc;
+use crate::Val;
+use crate::Vals;
+use crate::WHOLE;
+use crate::observe::{Cached, Event};
+use crate::program::MAX_FIXPOINT_ROUNDS;
+use crate::program::expr::Expr;
+use crate::program::{Cases, Match, Phase, Scratch};
+use crate::syntax::Cache;
+use crate::vm::run::Memo;
+use crate::vm::run::Run;
 
 type Args = SmallVec<[Vals; 3]>;
 
@@ -26,7 +40,7 @@ impl Expr {
 }
 
 impl Scratch {
-    pub(super) fn matches(
+    pub(crate) fn matches(
         &mut self,
         run: &Run<'_>,
         at: &Match,
@@ -56,7 +70,7 @@ impl Scratch {
     }
 }
 
-pub(super) fn eval<'t>(run: &mut Run<'t>, expr: &'t Expr, caps: &[Vals]) -> Vals {
+pub(crate) fn eval<'t>(run: &mut Run<'t>, expr: &'t Expr, caps: &[Vals]) -> Vals {
     let mut w = run.scratch.pop().unwrap_or_else(|| Scratch::new(0));
     w.vals.clear();
     w.vals.extend_from_slice(caps);
@@ -65,12 +79,12 @@ pub(super) fn eval<'t>(run: &mut Run<'t>, expr: &'t Expr, caps: &[Vals]) -> Vals
     found
 }
 
-pub(super) fn call(run: &mut Run<'_>, id: Id<Entry>, args: &[Vals]) -> Vals {
+pub(crate) fn call(run: &mut Run<'_>, id: Id<Entry>, args: &[Vals]) -> Vals {
     let id = run.shadow(id);
     cached(run, id, args.iter().cloned().collect())
 }
 
-pub(super) fn fire<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, node: Loc) {
+pub(crate) fn fire<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, node: Loc) {
     run.on(Event::FiringStart {
         site: run.site(),
         label: &run.input.trees.get(node.ti).label,
@@ -333,7 +347,7 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
                 stamp: *stamp,
                 within,
                 capped: *capped,
-                size: std::mem::size_of::<(super::Key, Memo)>(),
+                size: std::mem::size_of::<(crate::program::Key, Memo)>(),
             },
         });
         run.memo.entries.insert(key.clone(), memo);
@@ -350,12 +364,12 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
 #[must_use]
 struct Frame {
     written: u64,
-    outer: rustc_hash::FxHashSet<super::Key>,
+    outer: rustc_hash::FxHashSet<crate::program::Key>,
     used: u64,
 }
 
 impl Frame {
-    fn open(run: &mut Run<'_>, key: &super::Key) -> Self {
+    fn open(run: &mut Run<'_>, key: &crate::program::Key) -> Self {
         run.on(Event::Open(key.0));
         run.memo.open.insert(key.clone(), Vals::new());
         Self {
@@ -365,7 +379,7 @@ impl Frame {
         }
     }
 
-    fn close(self, run: &mut Run<'_>, key: &super::Key) -> Vec<super::Key> {
+    fn close(self, run: &mut Run<'_>, key: &crate::program::Key) -> Vec<crate::program::Key> {
         run.memo.open.remove(key);
         run.on(Event::Close(key.0));
         let read = run.cycle_reads.iter().cloned().collect();
@@ -459,7 +473,7 @@ fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals
         if let Some(g) = guard {
             let holds = value(run, g, &mut w.vals);
             run.on(Event::Guard { at, holds: &holds });
-            if !super::truthy(&holds) {
+            if !crate::truthy(&holds) {
                 attempted(run, cases, case, false);
                 at += 1;
                 continue;
@@ -515,11 +529,11 @@ fn edge_targets(
     out
 }
 
-pub(super) fn piece<'t>(
+pub(crate) fn piece<'t>(
     phase: &'t Phase,
     run: &mut Run<'t>,
     root: Cursor<'_>,
-    id: Id<crate::expr::IndexSpec>,
+    id: Id<crate::program::expr::IndexSpec>,
 ) -> crate::tree::Piece {
     let mut out = crate::tree::Piece::default();
     let mine: Vec<_> = phase.indexers.iter().filter(|i| i.id == id).collect();

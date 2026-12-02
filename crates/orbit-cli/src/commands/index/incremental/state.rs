@@ -9,7 +9,7 @@ use code_graph_incremental::State;
 use code_graph_incremental::driver::Report;
 use code_graph_incremental::language::SupportLang;
 use rustc_hash::FxHashSet;
-use tree_vm::dir::{Snapshot, Staged};
+use tree_vm::session::{Snapshot, Staged};
 use tree_vm::{Engine, sentinel::Budget, sentinel::Sentinel};
 
 use super::input;

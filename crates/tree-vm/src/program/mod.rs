@@ -1,12 +1,24 @@
+pub(crate) mod compile;
+pub(crate) mod counters;
+pub(crate) mod expr;
+pub(crate) mod host;
+pub(crate) mod image;
+pub(crate) mod load;
+pub(crate) mod out;
+
 use std::collections::{BTreeMap, HashMap};
 
 use smallvec::SmallVec;
 
-use super::expr::{Expr, IndexSpec};
-use super::pattern::{self, Cap, Pat, Slots, Tpl};
-use super::spec::{BudgetSpec, DataSpec};
-use super::{Cursor, Entry, Id, Val, Vals};
-use crate::intern::Symbols;
+use crate::Cursor;
+use crate::Entry;
+use crate::Id;
+use crate::Val;
+use crate::Vals;
+use crate::pattern::{self, Cap, Pat, Slots, Tpl};
+use crate::program::expr::{Expr, IndexSpec};
+use crate::syntax::{BudgetSpec, DataSpec};
+use crate::tree::symbols::Symbols;
 
 pub(crate) const MAX_FIXPOINT_ROUNDS: u32 = 64;
 
@@ -17,17 +29,17 @@ pub(crate) struct Match {
         not(feature = "profile"),
         expect(dead_code, reason = "only the profile feature reads it")
     )]
-    pub(super) src: Box<str>,
-    pub(super) pat: Pat,
-    pub(super) depth: u8,
-    pub(super) kinds: Vec<u16>,
-    pub(super) slots: Slots,
-    pub(super) owner: Option<u8>,
-    pub(super) edge: Option<(crate::tree::EdgeKind, Option<u8>)>,
+    pub(crate) src: Box<str>,
+    pub(crate) pat: Pat,
+    pub(crate) depth: u8,
+    pub(crate) kinds: Vec<u16>,
+    pub(crate) slots: Slots,
+    pub(crate) owner: Option<u8>,
+    pub(crate) edge: Option<(crate::tree::EdgeKind, Option<u8>)>,
 }
 
 impl Match {
-    pub(super) fn capture(
+    pub(crate) fn capture(
         &self,
         symbols: &Symbols,
         c: Cursor<'_>,
@@ -48,20 +60,20 @@ impl Match {
     }
 }
 
-pub(super) type Case = (Option<Match>, Option<Expr>, Expr);
+pub(crate) type Case = (Option<Match>, Option<Expr>, Expr);
 
 pub(crate) struct Cases {
-    pub(super) items: Vec<Case>,
+    pub(crate) items: Vec<Case>,
     groups: Vec<u16>,
-    pub(super) width: usize,
-    pub(super) stops: Vec<bool>,
-    pub(super) by_kind: HashMap<u16, Vec<u16>>,
-    pub(super) any: Vec<u16>,
-    pub(super) binds_kinds: bool,
+    pub(crate) width: usize,
+    pub(crate) stops: Vec<bool>,
+    pub(crate) by_kind: HashMap<u16, Vec<u16>>,
+    pub(crate) any: Vec<u16>,
+    pub(crate) binds_kinds: bool,
 }
 
 impl Cases {
-    pub(super) fn new(items: Vec<(u16, Case)>, stops: Vec<bool>) -> Self {
+    pub(crate) fn new(items: Vec<(u16, Case)>, stops: Vec<bool>) -> Self {
         let (groups, items): (Vec<u16>, Vec<Case>) = items.into_iter().unzip();
         let mut by_kind: HashMap<u16, Vec<u16>> = HashMap::new();
         for (at, (m, _, _)) in items.iter().enumerate() {
@@ -89,15 +101,15 @@ impl Cases {
         }
     }
 
-    pub(super) fn group(&self, at: u16) -> u16 {
+    pub(crate) fn group(&self, at: u16) -> u16 {
         self.groups[usize::from(at)]
     }
 
-    pub(super) fn tries(&self, kind: u16) -> bool {
+    pub(crate) fn tries(&self, kind: u16) -> bool {
         !self.by_kind.get(&kind).unwrap_or(&self.any).is_empty()
     }
 
-    pub(super) fn calls(&self, f: &mut dyn FnMut(Id<Entry>)) {
+    pub(crate) fn calls(&self, f: &mut dyn FnMut(Id<Entry>)) {
         for (_, guard, value) in &self.items {
             if let Some(g) = guard {
                 g.calls(f);
@@ -107,34 +119,34 @@ impl Cases {
     }
 }
 
-pub(super) struct Template {
-    pub(super) case: u16,
-    pub(super) tpl: Tpl<Expr>,
-    pub(super) replace: bool,
-    pub(super) unique: Option<(Pat, u8, u16, usize)>,
-    pub(super) tags: Vec<u32>,
-    pub(super) tag_on: Option<u16>,
+pub(crate) struct Template {
+    pub(crate) case: u16,
+    pub(crate) tpl: Tpl<Expr>,
+    pub(crate) replace: bool,
+    pub(crate) unique: Option<(Pat, u8, u16, usize)>,
+    pub(crate) tags: Vec<u32>,
+    pub(crate) tag_on: Option<u16>,
 }
 
-pub(super) struct Pass {
-    pub(super) cases: Cases,
-    pub(super) slots: usize,
-    pub(super) templates: Vec<Template>,
-    pub(super) post: bool,
-    pub(super) repeat: bool,
-    pub(super) tag_keys: Vec<u32>,
-    pub(super) parses: bool,
+pub(crate) struct Pass {
+    pub(crate) cases: Cases,
+    pub(crate) slots: usize,
+    pub(crate) templates: Vec<Template>,
+    pub(crate) post: bool,
+    pub(crate) repeat: bool,
+    pub(crate) tag_keys: Vec<u32>,
+    pub(crate) parses: bool,
 }
 
 pub struct Def {
-    pub(super) name: Box<str>,
-    pub(super) cases: Cases,
-    pub(super) slots: usize,
-    pub(super) cache: super::spec::Cache,
+    pub(crate) name: Box<str>,
+    pub(crate) cases: Cases,
+    pub(crate) slots: usize,
+    pub(crate) cache: crate::syntax::Cache,
 }
 
 impl Def {
-    pub(super) fn key(&self, args: &[Vals]) -> SmallVec<[Val; 4]> {
+    pub(crate) fn key(&self, args: &[Vals]) -> SmallVec<[Val; 4]> {
         let mut key = SmallVec::new();
         for vals in args {
             key.push(Val::Sym(vals.len() as u32));
@@ -143,20 +155,20 @@ impl Def {
         key
     }
 
-    pub(super) fn calls(&self, f: &mut dyn FnMut(Id<Entry>)) {
+    pub(crate) fn calls(&self, f: &mut dyn FnMut(Id<Entry>)) {
         self.cases.calls(f);
     }
 }
 
-pub(super) struct Indexer {
-    pub(super) at: Match,
-    pub(super) id: Id<IndexSpec>,
-    pub(super) key: Expr,
+pub(crate) struct Indexer {
+    pub(crate) at: Match,
+    pub(crate) id: Id<IndexSpec>,
+    pub(crate) key: Expr,
     #[cfg_attr(
         not(feature = "profile"),
         expect(dead_code, reason = "only the profiler names indexes")
     )]
-    pub(super) label: Box<str>,
+    pub(crate) label: Box<str>,
 }
 
 #[derive(Clone)]
@@ -177,35 +189,35 @@ pub struct Phase {
     pub budget: BudgetSpec,
     pub walks: TreeSets,
     pub reads: TreeSets,
-    pub(super) input: Id<crate::intern::TreeSet>,
+    pub(crate) input: Id<crate::tree::symbols::TreeSet>,
     pub until_stable: bool,
     pub(crate) declared_builds: bool,
-    pub(super) modules: Vec<u8>,
-    pub(super) data: Vec<Vec<Vals>>,
-    pub(super) defs: std::sync::Arc<[Def]>,
-    pub(super) deps: Vec<u64>,
-    pub(super) shadows: Vec<HashMap<Id<Entry>, Id<Entry>>>,
-    pub(super) enclosing: Vec<u16>,
-    pub(super) roles: Vec<Roles>,
-    pub(super) indexers: std::sync::Arc<[Indexer]>,
-    pub(super) passes: Vec<Pass>,
-    pub(super) by_lang: Vec<Vec<u16>>,
-    pub(super) mounted_by_lang: Vec<Vec<u16>>,
+    pub(crate) modules: Vec<u8>,
+    pub(crate) data: Vec<Vec<Vals>>,
+    pub(crate) defs: std::sync::Arc<[Def]>,
+    pub(crate) deps: Vec<u64>,
+    pub(crate) shadows: Vec<HashMap<Id<Entry>, Id<Entry>>>,
+    pub(crate) enclosing: Vec<u16>,
+    pub(crate) roles: Vec<Roles>,
+    pub(crate) indexers: std::sync::Arc<[Indexer]>,
+    pub(crate) passes: Vec<Pass>,
+    pub(crate) by_lang: Vec<Vec<u16>>,
+    pub(crate) mounted_by_lang: Vec<Vec<u16>>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct TreeSets(pub u64);
 
 impl TreeSets {
-    pub fn has(self, set: Id<crate::intern::TreeSet>) -> bool {
+    pub fn has(self, set: Id<crate::tree::symbols::TreeSet>) -> bool {
         self.0 & (1 << set.get()) != 0
     }
 
-    pub fn only(set: Id<crate::intern::TreeSet>) -> Self {
+    pub fn only(set: Id<crate::tree::symbols::TreeSet>) -> Self {
         Self(1 << set.get())
     }
 
-    pub fn iter(self) -> impl Iterator<Item = Id<crate::intern::TreeSet>> {
+    pub fn iter(self) -> impl Iterator<Item = Id<crate::tree::symbols::TreeSet>> {
         (0..64).map(Id::new).filter(move |&set| self.has(set))
     }
 
@@ -219,7 +231,7 @@ impl Phase {
         not(feature = "profile"),
         expect(dead_code, reason = "only the profiler names indexes")
     )]
-    pub(super) fn index_label(&self, id: Id<IndexSpec>) -> &str {
+    pub(crate) fn index_label(&self, id: Id<IndexSpec>) -> &str {
         self.indexers
             .iter()
             .find(|i| i.id == id)
@@ -234,7 +246,7 @@ impl Phase {
         self.walks == TreeSets::only(self.input) && self.reads == TreeSets::default()
     }
 
-    pub(super) fn passes(&self, rules: usize) -> impl Iterator<Item = &Pass> {
+    pub(crate) fn passes(&self, rules: usize) -> impl Iterator<Item = &Pass> {
         self.by_lang
             .get(rules)
             .into_iter()
@@ -242,7 +254,7 @@ impl Phase {
             .map(|&at| &self.passes[usize::from(at)])
     }
 
-    pub(super) fn mounted_passes(&self, rules: usize) -> impl Iterator<Item = &Pass> {
+    pub(crate) fn mounted_passes(&self, rules: usize) -> impl Iterator<Item = &Pass> {
         self.mounted_by_lang
             .get(rules)
             .into_iter()
@@ -266,13 +278,13 @@ pub struct Group {
 }
 
 pub struct Pipeline {
-    pub(crate) registry: crate::host::Registry,
+    pub(crate) registry: crate::program::host::Registry,
     pub phases: Vec<Phase>,
     pub groups: Vec<Group>,
-    pub(super) index_count: usize,
+    pub(crate) index_count: usize,
     pub rows: Vec<RowShape>,
-    pub(super) settings: Vec<BTreeMap<String, DataSpec>>,
-    pub(super) hooks: Vec<Vec<Id<Entry>>>,
+    pub(crate) settings: Vec<BTreeMap<String, DataSpec>>,
+    pub(crate) hooks: Vec<Vec<Id<Entry>>>,
     pub(crate) mount: u16,
 }
 
@@ -306,20 +318,20 @@ impl Pipeline {
     }
 }
 
-pub(super) struct Scratch {
-    pub(super) caps: Vec<Cap>,
-    pub(super) vals: Vec<Vals>,
+pub(crate) struct Scratch {
+    pub(crate) caps: Vec<Cap>,
+    pub(crate) vals: Vec<Vals>,
 }
 
 impl Scratch {
-    pub(super) fn reset(&mut self, slots: usize) {
+    pub(crate) fn reset(&mut self, slots: usize) {
         if self.vals.len() < slots {
             self.vals.resize(slots, Vals::new());
         }
         self.vals.iter_mut().for_each(|v| v.clear());
     }
 
-    pub(super) fn new(slots: usize) -> Self {
+    pub(crate) fn new(slots: usize) -> Self {
         Self {
             caps: Vec::new(),
             vals: vec![Vals::new(); slots],

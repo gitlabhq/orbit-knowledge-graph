@@ -2,19 +2,30 @@ use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
-use super::graph::End;
-use super::observe::Event;
-use super::pattern::{self, Cap, Nodes, Pat};
-use super::program::{Pass, Phase, Template};
-use super::{Edit, Graph, Indexed, Loc, Out, Reading, Run, Tag, Tree, Trees, vm};
-use crate::intern::Symbols;
-use crate::machine::{self, Log, Machine};
+use crate::Edit;
+use crate::Engine;
+use crate::Graph;
+use crate::Id;
+use crate::Loc;
+use crate::Out;
+use crate::Tag;
+use crate::Tree;
+use crate::Trees;
+use crate::base::state::{Stage, Writes};
+use crate::observe::Event;
 use crate::observe::Mark;
+use crate::pattern::{self, Cap, Nodes, Pat};
+use crate::program::{Pass, Phase, Template};
+use crate::run::machine::{self, Log, Machine};
 use crate::sentinel::{Kill, Killed, Meter, Sentinel};
-use crate::state::{Stage, Writes};
 use crate::tree::Edge;
+use crate::tree::graph::End;
+use crate::tree::symbols::Symbols;
 use crate::tree::{Building, Frozen, IndexCache, Node, Part, Set, TreeData};
-use crate::{Engine, Id};
+use crate::vm;
+use crate::vm::run::Indexed;
+use crate::vm::run::Reading;
+use crate::vm::run::Run;
 
 pub fn run_phase(
     phase: &Phase,
@@ -95,7 +106,7 @@ pub fn run_phase(
         );
         let changed: FxHashSet<End> = now
             .symmetric_difference(&before)
-            .flat_map(|e| super::graph::ends(engine.symbols.edge_attributes(), e))
+            .flat_map(|e| crate::tree::graph::ends(engine.symbols.edge_attributes(), e))
             .collect();
         last = found;
         pending = (0..walk.len())
@@ -118,7 +129,7 @@ pub fn run_phase(
         if !phase.until_stable || pending.is_empty() {
             break Ok(None);
         }
-        if n == super::MAX_FIXPOINT_ROUNDS as usize {
+        if n == crate::program::MAX_FIXPOINT_ROUNDS as usize {
             break Ok(Some(n));
         }
     };
@@ -138,7 +149,7 @@ pub fn run_phase(
                 phase.name.clone(),
                 "",
                 rounds,
-                super::MAX_FIXPOINT_ROUNDS as usize,
+                crate::program::MAX_FIXPOINT_ROUNDS as usize,
             ),
         },
         Err(killed) => machine::End::Killed { killed, kept: out },
@@ -597,8 +608,9 @@ fn segment<'t, 'p: 't>(run: &mut Run<'t>, walk: &mut Walk<'p>) -> Writes<Buildin
                 replaced,
             } if *at == nodes.len() => {
                 let (pass, rounds) = (*pass, *rounds);
-                let again =
-                    *replaced && passes[pass].repeat && rounds + 1 < super::MAX_FIXPOINT_ROUNDS;
+                let again = *replaced
+                    && passes[pass].repeat
+                    && rounds + 1 < crate::program::MAX_FIXPOINT_ROUNDS;
                 *state = match again {
                     true if !run.step() => At::Ended,
                     true => At::Load {

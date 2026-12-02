@@ -1,50 +1,16 @@
-use crate::config::Config;
-use crate::cx::{Hooks, Module, register};
-use crate::host::Registration;
-use crate::image::Image;
-use crate::intern::Symbols;
-use crate::rules::{PipelineSource, Program, Rules, Validated};
+use crate::Error;
+use crate::base::state::State;
+use crate::program::Pipeline;
+use crate::program::host::Registration;
+use crate::program::image::Image;
+use crate::program::load::{PipelineSource, Program, Rules, Validated};
+use crate::run::{Engine, Frontend, Input, Source};
+use crate::sentinel::config::Config;
 use crate::sentinel::{Cut, Killed, Sentinel};
-use crate::spec::DataSpec;
-use crate::state::State;
+use crate::syntax::DataSpec;
+use crate::tree::symbols::Symbols;
 use crate::tree::{Building, Tree};
-use crate::{Error, Pipeline};
-
-#[derive(Clone, Copy)]
-pub struct Input<'a> {
-    pub label: &'a str,
-    pub text: Option<&'a str>,
-}
-
-pub trait Source: Send + Sync {
-    fn set(&self) -> Option<&str> {
-        None
-    }
-
-    fn accepts(&self, label: &str) -> bool;
-
-    fn named(&self, _name: &str) -> bool {
-        false
-    }
-
-    fn load(&mut self, _settings: Settings<'_>) -> Result<(), Error> {
-        Ok(())
-    }
-
-    fn build(
-        &self,
-        inputs: &[Input<'_>],
-        symbols: &Symbols,
-        config: &Config,
-        budget: &Sentinel,
-    ) -> Result<(Tree<Building>, Option<Cut>), Killed>;
-}
-
-pub trait Frontend: Send + Sync {
-    fn frozen(&self, _group: &mut [Tree], _lang: &Symbols) {}
-}
-
-impl Frontend for () {}
+use crate::vm::cx::{Hooks, Module, register};
 
 #[derive(Clone, Copy)]
 pub struct Settings<'a> {
@@ -55,29 +21,6 @@ pub struct Settings<'a> {
 impl<'a> Settings<'a> {
     pub fn get(&self, name: &str) -> Option<&'a DataSpec> {
         self.pipeline.setting(self.rules, name)
-    }
-}
-
-pub struct Engine {
-    pub(crate) sources: Vec<Mounted>,
-    pub(crate) sets: Vec<Option<Box<dyn Source>>>,
-    pub(crate) image: Image,
-    pub(crate) hooks: Vec<Hooks>,
-    pub(crate) observer: crate::observe::Active,
-    pub(crate) frontend: Box<dyn Frontend>,
-}
-
-impl std::ops::Deref for Engine {
-    type Target = Image;
-
-    fn deref(&self) -> &Image {
-        &self.image
-    }
-}
-
-impl std::ops::DerefMut for Engine {
-    fn deref_mut(&mut self) -> &mut Image {
-        &mut self.image
     }
 }
 
@@ -242,9 +185,13 @@ impl Engine {
         budget: &Sentinel,
     ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
         use crate::observe::Event;
-        let log = crate::machine::Log::new(false);
-        let state =
-            crate::machine::Machine::start(self, &log, "parse", crate::machine::Phase::Start);
+        let log = crate::run::machine::Log::new(false);
+        let state = crate::run::machine::Machine::start(
+            self,
+            &log,
+            "parse",
+            crate::run::machine::Phase::Start,
+        );
         self.on(Event::TreeStart {
             phase: "parse",
             label: input.label,
@@ -258,7 +205,7 @@ impl Engine {
             .build(&[input], &self.symbols, &self.config, budget)
             .map_err(|killed| self.killed(killed))?;
         self.on(Event::TreeEnd);
-        state.end(crate::machine::Phase::Stable);
+        state.end(crate::run::machine::Phase::Stable);
         Ok((tree, cut))
     }
 
@@ -270,7 +217,10 @@ impl Engine {
         self.sets.iter().flatten().any(|s| s.accepts(label))
     }
 
-    pub(crate) fn set_source(&self, set: crate::Id<crate::intern::TreeSet>) -> Option<&dyn Source> {
+    pub(crate) fn set_source(
+        &self,
+        set: crate::Id<crate::tree::symbols::TreeSet>,
+    ) -> Option<&dyn Source> {
         self.sets[set.index()].as_deref()
     }
 

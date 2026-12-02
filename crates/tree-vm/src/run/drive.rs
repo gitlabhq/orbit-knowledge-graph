@@ -1,14 +1,21 @@
 use rustc_hash::FxHashSet;
 
-use crate::checkpoint::Checkpoint;
-use crate::config::Position;
-use crate::machine::{self, End, Log, Machine};
+use crate::Counters;
+use crate::Engine;
+use crate::Error;
+use crate::Input;
+use crate::Row;
 use crate::observe::{Mark, Transition};
 use crate::program::Group;
+use crate::program::Phase;
+use crate::program::Pipeline;
+use crate::run::checkpoint::Checkpoint;
+use crate::run::machine::{self, End, Log, Machine};
+use crate::run::walk::run_phase;
+use crate::sentinel::config::Position;
 use crate::sentinel::{Cut, Killed, Sentinel};
 use crate::session::{Grouped, Reindexing, Session};
 use crate::tree::{Building, Edge, Set, Tree};
-use crate::{Counters, Engine, Error, Input, Phase, Pipeline, Row, run_phase};
 
 #[derive(Default)]
 pub struct GroupRun {

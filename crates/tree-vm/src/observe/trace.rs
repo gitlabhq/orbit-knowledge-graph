@@ -5,9 +5,12 @@ use std::sync::{LazyLock, Mutex};
 
 use rustc_hash::FxHashMap;
 
-use super::observe::{Cached, Event, Observer, Site};
+use crate::observe::{Cached, Event, Observer, Site};
 
-use super::{Entry, Id, Key, Val};
+use crate::Entry;
+use crate::Id;
+use crate::Val;
+use crate::program::Key;
 
 struct Selector {
     phase: Option<String>,
@@ -256,7 +259,7 @@ fn record(r: &mut Recording, e: Event<'_>) {
             }
         }
         Event::Guard { at, holds } => {
-            let verdict = if super::truthy(holds) {
+            let verdict = if crate::truthy(holds) {
                 "holds"
             } else {
                 "fails"

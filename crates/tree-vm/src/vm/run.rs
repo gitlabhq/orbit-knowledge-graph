@@ -3,29 +3,41 @@ use std::{any::Any, cell::Cell, collections::VecDeque};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use super::cx::Hooks;
-use super::image::Image;
-use super::observe::{Active, Event, Observer, Site};
-use super::*;
+use crate::Arg;
+use crate::Cursor;
+use crate::Entry;
+use crate::Graph;
+use crate::GroupIds;
 use crate::Id;
+use crate::Loc;
+use crate::Out;
+use crate::Trees;
+use crate::Val;
+use crate::Vals;
+use crate::WHOLE;
+use crate::observe::{Active, Event, Observer, Site};
+use crate::program::image::Image;
+use crate::program::{self, Key, Phase};
 use crate::sentinel::{Killed, Meter, Sentinel};
 use crate::tree::Tree;
+use crate::vm::cx::Hooks;
+use crate::vm::{self};
 
 pub struct Indexed<'t> {
     building: crate::tree::IndexCache,
-    pub(super) phase: &'t Phase,
-    pub(super) trees: Trees<'t>,
-    pub(super) image: &'t Image,
-    pub(super) hooks: &'t [Hooks],
-    pub(super) observer: &'t Active,
-    pub(super) rules_of: &'t (dyn Fn(Trees<'_>, Id<Tree>) -> usize + Sync),
-    pub(super) budget: &'t Sentinel,
-    pub(super) set_index: Box<[std::sync::OnceLock<FxHashMap<u32, Vec<Loc>>>]>,
+    pub(crate) phase: &'t Phase,
+    pub(crate) trees: Trees<'t>,
+    pub(crate) image: &'t Image,
+    pub(crate) hooks: &'t [Hooks],
+    pub(crate) observer: &'t Active,
+    pub(crate) rules_of: &'t (dyn Fn(Trees<'_>, Id<Tree>) -> usize + Sync),
+    pub(crate) budget: &'t Sentinel,
+    pub(crate) set_index: Box<[std::sync::OnceLock<FxHashMap<u32, Vec<Loc>>>]>,
     tails: Box<[std::sync::OnceLock<FxHashMap<u32, Vec<u32>>>]>,
 }
 
 impl<'t> Indexed<'t> {
-    pub(super) fn new(
+    pub(crate) fn new(
         phase: &'t Phase,
         trees: Trees<'t>,
         image: &'t Image,
@@ -52,10 +64,10 @@ impl<'t> Indexed<'t> {
         }
     }
 
-    pub(super) fn piece(
+    pub(crate) fn piece(
         &self,
         ti: Id<Tree>,
-        id: crate::Id<crate::expr::IndexSpec>,
+        id: crate::Id<crate::program::expr::IndexSpec>,
     ) -> (Id<Tree>, &crate::tree::Piece) {
         let (trees, image, phase, budget) = (self.trees, self.image, self.phase, self.budget);
         let ti = Id::new(ti.get() - trees.get(ti).mount.map_or(0, |m| m.pos));
@@ -83,10 +95,10 @@ impl<'t> Indexed<'t> {
         (ti, piece)
     }
 
-    pub(super) fn set_index(
+    pub(crate) fn set_index(
         &self,
-        set: Id<crate::intern::TreeSet>,
-        id: crate::Id<crate::expr::IndexSpec>,
+        set: Id<crate::tree::symbols::TreeSet>,
+        id: crate::Id<crate::program::expr::IndexSpec>,
     ) -> &FxHashMap<u32, Vec<Loc>> {
         self.set_index[set.index() * self.image.pipeline.index_count + id.index()].get_or_init(
             || {
@@ -111,10 +123,10 @@ impl<'t> Indexed<'t> {
         )
     }
 
-    pub(super) fn tails(
+    pub(crate) fn tails(
         &self,
-        set: Id<crate::intern::TreeSet>,
-        id: crate::Id<crate::expr::IndexSpec>,
+        set: Id<crate::tree::symbols::TreeSet>,
+        id: crate::Id<crate::program::expr::IndexSpec>,
     ) -> &FxHashMap<u32, Vec<u32>> {
         self.tails[set.index() * self.image.pipeline.index_count + id.index()].get_or_init(|| {
             let syms = &self.image.symbols.syms;
@@ -147,7 +159,7 @@ pub(crate) enum Memo {
 }
 
 impl Memo {
-    pub(super) fn fresh(&self, epochs: &[u64], round: u64) -> bool {
+    pub(crate) fn fresh(&self, epochs: &[u64], round: u64) -> bool {
         match self {
             Memo::Done {
                 deps,
@@ -161,19 +173,19 @@ impl Memo {
 
 #[derive(Default)]
 pub(crate) struct Table {
-    pub(super) entries: FxHashMap<Key, Memo>,
-    pub(super) open: FxHashMap<Key, Vals>,
-    pub(super) swept: usize,
+    pub(crate) entries: FxHashMap<Key, Memo>,
+    pub(crate) open: FxHashMap<Key, Vals>,
+    pub(crate) swept: usize,
     clocks: FxHashMap<Id<Entry>, VecDeque<Key>>,
 }
 
 impl Table {
-    pub(super) fn remove(&mut self, key: &Key) {
+    pub(crate) fn remove(&mut self, key: &Key) {
         self.entries.remove(key);
         self.swept = self.swept.min(self.entries.len());
     }
 
-    pub(super) fn bound(&mut self, key: Key, bound: u32) {
+    pub(crate) fn bound(&mut self, key: Key, bound: u32) {
         let clock = self.clocks.entry(key.0).or_default();
         clock.push_back(key);
         while clock.len() > bound as usize {
@@ -193,40 +205,40 @@ impl Table {
     }
 }
 
-pub(super) struct Reading<'t> {
-    pub(super) trees: Trees<'t>,
-    pub(super) ti: Id<Tree>,
-    pub(super) rules: usize,
-    pub(super) graph: Option<&'t Graph>,
-    pub(super) indexed: Option<&'t Indexed<'t>>,
-    pub(super) meter: &'t Meter<'t>,
+pub(crate) struct Reading<'t> {
+    pub(crate) trees: Trees<'t>,
+    pub(crate) ti: Id<Tree>,
+    pub(crate) rules: usize,
+    pub(crate) graph: Option<&'t Graph>,
+    pub(crate) indexed: Option<&'t Indexed<'t>>,
+    pub(crate) meter: &'t Meter<'t>,
 }
 
 pub struct Run<'t> {
-    pub(super) input: Reading<'t>,
-    pub(super) phase: &'t Phase,
-    pub(super) image: &'t Image,
-    pub(super) hooks: &'t [Hooks],
-    pub(super) observer: &'t Active,
-    pub(super) graph_reads: std::cell::RefCell<Vec<super::graph::End>>,
-    pub(super) out: Out,
-    pub(super) states: Box<[Box<dyn Any>]>,
-    pub(super) epochs: Box<[u64]>,
-    pub(super) written: u64,
-    pub(super) used: u64,
-    pub(super) memo: Table,
-    pub(super) cycle_reads: FxHashSet<Key>,
-    pub(super) reinvoking: FxHashSet<Key>,
-    pub(super) round: u64,
-    pub(super) scratch: Vec<program::Scratch>,
-    pub(super) scopes: FxHashMap<Loc, Option<Loc>>,
-    pub(super) group_order: std::cell::OnceCell<GroupIds>,
+    pub(crate) input: Reading<'t>,
+    pub(crate) phase: &'t Phase,
+    pub(crate) image: &'t Image,
+    pub(crate) hooks: &'t [Hooks],
+    pub(crate) observer: &'t Active,
+    pub(crate) graph_reads: std::cell::RefCell<Vec<crate::tree::graph::End>>,
+    pub(crate) out: Out,
+    pub(crate) states: Box<[Box<dyn Any>]>,
+    pub(crate) epochs: Box<[u64]>,
+    pub(crate) written: u64,
+    pub(crate) used: u64,
+    pub(crate) memo: Table,
+    pub(crate) cycle_reads: FxHashSet<Key>,
+    pub(crate) reinvoking: FxHashSet<Key>,
+    pub(crate) round: u64,
+    pub(crate) scratch: Vec<program::Scratch>,
+    pub(crate) scopes: FxHashMap<Loc, Option<Loc>>,
+    pub(crate) group_order: std::cell::OnceCell<GroupIds>,
     counts: std::cell::RefCell<Vec<crate::Counts>>,
     fires: std::cell::Cell<u64>,
 }
 
 impl<'t> Run<'t> {
-    pub(super) fn new(
+    pub(crate) fn new(
         input: Reading<'t>,
         phase: &'t Phase,
         image: &'t Image,
@@ -258,7 +270,7 @@ impl<'t> Run<'t> {
         }
     }
 
-    pub(super) fn group_ids(&self) -> GroupIds {
+    pub(crate) fn group_ids(&self) -> GroupIds {
         self.group_order
             .get_or_init(|| {
                 let ti = self.input.ti;
@@ -273,9 +285,9 @@ impl<'t> Run<'t> {
             .clone()
     }
 
-    pub(super) fn on(&self, e: Event<'_>) {
+    pub(crate) fn on(&self, e: Event<'_>) {
         let count = |id: Id<crate::Entry>, f: fn(&mut crate::Counts)| {
-            crate::counters::count(&mut self.counts.borrow_mut(), id, f);
+            crate::program::counters::count(&mut self.counts.borrow_mut(), id, f);
         };
         match &e {
             Event::Open(id) => count(*id, |c| c.calls += 1),
@@ -288,25 +300,25 @@ impl<'t> Run<'t> {
         Observer::on(self.observer, e);
     }
 
-    pub(super) fn site(&self) -> Site<'t> {
+    pub(crate) fn site(&self) -> Site<'t> {
         Site {
             image: self.image,
             phase: self.phase,
         }
     }
 
-    pub(super) fn registry(&self) -> &'t crate::host::Registry {
+    pub(crate) fn registry(&self) -> &'t crate::program::host::Registry {
         &self.image.pipeline.registry
     }
 
-    pub(super) fn shadow(&self, id: Id<Entry>) -> Id<Entry> {
+    pub(crate) fn shadow(&self, id: Id<Entry>) -> Id<Entry> {
         self.phase.shadows[self.input.rules]
             .get(&id)
             .copied()
             .unwrap_or(id)
     }
 
-    pub(super) fn symbols(&self) -> &'t crate::intern::Symbols {
+    pub(crate) fn symbols(&self) -> &'t crate::tree::symbols::Symbols {
         &self.image.symbols
     }
 
@@ -325,27 +337,27 @@ impl<'t> Run<'t> {
             .sym_of(loc.node, self.symbols())
     }
 
-    pub(super) fn step(&self) -> bool {
+    pub(crate) fn step(&self) -> bool {
         self.input.meter.check()
     }
 
-    pub(super) fn tick(&self) -> bool {
+    pub(crate) fn tick(&self) -> bool {
         self.input.meter.tick()
     }
 
-    pub(super) fn killed(&self) -> bool {
+    pub(crate) fn killed(&self) -> bool {
         self.input.meter.killed()
     }
 
-    pub(super) fn cursor(&self, at: Loc) -> Cursor<'t> {
+    pub(crate) fn cursor(&self, at: Loc) -> Cursor<'t> {
         Cursor::new(self.input.trees, at.ti, at.node).metered(self.input.meter)
     }
 
-    pub(super) fn stamp(&self, deps: u64) -> u64 {
+    pub(crate) fn stamp(&self, deps: u64) -> u64 {
         stamp(&self.epochs, deps)
     }
 
-    pub(super) fn key(&self, id: Id<Entry>, f: &Entry, args: &[Vals]) -> Key {
+    pub(crate) fn key(&self, id: Id<Entry>, f: &Entry, args: &[Vals]) -> Key {
         let mut key = SmallVec::new();
         for (at, arg) in args.iter().enumerate() {
             if matches!(f.arg(at), Arg::Set | Arg::Rest) {
@@ -356,7 +368,7 @@ impl<'t> Run<'t> {
         (id, key)
     }
 
-    pub(super) fn sweep(&mut self) {
+    pub(crate) fn sweep(&mut self) {
         let table = &mut self.memo;
         if table.entries.len() < 1024 || table.entries.len() < 2 * table.swept {
             return;
@@ -366,18 +378,18 @@ impl<'t> Run<'t> {
         table.swept = table.entries.len();
     }
 
-    pub(super) fn call(&mut self, id: Id<Entry>, args: &[Vals]) -> Vals {
+    pub(crate) fn call(&mut self, id: Id<Entry>, args: &[Vals]) -> Vals {
         vm::call(self, id, args)
     }
 
-    pub(super) fn start_modules(&mut self) {
+    pub(crate) fn start_modules(&mut self) {
         let (phase, hooks) = (self.phase, self.hooks);
         for &slot in &phase.modules {
             (hooks[usize::from(slot)].start)(self, slot, Id::new(0));
         }
     }
 
-    pub(super) fn end(&mut self) -> Result<Out, Killed> {
+    pub(crate) fn end(&mut self) -> Result<Out, Killed> {
         if let Some(killed) = self.input.meter.take() {
             return Err(killed);
         }
@@ -407,7 +419,7 @@ impl<'t> Run<'t> {
         Ok(std::mem::take(&mut self.out))
     }
 
-    pub(super) fn edge_targets(
+    pub(crate) fn edge_targets(
         &self,
         kind: crate::tree::EdgeKind,
         key: Option<u8>,
@@ -424,7 +436,7 @@ impl<'t> Run<'t> {
         all.iter().copied().chain(keyed.iter().map(|&(_, to)| to))
     }
 
-    pub(super) fn scope_above(&mut self, at: Loc) -> Option<Loc> {
+    pub(crate) fn scope_above(&mut self, at: Loc) -> Option<Loc> {
         let kinds = &self.phase.enclosing;
         let mut path = Vec::new();
         let mut c = self.cursor(at);
@@ -448,7 +460,7 @@ impl<'t> Run<'t> {
     }
 }
 
-pub(super) fn stamp(epochs: &[u64], mut deps: u64) -> u64 {
+pub(crate) fn stamp(epochs: &[u64], mut deps: u64) -> u64 {
     let mut sum = 0;
     while deps != 0 {
         sum += epochs[deps.trailing_zeros() as usize];

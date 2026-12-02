@@ -4,9 +4,16 @@ use std::cell::RefCell;
 use regex::Regex;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::Cursor;
+use crate::Cx;
+use crate::Function;
+use crate::Module;
+use crate::Val;
+use crate::Vals;
 use crate::function;
-use crate::intern::Symbols;
-use crate::{Cursor, Cx, Function, Module, Val, Vals, one, yes};
+use crate::one;
+use crate::tree::symbols::Symbols;
+use crate::yes;
 
 pub struct Text;
 

@@ -385,7 +385,7 @@ fn unparsed(
     }
 }
 
-pub(crate) fn tag_language(group: &mut [Tree], lang: &tree_vm::intern::Symbols) {
+pub(crate) fn tag_language(group: &mut [Tree], lang: &tree_vm::tree::Symbols) {
     if let Some(language) = SupportLang::from_path(&group[0].label) {
         let language: &str = language.into();
         let (key, val) = (lang.syms.intern("language"), lang.syms.intern(language));
@@ -394,7 +394,7 @@ pub(crate) fn tag_language(group: &mut [Tree], lang: &tree_vm::intern::Symbols) 
     }
 }
 
-pub(crate) fn stub(lang: &tree_vm::intern::Symbols, path: &str, size: u64, reason: &str) -> Tree {
+pub(crate) fn stub(lang: &tree_vm::tree::Symbols, path: &str, size: u64, reason: &str) -> Tree {
     let mut tree = Tree::new(tree_vm::tree::Node {
         kind: lang.intern_kind("__source_file"),
         named: true,

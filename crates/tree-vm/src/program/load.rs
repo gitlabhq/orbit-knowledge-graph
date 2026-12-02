@@ -1,8 +1,9 @@
-use crate::host::Registration;
-use crate::intern::Symbols;
-use crate::read::Read;
-use crate::state::{Stage, State};
-use crate::{Error, Pipeline};
+use crate::Error;
+use crate::base::state::{Stage, State};
+use crate::program::Pipeline;
+use crate::program::host::Registration;
+use crate::syntax::read::Read;
+use crate::tree::symbols::Symbols;
 
 #[derive(Clone, Copy)]
 pub struct PipelineSource {
@@ -18,7 +19,7 @@ pub(crate) struct Rules {
 pub(crate) struct Modules(Read);
 
 pub(crate) struct Composed {
-    program: crate::spec::Program,
+    program: crate::syntax::Program,
     of_source: Vec<usize>,
 }
 
@@ -51,7 +52,7 @@ impl Program<Modules> {
         source: &PipelineSource,
         scopes: &[(Option<&str>, bool)],
     ) -> Result<Self, Error> {
-        let read = crate::read::read(source.pipeline, source.modules)?;
+        let read = crate::syntax::read::read(source.pipeline, source.modules)?;
         let hash = hash(source, scopes);
         Ok(State {
             data: Rules { symbols, hash },
@@ -64,7 +65,7 @@ impl Program<Modules> {
         scopes: &[(Option<&str>, bool)],
     ) -> Result<Program<Composed>, Error> {
         self.advance(|_, Modules(read)| {
-            let (program, of_source) = crate::read::compose(read, scopes)?;
+            let (program, of_source) = crate::syntax::read::compose(read, scopes)?;
             Ok(Composed { program, of_source })
         })
     }

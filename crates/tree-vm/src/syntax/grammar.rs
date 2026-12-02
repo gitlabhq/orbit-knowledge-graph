@@ -1,14 +1,14 @@
 use pest::Parser;
 use pest::iterators::Pair;
 
-use super::spec::{
+use crate::Error;
+use crate::syntax::{
     Arg, At, Call, Expr, Index, Item, Kind, Line, Note, NoteValue, Pattern, Rekind, Rewrite,
     Rule as RuleSpec, ShapeArg, Step, Template, TemplateItem, Test, Text,
 };
-use crate::Error;
 
 #[derive(pest_derive::Parser)]
-#[grammar = "rules.pest"]
+#[grammar = "syntax/rules.pest"]
 struct Grammar;
 
 type P<'i> = Pair<'i, Rule>;

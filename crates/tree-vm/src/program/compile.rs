@@ -2,16 +2,22 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use super::expr::{Expr, IndexSpec, Scope};
-use super::pattern::{self, Shapes, Slots, Tpl};
-use super::program::{
+use crate::Entry;
+use crate::Error;
+use crate::Id;
+use crate::Kind;
+use crate::Val;
+use crate::Vals;
+use crate::pattern::{self, Shapes, Slots, Tpl};
+use crate::program::expr::{Expr, IndexSpec, Scope};
+use crate::program::host::{Registration, Registry};
+use crate::program::{
     Cases, Def, Group, Indexer, Match, Pass, Phase, Pipeline, Roles, RowShape, Template, TreeSets,
 };
-use super::spec::{self, DataSpec, DefBody, Line, Pair, Placed, Program, Rewrite, Rules, Section};
-use super::{Entry, Id, Kind, Val, Vals};
-use crate::Error;
-use crate::host::{Registration, Registry};
-use crate::intern::{Symbols, TreeSet};
+use crate::syntax::{
+    self, DataSpec, DefBody, Line, Pair, Placed, Program, Rewrite, Rules, Section,
+};
+use crate::tree::symbols::{Symbols, TreeSet};
 use crate::tree::{EDGE_ATTRIBUTES, EdgeAttribute, EdgeKind};
 
 type R<T> = Result<T, Error>;
@@ -161,7 +167,7 @@ impl Pipeline {
     }
 }
 
-fn group(spec: &spec::Group, phases: &[Phase]) -> R<Group> {
+fn group(spec: &syntax::Group, phases: &[Phase]) -> R<Group> {
     if spec.until != "stable" {
         return Err(error(format!(
             "group {}: unknown until: {}",
@@ -193,18 +199,18 @@ fn group(spec: &spec::Group, phases: &[Phase]) -> R<Group> {
         phases: start..end,
         max_passes: spec
             .max_passes
-            .unwrap_or(crate::MAX_FIXPOINT_ROUNDS as usize),
+            .unwrap_or(crate::program::MAX_FIXPOINT_ROUNDS as usize),
     })
 }
 
 fn bind_roles(
-    spec: &spec::Pipeline,
+    spec: &syntax::Pipeline,
     symbols: &Symbols,
     user: &str,
     kinds: &[&str],
     tags: &[&str],
 ) -> R<Roles> {
-    let empty = spec::Roles::default();
+    let empty = syntax::Roles::default();
     let bound = spec.modules.get(user).unwrap_or(&empty);
     let pick = |map: &BTreeMap<String, String>, role: &str, what: &str| {
         map.get(role)
@@ -263,7 +269,7 @@ fn data_values(
         .collect()
 }
 
-fn edge_attributes(spec: &spec::Pipeline) -> R<Vec<EdgeAttribute>> {
+fn edge_attributes(spec: &syntax::Pipeline) -> R<Vec<EdgeAttribute>> {
     if spec.edge_attributes.len() > EDGE_ATTRIBUTES {
         return Err(error(format!(
             "pipeline.yaml declares more than {EDGE_ATTRIBUTES} edge attributes"
@@ -289,7 +295,7 @@ fn edge_attributes(spec: &spec::Pipeline) -> R<Vec<EdgeAttribute>> {
         .collect()
 }
 
-fn declared_tree_sets(spec: &spec::Pipeline) -> R<Vec<TreeSet>> {
+fn declared_tree_sets(spec: &syntax::Pipeline) -> R<Vec<TreeSet>> {
     let sets = spec
         .tree_sets
         .iter()
@@ -307,7 +313,7 @@ fn declared_tree_sets(spec: &spec::Pipeline) -> R<Vec<TreeSet>> {
     }
 }
 
-fn walk_of(spec: &spec::Phase) -> R<(bool, bool)> {
+fn walk_of(spec: &syntax::Phase) -> R<(bool, bool)> {
     let unknown =
         |what: &str, value: &str| error(format!("phase {}: unknown {what}: {value}", spec.name));
     let post = match spec.order.as_deref() {
@@ -323,7 +329,7 @@ fn walk_of(spec: &spec::Phase) -> R<(bool, bool)> {
     Ok((post, stable))
 }
 
-fn tree_sets(symbols: &Symbols, spec: &spec::Phase, names: &[String]) -> R<TreeSets> {
+fn tree_sets(symbols: &Symbols, spec: &syntax::Phase, names: &[String]) -> R<TreeSets> {
     let mut sets = TreeSets::default();
     for name in names {
         let set = symbols
@@ -351,7 +357,7 @@ fn check_walks(phase: &Phase) -> R<()> {
 #[derive(Clone, Copy)]
 enum Written<'p> {
     Rewrite(&'p Pair<Rewrite>, &'p Section),
-    Group(&'p Pair<spec::Value>),
+    Group(&'p Pair<syntax::Value>),
 }
 
 type Case<'p> = (Written<'p>, Option<u8>, &'p Shapes);
@@ -471,7 +477,7 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    fn owners(&self, pattern: &spec::Pattern, owner: Option<u8>) -> Vec<Option<u8>> {
+    fn owners(&self, pattern: &syntax::Pattern, owner: Option<u8>) -> Vec<Option<u8>> {
         let read = Cell::new(false);
         let probe = |_: &str| {
             read.set(true);
@@ -488,7 +494,7 @@ impl<'a> Compiler<'a> {
 
     fn matcher(
         &self,
-        pattern: &spec::Pattern,
+        pattern: &syntax::Pattern,
         src: &str,
         owner: Option<u8>,
         params: &[String],
@@ -523,7 +529,7 @@ impl<'a> Compiler<'a> {
         })
     }
 
-    fn defines(&self, spec: &spec::Phase) -> R<HashMap<Id<Entry>, Id<Entry>>> {
+    fn defines(&self, spec: &syntax::Phase) -> R<HashMap<Id<Entry>, Id<Entry>>> {
         let registry = self.registry;
         let mut defines = HashMap::new();
         for (name, to) in &spec.define {
@@ -590,7 +596,7 @@ impl<'a> Compiler<'a> {
                 name: name.as_str().into(),
                 cases: Cases::new(Vec::new(), Vec::new()),
                 slots: (*arity).max(1),
-                cache: super::spec::Cache::Off,
+                cache: crate::syntax::Cache::Off,
             });
             latest.insert(name, ((defs.len() - 1) as u16, *arity));
         }
@@ -615,7 +621,7 @@ impl<'a> Compiler<'a> {
     fn replaced(
         &self,
         chain: &HashMap<&str, (u16, usize)>,
-        d: &spec::Def,
+        d: &syntax::Def,
     ) -> R<Option<(u16, usize)>> {
         match chain.get(d.name.as_str()) {
             Some(&(_, arity)) if arity != d.params.len() => Err(error(format!(
@@ -626,7 +632,7 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    fn def(&self, d: &spec::Def, owner: Option<u8>, shared: Option<(u16, usize)>) -> R<Def> {
+    fn def(&self, d: &syntax::Def, owner: Option<u8>, shared: Option<(u16, usize)>) -> R<Def> {
         let at = |e: Error| error(format!("{}: define {}: {}", d.origin, d.name, e.0));
         let name: Box<str> = match owner {
             Some(_) => format!("{} ({})", d.name, d.origin).into(),
@@ -687,14 +693,14 @@ impl<'a> Compiler<'a> {
 
     fn phase(
         &self,
-        spec: &spec::Phase,
+        spec: &syntax::Phase,
         defs: &Arc<[Def]>,
         overrides: &[HashMap<Id<Entry>, Id<Entry>>],
         hooks: &[Vec<Id<Entry>>],
     ) -> R<Phase> {
         let (post, until_stable) = walk_of(spec)?;
         let defines = self.defines(spec)?;
-        let placed = |set: &'a spec::Set| set.phases.get(&spec.name).into_iter().flatten();
+        let placed = |set: &'a syntax::Set| set.phases.get(&spec.name).into_iter().flatten();
         let shared: Vec<&Placed> = placed(&self.program.shared).collect();
         let sets: Vec<Vec<&Placed>> = self
             .program
@@ -838,7 +844,7 @@ impl<'a> Compiler<'a> {
     fn case(
         &self,
         rule: Written,
-        pattern: &spec::Pattern,
+        pattern: &syntax::Pattern,
         owner: Option<u8>,
         shapes: &Shapes,
         case: usize,
@@ -923,7 +929,7 @@ impl<'a> Compiler<'a> {
         };
         let replace = !append && !tpls.is_empty();
         let scope = self.scope(slots, false, None, m.owner);
-        let mut text = |e: &spec::Expr| scope.expr(e);
+        let mut text = |e: &syntax::Expr| scope.expr(e);
         let tpls: Vec<Tpl<Expr>> = tpls
             .iter()
             .map(|t| pattern::template(t, &m.slots, self.symbols, shapes, &mut text))
@@ -938,8 +944,8 @@ impl<'a> Compiler<'a> {
                 }
             }
             let val = match &note.value {
-                spec::NoteValue::Expr(e) => scope.expr(e)?,
-                spec::NoteValue::Text(t) => Expr::Lit(Val::Sym(self.symbols.syms.intern(t))),
+                syntax::NoteValue::Expr(e) => scope.expr(e)?,
+                syntax::NoteValue::Text(t) => Expr::Lit(Val::Sym(self.symbols.syms.intern(t))),
             };
             let key = self.symbols.syms.intern(&note.key);
             pass.tag_keys.push(key);
@@ -996,14 +1002,19 @@ impl<'a> Compiler<'a> {
         Ok((edge, lacking))
     }
 
-    fn values_of(&self, value: &spec::Value, slots: &RefCell<Slots>, owner: Option<u8>) -> R<Expr> {
+    fn values_of(
+        &self,
+        value: &syntax::Value,
+        slots: &RefCell<Slots>,
+        owner: Option<u8>,
+    ) -> R<Expr> {
         let scope = self.scope(slots, true, None, owner);
         let parts = match value {
-            spec::Value::Edges(edges) => edges
+            syntax::Value::Edges(edges) => edges
                 .iter()
                 .map(|e| self.edge(e, &scope))
                 .collect::<R<_>>()?,
-            spec::Value::Exprs(lines) => lines
+            syntax::Value::Exprs(lines) => lines
                 .iter()
                 .map(|line| expr(&scope, line))
                 .collect::<R<_>>()?,
@@ -1011,7 +1022,7 @@ impl<'a> Compiler<'a> {
         Ok(union(parts))
     }
 
-    fn edge(&self, edge: &spec::Edge, scope: &Scope) -> R<Expr> {
+    fn edge(&self, edge: &syntax::Edge, scope: &Scope) -> R<Expr> {
         let (kind, _) = self.edge_step(&edge.kind, None)?;
         let declared = self.symbols.edge_attributes();
         let mut attrs: Vec<Option<&Line>> = vec![None; declared.len()];
@@ -1029,7 +1040,7 @@ impl<'a> Compiler<'a> {
         };
         fn literal(line: &Line) -> Option<&str> {
             match &line.expr {
-                spec::Expr::Name(name, _)
+                syntax::Expr::Name(name, _)
                     if name.chars().all(|c| c.is_ascii_lowercase() || c == '_') =>
                 {
                     Some(name.as_str())
@@ -1242,44 +1253,44 @@ fn cancelled_tags(stage: &Section, pairs: &[Pair<Rewrite>]) -> R<()> {
     Ok(())
 }
 
-fn anchor(p: &spec::Pattern) -> Option<&str> {
-    fn named(test: &Option<spec::Test>) -> Option<&str> {
+fn anchor(p: &syntax::Pattern) -> Option<&str> {
+    fn named(test: &Option<syntax::Test>) -> Option<&str> {
         match test {
-            Some(spec::Test {
+            Some(syntax::Test {
                 negate: false,
                 kinds,
             }) => match kinds.as_slice() {
-                [spec::Kind::Name(kind)] => Some(kind.as_str()),
+                [syntax::Kind::Name(kind)] => Some(kind.as_str()),
                 _ => None,
             },
             _ => None,
         }
     }
     match p {
-        spec::Pattern::Node {
-            kind: spec::Kind::Name(kind),
+        syntax::Pattern::Node {
+            kind: syntax::Kind::Name(kind),
             ..
         } => Some(kind),
-        spec::Pattern::Cap {
+        syntax::Pattern::Cap {
             guard: Some(guard), ..
         } => match &**guard {
-            spec::Pattern::Node {
-                kind: spec::Kind::Name(kind),
+            syntax::Pattern::Node {
+                kind: syntax::Kind::Name(kind),
                 ..
             } => Some(kind),
             _ => None,
         },
-        spec::Pattern::Cap { test, .. } | spec::Pattern::Var { test, .. } => named(test),
+        syntax::Pattern::Cap { test, .. } | syntax::Pattern::Var { test, .. } => named(test),
         _ => None,
     }
 }
 
-fn bare(p: &spec::Pattern) -> Option<&str> {
+fn bare(p: &syntax::Pattern) -> Option<&str> {
     match p {
-        spec::Pattern::Node { items, .. } if !items.is_empty() => None,
-        spec::Pattern::Cap {
+        syntax::Pattern::Node { items, .. } if !items.is_empty() => None,
+        syntax::Pattern::Cap {
             guard: Some(guard), ..
-        } if !matches!(&**guard, spec::Pattern::Node { items, .. } if items.is_empty()) => None,
+        } if !matches!(&**guard, syntax::Pattern::Node { items, .. } if items.is_empty()) => None,
         _ => anchor(p),
     }
 }
@@ -1304,8 +1315,8 @@ mod tests {
         let pairs: Vec<Pair<Rewrite>> = pairs
             .iter()
             .map(|(rule, value)| Pair {
-                rule: super::super::syntax::rule(rule).expect("the rule parses"),
-                value: super::super::syntax::rewrite(value).expect("the value parses"),
+                rule: crate::syntax::grammar::rule(rule).expect("the rule parses"),
+                value: crate::syntax::grammar::rewrite(value).expect("the value parses"),
                 origin: "test.yaml".into(),
                 text: (*value).into(),
             })

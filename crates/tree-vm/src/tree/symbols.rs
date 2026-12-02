@@ -67,7 +67,7 @@ pub struct Symbols {
     pub edges: Interner,
     pub lists: Lists,
     pub vocabulary: Interner,
-    pub edge_attributes: std::sync::OnceLock<Vec<crate::edge::EdgeAttribute>>,
+    pub edge_attributes: std::sync::OnceLock<Vec<crate::tree::edge::EdgeAttribute>>,
     pub tree_sets: std::sync::OnceLock<Vec<TreeSet>>,
 }
 
@@ -130,14 +130,14 @@ impl Symbols {
         self.fields.resolve(f as u32)
     }
 
-    pub fn edge_kind(&self, name: &str) -> Option<crate::edge::EdgeKind> {
+    pub fn edge_kind(&self, name: &str) -> Option<crate::tree::edge::EdgeKind> {
         match self.edges.lookup(name) {
             0 => None,
-            id => Some(crate::edge::EdgeKind(id as u16)),
+            id => Some(crate::tree::edge::EdgeKind(id as u16)),
         }
     }
 
-    pub fn edge_attributes(&self) -> &[crate::edge::EdgeAttribute] {
+    pub fn edge_attributes(&self) -> &[crate::tree::edge::EdgeAttribute] {
         self.edge_attributes
             .get()
             .expect("an engine's build declares the edge attributes")

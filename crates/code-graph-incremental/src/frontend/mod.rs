@@ -6,8 +6,8 @@ pub mod vue;
 
 use crate::language::SupportLang;
 use orbit_utils::markdown::LineIndex;
-use tree_vm::intern::Symbols;
 use tree_vm::sentinel::{Cut, Killed, Sentinel};
+use tree_vm::tree::Symbols;
 use tree_vm::tree::{Building, Node, Tree};
 use tree_vm::{Config, Engine, Input, Source};
 

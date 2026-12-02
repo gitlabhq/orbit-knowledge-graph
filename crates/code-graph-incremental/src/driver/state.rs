@@ -5,7 +5,7 @@ use rustc_hash::FxHashSet;
 
 use crate::language::SupportLang;
 use tree_vm::Engine;
-use tree_vm::dir::{DirStore, Snapshot, Staged};
+use tree_vm::session::{DirStore, Snapshot, Staged};
 use tree_vm::session::{Opened, Session};
 use tree_vm::tree::{Part, Tree};
 

@@ -1,7 +1,8 @@
 use rustc_hash::FxHashMap;
 
+use crate::Id;
+use crate::Loc;
 use crate::tree::{Cursor, Tree};
-use crate::{Id, Loc};
 
 #[derive(Clone)]
 pub struct GroupIds {

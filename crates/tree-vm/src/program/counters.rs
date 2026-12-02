@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
-use crate::{Entry, Id};
+use crate::Entry;
+use crate::Id;
 
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,

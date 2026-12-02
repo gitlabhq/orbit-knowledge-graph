@@ -3,8 +3,8 @@ use std::sync::OnceLock;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use super::Loc;
-use crate::intern::Symbols;
+use crate::Loc;
+use crate::tree::symbols::Symbols;
 use crate::tree::{Edge, EdgeAttribute, EdgeKind};
 
 pub type End = (

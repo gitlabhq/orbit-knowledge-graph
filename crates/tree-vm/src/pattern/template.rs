@@ -2,7 +2,7 @@ use u32;
 
 use super::{Nodes, Tpl, TplText};
 use crate::Id;
-use crate::intern::Symbols;
+use crate::tree::symbols::Symbols;
 use crate::tree::{Building, Node, Tree, TreeData};
 
 pub fn build<T>(

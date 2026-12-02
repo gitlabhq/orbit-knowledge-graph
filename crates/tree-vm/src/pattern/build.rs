@@ -1,7 +1,7 @@
 use super::{FLAGS, KindFilter, Pat, Slots, Test, Text, Tpl, TplText};
 use crate::Error;
-use crate::intern::Symbols;
-use crate::spec;
+use crate::syntax;
+use crate::tree::symbols::Symbols;
 
 type R<T> = Result<T, Error>;
 pub type Data<'s> = &'s dyn Fn(&str) -> Option<Vec<String>>;
@@ -10,9 +10,9 @@ fn error(what: impl Into<String>) -> Error {
     Error(what.into())
 }
 
-pub fn pattern(spec: &spec::Pattern, slots: &mut Slots, symbols: &Symbols, data: Data) -> R<Pat> {
+pub fn pattern(spec: &syntax::Pattern, slots: &mut Slots, symbols: &Symbols, data: Data) -> R<Pat> {
     match spec {
-        spec::Pattern::Node { .. } | spec::Pattern::Cap { .. } => Patterns {
+        syntax::Pattern::Node { .. } | syntax::Pattern::Cap { .. } => Patterns {
             slots,
             symbols,
             data,
@@ -22,14 +22,14 @@ pub fn pattern(spec: &spec::Pattern, slots: &mut Slots, symbols: &Symbols, data:
     }
 }
 
-pub type Shapes = std::collections::BTreeMap<String, spec::Shape>;
+pub type Shapes = std::collections::BTreeMap<String, syntax::Shape>;
 
 pub fn template<T>(
-    spec: &spec::Template,
+    spec: &syntax::Template,
     slots: &Slots,
     symbols: &Symbols,
     shapes: &Shapes,
-    text: &mut dyn FnMut(&spec::Expr) -> R<T>,
+    text: &mut dyn FnMut(&syntax::Expr) -> R<T>,
 ) -> R<Tpl<T>> {
     Templates {
         slots,
@@ -46,11 +46,11 @@ fn data_values(data: Data, name: &str) -> R<Vec<String>> {
     data(name).ok_or_else(|| error(format!("unknown data %{name}")))
 }
 
-fn test(spec: &spec::Test, symbols: &Symbols, data: Option<Data>) -> R<Test> {
+fn test(spec: &syntax::Test, symbols: &Symbols, data: Option<Data>) -> R<Test> {
     let (mut kinds, mut named) = (Vec::new(), false);
     for kind in &spec.kinds {
         match kind {
-            spec::Kind::Data(name) => {
+            syntax::Kind::Data(name) => {
                 let data = data.ok_or_else(|| error("data is not available here"))?;
                 kinds.extend(
                     data_values(data, name)?
@@ -58,9 +58,9 @@ fn test(spec: &spec::Test, symbols: &Symbols, data: Option<Data>) -> R<Test> {
                         .map(|k| symbols.intern_kind(k)),
                 );
             }
-            spec::Kind::Quoted(kind) => kinds.push(symbols.intern_kind(kind)),
-            spec::Kind::Name(kind) if kind == "_*_named" => named = true,
-            spec::Kind::Name(kind) => kinds.push(symbols.intern_kind(kind)),
+            syntax::Kind::Quoted(kind) => kinds.push(symbols.intern_kind(kind)),
+            syntax::Kind::Name(kind) if kind == "_*_named" => named = true,
+            syntax::Kind::Name(kind) => kinds.push(symbols.intern_kind(kind)),
         }
     }
     let kinds = match kinds.is_empty() && !spec.negate {
@@ -80,15 +80,15 @@ struct Patterns<'s> {
 }
 
 impl Patterns<'_> {
-    fn element(&mut self, spec: &spec::Pattern, field: u16) -> R<Pat> {
+    fn element(&mut self, spec: &syntax::Pattern, field: u16) -> R<Pat> {
         Ok(match spec {
-            spec::Pattern::Node {
+            syntax::Pattern::Node {
                 kind,
                 optional,
                 items,
             } => self.node(kind, *optional, items, field)?,
-            spec::Pattern::Not(inner) => Pat::Not(Box::new(self.element(inner, field)?)),
-            spec::Pattern::Desc { stop, inner } => {
+            syntax::Pattern::Not(inner) => Pat::Not(Box::new(self.element(inner, field)?)),
+            syntax::Pattern::Desc { stop, inner } => {
                 let stop = match stop {
                     Some(stop) => test(stop, self.symbols, Some(self.data))?.kinds,
                     None => KindFilter {
@@ -98,12 +98,12 @@ impl Patterns<'_> {
                 };
                 Pat::Desc(Box::new(self.element(inner, 0)?), stop)
             }
-            spec::Pattern::Var { name, test: t } => {
+            syntax::Pattern::Var { name, test: t } => {
                 let slot = self.slots.slot(name);
                 let test = self.test(slot, t.as_ref())?;
                 Pat::Var { slot, field, test }
             }
-            spec::Pattern::Cap {
+            syntax::Pattern::Cap {
                 name,
                 optional,
                 test: t,
@@ -125,7 +125,7 @@ impl Patterns<'_> {
         })
     }
 
-    fn test(&mut self, slot: u16, spec: Option<&spec::Test>) -> R<Test> {
+    fn test(&mut self, slot: u16, spec: Option<&syntax::Test>) -> R<Test> {
         let Some(spec) = spec else {
             return Ok(Test::any());
         };
@@ -136,54 +136,54 @@ impl Patterns<'_> {
 
     fn node(
         &mut self,
-        kind: &spec::Kind,
+        kind: &syntax::Kind,
         optional: bool,
-        items: &[spec::Item],
+        items: &[syntax::Item],
         field: u16,
     ) -> R<Pat> {
         let symbols = self.symbols;
         let mut param = None;
         let kind = match kind {
-            spec::Kind::Quoted(kind) => KindFilter::one(symbols.intern_kind(kind)),
-            spec::Kind::Data(name) => KindFilter {
+            syntax::Kind::Quoted(kind) => KindFilter::one(symbols.intern_kind(kind)),
+            syntax::Kind::Data(name) => KindFilter {
                 kinds: data_values(self.data, name)?
                     .iter()
                     .map(|k| symbols.intern_kind(k))
                     .collect(),
                 negate: false,
             },
-            spec::Kind::Name(name) if name == "_" => KindFilter::any(),
-            spec::Kind::Name(name) if is_param(name) && self.slots.get(name).is_some() => {
+            syntax::Kind::Name(name) if name == "_" => KindFilter::any(),
+            syntax::Kind::Name(name) if is_param(name) && self.slots.get(name).is_some() => {
                 param = self.slots.get(name);
                 KindFilter::any()
             }
-            spec::Kind::Name(kind) => KindFilter::one(symbols.intern_kind(kind)),
+            syntax::Kind::Name(kind) => KindFilter::one(symbols.intern_kind(kind)),
         };
         let (mut text, mut kids, mut tags) = (Text::Any, Vec::new(), Vec::new());
         let (mut flags, mut unflags) = (0u8, 0u8);
         for item in items {
             match item {
-                spec::Item::Flag { name, absent } => {
+                syntax::Item::Flag { name, absent } => {
                     match (FLAGS.iter().position(|f| f == name), absent) {
                         (Some(bit), false) => flags |= 1 << bit,
                         (Some(bit), true) => unflags |= 1 << bit,
                         (None, _) => tags.push((symbols.syms.intern(name), !absent)),
                     }
                 }
-                spec::Item::Text(spec::Text::Literal(lit)) => {
+                syntax::Item::Text(syntax::Text::Literal(lit)) => {
                     text = Text::Syms([symbols.syms.intern(lit)].into());
                 }
-                spec::Item::Text(spec::Text::Prefix(prefix)) => {
+                syntax::Item::Text(syntax::Text::Prefix(prefix)) => {
                     text = Text::Prefix(prefix.as_str().into());
                 }
-                spec::Item::Text(spec::Text::Regex(re)) => {
+                syntax::Item::Text(syntax::Text::Regex(re)) => {
                     text = Text::Regex(regex::Regex::new(re)?)
                 }
-                spec::Item::Text(spec::Text::Data(name)) => {
+                syntax::Item::Text(syntax::Text::Data(name)) => {
                     let syms = data_values(self.data, name)?;
                     text = Text::Syms(syms.iter().map(|s| symbols.syms.intern(s)).collect());
                 }
-                spec::Item::Kid {
+                syntax::Item::Kid {
                     field,
                     optional,
                     pattern,
@@ -220,8 +220,8 @@ struct Templates<'s, T> {
     slots: &'s Slots,
     symbols: &'s Symbols,
     shapes: &'s Shapes,
-    args: Vec<(&'s str, &'s spec::ShapeArg)>,
-    text: &'s mut dyn FnMut(&spec::Expr) -> R<T>,
+    args: Vec<(&'s str, &'s syntax::ShapeArg)>,
+    text: &'s mut dyn FnMut(&syntax::Expr) -> R<T>,
     texts: usize,
 }
 
@@ -236,31 +236,31 @@ impl<'s, T> Templates<'s, T> {
         }
     }
 
-    fn slot(&self, name: &str, at: spec::At) -> R<u16> {
+    fn slot(&self, name: &str, at: syntax::At) -> R<u16> {
         self.slots
             .get(self.arg(name).0)
             .ok_or_else(|| at.error(format_args!("unknown capture ${name}")))
     }
 
-    fn element(&mut self, spec: &'s spec::Template, field: u16) -> R<Tpl<T>> {
+    fn element(&mut self, spec: &'s syntax::Template, field: u16) -> R<Tpl<T>> {
         let symbols = self.symbols;
         Ok(match spec {
-            spec::Template::Node {
+            syntax::Template::Node {
                 kind,
                 at,
                 optional,
                 items,
             } => self.node(kind, *at, *optional, items, field)?,
-            spec::Template::Var {
+            syntax::Template::Var {
                 name,
                 at,
                 test: t,
                 rekind,
             } => self.var(name, *at, t.as_ref(), rekind.as_ref())?,
-            spec::Template::Cap { name, at, rekind } if self.arg(name).1 => {
+            syntax::Template::Cap { name, at, rekind } if self.arg(name).1 => {
                 self.var(name, *at, None, rekind.as_ref())?
             }
-            spec::Template::Cap { name, at, rekind } => {
+            syntax::Template::Cap { name, at, rekind } => {
                 let slot = self.slot(name, *at)?;
                 if rekind.as_ref().is_some_and(|r| r.leaf) {
                     return Err(at.error("`=>` needs a variadic"));
@@ -271,7 +271,7 @@ impl<'s, T> Templates<'s, T> {
                     rekind: rekind.as_ref().map(|r| symbols.intern_kind(&r.kind)),
                 }
             }
-            spec::Template::Spread { name, at, kids } => Tpl::Spread {
+            syntax::Template::Spread { name, at, kids } => Tpl::Spread {
                 slot: self.slot(name, *at)?,
                 kids: kids
                     .iter()
@@ -279,7 +279,7 @@ impl<'s, T> Templates<'s, T> {
                     .collect::<R<Vec<_>>>()?
                     .into(),
             },
-            spec::Template::Shape { name, at, args } => {
+            syntax::Template::Shape { name, at, args } => {
                 let shape = self
                     .shapes
                     .get(name)
@@ -300,9 +300,9 @@ impl<'s, T> Templates<'s, T> {
     fn var(
         &self,
         name: &str,
-        at: spec::At,
-        t: Option<&spec::Test>,
-        rekind: Option<&spec::Rekind>,
+        at: syntax::At,
+        t: Option<&syntax::Test>,
+        rekind: Option<&syntax::Rekind>,
     ) -> R<Tpl<T>> {
         let symbols = self.symbols;
         Ok(Tpl::Var {
@@ -319,9 +319,9 @@ impl<'s, T> Templates<'s, T> {
     fn node(
         &mut self,
         kind: &str,
-        at: spec::At,
+        at: syntax::At,
         optional: bool,
-        items: &'s [spec::TemplateItem],
+        items: &'s [syntax::TemplateItem],
         field: u16,
     ) -> R<Tpl<T>> {
         let symbols = self.symbols;
@@ -329,13 +329,13 @@ impl<'s, T> Templates<'s, T> {
         let (mut text, mut kids) = (TplText::None, Vec::new());
         for item in items {
             match item {
-                spec::TemplateItem::Literal(_) | spec::TemplateItem::Text { .. }
+                syntax::TemplateItem::Literal(_) | syntax::TemplateItem::Text { .. }
                     if !matches!(text, TplText::None) =>
                 {
                     return Err(at.error("a node has one text"));
                 }
-                spec::TemplateItem::Literal(lit) => text = TplText::Lit(symbols.syms.intern(lit)),
-                spec::TemplateItem::Text { name, at, expr } => {
+                syntax::TemplateItem::Literal(lit) => text = TplText::Lit(symbols.syms.intern(lit)),
+                syntax::TemplateItem::Text { name, at, expr } => {
                     let slot = self.slot(name, *at)?;
                     let expr = match self.args.is_empty() {
                         true => (self.text)(expr)?,
@@ -351,7 +351,7 @@ impl<'s, T> Templates<'s, T> {
                     };
                     self.texts += 1;
                 }
-                spec::TemplateItem::Kid { field, template } => {
+                syntax::TemplateItem::Kid { field, template } => {
                     let field = field.as_ref().map_or(0, |f| symbols.intern_field(f));
                     kids.push(self.element(template, field)?);
                 }
@@ -373,25 +373,27 @@ impl<'s, T> Templates<'s, T> {
         })
     }
 
-    fn renamed(&self, e: &spec::Expr) -> spec::Expr {
-        let each = |e: &spec::Expr| self.renamed(e);
+    fn renamed(&self, e: &syntax::Expr) -> syntax::Expr {
+        let each = |e: &syntax::Expr| self.renamed(e);
         match e {
-            spec::Expr::Capture(name, at) => spec::Expr::Capture(self.arg(name).0.to_owned(), *at),
-            spec::Expr::Call(call) => spec::Expr::Call(spec::Call {
+            syntax::Expr::Capture(name, at) => {
+                syntax::Expr::Capture(self.arg(name).0.to_owned(), *at)
+            }
+            syntax::Expr::Call(call) => syntax::Expr::Call(syntax::Call {
                 piped: call.piped.as_deref().map(|p| Box::new(each(p))),
                 args: call
                     .args
                     .iter()
                     .map(|a| match a {
-                        spec::Arg::Expr(e) => spec::Arg::Expr(each(e)),
-                        spec::Arg::Lambda(x, e) => spec::Arg::Lambda(x.clone(), each(e)),
-                        spec::Arg::Named(n, e) => spec::Arg::Named(n.clone(), each(e)),
+                        syntax::Arg::Expr(e) => syntax::Arg::Expr(each(e)),
+                        syntax::Arg::Lambda(x, e) => syntax::Arg::Lambda(x.clone(), each(e)),
+                        syntax::Arg::Named(n, e) => syntax::Arg::Named(n.clone(), each(e)),
                         index => index.clone(),
                     })
                     .collect(),
                 ..call.clone()
             }),
-            spec::Expr::Or(a, b) => spec::Expr::Or(Box::new(each(a)), Box::new(each(b))),
+            syntax::Expr::Or(a, b) => syntax::Expr::Or(Box::new(each(a)), Box::new(each(b))),
             other => other.clone(),
         }
     }
