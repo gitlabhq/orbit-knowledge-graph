@@ -1,5 +1,7 @@
-pub(crate) mod grammar;
+pub(crate) mod parse;
 pub(crate) mod read;
+
+pub use parse::Parsed;
 
 use std::collections::BTreeMap;
 
@@ -99,8 +101,22 @@ impl TryFrom<String> for Function {
     type Error = crate::base::error::Error;
 
     fn try_from(src: String) -> Result<Self, Self::Error> {
-        let (module, name) = crate::syntax::grammar::function(&src)?;
-        Ok(Self { module, name })
+        let parsed = parse::parse(parse::Rule::function, "function", &src)?;
+        let path = parsed.top();
+        let mut parts = path.children().map(parse::text);
+        Ok(match parts.next() {
+            Some(module) => Self {
+                module: Some(module.to_owned()),
+                name: parts
+                    .next()
+                    .expect("a module path names a function")
+                    .to_owned(),
+            },
+            None => Self {
+                module: None,
+                name: parse::text(path).to_owned(),
+            },
+        })
     }
 }
 
@@ -122,29 +138,7 @@ pub struct Placed {
 #[derive(Debug, Clone)]
 pub struct Shape {
     pub params: Vec<String>,
-    pub body: Template,
-    pub src: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct Line {
-    pub src: String,
-    pub expr: Expr,
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct At(pub usize);
-
-impl PartialEq for At {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
-impl At {
-    pub fn error(self, why: impl std::fmt::Display) -> crate::base::error::Error {
-        crate::base::error::Error(format!("at {}: {why}", self.0))
-    }
+    pub body: Parsed,
 }
 
 #[derive(Debug, Clone)]
@@ -172,8 +166,8 @@ impl Default for Cache {
 
 #[derive(Debug, Clone)]
 pub enum DefBody {
-    Expr(Line),
-    Cases(Vec<(Rule, Line)>),
+    Expr(Parsed),
+    Cases(Vec<(Parsed, Parsed)>),
 }
 
 #[derive(Debug, Clone)]
@@ -187,223 +181,30 @@ pub struct Section {
 
 #[derive(Debug, Clone)]
 pub enum Rules {
-    Rewrites(Vec<Pair<Rewrite>>),
+    Rewrites(Vec<Pair<Parsed>>),
     Group(Vec<Pair<Value>>),
 }
 
 #[derive(Debug, Clone)]
 pub struct Pair<V> {
-    pub rule: Rule,
+    pub rule: Parsed,
     pub value: V,
     pub origin: String,
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Rule {
-    pub pattern: Option<Pattern>,
-    pub step: Option<Step>,
-    pub when: Option<Expr>,
-    pub src: String,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Step {
-    pub kind: String,
-    pub lacking: Option<String>,
-    pub target: String,
-}
-
 #[derive(Debug, Clone)]
 pub enum Value {
-    Exprs(Vec<Line>),
+    Exprs(Vec<Parsed>),
     Edges(Vec<Edge>),
 }
 
 #[derive(Debug, Clone)]
 pub struct Edge {
     pub kind: String,
-    pub to: Line,
-    pub from: Option<Line>,
-    pub attributes: Vec<(String, Line)>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Rewrite {
-    Expr(Expr),
-    Build {
-        append: bool,
-        templates: Vec<Template>,
-        unique: Option<Pattern>,
-        notes: Vec<Note>,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Note {
-    pub key: String,
-    pub on: Option<String>,
-    pub value: NoteValue,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum NoteValue {
-    Expr(Expr),
-    Text(String),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Kind {
-    Name(String),
-    Quoted(String),
-    Data(String),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Test {
-    pub negate: bool,
-    pub kinds: Vec<Kind>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Text {
-    Literal(String),
-    Prefix(String),
-    Regex(String),
-    Data(String),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Pattern {
-    NodeSpec {
-        kind: Kind,
-        optional: bool,
-        items: Vec<Item>,
-    },
-    Cap {
-        name: String,
-        optional: bool,
-        test: Option<Test>,
-        guard: Option<Box<Pattern>>,
-    },
-    Var {
-        name: String,
-        test: Option<Test>,
-    },
-    Not(Box<Pattern>),
-    Desc {
-        stop: Option<Test>,
-        inner: Box<Pattern>,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Item {
-    Flag {
-        name: String,
-        absent: bool,
-    },
-    Text(Text),
-    Kid {
-        field: Option<String>,
-        optional: bool,
-        pattern: Pattern,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Template {
-    NodeSpec {
-        kind: String,
-        at: At,
-        optional: bool,
-        items: Vec<TemplateItem>,
-    },
-    Cap {
-        name: String,
-        at: At,
-        rekind: Option<Rekind>,
-    },
-    Var {
-        name: String,
-        at: At,
-        test: Option<Test>,
-        rekind: Option<Rekind>,
-    },
-    Spread {
-        name: String,
-        at: At,
-        kids: Vec<Template>,
-    },
-    Shape {
-        name: String,
-        at: At,
-        args: Vec<ShapeArg>,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum TemplateItem {
-    Literal(String),
-    Text {
-        name: String,
-        at: At,
-        expr: Expr,
-    },
-    Kid {
-        field: Option<String>,
-        template: Template,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Rekind {
-    pub kind: String,
-    pub leaf: bool,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ShapeArg {
-    pub name: String,
-    pub variadic: bool,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Expr {
-    Capture(String, At),
-    Name(String, At),
-    Data(String, At),
-    Str(String),
-    Num(u32),
-    Bool(bool),
-    Opaque,
-    None,
-    Call(Call),
-    Or(Box<Expr>, Box<Expr>),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Call {
-    pub at: At,
-    pub module: Option<String>,
-    pub name: String,
-    pub piped: Option<Box<Expr>>,
-    pub args: Vec<Arg>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Arg {
-    Expr(Expr),
-    Lambda(String, Expr),
-    Named(String, Expr),
-    Index(Index),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Index {
-    pub pattern: Pattern,
-    pub key: Option<Expr>,
-    pub label: (String, Option<String>),
+    pub to: Parsed,
+    pub from: Option<Parsed>,
+    pub attributes: Vec<(String, Parsed)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

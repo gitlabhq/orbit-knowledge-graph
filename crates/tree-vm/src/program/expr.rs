@@ -9,7 +9,9 @@ use crate::program::host::Arg;
 use crate::program::host::Entry;
 use crate::program::host::Kind;
 use crate::program::host::Registry;
-use crate::syntax;
+use crate::syntax::Parsed;
+use crate::syntax::parse::{Rule, fail, first, parse, quoted, rule, text};
+use crate::tree::Node;
 use crate::tree::symbols::Symbols;
 use crate::tree::value::Val;
 
@@ -31,14 +33,15 @@ pub enum Expr {
     Edges(EdgeKind, Option<u8>),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct IndexSpec {
-    pub pattern: syntax::Pattern,
-    pub key: Option<syntax::Expr>,
+    pub pattern: Parsed,
+    pub key: Option<Parsed>,
     pub label: (String, Option<String>),
     pub owner: Option<u8>,
 }
 
+#[derive(Clone, Copy)]
 pub struct Scope<'a> {
     pub slots: &'a RefCell<Slots>,
     pub modules: &'a [String],
@@ -52,6 +55,54 @@ pub struct Scope<'a> {
     pub tables: &'a HashMap<String, (u16, Vec<String>)>,
     pub effects: bool,
     pub shared: Option<(u16, usize)>,
+    pub renames: &'a [(&'a str, &'a str)],
+}
+
+struct Call<'n> {
+    at: Node<'n>,
+    module: Option<&'n str>,
+    name: &'n str,
+    piped: Option<(Node<'n>, usize)>,
+    args: Vec<Node<'n>>,
+}
+
+impl<'n> Call<'n> {
+    fn of(n: Node<'n>, piped: Option<(Node<'n>, usize)>) -> Self {
+        let path = first(n);
+        let (module, name) = match rule(path) {
+            Rule::module_path => {
+                let mut parts = path.children().map(text);
+                (
+                    parts.next(),
+                    parts.next().expect("a module path names a function"),
+                )
+            }
+            _ => (None, text(path)),
+        };
+        Call {
+            at: n,
+            module,
+            name,
+            piped,
+            args: n.children().skip(1).collect(),
+        }
+    }
+}
+
+pub fn bare(mut n: Node<'_>) -> Node<'_> {
+    while matches!(rule(n), Rule::expr | Rule::e_pipe) && n.children().nth(1).is_none() {
+        n = first(n);
+    }
+    n
+}
+
+pub fn word(n: Node<'_>) -> Option<&str> {
+    let b = bare(n);
+    match rule(b) {
+        Rule::name => Some(text(b)),
+        Rule::number if text(b).parse::<u32>().is_err() => Some(text(b)),
+        _ => None,
+    }
 }
 
 impl Expr {
@@ -72,71 +123,115 @@ impl Expr {
 }
 
 impl Scope<'_> {
-    pub fn expr(&self, e: &syntax::Expr) -> Result<Expr, Error> {
-        Ok(match e {
-            syntax::Expr::Capture(name, at) => self
-                .var(name)
-                .map(Expr::Var)
-                .ok_or_else(|| at.error(format!("unknown capture ${name}")))?,
-            syntax::Expr::Name(name, at) => match self.var(name) {
+    pub fn expr(&self, n: Node<'_>) -> Result<Expr, Error> {
+        Ok(match rule(n) {
+            Rule::expr => {
+                let mut pipes = n.children();
+                let head = self.expr(pipes.next().expect("an expression has a term"))?;
+                pipes.try_fold(head, |a, b| {
+                    Ok::<_, Error>(Expr::Or(Box::new(a), Box::new(self.expr(b)?)))
+                })?
+            }
+            Rule::e_pipe | Rule::t_text => self.pipe(n, n.children().count())?,
+            Rule::capture => {
+                let s = text(n);
+                let name = s.find(|c: char| c != '@' && c != '$').unwrap_or(s.len());
+                self.capture(&s[name..], n)?
+            }
+            Rule::data => {
+                let name = text(first(n));
+                self.data
+                    .get(name)
+                    .copied()
+                    .map(Expr::Data)
+                    .ok_or_else(|| fail(n, format!("unknown data %{name}")))?
+            }
+            Rule::quoted => {
+                let text = quoted(n);
+                Expr::Lit(match self.symbols.vocabulary.lookup(text) {
+                    0 => Val::Sym(self.symbols.syms.intern(text)),
+                    _ => Val::Kind(self.symbols.intern_kind(text)),
+                })
+            }
+            Rule::literal => match text(n) {
+                "true" => Expr::Lit(Val::Bool(true)),
+                "false" => Expr::Lit(Val::Bool(false)),
+                "opaque" => Expr::Lit(Val::Opaque),
+                _ => Expr::Empty,
+            },
+            Rule::number if text(n).parse::<u32>().is_ok() => {
+                Expr::Lit(Val::Sym(text(n).parse().expect("a u32")))
+            }
+            Rule::call => self.call(&Call::of(n, None))?,
+            _ => match self.var(text(n)) {
                 Some(slot) => Expr::Var(slot),
-                None => self.call(&syntax::Call {
-                    at: *at,
+                None => self.call(&Call {
+                    at: n,
                     module: None,
-                    name: name.clone(),
+                    name: text(n),
                     piped: None,
                     args: Vec::new(),
                 })?,
             },
-            syntax::Expr::Data(name, at) => self
-                .data
-                .get(name)
-                .copied()
-                .map(Expr::Data)
-                .ok_or_else(|| at.error(format!("unknown data %{name}")))?,
-            syntax::Expr::Str(text) => Expr::Lit(match self.symbols.vocabulary.lookup(text) {
-                0 => Val::Sym(self.symbols.syms.intern(text)),
-                _ => Val::Kind(self.symbols.intern_kind(text)),
-            }),
-            syntax::Expr::Num(n) => Expr::Lit(Val::Sym(*n)),
-            syntax::Expr::Bool(b) => Expr::Lit(Val::Bool(*b)),
-            syntax::Expr::Opaque => Expr::Lit(Val::Opaque),
-            syntax::Expr::None => Expr::Empty,
-            syntax::Expr::Call(call) => self.call(call)?,
-            syntax::Expr::Or(a, b) => Expr::Or(Box::new(self.expr(a)?), Box::new(self.expr(b)?)),
         })
+    }
+
+    fn pipe(&self, n: Node<'_>, len: usize) -> Result<Expr, Error> {
+        match len {
+            1 if rule(n) == Rule::t_text => self.capture(text(first(n)), n),
+            1 => self.expr(first(n)),
+            _ => {
+                let call = n.children().nth(len - 1).expect("a piped call");
+                self.call(&Call::of(call, Some((n, len - 1))))
+            }
+        }
+    }
+
+    fn capture(&self, name: &str, at: Node<'_>) -> Result<Expr, Error> {
+        let name = self
+            .renames
+            .iter()
+            .find(|(param, _)| *param == name)
+            .map_or(name, |&(_, arg)| arg);
+        self.var(name)
+            .map(Expr::Var)
+            .ok_or_else(|| fail(at, format!("unknown capture ${name}")))
     }
 
     fn var(&self, name: &str) -> Option<u16> {
         self.slots.borrow().get(name)
     }
 
-    fn plain(&self, call: &syntax::Call) -> Result<Vec<Expr>, Error> {
-        let at = call.at;
-        let mut args = Vec::new();
-        if let Some(piped) = &call.piped {
-            args.push(self.expr(piped)?);
+    fn piped(&self, call: &Call<'_>, args: &mut Vec<Expr>) -> Result<(), Error> {
+        if let Some((n, len)) = call.piped {
+            args.push(self.pipe(n, len)?);
         }
-        for arg in &call.args {
-            match arg {
-                syntax::Arg::Expr(e) => args.push(self.expr(e)?),
+        Ok(())
+    }
+
+    fn plain(&self, call: &Call<'_>) -> Result<Vec<Expr>, Error> {
+        let mut args = Vec::new();
+        self.piped(call, &mut args)?;
+        for &arg in &call.args {
+            match rule(arg) {
+                Rule::expr => args.push(self.expr(arg)?),
                 _ => {
-                    return Err(at.error(format!("{} takes expressions", call.name)));
+                    return Err(fail(call.at, format!("{} takes expressions", call.name)));
                 }
             }
         }
         Ok(args)
     }
 
-    fn call(&self, call: &syntax::Call) -> Result<Expr, Error> {
+    fn call(&self, call: &Call<'_>) -> Result<Expr, Error> {
         let at = call.at;
-        let word = call.name.as_str();
+        let word = call.name;
         if call.module.is_none() {
             match word {
                 "super" => {
                     let (def, arity) = self
                         .shared
-                        .ok_or_else(|| at.error("super outside a redefinition"))?;
+                        .ok_or_else(|| fail(at, "super outside a redefinition"))?;
                     let args = self.plain(call)?;
                     return match args.len() == arity {
                         true => Ok(Expr::Call {
@@ -144,7 +239,7 @@ impl Scope<'_> {
                             direct: true,
                             args: args.into(),
                         }),
-                        false => Err(at.error(format!("super takes {arity} arguments"))),
+                        false => Err(fail(at, format!("super takes {arity} arguments"))),
                     };
                 }
                 "first" | "every" => return self.each(call),
@@ -158,7 +253,7 @@ impl Scope<'_> {
             if let Some(&(def, arity)) = def {
                 let args = self.plain(call)?;
                 if args.len() != arity {
-                    return Err(at.error(format!("{word} takes {arity} arguments")));
+                    return Err(fail(at, format!("{word} takes {arity} arguments")));
                 }
                 return Ok(Expr::Call {
                     f: self.registry.def_id(def),
@@ -168,23 +263,26 @@ impl Scope<'_> {
             }
         }
         let registry = self.registry;
-        let module = match &call.module {
-            Some(module) => module.as_str(),
+        let module = match call.module {
+            Some(module) => module,
             None => self
                 .modules
                 .iter()
                 .find(|m| registry.lookup(m, word).is_some())
-                .ok_or_else(|| at.error(format!("no definition or function {word}")))?,
+                .ok_or_else(|| fail(at, format!("no definition or function {word}")))?,
         };
         let id = registry
             .lookup(module, word)
-            .ok_or_else(|| at.error(format!("unknown function {module}.{word}")))?;
+            .ok_or_else(|| fail(at, format!("unknown function {module}.{word}")))?;
         if !self.modules.iter().any(|m| m == registry.module_of(id)) {
-            return Err(at.error(format!("module {module} is not allowed in this phase")));
+            return Err(fail(
+                at,
+                format!("module {module} is not allowed in this phase"),
+            ));
         }
         let f = registry.function(id);
         if f.kind == Kind::Effect && !self.effects {
-            return Err(at.error(format!("{module}.{word} has effects")));
+            return Err(fail(at, format!("{module}.{word} has effects")));
         }
         let mut args = self.typed_args(f.sig, call)?;
         let rest = f.sig.last() == Some(&Arg::Rest);
@@ -194,7 +292,7 @@ impl Scope<'_> {
             args.push(Expr::Union(more.into()));
         }
         if args.len() != arity && !(rest && args.len() >= arity - 1) {
-            return Err(at.error(format!("{module}.{word} takes {arity} arguments")));
+            return Err(fail(at, format!("{module}.{word} takes {arity} arguments")));
         }
         Ok(Expr::Call {
             f: id,
@@ -203,58 +301,64 @@ impl Scope<'_> {
         })
     }
 
-    fn typed_args(&self, sig: &[Arg], call: &syntax::Call) -> Result<Vec<Expr>, Error> {
+    fn typed_args(&self, sig: &[Arg], call: &Call<'_>) -> Result<Vec<Expr>, Error> {
         let at = call.at;
         let mut args = Vec::new();
-        if let Some(piped) = &call.piped {
-            args.push(self.expr(piped)?);
-        }
+        self.piped(call, &mut args)?;
         let mut named: Option<(Vec<String>, Vec<Option<Expr>>)> = None;
         let mut regions = 0;
-        fn word(arg: &syntax::Arg) -> Option<&str> {
-            match arg {
-                syntax::Arg::Expr(syntax::Expr::Name(name, _)) => Some(name.as_str()),
-                _ => None,
-            }
-        }
-        for (n, arg) in call.args.iter().enumerate() {
-            if let (Some((names, values)), syntax::Arg::Named(name, value)) = (&mut named, arg) {
+        let is_expr = |arg: Node<'_>| rule(arg) == Rule::expr;
+        for (n, &arg) in call.args.iter().enumerate() {
+            if let (Some((names, values)), Rule::named) = (&mut named, rule(arg)) {
+                let name = text(first(arg));
                 let slot = names
                     .iter()
                     .position(|n| n == name)
-                    .ok_or_else(|| at.error(format!("the shape has no value {name}")))?;
+                    .ok_or_else(|| fail(at, format!("the shape has no value {name}")))?;
+                let value = arg.children().nth(1).expect("a named value");
                 values[slot] = Some(self.expr(value)?);
                 continue;
             }
             let symbols = self.symbols;
             match sig[(args.len() - regions).min(sig.len().saturating_sub(1))] {
                 Arg::Edge => {
-                    let name = word(arg).ok_or_else(|| at.error("expected an edge kind"))?;
+                    let name = word(arg)
+                        .filter(|_| is_expr(arg))
+                        .ok_or_else(|| fail(at, "expected an edge kind"))?;
                     let kind = symbols.edge_kind(name).ok_or_else(|| {
-                        at.error(format!("edge kind {name} is not in pipeline.yaml edges"))
+                        fail(
+                            at,
+                            format!("edge kind {name} is not in pipeline.yaml edges"),
+                        )
                     })?;
                     args.push(Expr::Lit(Val::Sym(u32::from(kind.0))));
                 }
                 Arg::Region => {
-                    let (of, region) = match arg {
-                        syntax::Arg::Expr(syntax::Expr::Call(syntax::Call {
-                            module: None,
-                            name,
-                            piped: None,
-                            args: inner,
-                            ..
-                        })) if name == "owned" || name == "under" => match inner.as_slice() {
-                            [syntax::Arg::Expr(of)] => (self.expr(of)?, u32::from(name == "under")),
-                            _ => return Err(at.error(format!("{name}(x)"))),
-                        },
-                        _ => {
-                            let name = word(arg).unwrap_or_default();
+                    let wrapped = is_expr(arg).then(|| bare(arg)).filter(|b| {
+                        rule(*b) == Rule::call
+                            && rule(first(*b)) == Rule::name
+                            && matches!(text(first(*b)), "owned" | "under")
+                    });
+                    let (of, region) = match wrapped {
+                        Some(c) => {
+                            let name = text(first(c));
+                            let inner: Vec<Node<'_>> = c.children().skip(1).collect();
+                            match inner.as_slice() {
+                                [of] if is_expr(*of) => {
+                                    (self.expr(*of)?, u32::from(name == "under"))
+                                }
+                                _ => return Err(fail(at, format!("{name}(x)"))),
+                            }
+                        }
+                        None => {
+                            let name = word(arg).filter(|_| is_expr(arg)).unwrap_or_default();
                             match symbols.tree_set(name) {
                                 Some(set) => (Expr::Empty, crate::program::host::SETS + set.get()),
                                 None => {
-                                    return Err(at.error(format!(
-                                        "{name} is not owned(x), under(x) or a tree set"
-                                    )));
+                                    return Err(fail(
+                                        at,
+                                        format!("{name} is not owned(x), under(x) or a tree set"),
+                                    ));
                                 }
                             }
                         }
@@ -264,7 +368,7 @@ impl Scope<'_> {
                     regions += 1;
                 }
                 Arg::EdgeKey => {
-                    let name = word(arg).unwrap_or_default();
+                    let name = word(arg).filter(|_| is_expr(arg)).unwrap_or_default();
                     let key = match name {
                         "from" => Some(0),
                         _ => symbols
@@ -273,35 +377,35 @@ impl Scope<'_> {
                             .map(|slot| slot as u32 + 1),
                     };
                     let key = key.ok_or_else(|| {
-                        at.error(format!("{name} is not from or a node edge attribute"))
+                        fail(at, format!("{name} is not from or a node edge attribute"))
                     })?;
                     args.push(Expr::Lit(Val::Sym(key)));
                 }
                 Arg::Shape => {
-                    let name = word(arg).unwrap_or_default();
+                    let name = word(arg).filter(|_| is_expr(arg)).unwrap_or_default();
                     let (id, names) = self
                         .tables
                         .get(name)
                         .cloned()
-                        .ok_or_else(|| at.error(format!("no row shape {name}")))?;
+                        .ok_or_else(|| fail(at, format!("no row shape {name}")))?;
                     args.push(Expr::Lit(Val::Sym(u32::from(id))));
                     let values = vec![None; names.len()];
                     named = Some((names, values));
                 }
                 Arg::Pattern => {
-                    let syntax::Arg::Index(index) = arg else {
-                        return Err(at.error("an index pattern is a quoted literal"));
-                    };
+                    if rule(arg) != Rule::index {
+                        return Err(fail(at, "an index pattern is a quoted literal"));
+                    }
                     let keyless = n + 1 == call.args.len();
-                    args.push(Expr::Lit(Val::Sym(self.index(index, keyless))));
+                    args.push(Expr::Lit(Val::Sym(self.index(arg, keyless))));
                     if keyless {
                         args.push(Expr::Lit(Val::Sym(symbols.syms.intern(""))));
                     }
                 }
-                _ => match arg {
-                    syntax::Arg::Expr(e) => args.push(self.expr(e)?),
-                    _ => {
-                        return Err(at.error(format!("{} takes expressions here", call.name)));
+                _ => match is_expr(arg) {
+                    true => args.push(self.expr(arg)?),
+                    false => {
+                        return Err(fail(at, format!("{} takes expressions here", call.name)));
                     }
                 },
             }
@@ -312,41 +416,43 @@ impl Scope<'_> {
         Ok(args)
     }
 
-    fn each(&self, call: &syntax::Call) -> Result<Expr, Error> {
-        let at = call.at;
-        let shape = || at.error(format!("{}(list, x => body)", call.name));
-        let (list, lambda) = match (&call.piped, call.args.as_slice()) {
-            (Some(list), [lambda]) => (self.expr(list)?, lambda),
-            (None, [syntax::Arg::Expr(list), lambda]) => (self.expr(list)?, lambda),
+    fn each(&self, call: &Call<'_>) -> Result<Expr, Error> {
+        let shape = || fail(call.at, format!("{}(list, x => body)", call.name));
+        let (list, lambda) = match (call.piped, call.args.as_slice()) {
+            (Some((n, len)), &[lambda]) => (self.pipe(n, len)?, lambda),
+            (None, &[list, lambda]) if rule(list) == Rule::expr => (self.expr(list)?, lambda),
             _ => return Err(shape()),
         };
-        let syntax::Arg::Lambda(name, body) = lambda else {
+        if rule(lambda) != Rule::lambda {
             return Err(shape());
-        };
-        let slot = self.slots.borrow_mut().slot(name);
-        let body = self.expr(body)?;
-        Ok(match call.name.as_str() {
+        }
+        let slot = self.slots.borrow_mut().slot(text(first(lambda)));
+        let body = self.expr(lambda.children().nth(1).expect("a lambda body"))?;
+        Ok(match call.name {
             "every" => Expr::Every(Box::new(list), slot, Box::new(body)),
             _ => Expr::First(Box::new(list), slot, Box::new(body)),
         })
     }
 
-    fn index(&self, index: &syntax::Index, keyless: bool) -> u32 {
-        let (key, label) = match keyless {
-            true => (
-                Some(syntax::Expr::Str(String::new())),
-                (index.label.0.clone(), Some("\"\"".to_owned())),
-            ),
-            false => (index.key.clone(), index.label.clone()),
+    fn index(&self, n: Node<'_>, keyless: bool) -> u32 {
+        let pattern = text(first(n));
+        let key = n.children().nth(1).map(|k| text(k).trim());
+        let label = match keyless {
+            true => (pattern.to_owned(), Some("\"\"".to_owned())),
+            false => (pattern.to_owned(), key.map(str::to_owned)),
         };
         let mut indexes = self.indexes.borrow_mut();
         let found = indexes
             .iter()
             .position(|i| i.label == label && i.owner == self.owner);
         let id = found.unwrap_or_else(|| {
+            let parsed = |rule, what, src: &str| parse(rule, what, src).expect("parsed once");
             indexes.push(IndexSpec {
-                pattern: index.pattern.clone(),
-                key,
+                pattern: parsed(Rule::line, "rule", pattern),
+                key: label
+                    .1
+                    .as_deref()
+                    .map(|k| parsed(Rule::value, "expression", k)),
                 label,
                 owner: self.owner,
             });
