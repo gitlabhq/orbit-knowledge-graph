@@ -7,7 +7,7 @@ module:
 
 data:
   fqn_separator: '::'
-  source_roots: [models, concerns, services, controllers, workers, helpers, policies, finders, jobs, mailers, lib, app]
+  source_roots: { extend: true, items: [lib] }
   builtins: [abort, at_exit, autoload, binding, 'block_given?', caller, caller_locations, catch, chomp,
     chop, eval, exec, exit, exit!, fail, fork, format, gets, global_variables, 'iterator?', lambda, load,
     local_variables, loop, open, p, print, printf, proc, putc, puts, raise, rand, readline, readlines,
@@ -19,15 +19,10 @@ data:
     prettyprint, pstore, psych, racc, rdoc, readline, resolv, ripper, securerandom, set, shellwords, singleton,
     socket, stringio, strscan, syslog, tempfile, time, timeout, tmpdir, tsort, un, uri, weakref, yaml,
     zlib]
-  external: [rails, active_record, active_model, active_support, action_controller, action_dispatch, action_view,
-    action_mailer, action_cable, active_job, active_storage, action_mailbox, action_text, arel]
   providers:
   - [kernel, '%builtins']
   - [pp, pp, pretty_inspect]
   module_hooks: [included, prepended]
-  class_attributes: [class_attribute, mattr_accessor, mattr_reader, mattr_writer, cattr_accessor, cattr_reader,
-    cattr_writer]
-  plural_associations: [has_many, has_and_belongs_to_many]
   send_methods: [send, public_send, __send__]
   params: [optional_parameter, splat_parameter, hash_splat_parameter, keyword_parameter, block_parameter]
   conditionals: [if, elsif, unless]
@@ -39,8 +34,6 @@ data:
 define:
   receiver_source(ROOT):
     '$P:(__source $ROOT)': '$P'
-  modules(ROOT):
-    '(__import)': 'super(ROOT) or file(select(files, ''(__source_file (__def $N:__defname))'' by $N | regex_replace("([a-z0-9])([A-Z])", "${1}_${2}") | lowercase, $ROOT | tag("resolved_source") | split_first("/")))'
   override receiver_imports(ROOT):
     '(__call)': '$ROOT | follow(imports, site)'
   override unbound_receiver(ROOT):
@@ -62,18 +55,12 @@ stages:
         - '(call method: (identifier "attr_accessor") arguments: (argument_list $$$S:simple_symbol))': '(rb_synth $$$S->rb_attr)'
         - '(call method: (identifier "attr_reader") arguments: (argument_list $$$S:simple_symbol))': '(rb_synth $$$S->rb_attr)'
         - '(call method: (identifier "attr_writer") arguments: (argument_list $$$S:simple_symbol))': '(rb_synth $$$S->rb_attr)'
-        - '(call receiver: !$RECEIVER method: (identifier %class_attributes) arguments: (argument_list $S:simple_symbol $$$REST:simple_symbol))': '(rb_synth (rb_attr @$S) $$$REST->rb_attr)'
-        - '(call receiver: !$RECEIVER method: (identifier "delegate") arguments: (argument_list $S:simple_symbol $$$REST:simple_symbol))': '(rb_synth (rb_method @$S) $$$REST->rb_method)'
         - '(call method: (identifier "def_delegators") arguments: (argument_list (simple_symbol) $$$S:simple_symbol))': '(rb_synth $$$S->rb_method)'
         - '(call receiver: !$RECEIVER method: (identifier "def_delegator") arguments: (argument_list (simple_symbol) (simple_symbol) $A:simple_symbol))': '(rb_synth (rb_method @$A))'
         - '(call receiver: !$RECEIVER method: (identifier "def_delegator") arguments: (argument_list (simple_symbol) $S:simple_symbol))': '(rb_synth (rb_method @$S))'
         - '(call receiver: !$RECEIVER method: (identifier "define_method") arguments: (argument_list $S:simple_symbol) block:? $B)': '(rb_synth (rb_method @$S $B))'
         - '(call receiver: !$RECEIVER method: (identifier "define_method") arguments: (argument_list (string !(interpolation) $S:string_content)) block:? $B)': '(rb_synth (rb_method @$S $B))'
         - '(alias name: $N:simple_symbol alias: $O:simple_symbol)': '(rb_synth (rb_method @$N (__call (__callee (__ivar @$O | strip(":"))))))'
-        - '(call receiver: !$RECEIVER method: (identifier %plural_associations) arguments: (argument_list $S:simple_symbol))': '(rb_synth (rb_method @$S))'
-        - '(call receiver: !$RECEIVER method: (identifier "has_one") arguments: (argument_list $S:simple_symbol))': '(rb_synth (rb_method @$S))'
-        - '(call receiver: !$RECEIVER method: (identifier "belongs_to") arguments: (argument_list $S:simple_symbol))': '(rb_synth (rb_method @$S))'
-        - '(call receiver: !$RECEIVER method: (identifier "scope") arguments: (argument_list $S:simple_symbol $$$L))': '(rb_synth (rb_scope @$S $$$L))'
         - '(call receiver:? $R method: $M:(identifier %send_methods) arguments: (argument_list $N:_*_named $$$A) block:? $B)': '(rb_send receiver: $R method: $M (rb_send_name $N) arguments: (argument_list $$$A) block: $B)'
     - stage: synth
       rewrite:
