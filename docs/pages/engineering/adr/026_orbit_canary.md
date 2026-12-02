@@ -59,7 +59,8 @@ A request whose token says the user is a GitLab team member goes to the canary p
 Every other request goes to production.
 
 The Gateway routes on the claims but does not authorize on them.
-The canary web servers check the token like production does, so a routing mistake cannot widen access.
+It decodes the token payload without checking the signature, so the Gateway never holds the token key.
+The canary web servers check the token like production does, so a forged or wrong claim can at most send a request to the wrong stage, and cannot widen access.
 
 The routing rule lives in the Gateway configuration in the Orbit deployment values.
 Turning the canary off for everyone is one configuration change, and needs no Rails change.
@@ -81,7 +82,10 @@ The canary runs a protected `canary` branch that CI rebuilds automatically:
 3. Push the result to the `canary` branch.
    Only the CI bot can push to it.
 
-The canary images are built with billing enforced, like release images.
+The canary uses production's billing and quota configuration.
+
+Each canary build sets its own release name (`GKG_VERSION`), for example `canary-<commit>`.
+NATS streams and consumers are named by release, and two images with the same release would share them and split the work.
 
 A change reaches the canary without merging to `main` first, and still passes review.
 Once proven, the merge request merges to `main` as usual and drops out of the next rebuild.
@@ -116,6 +120,7 @@ Team members routed to the canary get complete answers inside the allowlist, and
 | Object storage for code indexing | A separate prefix |
 | Datalake | Shared and read-only; the canary's indexing concurrency is capped |
 | Gitaly | Shared; limited by the namespace allowlist |
+| Rails internal API | Shared, with the same service token; limited by the namespace allowlist |
 | Alerts | Kept, at a severity that does not page |
 | Product analytics | Off |
 | Metrics and logs | Kept, with a canary label, so dashboards can tell the stages apart |
@@ -127,14 +132,17 @@ Each is a separate code change, made before the canary runs on the production NA
 - **Per-deployment NATS key-value buckets.**
   Two buckets have names that every deployment shares:
   - The ontology catalog holds the active schema version.
-    Every dispatcher writes it and every web server follows it, so a canary on a newer schema would move production web servers to tables that exist only in the canary's database.
+    Every dispatcher writes its own active version to it at startup and on every scheduled run, and every web server follows it.
+    The two dispatchers would keep overwriting each other, and production web servers could move to tables that exist only in the canary's database.
     It also stores each version's ontology once, so a different build of the same version fails at dispatcher startup.
   - The indexing locks bucket is named by schema version only.
     It also holds the locks of the scheduled dispatchers, so a canary on the same schema version would take some of production's scheduled runs.
+  The per-deployment names must also cover cleanup: after a migration, the dispatcher deletes the old version's lock bucket by name, which would delete production's live bucket.
   Production keeps its current bucket names.
 - **A namespace allowlist** for indexing.
   Empty means every enabled namespace, as today.
-- **Claim routing in the Gateway**, with a pool per deployment.
+- **Claim routing in the Gateway**, with a pool per deployment, reading the team-member claim from the token payload without verifying it.
+- **The same for new buckets.** The next indexing engine adds two more fixed bucket names, and needs per-deployment names before it ships.
 
 ### Rollout
 
@@ -194,7 +202,7 @@ That is a second Gateway and a Rails deployment change for the same result.
 
 Redaction answers travel inside the query stream, so a mirrored copy cannot complete a query.
 Mirroring would also count billing and analytics twice.
-It becomes possible when redaction leaves the query stream ([#1495](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/issues/1495)), as a check that existing queries still work.
+It becomes possible when authorization moves to a service-neutral internal API ([#1495](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/issues/1495)), as a check that existing queries still work.
 
 ## Open questions
 
@@ -206,7 +214,7 @@ It becomes possible when redaction leaves the query stream ([#1495](https://gitl
 | Issue | Relation |
 | ----- | -------- |
 | [#181](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/issues/181) | Check tokens with a public key, which lets the canary web servers run without the shared key |
-| [#1495](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/issues/1495) | Redaction outside the query stream, which makes mirroring possible |
+| [#1495](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/issues/1495) | A service-neutral internal authorization API, which takes redaction out of the query stream and makes mirroring possible |
 | [#1498](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/issues/1498) | Direct client access through the Gateway |
 
 ## References
