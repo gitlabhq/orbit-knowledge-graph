@@ -749,6 +749,8 @@ fn mint_token(secret_b64: &str, admin: bool) -> Result<String> {
         global_user_id: None,
         host_name: None,
         root_namespace_id: None,
+        billing_entity_type: None,
+        billing_entity_id: None,
         deployment_type: None,
         realm: None,
         is_gitlab_team_member: None,

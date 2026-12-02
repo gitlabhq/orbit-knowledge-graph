@@ -56,11 +56,11 @@ members = [
 [workspace.dependencies]
 orbit-observability = { path = "crates/orbit-observability" }
 orbit-log-fields = { path = "crates/orbit-log-fields" }
-labkit = { git = "https://gitlab.com/gitlab-org/rust/labkit-rs.git", tag = "v0.12.0" }
-labkit-fields = { git = "https://gitlab.com/gitlab-org/rust/labkit-rs.git", tag = "v0.12.0" }
-labkit-config = { git = "https://gitlab.com/gitlab-org/rust/labkit-rs.git", tag = "v0.12.0" }
+labkit = { git = "https://gitlab.com/gitlab-org/rust/labkit-rs.git", rev = "e046da51ad240357d6367df079511077bb14ab8b" }
+labkit-fields = { git = "https://gitlab.com/gitlab-org/rust/labkit-rs.git", rev = "e046da51ad240357d6367df079511077bb14ab8b" }
+labkit-config = { git = "https://gitlab.com/gitlab-org/rust/labkit-rs.git", rev = "e046da51ad240357d6367df079511077bb14ab8b" }
 # No bundled ring provider: every binary installs its rustls provider before building a Tracker.
-labkit-events = { git = "https://gitlab.com/gitlab-org/rust/labkit-rs.git", tag = "v0.12.0", default-features = false }
+labkit-events = { git = "https://gitlab.com/gitlab-org/rust/labkit-rs.git", rev = "e046da51ad240357d6367df079511077bb14ab8b", default-features = false }
 arrow = { version = "60.0.0", default-features = false }
 bumpalo = { version = "3.20.2", features = ["collections"] }
 cargo-platform = "0.3.3"

@@ -8,6 +8,8 @@ pub(crate) struct CacheKey {
     pub realm: String,
     pub user_id: String,
     pub root_namespace_id: String,
+    pub billing_entity_type: Option<String>,
+    pub billing_entity_id: Option<String>,
     pub instance_id: String,
     pub unique_instance_id: String,
     pub event_type: String,
@@ -28,12 +30,25 @@ pub(crate) struct CdotRequest {
 impl CdotRequest {
     pub(crate) fn from_inputs(inputs: &QuotaCheckInputs, correlation_id: &str) -> Option<Self> {
         let realm = inputs.realm.clone()?;
+        let is_saas = constants::normalize_realm(&realm) == Some(constants::REALM_SAAS);
 
-        if constants::normalize_realm(&realm) == Some(constants::REALM_SAAS)
-            && inputs.root_namespace_id.is_none()
-        {
+        if is_saas && inputs.root_namespace_id.is_none() {
             return None;
         }
+
+        let (billing_entity_type, billing_entity_id) = if is_saas {
+            match (&inputs.billing_entity_type, inputs.billing_entity_id) {
+                (None, None) => (None, None),
+                (Some(entity_type), Some(entity_id))
+                    if !entity_type.is_empty() && entity_id > 0 =>
+                {
+                    (Some(entity_type.clone()), Some(entity_id.to_string()))
+                }
+                _ => return None,
+            }
+        } else {
+            (None, None)
+        };
 
         Some(Self {
             key: CacheKey {
@@ -43,6 +58,8 @@ impl CdotRequest {
                     .root_namespace_id
                     .map(|n| n.to_string())
                     .unwrap_or_default(),
+                billing_entity_type,
+                billing_entity_id,
                 instance_id: inputs.instance_id.clone().unwrap_or_default(),
                 unique_instance_id: inputs.unique_instance_id.clone().unwrap_or_default(),
                 event_type: constants::EVENT_TYPE.to_string(),
@@ -56,18 +73,29 @@ impl CdotRequest {
     }
 
     pub(crate) fn as_query_params(&self) -> Vec<(&'static str, &str)> {
-        vec![
-            ("realm", &self.key.realm),
-            ("user_id", &self.key.user_id),
-            ("global_user_id", &self.global_user_id),
-            ("root_namespace_id", &self.key.root_namespace_id),
-            ("instance_id", &self.key.instance_id),
-            ("unique_instance_id", &self.key.unique_instance_id),
-            ("instance_version", &self.instance_version),
-            ("event_type", &self.key.event_type),
-            ("feature_qualified_name", &self.key.feature_qualified_name),
-            ("correlation_id", &self.correlation_id),
-        ]
+        let mut params = vec![
+            ("realm", self.key.realm.as_str()),
+            ("user_id", self.key.user_id.as_str()),
+            ("global_user_id", self.global_user_id.as_str()),
+            ("root_namespace_id", self.key.root_namespace_id.as_str()),
+            ("instance_id", self.key.instance_id.as_str()),
+            ("unique_instance_id", self.key.unique_instance_id.as_str()),
+            ("instance_version", self.instance_version.as_str()),
+            ("event_type", self.key.event_type.as_str()),
+            (
+                "feature_qualified_name",
+                self.key.feature_qualified_name.as_str(),
+            ),
+            ("correlation_id", self.correlation_id.as_str()),
+        ];
+        if let (Some(entity_type), Some(entity_id)) = (
+            self.key.billing_entity_type.as_deref(),
+            self.key.billing_entity_id.as_deref(),
+        ) {
+            params.push(("billing_entity_type", entity_type));
+            params.push(("billing_entity_id", entity_id));
+        }
+        params
     }
 }
 
@@ -87,6 +115,8 @@ mod tests {
             realm: realm.map(Into::into),
             global_user_id: guid.map(Into::into),
             root_namespace_id: rnid,
+            billing_entity_type: None,
+            billing_entity_id: None,
             instance_id: None,
             unique_instance_id: uiid.map(Into::into),
             instance_version: None,
@@ -188,5 +218,77 @@ mod tests {
             .find(|(k, _)| *k == "correlation_id")
             .map(|(_, v)| *v);
         assert_eq!(correlation_id, Some("req-123"));
+    }
+
+    #[test]
+    fn billing_entity_pair_is_included_in_query_params_and_cache_key_on_saas() {
+        let mut inputs = inputs_with(Some("SaaS"), None, None, Some(9970));
+        inputs.billing_entity_type = Some("top_level_group".into());
+        inputs.billing_entity_id = Some(42);
+
+        let req = CdotRequest::from_inputs(&inputs, "").unwrap();
+        let params = req.as_query_params();
+        let get = |key: &str| params.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+
+        assert_eq!(
+            req.key.billing_entity_type.as_deref(),
+            Some("top_level_group")
+        );
+        assert_eq!(req.key.billing_entity_id.as_deref(), Some("42"));
+        assert_eq!(get("billing_entity_type"), Some("top_level_group"));
+        assert_eq!(get("billing_entity_id"), Some("42"));
+    }
+
+    #[test]
+    fn billing_entity_pair_is_omitted_when_absent() {
+        let inputs = inputs_with(Some("SaaS"), None, None, Some(9970));
+        let req = CdotRequest::from_inputs(&inputs, "").unwrap();
+        let params = req.as_query_params();
+
+        assert!(params.iter().all(|(k, _)| *k != "billing_entity_type"));
+        assert!(params.iter().all(|(k, _)| *k != "billing_entity_id"));
+    }
+
+    #[test]
+    fn malformed_billing_entity_pair_on_saas_returns_none() {
+        for (entity_type, entity_id) in [
+            (Some("top_level_group".into()), None),
+            (None, Some(42)),
+            (Some(String::new()), Some(42)),
+            (Some("top_level_group".into()), Some(0)),
+            (Some("top_level_group".into()), Some(-1)),
+        ] {
+            let mut inputs = inputs_with(Some("SaaS"), None, None, Some(9970));
+            inputs.billing_entity_type = entity_type.clone();
+            inputs.billing_entity_id = entity_id;
+
+            assert!(
+                CdotRequest::from_inputs(&inputs, "").is_none(),
+                "pair ({entity_type:?}, {entity_id:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn billing_entity_pair_is_ignored_off_saas() {
+        for realm in ["self-managed", "SM", "Dedicated"] {
+            let mut inputs = inputs_with(Some(realm), None, Some("uid-1"), None);
+            inputs.billing_entity_type = Some("top_level_group".into());
+            inputs.billing_entity_id = Some(42);
+
+            let req = CdotRequest::from_inputs(&inputs, "").unwrap();
+            let params = req.as_query_params();
+
+            assert!(req.key.billing_entity_type.is_none(), "realm {realm}");
+            assert!(req.key.billing_entity_id.is_none(), "realm {realm}");
+            assert!(
+                params.iter().all(|(k, _)| *k != "billing_entity_type"),
+                "realm {realm}"
+            );
+            assert!(
+                params.iter().all(|(k, _)| *k != "billing_entity_id"),
+                "realm {realm}"
+            );
+        }
     }
 }
