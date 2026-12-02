@@ -300,7 +300,7 @@ impl EntityHandler {
         self.checkpoint_store
             .consolidate(
                 checkpoint_key,
-                &synced_until.unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
+                &synced_until.unwrap_or(Checkpoint::SOURCE_UNAVAILABLE_WATERMARK),
             )
             .await?;
         Ok(PipelineStats::default())

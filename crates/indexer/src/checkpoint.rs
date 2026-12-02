@@ -91,6 +91,8 @@ pub struct Checkpoint {
 }
 
 impl Checkpoint {
+    pub const SOURCE_UNAVAILABLE_WATERMARK: DateTime<Utc> = DateTime::<Utc>::UNIX_EPOCH;
+
     pub fn new(watermark: DateTime<Utc>) -> Self {
         Self {
             watermark,
@@ -98,6 +100,13 @@ impl Checkpoint {
             resume_floor: None,
             attempts: 0,
             indexed_at: None,
+        }
+    }
+
+    pub fn completed(watermark: DateTime<Utc>, indexed_at: DateTime<Utc>) -> Self {
+        Self {
+            indexed_at: Some(indexed_at),
+            ..Self::new(watermark)
         }
     }
 
@@ -125,6 +134,17 @@ impl Checkpoint {
             Progress::Completed => Some(self.watermark),
             Progress::Paging => self.resume_floor,
             Progress::FirstPass => None,
+        }
+    }
+
+    pub fn is_source_unavailable(&self) -> bool {
+        self.is_completed() && self.watermark == Self::SOURCE_UNAVAILABLE_WATERMARK
+    }
+
+    pub fn fresh_until(&self) -> Option<DateTime<Utc>> {
+        match self.synced_until() {
+            Some(synced) if synced == Self::SOURCE_UNAVAILABLE_WATERMARK => self.indexed_at,
+            synced => synced,
         }
     }
 
