@@ -36,3 +36,5 @@ scopes: [one]
 expect:
   load_error:
     code: stage_needs_override
+    line: 7
+    column: 7

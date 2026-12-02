@@ -42,3 +42,5 @@ scopes: [one, two]
 expect:
   load_error:
     code: define_needs_override
+    line: 6
+    column: 3

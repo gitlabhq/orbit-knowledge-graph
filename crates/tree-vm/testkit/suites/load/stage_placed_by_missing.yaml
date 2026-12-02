@@ -37,3 +37,5 @@ scopes: [one]
 expect:
   load_error:
     code: unknown_stage_anchor
+    line: 7
+    column: 7

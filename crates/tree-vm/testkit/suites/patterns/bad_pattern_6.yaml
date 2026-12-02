@@ -26,3 +26,5 @@ inputs:
 expect:
   load_error:
     code: regex
+    line: 9
+    column: 11

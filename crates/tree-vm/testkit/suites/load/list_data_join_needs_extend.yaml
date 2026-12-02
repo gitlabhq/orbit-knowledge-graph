@@ -42,3 +42,5 @@ scopes: [one, two]
 expect:
   load_error:
     code: data_set_twice
+    line: 6
+    column: 3
