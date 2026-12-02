@@ -296,7 +296,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
             .iter()
             .position(|d| *d == name)
             .unwrap_or_else(|| panic!("{} declares no definition {name}", M::NAME));
-        let id = self.run.engine.pipeline.hooks[usize::from(self.slot)][at];
+        let id = self.run.image.pipeline.hooks[usize::from(self.slot)][at];
         self.run.call(id, args)
     }
 
@@ -305,7 +305,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.run.out.edges.push(edge);
         let (count, cap) = (
             self.run.out.edges.len(),
-            self.run.engine.config.max_tree_edges,
+            self.run.image.config.max_tree_edges,
         );
         if cap != 0 && count > cap {
             let path = &self.tree().label;

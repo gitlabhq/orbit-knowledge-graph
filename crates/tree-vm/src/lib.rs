@@ -11,6 +11,7 @@ mod expr;
 mod graph;
 mod host;
 mod id;
+mod image;
 pub mod intern;
 pub mod machine;
 mod macros;

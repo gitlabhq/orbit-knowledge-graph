@@ -1,5 +1,6 @@
 use crate::config::Config;
 use crate::host::{Module, Registration, register};
+use crate::image::Image;
 use crate::intern::Symbols;
 use crate::rules::{Program, Rules, Validated};
 use crate::sentinel::{Cut, Killed, Sentinel};
@@ -58,14 +59,24 @@ impl<'a> Settings<'a> {
 
 pub struct Engine {
     pub(crate) sources: Vec<Mounted>,
-    pub symbols: Symbols,
     pub(crate) sets: Vec<Option<Box<dyn Source>>>,
-    pub(crate) whole_rules: usize,
-    pub config: Config,
-    pub(crate) pipeline: Pipeline,
+    pub(crate) image: Image,
     pub(crate) observer: crate::observe::Active,
     pub(crate) frontend: Box<dyn Frontend>,
-    pub program_hash: u64,
+}
+
+impl std::ops::Deref for Engine {
+    type Target = Image;
+
+    fn deref(&self) -> &Image {
+        &self.image
+    }
+}
+
+impl std::ops::DerefMut for Engine {
+    fn deref_mut(&mut self) -> &mut Image {
+        &mut self.image
+    }
 }
 
 pub(crate) struct Mounted {
@@ -188,14 +199,16 @@ impl EngineBuilder {
         }
         Ok(Engine {
             sources,
-            pipeline,
             sets,
-            whole_rules,
-            symbols,
-            config: self.config,
+            image: Image {
+                symbols,
+                config: self.config,
+                pipeline,
+                whole_rules,
+                program_hash: hash,
+            },
             observer: crate::observe::active(group.unwrap_or("")),
             frontend: self.frontend,
-            program_hash: hash,
         })
     }
 }

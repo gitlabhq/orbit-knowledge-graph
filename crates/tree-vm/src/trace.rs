@@ -6,7 +6,6 @@ use std::sync::{LazyLock, Mutex};
 use rustc_hash::FxHashMap;
 
 use super::observe::{Event, Observer, Site};
-use super::run::fn_name;
 use super::{Entry, Id, Key, Memo, Val};
 
 struct Selector {
@@ -101,7 +100,7 @@ impl Trace {
 }
 
 fn name(site: Site, id: Id<Entry>) -> String {
-    fn_name(site.engine, site.phase, id)
+    site.image.fn_name(site.phase, id)
 }
 
 fn key(site: Site, key: &Key) -> String {

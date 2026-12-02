@@ -4,10 +4,10 @@ use smallvec::SmallVec;
 
 use super::expr::Expr;
 use super::observe::Event;
-use super::program::{Cases, Match, Scratch};
+use super::program::{Cases, Match, Phase, Scratch};
 use super::spec::Cache;
 use super::{
-    Arg, Cursor, Distinct, Entry, Id, Kind, Loc, MAX_FIXPOINT_ROUNDS, Memo, Run, Val, Vals,
+    Arg, Cursor, Distinct, Entry, Id, Kind, Loc, MAX_FIXPOINT_ROUNDS, Memo, Run, Val, Vals, WHOLE,
 };
 
 type Args = SmallVec<[Vals; 3]>;
@@ -496,6 +496,44 @@ fn edge_targets(
     let mut out = Vals::new();
     for at in roots.iter().filter_map(|v| v.loc()) {
         out.extend(run.edge_targets(kind, lacking, at).map(Val::Node));
+    }
+    out
+}
+
+pub(super) fn piece<'t>(
+    phase: &'t Phase,
+    run: &mut Run<'t>,
+    root: Cursor<'_>,
+    id: Id<crate::expr::IndexSpec>,
+) -> crate::tree::Piece {
+    let mut out = crate::tree::Piece::default();
+    let mine: Vec<_> = phase.indexers.iter().filter(|i| i.id == id).collect();
+    let slots = mine.iter().map(|i| i.at.slots.len()).max().unwrap_or(1);
+    let mut w = Scratch::new(slots);
+    for c in root.subtree() {
+        for indexer in mine
+            .iter()
+            .filter(|i| i.at.kinds.iter().any(|&k| k == 0 || k == c.kind()))
+        {
+            if !w.matches(run, &indexer.at, c, &[]) {
+                continue;
+            }
+            let at = (c.ti().get() - root.ti().get(), c.index());
+            let owner = run
+                .scope_above(Loc::from(c))
+                .map_or(at, |l| (l.ti.get() - root.ti().get(), l.node));
+            for key in indexer
+                .key
+                .eval(run, &w.vals)
+                .iter()
+                .filter_map(|&k| run.text_of(k))
+            {
+                out.entry((owner, key)).or_default().push(at);
+                out.entry(((WHOLE, Id::new(WHOLE)), key))
+                    .or_default()
+                    .push(at);
+            }
+        }
     }
     out
 }

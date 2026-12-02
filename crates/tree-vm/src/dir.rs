@@ -3,10 +3,11 @@ use std::path::{Path, PathBuf};
 
 use rustc_hash::FxHashSet;
 
+use crate::Id;
+use crate::image::Image;
 use crate::session::{BLOCK, Session, Store};
 use crate::state::{Stage, State};
 use crate::tree::Tree;
-use crate::{Engine, Id};
 
 pub struct DirStore {
     dir: PathBuf,
@@ -74,15 +75,15 @@ impl Store for DirStore {
 }
 
 impl Session {
-    pub fn save(&self, engine: &Engine, path: &Path, client: &[u8]) -> io::Result<()> {
+    pub fn save(&self, image: &Image, path: &Path, client: &[u8]) -> io::Result<()> {
         let (store, name) = DirStore::at(path);
-        self.write(engine, &store, &name, &name, None, client)?;
+        self.write(image, &store, &name, &name, None, client)?;
         Session::sweep(&store, &[&name])
     }
 
     pub fn stage(
         &self,
-        engine: &Engine,
+        image: &Image,
         snapshot: Snapshot<Open>,
         staged: &Path,
         touched: Option<&FxHashSet<Id<Tree>>>,
@@ -94,7 +95,7 @@ impl Session {
             index: staged.to_path_buf(),
             live,
         }));
-        self.write(engine, &store, &file_name(staged), &name, touched, client)?;
+        self.write(image, &store, &file_name(staged), &name, touched, client)?;
         Ok(snapshot)
     }
 }

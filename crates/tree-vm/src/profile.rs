@@ -9,7 +9,6 @@ use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use super::observe::{Event, Observer, Site};
 use super::program::Match;
-use super::run::fn_name;
 use super::sentinel::Killed;
 use super::sink::{SINK, Sink, Stream};
 use super::{Entry, Id, Key, Memo, Val, Vals};
@@ -350,7 +349,7 @@ impl RunCounters {
     }
 
     fn end(mut self, sink: &Sink, site: Site, tree: &mut TreeRows) {
-        let (engine, phase) = (site.engine, site.phase);
+        let (image, phase) = (site.image, site.phase);
         for (_, (id, _, read)) in self.kept.drain() {
             if !read {
                 self.defs.entry(id).or_default().never_reused += 1;
@@ -359,7 +358,7 @@ impl RunCounters {
         let rule_name = |src: &str| format!("rule {}", cut(src, 60));
         let rules = &self.rules;
         let name = |frame: Frame| match frame {
-            Frame::Fn(id) => clean(&fn_name(engine, phase, id)),
+            Frame::Fn(id) => clean(&image.fn_name(phase, id)),
             Frame::Rule(id) => rule_name(rules.get(&id).map_or("", |(src, _)| src)),
         };
         let root = format!("[{}]", tree.phase);

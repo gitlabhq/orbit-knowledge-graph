@@ -3,7 +3,8 @@ use std::{any::Any, cell::Cell, collections::VecDeque};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use super::observe::{Event, Site};
+use super::image::Image;
+use super::observe::{Active, Event, Observer, Site};
 use super::*;
 use crate::Id;
 use crate::sentinel::{Killed, Meter, Sentinel};
@@ -13,7 +14,9 @@ pub struct Indexed<'t> {
     building: crate::tree::IndexCache,
     pub(super) phase: &'t Phase,
     pub(super) trees: Trees<'t>,
-    pub(super) engine: &'t Engine,
+    pub(super) image: &'t Image,
+    pub(super) observer: &'t Active,
+    pub(super) rules_of: &'t (dyn Fn(Trees<'_>, Id<Tree>) -> usize + Sync),
     pub(super) budget: &'t Sentinel,
     pub(super) set_index: Box<[std::sync::OnceLock<FxHashMap<u32, Vec<Loc>>>]>,
     tails: Box<[std::sync::OnceLock<FxHashMap<u32, Vec<u32>>>]>,
@@ -23,19 +26,23 @@ impl<'t> Indexed<'t> {
     pub(super) fn new(
         phase: &'t Phase,
         trees: Trees<'t>,
-        engine: &'t Engine,
+        image: &'t Image,
+        observer: &'t Active,
+        rules_of: &'t (dyn Fn(Trees<'_>, Id<Tree>) -> usize + Sync),
         budget: &'t Sentinel,
     ) -> Self {
         Self {
             building: Default::default(),
             phase,
             trees,
-            engine,
+            image,
+            observer,
+            rules_of,
             budget,
-            set_index: (0..engine.pipeline.index_count * engine.symbols.tree_sets().len())
+            set_index: (0..image.pipeline.index_count * image.symbols.tree_sets().len())
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
-            tails: (0..engine.pipeline.index_count * engine.symbols.tree_sets().len())
+            tails: (0..image.pipeline.index_count * image.symbols.tree_sets().len())
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
         }
@@ -46,27 +53,27 @@ impl<'t> Indexed<'t> {
         ti: Id<Tree>,
         id: crate::Id<crate::expr::IndexSpec>,
     ) -> (Id<Tree>, &crate::tree::Piece) {
-        let (trees, engine, phase, budget) = (self.trees, self.engine, self.phase, self.budget);
+        let (trees, image, phase, budget) = (self.trees, self.image, self.phase, self.budget);
         let ti = Id::new(ti.get() - trees.get(ti).mount.map_or(0, |m| m.pos));
         let piece = trees.indexes(ti).unwrap_or(&self.building).piece(
-            engine.pipeline.index_count,
+            image.pipeline.index_count,
             id.index(),
             || {
                 let meter = Meter::new(budget, budget);
                 let input = Reading {
                     trees,
                     ti,
-                    rules: engine.rules_of(trees, ti),
+                    rules: (self.rules_of)(trees, ti),
                     graph: None,
                     indexed: None,
                     meter: &meter,
                 };
-                let mut run = Run::new(input, phase, engine);
+                let mut run = Run::new(input, phase, image, self.observer);
                 let root = run.cursor(Loc {
                     ti,
                     node: Id::new(0),
                 });
-                walk::piece(phase, &mut run, root, id)
+                vm::piece(phase, &mut run, root, id)
             },
         );
         (ti, piece)
@@ -77,7 +84,7 @@ impl<'t> Indexed<'t> {
         set: Id<crate::intern::TreeSet>,
         id: crate::Id<crate::expr::IndexSpec>,
     ) -> &FxHashMap<u32, Vec<Loc>> {
-        self.set_index[set.index() * self.engine.pipeline.index_count + id.index()].get_or_init(
+        self.set_index[set.index() * self.image.pipeline.index_count + id.index()].get_or_init(
             || {
                 let mut map: FxHashMap<u32, Vec<Loc>> = FxHashMap::default();
                 for ti in self.trees.range(set).map(Id::new) {
@@ -105,8 +112,8 @@ impl<'t> Indexed<'t> {
         set: Id<crate::intern::TreeSet>,
         id: crate::Id<crate::expr::IndexSpec>,
     ) -> &FxHashMap<u32, Vec<u32>> {
-        self.tails[set.index() * self.engine.pipeline.index_count + id.index()].get_or_init(|| {
-            let syms = &self.engine.symbols.syms;
+        self.tails[set.index() * self.image.pipeline.index_count + id.index()].get_or_init(|| {
+            let syms = &self.image.symbols.syms;
             let mut keys: Vec<u32> = self.set_index(set, id).keys().copied().collect();
             keys.sort_unstable();
             let mut map: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
@@ -204,7 +211,8 @@ pub(super) struct Reading<'t> {
 pub struct Run<'t> {
     pub(super) input: Reading<'t>,
     pub(super) phase: &'t Phase,
-    pub(super) engine: &'t Engine,
+    pub(super) image: &'t Image,
+    pub(super) observer: &'t Active,
     pub(super) graph_reads: std::cell::RefCell<Vec<super::graph::End>>,
     pub(super) out: Out,
     pub(super) states: Box<[Box<dyn Any>]>,
@@ -223,13 +231,19 @@ pub struct Run<'t> {
 }
 
 impl<'t> Run<'t> {
-    pub(super) fn new(input: Reading<'t>, phase: &'t Phase, engine: &'t Engine) -> Self {
-        let registry = &engine.pipeline.registry;
-        engine.on(Event::RunStart);
+    pub(super) fn new(
+        input: Reading<'t>,
+        phase: &'t Phase,
+        image: &'t Image,
+        observer: &'t Active,
+    ) -> Self {
+        let registry = &image.pipeline.registry;
+        Observer::on(observer, Event::RunStart);
         Self {
             input,
             phase,
-            engine,
+            image,
+            observer,
             graph_reads: Default::default(),
             out: Out::default(),
             states: registry.modules.iter().map(|m| (m.state)()).collect(),
@@ -275,18 +289,18 @@ impl<'t> Run<'t> {
             Event::RuleClose { fired: true, .. } => self.fires.set(self.fires.get() + 1),
             _ => {}
         }
-        self.engine.on(e);
+        Observer::on(self.observer, e);
     }
 
     pub(super) fn site(&self) -> Site<'t> {
         Site {
-            engine: self.engine,
+            image: self.image,
             phase: self.phase,
         }
     }
 
     pub(super) fn registry(&self) -> &'t crate::host::Registry {
-        &self.engine.pipeline.registry
+        &self.image.pipeline.registry
     }
 
     pub(super) fn shadow(&self, id: Id<Entry>) -> Id<Entry> {
@@ -297,7 +311,7 @@ impl<'t> Run<'t> {
     }
 
     pub(super) fn symbols(&self) -> &'t crate::intern::Symbols {
-        &self.engine.symbols
+        &self.image.symbols
     }
 
     pub(crate) fn text_of(&self, val: Val) -> Option<u32> {
@@ -383,7 +397,7 @@ impl<'t> Run<'t> {
         let tree = self.input.trees.get(self.input.ti).label.clone();
         for (id, counts) in self.counts.take().into_iter().enumerate() {
             if counts != crate::Counts::default() {
-                let name = fn_name(self.engine, self.phase, Id::new(id as u32));
+                let name = self.image.fn_name(self.phase, Id::new(id as u32));
                 self.out
                     .counters
                     .entries
@@ -435,17 +449,6 @@ impl<'t> Run<'t> {
             self.scopes.insert(node, found);
         }
         found
-    }
-}
-
-pub(super) fn fn_name(engine: &Engine, phase: &Phase, id: Id<Entry>) -> String {
-    let registry = &engine.pipeline.registry;
-    match registry.def_of(id) {
-        Some(def) => phase.defs[def].name.to_string(),
-        None => {
-            let f = registry.function(id);
-            format!("{}.{}", registry.module(f.slot).name, f.name)
-        }
     }
 }
 

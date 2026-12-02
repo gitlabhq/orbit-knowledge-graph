@@ -5,8 +5,8 @@ use smallvec::SmallVec;
 use super::graph::End;
 use super::observe::Event;
 use super::pattern::{self, Cap, Nodes, Pat};
-use super::program::{Pass, Phase, Scratch, Template};
-use super::{Cursor, Edit, Graph, Indexed, Loc, Out, Reading, Run, Tag, Tree, Trees, WHOLE, vm};
+use super::program::{Pass, Phase, Template};
+use super::{Edit, Graph, Indexed, Loc, Out, Reading, Run, Tag, Tree, Trees, vm};
 use crate::intern::Symbols;
 use crate::machine::{self, Log, Machine, Mark};
 use crate::sentinel::{Kill, Killed, Meter, Sentinel};
@@ -153,9 +153,9 @@ struct TreeRun {
 }
 
 impl TreeRun {
-    fn add(&mut self, run: &mut Run<'_>) -> Result<(), Killed> {
+    fn add(&mut self, engine: &Engine, run: &mut Run<'_>) -> Result<(), Killed> {
         self.out
-            .extend(run.end().map_err(|killed| run.engine.killed(killed))?);
+            .extend(run.end().map_err(|killed| engine.killed(killed))?);
         self.reads.extend(run.graph_reads.take());
         Ok(())
     }
@@ -177,7 +177,15 @@ fn walk_shared(
 ) -> Result<Vec<TreeRun>, Killed> {
     let parts: SmallVec<[Part; 4]> = sets.iter().map(Set::part).collect();
     let trees = Trees::Sets(&parts, phase.walks.0 | phase.reads.0);
-    let indexed = Indexed::new(phase, trees, engine, scope);
+    let rules_of = |t: Trees<'_>, ti| engine.rules_of(t, ti);
+    let indexed = Indexed::new(
+        phase,
+        trees,
+        &engine.image,
+        &engine.observer,
+        &rules_of,
+        scope,
+    );
     at.par_iter()
         .map(|&top| {
             let end = trees.range(trees.set_of(top)).end;
@@ -201,10 +209,10 @@ fn walk_shared(
                             indexed: Some(&indexed),
                             meter: &meter,
                         };
-                        let mut run = Run::new(input, phase, engine);
+                        let mut run = Run::new(input, phase, &engine.image, &engine.observer);
                         run.start_modules();
                         segment(&mut run, &mut walk);
-                        done.add(&mut run)?;
+                        done.add(engine, &mut run)?;
                     }
                 }
             }
@@ -330,7 +338,15 @@ fn walk_group<S: Commit>(
                 let writes = {
                     let parts = view(before, S::part(group, cache, &ones), after);
                     let trees = Trees::Sets(&parts, reads);
-                    let indexed = Indexed::new(phase, trees, engine, scope);
+                    let rules_of = |t: Trees<'_>, ti| engine.rules_of(t, ti);
+                    let indexed = Indexed::new(
+                        phase,
+                        trees,
+                        &engine.image,
+                        &engine.observer,
+                        &rules_of,
+                        scope,
+                    );
                     let input = Reading {
                         trees,
                         ti,
@@ -339,10 +355,10 @@ fn walk_group<S: Commit>(
                         indexed: Some(&indexed),
                         meter: &meter,
                     };
-                    let mut run = Run::new(input, phase, engine);
+                    let mut run = Run::new(input, phase, &engine.image, &engine.observer);
                     run.start_modules();
                     let writes = segment(&mut run, &mut walk);
-                    done.add(&mut run)?;
+                    done.add(engine, &mut run)?;
                     writes
                 };
                 if !writes.is_empty() {
@@ -818,44 +834,6 @@ fn keyed_under(tree: &TreeData, at: Id<Node>, depth: u8, kind: u16, out: &mut Ve
     for kid in tree.cursor(at).children() {
         keyed_under(tree, kid.index(), depth - 1, kind, out);
     }
-}
-
-pub(super) fn piece<'t>(
-    phase: &'t Phase,
-    run: &mut Run<'t>,
-    root: Cursor<'_>,
-    id: Id<crate::expr::IndexSpec>,
-) -> crate::tree::Piece {
-    let mut out = crate::tree::Piece::default();
-    let mine: Vec<_> = phase.indexers.iter().filter(|i| i.id == id).collect();
-    let slots = mine.iter().map(|i| i.at.slots.len()).max().unwrap_or(1);
-    let mut w = Scratch::new(slots);
-    for c in root.subtree() {
-        for indexer in mine
-            .iter()
-            .filter(|i| i.at.kinds.iter().any(|&k| k == 0 || k == c.kind()))
-        {
-            if !w.matches(run, &indexer.at, c, &[]) {
-                continue;
-            }
-            let at = (c.ti().get() - root.ti().get(), c.index());
-            let owner = run
-                .scope_above(Loc::from(c))
-                .map_or(at, |l| (l.ti.get() - root.ti().get(), l.node));
-            for key in indexer
-                .key
-                .eval(run, &w.vals)
-                .iter()
-                .filter_map(|&k| run.text_of(k))
-            {
-                out.entry((owner, key)).or_default().push(at);
-                out.entry(((WHOLE, Id::new(WHOLE)), key))
-                    .or_default()
-                    .push(at);
-            }
-        }
-    }
-    out
 }
 
 fn tree_budget(phase: &Phase, engine: &Engine, label: &str) -> Sentinel {

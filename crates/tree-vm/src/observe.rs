@@ -1,6 +1,7 @@
+use super::image::Image;
 use super::program::{Cases, Match};
 use super::sentinel::Killed;
-use super::{Engine, Entry, Id, Key, Kind, Memo, Phase, Vals};
+use super::{Entry, Id, Key, Kind, Memo, Phase, Vals};
 use crate::tree::Edge;
 
 pub(crate) trait Observer: Sync {
@@ -42,7 +43,7 @@ pub(crate) fn active(group: &'static str) -> Active {
     expect(dead_code, reason = "only the profile feature reads events")
 )]
 pub(crate) struct Site<'a> {
-    pub engine: &'a Engine,
+    pub image: &'a Image,
     pub phase: &'a Phase,
 }
 

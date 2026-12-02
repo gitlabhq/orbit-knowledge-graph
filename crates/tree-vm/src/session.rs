@@ -4,10 +4,11 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
+use crate::Id;
+use crate::image::Image;
 use crate::intern::{Interner, Symbols};
 use crate::state::{Stage, State};
 use crate::tree::{Edge, Mount, Node, Tag, Tree, TreeData};
-use crate::{Engine, Id};
 
 pub const SNAPSHOT_VERSION: u32 = 27;
 
@@ -203,7 +204,7 @@ impl Session<Grouped> {
 impl Session {
     pub fn write(
         &self,
-        engine: &Engine,
+        image: &Image,
         store: &dyn Store,
         name: &str,
         since: &str,
@@ -239,12 +240,12 @@ impl Session {
             blocks,
         };
         let shared = Shared {
-            symbols: SymbolsSnapshot::from(&engine.symbols),
+            symbols: SymbolsSnapshot::from(&image.symbols),
             client: client.to_vec(),
         };
         let mut out = zstd::Encoder::new(Vec::new(), 3)?;
         out.write_all(&SNAPSHOT_VERSION.to_le_bytes())?;
-        out.write_all(&engine.program_hash.to_le_bytes())?;
+        out.write_all(&image.program_hash.to_le_bytes())?;
         write_frame(&mut out, &index)?;
         write_frame(&mut out, &shared)?;
         store.put(name, &out.finish()?)
@@ -419,8 +420,8 @@ impl Opened {
         Ok((input, index, u64::from_le_bytes(hash)))
     }
 
-    pub fn read(self, store: &dyn Store, engine: &Engine) -> io::Result<Session> {
-        if self.program_hash != engine.program_hash {
+    pub fn read(self, store: &dyn Store, image: &Image) -> io::Result<Session> {
+        if self.program_hash != image.program_hash {
             return Err(invalid("snapshot was written by a different rule program"));
         }
         let index = self.index;
