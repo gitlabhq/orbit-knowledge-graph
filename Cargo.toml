@@ -286,6 +286,7 @@ indexing-engine-next = { path = "crates/indexing-engine-next" }
 orbit-utils = { path = "crates/utils" }
 orbit-versions = { path = "crates/orbit-versions" }
 pipeline = { path = "crates/query-engine/pipeline" }
+playbooks = { path = "crates/playbooks" }
 query-data-model = { path = "crates/query-data-model" }
 query-engine = { path = "crates/query-engine" }
 shared = { path = "crates/query-engine/shared" }

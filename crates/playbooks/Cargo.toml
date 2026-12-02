@@ -5,10 +5,10 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
-compiler = { path = "../query-engine/compiler" }
-named-queries = { path = "../named-queries" }
-ontology = { path = "../ontology" }
-orbit-utils = { path = "../utils" }
+compiler = { workspace = true }
+named-queries = { workspace = true }
+ontology = { workspace = true }
+orbit-utils = { workspace = true }
 pest = { workspace = true }
 pest_derive = { workspace = true }
 rust-embed = { workspace = true }
