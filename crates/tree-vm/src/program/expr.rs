@@ -13,7 +13,7 @@ use crate::syntax;
 use crate::tree::symbols::Symbols;
 use crate::tree::value::Val;
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub enum Expr {
     Var(u16),
     Lit(Val),
@@ -31,7 +31,7 @@ pub enum Expr {
     Edges(EdgeKind, Option<u8>),
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct IndexSpec {
     pub pattern: syntax::Pattern,
     pub key: Option<syntax::Expr>,

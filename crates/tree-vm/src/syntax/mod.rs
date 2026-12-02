@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 #[derive(serde::Deserialize, Default, Clone)]
 #[serde(deny_unknown_fields)]
+#[derive(Debug)]
 pub struct BudgetSpec {
     pub label: Option<String>,
     pub tree: Option<String>,
@@ -40,6 +41,7 @@ pub struct Pipeline {
 
 #[derive(serde::Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
+#[derive(Debug)]
 pub struct StubSpec {
     pub kind: String,
     pub tag: String,

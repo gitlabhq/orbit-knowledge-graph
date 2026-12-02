@@ -1,5 +1,6 @@
 pub(crate) mod compile;
 pub(crate) mod counters;
+mod dump;
 pub(crate) mod expr;
 pub(crate) mod host;
 pub(crate) mod image;
@@ -24,6 +25,7 @@ pub(crate) const MAX_FIXPOINT_ROUNDS: u32 = 64;
 
 pub(crate) type Key = (Id<Entry>, SmallVec<[Val; 4]>);
 
+#[derive(Debug)]
 pub(crate) struct Match {
     #[cfg_attr(
         not(feature = "profile"),
@@ -115,6 +117,7 @@ impl Cases {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct Template {
     pub(crate) case: u16,
     pub(crate) tpl: Tpl<Expr>,
@@ -124,6 +127,7 @@ pub(crate) struct Template {
     pub(crate) tag_on: Option<u16>,
 }
 
+#[derive(Debug)]
 pub(crate) struct Pass {
     pub(crate) cases: Cases,
     pub(crate) slots: usize,
@@ -134,6 +138,7 @@ pub(crate) struct Pass {
     pub(crate) parses: bool,
 }
 
+#[derive(Debug)]
 pub struct Def {
     pub(crate) name: Box<str>,
     pub(crate) cases: Cases,
@@ -156,6 +161,7 @@ impl Def {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct Indexer {
     pub(crate) at: Match,
     pub(crate) id: Id<IndexSpec>,
@@ -167,13 +173,13 @@ pub(crate) struct Indexer {
     pub(crate) label: Box<str>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct RowShape {
     pub name: String,
     pub values: Vec<String>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Roles {
     pub kinds: Vec<u16>,
     pub tags: Vec<u32>,
@@ -201,7 +207,7 @@ pub struct Phase {
     pub(crate) mounted_by_lang: Vec<Vec<u16>>,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TreeSets(pub u64);
 
 impl TreeSets {
@@ -263,6 +269,7 @@ impl Phase {
     }
 }
 
+#[derive(Debug)]
 pub struct Group {
     pub name: String,
     pub phases: std::ops::Range<usize>,
@@ -282,6 +289,7 @@ pub struct Pipeline {
     pub(crate) stubs: Option<crate::syntax::StubSpec>,
 }
 
+#[derive(Debug)]
 pub(crate) struct Budgeted {
     pub(crate) label: &'static str,
     pub(crate) key: Option<String>,

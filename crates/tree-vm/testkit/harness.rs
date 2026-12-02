@@ -251,6 +251,12 @@ impl Drop for Dir {
 pub fn run(path: &str) {
     let text = std::fs::read_to_string(path).unwrap();
     let case: Case = serde_saphyr::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}"));
+    if let Some(dir) = std::env::var_os("KIT_IR_DUMP") {
+        let dump =
+            build_engine(&case, config(&case, false), None).map_or_else(|e| e, |e| e.ir_dump());
+        let name = path.trim_start_matches("./").replace('/', "_");
+        std::fs::write(std::path::Path::new(&dir).join(name), dump).unwrap();
+    }
     let steps = match case.steps.is_empty() {
         true => vec![Step::Index],
         false => case.steps.clone(),
