@@ -1,0 +1,30 @@
+name: a native call over a product of two large value sets is killed at its step budget
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: [next]
+  tree_sets: { each: per_input }
+  kinds: [unit, item, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: product, walks: [each], budget: { label: link, tree: link_steps } }
+modules:
+  product.yaml: |
+    module:
+      name: product
+      layer: core
+      applies: all
+    stages:
+      product:
+        product:
+          - '(item !(item))':
+              next: { from: 'ancestors($ROOT)', to: 'ancestors($ROOT)' }
+inputs:
+  - { label: deep, generate: { root: unit, kind: item, depth: 1000 } }
+config: { budgets: { link_steps: { steps: 1000 } } }
+expect:
+  edges_count: 0
+  kills:
+  - deep ran 1001 steps in link against a 1000 steps budget
