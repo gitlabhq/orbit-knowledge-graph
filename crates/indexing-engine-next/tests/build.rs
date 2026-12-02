@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use indexing_engine_next::prelude::*;
-use indexing_engine_next::{BuildError, Engine, EngineConfig, LaneConfig, LaneId, PoolConfig};
+use indexing_engine_next::{
+    BuildError, Engine, EngineConfig, LaneConfig, LaneId, MAX_TASK_AGE, PoolConfig,
+};
 use support::{DownstreamPlanner, TestPlanner, TestWorker, nonzero};
 
 struct FirstStatusWriter;
@@ -50,8 +52,17 @@ fn lane() -> LaneConfig {
 }
 
 #[test]
-fn a_name_must_not_be_empty_or_hold_a_slash_or_a_space() {
-    for name in ["", "parse/big", "parse big"] {
+fn a_name_must_be_lowercase_parts_joined_by_dots() {
+    for name in [
+        "",
+        "parse/big",
+        "parse big",
+        "Parse",
+        "parse..big",
+        ".parse",
+        "parse*",
+        "parse-big",
+    ] {
         let built = Engine::builder()
             .module(|engine| {
                 engine.pool(name);
@@ -117,6 +128,23 @@ fn an_on_timeout_lane_must_belong_to_the_same_worker() {
 }
 
 #[test]
+fn a_lane_max_age_must_stay_below_the_max_task_age() {
+    let too_old = MAX_TASK_AGE;
+    let config = EngineConfig::default().with_lane(
+        LaneId::new("test.worker", Lane::DEFAULT),
+        lane().max_age(too_old),
+    );
+
+    assert_eq!(
+        build_test_flow(config),
+        Some(BuildError::LaneOlderThanMaxTaskAge {
+            lane: LaneId::new("test.worker", Lane::DEFAULT),
+            max_age: too_old,
+        })
+    );
+}
+
+#[test]
 fn a_config_pool_must_be_registered_by_a_module() {
     let config = EngineConfig::default().with_pool("parse", PoolConfig::Pod(nonzero(4)));
 
@@ -124,6 +152,41 @@ fn a_config_pool_must_be_registered_by_a_module() {
         build_test_flow(config),
         Some(BuildError::UnregisteredPool {
             pool: "parse".to_owned()
+        })
+    );
+}
+
+struct EmptyBatchPlanner;
+
+#[async_trait]
+impl Planner for EmptyBatchPlanner {
+    const NAME: &'static str = "empty.batch.planner";
+
+    fn triggers() -> Vec<Trigger> {
+        vec![Trigger::Stream {
+            subjects: &["tasks.changed"],
+            batch: 0,
+            linger: Duration::from_secs(1),
+        }]
+    }
+
+    async fn plan(&self, _: &mut PlanContext, _: Fired) -> Result<(), PlanError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_stream_trigger_must_take_at_least_one_event_at_a_time() {
+    let built = Engine::builder()
+        .module(|engine| {
+            engine.planner(EmptyBatchPlanner);
+        })
+        .build();
+
+    assert_eq!(
+        built.err(),
+        Some(BuildError::EmptyTriggerBatch {
+            planner: "empty.batch.planner"
         })
     );
 }

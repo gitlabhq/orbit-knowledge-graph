@@ -44,8 +44,13 @@ async fn keyset_paging() {
     run_subtests!(
         &ctx,
         keyset_paging::agent_sessions_page_by_sort_key_without_skips_or_duplicates,
+        keyset_paging::full_load_hides_sessions_whose_newest_version_is_an_unmerged_tombstone,
+        keyset_paging::pages_keep_every_version_of_their_last_key,
         keyset_paging::agent_sessions_resume_from_a_saved_cursor,
         keyset_paging::agent_sessions_restart_when_the_saved_cursor_has_the_old_sort_key_arity,
+        keyset_paging::finding_pages_read_wide_columns_only_for_the_returned_rows,
+        keyset_paging::finding_pages_honor_max_block_size,
+        keyset_paging::finding_pages_do_not_read_ahead_in_every_part,
     );
 }
 

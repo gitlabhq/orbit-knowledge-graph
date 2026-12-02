@@ -2807,7 +2807,11 @@ dependencies = [
  "circuit-breaker",
  "flate2",
  "futures",
+ "http",
+ "hyper-util",
  "jsonwebtoken",
+ "opentelemetry",
+ "opentelemetry_sdk",
  "orbit-log-fields",
  "orbit-observability",
  "orbit-server-config",
@@ -2819,6 +2823,7 @@ dependencies = [
  "strum 0.28.0",
  "thiserror 2.0.18",
  "tokio",
+ "url",
 ]
 
 [[package]]
@@ -3434,14 +3439,21 @@ name = "indexing-engine-next"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-nats",
  "async-trait",
+ "bolero",
+ "futures",
  "orbit-log-fields",
  "parking_lot",
  "rand 0.10.2",
  "serde",
  "serde_json",
+ "testcontainers",
+ "testcontainers-modules",
  "thiserror 2.0.18",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -4023,13 +4035,14 @@ checksum = "3752f229dcc5a481d60f385fa479ff46818033d881d2d801aa27dffcfb5e8306"
 
 [[package]]
 name = "labkit"
-version = "0.10.0"
-source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.10.0#9428cb082fab40e118e45ae5fd2070fffc3ba202"
+version = "0.12.0"
+source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.12.0#d6d029a32916d72eed29d2fe4c00e328bae5b654"
 dependencies = [
  "axum",
  "axum-server",
  "futures-util",
  "http",
+ "http-body",
  "labkit-fields",
  "opentelemetry",
  "opentelemetry-appender-tracing",
@@ -4037,6 +4050,8 @@ dependencies = [
  "opentelemetry-prometheus",
  "opentelemetry_sdk",
  "pin-project-lite",
+ "procfs",
+ "procfs-core",
  "prometheus",
  "rustls",
  "serde",
@@ -4056,8 +4071,8 @@ dependencies = [
 
 [[package]]
 name = "labkit-config"
-version = "0.10.0"
-source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.10.0#9428cb082fab40e118e45ae5fd2070fffc3ba202"
+version = "0.12.0"
+source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.12.0#d6d029a32916d72eed29d2fe4c00e328bae5b654"
 dependencies = [
  "prost",
  "prost-protovalidate",
@@ -4069,11 +4084,11 @@ dependencies = [
 
 [[package]]
 name = "labkit-events"
-version = "0.10.0"
-source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.10.0#9428cb082fab40e118e45ae5fd2070fffc3ba202"
+version = "0.12.0"
+source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.12.0#d6d029a32916d72eed29d2fe4c00e328bae5b654"
 dependencies = [
  "base64 0.22.1",
- "chrono",
+ "jiff",
  "parking_lot",
  "rand 0.10.2",
  "reqwest 0.12.28",
@@ -4087,8 +4102,8 @@ dependencies = [
 
 [[package]]
 name = "labkit-fields"
-version = "0.10.0"
-source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.10.0#9428cb082fab40e118e45ae5fd2070fffc3ba202"
+version = "0.12.0"
+source = "git+https://gitlab.com/gitlab-org/rust/labkit-rs.git?tag=v0.12.0#d6d029a32916d72eed29d2fe4c00e328bae5b654"
 
 [[package]]
 name = "lalrpop-util"
@@ -6243,6 +6258,27 @@ dependencies = [
  "syn 2.0.118",
  "version_check",
  "yansi",
+]
+
+[[package]]
+name = "procfs"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "25485360a54d6861439d60facef26de713b1e126bf015ec8f98239467a2b82f7"
+dependencies = [
+ "bitflags 2.13.0",
+ "procfs-core",
+ "rustix",
+]
+
+[[package]]
+name = "procfs-core"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6401bf7b6af22f78b563665d15a22e9aef27775b79b149a66ca022468a4e405"
+dependencies = [
+ "bitflags 2.13.0",
+ "hex",
 ]
 
 [[package]]

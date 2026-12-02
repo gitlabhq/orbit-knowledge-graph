@@ -31,11 +31,11 @@ tests:
       MATCH (d:Definition)
       WHERE d.file_path = 'main.ts'
         AND d.definition_type IN ['Interface', 'Class', 'Method']
-      RETURN d.name AS name, d.definition_type AS type
+      RETURN d.name AS name, d.fqn AS fqn, d.definition_type AS type
       ORDER BY name
     assert:
-      - { row_count: 8 }
-      - { unique: name }
+      - { row_count: 9 }
+      - { unique: fqn }
       - { row: { name: "Animal", type: "Class" } }
       - { row: { name: "Dog", type: "Class" } }
       - { row: { name: "Puppy", type: "Class" } }
@@ -43,7 +43,8 @@ tests:
       - { row: { name: "fetch", type: "Method" } }
       - { row: { name: "greet", type: "Method" } }
       - { row: { name: "play", type: "Method" } }
-      - { row: { name: "speak", type: "Method" } }
+      - { row: { fqn: "Dog::speak", type: "Method" } }
+      - { row: { fqn: "Speakable::speak", type: "Method" } }
 
   - name: Dog.fetch() does not resolve this.greet() cross-class
     query: |

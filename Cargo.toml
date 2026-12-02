@@ -55,11 +55,11 @@ members = [
 [workspace.dependencies]
 orbit-observability = { path = "crates/orbit-observability" }
 orbit-log-fields = { path = "crates/orbit-log-fields" }
-labkit = { git = "https://gitlab.com/gitlab-org/rust/labkit-rs.git", tag = "v0.10.0" }
-labkit-fields = { git = "https://gitlab.com/gitlab-org/rust/labkit-rs.git", tag = "v0.10.0" }
-labkit-config = { git = "https://gitlab.com/gitlab-org/rust/labkit-rs.git", tag = "v0.10.0" }
+labkit = { git = "https://gitlab.com/gitlab-org/rust/labkit-rs.git", tag = "v0.12.0" }
+labkit-fields = { git = "https://gitlab.com/gitlab-org/rust/labkit-rs.git", tag = "v0.12.0" }
+labkit-config = { git = "https://gitlab.com/gitlab-org/rust/labkit-rs.git", tag = "v0.12.0" }
 # No bundled ring provider: every binary installs its rustls provider before building a Tracker.
-labkit-events = { git = "https://gitlab.com/gitlab-org/rust/labkit-rs.git", tag = "v0.10.0", default-features = false }
+labkit-events = { git = "https://gitlab.com/gitlab-org/rust/labkit-rs.git", tag = "v0.12.0", default-features = false }
 arrow = { version = "60.0.0", default-features = false }
 bumpalo = { version = "3.20.2", features = ["collections"] }
 cargo-platform = "0.3.3"
@@ -131,6 +131,9 @@ toml_edit = "0.25"
 toon-format = { version = "0.5.0", default-features = false }
 opentelemetry = { version = "0.32", default-features = false, features = ["metrics"] }
 opentelemetry_sdk = "0.32"
+url = "2.5"
+http = "1"
+hyper-util = "0.1.20"
 tracing = "0.1.44"
 uuid = { version = "1.19.0", features = ["v4", "serde"] }
 bolero = "0.13.4"
@@ -258,6 +261,34 @@ tree-sitter-typescript = "0.23.2"
 tree-sitter-yaml = "0.7.2"
 tree-sitter-zig = "1.1.2"
 twox-hash = { version = "2.1", default-features = false }
+code-graph = { path = "crates/code-graph" }
+code-graph-incremental = { path = "crates/code-graph-incremental" }
+compiler = { path = "crates/query-engine/compiler" }
+compiler-pipeline-macros = { path = "crates/query-engine/compiler-pipeline-macros" }
+duckdb-client = { path = "crates/duckdb-client" }
+formatters = { path = "crates/query-engine/formatters" }
+gitaly-protos = { path = "crates/gitaly-protos" }
+indexer = { path = "crates/indexer" }
+indexer-duckdb = { path = "crates/indexer/duckdb" }
+integration-testkit = { path = "crates/integration-testkit" }
+named-queries = { path = "crates/named-queries" }
+ontology = { path = "crates/ontology" }
+orbit-analytics = { path = "crates/orbit-analytics" }
+orbit-arrow = { path = "crates/utils/arrow" }
+orbit-billing = { path = "crates/orbit-billing" }
+orbit-migrations = { path = "crates/orbit-migrations" }
+orbit-prompts = { path = "crates/orbit-prompts" }
+orbit-search = { path = "crates/orbit-search" }
+orbit-server = { path = "crates/orbit-server" }
+orbit-server-config = { path = "crates/orbit-server-config" }
+orbit-utils = { path = "crates/utils" }
+orbit-versions = { path = "crates/orbit-versions" }
+pipeline = { path = "crates/query-engine/pipeline" }
+query-data-model = { path = "crates/query-data-model" }
+query-engine = { path = "crates/query-engine" }
+shared = { path = "crates/query-engine/shared" }
+treesitter-visit = { path = "crates/code-graph/treesitter-visit" }
+types = { path = "crates/query-engine/types" }
 
 [profile.dev]
 debug = "line-tables-only"

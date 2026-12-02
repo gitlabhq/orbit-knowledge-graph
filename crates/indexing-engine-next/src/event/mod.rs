@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::lane::{Lane, LaneId};
 use crate::lease::Hold;
+use crate::next_step::NextStep;
 use crate::payload::{Key, Tenant};
 use crate::task::TaskId;
 
@@ -14,6 +15,7 @@ pub(crate) use log::LogObserver;
 pub enum EngineEvent {
     Task(TaskEvent),
     Lane(LaneEvent),
+    Trigger(TriggerEvent),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,16 +36,31 @@ pub struct TaskIdentity {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TaskStep {
-    Submitted { already_pending: bool },
+    Submitted {
+        already_pending: bool,
+    },
     Published,
     Delivered,
     LeaseAcquired(Hold),
-    GivenBack { delay: Duration },
-    Started { cleared_pending: bool },
+    GivenBack {
+        delay: Duration,
+    },
+    Started {
+        cleared_pending: bool,
+        waited: Duration,
+        attempt: u16,
+    },
     Renewed(Hold),
     RenewalLost,
     RenewalFailed(Failure),
-    Finished { released_lease: bool },
+    Finished {
+        released_lease: bool,
+        changed: bool,
+    },
+    Failed {
+        failure: Failure,
+        next: NextStep,
+    },
     Abandoned(Failure),
     PortCallFailed(Failure),
 }
@@ -58,6 +75,28 @@ pub struct LaneEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LaneStep {
     PullFailed(Failure),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TriggerEvent {
+    pub at: SystemTime,
+    pub planner: &'static str,
+    pub step: TriggerStep,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TriggerStep {
+    PullFailed(Failure),
+    PlanFailed {
+        failure: Failure,
+        retry_after: Duration,
+    },
+    Dropped {
+        events: usize,
+        failure: Failure,
+    },
+    SettleFailed(Failure),
+    ClaimFailed(Failure),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,6 +124,7 @@ impl TaskStep {
             TaskStep::RenewalLost => "renewal_lost",
             TaskStep::RenewalFailed(_) => "renewal_failed",
             TaskStep::Finished { .. } => "finished",
+            TaskStep::Failed { .. } => "failed",
             TaskStep::Abandoned(_) => "abandoned",
             TaskStep::PortCallFailed(_) => "port_call_failed",
         }
@@ -93,6 +133,7 @@ impl TaskStep {
     pub fn failure(&self) -> Option<&Failure> {
         match self {
             TaskStep::RenewalFailed(failure)
+            | TaskStep::Failed { failure, .. }
             | TaskStep::Abandoned(failure)
             | TaskStep::PortCallFailed(failure) => Some(failure),
             TaskStep::Submitted { .. }

@@ -1,5 +1,5 @@
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use clap::ValueEnum;
 use serde_json::{Value, json};
@@ -13,55 +13,8 @@ pub(crate) enum Kind {
     Instructions,
 }
 
-const SEARCH_COMMANDS: &[&str] = &["ack", "ag", "egrep", "fgrep", "grep", "rg", "ripgrep"];
-
 const COMMAND_WRAPPERS: &[&str] = &[
     "command", "env", "git", "nice", "nohup", "sudo", "time", "timeout", "xargs",
-];
-
-const WRAPPER_VALUE_FLAGS: &[&str] = &[
-    "-C", "-E", "-I", "-L", "-P", "-a", "-c", "-d", "-g", "-n", "-s", "-u",
-];
-
-const SHELLS: &[&str] = &["bash", "sh", "zsh"];
-
-const PATTERN_FLAGS: &[&str] = &["-e", "-f", "--regexp", "--file"];
-
-const INFO_FLAGS: &[&str] = &["--files", "--type-list", "--version", "-V", "--help"];
-
-const RG_VALUE_SHORT: &str = "ABCEMTdefgjmrt";
-const GREP_VALUE_SHORT: &str = "ABCDdefm";
-const VALUE_LONG: &[&str] = &[
-    "--after-context",
-    "--before-context",
-    "--colors",
-    "--context",
-    "--context-separator",
-    "--devices",
-    "--directories",
-    "--encoding",
-    "--exclude",
-    "--exclude-dir",
-    "--file",
-    "--glob",
-    "--iglob",
-    "--ignore-dir",
-    "--include",
-    "--label",
-    "--max-columns",
-    "--max-count",
-    "--max-depth",
-    "--max-filesize",
-    "--pre",
-    "--pre-glob",
-    "--regexp",
-    "--replace",
-    "--sort",
-    "--sortr",
-    "--threads",
-    "--type",
-    "--type-add",
-    "--type-not",
 ];
 
 pub(crate) fn run(kind: Kind, gitlab: bool, no_gitlab: bool) -> bool {
@@ -91,13 +44,8 @@ fn nudge(text: &str) -> Value {
 }
 
 fn respond(kind: Kind, call: &Value, gitlab: bool) -> Option<Value> {
-    if !matches!(kind, Kind::Search) {
-        return None;
-    }
-    if gitlab && reads_gitlab_with_glab(call) {
-        return Some(nudge(spec::gitlab_nudge_text()));
-    }
-    should_nudge(call).then(|| nudge(spec::search_nudge_text()))
+    let reads_gitlab = matches!(kind, Kind::Search) && gitlab && reads_gitlab_with_glab(call);
+    reads_gitlab.then(|| nudge(spec::gitlab_nudge_text()))
 }
 
 const GLAB_READ_GROUPS: &[&str] = &["mr", "issue", "ci", "pipeline", "job", "incident", "epic"];
@@ -110,7 +58,7 @@ fn reads_gitlab_with_glab(call: &Value) -> bool {
         .get("command")
         .and_then(Value::as_str)
         .unwrap_or("");
-    segments(command).iter().any(|(words, _)| {
+    segments(command).iter().any(|words| {
         let mut words = words.iter().map(String::as_str).skip_while(|w| {
             w.starts_with('-')
                 || w.contains('=')
@@ -155,44 +103,10 @@ fn local_graph_exists() -> bool {
     root.join("local/manifest.duckdb").is_file()
 }
 
-fn work_tree(cwd: &Path) -> Option<PathBuf> {
-    let cwd = dunce::canonicalize(cwd).ok()?;
-    cwd.ancestors()
-        .find(|dir| dir.join(".git").exists())
-        .map(Path::to_path_buf)
-}
-
-fn should_nudge(call: &Value) -> bool {
-    let tool_input = call.get("tool_input").unwrap_or(call);
-    let cwd = Path::new(call.get("cwd").and_then(Value::as_str).unwrap_or("."));
-    let Some(root) = work_tree(cwd) else {
-        return false;
-    };
-    let field = |name: &str| tool_input.get(name).and_then(Value::as_str).unwrap_or("");
-    let command = field("command");
-    if command.is_empty() {
-        let path = field("path");
-        return call.get("tool_name").and_then(Value::as_str) != Some("Glob")
-            && !field("pattern").is_empty()
-            && (path.is_empty() || tree_dir(cwd, &root, path));
-    }
-    command_searches_tree(command, cwd, &root)
-}
-
-fn command_searches_tree(command: &str, cwd: &Path, root: &Path) -> bool {
-    segments(command)
-        .iter()
-        .any(|(words, piped)| searches_tree(words, *piped, cwd, root))
-}
-
-fn tree_dir(cwd: &Path, root: &Path, path: &str) -> bool {
-    dunce::canonicalize(cwd.join(path)).is_ok_and(|full| full.is_dir() && full.starts_with(root))
-}
-
-fn segments(command: &str) -> Vec<(Vec<String>, bool)> {
+fn segments(command: &str) -> Vec<Vec<String>> {
     let mut segments = Vec::new();
     let (mut words, mut word, mut started) = (Vec::new(), String::new(), false);
-    let (mut quote, mut piped) = (None, false);
+    let mut quote = None;
     let mut chars = command.chars().peekable();
     let finish = |words: &mut Vec<String>, word: &mut String, started: &mut bool| {
         if *started {
@@ -235,9 +149,10 @@ fn segments(command: &str) -> Vec<(Vec<String>, bool)> {
             }
             (None, '|' | ';' | '&' | '\n' | '(' | ')' | '`') => {
                 finish(&mut words, &mut word, &mut started);
-                segments.push((std::mem::take(&mut words), piped));
-                let doubled = matches!(c, '|' | '&') && chars.next_if_eq(&c).is_some();
-                piped = c == '|' && !doubled;
+                segments.push(std::mem::take(&mut words));
+                if matches!(c, '|' | '&') {
+                    chars.next_if_eq(&c);
+                }
             }
             (None, c) if c.is_whitespace() => finish(&mut words, &mut word, &mut started),
             (None, c) => {
@@ -247,8 +162,8 @@ fn segments(command: &str) -> Vec<(Vec<String>, bool)> {
         }
     }
     finish(&mut words, &mut word, &mut started);
-    segments.push((words, piped));
-    segments.retain(|(words, _)| !words.is_empty());
+    segments.push(words);
+    segments.retain(|words| !words.is_empty());
     segments
 }
 
@@ -257,110 +172,25 @@ fn program(word: &str) -> &str {
     name.strip_suffix(".exe").unwrap_or(name)
 }
 
-fn searches_tree(words: &[String], piped: bool, cwd: &Path, root: &Path) -> bool {
-    let mut words = words.iter().map(String::as_str);
-    let mut via_git = false;
-    let mut in_wrapper = false;
-    let name = loop {
-        match words.next() {
-            None => return false,
-            Some(w) if in_wrapper && WRAPPER_VALUE_FLAGS.contains(&w) => {
-                words.next();
-            }
-            Some(w) if w.starts_with('-') || w.contains('=') => continue,
-            Some(w) => {
-                let name = program(w);
-                if !COMMAND_WRAPPERS.contains(&name) {
-                    break name;
-                }
-                in_wrapper = true;
-                via_git |= matches!(name, "git" | "xargs");
-            }
-        }
-    };
-    let rest: Vec<&str> = words.collect();
-    if SHELLS.contains(&name) {
-        return rest
-            .iter()
-            .position(|w| w.starts_with('-') && !w.starts_with("--") && w.ends_with('c'))
-            .and_then(|at| rest.get(at + 1))
-            .is_some_and(|script| command_searches_tree(script, cwd, root));
-    }
-    if !SEARCH_COMMANDS.contains(&name) {
-        return false;
-    }
-    let ripgrep_like = matches!(name, "rg" | "ripgrep" | "ag" | "ack");
-    let value_short = match ripgrep_like {
-        true => RG_VALUE_SHORT,
-        false => GREP_VALUE_SHORT,
-    };
-    let (mut positionals, mut recursive, mut pattern_flag) = (Vec::new(), false, false);
-    let mut rest = rest.into_iter();
-    while let Some(word) = rest.next() {
-        if word == "--" {
-            positionals.extend(rest.by_ref());
-            break;
-        }
-        if INFO_FLAGS.contains(&word) || (ripgrep_like && word == "-h") {
-            return false;
-        }
-        if let Some(long) = word.strip_prefix("--") {
-            let flag = long.split('=').next().unwrap_or(long);
-            recursive |= matches!(flag, "recursive" | "dereference-recursive")
-                || word == "--directories=recurse";
-            pattern_flag |= PATTERN_FLAGS.contains(&format!("--{flag}").as_str());
-            if !long.contains('=') && VALUE_LONG.contains(&word) {
-                let value = rest.next();
-                recursive |= word == "--directories" && value == Some("recurse");
-            }
-            continue;
-        }
-        if let Some(cluster) = word.strip_prefix('-').filter(|c| !c.is_empty()) {
-            let value_at = cluster.find(|c: char| value_short.contains(c));
-            let flags = &cluster[..value_at.map_or(cluster.len(), |at| at + 1)];
-            recursive |= !ripgrep_like && flags.contains(['r', 'R']);
-            pattern_flag |= flags.ends_with(['e', 'f']) && value_at.is_some();
-            if value_at.is_some_and(|at| at + 1 == cluster.len()) {
-                rest.next();
-            }
-            continue;
-        }
-        positionals.push(word);
-    }
-    let paths = match pattern_flag {
-        true => positionals.as_slice(),
-        false => positionals.get(1..).unwrap_or_default(),
-    };
-    let greps_tree = ripgrep_like && paths.is_empty() && !piped;
-    let greps_here = recursive && paths.is_empty();
-    via_git || greps_tree || greps_here || paths.iter().any(|p| tree_dir(cwd, root, p))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn grep_family_and_the_grep_tool_nudge() {
+    fn code_searches_never_nudge() {
         for command in [
             "rg -n foo src/",
             "grep -r foo .",
-            "sudo rg foo",
             "git grep foo",
-            "RUST_LOG=debug rg foo",
-            "rg -nA3 foo",
-            "rg foo 2>&1 | head",
-            "bash -lc \"rg foo\"",
             "cd src && rg foo",
         ] {
             let call =
                 json!({"cwd": env!("CARGO_MANIFEST_DIR"), "tool_input": {"command": command}});
-            assert!(respond(Kind::Search, &call, false).is_some(), "{command}");
+            assert!(respond(Kind::Search, &call, true).is_none(), "{command}");
         }
+
         let tool = json!({"tool_name": "Grep", "tool_input": {"pattern": "fn main"}});
-        assert!(respond(Kind::Search, &tool, false).is_some());
-        let file = json!({"cwd": env!("CARGO_MANIFEST_DIR"), "tool_name": "Grep", "tool_input": {"pattern": "rand", "path": "Cargo.toml"}});
-        assert!(respond(Kind::Search, &file, false).is_none());
+        assert!(respond(Kind::Search, &tool, true).is_none());
     }
 
     #[test]
@@ -370,15 +200,18 @@ mod tests {
                 json!({"cwd": env!("CARGO_MANIFEST_DIR"), "tool_input": {"command": command}});
             respond(Kind::Search, &call, true).is_some()
         };
+
         for command in [
             "glab mr view 42",
             "glab issue list --label bug",
             "glab ci trace 9",
             "glab api projects/1/merge_requests",
             "glab api -X GET projects/1",
+            "cd repo && glab mr view 42 | head",
         ] {
             assert!(nudged(command), "{command}");
         }
+
         for command in [
             "glab mr create --fill",
             "glab mr note 42 -m hi",
@@ -388,34 +221,12 @@ mod tests {
             "glab api graphql -f query='mutation { x }'",
             "glab auth login",
             "glab orbit grep x",
+            "git commit -m \"x; glab mr view 1\"",
         ] {
             assert!(!nudged(command), "{command}");
         }
-    }
 
-    #[test]
-    fn reads_listings_and_other_commands_never_nudge() {
-        for command in [
-            "cat src/main.rs",
-            "find . -name '*.rs'",
-            "git log --grep=foo",
-            "cat x.txt | grep foo",
-            "rg -n rand Cargo.toml",
-            "rg --files",
-            "rg foo /usr/include",
-            "git commit -m \"x; rg foo\"",
-        ] {
-            let call =
-                json!({"cwd": env!("CARGO_MANIFEST_DIR"), "tool_input": {"command": command}});
-            assert!(respond(Kind::Search, &call, false).is_none(), "{command}");
-        }
-        let outside = json!({"cwd": "/", "tool_input": {"command": "rg foo"}});
-        assert!(respond(Kind::Search, &outside, false).is_none());
-        let elsewhere = json!({"cwd": env!("CARGO_MANIFEST_DIR"), "tool_name": "Grep", "tool_input": {"pattern": "x", "path": "/usr"}});
-        assert!(respond(Kind::Search, &elsewhere, false).is_none());
-        let glob = json!({"tool_name": "Glob", "tool_input": {"pattern": "*.rs"}});
-        assert!(respond(Kind::Search, &glob, false).is_none());
-        let read = json!({"tool_input": {"file_path": "/repo/src/main.rs"}});
-        assert!(respond(Kind::Read, &read, false).is_none());
+        let call = json!({"tool_input": {"command": "glab mr view 42"}});
+        assert!(respond(Kind::Search, &call, false).is_none());
     }
 }

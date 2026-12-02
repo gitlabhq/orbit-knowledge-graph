@@ -213,7 +213,9 @@ impl Pipeline {
                 .last()
                 .expect("non-empty page has a last block");
             cursor = cursor.advance(last_block, &plan.sort_key)?;
-            let has_more = rows_in_page >= base_query.batch_size() || page.truncated;
+            let has_more = rows_in_page >= base_query.batch_size()
+                || page.truncated
+                || base_query.reads_keys_first();
             base_query.set_batch_size(next_page_limit(
                 base_query.batch_size(),
                 plan_limit,
@@ -527,7 +529,6 @@ mod tests {
             )
             .expect("valid template"),
             watermark_column: "_siphon_watermark".to_string(),
-            deleted_column: "_siphon_deleted".to_string(),
             sort_key: vec!["id".to_string()],
             batch_size,
             transform: TransformSpec::DataFusion(vec![Transformation {

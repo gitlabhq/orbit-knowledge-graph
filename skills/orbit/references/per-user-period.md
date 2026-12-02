@@ -21,6 +21,8 @@ Swap `AUTHORED` for `MERGED`, `REVIEWER` or `APPROVED` to rank mergers,
 reviewers or approvers. `AUTHORED` means the user wrote the MR and `MERGED`
 means the user merged it. `REVIEWER` means the user was assigned as a reviewer;
 the edge carries no review state. `APPROVED` means the user approved the MR.
+`REQUESTED_CHANGES` means the user requested changes on the MR at least once;
+it stays after they approve, and repeated rounds count once.
 Leave out `mr.state = 'merged'` on `REVIEWER` and `APPROVED`: the `merged_at`
 window already implies a merged MR, and the edge can hold a stale MR state.
 

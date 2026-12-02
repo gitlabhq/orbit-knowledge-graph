@@ -7,6 +7,7 @@ use serde::{Deserialize, Deserializer};
 use crate::lane::LaneId;
 
 const DEFAULT_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+pub const MAX_TASK_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,6 +18,14 @@ pub struct EngineConfig {
     pub pools: BTreeMap<String, PoolConfig>,
     #[serde(default)]
     pub planner: bool,
+    #[serde(default)]
+    pub timers: BTreeMap<String, TimerConfig>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimerConfig {
+    pub every: NonZeroDuration,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -54,6 +63,11 @@ impl EngineConfig {
         self
     }
 
+    pub fn with_timer(mut self, timer: impl Into<String>, config: TimerConfig) -> Self {
+        self.timers.insert(timer.into(), config);
+        self
+    }
+
     pub fn with_pool(mut self, pool: impl Into<String>, config: PoolConfig) -> Self {
         self.pools.insert(pool.into(), config);
         self
@@ -73,6 +87,42 @@ impl LaneConfig {
     pub fn on_timeout(mut self, lane: LaneId) -> Self {
         self.on_timeout = Some(lane);
         self
+    }
+
+    pub fn max_age(mut self, max_age: Duration) -> Self {
+        self.max_age = max_age;
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NonZeroDuration(Duration);
+
+impl NonZeroDuration {
+    pub const fn from_secs(secs: u64) -> Self {
+        assert!(secs > 0, "a non-zero duration must be above zero");
+        Self(Duration::from_secs(secs))
+    }
+
+    pub const fn from_millis(millis: u64) -> Self {
+        assert!(millis > 0, "a non-zero duration must be above zero");
+        Self(Duration::from_millis(millis))
+    }
+
+    pub fn new(duration: Duration) -> Option<Self> {
+        (!duration.is_zero()).then_some(Self(duration))
+    }
+
+    pub fn get(self) -> Duration {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for NonZeroDuration {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let duration = parse_duration(deserializer)?;
+        Self::new(duration)
+            .ok_or_else(|| serde::de::Error::custom("the duration must be above zero"))
     }
 }
 

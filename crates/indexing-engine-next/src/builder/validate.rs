@@ -1,12 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use std::time::Duration;
+
 use crate::builder::EngineBuilder;
-use crate::lane::LaneId;
+use crate::config::{MAX_TASK_AGE, format_duration};
+use crate::lane::{LaneId, is_valid_name};
 use crate::trigger::Trigger;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum BuildError {
-    #[error("the {kind} name {name:?} must not be empty, and must not hold a slash or a space")]
+    #[error(
+        "the {kind} name {name:?} must be parts of lowercase letters, digits or _ joined by dots"
+    )]
     InvalidName { kind: &'static str, name: String },
     #[error("two of the registered {kind}s have the name {name}")]
     DuplicateName { kind: &'static str, name: String },
@@ -16,12 +21,27 @@ pub enum BuildError {
         "the config lane {lane} moves timed out tasks to {on_timeout}, which is not a lane of the same worker"
     )]
     UnknownTimeoutLane { lane: LaneId, on_timeout: LaneId },
+    #[error(
+        "the config lane {lane} keeps tasks for {}, which is not below the max task age of {}",
+        format_duration(*max_age),
+        format_duration(MAX_TASK_AGE)
+    )]
+    LaneOlderThanMaxTaskAge { lane: LaneId, max_age: Duration },
     #[error("the config sizes the pool {pool}, but no module registered it")]
     UnregisteredPool { pool: String },
     #[error("the planner {planner} waits for the worker {worker}, but no module registered it")]
     UnregisteredDoneSource {
         planner: &'static str,
         worker: &'static str,
+    },
+    #[error("the planner {planner} has a stream trigger that takes no events at a time")]
+    EmptyTriggerBatch { planner: &'static str },
+    #[error(
+        "the planner {planner} has the timer {timer}, but the planner pod config sets no interval for it"
+    )]
+    UnconfiguredTimer {
+        planner: &'static str,
+        timer: &'static str,
     },
     #[error("the reconcilers {first} and {second} both write {table}")]
     SharedWrite {
@@ -59,6 +79,20 @@ pub(super) fn reject_unknown_lanes(builder: &EngineBuilder) -> Result<(), BuildE
     Ok(())
 }
 
+pub(super) fn reject_lanes_older_than_max_task_age(
+    builder: &EngineBuilder,
+) -> Result<(), BuildError> {
+    for (lane, config) in &builder.config.lanes {
+        if config.max_age >= MAX_TASK_AGE {
+            return Err(BuildError::LaneOlderThanMaxTaskAge {
+                lane: lane.clone(),
+                max_age: config.max_age,
+            });
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn reject_unregistered_pools(builder: &EngineBuilder) -> Result<(), BuildError> {
     for pool in builder.config.pools.keys() {
         if !builder.pools.contains(&pool.as_str()) {
@@ -80,6 +114,38 @@ pub(super) fn reject_done_triggers_on_unknown_workers(
                 return Err(BuildError::UnregisteredDoneSource {
                     planner: planner.name,
                     worker: done.worker(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn reject_empty_trigger_batches(builder: &EngineBuilder) -> Result<(), BuildError> {
+    for planner in &builder.planners {
+        for trigger in &planner.triggers {
+            if let Trigger::Stream { batch: 0, .. } = trigger {
+                return Err(BuildError::EmptyTriggerBatch {
+                    planner: planner.name,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn reject_unconfigured_timers(builder: &EngineBuilder) -> Result<(), BuildError> {
+    if !builder.config.planner {
+        return Ok(());
+    }
+    for planner in &builder.planners {
+        for trigger in &planner.triggers {
+            if let Trigger::Timer(timer) = trigger
+                && !builder.config.timers.contains_key(*timer)
+            {
+                return Err(BuildError::UnconfiguredTimer {
+                    planner: planner.name,
+                    timer,
                 });
             }
         }
@@ -109,7 +175,7 @@ fn reject_invalid_or_duplicate(
 ) -> Result<(), BuildError> {
     let mut seen = BTreeSet::new();
     for name in names {
-        if name.is_empty() || name.contains(['/', ' ']) {
+        if !is_valid_name(name) {
             return Err(BuildError::InvalidName {
                 kind,
                 name: name.to_owned(),

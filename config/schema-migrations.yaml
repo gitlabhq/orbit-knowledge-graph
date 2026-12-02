@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=schemas/schema-migrations.schema.json
 migrations:
-- version: 131
+- version: 135
   scope: sdlc
   entities:
   - MergeRequest
@@ -10,6 +10,24 @@ migrations:
     longer replaces those edges with copies that lack user tags (#1559). MergeRequest
     writes the shared edge table, so the dispatcher widens this to a full rebuild,
     which restores the tags on stored edges.
+- version: 134
+  scope: none
+  note: >-
+    SDLC page queries end with LIMIT WITH TIES so a page holds every copy of its
+    last sort key; the rows each window indexes are unchanged.
+- version: 133
+  scope: none
+  note: >-
+    Wide SDLC extracts read their page keys first through a key subquery; the rows
+    each page returns are unchanged.
+- version: 132
+  scope: "*"
+  note: "REQUESTED_CHANGES is a new User to MergeRequest edge from requested_changes system notes (#1595). A new edge kind registers in schema.yaml, so this is a full rebuild."
+- version: 131
+  scope: code
+  note: >-
+    Definition drops the signature column that version 130 added. Code tables are
+    re-derived so existing rows lose it.
 - version: 130
   scope: code
   note: >-
