@@ -1,3 +1,25 @@
+## [1.11.0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/compare/v1.10.1...v1.11.0) (2026-12-02)
+
+### Features
+
+* **indexing-engine-next:** check that a flow keeps the engine rules in the testkit ([24e352e](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/24e352ed5bdb8136451869643d824f414de29147)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** fire planners from stream and done events ([ab1564c](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/ab1564cf47b831fdb4b6866216c058d20a6bb001)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** fire planners on timers that the pod config sets ([53a429f](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/53a429fcb245ce512c166e9f2c68839b3c3ad355)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** free the lane slot of a run with ctx.detach() ([71460f8](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/71460f821cc7dd94507c3ba684d39ce1b0f0c104)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** record task ends in the logs until the ledger has a store ([61c435a](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/61c435ae5a05afc3fe8673dc121ad2136fd819fc)) by Jean-Gabriel Doyon
+
+### Fixes
+
+* **indexer:** keep page block sizes while reading wide columns by key ([e44f77a](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/e44f77a4d75292c0f3319b46473fb9c81bbbb6db)) by Michael Angelo Rivera
+* **indexer:** stop indexing deleted source rows as live ([9b18547](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/9b1854741cb89dcd8f3e1506f8486450305100c9)) by Michael Angelo Rivera
+* **indexing-engine-next:** expire progress entries after the max task age ([3bc49f0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/3bc49f01e07302f2c6877eb43e6b05a464fa085a)) by Jean-Gabriel Doyon
+
+### Other
+
+* **docs-write:** pin flows to skills MR 49 and add only Zach at handoff ([1317010](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/1317010c8d19a8e820851a5d480c97fdd28dfd93)) by Gabriel Engel
+* **engineering:** update the docs-write page for the docs reviewer fix ([30e4f40](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/30e4f402b569e7947d803cda112beb20d19baad4)) by Gabriel Engel
+* **indexing-engine-next:** check that any run of failures ends in bounded attempts ([be9df51](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/be9df51d2f537f6fa9633fc7933c144b74e72ef0)) by Jean-Gabriel Doyon
+
 ## [1.10.1](https://gitlab.com/gitlab-org/orbit/knowledge-graph/compare/v1.10.0...v1.10.1) (2026-12-01)
 
 ### Fixes
