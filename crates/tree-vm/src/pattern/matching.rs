@@ -191,7 +191,7 @@ impl<'t> Matcher<'_, 't> {
                         .iter()
                         .copied()
                         .find(|p| p.parent().is_some_and(|up| up.loc() == c.loc()))
-                        .filter(|&p| self.at(p, kid, caps) && reaches(next, p));
+                        .filter(|&p| self.at(p, kid, caps) && reaches(c, next, p));
                     match pinned {
                         Some(p) => next = p.next_sibling(),
                         None if *optional => clear(kid, caps),
@@ -229,7 +229,10 @@ fn tagged(c: Node<'_>, tags: &[(u32, bool)]) -> bool {
     tags.iter().all(|&(key, present)| c.has_tag(key) == present)
 }
 
-fn reaches(mut from: Option<Node<'_>>, to: Node<'_>) -> bool {
+fn reaches(parent: Node<'_>, mut from: Option<Node<'_>>, to: Node<'_>) -> bool {
+    if from.map(Node::loc) == parent.first_child().map(Node::loc) {
+        return true;
+    }
     while let Some(n) = from {
         if n.loc() == to.loc() {
             return true;
