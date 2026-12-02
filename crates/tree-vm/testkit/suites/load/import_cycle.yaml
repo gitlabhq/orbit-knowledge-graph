@@ -40,5 +40,5 @@ scopes: [one, two]
 expect:
   load_error:
     code: import_cycle
-    line: 2
+    line: 5
     column: 3

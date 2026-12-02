@@ -236,8 +236,11 @@ impl<'a> Modules<'a> {
             let cycle: Vec<&str> = (path[at..].iter().chain([&m]))
                 .map(|&p| self.modules[p].name)
                 .collect();
+            let head = self.modules[m].head;
             return Err(fail(
-                self.modules[m].head,
+                get(head, "imports")
+                    .and_then(|v| v.parent())
+                    .unwrap_or(head),
                 "import_cycle",
                 format!("imports cycle: {}", cycle.join(" -> ")),
             ));
