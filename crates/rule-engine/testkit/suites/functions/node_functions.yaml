@@ -1,0 +1,59 @@
+name: node functions field, tag and kind_name
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [unit, class, name, body, punct, method, path, leaf, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    stages:
+      mark:
+        - stage: fqn
+          rewrite:
+            - '(__mount)': '(__mount)'
+            - '(class "C")': '#fqn=pkg.C'
+            - '(method "m")': '#fqn=pkg.C.m'
+        - stage: read
+          rewrite:
+            - '(method "m")': '#path=$ROOT | field("path") #other=$ROOT | field("other") #tag=$ROOT | tag("fqn") #kind=$ROOT | kind_name'
+inputs:
+  - label: a
+    tree:
+      unit:
+        sym: root
+        children:
+          - class:
+              sym: C
+              children:
+                - name: Klass
+                - body:
+                    sym: B
+                    field: body
+                    children:
+                      - punct: []
+                      - method:
+                          sym: m
+                          children:
+                            - path:
+                                sym: p
+                                field: path
+                                children:
+                                  - leaf: L
+expect:
+  tags:
+  - "a/0 #fqn=pkg.C"
+  - "a/0.1.1 #fqn=pkg.C.m"
+  - "a/0.1.1 #kind=method"
+  - "a/0.1.1 #other=m"
+  - "a/0.1.1 #path=p"
+  - "a/0.1.1 #tag=pkg.C.m"

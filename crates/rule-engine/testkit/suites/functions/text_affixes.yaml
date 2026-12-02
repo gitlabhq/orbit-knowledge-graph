@@ -1,0 +1,53 @@
+name: text functions strip, split, replace, prepend and lowercase
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [unit, item, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    stages:
+      mark:
+        - stage: mark
+          rewrite:
+            - '(item "::A::B")': '#strip=@$ROOT | strip("::")'
+            - '(item "A")': '#strip=@$ROOT | strip("::")'
+            - '(item "List<T>")': '#strip_suffix=@$ROOT | strip_suffix(">")'
+            - '(item "a.b.c")': '#last=@$ROOT | split_last(".") #first=@$ROOT | split_first(".")'
+            - '(item "abc")': '#last=@$ROOT | split_last(".")'
+            - '(item "a::b::c")': '#replace=@$ROOT | replace("::", "/")'
+            - '(item "x")': '#prepend=@$ROOT | prepend("./")'
+            - '(item "AbC")': '#lowercase=@$ROOT | lowercase'
+inputs:
+  - label: a
+    tree:
+      unit:
+        - item: "::A::B"
+        - item: "A"
+        - item: "List<T>"
+        - item: "a.b.c"
+        - item: "abc"
+        - item: "a::b::c"
+        - item: "x"
+        - item: "AbC"
+expect:
+  tags:
+  - "a/0 #strip=A::B"
+  - "a/1 #strip=A"
+  - "a/2 #strip_suffix=List<T"
+  - "a/3 #first=a"
+  - "a/3 #last=c"
+  - "a/4 #last=abc"
+  - "a/5 #replace=a/b/c"
+  - "a/6 #prepend=./x"
+  - "a/7 #lowercase=abc"
