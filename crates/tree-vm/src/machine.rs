@@ -1,8 +1,7 @@
+use crate::Engine;
 use crate::Out;
-use crate::observe::Event;
+use crate::observe::{Event, Mark, Transition};
 use crate::sentinel::{Cut, Killed};
-use crate::tree::{Edge, Tree};
-use crate::{Engine, Id};
 
 pub trait Status {
     const MACHINE: &'static str;
@@ -77,33 +76,6 @@ impl<'e, S: Status> Machine<'e, S> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Transition {
-    pub machine: &'static str,
-    pub of: String,
-    pub at: Option<usize>,
-    pub from: &'static str,
-    pub to: &'static str,
-}
-
-impl std::fmt::Display for Transition {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let of = match self.of.is_empty() {
-            true => String::new(),
-            false => format!(" {}", self.of),
-        };
-        let from = match self.from.is_empty() {
-            true => String::new(),
-            false => format!("{} ", self.from),
-        };
-        write!(f, "{}{of}: {from}-> {}", self.machine, self.to)?;
-        match self.at {
-            Some(at) => write!(f, " @{at}"),
-            None => Ok(()),
-        }
-    }
-}
-
 pub(crate) struct Log(Option<std::cell::RefCell<Vec<Transition>>>);
 
 impl Log {
@@ -122,15 +94,6 @@ impl Log {
             .map(std::cell::RefCell::into_inner)
             .unwrap_or_default()
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct Mark<'a> {
-    pub machine: &'static str,
-    pub of: &'a str,
-    pub at: usize,
-    pub dirty: &'a [Id<Tree>],
-    pub edges: &'a [Edge],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

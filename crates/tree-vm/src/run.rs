@@ -133,8 +133,6 @@ impl<'t> Indexed<'t> {
 
 pub(super) const SLOTS: usize = 64;
 
-pub(crate) type Key = (Id<Entry>, SmallVec<[Val; 4]>);
-
 pub(super) const MAX_FIXPOINT_ROUNDS: u32 = 64;
 
 pub(crate) enum Memo {
@@ -143,10 +141,6 @@ pub(crate) enum Memo {
         deps: u64,
         stamp: u64,
         within: Option<(u64, Vec<Key>)>,
-        #[cfg_attr(
-            not(feature = "profile"),
-            expect(dead_code, reason = "only the profile feature reads events")
-        )]
         capped: bool,
         hit: Cell<bool>,
     },

@@ -2,7 +2,8 @@ use rustc_hash::FxHashSet;
 
 use crate::checkpoint::Checkpoint;
 use crate::config::Position;
-use crate::machine::{self, End, Log, Machine, Mark, Transition};
+use crate::machine::{self, End, Log, Machine};
+use crate::observe::{Mark, Transition};
 use crate::program::Group;
 use crate::sentinel::{Cut, Killed, Sentinel};
 use crate::session::{Grouped, Reindexing, Session};

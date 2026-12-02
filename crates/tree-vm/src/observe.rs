@@ -1,8 +1,8 @@
 use super::image::Image;
 use super::program::{Cases, Match};
 use super::sentinel::Killed;
-use super::{Entry, Id, Key, Kind, Memo, Phase, Vals};
-use crate::tree::Edge;
+use super::{Entry, Id, Key, Kind, Phase, Vals};
+use crate::tree::{Edge, Tree};
 
 pub(crate) trait Observer: Sync {
     fn on(&self, e: Event<'_>) {
@@ -45,6 +45,20 @@ pub(crate) fn active(group: &'static str) -> Active {
 pub(crate) struct Site<'a> {
     pub image: &'a Image,
     pub phase: &'a Phase,
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(feature = "profile"),
+    expect(dead_code, reason = "only the profile feature reads events")
+)]
+pub(crate) struct Cached<'a> {
+    pub vals: &'a Vals,
+    pub deps: u64,
+    pub stamp: u64,
+    pub within: &'a Option<(u64, Vec<Key>)>,
+    pub capped: bool,
+    pub size: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -101,7 +115,7 @@ pub(crate) enum Event<'a> {
     Stored {
         site: Site<'a>,
         key: &'a Key,
-        memo: &'a Memo,
+        memo: Cached<'a>,
     },
     Discarded {
         site: Site<'a>,
@@ -135,12 +149,52 @@ pub(crate) enum Event<'a> {
         matched: u32,
     },
     Emit(&'a Edge),
-    Transition(&'a crate::machine::Transition),
-    Checkpoint(crate::machine::Mark<'a>),
+    Transition(&'a Transition),
+    Checkpoint(Mark<'a>),
     TreeStart {
         phase: &'a str,
         label: &'a str,
     },
     TreeEnd,
     Killed(&'a Killed),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Transition {
+    pub machine: &'static str,
+    pub of: String,
+    pub at: Option<usize>,
+    pub from: &'static str,
+    pub to: &'static str,
+}
+
+impl std::fmt::Display for Transition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let of = match self.of.is_empty() {
+            true => String::new(),
+            false => format!(" {}", self.of),
+        };
+        let from = match self.from.is_empty() {
+            true => String::new(),
+            false => format!("{} ", self.from),
+        };
+        write!(f, "{}{of}: {from}-> {}", self.machine, self.to)?;
+        match self.at {
+            Some(at) => write!(f, " @{at}"),
+            None => Ok(()),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(feature = "profile"),
+    expect(dead_code, reason = "only the profile feature reads events")
+)]
+pub struct Mark<'a> {
+    pub machine: &'static str,
+    pub of: &'a str,
+    pub at: usize,
+    pub dirty: &'a [Id<Tree>],
+    pub edges: &'a [Edge],
 }

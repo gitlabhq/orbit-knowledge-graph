@@ -7,11 +7,12 @@ use std::time::Instant;
 
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
-use super::observe::{Event, Observer, Site};
+use super::observe::{Cached, Event, Observer, Site};
 use super::program::Match;
 use super::sentinel::Killed;
 use super::sink::{SINK, Sink, Stream};
-use super::{Entry, Id, Key, Memo, Val, Vals};
+
+use super::{Entry, Id, Key, Val, Vals};
 use crate::sentinel::Kill;
 
 pub use super::sink::flush;
@@ -395,7 +396,7 @@ impl RunCounters {
     }
 }
 
-fn bytes(key: &Key, memo: &Memo) -> u64 {
+fn bytes(key: &Key, memo: Cached<'_>) -> u64 {
     let val = std::mem::size_of::<Val>();
     let spilled = |vals: &Vals| match vals.spilled() {
         true => vals.capacity() * val,
@@ -405,16 +406,11 @@ fn bytes(key: &Key, memo: &Memo) -> u64 {
         true => key.1.capacity() * val,
         false => 0,
     };
-    let held = match memo {
-        Memo::Done { vals, within, .. } => {
-            spilled(vals)
-                + within.as_ref().map_or(0, |(_, read)| {
-                    read.capacity() * std::mem::size_of::<Key>()
-                        + read.iter().map(key_heap).sum::<usize>()
-                })
-        }
-    };
-    (std::mem::size_of::<(Key, Memo)>() + 1 + key_heap(key) + held) as u64
+    let held = spilled(memo.vals)
+        + memo.within.as_ref().map_or(0, |(_, read)| {
+            read.capacity() * std::mem::size_of::<Key>() + read.iter().map(key_heap).sum::<usize>()
+        });
+    (memo.size + 1 + key_heap(key) + held) as u64
 }
 
 #[derive(Default)]

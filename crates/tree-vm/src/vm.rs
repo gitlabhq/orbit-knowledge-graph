@@ -3,7 +3,7 @@ use std::cell::Cell;
 use smallvec::SmallVec;
 
 use super::expr::Expr;
-use super::observe::Event;
+use super::observe::{Cached, Event};
 use super::program::{Cases, Match, Phase, Scratch};
 use super::spec::Cache;
 use super::{
@@ -316,10 +316,25 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
             capped,
             hit: Cell::new(false),
         };
+        let Memo::Done {
+            vals,
+            deps,
+            stamp,
+            within,
+            capped,
+            ..
+        } = &memo;
         run.on(Event::Stored {
             site: run.site(),
             key: &key,
-            memo: &memo,
+            memo: Cached {
+                vals,
+                deps: *deps,
+                stamp: *stamp,
+                within,
+                capped: *capped,
+                size: std::mem::size_of::<(super::Key, Memo)>(),
+            },
         });
         run.memo.entries.insert(key.clone(), memo);
         if let Cache::Lru(bound) = cache

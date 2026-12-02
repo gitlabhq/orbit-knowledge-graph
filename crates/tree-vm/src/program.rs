@@ -8,6 +8,8 @@ use super::spec::{BudgetSpec, DataSpec};
 use super::{Cursor, Entry, Id, Val, Vals};
 use crate::intern::Symbols;
 
+pub(crate) type Key = (Id<Entry>, SmallVec<[Val; 4]>);
+
 pub(crate) struct Match {
     #[cfg_attr(
         not(feature = "profile"),

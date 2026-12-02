@@ -49,12 +49,13 @@ pub use error::Error;
 pub use graph::Graph;
 pub use host::{Arg, Call, Cx, Entry, Function, Kind, Module, SETS};
 pub use id::Id;
-pub use machine::Transition;
+pub use observe::Transition;
 pub use out::{Edit, Out, Row, Tag, WHOLE};
+use program::Key;
 pub use program::{Def, RowShape, TreeSets};
 use program::{Phase, Pipeline};
 use run::{Indexed, Run};
-use run::{Key, MAX_FIXPOINT_ROUNDS, Memo, Reading, SLOTS};
+use run::{MAX_FIXPOINT_ROUNDS, Memo, Reading, SLOTS};
 use walk::run_phase;
 
 pub use crate::tree::{Cursor, GroupIds, Tree, Trees};

@@ -5,8 +5,9 @@ use std::sync::{LazyLock, Mutex};
 
 use rustc_hash::FxHashMap;
 
-use super::observe::{Event, Observer, Site};
-use super::{Entry, Id, Key, Memo, Val};
+use super::observe::{Cached, Event, Observer, Site};
+
+use super::{Entry, Id, Key, Val};
 
 struct Selector {
     phase: Option<String>,
@@ -217,7 +218,7 @@ fn record(r: &mut Recording, e: Event<'_>) {
             site,
             key: k,
             memo:
-                Memo::Done {
+                Cached {
                     vals,
                     deps,
                     stamp,
