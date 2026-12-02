@@ -1,0 +1,27 @@
+name: "a malformed pattern is a load error: closing quote"
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [a, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    stages:
+      mark:
+        - stage: mark
+          rewrite:
+            - '(a "x)': '#m=yes'
+inputs:
+  - { label: a, tree: { a: [] } }
+expect:
+  load_error: "mark (core): mark: stage mark: \"(a \\\"x)\": rule \"(a \\\"x)\" at 6: expected a closing quote"

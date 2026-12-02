@@ -1,0 +1,33 @@
+name: a pattern that names ROOT inside matches at that node
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [__def, __defname, __decorator, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    stages:
+      mark:
+        - stage: m1
+          rewrite:
+            - '(__mount)': '(__mount)'
+            - '$D:(__def $ROOT:__decorator)': '#on=@$ROOT #def=$D | kind_name'
+inputs:
+  - label: t
+    tree: {"__def": [{"__defname": "f"}, {"__decorator": "a"}, {"__decorator": "b"}]}
+expect:
+  tags:
+  - "t/1 #def=__def"
+  - "t/1 #on=a"
+  - "t/2 #def=__def"
+  - "t/2 #on=b"

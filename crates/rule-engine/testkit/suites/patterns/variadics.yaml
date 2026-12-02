@@ -1,0 +1,45 @@
+name: variadics stop at the next positional element and filter
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [block, expr, ";", return, missing, out, a, b, r, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    stages:
+      mark:
+        - stage: rewrite
+          rewrite:
+            - '(block "k1" $$$B (return))': '(out $$$B)'
+            - '(block "k2" $$$B:expr !(missing) $R:return)': '(out (b $$$B) (r $R))'
+            - '(block "k3" $$$B:!expr)': '(out $$$B)'
+            - '(block "k4" $$$B:_*_named)': '(out $$$B)'
+            - '(block "k5" $$$A (expr "y") $$$B)': '(out (a $$$A) (b $$$B))'
+inputs:
+  - label: k1
+    tree: {"block": {"sym": "k1", "children": [{"expr": "x"}, {"\";\"": []}, {"expr": "y"}, {"return": []}]}}
+  - label: k2
+    tree: {"block": {"sym": "k2", "children": [{"expr": "x"}, {"\";\"": []}, {"expr": "y"}, {"return": []}]}}
+  - label: k3
+    tree: {"block": {"sym": "k3", "children": [{"expr": "x"}, {"\";\"": []}, {"expr": "y"}, {"return": []}]}}
+  - label: k4
+    tree: {"block": {"sym": "k4", "children": [{"expr": "x"}, {"\";\"": []}, {"expr": "y"}, {"return": []}]}}
+  - label: k5
+    tree: {"block": {"sym": "k5", "children": [{"expr": "x"}, {"\";\"": []}, {"expr": "y"}, {"return": []}]}}
+expect:
+  trees:
+  - k1 (out (expr "x") (";") (expr "y"))
+  - k2 (out (b (expr "x") (expr "y")) (r (return)))
+  - k3 (out (";") (return))
+  - k4 (out (expr "x") (expr "y") (return))
+  - k5 (out (a (expr "x") (";")) (b (return)))

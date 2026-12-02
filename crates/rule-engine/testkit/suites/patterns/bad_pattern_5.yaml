@@ -1,0 +1,27 @@
+name: "a malformed pattern is a load error: optional"
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [a, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    stages:
+      mark:
+        - stage: mark
+          rewrite:
+            - '(a f:? !$X)': '#m=yes'
+inputs:
+  - { label: a, tree: { a: [] } }
+expect:
+  load_error: "mark (core): mark: stage mark: \"(a f:? !$X)\": only a node or a capture can be optional"

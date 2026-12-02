@@ -1,0 +1,40 @@
+name: patterns match a class with fields, anonymous tokens and a body
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [module, class_definition, identifier, argument_list, "(", ",", ")", block, expression_statement, assignment, integer, out, n, s, b, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    stages:
+      mark:
+        - stage: rewrite
+          rewrite:
+            - '(class_definition "k1" name: $N superclasses: (argument_list $$$S:identifier) body: $B)': '(out (n @$N) (s $$$S))'
+        - stage: m1
+          rewrite:
+            - '(class_definition name: (identifier "A") **/(integer "1"))': '#m1=yes'
+inputs:
+  - label: t
+    tree: {"module": [{"class_definition": [{"identifier": {"sym": "A", "field": "name"}}, {"argument_list": {"field": "superclasses", "children": [{"\"(\"": []}, {"identifier": "B"}, {"\",\"": []}, {"identifier": "C"}, {"\")\"": []}]}}, {"block": {"field": "body", "children": [{"expression_statement": [{"assignment": [{"identifier": {"sym": "x", "field": "left"}}, {"integer": {"sym": "1", "field": "right"}}]}]}]}}]}]}
+  - label: k1
+    tree: {"module": [{"class_definition": {"sym": "k1", "children": [{"identifier": {"sym": "A", "field": "name"}}, {"argument_list": {"field": "superclasses", "children": [{"\"(\"": []}, {"identifier": "B"}, {"\",\"": []}, {"identifier": "C"}, {"\")\"": []}]}}, {"block": {"field": "body", "children": [{"expression_statement": [{"assignment": [{"identifier": {"sym": "x", "field": "left"}}, {"integer": {"sym": "1", "field": "right"}}]}]}]}}]}}]}
+expect:
+  tags:
+  - "t/0 #m1=yes"
+  trees:
+  - >-
+    t (module (class_definition (identifier "A") (argument_list ("(") (identifier
+    "B") (",") (identifier "C") (")")) (block (expression_statement (assignment
+    (identifier "x") (integer "1"))))))
+  - k1 (module (out (n "A") (s (identifier "B") (identifier "C"))))
