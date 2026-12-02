@@ -18,7 +18,7 @@ pub(crate) fn load(
     scopes: &[(Option<&str>, bool)],
     registered: Vec<Registration>,
     config: Config,
-) -> Result<(Image, Vec<Vec<(u32, usize)>>), Error> {
+) -> Result<(Image, Vec<(Vec<u32>, Vec<(Vec<u32>, usize)>)>), Error> {
     let pipeline = yaml::load("pipeline.yaml", source.pipeline)?;
     let docs = (source.modules.iter())
         .map(|&(path, text)| yaml::load(path, text).map_err(|e| e.context(format_args!("{path}"))))

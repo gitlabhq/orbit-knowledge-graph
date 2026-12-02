@@ -6,7 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::base::error::Error;
 use crate::base::id::Id;
 use crate::observe::Event;
-use crate::program::{Group, Phase};
+use crate::program::{Group, Match, Phase};
 use crate::run::walk::End;
 use crate::run::{Engine, Input, Log, Parsed, Report, Route};
 use crate::sentinel::config::Position;
@@ -47,18 +47,18 @@ impl Engine {
         open: impl FnOnce(&[String]) -> Result<I, E>,
         limits: &Meter,
     ) -> Result<(Session, Report), E> {
-        let guards = self.guards(entries, limits)?;
-        let flipped: Vec<String> = (session.trees.iter())
-            .filter(|tree| tree.mount.is_none())
-            .filter(|tree| {
-                let route = self.frontend.route(&tree.label).unwrap_or(0);
-                self.rules(route, tree.guards) != self.rules(route, guards)
+        let active = self.guards(entries, limits)?;
+        let entries: Vec<(&str, Fingerprint)> = (entries.iter())
+            .map(|&(label, print)| match self.variant(label, &active)[..] {
+                [] => (label, print),
+                ref variant => {
+                    let mut bytes = print.0.to_vec();
+                    bytes.extend(variant.iter().flat_map(|g| g.to_le_bytes()));
+                    (label, Fingerprint::of(&bytes))
+                }
             })
-            .map(|tree| tree.label.clone())
             .collect();
-        for label in &flipped {
-            session.fingerprints.remove(label);
-        }
+        let entries = &entries[..];
         let (listed, removed) = session.diff(entries);
         let source = open(&listed)?;
         let mut report = Report {
@@ -123,7 +123,7 @@ impl Engine {
                 text: Some(text),
             };
             let ran: Ran = self.build_input(input, limits).and_then(|(mut tree, cut)| {
-                tree.guards = guards;
+                tree.guards = self.variant(label, &active);
                 let (trees, edges, mut report) = self.run_tree(tree, limits)?;
                 report.cuts.extend(cut);
                 Ok((trees, edges, report))
@@ -158,7 +158,7 @@ impl Engine {
                 None => "",
             };
             if let Some(TreeBuilder(mut stub)) = self.stub(label, about.bytes, reason) {
-                stub.guards = guards;
+                stub.guards = self.variant(label, &active);
                 let tree = stub.freeze();
                 let label = tree.label.clone();
                 session.push(&label, vec![tree], Vec::new());
@@ -176,10 +176,10 @@ impl Engine {
         Ok((session, report))
     }
 
-    fn guards(&self, entries: &[(&str, Fingerprint)], limits: &Meter) -> Result<u32, Stop> {
+    fn guards(&self, entries: &[(&str, Fingerprint)], limits: &Meter) -> Result<Vec<u32>, Stop> {
         let pipeline = &self.image.pipeline;
         let Some(set) = pipeline.guard_set else {
-            return Ok(0);
+            return Ok(Vec::new());
         };
         let name = self.sets[set.index()].expect("a whole tree set has a source");
         let inputs: Vec<Input> = (entries.iter())
@@ -193,20 +193,14 @@ impl Engine {
             limits,
         )?;
         let tree = tree.freeze();
-        let (mut caps, mut mask) = (Vec::new(), 0);
-        for node in tree.root().subtree() {
-            for (bit, when) in pipeline.guards.iter().enumerate() {
-                let symbols = &self.image.symbols;
-                if mask >> bit & 1 == 0
-                    && when
-                        .iter()
-                        .any(|m| m.capture(symbols, node, &mut caps, &[]))
-                {
-                    mask |= 1 << bit;
-                }
-            }
-        }
-        Ok(mask)
+        let (symbols, mut caps) = (&self.image.symbols, Vec::new());
+        let mut hits = |when: &[Match]| {
+            (tree.root().subtree())
+                .any(|n| when.iter().any(|m| m.capture(symbols, n, &mut caps, &[])))
+        };
+        Ok((0..pipeline.guards.len() as u32)
+            .filter(|&g| hits(&pipeline.guards[g as usize]))
+            .collect())
     }
 
     fn unread(&self, label: &str, report: &mut Report) -> Outcome {

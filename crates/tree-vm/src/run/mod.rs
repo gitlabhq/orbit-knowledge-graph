@@ -81,7 +81,7 @@ pub trait Frontend: Send + Sync {
 }
 
 pub struct Engine {
-    pub(crate) routes: Vec<Vec<(u32, usize)>>,
+    pub(crate) routes: Vec<(Vec<u32>, Vec<(Vec<u32>, usize)>)>,
     pub(crate) sets: Vec<Option<&'static str>>,
     pub(crate) image: Image,
     pub(crate) hooks: Vec<Hooks>,
@@ -286,15 +286,23 @@ impl Engine {
             }
             None => return self.image.whole_rules,
         };
-        self.rules(route.unwrap_or(0), tree.guards)
+        self.rules(route.unwrap_or(0), &tree.guards)
     }
 
-    pub(crate) fn rules(&self, route: usize, guards: u32) -> usize {
-        let variants = &self.routes[route];
-        let bits = variants.iter().fold(0, |bits, (mask, _)| bits | mask);
+    fn rules(&self, route: usize, variant: &[u32]) -> usize {
+        let variants = &self.routes[route].1;
         (variants.iter())
-            .find(|(mask, _)| *mask == guards & bits)
+            .find(|(active, _)| active == variant)
             .map_or(variants[0].1, |&(_, at)| at)
+    }
+
+    pub(crate) fn variant(&self, label: &str, active: &[u32]) -> Vec<u32> {
+        let Some(route) = self.frontend.route(label) else {
+            return Vec::new();
+        };
+        (self.routes[route].0.iter().copied())
+            .filter(|g| active.contains(g))
+            .collect()
     }
 }
 

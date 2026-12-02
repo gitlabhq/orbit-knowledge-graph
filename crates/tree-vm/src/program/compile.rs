@@ -224,24 +224,17 @@ impl Pipeline {
             .map(|when| when.iter().map(|&n| c.guard(n)).collect::<R<Vec<_>>>())
             .collect::<R<Vec<_>>>()?;
         drop(c);
-        let guard_set = match (get(p, "guards").and_then(str), guards.is_empty()) {
-            (_, true) => None,
-            (None, false) => {
+        let guard_set = match get(p, "guards").and_then(str) {
+            None if !guards.is_empty() => {
                 return err(
                     "guards_need_set",
                     "modules carry guards, so pipeline.yaml names the guards tree set",
                 );
             }
-            (Some(name), false) => Some(
-                (declared.tree_set(name))
-                    .filter(|set| !declared.tree_sets[set.index()].per_input)
-                    .ok_or_else(|| {
-                        Error::new(
-                            "unknown_tree_set",
-                            format!("guards: {name} is not a whole tree set"),
-                        )
-                    })?,
-            ),
+            None => None,
+            Some(name) => Some(declared.tree_set(name).ok_or_else(|| {
+                Error::new("unknown_tree_set", format!("guards: no tree set {name}"))
+            })?),
         };
         let groups = (get(p, "groups").into_iter().flat_map(|n| n.children()))
             .map(|g| group(g, &phases))
@@ -709,11 +702,8 @@ impl<'a> Compiler<'a> {
     }
 
     fn guard(&self, n: Node<'_>) -> R<Match> {
-        let at = locate(n);
-        let parsed = line(n).map_err(&at)?;
-        let pattern = (pattern_of(&parsed).filter(|_| when_of(&parsed).is_none()))
-            .ok_or_else(|| fail(n, "guard_is_pattern", "a guard is one pattern"))?;
-        self.matcher(pattern, parsed.src(), None, &[]).map_err(at)
+        let parsed = line(n).map_err(locate(n))?;
+        (self.matcher(parsed.top(), parsed.src(), None, &[])).map_err(locate(n))
     }
 
     fn hooks(&self) -> R<Vec<Vec<Id<Entry>>>> {

@@ -69,7 +69,7 @@ pub(crate) fn load<'a>(
     pipeline: Node<'a>,
     docs: &[(&'a str, Node<'a>)],
     scopes: &[(Option<&str>, bool)],
-) -> R<(Modules<'a>, Vec<Vec<(u32, usize)>>)> {
+) -> R<(Modules<'a>, Vec<(Vec<u32>, Vec<(Vec<u32>, usize)>)>)> {
     check(pipeline, "pipeline")?;
     let layers = strs(get(pipeline, "layers"));
     let phases: Vec<Node<'a>> = get(pipeline, "phases")
@@ -133,28 +133,24 @@ pub(crate) fn load<'a>(
     let guarded: Vec<usize> = (0..out.modules.len())
         .filter(|&m| !out.modules[m].when.is_empty())
         .collect();
-    if let Some(&m) = guarded.get(16) {
-        return Err(fail(
-            out.modules[m].head,
-            "too_many_guards",
-            "at most 16 modules carry a guard",
-        ));
-    }
     out.guards = (guarded.iter())
         .map(|&m| out.modules[m].when.clone())
         .collect();
     let mut routes = Vec::new();
     for (scope, _) in scopes {
-        let mine: Vec<usize> = (0..guarded.len())
-            .filter(|&g| out.modules[guarded[g]].applies.selects(*scope))
+        let uses: Vec<u32> = (0..guarded.len() as u32)
+            .filter(|&g| out.modules[guarded[g as usize]].applies.selects(*scope))
             .collect();
+        let mut picks = vec![Vec::new()];
+        for &g in &uses {
+            let with: Vec<Vec<u32>> = picks.iter().map(|p| [&p[..], &[g]].concat()).collect();
+            picks.extend(with);
+        }
         let mut variants = Vec::new();
-        for pick in 0..1u32 << mine.len() {
-            let mask = (0..mine.len())
-                .filter(|b| pick >> b & 1 == 1)
-                .fold(0, |mask, b| mask | 1 << mine[b]);
+        for active in picks {
             let off = |m: usize| {
-                (guarded.iter().position(|&g| g == m)).is_some_and(|g| mask >> g & 1 == 0)
+                (guarded.iter().position(|&g| g == m))
+                    .is_some_and(|g| !active.contains(&(g as u32)))
             };
             let roots: Vec<usize> = (out.roots(|a| a.selects(*scope)).into_iter())
                 .filter(|&m| !off(m))
@@ -168,9 +164,9 @@ pub(crate) fn load<'a>(
                     out.sets.len() - 1
                 }
             };
-            variants.push((mask, at));
+            variants.push((active, at));
         }
-        routes.push(variants);
+        routes.push((uses, variants));
     }
     let read: Vec<Option<&str>> = (scopes.iter())
         .filter(|(_, r)| *r)
