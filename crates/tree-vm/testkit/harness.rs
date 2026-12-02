@@ -7,7 +7,7 @@ use tree_vm::sentinel::{Budget, Cut, Killed, Limits};
 use tree_vm::session::{self, Fingerprint, Opened, Session};
 use tree_vm::tree::{Cursor, Tree};
 use tree_vm::{
-    Config, Counters, Engine, GroupRun, Id, Input, Keep, Loc, PipelineSource, Position, Row,
+    Config, Counters, Engine, Id, Input, Keep, Loc, PipelineSource, Position, Report, Row,
     Transition, Val,
 };
 
@@ -419,7 +419,7 @@ struct Driven {
     engine: Engine,
     session: Session,
     whole: Vec<Vec<Tree>>,
-    group: Option<GroupRun>,
+    group: Option<Report>,
     changed: Vec<String>,
 }
 
@@ -554,27 +554,23 @@ fn index(driven: &mut Driven, inputs: &Inputs, actual: &mut Actual) {
         .iter()
         .map(|(l, t)| (l.as_str(), t.as_str()))
         .collect();
-    let built: Vec<_> = reindex
+    reindex
         .changed()
         .par_iter()
         .enumerate()
-        .map(|(index, label)| {
+        .for_each(|(index, label)| {
             let input = Input {
                 label,
                 text: Some(texts[label.as_str()]),
             };
-            reindex.input(index, input, &run)
-        })
-        .collect();
-    actual
-        .kills
-        .extend(built.iter().filter_map(|b| b.as_ref().err()).map(kill_text));
+            let _ = reindex.input(index, input, &run, &run);
+        });
     let (grouped, done) = reindex
         .inputs_done()
         .run(engine, &[], &run)
         .unwrap_or_else(|killed| panic!("the group-wide phases stopped: {killed}"));
     let counters = &done.counters;
-    actual.kills.extend(done.skipped.iter().map(kill_text));
+    actual.kills.extend(done.kills.iter().map(kill_text));
     actual.cuts.extend(done.cuts.iter().map(cut_text));
     actual.log = done.log.iter().map(Transition::to_string).collect();
     actual.counters = counter_text(counters);

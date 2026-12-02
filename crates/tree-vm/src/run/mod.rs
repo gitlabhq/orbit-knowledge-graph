@@ -2,6 +2,7 @@ pub(crate) mod builder;
 pub(crate) mod drive;
 pub(crate) mod machine;
 pub(crate) mod reindex;
+pub(crate) mod report;
 pub(crate) mod walk;
 
 use crate::Error;

@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use cpu_time::ThreadTime;
 
-#[cfg(feature = "profile")]
 use tree_vm::sentinel::Limits;
 
 const STEPS: u64 = 500_000_000;

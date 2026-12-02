@@ -1,40 +1,20 @@
 use rustc_hash::FxHashSet;
 
-use crate::Counters;
 use crate::Engine;
 use crate::Error;
 use crate::Input;
-use crate::Row;
-use crate::observe::{Mark, Transition};
+use crate::observe::Mark;
 use crate::program::Group;
 use crate::program::Phase;
 use crate::program::Pipeline;
 use crate::run::machine::{self, End, Log, Machine};
-use crate::run::reindex::{Round, RunData, Step};
+use crate::run::reindex::{RunData, Step};
+use crate::run::report::Report;
 use crate::run::walk::run_phase;
 use crate::sentinel::config::Position;
 use crate::sentinel::{Cut, Killed, Limits};
 use crate::session::{Grouped, Reindexing, Session};
 use crate::tree::{Building, Edge, Set, Tree};
-
-#[derive(Default)]
-pub struct GroupRun {
-    pub sets: Vec<Vec<Tree>>,
-    pub rows: Vec<Row>,
-    pub skipped: Vec<Killed>,
-    pub cuts: Vec<Cut>,
-    pub log: Vec<Transition>,
-    pub checkpoints: Vec<Step<Round>>,
-    pub counters: Counters,
-}
-
-pub struct InputRun {
-    pub trees: Vec<Tree>,
-    pub edges: Vec<Edge>,
-    pub cuts: Vec<Cut>,
-    pub log: Vec<Transition>,
-    pub counters: Counters,
-}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Resumed {
@@ -45,18 +25,22 @@ pub(crate) struct Resumed {
 type WholeSets = (Vec<Set>, Session<Reindexing>, Vec<Cut>);
 
 impl Engine {
-    pub fn run_tree(&self, tree: Tree<Building>, run: &Limits) -> Result<InputRun, Killed> {
+    pub(crate) fn run_tree(
+        &self,
+        tree: Tree<Building>,
+        run: &Limits,
+        report: &mut Report,
+    ) -> Result<(Vec<Tree>, Vec<Edge>), Killed> {
         let label = tree.label.clone();
-        let log = Log::new(self.config.log);
+        let log = Log::new(self.config.log && Report::KEEPS);
         let state = Machine::start(self, &log, &label, machine::Run::Phases);
-        let ran = self.tree_phases(tree, run, &log);
+        let ran = self.tree_phases(tree, run, &log, report);
         state.end(match ran {
             Ok(_) => machine::Run::Done,
             Err(_) => machine::Run::Failed,
         });
-        let mut ran = ran?;
-        ran.log = log.take();
-        Ok(ran)
+        report.log(log.take());
+        ran
     }
 
     fn tree_phases(
@@ -64,7 +48,8 @@ impl Engine {
         tree: Tree<Building>,
         run: &Limits,
         log: &Log,
-    ) -> Result<InputRun, Killed> {
+        report: &mut Report,
+    ) -> Result<(Vec<Tree>, Vec<Edge>), Killed> {
         let (own, _) = self.pipeline.split();
         let input = self.symbols.input_set().index();
         let mut sets: Vec<Set> = self
@@ -74,17 +59,16 @@ impl Engine {
             .map(|_| Set::frozen(Vec::new()))
             .collect();
         sets[input] = Set::Building(vec![tree]);
-        let (mut edges, mut cuts) = (Vec::new(), Vec::new());
-        let mut counters = Counters::default();
+        let mut edges = Vec::new();
         let (builds, rest) = own.split_at(Pipeline::frozen(own));
         let mut walk = |phases: &[Phase], sets: &mut [Set]| {
             for phase in phases {
                 let mut end = run_phase(phase, sets, &[], self, run, log)?;
-                counters.add(&end.out().counters);
+                report.counters.add(&end.out().counters);
                 match end {
                     End::Killed { killed, .. } => return Err(killed),
                     End::Capped { out, cut } => {
-                        cuts.push(cut);
+                        report.cuts.push(cut);
                         edges.extend(out.edges);
                     }
                     End::Stable(out) => edges.extend(out.edges),
@@ -96,22 +80,7 @@ impl Engine {
         let trees = std::mem::replace(&mut sets[input], Set::frozen(Vec::new()));
         sets[input] = Set::frozen(self.freeze_input(trees));
         walk(rest, &mut sets)?;
-        Ok(InputRun {
-            trees: sets.swap_remove(input).into_frozen(),
-            edges,
-            cuts,
-            log: Vec::new(),
-            counters,
-        })
-    }
-
-    pub fn run_group(
-        &self,
-        session: Session<Reindexing>,
-        inputs: &[Input<'_>],
-        run: &Limits,
-    ) -> Result<(Session<Grouped>, GroupRun), Killed> {
-        Step::of(session).run(self, inputs, run)
+        Ok((sets.swap_remove(input).into_frozen(), edges))
     }
 
     pub(crate) fn group_phases(
@@ -119,8 +88,8 @@ impl Engine {
         data: RunData,
         inputs: &[Input<'_>],
         run: &Limits,
-    ) -> Result<(Session<Grouped>, GroupRun), Killed> {
-        let log = Log::new(self.config.log);
+    ) -> Result<(Session<Grouped>, Report), Killed> {
+        let log = Log::new(self.config.log && Report::KEEPS);
         let state = Machine::start(self, &log, "", machine::Run::Phases);
         let RunData { session, done, .. } = data;
         let ran = self
@@ -140,7 +109,7 @@ impl Engine {
             Err(_) => machine::Run::Failed,
         });
         let (session, mut done) = ran?;
-        done.log.extend(log.take());
+        done.log(log.take());
         Ok((session, done))
     }
 
@@ -150,14 +119,14 @@ impl Engine {
         at: Position,
         from: (usize, usize),
         run: &Limits,
-    ) -> Result<(Session<Grouped>, GroupRun), Error> {
+    ) -> Result<(Session<Grouped>, Report), Error> {
         let group = self
             .pipeline
             .groups
             .iter()
             .find(|g| g.name == at.group)
             .ok_or_else(|| Error(format!("no group {}", at.group)))?;
-        let log = Log::new(self.config.log);
+        let log = Log::new(self.config.log && Report::KEEPS);
         let state = Machine::start(self, &log, "", machine::Run::Phases);
         let resumed = Resumed {
             pass: at.pass,
@@ -169,7 +138,7 @@ impl Engine {
             Err(_) => machine::Run::Failed,
         });
         let (session, mut done) = ran.map_err(|killed| Error(killed.to_string()))?;
-        done.log = log.take();
+        done.log(log.take());
         Ok((session, done))
     }
 
@@ -219,7 +188,7 @@ impl Engine {
         mut state: RunData,
         log: &Log,
         run: &Limits,
-    ) -> Result<(Session<Grouped>, GroupRun), Killed> {
+    ) -> Result<(Session<Grouped>, Report), Killed> {
         while at < self.pipeline.phases.len() {
             match self.pipeline.group_at(at) {
                 Some(group) => {
@@ -231,7 +200,7 @@ impl Engine {
                     let done = &mut state.done;
                     done.rows.append(&mut end.out().rows);
                     match end {
-                        End::Killed { killed, .. } => done.skipped.push(killed),
+                        End::Killed { killed, .. } => done.kills.push(killed),
                         End::Capped { cut, .. } => done.cuts.push(cut),
                         End::Stable(_) => {}
                     }
@@ -355,9 +324,12 @@ impl Engine {
                 group: group.name.clone(),
                 pass: n,
             };
-            if resumed.is_none_or(|r| r.pass != n) && self.config.checkpoints.keeps(&at) {
+            if Report::KEEPS
+                && resumed.is_none_or(|r| r.pass != n)
+                && self.config.checkpoints.keeps(&at)
+            {
                 let kept = Step::kept(self, at, from, state);
-                state.done.checkpoints.push(kept);
+                state.done.keep(kept);
             }
             machine.go(machine::Group::Pass(n));
             rows.clear();
@@ -388,7 +360,7 @@ impl Engine {
             before = now;
             match killed {
                 Some(k) => {
-                    state.done.skipped.push(k);
+                    state.done.kills.push(k);
                     break machine::Group::Killed;
                 }
                 None if stable => break machine::Group::Stable,

@@ -423,7 +423,7 @@ impl Indexing {
             .collect();
         current.sort_unstable();
         current.dedup();
-        let reindex = state.reindex(&input::fingerprints(&self.root, &current)?);
+        let reindex = state.reindex(engine, &input::fingerprints(&self.root, &current)?);
         let repository = input::paths(&self.root, reindex.changed().to_vec())?;
         let removed = reindex.removed().to_vec();
         let (state, report) = reindex

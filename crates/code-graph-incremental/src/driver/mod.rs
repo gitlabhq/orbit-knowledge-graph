@@ -13,9 +13,9 @@ use crate::error::Error;
 use crate::language::SupportLang;
 use tree_vm::Input;
 use tree_vm::sentinel::{Cut, Killed, Limits};
-use tree_vm::session::{Fingerprint, Grouped, Reindexing, Session, fingerprint};
-use tree_vm::tree::{Edge, Tree};
-use tree_vm::{Engine, Row};
+use tree_vm::session::{Fingerprint, Grouped, Session, fingerprint};
+use tree_vm::tree::Tree;
+use tree_vm::{Engine, Inputs, Row, Step};
 
 #[derive(Default)]
 pub struct Report {
@@ -62,7 +62,7 @@ pub fn reindex(
     run: &Limits,
 ) -> Result<(State, Report), Error> {
     state
-        .reindex(&fingerprints(repository))
+        .reindex(engine, &fingerprints(repository))
         .run(engine, repository, run)
 }
 
@@ -77,34 +77,38 @@ pub fn fingerprints(repository: &orbit_utils::vfs::Vfs<()>) -> Vec<(String, Fing
 }
 
 impl State {
-    pub fn reindex(mut self, entries: &[(String, Fingerprint)]) -> Reindex {
+    pub fn reindex<'e>(
+        mut self,
+        engine: &'e Engine,
+        entries: &[(String, Fingerprint)],
+    ) -> Reindex<'e> {
         let entries: Vec<(&str, Fingerprint)> = entries
             .iter()
             .map(|(path, print)| (path.as_str(), *print))
             .collect();
         let fresh = self.session.trees.is_empty();
-        let session = std::mem::take(&mut self.session).diff(&entries);
+        let reindex = engine.reindex(std::mem::take(&mut self.session), &entries);
         Reindex {
             state: self,
-            session,
+            reindex,
             fresh,
         }
     }
 }
 
-pub struct Reindex {
+pub struct Reindex<'e> {
     state: State,
-    session: Session<Reindexing>,
+    reindex: tree_vm::Reindex<'e>,
     fresh: bool,
 }
 
-impl Reindex {
+impl Reindex<'_> {
     pub fn changed(&self) -> &[String] {
-        self.session.changed()
+        self.reindex.changed()
     }
 
     pub fn removed(&self) -> &[String] {
-        self.session.removed()
+        self.reindex.removed()
     }
 
     pub fn run(
@@ -130,33 +134,26 @@ impl Reindex {
         run: &Limits,
     ) -> Result<(State, Report), Error> {
         let Reindex {
-            mut state,
-            mut session,
-            ..
+            mut state, reindex, ..
         } = self;
         let mut report = Report::default();
         let mut outcomes = Outcomes::default();
-        let gone: HashSet<&str> = session
+        let gone: HashSet<&str> = reindex
             .changed()
             .iter()
-            .chain(session.removed())
+            .chain(reindex.removed())
             .map(String::as_str)
             .collect();
-        let changed: HashSet<&str> = session.changed().iter().map(String::as_str).collect();
+        let changed: HashSet<&str> = reindex.changed().iter().map(String::as_str).collect();
         let (files, configs) = sources(engine, repository, &changed, &mut report, &mut outcomes);
         state.configs.retain(|c| !gone.contains(c.path.as_str()));
         drop((gone, changed));
         state.configs.extend(configs);
-        insert(
-            engine,
-            &mut session,
-            &files,
-            run,
-            &mut report,
-            &mut outcomes,
-        )?;
-        unparsed(engine, repository, &mut session, &outcomes);
-        let (session, sets) = finish(engine, session, &state.configs, run, &mut report)?;
+        let changed: HashSet<String> = reindex.changed().iter().cloned().collect();
+        insert(engine, &reindex, &files, run, &mut report, &mut outcomes)?;
+        let mut step = reindex.inputs_done();
+        unparsed(engine, repository, &mut step, &changed, &outcomes);
+        let (session, sets) = finish(engine, step, &state.configs, run, &mut report)?;
         state.sets = sets;
         state.session = session.indexed();
         Ok((state, report))
@@ -222,7 +219,7 @@ impl Outcomes {
 
 fn insert(
     engine: &Engine,
-    session: &mut Session<Reindexing>,
+    reindex: &tree_vm::Reindex<'_>,
     files: &[SourceFile],
     run: &Limits,
     report: &mut Report,
@@ -230,8 +227,22 @@ fn insert(
 ) -> Result<(), Error> {
     let done: Vec<_> = files
         .par_iter()
-        .map(|file| (file, Instant::now(), one_file(engine, file, run)))
-        .map(|(file, started, result)| (file, started.elapsed(), result))
+        .enumerate()
+        .map(|(index, file)| {
+            let started = Instant::now();
+            let parse = run.input(
+                &engine.config,
+                crate::frontend::PARSE,
+                &file.path,
+                "file_parse_ms",
+            );
+            let input = Input {
+                label: &file.path,
+                text: Some(&file.content),
+            };
+            let result = reindex.input(index, input, &parse, run);
+            (file, started.elapsed(), result)
+        })
         .collect();
     run.check()?;
     for (file, elapsed, result) in done {
@@ -246,37 +257,18 @@ fn insert(
             },
         );
         match result {
-            Ok((trees, edges, cut, counters)) => {
-                report.counters.add(&counters);
-                outcomes.record(&file.path, FileOutcome::Parsed);
-                report.limited.extend(cut);
-                session.push(&file.path, trees, edges);
-            }
+            Ok(()) => outcomes.record(&file.path, FileOutcome::Parsed),
             Err(killed) => {
-                outcomes.record(&killed.path, FileOutcome::Killed(skip_word(&killed.label)));
-                report.skipped.push(killed);
+                outcomes.record(&killed.path, FileOutcome::Killed(skip_word(&killed.label)))
             }
         }
     }
     Ok(())
 }
 
-type Parsed = (Vec<Tree>, Vec<Edge>, Vec<Cut>, tree_vm::Counters);
-
-fn one_file(engine: &Engine, file: &SourceFile, run: &Limits) -> Result<Parsed, Killed> {
-    let (tree, cut) = crate::frontend::parse(engine, &file.path, &file.content, run)?;
-    let ran = engine.run_tree(tree, run)?;
-    Ok((
-        ran.trees,
-        ran.edges,
-        cut.into_iter().chain(ran.cuts).collect(),
-        ran.counters,
-    ))
-}
-
 pub fn finish(
     engine: &Engine,
-    session: Session<Reindexing>,
+    step: Step<Inputs>,
     configs: &[SourceFile],
     run: &Limits,
     report: &mut Report,
@@ -288,9 +280,9 @@ pub fn finish(
             text: Some(&file.content),
         })
         .collect();
-    let (session, done) = engine.run_group(session, &inputs, run)?;
+    let (session, done) = step.run(engine, &inputs, run)?;
     report.limited.extend(done.cuts);
-    report.skipped.extend(done.skipped);
+    report.skipped.extend(done.kills);
     report.rows.extend(done.rows);
     report.counters.add(&done.counters);
     Ok((session, done.sets))
@@ -360,10 +352,10 @@ fn sources(
 fn unparsed(
     engine: &Engine,
     repository: &orbit_utils::vfs::Vfs<()>,
-    session: &mut Session<Reindexing>,
+    step: &mut Step<Inputs>,
+    changed: &HashSet<String>,
     outcomes: &Outcomes,
 ) {
-    let changed: HashSet<String> = session.changed().iter().cloned().collect();
     for file in repository
         .files()
         .filter(|file| changed.contains(file.path.as_ref()))
@@ -381,7 +373,7 @@ fn unparsed(
             &reason,
         )];
         tag_language(&mut tree, &engine.symbols);
-        session.push(path, tree.into(), Vec::new());
+        step.push(path, tree.into());
     }
 }
 

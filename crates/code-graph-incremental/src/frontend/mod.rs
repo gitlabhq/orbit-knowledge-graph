@@ -11,7 +11,7 @@ use tree_vm::tree::Symbols;
 use tree_vm::tree::{Building, Node, Tree};
 use tree_vm::{Config, Engine, Input, Source};
 
-const PARSE: &str = "parse";
+pub(crate) const PARSE: &str = "parse";
 
 pub struct TreeSitter {
     pub language: SupportLang,

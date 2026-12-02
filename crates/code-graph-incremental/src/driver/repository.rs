@@ -72,11 +72,12 @@ pub fn repository<E: std::fmt::Display>(
                 tables,
                 envelope,
                 &scope,
-                |engine, session| {
+                |engine, step| {
                     super::unparsed(
                         engine,
                         &repository,
-                        session,
+                        step,
+                        &std::collections::HashSet::new(),
                         &super::Outcomes::listed(&repository),
                     )
                 },

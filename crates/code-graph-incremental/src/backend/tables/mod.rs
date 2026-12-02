@@ -11,8 +11,9 @@ use crate::error::Error;
 use tree_vm::Engine;
 use tree_vm::function;
 use tree_vm::sentinel::Limits;
-use tree_vm::session::{Reindexing, Session};
+use tree_vm::session::Session;
 use tree_vm::{Cx, Function, Loc, Module, Row, Trees, Val, Vals};
+use tree_vm::{Inputs, Step};
 
 pub struct Rows;
 
@@ -476,11 +477,13 @@ pub fn export_directories(
         only: Some(&none),
     };
     let tables = |engine: &Engine| Tables::load(engine, ontology, &ExportConfig::default());
-    export_unparsed(tables, envelope, &scope, |engine, session| {
-        session.trees = paths
-            .iter()
-            .map(|path| crate::driver::stub(&engine.symbols, path, 0, ""))
-            .collect();
+    export_unparsed(tables, envelope, &scope, |engine, step| {
+        for path in paths {
+            step.push(
+                path,
+                vec![crate::driver::stub(&engine.symbols, path, 0, "")],
+            );
+        }
     })
 }
 
@@ -488,16 +491,15 @@ pub(crate) fn export_unparsed(
     tables: impl FnOnce(&Engine) -> Result<Tables, tree_vm::Error>,
     envelope: &Envelope,
     scope: &Scope,
-    fill: impl FnOnce(&Engine, &mut Session<Reindexing>),
+    fill: impl FnOnce(&Engine, &mut Step<Inputs>),
 ) -> Result<Vec<(String, RecordBatch)>, Error> {
     let engine =
         crate::CodeGraph::engine(crate::language::SupportLang::Markdown.group()).build()?;
     let tables = tables(&engine)?;
-    let mut session = Session::default().diff(&[]);
-    fill(&engine, &mut session);
+    let mut step = engine.reindex(Session::default(), &[]).inputs_done();
+    fill(&engine, &mut step);
     let mut report = Report::default();
-    let (session, sets) =
-        crate::driver::finish(&engine, session, &[], &Limits::none(), &mut report)?;
+    let (session, sets) = crate::driver::finish(&engine, step, &[], &Limits::none(), &mut report)?;
     let state = State {
         session: session.indexed(),
         sets,

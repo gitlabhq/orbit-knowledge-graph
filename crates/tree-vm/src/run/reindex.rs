@@ -6,14 +6,13 @@ use rustc_hash::FxHashMap;
 use crate::Counters;
 use crate::Engine;
 use crate::Error;
-use crate::GroupRun;
 use crate::Id;
 use crate::Input;
-use crate::InputRun;
 use crate::Loc;
 use crate::Row;
 use crate::Val;
 use crate::base::state::{Stage, State};
+use crate::run::report::Report;
 use crate::sentinel::config::Position;
 use crate::sentinel::{Cut, Kill, Killed, Limits};
 use crate::session::{Fingerprint, Grouped, Reindexing, Session, SessionData, TreeSnapshot};
@@ -22,13 +21,21 @@ use crate::tree::{Edge, Set, Tree};
 pub struct Reindex<'e> {
     engine: &'e Engine,
     session: Session<Reindexing>,
-    done: Mutex<Vec<(usize, String, InputRun, Option<Cut>)>>,
+    done: Mutex<Vec<Ran>>,
+}
+
+struct Ran {
+    index: usize,
+    label: String,
+    trees: Vec<Tree>,
+    edges: Vec<Edge>,
+    report: Report,
 }
 
 pub struct RunData {
     pub(crate) sets: Vec<Set>,
     pub(crate) session: Session<Reindexing>,
-    pub(crate) done: GroupRun,
+    pub(crate) done: Report,
 }
 
 pub struct Inputs;
@@ -70,14 +77,51 @@ impl<'e> Reindex<'e> {
         self.session.removed()
     }
 
-    pub fn input(&self, index: usize, input: Input<'_>, run: &Limits) -> Result<(), Killed> {
-        let (tree, cut) = self.engine.build_input(input, run)?;
-        let ran = self.engine.run_tree(tree, run)?;
+    pub fn input(
+        &self,
+        index: usize,
+        input: Input<'_>,
+        parse: &Limits,
+        run: &Limits,
+    ) -> Result<(), Killed> {
+        let mut report = Report::default();
+        let ran = self
+            .engine
+            .build_input(input, parse)
+            .and_then(|(tree, cut)| {
+                report.cuts.extend(cut);
+                self.engine.run_tree(tree, run, &mut report)
+            });
+        let (trees, edges) = match ran {
+            Ok(ran) => ran,
+            Err(killed) => {
+                report = Report::default();
+                report.kills.push(killed.clone());
+                self.ran(Ran {
+                    index,
+                    label: String::new(),
+                    trees: Vec::new(),
+                    edges: Vec::new(),
+                    report,
+                });
+                return Err(killed);
+            }
+        };
+        self.ran(Ran {
+            index,
+            label: input.label.to_string(),
+            trees,
+            edges,
+            report,
+        });
+        Ok(())
+    }
+
+    fn ran(&self, ran: Ran) {
         self.done
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push((index, input.label.to_string(), ran, cut));
-        Ok(())
+            .push(ran);
     }
 
     pub fn inputs_done(self) -> Step<Inputs> {
@@ -85,14 +129,14 @@ impl<'e> Reindex<'e> {
             .done
             .into_inner()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        ran.sort_unstable_by_key(|(index, ..)| *index);
+        ran.sort_unstable_by_key(|ran| ran.index);
         let mut session = self.session;
-        let mut done = GroupRun::default();
-        for (_, label, ran, cut) in ran {
-            done.log.extend(ran.log);
-            done.counters.add(&ran.counters);
-            done.cuts.extend(cut.into_iter().chain(ran.cuts));
-            session.push(&label, ran.trees, ran.edges);
+        let mut done = Report::default();
+        for ran in ran {
+            done.add(ran.report);
+            if !ran.label.is_empty() {
+                session.push(&ran.label, ran.trees, ran.edges);
+            }
         }
         Step(State {
             data: RunData {
@@ -106,15 +150,8 @@ impl<'e> Reindex<'e> {
 }
 
 impl Step<Inputs> {
-    pub(crate) fn of(session: Session<Reindexing>) -> Self {
-        Step(State {
-            data: RunData {
-                sets: Vec::new(),
-                session,
-                done: GroupRun::default(),
-            },
-            stage: Inputs,
-        })
+    pub fn push(&mut self, label: &str, trees: Vec<Tree>) {
+        self.0.data.session.push(label, trees, Vec::new());
     }
 
     pub fn run(
@@ -122,7 +159,7 @@ impl Step<Inputs> {
         engine: &Engine,
         inputs: &[Input<'_>],
         run: &Limits,
-    ) -> Result<(Session<Grouped>, GroupRun), Killed> {
+    ) -> Result<(Session<Grouped>, Report), Killed> {
         engine.group_phases(self.0.data, inputs, run)
     }
 }
@@ -164,12 +201,12 @@ impl Step<Round> {
             data: RunData {
                 sets,
                 session,
-                done: GroupRun {
+                done: Report {
                     rows: done.rows.clone(),
-                    skipped: done.skipped.clone(),
+                    kills: done.kills.clone(),
                     cuts: done.cuts.clone(),
                     counters: done.counters.clone(),
-                    ..GroupRun::default()
+                    ..Report::default()
                 },
             },
             stage: Round {
@@ -189,7 +226,7 @@ impl Step<Round> {
         session.own.len() - from.0 + session.group.len() - from.1
     }
 
-    pub fn run(self, engine: &Engine, run: &Limits) -> Result<(Session<Grouped>, GroupRun), Error> {
+    pub fn run(self, engine: &Engine, run: &Limits) -> Result<(Session<Grouped>, Report), Error> {
         let State { data, stage } = self.0;
         if stage.program != engine.program_hash {
             return Err(Error(
@@ -241,7 +278,7 @@ impl Step<Round> {
                 .collect(),
             skipped: data
                 .done
-                .skipped
+                .kills
                 .iter()
                 .map(|k| (k.label.to_string(), k.path.clone(), k.kill))
                 .collect(),
@@ -287,7 +324,7 @@ impl Step<Round> {
                 }
             })
             .collect();
-        let done = GroupRun {
+        let done = Report {
             rows: stored
                 .rows
                 .into_iter()
@@ -297,7 +334,7 @@ impl Step<Round> {
                     values: row.values.into_boxed_slice(),
                 })
                 .collect(),
-            skipped: stored
+            kills: stored
                 .skipped
                 .into_iter()
                 .map(|(label, path, kill)| Killed::new(label, &path, kill))
@@ -310,7 +347,7 @@ impl Step<Round> {
                 })
                 .collect(),
             counters: stored.counters,
-            ..GroupRun::default()
+            ..Report::default()
         };
         Ok(Step(State {
             data: RunData {
