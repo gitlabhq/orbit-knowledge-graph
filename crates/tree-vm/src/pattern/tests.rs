@@ -12,6 +12,7 @@ fn template_texts_are_indexed_in_source_order() {
         Rule::template,
         "template",
         "(a (b @$A|f) $A { (c @$ROOT) } (d \"x\" (e @$A)))",
+        None,
     )
     .unwrap();
     let shapes = Default::default();

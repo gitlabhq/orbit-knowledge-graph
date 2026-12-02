@@ -36,9 +36,52 @@ impl Error {
         self
     }
 
+    pub(crate) fn within(self, origin: Option<&Origin>, src: &str, offset: usize) -> Self {
+        match origin {
+            Some(origin) => origin.locate(self, offset),
+            None => self.at(src, offset),
+        }
+    }
+
     pub(crate) fn context(mut self, prefix: impl std::fmt::Display) -> Self {
         self.message = format!("{prefix}: {}", self.message);
         self
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Origin {
+    pub file: std::sync::Arc<str>,
+    pub segments: Vec<(usize, usize)>,
+    pub exact: bool,
+}
+
+impl Origin {
+    pub(crate) fn file_offset(&self, offset: usize) -> usize {
+        let at = self.segments.partition_point(|&(from, _)| from <= offset);
+        match (self.exact, at.checked_sub(1).map(|at| self.segments[at])) {
+            (true, Some((from, to))) => to + offset - from,
+            (_, Some((_, to))) => to,
+            (_, None) => self.segments.first().map_or(0, |s| s.1),
+        }
+    }
+
+    pub(crate) fn locate(&self, e: Error, offset: usize) -> Error {
+        e.at(&self.file, self.file_offset(offset))
+    }
+
+    pub(crate) fn shift(&self, by: usize) -> Self {
+        let mut segments = vec![(0, self.file_offset(by))];
+        segments.extend(
+            (self.segments.iter())
+                .filter(|&&(from, _)| from > by)
+                .map(|&(from, to)| (from - by, to)),
+        );
+        Self {
+            file: self.file.clone(),
+            segments,
+            exact: self.exact,
+        }
     }
 }
 

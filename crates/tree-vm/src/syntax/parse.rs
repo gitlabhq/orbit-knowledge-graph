@@ -3,7 +3,7 @@ use std::sync::Arc;
 use pest::Parser;
 use pest::iterators::Pair;
 
-use crate::base::error::Error;
+use crate::base::error::{Error, Origin};
 use crate::base::id::Id;
 use crate::tree::{Building, Node, NodeSpec, Tree};
 
@@ -37,7 +37,12 @@ impl Parsed {
     }
 }
 
-pub fn parse(entry: Rule, what: &str, src: &str) -> Result<Parsed, Error> {
+pub fn parse(
+    entry: Rule,
+    what: &str,
+    src: &str,
+    origin: Option<Arc<Origin>>,
+) -> Result<Parsed, Error> {
     let mut pairs = Grammar::parse(entry, src).map_err(|e| {
         let at = match e.location {
             pest::error::InputLocation::Pos(at) | pest::error::InputLocation::Span((at, _)) => at,
@@ -56,10 +61,15 @@ pub fn parse(entry: Rule, what: &str, src: &str) -> Result<Parsed, Error> {
             Some((last, [])) => format!("expected {last}"),
             Some((last, rest)) => format!("expected {} or {last}", rest.join(", ")),
         };
-        Error::new("syntax", format!("{what} {src:?} at {at}: {why}")).at(src, at)
+        Error::new("syntax", format!("{what} {src:?} at {at}: {why}")).within(
+            origin.as_deref(),
+            src,
+            at,
+        )
     })?;
     let top = pairs.next().expect("the grammar's entry rules match once");
     let mut tree = Tree::for_source(src.len() / 2 + 1, spec(&top), what, src);
+    tree.origin = origin;
     let root = tree.root;
     load(&mut tree, root, top);
     Ok(Parsed(Arc::new(tree)))
@@ -123,6 +133,11 @@ pub fn rule(n: Node<'_>) -> Rule {
         .expect("every kind is a rule")
 }
 
+pub fn origin_at(n: Node<'_>) -> Option<Arc<Origin>> {
+    let origin = n.tree().origin.as_deref()?;
+    Some(Arc::new(origin.shift(n.node().start as usize)))
+}
+
 pub fn text(n: Node<'_>) -> &str {
     let spec = n.node();
     &n.source()[spec.start as usize..spec.end as usize]
@@ -142,5 +157,6 @@ pub fn quoted(n: Node<'_>) -> &str {
 
 pub fn fail(n: Node<'_>, code: &'static str, why: impl std::fmt::Display) -> Error {
     let start = n.node().start as usize;
-    Error::new(code, format!("at {start}: {why}")).at(n.source(), start)
+    let origin = n.tree().origin.as_deref();
+    Error::new(code, format!("at {start}: {why}")).within(origin, n.source(), start)
 }

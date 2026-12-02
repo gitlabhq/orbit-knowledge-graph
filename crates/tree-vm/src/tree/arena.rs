@@ -52,6 +52,7 @@ impl Tree<Building> {
             label: String::new(),
             tags: FxHashMap::default(),
             source: std::sync::Arc::from(""),
+            origin: None,
             mount: None,
             mounts: Vec::new(),
         })

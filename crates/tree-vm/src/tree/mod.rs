@@ -36,6 +36,8 @@ pub struct TreeData {
     pub tags: FxHashMap<Id<NodeSpec>, SmallVec<[Tag; 2]>>,
     #[rkyv(with = rkyv::with::Skip)]
     pub source: std::sync::Arc<str>,
+    #[rkyv(with = rkyv::with::Skip)]
+    pub origin: Option<std::sync::Arc<crate::base::error::Origin>>,
     pub mount: Option<Mount>,
     pub mounts: Vec<(Id<NodeSpec>, u32)>,
 }

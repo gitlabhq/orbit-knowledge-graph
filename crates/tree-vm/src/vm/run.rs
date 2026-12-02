@@ -89,7 +89,7 @@ impl<'t> Indexed<'t> {
                     ti,
                     node: Id::new(0),
                 });
-                vm::piece(phase, &mut run, root, id)
+                vm::piece(&mut run, root, id)
             },
         );
         (ti, piece)
@@ -424,7 +424,7 @@ impl<'t> Run<'t> {
     }
 
     pub(crate) fn scope_above(&mut self, at: Loc) -> Option<Loc> {
-        let kinds = &self.phase.enclosing;
+        let kinds = &self.image.pipeline.enclosing;
         let mut path = Vec::new();
         let mut c = self.cursor(at);
         let found = loop {

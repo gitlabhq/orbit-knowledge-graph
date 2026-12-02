@@ -168,7 +168,8 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
 
     pub(crate) fn kinds(&self) -> &'t [u16] {
         self.run
-            .phase
+            .image
+            .pipeline
             .roles
             .get(usize::from(self.slot))
             .map_or(&[], |r| &r.kinds)
@@ -176,7 +177,8 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
 
     pub(crate) fn tags(&self) -> &'t [u32] {
         self.run
-            .phase
+            .image
+            .pipeline
             .roles
             .get(usize::from(self.slot))
             .map_or(&[], |r| &r.tags)

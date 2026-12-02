@@ -1,6 +1,5 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
 
 use crate::base::error::Error;
 use crate::base::id::Id;
@@ -8,11 +7,15 @@ use crate::pattern::{self, Shapes, Slots, Tpl};
 use crate::program::expr::{Expr, IndexSpec, Scope, bare as unwrapped, word};
 use crate::program::host::{Entry, Kind, Registration, Registry};
 use crate::program::{
-    Budgeted, Cases, Def, Group, Indexer, Labels, MAX_FIXPOINT_ROUNDS, Match, Pass, Phase,
-    Pipeline, Roles, RowShape, Template, TreeSets,
+    BudgetSpec, Budgeted, Cache, Cases, DataSpec, Def, Group, Indexer, Labels, MAX_FIXPOINT_ROUNDS,
+    Match, Pass, Phase, Pipeline, Roles, StubSpec, Template, TreeSets,
 };
+use crate::syntax::Parsed;
 use crate::syntax::parse::{Rule, child, first, rule, text};
-use crate::syntax::{self, DataSpec, DefBody, Pair, Parsed, Placed, Program, Rules, Section};
+use crate::syntax::read::{Modules, expression, line, signature, stage_name, stage_rules};
+use crate::syntax::yaml::{
+    self, BOOL, ENTRY, MAP, SEQ, STR, check, entries, fail, flag, get, locate, str, strs,
+};
 use crate::tree::Node;
 use crate::tree::symbols::{Declared, Symbols, TreeSet, Vocab};
 use crate::tree::value::{Val, Vals};
@@ -21,8 +24,8 @@ use crate::tree::{EDGE_ATTRIBUTES, EdgeAttribute, EdgeKind};
 type R<T> = Result<T, Error>;
 type Map = HashMap<Id<Entry>, Id<Entry>>;
 type Arity = HashMap<String, (u16, usize)>;
-type Chain<'a> = HashMap<&'a str, (u16, usize)>;
 type Tables = HashMap<String, (u16, Vec<String>)>;
+type Body = Vec<(Option<Parsed>, Parsed)>;
 
 fn err<T>(code: &'static str, why: impl Into<String>) -> R<T> {
     Err(Error::new(code, why))
@@ -32,15 +35,11 @@ fn within(src: &str) -> impl Fn(Error) -> Error + '_ {
     move |e| e.context(format_args!("{src:?}"))
 }
 
-fn pick<T: Copy>(
-    code: &'static str,
-    table: &[(&str, T)],
-    value: &str,
-    fail: impl FnOnce() -> String,
-) -> R<T> {
+fn pick<T: Copy>(n: Node<'_>, code: &'static str, table: &[(&str, T)], what: String) -> R<T> {
+    let value = yaml::text(n);
     match table.iter().find(|(name, _)| *name == value) {
         Some(&(_, t)) => Ok(t),
-        None => err(code, fail()),
+        None => Err(fail(n, code, format!("{what}: unknown {value}"))),
     }
 }
 
@@ -56,48 +55,96 @@ fn number(n: u32) -> Expr {
     Expr::Lit(Val::Sym(n))
 }
 
+fn dict<'a>(n: Node<'a>, key: &str) -> Vec<(&'a str, Node<'a>)> {
+    let mut out: Vec<_> = get(n, key).into_iter().flat_map(entries).collect();
+    out.sort_by_key(|(k, _)| *k);
+    out.dedup_by_key(|(k, _)| *k);
+    out
+}
+
+fn field(n: Option<Node<'_>>, key: &str) -> Option<String> {
+    n.and_then(|n| get(n, key)).and_then(str).map(str::to_owned)
+}
+
+fn budget(n: Option<Node<'_>>) -> BudgetSpec {
+    BudgetSpec {
+        label: field(n, "label"),
+        tree: field(n, "tree"),
+        scope: field(n, "scope"),
+    }
+}
+
+fn stubs(n: Node<'_>) -> StubSpec {
+    let text = |key| field(Some(n), key).unwrap_or_default();
+    StubSpec {
+        kind: text("kind"),
+        tag: text("tag"),
+        unread: text("unread"),
+        killed: (dict(n, "killed").into_iter())
+            .map(|(k, v)| (k.to_owned(), yaml::text(v).to_owned()))
+            .collect(),
+        other: text("other"),
+    }
+}
+
+fn function(n: Node<'_>) -> R<(Option<String>, String)> {
+    let parsed = yaml::rule(Rule::function, "function", n, yaml::text(n))?;
+    let path = parsed.top();
+    let mut parts = path.children().map(|p| text(p).to_owned());
+    Ok(match parts.next() {
+        Some(module) => (
+            Some(module),
+            parts.next().expect("a module path names a function"),
+        ),
+        None => (None, text(path).to_owned()),
+    })
+}
+
+fn phases<'a>(p: Node<'a>) -> impl Iterator<Item = Node<'a>> {
+    get(p, "phases").into_iter().flat_map(|n| n.children())
+}
+
+fn name_of(n: Node<'_>) -> &str {
+    get(n, "name").and_then(str).unwrap_or_default()
+}
+
 impl Pipeline {
-    pub(crate) fn declare(symbols: &Symbols, program: &Program) -> R<Declared> {
-        let spec = &program.pipeline;
-        if spec.edge_attributes.len() > EDGE_ATTRIBUTES {
-            return err(
+    pub(crate) fn declare(symbols: &Symbols, modules: &Modules) -> R<Declared> {
+        let p = modules.pipeline;
+        let attributes = dict(p, "edge_attributes");
+        if attributes.len() > EDGE_ATTRIBUTES {
+            return Err(fail(
+                p,
                 "too_many_edge_attributes",
                 format!("pipeline.yaml declares more than {EDGE_ATTRIBUTES} edge attributes"),
-            );
+            ));
         }
-        let edge_attributes = (spec.edge_attributes.iter())
+        let edge_attributes = (attributes.into_iter())
             .map(|(name, kind)| {
-                let node = pick(
-                    "unknown_attribute_type",
-                    &[("node", true), ("symbol", false)],
-                    kind,
-                    || format!("edge attribute {name}: unknown type {kind}"),
-                )?;
+                let table = [("node", true), ("symbol", false)];
+                let what = format!("edge attribute {name}: type");
                 Ok(EdgeAttribute {
-                    name: name.clone(),
-                    node,
+                    name: name.to_owned(),
+                    node: pick(kind, "unknown_attribute_type", &table, what)?,
                 })
             })
             .collect::<R<_>>()?;
-        let tree_sets: Vec<TreeSet> = (spec.tree_sets.iter())
+        let tree_sets: Vec<TreeSet> = (dict(p, "tree_sets").into_iter())
             .map(|(name, kind)| {
-                let per_input = pick(
-                    "unknown_tree_set_kind",
-                    &[("per_input", true), ("whole", false)],
-                    kind,
-                    || format!("tree set {name}: unknown kind {kind}"),
-                )?;
+                let table = [("per_input", true), ("whole", false)];
+                let what = format!("tree set {name}: kind");
                 Ok(TreeSet {
-                    name: name.clone(),
-                    per_input,
+                    name: name.to_owned(),
+                    per_input: pick(kind, "unknown_tree_set_kind", &table, what)?,
                 })
             })
             .collect::<R<_>>()?;
         if tree_sets.iter().filter(|s| s.per_input).count() != 1 {
-            return err(
+            return Err(fail(
+                p,
                 "per_input_count",
                 "pipeline.yaml declares one per_input tree set",
-            );
+            ));
         }
         let declared = Declared {
             edges: Default::default(),
@@ -105,13 +152,12 @@ impl Pipeline {
             tree_sets,
             kinds: Vec::new(),
         };
-        spec.edges.iter().for_each(|e| _ = declared.edges.intern(e));
+        strs(get(p, "edges"))
+            .into_iter()
+            .for_each(|e| _ = declared.edges.intern(e));
         let mut kinds = Vec::new();
-        for kind in spec
-            .kinds
-            .iter()
-            .map(|k| usize::from(symbols.kinds.intern(k)))
-        {
+        for kind in strs(get(p, "kinds")) {
+            let kind = usize::from(symbols.kinds.intern(kind));
             kinds.resize(kinds.len().max(kind + 1), false);
             kinds[kind] = true;
         }
@@ -121,25 +167,28 @@ impl Pipeline {
     pub(crate) fn build(
         symbols: &Symbols,
         declared: &Declared,
-        program: &Program,
-        modules: Vec<Registration>,
+        modules: &Modules,
+        registered: Vec<Registration>,
     ) -> R<Self> {
-        let registry = Registry::new(modules);
-        let spec = &program.pipeline;
-        let names: BTreeSet<&String> = std::iter::once(&program.shared)
-            .chain(&program.sets)
-            .flat_map(|f| f.data.keys())
+        let registry = Registry::new(registered);
+        let p = modules.pipeline;
+        let shared = modules.data(&modules.shared)?;
+        let settings = (modules.sets.iter())
+            .map(|(order, _)| modules.data(order))
+            .collect::<R<Vec<_>>>()?;
+        let names: BTreeSet<&String> = std::iter::once(&shared)
+            .chain(&settings)
+            .flat_map(|d| d.keys())
             .collect();
         let ids = (names.iter().enumerate())
             .map(|(at, &n)| (n.clone(), at as u16))
             .collect();
-        let settings: Vec<_> = program.sets.iter().map(|s| s.data.clone()).collect();
-        let values: Vec<Vec<Vals>> = (settings.iter())
-            .map(|data| {
+        let data = (settings.iter())
+            .map(|values| {
                 (names.iter())
                     .map(|&name| {
                         let mut out = Vals::new();
-                        if let Some(spec) = data.get(name) {
+                        if let Some(spec) = values.get(name) {
                             data_vals(spec, symbols, declared, &mut out);
                         }
                         out
@@ -147,52 +196,37 @@ impl Pipeline {
                     .collect()
             })
             .collect();
-        let enclosing: Vec<u16> = spec
-            .scopes
-            .iter()
+        let enclosing = (strs(get(p, "scopes")).into_iter())
             .map(|k| symbols.kinds.intern(k))
             .collect();
         let roles = (registry.modules.iter())
-            .map(|m| bind_roles(spec, symbols, m.name, m.kinds, m.tags))
+            .map(|m| bind_roles(p, symbols, m.name, m.kinds, m.tags))
             .collect::<R<Vec<_>>>()?;
         let mount = (registry.modules.iter().zip(&roles))
             .find(|(m, _)| m.name == "core")
             .map_or(0, |(_, r)| r.kinds[0]);
-        let rows: Vec<RowShape> = (program.shared.rows.iter())
-            .map(|(name, values)| RowShape {
-                name: name.clone(),
-                values: values.clone(),
-            })
-            .collect();
+        let rows = modules.rows()?;
         let tables: Tables = (rows.iter().enumerate())
             .map(|(at, r)| (r.name.clone(), (at as u16, r.values.clone())))
             .collect();
         let indexes = RefCell::new(Vec::new());
         let vocab = Vocab { symbols, declared };
         let c = Compiler::new(
-            &registry, program, &ids, &settings, &tables, vocab, &indexes,
+            &registry, modules, &shared, &ids, &settings, &tables, vocab, &indexes,
         )?;
         let (defs, overrides) = c.defs()?;
-        let defs: Arc<[Def]> = defs.into();
         let hooks = c.hooks()?;
-        let mut phases = (spec.phases.iter())
-            .map(|p| c.phase(p, &defs, &overrides, &hooks))
+        let phases = phases(p)
+            .map(|n| c.phase(n, &defs, &overrides, &hooks))
             .collect::<R<Vec<_>>>()?;
-        let indexers: Arc<[Indexer]> = c.indexers()?.into();
+        let indexers = c.indexers()?;
         drop(c);
-        for phase in &mut phases {
-            phase.data = values.clone();
-            phase.enclosing = enclosing.clone();
-            phase.roles = roles.clone();
-            phase.indexers = indexers.clone();
-        }
-        let groups = spec
-            .groups
-            .iter()
+        let groups = (get(p, "groups").into_iter().flat_map(|n| n.children()))
             .map(|g| group(g, &phases))
             .collect::<R<Vec<_>>>()?;
+        let parse = budget(get(p, "parse"));
         Ok(Self {
-            labels: Arc::new(Labels {
+            labels: std::sync::Arc::new(Labels {
                 functions: Labels::functions(&registry, &defs),
                 #[cfg(feature = "profile")]
                 indexes: Labels::indexes(&indexers),
@@ -200,16 +234,21 @@ impl Pipeline {
             registry,
             phases,
             groups,
+            data,
+            defs,
+            enclosing,
+            roles,
+            indexers,
             index_count: indexes.into_inner().len(),
             rows,
             settings,
             hooks,
             mount,
             parse: Budgeted {
-                label: Box::leak(spec.parse.label.as_deref().unwrap_or("parse").into()),
-                key: spec.parse.tree.clone(),
+                label: Box::leak(parse.label.as_deref().unwrap_or("parse").into()),
+                key: parse.tree,
             },
-            stubs: spec.stubs.clone(),
+            stubs: get(p, "stubs").map(stubs),
         })
     }
 
@@ -292,109 +331,172 @@ fn data_vals(spec: &DataSpec, symbols: &Symbols, declared: &Declared, out: &mut 
     }
 }
 
-fn group(spec: &syntax::Group, phases: &[Phase]) -> R<Group> {
-    let name = &spec.name;
-    if spec.until != "stable" {
-        return err(
-            "unknown_until",
-            format!("group {name}: unknown until: {}", spec.until),
-        );
+fn group(n: Node<'_>, phases: &[Phase]) -> R<Group> {
+    let name = name_of(n);
+    let fail = |code, why: String| fail(n, code, format!("group {name}: {why}"));
+    let until = get(n, "until").and_then(str).unwrap_or_default();
+    if until != "stable" {
+        return Err(fail("unknown_until", format!("unknown until: {until}")));
     }
-    let at = |phase: &String| match phases.iter().position(|p| &p.name == phase) {
+    let listed = strs(get(n, "phases"));
+    let at = |phase: &str| match phases.iter().position(|p| p.name == phase) {
         Some(at) => Ok(at),
-        None => err(
-            "unknown_phase",
-            format!("group {name}: unknown phase: {phase}"),
-        ),
+        None => Err(fail("unknown_phase", format!("unknown phase: {phase}"))),
     };
-    let (Some(first), Some(last)) = (spec.phases.first(), spec.phases.last()) else {
-        return err(
-            "group_loops_nothing",
-            format!("group {name} loops no phases"),
-        );
+    let (Some(first), Some(last)) = (listed.first(), listed.last()) else {
+        return Err(fail("group_loops_nothing", "loops no phases".into()));
     };
     let (start, end) = (at(first)?, at(last)? + 1);
-    if !phases[start..end.max(start)]
-        .iter()
-        .map(|p| &p.name)
-        .eq(&spec.phases)
+    if !(phases[start..end.max(start)].iter())
+        .map(|p| p.name.as_str())
+        .eq(listed.iter().copied())
     {
-        return err(
+        return Err(fail(
             "group_phases_apart",
-            format!("group {name}: its phases run next to each other in pipeline order"),
-        );
+            "its phases run next to each other in pipeline order".into(),
+        ));
     }
-    let max_passes = spec.max_passes.unwrap_or(MAX_FIXPOINT_ROUNDS as usize);
+    let max_passes = get(n, "max_passes").and_then(|m| yaml::text(m).parse().ok());
     Ok(Group {
-        name: name.clone(),
+        name: name.to_owned(),
         phases: start..end,
-        max_passes,
+        max_passes: max_passes.unwrap_or(MAX_FIXPOINT_ROUNDS as usize),
     })
 }
 
 fn bind_roles(
-    spec: &syntax::Pipeline,
+    p: Node<'_>,
     symbols: &Symbols,
     user: &str,
     kinds: &[&str],
     tags: &[&str],
 ) -> R<Roles> {
-    let empty = syntax::Roles::default();
-    let bound = spec.modules.get(user).unwrap_or(&empty);
-    let pick = |map: &'_ BTreeMap<String, String>, role: &str, what: &str| match map.get(role) {
-        Some(name) => Ok(name.clone()),
-        None => err(
+    let bound = get(p, "modules").and_then(|m| get(m, user));
+    let at = bound.unwrap_or(p);
+    let pick = |what: &str, role: &str| match bound
+        .and_then(|b| get(b, what))
+        .and_then(|m| get(m, role))
+        .and_then(str)
+    {
+        Some(name) => Ok(name),
+        None => Err(fail(
+            at,
             "role_not_bound",
-            format!("{user}: {what} role {role} is not bound"),
-        ),
+            format!(
+                "{user}: {} role {role} is not bound",
+                &what[..what.len() - 1]
+            ),
+        )),
     };
+    let declared = strs(get(p, "kinds"));
     let kinds = (kinds.iter())
-        .map(|role| match pick(&bound.kinds, role, "kind")? {
-            kind if spec.kinds.contains(&kind) => Ok(symbols.kinds.intern(&kind)),
-            kind => err(
+        .map(|role| match pick("kinds", role)? {
+            kind if declared.contains(&kind) => Ok(symbols.kinds.intern(kind)),
+            kind => Err(fail(
+                at,
                 "unknown_kind",
                 format!("{user}: kind {kind} is not in pipeline.yaml kinds"),
-            ),
+            )),
         })
         .collect::<R<_>>()?;
     let tags = (tags.iter())
-        .map(|role| Ok(symbols.syms.intern(&pick(&bound.tags, role, "tag")?)))
+        .map(|role| Ok(symbols.syms.intern(pick("tags", role)?)))
         .collect::<R<_>>()?;
     Ok(Roles { kinds, tags })
 }
 
-#[derive(Clone, Copy)]
-enum Body<'p> {
-    Rewrite(&'p Parsed, &'p Section),
-    Group(&'p syntax::Value),
-}
-
-#[derive(Clone, Copy)]
-struct Written<'p> {
-    rule: &'p Parsed,
-    origin: &'p str,
-    text: &'p str,
-    body: Body<'p>,
-}
-
-impl<'p> Written<'p> {
-    fn of<V>(pair: &'p Pair<V>, body: Body<'p>) -> Self {
-        Self {
-            rule: &pair.rule,
-            origin: &pair.origin,
-            text: &pair.text,
-            body,
-        }
+fn cache(v: Node<'_>) -> R<Cache> {
+    let bound = |s: &str| {
+        s.strip_prefix("lru(")?
+            .strip_suffix(')')?
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|&n| n > 0)
+    };
+    match (v.kind(), yaml::text(v)) {
+        (STR, "off") | (BOOL, "false") => Ok(Cache::Off),
+        (STR, "on") | (BOOL, "true") => Ok(Cache::On),
+        (STR, s) if bound(s).is_some() => Ok(Cache::Lru(bound(s).expect("checked"))),
+        (_, s) => Err(fail(
+            v,
+            "bad_cache",
+            format!("cache: {s} is not off, on or lru(n)"),
+        )),
     }
+}
 
-    fn fail(self) -> impl Fn(Error) -> Error + 'p {
-        move |e| within(self.rule.src())(e).context(self.origin)
+fn body(e: Node<'_>) -> R<(Body, Cache)> {
+    let mut body = first(e);
+    let mut found = Cache::default();
+    if body.is(MAP) && get(body, "body").is_some() {
+        check(body, "body")?;
+        if let Some(keep) = get(body, "keep").filter(|k| str(*k) != Some("tree")) {
+            return Err(fail(
+                keep,
+                "bad_keep",
+                format!("keep: {} is not tree", yaml::text(keep)),
+            ));
+        }
+        if let Some(c) = get(body, "cache") {
+            found = cache(c)?;
+        }
+        body = get(body, "body").expect("checked");
+    }
+    let cases = match body.kind() {
+        STR => vec![(None, expression(body)?)],
+        MAP => (body.children())
+            .map(|key| {
+                let v = first(key);
+                match v.is(STR) {
+                    true => Ok((Some(line(key)?), expression(v)?)),
+                    false => Err(fail(v, "bad_case", "a case is pattern: expression")),
+                }
+            })
+            .collect::<R<_>>()?,
+        _ => {
+            return Err(fail(
+                body,
+                "bad_define",
+                "expected an expression or a map of cases",
+            ));
+        }
+    };
+    Ok((cases, found))
+}
+
+fn calls_super(cases: &Body) -> bool {
+    let calls = |p: &Parsed| {
+        p.root().descendants().any(|n| {
+            rule(n) == Rule::call && {
+                let path = first(n);
+                rule(path) == Rule::name && text(path) == "super"
+            }
+        })
+    };
+    (cases.iter()).any(|(rule, value)| calls(value) || rule.as_ref().is_some_and(calls))
+}
+
+struct Written<'p> {
+    entry: Node<'p>,
+    rule: Parsed,
+    rewrite: Option<Parsed>,
+    origin: String,
+    repeat: bool,
+    owner: Option<u8>,
+    shapes: &'p Shapes,
+}
+
+impl Written<'_> {
+    fn fail(&self) -> impl Fn(Error) -> Error + '_ {
+        move |e| locate(self.entry)(within(self.rule.src())(e).context(&self.origin))
     }
 }
 
 struct Compiler<'a> {
     registry: &'a Registry,
-    program: &'a Program,
+    m: &'a Modules<'a>,
+    shared: &'a BTreeMap<String, DataSpec>,
     modules: Vec<String>,
     data: &'a HashMap<String, u16>,
     values: &'a [BTreeMap<String, DataSpec>],
@@ -408,9 +510,14 @@ struct Compiler<'a> {
 }
 
 impl<'a> Compiler<'a> {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the compiler borrows each load table once"
+    )]
     fn new(
         registry: &'a Registry,
-        program: &'a Program,
+        m: &'a Modules<'a>,
+        shared: &'a BTreeMap<String, DataSpec>,
         data: &'a HashMap<String, u16>,
         values: &'a [BTreeMap<String, DataSpec>],
         tables: &'a Tables,
@@ -418,39 +525,48 @@ impl<'a> Compiler<'a> {
         indexes: &'a RefCell<Vec<IndexSpec>>,
     ) -> R<Self> {
         let mut defs: Arity = HashMap::new();
-        for (at, d) in program.shared.defs.iter().enumerate() {
-            defs.insert(d.name.clone(), (at as u16, d.params.len()));
+        let mut next = 0u16;
+        for (_, e) in m.defines(&m.shared) {
+            let (_, name, params) = signature(e).map_err(locate(e))?;
+            defs.insert(name, (next, params.len()));
+            next += 1;
         }
-        let mut next = program.shared.defs.len() as u16;
         let mut phased = Vec::new();
-        for phase in &program.pipeline.phases {
-            for (name, to) in &phase.define {
+        for phase in phases(m.pipeline) {
+            for (name, to) in dict(phase, "define") {
                 if defs.contains_key(name) {
                     continue;
                 }
-                let arity = match &to.module {
-                    Some(module) => (registry.lookup(module, &to.name))
+                let (module, target) = function(to)?;
+                let arity = match &module {
+                    Some(module) => registry
+                        .lookup(module, &target)
                         .map(|id| registry.function(id).sig.len()),
-                    None => defs.get(&to.name).map(|&(_, arity)| arity),
+                    None => defs.get(&target).map(|&(_, arity)| arity),
                 };
                 let Some(arity) = arity else {
-                    let (phase, to) = (&phase.name, &to.name);
-                    return err(
+                    let phase = name_of(phase);
+                    return Err(fail(
+                        to,
                         "unknown_function",
-                        format!("phase {phase}: define {name}: no function {to}"),
-                    );
+                        format!("phase {phase}: define {name}: no function {target}"),
+                    ));
                 };
-                defs.insert(name.clone(), (next, arity));
-                phased.push((name.clone(), arity));
+                defs.insert(name.to_owned(), (next, arity));
+                phased.push((name.to_owned(), arity));
                 next += 1;
             }
         }
         let mut locals = Vec::new();
-        for set in &program.sets {
+        for (order, _) in &m.sets {
             let mut own = HashMap::new();
-            for d in &set.defs {
-                if !defs.contains_key(&d.name) {
-                    own.insert(d.name.clone(), (next, d.params.len()));
+            for (module, e) in m.defines(order) {
+                if m.shared.contains(&module) {
+                    continue;
+                }
+                let (_, name, params) = signature(e).map_err(locate(e))?;
+                if !defs.contains_key(&name) {
+                    own.insert(name, (next, params.len()));
                 }
                 next += 1;
             }
@@ -459,7 +575,8 @@ impl<'a> Compiler<'a> {
         Ok(Self {
             modules: registry.modules.iter().map(|m| m.name.to_owned()).collect(),
             registry,
-            program,
+            m,
+            shared,
             data,
             values,
             defs,
@@ -529,9 +646,7 @@ impl<'a> Compiler<'a> {
         owner: Option<u8>,
         params: &[String],
     ) -> R<Match> {
-        let values = owner.map_or(&self.program.shared.data, |at| {
-            &self.values[usize::from(at)]
-        });
+        let values = owner.map_or(self.shared, |at| &self.values[usize::from(at)]);
         let data = |name: &str| match values.get(name) {
             None if !self.data.contains_key(name) => None,
             spec => Some(spec.map(DataSpec::texts).unwrap_or_default()),
@@ -572,52 +687,120 @@ impl<'a> Compiler<'a> {
     }
 
     fn defs(&self) -> R<(Vec<Def>, Vec<Map>)> {
-        let replaced = |chain: &Chain, d: &syntax::Def| match chain.get(d.name.as_str()) {
-            Some(&(_, arity)) if arity != d.params.len() => err(
-                "override_keeps_arity",
-                format!("{}: define {} takes {arity} parameters", d.origin, d.name),
-            ),
-            found => Ok(found.copied()),
-        };
-        let mut defs = Vec::new();
-        let mut latest = Chain::new();
-        for d in &self.program.shared.defs {
-            defs.push(self.def(d, None, replaced(&latest, d)?)?);
-            latest.insert(&d.name, ((defs.len() - 1) as u16, d.params.len()));
-        }
+        let (mut defs, mut latest) = (Vec::new(), Arity::new());
+        self.walk(
+            &self.m.shared,
+            &[],
+            None,
+            &mut latest,
+            &mut defs,
+            &mut Map::new(),
+        )?;
         for (name, arity) in &self.phased {
             defs.push(Def {
                 name: name.as_str().into(),
                 cases: Cases::new(Vec::new(), Vec::new()),
                 slots: (*arity).max(1),
-                cache: syntax::Cache::Off,
+                cache: Cache::Off,
             });
-            latest.insert(name, ((defs.len() - 1) as u16, *arity));
+            latest.insert(name.clone(), ((defs.len() - 1) as u16, *arity));
         }
         let mut overrides = Vec::new();
-        for (at, set) in self.program.sets.iter().enumerate() {
+        for (at, (order, _)) in self.m.sets.iter().enumerate() {
             let (mut own, mut chain) = (Map::new(), latest.clone());
-            for d in &set.defs {
-                defs.push(self.def(d, Some(at as u8), replaced(&chain, d)?)?);
-                let id = (defs.len() - 1) as u16;
-                if let Some(&(base, _)) = self.defs.get(&d.name) {
-                    own.insert(self.registry.def_id(base), self.registry.def_id(id));
-                }
-                chain.insert(&d.name, (id, d.params.len()));
-            }
+            self.walk(
+                order,
+                &self.m.shared,
+                Some(at as u8),
+                &mut chain,
+                &mut defs,
+                &mut own,
+            )?;
             overrides.push(own);
         }
         Ok((defs, overrides))
     }
 
-    fn def(&self, d: &syntax::Def, owner: Option<u8>, shared: Option<(u16, usize)>) -> R<Def> {
-        let at = |e: Error| e.context(format_args!("{}: define {}", d.origin, d.name));
-        let cases: Vec<(Option<&Parsed>, &Parsed)> = match &d.body {
-            DefBody::Expr(value) => vec![(None, value)],
-            DefBody::Cases(cases) => cases.iter().map(|(r, v)| (Some(r), v)).collect(),
-        };
-        let (mut compiled, mut slots) = (Vec::new(), d.params.len().max(1));
+    fn walk(
+        &self,
+        order: &[usize],
+        skip: &[usize],
+        owner: Option<u8>,
+        chain: &mut Arity,
+        defs: &mut Vec<Def>,
+        own: &mut Map,
+    ) -> R<()> {
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for (m, e) in self.m.defines(order) {
+            let path = self.m.path(m);
+            let at =
+                |err: Error| locate(e)(err.context(format!("{path}: define {}", yaml::text(e))));
+            let (replaces, name, params) = signature(e).map_err(at)?;
+            let (cases, cache) = body(e).map_err(at)?;
+            match seen.get(&name) {
+                Some(&other) if !replaces && !calls_super(&cases) => {
+                    return Err(fail(
+                        e,
+                        "define_needs_override",
+                        format!(
+                            "{path}: define {name}: {} defines it already; say `override {name}` to replace it",
+                            self.m.name(other)
+                        ),
+                    ));
+                }
+                None if replaces => {
+                    return Err(fail(
+                        e,
+                        "override_of_nothing",
+                        format!("{path}: define {name}: overrides no definition"),
+                    ));
+                }
+                _ => {}
+            }
+            seen.insert(name.clone(), m);
+            if skip.contains(&m) {
+                continue;
+            }
+            let origin = self.m.origin(m);
+            let shared = match chain.get(&name) {
+                Some(&(_, arity)) if arity != params.len() => {
+                    return Err(fail(
+                        e,
+                        "override_keeps_arity",
+                        format!("{origin}: define {name} takes {arity} parameters"),
+                    ));
+                }
+                found => found.copied(),
+            };
+            defs.push(self.def(&name, &params, &cases, cache, &origin, e, owner, shared)?);
+            let id = (defs.len() - 1) as u16;
+            if let Some(&(base, _)) = self.defs.get(&name) {
+                own.insert(self.registry.def_id(base), self.registry.def_id(id));
+            }
+            chain.insert(name, (id, params.len()));
+        }
+        Ok(())
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a definition lowers from its parsed head and body"
+    )]
+    fn def(
+        &self,
+        name: &str,
+        params: &[String],
+        cases: &Body,
+        cache: Cache,
+        origin: &str,
+        e: Node<'_>,
+        owner: Option<u8>,
+        shared: Option<(u16, usize)>,
+    ) -> R<Def> {
+        let at = |err: Error| locate(e)(err.context(format_args!("{origin}: define {name}")));
+        let (mut compiled, mut slots) = (Vec::new(), params.len().max(1));
         for (rule, value) in cases {
+            let rule = rule.as_ref();
             let in_rule = |e: Error| match rule {
                 Some(rule) => at(within(rule.src())(e)),
                 None => at(e),
@@ -631,93 +814,94 @@ impl<'a> Compiler<'a> {
             let pattern = rule.and_then(pattern_of).zip(rule);
             let owners = pattern.map_or(vec![owner], |(p, _)| self.owners(p, owner));
             for at in owners {
-                let m = (pattern.map(|(p, r)| self.matcher(p, r.src(), at, &d.params)))
+                let m = (pattern.map(|(p, r)| self.matcher(p, r.src(), at, params)))
                     .transpose()
                     .map_err(in_rule)?;
                 let own = m
                     .as_ref()
-                    .map_or_else(|| Slots::params(&d.params), |m| m.slots.clone());
+                    .map_or_else(|| Slots::params(params), |m| m.slots.clone());
                 let cell = RefCell::new(own);
                 let scope = self.scope(&cell, false, shared, owner);
                 let guard = rule.and_then(when_of).map(|w| scope.expr(w));
                 let guard = guard.transpose().map_err(in_rule)?;
-                let body = scope.expr(value.top());
-                let body = body.map_err(|e| in_rule(within(value.src())(e)))?;
+                let body = scope
+                    .expr(value.top())
+                    .map_err(|e| in_rule(within(value.src())(e)))?;
                 slots = slots.max(cell.borrow().len());
                 compiled.push((0, (m, guard, body)));
             }
         }
         let stops = vec![false; compiled.len()];
         let name = match owner {
-            Some(_) => format!("{} ({})", d.name, d.origin).into(),
-            None => d.name.as_str().into(),
+            Some(_) => format!("{name} ({origin})").into(),
+            None => name.into(),
         };
         Ok(Def {
             name,
             cases: Cases::new(compiled, stops),
             slots,
-            cache: d.cache,
+            cache,
         })
     }
 
     fn phase(
         &self,
-        spec: &syntax::Phase,
-        defs: &Arc<[Def]>,
+        n: Node<'_>,
+        defs: &[Def],
         overrides: &[Map],
         hooks: &[Vec<Id<Entry>>],
     ) -> R<Phase> {
-        let named = |what: &str, value: Option<&str>, word: &str| match value {
+        let name = name_of(n);
+        let named = |what: &str, word: &str| match get(n, what) {
             None => Ok(false),
-            Some(v) => pick("unknown_phase_setting", &[(word, true)], v, || {
-                format!("phase {}: unknown {what}: {v}", spec.name)
-            }),
+            Some(v) => pick(
+                v,
+                "unknown_phase_setting",
+                &[(word, true)],
+                format!("phase {name}: {what}"),
+            ),
         };
-        let post = named("order", spec.order.as_deref(), "children_first")?;
-        let until_stable = named("until", spec.until.as_deref(), "stable")?;
-        let defines = self.defines(spec)?;
-        let placed = |set: &'a syntax::Set| set.phases.get(&spec.name).into_iter().flatten();
-        let shared: Vec<&Placed> = placed(&self.program.shared).collect();
-        let sets: Vec<Vec<&Placed>> = self
-            .program
-            .sets
-            .iter()
-            .map(|s| placed(s).collect())
-            .collect();
-        let is_group = |p: &&&Placed| matches!(p.section.rules, Rules::Group(_));
+        let post = named("order", "children_first")?;
+        let until_stable = named("until", "stable")?;
+        let defines = self.defines(n, name)?;
+        let shared = self.m.stages(&self.m.shared, name)?;
+        let sets = (self.m.sets.iter())
+            .map(|(order, walked)| match walked.contains(&name) {
+                true => self.m.stages(order, name),
+                false => Ok(Vec::new()),
+            })
+            .collect::<R<Vec<_>>>()?;
         let all = || shared.iter().chain(sets.iter().flatten());
-        let grouped = all().all(|p| is_group(&p));
-        if !grouped && all().any(|p| is_group(&p)) {
-            return err(
+        let grouped = all().all(|(_, s)| s.is(ENTRY));
+        if !grouped && all().any(|(_, s)| s.is(ENTRY)) {
+            return Err(fail(
+                n,
                 "mixed_sections",
-                format!(
-                    "phase {}: a phase's sections are all groups or all passes",
-                    spec.name
-                ),
-            );
+                format!("phase {name}: a phase's sections are all groups or all passes"),
+            ));
         }
         let (mut passes, mut by_lang, mut mounted_by_lang) = (Vec::new(), Vec::new(), Vec::new());
         if grouped {
             let mut cases = Vec::new();
             for (at, own) in sets.iter().enumerate() {
-                let own = own.iter().filter(|p| !p.shared);
-                cases.extend(own.map(|p| (&p.section, Some(at as u8), &*p.shapes)));
+                let own = own.iter().filter(|(m, _)| !self.m.shared.contains(m));
+                cases.extend(own.map(|&(m, s)| (m, s, Some(at as u8))));
             }
-            cases.extend(shared.iter().map(|p| (&p.section, None, &*p.shapes)));
-            passes.push(self.pass(&cases, post)?);
+            cases.extend(shared.iter().map(|&(m, s)| (m, s, None)));
+            passes.push(self.pass(name, &cases, post)?);
             by_lang = vec![vec![0]; sets.len()];
             mounted_by_lang = vec![Vec::new(); sets.len()];
         } else {
             for (at, stages) in sets.iter().enumerate() {
                 let (mut mine, mut inside) = (Vec::new(), Vec::new());
-                for p in stages {
-                    let list = if p.section.mounted {
+                for &(m, s) in stages {
+                    let list = if flag(s, "mounted") {
                         &mut inside
                     } else {
                         &mut mine
                     };
                     list.push(passes.len() as u16);
-                    passes.push(self.pass(&[(&p.section, Some(at as u8), &p.shapes)], post)?);
+                    passes.push(self.pass(name, &[(m, s, Some(at as u8))], post)?);
                 }
                 by_lang.push(mine);
                 mounted_by_lang.push(inside);
@@ -725,107 +909,153 @@ impl<'a> Compiler<'a> {
         }
         let shadows = shadows(&defines, overrides);
         let (deps, modules, reached) = reach(self.registry, defs, &shadows, hooks, &passes);
-        for (name, _) in &self.phased {
-            let id = self.registry.def_id(self.defs[name].0);
+        for (called, _) in &self.phased {
+            let id = self.registry.def_id(self.defs[called].0);
             if reached[id.index()] && !defines.contains_key(&id) {
-                return err(
+                return Err(fail(
+                    n,
                     "undefined_in_phase",
                     format!(
-                        "phase {}: its rules call {name}, which the phase does not define",
-                        spec.name
+                        "phase {name}: its rules call {called}, which the phase does not define"
                     ),
-                );
+                ));
             }
         }
-        let tree_sets = |names: &[String]| {
-            names.iter().try_fold(TreeSets::default(), |sets, name| {
-                match self.declared.tree_set(name) {
+        let tree_sets = |key: &str| {
+            let list = get(n, key);
+            (strs(list).into_iter()).try_fold(TreeSets::default(), |sets, set| {
+                match self.declared.tree_set(set) {
                     Some(set) => Ok(TreeSets(sets.0 | TreeSets::only(set).0)),
-                    None => err(
+                    None => Err(fail(
+                        list.unwrap_or(n),
                         "unknown_tree_set",
-                        format!("phase {}: unknown tree set: {name}", spec.name),
-                    ),
+                        format!("phase {name}: unknown tree set: {set}"),
+                    )),
                 }
             })
         };
-        let label = spec.budget.label.as_deref().unwrap_or(&spec.name);
+        let budget = budget(get(n, "budget"));
+        let label = budget.label.as_deref().unwrap_or(name);
         Ok(Phase {
-            name: spec.name.clone(),
+            name: name.to_owned(),
             label: Box::leak(label.into()),
-            budget: spec.budget.clone(),
-            walks: tree_sets(&spec.walks)?,
-            reads: tree_sets(&spec.reads)?,
+            walks: tree_sets("walks")?,
+            reads: tree_sets("reads")?,
+            budget,
             input: self.declared.input_set(),
             until_stable,
-            declared_builds: spec.builds,
+            declared_builds: flag(n, "builds"),
             modules,
-            data: Vec::new(),
-            defs: defs.clone(),
             deps,
             shadows,
-            enclosing: Vec::new(),
-            roles: Vec::new(),
-            indexers: Vec::new().into(),
             passes,
             by_lang,
             mounted_by_lang,
         })
     }
 
-    fn defines(&self, spec: &syntax::Phase) -> R<Map> {
+    fn defines(&self, n: Node<'_>, phase: &str) -> R<Map> {
         let registry = self.registry;
         let mut defines = Map::new();
-        for (name, to) in &spec.define {
-            let fail =
-                |code, why: String| err(code, format!("phase {}: define {name}: {why}", spec.name));
+        for (name, to) in dict(n, "define") {
+            let fail = |code, why: String| {
+                Err(fail(
+                    to,
+                    code,
+                    format!("phase {phase}: define {name}: {why}"),
+                ))
+            };
             let (def, arity) = self.defs[name];
-            let (target, takes) = match &to.module {
-                Some(module) => match registry.lookup(module, &to.name) {
+            let (module, target) = function(to)?;
+            let (id, takes) = match module {
+                Some(module) => match registry.lookup(&module, &target) {
                     None => {
-                        return fail(
-                            "unknown_function",
-                            format!("no function {module}.{}", to.name),
-                        );
+                        return fail("unknown_function", format!("no function {module}.{target}"));
                     }
                     Some(id) if registry.function(id).kind == Kind::Effect => {
                         return fail(
                             "function_has_effects",
-                            format!("{module}.{} has effects", to.name),
+                            format!("{module}.{target} has effects"),
                         );
                     }
                     Some(id) => (id, registry.function(id).sig.len()),
                 },
-                None => match self.defs.get(&to.name) {
-                    None => {
-                        return fail("unknown_definition", format!("no definition {}", to.name));
-                    }
+                None => match self.defs.get(&target) {
+                    None => return fail("unknown_definition", format!("no definition {target}")),
                     Some(&(at, takes)) => (registry.def_id(at), takes),
                 },
             };
             if takes != arity {
                 return fail(
                     "definition_arity",
-                    format!("{name} takes {arity} arguments, {} takes {takes}", to.name),
+                    format!("{name} takes {arity} arguments, {target} takes {takes}"),
                 );
             }
-            defines.insert(registry.def_id(def), target);
+            defines.insert(registry.def_id(def), id);
         }
         Ok(defines)
     }
 
-    fn pass(&self, sections: &[(&'a Section, Option<u8>, &'a Shapes)], post: bool) -> R<Pass> {
-        let mut groups: Vec<(Option<&str>, Vec<(Written, Option<u8>, &Shapes)>)> = Vec::new();
-        for &(section, owner, shapes) in sections {
-            match &section.rules {
-                Rules::Rewrites(pairs) => {
-                    cancelled_tags(section, pairs)?;
-                    groups.extend(pairs.iter().map(|pair| {
-                        let w = Written::of(pair, Body::Rewrite(&pair.value, section));
-                        (None, vec![(w, owner, shapes)])
-                    }));
+    fn written(
+        &self,
+        phase: &str,
+        m: usize,
+        stage: Node<'a>,
+        owner: Option<u8>,
+    ) -> R<Vec<Written<'a>>> {
+        let name = stage_name(stage, phase);
+        let origin = match stage.is(MAP) {
+            true => format!("{}: {phase}: stage {name}", self.m.origin(m)),
+            false => format!("{}: {phase}", self.m.origin(m)),
+        };
+        let Some(rules) = stage_rules(stage) else {
+            return Ok(Vec::new());
+        };
+        let group = stage.is(ENTRY);
+        let mut out = Vec::new();
+        for entry in self.m.pairs(&origin, m, rules, 0)? {
+            let ctx = |err: Error| {
+                locate(entry)(err).context(format!("{origin}: {:?}", yaml::text(entry)))
+            };
+            let rule = line(entry).map_err(ctx)?;
+            let value = first(entry);
+            let rewrite = match (group, str(value)) {
+                (true, _) => None,
+                (false, Some(src)) => {
+                    Some(yaml::rule(Rule::rewrite, "rewrite", value, src).map_err(ctx)?)
                 }
-                Rules::Group(pairs) => {
-                    let name = Some(section.name.as_str());
+                (false, None) => {
+                    return Err(ctx(fail(
+                        value,
+                        "bad_rewrite",
+                        "a rewrite is pattern: template",
+                    )));
+                }
+            };
+            out.push(Written {
+                entry,
+                rule,
+                rewrite,
+                origin: origin.clone(),
+                repeat: stage.is(MAP) && flag(stage, "repeat"),
+                owner,
+                shapes: self.m.shapes(m),
+            });
+        }
+        if !group {
+            cancelled_tags(name, &out)?;
+        }
+        Ok(out)
+    }
+
+    fn pass(&self, phase: &str, stages: &[(usize, Node<'a>, Option<u8>)], post: bool) -> R<Pass> {
+        let mut groups: Vec<(Option<&str>, Vec<Written>)> = Vec::new();
+        for &(m, stage, owner) in stages {
+            let written = self.written(phase, m, stage, owner)?;
+            match stage.is(ENTRY) {
+                false => groups.extend(written.into_iter().map(|w| (None, vec![w]))),
+                true => {
+                    let name = Some(stage_name(stage, phase));
                     let at = match groups.iter().position(|(g, _)| *g == name) {
                         Some(at) => at,
                         None => {
@@ -833,10 +1063,7 @@ impl<'a> Compiler<'a> {
                             groups.len() - 1
                         }
                     };
-                    let cases = pairs
-                        .iter()
-                        .map(|p| (Written::of(p, Body::Group(&p.value)), owner, shapes));
-                    groups[at].1.extend(cases);
+                    groups[at].1.extend(written);
                 }
             }
         }
@@ -845,29 +1072,30 @@ impl<'a> Compiler<'a> {
             slots: 1,
             templates: Vec::new(),
             post,
-            repeat: sections.iter().any(|(s, ..)| s.repeat),
+            repeat: stages
+                .iter()
+                .any(|(_, s, _)| s.is(MAP) && flag(*s, "repeat")),
             tag_keys: Vec::new(),
             parses: false,
         };
         let (mut cases, mut stops) = (Vec::new(), Vec::new());
         for (group, (_, written)) in groups.into_iter().enumerate() {
-            for (w, owner, shapes) in written {
-                let Some(pattern) = pattern_of(w.rule) else {
+            for w in &written {
+                let Some(pattern) = pattern_of(&w.rule) else {
                     return Err(w.fail()(Error::new(
                         "wildcard_outside_definition",
                         "`_` matches only in a definition",
                     )));
                 };
-                if child(w.rule.root(), Rule::step).is_some() && matches!(w.body, Body::Rewrite(..))
-                {
+                if child(w.rule.root(), Rule::step).is_some() && w.rewrite.is_some() {
                     return Err(w.fail()(Error::new(
                         "edges_outside_group",
                         "only a group rule follows edges",
                     )));
                 }
-                for owner in self.owners(pattern, owner) {
+                for owner in self.owners(pattern, w.owner) {
                     let (m, guard, value, stop) =
-                        self.case(w, pattern, owner, shapes, cases.len(), &mut pass)?;
+                        self.case(w, pattern, owner, cases.len(), &mut pass)?;
                     stops.push(stop);
                     cases.push((group as u16, (Some(m), guard, value)));
                 }
@@ -879,29 +1107,27 @@ impl<'a> Compiler<'a> {
 
     fn case(
         &self,
-        w: Written,
+        w: &Written,
         pattern: Node<'_>,
         owner: Option<u8>,
-        shapes: &Shapes,
         case: usize,
         pass: &mut Pass,
     ) -> R<(Match, Option<Expr>, Expr, bool)> {
         let in_rule = w.fail();
-        let mut m = self
-            .matcher(pattern, w.rule.src(), owner, &[])
-            .map_err(&in_rule)?;
+        let mut m = (self.matcher(pattern, w.rule.src(), owner, &[])).map_err(&in_rule)?;
         let guard_slots = RefCell::new(m.slots.clone());
-        let guard = when_of(w.rule).map(|e| self.scope(&guard_slots, true, None, owner).expr(e));
+        let guard = when_of(&w.rule).map(|e| self.scope(&guard_slots, true, None, owner).expr(e));
         let guard = guard.transpose().map_err(&in_rule)?;
         let cell = RefCell::new(m.slots.clone());
-        let (value, stop) = match w.body {
-            Body::Rewrite(value, section) => {
-                let in_value = |e: Error| in_rule(within(w.text)(e));
+        let (value, stop) = match &w.rewrite {
+            Some(value) => {
+                let in_value = |e: Error| in_rule(within(value.src())(e));
                 let built = pass.templates.len();
-                let value = self.rewrite(value, &m, case as u16, &cell, shapes, pass);
-                let value = value.map_err(in_value)?;
+                let value = self
+                    .rewrite(value, &m, case as u16, &cell, w.shapes, pass)
+                    .map_err(in_value)?;
                 let made = &pass.templates[built..];
-                if section.repeat && made.iter().any(|t| !t.replace) {
+                if w.repeat && made.iter().any(|t| !t.replace) {
                     return Err(in_value(Error::new(
                         "repeat_appends",
                         "a repeat stage cannot append",
@@ -909,7 +1135,7 @@ impl<'a> Compiler<'a> {
                 }
                 (value, made.iter().any(|t| t.replace))
             }
-            Body::Group(value) => {
+            None => {
                 let step = (child(w.rule.root(), Rule::step))
                     .map(|step| {
                         let lacking = child(step, Rule::lacking).map(|l| text(first(l)));
@@ -919,7 +1145,9 @@ impl<'a> Compiler<'a> {
                     })
                     .transpose()
                     .map_err(&in_rule)?;
-                let value = self.values_of(value, &cell, owner).map_err(&in_rule)?;
+                let value = self
+                    .values_of(first(w.entry), &cell, owner)
+                    .map_err(&in_rule)?;
                 let value = match step {
                     Some(((kind, lacking), target)) => {
                         m.edge = Some((kind, lacking));
@@ -1048,37 +1276,64 @@ impl<'a> Compiler<'a> {
         Ok((edge, lacking.map(symbol).transpose()?))
     }
 
-    fn values_of(
-        &self,
-        value: &syntax::Value,
-        slots: &RefCell<Slots>,
-        owner: Option<u8>,
-    ) -> R<Expr> {
+    fn values_of(&self, value: Node<'_>, slots: &RefCell<Slots>, owner: Option<u8>) -> R<Expr> {
         let scope = self.scope(slots, true, None, owner);
-        let parts = match value {
-            syntax::Value::Edges(edges) => edges
-                .iter()
-                .map(|e| self.edge(e, &scope))
-                .collect::<R<_>>()?,
-            syntax::Value::Exprs(values) => {
-                values.iter().map(|v| expr(&scope, v)).collect::<R<_>>()?
+        let mut parts = Vec::new();
+        match value.kind() {
+            MAP => {
+                for (kind, spec) in entries(value) {
+                    match spec.kind() {
+                        SEQ => {
+                            for item in spec.children() {
+                                parts.push(self.edge(kind, item, &scope)?);
+                            }
+                        }
+                        _ => parts.push(self.edge(kind, spec, &scope)?),
+                    }
+                }
             }
-        };
+            _ => expressions(&scope, value, &mut parts)?,
+        }
         Ok(union(parts))
     }
 
-    fn edge(&self, edge: &syntax::Edge, scope: &Scope) -> R<Expr> {
-        let (kind, _) = self.edge_step(&edge.kind, None)?;
+    fn edge(&self, kind: &str, value: Node<'_>, scope: &Scope) -> R<Expr> {
+        let field = |v: Node<'_>| match v.kind() {
+            STR => expression(v),
+            _ => Err(fail(v, "bad_edge", "an edge field is an expression")),
+        };
+        let (mut to, mut from, mut attributes) = (None, None, Vec::new());
+        match value.kind() {
+            STR => to = Some(field(value)?),
+            MAP => {
+                for (key, v) in entries(value) {
+                    match key {
+                        "to" => to = Some(field(v)?),
+                        "from" => from = Some(field(v)?),
+                        _ => attributes.push((key, field(v)?)),
+                    }
+                }
+            }
+            _ => {
+                return Err(fail(
+                    value,
+                    "bad_edge",
+                    "an edge is an expression or a map of to, from and attributes",
+                ));
+            }
+        }
+        let to = to.ok_or_else(|| fail(value, "edge_needs_to", "an edge needs to:"))?;
+        let (kind, _) = self.edge_step(kind, None)?;
         let declared = &self.declared.edge_attributes;
         let mut attrs: Vec<Option<&Parsed>> = vec![None; declared.len()];
-        for (name, value) in &edge.attributes {
+        for (name, value) in &attributes {
             let Some(slot) = self.declared.edge_attribute(name) else {
                 return err("unknown_edge_field", format!("unknown edge field {name}"));
             };
             attrs[slot] = Some(value);
         }
-        let to = expr(scope, &edge.to)?;
-        let from = match &edge.from {
+        let to = expr(scope, &to)?;
+        let from = match &from {
             Some(from) => expr(scope, from)?,
             None => self.core("scope", vec![Expr::Var(0)]),
         };
@@ -1124,9 +1379,7 @@ impl<'a> Compiler<'a> {
             let (pattern, key) = &index.label;
             let fail = |e: Error| e.context(format_args!("index {pattern}"));
             for owner in self.owners(index.pattern.top(), None) {
-                let at = self
-                    .matcher(index.pattern.top(), pattern, owner, &[])
-                    .map_err(fail)?;
+                let at = (self.matcher(index.pattern.top(), pattern, owner, &[])).map_err(fail)?;
                 let key_expr = match (&index.key, key) {
                     (Some(e), Some(src)) => {
                         (self.scope(&RefCell::new(at.slots.clone()), false, None, index.owner))
@@ -1147,6 +1400,23 @@ impl<'a> Compiler<'a> {
         }
         Ok(out)
     }
+}
+
+fn expressions(scope: &Scope, value: Node<'_>, out: &mut Vec<Expr>) -> R<()> {
+    match value.kind() {
+        STR => out.push(expr(scope, &expression(value)?)?),
+        SEQ => value
+            .children()
+            .try_for_each(|item| expressions(scope, item, out))?,
+        _ => {
+            return Err(fail(
+                value,
+                "bad_value",
+                "a value is an expression or a list of them",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn expr(scope: &Scope, value: &Parsed) -> R<Expr> {
@@ -1229,7 +1499,7 @@ fn reach(
     )
 }
 
-fn cancelled_tags(stage: &Section, pairs: &[Pair<Parsed>]) -> R<()> {
+fn cancelled_tags(stage: &str, pairs: &[Written]) -> R<()> {
     for (later, general) in pairs.iter().enumerate() {
         let Some(kind) = pattern_of(&general.rule).and_then(bare) else {
             continue;
@@ -1238,27 +1508,25 @@ fn cancelled_tags(stage: &Section, pairs: &[Pair<Parsed>]) -> R<()> {
             continue;
         }
         let overwrites: Vec<_> = notes(general).into_iter().map(note_parts).collect();
-        let specifics = pairs[..later]
-            .iter()
-            .filter(|s| pattern_of(&s.rule).and_then(anchor) == Some(kind));
+        let specifics =
+            (pairs[..later].iter()).filter(|s| pattern_of(&s.rule).and_then(anchor) == Some(kind));
         for specific in specifics {
             for (key, on, value) in notes(specific).into_iter().map(note_parts) {
                 if overwrites
                     .iter()
                     .any(|&(k, o, v)| k == key && o == on && !same(v, value))
                 {
-                    return err(
+                    return Err(fail(
+                        general.entry,
                         "rule_order_clash",
                         format!(
-                            "{}: stage {}: {:?} sets #{} on every node {:?} matches, so the earlier \
+                            "{}: stage {stage}: {:?} sets #{key} on every node {:?} matches, so the earlier \
                          rule's value never stays; put the general rule first",
                             general.origin,
-                            stage.name,
                             general.rule.src(),
-                            key,
                             specific.rule.src()
                         ),
-                    );
+                    ));
                 }
             }
         }
@@ -1266,8 +1534,11 @@ fn cancelled_tags(stage: &Section, pairs: &[Pair<Parsed>]) -> R<()> {
     Ok(())
 }
 
-fn notes(pair: &Pair<Parsed>) -> Vec<Node<'_>> {
-    let top = pair.value.top();
+fn notes<'p>(w: &'p Written<'_>) -> Vec<Node<'p>> {
+    let Some(value) = &w.rewrite else {
+        return Vec::new();
+    };
+    let top = value.top();
     match rule(top) {
         Rule::build => top.children().filter(|n| rule(*n) == Rule::note).collect(),
         _ => Vec::new(),
@@ -1335,51 +1606,5 @@ fn bare(p: Node<'_>) -> Option<&str> {
         Rule::p_node if items(p) > 0 => None,
         Rule::p_cap if child(p, Rule::p_node).is_some_and(|g| items(g) > 0) => None,
         _ => anchor(p),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::syntax::parse::parse;
-
-    fn stage(pairs: &[(&str, &str)]) -> R<()> {
-        let pairs: Vec<Pair<Parsed>> = (pairs.iter())
-            .map(|(rule, value)| Pair {
-                rule: parse(Rule::line, "rule", rule).expect("the rule parses"),
-                value: parse(Rule::rewrite, "rewrite", value).expect("the value parses"),
-                origin: "test.yaml".into(),
-                text: (*value).into(),
-            })
-            .collect();
-        let section = Section {
-            name: "imports".into(),
-            repeat: false,
-            module: "test".into(),
-            mounted: false,
-            rules: Rules::Rewrites(pairs.clone()),
-        };
-        cancelled_tags(&section, &pairs)
-    }
-
-    #[test]
-    fn a_general_rule_after_a_specific_one_fails_to_load() {
-        let specific_first = stage(&[
-            ("(__name \"default\")", "#import_type=DefaultImport"),
-            ("(__name)", "#import_type=NamedImport"),
-        ]);
-        let error = specific_first.unwrap_err();
-        assert!(
-            error.message.contains("put the general rule first"),
-            "{}",
-            error.message
-        );
-        let general_first = stage(&[
-            ("(__name)", "#import_type=NamedImport"),
-            ("(__name \"default\")", "#import_type=DefaultImport"),
-        ]);
-        assert!(general_first.is_ok());
-        let same_value = stage(&[("(__name \"default\")", "#kind=x"), ("(__name)", "#kind=x")]);
-        assert!(same_value.is_ok());
     }
 }

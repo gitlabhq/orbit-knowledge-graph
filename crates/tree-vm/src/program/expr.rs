@@ -10,7 +10,7 @@ use crate::program::host::Entry;
 use crate::program::host::Kind;
 use crate::program::host::Registry;
 use crate::syntax::Parsed;
-use crate::syntax::parse::{Rule, fail, first, parse, quoted, rule, text};
+use crate::syntax::parse::{Rule, fail, first, origin_at, parse, quoted, rule, text};
 use crate::tree::Node;
 use crate::tree::symbols::{Declared, Symbols};
 use crate::tree::value::Val;
@@ -499,13 +499,16 @@ impl Scope<'_> {
             .iter()
             .position(|i| i.label == label && i.owner == self.owner);
         let id = found.unwrap_or_else(|| {
-            let parsed = |rule, what, src: &str| parse(rule, what, src).expect("parsed once");
+            let parsed = |rule, what, src: &str, at: Node<'_>| {
+                parse(rule, what, src, origin_at(at)).expect("parsed once")
+            };
+            let key_at = n.children().nth(1).unwrap_or(n);
             indexes.push(IndexSpec {
-                pattern: parsed(Rule::line, "rule", pattern),
+                pattern: parsed(Rule::line, "rule", pattern, first(n)),
                 key: label
                     .1
                     .as_deref()
-                    .map(|k| parsed(Rule::value, "expression", k)),
+                    .map(|k| parsed(Rule::value, "expression", k, key_at)),
                 label,
                 owner: self.owner,
             });

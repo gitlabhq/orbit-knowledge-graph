@@ -15,11 +15,58 @@ use crate::base::id::Id;
 use crate::pattern::{self, Cap, Pat, Slots, Tpl};
 use crate::program::expr::{Expr, IndexSpec};
 use crate::program::host::Entry;
-use crate::syntax::{BudgetSpec, DataSpec};
 use crate::tree::Node;
 use crate::tree::symbols::Symbols;
 use crate::tree::value::Val;
 use crate::tree::value::Vals;
+
+#[derive(Default, Clone, Debug)]
+pub struct BudgetSpec {
+    pub label: Option<String>,
+    pub tree: Option<String>,
+    pub scope: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StubSpec {
+    pub kind: String,
+    pub tag: String,
+    pub unread: String,
+    pub killed: BTreeMap<String, String>,
+    pub other: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cache {
+    Off,
+    On,
+    Lru(u32),
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Cache::Lru(4096)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DataSpec {
+    Bool(bool),
+    Num(u32),
+    Str(String),
+    List(Vec<DataSpec>),
+}
+
+impl DataSpec {
+    pub fn texts(&self) -> Vec<String> {
+        match self {
+            DataSpec::Bool(b) => vec![b.to_string()],
+            DataSpec::Num(n) => vec![n.to_string()],
+            DataSpec::Str(s) => vec![s.clone()],
+            DataSpec::List(items) => items.iter().flat_map(DataSpec::texts).collect(),
+        }
+    }
+}
 
 pub(crate) const MAX_FIXPOINT_ROUNDS: u32 = 64;
 
@@ -137,7 +184,7 @@ pub struct Def {
     pub(crate) name: Box<str>,
     pub(crate) cases: Cases,
     pub(crate) slots: usize,
-    pub(crate) cache: crate::syntax::Cache,
+    pub(crate) cache: Cache,
 }
 
 impl Def {
@@ -189,13 +236,8 @@ pub struct Phase {
     pub until_stable: bool,
     pub(crate) declared_builds: bool,
     pub(crate) modules: Vec<u8>,
-    pub(crate) data: Vec<Vec<Vals>>,
-    pub(crate) defs: std::sync::Arc<[Def]>,
     pub(crate) deps: Vec<u64>,
     pub(crate) shadows: Vec<HashMap<Id<Entry>, Id<Entry>>>,
-    pub(crate) enclosing: Vec<u16>,
-    pub(crate) roles: Vec<Roles>,
-    pub(crate) indexers: std::sync::Arc<[Indexer]>,
     pub(crate) passes: Vec<Pass>,
     pub(crate) by_lang: Vec<Vec<u16>>,
     pub(crate) mounted_by_lang: Vec<Vec<u16>>,
@@ -263,13 +305,18 @@ pub struct Pipeline {
     pub(crate) registry: crate::program::host::Registry,
     pub phases: Vec<Phase>,
     pub groups: Vec<Group>,
+    pub(crate) data: Vec<Vec<Vals>>,
+    pub(crate) defs: Vec<Def>,
+    pub(crate) enclosing: Vec<u16>,
+    pub(crate) roles: Vec<Roles>,
+    pub(crate) indexers: Vec<Indexer>,
     pub(crate) index_count: usize,
     pub rows: Vec<RowShape>,
     pub(crate) settings: Vec<BTreeMap<String, DataSpec>>,
     pub(crate) hooks: Vec<Vec<Id<Entry>>>,
     pub(crate) mount: u16,
     pub(crate) parse: Budgeted,
-    pub(crate) stubs: Option<crate::syntax::StubSpec>,
+    pub(crate) stubs: Option<StubSpec>,
     pub(crate) labels: std::sync::Arc<Labels>,
 }
 

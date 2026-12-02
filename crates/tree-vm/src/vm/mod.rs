@@ -9,14 +9,14 @@ use smallvec::SmallVec;
 use crate::base::id::Id;
 #[cfg(feature = "profile")]
 use crate::observe::{Event, MemoOp};
+use crate::program::Cache;
 use crate::program::MAX_FIXPOINT_ROUNDS;
 use crate::program::expr::Expr;
 use crate::program::host::Arg;
 use crate::program::host::Entry;
 use crate::program::host::Kind;
 use crate::program::out::WHOLE;
-use crate::program::{Cases, Match, Phase, Scratch};
-use crate::syntax::Cache;
+use crate::program::{Cases, Match, Scratch};
 use crate::tree::Node;
 use crate::tree::value::Distinct;
 use crate::tree::value::Loc;
@@ -107,7 +107,7 @@ fn value<'t>(run: &mut Run<'t>, expr: &'t Expr, env: &mut [Vals]) -> Vals {
         Expr::Var(slot) => env[usize::from(*slot)].clone(),
         Expr::Lit(val) => SmallVec::from_elem(*val, 1),
         Expr::Empty => Vals::new(),
-        Expr::Data(at) => run.phase.data[run.input.rules][usize::from(*at)].clone(),
+        Expr::Data(at) => run.image.pipeline.data[run.input.rules][usize::from(*at)].clone(),
         Expr::Edges(kind, lacking) => edge_targets(run, *kind, *lacking, &env[0]),
         Expr::Union(parts) => {
             let mut out = Vals::new();
@@ -205,7 +205,7 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
     }
     let deps = run.phase.deps[callee.index()];
     let key = match run.registry().def_of(callee) {
-        Some(def) => (callee, run.phase.defs[def].key(&args)),
+        Some(def) => (callee, run.image.pipeline.defs[def].key(&args)),
         None => {
             let f = run.registry().function(callee);
             if matches!(f.kind, Kind::Effect | Kind::Inline) {
@@ -334,7 +334,7 @@ fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
     let (written, used) = (frame.written, frame.used);
     let read = frame.close(run, &key);
     let cache = match run.registry().def_of(callee) {
-        Some(def) => run.phase.defs[def].cache,
+        Some(def) => run.image.pipeline.defs[def].cache,
         None => Cache::On,
     };
     if written != run.written {
@@ -427,10 +427,10 @@ impl Frame {
 }
 
 fn body(run: &mut Run<'_>, callee: Id<Entry>, args: &[Vals]) -> Vals {
-    let phase = run.phase;
+    let pipeline = &run.image.pipeline;
     match run.registry().def_of(callee) {
         Some(def) => {
-            let d = &phase.defs[def];
+            let d = &pipeline.defs[def];
             try_cases(run, &d.cases, d.slots, args)
         }
         None => invoke(run, callee, args),
@@ -582,13 +582,18 @@ fn edge_targets(
 }
 
 pub(crate) fn piece<'t>(
-    phase: &'t Phase,
     run: &mut Run<'t>,
     root: Node<'_>,
     id: Id<crate::program::expr::IndexSpec>,
 ) -> crate::tree::Piece {
     let mut out = crate::tree::Piece::default();
-    let mine: Vec<_> = phase.indexers.iter().filter(|i| i.id == id).collect();
+    let mine: Vec<_> = run
+        .image
+        .pipeline
+        .indexers
+        .iter()
+        .filter(|i| i.id == id)
+        .collect();
     let slots = mine.iter().map(|i| i.at.slots.len()).max().unwrap_or(1);
     let mut w = Scratch::new(slots);
     for c in root.subtree() {

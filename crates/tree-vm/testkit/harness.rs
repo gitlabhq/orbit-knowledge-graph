@@ -360,7 +360,8 @@ fn pooled<T: Send>(threads: usize, f: impl FnOnce() -> T + Send) -> T {
 }
 
 fn has_groups(case: &Case) -> bool {
-    serde_saphyr::from_str::<tree_vm::Pipeline>(&case.pipeline).is_ok_and(|p| !p.groups.is_empty())
+    serde_saphyr::from_str::<serde_json::Value>(&case.pipeline)
+        .is_ok_and(|p| p["groups"].as_array().is_some_and(|g| !g.is_empty()))
 }
 
 fn config(case: &Case, keep_every: bool) -> Config {

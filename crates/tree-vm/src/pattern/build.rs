@@ -23,7 +23,13 @@ pub fn pattern(spec: Node<'_>, slots: &mut Slots, symbols: &Symbols, data: Data)
     }
 }
 
-pub type Shapes = std::collections::BTreeMap<String, crate::syntax::Shape>;
+pub type Shapes = std::collections::BTreeMap<String, Shape>;
+
+#[derive(Debug, Clone)]
+pub struct Shape {
+    pub params: Vec<String>,
+    pub body: crate::syntax::Parsed,
+}
 
 pub fn template<'s, T>(
     spec: Node<'s>,

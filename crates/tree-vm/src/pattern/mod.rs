@@ -9,7 +9,7 @@ use smallvec::SmallVec;
 
 use crate::tree::NodeSpec;
 
-pub use build::{Shapes, pattern, template};
+pub use build::{Shape, Shapes, pattern, template};
 pub use matching::{anchor, anchor_kinds, binds_kinds, matches};
 pub use template::build;
 

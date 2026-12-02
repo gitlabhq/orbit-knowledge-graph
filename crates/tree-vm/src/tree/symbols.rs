@@ -72,9 +72,13 @@ static NEXT_SYMBOLS: AtomicU64 = AtomicU64::new(1);
 
 impl Default for Symbols {
     fn default() -> Self {
+        let kinds = Interner::default();
+        for kind in crate::syntax::yaml::KINDS {
+            kinds.intern(kind);
+        }
         Self {
             id: NEXT_SYMBOLS.fetch_add(1, Ordering::Relaxed),
-            kinds: Interner::default(),
+            kinds,
             fields: Interner::default(),
             syms: Interner::default(),
             lists: Mutex::default(),

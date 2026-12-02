@@ -3,6 +3,7 @@ use crate::program::Pipeline;
 use crate::program::host::Registration;
 use crate::program::image::Image;
 use crate::sentinel::config::Config;
+use crate::syntax::{read, yaml};
 use crate::tree::symbols::Symbols;
 
 #[derive(Clone, Copy)]
@@ -15,13 +16,19 @@ pub(crate) fn load(
     symbols: Symbols,
     source: &PipelineSource,
     scopes: &[(Option<&str>, bool)],
-    modules: Vec<Registration>,
+    registered: Vec<Registration>,
     config: Config,
 ) -> Result<(Image, Vec<usize>), Error> {
-    let read = crate::syntax::read::read(source.pipeline, source.modules)?;
-    let (program, of_source) = crate::syntax::read::compose(read, scopes)?;
-    let declared = Pipeline::declare(&symbols, &program)?;
-    let pipeline = Pipeline::build(&symbols, &declared, &program, modules)?;
+    let pipeline = yaml::load("pipeline.yaml", source.pipeline)?;
+    let docs = (source.modules.iter())
+        .map(|&(path, text)| yaml::load(path, text).map_err(|e| e.context(format_args!("{path}"))))
+        .collect::<Result<Vec<_>, _>>()?;
+    let named: Vec<_> = (source.modules.iter().zip(&docs))
+        .map(|(&(path, _), doc)| (path, doc.root()))
+        .collect();
+    let (modules, of_source) = read::load(pipeline.root(), &named, scopes)?;
+    let declared = Pipeline::declare(&symbols, &modules)?;
+    let pipeline = Pipeline::build(&symbols, &declared, &modules, registered)?;
     pipeline.validate(&declared)?;
     let image = Image {
         whole_rules: pipeline.settings.len() - 1,
