@@ -1597,13 +1597,11 @@ playbook:mr-blast-radius:
         ORBIT_AUTH_HEADER_VALUE="$TOKEN" \
         ./target/debug/orbit playbook run mr-blast-radius \
           -i "mr_id=$CI_MERGE_REQUEST_ID" \
-          -i "project_id=$CI_PROJECT_ID" \
           -o mr-blast-radius.md
         cat mr-blast-radius.md
       else
         ./target/debug/orbit playbook run mr-blast-radius \
           -i "mr_id=$CI_MERGE_REQUEST_ID" \
-          -i "project_id=$CI_PROJECT_ID" \
           --dry-run | tee mr-blast-radius.md
       fi
   artifacts:

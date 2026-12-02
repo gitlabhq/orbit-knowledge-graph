@@ -1,12 +1,10 @@
 name: mr-blast-radius
 version: 0.1.0
-description: What files, pipelines, work items, and callers does this MR affect?
+description: Which callers does this MR's diff touch?
 triggers: [on_demand, mr]
 inputs:
   mr_id: { type: int(1..), example: 1 }
-  project_id: { type: int(1..)?, example: 1 }
-  file_path: { type: string(1..1024)?, example: app/models/user.rb }
-  limit: 100
+  limit: 50
 queries:
   - id: mr_context
     named: expand_merge_request
@@ -15,7 +13,17 @@ queries:
     gql: |
       MATCH (mr:MergeRequest)-[:HAS_LATEST_DIFF]->(d:MergeRequestDiff)-[:HAS_FILE]->(f:MergeRequestDiffFile)
       WHERE mr.id = $mr_id
-      RETURN mr.id, mr.iid, mr.title, mr.added_lines, mr.removed_lines, mr.modified_paths_size, d.id, d.files_count, d.commits_count, f.old_path, f.new_path, f.new_file, f.renamed_file, f.deleted_file, f.generated
+      RETURN mr.id, mr.iid, mr.title, mr.project_id, d.id, d.files_count, d.commits_count, f.old_path, f.new_path, f.new_file, f.renamed_file, f.deleted_file, f.generated
+      LIMIT $limit
+    extract:
+      mr_project_id: { node: MergeRequest, field: project_id, first: true, example: 1 }
+      changed_paths: { node: MergeRequestDiffFile, field: old_path, example: ["app/models/user.rb"] }
+  - id: touched_callers
+    when: mr_project_id && changed_paths
+    gql: |
+      MATCH (f:File)-[:DEFINES]->(d:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE f.project_id = $mr_project_id AND f.path IN $changed_paths
+      RETURN f.path, d.name, d.fqn, caller.name, caller.file_path, caller.start_line
       LIMIT $limit
   - id: head_pipeline_jobs
     gql: |
@@ -23,9 +31,5 @@ queries:
       WHERE mr.id = $mr_id
       RETURN pl.id, pl.iid, pl.status, j.id, j.name, j.status, j.failure_reason, j.allow_failure
       LIMIT $limit
-  - id: changed_file_callers
-    when: project_id && file_path
-    named: file_definition_callers
-    parameters: { project_id: $project_id, file_path: $file_path }
 prompt: |
-  Summarize blast radius for MR $mr_id: group changed files by area, flag failing head pipeline jobs, note linked work items and downstream callers, and rate risk (low/medium/high).
+  Summarize the blast radius for MR $mr_id: group changed files by area, list external callers touched by their definitions, flag failing head pipeline jobs, and rate risk (low/medium/high).

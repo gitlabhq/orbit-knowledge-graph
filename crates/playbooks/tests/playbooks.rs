@@ -4,8 +4,8 @@ use named_queries::NamedQueries;
 use ontology::Ontology;
 use playbooks::dsl::{BaseType, eval_when, parse_type_expr};
 use playbooks::{
-    Playbook, PlaybookSource, RenderedQuery, check_playbook, discover_playbooks, load_embedded,
-    parse_cli_inputs, render_playbook, resolve_playbook,
+    Playbook, PlaybookSource, RenderedQuery, check_playbook, discover_playbooks, extract_step_vars,
+    load_embedded, parse_cli_inputs, render_playbook, render_step_live, resolve_playbook,
 };
 use serde_json::{Map, Value, json};
 
@@ -130,6 +130,52 @@ fn render_conditional_steps_casts_and_escaping() {
     assert!(matches!(
         &re.steps[0].query,
         RenderedQuery::Gql { query } if query.contains(r#""a\n\"q\"\tb""#) && query.contains("\"$lit\"") && query.contains("u.id = -1")
+    ));
+
+    let blast = embedded
+        .iter()
+        .find(|p| p.name == "mr-blast-radius")
+        .unwrap();
+    let mut vars = Map::from_iter([
+        ("mr_id".into(), json!(579210811)),
+        ("limit".into(), json!(50)),
+    ]);
+    let changed_step = blast
+        .queries
+        .iter()
+        .find(|s| s.id == "changed_files")
+        .unwrap();
+    let callers_step = blast
+        .queries
+        .iter()
+        .find(|s| s.id == "touched_callers")
+        .unwrap();
+    assert!(
+        render_step_live(blast, callers_step, &vars, true)
+            .unwrap()
+            .is_none()
+    );
+    extract_step_vars(
+        changed_step,
+        &json!({
+            "result": {
+                "nodes": [
+                    {"type": "MergeRequest", "id": "579210811", "project_id": 77960826},
+                    {"type": "MergeRequestDiffFile", "old_path": "crates/orbit-cli/src/main.rs"},
+                    {"type": "MergeRequestDiffFile", "old_path": "crates/orbit-cli/src/remote/client.rs"}
+                ]
+            }
+        }),
+        &mut vars,
+    );
+    let rendered_callers = render_step_live(blast, callers_step, &vars, true)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        &rendered_callers.query,
+        RenderedQuery::Gql { query }
+            if query.contains("f.project_id = 77960826")
+                && query.contains(r#"f.path IN ["crates/orbit-cli/src/main.rs","crates/orbit-cli/src/remote/client.rs"]"#)
     ));
 }
 

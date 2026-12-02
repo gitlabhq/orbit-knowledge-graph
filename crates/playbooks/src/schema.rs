@@ -68,6 +68,16 @@ impl InputSpec {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ExtractSpec {
+    pub node: String,
+    pub field: String,
+    #[serde(default)]
+    pub first: bool,
+    pub example: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QueryStep {
     pub id: String,
     #[serde(default)]
@@ -80,6 +90,8 @@ pub struct QueryStep {
     pub parameters: BTreeMap<String, Value>,
     #[serde(default)]
     pub gql: Option<String>,
+    #[serde(default)]
+    pub extract: BTreeMap<String, ExtractSpec>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -156,6 +168,21 @@ impl Playbook {
             .collect()
     }
 
+    pub fn extract_examples(&self) -> Map<String, Value> {
+        self.queries
+            .iter()
+            .flat_map(|s| {
+                s.extract
+                    .iter()
+                    .map(|(k, e)| (k.clone(), e.example.clone()))
+            })
+            .collect()
+    }
+
+    pub fn has_var(&self, name: &str) -> bool {
+        self.inputs.contains_key(name) || self.queries.iter().any(|s| s.extract.contains_key(name))
+    }
+
     pub fn validate_structure(&self, source_path: Option<&str>) -> Result<(), PlaybookError> {
         let fail = |msg: String| PlaybookError::Invalid(format!("playbook `{}`: {msg}", self.name));
 
@@ -194,6 +221,7 @@ impl Playbook {
         }
 
         let mut seen = BTreeSet::new();
+        let mut seen_vars: BTreeSet<&str> = self.inputs.keys().map(String::as_str).collect();
         for step in &self.queries {
             if !is_ident(&step.id, false) || !seen.insert(step.id.as_str()) {
                 return Err(fail(format!("invalid or duplicate step `{}`", step.id)));
@@ -204,6 +232,20 @@ impl Playbook {
                 _ => {
                     return Err(fail(format!(
                         "step `{}` must set valid `named` or `gql`",
+                        step.id
+                    )));
+                }
+            }
+            for (var, spec) in &step.extract {
+                if !is_ident(var, false) || !seen_vars.insert(var.as_str()) {
+                    return Err(fail(format!(
+                        "step `{}` invalid or duplicate extract `{var}`",
+                        step.id
+                    )));
+                }
+                if spec.node.trim().is_empty() || spec.field.trim().is_empty() {
+                    return Err(fail(format!(
+                        "step `{}` extract `{var}` needs non-empty node and field",
                         step.id
                     )));
                 }

@@ -91,11 +91,10 @@ fn coerce_value(key: &str, raw: &str, ty: &BaseType) -> Result<Value, PlaybookEr
     }
 }
 
-pub fn render_playbook(
+pub fn resolve_inputs(
     playbook: &Playbook,
     supplied: &Map<String, Value>,
-    apply_when: bool,
-) -> Result<RenderedPlaybook, PlaybookError> {
+) -> Result<Map<String, Value>, PlaybookError> {
     for key in supplied.keys() {
         if !playbook.inputs.contains_key(key) {
             return Err(PlaybookError::Invalid(format!("unknown input `{key}`")));
@@ -126,25 +125,91 @@ pub fn render_playbook(
             _ => {}
         }
     }
+    Ok(inputs)
+}
 
-    let (mut steps, mut skipped_steps) = (Vec::new(), Vec::new());
-    for step in &playbook.queries {
-        if let Some(w) = &step.when {
-            let active = eval_when(w, &inputs, |k| playbook.inputs.contains_key(k))
-                .map_err(PlaybookError::Invalid)?;
-            if apply_when && !active {
-                skipped_steps.push(step.id.clone());
+pub fn render_step_live(
+    playbook: &Playbook,
+    step: &QueryStep,
+    vars: &Map<String, Value>,
+    apply_when: bool,
+) -> Result<Option<RenderedStep>, PlaybookError> {
+    if let Some(w) = &step.when {
+        let active = eval_when(w, vars, |k| playbook.has_var(k)).map_err(PlaybookError::Invalid)?;
+        if apply_when && !active {
+            return Ok(None);
+        }
+    }
+    render_step(playbook, step, vars).map(Some)
+}
+
+pub fn extract_step_vars(step: &QueryStep, raw_json: &Value, vars: &mut Map<String, Value>) {
+    if step.extract.is_empty() {
+        return;
+    }
+    let Some(nodes) = raw_json
+        .get("result")
+        .and_then(|r| r.get("nodes"))
+        .or_else(|| raw_json.get("nodes"))
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    for (name, spec) in &step.extract {
+        let mut collected = Vec::new();
+        for node in nodes {
+            if node.get("type").and_then(Value::as_str) != Some(spec.node.as_str()) {
                 continue;
             }
+            let Some(val) = node.get(&spec.field) else {
+                continue;
+            };
+            if val.is_null() || val.as_str().is_some_and(str::is_empty) {
+                continue;
+            }
+            if !collected.contains(val) {
+                collected.push(val.clone());
+            }
         }
-        steps.push(render_step(playbook, step, &inputs)?);
+        if spec.first {
+            if let Some(first) = collected.into_iter().next() {
+                vars.insert(name.clone(), first);
+            }
+        } else if !collected.is_empty() {
+            vars.insert(name.clone(), Value::Array(collected));
+        }
     }
+}
 
-    let prompt = playbook
+pub fn render_prompt_live(
+    playbook: &Playbook,
+    vars: &Map<String, Value>,
+) -> Result<Option<String>, PlaybookError> {
+    playbook
         .prompt
         .as_deref()
-        .map(|t| render_template(playbook, t, false, &inputs))
-        .transpose()?;
+        .map(|t| render_template(playbook, t, false, vars))
+        .transpose()
+}
+
+pub fn render_playbook(
+    playbook: &Playbook,
+    supplied: &Map<String, Value>,
+    apply_when: bool,
+) -> Result<RenderedPlaybook, PlaybookError> {
+    let inputs = resolve_inputs(playbook, supplied)?;
+    let mut vars = inputs.clone();
+    let (mut steps, mut skipped_steps) = (Vec::new(), Vec::new());
+    for step in &playbook.queries {
+        match render_step_live(playbook, step, &vars, apply_when)? {
+            Some(rendered) => steps.push(rendered),
+            None => skipped_steps.push(step.id.clone()),
+        }
+        for (k, spec) in &step.extract {
+            vars.insert(k.clone(), spec.example.clone());
+        }
+    }
+    let prompt = render_prompt_live(playbook, &vars)?;
 
     Ok(RenderedPlaybook {
         name: playbook.name.clone(),
@@ -256,7 +321,7 @@ fn render_template(
         match part {
             TemplatePart::Literal(s) => out.push_str(&s),
             TemplatePart::Var(var) => {
-                if !pb.inputs.contains_key(&var.name) {
+                if !pb.has_var(&var.name) {
                     return Err(PlaybookError::Invalid(format!(
                         "undeclared input `{}`",
                         var.name

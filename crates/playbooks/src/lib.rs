@@ -11,9 +11,10 @@ pub use discover::{
 };
 pub use dsl::{BaseType, ParsedType};
 pub use render::{
-    RenderedPlaybook, RenderedQuery, RenderedStep, parse_cli_inputs, render_playbook,
+    RenderedPlaybook, RenderedQuery, RenderedStep, extract_step_vars, parse_cli_inputs,
+    render_playbook, render_prompt_live, render_step_live, resolve_inputs,
 };
 pub use schema::{
-    InputSpec, OutputConfig, OutputFormat, OutputTarget, Playbook, PlaybookError, QueryStep,
-    TriggerKind, TypedInput,
+    ExtractSpec, InputSpec, OutputConfig, OutputFormat, OutputTarget, Playbook, PlaybookError,
+    QueryStep, TriggerKind, TypedInput,
 };

@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 
 use playbooks::{
     CheckEnv, CheckReport, OutputFormat, OutputTarget, Playbook, PlaybookError, RenderedQuery,
-    RenderedStep, discover_playbooks, load_dir, parse_cli_inputs, render_playbook,
-    resolve_playbook,
+    RenderedStep, discover_playbooks, extract_step_vars, load_dir, parse_cli_inputs,
+    render_playbook, render_prompt_live, render_step_live, resolve_inputs, resolve_playbook,
 };
 use serde_json::{Map, Value, json};
 
@@ -238,54 +238,82 @@ pub(crate) async fn run_execute(opts: RunOptions) -> Result<(), RemoteError> {
 
     let client = OrbitClient::from_env_in(&dir)?;
     let headers = [
-        ("X-Orbit-Playbook", rendered.name.as_str()),
+        ("X-Orbit-Playbook", entry.playbook.name.as_str()),
         ("X-Orbit-Playbook-Source", entry.source.label()),
     ];
-    let mut results = Vec::with_capacity(rendered.steps.len());
-    for step in &rendered.steps {
-        let (_, body) = step_request(step, format);
+    let resolved_inputs = resolve_inputs(&entry.playbook, &supplied).map_err(map_err)?;
+    let mut vars = resolved_inputs.clone();
+    let mut skipped_steps = Vec::new();
+    let mut results = Vec::with_capacity(entry.playbook.queries.len());
+    for raw_step in &entry.playbook.queries {
+        let Some(step) =
+            render_step_live(&entry.playbook, raw_step, &vars, true).map_err(map_err)?
+        else {
+            skipped_steps.push(raw_step.id.clone());
+            continue;
+        };
+        let step_fmt = if raw_step.extract.is_empty() {
+            format
+        } else {
+            ResponseFormat::Raw
+        };
+        let (_, body) = step_request(&step, step_fmt);
         let bytes = serde_json::to_vec(&body).map_err(|e| err(e.to_string()))?;
         let raw = match &step.query {
             RenderedQuery::Named { name, .. } => client.query_named(name, bytes, &headers).await,
             RenderedQuery::Gql { .. } => client.query_raw_with_headers(bytes, &headers).await,
         }
         .map_err(|e| RemoteError::new(e.exit_code, format!("step `{}`: {e}", step.id)))?;
+        let parsed = if matches!(step_fmt, ResponseFormat::Raw) {
+            serde_json::from_slice::<Value>(&raw).ok()
+        } else {
+            None
+        };
+        if let Some(json_val) = &parsed {
+            extract_step_vars(raw_step, json_val, &mut vars);
+        }
         let result = match format {
-            ResponseFormat::Raw => serde_json::from_slice(&raw)
-                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&raw).into_owned())),
-            ResponseFormat::Llm | ResponseFormat::Gql => {
-                Value::String(String::from_utf8_lossy(&raw).into_owned())
+            ResponseFormat::Raw => {
+                parsed.unwrap_or_else(|| Value::String(String::from_utf8_lossy(&raw).into_owned()))
             }
+            ResponseFormat::Llm | ResponseFormat::Gql => match parsed {
+                Some(v) => Value::String(
+                    serde_json::to_string_pretty(&v)
+                        .unwrap_or_else(|_| String::from_utf8_lossy(&raw).into_owned()),
+                ),
+                None => Value::String(String::from_utf8_lossy(&raw).into_owned()),
+            },
         };
         results.push(json!({ "id": step.id, "description": step.description, "result": result }));
     }
+    let prompt = render_prompt_live(&entry.playbook, &vars).map_err(map_err)?;
 
     let bytes = match format {
         ResponseFormat::Raw => pretty_value(&json!({
-            "playbook": rendered.name,
-            "version": rendered.version,
+            "playbook": entry.playbook.name,
+            "version": entry.playbook.version,
             "source": entry.source.label(),
-            "inputs": rendered.inputs,
-            "prompt": rendered.prompt,
-            "skipped_steps": rendered.skipped_steps,
+            "inputs": resolved_inputs,
+            "prompt": prompt,
+            "skipped_steps": skipped_steps,
             "steps": results,
         })),
         ResponseFormat::Llm | ResponseFormat::Gql => {
             let mut out = format!(
                 "# Playbook: {} v{} [{}]\n{}\n\n",
-                rendered.name,
-                rendered.version,
+                entry.playbook.name,
+                entry.playbook.version,
                 entry.source.label(),
-                rendered.description
+                entry.playbook.description
             );
-            if let Some(p) = &rendered.prompt {
+            if let Some(p) = &prompt {
                 let _ = writeln!(out, "## Prompt\n{}\n", p.trim_end());
             }
-            if !rendered.skipped_steps.is_empty() {
+            if !skipped_steps.is_empty() {
                 let _ = writeln!(
                     out,
                     "Skipped optional steps: {}\n",
-                    rendered.skipped_steps.join(", ")
+                    skipped_steps.join(", ")
                 );
             }
             for s in &results {
