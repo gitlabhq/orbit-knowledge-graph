@@ -60,6 +60,7 @@ fn log_trigger_event(event: &TriggerEvent) {
         TriggerStep::PlanFailed { failure, .. } => ("plan_failed", failure),
         TriggerStep::Dropped { failure, .. } => ("dropped", failure),
         TriggerStep::SettleFailed(failure) => ("settle_failed", failure),
+        TriggerStep::ClaimFailed(failure) => ("claim_failed", failure),
     };
     orbit_log_fields::warn!(
         safe(TASK) = event.planner,

@@ -44,6 +44,7 @@ impl Timeline {
             }
             TriggerStep::PullFailed(failure) => format!("pull failed: {}", failure.message),
             TriggerStep::SettleFailed(failure) => format!("settle failed: {}", failure.message),
+            TriggerStep::ClaimFailed(failure) => format!("claim failed: {}", failure.message),
         };
         let at = format_duration(event.at.duration_since(UNIX_EPOCH).unwrap_or_default());
         self.state

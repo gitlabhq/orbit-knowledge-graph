@@ -81,7 +81,7 @@ impl Planner for WildcardPlanner {
 fn submit_events(ctx: &mut PlanContext, fired: Fired) -> Result<(), PlanError> {
     let tasks: Vec<u64> = match fired {
         Fired::Events(batch) => batch.decode()?,
-        Fired::Manual { .. } | Fired::Sweep { .. } | Fired::Cron => return Ok(()),
+        Fired::Manual { .. } | Fired::Sweep { .. } | Fired::Timer(_) => return Ok(()),
     };
     for task in tasks {
         ctx.submit::<TestWorker>(tenant(), task);

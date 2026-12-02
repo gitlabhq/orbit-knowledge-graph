@@ -36,6 +36,13 @@ pub enum BuildError {
     },
     #[error("the planner {planner} has a stream trigger that takes no events at a time")]
     EmptyTriggerBatch { planner: &'static str },
+    #[error(
+        "the planner {planner} has the timer {timer}, but the planner pod config sets no interval for it"
+    )]
+    UnconfiguredTimer {
+        planner: &'static str,
+        timer: &'static str,
+    },
     #[error("the reconcilers {first} and {second} both write {table}")]
     SharedWrite {
         table: &'static str,
@@ -120,6 +127,25 @@ pub(super) fn reject_empty_trigger_batches(builder: &EngineBuilder) -> Result<()
             if let Trigger::Stream { batch: 0, .. } = trigger {
                 return Err(BuildError::EmptyTriggerBatch {
                     planner: planner.name,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn reject_unconfigured_timers(builder: &EngineBuilder) -> Result<(), BuildError> {
+    if !builder.config.planner {
+        return Ok(());
+    }
+    for planner in &builder.planners {
+        for trigger in &planner.triggers {
+            if let Trigger::Timer(timer) = trigger
+                && !builder.config.timers.contains_key(*timer)
+            {
+                return Err(BuildError::UnconfiguredTimer {
+                    planner: planner.name,
+                    timer,
                 });
             }
         }
