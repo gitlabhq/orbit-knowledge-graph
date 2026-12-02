@@ -93,7 +93,9 @@ impl Walker for PhaseWalk {
                 .collect::<Vec<Edge>>()
         };
         let mut n = 0;
+        let mut round;
         let end = loop {
+            round = n;
             let from = if n == 0 { "start" } else { "round" };
             log.go("phase", of, from, "round", Some(n));
             log.go("round", of, "", "pending", Some(n));
@@ -172,7 +174,7 @@ impl Walker for PhaseWalk {
             }
             Err(killed) => ("killed", End::Killed { killed, kept: out }),
         };
-        log.go("phase", of, "round", to, Some(n - 1));
+        log.go("phase", of, "round", to, Some(round));
         Ok(end)
     }
 }
