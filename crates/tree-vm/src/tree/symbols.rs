@@ -204,7 +204,6 @@ impl<'a> Vocab<'a> {
         self.declared.edges.name(kind.0)
     }
 
-    #[cfg(feature = "testkit")]
     pub fn edge_attributes(self) -> impl Iterator<Item = (&'a str, bool)> {
         self.declared
             .edge_attributes
