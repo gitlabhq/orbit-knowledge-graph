@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Fail on any use of a higher tree-vm layer from a lower one."""
 import re
 import sys
 from pathlib import Path
@@ -17,7 +16,6 @@ def strip(text):
 
 
 def heads(text, at):
-    """First path segments after `crate::` at `at`, expanding one brace group."""
     while text[at] == " ":
         at += 1
     if text[at] != "{":
@@ -56,7 +54,6 @@ def split_top(body):
 
 
 def root_names(lib):
-    """Map each name lib.rs re-exports to the module it comes from."""
     names = {}
     for m in re.finditer(r"pub(?:\([a-z]+\))?\s+use\s+(?:crate::)?(\w+)::([^;]+);", strip(lib)):
         module, rest = m.group(1), m.group(2)
@@ -78,7 +75,6 @@ def resolve(head, names):
 
 
 def macros():
-    """Map each `#[macro_export]` macro to the module that defines it."""
     found = {}
     for path in SRC.rglob("*.rs"):
         for name in re.findall(r"#\[macro_export\]\s*macro_rules!\s*(\w+)", path.read_text()):
