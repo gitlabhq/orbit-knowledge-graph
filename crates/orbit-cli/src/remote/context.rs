@@ -71,8 +71,8 @@ fn strip_html_comments(text: &str) -> String {
     let mut opened_at = 0;
     for line in text.lines() {
         let indent = line.len() - line.trim_start().len();
-        // An unclosed comment or fence ends with the block or note that opened it.
-        if (in_comment || fenced) && !line.trim().is_empty() && indent < opened_at {
+        let left_block = !line.trim().is_empty() && indent < opened_at;
+        if left_block {
             (in_comment, fenced) = (false, false);
         }
         if !in_comment && line.trim_start().starts_with("```") {
