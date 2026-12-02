@@ -1,9 +1,7 @@
 pub use crate::session::{
-    Attr, DirStore, Fingerprint, Link, Opened, SNAPSHOT_VERSION, Session, Snapshot, Staged, Store,
+    DirStore, Fingerprint, Opened, SNAPSHOT_VERSION, Session, Snapshot, Staged, Store,
 };
-pub use crate::tree::edge::EdgeKind;
-pub use crate::tree::value::Loc;
-pub use crate::tree::{Node, NodeKey};
+pub use crate::tree::Node;
 
 use std::io;
 use std::path::Path;

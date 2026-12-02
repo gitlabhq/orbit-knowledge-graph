@@ -19,7 +19,7 @@ use crate::base::state::{Stage, State};
 pub use crate::tree::edge::{EDGE_ATTRIBUTES, Edge, EdgeAttribute, EdgeKind};
 use arena::Entry;
 pub use build::{NodeRef, TreeBuilder};
-pub use cursor::{Node, NodeKey, Part, Trees};
+pub use cursor::{Node, Part, Trees};
 pub use group::GroupIds;
 pub use node::{NodeSpec, Tag};
 

@@ -13,10 +13,11 @@ use tree_vm::Function;
 use tree_vm::Limits;
 use tree_vm::Session;
 use tree_vm::Step;
+use tree_vm::Val;
+use tree_vm::ext::Loc;
 use tree_vm::ext::function;
 use tree_vm::ext::{Cx, Module, Row, Vals};
 use tree_vm::step::Inputs;
-use tree_vm::{Loc, Val};
 
 pub struct Rows;
 
