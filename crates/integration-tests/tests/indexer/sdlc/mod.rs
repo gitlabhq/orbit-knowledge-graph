@@ -1,13 +1,3 @@
-//! Entity-ETL coverage lives in the YAML scenarios under
-//! `tests/indexer/scenarios/sdlc/`, executed by `scenario_indexing`. The Rust
-//! subtests below cover the partitioning mechanics the scenario format does not
-//! model: per-run partition count and filtered checkpoint assertions (live vs
-//! tombstoned rows by key prefix).
-//!
-//! Each `#[tokio::test]` starts a single ClickHouse container and runs all
-//! subtests in parallel, forking an isolated database per subtest to avoid
-//! cross-test contamination while eliminating per-test container startup overhead.
-
 mod first_pass;
 mod keyset_paging;
 mod partitioning;
@@ -18,7 +8,7 @@ use super::common::scenarios::SdlcScenarioHandlers;
 use super::common::{GRAPH_SCHEMA_SQL, SIPHON_SCHEMA_SQL, TestContext};
 use integration_testkit::run_subtests;
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn scenario_indexing() {
     let ctx = TestContext::new(&[SIPHON_SCHEMA_SQL, *GRAPH_SCHEMA_SQL]).await;
     integration_testkit::scenario::run_dir(
@@ -54,8 +44,13 @@ async fn keyset_paging() {
     run_subtests!(
         &ctx,
         keyset_paging::agent_sessions_page_by_sort_key_without_skips_or_duplicates,
+        keyset_paging::full_load_hides_sessions_whose_newest_version_is_an_unmerged_tombstone,
+        keyset_paging::pages_keep_every_version_of_their_last_key,
         keyset_paging::agent_sessions_resume_from_a_saved_cursor,
         keyset_paging::agent_sessions_restart_when_the_saved_cursor_has_the_old_sort_key_arity,
+        keyset_paging::finding_pages_read_wide_columns_only_for_the_returned_rows,
+        keyset_paging::finding_pages_honor_max_block_size,
+        keyset_paging::finding_pages_do_not_read_ahead_in_every_part,
     );
 }
 

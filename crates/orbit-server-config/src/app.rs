@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use labkit_config::{Format, Loader};
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::analytics::AnalyticsConfig;
@@ -14,6 +13,7 @@ use crate::billing::BillingConfig;
 use crate::clickhouse::ClickHouseConfiguration;
 use crate::clickhouse_setup::ClickHouseSetupConfig;
 use crate::engine::{EngineConfiguration, ScheduleConfig};
+use crate::engine_next::EngineNextConfiguration;
 use crate::features::FeaturesConfig;
 use crate::gitlab::{GitlabClientConfiguration, GitlabConfig};
 use crate::grpc::GrpcConfig;
@@ -37,8 +37,7 @@ pub const OVERLAY_CONFIG_FILE: &str = "config/config.yaml";
 pub const EMBEDDED_DEFAULTS: &str =
     include_str!(concat!(env!("ORBIT_CONFIG_DIR"), "/default.yaml"));
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[schemars(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppConfig {
     pub grpc_bind_address: SocketAddr,
     pub jwt_clock_skew_secs: u64,
@@ -61,6 +60,7 @@ pub struct AppConfig {
     pub billing: BillingConfig,
     pub features: FeaturesConfig,
     pub object_storage: ObjectStorageConfig,
+    pub engine_next: Option<EngineNextConfiguration>,
 }
 
 impl AppConfig {
@@ -89,27 +89,33 @@ impl AppConfig {
     }
 
     pub fn load_from(overlay: Option<&Path>, secret_dir: &Path) -> Result<Self, ConfigError> {
-        let mut document = embedded_document();
-
-        if let Some(path) = overlay_path(overlay) {
-            let data = std::fs::read(&path).map_err(|source| ConfigError::ReadOverlay {
-                path: path.clone(),
-                source,
-            })?;
-            merge(&mut document, parse_yaml(&data, &path)?);
-        }
+        let mut document = with_overlay_file(overlay)?;
         merge(&mut document, secrets::tree(secret_dir)?);
         Self::decode(document)
     }
 
+    /// The embedded defaults and the overlay in strict mode, where an unknown
+    /// key anywhere is an error. Secret files are not read, so the result
+    /// depends on the overlay alone.
+    pub fn check(overlay: Option<&Path>) -> Result<Self, ConfigError> {
+        Self::decode_with(
+            with_overlay_file(overlay)?,
+            Loader::new().with_strict_mode(),
+        )
+    }
+
     fn decode(document: serde_json::Value) -> Result<Self, ConfigError> {
+        Self::decode_with(document, Loader::new())
+    }
+
+    fn decode_with(document: serde_json::Value, loader: Loader) -> Result<Self, ConfigError> {
         let errors = undeclared(&document);
         if !errors.is_empty() {
             return Err(ConfigError::Undeclared(errors));
         }
 
         let json = serde_json::to_vec(&document).expect("a parsed document re-serialises");
-        let loaded = Loader::new()
+        let loaded = loader
             .with_descriptors(proto::FILE_DESCRIPTOR_SET)?
             .load_bytes::<proto::Config>(&json, Format::Json)?;
 
@@ -157,6 +163,18 @@ fn embedded_document() -> serde_json::Value {
     .expect("the embedded config/default.yaml is valid YAML")
 }
 
+fn with_overlay_file(overlay: Option<&Path>) -> Result<serde_json::Value, ConfigError> {
+    let mut document = embedded_document();
+    if let Some(path) = overlay_path(overlay) {
+        let data = std::fs::read(&path).map_err(|source| ConfigError::ReadOverlay {
+            path: path.clone(),
+            source,
+        })?;
+        merge(&mut document, parse_yaml(&data, &path)?);
+    }
+    Ok(document)
+}
+
 /// An explicit `--config` path must exist; the conventional overlay is used
 /// only when it is there.
 fn overlay_path(overlay: Option<&Path>) -> Option<PathBuf> {
@@ -175,7 +193,6 @@ fn parse_yaml(data: &[u8], path: &Path) -> Result<serde_json::Value, ConfigError
         path: path.to_path_buf(),
         source: Box::new(source),
     })?;
-    // An empty or comment-only file parses to null, which would replace every layer beneath it.
     Ok(match document {
         serde_json::Value::Null => serde_json::Value::Object(serde_json::Map::new()),
         document => document,
@@ -393,6 +410,13 @@ graph:
     }
 
     #[test]
+    fn the_embedded_defaults_use_a_durable_consumer() {
+        let config = AppConfig::embedded_defaults();
+
+        assert_eq!(config.nats.consumer_name.as_deref(), Some("gkg-indexer"));
+    }
+
+    #[test]
     fn the_committed_dev_overlay_loads() {
         let overlay = Path::new(env!("ORBIT_CONFIG_DIR")).join("dev.yaml");
         let secrets = tempfile::TempDir::new().unwrap();
@@ -423,6 +447,41 @@ graph:
     }
 
     #[test]
+    fn a_misspelled_engine_next_key_is_rejected() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let overlay = write_overlay(
+            dir.path(),
+            "engine-next.yaml",
+            "engine_next:\n  modules: [namespace_deletion]\n  planer: true\n",
+        );
+
+        let error = AppConfig::load_from(Some(&overlay), dir.path())
+            .unwrap_err()
+            .to_string();
+
+        assert!(
+            error.contains("- engine_next.planer: unknown field"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn engine_next_nats_replicas_must_be_between_1_and_5() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let overlay = write_overlay(
+            dir.path(),
+            "engine-next.yaml",
+            "engine_next:\n  modules: [namespace_deletion]\n  nats:\n    replicas: 0\n",
+        );
+
+        let error = AppConfig::load_from(Some(&overlay), dir.path())
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("engine_next.nats.replicas"), "{error}");
+    }
+
+    #[test]
     fn a_query_type_outside_overrides_is_rejected() {
         let dir = tempfile::TempDir::new().unwrap();
         let overlay = write_overlay(
@@ -439,6 +498,17 @@ graph:
             error.contains("- query.path_finding: unknown field"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_check_rejects_an_unknown_key_that_startup_ignores() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let overlay = write_overlay(dir.path(), "unknown.yaml", "nats:\n  urll: nats://x\n");
+
+        AppConfig::load_from(Some(&overlay), dir.path()).unwrap();
+        let error = AppConfig::check(Some(&overlay)).unwrap_err().to_string();
+
+        assert!(error.contains("urll"), "{error}");
     }
 
     #[test]
@@ -582,6 +652,54 @@ schedule:
             config.schedule.tasks.global.schedule.cron.expression(),
             "0 */2 * * * *"
         );
+    }
+
+    #[test]
+    fn an_engine_next_block_lists_the_modules_and_the_config_of_the_engine() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let overlay = write_overlay(
+            dir.path(),
+            "engine-next.yaml",
+            r#"
+engine_next:
+  modules: [namespace_deletion]
+  planner: true
+  timers:
+    namespace_deletion:
+      every: 24h
+  lanes:
+    namespace.deletion/default:
+      slots: 1
+      timeout: 12h
+  nats:
+    ack_wait: 60s
+"#,
+        );
+        let secrets = dir.path().join("secrets");
+        std::fs::create_dir(&secrets).unwrap();
+
+        let config = AppConfig::load_from(Some(&overlay), &secrets).unwrap();
+
+        let next = config.engine_next.expect("the overlay sets engine_next");
+        assert!(next.owns(crate::IndexerModule::NamespaceDeletion));
+        assert!(!next.owns(crate::IndexerModule::Sdlc));
+        assert!(next.planner);
+        assert_eq!(next.timers["namespace_deletion"].every, "24h");
+        let lane = &next.lanes["namespace.deletion/default"];
+        assert_eq!((lane.slots, lane.timeout.as_str()), (1, "12h"));
+        assert_eq!(next.nats.ack_wait.as_deref(), Some("60s"));
+    }
+
+    #[test]
+    fn a_config_with_no_engine_next_block_keeps_every_module_on_v1() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let overlay = write_overlay(dir.path(), "custom.yaml", OVERLAY_BASE);
+        let secrets = dir.path().join("secrets");
+        std::fs::create_dir(&secrets).unwrap();
+
+        let config = AppConfig::load_from(Some(&overlay), &secrets).unwrap();
+
+        assert_eq!(config.engine_next, None);
     }
 
     #[test]

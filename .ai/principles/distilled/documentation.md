@@ -1,6 +1,6 @@
 ---
-source_checksum: 1d8a64da1ff294d3
-distilled_at_sha: b0b7e1628f9fb689a18cee2ec91c621c6a26dd2d
+source_checksum: c0a6705560a30cc7
+distilled_at_sha: 181e757c6115422b6b78d6e0052f22b5b2b0f8bc
 ---
 <!-- Auto-generated from docs.gitlab.com by gitlab-ai-principles-distiller — do not edit manually -->
 
@@ -18,6 +18,7 @@ distilled_at_sha: b0b7e1628f9fb689a18cee2ec91c621c6a26dd2d
 - DO NOT use possessives (`'s`) for product or organization names (e.g., use "the Docker CLI", not "Docker's CLI").
 - DO NOT copy and paste content from other sources unless it is a limited quotation with the source cited; rephrase or link to the source instead.
 - DO NOT attribute human qualities such as perception, intent, or awareness to software, systems, or data; describe what the system does mechanically (e.g., "before the response reaches the agent", not "before the agent sees the response"; checked by the `Anthropomorphism.yml` Vale rule).
+- Use "requires" or "must", not "needs", when a system or component has a fixed requirement such as a version, setting, or file location (e.g., "The runner requires a registration token").
 
 ### Language and Grammar
 
@@ -28,6 +29,7 @@ distilled_at_sha: b0b7e1628f9fb689a18cee2ec91c621c6a26dd2d
 - Use `month day, year` format for dates and `AM`/`PM` for times.
 - DO NOT use semicolons (`;`), en dashes (`–`), or em dashes (`—`); use separate sentences or commas instead.
 - DO NOT use typographer's ("curly") quotation marks; use straight quotes (checked by the `NonStandardQuotes.yml` Vale rule).
+- Use straight double quotation marks; use single quotation marks only for a quotation inside another quotation; put commas and periods inside the closing quotation mark and other punctuation outside unless it is part of the quoted text.
 - DO NOT use non-breaking spaces or tabs for indentation; use standard spaces (enforced by `lint-doc.sh`).
 - Use one space between sentences (checked by the `SentenceSpacing.yml` Vale rule).
 - Use serial (Oxford) commas before the final "and" or "or" in lists of three or more items (checked by the `OxfordComma.yml` Vale rule).
@@ -90,7 +92,8 @@ distilled_at_sha: b0b7e1628f9fb689a18cee2ec91c621c6a26dd2d
 - Make all list items parallel (same grammatical structure).
 - Start all list items with a capital letter.
 - DO NOT end list items with a period unless the item is a complete sentence; give all items in a list the same punctuation and DO NOT use semicolons or commas at the end of items.
-- DO NOT use bold formatting to define keywords or concepts in a list; use bold only for UI element labels.
+- DO NOT use bold formatting to define keywords or concepts in a list. Use the UI text shortcode for UI labels, subject to the hardcoded-string exception.
+- Use a list for three or more parallel items.
 - Use ordered lists for sequential steps; use unordered lists for non-sequential items.
 - Add a colon (`:`) after the introductory phrase before a list.
 - DO NOT use list items to complete an introductory phrase (e.g., "You can do this by: - Copying..."); rewrite as a full sentence introducing the list.
@@ -165,7 +168,7 @@ distilled_at_sha: b0b7e1628f9fb689a18cee2ec91c621c6a26dd2d
 - Use alert boxes sparingly; DO NOT place two alert boxes consecutively.
 - Use `> [!note]`, `> [!warning]`, `> [!flag]`, and `> [!disclaimer]` for alert types.
 - Use notes sparingly; prefer rewriting the sentence into a paragraph, a separate paragraph, or a new topic title over adding a note.
-- Use a warning alert to indicate deprecated features or procedures with potential for data loss.
+- Use a warning alert to indicate deprecated features or procedures with potential for data loss; place the warning before the content that causes the risk (for example, before the step that can cause data loss).
 - Use the `> [!disclaimer]` alert (with no other text) near content about undelivered features: once at the top when the whole page is unavailable, or in the topic when only that topic is not ready.
 - Use the guide shortcode for tutorials only; DO NOT use a guide inside a guide.
 - Build tab sets with the `{{< tabs >}}` and `{{< tab title="..." >}}` shortcodes, and put only paragraphs, lists, alert boxes, and code blocks inside a tab; DO NOT nest version history bullets, topic headings, HTML, or other tabs inside one. Keep tab titles brief, parallel, and capitalized.
@@ -223,7 +226,7 @@ distilled_at_sha: b0b7e1628f9fb689a18cee2ec91c621c6a26dd2d
 
 - Place availability details (`{{< details >}}` shortcode) at the top of the page (after front matter) when they apply to the whole page, or under the applicable section heading when they apply to a specific section.
 - Include tier (`Free, Premium, Ultimate` or subset), add-on (for GitLab Duo features only), offering (`GitLab.com`, `GitLab Self-Managed`, `GitLab Dedicated`, `GitLab Dedicated for Government`), and status (`Beta`, `Experiment`, or `Limited availability`) as applicable; DO NOT add a status entry for generally available features.
-- For GitLab Agent Platform features available on the Free tier, link to the GitLab Credits page in the tier entry (e.g., `[Free](../subscriptions/gitlab_credits.md#for-the-free-tier), Premium, Ultimate`).
+- For GitLab Duo Agent Platform features available on the Free tier, link to the GitLab Credits page in the tier entry (e.g., `[Free](../subscriptions/gitlab_credits.md#for-the-free-tier), Premium, Ultimate`); for GitLab Orbit, link `Premium, Ultimate` to the full URL `https://docs.gitlab.com/subscriptions/gitlab_orbit_credit_usage/#trials-and-purchases`.
 - DO NOT add availability details to tutorials, tier-comparison pages, `/development` pages, or `/solutions` pages.
 - DO NOT repeat tier, offering, or status in a subheading's badge when it matches the parent topic's badge.
 - Place history notes (`{{< history >}}` shortcode) after the details block and immediately after the heading; start each entry with `-` and link to the related issue, MR, or epic when possible.
@@ -262,6 +265,10 @@ distilled_at_sha: b0b7e1628f9fb689a18cee2ec91c621c6a26dd2d
 - Do not restate information already covered earlier in the same page or in a linked topic
 - Each section should add new information. Do not summarize what was just explained
 - Avoid restating the title or introduction in the first paragraph
+
+### Common Mistakes - Product Perspective
+
+- Describe the reader’s goal, the steps they take, and the outcome they can expect. Avoid centering the description on product internals.
 
 ### Common Mistakes - Scope
 

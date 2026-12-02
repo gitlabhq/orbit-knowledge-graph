@@ -77,7 +77,7 @@ Then run `orbit` commands directly.
 
 {{< details >}}
 
-- Tier: Premium, Ultimate
+- Tier: [Premium, Ultimate](https://docs.gitlab.com/subscriptions/gitlab_orbit_credit_usage/#trials-and-purchases)
 - Offering: GitLab.com, GitLab Self-Managed, GitLab Dedicated
 
 {{< /details >}}
@@ -130,7 +130,7 @@ Sign in with `glab auth login`, then run the command again.
 
 {{< details >}}
 
-- Tier: Premium, Ultimate
+- Tier: [Premium, Ultimate](https://docs.gitlab.com/subscriptions/gitlab_orbit_credit_usage/#trials-and-purchases)
 - Offering: GitLab.com, GitLab Self-Managed, GitLab Dedicated
 
 {{< /details >}}
@@ -195,7 +195,7 @@ Without `--full-path`, `--namespace-id`, or `--project-id`, `glab orbit status` 
 
 {{< details >}}
 
-- Tier: Premium, Ultimate
+- Tier: [Premium, Ultimate](https://docs.gitlab.com/subscriptions/gitlab_orbit_credit_usage/#trials-and-purchases)
 - Offering: GitLab.com, GitLab Self-Managed, GitLab Dedicated
 
 {{< /details >}}
@@ -241,7 +241,7 @@ To resolve this issue, give the account the Security Manager role for the group.
 
 {{< details >}}
 
-- Tier: Premium, Ultimate
+- Tier: [Premium, Ultimate](https://docs.gitlab.com/subscriptions/gitlab_orbit_credit_usage/#trials-and-purchases)
 - Offering: GitLab.com, GitLab Self-Managed, GitLab Dedicated
 
 {{< /details >}}
@@ -271,6 +271,20 @@ On GitLab.com, GitLab Orbit must be turned on for a group that you belong to.
 On GitLab Self-Managed and GitLab Dedicated, an administrator can turn off GitLab Orbit in GitLab Duo for the instance.
 
 <!-- vale orbit.StandaloneProductName = YES -->
+
+### Administrators see fewer results in GitLab Duo than in the UI
+
+An administrator gets fewer results from a GitLab Duo agent than from the same data in GitLab, or from the same query through the REST API in Admin Mode.
+
+This issue occurs when Admin Mode is on for the instance.
+Queries through GitLab Duo Agent Platform never use Admin Mode, so they return data only from groups where the administrator has the required role.
+
+To resolve this issue, do one of the following:
+
+- Give the administrator the Reporter, Security Manager, Developer, Maintainer, or Owner role for each top-level group to query.
+- Send the query through the [REST API](https://docs.gitlab.com/api/orbit/) in Admin Mode, with a personal access token that has the `api` or `read_api` scope and the `admin_mode` scope.
+
+For more information, see [roles](security.md#roles).
 
 ## Local graph
 

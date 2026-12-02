@@ -10,8 +10,9 @@ base64 = { workspace = true }
 bytes = { workspace = true }
 chrono = { workspace = true }
 futures = { workspace = true }
+opentelemetry = { workspace = true }
 orbit-observability = { workspace = true }
-orbit-server-config = { path = "../orbit-server-config" }
+orbit-server-config = { workspace = true }
 jsonwebtoken = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true, features = ["gzip", "brotli", "zstd"] }
@@ -21,9 +22,16 @@ serde_json = { workspace = true }
 strum = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync", "time"] }
+url = { workspace = true }
+http = { workspace = true }
+hyper-util = { workspace = true, features = ["client-proxy"] }
 orbit-log-fields = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true }
 flate2 = { workspace = true }
+opentelemetry_sdk = { workspace = true, features = ["metrics", "testing"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "test-util"] }
+
+[lints]
+workspace = true

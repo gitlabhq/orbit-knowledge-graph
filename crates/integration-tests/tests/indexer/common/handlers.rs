@@ -68,13 +68,15 @@ async fn build_fan_out(
         ctx.config.clone().build_client("graph"),
         Arc::new(EngineMetrics::default()),
     ));
-    let ontology = ontology::Ontology::load_embedded().expect("ontology must load");
+    static ONTOLOGY: std::sync::LazyLock<ontology::Ontology> = std::sync::LazyLock::new(|| {
+        ontology::Ontology::load_embedded().expect("ontology must load")
+    });
     let registry = HandlerRegistry::default();
     indexer::modules::sdlc::register_handlers(
         &registry,
         &config,
         &indexer::clickhouse::ClickHouseClients::new(&config.graph, &config.datalake),
-        &ontology,
+        &ONTOLOGY,
         writer,
         indexer::analytics::IndexingAnalytics::disabled(),
         indexer::modules::sdlc::PARTITION_MIN_ROWS,
@@ -113,7 +115,6 @@ pub async fn entity_handler_with_partitions(
     entity_handler_for_config(ctx, config, entity_name, partitions).await
 }
 
-/// Pages the entity extract at `batch_size` rows so small fixtures exercise keyset paging.
 pub async fn entity_handler_with_batch_size(
     ctx: &TestContext,
     entity_name: &str,

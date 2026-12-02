@@ -1,6 +1,3 @@
-//! Step for a variable-length relation: expand hop by hop from the pinned end and union the requested
-//! depths, carrying the path so far.
-
 use ontology::constants::*;
 use query_data_model::OrbitQueryModel;
 
@@ -15,7 +12,6 @@ use crate::passes::plan::graph::{RelationGraph, RelationId};
 use crate::passes::plan::predicates::*;
 
 impl<M: OrbitQueryModel + ?Sized> RelationBuilder<'_, M> {
-    /// Walks a variable-length relation from its pinned end, so the walk reverses when only the target is pinned.
     pub(super) fn multi_hop_source(&mut self, relation: &EdgeRelation) -> Result<RelationId> {
         let pattern = self.pattern;
         let mut expansion = relation.clone();
@@ -59,6 +55,12 @@ fn multi_hop<M: OrbitQueryModel + ?Sized>(
         .collect();
     let (start_id, end_id) = relation.direction.edge_columns();
     let path_id = if reverse_output { start_id } else { end_id };
+    let tagged = relation.edge_tables.iter().all(|table| {
+        pattern
+            .model
+            .table_columns(table)
+            .is_some_and(|columns| columns.contains(SOURCE_TAGS_COLUMN))
+    });
     let from = &pattern.nodes[&relation.from_node];
 
     let first_hop = hop_alias(1);
@@ -88,6 +90,7 @@ fn multi_hop<M: OrbitQueryModel + ?Sized>(
         (&first_hop, &first_hop, &first_hop),
         first_path,
         &required,
+        tagged,
     );
     let mut depths = Vec::new();
     if relation.min_hops <= 1 {
@@ -159,6 +162,7 @@ fn multi_hop<M: OrbitQueryModel + ?Sized>(
             (&previous_alias, source, target),
             path,
             &required,
+            tagged,
         );
         if depth >= relation.min_hops.max(1) {
             depths.push(
@@ -221,20 +225,25 @@ fn project_depth(
     (meta, source, target): (&str, &str, &str),
     path: OutputValue,
     required: &[String],
+    tagged: bool,
 ) -> RelationId {
-    let mut outputs = vec![
-        Projection::col(meta, RELATIONSHIP_KIND_COLUMN),
-        Projection::col(source, SOURCE_ID_COLUMN),
-        Projection::col(source, SOURCE_KIND_COLUMN),
-        Projection::col(source, SOURCE_TAGS_COLUMN),
-        Projection::col(target, TARGET_ID_COLUMN),
-        Projection::col(target, TARGET_KIND_COLUMN),
-        Projection::col(target, TARGET_TAGS_COLUMN),
-        Projection::new(path, path_nodes_column()),
-        Projection::new(OutputValue::Depth(depth), depth_column()),
-        Projection::col(meta, DELETED_COLUMN),
-        Projection::col(meta, TRAVERSAL_PATH_COLUMN),
-    ];
+    let tags = |alias, column| tagged.then(|| Projection::col(alias, column));
+    let mut outputs: Vec<_> = [
+        Some(Projection::col(meta, RELATIONSHIP_KIND_COLUMN)),
+        Some(Projection::col(source, SOURCE_ID_COLUMN)),
+        Some(Projection::col(source, SOURCE_KIND_COLUMN)),
+        tags(source, SOURCE_TAGS_COLUMN),
+        Some(Projection::col(target, TARGET_ID_COLUMN)),
+        Some(Projection::col(target, TARGET_KIND_COLUMN)),
+        tags(target, TARGET_TAGS_COLUMN),
+        Some(Projection::new(path, path_nodes_column())),
+        Some(Projection::new(OutputValue::Depth(depth), depth_column())),
+        Some(Projection::col(meta, DELETED_COLUMN)),
+        Some(Projection::col(meta, TRAVERSAL_PATH_COLUMN)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     outputs.extend(required.iter().map(|column| Projection::col(meta, column)));
     graph.project(input, outputs)
 }

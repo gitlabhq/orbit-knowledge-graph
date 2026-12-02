@@ -17,15 +17,14 @@ use orbit_observability::resilience::MetricsObserver;
 use orbit_utils::query_types::{ScalarType, SqlType};
 use serde::Serialize;
 use serde_json::Value;
-use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
-use tokio_util::io::SyncIoBridge;
 use tracing::Instrument;
 
 pub use clickhouse::QuerySummary;
 
 use crate::error::ClickHouseError;
+use crate::extract::FromArrowColumn;
 
 /// ClickHouse rejects an async insert that also carries `insert_quorum`.
 const ASYNC_INSERT_SETTING_KEYS: [&str; 2] = ["async_insert", "wait_for_async_insert"];
@@ -81,6 +80,9 @@ where
     }
 }
 
+const PARALLEL_REPLICA_CLUSTER_SQL: &str =
+    "SELECT toString(getSetting('cluster_for_parallel_replicas')) AS cluster";
+
 #[derive(Clone)]
 pub struct ArrowClickHouseClient {
     client: Client,
@@ -89,6 +91,7 @@ pub struct ArrowClickHouseClient {
     insert_settings: std::collections::HashMap<String, String>,
     quorum_writes: bool,
     replicated: bool,
+    parallel_replica_cluster: Arc<tokio::sync::OnceCell<bool>>,
     circuit_breaker: CircuitBreaker,
 }
 
@@ -108,12 +111,11 @@ impl ArrowClickHouseClient {
             .with_user(username)
             .with_setting("output_format_arrow_string_as_string", "1")
             .with_setting("output_format_arrow_fixed_string_as_fixed_byte_array", "1")
-            .with_setting("use_query_condition_cache", "true")
             .with_setting("join_use_nulls", "0")
-            .with_setting("query_plan_join_swap_table", "auto")
             .with_setting("optimize_aggregation_in_order", "1")
             .with_setting("use_statistics", "0")
-            .with_setting("use_text_index_like_evaluation_by_dictionary_scan", "0");
+            .with_setting("use_text_index_like_evaluation_by_dictionary_scan", "0")
+            .with_setting("cancel_http_readonly_queries_on_client_close", "1");
 
         if let Some(password) = password {
             client = client.with_password(password);
@@ -130,6 +132,7 @@ impl ArrowClickHouseClient {
             insert_settings: insert_settings.clone(),
             quorum_writes: has_quorum_insert_setting(session_settings, insert_settings),
             replicated: false,
+            parallel_replica_cluster: Arc::default(),
             circuit_breaker: CircuitBreaker::new(
                 service,
                 CircuitConfig::default(),
@@ -149,9 +152,45 @@ impl ArrowClickHouseClient {
         self
     }
 
+    pub async fn has_parallel_replica_cluster(&self) -> Result<bool, ClickHouseError> {
+        self.parallel_replica_cluster
+            .get_or_try_init(|| async {
+                let batches = self
+                    .query(PARALLEL_REPLICA_CLUSTER_SQL)
+                    .with_setting("use_query_cache", "0")
+                    .fetch_arrow()
+                    .await?;
+                Ok(String::extract_column(&batches, 0)?
+                    .iter()
+                    .any(|cluster| !cluster.is_empty()))
+            })
+            .await
+            .copied()
+    }
+
     pub fn without_query_cache(mut self) -> Self {
         self.client = self.client.with_setting("use_query_cache", "0");
         self
+    }
+
+    /// Mark the client as read-only so ClickHouse cancels its queries when the
+    /// caller drops them. Never use it on a client that inserts or runs DDL.
+    /// Mode 2 rather than 1 because every query sends settings, which mode 1 forbids.
+    pub fn read_only(mut self) -> Self {
+        self.client = self.client.with_setting("readonly", "2");
+        self
+    }
+
+    pub fn with_database(&self, database: &str, service: &'static str) -> Self {
+        let mut client = self.clone();
+        client.client = client.client.with_database(database);
+        client.database = database.to_string();
+        client.circuit_breaker = CircuitBreaker::new(
+            service,
+            CircuitConfig::default(),
+            Arc::new(MetricsObserver::new()),
+        );
+        client
     }
 
     pub fn database(&self) -> &str {
@@ -162,7 +201,6 @@ impl ArrowClickHouseClient {
         self.quorum_writes
     }
 
-    /// The connection points at a self-managed cluster with more than one replica.
     pub fn is_replicated(&self) -> bool {
         self.replicated
     }
@@ -175,8 +213,6 @@ impl ArrowClickHouseClient {
         }
     }
 
-    /// Use this for `INSERT` queries so they inherit async-insert and
-    /// other write-specific settings. Use `query()` for read operations.
     pub fn insert_query(&self, sql: &str) -> ArrowQuery {
         self.query(sql).with_settings(
             self.insert_settings
@@ -185,7 +221,6 @@ impl ArrowClickHouseClient {
         )
     }
 
-    /// Sorted so the emitted `SETTINGS` clause is deterministic.
     fn insert_settings_clause(&self, overrides: &[(&str, &str)]) -> String {
         let mut merged: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
         for (k, v) in &self.insert_settings {
@@ -355,8 +390,6 @@ impl ArrowClickHouseClient {
         &self.client
     }
 
-    /// Bind a named parameter to a query.
-    ///
     pub fn bind_param(
         query: ArrowQuery,
         key: &str,
@@ -426,12 +459,6 @@ fn parameter_text(text: &str, temporal: bool) -> &str {
     }
 }
 
-/// Log a warning when array binding silently drops elements that don't
-/// match the expected scalar type (e.g. a string in an Int64 array).
-///
-/// In practice this should never fire: the query engine's `check_filter_types`
-/// validates values against the ontology column type, and the lowerer builds
-/// homogeneous arrays. This is purely defensive for `bind_param`'s public API.
 fn warn_on_dropped_elements(key: &str, scalar: &str, input: usize, bound: usize) {
     if bound != input {
         warn!(
@@ -498,7 +525,6 @@ impl ArrowQuery {
             .fold(self, |query, (name, value)| query.with_setting(name, value))
     }
 
-    /// For statements that are not idempotent, such as `ATTACH PARTITION ... FROM`.
     pub fn without_quorum_retry(mut self) -> Self {
         self.retry_quorum_conflicts = false;
         self
@@ -575,34 +601,10 @@ impl ArrowQuery {
         self,
         max_block_size: Option<u64>,
     ) -> Result<BoxStream<'static, Result<RecordBatch, ClickHouseError>>, ClickHouseError> {
-        let (cursor, first) = self.open_cursor(max_block_size).await?;
-
-        let handle = tokio::runtime::Handle::current();
-        let (tx, rx) = mpsc::channel::<Result<RecordBatch, ClickHouseError>>(2);
-
-        let span = tracing::Span::current();
-        tokio::task::spawn_blocking(move || {
-            let _entered = span.enter();
-            let body = Cursor::new(first.unwrap_or_default()).chain(cursor);
-            let bridge = SyncIoBridge::new_with_handle(body, handle);
-            let reader = match StreamReader::try_new(bridge, None) {
-                Ok(reader) => reader,
-                Err(err) => {
-                    let _ = tx.blocking_send(Err(ClickHouseError::ArrowDecode(err)));
-                    return;
-                }
-            };
-
-            for batch_result in reader {
-                let mapped: Result<RecordBatch, ClickHouseError> =
-                    batch_result.map_err(ClickHouseError::ArrowDecode);
-                if tx.blocking_send(mapped).is_err() {
-                    break;
-                }
-            }
-        });
-
-        Ok(ReceiverStream::new(rx).boxed())
+        let (batches, _summary) = self
+            .fetch_arrow_streamed_with_summary(max_block_size)
+            .await?;
+        Ok(batches)
     }
 
     pub async fn fetch_arrow_streamed_with_summary(
@@ -652,10 +654,18 @@ impl ArrowQuery {
                         return;
                     }
                 }
-                next = cursor.next().await;
+                // Take whole chunks: the cursor's AsyncRead loses bytes when the next chunk is late.
+                next = tokio::select! {
+                    biased;
+                    _ = tx.closed() => return,
+                    next = cursor.next() => next,
+                };
             }
             if let Some(summary_tx) = summary_tx.take() {
                 let _ = summary_tx.send(cursor.summary().cloned());
+            }
+            if let Err(err) = decoder.finish() {
+                let _ = tx.send(Err(ClickHouseError::ArrowDecode(err))).await;
             }
         };
         tokio::spawn(task.in_current_span());
@@ -960,6 +970,20 @@ mod tests {
     ];
 
     #[tokio::test]
+    async fn clones_share_the_parallel_replica_cluster_answer() {
+        let client = unreachable_client(&circuit_breaker(100));
+        client.parallel_replica_cluster.set(true).unwrap();
+        assert!(client.clone().has_parallel_replica_cluster().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_failed_parallel_replica_cluster_read_is_read_again() {
+        let client = unreachable_client(&circuit_breaker(100));
+        assert!(client.has_parallel_replica_cluster().await.is_err());
+        assert!(client.parallel_replica_cluster.get().is_none());
+    }
+
+    #[tokio::test]
     async fn every_network_call_counts_toward_the_circuit() {
         for (name, call) in NETWORK_CALLS {
             let breaker = circuit_breaker(1);
@@ -1006,7 +1030,6 @@ mod tests {
     fn server_overload_counts_toward_the_circuit() {
         for message in [
             "Code: 252. DB::Exception: Too many parts (3000 with average size of 1.00 MiB) in table 'gl_edge'. Merges are processing significantly slower than inserts. (TOO_MANY_PARTS) (version 26.6.8.7 (official build))",
-            "Code: 202. DB::Exception: Too many simultaneous queries. Maximum: 100. (TOO_MANY_SIMULTANEOUS_QUERIES) (version 26.6.8.7 (official build))",
             "Code: 241. DB::Exception: Memory limit exceeded: would use 28.01 GiB (attempt to allocate chunk of 4.00 MiB), current RSS: 27.90 GiB, maximum: 28.00 GiB. (MEMORY_LIMIT_EXCEEDED) (version 26.6.8.7 (official build))",
         ] {
             assert!(bad_response(message).is_transient(), "{message}");
@@ -1018,6 +1041,7 @@ mod tests {
         for message in [
             "Code: 241. DB::Exception: Query memory limit exceeded: would use 9.31 GiB (attempt to allocate chunk of 4.00 MiB), maximum: 9.31 GiB. (MEMORY_LIMIT_EXCEEDED) (version 26.6.8.7 (official build))",
             "Code: 241. DB::Exception: User memory limit exceeded: would use 9.31 GiB (attempt to allocate chunk of 4.00 MiB), maximum: 9.31 GiB. (MEMORY_LIMIT_EXCEEDED) (version 26.6.8.7 (official build))",
+            "Code: 202. DB::Exception: Too many simultaneous queries. Maximum: 100. (TOO_MANY_SIMULTANEOUS_QUERIES) (version 26.6.8.7 (official build))",
             "Code: 159. DB::Exception: Timeout exceeded: elapsed 30.0 seconds, maximum: 30. (TIMEOUT_EXCEEDED) (version 26.6.8.7 (official build))",
             "Code: 62. DB::Exception: Syntax error: failed at position 1. (SYNTAX_ERROR) (version 26.6.8.7 (official build))",
         ] {

@@ -46,6 +46,8 @@ pub struct Config {
     >,
     #[prost(message, optional, tag = "21")]
     pub object_storage: ::core::option::Option<ObjectStorage>,
+    #[prost(message, optional, tag = "22")]
+    pub engine_next: ::core::option::Option<EngineNext>,
 }
 impl ::prost::Name for Config {
     const NAME: &'static str = "Config";
@@ -151,6 +153,8 @@ pub struct ClickHouse {
     >,
     #[prost(message, optional, tag = "8")]
     pub profiling: ::core::option::Option<Profiling>,
+    #[prost(string, optional, tag = "9")]
+    pub compatibility: ::core::option::Option<::prost::alloc::string::String>,
 }
 impl ::prost::Name for ClickHouse {
     const NAME: &'static str = "ClickHouse";
@@ -333,6 +337,8 @@ pub struct EntityHandler {
         ::prost::alloc::string::String,
         u64,
     >,
+    #[prost(uint64, optional, tag = "4")]
+    pub datalake_max_threads: ::core::option::Option<u64>,
 }
 impl ::prost::Name for EntityHandler {
     const NAME: &'static str = "EntityHandler";
@@ -465,7 +471,7 @@ pub struct Engine {
     pub handlers: ::core::option::Option<Handlers>,
     #[prost(message, optional, tag = "5")]
     pub datalake_retry: ::core::option::Option<DatalakeRetry>,
-    #[prost(enumeration = "IndexerModule", repeated, tag = "6")]
+    #[prost(enumeration = "IndexerModule", repeated, packed = "false", tag = "6")]
     pub modules: ::prost::alloc::vec::Vec<i32>,
 }
 impl ::prost::Name for Engine {
@@ -476,6 +482,95 @@ impl ::prost::Name for Engine {
     }
     fn type_url() -> ::prost::alloc::string::String {
         "/orbit.config.v1.Engine".into()
+    }
+}
+/// The config of indexing-engine-next. Durations are strings such as 15m.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct EngineNext {
+    #[prost(enumeration = "IndexerModule", repeated, packed = "false", tag = "1")]
+    pub modules: ::prost::alloc::vec::Vec<i32>,
+    #[prost(bool, optional, tag = "2")]
+    pub planner: ::core::option::Option<bool>,
+    #[prost(map = "string, message", tag = "3")]
+    pub timers: ::std::collections::HashMap<
+        ::prost::alloc::string::String,
+        EngineNextTimer,
+    >,
+    #[prost(map = "string, message", tag = "4")]
+    pub lanes: ::std::collections::HashMap<
+        ::prost::alloc::string::String,
+        EngineNextLane,
+    >,
+    #[prost(message, optional, tag = "5")]
+    pub nats: ::core::option::Option<EngineNextNats>,
+}
+impl ::prost::Name for EngineNext {
+    const NAME: &'static str = "EngineNext";
+    const PACKAGE: &'static str = "orbit.config.v1";
+    fn full_name() -> ::prost::alloc::string::String {
+        "orbit.config.v1.EngineNext".into()
+    }
+    fn type_url() -> ::prost::alloc::string::String {
+        "/orbit.config.v1.EngineNext".into()
+    }
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct EngineNextTimer {
+    #[prost(string, optional, tag = "1")]
+    pub every: ::core::option::Option<::prost::alloc::string::String>,
+}
+impl ::prost::Name for EngineNextTimer {
+    const NAME: &'static str = "EngineNextTimer";
+    const PACKAGE: &'static str = "orbit.config.v1";
+    fn full_name() -> ::prost::alloc::string::String {
+        "orbit.config.v1.EngineNextTimer".into()
+    }
+    fn type_url() -> ::prost::alloc::string::String {
+        "/orbit.config.v1.EngineNextTimer".into()
+    }
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct EngineNextLane {
+    #[prost(uint32, optional, tag = "1")]
+    pub slots: ::core::option::Option<u32>,
+    #[prost(string, optional, tag = "2")]
+    pub timeout: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "3")]
+    pub max_age: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "4")]
+    pub on_timeout: ::core::option::Option<::prost::alloc::string::String>,
+}
+impl ::prost::Name for EngineNextLane {
+    const NAME: &'static str = "EngineNextLane";
+    const PACKAGE: &'static str = "orbit.config.v1";
+    fn full_name() -> ::prost::alloc::string::String {
+        "orbit.config.v1.EngineNextLane".into()
+    }
+    fn type_url() -> ::prost::alloc::string::String {
+        "/orbit.config.v1.EngineNextLane".into()
+    }
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct EngineNextNats {
+    #[prost(uint32, optional, tag = "1")]
+    pub replicas: ::core::option::Option<u32>,
+    #[prost(string, optional, tag = "2")]
+    pub ack_wait: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "3")]
+    pub idle_poll: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "4")]
+    pub fetch_expires: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "5")]
+    pub stream_check: ::core::option::Option<::prost::alloc::string::String>,
+}
+impl ::prost::Name for EngineNextNats {
+    const NAME: &'static str = "EngineNextNats";
+    const PACKAGE: &'static str = "orbit.config.v1";
+    fn full_name() -> ::prost::alloc::string::String {
+        "orbit.config.v1.EngineNextNats".into()
+    }
+    fn type_url() -> ::prost::alloc::string::String {
+        "/orbit.config.v1.EngineNextNats".into()
     }
 }
 /// The Rust task structs flatten ScheduleConfiguration, so cron and
@@ -642,6 +737,23 @@ impl ::prost::Name for NamespaceFreshness {
     }
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GraphStats {
+    #[prost(string, optional, tag = "1")]
+    pub cron: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(uint64, optional, tag = "2")]
+    pub run_timeout_secs: ::core::option::Option<u64>,
+}
+impl ::prost::Name for GraphStats {
+    const NAME: &'static str = "GraphStats";
+    const PACKAGE: &'static str = "orbit.config.v1";
+    fn full_name() -> ::prost::alloc::string::String {
+        "orbit.config.v1.GraphStats".into()
+    }
+    fn type_url() -> ::prost::alloc::string::String {
+        "/orbit.config.v1.GraphStats".into()
+    }
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ScheduledTasks {
     #[prost(message, optional, tag = "1")]
     pub global: ::core::option::Option<GlobalDispatcher>,
@@ -661,6 +773,8 @@ pub struct ScheduledTasks {
     pub stale_edge_reconciliation: ::core::option::Option<StaleEdgeReconciliation>,
     #[prost(message, optional, tag = "9")]
     pub namespace_freshness: ::core::option::Option<NamespaceFreshness>,
+    #[prost(message, optional, tag = "10")]
+    pub graph_stats: ::core::option::Option<GraphStats>,
 }
 impl ::prost::Name for ScheduledTasks {
     const NAME: &'static str = "ScheduledTasks";
@@ -737,6 +851,8 @@ pub struct Grpc {
     pub stream_window_size: ::core::option::Option<u32>,
     #[prost(uint64, optional, tag = "6")]
     pub concurrency_limit: ::core::option::Option<u64>,
+    /// An explicit null turns the maximum connection age off. Leaving the key out
+    /// keeps the default from config/default.yaml.
     #[prost(uint64, optional, tag = "7")]
     pub max_connection_age_secs: ::core::option::Option<u64>,
     #[prost(uint64, optional, tag = "8")]
@@ -745,10 +861,13 @@ pub struct Grpc {
     pub stream_timeout_secs: ::core::option::Option<u64>,
     #[prost(uint32, optional, tag = "10")]
     pub max_header_list_size_bytes: ::core::option::Option<u32>,
+    /// GitLab Rails rejects gRPC messages over 8 MiB.
     #[prost(uint64, optional, tag = "11")]
     pub result_chunk_bytes: ::core::option::Option<u64>,
     #[prost(uint64, optional, tag = "12")]
     pub max_result_bytes: ::core::option::Option<u64>,
+    #[prost(uint64, optional, tag = "13")]
+    pub shutdown_drain_timeout_secs: ::core::option::Option<u64>,
 }
 impl ::prost::Name for Grpc {
     const NAME: &'static str = "Grpc";

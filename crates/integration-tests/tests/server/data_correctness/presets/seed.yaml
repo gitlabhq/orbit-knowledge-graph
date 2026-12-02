@@ -81,7 +81,6 @@ data_correctness:
     - { id: 13004, traversal_path: "1/100/1000/", project_id: 1000, branch: main, commit_sha: abc123, path: VERSION, name: VERSION, extension: "", language: "" }
 
   gl_edge:
-    # MEMBER_OF
     - { traversal_path: "1/100/", source_id: 1, source_kind: User, relationship_kind: MEMBER_OF, target_id: 100, target_kind: Group, source_tags: [state:active], target_tags: [] }
     - { traversal_path: "1/102/", source_id: 1, source_kind: User, relationship_kind: MEMBER_OF, target_id: 102, target_kind: Group, source_tags: [state:active], target_tags: [] }
     - { traversal_path: "1/100/", source_id: 2, source_kind: User, relationship_kind: MEMBER_OF, target_id: 100, target_kind: Group, source_tags: [state:active], target_tags: [] }
@@ -91,7 +90,6 @@ data_correctness:
     - { traversal_path: "1/101/", source_id: 5, source_kind: User, relationship_kind: MEMBER_OF, target_id: 101, target_kind: Group, source_tags: ["state:blocked", "user_type:service_account"], target_tags: [] }
     - { traversal_path: "1/100/", source_id: 6, source_kind: User, relationship_kind: MEMBER_OF, target_id: 100, target_kind: Group, source_tags: [state:active], target_tags: [] }
     - { traversal_path: "1/101/", source_id: 6, source_kind: User, relationship_kind: MEMBER_OF, target_id: 101, target_kind: Group, source_tags: [state:active], target_tags: [] }
-    # CONTAINS
     - { traversal_path: "1/100/200/", source_id: 100, source_kind: Group, relationship_kind: CONTAINS, target_id: 200, target_kind: Group, source_tags: [], target_tags: [] }
     - { traversal_path: "1/100/200/300/", source_id: 200, source_kind: Group, relationship_kind: CONTAINS, target_id: 300, target_kind: Group, source_tags: [], target_tags: [] }
     - { traversal_path: "1/100/1000/", source_id: 100, source_kind: Group, relationship_kind: CONTAINS, target_id: 1000, target_kind: Project, source_tags: [], target_tags: [] }
@@ -100,57 +98,45 @@ data_correctness:
     - { traversal_path: "1/101/1003/", source_id: 101, source_kind: Group, relationship_kind: CONTAINS, target_id: 1003, target_kind: Project, source_tags: [], target_tags: [] }
     - { traversal_path: "1/102/1004/", source_id: 102, source_kind: Group, relationship_kind: CONTAINS, target_id: 1004, target_kind: Project, source_tags: [], target_tags: [] }
     - { traversal_path: "1/100/200/1010/", source_id: 200, source_kind: Group, relationship_kind: CONTAINS, target_id: 1010, target_kind: Project, source_tags: [], target_tags: [] }
-    # AUTHORED
     - { traversal_path: "1/100/1000/", source_id: 1, source_kind: User, relationship_kind: AUTHORED, target_id: 2000, target_kind: MergeRequest, source_tags: [], target_tags: [state:opened] }
     - { traversal_path: "1/100/1000/", source_id: 1, source_kind: User, relationship_kind: AUTHORED, target_id: 2001, target_kind: MergeRequest, source_tags: [], target_tags: [state:opened] }
     - { traversal_path: "1/101/1001/", source_id: 2, source_kind: User, relationship_kind: AUTHORED, target_id: 2002, target_kind: MergeRequest, source_tags: [], target_tags: [state:merged] }
     - { traversal_path: "1/102/1004/", source_id: 3, source_kind: User, relationship_kind: AUTHORED, target_id: 2003, target_kind: MergeRequest, source_tags: [], target_tags: [state:closed] }
     - { traversal_path: "1/100/1000/", source_id: 1, source_kind: User, relationship_kind: AUTHORED, target_id: 3000, target_kind: Note, source_tags: [], target_tags: [] }
-    # HAS_NOTE
     - { traversal_path: "1/100/1000/", source_id: 2000, source_kind: MergeRequest, relationship_kind: HAS_NOTE, target_id: 3000, target_kind: Note, source_tags: [state:opened], target_tags: [] }
     - { traversal_path: "1/100/1000/", source_id: 2000, source_kind: MergeRequest, relationship_kind: HAS_NOTE, target_id: 3002, target_kind: Note, source_tags: [state:opened], target_tags: [] }
     - { traversal_path: "1/100/1000/", source_id: 2000, source_kind: MergeRequest, relationship_kind: HAS_NOTE, target_id: 3003, target_kind: Note, source_tags: [state:opened], target_tags: [] }
     - { traversal_path: "1/100/1000/", source_id: 2001, source_kind: MergeRequest, relationship_kind: HAS_NOTE, target_id: 3001, target_kind: Note, source_tags: [state:opened], target_tags: [] }
-    # AUTHORED WorkItems
     - { traversal_path: "1/100/", source_id: 1, source_kind: User, relationship_kind: AUTHORED, target_id: 4000, target_kind: WorkItem, source_tags: [], target_tags: ["state:opened", "wi_type:issue"] }
     - { traversal_path: "1/100/", source_id: 2, source_kind: User, relationship_kind: AUTHORED, target_id: 4001, target_kind: WorkItem, source_tags: [], target_tags: ["state:closed", "wi_type:incident"] }
     - { traversal_path: "1/101/", source_id: 1, source_kind: User, relationship_kind: AUTHORED, target_id: 4002, target_kind: WorkItem, source_tags: [], target_tags: ["state:opened", "wi_type:task"] }
     - { traversal_path: "1/102/", source_id: 3, source_kind: User, relationship_kind: AUTHORED, target_id: 4003, target_kind: WorkItem, source_tags: [], target_tags: ["state:opened", "wi_type:epic"] }
-    # WorkItem IN_GROUP
     - { traversal_path: "1/100/", source_id: 4000, source_kind: WorkItem, relationship_kind: IN_GROUP, target_id: 100, target_kind: Group, source_tags: ["state:opened", "wi_type:issue"], target_tags: [] }
     - { traversal_path: "1/100/", source_id: 4001, source_kind: WorkItem, relationship_kind: IN_GROUP, target_id: 100, target_kind: Group, source_tags: ["state:closed", "wi_type:incident"], target_tags: [] }
     - { traversal_path: "1/101/", source_id: 4002, source_kind: WorkItem, relationship_kind: IN_GROUP, target_id: 101, target_kind: Group, source_tags: ["state:opened", "wi_type:task"], target_tags: [] }
     - { traversal_path: "1/102/", source_id: 4003, source_kind: WorkItem, relationship_kind: IN_GROUP, target_id: 102, target_kind: Group, source_tags: ["state:opened", "wi_type:epic"], target_tags: [] }
-    # WorkItem IN_MILESTONE
     - { traversal_path: "1/100/", source_id: 4000, source_kind: WorkItem, relationship_kind: IN_MILESTONE, target_id: 6000, target_kind: Milestone, source_tags: ["state:opened", "wi_type:issue"], target_tags: [] }
     - { traversal_path: "1/100/", source_id: 4001, source_kind: WorkItem, relationship_kind: IN_MILESTONE, target_id: 6000, target_kind: Milestone, source_tags: ["state:closed", "wi_type:incident"], target_tags: [] }
-    # ASSIGNED
     - { traversal_path: "1/100/", source_id: 1, source_kind: User, relationship_kind: ASSIGNED, target_id: 4000, target_kind: WorkItem, source_tags: [], target_tags: ["state:opened", "wi_type:issue"] }
     - { traversal_path: "1/100/", source_id: 2, source_kind: User, relationship_kind: ASSIGNED, target_id: 4000, target_kind: WorkItem, source_tags: [], target_tags: ["state:opened", "wi_type:issue"] }
     - { traversal_path: "1/100/", source_id: 3, source_kind: User, relationship_kind: ASSIGNED, target_id: 4001, target_kind: WorkItem, source_tags: [], target_tags: ["state:closed", "wi_type:incident"] }
-    # HAS_LABEL
     - { traversal_path: "1/100/", source_id: 4000, source_kind: WorkItem, relationship_kind: HAS_LABEL, target_id: 7000, target_kind: Label, source_tags: ["state:opened", "wi_type:issue"], target_tags: [] }
     - { traversal_path: "1/100/", source_id: 4000, source_kind: WorkItem, relationship_kind: HAS_LABEL, target_id: 7001, target_kind: Label, source_tags: ["state:opened", "wi_type:issue"], target_tags: [] }
     - { traversal_path: "1/100/", source_id: 4001, source_kind: WorkItem, relationship_kind: HAS_LABEL, target_id: 7002, target_kind: Label, source_tags: ["state:closed", "wi_type:incident"], target_tags: [] }
-    # WorkItem IN_PROJECT
     - { traversal_path: "1/100/", source_id: 4000, source_kind: WorkItem, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project, source_tags: ["state:opened", "wi_type:issue"], target_tags: [] }
     - { traversal_path: "1/100/", source_id: 4001, source_kind: WorkItem, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project, source_tags: ["state:closed", "wi_type:incident"], target_tags: [] }
     - { traversal_path: "1/100/200/1010/", source_id: 4010, source_kind: WorkItem, relationship_kind: IN_PROJECT, target_id: 1010, target_kind: Project, source_tags: ["state:opened", "wi_type:issue"], target_tags: [] }
     - { traversal_path: "1/100/200/1010/", source_id: 7, source_kind: User, relationship_kind: AUTHORED, target_id: 4010, target_kind: WorkItem, source_tags: [], target_tags: ["state:opened", "wi_type:issue"] }
-    # CLOSED
     - { traversal_path: "1/100/", source_id: 2, source_kind: User, relationship_kind: CLOSED, target_id: 4001, target_kind: WorkItem, source_tags: [], target_tags: ["state:closed", "wi_type:incident"] }
-    # APPROVED
     - { traversal_path: "1/100/1000/", source_id: 2, source_kind: User, relationship_kind: APPROVED, target_id: 2000, target_kind: MergeRequest, source_tags: [], target_tags: [state:opened] }
     - { traversal_path: "1/100/1000/", source_id: 3, source_kind: User, relationship_kind: APPROVED, target_id: 2000, target_kind: MergeRequest, source_tags: [], target_tags: [state:opened] }
     - { traversal_path: "1/101/1001/", source_id: 1, source_kind: User, relationship_kind: APPROVED, target_id: 2002, target_kind: MergeRequest, source_tags: [], target_tags: [state:merged] }
-    # MR IN_PROJECT
     - { traversal_path: "1/100/1000/", source_id: 2000, source_kind: MergeRequest, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project, source_tags: [state:opened], target_tags: [] }
     - { traversal_path: "1/100/1000/", source_id: 2001, source_kind: MergeRequest, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project, source_tags: [state:opened], target_tags: [] }
     - { traversal_path: "1/101/1001/", source_id: 2002, source_kind: MergeRequest, relationship_kind: IN_PROJECT, target_id: 1001, target_kind: Project, source_tags: [state:merged], target_tags: [] }
     - { traversal_path: "1/102/1004/", source_id: 2003, source_kind: MergeRequest, relationship_kind: IN_PROJECT, target_id: 1004, target_kind: Project, source_tags: [state:closed], target_tags: [] }
     - { traversal_path: "1/100/1000/", source_id: 2004, source_kind: MergeRequest, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project, source_tags: [state:merged], target_tags: [] }
     - { traversal_path: "1/100/1000/", source_id: 2005, source_kind: MergeRequest, relationship_kind: IN_PROJECT, target_id: 1000, target_kind: Project, source_tags: [state:merged], target_tags: [] }
-    # Organization 2: cross-org isolation
     - { traversal_path: "2/900/", source_id: 1, source_kind: User, relationship_kind: MEMBER_OF, target_id: 900, target_kind: Group, source_tags: [state:active], target_tags: [] }
     - { traversal_path: "2/900/9000/", source_id: 900, source_kind: Group, relationship_kind: CONTAINS, target_id: 9000, target_kind: Project, source_tags: [], target_tags: [] }
     - { traversal_path: "2/900/9000/", source_id: 1, source_kind: User, relationship_kind: AUTHORED, target_id: 9100, target_kind: MergeRequest, source_tags: [], target_tags: [state:opened] }
@@ -170,3 +156,85 @@ data_correctness:
     - { traversal_path: "1/100/1000/", project_id: 1000, branch: main, source_id: 12000, source_kind: Definition, relationship_kind: CALLS, target_id: 12001, target_kind: Definition }
     - { traversal_path: "1/100/1000/", project_id: 1000, branch: main, source_id: 12001, source_kind: Definition, relationship_kind: CALLS, target_id: 12002, target_kind: Definition }
     - { traversal_path: "1/101/1001/", project_id: 1001, branch: main, source_id: 12001, source_kind: Definition, relationship_kind: CALLS, target_id: 12102, target_kind: Definition }
+
+graph_formatter:
+  gl_user:
+    - { id: 1, username: alice, name: Alice Admin, state: active, user_type: human }
+    - { id: 2, username: bob, name: Bob Builder, state: active, user_type: human }
+    - { id: 3, username: charlie, name: Charlie Private, state: active, user_type: human }
+    - { id: 4, username: diana, name: Diana Dev, state: blocked, user_type: project_bot }
+    - { id: 5, username: "用户_émoji_🎉", name: "Unicode Name ñ", state: active, user_type: human }
+  gl_group:
+    - { id: 100, name: Public Group, visibility_level: public, traversal_path: "1/600/100/" }
+    - { id: 101, name: Private Group, visibility_level: private, traversal_path: "1/600/101/" }
+    - { id: 102, name: Internal Group, visibility_level: internal, traversal_path: "1/600/102/" }
+    - { id: 200, name: Depth2 Group, visibility_level: public, traversal_path: "1/600/200/" }
+    - { id: 300, name: Depth3 Group, visibility_level: public, traversal_path: "1/600/300/" }
+  gl_project:
+    - { id: 1000, name: Public Project, visibility_level: public, traversal_path: "1/600/100/1000/" }
+    - { id: 1001, name: Private Project, visibility_level: private, traversal_path: "1/600/101/1001/" }
+    - { id: 1002, name: Internal Project, visibility_level: internal, traversal_path: "1/600/102/1002/" }
+  gl_merge_request:
+    - { id: 2000, iid: 1, title: Add feature A, state: opened, source_branch: feature-a, target_branch: main, author_id: 1, traversal_path: "1/600/100/1000/" }
+    - { id: 2001, iid: 2, title: Fix bug B, state: merged, source_branch: fix-b, target_branch: main, author_id: 2, traversal_path: "1/600/101/1001/" }
+    - { id: 2002, iid: 3, title: Update C, state: closed, source_branch: update-c, target_branch: main, author_id: 3, traversal_path: "1/600/102/1002/" }
+  gl_note:
+    - { id: 3000, note: Normal note, noteable_type: MergeRequest, noteable_id: 2000, author_id: 1, traversal_path: "1/600/100/1000/", internal: true, confidential: true }
+    - { id: 3001, note: { sql: "repeat('A', 10000)" }, noteable_type: MergeRequest, noteable_id: 2001, author_id: 2, traversal_path: "1/600/101/1001/", internal: false, confidential: null }
+    - { id: 3002, note: "SQL injection attempt: '; DROP TABLE gl_user; --", noteable_type: MergeRequest, noteable_id: 2000, author_id: 1, traversal_path: "1/600/100/1000/", internal: false, confidential: null }
+    - { id: 3003, note: "Backslash\\quote\"newline\n\ttab", noteable_type: MergeRequest, noteable_id: 2000, author_id: 1, traversal_path: "1/600/100/1000/", internal: false, confidential: null }
+  gl_edge:
+    - { traversal_path: "1/600/100/", source_id: 1, source_kind: User, relationship_kind: MEMBER_OF, target_id: 100, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:public"] }
+    - { traversal_path: "1/600/101/", source_id: 1, source_kind: User, relationship_kind: MEMBER_OF, target_id: 101, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:private"] }
+    - { traversal_path: "1/600/101/", source_id: 2, source_kind: User, relationship_kind: MEMBER_OF, target_id: 101, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:private"] }
+    - { traversal_path: "1/600/102/", source_id: 3, source_kind: User, relationship_kind: MEMBER_OF, target_id: 102, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:internal"] }
+    - { traversal_path: "1/600/102/", source_id: 4, source_kind: User, relationship_kind: MEMBER_OF, target_id: 102, target_kind: Group, source_tags: ["state:blocked", "user_type:project_bot"], target_tags: ["visibility_level:internal"] }
+    - { traversal_path: "1/600/100/", source_id: 5, source_kind: User, relationship_kind: MEMBER_OF, target_id: 100, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:public"] }
+    - { traversal_path: "1/600/200/", source_id: 100, source_kind: Group, relationship_kind: MEMBER_OF, target_id: 200, target_kind: Group, source_tags: ["visibility_level:public"], target_tags: ["visibility_level:public"] }
+    - { traversal_path: "1/600/300/", source_id: 200, source_kind: Group, relationship_kind: MEMBER_OF, target_id: 300, target_kind: Group, source_tags: ["visibility_level:public"], target_tags: ["visibility_level:public"] }
+    - { traversal_path: "1/600/100/", source_id: 100, source_kind: Group, relationship_kind: CONTAINS, target_id: 1000, target_kind: Project, source_tags: [], target_tags: [] }
+    - { traversal_path: "1/600/101/", source_id: 101, source_kind: Group, relationship_kind: CONTAINS, target_id: 1001, target_kind: Project, source_tags: [], target_tags: [] }
+    - { traversal_path: "1/600/102/", source_id: 102, source_kind: Group, relationship_kind: CONTAINS, target_id: 1002, target_kind: Project, source_tags: [], target_tags: [] }
+    - { traversal_path: "1/600/100/1000/", source_id: 1, source_kind: User, relationship_kind: AUTHORED, target_id: 2000, target_kind: MergeRequest, source_tags: [], target_tags: [] }
+    - { traversal_path: "1/600/101/1001/", source_id: 2, source_kind: User, relationship_kind: AUTHORED, target_id: 2001, target_kind: MergeRequest, source_tags: [], target_tags: [] }
+    - { traversal_path: "1/600/102/1002/", source_id: 3, source_kind: User, relationship_kind: AUTHORED, target_id: 2002, target_kind: MergeRequest, source_tags: [], target_tags: [] }
+    - { traversal_path: "1/600/100/1000/", source_id: 2000, source_kind: MergeRequest, relationship_kind: HAS_NOTE, target_id: 3000, target_kind: Note, source_tags: [], target_tags: [] }
+    - { traversal_path: "1/600/100/1000/", source_id: 2000, source_kind: MergeRequest, relationship_kind: HAS_NOTE, target_id: 3002, target_kind: Note, source_tags: [], target_tags: [] }
+    - { traversal_path: "1/600/100/1000/", source_id: 2000, source_kind: MergeRequest, relationship_kind: HAS_NOTE, target_id: 3003, target_kind: Note, source_tags: [], target_tags: [] }
+    - { traversal_path: "1/600/101/1001/", source_id: 2001, source_kind: MergeRequest, relationship_kind: HAS_NOTE, target_id: 3001, target_kind: Note, source_tags: [], target_tags: [] }
+
+redaction:
+  gl_user:
+    - { id: 1, username: alice, name: Alice Admin, state: active, user_type: human }
+    - { id: 2, username: bob, name: Bob Builder, state: active, user_type: human }
+    - { id: 3, username: charlie, name: Charlie Private, state: active, user_type: human }
+    - { id: 4, username: diana, name: Diana Developer, state: active, user_type: project_bot }
+    - { id: 5, username: eve, name: Eve External, state: blocked, user_type: service_account }
+  gl_group:
+    - { id: 701, name: Public Group, visibility_level: public, traversal_path: "1/700/701/" }
+    - { id: 702, name: Private Group, visibility_level: private, traversal_path: "1/700/702/" }
+    - { id: 703, name: Internal Group, visibility_level: internal, traversal_path: "1/700/703/" }
+  gl_project:
+    - { id: 7100, name: Public Project, visibility_level: public, traversal_path: "1/700/701/7100/" }
+    - { id: 7101, name: Private Project, visibility_level: private, traversal_path: "1/700/702/7101/" }
+    - { id: 7102, name: Internal Project, visibility_level: internal, traversal_path: "1/700/701/7102/" }
+    - { id: 7103, name: Secret Project, visibility_level: private, traversal_path: "1/700/702/7103/" }
+    - { id: 7104, name: Shared Project, visibility_level: public, traversal_path: "1/700/703/7104/" }
+  gl_merge_request:
+    - { id: 7200, title: Add feature A, state: opened, source_branch: feature-a, target_branch: main, traversal_path: "1/700/701/7100/" }
+    - { id: 7201, title: Fix bug B, state: opened, source_branch: fix-b, target_branch: main, traversal_path: "1/700/701/7100/" }
+    - { id: 7202, title: Refactor C, state: merged, source_branch: refactor-c, target_branch: main, traversal_path: "1/700/702/7101/" }
+    - { id: 7203, title: Update D, state: closed, source_branch: update-d, target_branch: main, traversal_path: "1/700/703/7104/" }
+  gl_edge:
+    - { traversal_path: "1/700/701/", source_id: 1, source_kind: User, relationship_kind: MEMBER_OF, target_id: 701, target_kind: Group }
+    - { traversal_path: "1/700/703/", source_id: 1, source_kind: User, relationship_kind: MEMBER_OF, target_id: 703, target_kind: Group }
+    - { traversal_path: "1/700/701/", source_id: 2, source_kind: User, relationship_kind: MEMBER_OF, target_id: 701, target_kind: Group }
+    - { traversal_path: "1/700/702/", source_id: 3, source_kind: User, relationship_kind: MEMBER_OF, target_id: 702, target_kind: Group }
+    - { traversal_path: "1/700/702/", source_id: 4, source_kind: User, relationship_kind: MEMBER_OF, target_id: 702, target_kind: Group }
+    - { traversal_path: "1/700/703/", source_id: 4, source_kind: User, relationship_kind: MEMBER_OF, target_id: 703, target_kind: Group }
+    - { traversal_path: "1/700/702/", source_id: 5, source_kind: User, relationship_kind: MEMBER_OF, target_id: 702, target_kind: Group }
+    - { traversal_path: "1/700/701/7100/", source_id: 701, source_kind: Group, relationship_kind: CONTAINS, target_id: 7100, target_kind: Project }
+    - { traversal_path: "1/700/701/7102/", source_id: 701, source_kind: Group, relationship_kind: CONTAINS, target_id: 7102, target_kind: Project }
+    - { traversal_path: "1/700/702/7101/", source_id: 702, source_kind: Group, relationship_kind: CONTAINS, target_id: 7101, target_kind: Project }
+    - { traversal_path: "1/700/702/7103/", source_id: 702, source_kind: Group, relationship_kind: CONTAINS, target_id: 7103, target_kind: Project }
+    - { traversal_path: "1/700/703/7104/", source_id: 703, source_kind: Group, relationship_kind: CONTAINS, target_id: 7104, target_kind: Project }

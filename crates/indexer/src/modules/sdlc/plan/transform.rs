@@ -1,5 +1,3 @@
-//! Turns a node's fields (with FK edges) or an edge's mapping into a `TransformSpec`.
-
 use std::collections::{BTreeMap, HashSet};
 
 use ontology::{
@@ -32,7 +30,6 @@ pub(in crate::modules::sdlc) struct NodeTransformDeclaration {
     edges: Vec<EdgeMapping>,
 }
 
-/// How an extracted block becomes graph rows; a `Rust` transform owns its outputs and runs no SQL.
 #[derive(Debug, Clone)]
 pub(in crate::modules::sdlc) enum TransformSpec {
     DataFusion(Vec<Transformation>),
@@ -55,11 +52,9 @@ pub struct Transformation {
     pub dict_encode_columns: HashSet<String>,
 }
 
-/// A node property denormalized onto an edge row as a tag; opaque to `build.rs`.
 pub(super) struct DenormalizedColumnProjection {
     source_column: String,
     edge_column: String,
-    /// Tag key prefix; values become `"status:failed"` tokens.
     tag_key: String,
     enum_mapping: Option<BTreeMap<i64, String>>,
 }
@@ -662,7 +657,6 @@ fn edge_select_list(
             .push(tag_expr);
     }
 
-    // Both tag columns always emitted (empty when unused) so the Arrow schema matches the edge table.
     for col_name in &["source_tags", "target_tags"] {
         let expr = match tag_groups.remove(*col_name) {
             Some(tag_exprs) => format!("CAST([{}] AS VARCHAR[])", tag_exprs.join(", ")),
@@ -736,26 +730,27 @@ mod tests {
     fn standalone_edge_property_inputs_select_denormalized_tag_fields() {
         let ontology = test_ontology();
         let pipeline = ontology
-            .get_edge_etl("APPROVED")
+            .get_edge_etl("TRIGGERS_PIPELINE")
             .and_then(|pipelines| pipelines.first())
-            .expect("APPROVED pipeline");
+            .expect("TRIGGERS_PIPELINE pipeline");
         let mapping = pipeline
             .transform
             .edges()
             .first()
-            .expect("APPROVED edge mapping");
+            .expect("TRIGGERS_PIPELINE edge mapping");
 
-        let projections = standalone_edge_denormalized_columns("APPROVED", mapping, &ontology);
+        let projections =
+            standalone_edge_denormalized_columns("TRIGGERS_PIPELINE", mapping, &ontology);
 
         assert!(projections.iter().any(|projection| {
-            projection.source_column == "user_state"
+            projection.source_column == "job_when"
                 && projection.edge_column == "source_tags"
-                && projection.tag_key == "state"
+                && projection.tag_key == "when"
         }));
         assert!(projections.iter().any(|projection| {
-            projection.source_column == "merge_request_state_id"
+            projection.source_column == "pipeline_source"
                 && projection.edge_column == "target_tags"
-                && projection.tag_key == "state"
+                && projection.tag_key == "source"
         }));
     }
 
@@ -765,40 +760,41 @@ mod tests {
     fn string_enum_denormalized_tag_never_compares_against_int_ordinals() {
         let ontology = test_ontology();
         let pipeline = ontology
-            .get_edge_etl("APPROVED")
+            .get_edge_etl("TRIGGERS_PIPELINE")
             .and_then(|pipelines| pipelines.first())
-            .expect("APPROVED pipeline");
+            .expect("TRIGGERS_PIPELINE pipeline");
         let mapping = pipeline
             .transform
             .edges()
             .first()
-            .expect("APPROVED edge mapping");
+            .expect("TRIGGERS_PIPELINE edge mapping");
 
-        let projections = standalone_edge_denormalized_columns("APPROVED", mapping, &ontology);
-        let user_state = projections
+        let projections =
+            standalone_edge_denormalized_columns("TRIGGERS_PIPELINE", mapping, &ontology);
+        let job_when = projections
             .iter()
-            .find(|projection| projection.source_column == "user_state")
-            .expect("User.state denormalized onto APPROVED");
+            .find(|projection| projection.source_column == "job_when")
+            .expect("Job.when denormalized onto TRIGGERS_PIPELINE");
 
         assert!(
-            user_state.enum_mapping.is_none(),
-            "User.state is enum_type: string, mapping: {:?}",
-            user_state.enum_mapping
+            job_when.enum_mapping.is_none(),
+            "Job.when is enum_type: string, mapping: {:?}",
+            job_when.enum_mapping
         );
 
         let sql = edge_select_list(
-            "id",
-            "'User'",
-            "APPROVED",
-            "merge_request_id",
-            "'MergeRequest'",
+            "source_job_id",
+            "'Job'",
+            "TRIGGERS_PIPELINE",
+            "pipeline_id",
+            "'Pipeline'",
             true,
             &projections,
         )
         .join(", ");
-        assert!(!sql.contains(r#""user_state" = 0"#), "sql: {sql}");
+        assert!(!sql.contains(r#""job_when" = 0"#), "sql: {sql}");
         assert!(
-            sql.contains(r#"concat('state:', CAST("user_state" AS VARCHAR))"#),
+            sql.contains(r#"concat('when:', CAST("job_when" AS VARCHAR))"#),
             "sql: {sql}"
         );
     }

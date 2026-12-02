@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
+use crate::checkpoint::CheckpointError as StoreError;
 use crate::clickhouse::{ArrowClickHouseClient, TIMESTAMP_FORMAT, insert_overrides};
 use crate::durability::WriteDurability;
+use crate::handler::HandlerError;
 use crate::observer::IndexingMode;
 use arrow::array::{Array, Int64Array, StringArray, TimestampMicrosecondArray};
 use arrow::record_batch::RecordBatch;
@@ -17,14 +19,23 @@ const CODE_INDEXING_CHECKPOINT_TABLE: &str = "code_indexing_checkpoint";
 #[derive(Debug, Error, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum CheckpointError {
-    #[error("query failed: {0}")]
-    Query(String),
+    #[error(transparent)]
+    Store(#[from] StoreError),
 
     #[error("invalid data type")]
     InvalidType,
 
     #[error("invalid timestamp value")]
     InvalidTimestamp,
+}
+
+impl From<CheckpointError> for HandlerError {
+    fn from(error: CheckpointError) -> Self {
+        match error {
+            CheckpointError::Store(store) => store.into(),
+            _ => HandlerError::Processing(error.to_string()),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -201,7 +212,7 @@ impl CodeCheckpointStore for ClickHouseCodeCheckpointStore {
             .param("branch", branch)
             .fetch_arrow()
             .await
-            .map_err(|e| CheckpointError::Query(e.to_string()))?;
+            .map_err(StoreError::from)?;
 
         Self::extract_checkpoint(batches, traversal_path, project_id, branch)
     }
@@ -235,7 +246,7 @@ impl CodeCheckpointStore for ClickHouseCodeCheckpointStore {
             .param("attempts", checkpoint.attempts)
             .execute()
             .await
-            .map_err(|e| CheckpointError::Query(e.to_string()))?;
+            .map_err(StoreError::from)?;
 
         Ok(())
     }
@@ -281,7 +292,7 @@ pub mod test_utils {
             branch: &str,
         ) -> Result<Option<CodeCheckpoint>, CheckpointError> {
             if self.fail_loads.load(Ordering::Relaxed) {
-                return Err(CheckpointError::Query("load failed".to_string()));
+                return Err(StoreError::Store("load failed".to_string()).into());
             }
             let checkpoints = self.checkpoints.lock();
             Ok(checkpoints

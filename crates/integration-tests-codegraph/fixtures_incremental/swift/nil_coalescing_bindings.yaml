@@ -1,0 +1,49 @@
+name: "Swift: a local assigned from ?? takes the types of both operands"
+
+fixtures:
+  - path: Probe.swift
+    content: |
+      class Client {
+          func get() {}
+      }
+
+      class Other {
+          func get() {}
+      }
+
+      func find() -> Client? { return nil }
+
+      func bothArms() {
+          let c = find() ?? Other()
+          c.get()
+      }
+
+      func fallback(x: Any?) {
+          let c = x ?? Client()
+          c.get()
+      }
+
+      func plain(x: Any?) {
+          let c = x
+          c.get()
+      }
+
+tests:
+  - name: "a local assigned from ?? is typed from both operands"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["bothArms", "fallback"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: bothArms, owner: Client } }
+      - { row: { caller: bothArms, owner: Other } }
+      - { row: { caller: fallback, owner: Client } }
+
+  - name: "Control: a local assigned from an Any value is not linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "plain" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }

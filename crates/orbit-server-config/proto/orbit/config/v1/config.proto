@@ -42,6 +42,7 @@ message Config {
   Billing billing = 19 [(buf.validate.field).required = true];
   map<string, FeatureScope> features = 20 [(buf.validate.field).map.keys.string = {in: ["code_graph_incremental"]}];
   ObjectStorage object_storage = 21 [(buf.validate.field).required = true];
+  EngineNext engine_next = 22;
 }
 
 message ProbeServer {
@@ -81,6 +82,7 @@ message ClickHouse {
   map<string, string> session_settings = 6;
   map<string, string> insert_settings = 7;
   Profiling profiling = 8 [(buf.validate.field).required = true];
+  optional string compatibility = 9 [(buf.validate.field).required = true, (buf.validate.field).string.min_len = 1];
 }
 
 message Profiling {
@@ -147,8 +149,9 @@ message DatalakeRetry {
 
 message EntityHandler {
   optional uint64 datalake_batch_size = 1;
-  optional uint64 system_notes_resolve_lookup_batch_size = 2 [(buf.validate.field).required = true];
+  optional uint64 system_notes_resolve_lookup_batch_size = 2 [(buf.validate.field).required = true, (buf.validate.field).uint64.gte = 1];
   map<string, uint64> batch_size_overrides = 3;
+  optional uint64 datalake_max_threads = 4 [(buf.validate.field).required = true, (buf.validate.field).uint64.gte = 1];
 }
 
 message CodeIndexingPipeline {
@@ -199,7 +202,43 @@ message Engine {
   map<string, SubscriptionConfig> topics = 3;
   Handlers handlers = 4 [(buf.validate.field).required = true];
   DatalakeRetry datalake_retry = 5 [(buf.validate.field).required = true];
-  repeated IndexerModule modules = 6;
+  repeated IndexerModule modules = 6 [(buf.validate.field).repeated.min_items = 1];
+}
+
+// The config of indexing-engine-next. Durations are strings such as 15m.
+message EngineNext {
+  option (closed) = true;
+
+  repeated IndexerModule modules = 1 [(buf.validate.field).repeated.min_items = 1];
+  optional bool planner = 2;
+  map<string, EngineNextTimer> timers = 3;
+  map<string, EngineNextLane> lanes = 4;
+  EngineNextNats nats = 5;
+}
+
+message EngineNextTimer {
+  option (closed) = true;
+
+  optional string every = 1 [(buf.validate.field).required = true, (buf.validate.field).string.min_len = 1];
+}
+
+message EngineNextLane {
+  option (closed) = true;
+
+  optional uint32 slots = 1 [(buf.validate.field).required = true, (buf.validate.field).uint32.gte = 1];
+  optional string timeout = 2 [(buf.validate.field).required = true, (buf.validate.field).string.min_len = 1];
+  optional string max_age = 3;
+  optional string on_timeout = 4;
+}
+
+message EngineNextNats {
+  option (closed) = true;
+
+  optional uint32 replicas = 1 [(buf.validate.field).uint32 = {gte: 1, lte: 5}];
+  optional string ack_wait = 2;
+  optional string idle_poll = 3;
+  optional string fetch_expires = 4;
+  optional string stream_check = 5;
 }
 
 // The Rust task structs flatten ScheduleConfiguration, so cron and
@@ -253,6 +292,11 @@ message NamespaceFreshness {
   optional uint64 run_timeout_secs = 2 [(buf.validate.field).required = true];
 }
 
+message GraphStats {
+  optional string cron = 1 [(buf.validate.field).required = true, (buf.validate.field).string.min_len = 1];
+  optional uint64 run_timeout_secs = 2 [(buf.validate.field).required = true];
+}
+
 message ScheduledTasks {
   GlobalDispatcher global = 1 [(buf.validate.field).required = true];
   NamespaceDispatcher namespace = 2 [(buf.validate.field).required = true];
@@ -263,6 +307,7 @@ message ScheduledTasks {
   MigrationCompletion migration_completion = 7 [json_name = "migration-completion", (buf.validate.field).required = true];
   StaleEdgeReconciliation stale_edge_reconciliation = 8 [json_name = "stale-edge-reconciliation", (buf.validate.field).required = true];
   NamespaceFreshness namespace_freshness = 9 [json_name = "namespace-freshness", (buf.validate.field).required = true];
+  GraphStats graph_stats = 10 [json_name = "graph-stats", (buf.validate.field).required = true];
 }
 
 message Schedule {
@@ -287,12 +332,16 @@ message Grpc {
   optional uint32 connection_window_size = 4 [(buf.validate.field).required = true];
   optional uint32 stream_window_size = 5 [(buf.validate.field).required = true];
   optional uint64 concurrency_limit = 6 [(buf.validate.field).required = true];
-  optional uint64 max_connection_age_secs = 7 [(buf.validate.field).required = true];
-  optional uint64 max_connection_age_grace_secs = 8 [(buf.validate.field).required = true];
+  // An explicit null turns the maximum connection age off. Leaving the key out
+  // keeps the default from config/default.yaml.
+  optional uint64 max_connection_age_secs = 7 [(buf.validate.field).uint64.gte = 1];
+  optional uint64 max_connection_age_grace_secs = 8 [(buf.validate.field).required = true, (buf.validate.field).uint64.gte = 1];
   optional uint64 stream_timeout_secs = 9 [(buf.validate.field).required = true];
   optional uint32 max_header_list_size_bytes = 10 [(buf.validate.field).required = true];
+  // GitLab Rails rejects gRPC messages over 8 MiB.
   optional uint64 result_chunk_bytes = 11 [(buf.validate.field).required = true, (buf.validate.field).uint64 = {gte: 65536, lte: 4194304}];
   optional uint64 max_result_bytes = 12 [(buf.validate.field).required = true, (buf.validate.field).uint64.gte = 1048576];
+  optional uint64 shutdown_drain_timeout_secs = 13 [(buf.validate.field).required = true, (buf.validate.field).uint64.gte = 1];
 }
 
 message QueryConfig {

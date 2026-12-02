@@ -11,10 +11,13 @@ use crate::clickhouse_setup::ClickHouseSetupConfig;
 use crate::engine::{
     CodeBackfillSweepConfig, CodeIndexingPipelineConfig, CodeIndexingTaskHandlerConfig,
     CronSchedule, DatalakeRetryConfig, EngineConfiguration, EntityHandlerConfig,
-    GlobalDispatcherConfig, HandlersConfiguration, IndexerModule, MigrationCompletionConfig,
-    NamespaceDeletionSchedulerConfig, NamespaceDispatcherConfig, NamespaceFreshnessConfig,
-    ScheduleConfig, ScheduleConfiguration, ScheduledTasksConfiguration, SiphonRouterConfig,
-    StaleEdgeReconciliationConfig, SubscriptionConfig, TableCleanupConfig,
+    GlobalDispatcherConfig, GraphStatsConfig, HandlersConfiguration, IndexerModule,
+    MigrationCompletionConfig, NamespaceDeletionSchedulerConfig, NamespaceDispatcherConfig,
+    NamespaceFreshnessConfig, ScheduleConfig, ScheduleConfiguration, ScheduledTasksConfiguration,
+    SiphonRouterConfig, StaleEdgeReconciliationConfig, SubscriptionConfig, TableCleanupConfig,
+};
+use crate::engine_next::{
+    EngineNextConfiguration, EngineNextLane, EngineNextNats, EngineNextTimer,
 };
 use crate::features::{Feature, FeatureScope, FeaturesConfig};
 use crate::gitlab::{GitlabConfig, JwtConfig};
@@ -106,6 +109,7 @@ impl TryFrom<proto::Config> for AppConfig {
             billing: billing(present(config.billing))?,
             features: features(config.features),
             object_storage: object_storage(present(config.object_storage))?,
+            engine_next: config.engine_next.map(engine_next).transpose()?,
         })
     }
 }
@@ -143,6 +147,7 @@ fn clickhouse(value: proto::ClickHouse) -> ClickHouseConfiguration {
         url: present(value.url),
         username: present(value.username),
         password: value.password,
+        compatibility: present(value.compatibility),
         session_settings: value.session_settings,
         replicated: present(value.replicated),
         insert_settings: value.insert_settings,
@@ -228,6 +233,7 @@ fn engine(value: proto::Engine) -> Result<EngineConfiguration> {
                 system_notes_resolve_lookup_batch_size: present(
                     entity.system_notes_resolve_lookup_batch_size,
                 ) as usize,
+                datalake_max_threads: present(entity.datalake_max_threads),
             },
             code_indexing_task: CodeIndexingTaskHandlerConfig {
                 pipeline: code_indexing_pipeline(pipeline),
@@ -240,21 +246,65 @@ fn engine(value: proto::Engine) -> Result<EngineConfiguration> {
         modules: value
             .modules
             .into_iter()
-            .map(indexer_module)
+            .map(|module| indexer_module(module, "engine.modules"))
             .collect::<Result<_>>()?,
     })
 }
 
-fn indexer_module(value: i32) -> Result<IndexerModule> {
+fn indexer_module(value: i32, field: &'static str) -> Result<IndexerModule> {
     match proto::IndexerModule::try_from(value) {
         Ok(proto::IndexerModule::Sdlc) => Ok(IndexerModule::Sdlc),
         Ok(proto::IndexerModule::Code) => Ok(IndexerModule::Code),
         Ok(proto::IndexerModule::NamespaceDeletion) => Ok(IndexerModule::NamespaceDeletion),
-        Err(_) => Err(ConvertError::UnknownEnum {
-            field: "engine.modules",
-            value,
-        }),
+        Err(_) => Err(ConvertError::UnknownEnum { field, value }),
     }
+}
+
+fn engine_next(value: proto::EngineNext) -> Result<EngineNextConfiguration> {
+    let modules = value
+        .modules
+        .into_iter()
+        .map(|module| indexer_module(module, "engine_next.modules"))
+        .collect::<Result<_>>()?;
+    let timers = value
+        .timers
+        .into_iter()
+        .map(|(name, timer)| {
+            (
+                name,
+                EngineNextTimer {
+                    every: present(timer.every),
+                },
+            )
+        })
+        .collect();
+    let lanes = value
+        .lanes
+        .into_iter()
+        .map(|(lane, config)| {
+            let config = EngineNextLane {
+                slots: present(config.slots),
+                timeout: present(config.timeout),
+                max_age: config.max_age,
+                on_timeout: config.on_timeout,
+            };
+            (lane, config)
+        })
+        .collect();
+    let nats = value.nats.unwrap_or_default();
+    Ok(EngineNextConfiguration {
+        modules,
+        planner: value.planner.unwrap_or(false),
+        timers,
+        lanes,
+        nats: EngineNextNats {
+            replicas: nats.replicas,
+            ack_wait: nats.ack_wait,
+            idle_poll: nats.idle_poll,
+            fetch_expires: nats.fetch_expires,
+            stream_check: nats.stream_check,
+        },
+    })
 }
 
 fn code_indexing_pipeline(value: proto::CodeIndexingPipeline) -> CodeIndexingPipelineConfig {
@@ -301,6 +351,7 @@ fn schedule_config(value: proto::Schedule) -> Result<ScheduleConfig> {
     let migration_completion = present(tasks.migration_completion);
     let stale_edge = present(tasks.stale_edge_reconciliation);
     let namespace_freshness = present(tasks.namespace_freshness);
+    let graph_stats = present(tasks.graph_stats);
 
     Ok(ScheduleConfig {
         tasks: ScheduledTasksConfiguration {
@@ -366,6 +417,13 @@ fn schedule_config(value: proto::Schedule) -> Result<ScheduleConfig> {
                     present(namespace_freshness.cron),
                     present(namespace_freshness.run_timeout_secs),
                     "namespace-freshness",
+                )?,
+            },
+            graph_stats: GraphStatsConfig {
+                schedule: cron(
+                    present(graph_stats.cron),
+                    present(graph_stats.run_timeout_secs),
+                    "graph-stats",
                 )?,
             },
         },
@@ -456,12 +514,13 @@ fn grpc(value: proto::Grpc) -> Result<GrpcConfig> {
         connection_window_size: present(value.connection_window_size),
         stream_window_size: present(value.stream_window_size),
         concurrency_limit: present(value.concurrency_limit) as usize,
-        max_connection_age_secs: present(value.max_connection_age_secs),
+        max_connection_age_secs: value.max_connection_age_secs,
         max_connection_age_grace_secs: present(value.max_connection_age_grace_secs),
         stream_timeout_secs: present(value.stream_timeout_secs),
         max_header_list_size_bytes: present(value.max_header_list_size_bytes),
         result_chunk_bytes: present(value.result_chunk_bytes) as usize,
         max_result_bytes: present(value.max_result_bytes) as usize,
+        shutdown_drain_timeout_secs: present(value.shutdown_drain_timeout_secs),
     })
 }
 

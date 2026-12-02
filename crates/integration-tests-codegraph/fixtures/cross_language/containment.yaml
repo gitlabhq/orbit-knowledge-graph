@@ -14,11 +14,10 @@ tests:
   # ── Original targeted queries, hardened ──────────────────────
 
   - name: Nested class produces containment edge
-    skip: true
     query: |
-      MATCH (outer:Definition)-[:CALLS|DEFINES|EXTENDS]->(inner:Definition)
-      WHERE outer.name = 'Outer' AND inner.name = 'Inner'
-      RETURN outer.fqn AS parent, inner.fqn AS child
+      MATCH (cls:Definition)-[:CALLS|DEFINES|EXTENDS]->(nested:Definition)
+      WHERE cls.name = 'Outer' AND nested.name = 'Inner'
+      RETURN cls.fqn AS parent, nested.fqn AS child
     assert:
       - { row_count: 1 }
       - { row: { parent: "app.Outer", child: "app.Outer.Inner" } }

@@ -8,7 +8,7 @@ title: Get started with GitLab Orbit on GitLab Self-Managed
 
 {{< details >}}
 
-- Tier: Premium, Ultimate
+- Tier: [Premium, Ultimate](https://docs.gitlab.com/subscriptions/gitlab_orbit_credit_usage/#trials-and-purchases)
 - Offering: GitLab Self-Managed
 
 {{< /details >}}
@@ -18,6 +18,7 @@ Set up all four before you install GitLab Orbit.
 
 ## Prerequisites
 
+- A Premium or Ultimate subscription with GitLab Orbit. GitLab Orbit is a [separate purchase](https://docs.gitlab.com/subscriptions/gitlab_orbit_credit_usage/#trials-and-purchases).
 - A GitLab version that your GitLab Orbit version supports. See [Version requirements](version-requirements.md).
 - Administrator access to the GitLab instance and to its PostgreSQL server.
 - A maintenance window for one PostgreSQL restart.
@@ -35,6 +36,7 @@ Each step depends on the step before it:
 1. Install NATS on the cluster with JetStream turned on.
 1. [Set up data replication](data-replication.md) to copy GitLab rows into the ClickHouse data lake.
 1. [Set up GitLab Orbit](orbit-setup.md) and turn on indexing for a top-level group.
+1. [Set up Service Ping](service-ping.md) to report GitLab Orbit usage.
 
 You can verify steps 1 to 3 before you install GitLab Orbit.
 

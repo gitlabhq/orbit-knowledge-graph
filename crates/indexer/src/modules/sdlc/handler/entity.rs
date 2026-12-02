@@ -20,10 +20,8 @@ use crate::modules::sdlc::metrics::SdlcMetrics;
 use crate::modules::sdlc::observer::SdlcOtelObserver;
 use crate::modules::sdlc::partitioning::{PartitionAssignment, PartitionStrategy};
 use crate::modules::sdlc::pipeline::{Pipeline, PipelineContext, PipelineError, PipelineStats};
-use crate::modules::sdlc::plan::{
-    DeletedFilter, Plan, PreparedQuery, TraversalPathFilter, WatermarkFilter,
-};
-use crate::observer::{self, IndexingMode, IndexingObserver, PipelineType};
+use crate::modules::sdlc::plan::{Plan, PreparedQuery, TraversalPathFilter, WatermarkFilter};
+use crate::observer::{self, IndexingObserver, PipelineType};
 use crate::topic::{GlobalIndexingRequest, NamespaceIndexingRequest};
 use crate::types::{Envelope, SerializationError, Subscription};
 use orbit_utils::traversal_path::TraversalPath;
@@ -178,10 +176,7 @@ impl EntityHandler {
                     .traversal_path
                     .as_ref()
                     .map(|path| TraversalPathFilter { path }),
-            )
-            .with((mode == IndexingMode::Full).then_some(DeletedFilter {
-                column: &self.plan.deleted_column,
-            }));
+            );
 
         let ranges = match &self.partition_strategy {
             Some(strategy) if checkpoint.is_first_pass_before_paging() => {
@@ -244,7 +239,6 @@ impl EntityHandler {
                             .await
                             .map(|()| stats)
                             .map_err(HandlerError::from),
-                        // A parent still at its first-pass start re-triggers partitioning next dispatch; Ok keeps this expected mid-load state out of pipeline-error metrics.
                         Err(incomplete) => {
                             info!(
                                 expanded(KV_KEY) = checkpoint_key.as_str(),
@@ -393,8 +387,6 @@ impl EntityHandler {
     }
 }
 
-/// Parent watermark for a finished partitioned load, or the partitions still
-/// mid-pull: consolidating past a cursored partition silently drops its id range.
 fn consolidated_watermark(
     partition_checkpoints: &[(String, Checkpoint)],
     fallback: DateTime<Utc>,

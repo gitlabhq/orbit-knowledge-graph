@@ -1,11 +1,35 @@
-use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+const ACCEPT_TIMEOUT: Duration = Duration::from_secs(10);
+
 fn orbit() -> Command {
     Command::new(env!("CARGO_BIN_EXE_orbit"))
+}
+
+fn accept_within(listener: &TcpListener, timeout: Duration) -> TcpStream {
+    listener.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + timeout;
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false).unwrap();
+                return stream;
+            }
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for mock HTTP connection"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => panic!("mock accept failed: {err}"),
+        }
+    }
 }
 
 fn spawn_mock(n: usize, body: &'static str) -> (String, std::thread::JoinHandle<Vec<String>>) {
@@ -14,7 +38,7 @@ fn spawn_mock(n: usize, body: &'static str) -> (String, std::thread::JoinHandle<
     let handle = std::thread::spawn(move || {
         (0..n)
             .map(|_| {
-                let (mut s, _) = listener.accept().unwrap();
+                let mut s = accept_within(&listener, ACCEPT_TIMEOUT);
                 let mut buf = [0u8; 8192];
                 let len = s.read(&mut buf).unwrap();
                 let resp = format!(
@@ -152,8 +176,13 @@ fn playbook_cli_commands_and_safety_guards() {
         .env("ORBIT_AUTH_HEADER_VALUE", "t")
         .output()
         .unwrap();
+    assert!(
+        run2.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run2.stderr)
+    );
     s2.join().unwrap();
-    assert!(run2.status.success() && !target.exists());
+    assert!(!target.exists());
 
     std::fs::write(pbs.join("mr-brief.yaml"), "broken: [override").unwrap();
     assert!(

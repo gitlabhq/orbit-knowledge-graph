@@ -4,6 +4,7 @@ use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use arrow::array::UInt64Array;
 use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -26,6 +27,7 @@ use indexer::testkit::{MockLockService, MockNatsServices};
 use indexer::topic::CodeIndexingTaskRequest;
 use indexer::types::Event;
 use integration_testkit::{TestContext, t};
+use orbit_arrow::ArrowUtils;
 use orbit_server_config::{CodeIndexingPipelineConfig, GitlabClientConfiguration};
 use parking_lot::Mutex;
 use serde::Deserialize;
@@ -86,7 +88,6 @@ impl CodeIndexingDeps {
         let metrics = CodeMetrics::new();
 
         let cache_dir = tempfile::TempDir::new().expect("failed to create temp dir for cache");
-        // 0 keeps the unlimited default that tests without extraction caps rely on.
         let max_file_size = match pipeline_config.max_file_size_bytes {
             0 => u64::MAX,
             n => n,
@@ -132,7 +133,6 @@ impl CodeIndexingDeps {
         self.handler_with_writer_and_lock_ttl(writer, std::time::Duration::from_secs(60))
     }
 
-    /// A long lock lease, so a test can hold the job's inserts without the heartbeat losing the lock.
     pub fn gated_handler(&self, gate: &GatedClickHouse) -> CodeIndexingTaskHandler {
         self.handler_with_writer_and_lock_ttl(
             gate.writer(&self.clickhouse_config),
@@ -209,7 +209,83 @@ pub fn writer_for(
     ))
 }
 
-/// Holds every ClickHouse request until `open`, so a test can observe a job whose rows are in flight.
+pub struct ThrottledUser {
+    admin: TestContext,
+    name: String,
+    pub config: orbit_server_config::ClickHouseConfiguration,
+}
+
+impl ThrottledUser {
+    pub async fn create(clickhouse: &TestContext) -> Self {
+        let name = format!("throttled_{}", uuid::Uuid::new_v4().simple());
+        let password = "throttled-pass";
+        clickhouse
+            .execute(&format!(
+                "CREATE USER {name} IDENTIFIED BY '{password}' \
+                 SETTINGS max_concurrent_queries_for_user = 1"
+            ))
+            .await;
+        clickhouse
+            .execute(&format!(
+                "GRANT ALL ON `{}`.* TO {name}",
+                clickhouse.config.database
+            ))
+            .await;
+        Self {
+            admin: clickhouse.clone(),
+            config: orbit_server_config::ClickHouseConfiguration {
+                username: name.clone(),
+                password: Some(password.to_string()),
+                ..clickhouse.config.clone()
+            },
+            name,
+        }
+    }
+
+    pub fn clickhouse(&self) -> TestContext {
+        let mut clickhouse = self.admin.clone();
+        clickhouse.config = self.config.clone();
+        clickhouse
+    }
+
+    pub async fn occupy_the_query_slot(&self) {
+        let client = self.config.build_client("graph");
+        tokio::spawn(async move {
+            let _ = client
+                .query("SELECT sleepEachRow(1) FROM numbers(600)")
+                .with_setting("max_block_size", "1")
+                .fetch_arrow()
+                .await;
+        });
+        let running = format!(
+            "SELECT count() AS running FROM system.processes WHERE user = '{}'",
+            self.name
+        );
+        loop {
+            let batches = self.admin.query(&running).await;
+            let count = ArrowUtils::get_column_by_name::<UInt64Array>(&batches[0], "running")
+                .expect("running column")
+                .value(0);
+            if count > 0 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    pub async fn lift_the_limit(&self) {
+        self.admin
+            .execute(&format!(
+                "ALTER USER {} SETTINGS max_concurrent_queries_for_user = 0",
+                self.name
+            ))
+            .await;
+        self.admin
+            .execute(&format!("KILL QUERY WHERE user = '{}' SYNC", self.name))
+            .await;
+    }
+}
+
 pub struct GatedClickHouse {
     url: String,
     open: tokio::sync::watch::Sender<bool>,
@@ -345,13 +421,7 @@ struct MockState {
 
 struct ProjectData {
     default_branch: String,
-    /// Raw file entries (path, content). The archive is built on-the-fly
-    /// in the handler using the ref from the request query, so the Gitaly
-    /// `<slug>-<ref>/` prefix matches whatever commit SHA the indexer asks for.
     archive_files: Vec<(String, Vec<u8>)>,
-    /// How many more times the archive endpoint returns 200 OK with a zero-byte body,
-    /// matching the production case where Gitaly streams an empty archive for
-    /// projects that lack repository content. `u32::MAX` means always.
     empty_archive_responses: u32,
     slow_archive: bool,
     archive_status: Option<StatusCode>,
@@ -411,7 +481,6 @@ impl MockGitlabServer {
         );
     }
 
-    /// Register a project whose archive endpoint sleeps, so a short job timeout fires mid-fetch.
     pub fn add_project_with_slow_archive(&self, project_id: i64, default_branch: &str) {
         self.state.projects.lock().insert(
             project_id,
@@ -428,9 +497,6 @@ impl MockGitlabServer {
         );
     }
 
-    /// Register a project whose archive endpoint returns HTTP 200 with a
-    /// zero-byte body, exercising the "empty 200" path the indexer must
-    /// classify as an empty repository instead of a retryable failure.
     pub fn add_project_with_empty_archive(&self, project_id: i64, default_branch: &str) {
         self.state.projects.lock().insert(
             project_id,
@@ -542,7 +608,6 @@ async fn handle_download_archive(
     }
 }
 
-/// Build a gzipped tar archive with the Gitaly `<slug>-<ref>/` prefix.
 fn build_tar_gz(files: &[(&str, &str)], ref_name: &str) -> Vec<u8> {
     let mut tar_builder = tar::Builder::new(Vec::new());
 
