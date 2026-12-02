@@ -1,0 +1,17 @@
+name: "JavaScript: linking deeply nested loops stays within the link budget"
+
+budgets:
+  file_link_ms: 1000
+
+fixtures:
+  - path: deep.js
+    content:
+      - "function a() {}\nfunction f(c) {\n"
+      - repeat: 3000
+        text: "while (c) {\nlet x{i} = c;\n"
+      - "a();\n"
+      - repeat: 3000
+        text: "}\n"
+      - "}\n"
+
+tests: []
