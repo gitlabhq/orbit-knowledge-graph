@@ -7,6 +7,10 @@ license = "LicenseRef-EE"
 [lints]
 workspace = true
 
+[[test]]
+name = "testkit"
+path = "testkit/main.rs"
+
 [features]
 profile = ["dep:libproc"]
 

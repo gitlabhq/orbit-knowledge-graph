@@ -1,0 +1,36 @@
+name: a group may not loop a phase that writes trees
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: [next]
+  tree_sets: { each: per_input, all: whole }
+  kinds: [unit, item, ref, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: link, walks: [each], reads: [each] }
+    - { name: grow, walks: [all] }
+  groups:
+    - { name: fix, phases: [link, grow], until: stable }
+modules:
+  chain.yaml: |
+    module:
+      name: chain
+      layer: core
+      applies: all
+    stages:
+      link:
+        next:
+          - '(item $R:ref)':
+              next: { from: $ROOT, to: "select(each, '(item)' by @$ROOT, @$R)" }
+      grow:
+        - stage: grow
+          rewrite:
+            - '(unit)': '(item)'
+whole:
+  all: { unit: [] }
+inputs:
+  - { label: a, tree: { item: { sym: p, children: [ { ref: q } ] } } }
+expect:
+  load_error: group fix loops phase grow, which builds trees; a refreeze renumbers their nodes

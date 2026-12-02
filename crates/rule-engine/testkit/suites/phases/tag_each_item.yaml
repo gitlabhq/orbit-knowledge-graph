@@ -1,0 +1,45 @@
+name: a per-tree phase tags each item with its symbol
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: [points]
+  tree_sets: { each: per_input }
+  kinds: [unit, item, ref, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    stages:
+      mark:
+        - stage: mark
+          rewrite:
+            - '$I:item': '#name=@$I'
+inputs:
+  - label: a
+    tree:
+      unit:
+        - item: x
+        - ref: z
+expect:
+  tags:
+  - "a/0 #name=x"
+  trees:
+  - a (unit (item "x") (ref "z"))
+  log:
+  - "run a: -> phases"
+  - "phase mark: -> start"
+  - "phase mark: start -> round @0"
+  - "round mark: -> pending @0"
+  - "round mark: pending -> walking @0"
+  - "round mark: walking -> committed @0"
+  - "phase mark: round -> stable @0"
+  - "run a: phases -> done"
+  - "run: -> phases"
+  - "run: phases -> done"

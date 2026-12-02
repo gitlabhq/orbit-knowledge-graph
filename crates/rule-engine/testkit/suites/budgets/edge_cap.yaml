@@ -1,0 +1,49 @@
+name: a walk that emits more edges than max_tree_edges is killed and its edges dropped
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: [next, reach]
+  tree_sets: { each: per_input }
+  kinds: [unit, item, ref, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: link, walks: [each], reads: [each] }
+    - { name: close, walks: [each], reads: [each] }
+  groups:
+    - { name: fix, phases: [close], until: stable }
+modules:
+  chain.yaml: |
+    module:
+      name: chain
+      layer: core
+      applies: all
+    stages:
+      link:
+        next:
+          - '(item $R:ref)':
+              next: { from: $ROOT, to: "select(each, '(item)' by @$ROOT, @$R)" }
+      close:
+        hop:
+          - '(item)':
+              reach: { from: $ROOT, to: '$ROOT | follow(next, from)' }
+        extend:
+          - '(item)':
+              reach: { from: $ROOT, to: '$ROOT | follow(next, from) | follow(reach, from)' }
+config: { max_tree_edges: 1 }
+inputs:
+  - { label: a, tree: { item: { sym: p, children: [ { ref: q }, { ref: r } ] } } }
+  - { label: b, tree: { item: { sym: q, children: [ { ref: r } ] } } }
+  - { label: c, tree: { item: { sym: r, children: [ { ref: s } ] } } }
+  - { label: d, tree: { item: s } }
+expect:
+  edges:
+  - a next -> b
+  - a reach -> b
+  - b next -> c
+  - b reach -> c
+  - c next -> d
+  - c reach -> d
+  kills:
+  - "edges a: reached 2 of 1"

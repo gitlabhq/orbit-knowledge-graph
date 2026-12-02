@@ -1,0 +1,52 @@
+name: a reindex walks only the inputs whose text changed, and drops the removed ones
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: [points]
+  tree_sets: { each: per_input }
+  kinds: [unit, item, ref, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    stages:
+      mark:
+        - stage: mark
+          rewrite:
+            - '$I:item': '#name=@$I'
+inputs:
+  - { label: a, tree: { unit: [ { item: p } ] } }
+  - { label: b, tree: { unit: [ { item: q } ] } }
+  - { label: c, tree: { unit: [ { item: r } ] } }
+steps:
+  - index
+  - reindex:
+      change:
+        - { label: b, tree: { unit: [ { item: q }, { item: s } ] } }
+      remove: [c]
+expect:
+  - changed:
+    - a
+    - b
+    - c
+    fires:
+      a: 1
+      b: 1
+      c: 1
+  - changed:
+    - b
+    removed:
+    - c
+    tags:
+    - "a/0 #name=p"
+    - "b/0 #name=q"
+    - "b/1 #name=s"
+    fires:
+      b: 2

@@ -227,6 +227,8 @@ fn walk_shared(
             group_end(engine, &meter)?;
             Ok(done)
         })
+        .collect::<Vec<_>>()
+        .into_iter()
         .collect()
 }
 
