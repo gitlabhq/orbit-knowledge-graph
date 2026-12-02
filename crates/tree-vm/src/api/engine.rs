@@ -1,4 +1,3 @@
-pub use crate::program::RowShape;
 pub use crate::run::Engine;
 pub use crate::run::builder::EngineBuilder;
 pub use crate::run::reindex::{Reindex, Step};

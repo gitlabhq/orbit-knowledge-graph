@@ -345,16 +345,9 @@ fn check_graph(
         }
     }
     for check in &graph.counters {
-        let mut total = tree_vm::Counts::default();
-        for def in &check.sum {
-            let c = report
-                .counters
-                .get(check.tree.as_deref(), &check.phase, def);
-            total.calls += c.calls;
-            total.hits += c.hits;
-            total.misses += c.misses;
-            total.cycles += c.cycles;
-        }
+        let total = report
+            .counters
+            .get(check.tree.as_deref(), &check.phase, &check.sum);
         for (key, bound, n) in [
             ("calls", &check.calls, total.calls),
             ("hits", &check.hits, total.hits),

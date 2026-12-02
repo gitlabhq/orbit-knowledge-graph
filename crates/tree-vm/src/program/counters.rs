@@ -31,10 +31,10 @@ pub struct Counters {
 }
 
 impl Counters {
-    pub fn get(&self, tree: Option<&str>, phase: &str, name: &str) -> Counts {
+    pub fn get(&self, tree: Option<&str>, phase: &str, names: &[String]) -> Counts {
         let mut sum = Counts::default();
         for ((t, p, n), counts) in &self.entries {
-            if p == phase && n == name && tree.is_none_or(|tree| tree == t) {
+            if p == phase && names.contains(n) && tree.is_none_or(|tree| tree == t) {
                 sum.add(counts);
             }
         }
