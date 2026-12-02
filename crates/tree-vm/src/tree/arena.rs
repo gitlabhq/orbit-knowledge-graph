@@ -55,6 +55,7 @@ impl Tree<Building> {
             origin: None,
             mount: None,
             mounts: FxHashMap::default(),
+            kinds: Box::default(),
             guards: Vec::new(),
         })
     }
@@ -235,6 +236,18 @@ impl Tree<Building> {
             }
         }
         self.remove_subtree(target);
+    }
+
+    pub(crate) fn kind_set(&self) -> Box<[u64]> {
+        let mut set = vec![0u64; 1];
+        for e in &self.nodes {
+            let k = usize::from(e.node.kind);
+            if set.len() <= k / 64 {
+                set.resize(k / 64 + 1, 0);
+            }
+            set[k / 64] |= 1 << (k % 64);
+        }
+        set.into()
     }
 
     pub(crate) fn compact(&mut self) {

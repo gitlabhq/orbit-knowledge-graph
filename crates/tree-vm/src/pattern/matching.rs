@@ -201,6 +201,11 @@ impl<'t> Matcher<'_, 't> {
                 Pat::NodeSpec { optional, .. } | Pat::Cap { optional, .. } => {
                     let from = next;
                     let mut found = false;
+                    if kinds_of(kid)
+                        .is_some_and(|f| !f.negate && f.kinds.iter().all(|&k| c.tree().lacks(k)))
+                    {
+                        next = None;
+                    }
                     while let Some(child) = next {
                         next = child.next_sibling();
                         if self.at(child, kid, caps) {
@@ -240,6 +245,14 @@ fn reaches(parent: Node<'_>, mut from: Option<Node<'_>>, to: Node<'_>) -> bool {
         from = n.next_sibling();
     }
     false
+}
+
+fn kinds_of(p: &Pat) -> Option<&KindFilter> {
+    match p {
+        Pat::NodeSpec { kind, .. } => Some(kind),
+        Pat::Cap { test, .. } => Some(&test.kinds),
+        _ => None,
+    }
 }
 
 fn holds_root(p: &Pat) -> bool {

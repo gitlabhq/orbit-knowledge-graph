@@ -41,6 +41,8 @@ pub struct TreeData {
     pub mount: Option<Mount>,
     #[rkyv(with = rkyv::with::AsVec)]
     pub mounts: FxHashMap<Id<NodeSpec>, u32>,
+    #[rkyv(with = rkyv::with::Skip)]
+    kinds: Box<[u64]>,
     pub guards: Vec<u32>,
 }
 
@@ -98,6 +100,7 @@ impl Tree<Building> {
             self.compact();
             self.numbering = Numbering::Preorder;
         }
+        self.kinds = self.kind_set();
         Tree::from_data(self.data)
     }
 }
@@ -106,6 +109,7 @@ impl Tree<Frozen> {
     pub fn thaw(self) -> Tree<Building> {
         let mut tree = Tree::from_data(self.data);
         tree.numbering = Numbering::Kept;
+        tree.kinds = Box::default();
         tree
     }
 }
@@ -263,6 +267,16 @@ fn order_mounted(group: &mut Vec<Tree<Building>>) {
 }
 
 impl TreeData {
+    /// Only frozen trees record their kinds; an empty set means unknown.
+    pub(crate) fn lacks(&self, kind: u16) -> bool {
+        self.mounts.is_empty()
+            && !self.kinds.is_empty()
+            && self
+                .kinds
+                .get(usize::from(kind / 64))
+                .is_none_or(|w| w & (1 << (kind % 64)) == 0)
+    }
+
     pub fn keeps_ids(&self) -> bool {
         self.numbering == Numbering::Kept
     }
