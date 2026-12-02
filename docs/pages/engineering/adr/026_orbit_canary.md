@@ -1,0 +1,217 @@
+---
+title: "Orbit ADR 026: A canary stage on production data"
+creation-date: "2026-12-01"
+authors: [ "@veberechi" ]
+toc_hide: true
+---
+
+## Status
+
+Proposed.
+
+This ADR builds on [ADR 025](025_orbit_gateway.md), which put the Orbit Gateway in front of the Orbit web servers.
+It adds the first routing decision the Gateway makes.
+
+## Date
+
+2026-12-01
+
+## Context
+
+Some Orbit changes can only be judged on production data:
+
+- Schema changes, which change the graph tables and need a rebuild.
+- Indexer changes, whose effect depends on the shape and size of real namespaces.
+- Query changes, whose speed depends on the size of the graph.
+
+Staging has little data and almost no traffic.
+Today the first time such a change meets production data is when it ships to every GitLab.com user.
+
+A feature flag does not cover these changes.
+A flag can switch behavior inside one version, but a schema change is a new version: the binary carries one schema version, and the dispatcher migrates the graph database to it on startup.
+Running two schema versions against one graph database would mean the production indexer runs the change.
+
+Testing on production data needs a second Orbit deployment with its own graph database, and a way to send chosen users to it.
+Before ADR 025, only a change in the GitLab monolith could choose which Orbit server gets a request.
+The Orbit Gateway now owns that choice.
+
+## Decision
+
+**We run a canary stage: a second Orbit deployment that indexes the production datalake into its own graph database.
+The Orbit Gateway sends requests from GitLab team members to the canary, and every other request to production.**
+
+### What the canary is
+
+The canary is a full Orbit deployment in the existing production Orbit cluster, not a separate environment:
+
+- Its own web servers, indexers, and dispatcher.
+- Its own graph database.
+  On first start, the dispatcher finds no schema version and builds the graph from the production datalake, like a fresh install.
+- Its own node pool, so a slow or runaway canary cannot take CPU or memory from production pods.
+
+It reads the same production datalake and the same Siphon change stream as production.
+It writes only to its own graph database and its own NATS state.
+
+### Routing
+
+The Gateway reads the claims in the token that Rails signs for each request.
+A request whose token says the user is a GitLab team member goes to the canary pool.
+Every other request goes to production.
+
+The Gateway routes on the claims but does not authorize on them.
+The canary web servers check the token like production does, so a routing mistake cannot widen access.
+
+The routing rule lives in the Gateway configuration in the Orbit deployment values.
+Turning the canary off for everyone is one configuration change, and needs no Rails change.
+
+Billing and quota checks run for canary requests as they do in production.
+
+### What the canary runs
+
+The canary runs only images built from protected branches.
+The canary web servers hold the production token key.
+The token is signed with a shared key (HS256), so code that can check a token can also sign one.
+An unreviewed image with that key could sign a token for any user.
+
+The canary runs a protected `canary` branch that CI rebuilds automatically:
+
+1. Start from the current `main`.
+2. Merge each merge request that carries the canary label and has maintainer approval, at its approved commit.
+   Leave out a merge request that conflicts, and comment on it.
+3. Push the result to the `canary` branch.
+   Only the CI bot can push to it.
+
+The canary images are built with billing enforced, like release images.
+
+A change reaches the canary without merging to `main` first, and still passes review.
+Once proven, the merge request merges to `main` as usual and drops out of the next rebuild.
+Removing the label drops an experiment.
+
+Rules for the rebuild:
+
+- Approvals reset when commits are added, so a change after approval leaves the canary until it is approved again.
+- At most one merge request that changes the schema is on the canary at a time.
+- When a schema-changing merge request gets new commits, the canary graph database and NATS state are reset, and the canary rebuilds from the datalake.
+  The schema version number alone does not show that the tables changed.
+  A rebuild indexes the whole allowlist again, code included, and takes hours.
+
+When the web servers check tokens with a public key instead of a shared key ([#181](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/issues/181)), the web server part of this restriction can be relaxed.
+The indexer keeps a shared secret for its own service token.
+
+### What the canary indexes
+
+The canary indexes an allowlist of root namespaces, for both SDLC and code: `gitlab-org` and `gitlab-com`, where most team members work.
+
+Without an allowlist, the canary would index every enabled namespace on GitLab.com.
+Its code backfill would fetch every repository again from production Gitaly, and each rebuild would take hours.
+Team members routed to the canary get complete answers inside the allowlist, and empty answers outside it.
+
+### Isolation from production
+
+| Shared resource | Isolation |
+| --------------- | --------- |
+| Graph database | A separate database |
+| NATS streams and consumers | Already named by release, so they separate automatically |
+| NATS key-value buckets | A per-deployment bucket name (see Prerequisites) |
+| Object storage for code indexing | A separate prefix |
+| Datalake | Shared and read-only; the canary's indexing concurrency is capped |
+| Gitaly | Shared; limited by the namespace allowlist |
+| Alerts | Kept, at a severity that does not page |
+| Product analytics | Off |
+| Metrics and logs | Kept, with a canary label, so dashboards can tell the stages apart |
+
+### Prerequisites
+
+Each is a separate code change, made before the canary runs on the production NATS:
+
+- **Per-deployment NATS key-value buckets.**
+  Two buckets have names that every deployment shares:
+  - The ontology catalog holds the active schema version.
+    Every dispatcher writes it and every web server follows it, so a canary on a newer schema would move production web servers to tables that exist only in the canary's database.
+    It also stores each version's ontology once, so a different build of the same version fails at dispatcher startup.
+  - The indexing locks bucket is named by schema version only.
+    It also holds the locks of the scheduled dispatchers, so a canary on the same schema version would take some of production's scheduled runs.
+  Production keeps its current bucket names.
+- **A namespace allowlist** for indexing.
+  Empty means every enabled namespace, as today.
+- **Claim routing in the Gateway**, with a pool per deployment.
+
+### Rollout
+
+1. Run the canary in the staging Orbit cluster first, with staging's datalake.
+2. Run it in production with routing off, until its first build completes.
+3. Turn routing on for the Orbit team, then for all GitLab team members.
+
+## Benefits of this approach
+
+- Schema, indexer, and query changes meet production data before they reach customers.
+- Only GitLab team members see a canary problem, and turning it off is one configuration change.
+- A bad canary change cannot corrupt production state: the graph database, NATS state, and object storage are separate.
+- No monolith change is needed.
+- One Gateway serves both stages, so the canary adds no new entry point.
+
+## Consequences
+
+- The canary is a second production-sized workload for the allowlisted namespaces: ClickHouse storage, indexer compute, and a node pool.
+- Every canary rebuild reads the datalake and fetches code for the allowlist again.
+  Schema-changing merge requests should be close to final before they get the canary label.
+- Team members on the canary see a different Orbit from customers, including bugs from changes under test.
+- Team members get empty results for namespaces outside the allowlist, such as customer groups, while routing is on.
+  A team member who needs those results must be taken off the canary.
+- The canary branch rebuild is new CI to own.
+- The canary web servers hold the production token key until the web servers check tokens with a public key.
+
+## Why not the alternatives
+
+### Feature flags on the production deployment
+
+A flag can switch logic inside one version.
+It cannot run a second schema version, and the production indexer would run the change.
+
+### Write to two graph databases from one indexer
+
+Checkpoints, the schema version, and the dispatcher are all per graph database, and the binary carries one schema version.
+Failure handling between the two writes is unclear.
+
+### Route to the migrating version inside Orbit
+
+During a migration, the active and the migrating version sit side by side ([ADR 017](017_clone_based_non_blocking_migrations.md)), and the web server could send chosen users to the migrating one.
+It needs the change already merged and released, it does not cover changes without a schema change, and the change runs on the production indexer.
+A preview of the migrating version before promotion is still a useful later addition.
+
+### Run merge request images
+
+Merge request images are built from unreviewed code, and the canary holds the production token key.
+
+### Route through the GitLab.com canary stage
+
+Rails on the GitLab.com canary stage, which team members reach through `next.gitlab.com`, could point at a second Gateway in front of the canary.
+Team members could then compare canary and production answers by switching stages.
+The Rails canary stage also serves a share of customer traffic, so the second Gateway would still need claim routing to keep customers on production.
+That is a second Gateway and a Rails deployment change for the same result.
+
+### Mirror production traffic to the canary
+
+Redaction answers travel inside the query stream, so a mirrored copy cannot complete a query.
+Mirroring would also count billing and analytics twice.
+It becomes possible when redaction leaves the query stream ([#1495](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/issues/1495)), as a check that existing queries still work.
+
+## Open questions
+
+- Who pays for the canary's ClickHouse storage and node pool, and which quotas it uses.
+- How team members who work outside the allowlist, such as in support, opt out of the canary.
+
+## Related issues
+
+| Issue | Relation |
+| ----- | -------- |
+| [#181](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/issues/181) | Check tokens with a public key, which lets the canary web servers run without the shared key |
+| [#1495](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/issues/1495) | Redaction outside the query stream, which makes mirroring possible |
+| [#1498](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/issues/1498) | Direct client access through the Gateway |
+
+## References
+
+- [ADR 017: Clone-based non-blocking schema migrations](017_clone_based_non_blocking_migrations.md)
+- [ADR 022: Run Orbit queries in Rails instead of Workhorse](022_queries_in_rails.md)
+- [ADR 025: The Orbit Gateway](025_orbit_gateway.md)
+- [Rebuild and reindex runbook](../runbooks/manual_rebuild.md)
