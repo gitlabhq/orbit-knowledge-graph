@@ -40,4 +40,5 @@ modules:
       shout(ROOT): '$ROOT | root'
 scopes: [one, two]
 expect:
-  load_error: "two.yaml: define shout: one defines it already; say `override shout` to replace it"
+  load_error:
+    code: define_needs_override

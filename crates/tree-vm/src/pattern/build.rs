@@ -16,7 +16,10 @@ pub fn pattern(spec: Node<'_>, slots: &mut Slots, symbols: &Symbols, data: Data)
             data,
         }
         .element(spec, 0),
-        _ => Err(Error::new("a pattern starts with a node or a capture")),
+        _ => Err(Error::new(
+            "pattern_start",
+            "a pattern starts with a node or a capture",
+        )),
     }
 }
 
@@ -41,7 +44,7 @@ pub fn template<'s, T>(
 }
 
 fn data_values(data: Data, name: &str) -> R<Vec<String>> {
-    data(name).ok_or_else(|| Error::new(format!("unknown data %{name}")))
+    data(name).ok_or_else(|| Error::new("unknown_data", format!("unknown data %{name}")))
 }
 
 fn test(n: Node<'_>, symbols: &Symbols, data: Option<Data>) -> R<Test> {
@@ -50,7 +53,8 @@ fn test(n: Node<'_>, symbols: &Symbols, data: Option<Data>) -> R<Test> {
         match rule(kind) {
             Rule::negated => negate = true,
             Rule::data => {
-                let data = data.ok_or_else(|| Error::new("data is not available here"))?;
+                let data = data
+                    .ok_or_else(|| Error::new("data_unavailable", "data is not available here"))?;
                 kinds.extend(
                     data_values(data, text(first(kind)))?
                         .iter()
@@ -200,7 +204,12 @@ impl Patterns<'_> {
         if optional {
             match &mut kid {
                 Pat::NodeSpec { optional, .. } | Pat::Cap { optional, .. } => *optional = true,
-                _ => return Err(Error::new("only a node or a capture can be optional")),
+                _ => {
+                    return Err(Error::new(
+                        "optional_not_node",
+                        "only a node or a capture can be optional",
+                    ));
+                }
             }
         }
         Ok(kid)
@@ -226,9 +235,13 @@ impl<'s, T> Templates<'s, '_, T> {
 
     fn slot(&self, n: Node<'s>) -> R<u16> {
         let name = text(first(n));
-        self.slots
-            .get(self.arg(name).0)
-            .ok_or_else(|| fail(n, format_args!("unknown capture ${name}")))
+        self.slots.get(self.arg(name).0).ok_or_else(|| {
+            fail(
+                n,
+                "unknown_capture",
+                format_args!("unknown capture ${name}"),
+            )
+        })
     }
 
     fn element(&mut self, n: Node<'s>, field: u16) -> R<Tpl<T>> {
@@ -241,7 +254,7 @@ impl<'s, T> Templates<'s, '_, T> {
             Rule::t_cap => {
                 let slot = self.slot(n)?;
                 if rekind.is_some_and(|r| child(r, Rule::leaf).is_some()) {
-                    return Err(fail(n, "`=>` needs a variadic"));
+                    return Err(fail(n, "arrow_needs_variadic", "`=>` needs a variadic"));
                 }
                 Tpl::Cap {
                     slot,
@@ -260,14 +273,17 @@ impl<'s, T> Templates<'s, '_, T> {
             },
             Rule::t_shape => {
                 let name = text(first(n));
-                let shape = self
-                    .shapes
-                    .get(name)
-                    .ok_or_else(|| fail(n, format_args!("unknown shape %{name}")))?;
+                let shape = self.shapes.get(name).ok_or_else(|| {
+                    fail(n, "unknown_shape", format_args!("unknown shape %{name}"))
+                })?;
                 let args: Vec<Node<'s>> = n.children().skip(1).collect();
                 if args.len() != shape.params.len() {
                     let takes = shape.params.len();
-                    return Err(fail(n, format_args!("%{name} takes {takes} arguments")));
+                    return Err(fail(
+                        n,
+                        "shape_arity",
+                        format_args!("%{name} takes {takes} arguments"),
+                    ));
                 }
                 let bound = shape
                     .params
@@ -282,7 +298,13 @@ impl<'s, T> Templates<'s, '_, T> {
                 let outer = std::mem::replace(&mut self.args, bound);
                 let body = self.element(shape.body.top(), field);
                 self.args = outer;
-                body.map_err(|e| fail(n, format_args!("%{name} {:?}: {}", shape.body.src(), e.0)))?
+                body.map_err(|e| {
+                    fail(
+                        n,
+                        e.code,
+                        format_args!("%{name} {:?}: {}", shape.body.src(), e.message),
+                    )
+                })?
             }
             other => unreachable!("{other:?} is not a template"),
         })
@@ -293,7 +315,7 @@ impl<'s, T> Templates<'s, '_, T> {
         Ok(Tpl::Var {
             slot: self.slot(n)?,
             test: match t {
-                Some(t) => test(t, symbols, None).map_err(|e| fail(n, e.0))?,
+                Some(t) => test(t, symbols, None).map_err(|e| fail(n, e.code, e.message))?,
                 None => Test::any(),
             },
             rekind: rekind.map(|r| symbols.kinds.intern(text(rekinded(r)))),
@@ -314,7 +336,7 @@ impl<'s, T> Templates<'s, '_, T> {
         for item in parts {
             match rule(item) {
                 Rule::quoted | Rule::t_text if !matches!(text_of, TplText::None) => {
-                    return Err(fail(n, "a node has one text"));
+                    return Err(fail(n, "node_text_twice", "a node has one text"));
                 }
                 Rule::quoted => text_of = TplText::Lit(symbols.syms.intern(quoted(item))),
                 Rule::t_text => {

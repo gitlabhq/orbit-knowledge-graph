@@ -46,8 +46,8 @@ expect:
   log_only:
   - group
   log:
-  - "group fix: -> start"
-  - "group fix: start -> pass @0"
-  - "group fix: pass -> killed @0"
+  - { machine: group, of: fix, to: start }
+  - { machine: group, of: fix, to: pass, at: 0 }
+  - { machine: group, of: fix, to: killed, at: 0 }
   kills:
   - e ran 300 steps in close against a 40 steps budget

@@ -49,4 +49,7 @@ modules:
             - '(unit)': '(__name @$ROOT | shout)'
 scopes: [one, two]
 expect:
-  load_error: "two (scoped): shape: stage normalize: \"(unit)\": \"(__name @$ROOT | shout)\": at 17: no definition or function shout"
+  load_error:
+    code: unknown_function
+    line: 1
+    column: 18

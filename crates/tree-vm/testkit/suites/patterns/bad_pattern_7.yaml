@@ -24,4 +24,5 @@ modules:
 inputs:
   - { label: a, tree: { a: [] } }
 expect:
-  load_error: "mark (core): mark: stage mark: \"!(a)\": a pattern starts with a node or a capture"
+  load_error:
+    code: pattern_start

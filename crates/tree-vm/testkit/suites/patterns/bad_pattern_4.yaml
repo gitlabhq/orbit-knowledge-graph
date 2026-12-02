@@ -24,4 +24,7 @@ modules:
 inputs:
   - { label: a, tree: { a: [] } }
 expect:
-  load_error: "mark (core): mark: stage mark: \"(a b)\": rule \"(a b)\" at 4: expected `:`"
+  load_error:
+    code: syntax
+    line: 1
+    column: 5

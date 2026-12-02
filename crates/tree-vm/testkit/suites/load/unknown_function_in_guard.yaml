@@ -36,4 +36,7 @@ modules:
             - '(unit) when nope($ROOT)': '(__name @$ROOT)'
 scopes: [one]
 expect:
-  load_error: "one (scoped): shape: stage s: \"(unit) when nope($ROOT)\": at 12: no definition or function nope"
+  load_error:
+    code: unknown_function
+    line: 1
+    column: 13

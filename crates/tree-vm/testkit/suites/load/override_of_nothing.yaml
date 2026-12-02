@@ -33,4 +33,5 @@ modules:
       override nothing(ROOT): '$ROOT'
 scopes: [one]
 expect:
-  load_error: "one.yaml: define nothing: overrides no definition"
+  load_error:
+    code: override_of_nothing

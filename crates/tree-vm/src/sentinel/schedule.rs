@@ -44,7 +44,7 @@ impl Scheduler {
             .num_threads(threads)
             .stack_size(stack_bytes)
             .build()
-            .map_err(|error| Error(error.to_string()))?;
+            .map_err(|error| Error::new("thread_pool", error.to_string()))?;
         Ok(Self { pool: Some(pool) })
     }
 

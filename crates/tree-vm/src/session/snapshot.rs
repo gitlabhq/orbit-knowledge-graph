@@ -81,18 +81,25 @@ impl Snapshot {
 
     pub fn group_edges(&self) -> usize {
         self.paused.as_ref().map_or(0, |paused| {
-            self.session.own.len() - paused.from.0 as usize + self.session.group.len()
-                - paused.from.1 as usize
+            let own = &self.session.own[paused.from.0 as usize..];
+            let kept = own
+                .iter()
+                .chain(&self.session.group[paused.from.1 as usize..]);
+            kept.collect::<std::collections::HashSet<_>>().len()
         })
     }
 
     pub fn run(self, engine: &Engine, limits: &Meter) -> Result<(Session, Report), Error> {
         let Some(paused) = self.paused else {
-            return Err(Error("the snapshot holds no paused run".into()));
+            return Err(Error::new(
+                "snapshot_not_paused",
+                "the snapshot holds no paused run",
+            ));
         };
         if self.program != engine.image.program_hash {
-            return Err(Error(
-                "a checkpoint resumes only the program that kept it".into(),
+            return Err(Error::new(
+                "checkpoint_program_mismatch",
+                "a checkpoint resumes only the program that kept it",
             ));
         }
         let sets = paused

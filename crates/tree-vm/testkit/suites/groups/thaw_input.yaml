@@ -41,19 +41,19 @@ expect:
   - group
   - phase
   log:
-  - "group fix: -> start"
-  - "group fix: start -> pass @0"
-  - "phase grow: -> start"
-  - "phase grow: start -> round @0"
-  - "phase grow: round -> stable @0"
-  - "phase link: -> start"
-  - "phase link: start -> round @0"
-  - "phase link: round -> stable @0"
-  - "group fix: pass -> pass @1"
-  - "phase grow: -> start"
-  - "phase grow: start -> round @0"
-  - "phase grow: round -> stable @0"
-  - "phase link: -> start"
-  - "phase link: start -> round @0"
-  - "phase link: round -> stable @0"
-  - "group fix: pass -> stable @1"
+  - { machine: group, of: fix, to: start }
+  - { machine: group, of: fix, to: pass, at: 0 }
+  - { machine: phase, of: grow, to: start }
+  - { machine: phase, of: grow, to: round, at: 0 }
+  - { machine: phase, of: grow, to: stable, at: 0 }
+  - { machine: phase, of: link, to: start }
+  - { machine: phase, of: link, to: round, at: 0 }
+  - { machine: phase, of: link, to: stable, at: 0 }
+  - { machine: group, of: fix, to: pass, at: 1 }
+  - { machine: phase, of: grow, to: start }
+  - { machine: phase, of: grow, to: round, at: 0 }
+  - { machine: phase, of: grow, to: stable, at: 0 }
+  - { machine: phase, of: link, to: start }
+  - { machine: phase, of: link, to: round, at: 0 }
+  - { machine: phase, of: link, to: stable, at: 0 }
+  - { machine: group, of: fix, to: stable, at: 1 }

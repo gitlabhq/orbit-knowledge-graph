@@ -33,4 +33,5 @@ modules:
       parent(ROOT): '$ROOT'
 scopes: [one]
 expect:
-  load_error: "one.yaml: define parent: base defines it already; say `override parent` to replace it"
+  load_error:
+    code: define_needs_override
