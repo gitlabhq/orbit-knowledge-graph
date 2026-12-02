@@ -1569,6 +1569,9 @@ playbook:mr-blast-radius:
     - .test-template
   needs: []
   allow_failure: true
+  environment:
+    name: orbit-playbooks
+    action: access
   rules:
     - if: $CI_PROJECT_ID != $CANONICAL_PROJECT_ID
       when: never
