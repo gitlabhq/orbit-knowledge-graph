@@ -56,7 +56,7 @@ pub fn parse(entry: Rule, what: &str, src: &str) -> Result<Parsed, Error> {
             Some((last, [])) => format!("expected {last}"),
             Some((last, rest)) => format!("expected {} or {last}", rest.join(", ")),
         };
-        Error(format!("{what} {src:?} at {at}: {why}"))
+        Error::new("syntax", format!("{what} {src:?} at {at}: {why}")).at(src, at)
     })?;
     let top = pairs.next().expect("the grammar's entry rules match once");
     let mut tree = Tree::for_source(src.len() / 2 + 1, spec(&top), what, src);
@@ -140,6 +140,7 @@ pub fn quoted(n: Node<'_>) -> &str {
     n.children().next().map_or("", text)
 }
 
-pub fn fail(n: Node<'_>, why: impl std::fmt::Display) -> Error {
-    Error(format!("at {}: {why}", n.node().start))
+pub fn fail(n: Node<'_>, code: &'static str, why: impl std::fmt::Display) -> Error {
+    let start = n.node().start as usize;
+    Error::new(code, format!("at {start}: {why}")).at(n.source(), start)
 }

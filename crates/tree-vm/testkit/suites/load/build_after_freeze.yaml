@@ -37,4 +37,5 @@ modules:
             - '(unit)': 'parse($ROOT, @$ROOT)'
 scopes: [one]
 expect:
-  load_error: phase late builds or parses trees after phase shape froze them
+  load_error:
+    code: build_after_freeze

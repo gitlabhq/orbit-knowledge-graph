@@ -25,12 +25,7 @@ pub(crate) const MAX_FIXPOINT_ROUNDS: u32 = 64;
 
 pub(crate) type Key = (Id<Entry>, SmallVec<[Val; 4]>);
 
-#[derive(Debug)]
 pub(crate) struct Match {
-    #[cfg_attr(
-        not(feature = "profile"),
-        expect(dead_code, reason = "only the profile feature reads it")
-    )]
     pub(crate) src: Box<str>,
     pub(crate) pat: Pat,
     pub(crate) depth: u8,
@@ -127,7 +122,6 @@ pub(crate) struct Template {
     pub(crate) tag_on: Option<u16>,
 }
 
-#[derive(Debug)]
 pub(crate) struct Pass {
     pub(crate) cases: Cases,
     pub(crate) slots: usize,

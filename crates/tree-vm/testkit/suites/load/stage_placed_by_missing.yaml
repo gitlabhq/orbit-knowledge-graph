@@ -35,4 +35,5 @@ modules:
           before: nope
 scopes: [one]
 expect:
-  load_error: "one.yaml: settle: stage mine: names nope, which no earlier stage is"
+  load_error:
+    code: unknown_stage_anchor

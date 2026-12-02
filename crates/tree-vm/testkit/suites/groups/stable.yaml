@@ -50,12 +50,12 @@ expect:
   log_only:
   - group
   log:
-  - "group fix: -> start"
-  - "group fix: start -> pass @0"
-  - "group fix: pass -> pass @1"
-  - "group fix: pass -> pass @2"
-  - "group fix: pass -> pass @3"
-  - "group fix: pass -> stable @3"
+  - { machine: group, of: fix, to: start }
+  - { machine: group, of: fix, to: pass, at: 0 }
+  - { machine: group, of: fix, to: pass, at: 1 }
+  - { machine: group, of: fix, to: pass, at: 2 }
+  - { machine: group, of: fix, to: pass, at: 3 }
+  - { machine: group, of: fix, to: stable, at: 3 }
   counters:
     close.core.follow:
       calls: 48

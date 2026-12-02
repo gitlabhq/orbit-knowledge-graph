@@ -311,9 +311,9 @@ impl Engine {
             .groups
             .iter()
             .find(|g| g.name == at.group)
-            .ok_or_else(|| Error(format!("no group {}", at.group)))?;
+            .ok_or_else(|| Error::new("unknown_group", format!("no group {}", at.group)))?;
         self.finish(group.phases.start, Some((at.pass, from)), data, run)
-            .map_err(|killed| Error(killed.to_string()))
+            .map_err(|killed| Error::new("killed", killed.to_string()))
     }
 
     fn finish(

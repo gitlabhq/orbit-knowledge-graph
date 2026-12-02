@@ -24,4 +24,7 @@ modules:
 inputs:
   - { label: a, tree: { a: [] } }
 expect:
-  load_error: "mark (core): mark: stage mark: \"(a $A)\": rewrite \"(a @$A|)\" at 7: expected a function"
+  load_error:
+    code: syntax
+    line: 1
+    column: 8

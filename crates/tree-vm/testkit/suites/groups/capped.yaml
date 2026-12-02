@@ -49,9 +49,9 @@ expect:
   log_only:
   - group
   log:
-  - "group fix: -> start"
-  - "group fix: start -> pass @0"
-  - "group fix: pass -> pass @1"
-  - "group fix: pass -> capped @1"
+  - { machine: group, of: fix, to: start }
+  - { machine: group, of: fix, to: pass, at: 0 }
+  - { machine: group, of: fix, to: pass, at: 1 }
+  - { machine: group, of: fix, to: capped, at: 1 }
   cuts:
   - fix reached 2 against a limit of 2

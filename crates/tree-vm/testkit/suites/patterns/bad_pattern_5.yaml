@@ -24,4 +24,5 @@ modules:
 inputs:
   - { label: a, tree: { a: [] } }
 expect:
-  load_error: "mark (core): mark: stage mark: \"(a f:? !$X)\": only a node or a capture can be optional"
+  load_error:
+    code: optional_not_node

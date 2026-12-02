@@ -24,8 +24,5 @@ modules:
 inputs:
   - { label: a, tree: { a: [] } }
 expect:
-  load_error: |-
-    mark (core): mark: stage mark: "(a \"/(/\")": regex: regex parse error:
-        (
-        ^
-    error: unclosed group
+  load_error:
+    code: regex

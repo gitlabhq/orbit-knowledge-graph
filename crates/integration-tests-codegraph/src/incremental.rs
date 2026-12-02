@@ -381,7 +381,11 @@ fn check_rows(
             match table_rows(&batches, check) {
                 Err(message) => failures.push(failure(test, message)),
                 Ok(found) => {
-                    if let Some(want) = check.equals.as_ref().filter(|want| **want != found) {
+                    let want = check.equals.clone().map(|mut want| {
+                        want.sort();
+                        want
+                    });
+                    if let Some(want) = want.filter(|want| *want != found) {
                         failures.push(failure(
                             test.clone(),
                             format!("{found:?}, expected {want:?}"),

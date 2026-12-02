@@ -36,4 +36,7 @@ modules:
             - '(unit)': '(__name @$Z)'
 scopes: [one]
 expect:
-  load_error: "one (scoped): shape: stage s: \"(unit)\": \"(__name @$Z)\": at 8: unknown capture $Z"
+  load_error:
+    code: unknown_capture
+    line: 1
+    column: 9

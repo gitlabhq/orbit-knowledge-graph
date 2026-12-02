@@ -33,4 +33,7 @@ modules:
       f(ROOT): '$ROOT | nope'
 scopes: [one]
 expect:
-  load_error: "one (scoped): define f: \"$ROOT | nope\": at 8: no definition or function nope"
+  load_error:
+    code: unknown_function
+    line: 1
+    column: 9

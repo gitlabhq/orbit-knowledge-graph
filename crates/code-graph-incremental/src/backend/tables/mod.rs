@@ -124,9 +124,12 @@ impl<'a> Envelope<'a> {
         for name in &tables.envelope {
             if self.get(name).is_none() {
                 let given: Vec<&str> = self.values.iter().map(|(n, _)| *n).collect();
-                return Err(tree_vm::Error(format!(
-                    "export refers to envelope value '{name}' but the caller gave {given:?}"
-                ))
+                return Err(tree_vm::Error::new(
+                    "missing_envelope_value",
+                    format!(
+                        "export refers to envelope value '{name}' but the caller gave {given:?}"
+                    ),
+                )
                 .into());
             }
         }
@@ -220,10 +223,12 @@ impl Shape {
         table: usize,
     ) -> Result<Self, tree_vm::Error> {
         let find = |what: &str| {
-            values
-                .iter()
-                .position(|v| v == what)
-                .ok_or_else(|| tree_vm::Error(format!("row shape {name}: no value {what}")))
+            values.iter().position(|v| v == what).ok_or_else(|| {
+                tree_vm::Error::new(
+                    "unknown_shape_value",
+                    format!("row shape {name}: no value {what}"),
+                )
+            })
         };
         for key in &spec.keys {
             find(key)?;
@@ -295,7 +300,10 @@ fn column_type(data_type: DataType) -> ColumnType {
 fn check_schema(mapped: &[ColumnSpec], schema: &[ColumnSpec]) -> Result<(), tree_vm::Error> {
     let names: FxHashSet<_> = schema.iter().map(|spec| &spec.name).collect();
     if names.len() != schema.len() {
-        return Err(tree_vm::Error("duplicate export schema column".to_string()));
+        return Err(tree_vm::Error::new(
+            "duplicate_export_column",
+            "duplicate export schema column".to_string(),
+        ));
     }
     for column in mapped {
         if !schema.iter().any(|spec| {
@@ -307,10 +315,10 @@ fn check_schema(mapped: &[ColumnSpec], schema: &[ColumnSpec]) -> Result<(), tree
                         (ColumnType::Str, ColumnType::DictStr)
                     ))
         }) {
-            return Err(tree_vm::Error(format!(
-                "incompatible export schema column '{}'",
-                column.name
-            )));
+            return Err(tree_vm::Error::new(
+                "incompatible_export_column",
+                format!("incompatible export schema column '{}'", column.name),
+            ));
         }
     }
     Ok(())
@@ -320,20 +328,23 @@ fn check_shape(table: &Table, shape: &Shape) -> Result<(), tree_vm::Error> {
     let has_id = table.specs.iter().any(|s| s.name == "id");
     if has_id != shape.id.is_some() {
         let need = if has_id { "need" } else { "take no" };
-        return Err(tree_vm::Error(format!(
-            "export rows of '{}' {need} an id",
-            table.name
-        )));
+        return Err(tree_vm::Error::new(
+            "export_needs_id",
+            format!("export rows of '{}' {need} an id", table.name),
+        ));
     }
     if let Some((_, name)) = shape
         .columns
         .iter()
         .find(|(_, c)| !table.specs.iter().any(|s| s.name == *c))
     {
-        return Err(tree_vm::Error(format!(
-            "export rows of '{}' set unknown column '{name}'",
-            table.name
-        )));
+        return Err(tree_vm::Error::new(
+            "unknown_export_column",
+            format!(
+                "export rows of '{}' set unknown column '{name}'",
+                table.name
+            ),
+        ));
     }
     Ok(())
 }
@@ -348,12 +359,22 @@ impl Tables {
         for name in ontology.local_entity_names() {
             let table = ontology
                 .get_node(name)
-                .ok_or_else(|| tree_vm::Error(format!("ontology has no node '{name}'")))?
+                .ok_or_else(|| {
+                    tree_vm::Error::new(
+                        "unknown_ontology_node",
+                        format!("ontology has no node '{name}'"),
+                    )
+                })?
                 .destination_table
                 .clone();
             let specs = ontology
                 .local_entity_fields(name)
-                .ok_or_else(|| tree_vm::Error(format!("'{name}' is not a local entity")))?
+                .ok_or_else(|| {
+                    tree_vm::Error::new(
+                        "not_local_entity",
+                        format!("'{name}' is not a local entity"),
+                    )
+                })?
                 .iter()
                 .map(|f| column(&f.name, f.data_type, f.nullable))
                 .collect();
@@ -366,7 +387,12 @@ impl Tables {
         tables.push(Table {
             name: ontology
                 .local_edge_table_name()
-                .ok_or_else(|| tree_vm::Error("ontology has no local edge table".to_string()))?
+                .ok_or_else(|| {
+                    tree_vm::Error::new(
+                        "no_local_edge_table",
+                        "ontology has no local edge table".to_string(),
+                    )
+                })?
                 .to_string(),
             entity: String::new(),
             specs: ontology
@@ -382,12 +408,14 @@ impl Tables {
             }
         }
         let section: Section = orbit_utils::yaml::from_str(SECTION)
-            .map_err(|e| tree_vm::Error(format!("config/tables.yaml: {e}")))?;
+            .map_err(|e| tree_vm::Error::new("yaml", format!("config/tables.yaml: {e}")))?;
         let index = |name: &str| {
-            tables
-                .iter()
-                .position(|t| t.name == name)
-                .ok_or_else(|| tree_vm::Error(format!("export rule names unknown table '{name}'")))
+            tables.iter().position(|t| t.name == name).ok_or_else(|| {
+                tree_vm::Error::new(
+                    "unknown_export_table",
+                    format!("export rule names unknown table '{name}'"),
+                )
+            })
         };
         let rows = engine.row_shapes();
         if let Some(extra) = section
@@ -395,15 +423,19 @@ impl Tables {
             .keys()
             .find(|name| !rows.iter().any(|r| r.name == **name))
         {
-            return Err(tree_vm::Error(format!(
-                "config/tables.yaml: no row shape {extra}"
-            )));
+            return Err(tree_vm::Error::new(
+                "unknown_row_shape",
+                format!("config/tables.yaml: no row shape {extra}"),
+            ));
         }
         let shapes = rows
             .iter()
             .map(|row| {
                 let spec = section.shapes.get(&row.name).ok_or_else(|| {
-                    tree_vm::Error(format!("row shape {} fills no table", row.name))
+                    tree_vm::Error::new(
+                        "row_shape_fills_nothing",
+                        format!("row shape {} fills no table", row.name),
+                    )
                 })?;
                 let shape = Shape::new(&row.name, &row.values, spec, index(&spec.table)?)?;
                 check_shape(&tables[shape.table], &shape)?;
@@ -417,10 +449,10 @@ impl Tables {
         for (at, table) in tables.iter().enumerate() {
             let rows: Vec<&Shape> = shapes.iter().filter(|s| s.table == at).collect();
             if rows.is_empty() {
-                return Err(tree_vm::Error(format!(
-                    "no export rule writes table '{}'",
-                    table.name
-                )));
+                return Err(tree_vm::Error::new(
+                    "table_without_rule",
+                    format!("no export rule writes table '{}'", table.name),
+                ));
             }
             for spec in &table.specs {
                 let set = rows.iter().any(|r| r.column(&spec.name).is_some());
@@ -650,10 +682,13 @@ impl Sink<'_> {
                     (ColumnType::Int | ColumnType::TimestampMicros, value) => {
                         let found = self.text(value);
                         Scalar::Int(found.parse().map_err(|_| {
-                            tree_vm::Error(format!(
-                                "export column {}.{} is not a number: {found:?}",
-                                table.name, spec.name
-                            ))
+                            tree_vm::Error::new(
+                                "export_not_number",
+                                format!(
+                                    "export column {}.{} is not a number: {found:?}",
+                                    table.name, spec.name
+                                ),
+                            )
                         })?)
                     }
                     (ColumnType::Bool, value) => Scalar::Bool(self.text(value) == "true"),
@@ -664,10 +699,10 @@ impl Sink<'_> {
                 },
                 (None, None) if spec.name == "id" => Scalar::Int(id.unwrap_or_default()),
                 (None, None) => {
-                    return Err(tree_vm::Error(format!(
-                        "export column {}.{} has no value",
-                        table.name, spec.name
-                    ))
+                    return Err(tree_vm::Error::new(
+                        "export_missing_value",
+                        format!("export column {}.{} has no value", table.name, spec.name),
+                    )
                     .into());
                 }
             };

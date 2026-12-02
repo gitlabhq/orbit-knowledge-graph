@@ -38,4 +38,5 @@ scopes: [one]
 whole:
   all: { unit: [] }
 expect:
-  load_error: "phase shape: builds or parses trees, so it reads no other tree set"
+  load_error:
+    code: build_reads_other_sets

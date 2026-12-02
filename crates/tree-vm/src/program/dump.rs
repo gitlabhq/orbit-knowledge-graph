@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt::{Debug, Formatter, Result};
 
-use crate::program::{Cases, Phase, Pipeline};
+use crate::program::{Cases, Match, Pass, Phase, Pipeline};
 
 impl Debug for Cases {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
@@ -13,6 +13,40 @@ impl Debug for Cases {
             .field("by_kind", &self.by_kind.iter().collect::<BTreeMap<_, _>>())
             .field("any", &self.any)
             .field("binds_kinds", &self.binds_kinds)
+            .finish()
+    }
+}
+
+fn sorted<T: Ord + Clone>(items: &[T]) -> Vec<T> {
+    let mut items = items.to_vec();
+    items.sort();
+    items
+}
+
+impl Debug for Match {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        f.debug_struct("Match")
+            .field("src", &self.src)
+            .field("pat", &self.pat)
+            .field("depth", &self.depth)
+            .field("kinds", &sorted(&self.kinds))
+            .field("slots", &self.slots)
+            .field("owner", &self.owner)
+            .field("edge", &self.edge)
+            .finish()
+    }
+}
+
+impl Debug for Pass {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        f.debug_struct("Pass")
+            .field("cases", &self.cases)
+            .field("slots", &self.slots)
+            .field("templates", &self.templates)
+            .field("post", &self.post)
+            .field("repeat", &self.repeat)
+            .field("tag_keys", &sorted(&self.tag_keys))
+            .field("parses", &self.parses)
             .finish()
     }
 }
@@ -35,7 +69,7 @@ impl Debug for Phase {
             .field("defs", &self.defs)
             .field("deps", &self.deps)
             .field("shadows", &shadows)
-            .field("enclosing", &self.enclosing)
+            .field("enclosing", &sorted(&self.enclosing))
             .field("roles", &self.roles)
             .field("indexers", &self.indexers)
             .field("passes", &self.passes)

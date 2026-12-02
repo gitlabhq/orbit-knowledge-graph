@@ -33,4 +33,5 @@ modules:
       override parent(ROOT, EXTRA): '$ROOT'
 scopes: [one]
 expect:
-  load_error: "one (scoped): define parent takes 1 parameters"
+  load_error:
+    code: override_keeps_arity

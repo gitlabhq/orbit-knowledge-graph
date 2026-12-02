@@ -24,4 +24,5 @@ modules:
 inputs:
   - { label: a, tree: { a: [] } }
 expect:
-  load_error: "mark (core): mark: stage mark: \"(%nope)\": unknown data %nope"
+  load_error:
+    code: unknown_data
