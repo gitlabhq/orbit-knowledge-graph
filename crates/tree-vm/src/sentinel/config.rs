@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
-use crate::sentinel::Budget;
+use crate::sentinel::Axis;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
-    pub budgets: BTreeMap<String, Budget>,
+    pub budgets: BTreeMap<String, (Axis, u64)>,
     pub max_inputs: usize,
     pub max_tree_depth: usize,
     pub max_tree_edges: usize,
@@ -48,30 +48,8 @@ impl Config {
         checkpoints: Keep::None,
     };
 
-    pub fn with(mut self, name: &str, ms: u64) -> Self {
-        self.budgets.insert(name.to_string(), Budget::Millis(ms));
-        self
-    }
-
-    pub fn with_steps(mut self, name: &str, steps: u64) -> Self {
-        self.budgets.insert(name.to_string(), Budget::Steps(steps));
-        self
-    }
-
-    pub fn keep_every(mut self) -> Self {
-        self.checkpoints = Keep::Every;
-        self
-    }
-
-    pub fn keep_at(mut self, group: &str, pass: usize) -> Self {
-        let at = Position {
-            group: group.to_string(),
-            pass,
-        };
-        match &mut self.checkpoints {
-            Keep::At(positions) => positions.push(at),
-            keep => *keep = Keep::At(vec![at]),
-        }
+    pub fn budget(mut self, name: &str, axis: Axis, limit: u64) -> Self {
+        self.budgets.insert(name.to_string(), (axis, limit));
         self
     }
 }

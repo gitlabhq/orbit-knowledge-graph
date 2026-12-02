@@ -7,7 +7,7 @@ use crate::program::image::Image;
 use crate::program::load::{PipelineSource, Program, Rules, Validated};
 use crate::run::{Engine, Frontend, Input, Route};
 use crate::sentinel::config::Config;
-use crate::sentinel::{Cut, Kill, Limits, Of};
+use crate::sentinel::{Meter, Stop};
 use crate::syntax::DataSpec;
 use crate::tree::symbols::{Symbols, Vocab};
 use crate::tree::{Building, Tree, TreeBuilder};
@@ -146,7 +146,7 @@ impl Engine {
         crate::observe::Observer::on(&self.observer, e);
     }
 
-    pub(crate) fn exit<T>(&self, walked: Result<T, Kill>, counts: VmCounts) -> Result<T, Kill> {
+    pub(crate) fn exit<T>(&self, walked: Result<T, Stop>, counts: VmCounts) -> Result<T, Stop> {
         let outcome = match walked {
             Ok(_) => Outcome::Done,
             Err(_) => Outcome::Killed,
@@ -156,7 +156,7 @@ impl Engine {
         walked
     }
 
-    pub(crate) fn killed(&self, killed: Kill) -> Kill {
+    pub(crate) fn killed(&self, killed: Stop) -> Stop {
         self.on(crate::observe::Event::Killed(&killed));
         killed
     }
@@ -174,8 +174,8 @@ impl Engine {
     pub(crate) fn build_input(
         &self,
         input: Input<'_>,
-        budget: &Limits,
-    ) -> Result<(Tree<Building>, Option<Cut>), Kill> {
+        budget: &Meter,
+    ) -> Result<(Tree<Building>, Option<Stop>), Stop> {
         let log = crate::run::machine::Log::new(false);
         let state = crate::run::machine::Machine::start(
             self,
@@ -190,17 +190,12 @@ impl Engine {
         }));
         let parse = &self.image.pipeline.parse;
         let budget = match &parse.key {
-            Some(key) => budget.derive(
-                &self.image.config,
-                parse.label,
-                Some(key),
-                Of::Input(input.label),
-            ),
+            Some(key) => budget.input(&self.image.config, parse.label, key, input.label),
             None => budget.clone(),
         };
         let budget = &budget;
         let route = Route::Input(self.frontend.route(input.label).unwrap_or(0));
-        let built = budget.check().and_then(|()| {
+        let built = budget.spend(0).and_then(|()| {
             self.frontend
                 .build(route, &[input], self.vocab(), &self.image.config, budget)
         });

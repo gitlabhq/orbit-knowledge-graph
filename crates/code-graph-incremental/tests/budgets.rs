@@ -5,8 +5,8 @@ use std::time::Duration;
 use code_graph_incremental::driver;
 use code_graph_incremental::language::SupportLang;
 use tree_vm::Config;
-use tree_vm::Limits;
-use tree_vm::ext::{Kill, Reason};
+use tree_vm::Meter;
+use tree_vm::ext::{Axis, Stop};
 mod common;
 
 const MAIN: &str = "\
@@ -27,9 +27,9 @@ class Store:
 
 const BUDGET_MS: u64 = 200;
 
-fn sleeps_past_budget() -> Limits {
+fn sleeps_past_budget() -> Meter {
     let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
-    Limits::none().cancel(Arc::new(move || {
+    Meter::none().cancel(Arc::new(move || {
         if calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
             std::thread::sleep(Duration::from_millis(BUDGET_MS + 50));
         }
@@ -44,9 +44,9 @@ fn per_file_budgets_count_thread_cpu_time_not_time_asleep() {
     let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .config(
             Config::UNLIMITED
-                .with("file_parse_ms", BUDGET_MS)
-                .with("file_rewrite_ms", BUDGET_MS)
-                .with("file_link_ms", BUDGET_MS),
+                .budget("file_parse_ms", Axis::Millis, BUDGET_MS)
+                .budget("file_rewrite_ms", Axis::Millis, BUDGET_MS)
+                .budget("file_link_ms", Axis::Millis, BUDGET_MS),
         )
         .build()
         .unwrap();
@@ -71,19 +71,19 @@ fn a_time_budget_kills_with_its_label() {
         repeat(200, "    'k{i}': {i},\n")
     );
     write_all(repo.path(), &[("table.py", &table)]);
-    let limits = Config::UNLIMITED.with("file_rewrite_ms", 0);
+    let limits = Config::UNLIMITED.budget("file_rewrite_ms", Axis::Millis, 0);
     let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
         .config(limits)
         .build()
         .unwrap();
 
-    let (_, report) = driver::index(&engine, &common::walk(repo.path()), &Limits::none()).unwrap();
+    let (_, report) = driver::index(&engine, &common::walk(repo.path()), &Meter::none()).unwrap();
 
     assert_eq!(skipped(&report.kills), [("rewrite", "table.py")]);
-    assert!(matches!(
-        report.kills[0].reason,
-        Reason::Timeout { budget, .. } if budget.to_string() == "0ms"
-    ));
+    assert_eq!(
+        (report.kills[0].axis, report.kills[0].limit),
+        (Axis::Millis, 0)
+    );
 }
 
 fn write_all(root: &Path, files: &[(&str, &str)]) {
@@ -92,7 +92,7 @@ fn write_all(root: &Path, files: &[(&str, &str)]) {
     }
 }
 
-fn skipped(killed: &[Kill]) -> Vec<(&str, &str)> {
+fn skipped(killed: &[Stop]) -> Vec<(&str, &str)> {
     let mut found: Vec<_> = killed
         .iter()
         .map(|k| (k.label.as_ref(), k.path.as_str()))
