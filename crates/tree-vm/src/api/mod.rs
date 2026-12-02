@@ -1,7 +1,6 @@
 mod config;
 mod engine;
 pub mod ext;
-mod session;
 pub mod stock;
 
 #[doc(hidden)]
@@ -14,4 +13,3 @@ pub use crate::tree::value::Val;
 pub use crate::vm::cx::Function;
 pub use config::*;
 pub use engine::*;
-pub use session::*;

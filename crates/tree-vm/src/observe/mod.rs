@@ -1,11 +1,3 @@
-#[cfg(feature = "profile")]
-mod profile;
-#[cfg(feature = "profile")]
-mod tsv;
-
-#[cfg(feature = "profile")]
-pub use tsv::Tsv;
-
 use std::sync::Arc;
 
 use crate::program::Labels;
