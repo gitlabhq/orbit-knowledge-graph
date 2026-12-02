@@ -14,7 +14,11 @@ pub enum Trees<'a> {
 #[derive(Clone, Copy)]
 pub enum Part<'a> {
     Building(&'a [Tree<Building>]),
-    Frozen(&'a [Tree<Frozen>]),
+    Frozen {
+        trees: &'a [Tree<Frozen>],
+        caches: &'a [IndexCache],
+        group: &'a [u32],
+    },
 }
 
 impl<'a> From<&'a [Tree<Building>]> for Part<'a> {
@@ -25,7 +29,11 @@ impl<'a> From<&'a [Tree<Building>]> for Part<'a> {
 
 impl<'a> From<&'a [Tree<Frozen>]> for Part<'a> {
     fn from(trees: &'a [Tree<Frozen>]) -> Self {
-        Part::Frozen(trees)
+        Part::Frozen {
+            trees,
+            caches: &[],
+            group: &[],
+        }
     }
 }
 
@@ -33,14 +41,14 @@ impl<'a> Part<'a> {
     pub(crate) fn len(self) -> usize {
         match self {
             Part::Building(trees) => trees.len(),
-            Part::Frozen(trees) => trees.len(),
+            Part::Frozen { trees, .. } => trees.len(),
         }
     }
 
     fn get(self, at: usize) -> Option<&'a TreeData> {
         match self {
             Part::Building(trees) => trees.get(at).map(|t| &**t),
-            Part::Frozen(trees) => trees.get(at).map(|t| &**t),
+            Part::Frozen { trees, .. } => trees.get(at).map(|t| &**t),
         }
     }
 }
@@ -69,7 +77,7 @@ impl<'a> Trees<'a> {
         }
     }
 
-    /// The index cache of tree `ti`, when it is frozen.
+    /// The index cache of tree `ti`'s group, when its set holds one.
     pub(crate) fn indexes(self, ti: Id<Tree>) -> Option<&'a IndexCache> {
         let Trees::Sets(sets, _) = self else {
             return None;
@@ -78,7 +86,9 @@ impl<'a> Trees<'a> {
         for set in sets {
             match set {
                 _ if at >= set.len() => at -= set.len(),
-                Part::Frozen(trees) => return Some(trees[at].indexes()),
+                Part::Frozen { caches, group, .. } => {
+                    return group.get(at).and_then(|&g| caches.get(g as usize));
+                }
                 Part::Building(_) => return None,
             }
         }

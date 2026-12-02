@@ -407,7 +407,7 @@ pub(crate) fn tag_language(group: &mut [Tree], lang: &rule_engine::intern::Symbo
         let language: &str = language.into();
         let (key, val) = (lang.syms.intern("language"), lang.syms.intern(language));
         let root = group[0].root().index();
-        rule_engine::tree::tag(group, 0, root, key, val);
+        rule_engine::tree::tag(&mut group[0], root, key, val);
     }
 }
 

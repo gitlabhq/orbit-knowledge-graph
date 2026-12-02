@@ -52,7 +52,7 @@ impl Engine {
             .symbols
             .tree_sets()
             .iter()
-            .map(|_| Set::Frozen(Vec::new()))
+            .map(|_| Set::frozen(Vec::new()))
             .collect();
         sets[input] = Set::Building(vec![tree]);
         let (mut edges, mut cuts) = (Vec::new(), Vec::new());
@@ -71,8 +71,8 @@ impl Engine {
             Ok(())
         };
         walk(builds, &mut sets)?;
-        let trees = std::mem::replace(&mut sets[input], Set::Frozen(Vec::new()));
-        sets[input] = Set::Frozen(self.freeze_input(trees));
+        let trees = std::mem::replace(&mut sets[input], Set::frozen(Vec::new()));
+        sets[input] = Set::frozen(self.freeze_input(trees));
         walk(rest, &mut sets)?;
         Ok(InputRun {
             trees: sets.swap_remove(input).into_frozen(),
@@ -131,7 +131,7 @@ impl Engine {
             .into_iter()
             .enumerate()
             .map(|(set, tree)| match set == input {
-                true => Set::Frozen(std::mem::take(&mut session.trees)),
+                true => Set::frozen(std::mem::take(&mut session.trees)),
                 false => Set::Building(tree.into_iter().collect()),
             })
             .collect();
@@ -155,7 +155,7 @@ impl Engine {
                 }
             }
         }
-        let trees = std::mem::replace(&mut sets[input], Set::Frozen(Vec::new()));
+        let trees = std::mem::replace(&mut sets[input], Set::frozen(Vec::new()));
         session.trees = self.freeze_input(trees);
         done.sets = sets.into_iter().map(Set::into_frozen).collect();
         Ok((session.grouped(), done))
@@ -171,13 +171,13 @@ impl Engine {
         let input = self.symbols.input_set();
         for (at, set) in sets.iter_mut().enumerate() {
             let walked = phase.walks.has(crate::Id::new(at as u32));
-            let moved = match std::mem::replace(set, Set::Frozen(Vec::new())) {
-                Set::Frozen(trees) if phase.builds() && walked => Set::Frozen(trees).thaw(),
+            let moved = match std::mem::replace(set, Set::frozen(Vec::new())) {
+                frozen @ Set::Frozen { .. } if phase.builds() && walked => frozen.thaw(),
                 Set::Building(trees) if !phase.builds() && at == input.index() => {
-                    Set::Frozen(self.freeze_input(Set::Building(trees)))
+                    Set::frozen(self.freeze_input(Set::Building(trees)))
                 }
                 Set::Building(trees) if !phase.builds() => {
-                    Set::Frozen(Set::Building(trees).into_frozen())
+                    Set::frozen(Set::Building(trees).into_frozen())
                 }
                 kept => kept,
             };
@@ -217,7 +217,7 @@ impl Engine {
     fn freeze_input(&self, trees: Set) -> Vec<Tree> {
         let trees = match trees {
             Set::Building(trees) => trees,
-            Set::Frozen(trees) => return trees,
+            Set::Frozen { trees, .. } => return trees,
         };
         let mut groups: Vec<Vec<Tree<Building>>> = Vec::new();
         for tree in trees {
