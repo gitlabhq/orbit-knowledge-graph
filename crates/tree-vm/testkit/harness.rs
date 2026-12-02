@@ -130,9 +130,9 @@ pub struct Expect {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     log_only: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    log: Option<Vec<String>>,
+    log: Option<Vec<LogStep>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    log_contains: Option<Vec<String>>,
+    log_contains: Option<Vec<LogStep>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     checkpoints: Option<Vec<CheckpointOut>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -208,6 +208,36 @@ impl From<tree_vm::Error> for LoadError {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LogStep {
+    machine: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    of: String,
+    to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    at: Option<usize>,
+}
+
+fn log_steps(log: &[Transition]) -> Vec<LogStep> {
+    let mut state: BTreeMap<(&str, &str), &str> = BTreeMap::new();
+    log.iter()
+        .map(|t| {
+            let before = state.insert((t.machine, &t.of), t.to).unwrap_or("");
+            assert!(
+                t.from.is_empty() || before == t.from,
+                "{t}: the machine was in {before:?}"
+            );
+            LogStep {
+                machine: t.machine.to_owned(),
+                of: t.of.clone(),
+                to: t.to.to_owned(),
+                at: t.at,
+            }
+        })
+        .collect()
+}
+
 #[derive(Clone, PartialEq, Debug)]
 struct Actual {
     load_error: Option<LoadError>,
@@ -217,7 +247,7 @@ struct Actual {
     edges: Vec<String>,
     tags: Vec<String>,
     trees: Vec<String>,
-    log: Vec<String>,
+    log: Vec<LogStep>,
     checkpoints: Vec<CheckpointOut>,
     kills: Vec<String>,
     cuts: Vec<String>,
@@ -579,7 +609,7 @@ fn index(driven: &mut Driven, inputs: &Inputs, actual: &mut Actual) {
     let counters = &done.counters;
     actual.kills.extend(done.kills.iter().map(kill_text));
     actual.cuts.extend(done.cuts.iter().map(cut_text));
-    actual.log = done.log.iter().map(Transition::to_string).collect();
+    actual.log = log_steps(&done.log);
     actual.counters = counter_text(counters);
     actual.fires = counters.fires.clone();
     actual.checkpoints = done
@@ -775,22 +805,21 @@ fn resumes(case: &Case, steps: &[Step], straight: &[Actual]) {
             assert_eq!(got.rows, want.rows, "resume from {name}: rows");
             assert_eq!(got.edges, want.edges, "resume from {name}: edges");
             assert_eq!(got.tags, want.tags, "resume from {name}: tags");
-            let log: Vec<String> = resumed.log.iter().map(Transition::to_string).collect();
-            let pass = format!(
-                "group {}: start -> pass @{}",
-                kept.at().group,
-                kept.at().pass
-            );
+            let log = log_steps(&resumed.log);
+            let is_pass = |l: &LogStep| {
+                l.machine == "group"
+                    && l.of == kept.at().group
+                    && l.to == "pass"
+                    && l.at == Some(kept.at().pass)
+            };
             let tail = log
                 .iter()
-                .position(|l| *l == pass)
-                .unwrap_or_else(|| panic!("resume from {name}: no {pass}"));
-            let marker = format!("-> pass @{}", kept.at().pass);
-            let group = format!("group {}:", kept.at().group);
+                .position(is_pass)
+                .unwrap_or_else(|| panic!("resume from {name}: no pass {}", kept.at().pass));
             let from = want
                 .log
                 .iter()
-                .position(|l| l.starts_with(&group) && l.ends_with(&marker))
+                .position(is_pass)
                 .unwrap_or_else(|| panic!("straight run has no pass {}", kept.at().pass));
             assert_eq!(
                 &log[tail + 1..],
@@ -887,15 +916,9 @@ fn bless(want: &Expect, got: &Actual, lone: bool) -> Expect {
     e
 }
 
-fn filtered(log: &[String], only: Option<&[String]>) -> Vec<String> {
+fn filtered(log: &[LogStep], only: Option<&[String]>) -> Vec<LogStep> {
     log.iter()
-        .filter(|line| {
-            only.is_none_or(|machines| {
-                machines
-                    .iter()
-                    .any(|m| line.split([' ', ':']).next() == Some(m.as_str()))
-            })
-        })
+        .filter(|step| only.is_none_or(|machines| machines.contains(&step.machine)))
         .cloned()
         .collect()
 }
@@ -956,13 +979,13 @@ fn check(path: &str, at: usize, want: &Expect, got: &Actual) {
     if let Some(w) = &want.log
         && *w != log
     {
-        fail("log", w.join("\n"), log.join("\n"));
+        fail("log", show(w), show(&log));
     }
     if let Some(w) = &want.log_contains {
         let mut lines = log.iter();
         for line in w {
             if !lines.any(|l| l == line) {
-                fail("log_contains", w.join("\n"), log.join("\n"));
+                fail("log_contains", show(w), show(&log));
             }
         }
     }

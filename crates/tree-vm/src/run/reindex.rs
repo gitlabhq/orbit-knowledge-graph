@@ -387,7 +387,8 @@ impl Step<Round> {
 
     pub fn group_edges(&self) -> usize {
         let (session, from) = (&self.0.data.session, self.0.stage.from);
-        session.own.len() - from.0 + session.group.len() - from.1
+        let kept = session.own[from.0..].iter().chain(&session.group[from.1..]);
+        kept.collect::<std::collections::HashSet<_>>().len()
     }
 
     pub fn run(self, engine: &Engine, run: &Meter) -> Result<(Session<Grouped>, Report), Error> {
