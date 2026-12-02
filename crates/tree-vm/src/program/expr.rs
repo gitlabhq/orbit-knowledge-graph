@@ -2,16 +2,16 @@ use crate::tree::EdgeKind;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use crate::Arg;
-use crate::Entry;
-use crate::Error;
-use crate::Id;
-use crate::Kind;
-use crate::Val;
+use crate::base::error::Error;
+use crate::base::id::Id;
 use crate::pattern::Slots;
+use crate::program::host::Arg;
+use crate::program::host::Entry;
+use crate::program::host::Kind;
 use crate::program::host::Registry;
 use crate::syntax;
 use crate::tree::symbols::Symbols;
+use crate::tree::value::Val;
 
 #[derive(Clone)]
 pub enum Expr {
@@ -250,7 +250,7 @@ impl Scope<'_> {
                         _ => {
                             let name = word(arg).unwrap_or_default();
                             match symbols.tree_set(name) {
-                                Some(set) => (Expr::Empty, crate::SETS + set.get()),
+                                Some(set) => (Expr::Empty, crate::program::host::SETS + set.get()),
                                 None => {
                                     return Err(at.error(format!(
                                         "{name} is not owned(x), under(x) or a tree set"

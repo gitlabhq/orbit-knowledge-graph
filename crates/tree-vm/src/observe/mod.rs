@@ -5,15 +5,15 @@ pub(crate) mod sink;
 #[cfg(feature = "profile")]
 pub(crate) mod trace;
 
-use crate::Entry;
-use crate::Id;
-use crate::Kind;
-use crate::Vals;
+use crate::base::id::Id;
 use crate::program::Key;
 use crate::program::Phase;
+use crate::program::host::Entry;
+use crate::program::host::Kind;
 use crate::program::image::Image;
 use crate::program::{Cases, Match};
 use crate::sentinel::Killed;
+use crate::tree::value::Vals;
 use crate::tree::{Edge, Tree};
 
 pub(crate) trait Observer: Sync {
@@ -90,7 +90,7 @@ pub(crate) enum Event<'a> {
     FiringStart {
         site: Site<'a>,
         label: &'a str,
-        node: crate::Id<crate::tree::NodeSpec>,
+        node: crate::base::id::Id<crate::tree::NodeSpec>,
     },
     FiringEnd,
     Open(Id<Entry>),
@@ -159,7 +159,7 @@ pub(crate) enum Event<'a> {
         found: &'a Vals,
     },
     Select {
-        index: crate::Id<crate::program::expr::IndexSpec>,
+        index: crate::base::id::Id<crate::program::expr::IndexSpec>,
         scanned: u32,
         matched: u32,
     },

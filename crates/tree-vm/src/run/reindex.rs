@@ -3,20 +3,20 @@ use std::time::{Duration, Instant};
 
 use rustc_hash::FxHashMap;
 
-use crate::Counters;
-use crate::Engine;
-use crate::Error;
-use crate::Id;
-use crate::Input;
-use crate::Loc;
-use crate::Row;
-use crate::Val;
+use crate::base::error::Error;
+use crate::base::id::Id;
 use crate::base::state::{Stage, State};
+use crate::program::counters::Counters;
+use crate::program::out::Row;
+use crate::run::Engine;
+use crate::run::Input;
 use crate::run::report::Report;
 use crate::run::schedule::Scheduler;
 use crate::sentinel::config::Position;
 use crate::sentinel::{Cut, Kill, Killed, Limits};
 use crate::session::{Fingerprint, Grouped, Reindexing, Session, SessionData, TreeSnapshot};
+use crate::tree::value::Loc;
+use crate::tree::value::Val;
 use crate::tree::{Edge, Set, Tree, TreeBuilder};
 
 pub struct Reindex<'e> {
@@ -201,6 +201,7 @@ impl Step<Round> {
             own: own.clone(),
             group: group.clone(),
             fingerprints: fingerprints.clone(),
+            ..SessionData::default()
         });
         let done = &data.done;
         Step(State {
@@ -318,6 +319,7 @@ impl Step<Round> {
             own: stored.own,
             group: stored.group,
             fingerprints: stored.fingerprints.into_iter().collect::<FxHashMap<_, _>>(),
+            ..SessionData::default()
         });
         let sets = stored
             .sets

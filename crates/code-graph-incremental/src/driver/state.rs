@@ -5,11 +5,10 @@ use rustc_hash::FxHashSet;
 
 use crate::language::SupportLang;
 use tree_vm::Engine;
-use tree_vm::session::{DirStore, Snapshot, Staged};
-use tree_vm::session::{Opened, Session};
-use tree_vm::tree::{Part, Tree};
+use tree_vm::{DirStore, Snapshot, Staged};
+use tree_vm::{Opened, Session};
 
-pub use tree_vm::session::SNAPSHOT_VERSION;
+pub use tree_vm::SNAPSHOT_VERSION;
 
 pub struct SourceFile {
     pub path: String,
@@ -26,20 +25,9 @@ impl From<(String, String)> for SourceFile {
 pub struct State {
     pub session: Session,
     pub configs: Vec<SourceFile>,
-    pub sets: Vec<Vec<Tree>>,
 }
 
 impl State {
-    pub fn parts(&self, input: usize) -> Vec<Part<'_>> {
-        let count = self.sets.len().max(input + 1);
-        (0..count)
-            .map(|set| match set == input {
-                true => Part::from(&self.session.trees[..]),
-                false => Part::from(self.sets.get(set).map_or(&[][..], Vec::as_slice)),
-            })
-            .collect()
-    }
-
     pub fn save(&self, engine: &Engine, path: &Path) -> io::Result<()> {
         self.session.save(engine, path, &self.client()?)
     }
@@ -49,7 +37,7 @@ impl State {
         engine: &Engine,
         path: &Path,
         staged: &Path,
-        touched: Option<&FxHashSet<tree_vm::Id<tree_vm::tree::Tree>>>,
+        touched: Option<&FxHashSet<String>>,
     ) -> io::Result<Snapshot<Staged>> {
         self.session
             .stage(engine, Snapshot::at(path), staged, touched, &self.client()?)
@@ -76,13 +64,12 @@ impl State {
             rkyv::from_bytes::<_, rkyv::rancor::BoxedError>(&aligned(&opened.client))
                 .map_err(io::Error::other)?;
         let engine = crate::CodeGraph::engine(lang_id.group())
-            .symbols(std::mem::take(&mut opened.symbols))
+            .snapshot(&mut opened)
             .build()
             .map_err(io::Error::other)?;
         let state = State {
             session: opened.read(&store, &engine)?,
             configs: configs.into_iter().map(Into::into).collect(),
-            sets: Vec::new(),
         };
         Ok((engine, state))
     }

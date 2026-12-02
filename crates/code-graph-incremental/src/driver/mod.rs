@@ -10,10 +10,10 @@ pub use state::{SNAPSHOT_VERSION, SourceFile, State};
 use crate::error::Error;
 use crate::language::SupportLang;
 use tree_vm::Input;
-use tree_vm::sentinel::{Cut, Killed, Limits};
-use tree_vm::session::{Fingerprint, Grouped, Session, fingerprint};
-use tree_vm::tree::{NodeSpec, Tree, TreeBuilder, Vocab};
+use tree_vm::{Cut, Killed, Limits};
 use tree_vm::{Engine, Inputs, Meter, Row, Step};
+use tree_vm::{Fingerprint, Session, fingerprint};
+use tree_vm::{NodeSpec, TreeBuilder, Vocab};
 
 #[derive(Default)]
 pub struct Report {
@@ -84,7 +84,7 @@ impl State {
             .iter()
             .map(|(path, print)| (path.as_str(), *print))
             .collect();
-        let fresh = self.session.trees.is_empty();
+        let fresh = self.session.is_empty();
         let reindex = engine.reindex(std::mem::take(&mut self.session), &entries);
         Reindex {
             state: self,
@@ -153,9 +153,7 @@ impl Reindex<'_> {
         insert(&mut reindex, &files, run, &mut report, &mut outcomes)?;
         let mut step = reindex.inputs_done();
         unparsed(engine, repository, &mut step, &changed, &outcomes);
-        let (session, sets) = finish(engine, step, &state.configs, run, &mut report)?;
-        state.sets = sets;
-        state.session = session.indexed();
+        state.session = finish(engine, step, &state.configs, run, &mut report)?;
         Ok((state, report))
     }
 }
@@ -267,7 +265,7 @@ pub fn finish(
     configs: &[SourceFile],
     run: &Limits,
     report: &mut Report,
-) -> Result<(Session<Grouped>, Vec<Vec<Tree>>), Error> {
+) -> Result<Session, Error> {
     let inputs: Vec<Input> = configs
         .iter()
         .map(|file| Input {
@@ -280,7 +278,7 @@ pub fn finish(
     report.skipped.extend(done.kills);
     report.rows.extend(done.rows);
     report.counters.add(&done.counters);
-    Ok((session, done.sets))
+    Ok(session.indexed())
 }
 
 fn sources(

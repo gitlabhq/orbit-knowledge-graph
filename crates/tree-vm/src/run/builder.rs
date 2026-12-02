@@ -1,4 +1,4 @@
-use crate::Error;
+use crate::base::error::Error;
 use crate::base::state::State;
 use crate::observe::{Event, Outcome, Vm, VmCounts};
 use crate::program::Pipeline;
@@ -54,8 +54,8 @@ impl EngineBuilder {
         self
     }
 
-    pub fn symbols(mut self, symbols: Symbols) -> Self {
-        self.symbols = Some(symbols);
+    pub fn snapshot(mut self, opened: &mut crate::session::Opened) -> Self {
+        self.symbols = Some(std::mem::take(&mut opened.symbols));
         self
     }
 
@@ -131,7 +131,7 @@ impl EngineBuilder {
 }
 
 impl Engine {
-    pub fn row_shapes(&self) -> &[crate::RowShape] {
+    pub fn row_shapes(&self) -> &[crate::program::RowShape] {
         &self.pipeline.rows
     }
 
@@ -205,7 +205,7 @@ impl Engine {
 
     pub(crate) fn set_source(
         &self,
-        set: crate::Id<crate::tree::symbols::TreeSet>,
+        set: crate::base::id::Id<crate::tree::symbols::TreeSet>,
     ) -> Option<&'static str> {
         self.sets[set.index()]
     }
@@ -213,7 +213,7 @@ impl Engine {
     pub(crate) fn rules_of(
         &self,
         trees: crate::tree::Trees<'_>,
-        ti: crate::Id<crate::tree::Tree>,
+        ti: crate::base::id::Id<crate::tree::Tree>,
     ) -> usize {
         let tree = trees.get(ti);
         if let Some(m) = tree.mount {

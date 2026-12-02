@@ -1,18 +1,18 @@
-use crate::Cx;
-use crate::Distinct;
-use crate::Edit;
-use crate::Function;
-use crate::Id;
-use crate::Loc;
-use crate::Module;
-use crate::SETS;
-use crate::Tag;
-use crate::Val;
-use crate::Vals;
-use crate::WHOLE;
+use crate::base::id::Id;
 use crate::function;
-use crate::one;
+use crate::program::host::SETS;
+use crate::program::out::WHOLE;
+use crate::tree::edit::Edit;
+use crate::tree::edit::Tag;
+use crate::tree::value::Distinct;
+use crate::tree::value::Loc;
+use crate::tree::value::Val;
+use crate::tree::value::Vals;
+use crate::tree::value::one;
 use crate::tree::{Edge, EdgeKind};
+use crate::vm::cx::Cx;
+use crate::vm::cx::Function;
+use crate::vm::cx::Module;
 
 pub struct Core;
 

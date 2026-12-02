@@ -1,4 +1,4 @@
-use crate::Id;
+use crate::base::id::Id;
 use crate::tree::NodeSpec;
 
 pub struct Tag {

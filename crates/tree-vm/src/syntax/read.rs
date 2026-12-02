@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
-use crate::Error;
+use crate::base::error::Error;
 use crate::syntax::grammar;
 use crate::syntax::{
     Arg, Cache, DataSpec, Def, DefBody, Edge, Expr, Line, Pair, Pipeline, Placed, Program, Rewrite,

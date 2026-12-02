@@ -5,7 +5,7 @@ use std::time::Duration;
 use code_graph_incremental::driver;
 use code_graph_incremental::language::SupportLang;
 use tree_vm::Config;
-use tree_vm::sentinel::{Budget, Kill, Killed, Limits};
+use tree_vm::{Budget, Kill, Killed, Limits};
 mod common;
 
 const MAIN: &str = "\

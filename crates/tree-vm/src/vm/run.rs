@@ -3,23 +3,23 @@ use std::{any::Any, cell::Cell, collections::VecDeque};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use crate::Arg;
-use crate::Entry;
-use crate::Graph;
-use crate::GroupIds;
-use crate::Id;
-use crate::Loc;
-use crate::Node;
-use crate::Out;
-use crate::Trees;
-use crate::Val;
-use crate::Vals;
-use crate::WHOLE;
+use crate::base::id::Id;
 use crate::observe::{Active, Event, Observer, Site};
+use crate::program::host::Arg;
+use crate::program::host::Entry;
 use crate::program::image::Image;
+use crate::program::out::Out;
+use crate::program::out::WHOLE;
 use crate::program::{self, Key, Phase};
 use crate::sentinel::{Killed, Sentinel, TreeMeter};
+use crate::tree::GroupIds;
+use crate::tree::Node;
 use crate::tree::Tree;
+use crate::tree::Trees;
+use crate::tree::graph::Graph;
+use crate::tree::value::Loc;
+use crate::tree::value::Val;
+use crate::tree::value::Vals;
 use crate::vm::cx::Hooks;
 use crate::vm::{self};
 
@@ -67,7 +67,7 @@ impl<'t> Indexed<'t> {
     pub(crate) fn piece(
         &self,
         ti: Id<Tree>,
-        id: crate::Id<crate::program::expr::IndexSpec>,
+        id: crate::base::id::Id<crate::program::expr::IndexSpec>,
     ) -> (Id<Tree>, &crate::tree::Piece) {
         let (trees, image, phase, budget) = (self.trees, self.image, self.phase, self.budget);
         let ti = Id::new(ti.get() - trees.get(ti).mount.map_or(0, |m| m.pos));
@@ -98,7 +98,7 @@ impl<'t> Indexed<'t> {
     pub(crate) fn set_index(
         &self,
         set: Id<crate::tree::symbols::TreeSet>,
-        id: crate::Id<crate::program::expr::IndexSpec>,
+        id: crate::base::id::Id<crate::program::expr::IndexSpec>,
     ) -> &FxHashMap<u32, Vec<Loc>> {
         self.set_index[set.index() * self.image.pipeline.index_count + id.index()].get_or_init(
             || {
@@ -126,7 +126,7 @@ impl<'t> Indexed<'t> {
     pub(crate) fn tails(
         &self,
         set: Id<crate::tree::symbols::TreeSet>,
-        id: crate::Id<crate::program::expr::IndexSpec>,
+        id: crate::base::id::Id<crate::program::expr::IndexSpec>,
     ) -> &FxHashMap<u32, Vec<u32>> {
         self.tails[set.index() * self.image.pipeline.index_count + id.index()].get_or_init(|| {
             let syms = &self.image.symbols.syms;
@@ -233,7 +233,7 @@ pub struct Run<'t> {
     pub(crate) scratch: Vec<program::Scratch>,
     pub(crate) scopes: FxHashMap<Loc, Option<Loc>>,
     pub(crate) group_order: std::cell::OnceCell<GroupIds>,
-    counts: std::cell::RefCell<Vec<crate::Counts>>,
+    counts: std::cell::RefCell<Vec<crate::program::counters::Counts>>,
     fires: std::cell::Cell<u64>,
 }
 
@@ -286,7 +286,8 @@ impl<'t> Run<'t> {
     }
 
     pub(crate) fn on(&self, e: Event<'_>) {
-        let count = |id: Id<crate::Entry>, f: fn(&mut crate::Counts)| {
+        let count = |id: Id<crate::program::host::Entry>,
+                     f: fn(&mut crate::program::counters::Counts)| {
             crate::program::counters::count(&mut self.counts.borrow_mut(), id, f);
         };
         match &e {
@@ -404,7 +405,7 @@ impl<'t> Run<'t> {
         self.out.edges.retain(|e| seen.insert(*e));
         let tree = self.input.trees.get(self.input.ti).label.clone();
         for (id, counts) in self.counts.take().into_iter().enumerate() {
-            if counts != crate::Counts::default() {
+            if counts != crate::program::counters::Counts::default() {
                 let name = self.image.fn_name(self.phase, Id::new(id as u32));
                 self.out
                     .counters

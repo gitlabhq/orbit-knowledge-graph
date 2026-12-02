@@ -1,9 +1,9 @@
 use std::ops::ControlFlow;
 
 use crate::language::SupportLang;
-use tree_vm::sentinel::{Cut, Kill, Killed};
-use tree_vm::tree::Vocab;
-use tree_vm::tree::{NodeSpec, TreeBuilder};
+use tree_vm::Vocab;
+use tree_vm::{Cut, Kill, Killed};
+use tree_vm::{NodeSpec, TreeBuilder};
 
 fn grammar(lang: SupportLang) -> tree_sitter::Language {
     match lang {
@@ -166,7 +166,7 @@ pub(crate) fn parse(
     lang: Vocab<'_>,
     label: &str,
 ) -> Result<TreeBuilder, Killed> {
-    let sentinel = tree_vm::sentinel::Limits::none();
+    let sentinel = tree_vm::Limits::none();
     parse_with_sentinel(source, language, lang, label, &sentinel, 0).map(|(tree, _)| tree)
 }
 
@@ -268,7 +268,7 @@ mod tests {
                 parse(
                     &source,
                     SupportLang::Python,
-                    Vocab::from(&tree_vm::tree::Symbols::default()),
+                    tree_vm::Vocabulary::default().vocab(),
                     "main.py",
                 )
                 .err()
@@ -289,9 +289,9 @@ mod tests {
         let killed = parse_with_sentinel(
             &source,
             SupportLang::JavaScript,
-            Vocab::from(&tree_vm::tree::Symbols::default()),
+            tree_vm::Vocabulary::default().vocab(),
             "deep.js",
-            &tree_vm::sentinel::Limits::none(),
+            &tree_vm::Limits::none(),
             10,
         )
         .unwrap()
@@ -307,9 +307,9 @@ mod tests {
         let killed = parse_with_sentinel(
             &source,
             SupportLang::Python,
-            Vocab::from(&tree_vm::tree::Symbols::default()),
+            tree_vm::Vocabulary::default().vocab(),
             "deep.py",
-            &tree_vm::sentinel::Limits::none(),
+            &tree_vm::Limits::none(),
             10,
         )
         .unwrap()
@@ -322,18 +322,18 @@ mod tests {
     fn parsing_can_cancel_mid_file_and_reuse_the_parser() {
         let checks = Arc::new(AtomicUsize::new(0));
         let observed = checks.clone();
-        let sentinel = tree_vm::sentinel::Limits::none()
+        let sentinel = tree_vm::Limits::none()
             .per_input("parse", "")
             .for_input(&tree_vm::Config::UNLIMITED, "large.py")
             .cancel(Arc::new(move || {
                 observed.fetch_add(1, Ordering::Relaxed) > 0
             }));
-        let lang = tree_vm::tree::Symbols::default();
+        let lang = tree_vm::Vocabulary::default();
         let source = "def example():\n    return 42\n".repeat(20000);
         let error = parse_with_sentinel(
             &source,
             SupportLang::Python,
-            Vocab::from(&lang),
+            lang.vocab(),
             "large.py",
             &sentinel,
             0,
@@ -349,7 +349,7 @@ mod tests {
             parse(
                 "def valid(): pass\n",
                 SupportLang::Python,
-                Vocab::from(&lang),
+                lang.vocab(),
                 "valid.py"
             )
             .is_ok()

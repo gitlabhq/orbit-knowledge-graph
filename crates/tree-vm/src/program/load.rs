@@ -1,4 +1,4 @@
-use crate::Error;
+use crate::base::error::Error;
 use crate::base::state::{Stage, State};
 use crate::program::Pipeline;
 use crate::program::host::Registration;

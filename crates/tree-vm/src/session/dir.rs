@@ -3,11 +3,9 @@ use std::path::{Path, PathBuf};
 
 use rustc_hash::FxHashSet;
 
-use crate::Id;
 use crate::base::state::{Stage, State};
 use crate::program::image::Image;
 use crate::session::{BLOCK, Session, Store};
-use crate::tree::Tree;
 
 pub struct DirStore {
     dir: PathBuf,
@@ -86,7 +84,7 @@ impl Session {
         image: &Image,
         snapshot: Snapshot<Open>,
         staged: &Path,
-        touched: Option<&FxHashSet<Id<Tree>>>,
+        touched: Option<&FxHashSet<String>>,
         client: &[u8],
     ) -> io::Result<Snapshot<Staged>> {
         let (store, name) = DirStore::at(&snapshot);

@@ -7,10 +7,10 @@ use rustc_hash::FxHashMap;
 
 use crate::observe::{Cached, Event, Observer, Site};
 
-use crate::Entry;
-use crate::Id;
-use crate::Val;
+use crate::base::id::Id;
 use crate::program::Key;
+use crate::program::host::Entry;
+use crate::tree::value::Val;
 
 struct Selector {
     phase: Option<String>,
@@ -36,7 +36,12 @@ impl Selector {
         parsed.unwrap_or_else(|| panic!("CGI_TRACE: {text:?} is not <phase>:<tree label>:<node>"))
     }
 
-    fn selects(&self, phase: &str, label: &str, node: crate::Id<crate::tree::NodeSpec>) -> bool {
+    fn selects(
+        &self,
+        phase: &str,
+        label: &str,
+        node: crate::base::id::Id<crate::tree::NodeSpec>,
+    ) -> bool {
         self.phase.as_deref().is_none_or(|p| p == phase)
             && self.label.as_deref().is_none_or(|l| l == label)
             && self.node.is_none_or(|n| n == node.get())
@@ -259,7 +264,7 @@ fn record(r: &mut Recording, e: Event<'_>) {
             }
         }
         Event::Guard { at, holds } => {
-            let verdict = if crate::truthy(holds) {
+            let verdict = if crate::tree::value::truthy(holds) {
                 "holds"
             } else {
                 "fails"

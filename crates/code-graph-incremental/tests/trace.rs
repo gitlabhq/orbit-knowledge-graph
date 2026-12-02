@@ -1,6 +1,6 @@
 use code_graph_incremental::driver;
 use code_graph_incremental::language::SupportLang;
-use tree_vm::{Config, Engine, sentinel::Limits};
+use tree_vm::{Config, Engine, Limits};
 mod common;
 
 #[test]

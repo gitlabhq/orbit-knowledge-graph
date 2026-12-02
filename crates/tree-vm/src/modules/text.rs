@@ -4,16 +4,16 @@ use std::cell::RefCell;
 use regex::Regex;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::Cx;
-use crate::Function;
-use crate::Module;
-use crate::Node;
-use crate::Val;
-use crate::Vals;
 use crate::function;
-use crate::one;
+use crate::tree::Node;
 use crate::tree::symbols::Symbols;
-use crate::yes;
+use crate::tree::value::Val;
+use crate::tree::value::Vals;
+use crate::tree::value::one;
+use crate::tree::value::yes;
+use crate::vm::cx::Cx;
+use crate::vm::cx::Function;
+use crate::vm::cx::Module;
 
 pub struct Text;
 
@@ -112,11 +112,18 @@ static FUNCTIONS: &[Function<Text>] = &[
 const MAX_REGEX_LOOP_PASSES: usize = 64;
 
 pub struct Opts<'s> {
-    pub symbols: &'s Symbols,
+    pub(crate) symbols: &'s Symbols,
     pub args: &'s [Vals],
 }
 
 impl<'s> Opts<'s> {
+    pub fn new(vocab: crate::tree::symbols::Vocab<'s>, args: &'s [Vals]) -> Self {
+        Opts {
+            symbols: vocab.0,
+            args,
+        }
+    }
+
     pub fn lit(&self, at: usize) -> &'s str {
         self.args[at].first().map_or("", |&v| lit(self.symbols, v))
     }

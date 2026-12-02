@@ -6,21 +6,21 @@ use std::cell::Cell;
 
 use smallvec::SmallVec;
 
-use crate::Arg;
-use crate::Distinct;
-use crate::Entry;
-use crate::Id;
-use crate::Kind;
-use crate::Loc;
-use crate::Node;
-use crate::Val;
-use crate::Vals;
-use crate::WHOLE;
+use crate::base::id::Id;
 use crate::observe::{Cached, Event};
 use crate::program::MAX_FIXPOINT_ROUNDS;
 use crate::program::expr::Expr;
+use crate::program::host::Arg;
+use crate::program::host::Entry;
+use crate::program::host::Kind;
+use crate::program::out::WHOLE;
 use crate::program::{Cases, Match, Phase, Scratch};
 use crate::syntax::Cache;
+use crate::tree::Node;
+use crate::tree::value::Distinct;
+use crate::tree::value::Loc;
+use crate::tree::value::Val;
+use crate::tree::value::Vals;
 use crate::vm::run::Memo;
 use crate::vm::run::Run;
 
@@ -473,7 +473,7 @@ fn try_cases<'t>(run: &mut Run<'t>, cases: &'t Cases, slots: usize, args: &[Vals
         if let Some(g) = guard {
             let holds = value(run, g, &mut w.vals);
             run.on(Event::Guard { at, holds: &holds });
-            if !crate::truthy(&holds) {
+            if !crate::tree::value::truthy(&holds) {
                 attempted(run, cases, case, false);
                 at += 1;
                 continue;

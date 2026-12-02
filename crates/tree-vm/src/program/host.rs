@@ -1,4 +1,4 @@
-use crate::Id;
+use crate::base::id::Id;
 
 pub(crate) const SLOTS: usize = 64;
 

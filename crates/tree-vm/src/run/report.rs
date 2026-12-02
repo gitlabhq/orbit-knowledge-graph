@@ -1,13 +1,11 @@
-use crate::Counters;
-use crate::Row;
 use crate::observe::Transition;
+use crate::program::counters::Counters;
+use crate::program::out::Row;
 use crate::run::reindex::{Round, Step};
 use crate::sentinel::{Cut, Killed};
-use crate::tree::Tree;
 
 #[derive(Default)]
 pub struct Report {
-    pub sets: Vec<Vec<Tree>>,
     pub rows: Vec<Row>,
     pub kills: Vec<Killed>,
     pub cuts: Vec<Cut>,

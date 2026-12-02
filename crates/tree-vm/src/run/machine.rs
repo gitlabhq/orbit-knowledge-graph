@@ -1,6 +1,6 @@
-use crate::Engine;
-use crate::Out;
 use crate::observe::{Event, Mark, Transition};
+use crate::program::out::Out;
+use crate::run::Engine;
 use crate::sentinel::{Cut, Killed};
 
 pub trait Status {

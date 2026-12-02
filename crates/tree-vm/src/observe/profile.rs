@@ -12,12 +12,12 @@ use crate::observe::{Cached, Event, Observer, Outcome, Site, Vm};
 use crate::program::Match;
 use crate::sentinel::Killed;
 
-use crate::Entry;
-use crate::Id;
-use crate::Val;
-use crate::Vals;
+use crate::base::id::Id;
 use crate::program::Key;
+use crate::program::host::Entry;
 use crate::sentinel::Kill;
+use crate::tree::value::Val;
+use crate::tree::value::Vals;
 
 pub use crate::observe::sink::flush;
 
@@ -191,7 +191,7 @@ struct RunCounters {
     children: FxHashMap<(u32, Frame), u32>,
     kept: FxHashMap<u64, (Id<Entry>, u64, bool)>,
     lookups: FxHashMap<Id<Entry>, u64>,
-    selects: FxHashMap<crate::Id<crate::program::expr::IndexSpec>, Select>,
+    selects: FxHashMap<crate::base::id::Id<crate::program::expr::IndexSpec>, Select>,
     memo: (i64, i64),
 }
 

@@ -4,7 +4,7 @@ use arrow::record_batch::RecordBatch;
 use code_graph_incremental::backend::tables::{self, ExportConfig, Scope, Tables};
 use code_graph_incremental::language::SupportLang;
 use code_graph_incremental::{Envelope, Error, Scalar, driver};
-use tree_vm::{Config, Engine, sentinel::Limits};
+use tree_vm::{Config, Engine, Limits};
 mod common;
 use ontology::Ontology;
 
@@ -410,7 +410,7 @@ fn cross_file_timeout_still_exports_every_family() {
         report
             .skipped
             .iter()
-            .all(|skip| skip.label == "resolve" && skip.kill != tree_vm::sentinel::Kill::Cancelled)
+            .all(|skip| skip.label == "resolve" && skip.kill != tree_vm::Kill::Cancelled)
     );
 }
 
@@ -499,13 +499,7 @@ fn exporting_some_trees_matches_the_full_export_of_those_files() {
     let tables = Tables::load(&engine, &ontology, &ExportConfig::default()).unwrap();
     let (state, report) =
         driver::index(&engine, &common::walk(repo.path()), &Limits::none()).unwrap();
-    let main = state
-        .session
-        .trees
-        .iter()
-        .position(|tree| tree.label == "main.py")
-        .map(|ti| tree_vm::Id::new(ti as u32))
-        .unwrap();
+    let main = "main.py".to_string();
     let export = |only: Option<&rustc_hash::FxHashSet<_>>| Exported {
         tables: tables::export(
             &engine,

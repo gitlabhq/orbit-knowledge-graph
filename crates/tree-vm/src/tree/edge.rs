@@ -7,10 +7,10 @@ pub struct EdgeKind(pub u16);
     Clone, Copy, Debug, PartialEq, Eq, Hash, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
 )]
 pub struct Edge {
-    pub from_tree: crate::Id<crate::tree::Tree>,
-    pub from_node: crate::Id<crate::tree::NodeSpec>,
-    pub to_tree: crate::Id<crate::tree::Tree>,
-    pub to_node: crate::Id<crate::tree::NodeSpec>,
+    pub from_tree: crate::base::id::Id<crate::tree::Tree>,
+    pub from_node: crate::base::id::Id<crate::tree::NodeSpec>,
+    pub to_tree: crate::base::id::Id<crate::tree::Tree>,
+    pub to_node: crate::base::id::Id<crate::tree::NodeSpec>,
     pub kind: EdgeKind,
     pub attrs: [u32; EDGE_ATTRIBUTES],
 }
@@ -25,10 +25,10 @@ pub struct EdgeAttribute {
 
 impl Edge {
     pub fn new(
-        from_tree: crate::Id<crate::tree::Tree>,
-        from_node: crate::Id<crate::tree::NodeSpec>,
-        to_tree: crate::Id<crate::tree::Tree>,
-        to_node: crate::Id<crate::tree::NodeSpec>,
+        from_tree: crate::base::id::Id<crate::tree::Tree>,
+        from_node: crate::base::id::Id<crate::tree::NodeSpec>,
+        to_tree: crate::base::id::Id<crate::tree::Tree>,
+        to_node: crate::base::id::Id<crate::tree::NodeSpec>,
         kind: EdgeKind,
     ) -> Self {
         Self {
@@ -55,14 +55,14 @@ impl Edge {
     pub fn to_fi(&self) -> usize {
         self.to_tree.index()
     }
-    pub fn from_loc(&self) -> crate::Loc {
-        crate::Loc {
+    pub fn from_loc(&self) -> crate::tree::value::Loc {
+        crate::tree::value::Loc {
             ti: self.from_tree,
             node: self.from_node,
         }
     }
-    pub fn to_loc(&self) -> crate::Loc {
-        crate::Loc {
+    pub fn to_loc(&self) -> crate::tree::value::Loc {
+        crate::tree::value::Loc {
             ti: self.to_tree,
             node: self.to_node,
         }

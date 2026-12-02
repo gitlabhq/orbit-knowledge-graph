@@ -2,25 +2,25 @@ use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
-use crate::Edit;
-use crate::Engine;
-use crate::Graph;
-use crate::Id;
-use crate::Loc;
-use crate::Out;
-use crate::Tag;
-use crate::Tree;
-use crate::Trees;
+use crate::base::id::Id;
 use crate::base::state::{Stage, Writes};
 use crate::observe::Mark;
 use crate::observe::{Event, Vm, VmCounts};
 use crate::pattern::{self, Cap, Nodes, Pat};
+use crate::program::out::Out;
 use crate::program::{Pass, Phase, Template};
+use crate::run::Engine;
 use crate::run::machine::{self, Log, Machine};
 use crate::sentinel::{Kill, Killed, Limits, Meter, Of, TreeMeter};
 use crate::tree::Edge;
+use crate::tree::Tree;
+use crate::tree::Trees;
+use crate::tree::edit::Edit;
+use crate::tree::edit::Tag;
 use crate::tree::graph::End;
+use crate::tree::graph::Graph;
 use crate::tree::symbols::Symbols;
+use crate::tree::value::Loc;
 use crate::tree::{Building, Frozen, IndexCache, NodeSpec, Part, Set, TreeData};
 use crate::vm;
 use crate::vm::run::Indexed;
@@ -85,7 +85,7 @@ fn run_phase(
     let mut runs: Vec<Option<TreeRun>> = walk.iter().map(|_| None).collect();
     let mut pending: Vec<usize> = (0..walk.len()).collect();
     let mut last: Vec<Edge> = Vec::new();
-    let mut counters = crate::Counters::default();
+    let mut counters = crate::program::counters::Counters::default();
     let found_in = |runs: &[Option<TreeRun>]| {
         let mut seen = FxHashSet::default();
         runs.iter()
@@ -316,7 +316,7 @@ fn walk_own(
         before,
         after,
         start,
-        reads: phase.reads.0 | crate::TreeSets::only(set).0,
+        reads: phase.reads.0 | crate::program::TreeSets::only(set).0,
     };
     match mine {
         Set::Building(mine) => walk_set(phase, round, engine, scope, &around, mine, None),
@@ -748,7 +748,7 @@ fn mount(
         ..base
     };
     let text = &host.source[base.start as usize..base.end as usize];
-    let input = crate::Input {
+    let input = crate::run::Input {
         label: &host.label,
         text: Some(text),
     };

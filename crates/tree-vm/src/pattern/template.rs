@@ -1,7 +1,7 @@
 use u32;
 
 use super::{Nodes, Tpl, TplText};
-use crate::Id;
+use crate::base::id::Id;
 use crate::tree::symbols::Symbols;
 use crate::tree::{Building, NodeSpec, Tree, TreeData};
 

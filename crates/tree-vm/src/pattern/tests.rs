@@ -1,5 +1,5 @@
 use super::*;
-use crate::Error;
+use crate::base::error::Error;
 use crate::tree::symbols::Symbols;
 
 fn show(e: &crate::syntax::Expr) -> String {

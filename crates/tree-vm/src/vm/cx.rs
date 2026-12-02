@@ -3,16 +3,16 @@ use std::marker::PhantomData;
 
 use rustc_hash::FxHashMap;
 
-use crate::Edit;
-use crate::Id;
-use crate::Loc;
-use crate::Node;
-use crate::Row;
-use crate::Val;
-use crate::Vals;
+use crate::base::id::Id;
 use crate::observe::Event;
 use crate::program::host::{Arg, Entry, Kind, Registration};
+use crate::program::out::Row;
 use crate::sentinel::{Kill, Killed};
+use crate::tree::Node;
+use crate::tree::edit::Edit;
+use crate::tree::value::Loc;
+use crate::tree::value::Val;
+use crate::tree::value::Vals;
 use crate::tree::{Edge, EdgeKind};
 use crate::vm::run::Run;
 
@@ -124,7 +124,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.at(Id::new(0)).host_root()
     }
 
-    pub fn group_ids(&self) -> crate::GroupIds {
+    pub fn group_ids(&self) -> crate::tree::GroupIds {
         self.run.group_ids()
     }
 

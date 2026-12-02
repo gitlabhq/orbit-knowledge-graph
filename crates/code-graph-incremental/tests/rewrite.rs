@@ -1,9 +1,9 @@
 use std::path::Path;
 
 use code_graph_incremental::driver;
+use code_graph_incremental::driver::State;
 use code_graph_incremental::language::SupportLang;
-use tree_vm::tree::Tree;
-use tree_vm::{Config, Engine, sentinel::Killed, sentinel::Limits};
+use tree_vm::{Config, Engine, Killed, Limits};
 mod common;
 
 const MAIN: &str = "\
@@ -19,9 +19,9 @@ def run():
     g.greet(os.getcwd())
 ";
 
-fn rewrite_repo(engine: &Engine, root: &Path) -> (Vec<Tree>, Vec<Killed>) {
+fn rewrite_repo(engine: &Engine, root: &Path) -> (State, Vec<Killed>) {
     let (state, report) = driver::index(engine, &common::walk(root), &Limits::none()).unwrap();
-    (state.session.trees.clone(), report.skipped)
+    (state, report.skipped)
 }
 
 fn python_env(limits: Config) -> Engine {
@@ -37,20 +37,20 @@ fn a_python_file_rewrites_into_only_canonical_nodes() {
     std::fs::write(repo.path().join("main.py"), MAIN).unwrap();
     let engine = python_env(Config::UNLIMITED);
 
-    let (items, skipped) = rewrite_repo(&engine, repo.path());
+    let (state, skipped) = rewrite_repo(&engine, repo.path());
 
     assert!(skipped.is_empty());
-    let tree = &items[0];
-    assert_eq!(tree.label, "main.py");
+    let tree = state.session.nodes().next().unwrap();
+    assert_eq!(tree.label(), "main.py");
     assert!(
-        tree.source.is_empty(),
+        tree.source().is_empty(),
         "source text is dropped after rewriting"
     );
+    let vocab = engine.vocab();
     let foreign: Vec<_> = tree
-        .root()
         .descendants()
-        .filter(|c| !engine.symbols.in_vocabulary(c.kind()))
-        .map(|c| engine.symbols.kinds.resolve(c.kind() as u32).to_string())
+        .filter(|c| !vocab.in_vocabulary(c.kind()))
+        .map(|c| vocab.kind_name(c.kind()).to_string())
         .collect();
     assert!(foreign.is_empty(), "language nodes survived: {foreign:?}");
 }

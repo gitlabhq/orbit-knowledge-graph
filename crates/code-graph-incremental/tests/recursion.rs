@@ -1,8 +1,8 @@
 use code_graph_incremental::driver;
 use code_graph_incremental::language::SupportLang;
 use tree_vm::PipelineSource;
-use tree_vm::modules::core::Core;
-use tree_vm::{Config, Engine, sentinel::Limits};
+use tree_vm::stock::Core;
+use tree_vm::{Config, Engine, Limits};
 mod common;
 
 const PIPELINE: &str = "
@@ -63,9 +63,12 @@ fn reaches_the_root(depth: usize) -> bool {
             "{:?}",
             report.skipped.first().map(|k| k.to_string())
         );
-        let name = engine.symbols.lookup_kind("__name");
-        state.session.trees[0]
-            .root()
+        let name = engine.vocab().known_kind("__name");
+        state
+            .session
+            .nodes()
+            .next()
+            .unwrap()
             .descendants()
             .any(|c| c.kind() == name)
     })

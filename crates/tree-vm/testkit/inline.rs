@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
-use tree_vm::sentinel::{Cut, Killed};
-use tree_vm::tree::{NodeSpec, TreeBuilder, Vocab};
 use tree_vm::{Config, Frontend, Input, Meter, Route, Scope};
+use tree_vm::{Cut, Killed};
+use tree_vm::{NodeSpec, TreeBuilder, Vocab};
 
 pub type Spec = serde_json::Value;
 

@@ -1,6 +1,6 @@
 use super::{Cap, KindFilter, Pat, Text};
-use crate::Loc;
 use crate::tree::symbols::Symbols;
+use crate::tree::value::Loc;
 use crate::tree::{Node, NodeSpec};
 
 pub fn matches(

@@ -78,12 +78,7 @@ impl<'a> Exporter<'a> {
             &Scope::all(),
         )?;
         self.insert(tables)?;
-        Ok(family_output(
-            family,
-            state.session.trees.len(),
-            report,
-            stats,
-        ))
+        Ok(family_output(family, state.session.len(), report, stats))
     }
 
     fn insert(&mut self, tables: Vec<(String, RecordBatch)>) -> Result<()> {
@@ -199,13 +194,11 @@ pub(super) fn replacement(
         .map(|node| node.destination_table.as_str());
     let mut rows = Vec::new();
     let mut edges = Vec::new();
-    let only: FxHashSet<tree_vm::Id<tree_vm::tree::Tree>> = state
+    let only: FxHashSet<String> = state
         .session
-        .trees
-        .iter()
-        .enumerate()
-        .filter(|(_, tree)| files.contains(tree.label.as_str()))
-        .map(|(index, _)| tree_vm::Id::new(index as u32))
+        .tree_labels()
+        .filter(|label| files.contains(*label))
+        .map(str::to_string)
         .collect();
     let scope = Scope {
         include_directories: false,

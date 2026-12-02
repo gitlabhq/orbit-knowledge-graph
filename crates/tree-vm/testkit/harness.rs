@@ -1,14 +1,14 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use tree_vm::modules::{core::Core, text::Text};
-use tree_vm::sentinel::{Budget, Cut, Killed, Limits};
-use tree_vm::session::{self, Fingerprint, Opened, Session};
-use tree_vm::tree::{Node, Tree};
+use tree_vm::stock::{Core, Text};
 use tree_vm::{
-    Config, Counters, Engine, Id, Input, Keep, Loc, PipelineSource, Position, Report, Row,
-    Transition, Val,
+    Attr, Config, Counters, Engine, Input, Keep, PipelineSource, Position, Report, Row, Transition,
+    Val,
 };
+use tree_vm::{Budget, Cut, Killed, Limits};
+use tree_vm::{Fingerprint, Opened, Session};
+use tree_vm::{Node, Vocab};
 
 use crate::inline::{Content, Generate, Inline, Spec};
 
@@ -304,8 +304,7 @@ fn pooled<T: Send>(threads: usize, f: impl FnOnce() -> T + Send) -> T {
 }
 
 fn has_groups(case: &Case) -> bool {
-    serde_saphyr::from_str::<tree_vm::syntax::Pipeline>(&case.pipeline)
-        .is_ok_and(|p| !p.groups.is_empty())
+    serde_saphyr::from_str::<tree_vm::Pipeline>(&case.pipeline).is_ok_and(|p| !p.groups.is_empty())
 }
 
 fn config(case: &Case, keep: Option<Keep>) -> Config {
@@ -350,7 +349,7 @@ fn leak(s: String) -> &'static str {
 fn build_engine(
     case: &Case,
     config: Config,
-    symbols: Option<tree_vm::tree::Symbols>,
+    opened: Option<&mut Opened>,
 ) -> Result<Engine, String> {
     let modules: Vec<(&'static str, &'static str)> = case
         .modules
@@ -380,8 +379,8 @@ fn build_engine(
         .module::<Text>()
         .module::<crate::rows::Rows>()
         .config(config);
-    if let Some(symbols) = symbols {
-        builder = builder.symbols(symbols);
+    if let Some(opened) = opened {
+        builder = builder.snapshot(opened);
     }
     builder.build().map_err(|e| e.0)
 }
@@ -413,7 +412,6 @@ fn text_of(input: &InputSpec) -> String {
 struct Driven {
     engine: Engine,
     session: Session,
-    whole: Vec<Vec<Tree>>,
     group: Option<Report>,
     changed: Vec<String>,
 }
@@ -440,7 +438,6 @@ fn drive_with(
     let mut driven = Driven {
         engine,
         session: Session::default(),
-        whole: Vec::new(),
         group: None,
         changed: Vec::new(),
     };
@@ -465,19 +462,17 @@ fn drive_with(
             }
             Step::Save => driven.session.save(&driven.engine, &path, b"").unwrap(),
             Step::Stage(staging) => {
-                let touched: rustc_hash::FxHashSet<Id<Tree>> = driven
+                let touched: rustc_hash::FxHashSet<String> = driven
                     .session
-                    .trees
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| driven.changed.contains(&t.label))
-                    .map(|(ti, _)| Id::new(ti as u32))
+                    .tree_labels()
+                    .filter(|label| driven.changed.iter().any(|c| c == label))
+                    .map(str::to_string)
                     .collect();
                 let staged = driven
                     .session
                     .stage(
                         &driven.engine,
-                        tree_vm::session::Snapshot::at(&path),
+                        tree_vm::Snapshot::at(&path),
                         &path.with_extension("staged"),
                         staging.touched.then_some(&touched),
                         b"",
@@ -488,10 +483,10 @@ fn drive_with(
                 }
             }
             Step::Load => {
-                let (store, name) = tree_vm::session::DirStore::at(&path);
-                let opened = Opened::open(&store, &name).unwrap();
+                let (store, name) = tree_vm::DirStore::at(&path);
+                let mut opened = Opened::open(&store, &name).unwrap();
                 let engine =
-                    build_engine(case, config(case, keep.clone()), Some(opened.symbols)).unwrap();
+                    build_engine(case, config(case, keep.clone()), Some(&mut opened)).unwrap();
                 let opened = Opened::open(&store, &name).unwrap();
                 driven.session = opened.read(&store, &engine).unwrap();
                 driven.engine = engine;
@@ -506,7 +501,7 @@ fn drive_with(
         actual.blocks_added = now.difference(&was).count();
         actual.blocks_removed = was.difference(&now).count();
         actual.index_changed = before.get("graph.bin") != after.get("graph.bin");
-        render(&driven.engine, &driven.session, &driven.whole, &mut actual);
+        render(&driven.engine, &driven.session, &mut actual);
         each(&driven);
         out.push(actual);
     }
@@ -538,7 +533,7 @@ fn index(driven: &mut Driven, inputs: &Inputs, actual: &mut Actual) {
     let engine = &driven.engine;
     let entries: Vec<(&str, Fingerprint)> = inputs
         .iter()
-        .map(|(label, text)| (label.as_str(), session::fingerprint(text.as_bytes())))
+        .map(|(label, text)| (label.as_str(), tree_vm::fingerprint(text.as_bytes())))
         .collect();
     let mut reindex = engine.reindex(std::mem::take(&mut driven.session), &entries);
     actual.changed = reindex.changed().to_vec();
@@ -577,8 +572,7 @@ fn index(driven: &mut Driven, inputs: &Inputs, actual: &mut Actual) {
         })
         .collect();
     driven.session = grouped.indexed();
-    driven.whole = done.sets.clone();
-    actual.rows = rows(engine, &driven.session, &done.sets, &done.rows);
+    actual.rows = rows(engine, &driven.session, &done.rows);
     driven.group = Some(done);
 }
 
@@ -606,37 +600,21 @@ fn cut_text(c: &Cut) -> String {
     c.to_string()
 }
 
-fn all_trees<'a>(engine: &Engine, session: &'a Session, whole: &'a [Vec<Tree>]) -> Vec<&'a Tree> {
-    let input = engine.symbols.input_set().index();
-    (0..engine.symbols.tree_sets().len())
-        .flat_map(|set| match set == input {
-            true => session.trees.iter().collect::<Vec<_>>(),
-            false => whole
-                .get(set)
-                .map(|t| t.iter().collect())
-                .unwrap_or_default(),
-        })
-        .collect()
-}
-
-fn address(trees: &[&Tree], loc: Loc) -> String {
-    let Some(tree) = trees.get(loc.ti.index()) else {
-        return format!("#{}/{}", loc.ti.get(), loc.node.get());
-    };
+fn address(at: Node) -> String {
     let mut path = Vec::new();
-    let mut at: Node = tree.cursor(loc.node);
-    while let Some(parent) = at.parent() {
+    let mut node = at;
+    while let Some(parent) = node.parent() {
         let k = parent
             .children()
-            .position(|c| c.index() == at.index())
+            .position(|c| c.key() == node.key())
             .unwrap();
         path.push(k.to_string());
-        at = parent;
+        node = parent;
     }
     path.reverse();
-    let label = match tree.mount {
-        Some(m) => format!("{}#{}", tree.label, m.pos),
-        None => tree.label.clone(),
+    let label = match at.mount() {
+        Some(pos) => format!("{}#{pos}", at.label()),
+        None => at.label().to_string(),
     };
     match path.is_empty() {
         true => label,
@@ -644,26 +622,26 @@ fn address(trees: &[&Tree], loc: Loc) -> String {
     }
 }
 
-fn value(engine: &Engine, trees: &[&Tree], v: Option<Val>) -> String {
+fn value(engine: &Engine, session: &Session, v: Option<Val>) -> String {
+    let vocab = engine.vocab();
     match v {
         None => "~".into(),
-        Some(Val::Sym(s)) => engine.symbols.syms.resolve(s).to_string(),
+        Some(Val::Sym(s)) => vocab.text(s).to_string(),
         Some(Val::Node(l) | Val::Type(l)) => {
-            let at = address(trees, l);
-            match trees.get(l.ti.index()).map(|t| t.cursor(l.node).sym()) {
-                Some(sym) if sym != 0 => format!("{at} {:?}", engine.symbols.syms.resolve(sym)),
-                _ => at,
+            let node = session.resolve(l);
+            let at = address(node);
+            match node.sym() {
+                0 => at,
+                sym => format!("{at} {:?}", vocab.text(sym)),
             }
         }
         Some(Val::Bool(b)) => b.to_string(),
-        Some(Val::Kind(k)) => format!("kind {}", engine.symbols.kind_name(k)),
+        Some(Val::Kind(k)) => format!("kind {}", vocab.kind_name(k)),
         Some(Val::List(id)) => {
-            let items: Vec<String> = engine
-                .symbols
-                .lists
-                .get(id)
+            let items: Vec<String> = vocab
+                .list(id)
                 .iter()
-                .map(|&v| value(engine, trees, Some(v)))
+                .map(|&v| value(engine, session, Some(v)))
                 .collect();
             format!("[{}]", items.join(", "))
         }
@@ -671,48 +649,31 @@ fn value(engine: &Engine, trees: &[&Tree], v: Option<Val>) -> String {
     }
 }
 
-fn rows(engine: &Engine, session: &Session, whole: &[Vec<Tree>], rows: &[Row]) -> Vec<RowOut> {
-    let trees = all_trees(engine, session, whole);
+fn rows(engine: &Engine, session: &Session, rows: &[Row]) -> Vec<RowOut> {
     rows.iter()
         .map(|row| RowOut {
-            shape: engine.row_shapes()[row.shape.index()].name.clone(),
-            at: address(&trees, row.at),
+            shape: engine.row_shapes()[row.shape()].name.clone(),
+            at: address(session.resolve(row.at)),
             values: row
                 .values
                 .iter()
-                .map(|&v| value(engine, &trees, v))
+                .map(|&v| value(engine, session, v))
                 .collect(),
         })
         .collect()
 }
 
-fn render(engine: &Engine, session: &Session, whole: &[Vec<Tree>], actual: &mut Actual) {
-    let trees = all_trees(engine, session, whole);
-    let symbols = &engine.symbols;
+fn render(engine: &Engine, session: &Session, actual: &mut Actual) {
+    let vocab = engine.vocab();
     let mut edges: Vec<String> = session
-        .edges()
-        .map(|e| {
-            let kind = symbols.edges.resolve(u32::from(e.kind.0));
-            let attrs: Vec<String> = symbols
-                .edge_attributes()
-                .iter()
-                .enumerate()
-                .filter_map(|(slot, a)| {
-                    let v = e.attr(slot)?;
-                    Some(match a.node {
-                        true => format!(
-                            "{}={}",
-                            a.name,
-                            address(
-                                &trees,
-                                Loc {
-                                    ti: e.from_tree,
-                                    node: Id::new(v)
-                                }
-                            )
-                        ),
-                        false => format!("{}={}", a.name, symbols.syms.resolve(v)),
-                    })
+        .links()
+        .map(|link| {
+            let attrs: Vec<String> = link
+                .attrs(vocab)
+                .into_iter()
+                .map(|(name, attr)| match attr {
+                    Attr::Node(node) => format!("{name}={}", address(node)),
+                    Attr::Sym(v) => format!("{name}={}", vocab.text(v)),
                 })
                 .collect();
             let attrs = match attrs.is_empty() {
@@ -721,9 +682,9 @@ fn render(engine: &Engine, session: &Session, whole: &[Vec<Tree>], actual: &mut 
             };
             format!(
                 "{} {} -> {}{attrs}",
-                address(&trees, e.from_loc()),
-                kind,
-                address(&trees, e.to_loc())
+                address(link.from),
+                vocab.edge_name(link.kind),
+                address(link.to)
             )
         })
         .collect();
@@ -731,51 +692,29 @@ fn render(engine: &Engine, session: &Session, whole: &[Vec<Tree>], actual: &mut 
     actual.edges = edges;
     let mut tags = Vec::new();
     let mut shapes = Vec::new();
-    for (ti, tree) in trees.iter().enumerate() {
-        for c in tree.root().subtree() {
-            let at = address(
-                &trees,
-                Loc {
-                    ti: Id::new(ti as u32),
-                    node: c.index(),
-                },
-            );
-            if let Some(list) = tree.tags.get(&c.index()) {
-                for tag in list {
-                    tags.push(format!(
-                        "{at} #{}={}",
-                        symbols.syms.resolve(tag.key),
-                        symbols.syms.resolve(tag.val)
-                    ));
-                }
+    for root in session.roots() {
+        for c in root.subtree() {
+            let at = address(c);
+            for (key, val) in c.tags() {
+                tags.push(format!("{at} #{}={}", vocab.text(key), vocab.text(val)));
             }
         }
-        shapes.push(format!(
-            "{} {}",
-            address(
-                &trees,
-                Loc {
-                    ti: Id::new(ti as u32),
-                    node: tree.root
-                }
-            ),
-            shape(tree.root(), symbols)
-        ));
+        shapes.push(format!("{} {}", address(root), shape(root, vocab)));
     }
     tags.sort();
     actual.tags = tags;
     actual.trees = shapes;
 }
 
-fn shape(at: Node, symbols: &tree_vm::tree::Symbols) -> String {
+fn shape(at: Node, vocab: Vocab<'_>) -> String {
     let mut out = match at.named() {
-        true => symbols.kind_name(at.kind()).to_string(),
-        false => format!("{:?}", symbols.kind_name(at.kind())),
+        true => vocab.kind_name(at.kind()).to_string(),
+        false => format!("{:?}", vocab.kind_name(at.kind())),
     };
     if at.sym() != 0 {
-        out.push_str(&format!(" {:?}", symbols.syms.resolve(at.sym())));
+        out.push_str(&format!(" {:?}", vocab.text(at.sym())));
     }
-    let kids: Vec<String> = at.children().map(|c| shape(c, symbols)).collect();
+    let kids: Vec<String> = at.children().map(|c| shape(c, vocab)).collect();
     if kids.is_empty() {
         return format!("({out})");
     }
@@ -797,8 +736,8 @@ fn resumes(case: &Case, steps: &[Step], straight: &[Actual]) {
             let (grouped, resumed) = checkpoint.run(&driven.engine, &Limits::none()).unwrap();
             let session = grouped.indexed();
             let mut got = empty();
-            render(&driven.engine, &session, &resumed.sets, &mut got);
-            got.rows = rows(&driven.engine, &session, &resumed.sets, &resumed.rows);
+            render(&driven.engine, &session, &mut got);
+            got.rows = rows(&driven.engine, &session, &resumed.rows);
             assert_eq!(got.rows, want.rows, "resume from {name}: rows");
             assert_eq!(got.edges, want.edges, "resume from {name}: edges");
             assert_eq!(got.tags, want.tags, "resume from {name}: tags");

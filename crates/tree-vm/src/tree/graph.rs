@@ -3,14 +3,14 @@ use std::sync::OnceLock;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use crate::Loc;
 use crate::tree::symbols::Symbols;
+use crate::tree::value::Loc;
 use crate::tree::{Edge, EdgeAttribute, EdgeKind};
 
 pub type End = (
     EdgeKind,
-    crate::Id<crate::tree::Tree>,
-    crate::Id<crate::tree::NodeSpec>,
+    crate::base::id::Id<crate::tree::Tree>,
+    crate::base::id::Id<crate::tree::NodeSpec>,
 );
 
 #[derive(Default)]
@@ -26,7 +26,9 @@ pub fn ends<'a>(attributes: &'a [EdgeAttribute], e: &'a Edge) -> impl Iterator<I
         .iter()
         .enumerate()
         .filter(|(_, a)| a.node)
-        .filter_map(move |(slot, _)| Some((e.kind, e.from_tree, crate::Id::new(e.attr(slot)?))));
+        .filter_map(move |(slot, _)| {
+            Some((e.kind, e.from_tree, crate::base::id::Id::new(e.attr(slot)?)))
+        });
     [
         (e.kind, e.from_tree, e.from_node),
         (e.kind, e.to_tree, e.to_node),
@@ -72,7 +74,7 @@ impl Graph {
             let mut index: FxHashMap<End, SmallVec<[(Loc, Loc); 1]>> = FxHashMap::default();
             for e in &self.edges {
                 let key = match (node, e.attr(slot)) {
-                    (true, Some(node)) => (e.kind, e.from_tree, crate::Id::new(node)),
+                    (true, Some(node)) => (e.kind, e.from_tree, crate::base::id::Id::new(node)),
                     (false, None) => from(e),
                     _ => continue,
                 };

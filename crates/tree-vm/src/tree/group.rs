@@ -1,7 +1,7 @@
 use rustc_hash::FxHashMap;
 
-use crate::Id;
-use crate::Loc;
+use crate::base::id::Id;
+use crate::tree::value::Loc;
 use crate::tree::{Node, Tree};
 
 #[derive(Clone)]

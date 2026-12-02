@@ -2,7 +2,7 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 
 use rayon::prelude::*;
 
-use crate::Error;
+use crate::base::error::Error;
 
 pub trait Scheduler: Sync {
     fn each<T: Send>(&self, n: usize, work: impl Fn(usize) -> T + Sync + Send) -> Vec<T>;

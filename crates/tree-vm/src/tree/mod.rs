@@ -2,7 +2,7 @@ pub(crate) mod edge;
 pub(crate) mod graph;
 pub(crate) mod symbols;
 pub(crate) mod value;
-pub use symbols::{Symbols, Vocab};
+pub use symbols::{Vocab, Vocabulary};
 
 mod arena;
 mod build;
@@ -14,7 +14,7 @@ mod node;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use crate::Id;
+use crate::base::id::Id;
 use crate::base::state::{Stage, State};
 pub use crate::tree::edge::{EDGE_ATTRIBUTES, Edge, EdgeAttribute, EdgeKind};
 use arena::Entry;
@@ -55,12 +55,12 @@ pub struct Building;
 pub struct Frozen;
 
 impl Stage for Building {
-    type Write = crate::Edit;
+    type Write = crate::tree::edit::Edit;
     const NAME: &'static str = "building";
 }
 
 impl Stage for Frozen {
-    type Write = crate::Tag;
+    type Write = crate::tree::edit::Tag;
     const NAME: &'static str = "frozen";
 }
 

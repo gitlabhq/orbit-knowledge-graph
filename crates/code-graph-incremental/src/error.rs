@@ -1,4 +1,4 @@
-use tree_vm::sentinel::Killed;
+use tree_vm::Killed;
 
 #[derive(Debug)]
 pub enum Error {

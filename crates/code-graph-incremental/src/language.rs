@@ -268,13 +268,10 @@ impl tree_vm::Frontend for CodeGraph {
         &self,
         route: tree_vm::Route<'_>,
         inputs: &[tree_vm::Input<'_>],
-        vocab: tree_vm::tree::Vocab<'_>,
+        vocab: tree_vm::Vocab<'_>,
         config: &tree_vm::Config,
         meter: &dyn tree_vm::Meter,
-    ) -> Result<
-        (tree_vm::tree::TreeBuilder, Option<tree_vm::sentinel::Cut>),
-        tree_vm::sentinel::Killed,
-    > {
+    ) -> Result<(tree_vm::TreeBuilder, Option<tree_vm::Cut>), tree_vm::Killed> {
         match route {
             tree_vm::Route::Set(_) => {
                 let project = self
@@ -292,7 +289,7 @@ impl tree_vm::Frontend for CodeGraph {
         }
     }
 
-    fn frozen(&self, label: &str, vocab: tree_vm::tree::Vocab<'_>) -> Vec<(u32, u32)> {
+    fn frozen(&self, label: &str, vocab: tree_vm::Vocab<'_>) -> Vec<(u32, u32)> {
         crate::driver::language_tag(label, vocab)
             .into_iter()
             .collect()

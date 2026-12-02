@@ -21,9 +21,9 @@ fn write(cx: &mut Cx<'_, '_, Rows>, a: &[Vals]) {
     else {
         return;
     };
-    cx.emit_row(Row {
-        shape: tree_vm::Id::new(shape),
+    cx.emit_row(Row::new(
+        shape,
         at,
-        values: a[2..].iter().map(|v| v.first().copied()).collect(),
-    });
+        a[2..].iter().map(|v| v.first().copied()).collect(),
+    ));
 }

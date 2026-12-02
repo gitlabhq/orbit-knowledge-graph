@@ -1,5 +1,5 @@
 pub(crate) mod dir;
-pub use dir::{Committed, DirStore, Open, Snapshot, Staged};
+pub use dir::{DirStore, Snapshot, Staged};
 
 use std::io::{self, Read, Write};
 
@@ -7,11 +7,13 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use crate::Id;
+use crate::base::id::Id;
 use crate::base::state::{Stage, State};
 use crate::program::image::Image;
-use crate::tree::symbols::{Interner, Symbols};
-use crate::tree::{Edge, Mount, NodeSpec, Tag, Tree, TreeData};
+use crate::tree::edge::EdgeKind;
+use crate::tree::symbols::{Interner, Symbols, Vocab};
+use crate::tree::value::Loc;
+use crate::tree::{Edge, Mount, Node, NodeSpec, Tag, Tree, TreeData, Trees};
 
 pub const SNAPSHOT_VERSION: u32 = 27;
 
@@ -38,13 +40,43 @@ pub fn fingerprint(bytes: &[u8]) -> Fingerprint {
 
 #[derive(Default)]
 pub struct SessionData {
-    pub trees: Vec<Tree>,
-    pub own: Vec<Edge>,
-    pub group: Vec<Edge>,
+    pub(crate) trees: Vec<Tree>,
+    pub(crate) own: Vec<Edge>,
+    pub(crate) group: Vec<Edge>,
     pub(crate) fingerprints: FxHashMap<String, Fingerprint>,
+    pub(crate) sets: Vec<Vec<Tree>>,
+    pub(crate) input: usize,
 }
 
 pub struct Session<S: Stage = Indexed>(State<SessionData, S>);
+
+pub struct Link<'a> {
+    pub kind: EdgeKind,
+    pub from: Node<'a>,
+    pub to: Node<'a>,
+    attrs: [u32; crate::tree::EDGE_ATTRIBUTES],
+}
+
+pub enum Attr<'a> {
+    Node(Node<'a>),
+    Sym(u32),
+}
+
+impl<'a> Link<'a> {
+    pub fn attrs(&self, vocab: Vocab<'a>) -> Vec<(&'a str, Attr<'a>)> {
+        vocab
+            .edge_attributes()
+            .enumerate()
+            .filter_map(|(slot, (name, node))| {
+                let v = self.attrs[slot].checked_sub(1)?;
+                Some(match node {
+                    true => (name, Attr::Node(self.from.jump_in(v))),
+                    false => (name, Attr::Sym(v)),
+                })
+            })
+            .collect()
+    }
+}
 
 #[derive(Default)]
 pub struct Indexed;
@@ -95,8 +127,75 @@ impl std::ops::DerefMut for Session<Reindexing> {
     }
 }
 
+impl<S: Stage> Session<S> {
+    pub fn len(&self) -> usize {
+        self.trees.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.trees.is_empty()
+    }
+
+    pub fn tree_labels(&self) -> impl Iterator<Item = &str> {
+        self.trees.iter().map(|tree| tree.label.as_str())
+    }
+
+    pub fn nodes(&self) -> impl Iterator<Item = Node<'_>> {
+        self.trees.iter().enumerate().map(|(at, tree)| {
+            Node::new(
+                Trees::One(tree),
+                Id::new(self.offset(self.input) + at as u32),
+                tree.root,
+            )
+        })
+    }
+
+    pub fn resolve(&self, at: Loc) -> Node<'_> {
+        let mut set_at = at.ti.index();
+        for set in 0..self.sets.len().max(self.input + 1) {
+            let trees = self.set(set);
+            match trees.get(set_at) {
+                Some(tree) => return Node::new(Trees::One(tree), at.ti, at.node),
+                None => set_at -= trees.len(),
+            }
+        }
+        panic!("{at:?} names no tree")
+    }
+
+    pub fn roots(&self) -> impl Iterator<Item = Node<'_>> {
+        let sets = self.sets.len().max(self.input + 1);
+        let mut ti = 0;
+        (0..sets)
+            .flat_map(move |set| self.set(set))
+            .map(move |tree| {
+                ti += 1;
+                Node::new(Trees::One(tree), Id::new(ti - 1), tree.root)
+            })
+    }
+
+    pub fn links(&self) -> impl Iterator<Item = Link<'_>> {
+        self.edges().map(|e| Link {
+            kind: e.kind,
+            from: self.resolve(e.from_loc()),
+            to: self.resolve(e.to_loc()),
+            attrs: e.attrs,
+        })
+    }
+
+    fn set(&self, set: usize) -> &[Tree] {
+        match set == self.input {
+            true => &self.trees,
+            false => self.sets.get(set).map_or(&[][..], Vec::as_slice),
+        }
+    }
+
+    fn offset(&self, set: usize) -> u32 {
+        (0..set).map(|s| self.set(s).len() as u32).sum()
+    }
+}
+
 impl SessionData {
-    pub fn edges(&self) -> impl Iterator<Item = &Edge> {
+    pub(crate) fn edges(&self) -> impl Iterator<Item = &Edge> {
         self.own.iter().chain(&self.group)
     }
 }
@@ -211,7 +310,7 @@ impl Session {
         store: &dyn Store,
         name: &str,
         since: &str,
-        touched: Option<&FxHashSet<Id<Tree>>>,
+        touched: Option<&FxHashSet<String>>,
         client: &[u8],
     ) -> io::Result<()> {
         let buckets = self
@@ -284,7 +383,7 @@ impl SessionData {
         store: &dyn Store,
         since: &str,
         buckets: u32,
-        touched: &FxHashSet<Id<Tree>>,
+        touched: &FxHashSet<String>,
     ) -> FxHashMap<u32, String> {
         let Ok((_, previous, _)) = Opened::index(store, since) else {
             return FxHashMap::default();
@@ -296,7 +395,7 @@ impl SessionData {
         let now: FxHashSet<&str> = self.trees.iter().map(|tree| tree.label.as_str()).collect();
         let changed: FxHashSet<u32> = touched
             .iter()
-            .map(|&ti| self.trees[ti.index()].label.as_str())
+            .map(String::as_str)
             .chain(before.symmetric_difference(&now).copied())
             .map(|label| bucket(label, buckets))
             .collect();
@@ -387,7 +486,7 @@ impl SessionData {
 }
 
 pub struct Opened {
-    pub symbols: Symbols,
+    pub(crate) symbols: Symbols,
     pub client: Vec<u8>,
     program_hash: u64,
     index: Index,

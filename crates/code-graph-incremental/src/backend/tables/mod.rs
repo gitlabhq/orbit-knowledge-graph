@@ -9,10 +9,10 @@ use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use crate::driver::{Report, State};
 use crate::error::Error;
 use tree_vm::Engine;
+use tree_vm::Limits;
+use tree_vm::Session;
 use tree_vm::function;
-use tree_vm::sentinel::Limits;
-use tree_vm::session::Session;
-use tree_vm::{Cx, Function, Loc, Module, Row, Trees, Val, Vals};
+use tree_vm::{Cx, Function, Loc, Module, Row, Val, Vals};
 use tree_vm::{Inputs, Step};
 
 pub struct Rows;
@@ -50,11 +50,7 @@ fn write_rows(cx: &mut Cx<'_, '_, Rows>, a: &[Vals]) {
                 value
             })
             .collect();
-        cx.emit_row(Row {
-            shape: tree_vm::Id::new(shape),
-            at,
-            values,
-        });
+        cx.emit_row(Row::new(shape, at, values));
     }
 }
 
@@ -154,7 +150,7 @@ impl<'a> Envelope<'a> {
 pub struct Scope<'a> {
     pub include_directories: bool,
     pub owns_file: &'a dyn Fn(&str) -> bool,
-    pub only: Option<&'a FxHashSet<tree_vm::Id<tree_vm::tree::Tree>>>,
+    pub only: Option<&'a FxHashSet<String>>,
 }
 
 impl Scope<'_> {
@@ -166,8 +162,8 @@ impl Scope<'_> {
         }
     }
 
-    fn writes(&self, entity: &str, ti: tree_vm::Id<tree_vm::tree::Tree>, label: &str) -> bool {
-        let in_only = self.only.is_none_or(|only| only.contains(&ti));
+    fn writes(&self, entity: &str, label: &str) -> bool {
+        let in_only = self.only.is_none_or(|only| only.contains(label));
         match entity {
             "Directory" => self.include_directories,
             "File" => (self.owns_file)(label) && in_only,
@@ -454,11 +450,9 @@ pub fn export(
     scope: &Scope,
 ) -> Result<Vec<(String, RecordBatch)>, Error> {
     envelope.check(tables)?;
-    let parts = state.parts(engine.symbols.input_set().index());
-    let trees = Trees::Sets(&parts, u64::MAX);
     Sink {
         engine,
-        trees,
+        session: &state.session,
         tables,
         envelope,
     }
@@ -496,10 +490,8 @@ pub(crate) fn export_unparsed(
     let mut step = engine.reindex(Session::default(), &[]).inputs_done();
     fill(&engine, &mut step);
     let mut report = Report::default();
-    let (session, sets) = crate::driver::finish(&engine, step, &[], &Limits::none(), &mut report)?;
     let state = State {
-        session: session.indexed(),
-        sets,
+        session: crate::driver::finish(&engine, step, &[], &Limits::none(), &mut report)?,
         ..State::default()
     };
     export(&engine, &state, &report, &tables, envelope, scope)
@@ -507,7 +499,7 @@ pub(crate) fn export_unparsed(
 
 struct Sink<'a> {
     engine: &'a Engine,
-    trees: Trees<'a>,
+    session: &'a Session,
     tables: &'a Tables,
     envelope: &'a Envelope<'a>,
 }
@@ -516,21 +508,15 @@ type Ids = FxHashMap<Loc, (i64, usize, bool)>;
 
 impl Sink<'_> {
     fn text(&self, value: Option<Val>) -> Cow<'_, str> {
-        let lang = &self.engine.symbols;
+        let lang = self.engine.vocab();
         if let Some(Val::List(id)) = value {
-            let items: Vec<Cow<'_, str>> = lang
-                .lists
-                .get(id)
-                .iter()
-                .map(|&v| self.text(Some(v)))
-                .collect();
+            let items: Vec<Cow<'_, str>> =
+                lang.list(id).iter().map(|&v| self.text(Some(v))).collect();
             return Cow::Owned(items.join(","));
         }
         Cow::Borrowed(match value {
-            Some(Val::Sym(s)) => lang.syms.resolve(s),
-            Some(Val::Node(l) | Val::Type(l)) => {
-                lang.syms.resolve(self.trees.get(l.ti).sym_of(l.node, lang))
-            }
+            Some(Val::Sym(s)) => lang.text(s),
+            Some(Val::Node(l) | Val::Type(l)) => self.session.resolve(l).text(lang),
             Some(Val::Kind(k)) => lang.kind_name(k),
             Some(Val::Bool(true)) => "true",
             Some(Val::Bool(false)) => "false",
@@ -547,10 +533,10 @@ impl Sink<'_> {
         let mut out = Vec::new();
         let (entities, edges): (Vec<&Row>, Vec<&Row>) = rows
             .iter()
-            .partition(|r| self.tables.shapes[r.shape.index()].id.is_some());
+            .partition(|r| self.tables.shapes[r.shape()].id.is_some());
         let mut ids = Ids::default();
         for row in entities {
-            let shape = &self.tables.shapes[row.shape.index()];
+            let shape = &self.tables.shapes[row.shape()];
             let at = shape.table;
             let (seed, parts) = shape.id.as_ref().expect("entity rows have ids");
             let parts: Vec<String> = parts
@@ -558,8 +544,8 @@ impl Sink<'_> {
                 .map(|&i| self.text(row.values[i]).into_owned())
                 .collect();
             let id = self.envelope.id(&self.tables.id_prefix, seed, &parts);
-            let label = &self.trees.get(row.at.ti).label;
-            let written = scope.writes(&tables[at].entity, row.at.ti, label);
+            let label = self.session.resolve(row.at).label();
+            let written = scope.writes(&tables[at].entity, label);
             ids.insert(row.at, (id, at, written));
             if written {
                 self.row(&mut builders[at], &tables[at], shape, row, Some(id), &ids)?;
@@ -569,7 +555,7 @@ impl Sink<'_> {
             }
         }
         for row in edges {
-            let shape = &self.tables.shapes[row.shape.index()];
+            let shape = &self.tables.shapes[row.shape()];
             let at = shape.table;
             let Some(nodes) = self.endpoints(&tables[at], shape, row, &ids) else {
                 continue;
@@ -579,9 +565,11 @@ impl Sink<'_> {
                     .iter()
                     .find(|(c, _)| *c == column)
                     .is_some_and(|(_, loc)| ids[loc].2),
-                None => scope
-                    .only
-                    .is_none_or(|only| nodes.iter().any(|(_, loc)| only.contains(&loc.ti))),
+                None => scope.only.is_none_or(|only| {
+                    nodes
+                        .iter()
+                        .any(|(_, loc)| only.contains(self.session.resolve(*loc).label()))
+                }),
             };
             if !written {
                 continue;

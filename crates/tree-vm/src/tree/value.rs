@@ -1,6 +1,6 @@
 use smallvec::SmallVec;
 
-use crate::Id;
+use crate::base::id::Id;
 use crate::tree;
 
 #[derive(

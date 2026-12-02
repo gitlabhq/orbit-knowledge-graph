@@ -1,12 +1,12 @@
 use rustc_hash::FxHashSet;
 
-use crate::Engine;
-use crate::Error;
-use crate::Input;
+use crate::base::error::Error;
 use crate::observe::Mark;
 use crate::program::Group;
 use crate::program::Phase;
 use crate::program::Pipeline;
+use crate::run::Engine;
+use crate::run::Input;
 use crate::run::machine::{self, End, Log, Machine};
 use crate::run::reindex::{RunData, Step};
 use crate::run::report::Report;
@@ -160,7 +160,7 @@ impl Engine {
         let mut built: Vec<Option<Tree<Building>>> = Vec::new();
         let mut cuts = Vec::new();
         for set in 0..self.symbols.tree_sets().len() {
-            let Some(name) = self.set_source(crate::Id::new(set as u32)) else {
+            let Some(name) = self.set_source(crate::base::id::Id::new(set as u32)) else {
                 built.push(None);
                 continue;
             };
@@ -216,13 +216,14 @@ impl Engine {
         let RunData {
             sets,
             mut session,
-            mut done,
+            done,
         } = state;
         let input = self.symbols.input_set().index();
         let mut sets = sets;
         let trees = std::mem::replace(&mut sets[input], Set::frozen(Vec::new()));
         session.trees = self.freeze_input(trees);
-        done.sets = sets.into_iter().map(Set::into_frozen).collect();
+        session.sets = sets.into_iter().map(Set::into_frozen).collect();
+        session.input = input;
         Ok((session.grouped(), done))
     }
 
@@ -235,7 +236,7 @@ impl Engine {
     ) -> Result<End, Killed> {
         let input = self.symbols.input_set();
         for (at, set) in state.sets.iter_mut().enumerate() {
-            let walked = phase.walks.has(crate::Id::new(at as u32));
+            let walked = phase.walks.has(crate::base::id::Id::new(at as u32));
             let moved = match std::mem::replace(set, Set::frozen(Vec::new())) {
                 frozen @ Set::Frozen { .. } if phase.builds() && walked => frozen.thaw(),
                 Set::Building(trees) if !phase.builds() && at == input.index() => {
@@ -258,9 +259,9 @@ impl Engine {
                     .phase(phase, &mut state.sets, &[], self, run, log)?;
                 let after = hosts(&state.sets);
                 if before != after {
-                    let to = |ti: crate::Id<Tree>| {
+                    let to = |ti: crate::base::id::Id<Tree>| {
                         let g = before.partition_point(|&s| s <= ti.get()) - 1;
-                        crate::Id::new(after[g] + ti.get() - before[g])
+                        crate::base::id::Id::new(after[g] + ti.get() - before[g])
                     };
                     let data: &mut crate::session::SessionData = session;
                     for e in data.own.iter_mut().chain(&mut data.group) {
@@ -403,6 +404,6 @@ fn hosts(sets: &[Set]) -> Vec<u32> {
     let trees = crate::tree::Trees::Sets(&parts, u64::MAX);
     let all: usize = parts.iter().map(|p| p.len()).sum();
     (0..all as u32)
-        .filter(|&ti| trees.get(crate::Id::new(ti)).mount.is_none())
+        .filter(|&ti| trees.get(crate::base::id::Id::new(ti)).mount.is_none())
         .collect()
 }

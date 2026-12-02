@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use tree_vm::modules::text::{Opts, edit};
+use tree_vm::stock::{Opts, edit};
 use tree_vm::{Function, Module, function};
 
 pub struct Code;
@@ -69,27 +69,23 @@ fn collapse_index<'s>(s: &'s str, o: &Opts<'s>) -> Cow<'s, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tree_vm::tree::Symbols;
     use tree_vm::{Val, Vals, one};
 
-    fn opts<'s>(lang: &'s Symbols, args: &'s [Vals]) -> Opts<'s> {
-        Opts {
-            symbols: lang,
-            args,
-        }
+    fn opts<'s>(lang: &'s tree_vm::Vocabulary, args: &'s [Vals]) -> Opts<'s> {
+        Opts::new(lang.vocab(), args)
     }
 
     #[test]
     fn names_and_paths() {
-        let lang = Symbols::default();
-        let sep = one(Val::Sym(lang.syms.intern("::")));
+        let lang = tree_vm::Vocabulary::default();
+        let sep = one(Val::Sym(lang.vocab().sym("::")));
         let a = [Vals::new(), sep, one(Val::Sym(2)), one(Val::Sym(8))];
         assert_eq!(keep_last("a::b::c::d", &opts(&lang, &a)), "c::d");
         assert_eq!(keep_last("a::b::cccccccc", &opts(&lang, &a)), "cccccccc");
         assert_eq!(stem("pkg/mod.py", &opts(&lang, &[])), "pkg/mod");
         let names: Vals = ["__init__", "index"]
             .iter()
-            .map(|n| Val::Sym(lang.syms.intern(n)))
+            .map(|n| Val::Sym(lang.vocab().sym(n)))
             .collect();
         let a = [Vals::new(), names];
         assert_eq!(collapse_index("pkg/__init__", &opts(&lang, &a)), "pkg");

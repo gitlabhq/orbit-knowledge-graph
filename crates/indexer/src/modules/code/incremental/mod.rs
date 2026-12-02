@@ -43,10 +43,10 @@ pub(super) fn limits(config: &CodeIndexingPipelineConfig) -> tree_vm::Config {
 }
 
 /// The configured budgets by name, leaving out the zeros that mean unbounded.
-fn budgets(ms: &[(&str, u64)]) -> std::collections::BTreeMap<String, tree_vm::sentinel::Budget> {
+fn budgets(ms: &[(&str, u64)]) -> std::collections::BTreeMap<String, tree_vm::Budget> {
     ms.iter()
         .filter(|(_, ms)| *ms != 0)
-        .map(|&(name, ms)| (name.to_string(), tree_vm::sentinel::Budget::Millis(ms)))
+        .map(|&(name, ms)| (name.to_string(), tree_vm::Budget::Millis(ms)))
         .collect()
 }
 

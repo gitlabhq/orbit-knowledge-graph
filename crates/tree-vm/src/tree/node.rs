@@ -1,5 +1,5 @@
 use super::{Editable, Tree, TreeData};
-use crate::Id;
+use crate::base::id::Id;
 use crate::base::state::Stage;
 use crate::tree::symbols::Symbols;
 

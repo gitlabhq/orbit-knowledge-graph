@@ -3,8 +3,8 @@ use std::path::Path;
 use code_graph_incremental::language::{SupportLang, all_languages};
 use code_graph_incremental::{driver, frontend};
 use orbit_utils::vfs::{Decision, Vfs};
-use tree_vm::tree::{Building, Tree, TreeData};
-use tree_vm::{Config, Engine, sentinel::Limits};
+use tree_vm::TreeBuilder;
+use tree_vm::{Config, Engine, Limits};
 mod common;
 
 fn write_all(root: &Path, files: &[(&str, &[u8])]) {
@@ -15,7 +15,7 @@ fn write_all(root: &Path, files: &[(&str, &[u8])]) {
     }
 }
 
-fn parse_repo(engine: &Engine, root: &Path) -> Vec<Tree<Building>> {
+fn parse_repo(engine: &Engine, root: &Path) -> Vec<TreeBuilder> {
     let repository = common::walk(root);
     driver::candidates(&repository, 0)
         .filter(|file| engine.reads(&file.path))
@@ -28,9 +28,9 @@ fn parse_repo(engine: &Engine, root: &Path) -> Vec<Tree<Building>> {
         .collect()
 }
 
-fn error_nodes(tree: &TreeData, engine: &Engine) -> usize {
-    let error = engine.symbols.kinds.lookup("ERROR") as u16;
-    tree.root()
+fn error_nodes(tree: &TreeBuilder, engine: &Engine) -> usize {
+    let error = engine.vocab().known_kind("ERROR");
+    tree.view()
         .descendants()
         .filter(|c| c.kind() == error)
         .count()
@@ -72,13 +72,10 @@ fn unread_sources_and_manifests_remain_in_the_graph_and_report() {
         state.configs.is_empty(),
         "unread manifests must not become SourceFile inputs"
     );
-    assert_eq!(state.session.trees.len(), 2);
-    for tree in &state.session.trees {
-        let reason = tree
-            .root()
-            .tag(engine.symbols.syms.lookup("reason"))
-            .unwrap();
-        assert_eq!(engine.symbols.syms.resolve(reason), "fault_file_read");
+    assert_eq!(state.session.len(), 2);
+    for root in state.session.nodes() {
+        let reason = root.tag(engine.vocab().known_sym("reason")).unwrap();
+        assert_eq!(engine.vocab().text(reason), "fault_file_read");
     }
 }
 
@@ -101,9 +98,9 @@ fn every_configured_language_parses_when_classified_for_parsing() {
 
         let parsed = parse_repo(&engine, repo.path());
 
-        let labels: Vec<_> = parsed.iter().map(|tree| tree.label.as_str()).collect();
+        let labels: Vec<_> = parsed.iter().map(|tree| tree.view().label()).collect();
         assert_eq!(labels, [path.as_str()], "{lang:?}");
-        assert!(parsed[0].root().descendants().count() > 0, "{lang:?}");
+        assert!(parsed[0].view().descendants().count() > 0, "{lang:?}");
     }
 }
 
@@ -122,11 +119,14 @@ fn tsx_inside_the_typescript_pipeline_gets_the_tsx_grammar() {
 
     let parsed = parse_repo(&engine, repo.path());
 
-    let mut labels: Vec<_> = parsed.iter().map(|tree| tree.label.clone()).collect();
+    let mut labels: Vec<_> = parsed
+        .iter()
+        .map(|tree| tree.view().label().to_string())
+        .collect();
     labels.sort();
     assert_eq!(labels, ["app.tsx", "util.ts"]);
     for tree in &parsed {
-        assert_eq!(error_nodes(tree, &engine), 0, "{}", tree.label);
+        assert_eq!(error_nodes(tree, &engine), 0, "{}", tree.view().label());
     }
 }
 
@@ -150,7 +150,7 @@ fn only_this_familys_files_are_parsed() {
 
     let parsed = parse_repo(&engine, repo.path());
 
-    let labels: Vec<_> = parsed.iter().map(|tree| tree.label.as_str()).collect();
+    let labels: Vec<_> = parsed.iter().map(|tree| tree.view().label()).collect();
     assert_eq!(labels, ["src/main.py"]);
 }
 
@@ -211,11 +211,14 @@ fn a_family_parses_each_member_with_its_own_grammar() {
 
     let parsed = parse_repo(&engine, repo.path());
 
-    let mut labels: Vec<_> = parsed.iter().map(|tree| tree.label.clone()).collect();
+    let mut labels: Vec<_> = parsed
+        .iter()
+        .map(|tree| tree.view().label().to_string())
+        .collect();
     labels.sort();
     assert_eq!(labels, ["Service.kt", "User.java"]);
     for tree in &parsed {
-        assert_eq!(error_nodes(tree, &engine), 0, "{}", tree.label);
+        assert_eq!(error_nodes(tree, &engine), 0, "{}", tree.view().label());
     }
 }
 

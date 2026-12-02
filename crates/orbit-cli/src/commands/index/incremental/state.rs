@@ -9,8 +9,8 @@ use code_graph_incremental::State;
 use code_graph_incremental::driver::Report;
 use code_graph_incremental::language::SupportLang;
 use rustc_hash::FxHashSet;
-use tree_vm::session::{Snapshot, Staged};
-use tree_vm::{Engine, sentinel::Budget, sentinel::Limits};
+use tree_vm::{Budget, Engine, Limits};
+use tree_vm::{Snapshot, Staged};
 
 use super::input;
 use super::output::{self, Exporter, FamilyOutput, Replacement};
@@ -416,9 +416,8 @@ impl Indexing {
     fn reindex(self, engine: &Engine, state: State) -> Result<(State, Report, Vec<String>)> {
         let mut current: Vec<String> = state
             .session
-            .trees
-            .iter()
-            .map(|tree| tree.label.clone())
+            .tree_labels()
+            .map(str::to_string)
             .chain(self.paths)
             .collect();
         current.sort_unstable();
@@ -535,22 +534,12 @@ impl Reader<'_> {
             .config
             .budgets
             .insert("total_ms".into(), Budget::Millis(budget_ms));
-        let before = state.session.trees.len();
-        let known: FxHashSet<&str> = state
-            .session
-            .trees
-            .iter()
-            .map(|tree| tree.label.as_str())
-            .collect();
+        let before = state.session.len();
+        let known: FxHashSet<&str> = state.session.tree_labels().collect();
         let added = paths.iter().any(|path| !known.contains(path.as_str()));
         drop(known);
         let (state, report, removed) = (self.indexing)(&engine, paths)?.reindex(&engine, state)?;
-        let labels: Vec<String> = state
-            .session
-            .trees
-            .iter()
-            .map(|tree| tree.label.clone())
-            .collect();
+        let labels: Vec<String> = state.session.tree_labels().map(str::to_string).collect();
         // Every phase after the per-file ones runs on every tree, so any file's rows can change.
         let files: FxHashSet<String> = labels.iter().cloned().chain(removed).collect();
         let replacement =
@@ -558,14 +547,10 @@ impl Reader<'_> {
         let refreshed = Refreshed {
             family,
             replacement,
-            output: output::family_output(family, state.session.trees.len(), &report, self.stats),
+            output: output::family_output(family, state.session.len(), &report, self.stats),
             snapshot: stage(&engine, &state, &snapshot, read_at)?,
         };
-        Ok((
-            refreshed,
-            labels,
-            added || state.session.trees.len() != before,
-        ))
+        Ok((refreshed, labels, added || state.session.len() != before))
     }
 
     /// The directory rows of every family's files: those just read, and the

@@ -1,5 +1,5 @@
-use crate::Entry;
-use crate::Id;
+use crate::base::id::Id;
+use crate::program::host::Entry;
 use crate::program::{Phase, Pipeline};
 use crate::sentinel::config::Config;
 use crate::tree::symbols::Symbols;

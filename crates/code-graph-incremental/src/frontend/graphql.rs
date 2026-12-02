@@ -2,8 +2,8 @@ use std::sync::LazyLock;
 
 use orbit_utils::markdown::LineIndex;
 
-use tree_vm::tree::TreeBuilder;
-use tree_vm::tree::Vocab;
+use tree_vm::TreeBuilder;
+use tree_vm::Vocab;
 
 static OPERATION: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(

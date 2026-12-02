@@ -6,7 +6,7 @@ pub(crate) mod report;
 pub(crate) mod schedule;
 pub(crate) mod walk;
 
-use crate::Error;
+use crate::base::error::Error;
 use crate::program::image::Image;
 use crate::run::builder::Settings;
 use crate::sentinel::config::Config;

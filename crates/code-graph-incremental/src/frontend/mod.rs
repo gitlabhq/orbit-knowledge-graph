@@ -6,9 +6,9 @@ pub mod vue;
 
 use crate::language::SupportLang;
 use orbit_utils::markdown::LineIndex;
-use tree_vm::sentinel::{Cut, Killed, Limits};
-use tree_vm::tree::{Building, NodeSpec, Tree, TreeBuilder, Vocab};
 use tree_vm::{Config, Engine, Input, Meter};
+use tree_vm::{Cut, Killed, Limits};
+use tree_vm::{NodeSpec, TreeBuilder, Vocab};
 
 pub(crate) const PARSE: &str = "parse";
 
@@ -69,7 +69,7 @@ pub fn parse(
     path: &str,
     source: &str,
     run: &Limits,
-) -> Result<(Tree<Building>, Option<Cut>), Killed> {
+) -> Result<(TreeBuilder, Option<Cut>), Killed> {
     let budget = run
         .clone()
         .per_input(PARSE, "file_parse_ms")
@@ -78,5 +78,6 @@ pub fn parse(
         label: path,
         text: Some(source),
     };
-    engine.build_input(input, &budget)
+    let language = SupportLang::from_path(path).expect("a parsed path has a language");
+    build(language, input, engine.vocab(), &engine.config, &budget)
 }

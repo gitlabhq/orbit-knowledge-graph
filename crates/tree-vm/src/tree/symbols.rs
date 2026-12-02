@@ -75,24 +75,24 @@ pub struct Symbols {
 pub struct Lists(std::sync::Mutex<ListTable>);
 
 type ListTable = (
-    rustc_hash::FxHashMap<std::sync::Arc<[crate::Val]>, u32>,
-    Vec<std::sync::Arc<[crate::Val]>>,
+    rustc_hash::FxHashMap<std::sync::Arc<[crate::tree::value::Val]>, u32>,
+    Vec<std::sync::Arc<[crate::tree::value::Val]>>,
 );
 
 impl Lists {
-    pub fn intern(&self, vals: &[crate::Val]) -> u32 {
+    pub fn intern(&self, vals: &[crate::tree::value::Val]) -> u32 {
         let mut table = self.0.lock().expect("the list table is never poisoned");
         if let Some(&id) = table.0.get(vals) {
             return id;
         }
-        let list: std::sync::Arc<[crate::Val]> = vals.into();
+        let list: std::sync::Arc<[crate::tree::value::Val]> = vals.into();
         let id = table.1.len() as u32;
         table.1.push(list.clone());
         table.0.insert(list, id);
         id
     }
 
-    pub fn get(&self, id: u32) -> std::sync::Arc<[crate::Val]> {
+    pub fn get(&self, id: u32) -> std::sync::Arc<[crate::tree::value::Val]> {
         self.0.lock().expect("the list table is never poisoned").1[id as usize].clone()
     }
 }
@@ -149,20 +149,20 @@ impl Symbols {
             .expect("an engine's build declares the tree sets")
     }
 
-    pub fn tree_set(&self, name: &str) -> Option<crate::Id<TreeSet>> {
+    pub fn tree_set(&self, name: &str) -> Option<crate::base::id::Id<TreeSet>> {
         self.tree_sets()
             .iter()
             .position(|s| s.name == name)
-            .map(|set| crate::Id::new(set as u32))
+            .map(|set| crate::base::id::Id::new(set as u32))
     }
 
-    pub fn input_set(&self) -> crate::Id<TreeSet> {
+    pub fn input_set(&self) -> crate::base::id::Id<TreeSet> {
         let set = self
             .tree_sets()
             .iter()
             .position(|s| s.per_input)
             .expect("the pipeline declares a per-input tree set");
-        crate::Id::new(set as u32)
+        crate::base::id::Id::new(set as u32)
     }
 
     pub fn edge_attribute(&self, name: &str) -> Option<usize> {
@@ -172,12 +172,6 @@ impl Symbols {
 
 #[derive(Clone, Copy)]
 pub struct Vocab<'a>(pub(crate) &'a Symbols);
-
-impl<'a> From<&'a Symbols> for Vocab<'a> {
-    fn from(symbols: &'a Symbols) -> Self {
-        Vocab(symbols)
-    }
-}
 
 impl<'a> Vocab<'a> {
     pub fn id(self) -> u64 {
@@ -214,5 +208,37 @@ impl<'a> Vocab<'a> {
 
     pub fn in_vocabulary(self, kind: u16) -> bool {
         self.0.in_vocabulary(kind)
+    }
+
+    pub fn known_sym(self, text: &str) -> u32 {
+        self.0.syms.lookup(text)
+    }
+
+    pub fn edge_kind(self, name: &str) -> Option<crate::tree::edge::EdgeKind> {
+        self.0.edge_kind(name)
+    }
+
+    pub fn edge_name(self, kind: crate::tree::edge::EdgeKind) -> &'a str {
+        self.0.edges.resolve(u32::from(kind.0))
+    }
+
+    pub fn edge_attributes(self) -> impl Iterator<Item = (&'a str, bool)> {
+        self.0
+            .edge_attributes()
+            .iter()
+            .map(|a| (a.name.as_str(), a.node))
+    }
+
+    pub fn list(self, id: u32) -> std::sync::Arc<[crate::tree::value::Val]> {
+        self.0.lists.get(id)
+    }
+}
+
+#[derive(Default)]
+pub struct Vocabulary(Symbols);
+
+impl Vocabulary {
+    pub fn vocab(&self) -> Vocab<'_> {
+        Vocab(&self.0)
     }
 }

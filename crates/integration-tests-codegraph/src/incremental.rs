@@ -5,7 +5,7 @@ use code_graph_incremental::driver::{self, Report};
 use code_graph_incremental::language::SupportLang;
 use code_graph_incremental::{Envelope, Error, Scalar, State};
 use ontology::Ontology;
-use tree_vm::{Config, Engine, sentinel::Limits};
+use tree_vm::{Config, Engine, Limits};
 
 struct FixturePolicy;
 
@@ -285,32 +285,26 @@ fn check_graph(
     report: &Report,
     graph: &GraphCheck,
 ) -> Vec<Failure> {
-    let symbols = &engine.symbols;
-    let label = |c: tree_vm::tree::Node| {
+    let vocab = engine.vocab();
+    let label = |c: tree_vm::Node| {
         let sym = c
-            .child_sym(symbols.lookup_kind("__defname"))
-            .or(c.child_sym(symbols.lookup_kind("__name")))
+            .child_sym(vocab.known_kind("__defname"))
+            .or(c.child_sym(vocab.known_kind("__name")))
             .or(c.sym_opt())
             .unwrap_or(0);
-        symbols.syms.resolve(sym).to_string()
+        vocab.text(sym).to_string()
     };
-    let trees = &state.session.trees;
     let mut failures = Vec::new();
     for (kind, want) in &graph.edges {
-        let Some(edge_kind) = symbols.edge_kind(kind) else {
+        let Some(edge_kind) = vocab.edge_kind(kind) else {
             failures.push(failure(format!("edges {kind}"), "no such edge kind".into()));
             continue;
         };
         let mut found: Vec<(String, String)> = state
             .session
-            .edges()
-            .filter(|e| e.kind == edge_kind)
-            .map(|e| {
-                (
-                    label(trees[e.from_fi()].cursor(e.from_node)),
-                    label(trees[e.to_fi()].cursor(e.to_node)),
-                )
-            })
+            .links()
+            .filter(|link| link.kind == edge_kind)
+            .map(|link| (label(link.from), label(link.to)))
             .collect();
         found.sort();
         let mut want = want.clone();
@@ -323,10 +317,11 @@ fn check_graph(
         }
     }
     for (kind, check) in &graph.nodes {
-        let k = symbols.lookup_kind(kind);
-        let nodes: Vec<_> = trees
-            .iter()
-            .flat_map(|t| t.root().descendants())
+        let k = vocab.known_kind(kind);
+        let nodes: Vec<_> = state
+            .session
+            .nodes()
+            .flat_map(|root| root.descendants())
             .filter(|c| c.is(k))
             .collect();
         if let Some(want) = &check.names {

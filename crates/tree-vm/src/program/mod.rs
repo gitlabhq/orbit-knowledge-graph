@@ -10,15 +10,15 @@ use std::collections::{BTreeMap, HashMap};
 
 use smallvec::SmallVec;
 
-use crate::Entry;
-use crate::Id;
-use crate::Node;
-use crate::Val;
-use crate::Vals;
+use crate::base::id::Id;
 use crate::pattern::{self, Cap, Pat, Slots, Tpl};
 use crate::program::expr::{Expr, IndexSpec};
+use crate::program::host::Entry;
 use crate::syntax::{BudgetSpec, DataSpec};
+use crate::tree::Node;
 use crate::tree::symbols::Symbols;
+use crate::tree::value::Val;
+use crate::tree::value::Vals;
 
 pub(crate) const MAX_FIXPOINT_ROUNDS: u32 = 64;
 

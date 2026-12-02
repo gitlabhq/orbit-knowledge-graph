@@ -2,14 +2,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use crate::Entry;
-use crate::Error;
-use crate::Id;
-use crate::Kind;
-use crate::Val;
-use crate::Vals;
+use crate::base::error::Error;
+use crate::base::id::Id;
 use crate::pattern::{self, Shapes, Slots, Tpl};
 use crate::program::expr::{Expr, IndexSpec, Scope};
+use crate::program::host::Entry;
+use crate::program::host::Kind;
 use crate::program::host::{Registration, Registry};
 use crate::program::{
     Cases, Def, Group, Indexer, Match, Pass, Phase, Pipeline, Roles, RowShape, Template, TreeSets,
@@ -18,6 +16,8 @@ use crate::syntax::{
     self, DataSpec, DefBody, Line, Pair, Placed, Program, Rewrite, Rules, Section,
 };
 use crate::tree::symbols::{Symbols, TreeSet};
+use crate::tree::value::Val;
+use crate::tree::value::Vals;
 use crate::tree::{EDGE_ATTRIBUTES, EdgeAttribute, EdgeKind};
 
 type R<T> = Result<T, Error>;

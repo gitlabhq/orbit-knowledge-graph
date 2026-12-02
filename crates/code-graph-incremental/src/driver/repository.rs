@@ -6,7 +6,7 @@ use crate::language::SupportLang;
 use crate::{Envelope, Error};
 use arrow::record_batch::RecordBatch;
 use rustc_hash::FxHashSet;
-use tree_vm::sentinel::Limits;
+use tree_vm::Limits;
 use tree_vm::{Config, Engine, Meter};
 
 pub const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;

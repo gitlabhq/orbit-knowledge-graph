@@ -1,5 +1,5 @@
 use super::{FLAGS, KindFilter, Pat, Slots, Test, Text, Tpl, TplText};
-use crate::Error;
+use crate::base::error::Error;
 use crate::syntax;
 use crate::tree::symbols::Symbols;
 

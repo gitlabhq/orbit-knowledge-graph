@@ -2,7 +2,7 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::{Building, Editable, NodeSpec, Numbering, Tag, Tree, TreeData};
-use crate::Id;
+use crate::base::id::Id;
 use crate::base::state::Stage;
 
 pub(crate) const NONE: Id<NodeSpec> = Id::new(u32::MAX);

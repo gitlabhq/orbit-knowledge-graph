@@ -1,5 +1,5 @@
 use super::{Building, Frozen, IndexCache, NodeSpec, Tree, TreeData};
-use crate::Id;
+use crate::base::id::Id;
 use crate::sentinel::TreeMeter;
 use crate::tree::symbols::TreeSet;
 
@@ -175,6 +175,27 @@ impl<'a> Node<'a> {
     }
     pub fn label(self) -> &'a str {
         &self.tree().label
+    }
+    pub fn source(self) -> &'a str {
+        &self.tree().source
+    }
+    pub(crate) fn jump_in(self, node: u32) -> Self {
+        Self {
+            id: Id::new(node),
+            ..self
+        }
+    }
+    pub fn mount(self) -> Option<u32> {
+        self.tree().mount.map(|m| m.pos)
+    }
+    pub fn tags(self) -> impl Iterator<Item = (u32, u32)> + 'a {
+        let id = self.id;
+        self.tree()
+            .tags
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .map(|tag| (tag.key, tag.val))
     }
     pub fn text(self, vocab: crate::tree::symbols::Vocab<'a>) -> &'a str {
         self.tree().text(self.id, vocab.0)

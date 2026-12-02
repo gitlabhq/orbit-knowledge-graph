@@ -3,7 +3,7 @@ use std::path::Path;
 use code_graph_incremental::State;
 use code_graph_incremental::driver::{self, SNAPSHOT_VERSION};
 use code_graph_incremental::language::SupportLang;
-use tree_vm::{Engine, sentinel::Limits};
+use tree_vm::{Engine, Limits};
 mod common;
 
 const MAIN: &str = "from utils import helper\nhelper()\n";
