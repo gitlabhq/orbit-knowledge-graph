@@ -1,166 +1,76 @@
 use std::cell::RefCell;
-use std::fmt::Write as _;
-use std::hash::BuildHasher as _;
-use std::sync::Mutex;
+use std::fmt::{self, Write as _};
+use std::hash::{BuildHasher as _, Hash};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use rustc_hash::{FxBuildHasher, FxHashMap};
-
-use crate::observe::sink::{SINK, Sink, Stream};
-use crate::observe::{Cached, Event, Observer, Outcome, Site, Vm};
-use crate::program::Match;
-use crate::sentinel::Stop;
+use thread_local::ThreadLocal;
 
 use crate::base::id::Id;
-use crate::program::Key;
+use crate::observe::tsv::{STREAMS, Stream, Tsv};
+use crate::observe::{Event, MemoOp, Observer, Outcome};
+use crate::program::expr::IndexSpec;
 use crate::program::host::Entry;
-use crate::sentinel::Axis;
-use crate::tree::value::Val;
-use crate::tree::value::Vals;
-
-pub use crate::observe::sink::flush;
+use crate::program::{Key, Labels};
+use crate::sentinel::{Axis, Stop};
+use crate::tree::value::{Val, Vals};
 
 const MAX_DEPTH: usize = 48;
+const ROOT: u32 = u32::MAX;
 
-#[derive(Default, Clone, Copy)]
-struct Def {
-    calls: u64,
-    hits: u64,
-    misses: u64,
-    cycles: u64,
-    stored: u64,
-    never_reused: u64,
-    bytes: u64,
-    self_ns: u64,
-    distance: [u64; 4],
-}
+const METRICS: [&str; 16] = [
+    "calls",
+    "hits",
+    "misses",
+    "cycles",
+    "stored",
+    "never_reused",
+    "bytes",
+    "self_ms",
+    "dist_64",
+    "dist_1k",
+    "dist_16k",
+    "dist_more",
+    "incl_ms",
+    "cycle_hits",
+    "scanned",
+    "matched",
+];
+const CALLS: usize = 0;
+const HITS: usize = 1;
+const MISSES: usize = 2;
+const CYCLES: usize = 3;
+const STORED: usize = 4;
+const NEVER_REUSED: usize = 5;
+const BYTES: usize = 6;
+const SELF: usize = 7;
+const DIST: usize = 8;
+const INCL: usize = 12;
+const CYCLE_HITS: usize = 13;
+const SCANNED: usize = 14;
+const MATCHED: usize = 15;
 
-impl Def {
-    fn add(&mut self, o: &Def) {
-        self.calls += o.calls;
-        self.hits += o.hits;
-        self.misses += o.misses;
-        self.cycles += o.cycles;
-        self.stored += o.stored;
-        self.never_reused += o.never_reused;
-        self.bytes += o.bytes;
-        self.self_ns += o.self_ns;
-        for (d, o) in self.distance.iter_mut().zip(o.distance) {
-            *d += o;
+type Row = [u64; METRICS.len()];
+
+struct Table<K>(FxHashMap<K, Row>);
+
+impl<K: Hash + Eq> Table<K> {
+    fn at(&mut self, key: K) -> &mut Row {
+        self.0.entry(key).or_insert([0; METRICS.len()])
+    }
+
+    fn add(&mut self, key: K, row: &Row) {
+        for (sum, n) in self.at(key).iter_mut().zip(row) {
+            *sum += n;
         }
     }
 }
 
-#[derive(Default, Clone, Copy)]
-struct Call {
-    calls: u64,
-    incl_ns: u64,
-    self_ns: u64,
-    cycle_hits: u64,
-}
-
-impl Call {
-    fn add(&mut self, o: &Call) {
-        self.calls += o.calls;
-        self.incl_ns += o.incl_ns;
-        self.self_ns += o.self_ns;
-        self.cycle_hits += o.cycle_hits;
-    }
-}
-
-#[derive(Default, Clone, Copy)]
-struct Select {
-    calls: u64,
-    scanned: u64,
-    matched: u64,
-}
-
-struct TreeRows {
-    phase: String,
-    label: String,
-    defs: FxHashMap<String, Def>,
-    calls: FxHashMap<(String, String), Call>,
-    stacks: FxHashMap<String, u64>,
-    selects: FxHashMap<String, Select>,
-}
-
-impl TreeRows {
-    fn new(phase: &str, label: &str) -> Self {
-        Self {
-            phase: clean(phase),
-            label: clean(label),
-            defs: FxHashMap::default(),
-            calls: FxHashMap::default(),
-            stacks: FxHashMap::default(),
-            selects: FxHashMap::default(),
-        }
-    }
-
-    fn write(self, sink: &Sink, killed: Option<&Stop>) {
-        let (tree, phase) = (&self.label, &self.phase);
-        let mut counters = String::new();
-        for (name, d) in &self.defs {
-            let _ = writeln!(
-                counters,
-                "{tree}\t{phase}\t{name}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.3}\t{}\t{}\t{}\t{}",
-                d.calls,
-                d.hits,
-                d.misses,
-                d.cycles,
-                d.stored,
-                d.never_reused,
-                d.bytes,
-                ms(d.self_ns),
-                d.distance[0],
-                d.distance[1],
-                d.distance[2],
-                d.distance[3]
-            );
-        }
-        let mut calls = String::new();
-        for ((from, to), c) in &self.calls {
-            let _ = writeln!(
-                calls,
-                "{tree}\t{phase}\t{from}\t{to}\t{}\t{:.3}\t{:.3}\t{}",
-                c.calls,
-                ms(c.incl_ns),
-                ms(c.self_ns),
-                c.cycle_hits
-            );
-        }
-        let mut stacks = String::new();
-        for (stack, ns) in &self.stacks {
-            let _ = writeln!(stacks, "{tree}\t{stack}\t{:.3}", ms(*ns));
-        }
-        let mut selects = String::new();
-        for (pattern, s) in &self.selects {
-            let _ = writeln!(
-                selects,
-                "{tree}\t{pattern}\t{}\t{}\t{}",
-                s.calls, s.scanned, s.matched
-            );
-        }
-        let kills = killed.map_or_else(String::new, |k| {
-            let (cause, spent, budget) = match k.axis {
-                Axis::Cancel => ("cancelled".to_string(), String::new(), String::new()),
-                Axis::Millis | Axis::Steps => {
-                    (clean(&k.label), k.axis.show(k.spent), k.axis.show(k.limit))
-                }
-                _ => (clean(&k.label), String::new(), String::new()),
-            };
-            format!("{tree}\t{phase}\t{cause}\t{spent}\t{budget}\n")
-        });
-        sink.write(
-            &[
-                (Stream::Counters, &counters),
-                (Stream::Calls, &calls),
-                (Stream::Stacks, &stacks),
-                (Stream::Selects, &selects),
-                (Stream::Kills, &kills),
-            ],
-            true,
-        );
+impl<K> Default for Table<K> {
+    fn default() -> Self {
+        Self(FxHashMap::default())
     }
 }
 
@@ -168,9 +78,8 @@ impl TreeRows {
 enum Frame {
     Fn(Id<Entry>),
     Rule(usize),
+    Index(Id<IndexSpec>),
 }
-
-const ROOT: u32 = u32::MAX;
 
 struct Open {
     frame: Frame,
@@ -181,117 +90,166 @@ struct Open {
 }
 
 #[derive(Default)]
-struct RunCounters {
-    defs: FxHashMap<Id<Entry>, Def>,
-    rules: FxHashMap<usize, (Box<str>, Def)>,
-    stack: Vec<Open>,
-    open_calls: FxHashMap<(Option<Frame>, Frame), u32>,
-    calls: FxHashMap<(Option<Frame>, Frame), Call>,
+struct Stack {
+    open: Vec<Open>,
     nodes: Vec<(u32, Frame, u64)>,
     children: FxHashMap<(u32, Frame), u32>,
-    kept: FxHashMap<u64, (Id<Entry>, u64, bool)>,
-    lookups: FxHashMap<Id<Entry>, u64>,
-    selects: FxHashMap<crate::base::id::Id<crate::program::expr::IndexSpec>, Select>,
-    memo: (i64, i64),
+    outer: FxHashMap<(Option<Frame>, Frame), u32>,
 }
 
-impl RunCounters {
+struct Recording {
+    depth: u32,
+    firing: Option<(String, String, u32)>,
+}
+
+struct Run {
+    labels: Arc<Labels>,
+    phase: String,
+    table: Table<(Stream, Option<Frame>, Frame)>,
+    stack: Stack,
+    rules: FxHashMap<usize, Box<str>>,
+    kept: FxHashMap<u64, (Id<Entry>, u64, bool)>,
+    lookups: FxHashMap<Id<Entry>, u64>,
+    memo: [i64; 2],
+    trace: Option<Recording>,
+}
+
+impl Run {
+    fn caller(&self) -> Option<Frame> {
+        self.stack.open.last().map(|o| o.frame)
+    }
+
+    fn def(&mut self, frame: Frame) -> &mut Row {
+        self.table.at((Stream::Counters, None, frame))
+    }
+
     fn lookup(&mut self, id: Id<Entry>) -> u64 {
         let n = self.lookups.entry(id).or_default();
         *n += 1;
         *n
     }
 
-    fn caller(&self) -> Option<Frame> {
-        self.stack.last().map(|o| o.frame)
+    fn reached(&mut self, key: &Key) -> &mut Row {
+        self.def(Frame::Fn(key.0))[CALLS] += 1;
+        let c = self
+            .table
+            .at((Stream::Calls, self.caller(), Frame::Fn(key.0)));
+        c[CALLS] += 1;
+        c
     }
 
-    fn on(&mut self, sink: &Sink, e: Event<'_>) {
+    fn on(&mut self, tsv: &Tsv, e: Event<'_>) {
         match e {
-            Event::Open(id) => self.open(Frame::Fn(id)),
-            Event::Close(id) => self.close_fn(id),
-            Event::Busy { key, .. } => {
-                self.reached(key).cycle_hits += 1;
-                self.defs.entry(key.0).or_default().cycles += 1;
-            }
-            Event::Hit { key, .. } => {
-                self.reached(key);
-                let now = self.lookup(key.0);
-                let d = self.defs.entry(key.0).or_default();
-                d.hits += 1;
-                if let Some((_, at, read)) = self.kept.get_mut(&FxBuildHasher.hash_one(key)) {
-                    let bucket = match now - *at {
-                        0..=64 => 0,
-                        65..=1024 => 1,
-                        1025..=16384 => 2,
-                        _ => 3,
-                    };
-                    d.distance[bucket] += 1;
-                    (*at, *read) = (now, true);
+            Event::Call { id, begin: true } => self.open(Frame::Fn(id)),
+            Event::Call { id, begin: false } => {
+                if let Some((outside_fns, _)) = self.close(Frame::Fn(id)) {
+                    let d = self.def(Frame::Fn(id));
+                    d[CALLS] += 1;
+                    d[SELF] += outside_fns;
                 }
             }
-            Event::Miss { key, .. } => {
-                self.lookup(key.0);
-                self.defs.entry(key.0).or_default().misses += 1;
-            }
-            Event::Stored { key, memo, .. } => {
-                let size = bytes(key, memo);
-                let d = self.defs.entry(key.0).or_default();
-                d.stored += 1;
-                d.bytes += size;
+            Event::Memo { op, key, .. } => self.memo(op, key),
+            Event::Stored {
+                key,
+                vals,
+                within,
+                size,
+                ..
+            } => {
+                let size = bytes(key, vals, within, size);
+                let d = self.def(Frame::Fn(key.0));
+                d[STORED] += 1;
+                d[BYTES] += size;
                 let now = self.lookups.get(&key.0).copied().unwrap_or(0);
                 self.kept
                     .insert(FxBuildHasher.hash_one(key), (key.0, now, false));
-                self.memo.0 += 1;
-                self.memo.1 += size as i64;
-                sink.memo_entries.fetch_add(1, Ordering::Relaxed);
-                sink.memo_bytes.fetch_add(size as i64, Ordering::Relaxed);
+                for (at, n) in [1, size as i64].into_iter().enumerate() {
+                    self.memo[at] += n;
+                    tsv.memo[at].fetch_add(n, Ordering::Relaxed);
+                }
             }
-            Event::RuleOpen(rule) => {
-                let id = rule as *const _ as usize;
-                self.rules
-                    .entry(id)
-                    .or_insert_with(|| (rule.src.clone(), Def::default()));
+            Event::Rule { src, fired: None } => {
+                let id = src.as_ptr() as usize;
+                self.rules.entry(id).or_insert_with(|| src.into());
                 self.open(Frame::Rule(id));
             }
-            Event::RuleClose { rule, fired } => self.close_rule(rule, fired),
+            Event::Rule {
+                src,
+                fired: Some(fired),
+            } => {
+                let id = src.as_ptr() as usize;
+                let own = self.close(Frame::Rule(id)).map_or(0, |(_, own)| own);
+                self.rules.entry(id).or_insert_with(|| src.into());
+                let d = self.def(Frame::Rule(id));
+                d[CALLS] += 1;
+                d[HITS] += u64::from(fired);
+                d[SELF] += own;
+            }
             Event::Select {
                 index,
                 scanned,
                 matched,
             } => {
-                let s = self.selects.entry(index).or_default();
-                s.calls += 1;
-                s.scanned += u64::from(scanned);
-                s.matched += u64::from(matched);
+                let s = self.table.at((Stream::Selects, None, Frame::Index(index)));
+                s[CALLS] += 1;
+                s[SCANNED] += u64::from(scanned);
+                s[MATCHED] += u64::from(matched);
             }
             _ => {}
         }
     }
 
-    fn reached(&mut self, key: &Key) -> &mut Call {
-        self.defs.entry(key.0).or_default().calls += 1;
-        let c = self
-            .calls
-            .entry((self.caller(), Frame::Fn(key.0)))
-            .or_default();
-        c.calls += 1;
-        c
+    fn memo(&mut self, op: MemoOp, key: &Key) {
+        match op {
+            MemoOp::Busy => {
+                self.reached(key)[CYCLE_HITS] += 1;
+                self.def(Frame::Fn(key.0))[CYCLES] += 1;
+            }
+            MemoOp::Hit { .. } => {
+                self.reached(key);
+                let now = self.lookup(key.0);
+                let read = self
+                    .kept
+                    .get_mut(&FxBuildHasher.hash_one(key))
+                    .map(|(_, at, read)| {
+                        let since = now - *at;
+                        (*at, *read) = (now, true);
+                        since
+                    });
+                let d = self.def(Frame::Fn(key.0));
+                d[HITS] += 1;
+                if let Some(since) = read {
+                    d[DIST
+                        + match since {
+                            0..=64 => 0,
+                            65..=1024 => 1,
+                            1025..=16384 => 2,
+                            _ => 3,
+                        }] += 1;
+                }
+            }
+            MemoOp::Miss => {
+                self.lookup(key.0);
+                self.def(Frame::Fn(key.0))[MISSES] += 1;
+            }
+            MemoOp::Rerun | MemoOp::Capped | MemoOp::Discarded => {}
+        }
     }
 
     fn open(&mut self, frame: Frame) {
         let caller = self.caller();
-        self.calls.entry((caller, frame)).or_default().calls += 1;
-        *self.open_calls.entry((caller, frame)).or_default() += 1;
-        let parent = self.stack.last().map_or(ROOT, |o| o.node);
-        let node = match self.stack.len() >= MAX_DEPTH {
+        self.table.at((Stream::Calls, caller, frame))[CALLS] += 1;
+        let s = &mut self.stack;
+        *s.outer.entry((caller, frame)).or_default() += 1;
+        let parent = s.open.last().map_or(ROOT, |o| o.node);
+        let node = match s.open.len() >= MAX_DEPTH {
             true => parent,
-            false => *self.children.entry((parent, frame)).or_insert_with(|| {
-                self.nodes.push((parent, frame, 0));
-                self.nodes.len() as u32 - 1
+            false => *s.children.entry((parent, frame)).or_insert_with(|| {
+                s.nodes.push((parent, frame, 0));
+                s.nodes.len() as u32 - 1
             }),
         };
-        self.stack.push(Open {
+        s.open.push(Open {
             frame,
             node,
             start: Instant::now(),
@@ -301,155 +259,166 @@ impl RunCounters {
     }
 
     fn close(&mut self, frame: Frame) -> Option<(u64, u64)> {
-        let at = self.stack.iter().rposition(|o| o.frame == frame)?;
-        while self.stack.len() > at + 1 {
-            let open = self.stack.last().map(|o| o.frame)?;
+        let at = self.stack.open.iter().rposition(|o| o.frame == frame)?;
+        while self.stack.open.len() > at + 1 {
+            let open = self.caller()?;
             self.close(open);
         }
-        let open = self.stack.pop()?;
+        let open = self.stack.open.pop()?;
         let total = open.start.elapsed().as_nanos() as u64;
         let own = total.saturating_sub(open.inner);
         let caller = self.caller();
-        if let Some(parent) = self.stack.last_mut() {
+        let s = &mut self.stack;
+        if let Some(parent) = s.open.last_mut() {
             parent.inner += total;
             parent.inner_fns += match frame {
-                Frame::Fn(_) => total,
                 Frame::Rule(_) => open.inner_fns,
+                _ => total,
             };
         }
-        let outermost = self.open_calls.get_mut(&(caller, frame)).is_some_and(|n| {
+        let outermost = s.outer.get_mut(&(caller, frame)).is_some_and(|n| {
             *n -= 1;
             *n == 0
         });
-        let c = self.calls.entry((caller, frame)).or_default();
-        c.self_ns += own;
-        if outermost {
-            c.incl_ns += total;
-        }
-        if let Some(node) = self.nodes.get_mut(open.node as usize) {
+        if let Some(node) = s.nodes.get_mut(open.node as usize) {
             node.2 += own;
+        }
+        let c = self.table.at((Stream::Calls, caller, frame));
+        c[SELF] += own;
+        if outermost {
+            c[INCL] += total;
         }
         Some((total.saturating_sub(open.inner_fns), own))
     }
 
-    fn close_fn(&mut self, id: Id<Entry>) {
-        let Some((outside_fns, _)) = self.close(Frame::Fn(id)) else {
-            return;
-        };
-        let d = self.defs.entry(id).or_default();
-        d.calls += 1;
-        d.self_ns += outside_fns;
-    }
-
-    fn close_rule(&mut self, rule: &Match, fired: bool) {
-        let id = rule as *const _ as usize;
-        let own = self.close(Frame::Rule(id)).map_or(0, |(_, own)| own);
-        let (_, d) = self
-            .rules
-            .entry(id)
-            .or_insert_with(|| (rule.src.clone(), Def::default()));
-        d.calls += 1;
-        d.hits += u64::from(fired);
-        d.self_ns += own;
-    }
-
-    fn end(mut self, sink: &Sink, site: Site, tree: &mut TreeRows) {
-        let (image, phase) = (site.image, site.phase);
-        for (_, (id, _, read)) in self.kept.drain() {
+    fn end(mut self, tsv: &Tsv, tree: &mut Tree) {
+        for (_, (id, _, read)) in std::mem::take(&mut self.kept) {
             if !read {
-                self.defs.entry(id).or_default().never_reused += 1;
+                self.def(Frame::Fn(id))[NEVER_REUSED] += 1;
             }
         }
-        let rule_name = |src: &str| format!("rule {}", cut(src, 60));
-        let rules = &self.rules;
         let name = |frame: Frame| match frame {
-            Frame::Fn(id) => clean(&image.fn_name(phase, id)),
-            Frame::Rule(id) => rule_name(rules.get(&id).map_or("", |(src, _)| src)),
+            Frame::Fn(id) => clean(self.labels.function(id)),
+            Frame::Rule(id) => format!("rule {}", cut(self.rules.get(&id).map_or("", |s| s), 60)),
+            Frame::Index(id) => clean(self.labels.index(id)),
         };
-        let root = format!("[{}]", tree.phase);
-        let mut paths: Vec<String> = Vec::with_capacity(self.nodes.len());
-        for &(parent, frame, own) in &self.nodes {
+        let phase = &tree.phase;
+        let root = format!("[{phase}]");
+        let mut paths: Vec<String> = Vec::with_capacity(self.stack.nodes.len());
+        for &(parent, frame, own) in &self.stack.nodes {
             let above = paths.get(parent as usize).unwrap_or(&root);
             let path = format!("{above};{}", name(frame).replace(';', ","));
             if own > 0 {
-                *tree.stacks.entry(path.clone()).or_default() += own;
+                tree.table.at((Stream::Stacks, path.clone()))[SELF] += own;
             }
             paths.push(path);
         }
-        for ((from, to), c) in &self.calls {
-            let from = from.map_or_else(|| root.clone(), name);
-            tree.calls.entry((from, name(*to))).or_default().add(c);
+        for (&(stream, from, to), row) in &self.table.0 {
+            let key = match stream {
+                Stream::Calls => {
+                    let from = from.map_or_else(|| root.clone(), name);
+                    format!("{phase}\t{from}\t{}", name(to))
+                }
+                Stream::Counters => format!("{phase}\t{}", name(to)),
+                _ => name(to),
+            };
+            tree.table.add((stream, key), row);
         }
-        for (id, d) in &self.defs {
-            tree.defs.entry(name(Frame::Fn(*id))).or_default().add(d);
+        for (at, n) in self.memo.into_iter().enumerate() {
+            tsv.memo[at].fetch_sub(n, Ordering::Relaxed);
         }
-        for (src, d) in self.rules.values() {
-            tree.defs.entry(rule_name(src)).or_default().add(d);
-        }
-        for (index, s) in &self.selects {
-            let t = tree
-                .selects
-                .entry(clean(phase.index_label(*index)))
-                .or_default();
-            t.calls += s.calls;
-            t.scanned += s.scanned;
-            t.matched += s.matched;
-        }
-        sink.memo_entries.fetch_sub(self.memo.0, Ordering::Relaxed);
-        sink.memo_bytes.fetch_sub(self.memo.1, Ordering::Relaxed);
     }
 }
 
-fn bytes(key: &Key, memo: Cached<'_>) -> u64 {
+fn bytes(key: &Key, vals: &Vals, within: &Option<(u64, Vec<Key>)>, size: usize) -> u64 {
     let val = std::mem::size_of::<Val>();
-    let spilled = |vals: &Vals| match vals.spilled() {
-        true => vals.capacity() * val,
+    let heap = |spilled: bool, capacity: usize| match spilled {
+        true => capacity * val,
         false => 0,
     };
-    let key_heap = |key: &Key| match key.1.spilled() {
-        true => key.1.capacity() * val,
-        false => 0,
-    };
-    let held = spilled(memo.vals)
-        + memo.within.as_ref().map_or(0, |(_, read)| {
+    let key_heap = |key: &Key| heap(key.1.spilled(), key.1.capacity());
+    let held = heap(vals.spilled(), vals.capacity())
+        + within.as_ref().map_or(0, |(_, read)| {
             read.capacity() * std::mem::size_of::<Key>() + read.iter().map(key_heap).sum::<usize>()
         });
-    (memo.size + 1 + key_heap(key) + held) as u64
+    (size + 1 + key_heap(key) + held) as u64
+}
+
+struct Tree {
+    phase: String,
+    label: String,
+    table: Table<(Stream, String)>,
+}
+
+impl Tree {
+    fn new(phase: &str, label: &str) -> Self {
+        Self {
+            phase: clean(phase),
+            label: clean(label),
+            table: Table::default(),
+        }
+    }
+
+    fn write(self, tsv: &Tsv, killed: Option<&Stop>) {
+        let tree = &self.label;
+        let mut text: [String; STREAMS.len()] = Default::default();
+        for ((stream, key), row) in &self.table.0 {
+            let (_, header, keys) = STREAMS[*stream as usize];
+            let out = &mut text[*stream as usize];
+            let _ = write!(out, "{tree}\t{key}");
+            for column in header.split('\t').skip(keys) {
+                let n = row[METRICS.iter().position(|m| *m == column).unwrap_or(0)];
+                let _ = match column.ends_with("_ms") {
+                    true => write!(out, "\t{:.3}", n as f64 / 1e6),
+                    false => write!(out, "\t{n}"),
+                };
+            }
+            out.push('\n');
+        }
+        if let Some(k) = killed {
+            let (cause, spent, budget) = match k.axis {
+                Axis::Cancel => ("cancelled".to_string(), String::new(), String::new()),
+                Axis::Millis | Axis::Steps => {
+                    (clean(&k.label), k.axis.show(k.spent), k.axis.show(k.limit))
+                }
+                _ => (clean(&k.label), String::new(), String::new()),
+            };
+            let phase = &self.phase;
+            text[Stream::Kills as usize] = format!("{tree}\t{phase}\t{cause}\t{spent}\t{budget}\n");
+        }
+        let rows = [
+            Stream::Counters,
+            Stream::Calls,
+            Stream::Stacks,
+            Stream::Selects,
+            Stream::Kills,
+        ]
+        .map(|s| (s, text[s as usize].as_str()));
+        tsv.write(&rows, true);
+    }
 }
 
 #[derive(Default)]
 struct Thread {
-    tree: Option<TreeRows>,
+    tree: Option<Tree>,
     vm: Option<(String, Option<usize>, String)>,
-    runs: Vec<RunCounters>,
+    runs: Vec<Run>,
 }
 
-thread_local! {
-    static THREAD: RefCell<Thread> = RefCell::default();
-}
-
+#[derive(Default)]
 pub(crate) struct Profile {
-    sink: Option<&'static Sink>,
-    group: String,
     rounds: Mutex<FxHashMap<String, usize>>,
+    threads: ThreadLocal<RefCell<Thread>>,
 }
 
 impl Profile {
-    pub(crate) fn new(group: &str) -> Self {
-        Self {
-            sink: SINK.as_ref(),
-            group: clean(group),
-            rounds: Mutex::default(),
-        }
-    }
-
     fn rounds(&self) -> std::sync::MutexGuard<'_, FxHashMap<String, usize>> {
         self.rounds.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn transition(
-        &self,
-        sink: &Sink,
+        tsv: &Tsv,
+        group: &str,
         (phase, round, tree): (&str, Option<usize>, &str),
         event: &str,
         (from, to): (&str, &str),
@@ -457,89 +426,121 @@ impl Profile {
         let round = round.map_or_else(String::new, |r| r.to_string());
         let row = format!(
             "{:.3}\t{}\t{}\t{round}\t{}\t{event}\t{from}\t{to}\n",
-            sink.ms(),
-            self.group,
+            tsv.ms(),
+            clean(group),
             clean(phase),
             clean(tree)
         );
-        sink.write(&[(Stream::Transitions, &row)], false);
+        tsv.write(&[(Stream::Transitions, &row)], false);
     }
 
-    fn tree_end(&self, sink: &Sink, t: &mut Thread, killed: Option<&Stop>) {
-        let tree = t.tree.take();
-        let Some(tree) = tree.or_else(|| killed.map(|k| TreeRows::new("", &k.path))) else {
+    fn tree_end(&self, tsv: &Tsv, group: &str, t: &mut Thread, killed: Option<&Stop>) {
+        let Some(tree) = t
+            .tree
+            .take()
+            .or_else(|| killed.map(|k| Tree::new("", &k.path)))
+        else {
             return;
         };
         let to = match killed {
             Some(_) => "killed",
             None => "ended",
         };
-        let round = self.rounds().get(&tree.phase).copied();
-        self.transition(
-            sink,
+        let round = self
+            .rounds()
+            .get(&format!("{group}\t{}", tree.phase))
+            .copied();
+        Self::transition(
+            tsv,
+            group,
             (&tree.phase, round, &tree.label),
             "tree",
             ("walking", to),
         );
-        tree.write(sink, killed);
+        tree.write(tsv, killed);
     }
 
-    fn on_thread(&self, sink: &Sink, t: &mut Thread, e: Event<'_>) {
+    fn on_thread(&self, tsv: &Tsv, group: &str, t: &mut Thread, e: Event<'_>) {
         match e {
-            Event::RunStart => t.runs.push(RunCounters::default()),
-            Event::RunEnd { site, label } => {
+            Event::Run {
+                labels,
+                phase,
+                begin: true,
+                ..
+            } => t.runs.push(Run {
+                labels: labels.clone(),
+                phase: phase.to_string(),
+                table: Table::default(),
+                stack: Stack::default(),
+                rules: FxHashMap::default(),
+                kept: FxHashMap::default(),
+                lookups: FxHashMap::default(),
+                memo: [0; 2],
+                trace: (!tsv.trace.is_empty()).then_some(Recording {
+                    depth: 0,
+                    firing: None,
+                }),
+            }),
+            Event::Run {
+                phase,
+                tree,
+                begin: false,
+                ..
+            } => {
                 let Some(run) = t.runs.pop() else { return };
                 match &mut t.tree {
-                    Some(tree) => run.end(sink, site, tree),
+                    Some(rows) => run.end(tsv, rows),
                     None => {
-                        let mut tree = TreeRows::new(&site.phase.name, label);
-                        run.end(sink, site, &mut tree);
-                        tree.write(sink, None);
+                        let mut rows = Tree::new(phase, tree);
+                        run.end(tsv, &mut rows);
+                        rows.write(tsv, None);
                     }
                 }
             }
             Event::Transition(t) => {
                 match (t.machine, t.to) {
                     ("round", "walking") => {
-                        self.rounds().insert(t.of.to_string(), t.at.unwrap_or(0));
+                        self.rounds()
+                            .insert(format!("{group}\t{}", t.of), t.at.unwrap_or(0));
                     }
                     ("phase", "stable" | "capped" | "killed") => {
-                        self.rounds().remove(t.of.as_str());
+                        self.rounds().remove(&format!("{group}\t{}", t.of));
                     }
                     _ => {}
                 }
-                self.transition(sink, (&t.of, t.at, ""), t.machine, (t.from, t.to));
+                Self::transition(tsv, group, (&t.of, t.at, ""), t.machine, (t.from, t.to));
                 if t.machine == "phase" && !t.from.is_empty() && t.to != "round" {
-                    sink.write(&[], true);
+                    tsv.flush();
                 }
             }
-            Event::Checkpoint(c) => {
+            Event::Checkpoint {
+                machine,
+                of,
+                at,
+                dirty,
+                edges,
+            } => {
                 let row = format!(
-                    "{}\t{}\t{}\t{}\t{}\t{}\n",
-                    self.group,
-                    c.machine,
-                    clean(c.of),
-                    c.at,
-                    c.dirty.len(),
-                    c.edges.len()
+                    "{}\t{machine}\t{}\t{at}\t{dirty}\t{edges}\n",
+                    clean(group),
+                    clean(of)
                 );
-                sink.write(&[(Stream::Checkpoints, &row)], false);
+                tsv.write(&[(Stream::Checkpoints, &row)], false);
             }
-            Event::Vm(Vm::Enter { phase, round, tree }) => {
-                t.tree = Some(TreeRows::new(phase, tree));
+            Event::Enter { phase, round, tree } => {
+                t.tree = Some(Tree::new(phase, tree));
                 t.vm = Some((clean(phase), round, clean(tree)));
-                self.transition(sink, (phase, round, tree), "tree", ("pending", "walking"));
+                Self::transition(
+                    tsv,
+                    group,
+                    (phase, round, tree),
+                    "tree",
+                    ("pending", "walking"),
+                );
             }
-            Event::Vm(Vm::Exit {
-                outcome,
-                steps,
-                calls,
-                hits,
-                misses,
-                memo_entries,
-            }) => {
+            Event::Exit { outcome, counts } => {
                 if outcome == Outcome::Done {
-                    self.tree_end(sink, t, None);
+                    self.tree_end(tsv, group, t, None);
                 }
                 let Some((phase, round, tree)) = t.vm.take() else {
                     return;
@@ -550,39 +551,187 @@ impl Profile {
                     Outcome::Killed => "killed",
                 };
                 let row = format!(
-                    "{}\t{phase}\t{round}\t{tree}\t{outcome}\t{steps}\t{calls}\t{hits}\t{misses}\t{memo_entries}\n",
-                    self.group
+                    "{}\t{phase}\t{round}\t{tree}\t{outcome}\t{}\t{}\t{}\t{}\t{}\n",
+                    clean(group),
+                    counts.steps,
+                    counts.calls,
+                    counts.hits,
+                    counts.misses,
+                    counts.memo_entries
                 );
-                sink.write(&[(Stream::Vm, &row)], false);
+                tsv.write(&[(Stream::Vm, &row)], false);
             }
-            Event::Killed(killed) => self.tree_end(sink, t, Some(killed)),
+            Event::Killed(killed) => self.tree_end(tsv, group, t, Some(killed)),
             e => {
                 if let Some(run) = t.runs.last_mut() {
-                    run.on(sink, e);
+                    trace(tsv, run, e);
+                    run.on(tsv, e);
                 }
             }
         }
     }
 }
 
-impl Observer for Profile {
-    fn on(&self, e: Event<'_>) {
-        if let Some(sink) = self.sink {
-            THREAD.with_borrow_mut(|t| self.on_thread(sink, t, e));
+impl Observer for Tsv {
+    fn on(&self, group: &str, e: Event<'_>) {
+        let mut t = self.profile.threads.get_or_default().borrow_mut();
+        self.profile.on_thread(self, group, &mut t, e);
+    }
+}
+
+fn trace(tsv: &Tsv, run: &mut Run, e: Event<'_>) {
+    let Some(r) = &mut run.trace else { return };
+    match e {
+        Event::Firing {
+            tree,
+            node,
+            begin: true,
+        } => {
+            r.depth += 1;
+            if r.firing.is_none()
+                && tsv
+                    .trace
+                    .iter()
+                    .any(|s| s.selects(&run.phase, tree, node.get()))
+            {
+                r.firing = Some((
+                    format!("{}:{tree}:{node}", run.phase),
+                    String::new(),
+                    r.depth,
+                ));
+            }
+        }
+        Event::Firing { begin: false, .. } => {
+            r.depth -= 1;
+            if r.firing.as_ref().is_none_or(|f| f.2 <= r.depth) {
+                return;
+            }
+            let Some((firing, out, _)) = r.firing.take() else {
+                return;
+            };
+            let mut firings = tsv.firings.lock().unwrap_or_else(|e| e.into_inner());
+            let n = firings.entry(firing.clone()).or_default();
+            *n += 1;
+            let text = format!("TRACE ==== fire {firing} (firing {n})\n{out}TRACE ==== end\n");
+            tsv.write(&[(Stream::Trace, &text)], false);
+        }
+        e => {
+            if let Some((_, out, _)) = &mut r.firing
+                && let Some(line) = line(&run.labels, e)
+            {
+                let _ = writeln!(out, "TRACE {line}");
+            }
         }
     }
 }
 
-impl Drop for Profile {
-    fn drop(&mut self) {
-        if let Some(sink) = self.sink {
-            sink.write(&[], true);
+fn line(labels: &Labels, e: Event<'_>) -> Option<String> {
+    let key = |key: &Key| {
+        format!(
+            "({} #{}, {})",
+            labels.function(key.0),
+            key.0.index(),
+            Shown(&key.1)
+        )
+    };
+    Some(match e {
+        Event::Native {
+            id,
+            kind,
+            args,
+            found,
+        } => {
+            let args: Vec<String> = args.iter().map(|a| Shown(a).to_string()).collect();
+            format!(
+                "  native {} {kind:?} args {} -> {}",
+                labels.function(id),
+                args.join(" "),
+                Shown(found)
+            )
         }
-    }
+        Event::Memo { op, key: k, vals } => {
+            let (k, vals) = (key(k), Shown(vals));
+            match op {
+                MemoOp::Busy => format!("  call {k} BUSY partial {vals}"),
+                MemoOp::Hit { deps, stamp } => {
+                    format!("  call {k} HIT {vals} (deps {deps:#x} stamp {stamp})")
+                }
+                MemoOp::Miss => format!("  call {k} MISS: insert Busy([]), run body"),
+                MemoOp::Rerun => format!("  finish {k} CYCLE RERUN with partial {vals}"),
+                MemoOp::Capped => format!("  finish {k} CAPPED at the round cap"),
+                MemoOp::Discarded => format!("  finish {k} DISCARD (state written) {vals}"),
+            }
+        }
+        Event::Stored {
+            key: k,
+            vals,
+            deps,
+            stamp,
+            within,
+            capped,
+            ..
+        } => {
+            let within = match within {
+                Some((round, keys)) => format!("round {round}, {} keys", keys.len()),
+                None => "none".into(),
+            };
+            format!(
+                "  finish {} DONE vals {} deps {deps:#x} stamp {stamp} within {within} capped {capped}",
+                key(k),
+                Shown(vals)
+            )
+        }
+        Event::Case {
+            src,
+            group,
+            at,
+            matched,
+        } => match src {
+            Some(src) => {
+                let matched = if matched { "MATCH" } else { "no match" };
+                format!("  case #{at} group {group} {matched} : {src}")
+            }
+            None => format!("  case #{at} group {group} '_' : MATCH"),
+        },
+        Event::Guard { at, holds } => {
+            let verdict = if Val::truthy(holds) { "holds" } else { "fails" };
+            format!("  guard of case #{at} -> {} ({verdict})", Shown(holds))
+        }
+        Event::Value { group, at, found } => {
+            format!(
+                "  value of case #{at} -> {} (group {group} fired)",
+                Shown(found)
+            )
+        }
+        Event::Emit(edge) => format!(
+            "  EMIT edge kind {} from {}:{} to {}:{} attrs {:?}",
+            edge.kind.0, edge.from_tree, edge.from_node, edge.to_tree, edge.to_node, edge.attrs
+        ),
+        _ => return None,
+    })
 }
 
-fn ms(ns: u64) -> f64 {
-    ns as f64 / 1e6
+struct Shown<'a>(&'a [Val]);
+
+impl fmt::Display for Shown<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[")?;
+        for (i, v) in self.0.iter().enumerate() {
+            if i > 0 {
+                f.write_str(",")?;
+            }
+            match v {
+                Val::Node(l) => write!(f, "N({}:{})", l.ti, l.node)?,
+                Val::Type(l) => write!(f, "T({}:{})", l.ti, l.node)?,
+                Val::Sym(s) => write!(f, "S({s})")?,
+                Val::Kind(k) => write!(f, "K({k})")?,
+                Val::Bool(b) => write!(f, "B({b})")?,
+                Val::List(id) => write!(f, "L({id})")?,
+                Val::Opaque => f.write_str("Opaque")?,
+            }
+        }
+        f.write_str("]")
+    }
 }
 
 fn clean(s: &str) -> String {

@@ -1,4 +1,4 @@
-use crate::observe::{Event, Mark, Transition};
+use crate::observe::{Event, Transition};
 use crate::program::out::Out;
 use crate::run::Engine;
 use crate::sentinel::Stop;
@@ -69,10 +69,6 @@ impl<'e, S: Status> Machine<'e, S> {
         };
         self.engine.on(Event::Transition(&transition));
         self.log.push(transition);
-    }
-
-    pub(crate) fn checkpoint(&self, checkpoint: Mark<'_>) {
-        self.engine.on(Event::Checkpoint(checkpoint));
     }
 }
 

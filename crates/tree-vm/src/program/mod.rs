@@ -225,17 +225,6 @@ impl TreeSets {
 }
 
 impl Phase {
-    #[cfg_attr(
-        not(feature = "profile"),
-        expect(dead_code, reason = "only the profiler names indexes")
-    )]
-    pub(crate) fn index_label(&self, id: Id<IndexSpec>) -> &str {
-        self.indexers
-            .iter()
-            .find(|i| i.id == id)
-            .map_or("", |i| &i.label)
-    }
-
     pub fn shared(&self) -> bool {
         self.walks.0 & self.reads.0 != 0
     }
@@ -287,6 +276,45 @@ pub struct Pipeline {
     pub(crate) mount: u16,
     pub(crate) parse: Budgeted,
     pub(crate) stubs: Option<crate::syntax::StubSpec>,
+    pub(crate) labels: std::sync::Arc<Labels>,
+}
+
+pub struct Labels {
+    pub(crate) functions: Box<[Box<str>]>,
+    #[cfg(feature = "profile")]
+    pub(crate) indexes: Box<[Box<str>]>,
+}
+
+impl Labels {
+    pub(crate) fn functions(
+        registry: &crate::program::host::Registry,
+        defs: &[Def],
+    ) -> Box<[Box<str>]> {
+        let modules = registry
+            .table
+            .iter()
+            .map(|f| format!("{}.{}", registry.module(f.slot).name, f.name).into());
+        modules.chain(defs.iter().map(|d| d.name.clone())).collect()
+    }
+
+    #[cfg(feature = "profile")]
+    pub(crate) fn indexes(indexers: &[Indexer]) -> Box<[Box<str>]> {
+        let len = indexers.iter().map(|i| i.id.index() + 1).max().unwrap_or(0);
+        let mut indexes = vec![Box::<str>::default(); len];
+        for i in indexers.iter().rev() {
+            indexes[i.id.index()] = i.label.clone();
+        }
+        indexes.into()
+    }
+
+    pub fn function(&self, id: Id<Entry>) -> &str {
+        &self.functions[id.index()]
+    }
+
+    #[cfg(feature = "profile")]
+    pub fn index(&self, id: Id<IndexSpec>) -> &str {
+        self.indexes.get(id.index()).map_or("", |s| s)
+    }
 }
 
 #[derive(Debug)]

@@ -4,7 +4,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::base::id::Id;
-use crate::observe::{Active, Event, Observer, Site};
+use crate::observe::{Event, Observed};
 use crate::program::host::Arg;
 use crate::program::host::Entry;
 use crate::program::image::Image;
@@ -29,7 +29,7 @@ pub struct Indexed<'t> {
     pub(crate) trees: Trees<'t>,
     pub(crate) image: &'t Image,
     pub(crate) hooks: &'t [Hooks],
-    pub(crate) observer: &'t Active,
+    pub(crate) observer: &'t Observed,
     pub(crate) rules_of: &'t (dyn Fn(Trees<'_>, Id<Tree>) -> usize + Sync),
     pub(crate) budget: &'t Meter,
     pub(crate) set_index: Box<[std::sync::OnceLock<FxHashMap<u32, Vec<Loc>>>]>,
@@ -42,7 +42,7 @@ impl<'t> Indexed<'t> {
         trees: Trees<'t>,
         image: &'t Image,
         hooks: &'t [Hooks],
-        observer: &'t Active,
+        observer: &'t Observed,
         rules_of: &'t (dyn Fn(Trees<'_>, Id<Tree>) -> usize + Sync),
         budget: &'t Meter,
     ) -> Self {
@@ -153,6 +153,10 @@ pub(crate) enum Memo {
         deps: u64,
         stamp: u64,
         within: Option<(u64, Vec<Key>)>,
+        #[cfg_attr(
+            not(feature = "profile"),
+            expect(dead_code, reason = "only the profile feature reads it")
+        )]
         capped: bool,
         hit: Cell<bool>,
     },
@@ -219,7 +223,7 @@ pub struct Run<'t> {
     pub(crate) phase: &'t Phase,
     pub(crate) image: &'t Image,
     pub(crate) hooks: &'t [Hooks],
-    pub(crate) observer: &'t Active,
+    pub(crate) observer: &'t Observed,
     pub(crate) graph_reads: std::cell::RefCell<Vec<crate::tree::graph::End>>,
     pub(crate) out: Out,
     pub(crate) states: Box<[Box<dyn Any>]>,
@@ -243,9 +247,14 @@ impl<'t> Run<'t> {
         phase: &'t Phase,
         image: &'t Image,
         hooks: &'t [Hooks],
-        observer: &'t Active,
+        observer: &'t Observed,
     ) -> Self {
-        Observer::on(observer, Event::RunStart);
+        observer.on(Event::Run {
+            labels: &image.pipeline.labels,
+            phase: &phase.name,
+            tree: &input.trees.get(input.ti).label,
+            begin: true,
+        });
         Self {
             input,
             phase,
@@ -286,26 +295,15 @@ impl<'t> Run<'t> {
     }
 
     pub(crate) fn on(&self, e: Event<'_>) {
-        let count = |id: Id<crate::program::host::Entry>,
-                     f: fn(&mut crate::program::counters::Counts)| {
-            crate::program::counters::count(&mut self.counts.borrow_mut(), id, f);
-        };
-        match &e {
-            Event::Open(id) => count(*id, |c| c.calls += 1),
-            Event::Hit { key, .. } => count(key.0, |c| c.hits += 1),
-            Event::Miss { key, .. } => count(key.0, |c| c.misses += 1),
-            Event::Rerun { key, .. } => count(key.0, |c| c.cycles += 1),
-            Event::RuleClose { fired: true, .. } => self.fires.set(self.fires.get() + 1),
-            _ => {}
-        }
-        Observer::on(self.observer, e);
+        self.observer.on(e);
     }
 
-    pub(crate) fn site(&self) -> Site<'t> {
-        Site {
-            image: self.image,
-            phase: self.phase,
-        }
+    pub(crate) fn count(&self, id: Id<Entry>, f: fn(&mut crate::program::counters::Counts)) {
+        crate::program::counters::count(&mut self.counts.borrow_mut(), id, f);
+    }
+
+    pub(crate) fn fired(&self) {
+        self.fires.set(self.fires.get() + 1);
     }
 
     pub(crate) fn registry(&self) -> &'t crate::program::host::Registry {
@@ -394,11 +392,11 @@ impl<'t> Run<'t> {
         let tree = self.input.trees.get(self.input.ti).label.clone();
         for (id, counts) in self.counts.take().into_iter().enumerate() {
             if counts != crate::program::counters::Counts::default() {
-                let name = self.image.fn_name(self.phase, Id::new(id as u32));
-                self.out
-                    .counters
-                    .entries
-                    .insert((tree.clone(), self.phase.name.clone(), name), counts);
+                let name = self.image.pipeline.labels.function(Id::new(id as u32));
+                self.out.counters.entries.insert(
+                    (tree.clone(), self.phase.name.clone(), name.to_string()),
+                    counts,
+                );
             }
         }
         if self.fires.get() > 0 {
@@ -460,10 +458,11 @@ pub(crate) fn stamp(epochs: &[u64], mut deps: u64) -> u64 {
 
 impl Drop for Run<'_> {
     fn drop(&mut self) {
-        let label = &self.input.trees.get(self.input.ti).label;
-        self.on(Event::RunEnd {
-            site: self.site(),
-            label,
+        self.on(Event::Run {
+            labels: &self.image.pipeline.labels,
+            phase: &self.phase.name,
+            tree: &self.input.trees.get(self.input.ti).label,
+            begin: false,
         });
     }
 }

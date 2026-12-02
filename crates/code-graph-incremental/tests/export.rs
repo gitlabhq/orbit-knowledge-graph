@@ -194,6 +194,7 @@ fn options() -> driver::Options {
         cancelled: std::sync::Arc::new(|| false),
         family_finished: std::sync::Arc::new(|| {}),
         phase_started: std::sync::Arc::new(|_, _, _| {}),
+        observer: std::sync::Arc::new(()),
     }
 }
 

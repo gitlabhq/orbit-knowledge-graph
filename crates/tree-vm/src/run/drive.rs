@@ -1,7 +1,7 @@
 use rustc_hash::FxHashSet;
 
 use crate::base::error::Error;
-use crate::observe::Mark;
+use crate::observe::Event;
 use crate::program::Group;
 use crate::program::Phase;
 use crate::program::Pipeline;
@@ -370,12 +370,12 @@ impl Engine {
                 }
             }
             let edges = pass_edges(&state.session, from);
-            machine.checkpoint(Mark {
+            self.on(Event::Checkpoint {
                 machine: "group",
                 of: &group.name,
                 at: n,
-                dirty: &[],
-                edges: &edges,
+                dirty: 0,
+                edges: edges.len(),
             });
             n += 1;
             let now: FxHashSet<Edge> = edges.into_iter().collect();

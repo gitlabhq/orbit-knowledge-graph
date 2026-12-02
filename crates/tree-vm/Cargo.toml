@@ -13,7 +13,7 @@ path = "testkit/main.rs"
 required-features = ["testkit"]
 
 [features]
-profile = ["dep:libproc"]
+profile = ["dep:libproc", "dep:thread_local"]
 testkit = []
 
 [dependencies]
@@ -30,6 +30,7 @@ serde-saphyr = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 smallvec = { workspace = true }
 stacker = { workspace = true }
+thread_local = { workspace = true, optional = true }
 twox-hash = { workspace = true, features = ["xxhash3_64", "xxhash3_128"] }
 zstd = { workspace = true }
 

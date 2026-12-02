@@ -33,6 +33,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .and_then(|s| s.parse().ok())
             .unwrap_or(default)
     };
+    #[cfg(feature = "profile")]
+    let observer: Arc<dyn tree_vm::Observer> = match std::env::var_os("CGI_OBSERVE_DIR") {
+        Some(dir) => {
+            let every = setting("CGI_OBSERVE_SAMPLE_MS", 1000) as u64;
+            let trace = std::env::var("CGI_TRACE").unwrap_or_default();
+            tree_vm::Tsv::new(
+                dir.as_ref(),
+                std::time::Duration::from_millis(every),
+                &trace,
+            )?
+        }
+        None => Arc::new(()),
+    };
+    #[cfg(not(feature = "profile"))]
+    let observer: Arc<dyn tree_vm::Observer> = Arc::new(());
     let options = driver::Options {
         limits: Config::UNLIMITED,
         groups: tree_vm::Groups {
@@ -58,6 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ))
             );
         }),
+        observer,
     };
     let selected_files =
         code_graph_incremental::driver::candidates(&repository, options.limits.max_inputs).count();
@@ -88,8 +104,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         },
     )?;
-    #[cfg(feature = "profile")]
-    tree_vm::flush();
     let (counts, _) = written.into_inner().map_err(|error| error.to_string())?;
     println!(
         "{}",

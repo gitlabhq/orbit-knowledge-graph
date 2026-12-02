@@ -1,37 +1,37 @@
 use code_graph_incremental::driver;
 use code_graph_incremental::language::SupportLang;
-use tree_vm::{Config, Engine, Meter};
+use tree_vm::{Config, Meter, Tsv};
 mod common;
 
 #[test]
 fn traced_firing_records_calls_results_and_edges() {
-    let temp = tempfile::tempdir().unwrap();
-    let repo = std::env::var_os("TRACE_REPO").map_or_else(|| temp.path().to_owned(), Into::into);
-    std::fs::write(repo.join("utils.py"), "def helper(x):\n    return x\n").unwrap();
+    let repo = tempfile::tempdir().unwrap();
     std::fs::write(
-        repo.join("main.py"),
+        repo.path().join("utils.py"),
+        "def helper(x):\n    return x\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.path().join("main.py"),
         "from utils import helper\n\ndef run():\n    helper(1)\n",
     )
     .unwrap();
-    let out = repo.join("trace.txt");
-    if std::env::var_os("CGI_TRACE").is_some() {
-        let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
-            .config(Config::UNLIMITED)
-            .build()
-            .unwrap();
-        driver::index(&engine, &common::walk(&repo), &Meter::none()).unwrap();
-        return;
-    }
-    let child_with_trace_env = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "traced_firing_records_calls_results_and_edges"])
-        .env("CGI_TRACE", "resolve:main.py:*")
-        .env("CGI_TRACE_OUT", &out)
-        .env("TRACE_REPO", &repo)
-        .status()
+    let out = tempfile::tempdir().unwrap();
+    let tsv = Tsv::new(
+        out.path(),
+        std::time::Duration::from_secs(60),
+        "resolve:main.py:*",
+    )
+    .unwrap();
+    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
+        .config(Config::UNLIMITED)
+        .observer(tsv.clone())
+        .build()
         .unwrap();
-    assert!(child_with_trace_env.success());
+    driver::index(&engine, &common::walk(repo.path()), &Meter::none()).unwrap();
+    tsv.flush();
 
-    let trace = std::fs::read_to_string(&out).unwrap();
+    let trace = std::fs::read_to_string(out.path().join("trace.tsv")).unwrap();
     assert!(
         trace.starts_with("TRACE ==== fire resolve:main.py:"),
         "{trace}"

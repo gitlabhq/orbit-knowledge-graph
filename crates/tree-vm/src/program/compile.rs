@@ -10,7 +10,8 @@ use crate::program::host::Entry;
 use crate::program::host::Kind;
 use crate::program::host::{Registration, Registry};
 use crate::program::{
-    Cases, Def, Group, Indexer, Match, Pass, Phase, Pipeline, Roles, RowShape, Template, TreeSets,
+    Cases, Def, Group, Indexer, Labels, Match, Pass, Phase, Pipeline, Roles, RowShape, Template,
+    TreeSets,
 };
 use crate::syntax::parse::{Rule, child, first, rule, text};
 use crate::syntax::{self, DataSpec, DefBody, Pair, Parsed, Placed, Program, Rules, Section};
@@ -119,6 +120,11 @@ impl Pipeline {
             .map(|g| group(g, &phases))
             .collect::<R<Vec<_>>>()?;
         Ok(Self {
+            labels: Arc::new(Labels {
+                functions: Labels::functions(&registry, &defs),
+                #[cfg(feature = "profile")]
+                indexes: Labels::indexes(&indexers),
+            }),
             registry,
             phases,
             groups,

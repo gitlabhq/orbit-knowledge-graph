@@ -3,8 +3,7 @@ use smallvec::SmallVec;
 
 use crate::base::id::Id;
 use crate::base::state::{Stage, Writes};
-use crate::observe::Mark;
-use crate::observe::{Event, Vm, VmCounts};
+use crate::observe::{Event, VmCounts};
 use crate::pattern::{self, Cap, Nodes, Pat};
 use crate::program::out::Out;
 use crate::program::{Pass, Phase, Template};
@@ -151,14 +150,13 @@ fn run_phase(
             })
             .collect();
         round.end(machine::Round::Committed(n));
-        let dirty: Vec<Id<Tree>> = pending.iter().map(|&i| walk[i]).collect();
-        engine.on(Event::Checkpoint(Mark {
+        engine.on(Event::Checkpoint {
             machine: "round",
             of: &phase.name,
             at: n,
-            dirty: &dirty,
-            edges: &last,
-        }));
+            dirty: pending.len(),
+            edges: last.len(),
+        });
         n += 1;
         if !phase.until_stable || pending.is_empty() {
             break Ok(None);
@@ -258,11 +256,11 @@ fn walk_shared(
             );
             let meter = budget.under(scope);
             let mut done = TreeRun::default();
-            engine.on(Event::Vm(Vm::Enter {
+            engine.on(Event::Enter {
                 phase: &phase.name,
                 round: Some(round),
                 tree: &trees.get(top).label,
-            }));
+            });
             let walked = (|| {
                 for ti in (top.get()..top.get() + len).map(Id::new) {
                     for (rules, passes) in walks(phase, engine, trees, ti) {
@@ -400,11 +398,11 @@ fn walk_group<S: Commit>(
     );
     let meter = budget.under(scope);
     let mut done = TreeRun::default();
-    engine.on(Event::Vm(Vm::Enter {
+    engine.on(Event::Enter {
         phase: &phase.name,
         round: Some(round),
         tree: &group[0].label,
-    }));
+    });
     let walked = (|| {
         let mut k = 0;
         while k < group.len() {
