@@ -5,6 +5,7 @@ module:
   imports: [canonical, display_fragments, shapes]
   files:
     extensions: [dockerfile, containerfile]
+    grammar: containerfile
     file_names:
       exact: [dockerfile, containerfile]
       prefixes: ["dockerfile.", "containerfile."]

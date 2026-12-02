@@ -3,7 +3,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use code_graph_incremental::driver;
-use code_graph_incremental::language::SupportLang;
 use tree_vm::Config;
 use tree_vm::Meter;
 use tree_vm::ext::{Axis, Stop};
@@ -41,7 +40,7 @@ fn sleeps_past_budget() -> Meter {
 fn per_file_budgets_count_thread_cpu_time_not_time_asleep() {
     let repo = tempfile::tempdir().unwrap();
     write_all(repo.path(), &[("main.py", MAIN), ("utils.py", UTILS)]);
-    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
+    let engine = code_graph_incremental::CodeGraph::engine("python")
         .config(
             Config::UNLIMITED
                 .budget("file_parse_ms", Axis::Millis, BUDGET_MS)
@@ -72,7 +71,7 @@ fn a_time_budget_kills_with_its_label() {
     );
     write_all(repo.path(), &[("table.py", &table)]);
     let limits = Config::UNLIMITED.budget("file_rewrite_ms", Axis::Millis, 0);
-    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
+    let engine = code_graph_incremental::CodeGraph::engine("python")
         .config(limits)
         .build()
         .unwrap();

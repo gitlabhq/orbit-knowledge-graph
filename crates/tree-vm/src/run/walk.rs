@@ -634,13 +634,20 @@ fn mount(
     name: u32,
     budget: &Meter,
 ) {
-    let symbols = &engine.image.symbols;
+    let frontend = engine.image.symbols.syms.name(name);
+    let unmounted = |reason: &str| {
+        engine.on(Event::Unmounted {
+            tree: &group[k].label,
+            frontend,
+            reason,
+        })
+    };
     let depth = std::iter::successors(group[k].mount, |m| group[m.host as usize].mount).count();
-    let Some(route) = engine.frontend.named(symbols.syms.name(name)) else {
-        return;
+    let Some(route) = engine.frontend.named(frontend) else {
+        return unmounted("unknown_frontend");
     };
     if depth >= MAX_MOUNT_DEPTH {
-        return;
+        return unmounted("too_deep");
     }
     let host = &group[k];
     let base = *host.node(at);
@@ -655,14 +662,16 @@ fn mount(
         label: &host.label,
         text: Some(text),
     };
-    let Ok((crate::tree::TreeBuilder(sub), _)) = engine.frontend.build(
+    let built = engine.frontend.build(
         crate::run::Route::Input(route),
         &[input],
         engine.vocab(),
         &engine.image.config,
         budget,
-    ) else {
-        return;
+    );
+    let crate::tree::TreeBuilder(sub) = match built {
+        Ok((tree, _)) => tree,
+        Err(stop) => return unmounted(&stop.label),
     };
     let mut tree = Tree::new(point);
     tree.label = host.label.clone();

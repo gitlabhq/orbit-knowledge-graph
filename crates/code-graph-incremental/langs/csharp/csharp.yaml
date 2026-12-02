@@ -3,7 +3,7 @@ module:
   layer: languages
   applies: { scope: csharp }
   imports: [canonical, display_fragments, shapes, statements]
-  files: { extensions: [cs] }
+  files: { extensions: [cs], grammar: c_sharp }
 
 data:
   source_roots: [src]

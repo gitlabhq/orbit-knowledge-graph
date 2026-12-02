@@ -127,6 +127,11 @@ pub enum Event<'a> {
         counts: VmCounts,
     },
     Killed(&'a Stop),
+    Unmounted {
+        tree: &'a str,
+        frontend: &'a str,
+        reason: &'a str,
+    },
 }
 
 #[cfg(feature = "profile")]

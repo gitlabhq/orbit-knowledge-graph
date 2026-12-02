@@ -5,7 +5,7 @@ use super::super::pipeline::IndexingReport;
 use code_graph::v2::pipeline::{FileTimingEntry, LanguageTimings};
 use code_graph::v2::{OnBatch, SinkError};
 use code_graph_incremental::driver;
-use code_graph_incremental::language::SupportLang;
+use code_graph_incremental::language::Language;
 use code_graph_incremental::{Envelope, Error, Scalar, backend::tables::ExportConfig};
 
 use super::super::{
@@ -220,7 +220,7 @@ fn file_timings(inputs: &[tree_vm::ext::Parsed]) -> Vec<FileTimingEntry> {
                 parse_ms,
                 resolve_ms: 0.0,
                 total_ms: parse_ms,
-                language: <&str>::from(SupportLang::from_path(&input.label)?).to_owned(),
+                language: Language::from_path(&input.label)?.name().to_owned(),
             })
         })
         .collect();

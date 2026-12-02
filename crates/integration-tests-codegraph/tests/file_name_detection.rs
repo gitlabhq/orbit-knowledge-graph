@@ -1,5 +1,5 @@
 use code_graph::v2::config::{Language, detect_language_from_path};
-use code_graph_incremental::language::SupportLang;
+use code_graph_incremental::language::Language as Incremental;
 
 #[test]
 fn both_engines_agree_which_file_names_are_dockerfiles() {
@@ -30,7 +30,7 @@ fn both_engines_agree_which_file_names_are_dockerfiles() {
         "Makefile",
     ];
     for name in names {
-        let incremental = SupportLang::from_path(name) == Some(SupportLang::Dockerfile);
+        let incremental = Incremental::from_path(name) == Incremental::named("dockerfile");
         let v2 = detect_language_from_path(name) == Some(Language::Dockerfile);
         assert_eq!(incremental, v2, "{name}");
     }
@@ -44,7 +44,7 @@ fn an_extension_only_one_engine_knows_follows_that_engines_table() {
         ("Dockerfile.rake", true, false),
     ] {
         assert_eq!(
-            SupportLang::from_path(name) == Some(SupportLang::Dockerfile),
+            Incremental::from_path(name) == Incremental::named("dockerfile"),
             incremental,
             "incremental {name}"
         );
@@ -84,8 +84,8 @@ fn every_copy_of_the_ignored_extensions_agrees() {
             "v2 treats {name} as a Dockerfile"
         );
         assert_ne!(
-            SupportLang::from_path(&name),
-            Some(SupportLang::Dockerfile),
+            Incremental::from_path(&name),
+            Incremental::named("dockerfile"),
             "incremental treats {name} as a Dockerfile"
         );
     }

@@ -3,7 +3,7 @@ module:
   layer: languages
   applies: { scope: hcl }
   imports: [canonical, display_fragments, shapes]
-  files: { extensions: [tf, tfvars, hcl] }
+  files: { extensions: [tf, tfvars, hcl], grammar: hcl }
 
 define:
   override single_role(ROOT):

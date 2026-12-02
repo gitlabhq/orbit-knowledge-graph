@@ -6,7 +6,7 @@ pub use state::open;
 pub use tree_vm::Report;
 
 use crate::error::Error;
-use crate::language::SupportLang;
+use crate::language::Language;
 use tree_vm::Engine;
 use tree_vm::ext::{About, Source};
 use tree_vm::{Fingerprint, Meter, Session};
@@ -17,7 +17,7 @@ pub fn candidates(
 ) -> impl Iterator<Item = &orbit_utils::vfs::File<'static, ()>> {
     repository
         .files()
-        .filter(|file| file.keeps() && SupportLang::from_path(&file.path).is_some())
+        .filter(|file| file.keeps() && Language::from_path(&file.path).is_some())
         .take(if max_files == 0 {
             usize::MAX
         } else {

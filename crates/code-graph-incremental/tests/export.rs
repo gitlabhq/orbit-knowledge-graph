@@ -2,7 +2,6 @@ use std::path::Path;
 
 use arrow::record_batch::RecordBatch;
 use code_graph_incremental::backend::tables::{self, ExportConfig, Scope, Tables};
-use code_graph_incremental::language::SupportLang;
 use code_graph_incremental::{Envelope, Error, Scalar, driver};
 use tree_vm::{Config, Engine, Meter};
 mod common;
@@ -71,7 +70,7 @@ fn export_config_emits_typed_metadata_and_envelope_overrides() {
     let repo = tempfile::tempdir().unwrap();
     write_all(repo.path(), &[("main.py", MAIN.as_bytes())]);
     let sources = common::walk(repo.path());
-    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
+    let engine = code_graph_incremental::CodeGraph::engine("python")
         .config(Config::UNLIMITED)
         .build()
         .unwrap();
@@ -139,7 +138,7 @@ fn export_config_emits_typed_metadata_and_envelope_overrides() {
 }
 
 fn export_repo(root: &Path) -> Exported {
-    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
+    let engine = code_graph_incremental::CodeGraph::engine("python")
         .config(Config::UNLIMITED)
         .build()
         .unwrap();
@@ -465,7 +464,7 @@ fn exporting_deeply_nested_definitions_grows_linearly() {
         source += &"}\n".repeat(levels);
         let repo = tempfile::tempdir().unwrap();
         write_all(repo.path(), &[("deep.js", source.as_bytes())]);
-        let engine = code_graph_incremental::CodeGraph::engine(SupportLang::JavaScript.group())
+        let engine = code_graph_incremental::CodeGraph::engine("js_ts")
             .config(Config::UNLIMITED)
             .build()
             .unwrap();
@@ -505,7 +504,7 @@ fn exporting_some_trees_matches_the_full_export_of_those_files() {
         repo.path(),
         &[("utils.py", UTILS.as_bytes()), ("main.py", MAIN.as_bytes())],
     );
-    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
+    let engine = code_graph_incremental::CodeGraph::engine("python")
         .config(Config::UNLIMITED)
         .build()
         .unwrap();

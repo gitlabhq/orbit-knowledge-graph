@@ -3,7 +3,7 @@ module:
   layer: languages
   applies: { scope: lua }
   imports: [canonical, display_fragments, shapes]
-  files: { extensions: [lua] }
+  files: { extensions: [lua], grammar: lua }
 
 data:
   source_roots: [src, lua, lib]

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use code_graph_incremental::language::{SupportLang, all_languages};
+use code_graph_incremental::language::Language;
 use code_graph_incremental::{driver, frontend};
 use orbit_utils::vfs::{Decision, Vfs};
 use tree_vm::ext::TreeBuilder;
@@ -62,7 +62,7 @@ fn unread_sources_and_manifests_remain_in_the_graph_and_report() {
     for path in ["main.ts", "package.json"] {
         std::fs::remove_file(root.path().join(path)).unwrap();
     }
-    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::TypeScript.group())
+    let engine = code_graph_incremental::CodeGraph::engine("js_ts")
         .config(Config::UNLIMITED)
         .build()
         .unwrap();
@@ -77,13 +77,13 @@ fn unread_sources_and_manifests_remain_in_the_graph_and_report() {
 
 #[test]
 fn every_configured_language_parses_when_classified_for_parsing() {
-    for (lang, entry) in all_languages() {
+    for lang in Language::all() {
         let repo = tempfile::tempdir().unwrap();
-        let path = format!("a.{}", entry.extensions()[0]);
-        let source: &[u8] = match lang {
-            SupportLang::Markdown => b"# x",
-            SupportLang::Vue => b"<script>x</script>",
-            SupportLang::GraphQl => b"query x { id }",
+        let path = format!("a.{}", lang.extensions()[0]);
+        let source: &[u8] = match lang.name() {
+            "markdown" => b"# x",
+            "vue" => b"<script>x</script>",
+            "graphql" => b"query x { id }",
             _ => b"x",
         };
         write_all(repo.path(), &[(&path, source)]);
@@ -108,7 +108,7 @@ fn tsx_inside_the_typescript_pipeline_gets_the_tsx_grammar() {
         repo.path(),
         &[("app.tsx", jsx), ("util.ts", b"export const n = 1;\n")],
     );
-    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::TypeScript.group())
+    let engine = code_graph_incremental::CodeGraph::engine("js_ts")
         .config(Config::UNLIMITED)
         .build()
         .unwrap();
@@ -139,7 +139,7 @@ fn only_this_familys_files_are_parsed() {
             ("data.json", b"{}"),
         ],
     );
-    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
+    let engine = code_graph_incremental::CodeGraph::engine("python")
         .config(Config::UNLIMITED)
         .build()
         .unwrap();
@@ -192,7 +192,7 @@ fn a_family_parses_each_member_with_its_own_grammar() {
             ("main.py", b"x = 1\n"),
         ],
     );
-    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Kotlin.group())
+    let engine = code_graph_incremental::CodeGraph::engine("jvm")
         .config(Config::UNLIMITED)
         .build()
         .unwrap();
@@ -233,8 +233,8 @@ fn container_build_files_are_recognized_by_name() {
         "Dockerfile.mri.release",
     ] {
         assert_eq!(
-            SupportLang::from_path(path),
-            Some(SupportLang::Dockerfile),
+            Language::from_path(path),
+            Language::named("dockerfile"),
             "{path}"
         );
     }
@@ -248,13 +248,13 @@ fn container_build_files_are_recognized_by_name() {
         "Dockerfile.wip.diff",
     ] {
         assert_ne!(
-            SupportLang::from_path(path),
-            Some(SupportLang::Dockerfile),
+            Language::from_path(path),
+            Language::named("dockerfile"),
             "{path}"
         );
     }
     assert_eq!(
-        SupportLang::from_path("Dockerfile.py"),
-        Some(SupportLang::Python)
+        Language::from_path("Dockerfile.py"),
+        Some(Language::named("python").unwrap())
     );
 }

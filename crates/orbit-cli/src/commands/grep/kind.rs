@@ -34,7 +34,7 @@ const DEFINITIONS: &[&str] = &[
 ];
 const VALUE_KINDS: &[&str] = &["Variable", "Var", "Constant", "Const", "Static", "Local"];
 pub(super) fn languages(requested: &mut Vec<String>) -> Vec<String> {
-    use code_graph_incremental::language::{SupportLang, all_languages};
+    use code_graph_incremental::language::Language;
     let mut builder = ignore::types::TypesBuilder::new();
     builder.add_defaults();
     let definitions = builder.definitions();
@@ -42,9 +42,8 @@ pub(super) fn languages(requested: &mut Vec<String>) -> Vec<String> {
         if definitions.iter().any(|def| def.name() == name) {
             return Some(name.to_string());
         }
-        let language = SupportLang::from_alias(name).or_else(|| SupportLang::from_group(name))?;
-        let (_, entry) = all_languages().find(|(lang, _)| *lang == language)?;
-        let glob = format!("*.{}", entry.extensions().first()?);
+        let language = Language::from_alias(name).or_else(|| Language::from_group(name))?;
+        let glob = format!("*.{}", language.extensions().first()?);
         definitions
             .iter()
             .find(|def| def.globs().contains(&glob))

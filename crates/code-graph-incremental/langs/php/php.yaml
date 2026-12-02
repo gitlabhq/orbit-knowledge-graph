@@ -3,7 +3,7 @@ module:
   layer: languages
   applies: { scope: php }
   imports: [canonical, display_fragments, shapes]
-  files: { extensions: [php, phtml] }
+  files: { extensions: [php, phtml], grammar: php }
 
 data:
   source_roots: [src, app, lib]

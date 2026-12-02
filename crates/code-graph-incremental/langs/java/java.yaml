@@ -3,7 +3,7 @@ module:
   layer: languages
   applies: { scope: java }
   imports: [canonical, display_fragments, shapes, statements]
-  files: { extensions: [java] }
+  files: { extensions: [java], grammar: java }
 
 data:
   source_roots:

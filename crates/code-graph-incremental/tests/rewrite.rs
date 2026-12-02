@@ -1,7 +1,6 @@
 use std::path::Path;
 
 use code_graph_incremental::driver;
-use code_graph_incremental::language::SupportLang;
 use tree_vm::ext::Stop;
 use tree_vm::{Config, Engine, Meter, Session};
 mod common;
@@ -25,7 +24,7 @@ fn rewrite_repo(engine: &Engine, root: &Path) -> (Session, Vec<Stop>) {
 }
 
 fn python_env(limits: Config) -> Engine {
-    code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
+    code_graph_incremental::CodeGraph::engine("python")
         .config(limits)
         .build()
         .unwrap()

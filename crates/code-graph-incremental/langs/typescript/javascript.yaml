@@ -3,4 +3,4 @@ module:
   layer: languages
   applies: { scope: javascript }
   imports: [typescript]
-  files: { extensions: [js, jsx, mjs, cjs], aliases: [js, javascript] }
+  files: { extensions: [js, jsx, mjs, cjs], grammar: tsx, aliases: [js, javascript] }

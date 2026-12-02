@@ -1,37 +1,65 @@
 use std::ops::ControlFlow;
 
-use crate::language::SupportLang;
 use tree_vm::ext::Vocab;
 use tree_vm::ext::{Axis, Stop};
 use tree_vm::ext::{NodeSpec, TreeBuilder};
 
-fn grammar(lang: SupportLang) -> tree_sitter::Language {
-    match lang {
-        SupportLang::Bash => tree_sitter_bash::LANGUAGE.into(),
-        SupportLang::C => tree_sitter_c::LANGUAGE.into(),
-        SupportLang::Dockerfile => tree_sitter_containerfile::LANGUAGE.into(),
-        SupportLang::Cpp => tree_sitter_cpp::LANGUAGE.into(),
-        SupportLang::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
-        SupportLang::Elixir => tree_sitter_elixir::LANGUAGE.into(),
-        SupportLang::Go => tree_sitter_go::LANGUAGE.into(),
-        SupportLang::Hcl => tree_sitter_hcl::LANGUAGE.into(),
-        SupportLang::Java => tree_sitter_java::LANGUAGE.into(),
-        SupportLang::Kotlin => tree_sitter_kotlin::LANGUAGE.into(),
-        SupportLang::Lua => tree_sitter_lua::LANGUAGE.into(),
-        SupportLang::Php => tree_sitter_php::LANGUAGE_PHP.into(),
-        SupportLang::Python => tree_sitter_python::LANGUAGE.into(),
-        SupportLang::Ruby => tree_sitter_ruby::LANGUAGE.into(),
-        SupportLang::Rust => tree_sitter_rust::LANGUAGE.into(),
-        SupportLang::Scala => tree_sitter_scala::LANGUAGE.into(),
-        SupportLang::Swift => tree_sitter_swift::LANGUAGE.into(),
-        SupportLang::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-        SupportLang::Tsx | SupportLang::JavaScript => tree_sitter_typescript::LANGUAGE_TSX.into(),
-        SupportLang::Haskell => tree_sitter_haskell::LANGUAGE.into(),
-        SupportLang::OCaml => tree_sitter_ocaml::LANGUAGE_OCAML.into(),
-        SupportLang::Zig => tree_sitter_zig::LANGUAGE.into(),
-        SupportLang::Markdown | SupportLang::Vue | SupportLang::GraphQl => {
-            unreachable!("{lang:?} has a hand-written reader")
-        }
+pub struct Grammar {
+    name: &'static str,
+    language: tree_sitter::Language,
+}
+
+impl Grammar {
+    pub fn new(name: &'static str, language: tree_sitter::Language) -> Self {
+        Grammar { name, language }
+    }
+
+    pub fn parse(
+        &self,
+        source: &str,
+        lang: Vocab<'_>,
+        label: &str,
+        sentinel: &tree_vm::Meter,
+        max_depth: usize,
+    ) -> Result<(TreeBuilder, Option<Stop>), Stop> {
+        sentinel.spend(0)?;
+        CACHE.with(|cache| {
+            let mut c = cache.borrow_mut();
+            c.ensure(self, lang);
+            c.parser.reset();
+            let mut stopped = None;
+            let mut guard = parse_guard();
+            let mut progress = |state: &tree_sitter::ParseState| {
+                let stop = match sentinel.spend(1) {
+                    Ok(()) => match guard(state.current_byte_offset()) {
+                        ControlFlow::Continue(()) => return ControlFlow::Continue(()),
+                        ControlFlow::Break((reason, axis, spent, limit)) => {
+                            Stop::new(reason, label, axis, spent, limit)
+                        }
+                    },
+                    Err(error) => error,
+                };
+                stopped = Some(stop);
+                ControlFlow::Break(())
+            };
+            let mut input = |offset: usize, _: tree_sitter::Point| {
+                source.as_bytes().get(offset..).unwrap_or(&[])
+            };
+            let options = tree_sitter::ParseOptions::new().progress_callback(&mut progress);
+            let ts_tree = c
+                .parser
+                .parse_with_options(&mut input, None, Some(options))
+                .ok_or_else(|| {
+                    stopped.unwrap_or_else(|| Stop::new("parse", label, Axis::Fail, 0, 0))
+                })?;
+            sentinel.spend(0)?;
+            let (tree, depth) = from_tree_sitter(
+                source, &ts_tree, lang, &c.kinds, &c.fields, label, max_depth,
+            );
+            sentinel.spend(0)?;
+            let cut = depth.map(|depth| Stop::cut("depth", label, depth as u64, max_depth as u64));
+            Ok((tree, cut))
+        })
     }
 }
 
@@ -123,19 +151,19 @@ fn from_tree_sitter(
 }
 
 struct TsCache {
-    lang: Option<(SupportLang, u64)>,
+    lang: Option<(&'static str, u64)>,
     kinds: Vec<u16>,
     fields: Vec<u16>,
     parser: tree_sitter::Parser,
 }
 
 impl TsCache {
-    fn ensure(&mut self, support_lang: SupportLang, lang: Vocab<'_>) {
-        let key = (support_lang, lang.id());
+    fn ensure(&mut self, grammar: &Grammar, lang: Vocab<'_>) {
+        let key = (grammar.name, lang.id());
         if self.lang == Some(key) {
             return;
         }
-        let ts = grammar(support_lang);
+        let ts = &grammar.language;
         self.kinds = (0..ts.node_kind_count() as u16)
             .map(|id| ts.node_kind_for_id(id).map_or(0, |s| lang.kind(s)))
             .collect();
@@ -146,7 +174,7 @@ impl TsCache {
             )
             .collect();
         self.parser
-            .set_language(&ts)
+            .set_language(ts)
             .expect("compiled-in grammar matches the tree-sitter ABI");
         self.lang = Some(key);
     }
@@ -157,64 +185,6 @@ thread_local! {
         lang: None, kinds: Vec::new(), fields: Vec::new(),
         parser: tree_sitter::Parser::new(),
     });
-}
-
-#[cfg(test)]
-pub(crate) fn parse(
-    source: &str,
-    language: SupportLang,
-    lang: Vocab<'_>,
-    label: &str,
-) -> Result<TreeBuilder, Stop> {
-    let sentinel = tree_vm::Meter::none();
-    parse_with_sentinel(source, language, lang, label, &sentinel, 0).map(|(tree, _)| tree)
-}
-
-pub fn parse_with_sentinel(
-    source: &str,
-    support_lang: SupportLang,
-    lang: Vocab<'_>,
-    label: &str,
-    sentinel: &tree_vm::Meter,
-    max_depth: usize,
-) -> Result<(TreeBuilder, Option<Stop>), Stop> {
-    sentinel.spend(0)?;
-    CACHE.with(|cache| {
-        let mut c = cache.borrow_mut();
-        c.ensure(support_lang, lang);
-        c.parser.reset();
-        let mut stopped = None;
-        let mut guard = parse_guard();
-        let mut progress = |state: &tree_sitter::ParseState| {
-            let stop = match sentinel.spend(1) {
-                Ok(()) => match guard(state.current_byte_offset()) {
-                    ControlFlow::Continue(()) => return ControlFlow::Continue(()),
-                    ControlFlow::Break((reason, axis, spent, limit)) => {
-                        Stop::new(reason, label, axis, spent, limit)
-                    }
-                },
-                Err(error) => error,
-            };
-            stopped = Some(stop);
-            ControlFlow::Break(())
-        };
-        let mut input =
-            |offset: usize, _: tree_sitter::Point| source.as_bytes().get(offset..).unwrap_or(&[]);
-        let options = tree_sitter::ParseOptions::new().progress_callback(&mut progress);
-        let ts_tree = c
-            .parser
-            .parse_with_options(&mut input, None, Some(options))
-            .ok_or_else(|| {
-                stopped.unwrap_or_else(|| Stop::new("parse", label, Axis::Fail, 0, 0))
-            })?;
-        sentinel.spend(0)?;
-        let (tree, depth) = from_tree_sitter(
-            source, &ts_tree, lang, &c.kinds, &c.fields, label, max_depth,
-        );
-        sentinel.spend(0)?;
-        let cut = depth.map(|depth| Stop::cut("depth", label, depth as u64, max_depth as u64));
-        Ok((tree, cut))
-    })
 }
 
 const MAX_STALL: usize = 100_000;
@@ -242,11 +212,25 @@ fn parse_guard() -> impl FnMut(usize) -> ControlFlow<(&'static str, Axis, u64, u
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::language::Language;
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
     use std::time::Duration;
+
+    fn grammar(name: &str) -> &'static Grammar {
+        match Language::named(name).unwrap().grammar() {
+            crate::frontend::Grammar::TreeSitter(grammar) => grammar,
+            crate::frontend::Grammar::Native(_) => unreachable!("{name} is tree-sitter"),
+        }
+    }
+
+    fn parse(source: &str, name: &str, label: &str) -> Result<TreeBuilder, Stop> {
+        let vocab = tree_vm::Vocabulary::default();
+        (grammar(name).parse(source, vocab.vocab(), label, &tree_vm::Meter::none(), 0))
+            .map(|(tree, _)| tree)
+    }
 
     #[test]
     fn a_parse_stops_after_too_many_steps_without_progress() {
@@ -262,15 +246,7 @@ mod tests {
         let source = "def f(x):\n    return x\n".repeat(2_000);
         let killed = std::thread::Builder::new()
             .stack_size(224 * 1024)
-            .spawn(move || {
-                parse(
-                    &source,
-                    SupportLang::Python,
-                    tree_vm::Vocabulary::default().vocab(),
-                    "main.py",
-                )
-                .err()
-            })
+            .spawn(move || parse(&source, "python", "main.py").err())
             .unwrap()
             .join()
             .unwrap()
@@ -284,17 +260,18 @@ mod tests {
         let levels = 50_000;
         let source = format!("{}{}", "{\n".repeat(levels), "}\n".repeat(levels));
         let started = cpu_time::ThreadTime::now();
-        let killed = parse_with_sentinel(
-            &source,
-            SupportLang::JavaScript,
-            tree_vm::Vocabulary::default().vocab(),
-            "deep.js",
-            &tree_vm::Meter::none(),
-            10,
-        )
-        .unwrap()
-        .1
-        .unwrap();
+        let vocab = tree_vm::Vocabulary::default();
+        let killed = grammar("javascript")
+            .parse(
+                &source,
+                vocab.vocab(),
+                "deep.js",
+                &tree_vm::Meter::none(),
+                10,
+            )
+            .unwrap()
+            .1
+            .unwrap();
         assert!(killed.limit == 10 && killed.spent > levels as u64);
         assert!(started.elapsed() < Duration::from_secs(5));
     }
@@ -302,17 +279,18 @@ mod tests {
     #[test]
     fn a_tree_cut_at_the_depth_limit_reports_its_real_depth() {
         let source = format!("x = {}1{}\n", "[".repeat(50), "]".repeat(50));
-        let killed = parse_with_sentinel(
-            &source,
-            SupportLang::Python,
-            tree_vm::Vocabulary::default().vocab(),
-            "deep.py",
-            &tree_vm::Meter::none(),
-            10,
-        )
-        .unwrap()
-        .1
-        .unwrap();
+        let vocab = tree_vm::Vocabulary::default();
+        let killed = grammar("python")
+            .parse(
+                &source,
+                vocab.vocab(),
+                "deep.py",
+                &tree_vm::Meter::none(),
+                10,
+            )
+            .unwrap()
+            .1
+            .unwrap();
         assert!(killed.limit == 10 && killed.spent > 50);
     }
 
@@ -325,26 +303,12 @@ mod tests {
         }));
         let lang = tree_vm::Vocabulary::default();
         let source = "def example():\n    return 42\n".repeat(20000);
-        let error = parse_with_sentinel(
-            &source,
-            SupportLang::Python,
-            lang.vocab(),
-            "large.py",
-            &sentinel,
-            0,
-        )
-        .err()
-        .unwrap();
+        let error = grammar("python")
+            .parse(&source, lang.vocab(), "large.py", &sentinel, 0)
+            .err()
+            .unwrap();
         assert_eq!(error.axis, Axis::Cancel);
         assert!(checks.load(Ordering::Relaxed) >= 2);
-        assert!(
-            parse(
-                "def valid(): pass\n",
-                SupportLang::Python,
-                lang.vocab(),
-                "valid.py"
-            )
-            .is_ok()
-        );
+        assert!(parse("def valid(): pass\n", "python", "valid.py").is_ok());
     }
 }

@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use code_graph_incremental::driver;
-use code_graph_incremental::language::SupportLang;
+use code_graph_incremental::language::Language;
 use tree_vm::{DirStore, Engine, Meter, Session};
 mod common;
 
@@ -23,7 +23,7 @@ fn index(engine: &Engine, repo: &Path) -> Session {
 
 #[test]
 fn a_block_from_another_snapshot_is_refused_with_an_error() {
-    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
+    let engine = code_graph_incremental::CodeGraph::engine("python")
         .build()
         .unwrap();
     let saved = |file: &str| {
@@ -49,7 +49,7 @@ fn a_block_from_another_snapshot_is_refused_with_an_error() {
 
     let Err(error) = driver::open(
         &ours.path().join("graph.bin"),
-        SupportLang::Python,
+        Language::named("python").unwrap(),
         tree_vm::Config::UNLIMITED,
     ) else {
         panic!("a block from another snapshot loaded");
@@ -68,8 +68,11 @@ fn a_snapshot_from_another_format_version_is_refused_by_name() {
     std::io::Write::write_all(&mut file, b"whatever came after").unwrap();
     file.finish().unwrap();
 
-    let Err(error) = driver::open(&snapshot, SupportLang::Python, tree_vm::Config::UNLIMITED)
-    else {
+    let Err(error) = driver::open(
+        &snapshot,
+        Language::named("python").unwrap(),
+        tree_vm::Config::UNLIMITED,
+    ) else {
         panic!("a v99 snapshot loaded");
     };
 
@@ -85,7 +88,7 @@ fn a_snapshot_from_another_format_version_is_refused_by_name() {
 fn a_failed_reindex_says_the_session_was_dropped() {
     let repo = tempfile::tempdir().unwrap();
     write(repo.path(), &[("main.py", MAIN), ("utils.py", UTILS)]);
-    let engine = code_graph_incremental::CodeGraph::engine(SupportLang::Python.group())
+    let engine = code_graph_incremental::CodeGraph::engine("python")
         .build()
         .unwrap();
     let state = index(&engine, repo.path());

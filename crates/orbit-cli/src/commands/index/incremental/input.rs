@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
-use code_graph_incremental::language::SupportLang;
+use code_graph_incremental::language::Language;
 use orbit_utils::vfs::{
     Limits, Loading, Options, Source, SourceError, Tag, Vfs,
     sources::{Diff, Directory},
@@ -94,14 +94,14 @@ fn load(source: impl orbit_utils::vfs::Source) -> Result<Repository> {
 
 pub(super) fn split(
     repository: &Vfs<()>,
-    owner: Option<SupportLang>,
-) -> BTreeMap<&'static str, (SupportLang, Vec<String>)> {
-    let mut families: BTreeMap<&'static str, (SupportLang, Vec<String>)> = BTreeMap::new();
+    owner: Option<Language>,
+) -> BTreeMap<&'static str, (Language, Vec<String>)> {
+    let mut families: BTreeMap<&'static str, (Language, Vec<String>)> = BTreeMap::new();
     let mut unparsed = Vec::new();
     for file in repository.files() {
         let language = file
             .keeps()
-            .then(|| SupportLang::from_path(&file.path))
+            .then(|| Language::from_path(&file.path))
             .flatten();
         match language {
             Some(language) => families
@@ -131,19 +131,15 @@ pub(super) fn split(
 }
 
 /// Whether a family's project frontend reads the file at a path.
-fn manifest_reader(family: SupportLang) -> impl Fn(&str) -> bool {
+fn manifest_reader(family: Language) -> impl Fn(&str) -> bool {
     let engine = code_graph_incremental::CodeGraph::engine(family.group())
         .build()
         .ok();
     move |path| engine.as_ref().is_some_and(|engine| engine.set_reads(path))
 }
 
-pub(super) fn readers(
-    path: &str,
-    owner: Option<SupportLang>,
-    families: &[SupportLang],
-) -> Vec<SupportLang> {
-    if let Some(language) = SupportLang::from_path(path) {
+pub(super) fn readers(path: &str, owner: Option<Language>, families: &[Language]) -> Vec<Language> {
+    if let Some(language) = Language::from_path(path) {
         return vec![language.group_members()[0]];
     }
     families
@@ -155,8 +151,8 @@ pub(super) fn readers(
 
 pub(super) fn split_removed(
     paths: Vec<String>,
-    owner: Option<SupportLang>,
-    families: &[SupportLang],
+    owner: Option<Language>,
+    families: &[Language],
 ) -> BTreeMap<&'static str, Vec<String>> {
     let readers: Vec<_> = families
         .iter()
@@ -165,7 +161,7 @@ pub(super) fn split_removed(
         .collect();
     let mut removed: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
     for path in paths {
-        if let Some(language) = SupportLang::from_path(&path) {
+        if let Some(language) = Language::from_path(&path) {
             removed.entry(language.group()).or_default().push(path);
             continue;
         }

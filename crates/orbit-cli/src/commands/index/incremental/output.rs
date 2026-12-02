@@ -3,7 +3,7 @@ use arrow::array::{BooleanArray, Int64Array, StringArray};
 use arrow::record_batch::RecordBatch;
 use code_graph_incremental::backend::tables::{Scope, Tables};
 use code_graph_incremental::driver::Report;
-use code_graph_incremental::language::SupportLang;
+use code_graph_incremental::language::Language;
 use code_graph_incremental::{Envelope, Scalar};
 use orbit_arrow::ArrowUtils;
 use rustc_hash::FxHashSet;
@@ -63,7 +63,7 @@ impl<'a> Exporter<'a> {
 
     pub(super) fn write(
         &mut self,
-        family: SupportLang,
+        family: Language,
         engine: &Engine,
         state: &Session,
         report: &Report,
@@ -129,7 +129,7 @@ impl<'a> Exporter<'a> {
 }
 
 pub(super) fn family_output(
-    family: SupportLang,
+    family: Language,
     files: usize,
     report: &Report,
     stats: bool,
@@ -154,7 +154,7 @@ fn slowest_files(report: &Report, count: usize) -> Vec<SlowFile> {
         .filter_map(|input| {
             Some(SlowFile {
                 path: input.label.clone(),
-                language: <&str>::from(SupportLang::from_path(&input.label)?).to_owned(),
+                language: Language::from_path(&input.label)?.name().to_owned(),
                 ms: input.elapsed.as_secs_f64() * 1000.0,
             })
         })

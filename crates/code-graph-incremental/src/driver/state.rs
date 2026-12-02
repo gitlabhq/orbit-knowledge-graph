@@ -1,12 +1,12 @@
 use std::io;
 use std::path::Path;
 
-use crate::language::SupportLang;
+use crate::language::Language;
 use tree_vm::{DirStore, Engine, Session};
 
 pub fn open(
     path: &Path,
-    family: SupportLang,
+    family: Language,
     config: tree_vm::Config,
 ) -> io::Result<(Engine, Session)> {
     let store = DirStore::at(path);

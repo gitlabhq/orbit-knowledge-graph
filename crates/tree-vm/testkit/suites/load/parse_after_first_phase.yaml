@@ -1,0 +1,33 @@
+name: a phase that parses trees after an earlier phase walked them fails to load
+pipeline: |
+  layers: [core, shared, scoped]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [unit, item, __name, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: shape, walks: [each] }
+    - { name: late, walks: [each] }
+modules:
+  one.yaml: |
+    module:
+      name: one
+      layer: scoped
+      applies: { scope: one }
+    stages:
+      shape:
+        - stage: wrap
+          rewrite:
+            - '(item)': '(unit)'
+      late:
+        - stage: embed
+          rewrite:
+            # parse() mounts each unit as its own tree, in the frontend its text names
+            - '(unit)': 'parse($ROOT, @$ROOT)'
+scopes: [one]
+expect:
+  load_error:
+    code: parse_after_first_phase

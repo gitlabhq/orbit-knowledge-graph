@@ -304,6 +304,19 @@ impl Pipeline {
                 }
             }
         }
+        let parses = |p: &Phase| p.passes.iter().any(|pass| pass.parses);
+        for (at, phase) in self.phases.iter().enumerate().filter(|(_, p)| parses(p)) {
+            let shares = |p: &&Phase| p.walks.0 & phase.walks.0 != 0;
+            if let Some(first) = self.phases[..at].iter().find(shares) {
+                return err(
+                    "parse_after_first_phase",
+                    format!(
+                        "phase {} parses trees, but its mounts would miss phase {}",
+                        phase.name, first.name
+                    ),
+                );
+            }
+        }
         match rest.iter().find(|p| late(p, declared.input_set())) {
             Some(late) => err(
                 "build_after_shared_read",

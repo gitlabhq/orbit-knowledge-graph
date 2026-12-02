@@ -1,58 +1,19 @@
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    PartialEq,
-    Eq,
-    Hash,
-    serde::Deserialize,
-    strum::IntoStaticStr,
-    strum::EnumString,
-)]
-#[serde(rename_all = "lowercase")]
-#[strum(serialize_all = "lowercase")]
-pub enum SupportLang {
-    Bash,
-    C,
-    Cpp,
-    #[serde(rename = "csharp")]
-    CSharp,
-    Dockerfile,
-    Elixir,
-    Go,
-    #[serde(rename = "graphql")]
-    GraphQl,
-    Haskell,
-    Hcl,
-    Java,
-    JavaScript,
-    Kotlin,
-    Lua,
-    Markdown,
-    #[serde(rename = "ocaml")]
-    OCaml,
-    Php,
-    Python,
-    Ruby,
-    Rust,
-    Scala,
-    Swift,
-    TypeScript,
-    Tsx,
-    Vue,
-    Zig,
-}
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+use crate::frontend::Grammar;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct LangEntry {
+struct Files {
     extensions: Vec<String>,
+    grammar: String,
     #[serde(default)]
     file_names: Option<FileNames>,
     #[serde(default)]
     aliases: Vec<String>,
     #[serde(default)]
-    embeds: Vec<SupportLang>,
+    embeds: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -81,12 +42,6 @@ impl FileNames {
     }
 }
 
-impl LangEntry {
-    pub fn extensions(&self) -> &[String] {
-        &self.extensions
-    }
-}
-
 #[derive(serde::Deserialize)]
 struct ModuleFile {
     module: ModuleHead,
@@ -95,49 +50,84 @@ struct ModuleFile {
 #[derive(serde::Deserialize)]
 struct ModuleHead {
     name: String,
-    files: Option<LangEntry>,
+    files: Option<Files>,
 }
 
-static LANGUAGES: std::sync::LazyLock<Vec<(SupportLang, LangEntry)>> =
-    std::sync::LazyLock::new(|| {
-        crate::config::modules()
-            .iter()
-            .filter_map(|(path, yaml)| {
-                let file: ModuleFile = orbit_utils::yaml::from_str(yaml)
-                    .unwrap_or_else(|e| panic!("{path}: module header: {e}"));
-                let files = file.module.files?;
-                let lang = file
-                    .module
-                    .name
-                    .parse()
-                    .unwrap_or_else(|_| panic!("{path}: {} is no language", file.module.name));
-                Some((lang, files))
+struct Entry {
+    name: String,
+    files: Files,
+    grammar: &'static Grammar,
+}
+
+static LANGUAGES: LazyLock<Vec<Entry>> = LazyLock::new(|| {
+    crate::config::modules()
+        .iter()
+        .filter_map(|(path, yaml)| {
+            let file: ModuleFile = orbit_utils::yaml::from_str(yaml)
+                .unwrap_or_else(|e| panic!("{path}: module header: {e}"));
+            let files = file.module.files?;
+            let grammar = crate::frontend::grammar(&files.grammar)
+                .unwrap_or_else(|| panic!("{path}: no frontend named {}", files.grammar));
+            Some(Entry {
+                name: file.module.name,
+                files,
+                grammar,
             })
-            .collect()
-    });
+        })
+        .collect()
+});
 
-static GROUPS: std::sync::LazyLock<std::collections::BTreeMap<String, Vec<SupportLang>>> =
-    std::sync::LazyLock::new(|| {
-        orbit_utils::yaml::from_str(include_str!("../config/groups.yaml"))
-            .expect("failed to parse groups.yaml")
-    });
+static GROUPS: LazyLock<BTreeMap<String, Vec<String>>> = LazyLock::new(|| {
+    orbit_utils::yaml::from_str(include_str!("../config/groups.yaml"))
+        .expect("failed to parse groups.yaml")
+});
 
-pub fn all_languages() -> impl Iterator<Item = (SupportLang, &'static LangEntry)> {
-    LANGUAGES.iter().map(|(l, e)| (*l, e))
+#[derive(Clone, Copy)]
+pub struct Language(&'static Entry);
+
+impl PartialEq for Language {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.0, other.0)
+    }
 }
 
-fn entry(lang: SupportLang) -> &'static LangEntry {
-    all_languages()
-        .find(|(l, _)| *l == lang)
-        .map(|(_, e)| e)
-        .unwrap_or_else(|| panic!("{lang:?}: no module declares its files"))
+impl Eq for Language {}
+
+impl std::hash::Hash for Language {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.name.hash(state);
+    }
 }
 
-impl SupportLang {
-    pub fn from_extension(ext: &str) -> Option<Self> {
-        all_languages()
-            .find(|(_, entry)| entry.extensions.iter().any(|e| e == ext))
-            .map(|(lang, _)| lang)
+impl std::fmt::Debug for Language {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.name)
+    }
+}
+
+impl Language {
+    pub fn all() -> impl Iterator<Item = Self> {
+        LANGUAGES.iter().map(Language)
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::all().find(|l| l.name() == name)
+    }
+
+    pub fn name(self) -> &'static str {
+        &self.0.name
+    }
+
+    pub fn extensions(self) -> &'static [String] {
+        &self.0.files.extensions
+    }
+
+    pub fn grammar(self) -> &'static Grammar {
+        self.0.grammar
+    }
+
+    fn from_extension(ext: &str) -> Option<Self> {
+        Self::all().find(|l| l.extensions().iter().any(|e| e == ext))
     }
 
     pub fn from_path(path: &str) -> Option<Self> {
@@ -148,49 +138,56 @@ impl SupportLang {
             return Some(lang);
         }
         let name = path.rsplit('/').next().unwrap_or(path);
-        all_languages()
-            .find(|(_, entry)| entry.file_names.as_ref().is_some_and(|f| f.matches(name)))
-            .map(|(lang, _)| lang)
+        Self::all().find(|l| {
+            l.0.files
+                .file_names
+                .as_ref()
+                .is_some_and(|f| f.matches(name))
+        })
+    }
+
+    pub fn from_alias(s: &str) -> Option<Self> {
+        let lower = s.to_ascii_lowercase();
+        Self::all()
+            .find(|l| l.0.files.aliases.iter().any(|a| *a == lower))
+            .or_else(|| Self::from_extension(&lower))
     }
 
     pub fn group(self) -> &'static str {
         GROUPS
             .iter()
-            .find(|(_, members)| members.contains(&self))
-            .map_or_else(|| self.into(), |(name, _)| name.as_str())
+            .find(|(_, members)| members.iter().any(|m| *m == self.0.name))
+            .map_or(self.name(), |(name, _)| name.as_str())
     }
 
     pub fn from_group(name: &str) -> Option<Self> {
         match GROUPS.get(name) {
-            Some(members) => members.first().copied(),
-            None => all_languages()
-                .map(|(lang, _)| lang)
-                .find(|lang| <&str>::from(*lang) == name),
+            Some(members) => members.first().and_then(|m| Self::named(m)),
+            None => Self::named(name),
         }
     }
 
     pub fn group_members(self) -> Vec<Self> {
-        GROUPS
-            .get(self.group())
-            .map_or_else(|| vec![self], Clone::clone)
+        match GROUPS.get(self.group()) {
+            Some(members) => members.iter().filter_map(|m| Self::named(m)).collect(),
+            None => vec![self],
+        }
     }
 
-    pub fn from_alias(s: &str) -> Option<Self> {
-        let lower = s.to_ascii_lowercase();
-        all_languages()
-            .find(|(_, entry)| entry.aliases.iter().any(|a| *a == lower))
-            .map(|(lang, _)| lang)
-            .or_else(|| Self::from_extension(&lower))
+    fn embeds(self) -> impl Iterator<Item = Self> {
+        (self.0.files.embeds.iter()).map(move |e| {
+            Self::named(e).unwrap_or_else(|| panic!("{self:?} embeds unknown module {e}"))
+        })
     }
 }
 
 pub struct CodeGraph {
     project: Option<crate::frontend::project::ProjectTree>,
-    routes: Vec<(SupportLang, bool)>,
+    routes: Vec<(Language, bool)>,
 }
 
 impl CodeGraph {
-    pub fn languages(languages: &[SupportLang]) -> Self {
+    pub fn languages(languages: &[Language]) -> Self {
         CodeGraph {
             project: None,
             routes: languages.iter().map(|&l| (l, true)).collect(),
@@ -198,18 +195,15 @@ impl CodeGraph {
     }
 
     pub fn engine(group: &str) -> tree_vm::EngineBuilder {
-        let members = GROUPS
-            .get(group)
-            .cloned()
-            .unwrap_or_else(|| SupportLang::from_group(group).into_iter().collect());
-        let embedded: Vec<SupportLang> = members
-            .iter()
-            .flat_map(|m| entry(*m).embeds.iter().copied())
+        let members = match Language::from_group(group) {
+            Some(first) => first.group_members(),
+            None => Vec::new(),
+        };
+        let embedded: Vec<Language> = (members.iter())
+            .flat_map(|m| m.embeds())
             .filter(|l| !members.contains(l))
             .collect();
-        let routes = members
-            .iter()
-            .map(|&m| (m, true))
+        let routes = (members.iter().map(|&m| (m, true)))
             .chain(embedded.into_iter().map(|l| (l, false)))
             .collect();
         let frontend = CodeGraph {
@@ -227,10 +221,9 @@ impl CodeGraph {
 
 impl tree_vm::ext::Frontend for CodeGraph {
     fn scopes(&self) -> Vec<tree_vm::ext::Scope> {
-        self.routes
-            .iter()
+        (self.routes.iter())
             .map(|&(language, reads)| tree_vm::ext::Scope {
-                name: Some(language.into()),
+                name: Some(language.name()),
                 reads,
             })
             .collect()
@@ -241,14 +234,12 @@ impl tree_vm::ext::Frontend for CodeGraph {
     }
 
     fn route(&self, label: &str) -> Option<usize> {
-        let language = SupportLang::from_path(label)?;
-        self.routes
-            .iter()
-            .position(|&(l, reads)| reads && l == language)
+        let language = Language::from_path(label)?;
+        (self.routes.iter()).position(|&(l, reads)| reads && l == language)
     }
 
     fn candidate(&self, label: &str) -> bool {
-        SupportLang::from_path(label).is_some()
+        Language::from_path(label).is_some()
     }
 
     fn in_set(&self, label: &str) -> bool {
@@ -256,7 +247,7 @@ impl tree_vm::ext::Frontend for CodeGraph {
     }
 
     fn named(&self, name: &str) -> Option<usize> {
-        let language = SupportLang::from_alias(name)?;
+        let language = Language::from_alias(name)?;
         self.routes.iter().position(|&(l, _)| l == language)
     }
 
@@ -291,14 +282,15 @@ impl tree_vm::ext::Frontend for CodeGraph {
                 let [input] = inputs else {
                     unreachable!("a per-input route builds one input")
                 };
-                crate::frontend::build(self.routes[at].0, *input, vocab, config, limits)
+                let grammar = self.routes[at].0.grammar();
+                grammar.build(*input, vocab, config.max_tree_depth, limits)
             }
         }
     }
 
     fn frozen(&self, label: &str, vocab: tree_vm::ext::Vocab<'_>) -> Vec<(u32, u32)> {
-        SupportLang::from_path(label)
-            .map(|language| (vocab.sym("language"), vocab.sym(language.into())))
+        Language::from_path(label)
+            .map(|language| (vocab.sym("language"), vocab.sym(language.name())))
             .into_iter()
             .collect()
     }

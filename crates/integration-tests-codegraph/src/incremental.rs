@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use code_graph_incremental::backend::tables::{self, Scope, Tables};
 use code_graph_incremental::driver::{self, Report};
-use code_graph_incremental::language::SupportLang;
+use code_graph_incremental::language::Language;
 use code_graph_incremental::{Envelope, Error, Scalar};
 use ontology::Ontology;
 use tree_vm::{Config, Engine, Meter, Session};
@@ -37,16 +37,16 @@ use super::assertions::{GraphCheck, RowsCheck, SkippedFile, TestCase, TestSuite}
 use super::validator::create_test_db;
 use super::validator::{Failure, load_suite, report, run_suite, write_fixtures, write_suite_files};
 
-fn detect_lang(suite: &TestSuite, paths: &[String]) -> SupportLang {
+fn detect_lang(suite: &TestSuite, paths: &[String]) -> Language {
     if let Some(pipeline) = suite.pipeline.as_deref().filter(|p| *p != "generic") {
-        return SupportLang::from_alias(pipeline)
+        return Language::from_alias(pipeline)
             .unwrap_or_else(|| panic!("suite {:?}: unknown pipeline {pipeline:?}", suite.name));
     }
-    let mut langs: Vec<SupportLang> = paths
+    let mut langs: Vec<Language> = paths
         .iter()
-        .filter_map(|path| SupportLang::from_path(path))
+        .filter_map(|path| Language::from_path(path))
         .collect();
-    langs.sort_by_key(|l| <&str>::from(l));
+    langs.sort_by_key(|l| l.name());
     langs.dedup();
     let families: std::collections::HashSet<_> = langs.iter().map(|l| l.group()).collect();
     match (langs.first(), families.len()) {
