@@ -7,10 +7,7 @@ use super::observe::{Event, Site};
 use super::*;
 use crate::Id;
 use crate::sentinel::{Killed, Meter, Sentinel};
-use crate::state::Writes;
-use crate::tree::{Building, Edge, Node, Tree};
-
-pub const WHOLE: u32 = u32::MAX;
+use crate::tree::Tree;
 
 pub struct Indexed<'t> {
     building: crate::tree::IndexCache,
@@ -204,29 +201,6 @@ pub(super) struct Reading<'t> {
     pub(super) meter: &'t Meter<'t>,
 }
 
-#[derive(Clone)]
-pub struct Row {
-    pub shape: Id<crate::RowShape>,
-    pub at: Loc,
-    pub values: Box<[Option<Val>]>,
-}
-
-#[derive(Default)]
-pub struct Out {
-    pub edges: Vec<Edge>,
-    pub rows: Vec<Row>,
-    pub counters: crate::Counters,
-    pub(super) writes: Writes<Building>,
-}
-
-impl Out {
-    pub fn extend(&mut self, from: Out) {
-        self.edges.extend(from.edges);
-        self.rows.extend(from.rows);
-        self.counters.add(&from.counters);
-    }
-}
-
 pub struct Run<'t> {
     pub(super) input: Reading<'t>,
     pub(super) phase: &'t Phase,
@@ -246,36 +220,6 @@ pub struct Run<'t> {
     pub(super) group_order: std::cell::OnceCell<GroupIds>,
     counts: std::cell::RefCell<Vec<crate::Counts>>,
     fires: std::cell::Cell<u64>,
-}
-
-#[derive(Clone)]
-pub struct GroupIds {
-    ti: Id<Tree>,
-    order: Option<std::rc::Rc<Order>>,
-}
-
-struct Order {
-    locs: Vec<Loc>,
-    ids: FxHashMap<Loc, u32>,
-}
-
-impl GroupIds {
-    pub fn id(&self, c: crate::tree::Cursor<'_>) -> u32 {
-        match &self.order {
-            Some(order) => order.ids[&Loc::from(c)],
-            None => c.index().get(),
-        }
-    }
-
-    pub fn loc(&self, id: u32) -> Loc {
-        match &self.order {
-            Some(order) => order.locs[id as usize],
-            None => Loc {
-                ti: self.ti,
-                node: Id::new(id),
-            },
-        }
-    }
 }
 
 impl<'t> Run<'t> {
@@ -314,17 +258,7 @@ impl<'t> Run<'t> {
                         node: Id::new(0),
                     })
                     .host_root();
-                let tree = root.tree();
-                let order = (!tree.mounts.is_empty() || tree.keeps_ids()).then(|| {
-                    let locs: Vec<Loc> = root.subtree().map(Loc::from).collect();
-                    let ids = locs
-                        .iter()
-                        .enumerate()
-                        .map(|(i, &l)| (l, i as u32))
-                        .collect();
-                    std::rc::Rc::new(Order { locs, ids })
-                });
-                GroupIds { ti, order }
+                GroupIds::new(ti, root)
             })
             .clone()
     }
@@ -522,26 +456,6 @@ pub(super) fn stamp(epochs: &[u64], mut deps: u64) -> u64 {
         deps &= deps - 1;
     }
     sum
-}
-
-pub struct Tag {
-    pub at: Id<Node>,
-    pub key: u32,
-    pub on: u16,
-    pub val: u32,
-}
-
-pub enum Edit {
-    Tag(Tag),
-    Build {
-        template: u16,
-        at: Id<Node>,
-        syms: Vec<Option<u32>>,
-    },
-    Parse {
-        at: Id<Node>,
-        frontend: u32,
-    },
 }
 
 impl Drop for Run<'_> {

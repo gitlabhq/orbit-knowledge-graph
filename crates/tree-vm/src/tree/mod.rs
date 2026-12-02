@@ -1,5 +1,6 @@
 mod arena;
 mod cursor;
+mod group;
 mod node;
 
 use rustc_hash::FxHashMap;
@@ -10,6 +11,7 @@ pub use crate::edge::{EDGE_ATTRIBUTES, Edge, EdgeAttribute, EdgeKind};
 use crate::state::{Stage, State};
 use arena::Entry;
 pub use cursor::{Cursor, Part, Trees};
+pub use group::GroupIds;
 pub use node::{Node, Tag};
 
 #[derive(Clone)]
