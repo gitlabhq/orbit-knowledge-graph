@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use rayon::prelude::*;
 use rule_engine::modules::{core::Core, text::Text};
-use rule_engine::sentinel::{Budget, Cut, Kill, Killed, Sentinel};
+use rule_engine::sentinel::{Budget, Cut, Killed, Sentinel};
 use rule_engine::session::{self, Fingerprint, Opened, Session, Store};
 use rule_engine::tree::{Cursor, Tree};
 use rule_engine::{
@@ -21,6 +21,8 @@ struct Case {
     name: String,
     pipeline: String,
     modules: BTreeMap<String, String>,
+    #[serde(default)]
+    scopes: Vec<String>,
     #[serde(default)]
     inputs: Vec<InputSpec>,
     #[serde(default)]
@@ -347,11 +349,19 @@ fn build_engine(
         pipeline: leak(case.pipeline.clone()),
         modules: Box::leak(modules.into_boxed_slice()),
     };
-    let mut builder = Engine::builder()
-        .rules(rules)
-        .source(Box::new(Inline), None)
+    let mut builder = Engine::builder().rules(rules);
+    for scope in &case.scopes {
+        let scope: &'static str = leak(scope.clone());
+        let source = Inline {
+            scope: Some(scope.to_string()),
+        };
+        builder = builder.source(Box::new(source), Some(scope));
+    }
+    let mut builder = builder
+        .source(Box::new(Inline { scope: None }), None)
         .module::<Core>()
         .module::<Text>()
+        .module::<crate::rows::Rows>()
         .config(config);
     for (set, tree) in &case.whole {
         builder = builder.source(
@@ -563,16 +573,11 @@ fn counter_text(engine: &Engine, counters: &Counters) -> BTreeMap<String, BTreeM
 }
 
 fn kill_text(k: &Killed) -> String {
-    let cause = match k.kill {
-        Kill::Timeout { .. } => "timeout".to_string(),
-        Kill::Reached { observed, cap } => format!("reached {observed} of {cap}"),
-        other => format!("{other:?}").to_lowercase(),
-    };
-    format!("{} {}: {cause}", k.label, k.path)
+    k.to_string()
 }
 
 fn cut_text(c: &Cut) -> String {
-    format!("{} {}: {} of {}", c.label, c.path, c.observed, c.cap)
+    c.to_string()
 }
 
 fn all_trees<'a>(engine: &Engine, session: &'a Session, whole: &'a [Vec<Tree>]) -> Vec<&'a Tree> {
@@ -617,7 +622,13 @@ fn value(engine: &Engine, trees: &[&Tree], v: Option<Val>) -> String {
     match v {
         None => "~".into(),
         Some(Val::Sym(s)) => engine.symbols.syms.resolve(s).to_string(),
-        Some(Val::Node(l) | Val::Type(l)) => address(trees, l),
+        Some(Val::Node(l) | Val::Type(l)) => {
+            let at = address(trees, l);
+            match trees.get(l.ti.index()).map(|t| t.cursor(l.node).sym()) {
+                Some(sym) if sym != 0 => format!("{at} {:?}", engine.symbols.syms.resolve(sym)),
+                _ => at,
+            }
+        }
         Some(Val::Bool(b)) => b.to_string(),
         Some(Val::Kind(k)) => format!("kind {}", engine.symbols.kind_name(k)),
         Some(Val::List(id)) => {

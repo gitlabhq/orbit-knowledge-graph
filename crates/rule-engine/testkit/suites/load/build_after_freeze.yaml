@@ -1,0 +1,40 @@
+name: a phase that builds trees after a phase froze them fails to load
+pipeline: |
+  layers: [core, shared, scoped]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [unit, item, __name, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: shape, walks: [each] }
+    - { name: settle, walks: [each] }
+    - { name: late, walks: [each] }
+modules:
+  base.yaml: |
+    module:
+      name: base
+      layer: shared
+      applies: all
+    define:
+      parent(ROOT): '$ROOT | ancestors'
+    stages:
+      settle:
+        - stage: tidy
+          rewrite:
+            - '(item)': '#seen=yes'
+  one.yaml: |
+    module:
+      name: one
+      layer: scoped
+      applies: { scope: one }
+    stages:
+      late:
+        - stage: embed
+          rewrite:
+            - '(unit)': 'parse($ROOT, @$ROOT)'
+scopes: [one]
+expect:
+  load_error: phase late builds or parses trees after phase shape froze them

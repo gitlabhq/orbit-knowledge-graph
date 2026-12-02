@@ -46,4 +46,4 @@ expect:
   - c next -> d
   - c reach -> d
   kills:
-  - "edges a: reached 2 of 1"
+  - a reached 2 in edges against a limit of 1

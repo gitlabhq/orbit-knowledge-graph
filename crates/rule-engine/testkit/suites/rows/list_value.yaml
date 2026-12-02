@@ -1,0 +1,44 @@
+name: a row carries a list of values as one value
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [unit, item, __name, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+    - { name: export, walks: [each], reads: [each] }
+modules:
+  export.yaml: |
+    module:
+      name: export
+      layer: core
+      applies: all
+    rows:
+      tagged: [name, tags]
+    stages:
+      mark:
+        - stage: mark
+          rewrite:
+            - '(item)': '(__name @$ROOT)'
+      export:
+        rows:
+          - '(__name)': >-
+              row(tagged, $ROOT, name: @$ROOT, tags: list("const", @$ROOT, "local"))
+inputs:
+  - { label: a, tree: { unit: [ { item: x }, { item: z } ] } }
+expect:
+  rows:
+  - shape: tagged
+    at: a/0
+    values:
+    - a/0 "x"
+    - "[const, a/0 \"x\", local]"
+  - shape: tagged
+    at: a/1
+    values:
+    - a/1 "z"
+    - "[const, a/1 \"z\", local]"

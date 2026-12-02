@@ -1,0 +1,36 @@
+name: an override that replaces nothing fails to load
+pipeline: |
+  layers: [core, shared, scoped]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [unit, item, __name, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: shape, walks: [each] }
+    - { name: settle, walks: [each] }
+modules:
+  base.yaml: |
+    module:
+      name: base
+      layer: shared
+      applies: all
+    define:
+      parent(ROOT): '$ROOT | ancestors'
+    stages:
+      settle:
+        - stage: tidy
+          rewrite:
+            - '(item)': '#seen=yes'
+  one.yaml: |
+    module:
+      name: one
+      layer: scoped
+      applies: { scope: one }
+    define:
+      override nothing(ROOT): '$ROOT'
+scopes: [one]
+expect:
+  load_error: "one.yaml: define nothing: overrides no definition"

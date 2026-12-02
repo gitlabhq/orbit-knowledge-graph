@@ -1,0 +1,52 @@
+name: another scope's rules cannot call a scoped definition
+pipeline: |
+  layers: [core, shared, scoped]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [unit, item, __name, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: shape, walks: [each] }
+    - { name: settle, walks: [each] }
+modules:
+  base.yaml: |
+    module:
+      name: base
+      layer: shared
+      applies: all
+    define:
+      parent(ROOT): '$ROOT | ancestors'
+    stages:
+      settle:
+        - stage: tidy
+          rewrite:
+            - '(item)': '#seen=yes'
+  one.yaml: |
+    module:
+      name: one
+      layer: scoped
+      applies: { scope: one }
+    define:
+      shout(ROOT): '$ROOT | root'
+      keyed(ROOT): "select(each, '(item)' by shout($ROOT), $ROOT)"
+    stages:
+      shape:
+        - stage: normalize
+          rewrite:
+            - '(unit)': '(__name @$ROOT | shout)'
+  two.yaml: |
+    module:
+      name: two
+      layer: scoped
+      applies: { scope: two }
+    stages:
+      shape:
+        - stage: normalize
+          rewrite:
+            - '(unit)': '(__name @$ROOT | shout)'
+scopes: [one, two]
+expect:
+  load_error: "two (scoped): shape: stage normalize: \"(unit)\": \"(__name @$ROOT | shout)\": at 17: no definition or function shout"

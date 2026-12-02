@@ -1,0 +1,41 @@
+name: a phase that builds trees reads no other tree set
+pipeline: |
+  layers: [core, shared, scoped]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input, all: whole }
+  kinds: [unit, item, __name, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: shape, walks: [each], reads: [all] }
+    - { name: settle, walks: [each] }
+modules:
+  base.yaml: |
+    module:
+      name: base
+      layer: shared
+      applies: all
+    define:
+      parent(ROOT): '$ROOT | ancestors'
+    stages:
+      settle:
+        - stage: tidy
+          rewrite:
+            - '(item)': '#seen=yes'
+  one.yaml: |
+    module:
+      name: one
+      layer: scoped
+      applies: { scope: one }
+    stages:
+      shape:
+        - stage: embed
+          rewrite:
+            - '(unit)': 'parse($ROOT, @$ROOT)'
+scopes: [one]
+whole:
+  all: { unit: [] }
+expect:
+  load_error: "phase shape: builds or parses trees, so it reads no other tree set"

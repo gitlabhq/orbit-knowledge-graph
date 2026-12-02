@@ -1,0 +1,36 @@
+name: an unknown function in a definition names its column
+pipeline: |
+  layers: [core, shared, scoped]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [unit, item, __name, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: shape, walks: [each] }
+    - { name: settle, walks: [each] }
+modules:
+  base.yaml: |
+    module:
+      name: base
+      layer: shared
+      applies: all
+    define:
+      parent(ROOT): '$ROOT | ancestors'
+    stages:
+      settle:
+        - stage: tidy
+          rewrite:
+            - '(item)': '#seen=yes'
+  one.yaml: |
+    module:
+      name: one
+      layer: scoped
+      applies: { scope: one }
+    define:
+      f(ROOT): '$ROOT | nope'
+scopes: [one]
+expect:
+  load_error: "one (scoped): define f: \"$ROOT | nope\": at 8: no definition or function nope"

@@ -26,11 +26,15 @@ pub struct Generate {
     pub width: usize,
 }
 
-pub struct Inline;
+pub struct Inline {
+    pub scope: Option<String>,
+}
 
 impl Source for Inline {
-    fn accepts(&self, _: &str) -> bool {
-        true
+    fn accepts(&self, label: &str) -> bool {
+        self.scope
+            .as_ref()
+            .is_none_or(|scope| label.split('/').next() == Some(scope.as_str()))
     }
 
     fn build(

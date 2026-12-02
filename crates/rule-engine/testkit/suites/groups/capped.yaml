@@ -54,4 +54,4 @@ expect:
   - "group fix: pass -> pass @1"
   - "group fix: pass -> capped @1"
   cuts:
-  - "fix : 2 of 2"
+  - fix reached 2 against a limit of 2
