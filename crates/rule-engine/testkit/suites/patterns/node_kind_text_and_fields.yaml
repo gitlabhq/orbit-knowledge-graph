@@ -1,0 +1,72 @@
+name: a pattern tests kind, text, prefix, regex and fields
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [call, identifier, argument_list, out, r, m, root, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    stages:
+      mark:
+        - stage: rewrite
+          rewrite:
+            - '(call "k1" receiver:? $R method: $M)': '(out (r $R) (m $M) (root $ROOT))'
+        - stage: m1
+          rewrite:
+            - '(call method: (identifier "send"))': '#m1=yes'
+        - stage: m2
+          rewrite:
+            - '(call method: (identifier "^se"))': '#m2=yes'
+        - stage: m3
+          rewrite:
+            - '(call method: (identifier "/^(send|public_send)$/"))': '#m3=yes'
+        - stage: m4
+          rewrite:
+            - '(call method: (identifier "other"))': '#m4=yes'
+        - stage: m5
+          rewrite:
+            - '(call arguments: (identifier))': '#m5=yes'
+        - stage: m6
+          rewrite:
+            - '(call receiver: $R)': '#m6=yes'
+        - stage: m7
+          rewrite:
+            - '(_ (_))': '#m7=yes'
+        - stage: m8
+          rewrite:
+            - '("call")': '#m8=yes'
+inputs:
+  - label: t
+    tree: {"call": [{"identifier": {"sym": "send", "field": "method"}}, {"argument_list": {"field": "arguments"}}]}
+  - label: k1
+    tree: {"call": {"sym": "k1", "children": [{"identifier": {"sym": "send", "field": "method"}}, {"argument_list": {"field": "arguments"}}]}}
+expect:
+  tags:
+  - "k1 #m7=yes"
+  - "k1/1 #m7=yes"
+  - "k1/2 #m7=yes"
+  - "k1/2.0 #m1=yes"
+  - "k1/2.0 #m2=yes"
+  - "k1/2.0 #m3=yes"
+  - "k1/2.0 #m7=yes"
+  - "k1/2.0 #m8=yes"
+  - "t #m1=yes"
+  - "t #m2=yes"
+  - "t #m3=yes"
+  - "t #m7=yes"
+  - "t #m8=yes"
+  trees:
+  - t (call (identifier "send") (argument_list))
+  - >-
+    k1 (out (r) (m (identifier "send")) (root (call "k1" (identifier "send")
+    (argument_list))))

@@ -1,0 +1,62 @@
+name: negation, descendant guards and optional captures
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [binding, rhs, call, identifier, declaration, out, v, c, d, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    stages:
+      mark:
+        - stage: rewrite
+          rewrite:
+            - '(binding "k1" $V:(rhs $C:call))': '(out (v $V) (c $C))'
+            - '(binding "k2" $D?:declaration $V:rhs)': '(out (d $D) (v $V))'
+            - '(binding "k3" value:? (rhs $C:declaration) $V)': '(out (c $C) (v $V))'
+        - stage: m1
+          rewrite:
+            - '(binding !(declaration))': '#m1=yes'
+        - stage: m2
+          rewrite:
+            - '(binding !(rhs))': '#m2=yes'
+        - stage: m3
+          rewrite:
+            - '(binding receiver: !$R)': '#m3=yes'
+        - stage: m4
+          rewrite:
+            - '(binding value: !$R)': '#m4=yes'
+        - stage: m5
+          rewrite:
+            - '(binding **/(identifier "f"))': '#m5=yes'
+        - stage: m6
+          rewrite:
+            - '(binding **/(identifier "g"))': '#m6=yes'
+inputs:
+  - label: t
+    tree: {"binding": [{"rhs": {"field": "value", "children": [{"call": [{"identifier": "f"}]}]}}]}
+  - label: k1
+    tree: {"binding": {"sym": "k1", "children": [{"rhs": {"field": "value", "children": [{"call": [{"identifier": "f"}]}]}}]}}
+  - label: k2
+    tree: {"binding": {"sym": "k2", "children": [{"rhs": {"field": "value", "children": [{"call": [{"identifier": "f"}]}]}}]}}
+  - label: k3
+    tree: {"binding": {"sym": "k3", "children": [{"rhs": {"field": "value", "children": [{"call": [{"identifier": "f"}]}]}}]}}
+expect:
+  tags:
+  - "t #m1=yes"
+  - "t #m3=yes"
+  - "t #m5=yes"
+  trees:
+  - t (binding (rhs (call (identifier "f"))))
+  - k1 (out (v (rhs (call (identifier "f")))) (c (call (identifier "f"))))
+  - k2 (out (d) (v (rhs (call (identifier "f")))))
+  - k3 (out (c) (v (rhs (call (identifier "f")))))

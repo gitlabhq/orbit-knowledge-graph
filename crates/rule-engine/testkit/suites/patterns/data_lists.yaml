@@ -1,0 +1,45 @@
+name: data lists stand for kinds, texts and filters
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [while_statement, for_statement, identifier, out, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    data:
+      loops: [for_statement, while_statement]
+      names: [a, b]
+      idents: [identifier]
+    stages:
+      mark:
+        - stage: rewrite
+          rewrite:
+            - '(%loops "k1" $$$X:!%loops)': '(out $$$X)'
+            - '(%loops "k2" $X:%idents)': '(out $X)'
+        - stage: m1
+          rewrite:
+            - '(%loops (identifier %names))': '#m1=yes'
+inputs:
+  - label: t
+    tree: {"while_statement": [{"identifier": "a"}, {"identifier": "c"}]}
+  - label: k1
+    tree: {"while_statement": {"sym": "k1", "children": [{"identifier": "a"}, {"identifier": "c"}]}}
+  - label: k2
+    tree: {"while_statement": {"sym": "k2", "children": [{"identifier": "a"}, {"identifier": "c"}]}}
+expect:
+  tags:
+  - "t #m1=yes"
+  trees:
+  - t (while_statement (identifier "a") (identifier "c"))
+  - k1 (out (identifier "a") (identifier "c"))
+  - k2 (out (identifier "a"))

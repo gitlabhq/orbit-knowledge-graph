@@ -1,0 +1,40 @@
+name: text functions map and concat
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [unit, item, missing, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    data:
+      pairs: ["rb:ruby", "+=:add_assign"]
+    stages:
+      mark:
+        - stage: mark
+          rewrite:
+            - '(item "+=")': '#map=@$ROOT | map(%pairs)'
+            - '(item "py")': '#map=@$ROOT | map(%pairs)'
+            - '(item "a" $E?:missing)': '#both=@$ROOT | concat("::", "b") #second=$E | concat("::", "b") #neither=$E | concat("::", $E)'
+inputs:
+  - label: a
+    tree:
+      unit:
+        - item: "+="
+        - item: "py"
+        - item: "a"
+expect:
+  tags:
+  - "a/0 #map=add_assign"
+  - "a/1 #map=py"
+  - "a/2 #both=a::b"
+  - "a/2 #second=b"

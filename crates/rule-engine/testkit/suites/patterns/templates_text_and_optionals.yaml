@@ -1,0 +1,33 @@
+name: templates build texts, piped functions and optional nodes
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [call, identifier, arg, missing, __call, __callee, __args, x, y, z, w, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    stages:
+      mark:
+        - stage: rewrite
+          rewrite:
+            - '(call "k1" method: $M $A $E?:missing)': '(__call (__callee @$M|strip("::")|replace("::", "/") $M) "x" (__args $A))'
+            - '(call "k2" method: $M $A $E?:missing)': '(x @$M | prepend(" ) ") (y? @$ROOT) (z? $E) (w? @$E $A))'
+inputs:
+  - label: k1
+    tree: {"call": {"sym": "k1", "children": [{"identifier": {"sym": "send", "field": "method"}}, {"arg": "1"}]}}
+  - label: k2
+    tree: {"call": {"sym": "k2", "children": [{"identifier": {"sym": "send", "field": "method"}}, {"arg": "1"}]}}
+expect:
+  trees:
+  - k1 (__call "x" (__callee "send" (identifier "send")) (__args (arg "1")))
+  - k2 (x " ) send" (y "k2"))

@@ -1,0 +1,39 @@
+name: templates may use a capture twice, nest captures and use ROOT
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [unit, def, identifier, block, stmt, __def, __body, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    stages:
+      mark:
+        - stage: rewrite
+          rewrite:
+            - '(def "k1" $N $B:(block $S))': '(__def $N $N (__body $B))'
+            - '(def "k2" $N $B:(block $S))': '(__def $S $B)'
+            - '(def "k3" $N $B:(block $S))': '(__def $B $ROOT)'
+inputs:
+  - label: k1
+    tree: {"unit": [{"def": {"sym": "k1", "children": [{"identifier": "f"}, {"block": [{"stmt": "s"}]}]}}]}
+  - label: k2
+    tree: {"unit": [{"def": {"sym": "k2", "children": [{"identifier": "f"}, {"block": [{"stmt": "s"}]}]}}]}
+  - label: k3
+    tree: {"unit": [{"def": {"sym": "k3", "children": [{"identifier": "f"}, {"block": [{"stmt": "s"}]}]}}]}
+expect:
+  trees:
+  - k1 (unit (__def (identifier "f") (identifier "f") (__body (block (stmt "s")))))
+  - k2 (unit (__def (stmt "s") (block (stmt "s"))))
+  - >-
+    k3 (unit (__def (block (stmt "s")) (def "k3" (identifier "f") (block (stmt
+    "s")))))

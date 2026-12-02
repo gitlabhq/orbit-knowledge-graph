@@ -1,0 +1,27 @@
+name: "a malformed pattern is a load error: expected the end"
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [a, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    stages:
+      mark:
+        - stage: mark
+          rewrite:
+            - '(a) b': '#m=yes'
+inputs:
+  - { label: a, tree: { a: [] } }
+expect:
+  load_error: "mark (core): mark: stage mark: \"(a) b\": rule \"(a) b\" at 4: expected the end or --kind-->"

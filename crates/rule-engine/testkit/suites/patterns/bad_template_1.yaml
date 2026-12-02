@@ -1,0 +1,27 @@
+name: "a malformed template is a load error: at 3: unknown capture Z"
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [a, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    stages:
+      mark:
+        - stage: mark
+          rewrite:
+            - '(a $A)': '(a @$Z)'
+inputs:
+  - { label: a, tree: { a: [] } }
+expect:
+  load_error: "mark (core): mark: stage mark: \"(a $A)\": \"(a @$Z)\": at 3: unknown capture $Z"

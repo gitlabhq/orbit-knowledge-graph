@@ -1,0 +1,41 @@
+name: templates rekind, make leaves and spread captures
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [unit, class, identifier, superclass, punct, ",", body, __def, __supertype, __defname, __scope, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    stages:
+      mark:
+        - stage: rewrite
+          rewrite:
+            - '(class "k1" $N $$$S:superclass|"," $B:body)': '(__def $$$S:superclass=>__supertype @$N->__defname)'
+            - '(class "k2" $N $$$S:superclass|"," $B:body)': '(__def $$$S:_*_named->__supertype)'
+            - '(class "k3" $N $$$S:superclass|"," $B:body)': '$B { (__scope) $N }'
+            - '(class "k4" $N $$$S:superclass|"," $B:body)': '$$$S'
+inputs:
+  - label: k1
+    tree: {"unit": [{"class": {"sym": "k1", "children": [{"identifier": "A"}, {"superclass": {"sym": "B", "children": [{"punct": "("}]}}, {"\",\"": []}, {"superclass": "C"}, {"body": []}]}}]}
+  - label: k2
+    tree: {"unit": [{"class": {"sym": "k2", "children": [{"identifier": "A"}, {"superclass": {"sym": "B", "children": [{"punct": "("}]}}, {"\",\"": []}, {"superclass": "C"}, {"body": []}]}}]}
+  - label: k3
+    tree: {"unit": [{"class": {"sym": "k3", "children": [{"identifier": "A"}, {"superclass": {"sym": "B", "children": [{"punct": "("}]}}, {"\",\"": []}, {"superclass": "C"}, {"body": []}]}}]}
+  - label: k4
+    tree: {"unit": [{"class": {"sym": "k4", "children": [{"identifier": "A"}, {"superclass": {"sym": "B", "children": [{"punct": "("}]}}, {"\",\"": []}, {"superclass": "C"}, {"body": []}]}}]}
+expect:
+  trees:
+  - k1 (unit (__def (__supertype "B") (__supertype "C") (__defname "A")))
+  - k2 (unit (__def (__supertype "B" (punct "(")) (__supertype "C")))
+  - k3 (unit (body (__scope) (identifier "A")))
+  - k4 (unit (superclass "B" (punct "(")) (",") (superclass "C"))

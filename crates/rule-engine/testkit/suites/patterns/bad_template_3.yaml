@@ -1,0 +1,27 @@
+name: "a malformed template is a load error: unclosed ("
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [a, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    stages:
+      mark:
+        - stage: mark
+          rewrite:
+            - '(a $A)': '(a @$A|f("x")'
+inputs:
+  - { label: a, tree: { a: [] } }
+expect:
+  load_error: "mark (core): mark: stage mark: \"(a $A)\": rewrite \"(a @$A|f(\\\"x\\\")\" at 13: unclosed `(`"
