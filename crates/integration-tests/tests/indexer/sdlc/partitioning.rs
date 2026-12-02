@@ -1,10 +1,12 @@
 use arrow::array::{Array, Int64Array, StringArray, UInt64Array};
+use indexer::handler::HandlerError;
 use integration_testkit::t;
 use orbit_arrow::ArrowUtils;
+use orbit_server_config::ClickHouseConfiguration;
 
 use crate::indexer::common::{
-    TestContext, create_namespace, create_user, entity_handler_with_partitions, global_envelope,
-    handler_context, namespace_envelope,
+    TestContext, create_namespace, create_user, entity_handler_with_graph_stores,
+    entity_handler_with_partitions, global_envelope, handler_context, namespace_envelope,
 };
 
 async fn insert_user_at(ctx: &TestContext, id: i64, replicated_at: &str) {
@@ -387,4 +389,64 @@ pub async fn span_smaller_than_partition_count_falls_back_to_single_run(ctx: &Te
         1,
         "fallback should still write the parent checkpoint"
     );
+}
+
+enum UnreachablePart {
+    CheckpointStore,
+    Writer,
+}
+
+pub async fn an_unreachable_checkpoint_store_backs_off_the_partitioned_load(ctx: &TestContext) {
+    an_unreachable_graph_backs_off_and_the_redelivery_completes_the_load(
+        ctx,
+        UnreachablePart::CheckpointStore,
+    )
+    .await;
+}
+
+pub async fn an_unreachable_graph_writer_backs_off_the_partitioned_load(ctx: &TestContext) {
+    an_unreachable_graph_backs_off_and_the_redelivery_completes_the_load(
+        ctx,
+        UnreachablePart::Writer,
+    )
+    .await;
+}
+
+async fn an_unreachable_graph_backs_off_and_the_redelivery_completes_the_load(
+    ctx: &TestContext,
+    part: UnreachablePart,
+) {
+    for id in 1..=6 {
+        create_user(ctx, id).await;
+    }
+    let unreachable = ClickHouseConfiguration {
+        url: "http://127.0.0.1:1".to_string(),
+        ..ctx.config.clone()
+    };
+    let (checkpoint_graph, writer_graph) = match part {
+        UnreachablePart::CheckpointStore => (unreachable, ctx.config.clone()),
+        UnreachablePart::Writer => (ctx.config.clone(), unreachable),
+    };
+
+    let result = entity_handler_with_graph_stores(ctx, "User", 2, checkpoint_graph, writer_graph)
+        .await
+        .handle(handler_context(), global_envelope())
+        .await;
+    assert!(
+        matches!(result, Err(HandlerError::Backpressure(_))),
+        "a graph store that refuses the connection must redeliver without spending an attempt, got {result:?}"
+    );
+
+    entity_handler_with_partitions(ctx, "User", 2)
+        .await
+        .handle(handler_context(), global_envelope())
+        .await
+        .expect("the redelivery should complete the load once the graph store answers");
+    assert_indexed_ids(
+        ctx,
+        "gl_user",
+        (1..=6).collect(),
+        "the redelivered load should index every user",
+    )
+    .await;
 }

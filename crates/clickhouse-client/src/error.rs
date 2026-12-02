@@ -77,8 +77,18 @@ impl ClickHouseError {
         })
     }
 
+    pub fn is_network_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::Query(clickhouse::error::Error::Network(_))
+                | Self::Insert(clickhouse::error::Error::Network(_))
+        )
+    }
+
     pub fn is_unavailable(&self) -> bool {
-        matches!(self, Self::CircuitOpen { .. }) || self.is_server_overload()
+        matches!(self, Self::CircuitOpen { .. })
+            || self.is_network_failure()
+            || self.is_server_overload()
     }
 
     pub fn is_unknown_table(&self) -> bool {
@@ -94,11 +104,7 @@ impl ClickHouseError {
 
 impl CircuitBreakableError for ClickHouseError {
     fn is_transient(&self) -> bool {
-        matches!(
-            self,
-            Self::Query(clickhouse::error::Error::Network(_))
-                | Self::Insert(clickhouse::error::Error::Network(_))
-        ) || self.server_message().is_some_and(is_server_degraded)
+        self.is_network_failure() || self.server_message().is_some_and(is_server_degraded)
     }
 
     fn circuit_open(service: &'static str) -> Self {
