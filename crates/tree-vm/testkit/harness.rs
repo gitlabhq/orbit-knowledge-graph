@@ -5,8 +5,8 @@ use tree_vm::Limits;
 use tree_vm::Node;
 use tree_vm::ext::Attr;
 use tree_vm::ext::Vocab;
+use tree_vm::ext::{About, Row, Source};
 use tree_vm::ext::{Cut, Kill};
-use tree_vm::ext::{Input, Row};
 use tree_vm::stock::{Core, Text};
 use tree_vm::{Config, Counters, Engine, Report, Transition, Val};
 use tree_vm::{DirStore, Fingerprint, Session};
@@ -515,27 +515,22 @@ fn index(driven: &mut Driven, inputs: &Inputs, actual: &mut Actual) {
         .iter()
         .map(|(label, text)| (label.as_str(), Fingerprint::of(text.as_bytes())))
         .collect();
-    let mut reindex = engine.reindex(std::mem::take(&mut driven.session), &entries);
-    actual.changed = reindex.changed().to_vec();
-    actual.removed = reindex.removed().to_vec();
-    let run = Limits::none();
-    let texts: BTreeMap<&str, &str> = inputs
-        .iter()
-        .map(|(l, t)| (l.as_str(), t.as_str()))
-        .collect();
-    let changed = reindex.changed().to_vec();
-    let inputs: Vec<Input> = changed
-        .iter()
-        .map(|label| Input {
-            label,
-            text: Some(texts[label.as_str()]),
-        })
-        .collect();
-    reindex.inputs(&inputs, &run);
-    let (grouped, done) = reindex
-        .inputs_done()
-        .run(engine, &run)
+    let texts = Texts(
+        inputs
+            .iter()
+            .map(|(l, t)| (l.as_str(), t.as_str()))
+            .collect(),
+    );
+    let (session, done) = engine
+        .index(
+            std::mem::take(&mut driven.session),
+            &entries,
+            |_| Ok::<_, Kill>(texts),
+            &Limits::none(),
+        )
         .unwrap_or_else(|killed| panic!("the group-wide phases stopped: {killed}"));
+    actual.changed = done.changed.clone();
+    actual.removed = done.removed.clone();
     let counters = &done.counters;
     actual.kills.extend(done.kills.iter().map(kill_text));
     actual.cuts.extend(done.cuts.iter().map(cut_text));
@@ -550,9 +545,24 @@ fn index(driven: &mut Driven, inputs: &Inputs, actual: &mut Actual) {
             group_edges: c.group_edges(),
         })
         .collect();
-    driven.session = grouped.indexed();
+    driven.session = session;
     actual.rows = rows(engine, &driven.session, &done.rows);
     driven.group = Some(done);
+}
+
+struct Texts<'a>(BTreeMap<&'a str, &'a str>);
+
+impl Source for Texts<'_> {
+    fn about(&self, label: &str) -> Option<About> {
+        Some(About {
+            bytes: self.0.get(label)?.len() as u64,
+            skip: None,
+        })
+    }
+
+    fn read(&self, label: &str) -> Option<String> {
+        self.0.get(label).map(|text| text.to_string())
+    }
 }
 
 fn counter_text(counters: &Counters) -> BTreeMap<String, BTreeMap<String, u64>> {
