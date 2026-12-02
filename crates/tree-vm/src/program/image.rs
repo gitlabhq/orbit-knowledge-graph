@@ -2,10 +2,11 @@ use crate::base::id::Id;
 use crate::program::host::Entry;
 use crate::program::{Phase, Pipeline};
 use crate::sentinel::config::Config;
-use crate::tree::symbols::Symbols;
+use crate::tree::symbols::{Declared, Symbols};
 
 pub struct Image {
-    pub symbols: Symbols,
+    pub(crate) symbols: Symbols,
+    pub(crate) declared: Declared,
     pub config: Config,
     pub(crate) pipeline: Pipeline,
     pub(crate) whole_rules: usize,

@@ -43,7 +43,7 @@ pub(super) fn limits(config: &CodeIndexingPipelineConfig) -> tree_vm::Config {
     .into_iter()
     .filter(|(_, ms)| *ms != 0)
     .fold(config_without_budgets, |limits, (name, ms)| {
-        limits.with(name, ms)
+        limits.budget(name, tree_vm::ext::Axis::Millis, ms)
     })
 }
 

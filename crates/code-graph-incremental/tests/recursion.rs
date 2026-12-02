@@ -1,7 +1,7 @@
 use code_graph_incremental::driver;
 use code_graph_incremental::language::SupportLang;
 use tree_vm::stock::Core;
-use tree_vm::{Config, Engine, Limits};
+use tree_vm::{Config, Engine, Meter};
 mod common;
 
 const PIPELINE: &str = "
@@ -53,7 +53,7 @@ fn reaches_the_root(depth: usize) -> bool {
         let repo = tempfile::tempdir().unwrap();
         std::fs::write(repo.path().join("deep.js"), source).unwrap();
         let (state, report) =
-            driver::index(&engine, &common::walk(repo.path()), &Limits::none()).unwrap();
+            driver::index(&engine, &common::walk(repo.path()), &Meter::none()).unwrap();
         assert!(
             report.kills.is_empty(),
             "{:?}",

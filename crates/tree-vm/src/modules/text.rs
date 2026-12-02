@@ -120,7 +120,7 @@ pub struct Opts<'s> {
 impl<'s> Opts<'s> {
     pub fn new(vocab: crate::tree::symbols::Vocab<'s>, args: &'s [Vals]) -> Self {
         Opts {
-            symbols: vocab.0,
+            symbols: vocab.symbols,
             args,
         }
     }
@@ -137,11 +137,11 @@ impl<'s> Opts<'s> {
     }
 
     fn field(&self, at: usize) -> u16 {
-        self.symbols.fields.lookup(self.lit(at)) as u16
+        self.symbols.fields.get(self.lit(at))
     }
 
     fn key(&self, at: usize) -> u32 {
-        self.symbols.syms.lookup(self.lit(at))
+        self.symbols.syms.get(self.lit(at))
     }
 
     pub fn set(&self, at: usize) -> impl Iterator<Item = &'s str> + use<'s> {
@@ -152,8 +152,8 @@ impl<'s> Opts<'s> {
 
 fn lit(symbols: &Symbols, v: Val) -> &str {
     match v {
-        Val::Sym(s) => symbols.syms.resolve(s),
-        Val::Kind(k) => symbols.kind_name(k),
+        Val::Sym(s) => symbols.syms.name(s),
+        Val::Kind(k) => symbols.kinds.name(k),
         Val::Bool(true) => "true",
         Val::Bool(false) => "false",
         _ => "",
@@ -185,7 +185,7 @@ fn opts<'t: 's, 's>(cx: &Cx<'_, 't, Text>, args: &'s [Vals]) -> Opts<'s> {
 fn text<'t, M: Module>(cx: &Cx<'_, 't, M>, v: Val) -> Option<&'t str> {
     let symbols = cx.symbols();
     match v {
-        Val::Node(_) | Val::Type(_) => Some(cx.text(v).map_or("", |s| symbols.syms.resolve(s))),
+        Val::Node(_) | Val::Type(_) => Some(cx.text(v).map_or("", |s| symbols.syms.name(s))),
         Val::Opaque => None,
         v => Some(lit(symbols, v)),
     }
@@ -357,7 +357,7 @@ fn position(c: Node<'_>, o: &Opts) -> Option<Val> {
 
 fn kind_name(c: Node<'_>, o: &Opts) -> Option<Val> {
     Some(Val::Sym(
-        o.symbols.syms.intern(o.symbols.kind_name(c.node().kind)),
+        o.symbols.syms.intern(o.symbols.kinds.name(c.node().kind)),
     ))
 }
 

@@ -54,12 +54,12 @@ fn test(n: Node<'_>, symbols: &Symbols, data: Option<Data>) -> R<Test> {
                 kinds.extend(
                     data_values(data, text(first(kind)))?
                         .iter()
-                        .map(|k| symbols.intern_kind(k)),
+                        .map(|k| symbols.kinds.intern(k)),
                 );
             }
-            Rule::quoted => kinds.push(symbols.intern_kind(quoted(kind))),
+            Rule::quoted => kinds.push(symbols.kinds.intern(quoted(kind))),
             _ if text(kind) == "_*_named" => named = true,
-            _ => kinds.push(symbols.intern_kind(text(kind))),
+            _ => kinds.push(symbols.kinds.intern(text(kind))),
         }
     }
     let kinds = match kinds.is_empty() && !negate {
@@ -130,11 +130,11 @@ impl Patterns<'_> {
         let optional = parts.next_if(|p| rule(*p) == Rule::optional).is_some();
         let mut param = None;
         let kind = match (rule(kind), text(kind)) {
-            (Rule::quoted, _) => KindFilter::one(symbols.intern_kind(quoted(kind))),
+            (Rule::quoted, _) => KindFilter::one(symbols.kinds.intern(quoted(kind))),
             (Rule::data, _) => KindFilter {
                 kinds: data_values(self.data, text(first(kind)))?
                     .iter()
-                    .map(|k| symbols.intern_kind(k))
+                    .map(|k| symbols.kinds.intern(k))
                     .collect(),
                 negate: false,
             },
@@ -148,7 +148,7 @@ impl Patterns<'_> {
                 param = self.slots.get(name);
                 KindFilter::any()
             }
-            (_, kind) => KindFilter::one(symbols.intern_kind(kind)),
+            (_, kind) => KindFilter::one(symbols.kinds.intern(kind)),
         };
         let (mut text_test, mut kids, mut tags) = (Text::Any, Vec::new(), Vec::new());
         let (mut flags, mut unflags) = (0u8, 0u8);
@@ -172,7 +172,9 @@ impl Patterns<'_> {
                 }
                 Rule::p_field => {
                     let mut parts = item.children().peekable();
-                    let field = symbols.intern_field(text(parts.next().expect("a field name")));
+                    let field = symbols
+                        .fields
+                        .intern(text(parts.next().expect("a field name")));
                     let optional = parts.next_if(|p| rule(*p) == Rule::optional).is_some();
                     let kid = parts.next().expect("a field holds an element");
                     kids.push(self.kid(kid, field, optional)?);
@@ -244,7 +246,7 @@ impl<'s, T> Templates<'s, '_, T> {
                 Tpl::Cap {
                     slot,
                     field,
-                    rekind: rekind.map(|r| symbols.intern_kind(text(rekinded(r)))),
+                    rekind: rekind.map(|r| symbols.kinds.intern(text(rekinded(r)))),
                 }
             }
             Rule::t_spread => Tpl::Spread {
@@ -294,7 +296,7 @@ impl<'s, T> Templates<'s, '_, T> {
                 Some(t) => test(t, symbols, None).map_err(|e| fail(n, e.0))?,
                 None => Test::any(),
             },
-            rekind: rekind.map(|r| symbols.intern_kind(text(rekinded(r)))),
+            rekind: rekind.map(|r| symbols.kinds.intern(text(rekinded(r)))),
             leaf: rekind.is_some_and(|r| child(r, Rule::leaf).is_some()),
         })
     }
@@ -303,7 +305,7 @@ impl<'s, T> Templates<'s, '_, T> {
         let symbols = self.symbols;
         let mut parts = n.children().peekable();
         let kind = parts.next().expect("a node has a kind");
-        let kind = symbols.intern_kind(match rule(kind) {
+        let kind = symbols.kinds.intern(match rule(kind) {
             Rule::quoted => quoted(kind),
             _ => text(kind),
         });
@@ -330,7 +332,7 @@ impl<'s, T> Templates<'s, '_, T> {
                     self.texts += 1;
                 }
                 Rule::t_field => {
-                    let field = symbols.intern_field(text(first(item)));
+                    let field = symbols.fields.intern(text(first(item)));
                     let kid = item.children().last().expect("a field holds an element");
                     kids.push(self.element(kid, field)?);
                 }

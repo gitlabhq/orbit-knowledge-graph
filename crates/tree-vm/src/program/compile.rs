@@ -15,7 +15,7 @@ use crate::program::{
 use crate::syntax::parse::{Rule, child, first, rule, text};
 use crate::syntax::{self, DataSpec, DefBody, Pair, Parsed, Placed, Program, Rules, Section};
 use crate::tree::Node;
-use crate::tree::symbols::{Symbols, TreeSet};
+use crate::tree::symbols::{Declared, Symbols, TreeSet, Vocab};
 use crate::tree::value::Val;
 use crate::tree::value::Vals;
 use crate::tree::{EDGE_ATTRIBUTES, EdgeAttribute, EdgeKind};
@@ -27,29 +27,37 @@ fn within(src: &str) -> impl Fn(Error) -> Error + '_ {
 }
 
 impl Pipeline {
+    pub(crate) fn declare(symbols: &Symbols, program: &Program) -> R<Declared> {
+        let spec = &program.pipeline;
+        let declared = Declared {
+            edges: Default::default(),
+            edge_attributes: edge_attributes(spec)?,
+            tree_sets: declared_tree_sets(spec)?,
+            kinds: Vec::new(),
+        };
+        for edge in &spec.edges {
+            declared.edges.intern(edge);
+        }
+        let mut kinds = declared.kinds;
+        for kind in spec
+            .kinds
+            .iter()
+            .map(|k| usize::from(symbols.kinds.intern(k)))
+        {
+            kinds.resize(kinds.len().max(kind + 1), false);
+            kinds[kind] = true;
+        }
+        Ok(Declared { kinds, ..declared })
+    }
+
     pub(crate) fn build(
         symbols: &Symbols,
+        declared: &Declared,
         program: &Program,
         modules: Vec<Registration>,
     ) -> R<Self> {
         let registry = Registry::new(modules);
         let spec = &program.pipeline;
-        for edge in &spec.edges {
-            symbols.edges.intern(edge);
-        }
-        let declared = Error("these symbols already serve another engine".into());
-        symbols
-            .edge_attributes
-            .set(edge_attributes(spec)?)
-            .map_err(|_| declared.clone())?;
-        symbols
-            .tree_sets
-            .set(declared_tree_sets(spec)?)
-            .map_err(|_| declared)?;
-        for kind in &spec.kinds {
-            symbols.vocabulary.intern(kind);
-            symbols.intern_kind(kind);
-        }
         let names: BTreeSet<&String> = std::iter::once(&program.shared)
             .chain(&program.sets)
             .flat_map(|f| f.data.keys())
@@ -60,8 +68,12 @@ impl Pipeline {
             .map(|(at, &name)| (name.clone(), at as u16))
             .collect();
         let settings: Vec<_> = program.sets.iter().map(|s| s.data.clone()).collect();
-        let values = data_values(&settings, &names, symbols);
-        let enclosing: Vec<u16> = spec.scopes.iter().map(|k| symbols.intern_kind(k)).collect();
+        let values = data_values(&settings, &names, symbols, declared);
+        let enclosing: Vec<u16> = spec
+            .scopes
+            .iter()
+            .map(|k| symbols.kinds.intern(k))
+            .collect();
         let roles = registry
             .modules
             .iter()
@@ -76,7 +88,13 @@ impl Pipeline {
         let (rows, tables) = row_shapes(&program.shared.rows);
         let indexes = RefCell::new(Vec::new());
         let compiler = Compiler::new(
-            &registry, program, &ids, &settings, &tables, symbols, &indexes,
+            &registry,
+            program,
+            &ids,
+            &settings,
+            &tables,
+            Vocab { symbols, declared },
+            &indexes,
         )?;
         let (defs, overrides) = compiler.defs()?;
         let defs: Arc<[Def]> = defs.into();
@@ -123,7 +141,7 @@ impl Pipeline {
         })
     }
 
-    pub(crate) fn validate(&self, symbols: &Symbols) -> R<()> {
+    pub(crate) fn validate(&self, declared: &Declared) -> R<()> {
         self.phases.iter().try_for_each(check_walks)?;
         let (own, rest) = self.split();
         let grouped = |phase: &Phase| {
@@ -144,7 +162,7 @@ impl Pipeline {
             }
         }
         for (phases, set) in [own, rest].into_iter().flat_map(|phases| {
-            (0..symbols.tree_sets().len()).map(move |set| (phases, Id::new(set as u32)))
+            (0..declared.tree_sets.len()).map(move |set| (phases, Id::new(set as u32)))
         }) {
             let walks = |p: &Phase| p.walks.has(set);
             let Some(at) = phases.iter().position(|p| walks(p) && !p.builds()) else {
@@ -160,7 +178,7 @@ impl Pipeline {
                 )));
             }
         }
-        let input = symbols.input_set();
+        let input = declared.input_set();
         if let Some(late) = rest
             .iter()
             .find(|p| p.walks.has(input) && p.builds() && !grouped(p))
@@ -229,7 +247,7 @@ fn bind_roles(
         .map(|role| {
             let kind = pick(&bound.kinds, role, "kind")?;
             match spec.kinds.contains(&kind) {
-                true => Ok(symbols.intern_kind(&kind)),
+                true => Ok(symbols.kinds.intern(&kind)),
                 false => Err(Error::new(format!(
                     "{user}: kind {kind} is not in pipeline.yaml kinds"
                 ))),
@@ -247,16 +265,17 @@ fn data_values(
     merged: &[BTreeMap<String, DataSpec>],
     names: &BTreeSet<&String>,
     symbols: &Symbols,
+    declared: &Declared,
 ) -> Vec<Vec<Vals>> {
-    fn vals(spec: &DataSpec, symbols: &Symbols, out: &mut Vals) {
+    fn vals(spec: &DataSpec, symbols: &Symbols, declared: &Declared, out: &mut Vals) {
         match spec {
             DataSpec::Bool(b) => out.push(Val::Bool(*b)),
             DataSpec::Num(n) => out.push(Val::Sym(*n)),
-            DataSpec::Str(s) => out.push(match symbols.vocabulary.lookup(s) {
-                0 => Val::Sym(symbols.syms.intern(s)),
-                _ => Val::Kind(symbols.intern_kind(s)),
+            DataSpec::Str(s) => out.push(match declared.is_kind(symbols.kinds.get(s)) {
+                false => Val::Sym(symbols.syms.intern(s)),
+                true => Val::Kind(symbols.kinds.get(s)),
             }),
-            DataSpec::List(items) => items.iter().for_each(|i| vals(i, symbols, out)),
+            DataSpec::List(items) => items.iter().for_each(|i| vals(i, symbols, declared, out)),
         }
     }
     merged
@@ -267,7 +286,7 @@ fn data_values(
                 .map(|&name| {
                     let mut out = Vals::new();
                     if let Some(spec) = data.get(name) {
-                        vals(spec, symbols, &mut out);
+                        vals(spec, symbols, declared, &mut out);
                     }
                     out
                 })
@@ -337,10 +356,10 @@ fn walk_of(spec: &syntax::Phase) -> R<(bool, bool)> {
     Ok((post, stable))
 }
 
-fn tree_sets(symbols: &Symbols, spec: &syntax::Phase, names: &[String]) -> R<TreeSets> {
+fn tree_sets(declared: &Declared, spec: &syntax::Phase, names: &[String]) -> R<TreeSets> {
     let mut sets = TreeSets::default();
     for name in names {
-        let set = symbols
+        let set = declared
             .tree_set(name)
             .ok_or_else(|| Error::new(format!("phase {}: unknown tree set: {name}", spec.name)))?;
         sets.0 |= TreeSets::only(set).0;
@@ -382,6 +401,7 @@ struct Compiler<'a> {
     phased: Vec<(String, usize)>,
     locals: Vec<HashMap<String, (u16, usize)>>,
     symbols: &'a Symbols,
+    declared: &'a Declared,
     indexes: &'a RefCell<Vec<IndexSpec>>,
     tables: &'a Tables,
 }
@@ -393,7 +413,7 @@ impl<'a> Compiler<'a> {
         data: &'a HashMap<String, u16>,
         values: &'a [BTreeMap<String, DataSpec>],
         tables: &'a Tables,
-        symbols: &'a Symbols,
+        vocab: Vocab<'a>,
         indexes: &'a RefCell<Vec<IndexSpec>>,
     ) -> R<Self> {
         let mut defs = HashMap::new();
@@ -444,7 +464,8 @@ impl<'a> Compiler<'a> {
             defs,
             phased,
             locals,
-            symbols,
+            symbols: vocab.symbols,
+            declared: vocab.declared,
             indexes,
             tables,
         })
@@ -462,6 +483,7 @@ impl<'a> Compiler<'a> {
             modules: &self.modules,
             registry: self.registry,
             symbols: self.symbols,
+            declared: self.declared,
             data: self.data,
             defs: &self.defs,
             locals: &self.locals,
@@ -771,9 +793,9 @@ impl<'a> Compiler<'a> {
             name: spec.name.clone(),
             label: Box::leak(label.into_boxed_str()),
             budget: spec.budget.clone(),
-            walks: tree_sets(self.symbols, spec, &spec.walks)?,
-            reads: tree_sets(self.symbols, spec, &spec.reads)?,
-            input: self.symbols.input_set(),
+            walks: tree_sets(self.declared, spec, &spec.walks)?,
+            reads: tree_sets(self.declared, spec, &spec.reads)?,
+            input: self.declared.input_set(),
             until_stable,
             declared_builds: spec.builds,
             modules,
@@ -958,7 +980,7 @@ impl<'a> Compiler<'a> {
             for part in parts {
                 let val = match rule(part) {
                     Rule::kind => {
-                        let kind = self.symbols.intern_kind(text(part));
+                        let kind = self.symbols.kinds.intern(text(part));
                         if tag_on.replace(kind).is_some_and(|k| k != kind) {
                             return Err(Error::new("tags go on one kind"));
                         }
@@ -1009,14 +1031,14 @@ impl<'a> Compiler<'a> {
 
     fn edge_step(&self, kind: &str, lacking: Option<&str>) -> R<(EdgeKind, Option<u8>)> {
         let edge = self
-            .symbols
+            .declared
             .edge_kind(kind)
             .ok_or_else(|| Error::new(format!("edge kind {kind} is not in pipeline.yaml edges")))?;
         let lacking = lacking
             .map(|name| {
-                self.symbols
+                self.declared
                     .edge_attribute(name)
-                    .filter(|&slot| !self.symbols.edge_attributes()[slot].node)
+                    .filter(|&slot| !self.declared.edge_attributes[slot].node)
                     .map(|slot| slot as u8)
                     .ok_or_else(|| Error::new(format!("{name} is not a symbol edge attribute")))
             })
@@ -1046,11 +1068,11 @@ impl<'a> Compiler<'a> {
 
     fn edge(&self, edge: &syntax::Edge, scope: &Scope) -> R<Expr> {
         let (kind, _) = self.edge_step(&edge.kind, None)?;
-        let declared = self.symbols.edge_attributes();
+        let declared = &self.declared.edge_attributes;
         let mut attrs: Vec<Option<&Parsed>> = vec![None; declared.len()];
         for (name, value) in &edge.attributes {
             let slot = self
-                .symbols
+                .declared
                 .edge_attribute(name)
                 .ok_or_else(|| Error::new(format!("unknown edge field {name}")))?;
             attrs[slot] = Some(value);
