@@ -34,7 +34,7 @@ static FUNCTIONS: &[Function<Core>] = &[
         set(cx.each(&a[0]).copied().filter(|v| !drop.contains(v)))
     }),
     function!(Inline, "unique", [set], |_, a| match a[0].as_slice() {
-        [v] => *v.one(),
+        [v] => v.one(),
         _ => Vals::new(),
     }),
     function!(Inline, "instances", [set], |cx, a| {
