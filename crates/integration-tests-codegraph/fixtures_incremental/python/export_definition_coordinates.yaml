@@ -1,0 +1,14 @@
+name: "Python: definition coordinates cover the same span as bytes"
+
+fixtures:
+  - path: main.py
+    content: |
+      def run():
+          pass
+
+rows:
+  gl_definition:
+    - columns: ["name", "start_line", "end_line", "start_char", "end_char", "start_byte", "end_byte"]
+      where: { "name": "run" }
+      equals:
+        - ["run", "1", "2", "1", "9", "0", "19"]

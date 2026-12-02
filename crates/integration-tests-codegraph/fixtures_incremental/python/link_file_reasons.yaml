@@ -1,0 +1,40 @@
+name: "Python: every file gets a tree and unparsed ones carry their reason"
+
+pipeline: python
+
+fixtures:
+  - path: main.py
+    content: |
+      import os
+      from utils import helper
+
+      class Greeter:
+          def greet(self, name):
+              return helper(name)
+
+      def run():
+          g = Greeter()
+          g.greet(os.getcwd())
+
+  - path: README.md
+    content: |
+      # hi
+
+  - path: logo.png
+    content_base64: iVBORwAA
+
+rows:
+  gl_file:
+    - columns: ["path", "reason"]
+      equals:
+        - ["README.md", ""]
+        - ["logo.png", "skip_excluded_extension"]
+        - ["main.py", ""]
+
+tests:
+  - name: "main.py parses into definitions"
+    query: |
+      MATCH (d:Definition) WHERE d.file_path = 'main.py'
+      RETURN d.name AS name
+    assert:
+      - { row_count: 3 }

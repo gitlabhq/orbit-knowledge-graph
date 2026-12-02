@@ -1,0 +1,12 @@
+name: "Python: nested member writes in many functions stay within the link budget"
+
+budgets:
+  file_link_ms: 2000
+
+fixtures:
+  - path: test_workflow.py
+    content:
+      - repeat: 40
+        text: "def test_{i}(m):\n    c = AsyncMock()\n    c.a = 1\n    c.send = AsyncMock()\n    m.r.e = c\n    w = Workflow(m, c)\n"
+
+tests: []

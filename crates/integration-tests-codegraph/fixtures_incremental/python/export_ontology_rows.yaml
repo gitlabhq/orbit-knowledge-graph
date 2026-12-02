@@ -1,0 +1,49 @@
+name: "Python: definitions, imports and edges export as ontology rows"
+
+fixtures:
+  - path: utils.py
+    content: |
+      def helper(x):
+          return x
+
+      class Store:
+          def get(self):
+              pass
+
+  - path: main.py
+    content: |
+      from utils import helper, Store
+      import missing
+
+      def run():
+          helper(1)
+          s = Store()
+          s.get()
+
+rows:
+  gl_definition:
+    - columns: ["fqn", "name", "definition_type", "file_path", "start_line"]
+      equals:
+        - ["main.run", "run", "Function", "main.py", "4"]
+        - ["utils.Store", "Store", "Class", "utils.py", "4"]
+        - ["utils.Store.get", "get", "Method", "utils.py", "5"]
+        - ["utils.helper", "helper", "Function", "utils.py", "1"]
+  gl_imported_symbol:
+    - columns: ["identifier_name", "import_path", "import_type", "file_path"]
+      equals:
+        - ["Store", "utils", "NamedImport", "main.py"]
+        - ["helper", "utils", "NamedImport", "main.py"]
+        - ["missing", "missing", "Import", "main.py"]
+  gl_edge:
+    - columns: ["source_id", "target_id"]
+      where: { "source_kind": "ImportedSymbol", "relationship_kind": "IMPORTS", "target_kind": "Definition" }
+      count: 2
+    - columns: ["source_kind", "relationship_kind", "target_kind"]
+      distinct: true
+      equals:
+        - ["Definition", "CALLS", "Definition"]
+        - ["Definition", "DEFINES", "Definition"]
+        - ["Directory", "CONTAINS", "File"]
+        - ["File", "DEFINES", "Definition"]
+        - ["File", "IMPORTS", "ImportedSymbol"]
+        - ["ImportedSymbol", "IMPORTS", "Definition"]

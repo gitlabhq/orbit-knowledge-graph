@@ -1,0 +1,54 @@
+name: "Python: every file becomes a File row with its reason"
+
+pipeline: python
+
+fixtures:
+  - path: src/main.py
+    content: |
+      from utils import helper, Store
+      import missing
+
+      def run():
+          helper(1)
+          s = Store()
+          s.get()
+
+  - path: README.md
+    content: |
+      # hi
+
+  - path: logo.png
+    content_base64: iVBORwAA
+
+rows:
+  gl_directory:
+    - columns: ["path"]
+      equals:
+        - ["."]
+        - ["src"]
+    - columns: ["name"]
+      equals:
+        - ["."]
+        - ["src"]
+  gl_file:
+    - columns: ["path", "name", "extension", "size_bytes", "reason", "project_id", "branch"]
+      equals:
+        - ["README.md", "README.md", "md", "5", "", "1", "main"]
+        - ["logo.png", "logo.png", "png", "6", "skip_excluded_extension", "1", "main"]
+        - ["src/main.py", "main.py", "py", "101", "", "1", "main"]
+
+tests:
+  - name: "the root directory contains three children"
+    queries:
+      - query: |
+          MATCH (d:Directory)-[:CONTAINS]->(f:File)
+          WHERE d.path = '.'
+          RETURN f.path AS path
+        assert:
+          - { row_count: 2 }
+      - query: |
+          MATCH (d:Directory)-[:CONTAINS]->(c:Directory)
+          WHERE d.path = '.'
+          RETURN c.path AS path
+        assert:
+          - { row_count: 1 }
