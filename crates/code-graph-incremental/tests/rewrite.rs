@@ -2,7 +2,7 @@ use std::path::Path;
 
 use code_graph_incremental::driver;
 use code_graph_incremental::language::SupportLang;
-use rule_engine::tree::{Cursor, Tree};
+use rule_engine::tree::Tree;
 use rule_engine::{Config, Engine, sentinel::Killed, sentinel::Sentinel};
 mod common;
 
@@ -32,18 +32,6 @@ fn python_env(limits: Config) -> Engine {
         .unwrap()
 }
 
-fn nodes<'a>(engine: &Engine, tree: &'a Tree, kind: &str) -> impl Iterator<Item = Cursor<'a>> {
-    let kind = engine.symbols.lookup_kind(kind);
-    tree.root().descendants().filter(move |c| c.is(kind))
-}
-
-fn name_of(engine: &Engine, node: Cursor) -> String {
-    let sym = node
-        .child_sym(engine.symbols.lookup_kind("__name"))
-        .unwrap_or(0);
-    engine.symbols.syms.resolve(sym).to_string()
-}
-
 #[test]
 fn a_python_file_rewrites_into_only_canonical_nodes() {
     let repo = tempfile::tempdir().unwrap();
@@ -66,24 +54,4 @@ fn a_python_file_rewrites_into_only_canonical_nodes() {
         .map(|c| engine.symbols.kinds.resolve(c.kind() as u32).to_string())
         .collect();
     assert!(foreign.is_empty(), "language nodes survived: {foreign:?}");
-}
-
-#[test]
-fn imports_and_calls_become_canonical_nodes() {
-    let repo = tempfile::tempdir().unwrap();
-    std::fs::write(repo.path().join("main.py"), MAIN).unwrap();
-    let engine = python_env(Config::UNLIMITED);
-
-    let (items, _) = rewrite_repo(&engine, repo.path());
-
-    let tree = &items[0];
-    let mut imports: Vec<String> = nodes(&engine, tree, "__import")
-        .map(|i| name_of(&engine, i))
-        .collect();
-    imports.sort();
-    assert_eq!(imports, ["helper", "os"]);
-    assert!(
-        nodes(&engine, tree, "__call").count() >= 3,
-        "Greeter(), g.greet(), os.getcwd()"
-    );
 }

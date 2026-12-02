@@ -24,6 +24,7 @@ pub struct Report {
     pub unread_files: Vec<String>,
     pub files: HashMap<String, FileStats>,
     pub rows: Vec<Row>,
+    pub counters: rule_engine::Counters,
 }
 
 pub struct FileStats {
@@ -239,7 +240,8 @@ fn insert(
             },
         );
         match result {
-            Ok((trees, edges, cut)) => {
+            Ok((trees, edges, cut, counters)) => {
+                report.counters.add(&counters);
                 outcomes.record(&file.path, FileOutcome::Parsed);
                 report.limited.extend(cut);
                 session.push(&file.path, trees, edges);
@@ -255,7 +257,7 @@ fn insert(
 
 /// A file's trees, its own and those mounted in it, their edges, and the
 /// limits that cut its parse and its phases.
-type Parsed = (Vec<Tree>, Vec<Edge>, Vec<Cut>);
+type Parsed = (Vec<Tree>, Vec<Edge>, Vec<Cut>, rule_engine::Counters);
 
 fn one_file(engine: &Engine, file: &SourceFile, run: &Sentinel) -> Result<Parsed, Killed> {
     let (tree, cut) = crate::frontend::parse(engine, &file.path, &file.content, run)?;
@@ -264,6 +266,7 @@ fn one_file(engine: &Engine, file: &SourceFile, run: &Sentinel) -> Result<Parsed
         ran.trees,
         ran.edges,
         cut.into_iter().chain(ran.cuts).collect(),
+        ran.counters,
     ))
 }
 
@@ -287,6 +290,7 @@ pub fn finish(
     report.limited.extend(done.cuts);
     report.skipped.extend(done.skipped);
     report.rows.extend(done.rows);
+    report.counters.add(&done.counters);
     Ok((session, done.sets))
 }
 

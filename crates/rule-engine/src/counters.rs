@@ -25,31 +25,31 @@ impl Counts {
     Clone, Debug, Default, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
 )]
 pub struct Counters {
-    pub entries: Vec<Counts>,
+    pub entries: BTreeMap<(String, String), Counts>,
     pub fires: BTreeMap<String, u64>,
 }
 
 impl Counters {
-    pub fn get(&self, id: Id<Entry>) -> Counts {
-        self.entries.get(id.index()).copied().unwrap_or_default()
+    pub fn get(&self, phase: &str, name: &str) -> Counts {
+        self.entries
+            .get(&(phase.to_string(), name.to_string()))
+            .copied()
+            .unwrap_or_default()
     }
 
     pub fn add(&mut self, other: &Counters) {
-        if self.entries.len() < other.entries.len() {
-            self.entries.resize(other.entries.len(), Counts::default());
-        }
-        for (mine, theirs) in self.entries.iter_mut().zip(&other.entries) {
-            mine.add(theirs);
+        for (key, counts) in &other.entries {
+            self.entries.entry(key.clone()).or_default().add(counts);
         }
         for (label, fires) in &other.fires {
             *self.fires.entry(label.clone()).or_default() += fires;
         }
     }
+}
 
-    pub(crate) fn count(&mut self, id: Id<Entry>, f: impl FnOnce(&mut Counts)) {
-        if self.entries.len() <= id.index() {
-            self.entries.resize(id.index() + 1, Counts::default());
-        }
-        f(&mut self.entries[id.index()]);
+pub(crate) fn count(counts: &mut Vec<Counts>, id: Id<Entry>, f: impl FnOnce(&mut Counts)) {
+    if counts.len() <= id.index() {
+        counts.resize(id.index() + 1, Counts::default());
     }
+    f(&mut counts[id.index()]);
 }

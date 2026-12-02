@@ -37,7 +37,7 @@ use std::collections::BTreeMap;
 
 use arrow::record_batch::RecordBatch;
 
-use super::assertions::{RowsCheck, SkippedFile, TestCase, TestSuite};
+use super::assertions::{GraphCheck, RowsCheck, SkippedFile, TestCase, TestSuite};
 use super::validator::create_test_db;
 use super::validator::{Failure, load_suite, report, run_suite, write_fixtures, write_suite_files};
 
@@ -166,6 +166,7 @@ fn index_and_check(yaml: &str, budget: Option<&Sentinel>) -> Result<(), Error> {
         &ontology,
         &suite.tests,
         &suite.rows,
+        &suite.graph,
         &suite.skipped,
         &suite.limited,
     );
@@ -200,8 +201,16 @@ fn index_and_check(yaml: &str, budget: Option<&Sentinel>) -> Result<(), Error> {
             .expect("load changed fixtures"),
         );
         let graph = driver::reindex(&engine, &changes, state, &run(&engine))?;
-        let (next, step_failures) =
-            check(&engine, graph, &ontology, &step.tests, &step.rows, &[], &[]);
+        let (next, step_failures) = check(
+            &engine,
+            graph,
+            &ontology,
+            &step.tests,
+            &step.rows,
+            &step.graph,
+            &[],
+            &[],
+        );
         state = next;
         failures.extend(step_failures);
     }
@@ -217,6 +226,7 @@ fn check(
     ontology: &Arc<Ontology>,
     tests: &[TestCase],
     rows: &BTreeMap<String, Vec<RowsCheck>>,
+    graph: &GraphCheck,
     skipped: &[SkippedFile],
     limited: &[SkippedFile],
 ) -> (State, Vec<Failure>) {
@@ -248,6 +258,7 @@ fn check(
     let tables =
         tables::export(engine, &state, &report, &plan, &envelope, &Scope::all()).expect("export");
     let mut failures = check_rows(&tables, rows);
+    failures.extend(check_graph(engine, &state, &report, graph));
     for (table, batch) in tables {
         db.insert_batch(&table, &batch).expect("insert into DuckDB");
     }
@@ -261,6 +272,7 @@ fn check(
         max_tree_depth: None,
         budgets: BTreeMap::new(),
         rows: BTreeMap::new(),
+        graph: GraphCheck::default(),
         skipped: Vec::new(),
         limited: Vec::new(),
         tests: tests.to_vec(),
@@ -276,6 +288,99 @@ fn failure(test: String, message: String) -> Failure {
         severity: Default::default(),
         message,
     }
+}
+
+fn check_graph(
+    engine: &Engine,
+    state: &State,
+    report: &Report,
+    graph: &GraphCheck,
+) -> Vec<Failure> {
+    let symbols = &engine.symbols;
+    let label = |c: rule_engine::tree::Cursor| {
+        let sym = c
+            .child_sym(symbols.lookup_kind("__defname"))
+            .or(c.child_sym(symbols.lookup_kind("__name")))
+            .or(c.sym_opt())
+            .unwrap_or(0);
+        symbols.syms.resolve(sym).to_string()
+    };
+    let trees = &state.session.trees;
+    let mut failures = Vec::new();
+    for (kind, want) in &graph.edges {
+        let Some(edge_kind) = symbols.edge_kind(kind) else {
+            failures.push(failure(format!("edges {kind}"), "no such edge kind".into()));
+            continue;
+        };
+        let mut found: Vec<(String, String)> = state
+            .session
+            .edges()
+            .filter(|e| e.kind == edge_kind)
+            .map(|e| {
+                (
+                    label(trees[e.from_fi()].cursor(e.from_node)),
+                    label(trees[e.to_fi()].cursor(e.to_node)),
+                )
+            })
+            .collect();
+        found.sort();
+        let mut want = want.clone();
+        want.sort();
+        if found != want {
+            failures.push(failure(
+                format!("edges {kind}"),
+                format!("{found:?}, expected {want:?}"),
+            ));
+        }
+    }
+    for (kind, check) in &graph.nodes {
+        let k = symbols.lookup_kind(kind);
+        let nodes: Vec<_> = trees
+            .iter()
+            .flat_map(|t| t.root().descendants())
+            .filter(|c| c.is(k))
+            .collect();
+        if let Some(want) = &check.names {
+            let mut names: Vec<String> = nodes.iter().map(|&c| label(c)).collect();
+            names.sort();
+            if &names != want {
+                failures.push(failure(
+                    format!("nodes {kind}"),
+                    format!("{names:?}, expected {want:?}"),
+                ));
+            }
+        }
+        if let Some(min) = check.at_least
+            && nodes.len() < min
+        {
+            failures.push(failure(
+                format!("nodes {kind}"),
+                format!("{} nodes, expected at least {min}", nodes.len()),
+            ));
+        }
+    }
+    for (name, keys) in &graph.counters {
+        let (phase, def) = name
+            .split_once('.')
+            .unwrap_or_else(|| panic!("a counter is phase.definition, not {name}"));
+        let counts = report.counters.get(phase, def);
+        for (key, bound) in keys {
+            let n = match key.as_str() {
+                "calls" => counts.calls,
+                "hits" => counts.hits,
+                "misses" => counts.misses,
+                "cycles" => counts.cycles,
+                other => panic!("no counter {other}"),
+            };
+            if !bound.holds(n) {
+                failures.push(failure(
+                    format!("counters {name}.{key}"),
+                    format!("{n}, expected {bound:?}"),
+                ));
+            }
+        }
+    }
+    failures
 }
 
 /// Fails each `rows` check the exported tables break.

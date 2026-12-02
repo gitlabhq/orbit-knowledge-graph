@@ -57,7 +57,7 @@ expect:
   - "group fix: pass -> pass @3"
   - "group fix: pass -> stable @3"
   counters:
-    follow:
+    close.core.follow:
       calls: 48
   fires:
     a: 9

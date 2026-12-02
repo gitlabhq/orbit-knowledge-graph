@@ -292,7 +292,7 @@ pub struct Run<'t> {
     /// The run's group's nodes in order across its mounted trees, built on
     /// first use; none when the group mounts no tree.
     pub(super) group_order: std::cell::OnceCell<GroupIds>,
-    counters: std::cell::RefCell<crate::Counters>,
+    counts: std::cell::RefCell<Vec<crate::Counts>>,
     fires: std::cell::Cell<u64>,
 }
 
@@ -350,7 +350,7 @@ impl<'t> Run<'t> {
             scratch: Vec::new(),
             scopes: FxHashMap::default(),
             group_order: std::cell::OnceCell::new(),
-            counters: Default::default(),
+            counts: Default::default(),
             fires: Default::default(),
         }
     }
@@ -382,7 +382,7 @@ impl<'t> Run<'t> {
 
     pub(super) fn on(&self, e: Event<'_>) {
         let count = |id: Id<crate::Entry>, f: fn(&mut crate::Counts)| {
-            self.counters.borrow_mut().count(id, f);
+            crate::counters::count(&mut self.counts.borrow_mut(), id, f);
         };
         match &e {
             Event::Open(id) => count(*id, |c| c.calls += 1),
@@ -507,7 +507,15 @@ impl<'t> Run<'t> {
         }
         let mut seen = FxHashSet::default();
         self.out.edges.retain(|e| seen.insert(*e));
-        self.out.counters = self.counters.take();
+        for (id, counts) in self.counts.take().into_iter().enumerate() {
+            if counts != crate::Counts::default() {
+                let name = fn_name(self.engine, self.phase, Id::new(id as u32));
+                self.out
+                    .counters
+                    .entries
+                    .insert((self.phase.name.clone(), name), counts);
+            }
+        }
         if self.fires.get() > 0 {
             let label = self.input.trees.get(self.input.ti).label.clone();
             self.out.counters.fires.insert(label, self.fires.take());
@@ -558,7 +566,6 @@ impl<'t> Run<'t> {
     }
 }
 
-#[cfg(feature = "profile")]
 pub(super) fn fn_name(engine: &Engine, phase: &Phase, id: Id<Entry>) -> String {
     let registry = &engine.pipeline.registry;
     match registry.def_of(id) {

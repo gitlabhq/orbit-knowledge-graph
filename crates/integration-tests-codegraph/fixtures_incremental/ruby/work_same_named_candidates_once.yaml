@@ -1,0 +1,636 @@
+name: "Ruby: sites calling one name share one pass over its same-named candidates"
+
+fixtures:
+  - path: lib/m0.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m1.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m2.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m3.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m4.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m5.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m6.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m7.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m8.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m9.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m10.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m11.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m12.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m13.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m14.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m15.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m16.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m17.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m18.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m19.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m20.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m21.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m22.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m23.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m24.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m25.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m26.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m27.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m28.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m29.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m30.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m31.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m32.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m33.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m34.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m35.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m36.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m37.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m38.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m39.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m40.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m41.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m42.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m43.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m44.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m45.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m46.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m47.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m48.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m49.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m50.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m51.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m52.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m53.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m54.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m55.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m56.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m57.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m58.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m59.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m60.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m61.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m62.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m63.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m64.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m65.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m66.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m67.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m68.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m69.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m70.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m71.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m72.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m73.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m74.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m75.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m76.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m77.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m78.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m79.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m80.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m81.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m82.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m83.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m84.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m85.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m86.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m87.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m88.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m89.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m90.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m91.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m92.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m93.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m94.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m95.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m96.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m97.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m98.rb
+    content: |
+      def user
+      end
+
+  - path: lib/m99.rb
+    content: |
+      def user
+      end
+
+  - path: main.rb
+    content: |
+      require "m0"
+      require "m1"
+      require "m2"
+      require "m3"
+      require "m4"
+      require "m5"
+      require "m6"
+      require "m7"
+      require "m8"
+      require "m9"
+      require "m10"
+      require "m11"
+      require "m12"
+      require "m13"
+      require "m14"
+      require "m15"
+      require "m16"
+      require "m17"
+      require "m18"
+      require "m19"
+      require "m20"
+      require "m21"
+      require "m22"
+      require "m23"
+      require "m24"
+      require "m25"
+      require "m26"
+      require "m27"
+      require "m28"
+      require "m29"
+      require "m30"
+      require "m31"
+      require "m32"
+      require "m33"
+      require "m34"
+      require "m35"
+      require "m36"
+      require "m37"
+      require "m38"
+      require "m39"
+      require "m40"
+      require "m41"
+      require "m42"
+      require "m43"
+      require "m44"
+      require "m45"
+      require "m46"
+      require "m47"
+      require "m48"
+      require "m49"
+      require "m50"
+      require "m51"
+      require "m52"
+      require "m53"
+      require "m54"
+      require "m55"
+      require "m56"
+      require "m57"
+      require "m58"
+      require "m59"
+      require "m60"
+      require "m61"
+      require "m62"
+      require "m63"
+      require "m64"
+      require "m65"
+      require "m66"
+      require "m67"
+      require "m68"
+      require "m69"
+      require "m70"
+      require "m71"
+      require "m72"
+      require "m73"
+      require "m74"
+      require "m75"
+      require "m76"
+      require "m77"
+      require "m78"
+      require "m79"
+      require "m80"
+      require "m81"
+      require "m82"
+      require "m83"
+      require "m84"
+      require "m85"
+      require "m86"
+      require "m87"
+      require "m88"
+      require "m89"
+      require "m90"
+      require "m91"
+      require "m92"
+      require "m93"
+      require "m94"
+      require "m95"
+      require "m96"
+      require "m97"
+      require "m98"
+      require "m99"
+      class Main
+        def go
+          user
+          user
+          user
+          user
+          user
+          user
+          user
+          user
+          user
+          user
+          user
+          user
+          user
+          user
+          user
+          user
+          user
+          user
+          user
+          user
+        end
+      end
+
+graph:
+  counters:
+    resolve.member_for: { calls: "<= 200" }
+    resolve.meaning: { calls: "<= 200" }
+    resolve.free_member: { calls: "<= 200" }
+    resolve.free_meaning: { calls: "<= 200" }

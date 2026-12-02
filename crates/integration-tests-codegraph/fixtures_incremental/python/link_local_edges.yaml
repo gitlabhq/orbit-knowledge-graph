@@ -1,0 +1,21 @@
+name: "Python: linking a file yields its local defines, calls and import uses"
+
+fixtures:
+  - path: main.py
+    content: |
+      import os
+      from utils import helper
+
+      class Greeter:
+          def greet(self, name):
+              return helper(name)
+
+      def run():
+          g = Greeter()
+          g.greet(os.getcwd())
+
+graph:
+  edges:
+    defines: [[Greeter, greet]]
+    calls: [[run, Greeter], [run, greet]]
+    imports: [[greet, helper], [run, os]]

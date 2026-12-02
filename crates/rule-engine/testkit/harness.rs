@@ -590,7 +590,7 @@ fn index(driven: &mut Driven, inputs: &Inputs, actual: &mut Actual) {
     actual.kills.extend(done.skipped.iter().map(kill_text));
     actual.cuts.extend(done.cuts.iter().map(cut_text));
     actual.log = log.iter().map(Transition::to_string).collect();
-    actual.counters = counter_text(engine, &counters);
+    actual.counters = counter_text(&counters);
     actual.fires = counters.fires.clone();
     actual.checkpoints = done
         .checkpoints
@@ -606,25 +606,23 @@ fn index(driven: &mut Driven, inputs: &Inputs, actual: &mut Actual) {
     driven.group = Some(done);
 }
 
-fn counter_text(engine: &Engine, counters: &Counters) -> BTreeMap<String, BTreeMap<String, u64>> {
-    let mut out: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
-    for (id, c) in counters.entries.iter().enumerate() {
-        if c.calls + c.hits + c.misses + c.cycles == 0 {
-            continue;
-        }
-        let entry = out
-            .entry(engine.name(Id::new(id as u32)).to_string())
-            .or_default();
-        for (key, n) in [
-            ("calls", c.calls),
-            ("hits", c.hits),
-            ("misses", c.misses),
-            ("cycles", c.cycles),
-        ] {
-            *entry.entry(key.to_string()).or_default() += n;
-        }
-    }
-    out
+fn counter_text(counters: &Counters) -> BTreeMap<String, BTreeMap<String, u64>> {
+    counters
+        .entries
+        .iter()
+        .map(|((phase, name), c)| {
+            let keys = [
+                ("calls", c.calls),
+                ("hits", c.hits),
+                ("misses", c.misses),
+                ("cycles", c.cycles),
+            ];
+            (
+                format!("{phase}.{name}"),
+                keys.iter().map(|(k, n)| (k.to_string(), *n)).collect(),
+            )
+        })
+        .collect()
 }
 
 fn kill_text(k: &Killed) -> String {

@@ -1,0 +1,1209 @@
+name: "Ruby: a required path probes only the source roots that hold its file"
+
+fixtures:
+  - path: pack0/models/thing0.rb
+    content: |
+      class Thing0
+      end
+
+  - path: pack1/models/thing1.rb
+    content: |
+      class Thing1
+      end
+
+  - path: pack2/models/thing2.rb
+    content: |
+      class Thing2
+      end
+
+  - path: pack3/models/thing3.rb
+    content: |
+      class Thing3
+      end
+
+  - path: pack4/models/thing4.rb
+    content: |
+      class Thing4
+      end
+
+  - path: pack5/models/thing5.rb
+    content: |
+      class Thing5
+      end
+
+  - path: pack6/models/thing6.rb
+    content: |
+      class Thing6
+      end
+
+  - path: pack7/models/thing7.rb
+    content: |
+      class Thing7
+      end
+
+  - path: pack8/models/thing8.rb
+    content: |
+      class Thing8
+      end
+
+  - path: pack9/models/thing9.rb
+    content: |
+      class Thing9
+      end
+
+  - path: pack10/models/thing10.rb
+    content: |
+      class Thing10
+      end
+
+  - path: pack11/models/thing11.rb
+    content: |
+      class Thing11
+      end
+
+  - path: pack12/models/thing12.rb
+    content: |
+      class Thing12
+      end
+
+  - path: pack13/models/thing13.rb
+    content: |
+      class Thing13
+      end
+
+  - path: pack14/models/thing14.rb
+    content: |
+      class Thing14
+      end
+
+  - path: pack15/models/thing15.rb
+    content: |
+      class Thing15
+      end
+
+  - path: pack16/models/thing16.rb
+    content: |
+      class Thing16
+      end
+
+  - path: pack17/models/thing17.rb
+    content: |
+      class Thing17
+      end
+
+  - path: pack18/models/thing18.rb
+    content: |
+      class Thing18
+      end
+
+  - path: pack19/models/thing19.rb
+    content: |
+      class Thing19
+      end
+
+  - path: pack20/models/thing20.rb
+    content: |
+      class Thing20
+      end
+
+  - path: pack21/models/thing21.rb
+    content: |
+      class Thing21
+      end
+
+  - path: pack22/models/thing22.rb
+    content: |
+      class Thing22
+      end
+
+  - path: pack23/models/thing23.rb
+    content: |
+      class Thing23
+      end
+
+  - path: pack24/models/thing24.rb
+    content: |
+      class Thing24
+      end
+
+  - path: pack25/models/thing25.rb
+    content: |
+      class Thing25
+      end
+
+  - path: pack26/models/thing26.rb
+    content: |
+      class Thing26
+      end
+
+  - path: pack27/models/thing27.rb
+    content: |
+      class Thing27
+      end
+
+  - path: pack28/models/thing28.rb
+    content: |
+      class Thing28
+      end
+
+  - path: pack29/models/thing29.rb
+    content: |
+      class Thing29
+      end
+
+  - path: pack30/models/thing30.rb
+    content: |
+      class Thing30
+      end
+
+  - path: pack31/models/thing31.rb
+    content: |
+      class Thing31
+      end
+
+  - path: pack32/models/thing32.rb
+    content: |
+      class Thing32
+      end
+
+  - path: pack33/models/thing33.rb
+    content: |
+      class Thing33
+      end
+
+  - path: pack34/models/thing34.rb
+    content: |
+      class Thing34
+      end
+
+  - path: pack35/models/thing35.rb
+    content: |
+      class Thing35
+      end
+
+  - path: pack36/models/thing36.rb
+    content: |
+      class Thing36
+      end
+
+  - path: pack37/models/thing37.rb
+    content: |
+      class Thing37
+      end
+
+  - path: pack38/models/thing38.rb
+    content: |
+      class Thing38
+      end
+
+  - path: pack39/models/thing39.rb
+    content: |
+      class Thing39
+      end
+
+  - path: pack40/models/thing40.rb
+    content: |
+      class Thing40
+      end
+
+  - path: pack41/models/thing41.rb
+    content: |
+      class Thing41
+      end
+
+  - path: pack42/models/thing42.rb
+    content: |
+      class Thing42
+      end
+
+  - path: pack43/models/thing43.rb
+    content: |
+      class Thing43
+      end
+
+  - path: pack44/models/thing44.rb
+    content: |
+      class Thing44
+      end
+
+  - path: pack45/models/thing45.rb
+    content: |
+      class Thing45
+      end
+
+  - path: pack46/models/thing46.rb
+    content: |
+      class Thing46
+      end
+
+  - path: pack47/models/thing47.rb
+    content: |
+      class Thing47
+      end
+
+  - path: pack48/models/thing48.rb
+    content: |
+      class Thing48
+      end
+
+  - path: pack49/models/thing49.rb
+    content: |
+      class Thing49
+      end
+
+  - path: pack50/models/thing50.rb
+    content: |
+      class Thing50
+      end
+
+  - path: pack51/models/thing51.rb
+    content: |
+      class Thing51
+      end
+
+  - path: pack52/models/thing52.rb
+    content: |
+      class Thing52
+      end
+
+  - path: pack53/models/thing53.rb
+    content: |
+      class Thing53
+      end
+
+  - path: pack54/models/thing54.rb
+    content: |
+      class Thing54
+      end
+
+  - path: pack55/models/thing55.rb
+    content: |
+      class Thing55
+      end
+
+  - path: pack56/models/thing56.rb
+    content: |
+      class Thing56
+      end
+
+  - path: pack57/models/thing57.rb
+    content: |
+      class Thing57
+      end
+
+  - path: pack58/models/thing58.rb
+    content: |
+      class Thing58
+      end
+
+  - path: pack59/models/thing59.rb
+    content: |
+      class Thing59
+      end
+
+  - path: pack60/models/thing60.rb
+    content: |
+      class Thing60
+      end
+
+  - path: pack61/models/thing61.rb
+    content: |
+      class Thing61
+      end
+
+  - path: pack62/models/thing62.rb
+    content: |
+      class Thing62
+      end
+
+  - path: pack63/models/thing63.rb
+    content: |
+      class Thing63
+      end
+
+  - path: pack64/models/thing64.rb
+    content: |
+      class Thing64
+      end
+
+  - path: pack65/models/thing65.rb
+    content: |
+      class Thing65
+      end
+
+  - path: pack66/models/thing66.rb
+    content: |
+      class Thing66
+      end
+
+  - path: pack67/models/thing67.rb
+    content: |
+      class Thing67
+      end
+
+  - path: pack68/models/thing68.rb
+    content: |
+      class Thing68
+      end
+
+  - path: pack69/models/thing69.rb
+    content: |
+      class Thing69
+      end
+
+  - path: pack70/models/thing70.rb
+    content: |
+      class Thing70
+      end
+
+  - path: pack71/models/thing71.rb
+    content: |
+      class Thing71
+      end
+
+  - path: pack72/models/thing72.rb
+    content: |
+      class Thing72
+      end
+
+  - path: pack73/models/thing73.rb
+    content: |
+      class Thing73
+      end
+
+  - path: pack74/models/thing74.rb
+    content: |
+      class Thing74
+      end
+
+  - path: pack75/models/thing75.rb
+    content: |
+      class Thing75
+      end
+
+  - path: pack76/models/thing76.rb
+    content: |
+      class Thing76
+      end
+
+  - path: pack77/models/thing77.rb
+    content: |
+      class Thing77
+      end
+
+  - path: pack78/models/thing78.rb
+    content: |
+      class Thing78
+      end
+
+  - path: pack79/models/thing79.rb
+    content: |
+      class Thing79
+      end
+
+  - path: pack80/models/thing80.rb
+    content: |
+      class Thing80
+      end
+
+  - path: pack81/models/thing81.rb
+    content: |
+      class Thing81
+      end
+
+  - path: pack82/models/thing82.rb
+    content: |
+      class Thing82
+      end
+
+  - path: pack83/models/thing83.rb
+    content: |
+      class Thing83
+      end
+
+  - path: pack84/models/thing84.rb
+    content: |
+      class Thing84
+      end
+
+  - path: pack85/models/thing85.rb
+    content: |
+      class Thing85
+      end
+
+  - path: pack86/models/thing86.rb
+    content: |
+      class Thing86
+      end
+
+  - path: pack87/models/thing87.rb
+    content: |
+      class Thing87
+      end
+
+  - path: pack88/models/thing88.rb
+    content: |
+      class Thing88
+      end
+
+  - path: pack89/models/thing89.rb
+    content: |
+      class Thing89
+      end
+
+  - path: pack90/models/thing90.rb
+    content: |
+      class Thing90
+      end
+
+  - path: pack91/models/thing91.rb
+    content: |
+      class Thing91
+      end
+
+  - path: pack92/models/thing92.rb
+    content: |
+      class Thing92
+      end
+
+  - path: pack93/models/thing93.rb
+    content: |
+      class Thing93
+      end
+
+  - path: pack94/models/thing94.rb
+    content: |
+      class Thing94
+      end
+
+  - path: pack95/models/thing95.rb
+    content: |
+      class Thing95
+      end
+
+  - path: pack96/models/thing96.rb
+    content: |
+      class Thing96
+      end
+
+  - path: pack97/models/thing97.rb
+    content: |
+      class Thing97
+      end
+
+  - path: pack98/models/thing98.rb
+    content: |
+      class Thing98
+      end
+
+  - path: pack99/models/thing99.rb
+    content: |
+      class Thing99
+      end
+
+  - path: pack100/models/thing100.rb
+    content: |
+      class Thing100
+      end
+
+  - path: pack101/models/thing101.rb
+    content: |
+      class Thing101
+      end
+
+  - path: pack102/models/thing102.rb
+    content: |
+      class Thing102
+      end
+
+  - path: pack103/models/thing103.rb
+    content: |
+      class Thing103
+      end
+
+  - path: pack104/models/thing104.rb
+    content: |
+      class Thing104
+      end
+
+  - path: pack105/models/thing105.rb
+    content: |
+      class Thing105
+      end
+
+  - path: pack106/models/thing106.rb
+    content: |
+      class Thing106
+      end
+
+  - path: pack107/models/thing107.rb
+    content: |
+      class Thing107
+      end
+
+  - path: pack108/models/thing108.rb
+    content: |
+      class Thing108
+      end
+
+  - path: pack109/models/thing109.rb
+    content: |
+      class Thing109
+      end
+
+  - path: pack110/models/thing110.rb
+    content: |
+      class Thing110
+      end
+
+  - path: pack111/models/thing111.rb
+    content: |
+      class Thing111
+      end
+
+  - path: pack112/models/thing112.rb
+    content: |
+      class Thing112
+      end
+
+  - path: pack113/models/thing113.rb
+    content: |
+      class Thing113
+      end
+
+  - path: pack114/models/thing114.rb
+    content: |
+      class Thing114
+      end
+
+  - path: pack115/models/thing115.rb
+    content: |
+      class Thing115
+      end
+
+  - path: pack116/models/thing116.rb
+    content: |
+      class Thing116
+      end
+
+  - path: pack117/models/thing117.rb
+    content: |
+      class Thing117
+      end
+
+  - path: pack118/models/thing118.rb
+    content: |
+      class Thing118
+      end
+
+  - path: pack119/models/thing119.rb
+    content: |
+      class Thing119
+      end
+
+  - path: pack120/models/thing120.rb
+    content: |
+      class Thing120
+      end
+
+  - path: pack121/models/thing121.rb
+    content: |
+      class Thing121
+      end
+
+  - path: pack122/models/thing122.rb
+    content: |
+      class Thing122
+      end
+
+  - path: pack123/models/thing123.rb
+    content: |
+      class Thing123
+      end
+
+  - path: pack124/models/thing124.rb
+    content: |
+      class Thing124
+      end
+
+  - path: pack125/models/thing125.rb
+    content: |
+      class Thing125
+      end
+
+  - path: pack126/models/thing126.rb
+    content: |
+      class Thing126
+      end
+
+  - path: pack127/models/thing127.rb
+    content: |
+      class Thing127
+      end
+
+  - path: pack128/models/thing128.rb
+    content: |
+      class Thing128
+      end
+
+  - path: pack129/models/thing129.rb
+    content: |
+      class Thing129
+      end
+
+  - path: pack130/models/thing130.rb
+    content: |
+      class Thing130
+      end
+
+  - path: pack131/models/thing131.rb
+    content: |
+      class Thing131
+      end
+
+  - path: pack132/models/thing132.rb
+    content: |
+      class Thing132
+      end
+
+  - path: pack133/models/thing133.rb
+    content: |
+      class Thing133
+      end
+
+  - path: pack134/models/thing134.rb
+    content: |
+      class Thing134
+      end
+
+  - path: pack135/models/thing135.rb
+    content: |
+      class Thing135
+      end
+
+  - path: pack136/models/thing136.rb
+    content: |
+      class Thing136
+      end
+
+  - path: pack137/models/thing137.rb
+    content: |
+      class Thing137
+      end
+
+  - path: pack138/models/thing138.rb
+    content: |
+      class Thing138
+      end
+
+  - path: pack139/models/thing139.rb
+    content: |
+      class Thing139
+      end
+
+  - path: pack140/models/thing140.rb
+    content: |
+      class Thing140
+      end
+
+  - path: pack141/models/thing141.rb
+    content: |
+      class Thing141
+      end
+
+  - path: pack142/models/thing142.rb
+    content: |
+      class Thing142
+      end
+
+  - path: pack143/models/thing143.rb
+    content: |
+      class Thing143
+      end
+
+  - path: pack144/models/thing144.rb
+    content: |
+      class Thing144
+      end
+
+  - path: pack145/models/thing145.rb
+    content: |
+      class Thing145
+      end
+
+  - path: pack146/models/thing146.rb
+    content: |
+      class Thing146
+      end
+
+  - path: pack147/models/thing147.rb
+    content: |
+      class Thing147
+      end
+
+  - path: pack148/models/thing148.rb
+    content: |
+      class Thing148
+      end
+
+  - path: pack149/models/thing149.rb
+    content: |
+      class Thing149
+      end
+
+  - path: pack150/models/thing150.rb
+    content: |
+      class Thing150
+      end
+
+  - path: pack151/models/thing151.rb
+    content: |
+      class Thing151
+      end
+
+  - path: pack152/models/thing152.rb
+    content: |
+      class Thing152
+      end
+
+  - path: pack153/models/thing153.rb
+    content: |
+      class Thing153
+      end
+
+  - path: pack154/models/thing154.rb
+    content: |
+      class Thing154
+      end
+
+  - path: pack155/models/thing155.rb
+    content: |
+      class Thing155
+      end
+
+  - path: pack156/models/thing156.rb
+    content: |
+      class Thing156
+      end
+
+  - path: pack157/models/thing157.rb
+    content: |
+      class Thing157
+      end
+
+  - path: pack158/models/thing158.rb
+    content: |
+      class Thing158
+      end
+
+  - path: pack159/models/thing159.rb
+    content: |
+      class Thing159
+      end
+
+  - path: pack160/models/thing160.rb
+    content: |
+      class Thing160
+      end
+
+  - path: pack161/models/thing161.rb
+    content: |
+      class Thing161
+      end
+
+  - path: pack162/models/thing162.rb
+    content: |
+      class Thing162
+      end
+
+  - path: pack163/models/thing163.rb
+    content: |
+      class Thing163
+      end
+
+  - path: pack164/models/thing164.rb
+    content: |
+      class Thing164
+      end
+
+  - path: pack165/models/thing165.rb
+    content: |
+      class Thing165
+      end
+
+  - path: pack166/models/thing166.rb
+    content: |
+      class Thing166
+      end
+
+  - path: pack167/models/thing167.rb
+    content: |
+      class Thing167
+      end
+
+  - path: pack168/models/thing168.rb
+    content: |
+      class Thing168
+      end
+
+  - path: pack169/models/thing169.rb
+    content: |
+      class Thing169
+      end
+
+  - path: pack170/models/thing170.rb
+    content: |
+      class Thing170
+      end
+
+  - path: pack171/models/thing171.rb
+    content: |
+      class Thing171
+      end
+
+  - path: pack172/models/thing172.rb
+    content: |
+      class Thing172
+      end
+
+  - path: pack173/models/thing173.rb
+    content: |
+      class Thing173
+      end
+
+  - path: pack174/models/thing174.rb
+    content: |
+      class Thing174
+      end
+
+  - path: pack175/models/thing175.rb
+    content: |
+      class Thing175
+      end
+
+  - path: pack176/models/thing176.rb
+    content: |
+      class Thing176
+      end
+
+  - path: pack177/models/thing177.rb
+    content: |
+      class Thing177
+      end
+
+  - path: pack178/models/thing178.rb
+    content: |
+      class Thing178
+      end
+
+  - path: pack179/models/thing179.rb
+    content: |
+      class Thing179
+      end
+
+  - path: pack180/models/thing180.rb
+    content: |
+      class Thing180
+      end
+
+  - path: pack181/models/thing181.rb
+    content: |
+      class Thing181
+      end
+
+  - path: pack182/models/thing182.rb
+    content: |
+      class Thing182
+      end
+
+  - path: pack183/models/thing183.rb
+    content: |
+      class Thing183
+      end
+
+  - path: pack184/models/thing184.rb
+    content: |
+      class Thing184
+      end
+
+  - path: pack185/models/thing185.rb
+    content: |
+      class Thing185
+      end
+
+  - path: pack186/models/thing186.rb
+    content: |
+      class Thing186
+      end
+
+  - path: pack187/models/thing187.rb
+    content: |
+      class Thing187
+      end
+
+  - path: pack188/models/thing188.rb
+    content: |
+      class Thing188
+      end
+
+  - path: pack189/models/thing189.rb
+    content: |
+      class Thing189
+      end
+
+  - path: pack190/models/thing190.rb
+    content: |
+      class Thing190
+      end
+
+  - path: pack191/models/thing191.rb
+    content: |
+      class Thing191
+      end
+
+  - path: pack192/models/thing192.rb
+    content: |
+      class Thing192
+      end
+
+  - path: pack193/models/thing193.rb
+    content: |
+      class Thing193
+      end
+
+  - path: pack194/models/thing194.rb
+    content: |
+      class Thing194
+      end
+
+  - path: pack195/models/thing195.rb
+    content: |
+      class Thing195
+      end
+
+  - path: pack196/models/thing196.rb
+    content: |
+      class Thing196
+      end
+
+  - path: pack197/models/thing197.rb
+    content: |
+      class Thing197
+      end
+
+  - path: pack198/models/thing198.rb
+    content: |
+      class Thing198
+      end
+
+  - path: pack199/models/thing199.rb
+    content: |
+      class Thing199
+      end
+
+  - path: main.rb
+    content: |
+      require "thing0"
+      require "thing1"
+      require "thing2"
+      require "thing3"
+      require "thing4"
+      require "thing5"
+      require "thing6"
+      require "thing7"
+      require "thing8"
+      require "thing9"
+      require "thing10"
+      require "thing11"
+      require "thing12"
+      require "thing13"
+      require "thing14"
+      require "thing15"
+      require "thing16"
+      require "thing17"
+      require "thing18"
+      require "thing19"
+      require "thing20"
+      require "thing21"
+      require "thing22"
+      require "thing23"
+      require "thing24"
+      require "thing25"
+      require "thing26"
+      require "thing27"
+      require "thing28"
+      require "thing29"
+      require "thing30"
+      require "thing31"
+      require "thing32"
+      require "thing33"
+      require "thing34"
+      require "thing35"
+      require "thing36"
+      require "thing37"
+      require "thing38"
+      require "thing39"
+      require "thing40"
+      require "thing41"
+      require "thing42"
+      require "thing43"
+      require "thing44"
+      require "thing45"
+      require "thing46"
+      require "thing47"
+      require "thing48"
+      require "thing49"
+      require "thing50"
+      require "thing51"
+      require "thing52"
+      require "thing53"
+      require "thing54"
+      require "thing55"
+      require "thing56"
+      require "thing57"
+      require "thing58"
+      require "thing59"
+      require "thing60"
+      require "thing61"
+      require "thing62"
+      require "thing63"
+      require "thing64"
+      require "thing65"
+      require "thing66"
+      require "thing67"
+      require "thing68"
+      require "thing69"
+      require "thing70"
+      require "thing71"
+      require "thing72"
+      require "thing73"
+      require "thing74"
+      require "thing75"
+      require "thing76"
+      require "thing77"
+      require "thing78"
+      require "thing79"
+      require "thing80"
+      require "thing81"
+      require "thing82"
+      require "thing83"
+      require "thing84"
+      require "thing85"
+      require "thing86"
+      require "thing87"
+      require "thing88"
+      require "thing89"
+      require "thing90"
+      require "thing91"
+      require "thing92"
+      require "thing93"
+      require "thing94"
+      require "thing95"
+      require "thing96"
+      require "thing97"
+      require "thing98"
+      require "thing99"
+      require "thing100"
+      require "thing101"
+      require "thing102"
+      require "thing103"
+      require "thing104"
+      require "thing105"
+      require "thing106"
+      require "thing107"
+      require "thing108"
+      require "thing109"
+      require "thing110"
+      require "thing111"
+      require "thing112"
+      require "thing113"
+      require "thing114"
+      require "thing115"
+      require "thing116"
+      require "thing117"
+      require "thing118"
+      require "thing119"
+      require "thing120"
+      require "thing121"
+      require "thing122"
+      require "thing123"
+      require "thing124"
+      require "thing125"
+      require "thing126"
+      require "thing127"
+      require "thing128"
+      require "thing129"
+      require "thing130"
+      require "thing131"
+      require "thing132"
+      require "thing133"
+      require "thing134"
+      require "thing135"
+      require "thing136"
+      require "thing137"
+      require "thing138"
+      require "thing139"
+      require "thing140"
+      require "thing141"
+      require "thing142"
+      require "thing143"
+      require "thing144"
+      require "thing145"
+      require "thing146"
+      require "thing147"
+      require "thing148"
+      require "thing149"
+      require "thing150"
+      require "thing151"
+      require "thing152"
+      require "thing153"
+      require "thing154"
+      require "thing155"
+      require "thing156"
+      require "thing157"
+      require "thing158"
+      require "thing159"
+      require "thing160"
+      require "thing161"
+      require "thing162"
+      require "thing163"
+      require "thing164"
+      require "thing165"
+      require "thing166"
+      require "thing167"
+      require "thing168"
+      require "thing169"
+      require "thing170"
+      require "thing171"
+      require "thing172"
+      require "thing173"
+      require "thing174"
+      require "thing175"
+      require "thing176"
+      require "thing177"
+      require "thing178"
+      require "thing179"
+      require "thing180"
+      require "thing181"
+      require "thing182"
+      require "thing183"
+      require "thing184"
+      require "thing185"
+      require "thing186"
+      require "thing187"
+      require "thing188"
+      require "thing189"
+      require "thing190"
+      require "thing191"
+      require "thing192"
+      require "thing193"
+      require "thing194"
+      require "thing195"
+      require "thing196"
+      require "thing197"
+      require "thing198"
+      require "thing199"
+
+graph:
+  counters:
+    resolve.file_at: { calls: "<= 400" }

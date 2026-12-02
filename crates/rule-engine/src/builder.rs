@@ -242,10 +242,6 @@ impl EngineBuilder {
 }
 
 impl Engine {
-    pub fn name(&self, id: crate::Id<crate::Entry>) -> &str {
-        self.pipeline.registry.function(id).name
-    }
-
     /// The row shapes the program declares, by id.
     pub fn row_shapes(&self) -> &[crate::RowShape] {
         &self.pipeline.rows

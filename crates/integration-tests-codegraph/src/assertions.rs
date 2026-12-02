@@ -111,6 +111,8 @@ pub struct TestSuite {
     /// Checks on the exported Arrow rows of the first index, by table.
     #[serde(default)]
     pub rows: BTreeMap<String, Vec<RowsCheck>>,
+    #[serde(default)]
+    pub graph: GraphCheck,
     /// The files the budgets must skip, each with the label of the limit
     /// that stopped it when one guard must fire; the suite fails when the
     /// engine skips any other set.
@@ -145,6 +147,53 @@ pub struct IncrementalStep {
     pub tests: Vec<TestCase>,
     #[serde(default)]
     pub rows: BTreeMap<String, Vec<RowsCheck>>,
+    #[serde(default)]
+    pub graph: GraphCheck,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphCheck {
+    #[serde(default)]
+    pub edges: BTreeMap<String, Vec<(String, String)>>,
+    #[serde(default)]
+    pub nodes: BTreeMap<String, NodesCheck>,
+    #[serde(default)]
+    pub counters: BTreeMap<String, BTreeMap<String, Bound>>,
+}
+
+impl GraphCheck {
+    pub fn is_empty(&self) -> bool {
+        self.edges.is_empty() && self.nodes.is_empty() && self.counters.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodesCheck {
+    #[serde(default)]
+    pub names: Option<Vec<String>>,
+    #[serde(default)]
+    pub at_least: Option<usize>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum Bound {
+    Exact(u64),
+    AtMost(String),
+}
+
+impl Bound {
+    pub fn holds(&self, n: u64) -> bool {
+        match self {
+            Bound::Exact(want) => *want == n,
+            Bound::AtMost(text) => text
+                .strip_prefix("<=")
+                .and_then(|m| m.trim().parse::<u64>().ok())
+                .is_some_and(|max| n <= max),
+        }
+    }
 }
 
 /// The rows of one table, as display strings of `columns`, sorted: kept
