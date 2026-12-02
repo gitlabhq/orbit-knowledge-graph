@@ -11,8 +11,6 @@ use tree_vm::ext::{NodeSpec, TreeBuilder, Vocab};
 use tree_vm::{Config, Engine};
 use tree_vm::{Cut, Killed, Limits};
 
-pub(crate) const PARSE: &str = "parse";
-
 pub fn build(
     language: SupportLang,
     input: Input<'_>,
@@ -71,14 +69,10 @@ pub fn parse(
     source: &str,
     run: &Limits,
 ) -> Result<(TreeBuilder, Option<Cut>), Killed> {
-    let budget = run
-        .clone()
-        .per_input(PARSE, "file_parse_ms")
-        .for_input(&engine.config(), path);
     let input = Input {
         label: path,
         text: Some(source),
     };
     let language = SupportLang::from_path(path).expect("a parsed path has a language");
-    build(language, input, engine.vocab(), &engine.config(), &budget)
+    build(language, input, engine.vocab(), &engine.config(), run)
 }

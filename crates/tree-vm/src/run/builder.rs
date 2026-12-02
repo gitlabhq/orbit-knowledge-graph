@@ -7,7 +7,7 @@ use crate::program::image::Image;
 use crate::program::load::{PipelineSource, Program, Rules, Validated};
 use crate::run::{Engine, Frontend, Input, Route};
 use crate::sentinel::config::Config;
-use crate::sentinel::{Cut, Killed, Limits};
+use crate::sentinel::{Cut, Killed, Limits, Of};
 use crate::syntax::DataSpec;
 use crate::tree::symbols::{Symbols, Vocab};
 use crate::tree::{Building, Tree, TreeBuilder};
@@ -188,6 +188,17 @@ impl Engine {
             round: None,
             tree: input.label,
         }));
+        let parse = &self.image.pipeline.parse;
+        let budget = match &parse.key {
+            Some(key) => budget.derive(
+                &self.image.config,
+                parse.label,
+                Some(key),
+                Of::Input(input.label),
+            ),
+            None => budget.clone(),
+        };
+        let budget = &budget;
         let route = Route::Input(self.frontend.route(input.label).unwrap_or(0));
         let built = budget.check().and_then(|()| {
             self.frontend

@@ -322,12 +322,9 @@ mod tests {
     fn parsing_can_cancel_mid_file_and_reuse_the_parser() {
         let checks = Arc::new(AtomicUsize::new(0));
         let observed = checks.clone();
-        let sentinel = tree_vm::Limits::none()
-            .per_input("parse", "")
-            .for_input(&tree_vm::Config::UNLIMITED, "large.py")
-            .cancel(Arc::new(move || {
-                observed.fetch_add(1, Ordering::Relaxed) > 0
-            }));
+        let sentinel = tree_vm::Limits::none().cancel(Arc::new(move || {
+            observed.fetch_add(1, Ordering::Relaxed) > 0
+        }));
         let lang = tree_vm::Vocabulary::default();
         let source = "def example():\n    return 42\n".repeat(20000);
         let error = parse_with_sentinel(
@@ -340,10 +337,7 @@ mod tests {
         )
         .err()
         .unwrap();
-        assert_eq!(error.label, "parse");
         assert_eq!(error.kill, Kill::Cancelled);
-        assert_eq!(error.to_string(), "parse cancelled");
-        assert_eq!(error.path, "large.py");
         assert!(checks.load(Ordering::Relaxed) >= 2);
         assert!(
             parse(

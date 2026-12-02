@@ -231,9 +231,6 @@ fn insert(
             text: Some(&file.content),
         })
         .collect();
-    let run = run
-        .clone()
-        .per_input(crate::frontend::PARSE, "file_parse_ms");
     let ran = reindex.inputs(&inputs, &run);
     let done = files
         .iter()

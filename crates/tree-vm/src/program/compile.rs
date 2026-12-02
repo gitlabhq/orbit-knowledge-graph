@@ -113,6 +113,16 @@ impl Pipeline {
             settings,
             hooks,
             mount,
+            parse: crate::program::Budgeted {
+                label: Box::leak(
+                    spec.parse
+                        .label
+                        .clone()
+                        .unwrap_or_else(|| "parse".into())
+                        .into_boxed_str(),
+                ),
+                key: spec.parse.tree.clone(),
+            },
         })
     }
 

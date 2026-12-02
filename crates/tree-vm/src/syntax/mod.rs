@@ -32,6 +32,8 @@ pub struct Pipeline {
     pub phases: Vec<Phase>,
     #[serde(default)]
     pub groups: Vec<Group>,
+    #[serde(default)]
+    pub parse: BudgetSpec,
 }
 
 #[derive(serde::Deserialize)]

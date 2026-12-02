@@ -50,6 +50,8 @@ modules:
       arr: __arr
     tags: { scoped: scoped, hoisted: hoisted, lifted: lifted, implicit_self: implicit_self, type_only: type_only, weak: weak, outer: outer }
 
+parse: { label: parse, tree: file_parse_ms }
+
 phases:
   - { name: canonicalize, walks: [files], order: children_first, budget: { label: rewrite, tree: file_rewrite_ms } }
   - { name: normalize, walks: [files], order: children_first, budget: { label: rewrite, tree: file_rewrite_ms } }

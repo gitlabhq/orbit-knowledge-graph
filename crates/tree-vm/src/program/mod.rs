@@ -286,6 +286,12 @@ pub struct Pipeline {
     pub(crate) settings: Vec<BTreeMap<String, DataSpec>>,
     pub(crate) hooks: Vec<Vec<Id<Entry>>>,
     pub(crate) mount: u16,
+    pub(crate) parse: Budgeted,
+}
+
+pub(crate) struct Budgeted {
+    pub(crate) label: &'static str,
+    pub(crate) key: Option<String>,
 }
 
 impl Pipeline {

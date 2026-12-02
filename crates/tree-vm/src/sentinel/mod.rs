@@ -265,7 +265,6 @@ impl Sentinel {
 #[derive(Clone)]
 pub struct Limits {
     pub(crate) run: Sentinel,
-    input: Option<(&'static str, String)>,
 }
 
 pub(crate) enum Of<'a> {
@@ -302,26 +301,11 @@ impl Limits {
     pub fn cancel(self, when: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
         Limits {
             run: self.run.with_cancellation(when),
-            ..self
-        }
-    }
-
-    pub fn per_input(self, label: &'static str, key: &str) -> Self {
-        Limits {
-            input: Some((label, key.to_string())),
-            ..self
-        }
-    }
-
-    pub fn for_input(&self, config: &Config, path: &str) -> Self {
-        match &self.input {
-            Some((label, key)) => self.derive(config, label, Some(key), Of::Input(path)),
-            None => self.clone(),
         }
     }
 
     fn from(run: Sentinel) -> Self {
-        Limits { run, input: None }
+        Limits { run }
     }
 
     pub(crate) fn derive(
@@ -338,7 +322,6 @@ impl Limits {
                 Of::Tree(path) => Sentinel::new(label, path, budget).on_thread_cpu(),
                 Of::Input(path) => self.run.child(label, path, budget).on_thread_cpu(),
             },
-            input: self.input.clone(),
         }
     }
 }

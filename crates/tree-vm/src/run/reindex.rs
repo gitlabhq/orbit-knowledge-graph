@@ -97,10 +97,9 @@ impl<'e> Reindex<'e> {
 
     fn one(&self, input: Input<'_>, limits: &Limits) -> (Ran, Result<(), Killed>) {
         let mut report = Report::default();
-        let parse = limits.for_input(&self.engine.image.config, input.label);
         let ran = self
             .engine
-            .build_input(input, &parse)
+            .build_input(input, limits)
             .and_then(|(tree, cut)| {
                 report.cuts.extend(cut);
                 self.engine.run_tree(tree, limits, &mut report)
