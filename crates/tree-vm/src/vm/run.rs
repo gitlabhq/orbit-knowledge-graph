@@ -55,10 +55,10 @@ impl<'t> Indexed<'t> {
             observer,
             rules_of,
             budget,
-            set_index: (0..image.pipeline.index_count * image.symbols.tree_sets().len())
+            set_index: (0..image.pipeline.index_count * image.declared.tree_sets.len())
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
-            tails: (0..image.pipeline.index_count * image.symbols.tree_sets().len())
+            tails: (0..image.pipeline.index_count * image.declared.tree_sets.len())
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
         }
@@ -134,7 +134,7 @@ impl<'t> Indexed<'t> {
             keys.sort_unstable();
             let mut map: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
             for key in keys {
-                let text = syms.resolve(key).to_string();
+                let text = syms.name(key).to_string();
                 for (at, _) in text.match_indices('/') {
                     let lead = syms.intern(&text[..at]);
                     map.entry(syms.intern(&text[at + 1..]))

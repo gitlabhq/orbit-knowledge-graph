@@ -198,7 +198,7 @@ impl<'a> Node<'a> {
             .map(|tag| (tag.key, tag.val))
     }
     pub fn text(self, vocab: crate::tree::symbols::Vocab<'a>) -> &'a str {
-        self.tree().text(self.id, vocab.0)
+        self.tree().text(self.id, vocab.symbols)
     }
     pub(crate) fn ti(self) -> Id<Tree> {
         self.ti

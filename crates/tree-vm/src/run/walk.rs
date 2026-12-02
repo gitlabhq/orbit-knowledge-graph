@@ -114,7 +114,7 @@ fn run_phase(
         let done = match phase.shared() {
             true => {
                 let graph = Graph::new(
-                    &engine.image.symbols,
+                    &engine.image.declared.edge_attributes,
                     base.iter().copied().flatten().chain(&last),
                 );
                 walk_shared(phase, n, sets, &at, &graph, engine, &scope)
@@ -141,7 +141,7 @@ fn run_phase(
         );
         let changed: FxHashSet<End> = now
             .symmetric_difference(&before)
-            .flat_map(|e| crate::tree::graph::ends(engine.image.symbols.edge_attributes(), e))
+            .flat_map(|e| crate::tree::graph::ends(&engine.image.declared.edge_attributes, e))
             .collect();
         last = found;
         pending = (0..walk.len())
@@ -737,7 +737,7 @@ fn mount(
 ) {
     let symbols = &engine.image.symbols;
     let depth = std::iter::successors(group[k].mount, |m| group[m.host as usize].mount).count();
-    let Some(route) = engine.frontend.named(symbols.syms.resolve(name)) else {
+    let Some(route) = engine.frontend.named(symbols.syms.name(name)) else {
         return;
     };
     if depth >= MAX_MOUNT_DEPTH {

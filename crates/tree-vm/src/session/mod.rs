@@ -407,7 +407,7 @@ impl Session {
             blocks,
         };
         let shared = Shared {
-            symbols: SymbolsSnapshot::from(&image.symbols),
+            symbols: SymbolsSnapshot::from(image),
             texts: self.texts.clone(),
         };
         let mut out = zstd::Encoder::new(Vec::new(), 3)?;
@@ -669,13 +669,13 @@ struct InternerSnapshot {
     names: Vec<String>,
 }
 
-impl From<&Interner> for InternerSnapshot {
-    fn from(i: &Interner) -> Self {
+impl<K: Copy + Default + TryFrom<u32> + Into<u32>> From<&Interner<K>> for InternerSnapshot {
+    fn from(i: &Interner<K>) -> Self {
         InternerSnapshot { names: i.names() }
     }
 }
 
-impl From<InternerSnapshot> for Interner {
+impl<K: Copy + Default + TryFrom<u32> + Into<u32>> From<InternerSnapshot> for Interner<K> {
     fn from(s: InternerSnapshot) -> Self {
         let i = Interner::default();
         for name in &s.names {
@@ -693,13 +693,13 @@ struct SymbolsSnapshot {
     edges: InternerSnapshot,
 }
 
-impl From<&Symbols> for SymbolsSnapshot {
-    fn from(l: &Symbols) -> Self {
+impl From<&Image> for SymbolsSnapshot {
+    fn from(image: &Image) -> Self {
         SymbolsSnapshot {
-            kinds: InternerSnapshot::from(&l.kinds),
-            fields: InternerSnapshot::from(&l.fields),
-            syms: InternerSnapshot::from(&l.syms),
-            edges: InternerSnapshot::from(&l.edges),
+            kinds: InternerSnapshot::from(&image.symbols.kinds),
+            fields: InternerSnapshot::from(&image.symbols.fields),
+            syms: InternerSnapshot::from(&image.symbols.syms),
+            edges: InternerSnapshot::from(&image.declared.edges),
         }
     }
 }
@@ -710,7 +710,6 @@ impl From<SymbolsSnapshot> for Symbols {
             kinds: Interner::from(s.kinds),
             fields: Interner::from(s.fields),
             syms: Interner::from(s.syms),
-            edges: Interner::from(s.edges),
             ..Symbols::default()
         }
     }

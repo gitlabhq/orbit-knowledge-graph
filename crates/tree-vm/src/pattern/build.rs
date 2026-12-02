@@ -51,12 +51,12 @@ fn test(spec: &syntax::Test, symbols: &Symbols, data: Option<Data>) -> R<Test> {
                 kinds.extend(
                     data_values(data, name)?
                         .iter()
-                        .map(|k| symbols.intern_kind(k)),
+                        .map(|k| symbols.kinds.intern(k)),
                 );
             }
-            syntax::Kind::Quoted(kind) => kinds.push(symbols.intern_kind(kind)),
+            syntax::Kind::Quoted(kind) => kinds.push(symbols.kinds.intern(kind)),
             syntax::Kind::Name(kind) if kind == "_*_named" => named = true,
-            syntax::Kind::Name(kind) => kinds.push(symbols.intern_kind(kind)),
+            syntax::Kind::Name(kind) => kinds.push(symbols.kinds.intern(kind)),
         }
     }
     let kinds = match kinds.is_empty() && !spec.negate {
@@ -140,11 +140,11 @@ impl Patterns<'_> {
         let symbols = self.symbols;
         let mut param = None;
         let kind = match kind {
-            syntax::Kind::Quoted(kind) => KindFilter::one(symbols.intern_kind(kind)),
+            syntax::Kind::Quoted(kind) => KindFilter::one(symbols.kinds.intern(kind)),
             syntax::Kind::Data(name) => KindFilter {
                 kinds: data_values(self.data, name)?
                     .iter()
-                    .map(|k| symbols.intern_kind(k))
+                    .map(|k| symbols.kinds.intern(k))
                     .collect(),
                 negate: false,
             },
@@ -158,7 +158,7 @@ impl Patterns<'_> {
                 param = self.slots.get(name);
                 KindFilter::any()
             }
-            syntax::Kind::Name(kind) => KindFilter::one(symbols.intern_kind(kind)),
+            syntax::Kind::Name(kind) => KindFilter::one(symbols.kinds.intern(kind)),
         };
         let (mut text, mut kids, mut tags) = (Text::Any, Vec::new(), Vec::new());
         let (mut flags, mut unflags) = (0u8, 0u8);
@@ -189,7 +189,7 @@ impl Patterns<'_> {
                     optional,
                     pattern,
                 } => {
-                    let field = field.as_ref().map_or(0, |f| symbols.intern_field(f));
+                    let field = field.as_ref().map_or(0, |f| symbols.fields.intern(f));
                     let mut kid = self.element(pattern, field)?;
                     if *optional {
                         match &mut kid {
@@ -271,7 +271,7 @@ impl<'s, T> Templates<'s, T> {
                 Tpl::Cap {
                     slot,
                     field,
-                    rekind: rekind.as_ref().map(|r| symbols.intern_kind(&r.kind)),
+                    rekind: rekind.as_ref().map(|r| symbols.kinds.intern(&r.kind)),
                 }
             }
             syntax::Template::Spread { name, at, kids } => Tpl::Spread {
@@ -314,7 +314,7 @@ impl<'s, T> Templates<'s, T> {
                 Some(t) => test(t, symbols, None).map_err(|e| at.error(e.0))?,
                 None => Test::any(),
             },
-            rekind: rekind.map(|r| symbols.intern_kind(&r.kind)),
+            rekind: rekind.map(|r| symbols.kinds.intern(&r.kind)),
             leaf: rekind.is_some_and(|r| r.leaf),
         })
     }
@@ -328,7 +328,7 @@ impl<'s, T> Templates<'s, T> {
         field: u16,
     ) -> R<Tpl<T>> {
         let symbols = self.symbols;
-        let kind = symbols.intern_kind(kind);
+        let kind = symbols.kinds.intern(kind);
         let (mut text, mut kids) = (TplText::None, Vec::new());
         for item in items {
             match item {
@@ -355,7 +355,7 @@ impl<'s, T> Templates<'s, T> {
                     self.texts += 1;
                 }
                 syntax::TemplateItem::Kid { field, template } => {
-                    let field = field.as_ref().map_or(0, |f| symbols.intern_field(f));
+                    let field = field.as_ref().map_or(0, |f| symbols.fields.intern(f));
                     kids.push(self.element(template, field)?);
                 }
             }

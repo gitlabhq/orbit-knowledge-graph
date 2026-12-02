@@ -155,7 +155,10 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
     }
 
     pub fn vocab(&self) -> crate::tree::Vocab<'t> {
-        crate::tree::Vocab(self.run.symbols())
+        crate::tree::Vocab {
+            symbols: &self.run.image.symbols,
+            declared: &self.run.image.declared,
+        }
     }
 
     pub fn declared(&self) -> (&'t [u16], &'t [u32]) {

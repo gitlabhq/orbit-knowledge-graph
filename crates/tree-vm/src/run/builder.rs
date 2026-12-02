@@ -88,6 +88,7 @@ impl EngineBuilder {
             stage:
                 Validated {
                     pipeline,
+                    declared,
                     of_source,
                     whole_rules,
                 },
@@ -95,12 +96,11 @@ impl EngineBuilder {
             .compose(&scopes)?
             .build(modules)?
             .validate()?;
-        let mut sets: Vec<Option<&'static str>> =
-            symbols.tree_sets().iter().map(|_| None).collect();
+        let mut sets: Vec<Option<&'static str>> = declared.tree_sets.iter().map(|_| None).collect();
         for name in frontend.sets() {
-            let set = symbols
+            let set = declared
                 .tree_set(name)
-                .filter(|&set| !symbols.tree_sets()[set.index()].per_input)
+                .filter(|&set| !declared.tree_sets[set.index()].per_input)
                 .ok_or_else(|| Error(format!("{name} is not a whole tree set")))?;
             frontend.load(
                 name,
@@ -111,8 +111,8 @@ impl EngineBuilder {
             )?;
             sets[set.index()] = Some(name);
         }
-        if let Some(missing) = symbols
-            .tree_sets()
+        if let Some(missing) = declared
+            .tree_sets
             .iter()
             .zip(&sets)
             .find(|(s, f)| !s.per_input && f.is_none())
@@ -125,6 +125,7 @@ impl EngineBuilder {
             hooks,
             image: Image {
                 symbols,
+                declared,
                 config: self.config,
                 pipeline,
                 whole_rules,
@@ -210,7 +211,10 @@ impl Engine {
     }
 
     pub fn vocab(&self) -> Vocab<'_> {
-        Vocab(&self.image.symbols)
+        Vocab {
+            symbols: &self.image.symbols,
+            declared: &self.image.declared,
+        }
     }
 
     pub fn reads(&self, label: &str) -> bool {
@@ -230,10 +234,10 @@ impl Engine {
         if let Some(m) = tree.mount {
             let route = self
                 .frontend
-                .named(self.image.symbols.syms.resolve(m.frontend));
+                .named(self.image.symbols.syms.name(m.frontend));
             return self.routes[route.unwrap_or(0)];
         }
-        match trees.set_of(ti) == self.image.symbols.input_set() {
+        match trees.set_of(ti) == self.image.declared.input_set() {
             true => self.routes[self.frontend.route(&tree.label).unwrap_or(0)],
             false => self.image.whole_rules,
         }

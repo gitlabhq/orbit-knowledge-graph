@@ -1,47 +1,53 @@
-use lasso::{Key, Spur, ThreadedRodeo};
+use std::marker::PhantomData;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
-pub struct Interner {
+use lasso::{Key, Spur, ThreadedRodeo};
+use rustc_hash::FxHashMap;
+
+use crate::base::id::Id;
+use crate::tree::edge::{EdgeAttribute, EdgeKind};
+use crate::tree::value::Val;
+
+pub(crate) struct Interner<K> {
     rodeo: ThreadedRodeo,
-    id: u64,
+    key: PhantomData<K>,
 }
 
-static NEXT_INTERNER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-impl Default for Interner {
+impl<K> Default for Interner<K> {
     fn default() -> Self {
         Self {
             rodeo: ThreadedRodeo::new(),
-            id: NEXT_INTERNER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            key: PhantomData,
         }
     }
 }
 
-impl Interner {
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-}
-
-impl Interner {
-    pub fn intern(&self, s: &str) -> u32 {
-        let spur = self.rodeo.get_or_intern(s);
-        spur.into_usize() as u32 + 1
+impl<K: Copy + Default + TryFrom<u32> + Into<u32>> Interner<K> {
+    fn key(spur: Spur) -> K {
+        K::try_from(spur.into_usize() as u32 + 1)
+            .ok()
+            .expect("the table outgrew its id type")
     }
 
-    pub fn resolve(&self, i: u32) -> &str {
-        if i == 0 {
-            return "";
+    pub(crate) fn intern(&self, s: &str) -> K {
+        Self::key(self.rodeo.get_or_intern(s))
+    }
+
+    pub(crate) fn get(&self, s: &str) -> K {
+        self.rodeo.get(s).map_or_else(K::default, Self::key)
+    }
+
+    pub(crate) fn name(&self, id: K) -> &str {
+        match id.into() {
+            0 => "",
+            i => self
+                .rodeo
+                .resolve(&Spur::try_from_usize(i as usize - 1).expect("invalid spur")),
         }
-        let spur = Spur::try_from_usize(i as usize - 1).expect("invalid spur");
-        self.rodeo.resolve(&spur)
     }
 
-    fn try_resolve(&self, i: u32) -> Option<&str> {
-        let spur = Spur::try_from_usize((i as usize).checked_sub(1)?)?;
-        self.rodeo.try_resolve(&spur)
-    }
-
-    pub fn names(&self) -> Vec<String> {
+    pub(crate) fn names(&self) -> Vec<String> {
         let mut pairs: Vec<(usize, &str)> = self
             .rodeo
             .iter()
@@ -50,50 +56,51 @@ impl Interner {
         pairs.sort_by_key(|(k, _)| *k);
         pairs.into_iter().map(|(_, v)| v.to_string()).collect()
     }
+}
 
-    pub fn lookup(&self, s: &str) -> u32 {
-        self.rodeo
-            .get(s)
-            .map(|spur| spur.into_usize() as u32 + 1)
-            .unwrap_or(0)
+type Lists = (FxHashMap<Arc<[Val]>, u32>, Vec<Arc<[Val]>>);
+
+pub(crate) struct Symbols {
+    pub(crate) id: u64,
+    pub(crate) kinds: Interner<u16>,
+    pub(crate) fields: Interner<u16>,
+    pub(crate) syms: Interner<u32>,
+    pub(crate) lists: Mutex<Lists>,
+}
+
+static NEXT_SYMBOLS: AtomicU64 = AtomicU64::new(1);
+
+impl Default for Symbols {
+    fn default() -> Self {
+        Self {
+            id: NEXT_SYMBOLS.fetch_add(1, Ordering::Relaxed),
+            kinds: Interner::default(),
+            fields: Interner::default(),
+            syms: Interner::default(),
+            lists: Mutex::default(),
+        }
     }
 }
 
-#[derive(Default)]
-pub struct Symbols {
-    pub kinds: Interner,
-    pub fields: Interner,
-    pub syms: Interner,
-    pub edges: Interner,
-    pub lists: Lists,
-    pub vocabulary: Interner,
-    pub edge_attributes: std::sync::OnceLock<Vec<crate::tree::edge::EdgeAttribute>>,
-    pub tree_sets: std::sync::OnceLock<Vec<TreeSet>>,
-}
-
-#[derive(Default)]
-pub struct Lists(std::sync::Mutex<ListTable>);
-
-type ListTable = (
-    rustc_hash::FxHashMap<std::sync::Arc<[crate::tree::value::Val]>, u32>,
-    Vec<std::sync::Arc<[crate::tree::value::Val]>>,
-);
-
-impl Lists {
-    pub fn intern(&self, vals: &[crate::tree::value::Val]) -> u32 {
-        let mut table = self.0.lock().expect("the list table is never poisoned");
-        if let Some(&id) = table.0.get(vals) {
+impl Symbols {
+    pub(crate) fn intern_list(&self, vals: &[Val]) -> u32 {
+        let mut lists = self.lists.lock().expect("the list table is never poisoned");
+        if let Some(&id) = lists.0.get(vals) {
             return id;
         }
-        let list: std::sync::Arc<[crate::tree::value::Val]> = vals.into();
-        let id = table.1.len() as u32;
-        table.1.push(list.clone());
-        table.0.insert(list, id);
+        let list: Arc<[Val]> = vals.into();
+        let id = lists.1.len() as u32;
+        lists.1.push(list.clone());
+        lists.0.insert(list, id);
         id
     }
 
-    pub fn get(&self, id: u32) -> std::sync::Arc<[crate::tree::value::Val]> {
-        self.0.lock().expect("the list table is never poisoned").1[id as usize].clone()
+    fn list(&self, id: u32) -> Arc<[Val]> {
+        self.lists
+            .lock()
+            .expect("the list table is never poisoned")
+            .1[id as usize]
+            .clone()
     }
 }
 
@@ -103,142 +110,119 @@ pub struct TreeSet {
     pub per_input: bool,
 }
 
-impl Symbols {
-    pub fn intern_kind(&self, s: &str) -> u16 {
-        self.kinds.intern(s) as u16
+#[derive(Default)]
+pub(crate) struct Declared {
+    pub(crate) edges: Interner<u16>,
+    pub(crate) edge_attributes: Vec<EdgeAttribute>,
+    pub(crate) tree_sets: Vec<TreeSet>,
+    pub(crate) kinds: Vec<bool>,
+}
+
+impl Declared {
+    pub(crate) fn is_kind(&self, kind: u16) -> bool {
+        self.kinds.get(usize::from(kind)).copied().unwrap_or(false)
     }
 
-    pub fn lookup_kind(&self, s: &str) -> u16 {
-        self.kinds.lookup(s) as u16
+    pub(crate) fn edge_kind(&self, name: &str) -> Option<EdgeKind> {
+        Some(self.edges.get(name))
+            .filter(|&id| id != 0)
+            .map(EdgeKind)
     }
 
-    pub fn in_vocabulary(&self, kind: u16) -> bool {
-        self.kinds
-            .try_resolve(u32::from(kind))
-            .is_some_and(|name| self.vocabulary.lookup(name) != 0)
+    pub(crate) fn edge_attribute(&self, name: &str) -> Option<usize> {
+        self.edge_attributes.iter().position(|a| a.name == name)
     }
 
-    pub fn intern_field(&self, s: &str) -> u16 {
-        self.fields.intern(s) as u16
+    pub(crate) fn tree_set(&self, name: &str) -> Option<Id<TreeSet>> {
+        let set = self.tree_sets.iter().position(|s| s.name == name)?;
+        Some(Id::new(set as u32))
     }
 
-    pub fn kind_name(&self, k: u16) -> &str {
-        self.kinds.resolve(k as u32)
-    }
-
-    pub fn field_name(&self, f: u16) -> &str {
-        self.fields.resolve(f as u32)
-    }
-
-    pub fn edge_kind(&self, name: &str) -> Option<crate::tree::edge::EdgeKind> {
-        match self.edges.lookup(name) {
-            0 => None,
-            id => Some(crate::tree::edge::EdgeKind(id as u16)),
-        }
-    }
-
-    pub fn edge_attributes(&self) -> &[crate::tree::edge::EdgeAttribute] {
-        self.edge_attributes
-            .get()
-            .expect("an engine's build declares the edge attributes")
-    }
-
-    pub fn tree_sets(&self) -> &[TreeSet] {
-        self.tree_sets
-            .get()
-            .expect("an engine's build declares the tree sets")
-    }
-
-    pub fn tree_set(&self, name: &str) -> Option<crate::base::id::Id<TreeSet>> {
-        self.tree_sets()
-            .iter()
-            .position(|s| s.name == name)
-            .map(|set| crate::base::id::Id::new(set as u32))
-    }
-
-    pub fn input_set(&self) -> crate::base::id::Id<TreeSet> {
+    pub(crate) fn input_set(&self) -> Id<TreeSet> {
         let set = self
-            .tree_sets()
+            .tree_sets
             .iter()
             .position(|s| s.per_input)
             .expect("the pipeline declares a per-input tree set");
-        crate::base::id::Id::new(set as u32)
-    }
-
-    pub fn edge_attribute(&self, name: &str) -> Option<usize> {
-        self.edge_attributes().iter().position(|a| a.name == name)
+        Id::new(set as u32)
     }
 }
 
 #[derive(Clone, Copy)]
-pub struct Vocab<'a>(pub(crate) &'a Symbols);
+pub struct Vocab<'a> {
+    pub(crate) symbols: &'a Symbols,
+    pub(crate) declared: &'a Declared,
+}
 
 impl<'a> Vocab<'a> {
     pub fn id(self) -> u64 {
-        self.0.kinds.id()
+        self.symbols.id
     }
 
     pub fn sym(self, text: &str) -> u32 {
-        self.0.syms.intern(text)
-    }
-
-    pub fn text(self, sym: u32) -> &'a str {
-        self.0.syms.resolve(sym)
-    }
-
-    pub fn kind(self, name: &str) -> u16 {
-        self.0.intern_kind(name)
-    }
-
-    pub fn known_kind(self, name: &str) -> u16 {
-        self.0.lookup_kind(name)
-    }
-
-    pub fn kind_name(self, kind: u16) -> &'a str {
-        self.0.kind_name(kind)
-    }
-
-    pub fn field(self, name: &str) -> u16 {
-        self.0.intern_field(name)
-    }
-
-    pub fn field_name(self, field: u16) -> &'a str {
-        self.0.field_name(field)
-    }
-
-    pub fn in_vocabulary(self, kind: u16) -> bool {
-        self.0.in_vocabulary(kind)
+        self.symbols.syms.intern(text)
     }
 
     pub fn known_sym(self, text: &str) -> u32 {
-        self.0.syms.lookup(text)
+        self.symbols.syms.get(text)
     }
 
-    pub fn edge_kind(self, name: &str) -> Option<crate::tree::edge::EdgeKind> {
-        self.0.edge_kind(name)
+    pub fn text(self, sym: u32) -> &'a str {
+        self.symbols.syms.name(sym)
     }
 
-    pub fn edge_name(self, kind: crate::tree::edge::EdgeKind) -> &'a str {
-        self.0.edges.resolve(u32::from(kind.0))
+    pub fn kind(self, name: &str) -> u16 {
+        self.symbols.kinds.intern(name)
     }
 
+    pub fn known_kind(self, name: &str) -> u16 {
+        self.symbols.kinds.get(name)
+    }
+
+    pub fn kind_name(self, kind: u16) -> &'a str {
+        self.symbols.kinds.name(kind)
+    }
+
+    pub fn field(self, name: &str) -> u16 {
+        self.symbols.fields.intern(name)
+    }
+
+    pub fn in_vocabulary(self, kind: u16) -> bool {
+        self.declared.is_kind(kind)
+    }
+
+    pub fn edge_kind(self, name: &str) -> Option<EdgeKind> {
+        self.declared.edge_kind(name)
+    }
+
+    pub fn list(self, id: u32) -> Arc<[Val]> {
+        self.symbols.list(id)
+    }
+
+    #[cfg(feature = "testkit")]
+    pub fn edge_name(self, kind: EdgeKind) -> &'a str {
+        self.declared.edges.name(kind.0)
+    }
+
+    #[cfg(feature = "testkit")]
     pub fn edge_attributes(self) -> impl Iterator<Item = (&'a str, bool)> {
-        self.0
-            .edge_attributes()
+        self.declared
+            .edge_attributes
             .iter()
             .map(|a| (a.name.as_str(), a.node))
     }
-
-    pub fn list(self, id: u32) -> std::sync::Arc<[crate::tree::value::Val]> {
-        self.0.lists.get(id)
-    }
 }
 
+#[cfg(feature = "testkit")]
 #[derive(Default)]
-pub struct Vocabulary(Symbols);
+pub struct Vocabulary(Symbols, Declared);
 
+#[cfg(feature = "testkit")]
 impl Vocabulary {
     pub fn vocab(&self) -> Vocab<'_> {
-        Vocab(&self.0)
+        Vocab {
+            symbols: &self.0,
+            declared: &self.1,
+        }
     }
 }

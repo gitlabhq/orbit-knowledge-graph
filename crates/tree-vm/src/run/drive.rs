@@ -50,11 +50,11 @@ impl Engine {
         report: &mut Report,
     ) -> Result<(Vec<Tree>, Vec<Edge>), Kill> {
         let (own, _) = self.image.pipeline.split();
-        let input = self.image.symbols.input_set().index();
+        let input = self.image.declared.input_set().index();
         let mut sets: Vec<Set> = self
             .image
-            .symbols
-            .tree_sets()
+            .declared
+            .tree_sets
             .iter()
             .map(|_| Set::frozen(Vec::new()))
             .collect();
@@ -147,7 +147,7 @@ impl Engine {
         mut session: Session<Reindexing>,
         run: &Limits,
     ) -> Result<WholeSets, Kill> {
-        let input = self.image.symbols.input_set().index();
+        let input = self.image.declared.input_set().index();
         let all: Vec<Input> = session
             .trees
             .iter()
@@ -162,7 +162,7 @@ impl Engine {
             .collect();
         let mut built: Vec<Option<Tree<Building>>> = Vec::new();
         let mut cuts = Vec::new();
-        for set in 0..self.image.symbols.tree_sets().len() {
+        for set in 0..self.image.declared.tree_sets.len() {
             let Some(name) = self.sets[set] else {
                 built.push(None);
                 continue;
@@ -222,7 +222,7 @@ impl Engine {
             mut session,
             done,
         } = state;
-        let input = self.image.symbols.input_set().index();
+        let input = self.image.declared.input_set().index();
         let mut sets = sets;
         let trees = std::mem::replace(&mut sets[input], Set::frozen(Vec::new()));
         session.trees = self.freeze_input(trees);
@@ -231,7 +231,7 @@ impl Engine {
         let (_, group) = self.image.pipeline.split();
         let walked = group
             .iter()
-            .any(|phase| phase.walks.has(self.image.symbols.input_set()));
+            .any(|phase| phase.walks.has(self.image.declared.input_set()));
         let touched: Vec<String> = match walked {
             true => session
                 .trees
@@ -251,7 +251,7 @@ impl Engine {
         log: &Log,
         run: &Limits,
     ) -> Result<End, Kill> {
-        let input = self.image.symbols.input_set();
+        let input = self.image.declared.input_set();
         for (at, set) in state.sets.iter_mut().enumerate() {
             let walked = phase.walks.has(crate::base::id::Id::new(at as u32));
             let moved = match std::mem::replace(set, Set::frozen(Vec::new())) {
@@ -322,7 +322,7 @@ impl Engine {
         }
         let mut out = Vec::new();
         for group in groups {
-            let mut group = crate::tree::freeze_group(group, &self.image.symbols);
+            let mut group = crate::tree::freeze_group(group, self.vocab());
             let root = group[0].root;
             for (key, val) in self.frontend.frozen(&group[0].label, self.vocab()) {
                 crate::tree::tag(&mut group[0], root, key, val);

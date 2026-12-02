@@ -3,7 +3,7 @@ use crate::base::state::{Stage, State};
 use crate::program::Pipeline;
 use crate::program::host::Registration;
 use crate::syntax::read::Read;
-use crate::tree::symbols::Symbols;
+use crate::tree::symbols::{Declared, Symbols};
 
 #[derive(Clone, Copy)]
 pub struct PipelineSource {
@@ -25,11 +25,13 @@ pub(crate) struct Composed {
 
 pub(crate) struct Built {
     pipeline: Pipeline,
+    declared: Declared,
     of_source: Vec<usize>,
 }
 
 pub(crate) struct Validated {
     pub(crate) pipeline: Pipeline,
+    pub(crate) declared: Declared,
     pub(crate) of_source: Vec<usize>,
     pub(crate) whole_rules: usize,
 }
@@ -74,8 +76,10 @@ impl Program<Modules> {
 impl Program<Composed> {
     pub(crate) fn build(self, modules: Vec<Registration>) -> Result<Program<Built>, Error> {
         self.advance(|rules, composed| {
+            let declared = Pipeline::declare(&rules.symbols, &composed.program)?;
             Ok(Built {
-                pipeline: Pipeline::build(&rules.symbols, &composed.program, modules)?,
+                pipeline: Pipeline::build(&rules.symbols, &declared, &composed.program, modules)?,
+                declared,
                 of_source: composed.of_source,
             })
         })
@@ -84,11 +88,12 @@ impl Program<Composed> {
 
 impl Program<Built> {
     pub(crate) fn validate(self) -> Result<Program, Error> {
-        self.advance(|rules, built| {
-            built.pipeline.validate(&rules.symbols)?;
+        self.advance(|_, built| {
+            built.pipeline.validate(&built.declared)?;
             Ok(Validated {
                 whole_rules: built.pipeline.settings.len() - 1,
                 pipeline: built.pipeline,
+                declared: built.declared,
                 of_source: built.of_source,
             })
         })

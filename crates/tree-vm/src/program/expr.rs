@@ -10,7 +10,7 @@ use crate::program::host::Entry;
 use crate::program::host::Kind;
 use crate::program::host::Registry;
 use crate::syntax;
-use crate::tree::symbols::Symbols;
+use crate::tree::symbols::{Declared, Symbols};
 use crate::tree::value::Val;
 
 #[derive(Clone)]
@@ -44,6 +44,7 @@ pub struct Scope<'a> {
     pub modules: &'a [String],
     pub registry: &'a Registry,
     pub symbols: &'a Symbols,
+    pub declared: &'a Declared,
     pub data: &'a HashMap<String, u16>,
     pub defs: &'a HashMap<String, (u16, usize)>,
     pub locals: &'a [HashMap<String, (u16, usize)>],
@@ -94,10 +95,12 @@ impl Scope<'_> {
                 .copied()
                 .map(Expr::Data)
                 .ok_or_else(|| at.error(format!("unknown data %{name}")))?,
-            syntax::Expr::Str(text) => Expr::Lit(match self.symbols.vocabulary.lookup(text) {
-                0 => Val::Sym(self.symbols.syms.intern(text)),
-                _ => Val::Kind(self.symbols.intern_kind(text)),
-            }),
+            syntax::Expr::Str(text) => {
+                Expr::Lit(match self.declared.is_kind(self.symbols.kinds.get(text)) {
+                    false => Val::Sym(self.symbols.syms.intern(text)),
+                    true => Val::Kind(self.symbols.kinds.get(text)),
+                })
+            }
             syntax::Expr::Num(n) => Expr::Lit(Val::Sym(*n)),
             syntax::Expr::Bool(b) => Expr::Lit(Val::Bool(*b)),
             syntax::Expr::Opaque => Expr::Lit(Val::Opaque),
@@ -226,11 +229,11 @@ impl Scope<'_> {
                 values[slot] = Some(self.expr(value)?);
                 continue;
             }
-            let symbols = self.symbols;
+            let declared = self.declared;
             match sig[(args.len() - regions).min(sig.len().saturating_sub(1))] {
                 Arg::Edge => {
                     let name = word(arg).ok_or_else(|| at.error("expected an edge kind"))?;
-                    let kind = symbols.edge_kind(name).ok_or_else(|| {
+                    let kind = declared.edge_kind(name).ok_or_else(|| {
                         at.error(format!("edge kind {name} is not in pipeline.yaml edges"))
                     })?;
                     args.push(Expr::Lit(Val::Sym(u32::from(kind.0))));
@@ -249,7 +252,7 @@ impl Scope<'_> {
                         },
                         _ => {
                             let name = word(arg).unwrap_or_default();
-                            match symbols.tree_set(name) {
+                            match declared.tree_set(name) {
                                 Some(set) => (Expr::Empty, crate::program::host::SETS + set.get()),
                                 None => {
                                     return Err(at.error(format!(
@@ -267,9 +270,9 @@ impl Scope<'_> {
                     let name = word(arg).unwrap_or_default();
                     let key = match name {
                         "from" => Some(0),
-                        _ => symbols
+                        _ => declared
                             .edge_attribute(name)
-                            .filter(|&slot| symbols.edge_attributes()[slot].node)
+                            .filter(|&slot| declared.edge_attributes[slot].node)
                             .map(|slot| slot as u32 + 1),
                     };
                     let key = key.ok_or_else(|| {
@@ -295,7 +298,7 @@ impl Scope<'_> {
                     let keyless = n + 1 == call.args.len();
                     args.push(Expr::Lit(Val::Sym(self.index(index, keyless))));
                     if keyless {
-                        args.push(Expr::Lit(Val::Sym(symbols.syms.intern(""))));
+                        args.push(Expr::Lit(Val::Sym(self.symbols.syms.intern(""))));
                     }
                 }
                 _ => match arg {
