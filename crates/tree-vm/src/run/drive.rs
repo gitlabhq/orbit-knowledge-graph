@@ -10,7 +10,6 @@ use crate::program::Pipeline;
 use crate::run::machine::{self, End, Log, Machine};
 use crate::run::reindex::{RunData, Step};
 use crate::run::report::Report;
-use crate::run::walk::run_phase;
 use crate::sentinel::config::Position;
 use crate::sentinel::{Cut, Killed, Limits};
 use crate::session::{Grouped, Reindexing, Session};
@@ -63,7 +62,7 @@ impl Engine {
         let (builds, rest) = own.split_at(Pipeline::frozen(own));
         let mut walk = |phases: &[Phase], sets: &mut [Set]| {
             for phase in phases {
-                let mut end = run_phase(phase, sets, &[], self, run, log)?;
+                let mut end = self.walker.phase(phase, sets, &[], self, run, log)?;
                 report.counters.add(&end.out().counters);
                 match end {
                     End::Killed { killed, .. } => return Err(killed),
@@ -248,7 +247,9 @@ impl Engine {
         let mut end = match mounts {
             true => {
                 let before = hosts(&state.sets);
-                let end = run_phase(phase, &mut state.sets, &[], self, run, log)?;
+                let end = self
+                    .walker
+                    .phase(phase, &mut state.sets, &[], self, run, log)?;
                 let after = hosts(&state.sets);
                 if before != after {
                     let to = |ti: crate::Id<Tree>| {
@@ -265,7 +266,7 @@ impl Engine {
                 end.out().edges.retain(|e| !known.contains(e));
                 end
             }
-            false => run_phase(
+            false => self.walker.phase(
                 phase,
                 &mut state.sets,
                 &[&session.own, &session.group],

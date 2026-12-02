@@ -3,13 +3,14 @@ pub(crate) mod drive;
 pub(crate) mod machine;
 pub(crate) mod reindex;
 pub(crate) mod report;
+pub(crate) mod schedule;
 pub(crate) mod walk;
 
 use crate::Error;
 use crate::program::image::Image;
 use crate::run::builder::{Mounted, Settings};
 use crate::sentinel::config::Config;
-use crate::sentinel::{Cut, Killed, Limits};
+use crate::sentinel::{Cut, Killed, Meter};
 use crate::tree::symbols::Symbols;
 use crate::tree::{Building, Tree};
 use crate::vm::cx::Hooks;
@@ -40,7 +41,7 @@ pub trait Source: Send + Sync {
         inputs: &[Input<'_>],
         symbols: &Symbols,
         config: &Config,
-        budget: &Limits,
+        meter: &dyn Meter,
     ) -> Result<(Tree<Building>, Option<Cut>), Killed>;
 }
 
@@ -57,6 +58,7 @@ pub struct Engine {
     pub(crate) hooks: Vec<Hooks>,
     pub(crate) observer: crate::observe::Active,
     pub(crate) frontend: Box<dyn Frontend>,
+    pub(crate) walker: Box<dyn crate::run::walk::Walker>,
 }
 
 impl std::ops::Deref for Engine {

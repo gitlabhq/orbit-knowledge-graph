@@ -17,7 +17,7 @@ use crate::observe::{Event, Vm, VmCounts};
 use crate::pattern::{self, Cap, Nodes, Pat};
 use crate::program::{Pass, Phase, Template};
 use crate::run::machine::{self, Log, Machine};
-use crate::sentinel::{Kill, Killed, Limits, Meter, Of};
+use crate::sentinel::{Kill, Killed, Limits, Meter, Of, TreeMeter};
 use crate::tree::Edge;
 use crate::tree::graph::End;
 use crate::tree::symbols::Symbols;
@@ -27,7 +27,35 @@ use crate::vm::run::Indexed;
 use crate::vm::run::Reading;
 use crate::vm::run::Run;
 
-pub fn run_phase(
+pub(crate) trait Walker: Send + Sync {
+    fn phase(
+        &self,
+        phase: &Phase,
+        sets: &mut [Set],
+        base: &[&[Edge]],
+        engine: &Engine,
+        limits: &Limits,
+        log: &Log,
+    ) -> Result<machine::End, Killed>;
+}
+
+pub(crate) struct PhaseWalk;
+
+impl Walker for PhaseWalk {
+    fn phase(
+        &self,
+        phase: &Phase,
+        sets: &mut [Set],
+        base: &[&[Edge]],
+        engine: &Engine,
+        limits: &Limits,
+        log: &Log,
+    ) -> Result<machine::End, Killed> {
+        run_phase(phase, sets, base, engine, limits, log)
+    }
+}
+
+fn run_phase(
     phase: &Phase,
     sets: &mut [Set],
     base: &[&[Edge]],
@@ -178,7 +206,7 @@ impl TreeRun {
         Ok(())
     }
 
-    fn counts(&self, meter: &Meter<'_>) -> VmCounts {
+    fn counts(&self, meter: &TreeMeter<'_>) -> VmCounts {
         let mut counts = VmCounts {
             steps: meter.steps(),
             memo_entries: self.memo_entries,
@@ -218,7 +246,7 @@ fn walk_shared(
         &engine.hooks,
         &engine.observer,
         &rules_of,
-        &scope.0,
+        &scope.run,
     );
     at.par_iter()
         .map(|&top| {
@@ -230,7 +258,7 @@ fn walk_shared(
                 phase.budget.tree.as_deref(),
                 Of::Tree(&trees.get(top).label),
             );
-            let meter = Meter::new(&scope.0, &budget.0);
+            let meter = TreeMeter::new(&scope.run, &budget.run);
             let mut done = TreeRun::default();
             engine.on(Event::Vm(Vm::Enter {
                 phase: &phase.name,
@@ -374,7 +402,7 @@ fn walk_group<S: Commit>(
         phase.budget.tree.as_deref(),
         Of::Tree(&group[0].label),
     );
-    let meter = Meter::new(&scope.0, &budget.0);
+    let meter = TreeMeter::new(&scope.run, &budget.run);
     let mut done = TreeRun::default();
     engine.on(Event::Vm(Vm::Enter {
         phase: &phase.name,
@@ -404,7 +432,7 @@ fn walk_group<S: Commit>(
                             &engine.hooks,
                             &engine.observer,
                             &rules_of,
-                            &scope.0,
+                            &scope.run,
                         );
                         let input = Reading {
                             trees,
@@ -436,7 +464,7 @@ fn walk_group<S: Commit>(
     engine.exit(walked, done.counts(&meter)).map(|()| done)
 }
 
-fn group_end(meter: &Meter<'_>) -> Result<(), Killed> {
+fn group_end(meter: &TreeMeter<'_>) -> Result<(), Killed> {
     match meter.take() {
         Some(killed) => Err(killed),
         None => Ok(()),

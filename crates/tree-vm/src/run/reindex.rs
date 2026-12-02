@@ -1,5 +1,5 @@
 use std::io;
-use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use rustc_hash::FxHashMap;
 
@@ -13,6 +13,7 @@ use crate::Row;
 use crate::Val;
 use crate::base::state::{Stage, State};
 use crate::run::report::Report;
+use crate::run::schedule::Scheduler;
 use crate::sentinel::config::Position;
 use crate::sentinel::{Cut, Kill, Killed, Limits};
 use crate::session::{Fingerprint, Grouped, Reindexing, Session, SessionData, TreeSnapshot};
@@ -21,11 +22,10 @@ use crate::tree::{Edge, Set, Tree};
 pub struct Reindex<'e> {
     engine: &'e Engine,
     session: Session<Reindexing>,
-    done: Mutex<Vec<Ran>>,
+    done: Vec<Ran>,
 }
 
 struct Ran {
-    index: usize,
     label: String,
     trees: Vec<Tree>,
     edges: Vec<Edge>,
@@ -63,7 +63,7 @@ impl Engine {
         Reindex {
             engine: self,
             session: session.diff(entries),
-            done: Mutex::new(Vec::new()),
+            done: Vec::new(),
         }
     }
 }
@@ -77,59 +77,63 @@ impl<'e> Reindex<'e> {
         self.session.removed()
     }
 
-    pub fn input(
-        &self,
-        index: usize,
-        input: Input<'_>,
-        parse: &Limits,
-        run: &Limits,
-    ) -> Result<(), Killed> {
-        let mut report = Report::default();
-        let ran = self
-            .engine
-            .build_input(input, parse)
-            .and_then(|(tree, cut)| {
-                report.cuts.extend(cut);
-                self.engine.run_tree(tree, run, &mut report)
-            });
-        let (trees, edges) = match ran {
-            Ok(ran) => ran,
-            Err(killed) => {
-                report = Report::default();
-                report.kills.push(killed.clone());
-                self.ran(Ran {
-                    index,
-                    label: String::new(),
-                    trees: Vec::new(),
-                    edges: Vec::new(),
-                    report,
-                });
-                return Err(killed);
-            }
-        };
-        self.ran(Ran {
-            index,
-            label: input.label.to_string(),
-            trees,
-            edges,
-            report,
+    pub fn inputs(
+        &mut self,
+        inputs: &[Input<'_>],
+        scheduler: &impl Scheduler,
+        limits: &Limits,
+    ) -> Vec<(Duration, Result<(), Killed>)> {
+        let ran = scheduler.each(inputs.len(), |at| {
+            let started = Instant::now();
+            let ran = self.one(inputs[at], limits);
+            (started.elapsed(), ran)
         });
-        Ok(())
+        ran.into_iter()
+            .map(|(elapsed, (ran, result))| {
+                self.done.push(ran);
+                (elapsed, result)
+            })
+            .collect()
     }
 
-    fn ran(&self, ran: Ran) {
-        self.done
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(ran);
+    fn one(&self, input: Input<'_>, limits: &Limits) -> (Ran, Result<(), Killed>) {
+        let mut report = Report::default();
+        let parse = limits.for_input(&self.engine.config, input.label);
+        let ran = self
+            .engine
+            .build_input(input, &parse)
+            .and_then(|(tree, cut)| {
+                report.cuts.extend(cut);
+                self.engine.run_tree(tree, limits, &mut report)
+            });
+        match ran {
+            Ok((trees, edges)) => (
+                Ran {
+                    label: input.label.to_string(),
+                    trees,
+                    edges,
+                    report,
+                },
+                Ok(()),
+            ),
+            Err(killed) => {
+                let mut report = Report::default();
+                report.kills.push(killed.clone());
+                (
+                    Ran {
+                        label: String::new(),
+                        trees: Vec::new(),
+                        edges: Vec::new(),
+                        report,
+                    },
+                    Err(killed),
+                )
+            }
+        }
     }
 
     pub fn inputs_done(self) -> Step<Inputs> {
-        let mut ran = self
-            .done
-            .into_inner()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        ran.sort_unstable_by_key(|ran| ran.index);
+        let ran = self.done;
         let mut session = self.session;
         let mut done = Report::default();
         for ran in ran {

@@ -176,7 +176,7 @@ pub fn parse_with_sentinel(
     support_lang: SupportLang,
     lang: &Symbols,
     label: &str,
-    sentinel: &tree_vm::sentinel::Limits,
+    sentinel: &dyn tree_vm::Meter,
     max_depth: usize,
 ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
     sentinel.check()?;
@@ -318,7 +318,8 @@ mod tests {
         let checks = Arc::new(AtomicUsize::new(0));
         let observed = checks.clone();
         let sentinel = tree_vm::sentinel::Limits::none()
-            .input(&tree_vm::Config::UNLIMITED, "parse", "large.py", "")
+            .per_input("parse", "")
+            .for_input(&tree_vm::Config::UNLIMITED, "large.py")
             .cancel(Arc::new(move || {
                 observed.fetch_add(1, Ordering::Relaxed) > 0
             }));

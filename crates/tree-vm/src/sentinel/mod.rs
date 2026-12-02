@@ -260,7 +260,44 @@ impl Sentinel {
 }
 
 #[derive(Clone)]
-pub struct Limits(pub(crate) Sentinel);
+pub struct Limits {
+    pub(crate) run: Sentinel,
+    input: Option<(&'static str, String)>,
+}
+
+pub trait Meter: Sync {
+    fn check(&self) -> Result<(), Killed>;
+    fn step(&self, steps: u64) -> Result<(), Killed>;
+    fn steps_spent(&self) -> u64;
+}
+
+impl Meter for Sentinel {
+    fn check(&self) -> Result<(), Killed> {
+        Sentinel::check(self)
+    }
+
+    fn step(&self, steps: u64) -> Result<(), Killed> {
+        Sentinel::step(self, steps)
+    }
+
+    fn steps_spent(&self) -> u64 {
+        Sentinel::steps_spent(self)
+    }
+}
+
+impl Meter for Limits {
+    fn check(&self) -> Result<(), Killed> {
+        self.run.check()
+    }
+
+    fn step(&self, steps: u64) -> Result<(), Killed> {
+        self.run.step(steps)
+    }
+
+    fn steps_spent(&self) -> u64 {
+        self.run.steps_spent()
+    }
+}
 
 pub(crate) enum Of<'a> {
     Scope,
@@ -274,31 +311,36 @@ impl Limits {
     }
 
     pub fn none() -> Self {
-        Limits(Sentinel::disabled())
+        Self::from(Sentinel::disabled())
     }
 
     pub fn steps(limit: u64) -> Self {
-        Limits(Sentinel::new("run", "", Some(Budget::Steps(limit))))
+        Self::from(Sentinel::new("run", "", Some(Budget::Steps(limit))))
     }
 
     pub fn cancel(self, when: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
-        Limits(self.0.with_cancellation(when))
+        Limits {
+            run: self.run.with_cancellation(when),
+            ..self
+        }
     }
 
-    pub fn check(&self) -> Result<(), Killed> {
-        self.0.check()
+    pub fn per_input(self, label: &'static str, key: &str) -> Self {
+        Limits {
+            input: Some((label, key.to_string())),
+            ..self
+        }
     }
 
-    pub fn step(&self, steps: u64) -> Result<(), Killed> {
-        self.0.step(steps)
+    pub fn for_input(&self, config: &Config, path: &str) -> Self {
+        match &self.input {
+            Some((label, key)) => self.derive(config, label, Some(key), Of::Input(path)),
+            None => self.clone(),
+        }
     }
 
-    pub fn steps_spent(&self) -> u64 {
-        self.0.steps_spent()
-    }
-
-    pub fn input(&self, config: &Config, label: &'static str, path: &str, key: &str) -> Self {
-        self.derive(config, label, Some(key), Of::Input(path))
+    fn from(run: Sentinel) -> Self {
+        Limits { run, input: None }
     }
 
     pub(crate) fn derive(
@@ -309,17 +351,20 @@ impl Limits {
         of: Of<'_>,
     ) -> Self {
         let budget = key.and_then(|key| config.budgets.get(key).copied());
-        Limits(match of {
-            Of::Scope => self.0.child(label, "", budget),
-            Of::Tree(path) => Sentinel::new(label, path, budget).on_thread_cpu(),
-            Of::Input(path) => self.0.child(label, path, budget).on_thread_cpu(),
-        })
+        Limits {
+            run: match of {
+                Of::Scope => self.run.child(label, "", budget),
+                Of::Tree(path) => Sentinel::new(label, path, budget).on_thread_cpu(),
+                Of::Input(path) => self.run.child(label, path, budget).on_thread_cpu(),
+            },
+            input: self.input.clone(),
+        }
     }
 }
 
 pub const CHECK_EVERY: u32 = 4096;
 
-pub struct Meter<'a> {
+pub struct TreeMeter<'a> {
     budget: &'a Sentinel,
     tree: &'a Sentinel,
     ticks: AtomicU32,
@@ -334,7 +379,7 @@ enum MeterState {
     Reported,
 }
 
-impl<'a> Meter<'a> {
+impl<'a> TreeMeter<'a> {
     pub fn new(budget: &'a Sentinel, tree: &'a Sentinel) -> Self {
         Self {
             budget,

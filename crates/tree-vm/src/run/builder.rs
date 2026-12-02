@@ -7,7 +7,7 @@ use crate::program::image::Image;
 use crate::program::load::{PipelineSource, Program, Rules, Validated};
 use crate::run::{Engine, Frontend, Input, Source};
 use crate::sentinel::config::Config;
-use crate::sentinel::{Cut, Killed, Limits};
+use crate::sentinel::{Cut, Killed, Limits, Meter};
 use crate::syntax::DataSpec;
 use crate::tree::symbols::Symbols;
 use crate::tree::{Building, Tree};
@@ -151,6 +151,7 @@ impl EngineBuilder {
             },
             observer: crate::observe::active(group.unwrap_or("")),
             frontend: self.frontend,
+            walker: Box::new(crate::run::walk::PhaseWalk),
         })
     }
 }

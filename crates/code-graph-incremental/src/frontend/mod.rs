@@ -31,7 +31,7 @@ impl Source for TreeSitter {
         inputs: &[Input<'_>],
         lang: &Symbols,
         config: &Config,
-        budget: &Limits,
+        budget: &dyn tree_vm::Meter,
     ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
         let [input] = inputs else {
             unreachable!("a per-input source builds one input")
@@ -60,7 +60,7 @@ impl Source for Reader {
         inputs: &[Input<'_>],
         lang: &Symbols,
         _: &Config,
-        budget: &Limits,
+        budget: &dyn tree_vm::Meter,
     ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
         let [input] = inputs else {
             unreachable!("a per-input source builds one input")
@@ -119,7 +119,10 @@ pub fn parse(
     source: &str,
     run: &Limits,
 ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
-    let budget = run.input(&engine.config, PARSE, path, "file_parse_ms");
+    let budget = run
+        .clone()
+        .per_input(PARSE, "file_parse_ms")
+        .for_input(&engine.config, path);
     let input = Input {
         label: path,
         text: Some(source),

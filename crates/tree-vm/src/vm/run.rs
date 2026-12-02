@@ -18,7 +18,7 @@ use crate::WHOLE;
 use crate::observe::{Active, Event, Observer, Site};
 use crate::program::image::Image;
 use crate::program::{self, Key, Phase};
-use crate::sentinel::{Killed, Meter, Sentinel};
+use crate::sentinel::{Killed, Sentinel, TreeMeter};
 use crate::tree::Tree;
 use crate::vm::cx::Hooks;
 use crate::vm::{self};
@@ -75,7 +75,7 @@ impl<'t> Indexed<'t> {
             image.pipeline.index_count,
             id.index(),
             || {
-                let meter = Meter::new(budget, budget);
+                let meter = TreeMeter::new(budget, budget);
                 let input = Reading {
                     trees,
                     ti,
@@ -211,7 +211,7 @@ pub(crate) struct Reading<'t> {
     pub(crate) rules: usize,
     pub(crate) graph: Option<&'t Graph>,
     pub(crate) indexed: Option<&'t Indexed<'t>>,
-    pub(crate) meter: &'t Meter<'t>,
+    pub(crate) meter: &'t TreeMeter<'t>,
 }
 
 pub struct Run<'t> {

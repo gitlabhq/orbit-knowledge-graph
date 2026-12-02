@@ -2,9 +2,7 @@ mod repository;
 mod state;
 
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
-
-use rayon::prelude::*;
+use std::time::Duration;
 
 pub use repository::{Options, WORKER_STACK_BYTES, repository};
 pub use state::{SNAPSHOT_VERSION, SourceFile, State};
@@ -15,7 +13,7 @@ use tree_vm::Input;
 use tree_vm::sentinel::{Cut, Killed, Limits};
 use tree_vm::session::{Fingerprint, Grouped, Session, fingerprint};
 use tree_vm::tree::Tree;
-use tree_vm::{Engine, Inputs, Row, Step};
+use tree_vm::{Engine, Inputs, Meter, Row, Step};
 
 #[derive(Default)]
 pub struct Report {
@@ -134,7 +132,9 @@ impl Reindex<'_> {
         run: &Limits,
     ) -> Result<(State, Report), Error> {
         let Reindex {
-            mut state, reindex, ..
+            mut state,
+            mut reindex,
+            ..
         } = self;
         let mut report = Report::default();
         let mut outcomes = Outcomes::default();
@@ -150,7 +150,7 @@ impl Reindex<'_> {
         drop((gone, changed));
         state.configs.extend(configs);
         let changed: HashSet<String> = reindex.changed().iter().cloned().collect();
-        insert(engine, &reindex, &files, run, &mut report, &mut outcomes)?;
+        insert(&mut reindex, &files, run, &mut report, &mut outcomes)?;
         let mut step = reindex.inputs_done();
         unparsed(engine, repository, &mut step, &changed, &outcomes);
         let (session, sets) = finish(engine, step, &state.configs, run, &mut report)?;
@@ -218,32 +218,27 @@ impl Outcomes {
 }
 
 fn insert(
-    engine: &Engine,
-    reindex: &tree_vm::Reindex<'_>,
+    reindex: &mut tree_vm::Reindex<'_>,
     files: &[SourceFile],
     run: &Limits,
     report: &mut Report,
     outcomes: &mut Outcomes,
 ) -> Result<(), Error> {
-    let done: Vec<_> = files
-        .par_iter()
-        .enumerate()
-        .map(|(index, file)| {
-            let started = Instant::now();
-            let parse = run.input(
-                &engine.config,
-                crate::frontend::PARSE,
-                &file.path,
-                "file_parse_ms",
-            );
-            let input = Input {
-                label: &file.path,
-                text: Some(&file.content),
-            };
-            let result = reindex.input(index, input, &parse, run);
-            (file, started.elapsed(), result)
+    let inputs: Vec<Input> = files
+        .iter()
+        .map(|file| Input {
+            label: &file.path,
+            text: Some(&file.content),
         })
         .collect();
+    let run = run
+        .clone()
+        .per_input(crate::frontend::PARSE, "file_parse_ms");
+    let ran = reindex.inputs(&inputs, &tree_vm::Pool::ambient(), &run);
+    let done = files
+        .iter()
+        .zip(ran)
+        .map(|(file, (elapsed, result))| (file, elapsed, result));
     run.check()?;
     for (file, elapsed, result) in done {
         let language =

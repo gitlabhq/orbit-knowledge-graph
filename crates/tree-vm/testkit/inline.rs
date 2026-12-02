@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use tree_vm::sentinel::{Cut, Killed, Limits};
+use tree_vm::sentinel::{Cut, Killed};
 use tree_vm::tree::Symbols;
 use tree_vm::tree::{Building, Node, Tree};
 use tree_vm::{Config, Input, Source};
@@ -42,7 +42,7 @@ impl Source for Inline {
         inputs: &[Input<'_>],
         symbols: &Symbols,
         _: &Config,
-        _: &Limits,
+        _: &dyn tree_vm::Meter,
     ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
         let input = inputs[0];
         let content: Content =
@@ -76,7 +76,7 @@ impl Source for Whole {
         _: &[Input<'_>],
         symbols: &Symbols,
         _: &Config,
-        _: &Limits,
+        _: &dyn tree_vm::Meter,
     ) -> Result<(Tree<Building>, Option<Cut>), Killed> {
         Ok((build(&self.tree, &self.set, symbols), None))
     }

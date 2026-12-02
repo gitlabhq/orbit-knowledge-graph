@@ -7,7 +7,7 @@ use crate::{Envelope, Error};
 use arrow::record_batch::RecordBatch;
 use rustc_hash::FxHashSet;
 use tree_vm::sentinel::Limits;
-use tree_vm::{Config, Engine};
+use tree_vm::{Config, Engine, Meter};
 
 pub const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
 
@@ -33,7 +33,7 @@ pub fn repository<E: std::fmt::Display>(
     emit: impl Fn(Vec<(String, RecordBatch)>) -> Result<(), E> + Sync,
 ) -> Result<Report, Error> {
     let limits = options.limits;
-    let order = Arc::new(Order::default());
+    let order = Arc::new(tree_vm::Pool::ambient());
     let cancelled = options.cancelled.clone();
     let failure = order.clone();
     let run = Limits::of(&limits).cancel(Arc::new(move || failure.failed() || cancelled()));
@@ -119,7 +119,7 @@ pub fn repository<E: std::fmt::Display>(
                     worker_threads
                 };
                 scope.spawn(move || {
-                    let mut turn = TurnGuard { order, ok: false };
+                    let mut turn = order.turn();
                     let outcome = run.check().map_err(Error::from).and_then(|()| {
                         on_worker_pool(family, family_threads, || {
                             let (report, batches) = {
@@ -177,74 +177,13 @@ pub fn repository<E: std::fmt::Display>(
     Ok(result)
 }
 
-#[derive(Default)]
-struct Order {
-    turn: std::sync::Mutex<Turn>,
-    advanced: std::sync::Condvar,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Turn {
-    Next(usize),
-    Failed,
-}
-
-impl Default for Turn {
-    fn default() -> Self {
-        Turn::Next(0)
-    }
-}
-
-impl Order {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Turn> {
-        self.turn.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn failed(&self) -> bool {
-        *self.lock() == Turn::Failed
-    }
-
-    fn wait(&self, index: usize) {
-        drop(
-            self.advanced
-                .wait_while(
-                    self.lock(),
-                    |turn| matches!(turn, Turn::Next(n) if *n < index),
-                )
-                .unwrap_or_else(|e| e.into_inner()),
-        );
-    }
-}
-
-struct TurnGuard<'a> {
-    order: &'a Order,
-    ok: bool,
-}
-
-impl Drop for TurnGuard<'_> {
-    fn drop(&mut self) {
-        let mut turn = self.order.lock();
-        *turn = match (*turn, self.ok) {
-            (Turn::Next(n), true) => Turn::Next(n + 1),
-            _ => Turn::Failed,
-        };
-        drop(turn);
-        self.order.advanced.notify_all();
-    }
-}
-
 fn on_worker_pool<T: Send>(
     family: &'static str,
     threads: usize,
     work: impl FnOnce() -> Result<T, Error> + Send,
 ) -> Result<T, Error> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .stack_size(WORKER_STACK_BYTES)
-            .build()
-            .map_err(|error| tree_vm::Error(error.to_string()))?
-            .install(work)
+        tree_vm::Pool::new(threads, WORKER_STACK_BYTES)?.install(work)
     }))
     .unwrap_or_else(|payload| {
         Err(Error::Panic {

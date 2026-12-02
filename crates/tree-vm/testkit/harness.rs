@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use tree_vm::modules::{core::Core, text::Text};
 use tree_vm::sentinel::{Budget, Cut, Killed, Limits};
@@ -545,7 +544,7 @@ fn index(driven: &mut Driven, inputs: &Inputs, actual: &mut Actual) {
         .iter()
         .map(|(label, text)| (label.as_str(), session::fingerprint(text.as_bytes())))
         .collect();
-    let reindex = engine.reindex(std::mem::take(&mut driven.session), &entries);
+    let mut reindex = engine.reindex(std::mem::take(&mut driven.session), &entries);
     actual.changed = reindex.changed().to_vec();
     driven.changed = actual.changed.clone();
     actual.removed = reindex.removed().to_vec();
@@ -554,17 +553,15 @@ fn index(driven: &mut Driven, inputs: &Inputs, actual: &mut Actual) {
         .iter()
         .map(|(l, t)| (l.as_str(), t.as_str()))
         .collect();
-    reindex
-        .changed()
-        .par_iter()
-        .enumerate()
-        .for_each(|(index, label)| {
-            let input = Input {
-                label,
-                text: Some(texts[label.as_str()]),
-            };
-            let _ = reindex.input(index, input, &run, &run);
-        });
+    let changed = reindex.changed().to_vec();
+    let inputs: Vec<Input> = changed
+        .iter()
+        .map(|label| Input {
+            label,
+            text: Some(texts[label.as_str()]),
+        })
+        .collect();
+    reindex.inputs(&inputs, &tree_vm::Pool::ambient(), &run);
     let (grouped, done) = reindex
         .inputs_done()
         .run(engine, &[], &run)
