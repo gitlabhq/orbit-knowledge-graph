@@ -18,7 +18,3 @@ pub fn open(
     let session = engine.open(&store)?;
     Ok((engine, session))
 }
-
-pub fn labels(path: &Path) -> io::Result<Vec<String>> {
-    Session::labels(&DirStore::at(path))
-}

@@ -2,7 +2,7 @@ mod repository;
 mod state;
 
 pub use repository::{Options, WORKER_STACK_BYTES, repository};
-pub use state::{labels, open};
+pub use state::open;
 pub use tree_vm::Report;
 
 use crate::error::Error;

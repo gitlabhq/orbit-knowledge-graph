@@ -380,7 +380,7 @@ pub(super) fn saved_files(state_dir: &std::path::Path, families: &[SupportLang])
     families
         .iter()
         .map(|family| {
-            let labels = code_graph_incremental::driver::labels(&snapshot_file(state_dir, *family))
+            let labels = Session::labels(&DirStore::at(&snapshot_file(state_dir, *family)))
                 .unwrap_or_default();
             (family.group(), labels)
         })
