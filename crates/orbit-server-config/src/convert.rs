@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 use std::net::{AddrParseError, SocketAddr};
 
-use crate::analytics::{AnalyticsConfig, DeploymentConfig, DeploymentEnvironment, DeploymentKind};
+use crate::analytics::{
+    AnalyticsConfig, AnalyticsConsent, DeploymentConfig, DeploymentEnvironment, DeploymentKind,
+};
 use crate::app::AppConfig;
 use crate::billing::{BillingAuthMode, BillingConfig, QuotaAuthMode, QuotaConfig};
 use crate::clickhouse::{ClickHouseConfiguration, ProfilingConfig};
@@ -54,6 +56,10 @@ pub enum ConvertError {
     UnknownEnum { field: &'static str, value: i32 },
     #[error("metrics.prometheus.port is {0}, which is not a port number")]
     PortRange(u32),
+    #[error(
+        "analytics.consent and the deprecated analytics.enabled are both set; set analytics.consent alone"
+    )]
+    AnalyticsConsentConflict,
 }
 
 type Result<T> = std::result::Result<T, ConvertError>;
@@ -532,10 +538,30 @@ fn schema(value: proto::Schema) -> SchemaConfig {
     }
 }
 
+#[allow(deprecated)]
+fn analytics_consent(value: &proto::Analytics) -> Result<AnalyticsConsent> {
+    match (value.enabled, value.consent) {
+        (Some(_), Some(_)) => Err(ConvertError::AnalyticsConsentConflict),
+        (Some(true), None) => Ok(AnalyticsConsent::Always),
+        (Some(false), None) => Ok(AnalyticsConsent::Never),
+        (None, None) => Ok(AnalyticsConsent::FollowGitlab),
+        (None, Some(consent)) => match proto::AnalyticsConsent::try_from(consent) {
+            Ok(proto::AnalyticsConsent::FollowGitlab) => Ok(AnalyticsConsent::FollowGitlab),
+            Ok(proto::AnalyticsConsent::Always) => Ok(AnalyticsConsent::Always),
+            Ok(proto::AnalyticsConsent::Never) => Ok(AnalyticsConsent::Never),
+            Err(_) => Err(ConvertError::UnknownEnum {
+                field: "analytics.consent",
+                value: consent,
+            }),
+        },
+    }
+}
+
 fn analytics(value: proto::Analytics) -> Result<AnalyticsConfig> {
+    let consent = analytics_consent(&value)?;
     let deployment = present(value.deployment);
     Ok(AnalyticsConfig {
-        enabled: value.enabled,
+        consent,
         collector_url: present(value.collector_url),
         local_collector_url: present(value.local_collector_url),
         deployment: DeploymentConfig {

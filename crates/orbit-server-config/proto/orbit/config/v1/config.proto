@@ -409,12 +409,20 @@ message Deployment {
   optional DeploymentEnvironment environment = 2 [(buf.validate.field).required = true];
 }
 
+enum AnalyticsConsent {
+  follow_gitlab = 0;
+  always = 1;
+  never = 2;
+}
+
 message Analytics {
-  // Unset follows the GitLab product usage data setting.
-  optional bool enabled = 1;
+  // Deprecated: use consent. true is always, false is never.
+  optional bool enabled = 1 [deprecated = true];
   optional string collector_url = 2 [(buf.validate.field).required = true];
   Deployment deployment = 3 [(buf.validate.field).required = true];
   optional string local_collector_url = 4 [(buf.validate.field).required = true];
+  // Unset follows the GitLab product usage data setting.
+  optional AnalyticsConsent consent = 5;
 }
 
 enum BillingAuthMode {
