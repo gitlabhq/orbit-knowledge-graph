@@ -31,7 +31,7 @@ impl Engine {
         report: &mut Report,
     ) -> Result<(Vec<Tree>, Vec<Edge>), Killed> {
         let label = tree.label.clone();
-        let log = Log::new(self.config.log && Report::KEEPS);
+        let log = Log::new(self.image.config.log && Report::KEEPS);
         let state = Machine::start(self, &log, &label, machine::Run::Phases);
         let ran = self.tree_phases(tree, run, &log, report);
         state.end(match ran {
@@ -49,9 +49,10 @@ impl Engine {
         log: &Log,
         report: &mut Report,
     ) -> Result<(Vec<Tree>, Vec<Edge>), Killed> {
-        let (own, _) = self.pipeline.split();
-        let input = self.symbols.input_set().index();
+        let (own, _) = self.image.pipeline.split();
+        let input = self.image.symbols.input_set().index();
         let mut sets: Vec<Set> = self
+            .image
             .symbols
             .tree_sets()
             .iter()
@@ -88,7 +89,7 @@ impl Engine {
         inputs: &[Input<'_>],
         run: &Limits,
     ) -> Result<(Session<Grouped>, Report), Killed> {
-        let log = Log::new(self.config.log && Report::KEEPS);
+        let log = Log::new(self.image.config.log && Report::KEEPS);
         let state = Machine::start(self, &log, "", machine::Run::Phases);
         let RunData { session, done, .. } = data;
         let ran = self
@@ -101,7 +102,7 @@ impl Engine {
                     session,
                     done,
                 };
-                self.phases_from(self.pipeline.split().0.len(), None, data, &log, run)
+                self.phases_from(self.image.pipeline.split().0.len(), None, data, &log, run)
             });
         state.end(match ran {
             Ok(_) => machine::Run::Done,
@@ -120,12 +121,13 @@ impl Engine {
         run: &Limits,
     ) -> Result<(Session<Grouped>, Report), Error> {
         let group = self
+            .image
             .pipeline
             .groups
             .iter()
             .find(|g| g.name == at.group)
             .ok_or_else(|| Error(format!("no group {}", at.group)))?;
-        let log = Log::new(self.config.log && Report::KEEPS);
+        let log = Log::new(self.image.config.log && Report::KEEPS);
         let state = Machine::start(self, &log, "", machine::Run::Phases);
         let resumed = Resumed {
             pass: at.pass,
@@ -147,7 +149,7 @@ impl Engine {
         inputs: &[Input<'_>],
         run: &Limits,
     ) -> Result<WholeSets, Killed> {
-        let input = self.symbols.input_set().index();
+        let input = self.image.symbols.input_set().index();
         let all: Vec<Input> = session
             .trees
             .iter()
@@ -159,7 +161,7 @@ impl Engine {
             .collect();
         let mut built: Vec<Option<Tree<Building>>> = Vec::new();
         let mut cuts = Vec::new();
-        for set in 0..self.symbols.tree_sets().len() {
+        for set in 0..self.image.symbols.tree_sets().len() {
             let Some(name) = self.set_source(crate::base::id::Id::new(set as u32)) else {
                 built.push(None);
                 continue;
@@ -168,7 +170,7 @@ impl Engine {
                 crate::run::Route::Set(name),
                 &all,
                 self.vocab(),
-                &self.config,
+                &self.image.config,
                 run,
             )?;
             cuts.extend(limit);
@@ -194,14 +196,15 @@ impl Engine {
         log: &Log,
         run: &Limits,
     ) -> Result<(Session<Grouped>, Report), Killed> {
-        while at < self.pipeline.phases.len() {
-            match self.pipeline.group_at(at) {
+        while at < self.image.pipeline.phases.len() {
+            match self.image.pipeline.group_at(at) {
                 Some(group) => {
                     self.run_loop(group, resumed.take(), &mut state, log, run)?;
                     at = group.phases.end;
                 }
                 None => {
-                    let mut end = self.step(&self.pipeline.phases[at], &mut state, log, run)?;
+                    let mut end =
+                        self.step(&self.image.pipeline.phases[at], &mut state, log, run)?;
                     let done = &mut state.done;
                     done.rows.append(&mut end.out().rows);
                     match end {
@@ -218,7 +221,7 @@ impl Engine {
             mut session,
             done,
         } = state;
-        let input = self.symbols.input_set().index();
+        let input = self.image.symbols.input_set().index();
         let mut sets = sets;
         let trees = std::mem::replace(&mut sets[input], Set::frozen(Vec::new()));
         session.trees = self.freeze_input(trees);
@@ -234,7 +237,7 @@ impl Engine {
         log: &Log,
         run: &Limits,
     ) -> Result<End, Killed> {
-        let input = self.symbols.input_set();
+        let input = self.image.symbols.input_set();
         for (at, set) in state.sets.iter_mut().enumerate() {
             let walked = phase.walks.has(crate::base::id::Id::new(at as u32));
             let moved = match std::mem::replace(set, Set::frozen(Vec::new())) {
@@ -305,7 +308,7 @@ impl Engine {
         }
         let mut out = Vec::new();
         for group in groups {
-            let mut group = crate::tree::freeze_group(group, &self.symbols);
+            let mut group = crate::tree::freeze_group(group, &self.image.symbols);
             let root = group[0].root;
             for (key, val) in self.frontend.frozen(&group[0].label, self.vocab()) {
                 crate::tree::tag(&mut group[0], root, key, val);
@@ -337,7 +340,7 @@ impl Engine {
             };
             if Report::KEEPS
                 && resumed.is_none_or(|r| r.pass != n)
-                && self.config.checkpoints.keeps(&at)
+                && self.image.config.checkpoints.keeps(&at)
             {
                 let kept = Step::kept(self, at, from, state);
                 state.done.keep(kept);
@@ -345,7 +348,7 @@ impl Engine {
             machine.go(machine::Group::Pass(n));
             rows.clear();
             let mut killed = None;
-            for phase in &self.pipeline.phases[group.phases.clone()] {
+            for phase in &self.image.pipeline.phases[group.phases.clone()] {
                 let mut end = self.step(phase, state, log, run)?;
                 rows.append(&mut end.out().rows);
                 match end {

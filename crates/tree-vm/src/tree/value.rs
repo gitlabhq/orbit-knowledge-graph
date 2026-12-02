@@ -18,8 +18,8 @@ use crate::tree;
     rkyv::Deserialize,
 )]
 pub struct Loc {
-    pub ti: Id<tree::Tree>,
-    pub node: Id<tree::NodeSpec>,
+    pub(crate) ti: Id<tree::Tree>,
+    pub(crate) node: Id<tree::NodeSpec>,
 }
 
 impl Loc {

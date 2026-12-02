@@ -73,13 +73,13 @@ impl Store for DirStore {
 }
 
 impl Session {
-    pub fn save(&self, image: &Image, path: &Path, client: &[u8]) -> io::Result<()> {
+    pub(crate) fn save_image(&self, image: &Image, path: &Path, client: &[u8]) -> io::Result<()> {
         let (store, name) = DirStore::at(path);
         self.write(image, &store, &name, &name, None, client)?;
         Session::sweep(&store, &[&name])
     }
 
-    pub fn stage(
+    pub(crate) fn stage_image(
         &self,
         image: &Image,
         snapshot: Snapshot<Open>,

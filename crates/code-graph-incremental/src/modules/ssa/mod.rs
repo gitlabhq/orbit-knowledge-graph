@@ -105,9 +105,9 @@ impl Module for Ssa {
     const DEFS: &'static [&'static str] = &["value_of", "valued", "source"];
 
     fn start<'t>(cx: &mut Cx<'_, 't, Self>, root: Node<'t>) {
-        let wildcard = cx.symbols().syms.intern("*");
+        let wildcard = cx.vocab().sym("*");
         let label = root.sym();
-        let (k, t) = (Kinds::bound(cx.kinds()), Tags::bound(cx.tags()));
+        let (k, t) = (Kinds::bound(cx.declared().0), Tags::bound(cx.declared().1));
         let s = cx.write();
         s.k = k;
         s.t = t;
@@ -129,7 +129,7 @@ static FUNCTIONS: &[Function<Ssa>] = &[
         if c.sym_opt().is_none() {
             return Vals::new();
         }
-        let id = cx.group_id(c);
+        let id = cx.groups().id(c);
         if let Some(seen) = cx.settled().seen.get(&id) {
             return seen.clone();
         }
@@ -153,7 +153,7 @@ static FUNCTIONS: &[Function<Ssa>] = &[
     }),
     function!(Flow, "pending", [one], |cx, a| {
         cx.walked();
-        let call = cx.group_id(node(cx, a, 0));
+        let call = cx.groups().id(node(cx, a, 0));
         yes(matches!(
             cx.state().pending.get(&call),
             Some(Pending::Callee(..))
@@ -161,14 +161,14 @@ static FUNCTIONS: &[Function<Ssa>] = &[
     }),
     function!(Flow, "deferred", [one], |cx, a| {
         cx.walked();
-        let call = cx.group_id(node(cx, a, 0));
+        let call = cx.groups().id(node(cx, a, 0));
         cx.state().late.get(&call).cloned().unwrap_or_default()
     }),
     function!(Flow, "wildcards", [one], |cx, a| {
         cx.walked();
-        let call = cx.group_id(node(cx, a, 0));
+        let call = cx.groups().id(node(cx, a, 0));
         let found = cx.state().wild_at.get(&call).cloned().unwrap_or_default();
-        of(found.iter().map(|&node| cx.group_loc(node)))
+        of(found.iter().map(|&node| cx.groups().loc(node)))
     }),
 ];
 
@@ -190,9 +190,9 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
             .iter()
             .filter_map(|value| match *value {
                 Value::LocalDef(n) | Value::ImportRef(n) | Value::Call(n) => {
-                    Some(Val::Node(self.group_loc(n)))
+                    Some(Val::Node(self.groups().loc(n)))
                 }
-                Value::Type(n) => Some(Val::Type(self.group_loc(n))),
+                Value::Type(n) => Some(Val::Type(self.groups().loc(n))),
                 Value::Opaque => Some(Val::Opaque),
                 _ => None,
             })
@@ -201,7 +201,7 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
 
     fn fork(&mut self, sink: Option<Node<'t>>) {
         let k = self.state().k;
-        let id = sink.map(|c| self.group_id(c));
+        let id = sink.map(|c| self.groups().id(c));
         let s = self.write();
         let sink = match sink {
             Some(c) if c.is(k.binding) => id,
@@ -231,7 +231,7 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
             _ => None,
         });
         if let Some(Some(sink)) = sink {
-            self.bind(self.group_at(sink), values, from);
+            self.bind(self.jump(self.groups().loc(sink)), values, from);
         }
     }
 
@@ -247,12 +247,13 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
 
     fn loop_header(&mut self, c: Node<'t>) {
         if self.state().loop_ends.is_empty() {
-            let (ends, assigned) =
-                loop_spans(self.state().k, self.host_root(), |c| self.group_id(c));
+            let (ends, assigned) = loop_spans(self.state().k, self.root().host_root(), |c| {
+                self.groups().id(c)
+            });
             let s = self.write();
             (s.loop_ends, s.assigned) = (ends, assigned);
         }
-        let id = self.group_id(c);
+        let id = self.groups().id(c);
         let s = self.write();
         let end = s.loop_ends[&id];
         s.loops.push((s.cur, id, end));
@@ -305,9 +306,9 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
             let named = callee.sym_opt().is_some()
                 && !callee.has(k.member)
                 && !callee.has(k.ivar)
-                && is_name_text(self.symbols().syms.resolve(callee.sym()));
+                && is_name_text(self.vocab().text(callee.sym()));
             let fallback = named.then(|| Rc::clone(&self.state().wildcards));
-            let id = self.group_id(call);
+            let id = self.groups().id(call);
             let s = self.write();
             s.pending.insert(id, Pending::Callee(value, fallback));
             return;
@@ -318,14 +319,14 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
         let leaf = !self.state().loops.is_empty() && object.children().next().is_none();
         if let Some(phi) = leaf.then(|| self.read_phi(object.sym())).flatten() {
             let seen = self.lookup(object.sym());
-            let id = self.group_id(call);
+            let id = self.groups().id(call);
             let s = self.write();
             s.pending.insert(id, Pending::Receiver(phi, seen));
         }
     }
 
     fn deferred(&mut self, call: Node<'t>) -> Vals {
-        let id = self.group_id(call);
+        let id = self.groups().id(call);
         let Some(pending) = self.state().pending.get(&id).cloned() else {
             return Vals::new();
         };

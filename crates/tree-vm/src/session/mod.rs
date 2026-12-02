@@ -522,7 +522,7 @@ impl Opened {
         Ok((input, index, u64::from_le_bytes(hash)))
     }
 
-    pub fn read(self, store: &dyn Store, image: &Image) -> io::Result<Session> {
+    pub(crate) fn read_image(self, store: &dyn Store, image: &Image) -> io::Result<Session> {
         if self.program_hash != image.program_hash {
             return Err(invalid("snapshot was written by a different rule program"));
         }

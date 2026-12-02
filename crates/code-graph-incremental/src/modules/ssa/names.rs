@@ -61,7 +61,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
         let k = self.state().k;
         let binding = match node.child_sym(k.declaration) {
             Some(_) => self.binding(name),
-            None => self.key(Key::Declaration(self.group_id(node), name)),
+            None => self.key(Key::Declaration(self.groups().id(node), name)),
         };
         self.bind_name(name, binding);
         binding
@@ -131,7 +131,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
             let name = declaration
                 .child_sym(k.defname)
                 .unwrap_or(declaration.sym());
-            let key = self.key(Key::Declaration(self.group_id(declaration), name));
+            let key = self.key(Key::Declaration(self.groups().id(declaration), name));
             let unbound = self.key(Key::Name(name));
             let s = self.state();
             let depth = s.scopes.len() - 1;
@@ -172,7 +172,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
         for sym in std::iter::once(name).chain(aliases) {
             let merged = sym == name && def.has(k.impl_block) && !self.lookup(name).is_empty();
             if !merged {
-                self.define(def, sym, Value::LocalDef(self.group_id(def)));
+                self.define(def, sym, Value::LocalDef(self.groups().id(def)));
             }
         }
     }
@@ -193,7 +193,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
 
     fn bind_import(&mut self, import: Node<'t>, shadows: bool, type_only: u32) {
         let k = self.state().k;
-        let id = self.group_id(import);
+        let id = self.groups().id(import);
         if !self.write().bound.insert(id) {
             return;
         }
@@ -221,10 +221,10 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
                 continue;
             }
             if local == self.state().wildcard {
-                let id = self.group_id(name);
+                let id = self.groups().id(name);
                 Rc::make_mut(&mut self.write().wildcards).push(id);
             }
-            self.define(name, local, Value::ImportRef(self.group_id(name)));
+            self.define(name, local, Value::ImportRef(self.groups().id(name)));
             let binding = self.binding(local);
             for alias in [k.alias, k.ssa_hint]
                 .into_iter()
@@ -237,23 +237,21 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
 
     fn inline_module(&mut self, import: Node<'t>) -> Option<Node<'t>> {
         let k = self.state().k;
-        let syms = &self.symbols().syms;
-        let path = import
-            .child_sym(k.source_path)
-            .map_or("", |p| syms.resolve(p));
+        let syms = self.vocab();
+        let path = import.child_sym(k.source_path).map_or("", |p| syms.text(p));
         let mut segments = path.split('/').filter(|s| !s.is_empty());
         let Some(first) = segments.next() else {
-            return Some(self.host_root());
+            return Some(self.root().host_root());
         };
         let mut module = self
-            .lookup(syms.lookup(first))
+            .lookup(syms.known_sym(first))
             .into_iter()
             .find_map(|v| match v {
-                Value::LocalDef(d) => Some(self.group_at(d)),
+                Value::LocalDef(d) => Some(self.jump(self.groups().loc(d))),
                 _ => None,
             })?;
         for segment in segments {
-            module = child_def(k, module, syms.lookup(segment))?;
+            module = child_def(k, module, syms.known_sym(segment))?;
         }
         Some(module)
     }
@@ -264,14 +262,14 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
             true => module
                 .children()
                 .filter(|d| d.is(k.def))
-                .filter_map(|d| Some((d.child_sym(k.defname)?, self.group_id(d))))
+                .filter_map(|d| Some((d.child_sym(k.defname)?, self.groups().id(d))))
                 .collect(),
             false => child_def(k, module, name.sym())
-                .map(|d| (local, self.group_id(d)))
+                .map(|d| (local, self.groups().id(d)))
                 .into_iter()
                 .collect(),
         };
-        let id = self.group_id(name);
+        let id = self.groups().id(name);
         for &(bind_as, def) in &targets {
             self.define(name, bind_as, Value::LocalDef(def));
             let s = self.state();

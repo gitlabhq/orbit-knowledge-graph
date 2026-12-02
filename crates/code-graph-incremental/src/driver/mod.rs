@@ -295,7 +295,7 @@ fn sources(
             .and_then(|bytes| String::from_utf8(bytes.to_vec()).ok())
     };
     let mut files = Vec::new();
-    for file in candidates(repository, engine.config.max_inputs) {
+    for file in candidates(repository, engine.config().max_inputs) {
         if !changed.contains(file.path.as_ref()) || !engine.reads(&file.path) {
             continue;
         }
@@ -310,7 +310,7 @@ fn sources(
             }
         }
     }
-    let cap = engine.config.max_set_input_bytes;
+    let cap = engine.config().max_set_input_bytes;
     let mut bytes = 0u64;
     let mut configs = Vec::new();
     for file in repository.files().filter(|file| file.keeps()) {

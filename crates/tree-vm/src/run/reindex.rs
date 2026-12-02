@@ -98,7 +98,7 @@ impl<'e> Reindex<'e> {
 
     fn one(&self, input: Input<'_>, limits: &Limits) -> (Ran, Result<(), Killed>) {
         let mut report = Report::default();
-        let parse = limits.for_input(&self.engine.config, input.label);
+        let parse = limits.for_input(&self.engine.image.config, input.label);
         let ran = self
             .engine
             .build_input(input, &parse)
@@ -217,7 +217,7 @@ impl Step<Round> {
                 },
             },
             stage: Round {
-                program: engine.program_hash,
+                program: engine.image.program_hash,
                 at,
                 from,
             },
@@ -235,7 +235,7 @@ impl Step<Round> {
 
     pub fn run(self, engine: &Engine, run: &Limits) -> Result<(Session<Grouped>, Report), Error> {
         let State { data, stage } = self.0;
-        if stage.program != engine.program_hash {
+        if stage.program != engine.image.program_hash {
             return Err(Error(
                 "a checkpoint resumes only the program that kept it".into(),
             ));

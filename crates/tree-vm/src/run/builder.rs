@@ -132,7 +132,7 @@ impl EngineBuilder {
 
 impl Engine {
     pub fn row_shapes(&self) -> &[crate::program::RowShape] {
-        &self.pipeline.rows
+        &self.image.pipeline.rows
     }
 
     pub(crate) fn on(&self, e: crate::observe::Event<'_>) {
@@ -184,7 +184,7 @@ impl Engine {
         let route = Route::Input(self.frontend.route(input.label).unwrap_or(0));
         let built = budget.check().and_then(|()| {
             self.frontend
-                .build(route, &[input], self.vocab(), &self.config, budget)
+                .build(route, &[input], self.vocab(), &self.image.config, budget)
         });
         let (TreeBuilder(tree), cut) = self.exit(built, VmCounts::default())?;
         state.end(crate::run::machine::Phase::Stable);
@@ -192,7 +192,7 @@ impl Engine {
     }
 
     pub fn vocab(&self) -> Vocab<'_> {
-        Vocab(&self.symbols)
+        Vocab(&self.image.symbols)
     }
 
     pub fn reads(&self, label: &str) -> bool {
@@ -217,12 +217,14 @@ impl Engine {
     ) -> usize {
         let tree = trees.get(ti);
         if let Some(m) = tree.mount {
-            let route = self.frontend.named(self.symbols.syms.resolve(m.frontend));
+            let route = self
+                .frontend
+                .named(self.image.symbols.syms.resolve(m.frontend));
             return self.routes[route.unwrap_or(0)];
         }
-        match trees.set_of(ti) == self.symbols.input_set() {
+        match trees.set_of(ti) == self.image.symbols.input_set() {
             true => self.routes[self.frontend.route(&tree.label).unwrap_or(0)],
-            false => self.whole_rules,
+            false => self.image.whole_rules,
         }
     }
 }

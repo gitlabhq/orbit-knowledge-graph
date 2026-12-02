@@ -57,13 +57,18 @@ impl State {
         Session::labels(&store, &name)
     }
 
-    pub fn load(path: &Path, lang_id: SupportLang) -> io::Result<(Engine, Self)> {
+    pub fn load(
+        path: &Path,
+        lang_id: SupportLang,
+        config: tree_vm::Config,
+    ) -> io::Result<(Engine, Self)> {
         let (store, name) = DirStore::at(path);
         let mut opened = Opened::open(&store, &name)?;
         let configs: Vec<(String, String)> =
             rkyv::from_bytes::<_, rkyv::rancor::BoxedError>(&aligned(&opened.client))
                 .map_err(io::Error::other)?;
         let engine = crate::CodeGraph::engine(lang_id.group())
+            .config(config)
             .snapshot(&mut opened)
             .build()
             .map_err(io::Error::other)?;

@@ -47,7 +47,11 @@ fn a_block_from_another_snapshot_is_refused_with_an_error() {
     let (ours, theirs) = (saved("ours.py"), saved("theirs.py"));
     std::fs::copy(block(theirs.path()), block(ours.path())).unwrap();
 
-    let Err(error) = State::load(&ours.path().join("graph.bin"), SupportLang::Python) else {
+    let Err(error) = State::load(
+        &ours.path().join("graph.bin"),
+        SupportLang::Python,
+        tree_vm::Config::UNLIMITED,
+    ) else {
         panic!("a block from another snapshot loaded");
     };
 
@@ -64,7 +68,7 @@ fn a_snapshot_from_another_format_version_is_refused_by_name() {
     std::io::Write::write_all(&mut file, b"whatever came after").unwrap();
     file.finish().unwrap();
 
-    let Err(error) = State::load(&snapshot, SupportLang::Python) else {
+    let Err(error) = State::load(&snapshot, SupportLang::Python, tree_vm::Config::UNLIMITED) else {
         panic!("a v99 snapshot loaded");
     };
 

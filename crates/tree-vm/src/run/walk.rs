@@ -66,7 +66,7 @@ fn run_phase(
     budget.check()?;
     let mut state = Machine::start(engine, log, &phase.name, machine::Phase::Start);
     let scope = budget.derive(
-        &engine.config,
+        &engine.image.config,
         phase.label,
         phase.budget.scope.as_deref(),
         Of::Scope,
@@ -113,8 +113,10 @@ fn run_phase(
         let at: Vec<Id<Tree>> = pending.iter().map(|&i| walk[i]).collect();
         let done = match phase.shared() {
             true => {
-                let graph =
-                    Graph::new(&engine.symbols, base.iter().copied().flatten().chain(&last));
+                let graph = Graph::new(
+                    &engine.image.symbols,
+                    base.iter().copied().flatten().chain(&last),
+                );
                 walk_shared(phase, n, sets, &at, &graph, engine, &scope)
             }
             false => walk_own(phase, n, sets, engine, &scope),
@@ -139,7 +141,7 @@ fn run_phase(
         );
         let changed: FxHashSet<End> = now
             .symmetric_difference(&before)
-            .flat_map(|e| crate::tree::graph::ends(engine.symbols.edge_attributes(), e))
+            .flat_map(|e| crate::tree::graph::ends(engine.image.symbols.edge_attributes(), e))
             .collect();
         last = found;
         pending = (0..walk.len())
@@ -253,7 +255,7 @@ fn walk_shared(
             let end = trees.range(trees.set_of(top)).end;
             let len = group_len(trees, top, end);
             let budget = scope.derive(
-                &engine.config,
+                &engine.image.config,
                 phase.label,
                 phase.budget.tree.as_deref(),
                 Of::Tree(&trees.get(top).label),
@@ -397,7 +399,7 @@ fn walk_group<S: Commit>(
         reads,
     } = around;
     let budget = scope.derive(
-        &engine.config,
+        &engine.image.config,
         phase.label,
         phase.budget.tree.as_deref(),
         Of::Tree(&group[0].label),
@@ -512,7 +514,7 @@ impl Commit for Building {
         budget: &Limits,
         writes: Writes<Building>,
     ) -> bool {
-        let symbols = &engine.symbols;
+        let symbols = &engine.image.symbols;
         let mut caps: Vec<Vec<Nodes>> = writes
             .iter()
             .filter_map(|w| match w {
@@ -731,7 +733,7 @@ fn mount(
     name: u32,
     budget: &Limits,
 ) {
-    let symbols = &engine.symbols;
+    let symbols = &engine.image.symbols;
     let depth = std::iter::successors(group[k].mount, |m| group[m.host as usize].mount).count();
     let Some(route) = engine.frontend.named(symbols.syms.resolve(name)) else {
         return;
@@ -742,7 +744,7 @@ fn mount(
     let host = &group[k];
     let base = *host.node(at);
     let point = crate::tree::NodeSpec {
-        kind: engine.pipeline.mount,
+        kind: engine.image.pipeline.mount,
         named: true,
         sym: 0,
         ..base
@@ -756,7 +758,7 @@ fn mount(
         crate::run::Route::Input(route),
         &[input],
         engine.vocab(),
-        &engine.config,
+        &engine.image.config,
         budget,
     ) else {
         return;

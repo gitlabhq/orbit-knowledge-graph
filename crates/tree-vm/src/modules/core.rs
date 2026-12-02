@@ -132,7 +132,7 @@ static FUNCTIONS: &[Function<Core>] = &[
         for from in cx.nodes(&a[1]) {
             for to in cx.nodes(&a[2]) {
                 let edge = Edge::new(from.ti, from.node, to.ti, to.node, kind);
-                cx.emit(
+                cx.emit_edge(
                     attrs
                         .iter()
                         .fold(edge, |edge, &(slot, value)| edge.with_attr(slot, value)),

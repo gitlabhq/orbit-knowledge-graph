@@ -9,7 +9,7 @@ use code_graph_incremental::State;
 use code_graph_incremental::driver::Report;
 use code_graph_incremental::language::SupportLang;
 use rustc_hash::FxHashSet;
-use tree_vm::{Budget, Engine, Limits};
+use tree_vm::{Config, Engine, Limits};
 use tree_vm::{Snapshot, Staged};
 
 use super::input;
@@ -77,12 +77,9 @@ impl Project<'_> {
                     return Err(tui::cancelled("Indexing cancelled."));
                 }
                 let read_at = std::time::SystemTime::now();
-                let mut engine =
-                    code_graph_incremental::CodeGraph::engine(family.group()).build()?;
-                engine
-                    .config
-                    .budgets
-                    .insert("total_ms".into(), Budget::Millis(self.budget_ms));
+                let engine = code_graph_incremental::CodeGraph::engine(family.group())
+                    .config(Config::UNLIMITED.with("total_ms", self.budget_ms))
+                    .build()?;
                 let (state, report) = self.indexing(&engine, paths)?.index(&engine)?;
                 let snapshot = self.snapshot_path(family);
                 staged.push(stage(&engine, &state, &snapshot, read_at)?);
@@ -229,7 +226,7 @@ impl Project<'_> {
         Ok(Indexing {
             root: self.git.repo_path.clone(),
             paths,
-            run: Limits::of(&engine.config)
+            run: Limits::of(&engine.config())
                 .cancel(Arc::new(move || cancel.load(Ordering::Relaxed))),
             bars: self.progress.map(|bars| bars.family(files)),
         })
@@ -521,19 +518,18 @@ impl Reader<'_> {
         read_at: std::time::SystemTime,
     ) -> Result<(Refreshed, Vec<String>, bool)> {
         let snapshot = snapshot_file(self.state_dir, family);
-        let (mut engine, state) = match self.families.contains(&family) {
-            true => State::load(&snapshot, family)
+        let config = Config::UNLIMITED.with("total_ms", budget_ms);
+        let (engine, state) = match self.families.contains(&family) {
+            true => State::load(&snapshot, family, config)
                 .with_context(|| format!("failed to load {}", snapshot.display()))?,
             false => {
-                let engine = code_graph_incremental::CodeGraph::engine(family.group()).build()?;
+                let engine = code_graph_incremental::CodeGraph::engine(family.group())
+                    .config(config)
+                    .build()?;
                 let state = State::default();
                 (engine, state)
             }
         };
-        engine
-            .config
-            .budgets
-            .insert("total_ms".into(), Budget::Millis(budget_ms));
         let before = state.session.len();
         let known: FxHashSet<&str> = state.session.tree_labels().collect();
         let added = paths.iter().any(|path| !known.contains(path.as_str()));

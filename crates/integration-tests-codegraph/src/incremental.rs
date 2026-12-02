@@ -148,7 +148,7 @@ fn index_and_check(yaml: &str, budget: Option<&Limits>) -> Result<(), Error> {
     );
     let run = |engine: &Engine| match budget {
         Some(run) => run.clone(),
-        None => Limits::of(&engine.config),
+        None => Limits::of(&engine.config()),
     };
     let graph = driver::index(&engine, &repository, &run(&engine))?;
     let (mut state, mut failures) = check(
@@ -175,7 +175,8 @@ fn index_and_check(yaml: &str, budget: Option<&Limits>) -> Result<(), Error> {
             } else {
                 state.save(&engine, &snapshot).expect("save snapshot");
             }
-            (engine, state) = State::load(&snapshot, lang_id).expect("load snapshot");
+            (engine, state) =
+                State::load(&snapshot, lang_id, Config::UNLIMITED).expect("load snapshot");
         }
         for removed in &step.remove {
             std::fs::remove_file(repo.path().join(removed)).ok();

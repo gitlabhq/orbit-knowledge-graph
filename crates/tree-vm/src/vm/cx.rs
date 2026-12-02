@@ -108,11 +108,11 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         }
     }
 
-    pub fn tree(&self) -> &'t crate::tree::TreeData {
+    pub(crate) fn tree(&self) -> &'t crate::tree::TreeData {
         self.run.input.trees.get(self.run.input.ti)
     }
 
-    pub fn at(&self, node: Id<crate::tree::NodeSpec>) -> Node<'t> {
+    pub(crate) fn at(&self, node: Id<crate::tree::NodeSpec>) -> Node<'t> {
         self.run.cursor(self.loc(node))
     }
 
@@ -120,31 +120,22 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.run.cursor(loc)
     }
 
-    pub fn host_root(&self) -> Node<'t> {
-        self.at(Id::new(0)).host_root()
+    pub fn root(&self) -> Node<'t> {
+        self.at(Id::new(0))
     }
 
-    pub fn group_ids(&self) -> crate::tree::GroupIds {
+    pub fn groups(&self) -> crate::tree::GroupIds {
         self.run.group_ids()
     }
 
-    pub fn group_id(&self, c: Node<'_>) -> u32 {
-        self.run.group_ids().id(c)
-    }
-
-    pub fn group_loc(&self, id: u32) -> Loc {
-        self.run.group_ids().loc(id)
-    }
-
-    pub fn group_at(&self, id: u32) -> Node<'t> {
-        self.run.cursor(self.group_loc(id))
-    }
-
-    pub fn each<I: IntoIterator>(&self, items: I) -> impl Iterator<Item = I::Item> + use<'t, M, I> {
+    pub(crate) fn each<I: IntoIterator>(
+        &self,
+        items: I,
+    ) -> impl Iterator<Item = I::Item> + use<'t, M, I> {
         self.run.input.meter.each(items)
     }
 
-    pub fn nodes<'v>(&self, vals: &'v Vals) -> impl Iterator<Item = Loc> + use<'v, 't, M> {
+    pub(crate) fn nodes<'v>(&self, vals: &'v Vals) -> impl Iterator<Item = Loc> + use<'v, 't, M> {
         self.each(vals).filter_map(|v| v.loc())
     }
 
@@ -152,18 +143,26 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.run.tick()
     }
 
-    pub fn loc(&self, node: Id<crate::tree::NodeSpec>) -> Loc {
+    pub(crate) fn loc(&self, node: Id<crate::tree::NodeSpec>) -> Loc {
         Loc {
             ti: self.run.input.ti,
             node,
         }
     }
 
-    pub fn symbols(&self) -> &'t crate::tree::symbols::Symbols {
+    pub(crate) fn symbols(&self) -> &'t crate::tree::symbols::Symbols {
         self.run.symbols()
     }
 
-    pub fn kinds(&self) -> &'t [u16] {
+    pub fn vocab(&self) -> crate::tree::Vocab<'t> {
+        crate::tree::Vocab(self.run.symbols())
+    }
+
+    pub fn declared(&self) -> (&'t [u16], &'t [u32]) {
+        (self.kinds(), self.tags())
+    }
+
+    pub(crate) fn kinds(&self) -> &'t [u16] {
         self.run
             .phase
             .roles
@@ -171,7 +170,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
             .map_or(&[], |r| &r.kinds)
     }
 
-    pub fn tags(&self) -> &'t [u32] {
+    pub(crate) fn tags(&self) -> &'t [u32] {
         self.run
             .phase
             .roles
@@ -179,11 +178,11 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
             .map_or(&[], |r| &r.tags)
     }
 
-    pub fn text(&self, val: Val) -> Option<u32> {
+    pub(crate) fn text(&self, val: Val) -> Option<u32> {
         self.run.text_of(val)
     }
 
-    pub fn edge_targets(
+    pub(crate) fn edge_targets(
         &self,
         kind: EdgeKind,
         key: Option<u8>,
@@ -214,7 +213,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
             .expect("each slot holds its module's state")
     }
 
-    pub fn def(&mut self, name: &str, args: &[Vals]) -> Vals {
+    pub fn call(&mut self, name: &str, args: &[Vals]) -> Vals {
         let at = M::DEFS
             .iter()
             .position(|d| *d == name)
@@ -223,7 +222,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.run.call(id, args)
     }
 
-    pub fn emit(&mut self, edge: Edge) {
+    pub(crate) fn emit_edge(&mut self, edge: Edge) {
         self.run.on(Event::Emit(&edge));
         self.run.out.edges.push(edge);
         let (count, cap) = (
@@ -243,20 +242,20 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         }
     }
 
-    pub fn emit_row(&mut self, row: Row) {
+    pub fn emit(&mut self, row: Row) {
         self.run.written += 1;
         self.run.out.rows.push(row);
     }
 
-    pub fn edit(&mut self, edit: Edit) {
+    pub(crate) fn edit(&mut self, edit: Edit) {
         self.run.out.writes.push(edit);
     }
 
-    pub fn scope_above(&mut self, at: Loc) -> Option<Loc> {
+    pub(crate) fn scope_above(&mut self, at: Loc) -> Option<Loc> {
         self.run.scope_above(at)
     }
 
-    pub fn piece(
+    pub(crate) fn piece(
         &self,
         ti: Id<crate::tree::Tree>,
         id: Id<crate::program::expr::IndexSpec>,
@@ -264,7 +263,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         Some(self.run.input.indexed?.piece(ti, id))
     }
 
-    pub fn observe_select(
+    pub(crate) fn observe_select(
         &mut self,
         index: Id<crate::program::expr::IndexSpec>,
         scanned: u32,
@@ -277,7 +276,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         });
     }
 
-    pub fn set_index(
+    pub(crate) fn set_index(
         &self,
         set: Id<crate::tree::symbols::TreeSet>,
         id: Id<crate::program::expr::IndexSpec>,
@@ -285,7 +284,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         Some(self.run.input.indexed?.set_index(set, id))
     }
 
-    pub fn tails(
+    pub(crate) fn tails(
         &self,
         set: Id<crate::tree::symbols::TreeSet>,
         id: Id<crate::program::expr::IndexSpec>,

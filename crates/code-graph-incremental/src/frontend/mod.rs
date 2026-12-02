@@ -73,11 +73,11 @@ pub fn parse(
     let budget = run
         .clone()
         .per_input(PARSE, "file_parse_ms")
-        .for_input(&engine.config, path);
+        .for_input(&engine.config(), path);
     let input = Input {
         label: path,
         text: Some(source),
     };
     let language = SupportLang::from_path(path).expect("a parsed path has a language");
-    build(language, input, engine.vocab(), &engine.config, &budget)
+    build(language, input, engine.vocab(), &engine.config(), &budget)
 }

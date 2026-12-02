@@ -77,16 +77,8 @@ pub struct Engine {
     pub(crate) walker: Box<dyn crate::run::walk::Walker>,
 }
 
-impl std::ops::Deref for Engine {
-    type Target = Image;
-
-    fn deref(&self) -> &Image {
-        &self.image
-    }
-}
-
-impl std::ops::DerefMut for Engine {
-    fn deref_mut(&mut self) -> &mut Image {
-        &mut self.image
+impl Engine {
+    pub fn config(&self) -> &Config {
+        &self.image.config
     }
 }

@@ -21,7 +21,7 @@ fn write(cx: &mut Cx<'_, '_, Rows>, a: &[Vals]) {
     else {
         return;
     };
-    cx.emit_row(Row::new(
+    cx.emit(Row::new(
         shape,
         at,
         a[2..].iter().map(|v| v.first().copied()).collect(),

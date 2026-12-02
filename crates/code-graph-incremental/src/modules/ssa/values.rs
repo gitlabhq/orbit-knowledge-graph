@@ -56,7 +56,7 @@ impl<'t> Values<'t> for Cx<'_, 't, Ssa> {
             if at.sym() != 0 {
                 break self.binding(at.sym());
             }
-            let id = self.group_id(at);
+            let id = self.groups().id(at);
             if let Some(&known) = self.state().chains.get(&id) {
                 break known;
             }
@@ -102,7 +102,7 @@ impl<'t> Values<'t> for Cx<'_, 't, Ssa> {
         });
         let declares = c.has(k.declaration) && c.child_sym(k.declaration).is_none();
         let lhs = match (declares || c.has(k.qualifier), field) {
-            (true, _) => self.key(Key::Declaration(self.group_id(c), c.sym())),
+            (true, _) => self.key(Key::Declaration(self.groups().id(c), c.sym())),
             (false, Some(field)) => field,
             (false, None) => self.binding(c.sym()),
         };
@@ -110,13 +110,13 @@ impl<'t> Values<'t> for Cx<'_, 't, Ssa> {
     }
 
     fn value(&self, val: Val) -> Option<Value> {
-        let k = Kinds::bound(self.kinds());
+        let k = Kinds::bound(self.declared().0);
         match val {
-            Val::Type(loc) => Some(Value::Type(self.group_id(self.jump(loc)))),
+            Val::Type(loc) => Some(Value::Type(self.groups().id(self.jump(loc)))),
             Val::Node(loc) => Some(match self.jump(loc) {
-                n if n.is(k.def) => Value::LocalDef(self.group_id(n)),
-                n if n.is(k.name) => Value::ImportRef(self.group_id(n)),
-                n => Value::Call(self.group_id(n)),
+                n if n.is(k.def) => Value::LocalDef(self.groups().id(n)),
+                n if n.is(k.name) => Value::ImportRef(self.groups().id(n)),
+                n => Value::Call(self.groups().id(n)),
             }),
             Val::Opaque => Some(Value::Opaque),
             _ => None,
@@ -136,7 +136,9 @@ impl<'t> Values<'t> for Cx<'_, 't, Ssa> {
         let binding = self.binding(sym);
         match self.state().graph.read_variable_internal(binding, block) {
             Value::Undefined => Value::Opaque,
-            Value::LocalDef(def) if super::is_class(k, self.group_at(def)) => Value::Type(def),
+            Value::LocalDef(def) if super::is_class(k, self.jump(self.groups().loc(def))) => {
+                Value::Type(def)
+            }
             value => value,
         }
     }

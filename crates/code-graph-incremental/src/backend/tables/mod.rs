@@ -50,7 +50,7 @@ fn write_rows(cx: &mut Cx<'_, '_, Rows>, a: &[Vals]) {
                 value
             })
             .collect();
-        cx.emit_row(Row::new(shape, at, values));
+        cx.emit(Row::new(shape, at, values));
     }
 }
 

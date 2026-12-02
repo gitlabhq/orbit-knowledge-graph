@@ -58,7 +58,7 @@ impl Clone for Trees<'_> {
 }
 
 impl<'a> Trees<'a> {
-    pub fn get(self, ti: Id<Tree>) -> &'a TreeData {
+    pub(crate) fn get(self, ti: Id<Tree>) -> &'a TreeData {
         match self {
             Trees::One(tree) => tree,
             Trees::Sets(sets, _) => {
@@ -91,7 +91,7 @@ impl<'a> Trees<'a> {
         panic!("tree index {ti} names no tree")
     }
 
-    pub fn set_of(self, ti: Id<Tree>) -> Id<TreeSet> {
+    pub(crate) fn set_of(self, ti: Id<Tree>) -> Id<TreeSet> {
         match self {
             Trees::One(_) => Id::new(0),
             Trees::Sets(sets, _) => {
@@ -107,7 +107,7 @@ impl<'a> Trees<'a> {
         }
     }
 
-    pub fn range(self, set: Id<TreeSet>) -> std::ops::Range<u32> {
+    pub(crate) fn range(self, set: Id<TreeSet>) -> std::ops::Range<u32> {
         let set = set.index();
         match self {
             Trees::One(_) => 0..u32::from(set == 0),
@@ -143,7 +143,7 @@ impl Clone for Node<'_> {
 }
 
 impl<'a> Node<'a> {
-    pub fn new(trees: Trees<'a>, ti: Id<Tree>, id: Id<NodeSpec>) -> Self {
+    pub(crate) fn new(trees: Trees<'a>, ti: Id<Tree>, id: Id<NodeSpec>) -> Self {
         Self {
             trees,
             ti,
@@ -151,7 +151,7 @@ impl<'a> Node<'a> {
             meter: None,
         }
     }
-    pub fn metered(self, meter: &'a TreeMeter<'a>) -> Self {
+    pub(crate) fn metered(self, meter: &'a TreeMeter<'a>) -> Self {
         Self {
             meter: Some(meter),
             ..self
@@ -164,10 +164,10 @@ impl<'a> Node<'a> {
     pub(crate) fn tree(self) -> &'a TreeData {
         self.trees.get(self.ti)
     }
-    pub fn node(self) -> &'a NodeSpec {
+    pub(crate) fn node(self) -> &'a NodeSpec {
         self.tree().node(self.id)
     }
-    pub fn index(self) -> Id<NodeSpec> {
+    pub(crate) fn index(self) -> Id<NodeSpec> {
         self.id
     }
     pub fn key(self) -> NodeKey {
@@ -200,7 +200,7 @@ impl<'a> Node<'a> {
     pub fn text(self, vocab: crate::tree::symbols::Vocab<'a>) -> &'a str {
         self.tree().text(self.id, vocab.0)
     }
-    pub fn ti(self) -> Id<Tree> {
+    pub(crate) fn ti(self) -> Id<Tree> {
         self.ti
     }
     pub fn tag(self, key: u32) -> Option<u32> {
@@ -280,7 +280,7 @@ impl<'a> Node<'a> {
         }
     }
 
-    pub fn loc(self) -> (Id<Tree>, Id<NodeSpec>) {
+    pub(crate) fn loc(self) -> (Id<Tree>, Id<NodeSpec>) {
         (self.ti, self.id)
     }
 
@@ -300,7 +300,7 @@ impl<'a> Node<'a> {
             last: None,
         }
     }
-    pub fn jump(self, ti: Id<Tree>, id: Id<NodeSpec>) -> Self {
+    pub(crate) fn jump(self, ti: Id<Tree>, id: Id<NodeSpec>) -> Self {
         Self { ti, id, ..self }
     }
 
@@ -354,7 +354,7 @@ impl<'a> Walk<'a> {
 }
 
 impl TreeData {
-    pub fn cursor(&self, id: Id<NodeSpec>) -> Node<'_> {
+    pub(crate) fn cursor(&self, id: Id<NodeSpec>) -> Node<'_> {
         Node::new(Trees::One(self), Id::default(), id)
     }
     pub fn root(&self) -> Node<'_> {
