@@ -4,17 +4,9 @@ use smallvec::SmallVec;
 
 use super::expr::{Expr, IndexSpec};
 use super::pattern::{self, Cap, Pat, Slots, Tpl};
-use super::spec::DataSpec;
+use super::spec::{BudgetSpec, DataSpec};
 use super::{Cursor, Entry, Id, Run, Val, Vals};
 use crate::intern::Symbols;
-
-#[derive(serde::Deserialize, Default, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct BudgetSpec {
-    pub label: Option<String>,
-    pub tree: Option<String>,
-    pub scope: Option<String>,
-}
 
 pub(crate) struct Match {
     #[cfg_attr(

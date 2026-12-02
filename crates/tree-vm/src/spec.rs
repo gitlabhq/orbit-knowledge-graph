@@ -1,6 +1,12 @@
 use std::collections::BTreeMap;
 
-pub use super::program::BudgetSpec;
+#[derive(serde::Deserialize, Default, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct BudgetSpec {
+    pub label: Option<String>,
+    pub tree: Option<String>,
+    pub scope: Option<String>,
+}
 
 pub struct Program {
     pub pipeline: Pipeline,
