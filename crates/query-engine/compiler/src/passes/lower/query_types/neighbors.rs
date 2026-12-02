@@ -22,8 +22,8 @@ pub(crate) fn emit(plan: &Plan<Neighbors>, input: &Input) -> Result<Emitted> {
     let stable_order = match plan.operation.direction {
         Direction::Both => vec![
             OrderExpr::asc(Expr::ident(redaction_id_column(&plan.operation.center))),
-            OrderExpr::asc(Expr::ident(neighbor_id_column())),
-            OrderExpr::asc(Expr::ident(relationship_type_column())),
+            OrderExpr::asc(Expr::ident(neighbor_node_column())),
+            OrderExpr::asc(Expr::ident(relationship_kind_column())),
             OrderExpr::asc(Expr::ident(neighbor_is_outgoing_column())),
         ],
         _ => [
@@ -212,11 +212,11 @@ fn emit_neighbors(plan: &Plan<Neighbors>, input: &Input) -> Result<(Node, NodeBi
         }
 
         let mut select = vec![
-            SelectExpr::new(Expr::col(edge_alias, neighbor_id), neighbor_id_column()),
-            SelectExpr::new(Expr::col(edge_alias, neighbor_type), neighbor_type_column()),
+            SelectExpr::new(Expr::col(edge_alias, neighbor_id), neighbor_node_column()),
+            SelectExpr::new(Expr::col(edge_alias, neighbor_type), neighbor_kind_column()),
             SelectExpr::new(
                 Expr::col(edge_alias, RELATIONSHIP_KIND_COLUMN),
-                relationship_type_column(),
+                relationship_kind_column(),
             ),
             SelectExpr::new(Expr::int(is_outgoing), neighbor_is_outgoing_column()),
         ];
@@ -534,7 +534,7 @@ fn build_fused_both_arm(
     let dir_row = Expr::func(Function::Unnest, vec![matched_only]);
 
     const ROW_COL: &str = "_orbit_arm_row";
-    let rel_col = relationship_type_column();
+    let rel_col = relationship_kind_column();
     let tp_col = traversal_path_column(center_id);
     let mut inner_select = vec![
         SelectExpr::new(dir_row, ROW_COL),
@@ -570,8 +570,8 @@ fn build_fused_both_arm(
         )
     };
     let mut select = vec![
-        SelectExpr::new(te(3), neighbor_id_column()),
-        SelectExpr::new(te(4), neighbor_type_column()),
+        SelectExpr::new(te(3), neighbor_node_column()),
+        SelectExpr::new(te(4), neighbor_kind_column()),
         SelectExpr::new(Expr::col(inner_alias, rel_col), rel_col),
         SelectExpr::new(te(2), neighbor_is_outgoing_column()),
         SelectExpr::new(te(5), redaction_id_column(center_id)),

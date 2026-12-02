@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use compiler::{
-    EdgeMeta, QueryType, ResultContext, neighbor_is_outgoing_column, relationship_type_column,
+    EdgeMeta, QueryType, ResultContext, neighbor_is_outgoing_column, relationship_kind_column,
 };
 use indexmap::IndexMap;
 use serde::Serialize;
@@ -266,19 +266,19 @@ impl GraphFormatter {
     ) {
         for row in result.authorized_rows() {
             for meta in edge_metas {
-                let Some(edge_type) = row.get_column_string(&meta.type_column) else {
+                let Some(edge_type) = row.get_column_string(&meta.kind_column) else {
                     continue;
                 };
                 let Some(src_id) = row.get_column_i64(&meta.src_column) else {
                     continue;
                 };
-                let Some(src_type) = row.get_column_string(&meta.src_type_column) else {
+                let Some(src_type) = row.get_column_string(&meta.src_kind_column) else {
                     continue;
                 };
                 let Some(dst_id) = row.get_column_i64(&meta.dst_column) else {
                     continue;
                 };
-                let Some(dst_type) = row.get_column_string(&meta.dst_type_column) else {
+                let Some(dst_type) = row.get_column_string(&meta.dst_kind_column) else {
                     continue;
                 };
 
@@ -500,7 +500,7 @@ impl GraphFormatter {
             };
 
             let rel_type = row
-                .get_column_string(relationship_type_column())
+                .get_column_string(relationship_kind_column())
                 .unwrap_or_default();
 
             let (center_type, center_id) = center.unwrap_or_default();
