@@ -38,7 +38,6 @@ data:
   - ['{ts,js}config.json', jsonc]
   - ['tsconfig.*.json', jsonc]
   - [package.json, json]
-  - ['webpack.config.{js,cjs,mjs,ts}', raw, '[''"]?([@~a-zA-Z_$][@~a-zA-Z0-9_$/.-]*)[''"]?\s*:\s*path\.(?:join|resolve)\(\s*__dirname,\s*[''"]([^''"]+)[''"]']
   call_wrappers: [await_expression, as_expression, non_null_expression, parenthesized_expression, satisfies_expression]
   loops: [for_statement, for_in_statement, while_statement, do_statement]
 
@@ -115,8 +114,6 @@ stages:
     - stage: normalize
       rewrite:
         - '(%call_wrappers $V:call_expression)': '$V'
-        - '(jsx_self_closing_element name: (identifier "/^[a-z]/") $$$A)': '(jsx_intrinsic $$$A)'
-        - '(jsx_opening_element name: (identifier "/^[a-z]/") $$$A)': '(jsx_intrinsic_open $$$A)'
         - '(required_parameter **/(accessibility_modifier) pattern: $N type: (type_annotation $T:type_identifier))': '(__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))))'
         - '(required_parameter **/(accessibility_modifier) pattern: $N)': '(__def (__defname @$N) (__property))'
         - '(required_parameter pattern: $N type: (type_annotation $T:type_identifier))': '(__binding @$N $N (__declaration) (__ssa_typed @$T))'
@@ -142,10 +139,6 @@ stages:
         - '(member_expression object: $O property: $M)': '%member_text($M, $O)'
     - stage: retag-calls
       rewrite:
-        - '(jsx_self_closing_element name: $N:__member $$$A)': '(__call (__callee $N) $$$A)'
-        - '(jsx_self_closing_element name: $N:identifier $$$A)': '%call($N, $$$A)'
-        - '(jsx_element open_tag: (jsx_opening_element name: $N:__member $$$A) $$$C)': '(__call (__callee $N) $$$A $$$C)'
-        - '(jsx_element open_tag: (jsx_opening_element name: $N:identifier $$$A) $$$C)': '(__call (__callee @$N $N) $$$A $$$C)'
         - use: canonical_callee_calls
         - '(call_expression function: $F arguments: $A)': '%call($F, $A)'
         - '(new_expression constructor: $C:__member arguments: $A)': '(__call (__callee $C) $A)'
@@ -258,7 +251,6 @@ stages:
         - '(_ $F:(__file "jsconfig.json"))': '#ts_config=$F | tree_path'
         - '(__file "package.json" (__obj (__field "name" $N:__str)))': '#package=@$N'
         - '(__file "package.json" !(__obj (__field "name"))) when tree_path($ROOT) | regex_match("(^|/)node_modules/")': '#package=$ROOT | tree_path | regex_replace("^(.*/)?node_modules/", "") | regex_replace("/package\.json$", "")'
-        - '(__file "/^webpack\.config\./" $$$F:__field)': '(__file @$ROOT $$$F->webpack_alias)'
         - '(__field "paths" (__obj $$$E:__field))': '(__field "paths" (__obj $$$E->path_alias))'
     - stage: aliases
       rewrite:
@@ -270,7 +262,6 @@ stages:
     - stage: targets
       rewrite:
         - '(path_target)': '(__config_alias @$ROOT | parent (__str @$ROOT | tag_up("paths_base") | join_path(@$ROOT)))'
-        - '(webpack_alias $V:__str)': '(__alias @$ROOT (__str @$ROOT | parent | tree_dir | join_path(@$V)))'
         - '(__file #package)': '+ (__alias @$ROOT | tag("package") (__str @$ROOT | tree_dir)) + (__alias @$ROOT | tag("package") | concat("/", "*") (__str @$ROOT | tree_dir | join_path("*")))'
     - stage: index_dirs
       rewrite:
