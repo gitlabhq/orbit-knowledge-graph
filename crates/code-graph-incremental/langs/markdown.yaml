@@ -16,6 +16,7 @@ stages:
         - '(__def (__section))': '#scoped=true #definition_span=true'
     - stage: embed
       rewrite:
+        # parse() mounts each fenced code block as its own tree, in the language its info string names
         - '(code_block $I:code_info)': 'parse($ROOT, @$I)'
 
   display:

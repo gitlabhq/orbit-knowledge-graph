@@ -13,6 +13,7 @@ stages:
   canonicalize:
     - stage: embed
       rewrite:
+        # parse() mounts each <script> block as its own tree, in the language its lang attribute names
         - '(vue_script $L:vue_lang)': 'parse($ROOT, @$L)'
     - stage: options-unwrap
       mounted: true
