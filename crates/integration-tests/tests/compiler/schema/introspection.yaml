@@ -7,22 +7,33 @@ cases:
   - name: The full schema call returns the compact overview
     call: "CALL db.schema()"
     scope: all
-    expect: overview
+    expect:
+      schema:
+        domains: [{ name: source_code, nodes: [File, "..."] }, { name: code_review, nodes: [{ name: MergeRequest }, "..."] }, "..."]
 
   - name: The local full schema call returns the local compact overview
     call: "CALL db.schema()"
     scope: local
-    expect: overview
+    expect:
+      schema:
+        domains: [{ name: source_code, nodes: [File, Definition, "..."] }]
+        edges: ["(Directory)-[:CONTAINS]->(Directory|File)", "(File)-[:DEFINES]->(Definition)", "..."]
 
   - name: A node schema call returns only that node and its properties
     call: "CALL db.schema('MergeRequest')"
     scope: all
-    expect: { node: MergeRequest }
+    expect:
+      schema:
+        domains: [{ name: code_review, nodes: [{ name: MergeRequest, props: ["id:int", "..."] }] }]
+        edges: []
 
   - name: A local node schema call returns only that node and its properties
     call: "CALL db.schema('File')"
     scope: local
-    expect: { node: File }
+    expect:
+      schema:
+        domains: [{ name: source_code, nodes: [{ name: File, props: ["path:string", "language:string", "..."] }] }]
+        edges: []
 
   - name: An unknown node is rejected
     call: "CALL db.schema('Missing')"

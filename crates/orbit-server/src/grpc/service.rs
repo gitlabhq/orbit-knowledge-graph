@@ -1361,7 +1361,8 @@ mod tests {
                     node.name, property.name
                 );
                 let compiles =
-                    compiler::compile_model(&query, compiler::Frontend::Gql, &model, &ctx).is_ok();
+                    compiler::compile_model(&query, compiler::Frontend::Gql, &model, Some(&ctx))
+                        .is_ok();
                 assert_eq!(property.text_searchable, Some(compiles), "{query}");
             }
         }
