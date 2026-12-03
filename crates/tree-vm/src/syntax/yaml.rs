@@ -5,7 +5,7 @@ use serde_saphyr::granit_parser::{Event, Marker, Parser, ScalarStyle};
 use crate::base::error::{Error, Origin};
 use crate::base::id::Id;
 use crate::syntax::parse::{self, Parsed, Rule};
-use crate::tree::{Building, Node, NodeSpec, Tree};
+use crate::tree::{Node, NodeSpec, Tree};
 
 type R<T> = Result<T, Error>;
 
@@ -30,8 +30,8 @@ fn at(m: &Marker) -> u32 {
     m.byte_offset().unwrap_or(m.index()) as u32
 }
 
-pub(crate) fn load(label: &str, file: &str) -> R<Tree<Building>> {
-    let mut tree: Option<Tree<Building>> = None;
+pub(crate) fn load(label: &str, file: &str) -> R<Tree> {
+    let mut tree: Option<Tree> = None;
     let (mut text, mut stack) = (String::new(), Vec::<(Id<NodeSpec>, bool)>::new());
     for event in Parser::new_from_str(file) {
         let (event, span) = event.map_err(|e| {

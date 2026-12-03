@@ -5,14 +5,14 @@ use pest::iterators::Pair;
 
 use crate::base::error::{Error, Origin};
 use crate::base::id::Id;
-use crate::tree::{Building, Node, NodeSpec, Tree};
+use crate::tree::{Node, NodeSpec, Tree};
 
 #[derive(pest_derive::Parser)]
 #[grammar = "syntax/rules.pest"]
 struct Grammar;
 
 #[derive(Clone)]
-pub struct Parsed(Arc<Tree<Building>>);
+pub struct Parsed(Arc<Tree>);
 
 impl std::fmt::Debug for Parsed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -85,7 +85,7 @@ fn spec(p: &Pair<'_, Rule>) -> NodeSpec {
     }
 }
 
-fn load(tree: &mut Tree<Building>, parent: Id<NodeSpec>, p: Pair<'_, Rule>) {
+fn load(tree: &mut Tree, parent: Id<NodeSpec>, p: Pair<'_, Rule>) {
     for kid in p.into_inner() {
         if !matches!(
             kid.as_rule(),

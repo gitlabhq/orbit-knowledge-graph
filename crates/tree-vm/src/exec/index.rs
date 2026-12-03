@@ -6,7 +6,7 @@ use crate::exec::{Content, Engine, Failure, Input, Report};
 use crate::observe::Event;
 use crate::plan::Region;
 use crate::sentinel::{Meter, Stop};
-use crate::tree::{Building, Tree, TreeBuilder};
+use crate::tree::{Tree, TreeBuilder};
 
 impl Engine {
     /// Runs the plan over the inputs that changed since the session, and returns the next session.
@@ -119,7 +119,7 @@ impl Engine {
         inputs: &[Input<'_>],
         session: &Session,
         limits: &Meter,
-    ) -> Option<Tree<Building>> {
+    ) -> Option<Tree> {
         let texts: Vec<(&Input<'_>, Option<&str>)> = (inputs.iter())
             .filter(|i| i.sets.contains(&name))
             .map(|i| (i, i.content.text().or_else(|| session.text(i.name))))
@@ -139,7 +139,7 @@ impl Engine {
         set: &str,
         failure: &Failure,
         limits: &Meter,
-    ) -> Option<Tree<Building>> {
+    ) -> Option<Tree> {
         let input = Input {
             name: &failure.name,
             grammar: None,
@@ -151,7 +151,7 @@ impl Engine {
         self.set_tree(set, &[input], limits)
     }
 
-    fn set_tree(&self, name: &str, inputs: &[Input<'_>], limits: &Meter) -> Option<Tree<Building>> {
+    fn set_tree(&self, name: &str, inputs: &[Input<'_>], limits: &Meter) -> Option<Tree> {
         match self
             .frontend
             .build(name, inputs, self.vocab(), &self.image.config, limits)

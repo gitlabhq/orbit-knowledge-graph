@@ -1,5 +1,5 @@
 use super::view::Trees;
-use super::{NodeSpec, Tree, TreeData};
+use super::{NodeSpec, Tree};
 use crate::base::id::Id;
 use crate::sentinel::Meter;
 
@@ -44,7 +44,7 @@ impl<'a> Node<'a> {
     fn go(self) -> bool {
         self.meter.is_none_or(Meter::tick)
     }
-    pub(crate) fn tree(self) -> &'a TreeData {
+    pub(crate) fn tree(self) -> &'a Tree {
         self.trees.get(self.ti)
     }
     pub(crate) fn node(self) -> &'a NodeSpec {
@@ -235,7 +235,7 @@ impl<'a> Walk<'a> {
     }
 }
 
-impl TreeData {
+impl Tree {
     pub(crate) fn cursor(&self, id: Id<NodeSpec>) -> Node<'_> {
         Node::new(Trees::One(self), Id::default(), id)
     }

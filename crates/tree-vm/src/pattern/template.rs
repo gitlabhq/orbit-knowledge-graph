@@ -3,10 +3,10 @@ use u32;
 use super::{Nodes, Tpl, TplText};
 use crate::base::id::Id;
 use crate::tree::symbols::Symbols;
-use crate::tree::{Building, NodeSpec, Tree, TreeData};
+use crate::tree::{NodeSpec, Tree};
 
 pub fn build<T>(
-    tree: &mut Tree<Building>,
+    tree: &mut Tree,
     symbols: &Symbols,
     parent: Id<NodeSpec>,
     tpl: &Tpl<T>,
@@ -38,7 +38,7 @@ pub fn build<T>(
 }
 
 struct Builder<'a, T> {
-    tree: &'a mut Tree<Building>,
+    tree: &'a mut Tree,
     symbols: &'a Symbols,
     caps: &'a [Nodes],
     text: &'a mut dyn FnMut(usize, &T) -> u32,
@@ -176,7 +176,7 @@ impl<T> Builder<'_, T> {
 }
 
 fn movable<T>(
-    tree: &TreeData,
+    tree: &Tree,
     tpl: &Tpl<T>,
     caps: &[Nodes],
     target: Id<NodeSpec>,
@@ -213,7 +213,7 @@ fn movable<T>(
         .collect()
 }
 
-fn uses<T>(tree: &TreeData, tpl: &Tpl<T>, caps: &[Nodes], out: &mut Vec<Id<NodeSpec>>) {
+fn uses<T>(tree: &Tree, tpl: &Tpl<T>, caps: &[Nodes], out: &mut Vec<Id<NodeSpec>>) {
     match tpl {
         Tpl::Cap { slot, .. } => out.extend(caps[*slot as usize].first()),
         Tpl::Var {
@@ -235,7 +235,7 @@ fn uses<T>(tree: &TreeData, tpl: &Tpl<T>, caps: &[Nodes], out: &mut Vec<Id<NodeS
     }
 }
 
-fn copy(tree: &mut Tree<Building>, src: Id<NodeSpec>, parent: Id<NodeSpec>) -> Id<NodeSpec> {
+fn copy(tree: &mut Tree, src: Id<NodeSpec>, parent: Id<NodeSpec>) -> Id<NodeSpec> {
     tree.graft(parent, None, src, |tree, into, from, node| {
         let id = tree.append(into, node);
         copy_tags(tree, from, id);
@@ -243,7 +243,7 @@ fn copy(tree: &mut Tree<Building>, src: Id<NodeSpec>, parent: Id<NodeSpec>) -> I
     })
 }
 
-fn copy_tags(tree: &mut Tree<Building>, from: Id<NodeSpec>, to: Id<NodeSpec>) {
+fn copy_tags(tree: &mut Tree, from: Id<NodeSpec>, to: Id<NodeSpec>) {
     if let Some(tags) = tree.tags.get(&from) {
         let tags = tags.clone();
         tree.tags.insert(to, tags);

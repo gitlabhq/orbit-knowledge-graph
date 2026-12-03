@@ -9,7 +9,7 @@ use crate::sentinel::{Axis, Stop};
 use crate::tree::edit::Edit;
 use crate::tree::symbols::Symbols;
 use crate::tree::value::{Loc, Val, Vals};
-use crate::tree::{Edge, GroupIds, Node, TreeData, Vocab};
+use crate::tree::{Edge, GroupIds, Node, Tree, Vocab};
 
 pub trait Module: Sized + 'static {
     const NAME: &'static str;
@@ -86,7 +86,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         }
     }
 
-    pub(crate) fn tree(&self) -> &'t TreeData {
+    pub(crate) fn tree(&self) -> &'t Tree {
         self.view.trees.get(self.view.ti)
     }
 

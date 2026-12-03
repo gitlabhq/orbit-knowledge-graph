@@ -1,4 +1,4 @@
-use super::{Building, Tree, TreeData};
+use super::Tree;
 use crate::base::id::Id;
 use crate::tree::symbols::{Symbols, Vocab};
 
@@ -25,7 +25,7 @@ pub struct NodeSpec {
     pub labelled: bool,
 }
 
-impl TreeData {
+impl Tree {
     pub(crate) fn text<'a>(&'a self, id: Id<NodeSpec>, symbols: &'a Symbols) -> &'a str {
         let node = self.node(id);
         if node.sym != 0 {
@@ -51,7 +51,7 @@ impl TreeData {
     }
 }
 
-impl Tree<Building> {
+impl Tree {
     pub fn keep_vocabulary(&mut self, vocab: Vocab) {
         let order: Vec<_> = self.root().descendants().map(|c| c.index()).collect();
         for id in order {

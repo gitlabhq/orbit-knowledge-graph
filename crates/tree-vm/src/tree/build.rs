@@ -1,7 +1,7 @@
 use crate::base::id::Id;
-use crate::tree::{Building, NodeSpec, Tree};
+use crate::tree::{NodeSpec, Tree};
 
-pub struct TreeBuilder(pub(crate) Tree<Building>);
+pub struct TreeBuilder(pub(crate) Tree);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NodeRef(pub(crate) Id<NodeSpec>);

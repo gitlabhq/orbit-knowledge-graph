@@ -28,7 +28,7 @@ pub use view::{Slot, Trees};
 pub(crate) use view::{split, tree_id};
 
 #[derive(Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
-pub struct TreeData {
+pub struct Tree {
     pub(crate) nodes: Vec<Entry>,
     free: Vec<Id<NodeSpec>>,
     retired: Vec<Id<NodeSpec>>,
@@ -60,48 +60,10 @@ pub(crate) enum Numbering {
     Kept,
 }
 
-pub struct Tree<S = Frozen> {
-    data: TreeData,
-    stage: std::marker::PhantomData<S>,
-}
-
-impl<S> Clone for Tree<S> {
-    fn clone(&self) -> Self {
-        Self::from_data(self.data.clone())
-    }
-}
-
-pub struct Building;
-
-pub struct Frozen;
-
-impl<S> std::ops::Deref for Tree<S> {
-    type Target = TreeData;
-
-    fn deref(&self) -> &TreeData {
-        &self.data
-    }
-}
-
-impl std::ops::DerefMut for Tree<Building> {
-    fn deref_mut(&mut self) -> &mut TreeData {
-        &mut self.data
-    }
-}
-
-impl<S> Tree<S> {
-    pub(crate) fn from_data(data: TreeData) -> Self {
-        Self {
-            data,
-            stage: std::marker::PhantomData,
-        }
-    }
-}
-
-impl Tree<Building> {
-    pub fn freeze(mut self) -> Tree<Frozen> {
+impl Tree {
+    pub fn freeze(mut self) -> Tree {
         self.settle();
-        Tree::from_data(self.data)
+        self
     }
 
     /// Numbers an open tree in preorder once; later writes keep the numbers.
@@ -118,13 +80,10 @@ impl Tree<Building> {
             self.numbering = Numbering::Kept;
         }
     }
-}
 
-impl Tree<Frozen> {
-    pub fn thaw(self) -> Tree<Building> {
-        let mut tree = Tree::from_data(self.data);
-        tree.numbering = Numbering::Kept;
-        tree
+    pub fn thaw(mut self) -> Tree {
+        self.numbering = Numbering::Kept;
+        self
     }
 }
 
@@ -138,7 +97,7 @@ pub(crate) fn settle_group(slot: &mut Slot, vocab: Vocab) {
     group.iter_mut().for_each(Tree::settle);
 }
 
-fn seat_mounted_roots(group: &mut [Tree<Building>]) {
+fn seat_mounted_roots(group: &mut [Tree]) {
     for k in 0..group.len() {
         for (at, pos) in group[k].mounts.clone() {
             if group[k].is_removed(at) {
@@ -189,8 +148,7 @@ fn order_mounted(slot: &mut Slot) {
         }
         tree.mounts.values_mut().for_each(|p| *p = to[*p as usize]);
     }
-    let mut old: Vec<Option<Tree<Building>>> =
-        std::mem::take(group).into_iter().map(Some).collect();
+    let mut old: Vec<Option<Tree>> = std::mem::take(group).into_iter().map(Some).collect();
     group.push(old[0].take().expect("the group's own tree"));
     group.extend(
         order
@@ -199,7 +157,7 @@ fn order_mounted(slot: &mut Slot) {
     );
 }
 
-impl TreeData {
+impl Tree {
     /// A superset of the kinds in the tree; an empty set means unknown.
     pub(crate) fn lacks(&self, kind: u16) -> bool {
         self.mounts.is_empty()

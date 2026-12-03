@@ -22,7 +22,7 @@ use crate::program::out::Row;
 use crate::sentinel::config::Config;
 use crate::sentinel::{Meter, Stop};
 use crate::tree::symbols::{Symbols, Vocab};
-use crate::tree::{Tree, TreeBuilder, TreeData};
+use crate::tree::{Tree, TreeBuilder};
 use crate::vm::cx::{Hooks, Module, register};
 
 /// One input as the client hands it over: an opaque name, the grammar it parses with, and the whole sets it joins.
@@ -245,7 +245,7 @@ impl Engine {
     }
 
     /// The rules a tree runs: its grammar's, in the variant its active guards pick; a whole-set tree runs the whole rules.
-    pub(crate) fn rules_of(&self, tree: &TreeData) -> usize {
+    pub(crate) fn rules_of(&self, tree: &Tree) -> usize {
         if tree.grammar.is_empty() {
             return self.image.whole_rules;
         }
@@ -266,7 +266,7 @@ impl Engine {
         grammar: &str,
         input: Input<'_>,
         meter: &Meter,
-    ) -> Result<(Tree<crate::tree::Building>, Option<Stop>), Stop> {
+    ) -> Result<(Tree, Option<Stop>), Stop> {
         let (TreeBuilder(mut tree), cut) =
             self.frontend
                 .build(grammar, &[input], self.vocab(), &self.image.config, meter)?;

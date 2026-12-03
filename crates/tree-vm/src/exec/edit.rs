@@ -10,13 +10,13 @@ use crate::program::Template;
 use crate::sentinel::Meter;
 use crate::tree::edit::Edit;
 use crate::tree::view::SLOT_SHIFT;
-use crate::tree::{Building, Mount, NodeSpec, Tree};
+use crate::tree::{Mount, NodeSpec, Tree};
 
 const MAX_MOUNT_DEPTH: usize = 8;
 
 /// The edit ops: TAG, BUILD and MOUNT on tree `k` of a group. Returns what they dirtied and whether a BUILD replaced nodes.
 pub(crate) fn apply(
-    group: &mut Vec<Tree<Building>>,
+    group: &mut Vec<Tree>,
     k: usize,
     walk: &Walk,
     engine: &Engine,
@@ -76,7 +76,7 @@ pub(crate) fn apply(
 }
 
 /// The node a tag lands on: `at` itself, or the first node of kind `on` under it.
-fn kind_under(tree: &Tree<Building>, at: Id<NodeSpec>, on: u16) -> Id<NodeSpec> {
+fn kind_under(tree: &Tree, at: Id<NodeSpec>, on: u16) -> Id<NodeSpec> {
     match on {
         0 => at,
         on => tree
@@ -89,7 +89,7 @@ fn kind_under(tree: &Tree<Building>, at: Id<NodeSpec>, on: u16) -> Id<NodeSpec> 
 
 /// MOUNT: the node's text becomes a child input with the grammar the rule names, built and grafted after the group.
 fn mount(
-    group: &mut Vec<Tree<Building>>,
+    group: &mut Vec<Tree>,
     k: usize,
     engine: &Engine,
     at: Id<NodeSpec>,
@@ -167,7 +167,7 @@ fn offset(mut node: NodeSpec, at: &NodeSpec) -> NodeSpec {
 
 /// BUILD: grows the template under `at`, or replaces `at` with it; a unique template yields to a sibling that already holds it.
 fn instantiate(
-    tree: &mut Tree<Building>,
+    tree: &mut Tree,
     engine: &Engine,
     t: &Template,
     at: Id<NodeSpec>,
@@ -212,7 +212,7 @@ fn instantiate(
 
 /// A sibling holds the built node if, at the unique key's depth and kind, it has a node with the same text that the pattern matches.
 fn held_by_sibling(
-    tree: &Tree<Building>,
+    tree: &Tree,
     engine: &Engine,
     t: &Template,
     at: Id<NodeSpec>,

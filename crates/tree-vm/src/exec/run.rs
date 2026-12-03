@@ -635,7 +635,7 @@ impl Walking<'_> {
     }
 }
 
-fn order(tree: &crate::tree::TreeData, post: bool, meter: &Meter) -> Vec<Id<NodeSpec>> {
+fn order(tree: &crate::tree::Tree, post: bool, meter: &Meter) -> Vec<Id<NodeSpec>> {
     let mut nodes: Vec<Id<NodeSpec>> = (tree.root().metered(meter).subtree())
         .map(|c| c.index())
         .filter(|n| !tree.mounts.contains_key(n))
