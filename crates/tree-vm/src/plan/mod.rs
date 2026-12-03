@@ -1,332 +1,258 @@
-pub(crate) mod dump;
-pub(crate) mod emit;
+mod dump;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Arc;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::base::id::Id;
-use crate::program::Cache;
 use crate::program::expr::Expr;
-use crate::program::host::{Entry, Registry};
-use crate::program::{DataSpec, Match, Reasons, Roles, RowShape, Template, TreeSets};
-use crate::tree::symbols::{Declared, TreeSet};
+use crate::program::host::Entry;
+use crate::program::{Cache, Match, Template, TreeSets};
 
-pub type At = u32;
+pub(crate) type At = u32;
 
-pub(crate) const ROUNDS: u32 = 64;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Link {
-    Then,
-    LoopBack,
-    Reads,
-    Writes,
-    Derives,
-    Calls,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Resource {
-    Tree,
-    Index { set: Option<u32>, ix: u32 },
-    Memo(Id<Entry>),
-    State(u8),
-    Out(Stream),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Stream {
+/// A resource: the scheduler keys epochs, deltas and fan-out by it, and never looks inside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Res {
+    /// The trees of these sets; `shape` when a write may move nodes, not only tag them.
+    Trees {
+        sets: TreeSets,
+        shape: bool,
+    },
     Edges,
+    /// The client's inputs.
+    Inputs,
+    Texts,
+    Parsed,
+    Failures,
     Rows,
 }
 
-/// The condition of a `loop_back`: a walk repeats while it replaced nodes, a seq or scan until its edges hold still.
+impl Res {
+    pub(crate) fn overlaps(self, other: Res) -> bool {
+        match (self, other) {
+            (Res::Trees { sets: a, .. }, Res::Trees { sets: b, .. }) => a.0 & b.0 != 0,
+            (a, b) => a == b,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Again {
-    Repeat,
-    UntilStable(usize),
-}
-
-/// A scan over the trees of `walks`; each tree runs the rules child its route and guards pick.
-#[derive(Debug)]
-pub(crate) struct Scan {
-    pub(crate) name: String,
-    pub(crate) walks: TreeSets,
-    pub(crate) reads: TreeSets,
-    pub(crate) builds: bool,
-    pub(crate) writes: bool,
-    pub(crate) parses: bool,
-    pub(crate) shadows: Vec<HashMap<Id<Entry>, Id<Entry>>>,
-}
-
-impl Scan {
-    pub(crate) fn shared(&self) -> bool {
-        self.walks.0 & self.reads.0 != 0
-    }
-
-    pub(crate) fn per_tree(&self, input: Id<TreeSet>) -> bool {
-        self.walks == TreeSets::only(input) && self.reads == TreeSets::default()
-    }
-
-    pub(crate) fn shadow(&self, rules: usize, id: Id<Entry>) -> Id<Entry> {
-        self.shadows[rules].get(&id).copied().unwrap_or(id)
-    }
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct Cases {
-    pub(crate) slots: usize,
-    pub(crate) width: usize,
-    pub(crate) binds_kinds: bool,
-}
-
-/// A walk over one tree's nodes in `post` or pre order, running its cases at each.
-#[derive(Debug)]
-pub(crate) struct Walk {
-    pub(crate) cases: Cases,
-    pub(crate) post: bool,
-    pub(crate) templates: Vec<(Template, Option<Arc<Match>>)>,
-}
-
-#[derive(Debug)]
-pub(crate) struct Def {
-    pub(crate) cases: Cases,
-    pub(crate) cache: Cache,
-}
-
-#[derive(Debug)]
-pub(crate) struct IndexRule {
-    pub(crate) at: Match,
-    pub(crate) key: Expr,
-}
-
-#[derive(Debug)]
-pub(crate) enum Op {
-    Switch {
-        table: FxHashMap<u16, At>,
-        any: At,
-    },
-    SkipIfFired {
-        group: u16,
-        to: At,
-    },
-    Match {
-        at: Option<Arc<Match>>,
-        miss: At,
-    },
-    Guard {
-        guard: Arc<Expr>,
-        miss: At,
-    },
-    Fire {
-        value: Arc<Expr>,
-        rule: bool,
-        group: u16,
-        stops: bool,
-        end: At,
-    },
-    End,
-    MemoEnter {
-        cycle: At,
-    },
-    MemoGet {
-        hit: At,
-    },
-    Open,
-    Body,
-    Settled {
-        head: At,
-    },
-    Close,
-    Put,
-    Ret,
-}
-
-#[derive(Debug)]
-pub(crate) enum Body {
-    Seq,
-    /// Fetches content through the source: the parse inputs', or the whole sets' members'.
-    Read {
-        sets: bool,
-    },
+pub(crate) enum OpId {
+    Read,
     Parse,
-    Barrier,
-    Scan(Box<Scan>),
-    Rules {
-        rules: usize,
-        mounted: bool,
-    },
-    Walk(Box<Walk>),
-    Op(Op),
-    Def(Box<Def>),
-    Native,
-    Module,
-    Resource(Resource, Vec<IndexRule>),
-}
-
-/// A limit over plan nodes: while one of them runs, the executor charges this meter.
-#[derive(Debug)]
-pub(crate) struct Region {
-    pub(crate) nodes: Vec<At>,
-    pub(crate) label: &'static str,
-    /// Millisecond limits of each tree's run and of the whole node.
-    pub(crate) tree: Option<u64>,
-    pub(crate) scope: Option<u64>,
-    /// The failure reason a failed input records when this region's own meter ran out.
-    pub(crate) reason: Option<String>,
+    Sets,
+    Walk(u16),
 }
 
 #[derive(Debug)]
 pub(crate) struct Node {
-    pub(crate) body: Body,
     pub(crate) name: String,
-    pub(crate) children: Vec<At>,
-    pub(crate) again: Option<Again>,
-    pub(crate) ops: std::ops::Range<At>,
+    pub(crate) op: OpId,
+    pub(crate) reads: Vec<Res>,
+    pub(crate) writes: Vec<Res>,
+    /// The kinds one of which a partition of the resource holds for the node to do anything.
+    pub(crate) needs: Option<(Res, Box<[u16]>)>,
+    pub(crate) fan_out: Option<Res>,
 }
 
-impl Node {
-    pub(crate) fn kind(&self) -> &'static str {
-        match self.body {
-            Body::Seq => "seq",
-            Body::Read { .. } => "read",
-            Body::Parse => "parse",
-            Body::Barrier => "barrier",
-            Body::Scan(_) => "scan",
-            Body::Rules { .. } => "rules",
-            Body::Walk(_) => "walk",
-            Body::Op(_) => "op",
-            Body::Def(_) => "def",
-            Body::Native => "native",
-            Body::Module => "module",
-            Body::Resource(..) => "resource",
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Link {
+    Then,
+    LoopBack { watch: Res, cap: usize },
+}
+
+#[derive(Debug)]
+pub(crate) struct Edge {
+    pub(crate) from: At,
+    pub(crate) kind: Link,
+    pub(crate) to: At,
+}
+
+/// A meter a region's nodes run under, named by the budget that set it.
+#[derive(Clone, Debug)]
+pub(crate) struct Limit {
+    pub(crate) label: &'static str,
+    pub(crate) tree: Option<u64>,
+    pub(crate) scope: Option<u64>,
+    pub(crate) reason: Option<String>,
+}
+
+#[derive(Debug)]
+pub(crate) enum RegionKind {
+    Limit(Limit),
+    Loop(String),
+}
+
+#[derive(Debug)]
+pub(crate) struct Region {
+    pub(crate) nodes: Range<At>,
+    pub(crate) kind: RegionKind,
+}
+
+#[derive(Debug)]
+pub(crate) struct Case {
+    pub(crate) group: u16,
+    pub(crate) pattern: Option<Arc<Match>>,
+    pub(crate) guard: Option<Expr>,
+    pub(crate) body: Expr,
+    /// The scratch slots the pattern, guard and body bind.
+    pub(crate) slots: usize,
+    /// Firing it replaces the node, so no later case runs there.
+    pub(crate) stop: bool,
+    pub(crate) templates: Box<[Arc<Template>]>,
+}
+
+/// Case dispatch: by node kind, the cases that can fire there in rule order, wildcards included.
+#[derive(Debug, Default)]
+pub(crate) struct Cases {
+    pub(crate) by_kind: FxHashMap<u16, Box<[Arc<Case>]>>,
+    pub(crate) wildcard: Box<[Arc<Case>]>,
+}
+
+impl Cases {
+    pub(crate) fn new(cases: Vec<Case>) -> Self {
+        let cases: Vec<Arc<Case>> = cases.into_iter().map(Arc::new).collect();
+        let kinds = |c: &Case| {
+            c.pattern
+                .as_ref()
+                .map_or(&[0][..], |m| &m.kinds[..])
+                .to_vec()
+        };
+        let wild = |c: &Case| kinds(c).contains(&0);
+        let mut by_kind: FxHashMap<u16, Box<[Arc<Case>]>> = FxHashMap::default();
+        for kind in cases.iter().flat_map(|c| kinds(c)).filter(|&k| k != 0) {
+            by_kind.entry(kind).or_insert_with(|| {
+                let fits = |c: &&Arc<Case>| wild(c) || kinds(c).contains(&kind);
+                cases.iter().filter(fits).cloned().collect()
+            });
         }
+        let wildcard = cases.iter().filter(|c| wild(c)).cloned().collect();
+        Cases { by_kind, wildcard }
+    }
+
+    pub(crate) fn of(&self, kind: Option<u16>) -> &[Arc<Case>] {
+        kind.and_then(|k| self.by_kind.get(&k))
+            .unwrap_or(&self.wildcard)
+    }
+
+    /// The kinds a node must have for any case to fire; none when a wildcard fires anywhere.
+    pub(crate) fn needs(&self) -> Option<impl Iterator<Item = u16> + '_> {
+        self.wildcard
+            .is_empty()
+            .then(|| self.by_kind.keys().copied())
     }
 }
 
-/// The compiled program: the node graph, and the tables its nodes read at run time.
+#[derive(Debug)]
+pub(crate) struct Def {
+    pub(crate) name: String,
+    pub(crate) cache: Cache,
+    pub(crate) cases: Cases,
+}
+
+#[derive(Debug)]
+pub(crate) struct Walk {
+    pub(crate) post: bool,
+    pub(crate) repeat: bool,
+    pub(crate) cases: Cases,
+}
+
+/// The program a walk node runs over each tree: the walks of each rule set, plain and mounted, and the
+/// definitions each rule set rebinds.
+#[derive(Debug, Default)]
+pub(crate) struct Program {
+    /// The passes a repeat walk or a memo cycle may take.
+    pub(crate) cap: usize,
+    pub(crate) walks: Vec<Walk>,
+    pub(crate) by_rules: BTreeMap<(usize, bool), Vec<usize>>,
+    pub(crate) shadows: Vec<std::collections::HashMap<Id<Entry>, Id<Entry>>>,
+}
+
+impl Program {
+    pub(crate) fn shadow(&self, rules: usize, id: Id<Entry>) -> Id<Entry> {
+        (self.shadows.get(rules))
+            .and_then(|m| m.get(&id))
+            .copied()
+            .unwrap_or(id)
+    }
+
+    pub(crate) fn walks(&self, rules: usize, mounted: bool) -> impl Iterator<Item = &Walk> {
+        let at = self
+            .by_rules
+            .get(&(rules, mounted))
+            .map_or(&[][..], Vec::as_slice);
+        at.iter().map(|&w| &self.walks[w])
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct IndexRule {
+    pub(crate) pattern: Match,
+    pub(crate) key: Expr,
+}
+
 #[derive(Default)]
-pub struct Plan {
+pub(crate) struct Plan {
     pub(crate) nodes: Vec<Node>,
-    pub(crate) edges: Vec<(At, Link, At)>,
-    seen: FxHashSet<(At, Link, At)>,
-    pub(crate) root: At,
-    pub(crate) callee: FxHashMap<Id<Entry>, At>,
-    pub(crate) resources: FxHashMap<Resource, At>,
+    pub(crate) edges: Vec<Edge>,
     pub(crate) regions: Vec<Region>,
-    derived: FxHashMap<At, Vec<At>>,
-    calls: Vec<(At, Vec<Id<Entry>>)>,
-    /// Def nodes by def index.
-    pub(crate) defs: Vec<At>,
-    pub(crate) registry: Registry,
-    pub(crate) declared: Declared,
-    pub(crate) data: Vec<Vec<crate::tree::value::Vals>>,
-    pub(crate) enclosing: Vec<u16>,
-    pub(crate) roles: Vec<Roles>,
-    pub(crate) index_count: usize,
-    pub(crate) rows: Vec<RowShape>,
-    pub(crate) hooks: Vec<Vec<Id<Entry>>>,
-    pub(crate) mount: u16,
-    pub(crate) failures: Reasons,
-    pub(crate) guards: Vec<Vec<Match>>,
-    pub(crate) guard_set: Option<Id<TreeSet>>,
-    /// Natives then defs, by entry id.
-    pub(crate) functions: Box<[Box<str>]>,
-    pub(crate) whole_rules: usize,
-    /// The whole rules' settings, which the frontend's load reads.
-    pub(crate) setting: BTreeMap<String, DataSpec>,
+    pub(crate) programs: Vec<Program>,
+    pub(crate) defs: Vec<Def>,
+    pub(crate) indexes: Vec<Vec<IndexRule>>,
 }
 
 impl Plan {
-    pub(crate) fn node(&self, at: At) -> &Node {
-        &self.nodes[at as usize]
+    pub(crate) fn then(&self, at: At) -> Option<At> {
+        (self.edges.iter())
+            .find(|e| e.from == at && e.kind == Link::Then)
+            .map(|e| e.to)
     }
 
-    pub(crate) fn op(&self, at: At) -> &Op {
-        match &self.node(at).body {
-            Body::Op(op) => op,
-            body => unreachable!("{at} is {body:?}, not an op"),
+    /// The loop that starts at `at`, outermost first: its last node and its back edge.
+    pub(crate) fn loop_at(&self, at: At) -> Option<(At, Res, usize, &str)> {
+        let back = (self.edges.iter())
+            .filter(|e| e.to == at)
+            .filter_map(|e| match e.kind {
+                Link::LoopBack { watch, cap } => Some((e.from, watch, cap)),
+                Link::Then => None,
+            })
+            .max_by_key(|&(last, ..)| last)?;
+        let name = (self.regions.iter())
+            .find_map(|r| match &r.kind {
+                RegionKind::Loop(name) if r.nodes == (at..back.0 + 1) => Some(name.as_str()),
+                _ => None,
+            })
+            .unwrap_or("");
+        Some((back.0, back.1, back.2, name))
+    }
+
+    pub(crate) fn limit(&self, at: At) -> Option<&Limit> {
+        self.regions.iter().find_map(|r| match &r.kind {
+            RegionKind::Limit(limit) if r.nodes.contains(&at) => Some(limit),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn program(&self, at: At) -> Option<&Program> {
+        match self.nodes[at as usize].op {
+            OpId::Walk(p) => Some(&self.programs[usize::from(p)]),
+            _ => None,
         }
     }
 
-    pub(crate) fn scan(&self, at: At) -> &Scan {
-        match &self.node(at).body {
-            Body::Scan(scan) => scan,
-            body => unreachable!("{at} is {body:?}, not a scan"),
-        }
-    }
-
-    pub(crate) fn walk(&self, at: At) -> &Walk {
-        match &self.node(at).body {
-            Body::Walk(walk) => walk,
-            body => unreachable!("{at} is {body:?}, not a walk"),
-        }
-    }
-
-    pub(crate) fn region(&self, at: At) -> Option<&Region> {
-        self.regions.iter().find(|r| r.nodes.contains(&at))
-    }
-
-    pub(crate) fn resource(&self, r: Resource) -> At {
-        self.resources[&r]
-    }
-
-    pub(crate) fn derived_from(&self, at: At) -> &[At] {
-        self.derived.get(&at).map_or(&[], Vec::as_slice)
-    }
-
-    pub(crate) fn index_rules(&self, ix: u32) -> &[IndexRule] {
-        let at = self.resource(Resource::Index { set: None, ix });
-        match &self.node(at).body {
-            Body::Resource(_, rules) => rules,
-            _ => &[],
-        }
-    }
-
-    /// The walks a tree with these rules runs in a scan, mounted or its own.
-    pub(crate) fn rules(&self, scan: At, rules: usize, mounted: bool) -> &[At] {
-        let found = self.node(scan).children.iter().find(|&&c| {
-            matches!(self.node(c).body, Body::Rules { rules: r, mounted: m } if r == rules && m == mounted)
-        });
-        found.map_or(&[], |&c| &self.node(c).children)
-    }
-
-    /// Each def's callees, by def index.
-    pub(crate) fn def_calls(&self) -> Vec<Vec<Id<Entry>>> {
-        let by: FxHashMap<At, &Vec<Id<Entry>>> = self.calls.iter().map(|(o, c)| (*o, c)).collect();
-        (self.defs.iter())
-            .map(|d| by.get(d).map_or_else(Vec::new, |c| c.to_vec()))
-            .collect()
-    }
-
-    pub(crate) fn add(&mut self, parent: Option<At>, body: Body, name: String) -> At {
+    pub(crate) fn add(&mut self, node: Node) -> At {
         let at = self.nodes.len() as At;
-        self.nodes.push(Node {
-            body,
-            name,
-            children: Vec::new(),
-            again: None,
-            ops: 0..0,
-        });
-        if let Some(parent) = parent {
-            self.adopt(parent, at);
+        if let Some(prev) = at.checked_sub(1) {
+            self.edges.push(Edge {
+                from: prev,
+                kind: Link::Then,
+                to: at,
+            });
         }
+        self.nodes.push(node);
         at
-    }
-
-    pub(crate) fn adopt(&mut self, parent: At, child: At) {
-        self.nodes[parent as usize].children.push(child);
-    }
-
-    pub(crate) fn link(&mut self, from: At, link: Link, to: At) {
-        if !self.seen.insert((from, link, to)) {
-            return;
-        }
-        self.edges.push((from, link, to));
-        if link == Link::Derives {
-            self.derived.entry(to).or_default().push(from);
-        }
     }
 }

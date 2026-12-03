@@ -10,7 +10,7 @@ use smallvec::SmallVec;
 use crate::tree::NodeSpec;
 
 pub use build::{Shape, Shapes, pattern, template};
-pub use matching::{anchor, anchor_kinds, binds_kinds, matches};
+pub use matching::{anchor, anchor_kinds, matches};
 pub use template::build;
 
 pub type Cap = SmallVec<[crate::tree::value::Loc; 1]>;

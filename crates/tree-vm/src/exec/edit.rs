@@ -1,11 +1,12 @@
+use std::sync::Arc;
+
 use smallvec::SmallVec;
 
 use crate::base::id::Id;
-use crate::exec::store::Dirt;
 use crate::exec::{Content, Engine, Input};
 use crate::observe::Event;
 use crate::pattern::{self, Cap, Nodes};
-use crate::plan::Walk;
+use crate::plan::Case;
 use crate::program::Template;
 use crate::sentinel::Meter;
 use crate::tree::edit::Edit;
@@ -14,23 +15,22 @@ use crate::tree::{Mount, NodeSpec, Tree};
 
 const MAX_MOUNT_DEPTH: usize = 8;
 
-/// The edit ops: TAG, BUILD and MOUNT on tree `k` of a group. Returns what they dirtied and whether a BUILD replaced nodes.
+/// Applies one node's edits, tags, builds and mounts, to tree `k` of a group. Returns whether they
+/// changed structure, and whether a build replaced nodes.
 pub(crate) fn apply(
     group: &mut Vec<Tree>,
     k: usize,
-    walk: &Walk,
     engine: &Engine,
     meter: &Meter,
-    edits: Vec<Edit>,
-) -> (Dirt, bool) {
+    edits: Vec<(Arc<Case>, Edit)>,
+) -> (bool, bool) {
     let symbols = &engine.image.symbols;
-    let (tag, structure) = engine.dirts;
     // Captures are taken before any BUILD runs, as a replacing BUILD moves the nodes later ones name.
     let mut caps: Vec<Vec<Nodes>> = Vec::new();
-    for edit in edits.iter().rev() {
-        if let Edit::Build { template, at, .. } = edit {
+    for (case, edit) in edits.iter().rev() {
+        if let Edit::Build { at, .. } = edit {
             let mut found: Vec<Cap> = Vec::new();
-            if let Some(m) = &walk.templates[usize::from(*template)].1 {
+            if let Some(m) = &case.pattern {
                 m.capture(symbols, group[k].cursor(*at), &mut found, &[]);
             }
             let mut nodes: Vec<Nodes> = found
@@ -44,21 +44,20 @@ pub(crate) fn apply(
             caps.push(nodes);
         }
     }
-    let mut dirt = Dirt::default();
-    for edit in edits {
+    let mut shape = false;
+    for (case, edit) in edits {
         match edit {
             Edit::Tag(t) => {
                 let at = kind_under(&group[k], t.at, t.on);
                 group[k].set_tag(at, t.key, t.val);
-                dirt.add(tag);
             }
             Edit::Parse { at, frontend } => {
                 mount(group, k, engine, at, frontend, meter);
-                dirt.add(structure);
+                shape = true;
             }
             Edit::Build { template, at, syms } => {
-                dirt.add(structure);
-                let t = &walk.templates[usize::from(template)].0;
+                shape = true;
+                let t = &case.templates[usize::from(template)];
                 if instantiate(
                     &mut group[k],
                     engine,
@@ -67,12 +66,12 @@ pub(crate) fn apply(
                     &caps.pop().unwrap_or_default(),
                     &syms,
                 ) {
-                    return (dirt, true);
+                    return (shape, true);
                 }
             }
         }
     }
-    (dirt, false)
+    (shape, false)
 }
 
 /// The node a tag lands on: `at` itself, or the first node of kind `on` under it.
@@ -127,7 +126,7 @@ fn mount(
         }
     };
     let seat = NodeSpec {
-        kind: engine.image.plan.mount,
+        kind: engine.image.runtime.mount,
         named: true,
         sym: 0,
         ..point

@@ -19,14 +19,6 @@ use crate::tree::Node;
 use crate::tree::symbols::{Symbols, TreeSet};
 use crate::tree::value::{Val, Vals};
 
-#[derive(Default, Clone, Debug)]
-pub struct BudgetSpec {
-    pub label: Option<String>,
-    pub tree: Option<u64>,
-    pub scope: Option<u64>,
-    pub exhausted: Option<String>,
-}
-
 /// The reasons a failed input records, by the label of the stop that ended it.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Reasons {
@@ -104,7 +96,6 @@ impl Match {
 
 #[derive(Debug)]
 pub(crate) struct Template {
-    pub(crate) case: u16,
     pub(crate) tpl: Tpl<Expr>,
     pub(crate) replace: bool,
     pub(crate) unique: Option<(Pat, u8, u16, usize)>,

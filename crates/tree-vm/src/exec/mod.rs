@@ -1,18 +1,13 @@
-mod cases;
 mod edit;
-pub(crate) mod index;
-mod memo;
-mod run;
-mod saved;
-pub(crate) mod session;
-pub(crate) mod step;
-pub(crate) mod store;
+mod ops;
+pub(crate) mod res;
+mod session;
+mod work;
 
 use std::sync::Arc;
 
 use crate::base::error::Error;
-use crate::exec::session::Fingerprint;
-use crate::exec::store::Dirt;
+pub use crate::exec::session::{Attr, Fingerprint, Link, Session};
 use crate::observe::{Event, Observed, Observer};
 use crate::program::DataSpec;
 use crate::program::counters::Counters;
@@ -103,8 +98,6 @@ pub struct Engine {
     pub(crate) sets: Vec<Option<&'static str>>,
     pub(crate) image: Image,
     pub(crate) hooks: Vec<Hooks>,
-    /// What a tag write and a structural write dirty.
-    pub(crate) dirts: (Dirt, Dirt),
     pub(crate) observer: Observed,
     pub(crate) frontend: Box<dyn Frontend>,
     /// Keys a saved session to the rules and scopes that built it.
@@ -172,7 +165,7 @@ impl EngineBuilder {
         let (modules, hooks): (Vec<_>, Vec<_>) = self.modules.into_iter().unzip();
         let (image, routes) =
             crate::program::load::load(Symbols::default(), &source, &scopes, modules, self.config)?;
-        let declared = &image.plan.declared;
+        let declared = &image.runtime.declared;
         let mut sets: Vec<Option<&'static str>> = vec![None; declared.tree_sets.len()];
         let setting = |name: &str| setting(&image, name);
         for name in frontend.sets() {
@@ -195,13 +188,11 @@ impl EngineBuilder {
                 format!("tree set {} has no source", set.name),
             ));
         }
-        let dirts = (Dirt::of(&image.plan, false), Dirt::of(&image.plan, true));
         let engine = Engine {
             routes,
             scopes: scopes.iter().map(|(name, _)| *name).collect(),
             sets,
             hooks,
-            dirts,
             observer: Observed {
                 group: group.into(),
                 observer: self.observer,
@@ -210,8 +201,6 @@ impl EngineBuilder {
             frontend,
             program,
         };
-        #[cfg(feature = "profile")]
-        engine.announce_plan();
         Ok(engine)
     }
 }
@@ -232,7 +221,7 @@ impl Engine {
     }
 
     pub fn row_shapes(&self) -> &[crate::program::RowShape] {
-        &self.image.plan.rows
+        &self.image.runtime.rows
     }
 
     pub fn plan(&self) -> String {
@@ -242,32 +231,13 @@ impl Engine {
     pub fn vocab(&self) -> Vocab<'_> {
         Vocab {
             symbols: &self.image.symbols,
-            declared: &self.image.plan.declared,
+            declared: &self.image.runtime.declared,
         }
     }
 
     /// A whole-rules list setting, as the frontend's load sees it.
     pub fn setting(&self, name: &str) -> Vec<Vec<String>> {
         setting(&self.image, name)
-    }
-
-    #[cfg(feature = "profile")]
-    fn announce_plan(&self) {
-        let plan = &self.image.plan;
-        let mut parent = vec![None; plan.nodes.len()];
-        for (at, node) in plan.nodes.iter().enumerate() {
-            for &c in &node.children {
-                parent[c as usize].get_or_insert(at as u32);
-            }
-        }
-        for (at, node) in plan.nodes.iter().enumerate() {
-            self.on(Event::Plan {
-                at: at as u32,
-                parent: parent[at],
-                kind: node.kind(),
-                name: &node.name,
-            });
-        }
     }
 
     pub fn on(&self, e: Event<'_>) {
@@ -284,7 +254,7 @@ impl Engine {
     /// The rules a tree runs: its grammar's, in the variant its active guards pick; a whole-set tree runs the whole rules.
     pub(crate) fn rules_of(&self, tree: &Tree) -> usize {
         if tree.grammar.is_empty() {
-            return self.image.plan.whole_rules;
+            return self.image.runtime.data.len() - 1;
         }
         let variants = &self.routes[self.route(&tree.grammar)].1;
         (variants.iter())
@@ -328,7 +298,7 @@ fn program_hash(source: &PipelineSource, scopes: &[(Option<&str>, bool)]) -> u64
 }
 
 fn setting(image: &Image, name: &str) -> Vec<Vec<String>> {
-    match image.plan.setting.get(name) {
+    match image.runtime.setting.get(name) {
         Some(DataSpec::List(entries)) => entries.iter().map(DataSpec::texts).collect(),
         _ => Vec::new(),
     }

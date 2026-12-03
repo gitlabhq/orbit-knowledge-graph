@@ -4,12 +4,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use crate::base::error::Error;
 use crate::base::id::Id;
 use crate::pattern::{self, Shapes, Slots, Tpl};
-use crate::plan::emit::{Case, Group};
-use crate::plan::{At, IndexRule, Plan, Scan};
+use crate::plan::{
+    Case, Cases, Def, Edge, IndexRule, Limit, Link, Node as PlanNode, OpId, Plan, Program, Region,
+    RegionKind, Res, Walk,
+};
 use crate::program::checks::{cancelled_tags, pattern_of, when_of};
 use crate::program::expr::{Expr, IndexSpec, Scope, word};
-use crate::program::host::{Entry, Kind, Registration, Registry};
-use crate::program::{BudgetSpec, Cache, DataSpec, Match, Reasons, Roles, Template, TreeSets};
+use crate::program::host::{Entry, Registration, Registry};
+use crate::program::image::Runtime;
+use crate::program::{Cache, DataSpec, Match, Reasons, Roles, Template, TreeSets};
 use crate::syntax::Parsed;
 use crate::syntax::parse::{Rule, child, first, rule, text};
 use crate::syntax::read::{Modules, expression, line, signature, stage_name, stage_rules};
@@ -23,6 +26,33 @@ use crate::tree::{EDGE_ATTRIBUTES, EdgeAttribute, EdgeKind};
 
 type R<T> = Result<T, Error>;
 type Map = HashMap<Id<Entry>, Id<Entry>>;
+const ROUNDS: usize = 64;
+
+/// What validation and layout need to know of a phase; the plan keeps only its node and program.
+struct Phase {
+    name: String,
+    walks: TreeSets,
+    reads: TreeSets,
+    builds: bool,
+    writes: bool,
+    parses: bool,
+    until_stable: bool,
+    limit: Option<Limit>,
+    program: Program,
+    needs: Option<Vec<u16>>,
+}
+
+impl Phase {
+    fn per_tree(&self, input: Id<TreeSet>) -> bool {
+        self.walks == TreeSets::only(input) && self.reads == TreeSets::default()
+    }
+}
+
+struct Group {
+    name: String,
+    phases: std::ops::Range<usize>,
+    max_passes: usize,
+}
 type Arity = HashMap<String, (u16, usize)>;
 type Tables = HashMap<String, (u16, Vec<String>)>;
 type Body = Vec<(Option<Parsed>, Parsed)>;
@@ -73,19 +103,21 @@ struct Budgets<'a> {
 }
 
 impl Budgets<'_> {
-    fn spec(&self, n: Option<Node<'_>>) -> BudgetSpec {
+    fn limit(&self, n: Option<Node<'_>>, default: &str) -> Option<Limit> {
         let limit = |key: &str| {
             let name = field(n, key)?;
             let ms = self.set.get(&name).copied();
             self.named.borrow_mut().insert(name);
             ms
         };
-        BudgetSpec {
-            label: field(n, "label"),
-            tree: limit("tree"),
-            scope: limit("scope"),
-            exhausted: field(n.and_then(|n| get(n, "exhausted")), "fail_input"),
-        }
+        let (label, tree, scope) = (field(n, "label"), limit("tree"), limit("scope"));
+        let set = label.is_some() || tree.is_some() || scope.is_some() || !default.is_empty();
+        set.then(|| Limit {
+            label: Box::leak(label.unwrap_or_else(|| default.into()).into_boxed_str()),
+            tree,
+            scope,
+            reason: field(n.and_then(|n| get(n, "exhausted")), "fail_input"),
+        })
     }
 
     fn check(&self) -> R<()> {
@@ -196,7 +228,7 @@ pub(crate) fn build(
     modules: &Modules,
     registered: Vec<Registration>,
     budgets: &BTreeMap<String, u64>,
-) -> R<Plan> {
+) -> R<(Plan, Runtime)> {
     let budgets = Budgets {
         set: budgets,
         named: RefCell::default(),
@@ -246,19 +278,20 @@ pub(crate) fn build(
     let c = Compiler::new(
         &registry, modules, &shared, &ids, &settings, &tables, vocab, &indexes, &budgets,
     )?;
-    let mut plan = Plan::new(&registry);
-    let overrides = c.defs(&mut plan)?;
+    let mut defs = Vec::new();
+    let overrides = c.defs(&mut defs)?;
     let hooks = c.hooks()?;
-    let mut lowered = Vec::new();
+    let calls = def_calls(&defs);
+    let mut phases_of = Vec::new();
     for n in phases(p) {
-        lowered.push(c.phase(n, &overrides, &hooks, &mut plan)?);
+        phases_of.push(c.phase(n, &overrides, &hooks, &calls)?);
     }
     let rules = c.indexers()?;
     let guards = (modules.guards.iter())
         .map(|when| when.iter().map(|&n| c.guard(n)).collect::<R<Vec<_>>>())
         .collect::<R<Vec<_>>>()?;
     drop(c);
-    let guard_set = match get(p, "guards").and_then(str) {
+    let guards = match get(p, "guards").and_then(str) {
         None if !guards.is_empty() => {
             return err(
                 "guards_need_set",
@@ -266,51 +299,217 @@ pub(crate) fn build(
             );
         }
         None => None,
-        Some(name) => Some(declared.tree_set(name).ok_or_else(|| {
-            Error::new("unknown_tree_set", format!("guards: no tree set {name}"))
-        })?),
+        Some(name) => Some((
+            declared.tree_set(name).ok_or_else(|| {
+                Error::new("unknown_tree_set", format!("guards: no tree set {name}"))
+            })?,
+            guards,
+        )),
     };
-    let named: Vec<&str> = lowered
-        .iter()
-        .map(|&at| plan.scan(at).name.as_str())
-        .collect();
+    let named: Vec<&str> = phases_of.iter().map(|ph| ph.name.as_str()).collect();
     let groups = (get(p, "groups").into_iter().flat_map(|n| n.children()))
         .map(|g| group(g, &named))
         .collect::<R<Vec<_>>>()?;
-    validate(&plan, &lowered, &groups, declared)?;
-    let index_count = indexes.into_inner().len();
-    plan.indexes(rules, index_count as u32, declared.tree_sets.len() as u32);
-    plan.assemble(
-        &lowered,
-        &groups,
-        declared.input_set(),
-        budgets.spec(get(p, "parse")),
-    );
-    budgets.check()?;
-    let defs = plan
-        .defs
-        .iter()
-        .map(|&at| plan.node(at).name.as_str().into());
-    plan.functions = (registry.table.iter())
-        .map(|f| format!("{}.{}", registry.module(f.slot).name, f.name).into())
-        .chain(defs)
+    validate(&phases_of, &groups, declared)?;
+    let mut indexes: Vec<Vec<IndexRule>> = (0..indexes.into_inner().len())
+        .map(|_| Vec::new())
         .collect();
-    plan.whole_rules = settings.len() - 1;
-    plan.setting = settings.into_iter().last().unwrap_or_default();
-    plan.failures = reasons(get(p, "failures"));
-    (plan.registry, plan.data, plan.enclosing, plan.roles) = (registry, data, enclosing, roles);
-    (plan.index_count, plan.rows, plan.hooks, plan.mount) = (index_count, rows, hooks, mount);
-    (plan.guards, plan.guard_set, plan.declared) = (guards, guard_set, owned);
-    Ok(plan)
+    for (id, rule) in rules {
+        indexes[id as usize].push(rule);
+    }
+    let parse = budgets.limit(get(p, "parse"), "parse");
+    let mut plan = Plan {
+        defs,
+        indexes,
+        ..Plan::default()
+    };
+    lay_out(&mut plan, phases_of, &groups, declared, parse);
+    budgets.check()?;
+    let runtime = Runtime {
+        registry,
+        data,
+        enclosing,
+        roles,
+        rows,
+        hooks,
+        mount,
+        guards,
+        setting: settings.into_iter().last().unwrap_or_default(),
+        failures: reasons(get(p, "failures")),
+        declared: owned,
+    };
+    Ok((plan, runtime))
 }
 
-fn validate(plan: &Plan, phases: &[At], groups: &[Group], declared: &Declared) -> R<()> {
-    let phase = |k: usize| plan.scan(phases[k]);
+fn def_calls(defs: &[Def]) -> Vec<Vec<Id<Entry>>> {
+    (defs.iter())
+        .map(|d| {
+            let mut out = Vec::new();
+            let cases = d
+                .cases
+                .wildcard
+                .iter()
+                .chain(d.cases.by_kind.values().flat_map(|c| c.iter()));
+            for c in cases {
+                c.body.calls(&mut |f| out.push(f));
+                if let Some(g) = &c.guard {
+                    g.calls(&mut |f| out.push(f));
+                }
+            }
+            out
+        })
+        .collect()
+}
+
+/// Chains the phases: fetch and parse, the per-tree phases, fetch set members and settle, the rest.
+/// A group loops back over its phases, and a stable reading phase over itself, while edges change.
+fn lay_out(
+    plan: &mut Plan,
+    phases: Vec<Phase>,
+    groups: &[Group],
+    declared: &Declared,
+    parse: Option<Limit>,
+) {
+    let input = declared.input_set();
+    let split = (phases.iter().position(|ph| !ph.per_tree(input)))
+        .into_iter()
+        .chain(groups.iter().map(|g| g.phases.start))
+        .min()
+        .unwrap_or(phases.len());
+    let trees = |sets, shape| Res::Trees { sets, shape };
+    let inputs = TreeSets::only(input);
+    let derived = TreeSets((1u64 << declared.tree_sets.len()) - 1 & !inputs.0);
+    let node = |name: &str, op, reads, writes, fan_out| PlanNode {
+        name: name.into(),
+        op,
+        reads,
+        writes,
+        needs: None,
+        fan_out,
+    };
+    plan.add(node(
+        "read",
+        OpId::Read,
+        vec![Res::Inputs],
+        vec![Res::Texts, Res::Failures],
+        Some(Res::Parsed),
+    ));
+    let at = plan.add(node(
+        "parse",
+        OpId::Parse,
+        vec![Res::Texts, Res::Parsed],
+        vec![trees(inputs, true), Res::Failures],
+        Some(Res::Parsed),
+    ));
+    if let Some(limit) = parse {
+        plan.regions.push(Region {
+            nodes: at..at + 1,
+            kind: RegionKind::Limit(limit),
+        });
+    }
+    let mut placed = Vec::new();
+    for (k, ph) in phases.into_iter().enumerate() {
+        if k == split {
+            sets(plan, derived);
+        }
+        let open = k < split;
+        let walks = if open { inputs } else { ph.walks };
+        let fan_out = if open {
+            Res::Parsed
+        } else {
+            trees(walks, false)
+        };
+        let reading = !open && !ph.writes;
+        let mut reads = vec![trees(walks, false)];
+        if !open && ph.reads != TreeSets::default() {
+            reads.push(trees(ph.reads, false));
+        }
+        let mut writes = vec![Res::Edges, Res::Rows];
+        if open {
+            writes.push(Res::Parsed);
+        }
+        match (reading, ph.builds) {
+            (true, _) => reads.push(Res::Edges),
+            (false, shape) => writes.push(trees(walks, shape)),
+        }
+        let program = plan.programs.len() as u16;
+        plan.programs.push(ph.program);
+        let at = plan.add(PlanNode {
+            needs: ph.needs.map(|n| (trees(walks, false), n.into())),
+            ..node(&ph.name, OpId::Walk(program), reads, writes, Some(fan_out))
+        });
+        if let Some(limit) = ph.limit {
+            plan.regions.push(Region {
+                nodes: at..at + 1,
+                kind: RegionKind::Limit(limit),
+            });
+        }
+        if reading && ph.until_stable {
+            looped(plan, at, at, ph.name, ROUNDS);
+        }
+        placed.push(at);
+    }
+    if split == placed.len() {
+        sets(plan, derived);
+    }
+    for g in groups {
+        let (first, last) = (placed[g.phases.start], placed[g.phases.end - 1]);
+        looped(plan, first, last, g.name.clone(), g.max_passes);
+    }
+}
+
+fn sets(plan: &mut Plan, derived: TreeSets) {
+    let node = |name: &str, op, reads, writes, fan_out| PlanNode {
+        name: String::from(name),
+        op,
+        reads,
+        writes,
+        needs: None,
+        fan_out,
+    };
+    plan.add(node(
+        "read sets",
+        OpId::Read,
+        vec![Res::Inputs],
+        vec![Res::Texts, Res::Failures],
+        Some(Res::Inputs),
+    ));
+    let writes = vec![Res::Trees {
+        sets: derived,
+        shape: true,
+    }];
+    let reads = vec![
+        Res::Trees {
+            sets: TreeSets(!derived.0),
+            shape: false,
+        },
+        Res::Texts,
+        Res::Failures,
+    ];
+    plan.add(node("sets", OpId::Sets, reads, writes, None));
+}
+
+fn looped(plan: &mut Plan, first: u32, last: u32, name: String, cap: usize) {
+    let watch = Res::Edges;
+    plan.edges.push(Edge {
+        from: last,
+        kind: Link::LoopBack { watch, cap },
+        to: first,
+    });
+    plan.regions.push(Region {
+        nodes: first..last + 1,
+        kind: RegionKind::Loop(name),
+    });
+}
+
+fn validate(phases: &[Phase], groups: &[Group], declared: &Declared) -> R<()> {
+    let phase = |k: usize| &phases[k];
     let input = declared.input_set();
     for k in 0..phases.len() {
         let phase = phase(k);
         let fail = |code, why: &str| err(code, format!("phase {}: {why}", phase.name));
-        match (phase.walks.iter().count(), phase.shared(), phase.writes) {
+        let shared = phase.reads.0 & phase.walks.0 != 0;
+        match (phase.walks.iter().count(), shared, phase.writes) {
             (0, _, _) => fail("walks_nothing", "walks no trees")?,
             (_, true, true) => fail(
                 "writes_shared_reads",
@@ -426,7 +625,7 @@ fn group(n: Node<'_>, phases: &[&str]) -> R<Group> {
     Ok(Group {
         name: name.to_owned(),
         phases: start..end,
-        max_passes: max_passes.unwrap_or(crate::plan::ROUNDS as usize),
+        max_passes: max_passes.unwrap_or(ROUNDS),
     })
 }
 
@@ -602,7 +801,7 @@ fn reach(
     }
     let mut flow: Vec<u64> = (0..count)
         .map(|at| match registry.table.get(at) {
-            Some(f) if f.kind == Kind::Flow => 1 << f.slot,
+            Some(f) if f.reads_state() => 1 << f.slot,
             _ => 0,
         })
         .collect();
@@ -642,8 +841,6 @@ impl Written<'_> {
 /// One pass's compiled cases, before the scan node holds them.
 struct Rules {
     cases: Vec<Case>,
-    slots: usize,
-    templates: Vec<Template>,
     repeat: bool,
     tags: bool,
     parses: bool,
@@ -851,32 +1048,27 @@ impl<'a> Compiler<'a> {
             .collect()
     }
 
-    fn defs(&self, plan: &mut Plan) -> R<Vec<Map>> {
+    fn defs(&self, defs: &mut Vec<Def>) -> R<Vec<Map>> {
         let mut latest = Arity::new();
         self.walk(
             &self.m.shared,
             &[],
             None,
             &mut latest,
-            plan,
+            defs,
             &mut Map::new(),
         )?;
         for (name, arity) in &self.phased {
             let slots = (*arity).max(1);
-            let at = plan.define(
-                self.registry,
-                name.as_str().into(),
-                Cache::Off,
-                slots,
-                Vec::new(),
-            );
+            let _ = slots;
+            let at = define(defs, name.clone(), Cache::Off, Vec::new());
             latest.insert(name.clone(), (at, *arity));
         }
         let mut overrides = Vec::new();
         for (at, (order, _)) in self.m.sets.iter().enumerate() {
             let (mut own, mut chain) = (Map::new(), latest.clone());
             let owner = Some(at as u8);
-            self.walk(order, &self.m.shared, owner, &mut chain, plan, &mut own)?;
+            self.walk(order, &self.m.shared, owner, &mut chain, defs, &mut own)?;
             overrides.push(own);
         }
         Ok(overrides)
@@ -888,7 +1080,7 @@ impl<'a> Compiler<'a> {
         skip: &[usize],
         owner: Option<u8>,
         chain: &mut Arity,
-        plan: &mut Plan,
+        defs: &mut Vec<Def>,
         own: &mut Map,
     ) -> R<()> {
         let mut seen: HashMap<String, usize> = HashMap::new();
@@ -934,12 +1126,12 @@ impl<'a> Compiler<'a> {
                 found => found.copied(),
             };
             let at = |err: Error| locate(e)(err.context(format_args!("{origin}: define {name}")));
-            let (compiled, slots) = self.def(&params, &cases, owner, shared, &at)?;
+            let compiled = self.def(&params, &cases, owner, shared, &at)?;
             let label = match owner {
-                Some(_) => format!("{name} ({origin})").into(),
-                None => name.as_str().into(),
+                Some(_) => format!("{name} ({origin})"),
+                None => name.clone(),
             };
-            let id = plan.define(self.registry, label, cache, slots, compiled);
+            let id = define(defs, label, cache, compiled);
             if let Some(&(base, _)) = self.defs.get(&name) {
                 own.insert(self.registry.def_id(base), self.registry.def_id(id));
             }
@@ -955,8 +1147,8 @@ impl<'a> Compiler<'a> {
         owner: Option<u8>,
         shared: Option<(u16, usize)>,
         at: &dyn Fn(Error) -> Error,
-    ) -> R<(Vec<Case>, usize)> {
-        let (mut compiled, mut slots) = (Vec::new(), params.len().max(1));
+    ) -> R<Vec<Case>> {
+        let mut compiled = Vec::new();
         for (rule, value) in cases {
             let rule = rule.as_ref();
             let in_rule = |e: Error| match rule {
@@ -985,17 +1177,18 @@ impl<'a> Compiler<'a> {
                 let value = scope
                     .expr(value.top())
                     .map_err(|e| in_rule(within(value.src())(e)))?;
-                slots = slots.max(cell.borrow().len());
                 compiled.push(Case {
                     group: 0,
-                    at: m.map(std::sync::Arc::new),
+                    pattern: m.map(std::sync::Arc::new),
                     guard,
-                    value,
+                    body: value,
+                    slots: cell.borrow().len().max(params.len()).max(1),
                     stop: false,
+                    templates: Box::new([]),
                 });
             }
         }
-        Ok((compiled, slots))
+        Ok(compiled)
     }
 
     fn phase(
@@ -1003,8 +1196,8 @@ impl<'a> Compiler<'a> {
         n: Node<'_>,
         overrides: &[Map],
         hooks: &[Vec<Id<Entry>>],
-        plan: &mut Plan,
-    ) -> R<At> {
+        def_calls: &[Vec<Id<Entry>>],
+    ) -> R<Phase> {
         let name = name_of(n);
         let named = |what: &str, word: &str| match get(n, what) {
             None => Ok(false),
@@ -1055,12 +1248,14 @@ impl<'a> Compiler<'a> {
         let shadows = shadows(&defines, overrides);
         let mut called = Vec::new();
         for (_, _, rules) in &passes {
-            rules
-                .cases
-                .iter()
-                .for_each(|c| c.calls(&mut |id| called.push(id)));
+            for c in &rules.cases {
+                c.body.calls(&mut |id| called.push(id));
+                if let Some(g) = &c.guard {
+                    g.calls(&mut |id| called.push(id));
+                }
+            }
         }
-        let (_, reached) = reach(self.registry, &plan.def_calls(), &shadows, hooks, &called);
+        let (_, reached) = reach(self.registry, def_calls, &shadows, hooks, &called);
         for (called, _) in &self.phased {
             let id = self.registry.def_id(self.defs[called].0);
             if reached[id.index()] && !defines.contains_key(&id) {
@@ -1087,53 +1282,49 @@ impl<'a> Compiler<'a> {
             })
         };
         let parses = passes.iter().any(|(_, _, r)| r.parses);
-        let builds =
-            flag(n, "builds") || parses || passes.iter().any(|(_, _, r)| !r.templates.is_empty());
-        let scan = Scan {
+        let built = |r: &Rules| r.cases.iter().any(|c| !c.templates.is_empty());
+        let builds = flag(n, "builds") || parses || passes.iter().any(|(_, _, r)| built(r));
+        let writes = builds || passes.iter().any(|(_, _, r)| r.tags);
+        let mut program = Program {
+            cap: ROUNDS,
+            shadows,
+            ..Program::default()
+        };
+        let mut needs = Some(Vec::new());
+        for (set, mounted, rules) in passes {
+            let cases = Cases::new(rules.cases);
+            needs = needs.zip(cases.needs()).map(|(mut n, k)| {
+                n.extend(k);
+                n
+            });
+            let at = program.walks.len();
+            program.walks.push(Walk {
+                post,
+                repeat: rules.repeat,
+                cases,
+            });
+            match set {
+                usize::MAX => (0..sets.len())
+                    .for_each(|r| program.by_rules.entry((r, false)).or_default().push(at)),
+                set => program.by_rules.entry((set, mounted)).or_default().push(at),
+            }
+        }
+        if let Some(n) = &mut needs {
+            n.sort_unstable();
+            n.dedup();
+        }
+        Ok(Phase {
             name: name.to_owned(),
             walks: tree_sets("walks")?,
             reads: tree_sets("reads")?,
             builds,
-            writes: builds || passes.iter().any(|(_, _, r)| r.tags),
+            writes,
             parses,
-            shadows,
-        };
-        let node = plan.add_scan(scan, self.budgets.spec(get(n, "budget")), until_stable);
-        let mut seqs: HashMap<(usize, bool), At> = HashMap::new();
-        let mut seq = |plan: &mut Plan, rules: usize, mounted: bool| {
-            *seqs
-                .entry((rules, mounted))
-                .or_insert_with(|| plan.add_rules(node, rules, mounted))
-        };
-        let mut grouped_at = None;
-        for (k, (set, mounted, rules)) in passes.into_iter().enumerate() {
-            let label = format!("{name}.{k}");
-            let parent = match set {
-                usize::MAX => {
-                    let parent = seq(plan, 0, false);
-                    grouped_at = Some(parent);
-                    parent
-                }
-                set => seq(plan, set, mounted),
-            };
-            plan.add_walk(
-                parent,
-                label,
-                post,
-                rules.repeat,
-                rules.slots,
-                rules.cases,
-                rules.templates,
-            );
-        }
-        if let Some(scan_seq) = grouped_at {
-            let scan = plan.node(scan_seq).children[0];
-            for rules in 1..sets.len() {
-                let other = seq(plan, rules, false);
-                plan.adopt(other, scan);
-            }
-        }
-        Ok(node)
+            until_stable,
+            limit: self.budgets.limit(get(n, "budget"), ""),
+            program,
+            needs,
+        })
     }
 
     fn defines(&self, n: Node<'_>, phase: &str) -> R<Map> {
@@ -1154,7 +1345,7 @@ impl<'a> Compiler<'a> {
                     None => {
                         return fail("unknown_function", format!("no function {module}.{target}"));
                     }
-                    Some(id) if registry.function(id).kind == Kind::Effect => {
+                    Some(id) if !registry.function(id).writes.is_empty() => {
                         return fail(
                             "function_has_effects",
                             format!("{module}.{target} has effects"),
@@ -1251,8 +1442,6 @@ impl<'a> Compiler<'a> {
         }
         let mut rules = Rules {
             cases: Vec::new(),
-            slots: 1,
-            templates: Vec::new(),
             repeat: (stages.iter()).any(|(_, s, _)| s.is(MAP) && flag(*s, "repeat")),
             tags: false,
             parses: false,
@@ -1294,15 +1483,13 @@ impl<'a> Compiler<'a> {
         let guard = when_of(&w.rule).map(|e| self.scope(&guard_slots, true, None, owner).expr(e));
         let guard = guard.transpose().map_err(&in_rule)?;
         let cell = RefCell::new(m.slots.clone());
-        let case = rules.cases.len() as u16;
+        let mut made = Vec::new();
         let (value, stop) = match &w.rewrite {
             Some(value) => {
                 let in_value = |e: Error| in_rule(within(value.src())(e));
-                let built = rules.templates.len();
                 let value = self
-                    .rewrite(value, &m, case, &cell, w.shapes, rules)
+                    .rewrite(value, &m, &cell, w.shapes, &mut made, &mut rules.tags)
                     .map_err(in_value)?;
-                let made = &rules.templates[built..];
                 if w.repeat && made.iter().any(|t| !t.replace) {
                     return Err(in_value(Error::new(
                         "repeat_appends",
@@ -1338,13 +1525,15 @@ impl<'a> Compiler<'a> {
         };
         let parse = self.registry.lookup("core", "parse");
         value.calls(&mut |f| rules.parses |= Some(f) == parse);
-        rules.slots = rules.slots.max(cell.borrow().len());
+        let slots = cell.borrow().len().max(guard_slots.borrow().len());
         Ok(Case {
             group,
-            at: Some(std::sync::Arc::new(m)),
+            pattern: Some(std::sync::Arc::new(m)),
             guard,
-            value,
+            body: value,
+            slots,
             stop,
+            templates: made.into_iter().map(std::sync::Arc::new).collect(),
         })
     }
 
@@ -1352,10 +1541,10 @@ impl<'a> Compiler<'a> {
         &self,
         value: &Parsed,
         m: &Match,
-        case: u16,
         slots: &RefCell<Slots>,
         shapes: &Shapes,
-        rules: &mut Rules,
+        templates: &mut Vec<Template>,
+        tagged: &mut bool,
     ) -> R<Expr> {
         let top = value.top();
         if rule(top) == Rule::expr {
@@ -1399,7 +1588,7 @@ impl<'a> Compiler<'a> {
                         self.symbols.syms.intern(text(part).trim_matches('\'')),
                     )),
                 };
-                rules.tags = true;
+                *tagged = true;
                 tags.push((self.symbols.syms.intern(key), val));
             }
         }
@@ -1420,12 +1609,11 @@ impl<'a> Compiler<'a> {
             }
         }
         for tpl in tpls {
-            let mut args = vec![number(rules.templates.len() as u32), Expr::Var(0)];
+            let mut args = vec![number(templates.len() as u32), Expr::Var(0)];
             args.extend(tags.iter().map(|(_, val)| val.clone()));
             args.extend(tpl.texts().into_iter().cloned());
             writes.push(self.core("build", args));
-            rules.templates.push(Template {
-                case,
+            templates.push(Template {
                 tpl,
                 replace,
                 unique: unique.take(),
@@ -1569,9 +1757,18 @@ impl<'a> Compiler<'a> {
                     _ if at.slots.len() > 1 => Expr::Var(1),
                     _ => Expr::Var(0),
                 };
-                out.push((id as u32, IndexRule { at, key }));
+                out.push((id as u32, IndexRule { pattern: at, key }));
             }
         }
         Ok(out)
     }
+}
+
+fn define(defs: &mut Vec<Def>, name: String, cache: Cache, cases: Vec<Case>) -> u16 {
+    defs.push(Def {
+        name,
+        cache,
+        cases: Cases::new(cases),
+    });
+    defs.len() as u16 - 1
 }

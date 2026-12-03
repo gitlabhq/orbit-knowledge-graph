@@ -1,16 +1,24 @@
 #[macro_export]
 macro_rules! function {
     (
-        $kind:ident, $name:literal, [$($arg:ident),*],
+        reads [$($read:ident),*], writes [$($write:ident),*], cache $cache:ident,
+        $name:literal, [$($arg:ident),*],
         $body:expr
     ) => {
         $crate::Function {
             name: $name,
             sig: &[$($crate::function!(@arg $arg)),*],
-            kind: $crate::Kind::$kind,
+            reads: &[$($crate::function!(@access $read)),*],
+            writes: &[$($crate::function!(@access $write)),*],
+            cache: $crate::function!(@cache $cache),
             call: $body,
         }
     };
+    (@access tree) => { $crate::Access::Tree };
+    (@access state) => { $crate::Access::State };
+    (@access out) => { $crate::Access::Out };
+    (@cache on) => { true };
+    (@cache off) => { false };
     (@arg one) => { $crate::Arg::One };
     (@arg set) => { $crate::Arg::Set };
     (@arg edge) => { $crate::Arg::Edge };

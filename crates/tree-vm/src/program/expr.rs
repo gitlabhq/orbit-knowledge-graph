@@ -7,7 +7,6 @@ use crate::base::id::Id;
 use crate::pattern::Slots;
 use crate::program::host::Arg;
 use crate::program::host::Entry;
-use crate::program::host::Kind;
 use crate::program::host::Registry;
 use crate::syntax::Parsed;
 use crate::syntax::parse::{Rule, fail, first, origin_at, parse, quoted, rule, text};
@@ -305,7 +304,7 @@ impl Scope<'_> {
             ));
         }
         let f = registry.function(id);
-        if f.kind == Kind::Effect && !self.effects {
+        if !f.writes.is_empty() && !self.effects {
             return Err(fail(
                 at,
                 "function_has_effects",

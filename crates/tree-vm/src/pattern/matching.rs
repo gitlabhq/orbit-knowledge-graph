@@ -278,12 +278,3 @@ fn clear(p: &Pat, caps: &mut [Cap]) {
         Pat::Not(inner) | Pat::Desc(inner, _) => clear(inner, caps),
     }
 }
-
-pub fn binds_kinds(p: &Pat) -> bool {
-    match p {
-        Pat::NodeSpec { param, kids, .. } => param.is_some() || kids.iter().any(binds_kinds),
-        Pat::Cap { guard, .. } => guard.as_deref().is_some_and(binds_kinds),
-        Pat::Not(p) | Pat::Desc(p, _) => binds_kinds(p),
-        Pat::Var { .. } => false,
-    }
-}

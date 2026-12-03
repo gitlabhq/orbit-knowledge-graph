@@ -1,8 +1,5 @@
-use std::sync::OnceLock;
-
-use super::{Edge, Tree};
+use super::Tree;
 use crate::base::id::Id;
-use crate::exec::store::Piece;
 use crate::tree::symbols::TreeSet;
 
 /// A tree id is its slot's permanent id over its position in the slot.
@@ -19,24 +16,16 @@ pub(crate) fn split(ti: Id<Tree>) -> (u32, usize) {
     )
 }
 
-/// One input's trees, its own first and then the ones mounted into it, with its own edges and index pieces.
+/// One input's trees, its own first and then the ones mounted into it.
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct Slot {
     pub(crate) set: Id<TreeSet>,
     pub(crate) trees: Vec<Tree>,
-    pub(crate) edges: Vec<Edge>,
-    #[rkyv(with = rkyv::with::Skip)]
-    pub(crate) pieces: OnceLock<Box<[OnceLock<Piece>]>>,
 }
 
 impl Slot {
     pub(crate) fn new(set: Id<TreeSet>, trees: Vec<Tree>) -> Self {
-        Slot {
-            set,
-            trees,
-            edges: Vec::new(),
-            pieces: OnceLock::new(),
-        }
+        Slot { set, trees }
     }
 }
 

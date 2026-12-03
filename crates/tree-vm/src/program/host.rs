@@ -2,12 +2,12 @@ use crate::base::id::Id;
 
 pub(crate) const SLOTS: usize = 64;
 
+/// What a native reads beyond its arguments, or writes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Kind {
-    Pure,
-    Inline,
-    Flow,
-    Effect,
+pub enum Access {
+    Tree,
+    State,
+    Out,
 }
 
 pub const SETS: u32 = 2;
@@ -37,10 +37,17 @@ pub struct Entry {
     pub(crate) index: u16,
     pub name: &'static str,
     pub sig: &'static [Arg],
-    pub kind: Kind,
+    pub reads: &'static [Access],
+    pub writes: &'static [Access],
+    /// Whether a call keeps its result for the same arguments; false where a call costs less than the lookup.
+    pub cache: bool,
 }
 
 impl Entry {
+    pub fn reads_state(&self) -> bool {
+        self.reads.contains(&Access::State)
+    }
+
     pub fn arg(&self, at: usize) -> Arg {
         self.sig[at.min(self.sig.len().saturating_sub(1))]
     }
@@ -80,10 +87,6 @@ impl Registry {
 
     pub fn module_of(&self, id: Id<Entry>) -> &'static str {
         self.modules[usize::from(self.function(id).slot)].name
-    }
-
-    pub fn module(&self, slot: u8) -> &Registration {
-        &self.modules[usize::from(slot)]
     }
 
     pub(crate) fn def_id(&self, def: u16) -> Id<Entry> {
