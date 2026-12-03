@@ -25,13 +25,13 @@ impl Grammar {
         max_depth: usize,
         limits: &Meter,
     ) -> Result<(TreeBuilder, Option<Stop>), Stop> {
-        let source = input.text.unwrap_or("");
+        let source = input.content.text().unwrap_or("");
         match self {
             Grammar::TreeSitter(grammar) => {
-                grammar.parse(source, vocab, input.label, limits, max_depth)
+                grammar.parse(source, vocab, input.name, limits, max_depth)
             }
             Grammar::Native(read) => {
-                let tree = read(source, vocab, input.label);
+                let tree = read(source, vocab, input.name);
                 limits.spend(0)?;
                 Ok((tree, None))
             }
@@ -112,12 +112,16 @@ pub fn parse(
     source: &str,
     run: &Meter,
 ) -> Result<(TreeBuilder, Option<Stop>), Stop> {
-    let input = Input {
-        label: path,
-        text: Some(source),
-    };
     let language =
         crate::language::Language::from_path(path).expect("a parsed path has a language");
+    let input = Input {
+        name: path,
+        grammar: Some(language.name()),
+        sets: &[],
+        print: tree_vm::Fingerprint::default(),
+        bytes: source.len() as u64,
+        content: tree_vm::ext::Content::Text(source),
+    };
     let depth = engine.config().max_tree_depth;
     language.grammar().build(input, engine.vocab(), depth, run)
 }

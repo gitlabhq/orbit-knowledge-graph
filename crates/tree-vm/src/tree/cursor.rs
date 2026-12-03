@@ -59,6 +59,9 @@ impl<'a> Node<'a> {
     pub fn name(self) -> &'a str {
         &self.tree().name
     }
+    pub fn grammar(self) -> &'a str {
+        &self.tree().grammar
+    }
     pub fn source(self) -> &'a str {
         &self.tree().source
     }

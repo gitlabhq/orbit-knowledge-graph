@@ -45,30 +45,33 @@ struct Out {
     counters: Counters,
 }
 
-/// A task's trees: the slot it owns and writes, or every tree read through the layout.
+/// A task's trees: the slot it owns and writes, placed in the layout of the sets it reads, or every tree read through the layout.
 enum Access<'s> {
-    Write(Id<TreeSet>, &'s mut Slot),
+    Write(Id<TreeSet>, &'s mut Slot, Option<(&'s Layout<'s>, u32)>),
     Read(Trees<'s>, u32, usize),
 }
 
 impl Access<'_> {
     fn trees(&self) -> Trees<'_> {
         match self {
-            Access::Write(set, slot) => Trees::Own(*set, slot),
+            Access::Write(set, slot, None) => Trees::Own(*set, slot),
+            Access::Write(set, slot, Some((layout, start))) => {
+                Trees::Mixed(layout, *set, *start, slot)
+            }
             Access::Read(trees, ..) => *trees,
         }
     }
 
     fn start(&self) -> u32 {
         match self {
-            Access::Write(..) => 0,
+            Access::Write(_, _, placed) => placed.map_or(0, |(_, start)| start),
             Access::Read(_, start, _) => *start,
         }
     }
 
     fn len(&self) -> usize {
         match self {
-            Access::Write(_, slot) => slot.len(),
+            Access::Write(_, slot, _) => slot.len(),
             Access::Read(_, _, len) => *len,
         }
     }
@@ -268,7 +271,8 @@ impl<'a> Exec<'a> {
                 self.open |= bit;
             } else if !builds && open {
                 set.par_iter_mut().for_each(|slot| match k == input {
-                    true => settle_group(slot, vocab),
+                    true if !slot.is_empty() => settle_group(slot, vocab),
+                    true => {}
                     false => slot.iter_mut().for_each(Tree::settle),
                 });
                 self.open &= !bit;
@@ -302,9 +306,34 @@ impl<'a> Exec<'a> {
     fn write(&mut self, at: At, walks: TreeSets, scope: &Meter) -> Result<Option<Stop>, Stop> {
         let engine = self.engine;
         let region = engine.image.plan.region(at);
-        let stores: Vec<SetStore> = self.sets.iter().map(|_| SetStore::default()).collect();
+        let reads = engine.image.plan.scan(at).reads;
+        let count = engine.image.pipeline.index_count;
         let mut stop = None;
         for set in walks.iter() {
+            let placed = self.barrier && reads != TreeSets::default();
+            let mut own = std::mem::take(&mut self.sets[set.index()]);
+            let mut start: u32 = self.sets[..set.index()]
+                .iter()
+                .flatten()
+                .map(|s| s.len() as u32)
+                .sum();
+            let starts: Vec<u32> = (own.iter())
+                .scan(start, |at, slot| {
+                    let here = *at;
+                    *at += slot.len() as u32;
+                    Some(here)
+                })
+                .collect();
+            let len = own.iter().map(|s| s.len() as u32).sum();
+            let layout = Layout::new(&self.sets, reads.0, Some((set, len)));
+            let stores: Vec<SetStore> = (0..self.sets.len())
+                .map(|s| match placed {
+                    true => {
+                        SetStore::new(Trees::Slots(&layout).range(Id::new(s as u32)).len(), count)
+                    }
+                    false => SetStore::default(),
+                })
+                .collect();
             let task = Task {
                 at,
                 scope,
@@ -312,17 +341,19 @@ impl<'a> Exec<'a> {
                 stores: &stores,
                 own: Some(set),
             };
-            let done: Vec<Result<Out, Stop>> = (self.sets[set.index()].par_iter_mut())
-                .map(|slot| match slot.is_empty() {
+            let done: Vec<Result<Out, Stop>> = (own.par_iter_mut().zip(&starts))
+                .map(|(slot, &at)| match slot.is_empty() {
                     true => Ok(Out::default()),
-                    false => run_task(engine, &task, Access::Write(set, slot)),
+                    false => {
+                        let placed = placed.then_some((&layout, at));
+                        run_task(engine, &task, Access::Write(set, slot, placed))
+                    }
                 })
                 .collect();
-            let mut start: u32 = self.sets[..set.index()]
-                .iter()
-                .flatten()
-                .map(|s| s.len() as u32)
-                .sum();
+            drop(task);
+            drop(stores);
+            drop(layout);
+            self.sets[set.index()] = own;
             for (i, done) in done.into_iter().enumerate() {
                 let len = self.sets[set.index()][i].len() as u32;
                 match done {
@@ -331,6 +362,7 @@ impl<'a> Exec<'a> {
                         self.report.rows.extend(out.rows);
                         self.report.counters.add(&out.counters);
                     }
+                    Ok(out) if placed => self.add(out, 0),
                     Ok(out) => self.add(out, start),
                     Err(s) if s.axis == Axis::Cancel => return Err(s),
                     Err(s) if region.is_some_and(|r| r.exhaust == Exhaust::Fail) => {
@@ -352,7 +384,7 @@ impl<'a> Exec<'a> {
         let (plan, declared) = (&engine.image.plan, &engine.image.declared);
         let scan = plan.scan(at);
         let until = plan.node(at).again.is_some();
-        let layout = Layout::new(&self.sets, scan.walks.0 | scan.reads.0);
+        let layout = Layout::new(&self.sets, scan.walks.0 | scan.reads.0, None);
         let trees = Trees::Slots(&layout);
         let count = engine.image.pipeline.index_count;
         let stores: Vec<SetStore> = (0..self.sets.len())
@@ -524,7 +556,7 @@ fn run_task(engine: &Engine, task: &Task<'_>, mut access: Access<'_>) -> Result<
             }
         }
         finish(engine, task, &access, &mut local, &meter, ti, &mut out);
-        if let Access::Write(_, slot) = &mut access {
+        if let Access::Write(_, slot, _) = &mut access {
             slot[k].recycle();
         }
         if let Some(stop) = meter.take() {
@@ -595,7 +627,7 @@ impl Walking<'_> {
                     .one()],
                 );
                 let edits = std::mem::take(&mut local.out.edits);
-                if let (false, Access::Write(_, slot)) = (edits.is_empty(), &mut *access) {
+                if let (false, Access::Write(_, slot, _)) = (edits.is_empty(), &mut *access) {
                     let (dirt, moved) =
                         edit::apply(slot, self.k, walk, engine, self.tree_meter, edits);
                     local.dirty(dirt);

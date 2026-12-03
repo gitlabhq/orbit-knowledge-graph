@@ -160,10 +160,7 @@ impl EngineBuilder {
             crate::program::load::load(Symbols::default(), &source, &scopes, modules, self.config)?;
         let declared = &image.declared;
         let mut sets: Vec<Option<&'static str>> = vec![None; declared.tree_sets.len()];
-        let setting = |name: &str| match image.pipeline.setting(image.whole_rules, name) {
-            Some(DataSpec::List(entries)) => entries.iter().map(DataSpec::texts).collect(),
-            _ => Vec::new(),
-        };
+        let setting = |name: &str| setting(&image, name);
         for name in frontend.sets() {
             let set = (declared.tree_set(name))
                 .filter(|&set| declared.tree_sets[set.index()].whole())
@@ -231,7 +228,12 @@ impl Engine {
         }
     }
 
-    pub(crate) fn on(&self, e: Event<'_>) {
+    /// A whole-rules list setting, as the frontend's load sees it.
+    pub fn setting(&self, name: &str) -> Vec<Vec<String>> {
+        setting(&self.image, name)
+    }
+
+    pub fn on(&self, e: Event<'_>) {
         self.observer.on(e);
     }
 
@@ -272,6 +274,13 @@ impl Engine {
             tree.grammar = grammar.into();
         }
         Ok((tree, cut))
+    }
+}
+
+fn setting(image: &Image, name: &str) -> Vec<Vec<String>> {
+    match image.pipeline.setting(image.whole_rules, name) {
+        Some(DataSpec::List(entries)) => entries.iter().map(DataSpec::texts).collect(),
+        _ => Vec::new(),
     }
 }
 

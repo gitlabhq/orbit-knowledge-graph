@@ -1,7 +1,7 @@
 use rustc_hash::FxHashSet;
 
 use crate::exec::run::Exec;
-use crate::exec::session::{Fingerprint, Session};
+use crate::exec::session::{Fingerprint, Prints, Session};
 use crate::exec::{Content, Engine, Failure, Input, Report};
 use crate::observe::Event;
 use crate::plan::Region;
@@ -17,9 +17,18 @@ impl Engine {
         limits: &Meter,
     ) -> Result<(Session, Report), Stop> {
         let active = self.guards(inputs, limits)?;
-        let prints: Vec<(&str, Fingerprint)> = inputs
+        let prints: Vec<(&str, Prints)> = inputs
             .iter()
-            .map(|i| (i.name, self.print(i, &active)))
+            .map(|i| {
+                let built = self.print(i, &active);
+                (
+                    i.name,
+                    Prints {
+                        built,
+                        raw: i.print,
+                    },
+                )
+            })
             .collect();
         let (changed, removed) = session.diff(&prints);
         let fresh: FxHashSet<String> = changed.iter().cloned().collect();
@@ -47,16 +56,21 @@ impl Engine {
             0 => usize::MAX,
             n => n,
         };
-        let parsed = inputs
-            .iter()
-            .filter(|i| i.grammar.is_some() && fresh.contains(i.name));
-        for input in parsed.take(take) {
+        let mut built = 0;
+        for input in inputs.iter().filter(|i| fresh.contains(i.name)) {
             let reasons = &self.image.pipeline.failures;
-            match input.content {
-                Content::Text(_) => exec.parse.push(*input),
-                Content::Skipped(reason) => exec.fail(input.name, reason.into(), None),
-                Content::Kept | Content::Unread => {
-                    exec.fail(input.name, reasons.unread.clone(), None)
+            match (input.grammar, input.content) {
+                (_, Content::Skipped(reason)) => exec.fail(input.name, reason.into(), None),
+                (None, Content::Unread) => exec.fail(input.name, reasons.unread.clone(), None),
+                (None, _) => exec.fail(input.name, String::new(), None),
+                _ if built == take => {}
+                (Some(_), Content::Text(_)) => {
+                    built += 1;
+                    exec.parse.push(*input);
+                }
+                (Some(_), Content::Kept | Content::Unread) => {
+                    built += 1;
+                    exec.fail(input.name, reasons.unread.clone(), None);
                 }
             }
         }

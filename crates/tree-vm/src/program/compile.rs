@@ -131,7 +131,7 @@ pub(crate) fn declare(symbols: &Symbols, modules: &Modules) -> R<Declared> {
             })
         })
         .collect::<R<_>>()?;
-    let tree_sets: Vec<TreeSet> = (dict(p, "tree_sets").into_iter())
+    let mut tree_sets: Vec<TreeSet> = (dict(p, "tree_sets").into_iter())
         .map(|(name, kind)| {
             let table = [("per_input", 0), ("whole", 1), ("failures", 2)];
             let at = format!("tree set {name}: kind");
@@ -143,6 +143,8 @@ pub(crate) fn declare(symbols: &Symbols, modules: &Modules) -> R<Declared> {
             })
         })
         .collect::<R<_>>()?;
+    // Session edges number input trees from zero, so the input set comes first.
+    tree_sets.sort_by_key(|s| !s.per_input);
     if tree_sets.iter().filter(|s| s.per_input).count() != 1 {
         return Err(fail(
             p,
@@ -298,10 +300,6 @@ fn validate(plan: &Plan, phases: &[At], groups: &[Group], declared: &Declared) -
                 "writes trees that its other walks read",
             )?,
             (2.., false, _) => fail("writes_many_sets", "writes trees, so it walks one tree set")?,
-            _ if phase.writes && phase.reads != TreeSets::default() => fail(
-                "writes_and_reads_other_sets",
-                "writes trees, so it reads no other tree set",
-            )?,
             _ => {}
         }
     }

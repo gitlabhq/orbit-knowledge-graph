@@ -18,7 +18,7 @@ fn export_with(
     config: &ExportConfig,
     envelope: Envelope,
 ) -> Result<Exported, Error> {
-    let (state, report) = driver::index(engine, repository, &Meter::none())?;
+    let (state, report) = driver::index(engine, "python", repository, &Meter::none())?;
     let tables = tables::export(
         engine,
         &state,
@@ -392,7 +392,8 @@ fn cross_file_timeout_still_exports_every_family() {
     );
     let ontology = Ontology::load_embedded().unwrap();
     let definitions = std::sync::Mutex::new(Vec::new());
-    let report = driver::repository(
+    let stops = std::sync::Arc::new(Stops::default());
+    driver::repository(
         common::walk(repo.path()),
         driver::Options {
             limits: Config::UNLIMITED.budget(
@@ -400,6 +401,7 @@ fn cross_file_timeout_still_exports_every_family() {
                 tree_vm::ext::Axis::Millis,
                 0,
             ),
+            observer: stops.clone(),
             ..options()
         },
         &envelope(),
@@ -418,13 +420,24 @@ fn cross_file_timeout_still_exports_every_family() {
     let mut definitions = definitions.into_inner().unwrap();
     definitions.sort();
     assert_eq!(definitions, ["python_function", "typescriptFunction"]);
-    assert_eq!(report.kills.len(), 2);
+    let kills = stops.0.lock().unwrap();
+    assert_eq!(kills.len(), 2);
     assert!(
-        report
-            .kills
+        kills
             .iter()
             .all(|skip| skip.label == "resolve" && skip.axis != tree_vm::ext::Axis::Cancel)
     );
+}
+
+#[derive(Default)]
+struct Stops(std::sync::Mutex<Vec<tree_vm::ext::Stop>>);
+
+impl tree_vm::Observer for Stops {
+    fn on(&self, _: &str, e: tree_vm::Event<'_>) {
+        if let tree_vm::Event::Killed(stop) = e {
+            self.0.lock().unwrap().push(stop.clone());
+        }
+    }
 }
 
 #[test]
@@ -472,7 +485,7 @@ fn exporting_deeply_nested_definitions_grows_linearly() {
         let tables = Tables::load(&engine, &ontology, &ExportConfig::default()).unwrap();
         let started = Instant::now();
         let (state, report) =
-            driver::index(&engine, &common::walk(repo.path()), &Meter::none()).unwrap();
+            driver::index(&engine, "js_ts", &common::walk(repo.path()), &Meter::none()).unwrap();
         tables::export(
             &engine,
             &state,
@@ -510,8 +523,13 @@ fn exporting_some_trees_matches_the_full_export_of_those_files() {
         .unwrap();
     let ontology = Ontology::load_embedded().unwrap();
     let tables = Tables::load(&engine, &ontology, &ExportConfig::default()).unwrap();
-    let (state, report) =
-        driver::index(&engine, &common::walk(repo.path()), &Meter::none()).unwrap();
+    let (state, report) = driver::index(
+        &engine,
+        "python",
+        &common::walk(repo.path()),
+        &Meter::none(),
+    )
+    .unwrap();
     let main = "main.py".to_string();
     let export = |only: Option<&rustc_hash::FxHashSet<_>>| Exported {
         tables: tables::export(

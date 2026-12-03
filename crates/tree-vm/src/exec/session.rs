@@ -18,6 +18,13 @@ impl Fingerprint {
     }
 }
 
+/// An input's print as the client gave it, and with its grammar's guard variant mixed in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Prints {
+    pub(crate) built: Fingerprint,
+    pub(crate) raw: Fingerprint,
+}
+
 #[derive(Default)]
 pub struct Session {
     pub(crate) trees: Vec<Tree>,
@@ -25,12 +32,12 @@ pub struct Session {
     pub(crate) slots: Vec<u32>,
     pub(crate) own: Vec<Edge>,
     pub(crate) group: Vec<Edge>,
-    pub(crate) fingerprints: FxHashMap<String, Fingerprint>,
+    pub(crate) fingerprints: FxHashMap<String, Prints>,
     pub(crate) texts: Vec<(String, String)>,
     pub(crate) sets: Vec<Vec<Tree>>,
     pub(crate) input: usize,
     pub(crate) failures: Vec<Failure>,
-    pending: FxHashMap<String, Fingerprint>,
+    pending: FxHashMap<String, Prints>,
 }
 
 pub struct Link<'a> {
@@ -122,7 +129,7 @@ impl Session {
 
     /// Whether an input changed since this session saw it, so the client knows which to read.
     pub fn stale(&self, name: &str, print: Fingerprint) -> bool {
-        self.fingerprints.get(name) != Some(&print)
+        self.fingerprints.get(name).map(|p| p.raw) != Some(print)
     }
 
     /// The failures of every input that has no tree, this run's and kept ones.
@@ -148,8 +155,8 @@ impl Session {
         self.own.iter().chain(&self.group)
     }
 
-    pub(crate) fn diff(&mut self, entries: &[(&str, Fingerprint)]) -> (Vec<String>, Vec<String>) {
-        let now: FxHashMap<&str, &Fingerprint> = entries.iter().map(|(l, f)| (*l, f)).collect();
+    pub(crate) fn diff(&mut self, entries: &[(&str, Prints)]) -> (Vec<String>, Vec<String>) {
+        let now: FxHashMap<&str, &Prints> = entries.iter().map(|(l, f)| (*l, f)).collect();
         let changed: Vec<String> = (entries.iter())
             .filter(|(label, print)| self.fingerprints.get(*label) != Some(print))
             .map(|(label, _)| label.to_string())

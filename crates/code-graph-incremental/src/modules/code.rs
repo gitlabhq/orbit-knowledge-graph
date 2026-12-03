@@ -20,6 +20,13 @@ static FUNCTIONS: &[Function<Code>] = &[
         c, a, keep_last
     )),
     function!(Pure, "stem", [one], |c, a| edit(c, a, stem)),
+    function!(Pure, "grammar", [set], |c, a| {
+        (a[0].iter().filter_map(|v| v.loc()))
+            .map(|at| c.jump(at).grammar())
+            .filter(|grammar| !grammar.is_empty())
+            .map(|grammar| tree_vm::Val::Sym(c.vocab().sym(grammar)))
+            .collect()
+    }),
     function!(Pure, "collapse_index", [one, set], |c, a| edit(
         c,
         a,

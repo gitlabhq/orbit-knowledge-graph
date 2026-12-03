@@ -16,7 +16,7 @@ use tree_vm::Session;
 use tree_vm::Val;
 use tree_vm::ext::Loc;
 use tree_vm::ext::function;
-use tree_vm::ext::{About, Source};
+use tree_vm::ext::{Content, Input};
 use tree_vm::ext::{Cx, Module, Row, Vals};
 
 pub struct Rows;
@@ -507,43 +507,32 @@ pub fn export_directories(
         only: Some(&none),
     };
     let tables = |engine: &Engine| Tables::load(engine, ontology, &ExportConfig::default());
-    let entries: Vec<(&str, Fingerprint)> = paths
+    let inputs: Vec<Input<'_>> = paths
         .iter()
-        .map(|path| (*path, Fingerprint::of(b"")))
-        .collect();
-    export_unparsed(tables, envelope, &scope, &entries, Listed)
-}
-
-struct Listed;
-
-impl Source for Listed {
-    fn about(&self, _: &str) -> Option<About> {
-        Some(About {
+        .map(|path| Input {
+            name: path,
+            grammar: None,
+            sets: &["project"],
+            print: Fingerprint::of(b""),
             bytes: 0,
-            skip: Some(String::new()),
+            content: Content::Skipped(""),
         })
-    }
-
-    fn read(&self, _: &str) -> Option<String> {
-        None
-    }
+        .collect();
+    export_unparsed(tables, envelope, &scope, |engine| {
+        Ok(engine.run(Session::default(), &inputs, &Meter::none())?)
+    })
 }
 
+/// Exports files no family parses, through the markdown engine's placeholders.
 pub(crate) fn export_unparsed(
     tables: impl FnOnce(&Engine) -> Result<Tables, tree_vm::Error>,
     envelope: &Envelope,
     scope: &Scope,
-    entries: &[(&str, Fingerprint)],
-    source: impl Source,
+    index: impl FnOnce(&Engine) -> Result<(Session, Report), Error>,
 ) -> Result<Vec<(String, RecordBatch)>, Error> {
     let engine = crate::CodeGraph::engine("markdown").build()?;
     let tables = tables(&engine)?;
-    let (session, report) = engine.index(
-        Session::default(),
-        entries,
-        |_| Ok::<_, Error>(source),
-        &Meter::none(),
-    )?;
+    let (session, report) = index(&engine)?;
     export(&engine, &session, &report, &tables, envelope, scope)
 }
 
@@ -594,7 +583,7 @@ impl Sink<'_> {
                 .map(|&i| self.text(row.values[i]).into_owned())
                 .collect();
             let id = self.envelope.id(&self.tables.id_prefix, seed, &parts);
-            let label = self.session.resolve(row.at).label();
+            let label = self.session.resolve(row.at).name();
             let written = scope.writes(&tables[at].entity, label);
             ids.insert(row.at, (id, at, written));
             if written {
@@ -618,7 +607,7 @@ impl Sink<'_> {
                 None => scope.only.is_none_or(|only| {
                     nodes
                         .iter()
-                        .any(|(_, loc)| only.contains(self.session.resolve(*loc).label()))
+                        .any(|(_, loc)| only.contains(self.session.resolve(*loc).name()))
                 }),
             };
             if !written {

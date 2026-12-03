@@ -15,10 +15,10 @@ fn write_all(root: &Path, files: &[(&str, &[u8])]) {
     }
 }
 
-fn parse_repo(engine: &Engine, root: &Path) -> Vec<TreeBuilder> {
+fn parse_repo(engine: &Engine, family: &str, root: &Path) -> Vec<TreeBuilder> {
     let repository = common::walk(root);
     driver::candidates(&repository, 0)
-        .filter(|file| engine.reads(&file.path))
+        .filter(|file| driver::grammar(family, &file.path).is_some())
         .map(|file| {
             let source = String::from_utf8(repository.read(&file.path).unwrap().to_vec()).unwrap();
             frontend::parse(engine, &file.path, &source, &Meter::none())
@@ -66,13 +66,18 @@ fn unread_sources_and_manifests_remain_in_the_graph_and_report() {
         .config(Config::UNLIMITED)
         .build()
         .unwrap();
-    let (state, report) = driver::index(&engine, &repository, &Meter::none()).unwrap();
-    assert_eq!(report.unread, ["main.ts", "package.json"]);
-    assert_eq!(state.len(), 2);
-    for root in state.nodes() {
-        let reason = root.tag(engine.vocab().known_sym("reason")).unwrap();
-        assert_eq!(engine.vocab().text(reason), "fault_file_read");
-    }
+    let (state, report) = driver::index(&engine, "js_ts", &repository, &Meter::none()).unwrap();
+    let unread: Vec<(&str, &str)> = (report.failures.iter())
+        .map(|f| (f.name.as_str(), f.reason.as_str()))
+        .collect();
+    assert_eq!(
+        unread,
+        [
+            ("main.ts", "fault_file_read"),
+            ("package.json", "fault_file_read")
+        ]
+    );
+    assert_eq!(driver::names(&state).count(), 2);
 }
 
 #[test]
@@ -92,9 +97,9 @@ fn every_configured_language_parses_when_classified_for_parsing() {
             .build()
             .unwrap();
 
-        let parsed = parse_repo(&engine, repo.path());
+        let parsed = parse_repo(&engine, lang.group(), repo.path());
 
-        let labels: Vec<_> = parsed.iter().map(|tree| tree.view().label()).collect();
+        let labels: Vec<_> = parsed.iter().map(|tree| tree.view().name()).collect();
         assert_eq!(labels, [path.as_str()], "{lang:?}");
         assert!(parsed[0].view().descendants().count() > 0, "{lang:?}");
     }
@@ -113,16 +118,16 @@ fn tsx_inside_the_typescript_pipeline_gets_the_tsx_grammar() {
         .build()
         .unwrap();
 
-    let parsed = parse_repo(&engine, repo.path());
+    let parsed = parse_repo(&engine, "js_ts", repo.path());
 
     let mut labels: Vec<_> = parsed
         .iter()
-        .map(|tree| tree.view().label().to_string())
+        .map(|tree| tree.view().name().to_string())
         .collect();
     labels.sort();
     assert_eq!(labels, ["app.tsx", "util.ts"]);
     for tree in &parsed {
-        assert_eq!(error_nodes(tree, &engine), 0, "{}", tree.view().label());
+        assert_eq!(error_nodes(tree, &engine), 0, "{}", tree.view().name());
     }
 }
 
@@ -144,9 +149,9 @@ fn only_this_familys_files_are_parsed() {
         .build()
         .unwrap();
 
-    let parsed = parse_repo(&engine, repo.path());
+    let parsed = parse_repo(&engine, "python", repo.path());
 
-    let labels: Vec<_> = parsed.iter().map(|tree| tree.view().label()).collect();
+    let labels: Vec<_> = parsed.iter().map(|tree| tree.view().name()).collect();
     assert_eq!(labels, ["src/main.py"]);
 }
 
@@ -202,19 +207,19 @@ fn a_family_parses_each_member_with_its_own_grammar() {
         ("B.scala", true),
         ("main.py", false),
     ] {
-        assert_eq!(engine.reads(path), read, "{path}");
+        assert_eq!(driver::grammar("jvm", path).is_some(), read, "{path}");
     }
 
-    let parsed = parse_repo(&engine, repo.path());
+    let parsed = parse_repo(&engine, "jvm", repo.path());
 
     let mut labels: Vec<_> = parsed
         .iter()
-        .map(|tree| tree.view().label().to_string())
+        .map(|tree| tree.view().name().to_string())
         .collect();
     labels.sort();
     assert_eq!(labels, ["Service.kt", "User.java"]);
     for tree in &parsed {
-        assert_eq!(error_nodes(tree, &engine), 0, "{}", tree.view().label());
+        assert_eq!(error_nodes(tree, &engine), 0, "{}", tree.view().name());
     }
 }
 

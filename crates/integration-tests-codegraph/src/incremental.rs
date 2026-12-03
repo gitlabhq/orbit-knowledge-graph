@@ -5,7 +5,32 @@ use code_graph_incremental::driver::{self, Report};
 use code_graph_incremental::language::Language;
 use code_graph_incremental::{Envelope, Error, Scalar};
 use ontology::Ontology;
-use tree_vm::{Config, Engine, Meter, Session};
+use tree_vm::ext::Stop;
+use tree_vm::{Config, Engine, Event, Meter, Observer, Session};
+
+/// Collects every stop the engine reports, and forwards each event to `inner`.
+#[derive(Default)]
+struct Stops {
+    seen: std::sync::Mutex<Vec<Stop>>,
+    inner: Option<Arc<dyn Observer>>,
+}
+
+impl Stops {
+    fn take(&self) -> Vec<Stop> {
+        std::mem::take(&mut self.seen.lock().expect("stops"))
+    }
+}
+
+impl Observer for Stops {
+    fn on(&self, group: &str, e: Event<'_>) {
+        if let Event::Killed(stop) = e {
+            self.seen.lock().expect("stops").push(stop.clone());
+        }
+        if let Some(inner) = &self.inner {
+            inner.on(group, e);
+        }
+    }
+}
 
 struct FixturePolicy;
 
@@ -134,17 +159,24 @@ fn index_and_check(yaml: &str, budget: Option<&Meter>) -> Result<(), Error> {
     let engine =
         code_graph_incremental::CodeGraph::engine(lang_id.group()).config(suite_limits(&suite));
     #[cfg(feature = "profile")]
-    let engine = match std::env::var_os("CGI_OBSERVE_DIR") {
-        Some(dir) => {
-            let name = suite
-                .name
-                .replace(|c: char| !c.is_ascii_alphanumeric(), "_");
-            let dir = std::path::Path::new(&dir).join(name);
-            engine.observer(driver::observe(&dir).expect("observer"))
-        }
-        None => engine,
-    };
-    let engine = engine.build().expect("rules compile");
+    let inner = std::env::var_os("CGI_OBSERVE_DIR").map(|dir| {
+        let name = suite
+            .name
+            .replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+        let dir = std::path::Path::new(&dir).join(name);
+        driver::observe(&dir).expect("observer")
+    });
+    #[cfg(not(feature = "profile"))]
+    let inner = None;
+    let stops = Arc::new(Stops {
+        inner,
+        ..Stops::default()
+    });
+    let engine = engine
+        .observer(stops.clone())
+        .build()
+        .expect("rules compile");
+    let family = lang_id.group();
 
     let repository = Arc::new(
         orbit_utils::vfs::Vfs::load(
@@ -159,10 +191,11 @@ fn index_and_check(yaml: &str, budget: Option<&Meter>) -> Result<(), Error> {
         Some(run) => run.clone(),
         None => Meter::of(&engine.config()),
     };
-    let graph = driver::index(&engine, &repository, &run(&engine))?;
+    let graph = driver::index(&engine, family, &repository, &run(&engine))?;
     let (mut state, mut failures) = check(
         &engine,
         graph,
+        stops.take(),
         &ontology,
         &suite.tests,
         &suite.rows,
@@ -190,10 +223,11 @@ fn index_and_check(yaml: &str, budget: Option<&Meter>) -> Result<(), Error> {
             )
             .expect("load changed fixtures"),
         );
-        let graph = driver::reindex(&engine, &changes, state, &run(&engine))?;
+        let graph = driver::reindex(&engine, family, &changes, state, &run(&engine))?;
         let (next, step_failures) = check(
             &engine,
             graph,
+            stops.take(),
             &ontology,
             &step.tests,
             &step.rows,
@@ -211,6 +245,7 @@ fn index_and_check(yaml: &str, budget: Option<&Meter>) -> Result<(), Error> {
 fn check(
     engine: &Engine,
     (state, report): (Session, Report),
+    stops: Vec<Stop>,
     ontology: &Arc<Ontology>,
     tests: &[TestCase],
     rows: &BTreeMap<String, Vec<RowsCheck>>,
@@ -218,24 +253,13 @@ fn check(
     skipped: &[SkippedFile],
     limited: &[SkippedFile],
 ) -> (Session, Vec<Failure>) {
-    assert_files(
-        "skipped",
-        report
-            .kills
-            .iter()
-            .map(|k| (k.path.as_str(), k.label.as_ref()))
-            .collect(),
-        skipped,
-    );
-    assert_files(
-        "limited",
-        report
-            .cuts
-            .iter()
-            .map(|c| (c.path.as_str(), c.label.as_ref()))
-            .collect(),
-        limited,
-    );
+    let files = |fatal: bool| {
+        (stops.iter().filter(|s| s.fatal == fatal))
+            .map(|s| (s.name.as_str(), s.label.as_ref()))
+            .collect()
+    };
+    assert_files("skipped", files(true), skipped);
+    assert_files("limited", files(false), limited);
     let envelope = Envelope::new([
         ("project_id", Scalar::Int(1)),
         ("branch", Scalar::Str("main")),

@@ -69,13 +69,9 @@ pub fn repository<E: std::fmt::Display>(
                     Ok(tables)
                 };
                 let scope = crate::backend::tables::Scope::all();
-                crate::backend::tables::export_unparsed(
-                    tables,
-                    envelope,
-                    &scope,
-                    &[],
-                    super::Files::new(&*repository),
-                )
+                crate::backend::tables::export_unparsed(tables, envelope, &scope, |engine| {
+                    super::index(engine, "", &repository, &Meter::none())
+                })
             },
             |_, batches| emit(batches),
         )?;
@@ -100,8 +96,10 @@ pub fn repository<E: std::fmt::Display>(
                 .observer(options.observer.clone())
                 .build()?;
             (options.phase_started)(family, "index", file_count);
-            let (graph, mut report) = super::index(&engine, &repository, run)?;
-            report.unread.retain(|path| owns(family, path));
+            let (graph, mut report) = super::index(&engine, family, &repository, run)?;
+            report
+                .failures
+                .retain(|failure| owns(family, &failure.name));
             run.spend(0)?;
             let mut tables =
                 crate::backend::tables::Tables::load(&engine, ontology, export_config)?;
@@ -125,10 +123,7 @@ pub fn repository<E: std::fmt::Display>(
         },
     )?;
     for report in reports {
-        result.kills.extend(report.kills);
-        result.cuts.extend(report.cuts);
-        result.unread.extend(report.unread);
-        result.inputs.extend(report.inputs);
+        result.failures.extend(report.failures);
     }
     Ok(result)
 }

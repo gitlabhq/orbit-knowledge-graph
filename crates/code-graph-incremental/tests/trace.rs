@@ -28,7 +28,13 @@ fn traced_firing_records_calls_results_and_edges() {
         .observer(tsv.clone())
         .build()
         .unwrap();
-    driver::index(&engine, &common::walk(repo.path()), &Meter::none()).unwrap();
+    driver::index(
+        &engine,
+        "python",
+        &common::walk(repo.path()),
+        &Meter::none(),
+    )
+    .unwrap();
     tsv.flush();
 
     let trace = std::fs::read_to_string(out.path().join("trace.tsv")).unwrap();
