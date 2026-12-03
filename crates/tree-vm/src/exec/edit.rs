@@ -127,7 +127,7 @@ fn mount(
         }
     };
     let seat = NodeSpec {
-        kind: engine.image.pipeline.mount,
+        kind: engine.image.plan.mount,
         named: true,
         sym: 0,
         ..point

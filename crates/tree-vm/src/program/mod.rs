@@ -14,7 +14,7 @@ use smallvec::SmallVec;
 use crate::base::id::Id;
 use crate::pattern::{self, Cap, Pat, Slots, Tpl};
 use crate::program::expr::Expr;
-use crate::program::host::{Entry, Registry};
+use crate::program::host::Entry;
 use crate::tree::Node;
 use crate::tree::symbols::{Symbols, TreeSet};
 use crate::tree::value::{Val, Vals};
@@ -138,39 +138,6 @@ impl TreeSets {
 
     pub fn iter(self) -> impl Iterator<Item = Id<TreeSet>> {
         (0..64).map(Id::new).filter(move |&set| self.has(set))
-    }
-}
-
-/// Program-wide tables the executor reads; the rules themselves live in the plan.
-pub(crate) struct Pipeline {
-    pub(crate) registry: Registry,
-    pub(crate) data: Vec<Vec<Vals>>,
-    pub(crate) enclosing: Vec<u16>,
-    pub(crate) roles: Vec<Roles>,
-    pub(crate) index_count: usize,
-    pub(crate) rows: Vec<RowShape>,
-    pub(crate) settings: Vec<BTreeMap<String, DataSpec>>,
-    pub(crate) hooks: Vec<Vec<Id<Entry>>>,
-    pub(crate) mount: u16,
-    pub(crate) failures: Reasons,
-    pub(crate) labels: std::sync::Arc<Labels>,
-    pub(crate) guards: Vec<Vec<Match>>,
-    pub(crate) guard_set: Option<Id<TreeSet>>,
-}
-
-impl Pipeline {
-    pub(crate) fn setting(&self, rules: usize, name: &str) -> Option<&DataSpec> {
-        self.settings.get(rules)?.get(name)
-    }
-}
-
-pub struct Labels {
-    pub(crate) functions: Box<[Box<str>]>,
-}
-
-impl Labels {
-    pub fn function(&self, id: Id<Entry>) -> &str {
-        &self.functions[id.index()]
     }
 }
 

@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use crate::base::id::Id;
-use crate::program::Labels;
 use crate::sentinel::Stop;
 use crate::tree::NodeSpec;
 #[cfg(feature = "profile")]
@@ -31,12 +30,6 @@ impl Observed {
 
 #[derive(Clone, Copy)]
 pub enum Event<'a> {
-    Run {
-        labels: &'a Arc<Labels>,
-        phase: &'a str,
-        tree: &'a str,
-        begin: bool,
-    },
     #[cfg(feature = "profile")]
     Firing {
         tree: &'a str,

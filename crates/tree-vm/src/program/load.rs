@@ -30,13 +30,10 @@ pub(crate) fn load(
         .collect();
     let (modules, routes) = read::load(pipeline.root(), &named, scopes)?;
     let declared = compile::declare(&symbols, &modules)?;
-    let (pipeline, plan) = compile::build(&symbols, &declared, &modules, registered)?;
+    let plan = compile::build(&symbols, declared, &modules, registered)?;
     let image = Image {
-        whole_rules: pipeline.settings.len() - 1,
         symbols,
-        declared,
         config,
-        pipeline,
         plan,
     };
     Ok((image, routes))

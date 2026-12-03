@@ -46,6 +46,7 @@ impl Entry {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct Registry {
     pub(crate) modules: Vec<Registration>,
     pub(crate) table: Vec<Entry>,

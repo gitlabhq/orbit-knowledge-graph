@@ -168,7 +168,7 @@ impl EngineBuilder {
         let (modules, hooks): (Vec<_>, Vec<_>) = self.modules.into_iter().unzip();
         let (image, routes) =
             crate::program::load::load(Symbols::default(), &source, &scopes, modules, self.config)?;
-        let declared = &image.declared;
+        let declared = &image.plan.declared;
         let mut sets: Vec<Option<&'static str>> = vec![None; declared.tree_sets.len()];
         let setting = |name: &str| setting(&image, name);
         for name in frontend.sets() {
@@ -224,7 +224,7 @@ impl Engine {
     }
 
     pub fn row_shapes(&self) -> &[crate::program::RowShape] {
-        &self.image.pipeline.rows
+        &self.image.plan.rows
     }
 
     pub fn plan(&self) -> String {
@@ -234,7 +234,7 @@ impl Engine {
     pub fn vocab(&self) -> Vocab<'_> {
         Vocab {
             symbols: &self.image.symbols,
-            declared: &self.image.declared,
+            declared: &self.image.plan.declared,
         }
     }
 
@@ -257,7 +257,7 @@ impl Engine {
     /// The rules a tree runs: its grammar's, in the variant its active guards pick; a whole-set tree runs the whole rules.
     pub(crate) fn rules_of(&self, tree: &Tree) -> usize {
         if tree.grammar.is_empty() {
-            return self.image.whole_rules;
+            return self.image.plan.whole_rules;
         }
         let variants = &self.routes[self.route(&tree.grammar)].1;
         (variants.iter())
@@ -288,7 +288,7 @@ impl Engine {
 }
 
 fn setting(image: &Image, name: &str) -> Vec<Vec<String>> {
-    match image.pipeline.setting(image.whole_rules, name) {
+    match image.plan.setting.get(name) {
         Some(DataSpec::List(entries)) => entries.iter().map(DataSpec::texts).collect(),
         _ => Vec::new(),
     }

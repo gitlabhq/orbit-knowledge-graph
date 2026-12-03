@@ -137,7 +137,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
             .view
             .engine
             .image
-            .pipeline
+            .plan
             .roles
             .get(usize::from(self.slot));
         roles.map_or((&[], &[]), |r| (&r.kinds, &r.tags))
@@ -163,7 +163,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
     pub fn call(&mut self, name: &str, args: &[Vals]) -> Vals {
         let at = (M::DEFS.iter().position(|d| *d == name))
             .unwrap_or_else(|| panic!("{} declares no definition {name}", M::NAME));
-        let id = self.view.engine.image.pipeline.hooks[usize::from(self.slot)][at];
+        let id = self.view.engine.image.plan.hooks[usize::from(self.slot)][at];
         self.view.call(id, args)
     }
 

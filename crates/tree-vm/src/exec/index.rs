@@ -81,7 +81,7 @@ impl Engine {
 
     /// The guards the whole guard set's tree matches, which pick each grammar's rule variant.
     fn guards(&self, inputs: &[Input<'_>], limits: &Meter) -> Result<Vec<u32>, Stop> {
-        let pipeline = &self.image.pipeline;
+        let pipeline = &self.image.plan;
         let Some(set) = pipeline.guard_set else {
             return Ok(Vec::new());
         };
@@ -138,7 +138,7 @@ impl Engine {
 
     /// A stop's failure reason: the region's own when its meter ran out, else the pipeline's for the stop's label.
     pub(crate) fn reason(&self, region: Option<&Region>, stop: &Stop) -> String {
-        let reasons = &self.image.pipeline.failures;
+        let reasons = &self.image.plan.failures;
         (region
             .filter(|r| r.label == stop.label)
             .and_then(|r| r.reason.clone()))

@@ -9,9 +9,7 @@ use crate::plan::{At, IndexRule, Plan, Scan};
 use crate::program::checks::{cancelled_tags, pattern_of, when_of};
 use crate::program::expr::{Expr, IndexSpec, Scope, word};
 use crate::program::host::{Entry, Kind, Registration, Registry};
-use crate::program::{
-    BudgetSpec, Cache, DataSpec, Labels, Match, Pipeline, Reasons, Roles, Template, TreeSets,
-};
+use crate::program::{BudgetSpec, Cache, DataSpec, Match, Reasons, Roles, Template, TreeSets};
 use crate::syntax::Parsed;
 use crate::syntax::parse::{Rule, child, first, rule, text};
 use crate::syntax::read::{Modules, expression, line, signature, stage_name, stage_rules};
@@ -170,10 +168,11 @@ pub(crate) fn declare(symbols: &Symbols, modules: &Modules) -> R<Declared> {
 
 pub(crate) fn build(
     symbols: &Symbols,
-    declared: &Declared,
+    owned: Declared,
     modules: &Modules,
     registered: Vec<Registration>,
-) -> R<(Pipeline, Plan)> {
+) -> R<Plan> {
+    let declared = &owned;
     let registry = Registry::new(registered);
     let p = modules.pipeline;
     let shared = modules.data(&modules.shared)?;
@@ -218,16 +217,12 @@ pub(crate) fn build(
     let c = Compiler::new(
         &registry, modules, &shared, &ids, &settings, &tables, vocab, &indexes,
     )?;
-    let mut out = Emitted {
-        plan: Plan::new(&registry),
-        names: Vec::new(),
-        calls: Vec::new(),
-    };
-    let overrides = c.defs(&mut out)?;
+    let mut plan = Plan::new(&registry);
+    let overrides = c.defs(&mut plan)?;
     let hooks = c.hooks()?;
     let mut lowered = Vec::new();
     for n in phases(p) {
-        lowered.push(c.phase(n, &overrides, &hooks, &mut out)?);
+        lowered.push(c.phase(n, &overrides, &hooks, &mut plan)?);
     }
     let rules = c.indexers()?;
     let guards = (modules.guards.iter())
@@ -246,7 +241,6 @@ pub(crate) fn build(
             Error::new("unknown_tree_set", format!("guards: no tree set {name}"))
         })?),
     };
-    let mut plan = out.plan;
     let named: Vec<&str> = lowered
         .iter()
         .map(|&at| plan.scan(at).name.as_str())
@@ -263,26 +257,21 @@ pub(crate) fn build(
         declared.input_set(),
         budget(get(p, "parse")),
     );
-    let functions = (registry.table.iter())
+    let defs = plan
+        .defs
+        .iter()
+        .map(|&at| plan.node(at).name.as_str().into());
+    plan.functions = (registry.table.iter())
         .map(|f| format!("{}.{}", registry.module(f.slot).name, f.name).into())
-        .chain(out.names)
+        .chain(defs)
         .collect();
-    let pipeline = Pipeline {
-        labels: std::sync::Arc::new(Labels { functions }),
-        registry,
-        data,
-        enclosing,
-        roles,
-        index_count,
-        rows,
-        settings,
-        hooks,
-        mount,
-        failures: reasons(get(p, "failures")),
-        guards,
-        guard_set,
-    };
-    Ok((pipeline, plan))
+    plan.whole_rules = settings.len() - 1;
+    plan.setting = settings.into_iter().last().unwrap_or_default();
+    plan.failures = reasons(get(p, "failures"));
+    (plan.registry, plan.data, plan.enclosing, plan.roles) = (registry, data, enclosing, roles);
+    (plan.index_count, plan.rows, plan.hooks, plan.mount) = (index_count, rows, hooks, mount);
+    (plan.guards, plan.guard_set, plan.declared) = (guards, guard_set, owned);
+    Ok(plan)
 }
 
 fn validate(plan: &Plan, phases: &[At], groups: &[Group], declared: &Declared) -> R<()> {
@@ -620,32 +609,6 @@ impl Written<'_> {
     }
 }
 
-struct Emitted {
-    plan: Plan,
-    names: Vec<Box<str>>,
-    calls: Vec<Vec<Id<Entry>>>,
-}
-
-impl Emitted {
-    fn define(
-        &mut self,
-        registry: &Registry,
-        name: Box<str>,
-        cache: Cache,
-        slots: usize,
-        cases: Vec<Case>,
-    ) -> u16 {
-        let at = self.names.len() as u16;
-        let mut calls = Vec::new();
-        cases.iter().for_each(|c| c.calls(&mut |id| calls.push(id)));
-        self.calls.push(calls);
-        self.names.push(name.clone());
-        self.plan
-            .define(registry.def_id(at), name, cache, slots, cases);
-        at
-    }
-}
-
 /// One pass's compiled cases, before the scan node holds them.
 struct Rules {
     cases: Vec<Case>,
@@ -855,12 +818,19 @@ impl<'a> Compiler<'a> {
             .collect()
     }
 
-    fn defs(&self, out: &mut Emitted) -> R<Vec<Map>> {
+    fn defs(&self, plan: &mut Plan) -> R<Vec<Map>> {
         let mut latest = Arity::new();
-        self.walk(&self.m.shared, &[], None, &mut latest, out, &mut Map::new())?;
+        self.walk(
+            &self.m.shared,
+            &[],
+            None,
+            &mut latest,
+            plan,
+            &mut Map::new(),
+        )?;
         for (name, arity) in &self.phased {
             let slots = (*arity).max(1);
-            let at = out.define(
+            let at = plan.define(
                 self.registry,
                 name.as_str().into(),
                 Cache::Off,
@@ -873,7 +843,7 @@ impl<'a> Compiler<'a> {
         for (at, (order, _)) in self.m.sets.iter().enumerate() {
             let (mut own, mut chain) = (Map::new(), latest.clone());
             let owner = Some(at as u8);
-            self.walk(order, &self.m.shared, owner, &mut chain, out, &mut own)?;
+            self.walk(order, &self.m.shared, owner, &mut chain, plan, &mut own)?;
             overrides.push(own);
         }
         Ok(overrides)
@@ -885,7 +855,7 @@ impl<'a> Compiler<'a> {
         skip: &[usize],
         owner: Option<u8>,
         chain: &mut Arity,
-        out: &mut Emitted,
+        plan: &mut Plan,
         own: &mut Map,
     ) -> R<()> {
         let mut seen: HashMap<String, usize> = HashMap::new();
@@ -936,7 +906,7 @@ impl<'a> Compiler<'a> {
                 Some(_) => format!("{name} ({origin})").into(),
                 None => name.as_str().into(),
             };
-            let id = out.define(self.registry, label, cache, slots, compiled);
+            let id = plan.define(self.registry, label, cache, slots, compiled);
             if let Some(&(base, _)) = self.defs.get(&name) {
                 own.insert(self.registry.def_id(base), self.registry.def_id(id));
             }
@@ -1000,7 +970,7 @@ impl<'a> Compiler<'a> {
         n: Node<'_>,
         overrides: &[Map],
         hooks: &[Vec<Id<Entry>>],
-        out: &mut Emitted,
+        plan: &mut Plan,
     ) -> R<At> {
         let name = name_of(n);
         let named = |what: &str, word: &str| match get(n, what) {
@@ -1057,7 +1027,7 @@ impl<'a> Compiler<'a> {
                 .iter()
                 .for_each(|c| c.calls(&mut |id| called.push(id)));
         }
-        let (_, reached) = reach(self.registry, &out.calls, &shadows, hooks, &called);
+        let (_, reached) = reach(self.registry, &plan.def_calls(), &shadows, hooks, &called);
         for (called, _) in &self.phased {
             let id = self.registry.def_id(self.defs[called].0);
             if reached[id.index()] && !defines.contains_key(&id) {
@@ -1095,7 +1065,6 @@ impl<'a> Compiler<'a> {
             parses,
             shadows,
         };
-        let plan = &mut out.plan;
         let node = plan.add_scan(scan, budget(get(n, "budget")), until_stable);
         let mut seqs: HashMap<(usize, bool), At> = HashMap::new();
         let mut seq = |plan: &mut Plan, rules: usize, mounted: bool| {

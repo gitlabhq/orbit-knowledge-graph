@@ -80,7 +80,7 @@ impl<'a> Exec<'a> {
         mut session: Session,
         report: Report,
     ) -> Self {
-        let input = engine.image.declared.input_set();
+        let input = engine.image.plan.declared.input_set();
         session.input = input;
         Exec {
             engine,
@@ -190,7 +190,7 @@ impl<'a> Exec<'a> {
                 Some(text) => drop(self.texts.insert(name.into(), text)),
                 None if !sets => {
                     self.parse.retain(|i| i.name != name);
-                    let reason = self.engine.image.pipeline.failures.unread.clone();
+                    let reason = self.engine.image.plan.failures.unread.clone();
                     self.fail(name, reason, None);
                 }
                 None => {}
@@ -228,7 +228,7 @@ impl<'a> Exec<'a> {
                 Ok::<_, Stop>((tree, cut))
             })
             .collect();
-        let input = engine.image.declared.input_set();
+        let input = engine.image.plan.declared.input_set();
         let mut trees = Vec::new();
         for (parsed, built) in parse.iter().zip(built) {
             match built {
@@ -250,7 +250,7 @@ impl<'a> Exec<'a> {
 
     /// The barrier: fresh inputs join the session where they lie, and the derived sets are rebuilt.
     fn barrier(&mut self) {
-        let (engine, declared) = (self.engine, &self.engine.image.declared);
+        let (engine, declared) = (self.engine, &self.engine.image.plan.declared);
         let input = declared.input_set();
         self.ready(TreeSets::default(), false);
         for &s in &self.fresh {
@@ -291,7 +291,7 @@ impl<'a> Exec<'a> {
             let set = Id::new(k as u32);
             (self.session).place(built.into_iter().map(|t| Slot::new(set, vec![t])));
         }
-        let count = engine.image.pipeline.index_count;
+        let count = engine.image.plan.index_count;
         self.indexes = (0..declared.tree_sets.len())
             .map(|_| SetStore::new(count))
             .collect();
@@ -314,7 +314,10 @@ impl<'a> Exec<'a> {
 
     /// A scan that builds opens the sets it walks; any other scan first settles every open set.
     fn ready(&mut self, walks: TreeSets, builds: bool) {
-        let (vocab, input) = (self.engine.vocab(), self.engine.image.declared.input_set());
+        let (vocab, input) = (
+            self.engine.vocab(),
+            self.engine.image.plan.declared.input_set(),
+        );
         let open = self.open;
         let flip = |set: Id<TreeSet>| {
             let bit = 1u64 << set.get();
@@ -329,7 +332,7 @@ impl<'a> Exec<'a> {
             (_, true) => slot.trees.iter_mut().for_each(Tree::settle),
             _ => {}
         });
-        for set in 0..self.engine.image.declared.tree_sets.len() {
+        for set in 0..self.engine.image.plan.declared.tree_sets.len() {
             match flip(Id::new(set as u32)) {
                 (true, _) => self.open |= 1 << set,
                 (_, true) => self.open &= !(1 << set),
@@ -351,7 +354,7 @@ impl<'a> Exec<'a> {
         scope.spend(0)?;
         let walks = match self.barrier {
             true => scan.walks,
-            false => TreeSets::only(engine.image.declared.input_set()),
+            false => TreeSets::only(engine.image.plan.declared.input_set()),
         };
         self.ready(walks, scan.builds);
         let stop = match !self.barrier || scan.writes {
@@ -402,7 +405,7 @@ impl<'a> Exec<'a> {
                     }
                     Ok(out) => {
                         if out.reindex {
-                            let count = engine.image.pipeline.index_count;
+                            let count = engine.image.plan.index_count;
                             self.indexes[set.index()] = SetStore::new(count);
                         }
                         self.add(out);
@@ -434,7 +437,7 @@ impl<'a> Exec<'a> {
     /// Readers run in rounds; an until-stable scan re-runs the trees whose edge reads its last round changed.
     fn read(&mut self, at: At, scope: &Meter) -> Result<Option<Stop>, Stop> {
         let engine = self.engine;
-        let (plan, declared) = (&engine.image.plan, &engine.image.declared);
+        let (plan, declared) = (&engine.image.plan, &engine.image.plan.declared);
         let scan = plan.scan(at);
         let until = plan.node(at).again.is_some();
         let tasks: Vec<u32> = scan.walks.iter().flat_map(|set| self.walked(set)).collect();
@@ -743,10 +746,10 @@ fn finish(
     out.rows.extend(made.rows);
     out.reads.extend(made.reads);
     let tree = &trees.get(ti).name;
-    let labels = &engine.image.pipeline.labels;
+    let functions = &engine.image.plan.functions;
     for (id, counts) in std::mem::take(&mut local.counts).into_iter().enumerate() {
         if counts != Default::default() {
-            let function = labels.function(Id::new(id as u32)).to_string();
+            let function = functions[id].to_string();
             out.counters
                 .entries
                 .insert((tree.clone(), scan.name.clone(), function), counts);

@@ -91,7 +91,7 @@ impl<'t> Step<'t> {
     }
 
     pub(crate) fn scope_above(&mut self, at: Loc) -> Option<Loc> {
-        let kinds = &self.engine.image.pipeline.enclosing;
+        let kinds = &self.engine.image.plan.enclosing;
         let shape = self.local.shape;
         let mut path = Vec::new();
         let mut c = self.cursor(at);
@@ -134,7 +134,7 @@ impl<'t> Step<'t> {
     /// The store of a tree set: the slot's own while the scan writes it, else the scan-wide one.
     fn set_store(&self, set: Id<TreeSet>) -> Option<&SetStore> {
         let sets = self.sets?;
-        let count = self.engine.image.pipeline.index_count;
+        let count = self.engine.image.plan.index_count;
         Some(match self.own == Some(set) {
             true => self.local.own.get_or_init(|| SetStore::new(count)),
             false => &sets[set.index()],
@@ -144,7 +144,7 @@ impl<'t> Step<'t> {
     pub(crate) fn piece(&self, ti: Id<Tree>, ix: u32) -> Option<(Id<Tree>, &Piece)> {
         self.sets?;
         let top = Id::new(ti.get() - self.trees.get(ti).mount.map_or(0, |m| m.pos));
-        let count = self.engine.image.pipeline.index_count;
+        let count = self.engine.image.plan.index_count;
         let pieces = self
             .trees
             .slot(split(top).0)

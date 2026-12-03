@@ -88,26 +88,30 @@ impl Plan {
         at
     }
 
+    /// Adds a def and returns its def index.
     pub(crate) fn define(
         &mut self,
-        id: Id<Entry>,
+        registry: &Registry,
         name: Box<str>,
         cache: Cache,
         slots: usize,
         cases: Vec<Case>,
-    ) {
-        let label = format!("def {name}");
+    ) -> u16 {
+        let at = self.defs.len() as u16;
         let def = Def {
             cases: Cases::default(),
             cache,
         };
-        let node = self.add(None, Body::Def(Box::new(def)), label);
+        let node = self.add(None, Body::Def(Box::new(def)), name.into());
+        self.defs.push(node);
+        let id = registry.def_id(at);
         self.callee.insert(id, node);
         self.memo(node, id);
         let meta = self.cases(node, cases, slots);
         if let Body::Def(def) = &mut self.nodes[node as usize].body {
             def.cases = meta;
         }
+        at
     }
 
     /// The memo ops of a callee: enter, probe, open, body, loop back until the cycle settles, close, put, return.

@@ -180,7 +180,7 @@ fn value<'t>(step: &mut Step<'t>, expr: &'t Expr, env: &mut [Vals]) -> Vals {
         Expr::Var(slot) => env[usize::from(*slot)].clone(),
         Expr::Lit(val) => SmallVec::from_elem(*val, 1),
         Expr::Empty => Vals::new(),
-        Expr::Data(at) => step.engine.image.pipeline.data[step.rules][usize::from(*at)].clone(),
+        Expr::Data(at) => step.engine.image.plan.data[step.rules][usize::from(*at)].clone(),
         Expr::Edges(kind, lacking) => {
             let from: Vec<Loc> = env[0].iter().filter_map(|v| v.loc()).collect();
             let mut out = Vals::new();
@@ -253,7 +253,7 @@ fn each<'t>(
 
 /// A call whose one-value argument holds many runs once per value and unions the results.
 fn spread(step: &mut Step<'_>, callee: Id<Entry>, mut args: Args) -> Vals {
-    let registry = &step.engine.image.pipeline.registry;
+    let registry = &step.engine.image.plan.registry;
     let at = match registry.def_of(callee) {
         Some(_) => (args.first().is_some_and(|a| a.len() != 1)).then_some(0),
         None => (registry.function(callee).sig.iter().zip(&args))

@@ -1,16 +1,17 @@
 pub(crate) mod dump;
 pub(crate) mod emit;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::id::Id;
+use crate::program::Cache;
 use crate::program::expr::Expr;
-use crate::program::host::Entry;
-use crate::program::{Cache, Match, Template, TreeSets};
-use crate::tree::symbols::TreeSet;
+use crate::program::host::{Entry, Registry};
+use crate::program::{DataSpec, Match, Reasons, Roles, RowShape, Template, TreeSets};
+use crate::tree::symbols::{Declared, TreeSet};
 
 pub type At = u32;
 
@@ -204,7 +205,8 @@ impl Node {
     }
 }
 
-#[derive(Debug, Default)]
+/// The compiled program: the node graph, and the tables its nodes read at run time.
+#[derive(Default)]
 pub struct Plan {
     pub(crate) nodes: Vec<Node>,
     pub(crate) edges: Vec<(At, Link, At)>,
@@ -215,6 +217,25 @@ pub struct Plan {
     pub(crate) regions: Vec<Region>,
     derived: FxHashMap<At, Vec<At>>,
     calls: Vec<(At, Vec<Id<Entry>>)>,
+    /// Def nodes by def index.
+    pub(crate) defs: Vec<At>,
+    pub(crate) registry: Registry,
+    pub(crate) declared: Declared,
+    pub(crate) data: Vec<Vec<crate::tree::value::Vals>>,
+    pub(crate) enclosing: Vec<u16>,
+    pub(crate) roles: Vec<Roles>,
+    pub(crate) index_count: usize,
+    pub(crate) rows: Vec<RowShape>,
+    pub(crate) hooks: Vec<Vec<Id<Entry>>>,
+    pub(crate) mount: u16,
+    pub(crate) failures: Reasons,
+    pub(crate) guards: Vec<Vec<Match>>,
+    pub(crate) guard_set: Option<Id<TreeSet>>,
+    /// Natives then defs, by entry id.
+    pub(crate) functions: Box<[Box<str>]>,
+    pub(crate) whole_rules: usize,
+    /// The whole rules' settings, which the frontend's load reads.
+    pub(crate) setting: BTreeMap<String, DataSpec>,
 }
 
 impl Plan {
@@ -269,6 +290,14 @@ impl Plan {
             matches!(self.node(c).body, Body::Rules { rules: r, mounted: m } if r == rules && m == mounted)
         });
         found.map_or(&[], |&c| &self.node(c).children)
+    }
+
+    /// Each def's callees, by def index.
+    pub(crate) fn def_calls(&self) -> Vec<Vec<Id<Entry>>> {
+        let by: FxHashMap<At, &Vec<Id<Entry>>> = self.calls.iter().map(|(o, c)| (*o, c)).collect();
+        (self.defs.iter())
+            .map(|d| by.get(d).map_or_else(Vec::new, |c| c.to_vec()))
+            .collect()
     }
 
     pub(crate) fn add(&mut self, parent: Option<At>, body: Body, name: String) -> At {

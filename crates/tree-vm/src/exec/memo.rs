@@ -25,7 +25,7 @@ pub(crate) fn cached(step: &mut Step<'_>, callee: Id<Entry>, args: SmallVec<[Val
         return invoke(step, callee, &args);
     }
     let key = key(step, callee, &args);
-    let def = step.engine.image.pipeline.registry.def_of(callee).is_some();
+    let def = step.engine.image.plan.registry.def_of(callee).is_some();
     let (mut found, mut pc, mut rounds, mut killed) = (Vals::new(), ops.start, 0, false);
     let (mut outer, mut written, mut read, mut used) = (Default::default(), 0, Vec::new(), 0);
     loop {
@@ -123,7 +123,7 @@ fn count(step: &mut Step<'_>, id: Id<Entry>, f: fn(&mut Counts)) {
 }
 
 fn key(step: &Step<'_>, id: Id<Entry>, args: &[Vals]) -> Key {
-    let registry = &step.engine.image.pipeline.registry;
+    let registry = &step.engine.image.plan.registry;
     let native = registry.def_of(id).is_none().then(|| registry.function(id));
     let mut key = SmallVec::new();
     for (at, arg) in args.iter().enumerate() {
@@ -176,6 +176,6 @@ fn put(step: &mut Step<'_>, key: Key, found: &Vals, read: Vec<Key>, cache: Cache
 }
 
 fn invoke(step: &mut Step<'_>, id: Id<Entry>, args: &[Vals]) -> Vals {
-    let f = step.engine.image.pipeline.registry.function(id);
+    let f = step.engine.image.plan.registry.function(id);
     (step.engine.hooks[usize::from(f.slot)].invoke)(step, f.slot, f.index, args)
 }
