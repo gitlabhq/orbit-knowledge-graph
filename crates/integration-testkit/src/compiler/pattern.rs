@@ -222,41 +222,58 @@ fn split_items(text: &str) -> Vec<String> {
 }
 
 pub fn matches(pattern: &Expression, actual: &Expression, captures: &Captures) -> Option<Captures> {
+    matches_then(pattern, actual, captures, &mut Some)
+}
+
+fn matches_then(
+    pattern: &Expression,
+    actual: &Expression,
+    captures: &Captures,
+    next: terms::Next,
+) -> Option<Captures> {
     if pattern.label == Operator::Hole
         && pattern.head.is_empty()
         && pattern.items.is_empty()
         && pattern.children.is_empty()
     {
-        return Some(captures.clone());
+        return next(captures.clone());
     }
     if pattern.label != Operator::Hole && pattern.label != actual.label {
         return None;
     }
-    let mut captures = captures.clone();
-    if !pattern.head.is_empty() && pattern.head != "_" {
-        captures = match pattern.head.strip_suffix("...") {
-            Some(prefix) => terms::match_text(&pattern.head, &actual.head, &captures)
-                .or_else(|| terms::match_prefix(prefix.trim_end(), &actual.head, &captures))?,
-            None => terms::match_text(&pattern.head, &actual.head, &captures)?,
-        };
+    let mut rest = |captures: Captures| {
+        terms::match_items(&pattern.items, &actual.items, &captures, &mut |captures| {
+            children(&pattern.children, &actual.children, &captures, next)
+        })
+    };
+    if pattern.head.is_empty() || pattern.head == "_" {
+        return rest(captures.clone());
     }
-    captures = terms::match_items(&pattern.items, &actual.items, &captures)?;
-    fn children(
-        patterns: &[Expression],
-        nodes: &[Expression],
-        captures: &Captures,
-    ) -> Option<Captures> {
-        match patterns.split_first() {
-            None => nodes.is_empty().then(|| captures.clone()),
-            Some((first, rest)) if first.label == Operator::Sequence => {
-                (0..=nodes.len()).find_map(|offset| children(rest, &nodes[offset..], captures))
-            }
-            Some((first, rest)) => nodes.split_first().and_then(|(node, remaining)| {
-                children(rest, remaining, &matches(first, node, captures)?)
-            }),
+    terms::match_text_then(&pattern.head, &actual.head, captures, &mut rest).or_else(|| {
+        let prefix = pattern.head.strip_suffix("...")?;
+        terms::match_prefix(prefix.trim_end(), &actual.head, captures, &mut rest)
+    })
+}
+
+fn children(
+    patterns: &[Expression],
+    nodes: &[Expression],
+    captures: &Captures,
+    next: terms::Next,
+) -> Option<Captures> {
+    match patterns.split_first() {
+        None if nodes.is_empty() => next(captures.clone()),
+        None => None,
+        Some((first, rest)) if first.label == Operator::Sequence => {
+            (0..=nodes.len()).find_map(|offset| children(rest, &nodes[offset..], captures, next))
+        }
+        Some((first, rest)) => {
+            let (node, remaining) = nodes.split_first()?;
+            matches_then(first, node, captures, &mut |captures| {
+                children(rest, remaining, &captures, next)
+            })
         }
     }
-    children(&pattern.children, &actual.children, &captures)
 }
 
 pub fn equivalent(expected: &Expression, actual: &Expression) -> bool {
@@ -275,7 +292,7 @@ pub fn equivalent(expected: &Expression, actual: &Expression) -> bool {
 fn same_items(expected: &Expression, actual: &Expression) -> bool {
     let none = Captures::new();
     if expected.label == Operator::Filter {
-        return terms::match_items(&expected.items, &actual.items, &none).is_some();
+        return terms::match_items(&expected.items, &actual.items, &none, &mut Some).is_some();
     }
     let split = |node: &Expression| -> (Vec<String>, Vec<String>) {
         node.items
@@ -285,7 +302,7 @@ fn same_items(expected: &Expression, actual: &Expression) -> bool {
     };
     let ((expected_groups, expected_outputs), (actual_groups, actual_outputs)) =
         (split(expected), split(actual));
-    terms::match_items(&expected_groups, &actual_groups, &none).is_some()
+    terms::match_items(&expected_groups, &actual_groups, &none, &mut Some).is_some()
         && expected_outputs.len() == actual_outputs.len()
         && expected_outputs
             .iter()

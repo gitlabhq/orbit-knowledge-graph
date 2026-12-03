@@ -524,7 +524,8 @@ impl Assertions {
                 }
             }
             let names = defined_ctes(actual);
-            if terms::match_items(order, &names, &captures).is_none_or(|result| result != captures)
+            if terms::match_items(order, &names, &captures, &mut Some)
+                .is_none_or(|result| result != captures)
             {
                 return Err(format!("{label}.ctes: expected {order:?}, found {names:?}"));
             }
@@ -2006,6 +2007,24 @@ fn holes_match_one_term_unless_they_are_a_whole_operand() {
     ] {
         assert!(!same(pattern, actual), "{pattern} vs {actual}");
     }
+}
+
+#[test]
+fn capture_bindings_backtrack_across_siblings_and_levels() {
+    let none = terms::Captures::new();
+    let bound = terms::match_text(
+        "($x = 1 OR ...) AND $x.k = 2",
+        "(a = 1 OR b = 1) AND b.k = 2",
+        &none,
+    )
+    .unwrap();
+    assert_eq!(bound["$x"], terms::expression("b").unwrap());
+    let pattern = pattern::parse("(Filter $x = 1, ... (Scan Table(t) AS $x))").unwrap();
+    let actual = pattern::parse("(Filter a = 1, b = 1 (Scan Table(t) AS b))").unwrap();
+    assert_eq!(
+        pattern::find(&actual, &pattern, &none)[0]["$x"],
+        terms::expression("b").unwrap()
+    );
 }
 
 #[test]

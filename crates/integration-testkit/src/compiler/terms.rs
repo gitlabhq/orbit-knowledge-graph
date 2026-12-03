@@ -269,21 +269,29 @@ fn one_term(value: &Expr) -> bool {
     )
 }
 
-fn matches(pattern: &Expr, actual: &Expr, captures: &Captures, whole: bool) -> Option<Captures> {
+pub type Next<'a> = &'a mut dyn FnMut(Captures) -> Option<Captures>;
+
+fn matches(
+    pattern: &Expr,
+    actual: &Expr,
+    captures: &Captures,
+    whole: bool,
+    next: Next,
+) -> Option<Captures> {
     match (pattern, actual) {
-        (Expr::Atom(hole), _) if hole == "?" => {
-            (whole || one_term(actual)).then(|| captures.clone())
+        (Expr::Atom(hole), _) if hole == "?" && (whole || one_term(actual)) => {
+            next(captures.clone())
         }
         (Expr::Atom(name), actual) if name.starts_with('$') => match captures.get(name) {
-            Some(bound) => (bound == actual).then(|| captures.clone()),
-            None if !whole && !one_term(actual) => None,
-            None => {
+            Some(bound) if bound == actual => next(captures.clone()),
+            None if whole || one_term(actual) => {
                 let mut captures = captures.clone();
                 captures.insert(name.clone(), actual.clone());
-                Some(captures)
+                next(captures)
             }
+            _ => None,
         },
-        (Expr::Seq(pattern), Expr::Seq(actual)) => positional(pattern, actual, captures),
+        (Expr::Seq(pattern), Expr::Seq(actual)) => positional(pattern, actual, captures, next),
         (
             Expr::List {
                 open,
@@ -297,41 +305,51 @@ fn matches(pattern: &Expr, actual: &Expr, captures: &Captures, whole: bool) -> O
             },
         ) if open == other && set == other_set => {
             if *set {
-                bag(&distinct(pattern), &distinct(actual), captures, true)
+                bag(&distinct(pattern), &distinct(actual), captures, true, next)
             } else {
-                positional(pattern, actual, captures)
+                positional(pattern, actual, captures, next)
             }
         }
         (Expr::Bag(connective, pattern), Expr::Bag(other, actual)) if connective == other => {
-            bag(pattern, actual, captures, true)
+            bag(pattern, actual, captures, true, next)
         }
         (Expr::Compare(operator, left, right), Expr::Compare(other, actual_left, actual_right))
             if operator == other =>
         {
-            matches(left, actual_left, captures, false)
-                .and_then(|captures| matches(right, actual_right, &captures, false))
-                .or_else(|| {
-                    matches!(*operator, "=" | "!=")
-                        .then(|| matches(left, actual_right, captures, false))
-                        .flatten()
-                        .and_then(|captures| matches(right, actual_left, &captures, false))
+            let mut sides = |actual_left: &Expr, actual_right: &Expr| {
+                matches(left, actual_left, captures, false, &mut |captures| {
+                    matches(right, actual_right, &captures, false, next)
                 })
+            };
+            sides(actual_left, actual_right).or_else(|| {
+                matches!(*operator, "=" | "!=")
+                    .then(|| sides(actual_right, actual_left))
+                    .flatten()
+            })
         }
-        (Expr::Not(pattern), Expr::Not(actual)) => matches(pattern, actual, captures, false),
-        _ => (pattern == actual).then(|| captures.clone()),
+        (Expr::Not(pattern), Expr::Not(actual)) => matches(pattern, actual, captures, false, next),
+        _ if pattern == actual => next(captures.clone()),
+        _ => None,
     }
 }
 
-fn positional(pattern: &[Expr], actual: &[Expr], captures: &Captures) -> Option<Captures> {
+fn positional(
+    pattern: &[Expr],
+    actual: &[Expr],
+    captures: &Captures,
+    next: Next,
+) -> Option<Captures> {
     if pattern.len() != actual.len() {
         return None;
     }
-    pattern
-        .iter()
-        .zip(actual)
-        .try_fold(captures.clone(), |captures, (pattern, actual)| {
-            matches(pattern, actual, &captures, false)
-        })
+    let (Some((first, rest)), Some((node, remaining))) =
+        (pattern.split_first(), actual.split_first())
+    else {
+        return next(captures.clone());
+    };
+    matches(first, node, captures, false, &mut |captures| {
+        positional(rest, remaining, &captures, next)
+    })
 }
 
 fn distinct(values: &[Expr]) -> Vec<Expr> {
@@ -344,7 +362,13 @@ fn distinct(values: &[Expr]) -> Vec<Expr> {
     unique
 }
 
-fn bag(pattern: &[Expr], actual: &[Expr], captures: &Captures, whole: bool) -> Option<Captures> {
+fn bag(
+    pattern: &[Expr],
+    actual: &[Expr],
+    captures: &Captures,
+    whole: bool,
+    next: Next,
+) -> Option<Captures> {
     let open = pattern
         .iter()
         .any(|value| *value == Expr::Atom(OPEN.into()));
@@ -359,7 +383,9 @@ fn bag(pattern: &[Expr], actual: &[Expr], captures: &Captures, whole: bool) -> O
         .into_iter()
         .map(|value| {
             let fits = (0..actual.len())
-                .filter(|&index| matches(value, &actual[index], captures, whole).is_some())
+                .filter(|&index| {
+                    matches(value, &actual[index], captures, whole, &mut Some).is_some()
+                })
                 .collect();
             (value, fits)
         })
@@ -371,50 +397,83 @@ fn bag(pattern: &[Expr], actual: &[Expr], captures: &Captures, whole: bool) -> O
         used: &mut [bool],
         captures: &Captures,
         whole: bool,
+        next: Next,
     ) -> Option<Captures> {
         let Some(((value, fits), rest)) = candidates.split_first() else {
-            return Some(captures.clone());
+            return next(captures.clone());
         };
-        fits.iter().find_map(|&index| {
+        for &index in fits {
             if used[index] {
-                return None;
+                continue;
             }
-            let captures = matches(value, &actual[index], captures, whole)?;
             used[index] = true;
-            let result = assign(rest, actual, used, &captures, whole);
+            let result = matches(value, &actual[index], captures, whole, &mut |captures| {
+                assign(rest, actual, used, &captures, whole, next)
+            });
             used[index] = false;
-            result
-        })
+            if result.is_some() {
+                return result;
+            }
+        }
+        None
     }
+    let mut tried = Vec::new();
     assign(
         &candidates,
         actual,
         &mut vec![false; actual.len()],
         captures,
         whole,
+        &mut |captures| {
+            if tried.contains(&captures) {
+                return None;
+            }
+            tried.push(captures.clone());
+            next(captures)
+        },
     )
 }
 
-pub fn match_items(pattern: &[String], actual: &[String], captures: &Captures) -> Option<Captures> {
+pub fn match_items(
+    pattern: &[String],
+    actual: &[String],
+    captures: &Captures,
+    next: Next,
+) -> Option<Captures> {
     let parse = |texts: &[String]| -> Option<Vec<Expr>> {
         texts
             .iter()
             .map(|text| operand(&parse(text).ok()?).ok())
             .collect()
     };
-    bag(&parse(pattern)?, &parse(actual)?, captures, false)
+    bag(&parse(pattern)?, &parse(actual)?, captures, false, next)
 }
 
 pub fn match_text(pattern: &str, actual: &str, captures: &Captures) -> Option<Captures> {
+    match_text_then(pattern, actual, captures, &mut Some)
+}
+
+pub fn match_text_then(
+    pattern: &str,
+    actual: &str,
+    captures: &Captures,
+    next: Next,
+) -> Option<Captures> {
     matches(
         &expression(pattern).ok()?,
         &expression(actual).ok()?,
         captures,
         false,
+        next,
     )
 }
 
-pub fn match_prefix(pattern: &str, actual: &str, captures: &Captures) -> Option<Captures> {
+pub fn match_prefix(
+    pattern: &str,
+    actual: &str,
+    captures: &Captures,
+    next: Next,
+) -> Option<Captures> {
     let pattern = parse(pattern).ok()?;
     let actual = parse(actual).ok()?;
     matches(
@@ -422,6 +481,7 @@ pub fn match_prefix(pattern: &str, actual: &str, captures: &Captures) -> Option<
         &build(actual.get(..pattern.len())?).ok()?,
         captures,
         false,
+        next,
     )
 }
 
