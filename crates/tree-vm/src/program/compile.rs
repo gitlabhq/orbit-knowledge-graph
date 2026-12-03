@@ -66,12 +66,36 @@ fn field(n: Option<Node<'_>>, key: &str) -> Option<String> {
     n.and_then(|n| get(n, key)).and_then(str).map(str::to_owned)
 }
 
-fn budget(n: Option<Node<'_>>) -> BudgetSpec {
-    BudgetSpec {
-        label: field(n, "label"),
-        tree: field(n, "tree"),
-        scope: field(n, "scope"),
-        exhausted: field(n.and_then(|n| get(n, "exhausted")), "fail_input"),
+/// The config's budgets, resolved once per region, and the keys the regions named.
+struct Budgets<'a> {
+    set: &'a BTreeMap<String, u64>,
+    named: RefCell<BTreeSet<String>>,
+}
+
+impl Budgets<'_> {
+    fn spec(&self, n: Option<Node<'_>>) -> BudgetSpec {
+        let limit = |key: &str| {
+            let name = field(n, key)?;
+            let ms = self.set.get(&name).copied();
+            self.named.borrow_mut().insert(name);
+            ms
+        };
+        BudgetSpec {
+            label: field(n, "label"),
+            tree: limit("tree"),
+            scope: limit("scope"),
+            exhausted: field(n.and_then(|n| get(n, "exhausted")), "fail_input"),
+        }
+    }
+
+    fn check(&self) -> R<()> {
+        match self.set.keys().find(|k| !self.named.borrow().contains(*k)) {
+            Some(key) => err(
+                "unknown_budget",
+                format!("budget {key}: no region names it"),
+            ),
+            None => Ok(()),
+        }
     }
 }
 
@@ -171,7 +195,12 @@ pub(crate) fn build(
     owned: Declared,
     modules: &Modules,
     registered: Vec<Registration>,
+    budgets: &BTreeMap<String, u64>,
 ) -> R<Plan> {
+    let budgets = Budgets {
+        set: budgets,
+        named: RefCell::default(),
+    };
     let declared = &owned;
     let registry = Registry::new(registered);
     let p = modules.pipeline;
@@ -215,7 +244,7 @@ pub(crate) fn build(
     let indexes = RefCell::new(Vec::new());
     let vocab = Vocab { symbols, declared };
     let c = Compiler::new(
-        &registry, modules, &shared, &ids, &settings, &tables, vocab, &indexes,
+        &registry, modules, &shared, &ids, &settings, &tables, vocab, &indexes, &budgets,
     )?;
     let mut plan = Plan::new(&registry);
     let overrides = c.defs(&mut plan)?;
@@ -255,8 +284,9 @@ pub(crate) fn build(
         &lowered,
         &groups,
         declared.input_set(),
-        budget(get(p, "parse")),
+        budgets.spec(get(p, "parse")),
     );
+    budgets.check()?;
     let defs = plan
         .defs
         .iter()
@@ -633,6 +663,7 @@ struct Compiler<'a> {
     declared: &'a Declared,
     indexes: &'a RefCell<Vec<IndexSpec>>,
     tables: &'a Tables,
+    budgets: &'a Budgets<'a>,
 }
 
 impl<'a> Compiler<'a> {
@@ -649,6 +680,7 @@ impl<'a> Compiler<'a> {
         tables: &'a Tables,
         vocab: Vocab<'a>,
         indexes: &'a RefCell<Vec<IndexSpec>>,
+        budgets: &'a Budgets<'a>,
     ) -> R<Self> {
         let mut defs: Arity = HashMap::new();
         let mut next = 0u16;
@@ -714,6 +746,7 @@ impl<'a> Compiler<'a> {
             declared: vocab.declared,
             indexes,
             tables,
+            budgets,
         })
     }
 
@@ -1065,7 +1098,7 @@ impl<'a> Compiler<'a> {
             parses,
             shadows,
         };
-        let node = plan.add_scan(scan, budget(get(n, "budget")), until_stable);
+        let node = plan.add_scan(scan, self.budgets.spec(get(n, "budget")), until_stable);
         let mut seqs: HashMap<(usize, bool), At> = HashMap::new();
         let mut seq = |plan: &mut Plan, rules: usize, mounted: bool| {
             *seqs

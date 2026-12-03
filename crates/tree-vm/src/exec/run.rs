@@ -15,7 +15,7 @@ use crate::plan::{Again, At, Body, Op, ROUNDS};
 use crate::program::TreeSets;
 use crate::program::counters::Counters;
 use crate::program::out::Row;
-use crate::sentinel::{Axis, Meter, Stop};
+use crate::sentinel::{Meter, Stop};
 use crate::tree::graph::{End, Graph, ends};
 use crate::tree::symbols::TreeSet;
 use crate::tree::value::{Loc, Val};
@@ -212,17 +212,16 @@ impl<'a> Exec<'a> {
     fn parse_inputs(&mut self, at: At) -> Result<(), Stop> {
         let engine = self.engine;
         let region = engine.image.plan.region(at);
-        let (label, key) = (
+        let (label, ms) = (
             region.map_or("parse", |r| r.label),
-            region.and_then(|r| r.tree.as_deref()),
+            region.and_then(|r| r.tree),
         );
         let parse = std::mem::take(&mut self.parse);
         let texts: Vec<Input<'_>> = parse.iter().map(|i| self.with_text(i)).collect();
         let built: Vec<_> = (texts.par_iter())
             .map(|input| {
                 let grammar = input.grammar.expect("a parsed input names its grammar");
-                let meter = Meter::tree(&engine.image.config, label, key, input.name, None)
-                    .under(self.limits);
+                let meter = self.limits.enter(label, ms, input.name, None);
                 let (mut tree, cut) = engine.build(grammar, *input, &meter)?;
                 tree.guards = engine.variant(grammar, &self.active);
                 Ok::<_, Stop>((tree, cut))
@@ -238,7 +237,7 @@ impl<'a> Exec<'a> {
                     }
                     trees.push(Slot::new(input, vec![tree]));
                 }
-                Err(stop) if stop.axis == Axis::Cancel => return Err(stop),
+                Err(stop) if self.limits.cancelled() => return Err(stop),
                 Err(stop) => self.fail(parsed.name, engine.reason(region, &stop), Some(stop)),
             }
         }
@@ -346,12 +345,8 @@ impl<'a> Exec<'a> {
         let engine = self.engine;
         let (scan, region) = (engine.image.plan.scan(at), engine.image.plan.region(at));
         let label = region.map_or("", |r| r.label);
-        let scope = self.limits.scope(
-            &engine.image.config,
-            label,
-            region.and_then(|r| r.scope.as_deref()),
-        );
-        scope.spend(0)?;
+        let scope = (self.limits).enter(label, region.and_then(|r| r.scope), "", None);
+        scope.spend()?;
         let walks = match self.barrier {
             true => scan.walks,
             false => TreeSets::only(engine.image.plan.declared.input_set()),
@@ -410,7 +405,7 @@ impl<'a> Exec<'a> {
                         }
                         self.add(out);
                     }
-                    Err(s) if s.axis == Axis::Cancel => return Err(s),
+                    Err(s) if self.limits.cancelled() => return Err(s),
                     Err(e) => stop = self.stopped(at, s, e).or(stop),
                 }
             }
@@ -463,7 +458,7 @@ impl<'a> Exec<'a> {
             for (&i, done) in pending.iter().zip(done) {
                 match done {
                     Ok(out) => runs[i] = Some(out),
-                    Err(s) if s.axis == Axis::Cancel => return Err(s),
+                    Err(s) if self.limits.cancelled() => return Err(s),
                     Err(s) => stops.push((tasks[i], s)),
                 }
             }
@@ -541,14 +536,7 @@ fn run_task(
     let region = plan.region(task.at);
     let name = task.trees(s, own.as_deref()).slot(s).trees[0].name.clone();
     let label = region.map_or("", |r| r.label);
-    let tree_meter = Meter::tree(
-        &engine.image.config,
-        label,
-        region.and_then(|r| r.tree.as_deref()),
-        &name,
-        Some(s),
-    );
-    let meter = tree_meter.under(task.scope);
+    let meter = (task.scope).enter(label, region.and_then(|r| r.tree), &name, Some(s));
     let begun = Instant::now();
     let mut out = Out::default();
     let mut k = 0;
@@ -570,7 +558,6 @@ fn run_task(
                 let at = Walking {
                     task,
                     meter: &meter,
-                    tree_meter: &tree_meter,
                     k,
                     ti,
                     rules,
@@ -610,7 +597,6 @@ fn run_task(
 struct Walking<'w> {
     task: &'w Task<'w>,
     meter: &'w Meter,
-    tree_meter: &'w Meter,
     k: usize,
     ti: Id<Tree>,
     rules: usize,
@@ -674,14 +660,8 @@ impl Walking<'_> {
                 );
                 let edits = std::mem::take(&mut local.out.edits);
                 if let (false, Some(slot)) = (edits.is_empty(), own.as_deref_mut()) {
-                    let (dirt, moved) = edit::apply(
-                        &mut slot.trees,
-                        self.k,
-                        walk,
-                        engine,
-                        self.tree_meter,
-                        edits,
-                    );
+                    let (dirt, moved) =
+                        edit::apply(&mut slot.trees, self.k, walk, engine, self.meter, edits);
                     if dirt.indexes {
                         slot.pieces.take();
                         *reindex = true;

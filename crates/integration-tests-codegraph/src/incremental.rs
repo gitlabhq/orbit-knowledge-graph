@@ -97,9 +97,10 @@ fn suite_limits(suite: &TestSuite) -> Config {
         max_tree_depth: suite.max_tree_depth.unwrap_or(limits.max_tree_depth),
         ..limits
     };
-    suite.budgets.iter().fold(limits, |limits, (name, &ms)| {
-        limits.budget(name, tree_vm::ext::Axis::Millis, ms)
-    })
+    suite
+        .budgets
+        .iter()
+        .fold(limits, |limits, (name, &ms)| limits.budget(name, ms))
 }
 
 fn default_limits() -> Config {
@@ -119,14 +120,13 @@ fn default_limits() -> Config {
         ("file_parse_ms", pipeline.per_file_parse_timeout_ms),
         ("file_rewrite_ms", pipeline.per_file_walk_timeout_ms),
         ("file_link_ms", pipeline.per_file_ssa_timeout_ms),
-        ("file_resolve_ms", pipeline.per_file_timeout_ms),
         (
             "cross_file_resolve_ms",
             pipeline.cross_file_resolve_timeout_ms,
         ),
     ] {
         if ms != 0 {
-            limits = limits.budget(name, tree_vm::ext::Axis::Millis, ms);
+            limits = limits.budget(name, ms);
         }
     }
     limits
@@ -137,15 +137,15 @@ pub fn run_incremental_suite(yaml: &str) {
         .stack_size(driver::WORKER_STACK_BYTES)
         .build()
         .expect("worker pool")
-        .install(|| index_and_check(yaml, None))
+        .install(|| index_and_check(yaml, &Meter::none()))
         .expect("suite exceeded the total budget");
 }
 
 pub fn check_incremental_suite(yaml: &str, run: &Meter) -> Result<(), Error> {
-    index_and_check(yaml, Some(run))
+    index_and_check(yaml, run)
 }
 
-fn index_and_check(yaml: &str, budget: Option<&Meter>) -> Result<(), Error> {
+fn index_and_check(yaml: &str, run: &Meter) -> Result<(), Error> {
     let Some(suite) = load_suite(yaml) else {
         return Ok(());
     };
@@ -187,17 +187,7 @@ fn index_and_check(yaml: &str, budget: Option<&Meter>) -> Result<(), Error> {
         )
         .expect("load fixtures"),
     );
-    let run = |engine: &Engine| match budget {
-        Some(run) => run.clone(),
-        None => Meter::of(&engine.config()),
-    };
-    let graph = driver::index(
-        &engine,
-        family,
-        Session::default(),
-        &repository,
-        &run(&engine),
-    )?;
+    let graph = driver::index(&engine, family, Session::default(), &repository, run)?;
     let (mut state, mut failures) = check(
         &engine,
         graph,
@@ -229,7 +219,7 @@ fn index_and_check(yaml: &str, budget: Option<&Meter>) -> Result<(), Error> {
             )
             .expect("load changed fixtures"),
         );
-        let graph = driver::index(&engine, family, state, &changes, &run(&engine))?;
+        let graph = driver::index(&engine, family, state, &changes, run)?;
         let (next, step_failures) = check(
             &engine,
             graph,

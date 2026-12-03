@@ -43,9 +43,9 @@ fn per_file_budgets_count_thread_cpu_time_not_time_asleep() {
     let engine = code_graph_incremental::CodeGraph::engine("python")
         .config(
             Config::UNLIMITED
-                .budget("file_parse_ms", Axis::Millis, BUDGET_MS)
-                .budget("file_rewrite_ms", Axis::Millis, BUDGET_MS)
-                .budget("file_link_ms", Axis::Millis, BUDGET_MS),
+                .budget("file_parse_ms", BUDGET_MS)
+                .budget("file_rewrite_ms", BUDGET_MS)
+                .budget("file_link_ms", BUDGET_MS),
         )
         .build()
         .unwrap();
@@ -76,7 +76,7 @@ fn a_time_budget_kills_with_its_label() {
         repeat(200, "    'k{i}': {i},\n")
     );
     write_all(repo.path(), &[("table.py", &table)]);
-    let limits = Config::UNLIMITED.budget("file_rewrite_ms", Axis::Millis, 0);
+    let limits = Config::UNLIMITED.budget("file_rewrite_ms", 0);
     let engine = code_graph_incremental::CodeGraph::engine("python")
         .config(limits)
         .build()

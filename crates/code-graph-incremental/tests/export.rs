@@ -402,11 +402,7 @@ fn cross_file_timeout_still_exports_every_family() {
     driver::repository(
         common::walk(repo.path()),
         driver::Options {
-            limits: Config::UNLIMITED.budget(
-                "cross_file_resolve_ms",
-                tree_vm::ext::Axis::Millis,
-                0,
-            ),
+            limits: Config::UNLIMITED.budget("cross_file_resolve_ms", 0),
             observer: stops.clone(),
             ..options()
         },
@@ -428,11 +424,7 @@ fn cross_file_timeout_still_exports_every_family() {
     assert_eq!(definitions, ["python_function", "typescriptFunction"]);
     let kills = stops.0.lock().unwrap();
     assert_eq!(kills.len(), 2);
-    assert!(
-        kills
-            .iter()
-            .all(|skip| skip.label == "resolve" && skip.axis != tree_vm::ext::Axis::Cancel)
-    );
+    assert!(kills.iter().all(|skip| skip.label == "resolve"));
 }
 
 #[derive(Default)]

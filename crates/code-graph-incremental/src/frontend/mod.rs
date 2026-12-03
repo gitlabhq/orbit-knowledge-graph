@@ -32,7 +32,7 @@ impl Grammar {
             }
             Grammar::Native(read) => {
                 let tree = read(source, vocab, input.name);
-                limits.spend(0)?;
+                limits.spend()?;
                 Ok((tree, None))
             }
         }

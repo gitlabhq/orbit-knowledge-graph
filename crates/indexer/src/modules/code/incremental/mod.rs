@@ -34,7 +34,6 @@ pub(super) fn limits(config: &CodeIndexingPipelineConfig) -> tree_vm::Config {
         ("file_parse_ms", config.per_file_parse_timeout_ms),
         ("file_rewrite_ms", config.per_file_walk_timeout_ms),
         ("file_link_ms", config.per_file_ssa_timeout_ms),
-        ("file_resolve_ms", config.per_file_timeout_ms),
         (
             "cross_file_resolve_ms",
             config.cross_file_resolve_timeout_ms,
@@ -43,7 +42,7 @@ pub(super) fn limits(config: &CodeIndexingPipelineConfig) -> tree_vm::Config {
     .into_iter()
     .filter(|(_, ms)| *ms != 0)
     .fold(config_without_budgets, |limits, (name, ms)| {
-        limits.budget(name, tree_vm::ext::Axis::Millis, ms)
+        limits.budget(name, ms)
     })
 }
 

@@ -77,11 +77,7 @@ impl Project<'_> {
                 }
                 let read_at = std::time::SystemTime::now();
                 let engine = code_graph_incremental::CodeGraph::engine(family.group())
-                    .config(Config::UNLIMITED.budget(
-                        "total_ms",
-                        tree_vm::ext::Axis::Millis,
-                        self.budget_ms,
-                    ))
+                    .config(Config::UNLIMITED.budget("total_ms", self.budget_ms))
                     .build()?;
                 let (state, report) = self.indexing(&engine, paths)?.index(&engine)?;
                 let snapshot = self.snapshot_path(family);
@@ -229,8 +225,7 @@ impl Project<'_> {
         Ok(Indexing {
             root: self.git.repo_path.clone(),
             paths,
-            run: Meter::of(&engine.config())
-                .cancel(Arc::new(move || cancel.load(Ordering::Relaxed))),
+            run: Meter::none().cancel(Arc::new(move || cancel.load(Ordering::Relaxed))),
             bars: self.progress.map(|bars| bars.family(files)),
         })
     }
@@ -538,7 +533,7 @@ impl Reader<'_> {
         read_at: std::time::SystemTime,
     ) -> Result<(Refreshed, Vec<String>, bool)> {
         let snapshot = snapshot_file(self.state_dir, family);
-        let config = Config::UNLIMITED.budget("total_ms", tree_vm::ext::Axis::Millis, budget_ms);
+        let config = Config::UNLIMITED.budget("total_ms", budget_ms);
         let (engine, state) = match self.families.contains(&family) {
             true => code_graph_incremental::driver::open(&snapshot, family, config)
                 .with_context(|| format!("failed to load {}", snapshot.display()))?,

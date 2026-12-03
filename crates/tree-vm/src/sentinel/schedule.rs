@@ -66,7 +66,7 @@ impl Scheduler {
         let run = limits
             .clone()
             .cancel(Arc::new(move || *failure.lock() == Turn::Failed));
-        run.spend(0)?;
+        run.spend()?;
         let threads = match options.threads {
             0 => std::thread::available_parallelism().map_or(1, usize::from),
             n => n,
@@ -94,13 +94,13 @@ impl Scheduler {
                     };
                     scope.spawn(move || {
                         let mut turn = order.turn();
-                        let outcome = run.spend(0).map_err(E::from).and_then(|()| {
+                        let outcome = run.spend().map_err(E::from).and_then(|()| {
                             on_pool(name, pool_threads, options.stack_bytes, || {
                                 let value = work(index, run)?;
                                 order.wait(index);
-                                run.spend(0)?;
+                                run.spend()?;
                                 let out = emit(index, value)?;
-                                run.spend(0)?;
+                                run.spend()?;
                                 Ok(out)
                             })
                         });

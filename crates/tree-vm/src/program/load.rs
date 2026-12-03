@@ -30,7 +30,7 @@ pub(crate) fn load(
         .collect();
     let (modules, routes) = read::load(pipeline.root(), &named, scopes)?;
     let declared = compile::declare(&symbols, &modules)?;
-    let plan = compile::build(&symbols, declared, &modules, registered)?;
+    let plan = compile::build(&symbols, declared, &modules, registered, &config.budgets)?;
     let image = Image {
         symbols,
         config,

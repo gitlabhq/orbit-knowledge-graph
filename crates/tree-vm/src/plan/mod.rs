@@ -171,8 +171,9 @@ pub(crate) enum Body {
 pub(crate) struct Region {
     pub(crate) nodes: Vec<At>,
     pub(crate) label: &'static str,
-    pub(crate) tree: Option<String>,
-    pub(crate) scope: Option<String>,
+    /// Millisecond limits of each tree's run and of the whole node.
+    pub(crate) tree: Option<u64>,
+    pub(crate) scope: Option<u64>,
     /// The failure reason a failed input records when this region's own meter ran out.
     pub(crate) reason: Option<String>,
 }

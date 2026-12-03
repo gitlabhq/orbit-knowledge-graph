@@ -1,40 +1,13 @@
 use std::collections::BTreeMap;
 
-use crate::sentinel::Axis;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
-    pub budgets: BTreeMap<String, (Axis, u64)>,
+    /// Millisecond limits by the budget key a pipeline region names.
+    pub budgets: BTreeMap<String, u64>,
     pub max_inputs: usize,
     pub max_tree_depth: usize,
     pub max_tree_edges: usize,
     pub max_set_input_bytes: u64,
-    pub log: bool,
-    pub checkpoints: Keep,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum Keep {
-    #[default]
-    None,
-    Every,
-    At(Vec<Position>),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
-pub struct Position {
-    pub group: String,
-    pub pass: usize,
-}
-
-impl Keep {
-    pub fn keeps(&self, at: &Position) -> bool {
-        match self {
-            Keep::None => false,
-            Keep::Every => true,
-            Keep::At(positions) => positions.contains(at),
-        }
-    }
 }
 
 impl Config {
@@ -44,12 +17,10 @@ impl Config {
         max_tree_depth: 0,
         max_tree_edges: 0,
         max_set_input_bytes: 0,
-        log: false,
-        checkpoints: Keep::None,
     };
 
-    pub fn budget(mut self, name: &str, axis: Axis, limit: u64) -> Self {
-        self.budgets.insert(name.to_string(), (axis, limit));
+    pub fn budget(mut self, name: &str, ms: u64) -> Self {
+        self.budgets.insert(name.to_string(), ms);
         self
     }
 }

@@ -8,26 +8,13 @@ use std::time::{Duration, Instant};
 
 use cpu_time::ThreadTime;
 
-use crate::sentinel::config::Config;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Axis {
     Millis,
     Steps,
     Count,
     Bytes,
-    Cancel,
     Fail,
-}
-
-impl Axis {
-    pub(crate) fn show(self, n: u64) -> String {
-        match self {
-            Self::Millis => format!("{n}ms"),
-            Self::Steps => format!("{n} steps"),
-            _ => n.to_string(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +24,7 @@ pub struct Stop {
     pub axis: Axis,
     pub spent: u64,
     pub limit: u64,
+    /// False for a cut, which keeps what was built so far.
     pub fatal: bool,
     /// The slot of the tree whose meter raised it; none for a scope's.
     pub tree: Option<u32>,
@@ -71,37 +59,15 @@ impl Stop {
 
 impl std::fmt::Display for Stop {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (label, path, spent, limit) = (&self.label, &self.name, self.spent, self.limit);
-        match (self.axis, path.is_empty()) {
-            (Axis::Cancel, _) => write!(f, "{label} cancelled"),
-            (Axis::Count, true) => write!(f, "{label} reached {spent} against a limit of {limit}"),
-            (Axis::Count, false) => write!(
-                f,
-                "{path} reached {spent} in {label} against a limit of {limit}"
-            ),
-            (Axis::Bytes, true) => write!(
-                f,
-                "{label} had {spent} bytes left against a reserve of {limit}"
-            ),
-            (Axis::Bytes, false) => write!(
-                f,
-                "{path} had {spent} bytes of {label} left against a reserve of {limit}"
-            ),
-            (Axis::Fail, true) => write!(f, "{label} returned no result"),
-            (Axis::Fail, false) => write!(f, "{label} returned no result for {path}"),
-            (axis, true) => write!(
-                f,
-                "{label} ran {} against a {} budget",
-                axis.show(spent),
-                axis.show(limit)
-            ),
-            (axis, false) => write!(
-                f,
-                "{path} ran {} in {label} against a {} budget",
-                axis.show(spent),
-                axis.show(limit)
-            ),
-        }
+        let Self {
+            label,
+            name,
+            axis,
+            spent,
+            limit,
+            ..
+        } = self;
+        write!(f, "{label} stopped {name} at {spent} of {limit} ({axis:?})")
     }
 }
 
@@ -139,15 +105,24 @@ enum Latch {
 
 const CHECK_EVERY: u32 = 4096;
 
+type Cancel = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// A run-wide step cap, shared by every meter under the one that set it.
+struct Steps {
+    spent: AtomicU64,
+    limit: u64,
+}
+
+/// The meter of one region a node runs in, under the meter of the region around it.
 pub struct Meter {
     label: &'static str,
     path: String,
     tree: Option<u32>,
     clock: Clock,
     time: Option<Duration>,
-    steps: Vec<(Arc<AtomicU64>, u64)>,
-    cancel: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
-    scope: Option<Box<Meter>>,
+    cancel: Option<Cancel>,
+    parent: Option<Box<Meter>>,
+    steps: Option<Arc<Steps>>,
     ticks: AtomicU32,
     flushed: AtomicU32,
     stopped: AtomicBool,
@@ -157,36 +132,26 @@ pub struct Meter {
 impl Clone for Meter {
     fn clone(&self) -> Self {
         Self {
-            label: self.label,
             path: self.path.clone(),
-            tree: self.tree,
-            clock: self.clock,
-            time: self.time,
-            steps: self.steps.clone(),
             cancel: self.cancel.clone(),
-            scope: self.scope.clone(),
-            ..Self::new("", "", None)
+            parent: self.parent.clone(),
+            steps: self.steps.clone(),
+            ..Self::fresh(self.label, self.tree, self.clock, self.time)
         }
     }
 }
 
 impl Meter {
-    fn new(label: &'static str, path: &str, budget: Option<(Axis, u64)>) -> Self {
+    fn fresh(label: &'static str, tree: Option<u32>, clock: Clock, time: Option<Duration>) -> Self {
         Self {
             label,
-            path: path.to_string(),
-            tree: None,
-            clock: Clock::Wall(Instant::now()),
-            time: match budget {
-                Some((Axis::Millis, ms)) => Some(Duration::from_millis(ms)),
-                _ => None,
-            },
-            steps: match budget {
-                Some((Axis::Steps, limit)) => vec![(Arc::default(), limit)],
-                _ => Vec::new(),
-            },
+            path: String::new(),
+            tree,
+            clock,
+            time,
             cancel: None,
-            scope: None,
+            parent: None,
+            steps: None,
             ticks: AtomicU32::new(0),
             flushed: AtomicU32::new(0),
             stopped: AtomicBool::new(false),
@@ -195,18 +160,26 @@ impl Meter {
     }
 
     pub fn none() -> Self {
-        Self::new("", "", None)
+        Self::fresh("", None, Clock::Wall(Instant::now()), None)
     }
 
+    /// A run meter that stops after `limit` steps, so a gate's cut does not depend on the clock.
     pub fn steps(limit: u64) -> Self {
-        Self::new("run", "", Some((Axis::Steps, limit)))
+        Self {
+            steps: Some(Arc::new(Steps {
+                spent: AtomicU64::new(0),
+                limit,
+            })),
+            ..Self::fresh("run", None, Clock::Wall(Instant::now()), None)
+        }
     }
 
-    pub fn of(config: &Config) -> Self {
-        Self::none().scope(config, "run", Some("total_ms"))
+    pub fn steps_spent(&self) -> u64 {
+        self.steps.as_ref().map_or(0, |s| s.spent.load(Relaxed))
     }
 
-    pub fn cancel(mut self, when: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+    /// Adds a run signal: once it holds, every meter under this one stops.
+    pub fn cancel(mut self, when: Cancel) -> Self {
         self.cancel = Some(match self.cancel.take() {
             Some(prior) => Arc::new(move || when() || prior()),
             None => when,
@@ -214,84 +187,67 @@ impl Meter {
         self
     }
 
-    pub fn steps_spent(&self) -> u64 {
-        self.steps
-            .first()
-            .map_or(0, |(spent, _)| spent.load(Relaxed))
-    }
-
-    pub fn spend(&self, steps: u64) -> Result<(), Stop> {
-        for (spent, _) in &self.steps {
-            spent.fetch_add(steps, Relaxed);
-        }
-        let over = self
-            .steps
-            .iter()
-            .find_map(|(spent, limit)| {
-                let spent = spent.load(Relaxed);
-                (spent > *limit).then_some((Axis::Steps, spent, *limit))
-            })
-            .or_else(|| {
-                let time = self.time?;
-                let spent = self.clock.over(time)?;
-                Some((
-                    Axis::Millis,
-                    spent.as_millis() as u64,
-                    time.as_millis() as u64,
-                ))
-            });
-        let (axis, spent, limit) = match over {
-            _ if self.cancel.as_ref().is_some_and(|cancelled| cancelled()) => (Axis::Cancel, 0, 0),
-            Some(over) => over,
-            None => return Ok(()),
-        };
-        Err(Stop {
-            tree: self.tree,
-            ..Stop::new(self.label, &self.path, axis, spent, limit)
-        })
-    }
-
-    fn child(&self, label: &'static str, path: &str, budget: Option<(Axis, u64)>) -> Self {
-        let mut child = Self::new(label, path, budget);
-        if matches!(self.clock, Clock::Thread(..)) {
-            child = child.on_thread_cpu();
-        }
-        if let Some(parent) = self.time {
-            let left = parent.saturating_sub(self.clock.spent());
-            child.time = Some(child.time.map_or(left, |time| time.min(left)));
-        }
-        child.steps.extend(self.steps.iter().cloned());
-        child.cancel = self.cancel.clone();
-        child
-    }
-
-    fn on_thread_cpu(mut self) -> Self {
-        self.clock = Clock::Thread(Instant::now(), ThreadTime::now().as_duration());
-        self
-    }
-
-    pub(crate) fn scope(&self, config: &Config, label: &'static str, key: Option<&str>) -> Self {
-        self.child(label, "", budget(config, key))
-    }
-
-    pub(crate) fn tree(
-        config: &Config,
+    /// A region's meter under this one; one with a path meters that input on its thread's CPU time.
+    pub(crate) fn enter(
+        &self,
         label: &'static str,
-        key: Option<&str>,
+        ms: Option<u64>,
         path: &str,
         tree: Option<u32>,
     ) -> Self {
+        let clock = match path.is_empty() {
+            true => Clock::Wall(Instant::now()),
+            false => Clock::Thread(Instant::now(), ThreadTime::now().as_duration()),
+        };
         Self {
-            tree,
-            ..Self::new(label, path, budget(config, key)).on_thread_cpu()
+            path: path.to_string(),
+            parent: Some(Box::new(self.clone())),
+            steps: self.steps.clone(),
+            ..Self::fresh(label, tree, clock, ms.map(Duration::from_millis))
         }
     }
 
-    pub(crate) fn under(&self, scope: &Meter) -> Self {
-        Self {
-            scope: Some(Box::new(scope.clone())),
-            ..self.clone()
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|cancelled| cancelled())
+            || self.parent.as_ref().is_some_and(|p| p.cancelled())
+    }
+
+    pub fn spend(&self) -> Result<(), Stop> {
+        if self.cancelled() {
+            return Err(Stop::new("cancelled", &self.path, Axis::Fail, 0, 0));
         }
+        if let Some(steps) = &self.steps
+            && steps.spent.load(Relaxed) > steps.limit
+        {
+            let spent = steps.spent.load(Relaxed);
+            return Err(Stop::new(
+                "run",
+                &self.path,
+                Axis::Steps,
+                spent,
+                steps.limit,
+            ));
+        }
+        self.over()
+    }
+
+    /// The outermost region whose time ran out, so a scope's stop wins over its tree's.
+    fn over(&self) -> Result<(), Stop> {
+        self.parent.as_ref().map_or(Ok(()), |p| p.over())?;
+        let Some(spent) = self.time.and_then(|time| self.clock.over(time)) else {
+            return Ok(());
+        };
+        let limit = self.time.map_or(0, |t| t.as_millis() as u64);
+        Err(Stop {
+            tree: self.tree,
+            ..Stop::new(
+                self.label,
+                &self.path,
+                Axis::Millis,
+                spent.as_millis() as u64,
+                limit,
+            )
+        })
     }
 
     #[inline]
@@ -305,15 +261,13 @@ impl Meter {
     }
 
     pub(crate) fn flush(&self) -> bool {
-        let ticks = self.ticks.load(Relaxed);
-        let steps = u64::from(ticks.wrapping_sub(self.flushed.swap(ticks, Relaxed)));
-        let own = self.spend(steps);
-        let checked = match &self.scope {
-            Some(scope) => scope.spend(steps).and(own),
-            None => own,
-        };
+        if let Some(steps) = &self.steps {
+            let ticks = self.ticks.load(Relaxed);
+            let delta = ticks.wrapping_sub(self.flushed.swap(ticks, Relaxed));
+            steps.spent.fetch_add(u64::from(delta), Relaxed);
+        }
         if !self.killed()
-            && let Err(stop) = checked
+            && let Err(stop) = self.spend()
         {
             self.latch(stop);
         }
@@ -367,89 +321,56 @@ impl Meter {
     }
 }
 
-fn budget(config: &Config, key: Option<&str>) -> Option<(Axis, u64)> {
-    key.and_then(|key| config.budgets.get(key).copied())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn timed(label: &'static str, path: &str, ms: u64) -> Meter {
-        Meter::new(label, path, Some((Axis::Millis, ms)))
+    fn sleep(ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
     }
 
     #[test]
-    fn a_stop_reports_the_values_it_saw() {
-        let texts = [
-            Stop::cut("depth", "a.py", 1_100, 1_024).to_string(),
-            Stop::new("stack", "a.py", Axis::Bytes, 1_000, 2_000).to_string(),
-            Stop::new("parse", "a.py", Axis::Fail, 0, 0).to_string(),
-        ];
-        assert_eq!(
-            texts,
-            [
-                "a.py reached 1100 in depth against a limit of 1024",
-                "a.py had 1000 bytes of stack left against a reserve of 2000",
-                "parse returned no result for a.py",
-            ]
-        );
-    }
-
-    #[test]
-    fn trips_after_its_budget() {
-        let s = timed("walk", "a.py", 1);
-        assert!(s.spend(0).is_ok());
-        std::thread::sleep(Duration::from_millis(3));
-        let k = s.spend(0).unwrap_err();
-        assert_eq!((k.label.as_ref(), k.name.as_str()), ("walk", "a.py"));
+    fn a_scope_trips_after_its_budget() {
+        let s = Meter::none().enter("walk", Some(1), "", None);
+        assert!(s.spend().is_ok());
+        sleep(3);
+        assert_eq!(s.spend().unwrap_err().label, "walk");
     }
 
     #[test]
     fn none_never_trips() {
-        assert!(Meter::none().spend(0).is_ok());
+        assert!(Meter::none().enter("walk", None, "", None).spend().is_ok());
     }
 
     #[test]
-    fn unbounded_child_of_unbounded_parent_never_trips_on_time() {
-        let child = Meter::none().child("walk", "a.py", None);
-        assert!(child.spend(0).is_ok());
+    fn a_tree_under_a_spent_scope_stops_with_the_scope() {
+        let scope = Meter::none().enter("run", Some(1), "", None);
+        let tree = scope.enter("walk", None, "a.py", Some(3));
+        sleep(3);
+        let stop = tree.spend().unwrap_err();
+        assert_eq!((stop.label.as_ref(), stop.tree), ("run", None));
     }
 
     #[test]
-    fn unbounded_child_of_bounded_parent_still_trips() {
-        let child = timed("run", "", 1).child("group", "", None);
-        std::thread::sleep(Duration::from_millis(3));
-        assert!(child.spend(0).is_err());
+    fn a_tree_kill_carries_its_slot() {
+        let tree = Meter::none().enter("walk", None, "a.py", Some(3));
+        tree.kill(Stop::new("edges", "a.py", Axis::Count, 2, 1));
+        assert_eq!(tree.take().unwrap().tree, Some(3));
     }
 
     #[test]
-    fn bounded_child_of_unbounded_parent_still_trips() {
-        let child = Meter::none().child("walk", "a.py", Some((Axis::Millis, 1)));
-        std::thread::sleep(Duration::from_millis(3));
-        assert!(child.spend(0).is_err());
-    }
-
-    #[test]
-    fn a_step_budget_trips_after_its_steps_and_bounds_its_children() {
+    fn a_step_cap_bounds_the_regions_under_it() {
         let run = Meter::steps(10);
-        let tree = run.child("walk", "a.py", Some((Axis::Millis, 60_000)));
-        assert!(tree.spend(10).is_ok());
-        let k = tree.spend(1).unwrap_err();
-        assert_eq!(
-            (k.label.as_ref(), k.axis, k.spent, k.limit),
-            ("walk", Axis::Steps, 11, 10)
-        );
-        assert_eq!(
-            k.to_string(),
-            "a.py ran 11 steps in walk against a 10 steps budget"
-        );
-        assert!(run.spend(0).is_err());
+        let tree = run.enter("walk", None, "a.py", Some(0));
+        (0..CHECK_EVERY).for_each(|_| _ = tree.tick());
+        assert_eq!(run.steps_spent(), u64::from(CHECK_EVERY));
+        assert_eq!(tree.spend().unwrap_err().axis, Axis::Steps);
     }
 
     #[test]
-    fn cancellation_trips_an_unbounded_meter() {
-        let s = Meter::none().cancel(Arc::new(|| true));
-        assert_eq!(s.spend(0).unwrap_err().axis, Axis::Cancel);
+    fn cancellation_reaches_every_region_under_it() {
+        let run = Meter::none().cancel(Arc::new(|| true));
+        let tree = run.enter("walk", None, "a.py", None);
+        assert_eq!(tree.spend().unwrap_err().label, "cancelled");
     }
 }

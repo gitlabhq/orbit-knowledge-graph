@@ -22,8 +22,8 @@ use crate::tree::value::{Val, Vals};
 #[derive(Default, Clone, Debug)]
 pub struct BudgetSpec {
     pub label: Option<String>,
-    pub tree: Option<String>,
-    pub scope: Option<String>,
+    pub tree: Option<u64>,
+    pub scope: Option<u64>,
     pub exhausted: Option<String>,
 }
 

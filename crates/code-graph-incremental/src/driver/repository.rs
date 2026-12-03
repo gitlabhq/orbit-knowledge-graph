@@ -32,8 +32,8 @@ pub fn repository<E: std::fmt::Display>(
     emit: impl Fn(Vec<(String, RecordBatch)>) -> Result<(), E> + Sync,
 ) -> Result<Report, Error> {
     let limits = options.limits;
-    let run = Meter::of(&limits).cancel(options.cancelled.clone());
-    run.spend(0)?;
+    let run = Meter::none().cancel(options.cancelled.clone());
+    run.spend()?;
     let emit = |batches| -> Result<(), Error> {
         emit(batches).map_err(|error| {
             Error::Export(arrow::error::ArrowError::ExternalError(
@@ -112,7 +112,7 @@ pub fn repository<E: std::fmt::Display>(
             report
                 .failures
                 .retain(|failure| owns(family, &failure.name));
-            run.spend(0)?;
+            run.spend()?;
             let mut tables =
                 crate::backend::tables::Tables::load(&engine, ontology, export_config)?;
             tables.batch_bytes = options.batch_bytes;
