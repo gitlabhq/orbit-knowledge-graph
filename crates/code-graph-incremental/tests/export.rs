@@ -18,7 +18,13 @@ fn export_with(
     config: &ExportConfig,
     envelope: Envelope,
 ) -> Result<Exported, Error> {
-    let (state, report) = driver::index(engine, "python", repository, &Meter::none())?;
+    let (state, report) = driver::index(
+        engine,
+        "python",
+        tree_vm::Session::default(),
+        repository,
+        &Meter::none(),
+    )?;
     let tables = tables::export(
         engine,
         &state,
@@ -484,8 +490,14 @@ fn exporting_deeply_nested_definitions_grows_linearly() {
         let ontology = Ontology::load_embedded().unwrap();
         let tables = Tables::load(&engine, &ontology, &ExportConfig::default()).unwrap();
         let started = Instant::now();
-        let (state, report) =
-            driver::index(&engine, "js_ts", &common::walk(repo.path()), &Meter::none()).unwrap();
+        let (state, report) = driver::index(
+            &engine,
+            "js_ts",
+            tree_vm::Session::default(),
+            &common::walk(repo.path()),
+            &Meter::none(),
+        )
+        .unwrap();
         tables::export(
             &engine,
             &state,
@@ -526,6 +538,7 @@ fn exporting_some_trees_matches_the_full_export_of_those_files() {
     let (state, report) = driver::index(
         &engine,
         "python",
+        tree_vm::Session::default(),
         &common::walk(repo.path()),
         &Meter::none(),
     )

@@ -31,6 +31,7 @@ fn traced_firing_records_calls_results_and_edges() {
     driver::index(
         &engine,
         "python",
+        tree_vm::Session::default(),
         &common::walk(repo.path()),
         &Meter::none(),
     )

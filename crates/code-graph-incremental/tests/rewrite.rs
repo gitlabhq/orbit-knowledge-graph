@@ -19,8 +19,14 @@ def run():
 ";
 
 fn rewrite_repo(engine: &Engine, root: &Path) -> (Session, Vec<Stop>) {
-    let (state, report) =
-        driver::index(engine, "python", &common::walk(root), &Meter::none()).unwrap();
+    let (state, report) = driver::index(
+        engine,
+        "python",
+        Session::default(),
+        &common::walk(root),
+        &Meter::none(),
+    )
+    .unwrap();
     let kills = report.failures.into_iter().filter_map(|f| f.stop).collect();
     (state, kills)
 }

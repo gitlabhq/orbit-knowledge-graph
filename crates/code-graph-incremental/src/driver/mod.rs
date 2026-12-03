@@ -53,65 +53,35 @@ pub fn names(session: &Session) -> impl Iterator<Item = &str> {
     (session.tree_names()).chain(session.failures().iter().map(|f| f.name.as_str()))
 }
 
+/// Runs `family`'s engine over `repository`, reading only the files `session` has not seen.
 pub fn index(
     engine: &Engine,
     family: &str,
-    repository: &Vfs<()>,
-    run: &Meter,
-) -> Result<(Session, Report), Error> {
-    reindex(engine, family, repository, Session::default(), run)
-}
-
-pub fn reindex(
-    engine: &Engine,
-    family: &str,
-    repository: &Vfs<()>,
     session: Session,
+    repository: &Vfs<()>,
     run: &Meter,
 ) -> Result<(Session, Report), Error> {
-    let entries = fingerprints(repository);
-    reindex_with(engine, family, session, &entries, |_| Ok(repository), run)
-}
-
-pub fn fingerprints(repository: &Vfs<()>) -> Vec<(String, Fingerprint)> {
-    repository
-        .files()
+    let entries: Vec<(String, Fingerprint)> = (repository.files())
         .map(|file| {
             let bytes = repository.read(&file.path).unwrap_or_default();
             (file.path.to_string(), Fingerprint::of(&bytes))
         })
-        .collect()
-}
-
-/// Runs `family`'s engine over `entries`, reading only the stale ones from what `open` returns.
-pub fn reindex_with<R, E>(
-    engine: &Engine,
-    family: &str,
-    session: Session,
-    entries: &[(String, Fingerprint)],
-    open: impl FnOnce(&[String]) -> Result<R, E>,
-    run: &Meter,
-) -> Result<(Session, Report), E>
-where
-    R: std::ops::Deref<Target = Vfs<()>>,
-    E: From<Error>,
-{
+        .collect();
     let stale: Vec<String> = (entries.iter())
         .filter(|(name, print)| session.stale(name, *print))
         .map(|(name, _)| name.clone())
         .collect();
-    let repository = open(&stale)?;
-    let held = intake(engine, family, &repository, entries, &stale).map_err(E::from)?;
+    let held = intake(engine, family, repository, &entries, &stale)?;
     let inputs: Vec<Input<'_>> = held.iter().map(Held::input).collect();
     let fresh = session.is_empty();
-    engine.run(session, &inputs, run).map_err(|killed| {
-        E::from(match fresh {
+    engine
+        .run(session, &inputs, run)
+        .map_err(|killed| match fresh {
             true => Error::Killed(killed),
             false => Error::Reindex {
                 cause: Box::new(Error::Killed(killed)),
             },
         })
-    })
 }
 
 struct Held<'a> {

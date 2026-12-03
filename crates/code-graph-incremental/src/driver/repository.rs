@@ -70,7 +70,13 @@ pub fn repository<E: std::fmt::Display>(
                 };
                 let scope = crate::backend::tables::Scope::all();
                 crate::backend::tables::export_unparsed(tables, envelope, &scope, |engine| {
-                    super::index(engine, "", &repository, &Meter::none())
+                    super::index(
+                        engine,
+                        "",
+                        tree_vm::Session::default(),
+                        &repository,
+                        &Meter::none(),
+                    )
                 })
             },
             |_, batches| emit(batches),
@@ -96,7 +102,13 @@ pub fn repository<E: std::fmt::Display>(
                 .observer(options.observer.clone())
                 .build()?;
             (options.phase_started)(family, "index", file_count);
-            let (graph, mut report) = super::index(&engine, family, &repository, run)?;
+            let (graph, mut report) = super::index(
+                &engine,
+                family,
+                tree_vm::Session::default(),
+                &repository,
+                run,
+            )?;
             report
                 .failures
                 .retain(|failure| owns(family, &failure.name));

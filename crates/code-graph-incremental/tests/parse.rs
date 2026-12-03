@@ -66,7 +66,14 @@ fn unread_sources_and_manifests_remain_in_the_graph_and_report() {
         .config(Config::UNLIMITED)
         .build()
         .unwrap();
-    let (state, report) = driver::index(&engine, "js_ts", &repository, &Meter::none()).unwrap();
+    let (state, report) = driver::index(
+        &engine,
+        "js_ts",
+        tree_vm::Session::default(),
+        &repository,
+        &Meter::none(),
+    )
+    .unwrap();
     let unread: Vec<(&str, &str)> = (report.failures.iter())
         .map(|f| (f.name.as_str(), f.reason.as_str()))
         .collect();

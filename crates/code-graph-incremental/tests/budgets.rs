@@ -53,6 +53,7 @@ fn per_file_budgets_count_thread_cpu_time_not_time_asleep() {
     let (_, report) = driver::index(
         &engine,
         "python",
+        tree_vm::Session::default(),
         &common::walk(repo.path()),
         &sleeps_past_budget(),
     )
@@ -84,6 +85,7 @@ fn a_time_budget_kills_with_its_label() {
     let (_, report) = driver::index(
         &engine,
         "python",
+        tree_vm::Session::default(),
         &common::walk(repo.path()),
         &Meter::none(),
     )

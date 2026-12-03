@@ -191,7 +191,13 @@ fn index_and_check(yaml: &str, budget: Option<&Meter>) -> Result<(), Error> {
         Some(run) => run.clone(),
         None => Meter::of(&engine.config()),
     };
-    let graph = driver::index(&engine, family, &repository, &run(&engine))?;
+    let graph = driver::index(
+        &engine,
+        family,
+        Session::default(),
+        &repository,
+        &run(&engine),
+    )?;
     let (mut state, mut failures) = check(
         &engine,
         graph,
@@ -223,7 +229,7 @@ fn index_and_check(yaml: &str, budget: Option<&Meter>) -> Result<(), Error> {
             )
             .expect("load changed fixtures"),
         );
-        let graph = driver::reindex(&engine, family, &changes, state, &run(&engine))?;
+        let graph = driver::index(&engine, family, state, &changes, &run(&engine))?;
         let (next, step_failures) = check(
             &engine,
             graph,
