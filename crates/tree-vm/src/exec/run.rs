@@ -221,8 +221,8 @@ impl<'a> Exec<'a> {
         let built: Vec<_> = (texts.par_iter())
             .map(|input| {
                 let grammar = input.grammar.expect("a parsed input names its grammar");
-                let meter =
-                    Meter::tree(&engine.image.config, label, key, input.name).under(self.limits);
+                let meter = Meter::tree(&engine.image.config, label, key, input.name, None)
+                    .under(self.limits);
                 let (mut tree, cut) = engine.build(grammar, *input, &meter)?;
                 tree.guards = engine.variant(grammar, &self.active);
                 Ok::<_, Stop>((tree, cut))
@@ -418,7 +418,7 @@ impl<'a> Exec<'a> {
         let engine = self.engine;
         let region = engine.image.plan.region(at);
         let name = (self.session.slots[s as usize].as_ref()).map(|slot| slot.trees[0].name.clone());
-        let fails = !self.barrier || name.as_ref() == Some(&stop.name);
+        let fails = !self.barrier || stop.tree == Some(s);
         match (fails, name) {
             (true, Some(name)) => {
                 self.fail(&name, engine.reason(region, &stop), Some(stop));
@@ -541,6 +541,7 @@ fn run_task(
         label,
         region.and_then(|r| r.tree.as_deref()),
         &name,
+        Some(s),
     );
     let meter = tree_meter.under(task.scope);
     let begun = Instant::now();

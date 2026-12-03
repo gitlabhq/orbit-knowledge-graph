@@ -38,6 +38,8 @@ pub struct Stop {
     pub spent: u64,
     pub limit: u64,
     pub fatal: bool,
+    /// The slot of the tree whose meter raised it; none for a scope's.
+    pub tree: Option<u32>,
 }
 
 impl Stop {
@@ -55,6 +57,7 @@ impl Stop {
             spent,
             limit,
             fatal: true,
+            tree: None,
         }
     }
 
@@ -139,6 +142,7 @@ const CHECK_EVERY: u32 = 4096;
 pub struct Meter {
     label: &'static str,
     path: String,
+    tree: Option<u32>,
     clock: Clock,
     time: Option<Duration>,
     steps: Vec<(Arc<AtomicU64>, u64)>,
@@ -155,6 +159,7 @@ impl Clone for Meter {
         Self {
             label: self.label,
             path: self.path.clone(),
+            tree: self.tree,
             clock: self.clock,
             time: self.time,
             steps: self.steps.clone(),
@@ -170,6 +175,7 @@ impl Meter {
         Self {
             label,
             path: path.to_string(),
+            tree: None,
             clock: Clock::Wall(Instant::now()),
             time: match budget {
                 Some((Axis::Millis, ms)) => Some(Duration::from_millis(ms)),
@@ -239,7 +245,10 @@ impl Meter {
             Some(over) => over,
             None => return Ok(()),
         };
-        Err(Stop::new(self.label, &self.path, axis, spent, limit))
+        Err(Stop {
+            tree: self.tree,
+            ..Stop::new(self.label, &self.path, axis, spent, limit)
+        })
     }
 
     fn child(&self, label: &'static str, path: &str, budget: Option<(Axis, u64)>) -> Self {
@@ -270,8 +279,12 @@ impl Meter {
         label: &'static str,
         key: Option<&str>,
         path: &str,
+        tree: Option<u32>,
     ) -> Self {
-        Self::new(label, path, budget(config, key)).on_thread_cpu()
+        Self {
+            tree,
+            ..Self::new(label, path, budget(config, key)).on_thread_cpu()
+        }
     }
 
     pub(crate) fn under(&self, scope: &Meter) -> Self {
@@ -302,12 +315,20 @@ impl Meter {
         if !self.killed()
             && let Err(stop) = checked
         {
-            self.kill(stop);
+            self.latch(stop);
         }
         !self.killed()
     }
 
+    /// Ends the run of this meter's tree with a stop raised inside it.
     pub(crate) fn kill(&self, stop: Stop) {
+        self.latch(Stop {
+            tree: stop.tree.or(self.tree),
+            ..stop
+        });
+    }
+
+    fn latch(&self, stop: Stop) {
         let mut latch = self.lock();
         if let Latch::Running = *latch {
             *latch = Latch::Stopped(stop);
