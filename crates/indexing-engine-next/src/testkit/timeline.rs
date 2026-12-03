@@ -4,7 +4,7 @@ use parking_lot::Mutex;
 use tokio::sync::Notify;
 
 use crate::config::format_duration;
-use crate::event::{EngineEvent, Observer, TaskEvent, TaskStep};
+use crate::event::{EngineEvent, Observer, TaskEvent, TaskStep, TriggerEvent, TriggerStep};
 use crate::lane::LaneId;
 
 #[derive(Default)]
@@ -27,12 +27,40 @@ impl Timeline {
     pub(super) fn has_open_runs(&self) -> bool {
         self.state.lock().open_runs > 0
     }
+
+    fn add_trigger_line(&self, event: &TriggerEvent) {
+        let text = match &event.step {
+            TriggerStep::PlanFailed {
+                failure,
+                retry_after,
+            } => format!(
+                "plan failed, retry in {}: {}",
+                format_duration(*retry_after),
+                failure.message
+            ),
+            TriggerStep::Dropped { events, failure } => {
+                let noun = if *events == 1 { "event" } else { "events" };
+                format!("plan failed, dropped {events} {noun}: {}", failure.message)
+            }
+            TriggerStep::PullFailed(failure) => format!("pull failed: {}", failure.message),
+            TriggerStep::SettleFailed(failure) => format!("settle failed: {}", failure.message),
+            TriggerStep::ClaimFailed(failure) => format!("claim failed: {}", failure.message),
+        };
+        let at = format_duration(event.at.duration_since(UNIX_EPOCH).unwrap_or_default());
+        self.state
+            .lock()
+            .lines
+            .push(format!("{at} {} {text}", event.planner));
+        self.changed.notify_waiters();
+    }
 }
 
 impl Observer for Timeline {
     fn observe(&self, event: &EngineEvent) {
-        let EngineEvent::Task(event) = event else {
-            return;
+        let event = match event {
+            EngineEvent::Task(event) => event,
+            EngineEvent::Trigger(event) => return self.add_trigger_line(event),
+            EngineEvent::Lane(_) => return,
         };
 
         let mut state = self.state.lock();

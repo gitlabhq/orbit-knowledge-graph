@@ -1,12 +1,24 @@
 # yaml-language-server: $schema=schemas/schema-migrations.schema.json
 migrations:
-- version: 134
+- version: 136
   scope: none
   note: >-
     Observability virtual properties on Pipeline and Job. The fingerprint hashes the
     node YAML, so declaring them reads as drift, but every one is disabled and
     resolved at query time: no stored column, no DDL, no extract SQL, and every
     indexed row is byte-identical.
+- version: 135
+  scope: code
+  note: >-
+    Markdown files named AGENTS.md, CLAUDE.md or CLAUDE.local.md get a file-level
+    Definition(AgentInstructions), and SKILL.md files get a Definition(Skill) named by
+    front matter name or its directory. Both copy the file's front_matter_* values;
+    re-index code to backfill them.
+- version: 134
+  scope: none
+  note: >-
+    SDLC page queries end with LIMIT WITH TIES so a page holds every copy of its
+    last sort key; the rows each window indexes are unchanged.
 - version: 133
   scope: none
   note: >-

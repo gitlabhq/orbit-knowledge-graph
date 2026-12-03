@@ -1,6 +1,7 @@
 mod run_task;
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -39,9 +40,25 @@ impl Engine {
     ) -> anyhow::Result<()> {
         let queue = Arc::clone(&ports.queue);
         tokio::select! {
-            () = serve_lanes(self, ports, holder, rules) => Ok(()),
+            never = self.serve_until_stopped(ports, holder, rules) => match never {},
             closed = queue.wait_until_closed() => Err(closed),
         }
+    }
+
+    async fn serve_until_stopped(
+        &self,
+        ports: Ports,
+        holder: HolderId,
+        rules: LeaseRules,
+    ) -> Infallible {
+        let lanes = serve_lanes(self, ports.clone(), holder, rules);
+        let triggers = async {
+            if self.config.planner {
+                self.serve_triggers(&ports).await;
+            }
+        };
+        tokio::join!(lanes, triggers);
+        std::future::pending().await
     }
 }
 

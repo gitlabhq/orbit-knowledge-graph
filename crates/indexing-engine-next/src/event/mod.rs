@@ -15,6 +15,7 @@ pub(crate) use log::LogObserver;
 pub enum EngineEvent {
     Task(TaskEvent),
     Lane(LaneEvent),
+    Trigger(TriggerEvent),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,6 +75,28 @@ pub struct LaneEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LaneStep {
     PullFailed(Failure),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TriggerEvent {
+    pub at: SystemTime,
+    pub planner: &'static str,
+    pub step: TriggerStep,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TriggerStep {
+    PullFailed(Failure),
+    PlanFailed {
+        failure: Failure,
+        retry_after: Duration,
+    },
+    Dropped {
+        events: usize,
+        failure: Failure,
+    },
+    SettleFailed(Failure),
+    ClaimFailed(Failure),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
