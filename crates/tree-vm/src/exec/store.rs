@@ -1,6 +1,7 @@
 use std::any::Any;
 use std::cell::{Cell, OnceCell};
 use std::collections::VecDeque;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -99,11 +100,45 @@ pub(crate) fn cells<T: Default>(n: usize) -> Box<[T]> {
 }
 
 /// A memo entry is fresh while the epochs of the resources it read are unchanged.
+/// The cycle heads a call read, as ids from `Local::head`, shared copy-on-write: a hit inside a
+/// large cycle replays its whole set, so a merge hashes ids rather than keys.
+#[derive(Clone, Default)]
+pub(crate) struct Reads(Rc<FxHashSet<u32>>);
+
+impl Reads {
+    pub(crate) fn insert(&mut self, head: u32) {
+        if !self.0.contains(&head) {
+            Rc::make_mut(&mut self.0).insert(head);
+        }
+    }
+
+    pub(crate) fn merge(&mut self, other: &Reads) {
+        if Rc::ptr_eq(&self.0, &other.0) || other.0.is_empty() {
+            return;
+        }
+        if self.0.is_empty() {
+            *self = other.clone();
+            return;
+        }
+        for &head in other.0.iter() {
+            self.insert(head);
+        }
+    }
+
+    pub(crate) fn remove(&mut self, head: u32) -> bool {
+        self.0.contains(&head) && Rc::make_mut(&mut self.0).remove(&head)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 pub(crate) struct Kept {
     pub(crate) vals: Vals,
     pub(crate) deps: u64,
     pub(crate) stamp: u64,
-    pub(crate) within: Option<(u64, Vec<Key>)>,
+    pub(crate) within: Option<(u64, Reads)>,
     pub(crate) hit: Cell<bool>,
 }
 
@@ -144,7 +179,8 @@ pub(crate) struct Out {
 /// One tree's resources for one scan, each with an epoch that a write moves along `derives`.
 pub(crate) struct Local {
     pub(crate) memos: Memos,
-    pub(crate) cycle_reads: FxHashSet<Key>,
+    pub(crate) cycle_reads: Reads,
+    pub(crate) heads: FxHashMap<Key, u32>,
     pub(crate) reinvoking: FxHashSet<Key>,
     pub(crate) round: u64,
     pub(crate) written: u64,
@@ -165,7 +201,8 @@ impl Local {
     pub(crate) fn new(modules: usize) -> Self {
         Local {
             memos: Memos::default(),
-            cycle_reads: FxHashSet::default(),
+            cycle_reads: Reads::default(),
+            heads: FxHashMap::default(),
             reinvoking: FxHashSet::default(),
             round: 0,
             written: 0,
@@ -181,6 +218,11 @@ impl Local {
             counts: Vec::new(),
             fires: 0,
         }
+    }
+
+    pub(crate) fn head(&mut self, key: &Key) -> u32 {
+        let next = self.heads.len() as u32;
+        *self.heads.entry(key.clone()).or_insert(next)
     }
 
     pub(crate) fn stamp(&self, mut deps: u64) -> u64 {

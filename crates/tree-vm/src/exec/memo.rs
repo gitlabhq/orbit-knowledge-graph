@@ -5,7 +5,7 @@ use smallvec::SmallVec;
 use crate::base::id::Id;
 use crate::exec::cases::run_cases;
 use crate::exec::step::Step;
-use crate::exec::store::{Kept, TREE};
+use crate::exec::store::{Kept, Reads, TREE};
 use crate::plan::{Body, Op, ROUNDS};
 use crate::program::counters::Counts;
 use crate::program::host::{Arg, Entry};
@@ -27,7 +27,7 @@ pub(crate) fn cached(step: &mut Step<'_>, callee: Id<Entry>, args: SmallVec<[Val
     let key = key(step, callee, &args);
     let def = step.engine.image.plan.registry.def_of(callee).is_some();
     let (mut found, mut pc, mut rounds, mut killed) = (Vals::new(), ops.start, 0, false);
-    let (mut outer, mut written, mut read, mut used) = (Default::default(), 0, Vec::new(), 0);
+    let (mut outer, mut written, mut read, mut used) = (Reads::default(), 0, Reads::default(), 0);
     loop {
         let local = &mut *step.local;
         pc = match plan.op(pc) {
@@ -39,7 +39,8 @@ pub(crate) fn cached(step: &mut Step<'_>, callee: Id<Entry>, args: SmallVec<[Val
                 }
                 Some(partial) => {
                     found = partial.clone();
-                    local.cycle_reads.insert(key.clone());
+                    let head = local.head(&key);
+                    local.cycle_reads.insert(head);
                     *cycle
                 }
                 None => pc + 1,
@@ -73,7 +74,7 @@ pub(crate) fn cached(step: &mut Step<'_>, callee: Id<Entry>, args: SmallVec<[Val
                 pc + 1
             }
             Op::Settled { head } => {
-                let heads = local.cycle_reads.remove(&key);
+                let heads = (local.heads.get(&key)).is_some_and(|&h| local.cycle_reads.remove(h));
                 let grew = !killed
                     && heads
                     && local.cycle_reads.is_empty()
@@ -93,8 +94,8 @@ pub(crate) fn cached(step: &mut Step<'_>, callee: Id<Entry>, args: SmallVec<[Val
             }
             Op::Close => {
                 local.memos.open.remove(&key);
-                read = local.cycle_reads.iter().cloned().collect();
-                local.cycle_reads.extend(std::mem::take(&mut outer));
+                read = local.cycle_reads.clone();
+                local.cycle_reads.merge(&outer);
                 pc + 1
             }
             Op::Put => {
@@ -146,17 +147,15 @@ fn fresh(step: &mut Step<'_>, key: &Key) -> Option<Vals> {
     }
     kept.hit.set(true);
     let (vals, deps) = (kept.vals.clone(), kept.deps);
-    let within = kept
-        .within
-        .as_ref()
-        .map(|(_, read)| read.clone())
-        .unwrap_or_default();
+    let within = kept.within.as_ref().map(|(_, read)| read.clone());
     local.used |= deps;
-    local.cycle_reads.extend(within);
+    if let Some(read) = within {
+        local.cycle_reads.merge(&read);
+    }
     Some(vals)
 }
 
-fn put(step: &mut Step<'_>, key: Key, found: &Vals, read: Vec<Key>, cache: Cache) {
+fn put(step: &mut Step<'_>, key: Key, found: &Vals, read: Reads, cache: Cache) {
     let local = &mut *step.local;
     let provisional = !read.is_empty();
     let deps = local.used | 1 << TREE;
