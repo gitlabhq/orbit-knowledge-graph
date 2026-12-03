@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
 use async_nats::HeaderMap;
-use async_nats::jetstream::consumer::{AckPolicy, PullConsumer, pull};
+use async_nats::jetstream::consumer::{AckPolicy, DeliverPolicy, PullConsumer, pull};
 use async_nats::jetstream::{self, AckKind, Message};
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -12,6 +12,7 @@ use futures::future::try_join_all;
 use tokio::time::Instant;
 
 use super::NatsSettings;
+use super::resources::EVENT_STREAM;
 use crate::lane::Lane;
 use crate::stream::{EventConsumer, EventDelivery, EventStream, StreamEvent};
 use crate::task::InFlight;
@@ -57,6 +58,7 @@ impl NatsEventStream {
         let config = pull::Config {
             durable_name: Some(durable_name(&consumer.name)),
             filter_subjects: consumer.subjects.clone(),
+            deliver_policy: choose_deliver_policy(&stream),
             ack_policy: AckPolicy::Explicit,
             ack_wait: self.ack_wait,
             max_ack_pending: i64::try_from(consumer.batch).unwrap_or(i64::MAX),
@@ -212,6 +214,13 @@ fn read_event(message: &Message) -> anyhow::Result<StreamEvent> {
         payload: message.payload.to_vec(),
         lane,
     })
+}
+
+fn choose_deliver_policy(stream: &str) -> DeliverPolicy {
+    if stream == EVENT_STREAM {
+        return DeliverPolicy::All;
+    }
+    DeliverPolicy::New
 }
 
 fn durable_name(consumer: &str) -> String {

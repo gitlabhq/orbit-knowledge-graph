@@ -498,6 +498,7 @@ fn lane_of(message: &TaskMessage) -> LaneId {
 }
 
 const LINGER: Duration = Duration::from_millis(300);
+const SIPHON_SUBJECT: &str = "siphon.contract.projects";
 
 #[tokio::test(start_paused = true)]
 async fn the_memory_event_stream_keeps_every_contract() {
@@ -512,6 +513,52 @@ async fn the_nats_event_stream_keeps_every_contract() {
 #[tokio::test]
 async fn the_nats_event_stream_reads_a_stream_that_another_system_owns() {
     let harness = NatsHarness::start().await;
+    let jetstream = create_siphon_stream(&harness).await;
+    let events = harness
+        .backend
+        .events
+        .clone()
+        .expect("NATS has an event stream");
+    let reader = consumer("siphon", &[SIPHON_SUBJECT], 10);
+    let opened = pull_events_within(events.as_ref(), &reader, Duration::from_millis(200)).await;
+    assert!(
+        opened.is_none(),
+        "the stream of the other system starts empty"
+    );
+
+    publish_to_siphon(&jetstream, b"\x28\xb5\x2f\xfd").await;
+    let delivery = pull_events_within(events.as_ref(), &reader, Duration::from_secs(2)).await;
+
+    let delivery = delivery.expect("the consumer reads the stream of the other system");
+    assert_eq!(delivery.events[0].payload, b"\x28\xb5\x2f\xfd");
+    assert_eq!(delivery.events[0].lane, None);
+}
+
+#[tokio::test]
+async fn a_nats_event_consumer_of_a_stream_that_another_system_owns_starts_at_new_events() {
+    let harness = NatsHarness::start().await;
+    let jetstream = create_siphon_stream(&harness).await;
+    publish_to_siphon(&jetstream, b"before").await;
+    let events = harness
+        .backend
+        .events
+        .clone()
+        .expect("NATS has an event stream");
+    let reader = consumer("siphon-new", &[SIPHON_SUBJECT], 10);
+
+    let opened = pull_events_within(events.as_ref(), &reader, Duration::from_millis(500)).await;
+    publish_to_siphon(&jetstream, b"after").await;
+    let delivery = pull_events_within(events.as_ref(), &reader, Duration::from_secs(2)).await;
+
+    assert!(
+        opened.is_none(),
+        "the datalake backfill holds the history, so the consumer skips it"
+    );
+    let delivery = delivery.expect("the consumer reads the events after it opened");
+    assert_eq!(payloads_of(&delivery), [b"after"]);
+}
+
+async fn create_siphon_stream(harness: &NatsHarness) -> async_nats::jetstream::Context {
     let jetstream = async_nats::jetstream::new(harness.client.clone());
     jetstream
         .create_stream(async_nats::jetstream::stream::Config {
@@ -522,30 +569,15 @@ async fn the_nats_event_stream_reads_a_stream_that_another_system_owns() {
         .await
         .expect("the other system creates its stream");
     jetstream
-        .publish(
-            "siphon.contract.projects",
-            b"\x28\xb5\x2f\xfd".as_slice().into(),
-        )
+}
+
+async fn publish_to_siphon(jetstream: &async_nats::jetstream::Context, payload: &'static [u8]) {
+    jetstream
+        .publish(SIPHON_SUBJECT, payload.into())
         .await
         .expect("the other system publishes")
         .await
         .expect("NATS stores the event");
-    let events = harness
-        .backend
-        .events
-        .clone()
-        .expect("NATS has an event stream");
-
-    let delivery = pull_events_within(
-        events.as_ref(),
-        &consumer("siphon", &["siphon.contract.projects"], 10),
-        Duration::from_secs(2),
-    )
-    .await;
-
-    let delivery = delivery.expect("the consumer reads the stream of the other system");
-    assert_eq!(delivery.events[0].payload, b"\x28\xb5\x2f\xfd");
-    assert_eq!(delivery.events[0].lane, None);
 }
 
 #[tokio::test]
