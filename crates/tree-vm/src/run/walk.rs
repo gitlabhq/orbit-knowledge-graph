@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
@@ -541,6 +543,7 @@ fn walk_group(
         while k < group.len() {
             let ti = Id::new(start + k as u32);
             let plan = walks(phase, engine, Trees::Sets(&group.view(), reads), ti);
+            let mut preorder: Option<Rc<[Id<NodeSpec>]>> = None;
             for (rules, passes) in plan {
                 'passes: for pass in passes {
                     let lacking = pass.cases.any.is_empty() && {
@@ -589,7 +592,11 @@ fn walk_group(
                             let mut found = (Vec::new(), None);
                             loop {
                                 let nodes = nodes.get_or_insert_with(|| {
-                                    o.span("order", || order(trees, ti, pass, &meter))
+                                    preorder
+                                        .get_or_insert_with(|| {
+                                            o.span("order", || order(trees, ti, &meter))
+                                        })
+                                        .clone()
                                 });
                                 if at == nodes.len() {
                                     if !(replaced && pass.repeat && fixpoint.again()) {
@@ -600,7 +607,8 @@ fn walk_group(
                                         found.1 = Some(true);
                                         break;
                                     }
-                                    let fresh = o.span("order", || order(trees, ti, pass, &meter));
+                                    let fresh = o.span("order", || order(trees, ti, &meter));
+                                    preorder = Some(fresh.clone());
                                     (*nodes, at, replaced) = (fresh, 0, false);
                                     continue;
                                 }
@@ -608,7 +616,10 @@ fn walk_group(
                                     found.1 = Some(true);
                                     break;
                                 }
-                                let node = nodes[at];
+                                let node = match pass.post {
+                                    true => nodes[nodes.len() - 1 - at],
+                                    false => nodes[at],
+                                };
                                 at += 1;
                                 let tree = trees.get(ti);
                                 let cases = pass
@@ -634,6 +645,12 @@ fn walk_group(
                             None => {
                                 let o = &engine.observer;
                                 o.span("walk restart", || ());
+                                if writes
+                                    .iter()
+                                    .any(|w| matches!(w, Edit::Build { .. } | Edit::Parse { .. }))
+                                {
+                                    preorder = None;
+                                }
                                 replaced |= o.span("apply", || {
                                     group.apply(k as usize, pass, engine, &budget, writes)
                                 })
@@ -653,19 +670,14 @@ fn walk_group(
     engine.exit(walked, done.counts(&meter)).map(|()| done)
 }
 
-fn order(trees: Trees<'_>, ti: Id<Tree>, pass: &Pass, meter: &Meter) -> Vec<Id<NodeSpec>> {
+fn order(trees: Trees<'_>, ti: Id<Tree>, meter: &Meter) -> Rc<[Id<NodeSpec>]> {
     let tree = trees.get(ti);
-    let mut nodes: Vec<Id<NodeSpec>> = tree
-        .root()
+    tree.root()
         .metered(meter)
         .subtree()
         .map(|c| c.index())
         .filter(|n| !tree.mounts.contains_key(n))
-        .collect();
-    if pass.post {
-        nodes.reverse();
-    }
-    nodes
+        .collect()
 }
 
 fn walks<'p>(
