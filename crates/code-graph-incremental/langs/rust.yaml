@@ -232,6 +232,8 @@ stages:
         replace: '(unpack (__binding @$P|child_sym("__object") (__rhs @$V $V)) $P)'
       - match: '(tuple_expression $$$V:_*_named)'
         replace: '(__obj $$$V:_*_named->tuple_value)'
+      - match: '(let_declaration pattern: $N type: $T:type_identifier value: $V)'
+        replace: '(__binding @$N $N (__declaration) (__ssa_typed @$T $T) (__rhs $V))'
       - match: '(let_declaration pattern: $N value: $V:__ssa_branch)'
         replace: '(__binding @$N $N (__declaration) (__rhs $V))'
       - match: '(let_declaration pattern: $N value: $V:block)'
