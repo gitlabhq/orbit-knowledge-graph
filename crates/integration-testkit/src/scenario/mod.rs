@@ -261,6 +261,7 @@ impl std::fmt::Display for Backend {
 
 pub(crate) const EXACT_KEYS: &str = "$exact";
 const OPEN_ARRAY: &str = "...";
+const ORDERED_ARRAY: &str = "$ordered";
 
 pub(crate) fn subset_mismatch(
     path: &str,
@@ -268,6 +269,27 @@ pub(crate) fn subset_mismatch(
     actual: &serde_json::Value,
 ) -> Option<String> {
     match (expected, actual) {
+        (serde_json::Value::Object(expected), serde_json::Value::Array(actual))
+            if expected.len() == 1 && expected.contains_key(ORDERED_ARRAY) =>
+        {
+            let Some(serde_json::Value::Array(expected)) = expected.get(ORDERED_ARRAY) else {
+                return Some(format!("{path}: {ORDERED_ARRAY} must hold a list"));
+            };
+            if expected.len() != actual.len() {
+                return Some(format!(
+                    "{path} has {} items, expected {}",
+                    actual.len(),
+                    expected.len()
+                ));
+            }
+            expected
+                .iter()
+                .zip(actual)
+                .enumerate()
+                .find_map(|(index, (value, found))| {
+                    subset_mismatch(&format!("{path}[{index}]"), value, found)
+                })
+        }
         (serde_json::Value::Object(expected), serde_json::Value::Object(actual)) => {
             if expected.contains_key(EXACT_KEYS) && expected.len() > 1 {
                 return Some(format!(
@@ -291,39 +313,29 @@ pub(crate) fn subset_mismatch(
                     })
             })
         }
-        (serde_json::Value::Array(expected), serde_json::Value::Array(actual))
-            if expected.last() == Some(&serde_json::json!(OPEN_ARRAY)) =>
-        {
-            let mut unused: Vec<&serde_json::Value> = actual.iter().collect();
-            expected[..expected.len() - 1].iter().find_map(|value| {
-                match unused
-                    .iter()
-                    .position(|found| subset_mismatch(path, value, found).is_none())
-                {
-                    Some(index) => {
-                        unused.remove(index);
-                        None
-                    }
-                    None => Some(format!("{path} has no unmatched item like {value}")),
-                }
-            })
+        (serde_json::Value::Array(expected), serde_json::Value::Array(actual)) => {
+            let (listed, open) = match expected.split_last() {
+                Some((last, listed)) if *last == serde_json::json!(OPEN_ARRAY) => (listed, true),
+                _ => (expected.as_slice(), false),
+            };
+            let fits = |pattern: usize, found: usize| {
+                subset_mismatch(path, &listed[pattern], &actual[found]).is_none()
+            };
+            if !open && listed.len() != actual.len() {
+                Some(format!(
+                    "{path} has {} items, expected {}",
+                    actual.len(),
+                    listed.len()
+                ))
+            } else if !crate::bipartite::assign(listed.len(), actual.len(), fits) {
+                Some(format!(
+                    "{path} has no distinct item for each of {}",
+                    serde_json::Value::from(listed)
+                ))
+            } else {
+                None
+            }
         }
-        (serde_json::Value::Array(expected), serde_json::Value::Array(actual))
-            if expected.len() == actual.len() =>
-        {
-            expected
-                .iter()
-                .zip(actual)
-                .enumerate()
-                .find_map(|(index, (value, found))| {
-                    subset_mismatch(&format!("{path}[{index}]"), value, found)
-                })
-        }
-        (serde_json::Value::Array(expected), serde_json::Value::Array(actual)) => Some(format!(
-            "{path} has {} items, expected {}",
-            actual.len(),
-            expected.len()
-        )),
         _ if expected == actual => None,
         _ => Some(format!("{path} is {actual}, expected {expected}")),
     }
@@ -362,10 +374,31 @@ mod tests {
     }
 
     #[test]
-    fn closed_array_matches_by_length_and_position() {
+    fn closed_array_matches_as_multiset_of_equal_length() {
         let actual = json!([1, 2]);
-        assert_eq!(subset_mismatch("$", &json!([1, 2]), &actual), None);
-        assert!(subset_mismatch("$", &json!([2, 1]), &actual).is_some());
+        assert_eq!(subset_mismatch("$", &json!([2, 1]), &actual), None);
         assert!(subset_mismatch("$", &json!([1]), &actual).is_some());
+        assert!(subset_mismatch("$", &json!([1, 1]), &actual).is_some());
+        assert!(subset_mismatch("$", &json!([1, 2, 2]), &actual).is_some());
+    }
+
+    #[test]
+    fn ordered_array_matches_by_position() {
+        let actual = json!([1, 2]);
+        assert_eq!(
+            subset_mismatch("$", &json!({ "$ordered": [1, 2] }), &actual),
+            None
+        );
+        assert!(subset_mismatch("$", &json!({ "$ordered": [2, 1] }), &actual).is_some());
+        assert!(subset_mismatch("$", &json!({ "$ordered": [1] }), &actual).is_some());
+    }
+
+    #[test]
+    fn array_match_reassigns_items_that_greedy_pairing_would_take() {
+        let actual = json!([{ "name": "a" }, { "name": "b" }]);
+        assert_eq!(
+            subset_mismatch("$", &json!([{}, { "name": "a" }]), &actual),
+            None
+        );
     }
 }
