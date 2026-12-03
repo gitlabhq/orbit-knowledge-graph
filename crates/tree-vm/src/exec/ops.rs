@@ -71,8 +71,13 @@ impl<'t> View<'t> {
 
     /// A module starts on the first read of its state since it was last dirtied.
     pub(crate) fn state<S: 'static>(&mut self, slot: u8) -> &mut S {
-        let at = usize::from(slot);
         self.local.used |= 1 << slot;
+        self.settled(slot)
+    }
+
+    /// A settled read leaves the reader's memo independent of later writes to the state.
+    pub(crate) fn settled<S: 'static>(&mut self, slot: u8) -> &mut S {
+        let at = usize::from(slot);
         if self.local.states[at].is_none() {
             let hooks = &self.engine.hooks[at];
             self.local.states[at] = Some((hooks.state)());

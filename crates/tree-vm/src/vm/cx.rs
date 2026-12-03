@@ -148,7 +148,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
     }
 
     pub fn settled(&mut self) -> &M::State {
-        self.view.state(self.slot)
+        self.view.settled(self.slot)
     }
 
     pub fn write(&mut self) -> &mut M::State {
