@@ -1,4 +1,5 @@
-use clickhouse_client::{ArrowClickHouseClient, ClickHouseConfigurationExt};
+use clickhouse_client::{ArrowClickHouseClient, ClickHouseConfigurationExt, FromArrowColumn};
+use indexer::orchestrator::scheduled::namespace::EXISTING_TABLES_SQL;
 use integration_testkit::TestContext;
 use orbit_server::clickhouse_setup;
 use orbit_server_config::{AppConfig, ClickHouseConfiguration, ClickHouseSetupConfig};
@@ -102,6 +103,16 @@ async fn clickhouse_setup_creates_identities_with_the_contract_privileges() {
         .execute("SELECT * FROM siphon_users")
         .await
         .expect("siphon reader reads the data lake");
+    let existing = siphon_reader
+        .query(EXISTING_TABLES_SQL)
+        .param("tables", vec!["siphon_users", "siphon_missing"])
+        .fetch_arrow()
+        .await
+        .expect("siphon reader lists data lake tables");
+    assert_eq!(
+        String::extract_column(&existing, 0).expect("table names"),
+        ["siphon_users"]
+    );
     assert_fails_with(
         &siphon_reader,
         &format!("SELECT * FROM `{GRAPH_DB}`.nodes"),

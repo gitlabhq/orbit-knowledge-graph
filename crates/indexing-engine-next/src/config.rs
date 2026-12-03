@@ -18,6 +18,14 @@ pub struct EngineConfig {
     pub pools: BTreeMap<String, PoolConfig>,
     #[serde(default)]
     pub planner: bool,
+    #[serde(default)]
+    pub timers: BTreeMap<String, TimerConfig>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimerConfig {
+    pub every: NonZeroDuration,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -52,6 +60,11 @@ pub struct ClusterPoolConfig {
 impl EngineConfig {
     pub fn with_lane(mut self, lane: LaneId, config: LaneConfig) -> Self {
         self.lanes.insert(lane, config);
+        self
+    }
+
+    pub fn with_timer(mut self, timer: impl Into<String>, config: TimerConfig) -> Self {
+        self.timers.insert(timer.into(), config);
         self
     }
 
@@ -117,28 +130,43 @@ fn default_max_age() -> Duration {
     DEFAULT_MAX_AGE
 }
 
-fn parse_duration<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
-    let text = String::deserialize(deserializer)?;
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidDuration {
+    #[error("duration {0:?} has no unit")]
+    NoUnit(String),
+    #[error("duration {0:?} has no amount")]
+    NoAmount(String),
+    #[error("duration {0:?} must end in ms, s, m, h or d")]
+    UnknownUnit(String),
+    #[error("duration {0:?} is too long")]
+    TooLong(String),
+}
+
+pub fn read_duration(text: &str) -> Result<Duration, InvalidDuration> {
     let unit_start = text
         .find(|c: char| !c.is_ascii_digit())
-        .ok_or_else(|| serde::de::Error::custom(format!("duration {text:?} has no unit")))?;
+        .ok_or_else(|| InvalidDuration::NoUnit(text.to_owned()))?;
     let (amount, unit) = text.split_at(unit_start);
     let amount: u64 = amount
         .parse()
-        .map_err(|_| serde::de::Error::custom(format!("duration {text:?} has no amount")))?;
-    let seconds = match unit {
+        .map_err(|_| InvalidDuration::NoAmount(text.to_owned()))?;
+    let seconds_per_unit = match unit {
         "ms" => return Ok(Duration::from_millis(amount)),
-        "s" => amount,
-        "m" => amount * 60,
-        "h" => amount * 60 * 60,
-        "d" => amount * 24 * 60 * 60,
-        _ => {
-            return Err(serde::de::Error::custom(format!(
-                "duration {text:?} must end in ms, s, m, h or d"
-            )));
-        }
+        "s" => 1,
+        "m" => 60,
+        "h" => 60 * 60,
+        "d" => 24 * 60 * 60,
+        _ => return Err(InvalidDuration::UnknownUnit(text.to_owned())),
     };
+    let seconds = amount
+        .checked_mul(seconds_per_unit)
+        .ok_or_else(|| InvalidDuration::TooLong(text.to_owned()))?;
     Ok(Duration::from_secs(seconds))
+}
+
+fn parse_duration<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    read_duration(&text).map_err(serde::de::Error::custom)
 }
 
 pub(crate) fn format_duration(duration: Duration) -> String {

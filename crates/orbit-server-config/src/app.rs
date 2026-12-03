@@ -13,6 +13,7 @@ use crate::billing::BillingConfig;
 use crate::clickhouse::ClickHouseConfiguration;
 use crate::clickhouse_setup::ClickHouseSetupConfig;
 use crate::engine::{EngineConfiguration, ScheduleConfig};
+use crate::engine_next::EngineNextConfiguration;
 use crate::features::FeaturesConfig;
 use crate::gitlab::{GitlabClientConfiguration, GitlabConfig};
 use crate::grpc::GrpcConfig;
@@ -60,6 +61,7 @@ pub struct AppConfig {
     pub billing: BillingConfig,
     pub features: FeaturesConfig,
     pub object_storage: ObjectStorageConfig,
+    pub engine_next: Option<EngineNextConfiguration>,
     pub observability: ObservabilityConfig,
 }
 
@@ -236,6 +238,7 @@ pub enum ConfigError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AnalyticsConsent;
     use crate::engine::EngineConfiguration;
 
     const OVERLAY_BASE: &str = r#"
@@ -275,10 +278,33 @@ graph:
     }
 
     #[test]
-    fn an_analytics_overlay_replaces_the_unset_default() {
-        let config = AppConfig::with_overlay("analytics:\n  enabled: false\n").unwrap();
+    fn an_analytics_overlay_sets_the_consent() {
+        for (yaml, want) in [
+            ("consent: always", AnalyticsConsent::Always),
+            ("consent: never", AnalyticsConsent::Never),
+            ("consent: follow_gitlab", AnalyticsConsent::FollowGitlab),
+            ("enabled: true", AnalyticsConsent::Always),
+            ("enabled: false", AnalyticsConsent::Never),
+        ] {
+            let config = AppConfig::with_overlay(&format!("analytics:\n  {yaml}\n")).unwrap();
 
-        assert_eq!(config.analytics.enabled, Some(false));
+            assert_eq!(config.analytics.consent, want, "{yaml}");
+        }
+    }
+
+    #[test]
+    fn analytics_consent_rejects_the_deprecated_enabled_beside_it() {
+        let err =
+            AppConfig::with_overlay("analytics:\n  consent: follow_gitlab\n  enabled: true\n")
+                .unwrap_err();
+
+        assert!(
+            matches!(
+                err,
+                ConfigError::Convert(crate::convert::ConvertError::AnalyticsConsentConflict)
+            ),
+            "{err}"
+        );
     }
 
     fn address(value: &str) -> SocketAddr {
@@ -444,6 +470,41 @@ graph:
             error.contains("- features.code_graph_incremental.enabeld: unknown field"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_misspelled_engine_next_key_is_rejected() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let overlay = write_overlay(
+            dir.path(),
+            "engine-next.yaml",
+            "engine_next:\n  modules: [namespace_deletion]\n  planer: true\n",
+        );
+
+        let error = AppConfig::load_from(Some(&overlay), dir.path())
+            .unwrap_err()
+            .to_string();
+
+        assert!(
+            error.contains("- engine_next.planer: unknown field"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn engine_next_nats_replicas_must_be_between_1_and_5() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let overlay = write_overlay(
+            dir.path(),
+            "engine-next.yaml",
+            "engine_next:\n  modules: [namespace_deletion]\n  nats:\n    replicas: 0\n",
+        );
+
+        let error = AppConfig::load_from(Some(&overlay), dir.path())
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("engine_next.nats.replicas"), "{error}");
     }
 
     #[test]
@@ -617,6 +678,54 @@ schedule:
             config.schedule.tasks.global.schedule.cron.expression(),
             "0 */2 * * * *"
         );
+    }
+
+    #[test]
+    fn an_engine_next_block_lists_the_modules_and_the_config_of_the_engine() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let overlay = write_overlay(
+            dir.path(),
+            "engine-next.yaml",
+            r#"
+engine_next:
+  modules: [namespace_deletion]
+  planner: true
+  timers:
+    namespace_deletion:
+      every: 24h
+  lanes:
+    namespace.deletion/default:
+      slots: 1
+      timeout: 12h
+  nats:
+    ack_wait: 60s
+"#,
+        );
+        let secrets = dir.path().join("secrets");
+        std::fs::create_dir(&secrets).unwrap();
+
+        let config = AppConfig::load_from(Some(&overlay), &secrets).unwrap();
+
+        let next = config.engine_next.expect("the overlay sets engine_next");
+        assert!(next.owns(crate::IndexerModule::NamespaceDeletion));
+        assert!(!next.owns(crate::IndexerModule::Sdlc));
+        assert!(next.planner);
+        assert_eq!(next.timers["namespace_deletion"].every, "24h");
+        let lane = &next.lanes["namespace.deletion/default"];
+        assert_eq!((lane.slots, lane.timeout.as_str()), (1, "12h"));
+        assert_eq!(next.nats.ack_wait.as_deref(), Some("60s"));
+    }
+
+    #[test]
+    fn a_config_with_no_engine_next_block_keeps_every_module_on_v1() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let overlay = write_overlay(dir.path(), "custom.yaml", OVERLAY_BASE);
+        let secrets = dir.path().join("secrets");
+        std::fs::create_dir(&secrets).unwrap();
+
+        let config = AppConfig::load_from(Some(&overlay), &secrets).unwrap();
+
+        assert_eq!(config.engine_next, None);
     }
 
     #[test]

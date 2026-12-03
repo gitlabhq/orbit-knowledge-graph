@@ -190,7 +190,7 @@ schema:
   indexer_schema_wait_timeout_secs: 300
 
 analytics:
-  enabled: null
+  consent: null
   collector_url: ""
   local_collector_url: ""
   deployment:

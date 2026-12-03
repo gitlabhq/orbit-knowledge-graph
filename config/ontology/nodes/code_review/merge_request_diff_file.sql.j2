@@ -26,9 +26,9 @@ WITH
       FROM siphon_merge_request_diff_files
       WHERE {{ page_filter }}
       ORDER BY traversal_path, merge_request_diff_id, relative_order
-      LIMIT {{batch_size}})
+      LIMIT {{batch_size}} WITH TIES)
   ORDER BY traversal_path, merge_request_diff_id, relative_order
-  LIMIT {{batch_size}}),
+  LIMIT {{batch_size}} WITH TIES),
   -- Collapses to the latest version only; a tombstoned parent still joins (unlike generated
   -- lookups) so the file keeps its merge_request_id and this stays output-neutral.
   _e0 AS (SELECT

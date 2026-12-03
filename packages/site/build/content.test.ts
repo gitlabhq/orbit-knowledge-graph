@@ -15,6 +15,12 @@ describe("site links", () => {
     expect(routes.get("docs/pages/engineering/README.md")).toBe("engineering");
     expect(routes.get("docs/pages/engineering/adr/README.md")).toBe("engineering/adr");
     expect(routes.get("docs/pages/engineering/testing/README.md")).toBe("engineering/testing");
+    expect(routes.get("docs/pages/engineering/runbooks/README.md")).toBe("engineering/runbooks");
+  });
+
+  test("publishes the runbooks at the paths that alerts link to", () => {
+    expect(routes.get("docs/pages/engineering/runbooks/alerts/sdlc-freshness.md")).toBe("engineering/runbooks/alerts/sdlc-freshness");
+    expect(routes.get("docs/pages/engineering/runbooks/disaster-recovery/README.md")).toBe("engineering/runbooks/disaster-recovery");
   });
 
   test("turns links to published pages and folders into site routes", () => {
@@ -30,11 +36,10 @@ describe("site links", () => {
     );
   });
 
-  test("keeps off-site pages and sections out of the site, and links to them in the repository", () => {
+  test("keeps off-site pages out of the site, and links to them in the repository", () => {
     expect(routes.has("docs/pages/engineering/adr/007_monetization_engineering.md")).toBe(false);
-    expect(routes.has("docs/pages/engineering/runbooks/README.md")).toBe(false);
     expect(siteLinks("[ADR 007](007_monetization_engineering.md) [Runbooks](../runbooks/)", adr, routes)).toBe(
-      `[ADR 007](${repoBlob}docs/pages/engineering/adr/007_monetization_engineering.md) [Runbooks](${repoBlob}docs/pages/engineering/runbooks/)`,
+      `[ADR 007](${repoBlob}docs/pages/engineering/adr/007_monetization_engineering.md) [Runbooks](/engineering/runbooks/)`,
     );
   });
 

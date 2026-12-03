@@ -272,6 +272,20 @@ On GitLab Self-Managed and GitLab Dedicated, an administrator can turn off GitLa
 
 <!-- vale orbit.StandaloneProductName = YES -->
 
+### Administrators see fewer results in GitLab Duo than in the UI
+
+An administrator gets fewer results from a GitLab Duo agent than from the same data in GitLab, or from the same query through the REST API in Admin Mode.
+
+This issue occurs when Admin Mode is on for the instance.
+Queries through GitLab Duo Agent Platform never use Admin Mode, so they return data only from groups where the administrator has the required role.
+
+To resolve this issue, do one of the following:
+
+- Give the administrator the Reporter, Security Manager, Developer, Maintainer, or Owner role for each top-level group to query.
+- Send the query through the [REST API](https://docs.gitlab.com/api/orbit/) in Admin Mode, with a personal access token that has the `api` or `read_api` scope and the `admin_mode` scope.
+
+For more information, see [roles](security.md#roles).
+
 ## Local graph
 
 These issues affect the [local graph](cli.md#local-graph).

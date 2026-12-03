@@ -24,7 +24,7 @@ use orbit_server::grpc::GrpcServer;
 use orbit_server::health_check as health_check_mode;
 use orbit_server::probes;
 use orbit_server::shutdown;
-use orbit_server_config::AppConfig;
+use orbit_server_config::{AnalyticsConsent, AppConfig};
 use tokio_util::sync::CancellationToken;
 
 #[tokio::main]
@@ -287,14 +287,14 @@ async fn run_webserver(
 
     let mut analytics_tracker = None;
     let collector_url_missing = config.analytics.collector_url.trim().is_empty();
-    if config.analytics.enabled == Some(true) && collector_url_missing {
+    if config.analytics.consent == AnalyticsConsent::Always && collector_url_missing {
         if config.analytics.local_collector().is_none() {
             return Err(anyhow::anyhow!(
-                "analytics.enabled=true but analytics.collector_url is empty"
+                "analytics.consent=always but analytics.collector_url is empty"
             ));
         }
         warn!(
-            "analytics.enabled=true but analytics.collector_url is empty; analytics go to analytics.local_collector_url only"
+            "analytics.consent=always but analytics.collector_url is empty; analytics go to analytics.local_collector_url only"
         );
     }
     if config.analytics.may_send_events() && !collector_url_missing {

@@ -253,12 +253,6 @@
   preview: "# launch_sets_library_path: a raw gkg-server needs the aws-lc-fips-sys …"
   hash: 9177640eb63fbabc
   lines: 5
-"scripts/linting/prose_lint.py":
-- category: upstream
-  reason: "GitLab sets the variable to an empty string outside merged-results pipelines, so a lookup default never applies."
-  preview: "# GitLab defines the variable as an empty string outside merged-results"
-  hash: 40a4786d80250e80
-  lines: 2
 "scripts/release/publish-manifest.sh":
 - category: security
   reason: "Signing before any final tag exists keeps a moved registry tag out of the signed index."

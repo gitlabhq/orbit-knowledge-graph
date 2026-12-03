@@ -1,0 +1,24 @@
+name: ci-failure-triage
+version: 0.1.0
+description: Why did this pipeline fail, and is the job flaky?
+triggers: [on_demand, pipeline_failed]
+inputs:
+  job_id: { type: int(1..), example: 1 }
+  project_id: { type: int(1..)?, example: 1 }
+  ref: { type: string(1..)?, example: main }
+  job_name: { type: string(1..)?, example: rspec }
+  limit: 20
+queries:
+  - id: job_context
+    named: context_for_job
+    parameters: { node_ids: [$job_id], limit: $limit }
+  - id: recent_job_history
+    when: project_id && ref && job_name
+    gql: |
+      MATCH (pl:Pipeline)-[:HAS_JOB]->(j:Job)
+      WHERE pl.project_id = $project_id AND pl.ref = $ref AND j.name = $job_name
+      RETURN pl.id, pl.iid, pl.status, pl.sha, j.id, j.name, j.status, j.failure_reason, j.allow_failure, j.retried, j.duration
+      ORDER BY pl.id DESC
+      LIMIT $limit
+prompt: |
+  Triage CI failure for job $job_id: list failing jobs and reasons, assess flakiness from recent history on the same ref, and recommend the next action.

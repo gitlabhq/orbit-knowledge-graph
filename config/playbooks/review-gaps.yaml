@@ -1,0 +1,57 @@
+name: review-gaps
+version: 0.1.0
+description: What do human reviewers catch on merge requests that GitLab Duo Code Review misses?
+triggers: [on_demand, schedule]
+inputs:
+  project_id: { type: int(1..), example: 1 }
+  mr_id: { type: int(1..)?, example: 1 }
+  label: { type: string(1..)?, example: group::authorization }
+  limit: 50
+queries:
+  - id: duo_reviewed_mrs
+    gql: |
+      MATCH (duo:User)-[:REVIEWER]->(mr:MergeRequest)-[:IN_PROJECT]->(p:Project)
+      WHERE p.id = $project_id AND duo.user_type = "duo_code_review_bot"
+      RETURN mr.id, mr.iid, mr.title, mr.state, mr.merged_at, duo.username
+      ORDER BY mr.id DESC
+      LIMIT $limit
+  - id: labeled_mrs
+    when: label
+    gql: |
+      MATCH (mr:MergeRequest)-[:HAS_LABEL]->(l:Label)
+      WHERE mr.project_id = $project_id AND l.title = $label
+      RETURN mr.id, mr.iid, mr.title, mr.state, mr.merged_at, l.title
+      ORDER BY mr.id DESC
+      LIMIT $limit
+  - id: duo_review_notes
+    gql: |
+      MATCH (u:User)-[:AUTHORED]->(n:Note)-[:IN_PROJECT]->(p:Project)
+      WHERE p.id = $project_id AND n.noteable_type = "MergeRequest" AND u.user_type = "duo_code_review_bot"
+      RETURN n.noteable_id, u.username, n.id, n.line_code, n.created_at, n.note
+      ORDER BY n.id DESC
+      LIMIT $limit
+  - id: human_review_notes
+    gql: |
+      MATCH (u:User)-[:AUTHORED]->(n:Note)-[:IN_PROJECT]->(p:Project)
+      WHERE p.id = $project_id AND n.noteable_type = "MergeRequest" AND u.user_type = "human"
+      RETURN n.noteable_id, u.username, n.id, n.line_code, n.created_at, n.resolved_at, n.note
+      ORDER BY n.id DESC
+      LIMIT $limit
+  - id: mr_duo_notes
+    when: mr_id
+    gql: |
+      MATCH (u:User)-[:AUTHORED]->(n:Note)<-[:HAS_NOTE]-(mr:MergeRequest)
+      WHERE mr.id = $mr_id AND u.user_type = "duo_code_review_bot"
+      RETURN u.username, n.id, n.line_code, n.discussion_id, n.created_at, n.note
+      ORDER BY n.id ASC
+      LIMIT $limit
+  - id: mr_human_notes
+    when: mr_id
+    gql: |
+      MATCH (u:User)-[:AUTHORED]->(n:Note)<-[:HAS_NOTE]-(mr:MergeRequest)
+      WHERE mr.id = $mr_id AND u.user_type = "human"
+      RETURN u.username, n.id, n.line_code, n.discussion_id, n.created_at, n.resolved_at, n.note
+      ORDER BY n.id ASC
+      LIMIT $limit
+prompt: |
+  Analyze review gaps for project $project_id: match human vs. Duo comments on the same MRs, group recurring issues humans caught that Duo missed, and propose concrete review guideline updates.

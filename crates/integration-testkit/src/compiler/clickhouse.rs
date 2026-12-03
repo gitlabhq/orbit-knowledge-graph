@@ -142,7 +142,7 @@ pub(super) fn check_cte_reads(ast: &compiler::Node, main_sql: &str) -> Result<Ct
     })
 }
 
-fn query_cte_reads(query: &compiler::Query, reads: &mut Vec<(String, Option<String>)>) {
+pub(super) fn query_cte_reads(query: &compiler::Query, reads: &mut Vec<(String, Option<String>)>) {
     use compiler::ast::visit;
     visit::visit_queries(query, &mut |query| {
         visit::visit_relations(&query.from, &mut |table| {
