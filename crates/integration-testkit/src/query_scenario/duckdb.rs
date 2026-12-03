@@ -1,13 +1,15 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use arrow::record_batch::RecordBatch;
 use duckdb_client::DuckDbClient;
-use local::DuckDbExecutor;
 use query_data_model::DuckDbDataModel;
-use query_engine::compiler::{Frontend, generate_local_ddl};
-use query_engine::pipeline::{NoOpObserver, PipelineError, QueryPipelineContext, TypeMap};
-use query_engine::shared::{PipelineOutput, run_local};
+use query_engine::compiler::{Frontend, ParameterizedQuery, generate_local_ddl};
+use query_engine::pipeline::{
+    NoOpObserver, PipelineError, PipelineObserver, QueryPipelineContext, TypeMap,
+};
+use query_engine::shared::{PipelineOutput, QueryExecutor, run_local};
 
 use super::coverage::Coverage;
 use super::engine::{Engine, Plan, plans, run_all, run_steps};
@@ -38,6 +40,28 @@ struct DuckdbEnv {
     ontology: Arc<ontology::Ontology>,
     base: Seed,
     coverage: Mutex<Coverage>,
+}
+
+struct DuckDbExecutor(Mutex<DuckDbClient>);
+
+impl DuckDbExecutor {
+    fn client(&self) -> MutexGuard<'_, DuckDbClient> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl QueryExecutor for DuckDbExecutor {
+    async fn run(
+        &self,
+        query: &ParameterizedQuery,
+        _ctx: &mut QueryPipelineContext,
+        _obs: &mut dyn PipelineObserver,
+    ) -> Result<Vec<RecordBatch>, PipelineError> {
+        let sql = query.render();
+        self.client()
+            .query_arrow(&sql)
+            .map_err(|error| PipelineError::Execution(format!("{error}\n{sql}")))
+    }
 }
 
 struct DuckdbEngine<'a> {
@@ -96,7 +120,7 @@ impl Engine for DuckdbEngine<'_> {
             .as_ref()
             .map(|preset| seed_preset(presets, preset));
         let engine = DuckdbEngine {
-            executor: DuckDbExecutor::new(database),
+            executor: DuckDbExecutor(Mutex::new(database)),
             data_model: query_engine::compiler::local_data_model(&ontology)
                 .unwrap_or_else(|e| panic!("{name}: local data model: {e}")),
             ontology,

@@ -18,7 +18,6 @@ members = [
   "crates/query-engine/types",
   "crates/query-engine/pipeline",
   "crates/query-engine/shared",
-  "crates/query-engine/local",
   "crates/query-engine/formatters",
   "crates/query-engine/profiler",
   "crates/query-engine/compiler-pipeline-macros",
@@ -290,7 +289,6 @@ pipeline = { path = "crates/query-engine/pipeline" }
 playbooks = { path = "crates/playbooks" }
 query-data-model = { path = "crates/query-data-model" }
 query-engine = { path = "crates/query-engine" }
-local = { path = "crates/query-engine/local" }
 shared = { path = "crates/query-engine/shared" }
 treesitter-visit = { path = "crates/code-graph/treesitter-visit" }
 types = { path = "crates/query-engine/types" }

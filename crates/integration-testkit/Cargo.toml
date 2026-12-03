@@ -9,7 +9,6 @@ async-trait = { workspace = true }
 clickhouse-client = { workspace = true }
 duckdb-client = { workspace = true }
 orbit-server-config = { workspace = true }
-local = { workspace = true }
 gitalisk-core = { workspace = true }
 orbit-utils = { workspace = true }
 orbit-arrow = { workspace = true }
