@@ -22,7 +22,6 @@ modules:
           rewrite:
             - '(item "FooBar")': '#snake=@$ROOT | regex_replace("([a-z0-9])([A-Z])", "${1}_${2}")'
             - '(item "a/b/../../c")': '#loop=@$ROOT | regex_loop("[^/.]+/\.\./", "")'
-            - '(item "abc")': '#bad=@$ROOT | regex_replace("(", "x")'
         - stage: matched
           rewrite:
             - '$I:item when @$I | regex_match("^a.c$")': '#matched=yes'
@@ -38,5 +37,4 @@ expect:
   tags:
   - "a/0 #snake=Foo_Bar"
   - "a/1 #loop=c"
-  - "a/2 #bad=abc"
   - "a/2 #matched=yes"

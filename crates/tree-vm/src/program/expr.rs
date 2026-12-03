@@ -52,6 +52,7 @@ pub struct Scope<'a> {
     pub locals: &'a [HashMap<String, (u16, usize)>],
     pub owner: Option<u8>,
     pub indexes: &'a RefCell<Vec<IndexSpec>>,
+    pub regexes: &'a RefCell<Vec<regex::Regex>>,
     pub tables: &'a HashMap<String, (u16, Vec<String>)>,
     pub effects: bool,
     pub shared: Option<(u16, usize)>,
@@ -429,6 +430,19 @@ impl Scope<'_> {
                     args.push(Expr::Lit(Val::Sym(u32::from(id))));
                     let values = vec![None; names.len()];
                     named = Some((names, values));
+                }
+                Arg::Regex => {
+                    let lit = is_expr(arg)
+                        .then(|| bare(arg))
+                        .filter(|b| rule(*b) == Rule::quoted);
+                    let src = lit
+                        .map(quoted)
+                        .ok_or_else(|| fail(at, "regex_literal", "a regex is a quoted literal"))?;
+                    let re = regex::Regex::new(src)
+                        .map_err(|e| fail(at, "bad_regex", format!("{src}: {e}")))?;
+                    let mut regexes = self.regexes.borrow_mut();
+                    regexes.push(re);
+                    args.push(Expr::Lit(Val::Sym(regexes.len() as u32 - 1)));
                 }
                 Arg::Pattern => {
                     if rule(arg) != Rule::index {

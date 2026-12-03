@@ -274,9 +274,10 @@ pub(crate) fn build(
         .map(|(at, r)| (r.name.clone(), (at as u16, r.values.clone())))
         .collect();
     let indexes = RefCell::new(Vec::new());
+    let regexes = RefCell::new(Vec::new());
     let vocab = Vocab { symbols, declared };
     let c = Compiler::new(
-        &registry, modules, &shared, &ids, &settings, &tables, vocab, &indexes, &budgets,
+        &registry, modules, &shared, &ids, &settings, &tables, vocab, &indexes, &regexes, &budgets,
     )?;
     let mut defs = Vec::new();
     let overrides = c.defs(&mut defs)?;
@@ -336,6 +337,7 @@ pub(crate) fn build(
         guards,
         setting: settings.into_iter().last().unwrap_or_default(),
         failures: reasons(get(p, "failures")),
+        regexes: regexes.into_inner(),
         declared: owned,
     };
     Ok((plan, runtime))
@@ -859,6 +861,7 @@ struct Compiler<'a> {
     symbols: &'a Symbols,
     declared: &'a Declared,
     indexes: &'a RefCell<Vec<IndexSpec>>,
+    regexes: &'a RefCell<Vec<regex::Regex>>,
     tables: &'a Tables,
     budgets: &'a Budgets<'a>,
 }
@@ -877,6 +880,7 @@ impl<'a> Compiler<'a> {
         tables: &'a Tables,
         vocab: Vocab<'a>,
         indexes: &'a RefCell<Vec<IndexSpec>>,
+        regexes: &'a RefCell<Vec<regex::Regex>>,
         budgets: &'a Budgets<'a>,
     ) -> R<Self> {
         let mut defs: Arity = HashMap::new();
@@ -942,6 +946,7 @@ impl<'a> Compiler<'a> {
             symbols: vocab.symbols,
             declared: vocab.declared,
             indexes,
+            regexes,
             tables,
             budgets,
         })
@@ -965,6 +970,7 @@ impl<'a> Compiler<'a> {
             locals: &self.locals,
             owner,
             indexes: self.indexes,
+            regexes: self.regexes,
             tables: self.tables,
             effects,
             shared,

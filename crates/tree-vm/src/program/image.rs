@@ -28,4 +28,5 @@ pub(crate) struct Runtime {
     pub(crate) declared: Declared,
     pub(crate) setting: BTreeMap<String, DataSpec>,
     pub(crate) failures: Reasons,
+    pub(crate) regexes: Vec<regex::Regex>,
 }
