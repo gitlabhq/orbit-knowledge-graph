@@ -66,9 +66,38 @@ async fn request(
 }
 
 fn strip_html_comments(text: &str) -> String {
+    #[derive(PartialEq)]
+    enum Block {
+        Other,
+        Discussions,
+        Verbatim,
+    }
     let mut out = String::with_capacity(text.len());
     let (mut in_comment, mut fenced, mut blank) = (false, false, false);
+    let mut block = Block::Other;
     for line in text.lines() {
+        let indent = line.len() - line.trim_start().len();
+        let header = indent <= 2 && !line.trim().is_empty();
+        if header {
+            block = match line.trim_start() {
+                rest if rest.starts_with("discussions[") => Block::Discussions,
+                rest if rest.starts_with("changed_files[") => Block::Verbatim,
+                rest if rest.starts_with("failed_jobs[") => Block::Verbatim,
+                _ => Block::Other,
+            };
+        } else if block == Block::Verbatim {
+            out.push_str(line.trim_end());
+            out.push('\n');
+            continue;
+        }
+        let body_indent = match block {
+            Block::Discussions => 6,
+            Block::Other | Block::Verbatim => 4,
+        };
+        let left_block = !line.trim().is_empty() && indent < body_indent;
+        if left_block {
+            (in_comment, fenced) = (false, false);
+        }
         if !in_comment && line.trim_start().starts_with("```") {
             fenced = !fenced;
         }
@@ -215,6 +244,37 @@ mod tests {
             tidy(text, false),
             "  description:\n    Fixes a crash.\n\n    * Issue: gh-1  done\n    ```html\n    <!-- kept -->\n    ```\n"
         );
+    }
+
+    #[test]
+    fn tidy_keeps_later_notes_after_an_unclosed_comment_or_fence() {
+        let text = "  description:\n    <!-- unclosed\n    hidden\n  discussions[3]:\n    @a 2026-10-01:\n      `<!--` opens a comment\n    \
+                    @b 2026-10-02 [unresolved] a.rs:5:\n      ```rust\n      fn cut() {\n    \
+                    @c 2026-10-03 [unresolved] b.rs:7:\n      fix <!-- this --> too\n";
+        assert_eq!(
+            tidy(text, false),
+            "  description:\n  discussions[3]:\n    @a 2026-10-01:\n      `\n    \
+             @b 2026-10-02 [unresolved] a.rs:5:\n      ```rust\n      fn cut() {\n    \
+             @c 2026-10-03 [unresolved] b.rs:7:\n      fix  too\n"
+        );
+    }
+
+    #[test]
+    fn tidy_keeps_a_comment_line_inside_a_fence_indented_past_the_description() {
+        let text = "  description:\n    Example:\n      ```html\n    <!-- code sample -->\n      ```\n    \
+                    <!-- real comment -->\n    Done.\n";
+        assert_eq!(
+            tidy(text, false),
+            "  description:\n    Example:\n      ```html\n    <!-- code sample -->\n      ```\n    Done.\n"
+        );
+    }
+
+    #[test]
+    fn tidy_passes_diff_and_job_log_lines_through_unchanged() {
+        let text = "  changed_files[1]:\n    M a.html @ 2\n      | @@ -1 +1,2 @@\n      | +<!-- open\n      | +<p>kept</p>\n  \
+                    failed_jobs[1]:\n    lint url\n      | <!-- x --> error\n  \
+                    discussions[1]:\n    @a 2026-10-01:\n      looks good\n";
+        assert_eq!(tidy(text, false), text);
     }
 
     #[test]
