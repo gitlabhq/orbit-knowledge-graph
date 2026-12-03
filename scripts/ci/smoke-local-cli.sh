@@ -13,7 +13,7 @@ mkdir -p "$HOME"
 
 repo="$work/repo"
 mkdir -p "$repo"
-printf 'def helper():\n    return 1\n' >"$repo/app.py"
+{ printf 'def helper():\n    return 1\n'; for i in 1 2 3 4 5; do printf 'def f%d():\n    return %d\n' "$i" "$i"; done; } >"$repo/app.py"
 git -C "$repo" init -q
 git -C "$repo" add app.py
 git -C "$repo" -c user.name=smoke -c user.email=smoke@example.com commit -qm init
@@ -21,7 +21,7 @@ git -C "$repo" -c user.name=smoke -c user.email=smoke@example.com commit -qm ini
 "$orbit" version
 "$orbit" workspace index "$repo"
 grep_output=$(cd "$repo" && "$orbit" grep helper)
-grep -q 'Function helper — app\.py:1-2' <<<"$grep_output"
+grep -q '^app\.py:1:def helper():' <<<"$grep_output"
 context_output=$(cd "$repo" && "$orbit" context app.py)
 grep -q '^1|def helper():' <<<"$context_output"
 

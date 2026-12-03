@@ -6,15 +6,15 @@ license = "LicenseRef-EE"
 
 [dependencies]
 arrow = { workspace = true }
-compiler = { path = "../compiler" }
-duckdb-client = { path = "../../duckdb-client" }
-pipeline = { path = "../pipeline" }
-shared = { path = "../shared" }
+compiler = { workspace = true }
+duckdb-client = { workspace = true }
+pipeline = { workspace = true }
+shared = { workspace = true }
 
 [dev-dependencies]
-ontology = { path = "../../ontology" }
-orbit-server-config = { path = "../../orbit-server-config" }
-orbit-utils = { path = "../../utils" }
+ontology = { workspace = true }
+orbit-server-config = { workspace = true }
+orbit-utils = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 

@@ -995,6 +995,7 @@ mod tests {
     mod query_errors;
     mod quota;
     mod request_span;
+    mod shutdown;
     mod skills;
     mod status;
 
@@ -1544,6 +1545,7 @@ mod tests {
             deployment_type: None,
             realm: None,
             is_gitlab_team_member: None,
+            orbit_quota_exempt: None,
             user_type: None,
             token_type: None,
             license_checksum: None,

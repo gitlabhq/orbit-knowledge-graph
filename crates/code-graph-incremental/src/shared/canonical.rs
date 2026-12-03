@@ -183,10 +183,8 @@ pub enum Canonical {
     Dispatch,
     #[strum(serialize = "__qualifier")]
     Qualifier,
-    // New variants go last: snapshots store these discriminants as kind ids.
     #[strum(serialize = "__section", props(def_type = "true", display = "Section"))]
     Section,
-    /// A definition's FQN segment when it differs from its name.
     #[strum(serialize = "__fqn_segment")]
     FqnSegment,
     #[strum(
@@ -224,6 +222,13 @@ pub enum Canonical {
     Link,
     #[strum(serialize = "__anchor")]
     Anchor,
+    #[strum(
+        serialize = "__agent_instructions",
+        props(def_type = "true", display = "AgentInstructions")
+    )]
+    AgentInstructions,
+    #[strum(serialize = "__skill", props(def_type = "true", display = "Skill"))]
+    Skill,
 }
 
 impl From<Canonical> for u16 {

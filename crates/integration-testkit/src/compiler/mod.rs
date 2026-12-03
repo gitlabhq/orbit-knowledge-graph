@@ -411,7 +411,7 @@ struct Assertions {
 #[serde(deny_unknown_fields)]
 struct CteAssertions {
     absent: Option<bool>,
-    exact_order: Option<Vec<String>>,
+    defined: Option<Vec<String>>,
 }
 
 impl Assertions {
@@ -429,15 +429,15 @@ impl Assertions {
             None => None,
             Some(CteAssertions {
                 absent: Some(true),
-                exact_order: None,
+                defined: None,
             }) => Some([].as_slice()),
             Some(CteAssertions {
                 absent: None,
-                exact_order: Some(order),
+                defined: Some(order),
             }) if !order.is_empty() => Some(order.as_slice()),
             Some(_) => {
                 return Err(format!(
-                    "{label}.ctes: use absent: true or a nonempty exact_order, but not both"
+                    "{label}.ctes: use absent: true or a nonempty defined list, but not both"
                 ));
             }
         };
@@ -519,31 +519,17 @@ impl Assertions {
         }
         if let Some(order) = cte_order {
             for text in order {
-                for name in terms::variables(text)? {
+                for name in terms::scan(text, false)?.names {
                     if !captures.contains_key(&name) {
-                        return Err(format!("{label}.ctes.exact_order: unbound capture {name}"));
+                        return Err(format!("{label}.ctes.defined: unbound capture {name}"));
                     }
                 }
             }
-            let definitions: Vec<_> = if actual.label == operator::Operator::With {
-                actual
-                    .children
-                    .iter()
-                    .filter(|child| child.label == operator::Operator::Cte)
-                    .map(|child| &child.head)
-                    .collect()
-            } else {
-                vec![]
-            };
-            if definitions.len() != order.len()
-                || !order.iter().zip(&definitions).all(|(expected, actual)| {
-                    terms::match_text(expected, actual, &captures)
-                        .is_some_and(|result| result == captures)
-                })
+            let names = defined_ctes(actual);
+            if terms::match_items(order, &names, &captures, &mut Some)
+                .is_none_or(|result| result != captures)
             {
-                return Err(format!(
-                    "{label}.ctes: expected {order:?}, found {definitions:?}"
-                ));
+                return Err(format!("{label}.ctes: expected {order:?}, found {names:?}"));
             }
         }
         if let Some(exact) = &self.exact {
@@ -553,14 +539,45 @@ impl Assertions {
                     "{label}.exact: wildcards and captures are not allowed"
                 ));
             }
-            if expected != *actual {
+            if !pattern::equivalent(&expected, actual) {
                 return Err(format!(
-                    "{label}.exact: ordered tree differs\nexpected:\n{expected}\nactual:\n{actual}"
+                    "{label}.exact: tree differs\nexpected:\n{expected}\nactual:\n{actual}"
                 ));
             }
         }
         Ok(())
     }
+}
+
+fn defined_ctes(tree: &pattern::Expression) -> Vec<String> {
+    if tree.label != operator::Operator::With {
+        return vec![];
+    }
+    tree.children
+        .iter()
+        .filter(|child| child.label == operator::Operator::Cte)
+        .map(|child| child.head.clone())
+        .collect()
+}
+
+fn check_ctes_defined_before_use(ast: &compiler::Node, label: &str) -> Result<(), String> {
+    let compiler::Node::Query(query) = ast else {
+        return Ok(());
+    };
+    for (index, cte) in query.ctes.iter().enumerate() {
+        let mut reads = Vec::new();
+        clickhouse::query_cte_reads(&cte.query, &mut reads);
+        if let Some(later) = query.ctes[index + 1..]
+            .iter()
+            .find(|later| reads.iter().any(|(name, _)| *name == later.name))
+        {
+            return Err(format!(
+                "{label}.ctes: {} reads {}, which is defined after it",
+                cte.name, later.name
+            ));
+        }
+    }
+    Ok(())
 }
 
 type Compiled = (Vec<String>, Option<compiler::CompiledQueryContext>);
@@ -881,7 +898,9 @@ impl Expectations<'_> {
             check(
                 "node",
                 ctx.node().as_ref().map(|node| {
-                    assertions.check(&explain::emitted(node), &format!("{label}.node"))
+                    let label = format!("{label}.node");
+                    assertions.check(&explain::emitted(node), &label)?;
+                    check_ctes_defined_before_use(node, &label)
                 }),
             );
         }
@@ -1730,7 +1749,7 @@ bind:
   - (CTE $projects (Project p.id AS id (_)))
   - (CTE $requests (Project mr.id AS id (_)))
 ctes:
-  exact_order: [$projects, $requests]
+  defined: [$projects, $requests]
 expect:
   - (Filter p.id IN $projects.id, mr.id IN $requests.id (_))
 occurrences:
@@ -1747,7 +1766,7 @@ reject:
     check(yaml).unwrap();
     for (before, after, location) in [
         ("count: 1", "count: 2", "occurrences[0]"),
-        ("[$projects, $requests]", "[$requests, $projects]", ".ctes"),
+        ("[$projects, $requests]", "[$projects]", ".ctes"),
         (
             "mr.id IN $requests.id (_)",
             "mr.id IN $projects.id (_)",
@@ -1797,9 +1816,116 @@ expect: ["(Filter a.second = $value, ... (_))"]
 }
 
 #[test]
-fn yaml_exact_assertions_preserve_projection_order_and_reject_holes() {
-    let actual =
-        pattern::parse("(Project a.id AS id, a.name AS name (Scan Table(t) AS a))").unwrap();
+fn expression_matching_ignores_commutative_order_but_not_meaning() {
+    let none = terms::Captures::new();
+    let bind = |pattern: &str, actual: &str| terms::match_text(pattern, actual, &none, &mut Some);
+    for (pattern, actual) in [
+        ("(a = 1) AND (b = 2)", "b = 2 AND a = 1"),
+        ("a AND (b AND c)", "c AND a AND b"),
+        ("a OR b OR c", "(c OR a) OR b"),
+        ("a = 1 AND ...", "(b = 2) AND (a = 1) AND c"),
+        ("1 = a.id", "a.id = 1"),
+        ("a != b", "b <> a"),
+        ("a.x > 3", "3 < a.x"),
+        ("a.x >= 3", "3 <= a.x"),
+        ("a.x < -1", "-1 > a.x"),
+        ("a.id IN [3, 1, 2, 1]", "a.id IN [1, 2, 3]"),
+        ("a.id IN [1, ...]", "a.id IN [2, 1]"),
+        ("a.tags HAS ANY ['y', 'x']", "a.tags HAS ANY ['x', 'y']"),
+        ("hasAny(a.tags, ['y', 'x'])", "hasAny(a.tags, ['x', 'y'])"),
+        ("hasAny(a.tags, ['x', ...])", "hasAny(a.tags, ['y', 'x'])"),
+        ("LimitBy 1 BY a.y, a.x", "LimitBy 1 BY a.x, a.y"),
+        (
+            "ON (a.k = b.k) AND (a.id = b.id)",
+            "ON b.id = a.id AND a.k = b.k",
+        ),
+        (
+            "x outgoing=[t2, t1] incoming=[]",
+            "x  outgoing=[t1, t2]   incoming=[]",
+        ),
+        ("outgoing=[t2, t1] ...", "outgoing=[t1, t2] incoming=[]"),
+        (
+            "relationships=[B, A] ...",
+            "relationships=[A, B] tables=[t]",
+        ),
+        ("NOT (a = 1)", "NOT(1 = a)"),
+        (
+            "f.p PREFIX UNION ['2/', '1/']",
+            "f.p PREFIX UNION ['1/', '2/']",
+        ),
+        ("f.p PREFIX SET ['2/', '1/']", "f.p PREFIX SET ['1/', '2/']"),
+        (
+            "c incoming_scoped=[B, A] incoming_cross_scope=[D, C]",
+            "c incoming_scoped=[A, B] incoming_cross_scope=[C, D]",
+        ),
+        ("a = ?", "a = 1"),
+        ("f(?, b)", "f([1, 2], b)"),
+        ("? AND a = 1", "b + 1 = 2 AND a = 1"),
+        ("a IN [?, 1]", "a IN [1, b + 2]"),
+        ("$x AND a = 1", "b + 1 = 2 AND a = 1"),
+    ] {
+        assert!(bind(pattern, actual).is_some(), "{pattern} vs {actual}");
+    }
+    for (pattern, actual) in [
+        ("(a OR b) AND c", "a OR (b AND c)"),
+        ("a AND b", "a AND b AND c"),
+        ("a.x < 3", "3 < a.x"),
+        ("a.x <= 3", "a.x < 3"),
+        ("f(a, b)", "f(b, a)"),
+        ("Array(1, 2)", "Array(2, 1)"),
+        ("arrayConcat([1], [2])", "arrayConcat([2], [1])"),
+        ("tuple[1, 2]", "tuple[2, 1]"),
+        ("NOT (a AND b)", "NOT (a) AND b"),
+        ("x = 'a  b'", "x = 'a b'"),
+        ("a.x DESC, a.y", "a.y, a.x DESC"),
+        ("a.id IN [1, 2]", "a.id IN [1, 2, 3]"),
+        ("f.p PREFIX UNION ['1/']", "f.p PREFIX UNION ['1/', '2/']"),
+        ("outgoing=[t1] ...", "outgoing=[t1, t2] incoming=[]"),
+        ("a = ?", "a = b + 1"),
+        ("f(?, b)", "f(x + 1, b)"),
+        ("NOT ?", "NOT a = 1"),
+        ("a = $x", "a = b + 1"),
+        ("$x = 1 AND $x = 2", "a = 1 AND b = 2"),
+    ] {
+        assert!(bind(pattern, actual).is_none(), "{pattern} vs {actual}");
+    }
+    let b = terms::Expr::Atom("b".into());
+    for (pattern, actual) in [
+        ("$x = 1 AND $x.k = 2", "b.k = 2 AND 1 = b"),
+        (
+            "($x = 1 OR ...) AND $x.k = 2",
+            "(a = 1 OR b = 1) AND b.k = 2",
+        ),
+    ] {
+        assert_eq!(bind(pattern, actual).unwrap()["$x"], b);
+    }
+    let pattern = pattern::parse("(Filter $x = 1, ? (Scan Table(t) AS $x))").unwrap();
+    let actual = pattern::parse("(Filter a = 1, b = 1 (Scan Table(t) AS b))").unwrap();
+    assert_eq!(pattern::find(&actual, &pattern, &none)[0]["$x"], b);
+    let actual = pattern::parse("(Filter c + 1 = 2, b = 1 (Scan Table(t) AS b))").unwrap();
+    assert_eq!(pattern::find(&actual, &pattern, &none).len(), 1);
+}
+
+#[test]
+fn equal_bag_operands_do_not_backtrack_through_permutations() {
+    let items = |item: &dyn Fn(usize) -> String| (0..12).map(item).collect::<Vec<_>>().join(", ");
+    let pattern = pattern::parse(&format!("(Filter {} (Scan b))", items(&|_| "?".into()))).unwrap();
+    let actual = pattern::parse(&format!(
+        "(Filter {} (Scan a))",
+        items(&|index| format!("a.c{index} = {index}"))
+    ))
+    .unwrap();
+    assert!(pattern::matches(&pattern, &actual, &terms::Captures::new()).is_none());
+}
+
+#[test]
+fn yaml_exact_assertions_compare_canonical_forms_and_reject_holes() {
+    let tail = "(Sort a.x, a.y DESC (Scan Table(t) AS a))";
+    let head = "(Aggregate group a.x AS x, group a.y AS y, COUNT(a.id) AS n";
+    let actual = pattern::parse(&format!(
+        "{head} (Filter (a.x = 1) AND (a.y IN [1, 2]), a.z = 3 {tail}))"
+    ))
+    .unwrap();
     let check = |text: &str| {
         Assertions {
             exact: Some(text.into()),
@@ -1807,8 +1933,26 @@ fn yaml_exact_assertions_preserve_projection_order_and_reject_holes() {
         }
         .check(&actual, "exact")
     };
-    check(&actual.to_string()).unwrap();
-    assert!(check("(Project a.name AS name, a.id AS id (Scan Table(t) AS a))").is_err());
+    check(&format!(
+        "{head} (Filter 3 = a.z,   a.y IN [2, 1] AND 1 = a.x {tail}))"
+    ))
+    .unwrap();
+    for wrong in [
+        format!(
+            "(Aggregate group a.y AS y, group a.x AS x, COUNT(a.id) AS n (Filter a.z = 3, a.x = 1 AND a.y IN [1, 2] {tail}))"
+        ),
+        format!("{head} (Filter a.z = 3, a.z = 3, a.x = 1 AND a.y IN [1, 2] {tail}))"),
+        format!("{head} (Filter a.z = 3 {tail}))"),
+        format!(
+            "{head} (Filter a.z = 3, a.x = 1 AND a.y IN [1, 2] (Sort a.y DESC, a.x (Scan Table(t) AS a))))"
+        ),
+    ] {
+        assert!(check(&wrong).is_err(), "{wrong}");
+    }
+    assert!(pattern::equivalent(
+        &pattern::parse("(Aggregate group a.y, group a.x, COUNT(a.id) AS n (_))").unwrap(),
+        &pattern::parse("(Aggregate group a.x, group a.y, COUNT(a.id) AS n (_))").unwrap(),
+    ));
     assert!(
         check("(Project ... (_))")
             .unwrap_err()
@@ -1856,7 +2000,38 @@ node:
 }
 
 #[test]
-fn yaml_cte_assertions_check_absence_and_exact_order() {
+fn cte_definition_order_counts_only_real_cte_reads() {
+    use compiler::ast::Cte;
+    use compiler::{Node, Query, SelectExpr, TableRef};
+    let scan = |alias: &str| Query {
+        select: vec![SelectExpr::col(alias, "second")],
+        from: TableRef::scan("gl_user", alias),
+        ..Default::default()
+    };
+    let read = |cte: &str| Query {
+        select: vec![SelectExpr::col("r", "id")],
+        from: TableRef::Cte {
+            name: cte.into(),
+            alias: "r".into(),
+        },
+        ..Default::default()
+    };
+    let statement = |first: Query| {
+        Node::Query(Box::new(Query {
+            ctes: vec![Cte::new("first", first), Cte::new("second", scan("t"))],
+            ..read("first")
+        }))
+    };
+    check_ctes_defined_before_use(&statement(scan("second")), "order").unwrap();
+    assert!(
+        check_ctes_defined_before_use(&statement(read("second")), "order")
+            .unwrap_err()
+            .contains("first reads second")
+    );
+}
+
+#[test]
+fn yaml_cte_assertions_check_absence_and_defined() {
     let actual =
         pattern::parse("(With (CTE first (Scan a)) (CTE second (Scan b)) (Scan c))").unwrap();
     let check = |yaml: &str, tree: &pattern::Expression| {
@@ -1864,21 +2039,17 @@ fn yaml_cte_assertions_check_absence_and_exact_order() {
             .unwrap()
             .check(tree, "definition-order")
     };
-    check("ctes: {exact_order: [first, second]}", &actual).unwrap();
-    assert!(
-        check("ctes: {exact_order: [second, first]}", &actual)
-            .unwrap_err()
-            .contains(".ctes")
-    );
+    check("ctes: {defined: [first, second]}", &actual).unwrap();
+    check("ctes: {defined: [second, first]}", &actual).unwrap();
     check("ctes: {absent: true}", &pattern::parse("(Scan a)").unwrap()).unwrap();
     assert!(check("ctes: {absent: true}", &actual).is_err());
-    assert!(check("ctes: {exact_order: [first]}", &actual).is_err());
-    assert!(check("ctes: {exact_order: [first, second, third]}", &actual).is_err());
+    assert!(check("ctes: {defined: [first]}", &actual).is_err());
+    assert!(check("ctes: {defined: [first, second, third]}", &actual).is_err());
     for ctes in [
         "{}",
         "{absent: false}",
-        "{exact_order: []}",
-        "{absent: true, exact_order: [first]}",
+        "{defined: []}",
+        "{absent: true, defined: [first]}",
     ] {
         assert!(
             check(&format!("expect: ['(Scan a)']\nctes: {ctes}"), &actual)

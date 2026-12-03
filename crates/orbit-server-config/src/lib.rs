@@ -13,6 +13,7 @@ pub mod clickhouse;
 pub mod clickhouse_setup;
 pub mod convert;
 pub mod engine;
+pub mod engine_next;
 pub mod features;
 pub mod gitlab;
 pub mod grpc;
@@ -30,7 +31,9 @@ pub mod secrets;
 pub mod tls;
 pub mod undeclared;
 
-pub use analytics::{AnalyticsConfig, DeploymentConfig, DeploymentEnvironment, DeploymentKind};
+pub use analytics::{
+    AnalyticsConfig, AnalyticsConsent, DeploymentConfig, DeploymentEnvironment, DeploymentKind,
+};
 pub use app::{AppConfig, ConfigError, EMBEDDED_DEFAULTS, SECRET_FILE_DIR, SharedAppConfig};
 pub use billing::{BillingAuthMode, BillingConfig, QuotaAuthMode, QuotaConfig, QuotaConfigError};
 pub use clickhouse::{ClickHouseConfiguration, ConfigurationError, ProfilingConfig};
@@ -43,9 +46,10 @@ pub use engine::{
     NamespaceFreshnessConfig, ScheduleConfig, ScheduleConfiguration, ScheduledTasksConfiguration,
     SiphonRouterConfig, StaleEdgeReconciliationConfig, SubscriptionConfig, TableCleanupConfig,
 };
+pub use engine_next::{EngineNextConfiguration, EngineNextLane, EngineNextNats, EngineNextTimer};
 pub use features::{Feature, FeatureScope, FeaturesConfig};
 pub use gitlab::{GitlabClientConfiguration, GitlabConfig, JwtConfig};
-pub use grpc::GrpcConfig;
+pub use grpc::{GrpcConfig, MaxConnectionAge};
 pub use health_check::{HealthCheckConfig, NamespaceTarget};
 pub use metrics::{ExpandedLogsConfig, MetricsConfig, OtelConfig, PrometheusConfig};
 pub use nats::NatsConfiguration;

@@ -4,7 +4,6 @@ use serde_json::{Map, Value};
 
 use crate::scenario::Backend;
 
-/// (alias, backend, phase, state field path): `alias` under `physical.<pipeline>` means `<phase>.<path>`.
 #[rustfmt::skip]
 const ALIASES: &[(&str, Backend, &str, &str)] = &[
     ("logical",      Backend::ClickHouse, "normalize",       "input"),

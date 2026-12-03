@@ -101,7 +101,6 @@ struct SetupTexts {
     #[serde(default)]
     remote: BTreeMap<String, String>,
     server_entities: String,
-    nudge_search: String,
     nudge_gitlab: String,
     #[serde(default)]
     template_vars: BTreeMap<String, String>,
@@ -185,19 +184,12 @@ pub(crate) fn hook_gitlab_arg() -> &'static str {
     }
 }
 
-static RENDERED_NUDGE_SEARCH: LazyLock<String> =
-    LazyLock::new(|| substitute_launcher(TEXTS.nudge_search.trim_end(), launcher()));
-
 pub(crate) fn instructions_text(setup_reached_gitlab: bool, no_gitlab: bool) -> String {
     if no_gitlab {
         return render_instructions(launcher(), false, &Providers::new());
     }
     let remote = SESSION.reachable || (setup_reached_gitlab && !SESSION.signed_in);
     render_instructions(launcher(), remote, &SESSION.providers)
-}
-
-pub(crate) fn search_nudge_text() -> &'static str {
-    &RENDERED_NUDGE_SEARCH
 }
 
 static RENDERED_NUDGE_GITLAB: LazyLock<String> =
@@ -365,7 +357,6 @@ pub(super) struct SkillDirs {
     pub(super) dir: ScopedPath,
     pub(super) link: Option<ScopedPath>,
     pub(super) permissions: Option<SkillPermissions>,
-    /// The assistant cannot run commands when it loads a skill, so it needs the real tree.
     #[serde(default)]
     pub(super) requires_full: bool,
 }
@@ -395,7 +386,6 @@ pub(super) struct JsonMerge {
     pub(super) review_note: Option<ReviewNote>,
 }
 
-/// Shown when setup writes a hook the assistant runs only after the person enables or reviews it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ReviewNote {
@@ -425,8 +415,6 @@ pub(super) struct Registration {
     pub(super) ui: bool,
 }
 
-/// What an earlier release installed and this one no longer does. Install and uninstall remove
-/// these: a file only while its checksum shows it is unedited, and a registration by its value.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Retired {
@@ -683,7 +671,8 @@ mod tests {
                     &format!(
                         "MANDATORY: `{launcher} grep` must be used for search instead of grep and rg."
                     ),
-                    "Ignores case, `_`, `-`",
+                    "rg flags and lines plus `» Owner::fn → Type::callee [test]`",
+                    "`-W` shows the function, not `sed -n`",
                     "`a|b` OR",
                     "Batch all reads and searches you can name",
                 ] {
@@ -700,7 +689,7 @@ mod tests {
                 );
                 assert_eq!(rendered.contains("CALL db.schema()"), remote, "{launcher}");
                 assert_eq!(rendered.contains("`branch:`"), remote, "{launcher}");
-                let budget = if remote { 255 } else { 80 };
+                let budget = if remote { 265 } else { 90 };
                 assert!(rendered.split_whitespace().count() <= budget, "{launcher}");
             }
         }
@@ -710,7 +699,6 @@ mod tests {
             2,
             "{local}"
         );
-        assert!(search_nudge_text().contains("MANDATORY"));
         assert!(gitlab_nudge_text().contains("`milestone:`"));
         let glab = agent_named("claude").unwrap().json_merges[0].entries[0].to_string();
         assert!(glab.contains("{{orbit}} hook-guard"), "{glab}");

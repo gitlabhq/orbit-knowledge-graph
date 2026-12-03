@@ -3,14 +3,12 @@
 use std::path::Path;
 use std::time::Duration;
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// NATS connection settings.
 ///
 /// Matches siphon's QueuingConfig fields.
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[schemars(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NatsConfiguration {
     /// Server address, e.g. "localhost:4222".
     pub url: String,
@@ -60,8 +58,10 @@ pub struct NatsConfiguration {
 
     /// Consumer name for durable subscriptions.
     ///
-    /// **Ephemeral consumers** (`None`): Created on subscribe, destroyed on disconnect.
-    /// Messages are only delivered while connected. Good for transient workers or testing.
+    /// **Ephemeral consumers** (`None`): Created on subscribe. NATS deletes one only after
+    /// `consumer_inactive_threshold_secs` without a fetch, so until then a restarted
+    /// process cannot create its own on a workqueue stream and fails with
+    /// `filtered consumer not unique`. Good for testing.
     ///
     /// **Durable consumers** (`Some("name")`): Persist across restarts. NATS tracks the
     /// last acknowledged message, so reconnecting consumers resume where they left off.
@@ -102,14 +102,12 @@ pub struct NatsConfiguration {
     /// versioned work streams, so a retired release's consumers reap
     /// themselves and stop vetoing release GC. A connected consumer's fetch
     /// loop keeps it active. At least 60 seconds.
-    #[schemars(range(min = 60))]
     pub consumer_inactive_threshold_secs: u64,
 
     /// How long another release's streams must show no activity (creation,
     /// publishes, attached consumers) before a starting dispatcher deletes
     /// them. A live release's dispatcher publishes every minute, so activity
     /// doubles as liveness. At least 600 seconds.
-    #[schemars(range(min = 600))]
     pub release_gc_idle_threshold_secs: u64,
 }
 

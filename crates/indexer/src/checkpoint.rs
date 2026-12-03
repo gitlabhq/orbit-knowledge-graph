@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::clickhouse::{ArrowClickHouseClient, ArrowQuery, ClickHouseError, TIMESTAMP_FORMAT};
 use crate::durability::WriteDurability;
+use crate::handler::HandlerError;
 use crate::observer::IndexingMode;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -12,21 +13,14 @@ use thiserror::Error;
 
 const CHECKPOINT_TABLE: &str = "checkpoint";
 
-/// The checkpoint key prefix for a given namespace, e.g. `ns.100`.
-///
-/// The pipeline appends `.{plan_name}` to form the full key, so all
-/// checkpoints for a namespace share this prefix followed by a dot.
 pub fn namespace_position_key(namespace_id: i64) -> String {
     format!("{NAMESPACE_KEY_PREFIX}{namespace_id}")
 }
 
 pub const NAMESPACE_KEY_PREFIX: &str = "ns.";
 
-/// The checkpoint scope of global plans; their keys are `global.{plan_name}`.
 pub const GLOBAL_SCOPE_KEY: &str = "global";
 
-/// Inverse of [`namespace_position_key`], tolerating the `.{plan_name}` and
-/// partition suffixes the pipeline appends.
 pub fn namespace_id_from_key(key: &str) -> Option<i64> {
     key.strip_prefix(NAMESPACE_KEY_PREFIX)?
         .split('.')
@@ -46,14 +40,23 @@ pub enum CheckpointError {
 
 impl From<ClickHouseError> for CheckpointError {
     fn from(error: ClickHouseError) -> Self {
-        match error {
-            ClickHouseError::CircuitOpen { .. } => CheckpointError::Unavailable(error.to_string()),
-            _ => CheckpointError::Store(error.to_string()),
+        if error.is_unavailable() {
+            CheckpointError::Unavailable(error.to_string())
+        } else {
+            CheckpointError::Store(error.to_string())
         }
     }
 }
 
-/// `floor` is `None` for a backfill (start of time); it is persisted so a resume rebuilds the window.
+impl From<CheckpointError> for HandlerError {
+    fn from(error: CheckpointError) -> Self {
+        match error {
+            CheckpointError::Unavailable(_) => HandlerError::Backpressure(error.to_string()),
+            CheckpointError::Store(_) => HandlerError::Processing(error.to_string()),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowBounds {
     pub target: DateTime<Utc>,
@@ -88,6 +91,8 @@ pub struct Checkpoint {
 }
 
 impl Checkpoint {
+    pub const SOURCE_UNAVAILABLE_WATERMARK: DateTime<Utc> = DateTime::<Utc>::UNIX_EPOCH;
+
     pub fn new(watermark: DateTime<Utc>) -> Self {
         Self {
             watermark,
@@ -95,6 +100,13 @@ impl Checkpoint {
             resume_floor: None,
             attempts: 0,
             indexed_at: None,
+        }
+    }
+
+    pub fn completed(watermark: DateTime<Utc>, indexed_at: DateTime<Utc>) -> Self {
+        Self {
+            indexed_at: Some(indexed_at),
+            ..Self::new(watermark)
         }
     }
 
@@ -117,7 +129,6 @@ impl Checkpoint {
         matches!(self.progress(), Progress::Completed)
     }
 
-    /// Every row up to this watermark is indexed; `None` until a first full pass completes.
     pub fn synced_until(&self) -> Option<DateTime<Utc>> {
         match self.progress() {
             Progress::Completed => Some(self.watermark),
@@ -126,11 +137,21 @@ impl Checkpoint {
         }
     }
 
+    pub fn is_source_unavailable(&self) -> bool {
+        self.is_completed() && self.watermark == Self::SOURCE_UNAVAILABLE_WATERMARK
+    }
+
+    pub fn fresh_until(&self) -> Option<DateTime<Utc>> {
+        match self.synced_until() {
+            Some(synced) if synced == Self::SOURCE_UNAVAILABLE_WATERMARK => self.indexed_at,
+            synced => synced,
+        }
+    }
+
     pub fn resume_cursor(&self) -> &[String] {
         self.cursor_values.as_deref().unwrap_or_default()
     }
 
-    /// A cursored checkpoint must resume its original window, never widen to `(epoch, target]`.
     pub fn pull_window(&self, request_watermark: DateTime<Utc>) -> WindowBounds {
         match self.progress() {
             Progress::Paging => WindowBounds {
@@ -326,7 +347,6 @@ fn client_version() -> String {
     Utc::now().format(TIMESTAMP_FORMAT).to_string()
 }
 
-/// The `cursor_values` column as JSON: the sort-key cursor plus the window floor.
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 struct CursorColumn {
     #[serde(rename = "c")]

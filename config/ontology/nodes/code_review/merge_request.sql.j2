@@ -6,7 +6,7 @@ WITH
   FROM merge_requests AS m
   WHERE startsWith(m.traversal_path, {traversal_path:String}) {{filters}}
   ORDER BY traversal_path, id
-  LIMIT {{batch_size}})
+  LIMIT {{batch_size}} WITH TIES)
 SELECT
   m.id AS id,
   m.iid AS iid,

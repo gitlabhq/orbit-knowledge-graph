@@ -1,6 +1,3 @@
-//! `FileResolver` resolves one reference at a time via `resolve()`.
-//! No intermediate collections — the caller drives iteration.
-
 use crate::trace_event;
 use crate::v2::pipeline::LanguageContext;
 use crate::v2::sentinel::{FileGuard, Killed};
@@ -27,14 +24,9 @@ pub struct RefData<'a> {
     pub enclosing_def: Option<u32>,
 }
 
-/// Per-file resolver with caches. Create once per file, call `resolve()` per ref.
 pub struct FileResolver<'a> {
     ctx: ResolveCtx<'a>,
-    /// Sentinel guard — sets kill flag on timeout, sends FileDone on drop.
-    /// None when running without a sentinel (tests, custom pipelines).
     _guard: Option<FileGuard>,
-    /// Edges from definitions to external imported symbols. Stored
-    /// separately so they don't interfere with the failed_chains check.
     import_edges: Vec<(NodeIndex, NodeIndex, GraphEdge)>,
     import_edge_keys: FxHashSet<(NodeIndex, NodeIndex, EdgeKind)>,
 }
@@ -68,8 +60,6 @@ impl<'a> FileResolver<'a> {
         }
     }
 
-    /// Construct without a `LanguageContext` — used by custom pipelines
-    /// (e.g. JS) that manage their own rules and settings.
     pub fn from_parts(
         graph: &'a CodeGraph,
         file_node: NodeIndex,
@@ -97,6 +87,8 @@ impl<'a> FileResolver<'a> {
             include_index: None,
             include_reachable: None,
             reexport_index: None,
+            import_directories: None,
+            directory_member_cache: FxHashMap::default(),
         };
         Self {
             ctx,
@@ -106,7 +98,6 @@ impl<'a> FileResolver<'a> {
         }
     }
 
-    /// `from_parts` has no sentinel guard, so its caller must arm the flag itself.
     pub fn set_kill_flag(&mut self, kill_flag: Arc<std::sync::atomic::AtomicBool>) {
         self.ctx.kill_flag = kill_flag;
     }
@@ -119,18 +110,22 @@ impl<'a> FileResolver<'a> {
         self.ctx.reexport_index = Some(idx);
     }
 
+    pub fn set_import_directory_index(
+        &mut self,
+        idx: std::sync::Arc<super::graph::ImportDirectoryIndex>,
+    ) {
+        self.ctx.import_directories = Some(idx);
+    }
+
     pub fn drain_import_edges(&mut self) -> Vec<(NodeIndex, NodeIndex, GraphEdge)> {
         self.import_edge_keys.clear();
         std::mem::take(&mut self.import_edges)
     }
 
-    /// Dumps the collected resolver trace events. Call after all refs are resolved.
     pub fn dump_trace(&self, header: &str) {
         self.ctx.tracer.dump_grouped(header);
     }
 
-    /// Registers inferred return types (def index -> return type name) for this file.
-    /// Checked only when the graph's metadata has no explicit return type.
     pub fn set_inferred_returns(&mut self, returns: &[(u32, String)]) {
         for (def_idx, rt) in returns {
             if let Some(&node) = self.ctx.def_nodes.get(*def_idx as usize) {
@@ -139,7 +134,6 @@ impl<'a> FileResolver<'a> {
         }
     }
 
-    /// Returns `Err(Killed)` if the sentinel has timed out this file.
     pub fn resolve(
         &mut self,
         name: &str,
@@ -173,10 +167,6 @@ impl<'a> FileResolver<'a> {
             .map(|did| (NodeKind::Definition, Some(graph.defs[did.0 as usize].kind)))
             .unwrap_or((NodeKind::File, None));
 
-        // A member call on a non-self receiver cannot resolve to
-        // the enclosing function. `stream_->Foo()` inside `Foo()`
-        // is not recursion. But `this->Foo()` or `self.foo()` IS
-        // a legitimate self-call, and bare `Foo()` can be recursion.
         let receiver_is_other = chain.is_some_and(|c| {
             matches!(
                 c.first(),
@@ -268,7 +258,7 @@ impl<'a> FileResolver<'a> {
                     if excluded_ambient_name && import.wildcard {
                         continue;
                     }
-                    if !self.ctx.import_resolves_locally(import_node) {
+                    if !self.ctx.import_resolves_for_ref(import_node, r) {
                         self.push_imported_symbol_edge(src, import_node, rel);
                     }
                 }
@@ -287,7 +277,10 @@ impl<'a> FileResolver<'a> {
                     .import_nodes
                     .iter()
                     .copied()
-                    .filter(|&import_node| self.ctx.graph.import(import_node).wildcard)
+                    .filter(|&import_node| {
+                        self.ctx.graph.import(import_node).wildcard
+                            && self.ctx.import_directory(import_node).is_none()
+                    })
                     .collect();
                 if candidates.is_empty()
                     || candidates.len() > policy.max_ambient_candidates
@@ -332,14 +325,11 @@ struct ResolveCtx<'a> {
     import_cache: FxHashMap<NodeIndex, Vec<NodeIndex>>,
     nested_cache: FxHashMap<String, Vec<NodeIndex>>,
     inferred_returns: FxHashMap<NodeIndex, String>,
-    /// Precomputed or lazily built include index for C/C++ resolution.
     include_index: Option<std::sync::Arc<super::graph::IncludeIndex>>,
-    /// Cached BFS result: paths of files reachable via transitive includes
-    /// from this file. Computed once on first IncludeGraph resolve call.
     include_reachable: Option<rustc_hash::FxHashSet<String>>,
-    /// Precomputed symbol re-export index. Shared across resolvers, set before
-    /// Phase 2 when the language provides a builder hook.
     reexport_index: Option<std::sync::Arc<super::graph::ReexportIndex>>,
+    import_directories: Option<std::sync::Arc<super::graph::ImportDirectoryIndex>>,
+    directory_member_cache: FxHashMap<(NodeIndex, String), Vec<NodeIndex>>,
 }
 
 impl<'a> ResolveCtx<'a> {
@@ -372,6 +362,8 @@ impl<'a> ResolveCtx<'a> {
             include_index: None,
             include_reachable: None,
             reexport_index: None,
+            import_directories: None,
+            directory_member_cache: FxHashMap::default(),
         }
     }
 
@@ -403,6 +395,7 @@ impl<'a> ResolveCtx<'a> {
             include_index: self.include_index.as_deref(),
             include_reachable: &mut self.include_reachable,
             reexport_index: self.reexport_index.as_deref(),
+            import_directories: self.import_directories.as_deref(),
         }
     }
 
@@ -447,6 +440,80 @@ impl<'a> ResolveCtx<'a> {
         !self.resolve_import_cached(import_node).is_empty()
     }
 
+    fn import_resolves_for_ref(&mut self, import_node: NodeIndex, r: &RefData<'_>) -> bool {
+        let member = match r.chain {
+            None => r.name,
+            Some(
+                [
+                    ExpressionStep::Ident(_),
+                    ExpressionStep::Call(m) | ExpressionStep::Field(m),
+                    ..,
+                ],
+            ) => m.as_str(),
+            Some(_) => "",
+        };
+        match self.directory_members(import_node, member) {
+            Some(members) => !members.is_empty(),
+            None => self.import_resolves_locally(import_node),
+        }
+    }
+
+    fn import_directory(&self, import_node: NodeIndex) -> Option<&str> {
+        let import = self.graph.try_import(import_node)?;
+        self.import_directories
+            .as_deref()?
+            .directory(self.graph.str(import.path))
+    }
+
+    fn resolve_directory_import_member(
+        &mut self,
+        chain: &[ExpressionStep],
+        reaching: &[ParseValue],
+    ) -> Option<Vec<NodeIndex>> {
+        self.import_directories.as_ref()?;
+        let (
+            ExpressionStep::Ident(_),
+            Some(ExpressionStep::Call(member) | ExpressionStep::Field(member)),
+        ) = (chain.first()?, chain.get(1))
+        else {
+            return None;
+        };
+        let mut found: Option<Vec<NodeIndex>> = None;
+        for value in reaching {
+            let ParseValue::ImportRef(i) = value else {
+                continue;
+            };
+            let Some(&import_node) = self.import_nodes.get(*i as usize) else {
+                continue;
+            };
+            let import = self.graph.import(import_node);
+            if import.wildcard || matches!(import.binding_kind, ImportBindingKind::SideEffect) {
+                continue;
+            }
+            if let Some(members) = self.directory_members(import_node, member) {
+                found.get_or_insert_default().extend(members);
+            }
+        }
+        found
+    }
+
+    fn directory_members(
+        &mut self,
+        import_node: NodeIndex,
+        member: &str,
+    ) -> Option<Vec<NodeIndex>> {
+        let index = Arc::clone(self.import_directories.as_ref()?);
+        let import = self.graph.try_import(import_node)?;
+        let directory = index.directory(self.graph.str(import.path))?;
+        let key = (import_node, member.to_string());
+        if let Some(cached) = self.directory_member_cache.get(&key) {
+            return Some(cached.clone());
+        }
+        let members = self.graph.lookup_top_level_in_directory(directory, member);
+        self.directory_member_cache.insert(key, members.clone());
+        Some(members)
+    }
+
     fn has_imported_symbol_candidates(&self, r: &RefData<'_>) -> bool {
         self.rules
             .hooks
@@ -482,8 +549,6 @@ impl<'a> ResolveCtx<'a> {
         member_name: &str,
         out: &mut Vec<NodeIndex>,
     ) -> bool {
-        // `\u{1}` never appears in an FQN, so one combined key is collision-free
-        // and avoids the second per-probe allocation.
         let key = format!("{scope_fqn}\u{1}{member_name}");
         if let Some(cached) = self.nested_cache.get(key.as_str()) {
             if !cached.is_empty() {
@@ -502,8 +567,6 @@ impl<'a> ResolveCtx<'a> {
             result.extend_from_slice(direct);
         }
 
-        // Fallback: try implicit sub-scopes (e.g. Kotlin Companion objects).
-        // Foo.bar() → Foo.Companion.bar()
         if result.is_empty() {
             for &sub in self.rules.implicit_sub_scopes {
                 let sub_scope = format!("{scope_fqn}{}{sub}", self.rules.fqn_separator);
@@ -524,18 +587,9 @@ impl<'a> ResolveCtx<'a> {
             }
         }
 
-        // Fallback: find methods whose receiver_type matches scope_fqn
-        // or any of its ancestors. This handles Go methods
-        // (`func (s *Service) Run()`) and promoted methods from embedded
-        // structs (`Service` embeds `Logger`, `svc.Log()` resolves via
-        // Logger's receiver type).
         if result.is_empty() {
             self.graph
                 .lookup_by_receiver_type(scope_fqn, member_name, &mut result);
-            // Walk ancestors for receiver type lookup (struct embedding,
-            // extension functions on parent types). Collects ALL matches
-            // across the full ancestor chain — doesn't early-exit so that
-            // diamond/multiple inheritance cases surface all candidates.
             if result.is_empty() {
                 let scope_nodes = self.graph.resolve_scope_nodes(scope_fqn);
                 for &scope_node in &scope_nodes {
@@ -639,21 +693,10 @@ impl<'a> ResolveCtx<'a> {
     fn resolve_bare(&mut self, r: &RefData<'_>) -> Result<Vec<NodeIndex>, Killed> {
         self.check_killed()?;
 
-        // Qualified-name fast path. For refs whose name contains the
-        // language's FQN separator (e.g. Ruby `Foo::Bar::MAX` from a
-        // standalone `scope_resolution` node), the standard `by_name`
-        // strategies miss them: Definition.name is the leaf only, and
-        // `scope_fqn_walk` always prepends an enclosing scope. Try a
-        // direct by_fqn lookup first so absolute qualified references
-        // resolve to non-type-container definitions like Constants.
         if !r.name.is_empty() && r.name.contains(self.rules.fqn_separator) {
             let matches = self.graph.lookup_fqn(r.name);
             if !matches.is_empty() {
                 if self.settings.same_directory_scope {
-                    // Directory-scoped languages (HCL): a qualified ref such as
-                    // `local.x` / `aws_vpc.this` only addresses its own module
-                    // (directory). Keep same-directory matches; if none, fall
-                    // through rather than bind to an unrelated module's def.
                     let dir = super::imports::dir_of(self.graph.graph[self.file_node].path());
                     let same: Vec<_> = matches
                         .iter()
@@ -889,7 +932,25 @@ impl<'a> ResolveCtx<'a> {
             return Ok(vec![]);
         }
 
-        let mut current_types: Vec<String> = self.resolve_base_type_fqns(&chain[0], r.reaching)?;
+        let mut start = 1;
+        let mut current_types: Vec<String> =
+            match self.resolve_directory_import_member(chain, r.reaching) {
+                Some(mut members) => {
+                    if chain.len() == 2 {
+                        let mut seen = FxHashSet::default();
+                        members.retain(|n| seen.insert(*n));
+                        return Ok(members);
+                    }
+                    let mut types = Vec::new();
+                    self.push_member_types(&chain[1], &members, &mut types);
+                    if types.is_empty() {
+                        return Ok(vec![]);
+                    }
+                    start = 2;
+                    types
+                }
+                None => self.resolve_base_type_fqns(&chain[0], r.reaching)?,
+            };
         let base_has_unresolved_import_ref = self.has_unresolved_import_ref(r.reaching);
 
         trace_event!(
@@ -907,12 +968,9 @@ impl<'a> ResolveCtx<'a> {
             return self.chain_fallback(r, chain);
         }
 
-        // When a chain starts with a class and the next step is a
-        // constructor (e.g. MergeRequest.new.execute), emit a Calls
-        // edge to the class itself alongside the terminal target.
         let mut base_class_nodes: Vec<NodeIndex> = Vec::new();
-        if chain.len() > 1 {
-            let next_is_constructor = match &chain[1] {
+        if chain.len() > start {
+            let next_is_constructor = match &chain[start] {
                 ExpressionStep::Call(n) | ExpressionStep::Field(n) => {
                     self.rules.hooks.constructor_methods.contains(&n.as_str())
                 }
@@ -932,7 +990,8 @@ impl<'a> ResolveCtx<'a> {
             }
         }
 
-        for (depth, step) in chain[1..].iter().enumerate() {
+        for (offset, step) in chain[start..].iter().enumerate() {
+            let depth = start - 1 + offset;
             if depth >= self.settings.max_chain_depth || current_types.is_empty() {
                 break;
             }
@@ -949,55 +1008,9 @@ impl<'a> ResolveCtx<'a> {
             for type_fqn in &current_types {
                 let before = found_nodes.len();
                 self.lookup_nested_cached(type_fqn, member_name, &mut found_nodes);
-
-                for &def_idx in &found_nodes[before..] {
-                    if let Some(did) = self.graph.graph[def_idx].def_id() {
-                        let gdef = &self.graph.defs[did.0 as usize];
-                        if matches!(step, ExpressionStep::Call(_)) {
-                            let mut has_return_type = false;
-                            if let Some(meta) = &gdef.metadata
-                                && let Some(rt) = meta.return_type
-                            {
-                                next_types.push(self.graph.str(rt).to_string());
-                                has_return_type = true;
-                            }
-                            if !has_return_type
-                                && let Some(rt) = self.inferred_returns.get(&def_idx)
-                            {
-                                next_types.push(rt.clone());
-                                has_return_type = true;
-                            }
-                            if !has_return_type && gdef.kind.is_type_container() {
-                                next_types.push(self.graph.str(gdef.fqn).to_string());
-                            }
-                        }
-                        if matches!(step, ExpressionStep::Field(_)) {
-                            if let Some(meta) = &gdef.metadata
-                                && let Some(ta) = meta.type_annotation
-                            {
-                                next_types.push(self.graph.str(ta).to_string());
-                            } else if let Some(meta) = &gdef.metadata
-                                && let Some(rt) = meta.return_type
-                            {
-                                next_types.push(self.graph.str(rt).to_string());
-                            } else if gdef.kind == DefKind::EnumEntry {
-                                let fqn = self.graph.str(gdef.fqn);
-                                if let Some((parent, _)) = fqn.rsplit_once(self.rules.fqn_separator)
-                                {
-                                    next_types.push(parent.to_string());
-                                }
-                            } else if gdef.kind.is_type_container() {
-                                next_types.push(self.graph.str(gdef.fqn).to_string());
-                            }
-                        }
-                    }
-                }
+                self.push_member_types(step, &found_nodes[before..], &mut next_types);
             }
 
-            // Constructor method hook: when Call("new") or Field("new")
-            // (or similar) finds no nested member, the call returns an
-            // instance of the receiver type. Field variant covers chains
-            // like `Foo.new.bar` where `.new` is an intermediate step.
             if found_nodes.is_empty()
                 && matches!(step, ExpressionStep::Call(_) | ExpressionStep::Field(_))
                 && self.rules.hooks.constructor_methods.contains(&member_name)
@@ -1042,11 +1055,58 @@ impl<'a> ResolveCtx<'a> {
             current_types = next_types;
         }
 
-        if base_has_unresolved_import_ref || self.has_imported_symbol_candidates(r) {
+        if start == 2 || base_has_unresolved_import_ref || self.has_imported_symbol_candidates(r) {
             return Ok(vec![]);
         }
 
         self.chain_fallback(r, chain)
+    }
+
+    fn push_member_types(
+        &self,
+        step: &ExpressionStep,
+        nodes: &[NodeIndex],
+        next_types: &mut Vec<String>,
+    ) {
+        for &def_idx in nodes {
+            if let Some(did) = self.graph.graph[def_idx].def_id() {
+                let gdef = &self.graph.defs[did.0 as usize];
+                if matches!(step, ExpressionStep::Call(_)) {
+                    let mut has_return_type = false;
+                    if let Some(meta) = &gdef.metadata
+                        && let Some(rt) = meta.return_type
+                    {
+                        next_types.push(self.graph.str(rt).to_string());
+                        has_return_type = true;
+                    }
+                    if !has_return_type && let Some(rt) = self.inferred_returns.get(&def_idx) {
+                        next_types.push(rt.clone());
+                        has_return_type = true;
+                    }
+                    if !has_return_type && gdef.kind.is_type_container() {
+                        next_types.push(self.graph.str(gdef.fqn).to_string());
+                    }
+                }
+                if matches!(step, ExpressionStep::Field(_)) {
+                    if let Some(meta) = &gdef.metadata
+                        && let Some(ta) = meta.type_annotation
+                    {
+                        next_types.push(self.graph.str(ta).to_string());
+                    } else if let Some(meta) = &gdef.metadata
+                        && let Some(rt) = meta.return_type
+                    {
+                        next_types.push(self.graph.str(rt).to_string());
+                    } else if gdef.kind == DefKind::EnumEntry {
+                        let fqn = self.graph.str(gdef.fqn);
+                        if let Some((parent, _)) = fqn.rsplit_once(self.rules.fqn_separator) {
+                            next_types.push(parent.to_string());
+                        }
+                    } else if gdef.kind.is_type_container() {
+                        next_types.push(self.graph.str(gdef.fqn).to_string());
+                    }
+                }
+            }
+        }
     }
 
     fn chain_fallback(
@@ -1233,15 +1293,9 @@ impl<'a> ResolveCtx<'a> {
                         ParseValue::Opaque => {}
                     }
                 }
-                // Fallback: when reaching defs produce no types (e.g. chain base
-                // is an untracked name like a same-package class), try resolving
-                // the base name via import strategies to find its FQN, then
-                // global name lookup as a last resort.
                 if types.is_empty()
                     && let ExpressionStep::Ident(name) | ExpressionStep::Call(name) = base_step
                 {
-                    // Language hook: resolve identifier as a type directly.
-                    // Ruby uses this for constants like `Model` that are class names.
                     if let Some(resolve_fn) = self.rules.hooks.resolve_ident_type
                         && let Some(fqn) = resolve_fn(self.graph, name)
                     {
