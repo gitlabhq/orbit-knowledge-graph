@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::clickhouse::{ArrowClickHouseClient, ArrowQuery, ClickHouseError, TIMESTAMP_FORMAT};
 use crate::durability::WriteDurability;
+use crate::handler::HandlerError;
 use crate::observer::IndexingMode;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -39,9 +40,19 @@ pub enum CheckpointError {
 
 impl From<ClickHouseError> for CheckpointError {
     fn from(error: ClickHouseError) -> Self {
+        if error.is_unavailable() {
+            CheckpointError::Unavailable(error.to_string())
+        } else {
+            CheckpointError::Store(error.to_string())
+        }
+    }
+}
+
+impl From<CheckpointError> for HandlerError {
+    fn from(error: CheckpointError) -> Self {
         match error {
-            ClickHouseError::CircuitOpen { .. } => CheckpointError::Unavailable(error.to_string()),
-            _ => CheckpointError::Store(error.to_string()),
+            CheckpointError::Unavailable(_) => HandlerError::Backpressure(error.to_string()),
+            CheckpointError::Store(_) => HandlerError::Processing(error.to_string()),
         }
     }
 }
@@ -80,6 +91,8 @@ pub struct Checkpoint {
 }
 
 impl Checkpoint {
+    pub const SOURCE_UNAVAILABLE_WATERMARK: DateTime<Utc> = DateTime::<Utc>::UNIX_EPOCH;
+
     pub fn new(watermark: DateTime<Utc>) -> Self {
         Self {
             watermark,
@@ -87,6 +100,13 @@ impl Checkpoint {
             resume_floor: None,
             attempts: 0,
             indexed_at: None,
+        }
+    }
+
+    pub fn completed(watermark: DateTime<Utc>, indexed_at: DateTime<Utc>) -> Self {
+        Self {
+            indexed_at: Some(indexed_at),
+            ..Self::new(watermark)
         }
     }
 
@@ -114,6 +134,17 @@ impl Checkpoint {
             Progress::Completed => Some(self.watermark),
             Progress::Paging => self.resume_floor,
             Progress::FirstPass => None,
+        }
+    }
+
+    pub fn is_source_unavailable(&self) -> bool {
+        self.is_completed() && self.watermark == Self::SOURCE_UNAVAILABLE_WATERMARK
+    }
+
+    pub fn fresh_until(&self) -> Option<DateTime<Utc>> {
+        match self.synced_until() {
+            Some(synced) if synced == Self::SOURCE_UNAVAILABLE_WATERMARK => self.indexed_at,
+            synced => synced,
         }
     }
 

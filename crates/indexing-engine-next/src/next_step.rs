@@ -5,7 +5,7 @@ use crate::event::Failure;
 use crate::lane::Lane;
 use crate::worker::{EncodedOutcome, TaskError, TaskErrorKind};
 
-const RETRY_BACKOFF: [Duration; 4] = [
+pub(crate) const RETRY_BACKOFF: [Duration; 4] = [
     Duration::from_secs(1),
     Duration::from_secs(10),
     Duration::from_secs(60),

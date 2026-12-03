@@ -184,6 +184,30 @@ impl OrbitClient {
         self.post_json(QUERY_PATH, body, Policy::QUERY).await
     }
 
+    pub(crate) async fn query_raw_with_headers(
+        &self,
+        body: Vec<u8>,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<Vec<u8>, RemoteError> {
+        self.post_json_with_headers(QUERY_PATH, body, extra_headers, Policy::QUERY)
+            .await
+    }
+
+    pub(crate) async fn query_named(
+        &self,
+        name: &str,
+        body: Vec<u8>,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<Vec<u8>, RemoteError> {
+        self.post_json_with_headers(
+            &format!("{QUERY_PATH}/{name}"),
+            body,
+            extra_headers,
+            Policy::QUERY,
+        )
+        .await
+    }
+
     pub(crate) async fn grep_query(&self, body: Vec<u8>) -> Result<(u16, Vec<u8>), RemoteError> {
         self.ensure_reachable()?;
         let response = self
@@ -256,15 +280,24 @@ impl OrbitClient {
         body: Vec<u8>,
         policy: Policy,
     ) -> Result<Vec<u8>, RemoteError> {
-        let response = self
-            .send(
-                self.http
-                    .post(self.url(path))
-                    .header(reqwest::header::CONTENT_TYPE, "application/json")
-                    .body(body),
-                policy,
-            )
-            .await?;
+        self.post_json_with_headers(path, body, &[], policy).await
+    }
+
+    async fn post_json_with_headers(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+        extra_headers: &[(&str, &str)],
+        policy: Policy,
+    ) -> Result<Vec<u8>, RemoteError> {
+        let mut req = self
+            .http
+            .post(self.url(path))
+            .header(reqwest::header::CONTENT_TYPE, "application/json");
+        for (name, value) in extra_headers {
+            req = req.header(*name, *value);
+        }
+        let response = self.send(req.body(body), policy).await?;
         read_body(response).await
     }
 

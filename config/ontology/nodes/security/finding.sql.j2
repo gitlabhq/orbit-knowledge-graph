@@ -24,6 +24,6 @@ WHERE {{ page_filter }}
     FROM siphon_security_findings
     WHERE {{ page_filter }}
     ORDER BY traversal_path, id, partition_number
-    LIMIT {{batch_size}})
+    LIMIT {{batch_size}} WITH TIES)
 ORDER BY traversal_path, id, partition_number
-LIMIT {{batch_size}}
+LIMIT {{batch_size}} WITH TIES

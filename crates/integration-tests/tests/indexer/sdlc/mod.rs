@@ -29,6 +29,8 @@ async fn global_indexing() {
         partitioning::unfinished_partition_blocks_parent_consolidation,
         partitioning::present_parent_takes_single_pull_path_and_honors_floor,
         partitioning::span_smaller_than_partition_count_falls_back_to_single_run,
+        partitioning::an_unreachable_checkpoint_store_backs_off_the_partitioned_load,
+        partitioning::an_unreachable_graph_writer_backs_off_the_partitioned_load,
         first_pass::completed_first_pass_resets_attempts_and_sets_indexed_at,
         first_pass::unfinished_first_pass_counts_each_attempt_with_a_session_query_cache,
         first_pass::incremental_run_keeps_indexed_at_and_ends_with_zero_attempts,
@@ -44,6 +46,8 @@ async fn keyset_paging() {
     run_subtests!(
         &ctx,
         keyset_paging::agent_sessions_page_by_sort_key_without_skips_or_duplicates,
+        keyset_paging::full_load_hides_sessions_whose_newest_version_is_an_unmerged_tombstone,
+        keyset_paging::pages_keep_every_version_of_their_last_key,
         keyset_paging::agent_sessions_resume_from_a_saved_cursor,
         keyset_paging::agent_sessions_restart_when_the_saved_cursor_has_the_old_sort_key_arity,
         keyset_paging::finding_pages_read_wide_columns_only_for_the_returned_rows,

@@ -4,6 +4,7 @@ set -euo pipefail
 BASE_REF="${1:-origin/main}"
 
 source "$(dirname "$0")/ci-skip-utils.sh"
+DIFF_RANGE=$(mr_diff_range "$BASE_REF")
 if ci_skip_requested "pinned-version-check"; then
     echo "✅ [skip pinned-version-check] requested — skipping."
     exit 0
@@ -16,8 +17,8 @@ toon_output_format ^(crates/query-engine/formatters/src/(toon|graph|lib|text)\.r
 gql_output_format  ^(crates/query-engine/formatters/src/gql/[^/]+\.rs|crates/query-engine/formatters/src/(graph|lib|text)\.rs)$
 '
 
-changed_files=$(git diff --name-only "$BASE_REF"...HEAD)
-versions_diff=$(git diff "$BASE_REF"...HEAD -- config/versions.yaml)
+changed_files=$(git diff --name-only "$DIFF_RANGE")
+versions_diff=$(git diff "$DIFF_RANGE" -- config/versions.yaml)
 failed=()
 
 while read -r pin pattern; do

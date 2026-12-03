@@ -18,7 +18,7 @@ WITH
   WHERE startsWith(traversal_path, {traversal_path:String})
     AND (project_id IS NOT NULL OR {{deleted_column}}) {{filters}}
   ORDER BY traversal_path, workflow_id, id
-  LIMIT {{batch_size}}),
+  LIMIT {{batch_size}} WITH TIES),
   -- Only tombstones need the previous values; bounding by their ids keeps this small.
   _prev AS (SELECT
     id,

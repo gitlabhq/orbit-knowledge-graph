@@ -92,6 +92,8 @@ impl EngineBuilder {
         validate::reject_lanes_older_than_max_task_age(&self)?;
         validate::reject_unregistered_pools(&self)?;
         validate::reject_done_triggers_on_unknown_workers(&self)?;
+        validate::reject_empty_trigger_batches(&self)?;
+        validate::reject_unconfigured_timers(&self)?;
         validate::reject_tables_with_two_writers(&self)?;
         let registry =
             Registry::from_entries(self.workers, self.planners, self.reconcilers, self.pools);

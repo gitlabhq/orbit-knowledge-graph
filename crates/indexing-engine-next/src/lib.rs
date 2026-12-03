@@ -16,6 +16,7 @@ pub mod ports;
 pub mod prelude;
 mod reconciler;
 mod runner;
+mod stream;
 mod submit;
 pub mod task;
 pub mod testkit;
@@ -25,18 +26,21 @@ mod worker;
 
 pub use builder::{BuildError, Engine, EngineBuilder};
 pub use config::{
-    ClusterPoolConfig, EngineConfig, LaneConfig, MAX_TASK_AGE, NonZeroDuration, PoolConfig,
+    ClusterPoolConfig, EngineConfig, InvalidDuration, LaneConfig, MAX_TASK_AGE, NonZeroDuration,
+    PoolConfig, TimerConfig, read_duration,
 };
 pub use event::{
     EngineEvent, Failure, LaneEvent, LaneStep, Observer, TaskEvent, TaskIdentity, TaskStep,
+    TriggerEvent, TriggerStep,
 };
 pub use lane::{InvalidLaneId, Lane, LaneId};
-pub use ledger::{JobId, JobSummary, Ledger, LedgerEntry, TaskEnd, TaskResult};
+pub use ledger::{JobId, JobSummary, Ledger, LedgerEntry, LogLedger, TaskEnd, TaskResult};
 pub use next_step::NextStep;
 pub use payload::{Key, Payload, Tenant};
 pub use planner::{PlanContext, PlanError, Planner, Submit};
 pub use reconciler::{ReconcileContext, ReconcileError, Reconciler};
-pub use trigger::{DoneEvent, DoneEvents, DoneTrigger, EventBatch, Fired, Trigger};
+pub use stream::{EventConsumer, EventDelivery, EventStream, StreamEvent};
+pub use trigger::{DoneTrigger, EventBatch, Fired, TimerKey, Trigger};
 pub use worker::{
     Access, Exclusive, Outcome, Permit, PoolRequest, Shared, TaskContext, TaskError, Worker,
 };
