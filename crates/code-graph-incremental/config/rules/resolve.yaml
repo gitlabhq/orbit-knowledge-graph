@@ -72,24 +72,50 @@ define:
       '(_ !(__scope))': 'locate("roots", $imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str")))'
   submodule(ROOT, N): 'files($ROOT | tag("resolved_source") | concat("/", @$N))'
   exported(module, name):
+    cache: off
+    body: 'get(exports(module), name)'
+  exports(module):
     cache: lru(16384)
     body: >-
-      select(owned(module), '(__def $N:__defname)', name)
-      or select(under(module), '(__def $N:__defname)', name)
-      or select(owned(module), '(__def $N:__default_export)', name)
-      or select(owned(module), '(__module_export (__default_export))' by $ROOT | child("__default_export"), name) | target_of
-      or select(under(module), '(__def #exports)' by $ROOT | tag("exports"), name)
-      or select(owned(module), '(__module_export $ROOT:__name)' by local_name($ROOT), name) | target_of
-      or select(owned(module), '(%import_kinds $ROOT:(__name "*" $A:__alias))' by $A, name) | namespace_module
-      or select(owned(module), '(%import_kinds $ROOT:__name)' by local_name($ROOT), name) | reexported(name) | is_def
-      or unique(select(owned(module), '(%import_kinds $ROOT:__name)' by $ROOT | written, "*") | star_defined(name))
-      or unique(select(owned(module), '(%import_kinds $ROOT:__name)' by $ROOT | written, "*") | reexported(name) | is_def)
-  star_defined(ROOT, N):
-    '$I:(%import_kinds $ROOT:(__name "*"))': 'defined($I | modules, $N)'
-    '$I:(%import_kinds $ROOT:__name)': 'defined($I | modules, $N)'
-  defined(module, name): >-
-    select(owned(module), '(__def $N:__defname)', name) | is_def
-    or select(under(module), '(__def $N:__defname)', name) | is_def
+      prefer(prefer(prefer(prefer(prefer(prefer(prefer(prefer(prefer(
+        named_entries(module),
+        nested_entries(module)),
+        select(owned(module), '(__def $N:__default_export)') | default_entry),
+        select(owned(module), '(__module_export (__default_export))') | default_export_entry),
+        select(under(module), '(__def #exports)') | tagged_entry),
+        select(owned(module), '(__module_export $ROOT:__name)') | export_entry),
+        select(owned(module), '(%import_kinds $ROOT:(__name "*" $A:__alias))') | namespace_entry),
+        select(owned(module), '(%import_kinds $ROOT:__name)') | reexport_entry),
+        single(star_sources(module) | star_defined)),
+        single(star_sources(module) | star_exported))
+  named_entries(module):
+    cache: off
+    body: "select(owned(module), '(__def $N:__defname)') | named_entry"
+  nested_entries(module):
+    cache: off
+    body: "select(under(module), '(__def $N:__defname)') | named_entry"
+  named_entry(ROOT):
+    '(__def $N:__defname)': 'entry($N, $ROOT)'
+  default_entry(ROOT):
+    '(__def $N:__default_export)': 'entry($N, $ROOT)'
+  default_export_entry(ROOT):
+    '_': 'entry($ROOT | child("__default_export"), $ROOT | target_of)'
+  tagged_entry(ROOT):
+    '_': 'entry($ROOT | tag("exports"), $ROOT)'
+  export_entry(ROOT):
+    '_': 'entry(local_name($ROOT), $ROOT | target_of)'
+  namespace_entry(ROOT):
+    '(_ $A:__alias)': 'entry($A, $ROOT | namespace_module)'
+  reexport_entry(ROOT):
+    '_': 'entry(local_name($ROOT), $ROOT | reexported(local_name($ROOT)) | is_def)'
+  star_sources(module): "select(owned(module), '(%import_kinds $ROOT:__name)' by $ROOT | written, \"*\")"
+  star_defined(ROOT):
+    '$I:(%import_kinds $ROOT:__name)': 'prefer(defs_only(named_entries($I | modules)), defs_only(nested_entries($I | modules)))'
+  star_exported(ROOT):
+    '$I:(%import_kinds $ROOT:__name)': 'defs_only(exports($I | modules))'
+  defs_only(map):
+    cache: off
+    body: 'restrict(map, values(map) | is_def)'
   namespace_module(ROOT):
     '$I:(%import_kinds $ROOT)': '$I | modules'
   namespace_name(ROOT): >-
@@ -97,7 +123,9 @@ define:
   namespace_miss(ROOT, M):
     '_ when $ROOT | read | is_file | offered(M) | callable': none
     '_': '$ROOT | namespace_name'
-  offered(module, name): 'exported(module, name) or module'
+  offered(module, name):
+    cache: off
+    body: 'exported(module, name) or module'
   wildcard_miss(ROOT, object):
     '_ when $ROOT | follow(calls, site)': none
     '(__call (__callee (__member))) when object | unbound': '$ROOT | file_wildcards'
