@@ -266,7 +266,10 @@ impl Project<'_> {
 }
 
 fn engine(family: Language) -> Result<Engine> {
-    Ok(code_graph_incremental::CodeGraph::engine(family.group()).build()?)
+    Ok(
+        code_graph_incremental::engine(&code_graph_incremental::language::members(family.group()))
+            .build()?,
+    )
 }
 
 fn snapshot_file(state_dir: &Path, family: Language) -> PathBuf {
@@ -412,7 +415,7 @@ impl Indexing {
     fn reindex(
         self,
         engine: &Engine,
-        family: Language,
+        _family: Language,
         session: Session,
     ) -> Result<(Session, Report)> {
         let mut current: Vec<String> = driver::names(&session)
@@ -423,19 +426,16 @@ impl Indexing {
         current.dedup();
         let repository = input::paths(&self.root, current)?;
         let print = input::print(&self.root)?;
-        let indexed = driver::index(
-            engine,
-            family.group(),
-            session,
-            &repository,
-            &print,
-            &self.run,
-        )
-        .map_err(|error| match error {
-            error @ code_graph_incremental::Error::Reindex { .. } => anyhow::Error::new(error)
-                .context("the saved index is unchanged; run `orbit index` to reindex"),
-            error => error.into(),
-        })?;
+        let indexed =
+            driver::index(engine, session, &repository, &print, &self.run).map_err(|error| {
+                match error {
+                    error @ code_graph_incremental::Error::Reindex { .. } => {
+                        anyhow::Error::new(error)
+                            .context("the saved index is unchanged; run `orbit index` to reindex")
+                    }
+                    error => error.into(),
+                }
+            })?;
         self.bars.inspect(FamilyBars::done);
         Ok(indexed)
     }

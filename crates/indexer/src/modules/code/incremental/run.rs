@@ -39,7 +39,12 @@ pub(in crate::modules::code) fn run(
     let stats = PipelineStats {
         files_discovered: repository.usage().files + dropped,
         bytes_discovered: repository.usage().bytes,
-        files_parsed: driver::candidates(&repository, options.limits.max_inputs).count(),
+        files_parsed: driver::candidates(
+            &repository,
+            &code_graph_incremental::language::routing(&[]),
+            options.limits.max_inputs,
+        )
+        .count(),
         files_skipped: repository
             .files()
             .filter(|file| matches!(file.decision(), orbit_utils::vfs::Decision::List(_)))
@@ -260,7 +265,7 @@ fn skipped_file(label: &str, path: String, detail: String) -> code_graph::v2::er
         "rewrite" => FileSkip::Timeout(AbortPhase::Walk),
         "link" => FileSkip::Timeout(AbortPhase::Ssa),
         "edges" => FileSkip::TooManyEdges,
-        "manifests" => FileSkip::TooManyManifestBytes,
+        "set_bytes" => FileSkip::TooManyManifestBytes,
         "fqn" => FileSkip::FqnTruncated,
         _ => FileSkip::Timeout(AbortPhase::Sentinel),
     };

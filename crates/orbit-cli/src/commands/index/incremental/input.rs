@@ -128,9 +128,13 @@ pub(super) fn split(
 /// Whether a family's project frontend reads the file at a path.
 fn manifest_reader(family: Language) -> impl Fn(&str) -> bool {
     let mut project = ProjectTree::default();
-    let loaded = code_graph_incremental::CodeGraph::engine(family.group())
-        .build()
-        .is_ok_and(|engine| project.load(&|name| engine.setting(name)).is_ok());
+    let loaded =
+        code_graph_incremental::engine(&code_graph_incremental::language::members(family.group()))
+            .build()
+            .is_ok_and(|engine| {
+                let set = format!("project.{}", family.group());
+                project.load(&|name| engine.setting(&set, name)).is_ok()
+            });
     move |path| loaded && project.accepts(path)
 }
 
