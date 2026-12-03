@@ -104,13 +104,6 @@ impl IndexOutput {
     pub(crate) fn database_path(&self) -> &str {
         &self.database_path
     }
-
-    pub(crate) fn slowest_files(&self) -> Vec<String> {
-        self.detailed
-            .iter()
-            .flat_map(FamilyOutput::slowest_lines)
-            .collect()
-    }
 }
 
 pub(super) struct RepositoryBars {
@@ -279,7 +272,6 @@ pub(crate) fn index(path: PathBuf, options: Options) -> Result<Vec<IndexOutput>>
             budget_ms: options
                 .budget_seconds
                 .map_or(u64::MAX, |seconds| seconds.saturating_mul(1000)),
-            stats: options.stats,
             cancel: &options.cancel,
             progress: progress.as_ref(),
             working: workspace::git_working_changes(&git.repo_path)?,
@@ -454,7 +446,8 @@ pub(crate) fn refresh_now(repo: PathBuf, db: Option<PathBuf>, files: Vec<String>
         .filter_map(|name| Language::from_group(name))
         .collect();
     let working = workspace::git_working_changes(&git.repo_path)?;
-    let saved_files = state::saved_files(&state_dir, &families);
+    let sessions = state::Saved::open(&state_dir, &families)?;
+    let saved_files = sessions.files();
     let (changed, removed) =
         state::refresh_changes(&git.repo_path, &state_dir, &saved_files, working, files);
     if changed.is_empty() && removed.is_empty() {
@@ -470,17 +463,14 @@ pub(crate) fn refresh_now(repo: PathBuf, db: Option<PathBuf>, files: Vec<String>
         owner,
         families: &families,
         saved_files: &saved_files,
-        stats: false,
-        indexing: &|engine, paths| {
-            Ok(state::Indexing {
-                root: git.repo_path.clone(),
-                paths,
-                run: tree_vm::Meter::none(),
-                bars: None,
-            })
+        indexing: &|paths| state::Indexing {
+            root: git.repo_path.clone(),
+            paths,
+            run: tree_vm::Meter::none(),
+            bars: None,
         },
     };
-    let refresh = reader.read(reader.work(changed, removed)?, u64::MAX, &|| false)?;
+    let refresh = reader.read(sessions, reader.work(changed, removed)?, &|| false)?;
     // Snapshots go in place only after the rows land, so a failed write keeps the files stale.
     let written = workspace::resolve_db_path(db, &git)
         .and_then(|path| GraphWriter::open_waiting(&path, &git, crate::database::BRIEF_WAIT))

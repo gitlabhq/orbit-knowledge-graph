@@ -483,35 +483,6 @@ fn git_output(repo_path: &Path, args: &[&str]) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-/// The blob id git's index holds for each tracked path. Names that are not
-/// UTF-8 are left out, since the graph cannot hold them.
-pub fn git_index_blobs(repo_path: &Path) -> Result<std::collections::HashMap<String, [u8; 20]>> {
-    let listed = git_output(repo_path, &["ls-files", "-z", "--stage"])?;
-    let mut blobs = std::collections::HashMap::new();
-    for entry in listed.split(|&b| b == 0).filter(|e| !e.is_empty()) {
-        let Ok(entry) = std::str::from_utf8(entry) else {
-            continue;
-        };
-        let Some((meta, path)) = entry.split_once('\t') else {
-            continue;
-        };
-        let Some(hex) = meta.split(' ').nth(1) else {
-            continue;
-        };
-        let mut oid = [0u8; 20];
-        if hex.len() == 40
-            && (0..20).all(|i| {
-                u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)
-                    .map(|b| oid[i] = b)
-                    .is_ok()
-            })
-        {
-            blobs.insert(path.to_string(), oid);
-        }
-    }
-    Ok(blobs)
-}
-
 /// Mask clears the sign bit so the result is always a positive i64.
 pub fn project_id_from_path(path: &str) -> i64 {
     use std::hash::{Hash, Hasher};
