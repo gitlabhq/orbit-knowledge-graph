@@ -131,7 +131,7 @@ cases:
           reject:
             - (Project j.traversal_path AS traversal_path, j.id AS id (_))
 
-  - name: A range on a hashed id stays a range
+  - name: A lower bound of zero or less on a hashed id reads like an unfiltered node
     query:
       json: |
         {
@@ -151,6 +151,6 @@ cases:
       clickhouse:
         planned:
           expect:
-            - (Deduplicate LimitBy f.traversal_path, f.id (Filter f.id >= -1000 (Scan Table(gl_merge_request_diff_file) AS f)))
+            - (Filter f.id >= -1000 (Deduplicate Final (Scan Table(gl_merge_request_diff_file) AS f)))
           reject:
-            - (Deduplicate Final (Scan Table(gl_merge_request_diff_file) AS f))
+            - (Deduplicate LimitBy f.traversal_path, f.id (_))

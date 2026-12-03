@@ -26,7 +26,6 @@ pub struct BoundFilter {
     pub text_indexed: bool,
     pub unique: bool,
     pub immutable: bool,
-    pub primary_key: bool,
     pub null_as_epoch: NullAsEpoch,
 }
 
@@ -61,12 +60,10 @@ impl BoundFilter {
     }
 
     fn keeps_every_non_negative_number(&self, op: FilterOp) -> bool {
-        if self.primary_key
-            || !matches!(
-                self.data_type,
-                Some(ontology::DataType::Int | ontology::DataType::Float)
-            )
-        {
+        if !matches!(
+            self.data_type,
+            Some(ontology::DataType::Int | ontology::DataType::Float)
+        ) {
             return false;
         }
         let Some(bound) = self.filter.value.as_ref().and_then(|value| value.as_f64()) else {
@@ -184,7 +181,6 @@ pub fn bind_filter(
         text_indexed: property_id.is_some_and(|property| model.has_text_index(property)),
         unique: property_id.is_some_and(|property| model.property_unique(property)),
         immutable: property_id.is_some_and(|property| !model.property_mutable(property)),
-        primary_key: column == ontology::constants::DEFAULT_PRIMARY_KEY,
         null_as_epoch: NullAsEpoch {
             column: data_type
                 .filter(|_| property_id.is_some_and(|property| model.null_as_epoch(property))),
