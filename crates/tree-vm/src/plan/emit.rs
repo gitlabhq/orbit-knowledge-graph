@@ -5,8 +5,8 @@ use rustc_hash::FxHashMap;
 use crate::base::id::Id;
 use crate::pattern;
 use crate::plan::{
-    Again, At, Body, Cases, Def, Exhaust, IndexRule, Link, Op, Plan, ROUNDS, Region, Resource,
-    Scan, Stream, Walk,
+    Again, At, Body, Cases, Def, IndexRule, Link, Op, Plan, ROUNDS, Region, Resource, Scan, Stream,
+    Walk,
 };
 use crate::program::expr::Expr;
 use crate::program::host::{Entry, Kind, Registry};
@@ -272,7 +272,6 @@ impl Plan {
             label,
             tree: budget.tree,
             scope: budget.scope,
-            exhaust: Exhaust::End,
             reason: budget.exhausted,
         });
         node
@@ -373,18 +372,12 @@ impl Plan {
             label: Box::leak(parse.label.as_deref().unwrap_or("parse").into()),
             tree: parse.tree,
             scope: None,
-            exhaust: Exhaust::Fail,
             reason: parse.exhausted,
         });
         let grouped = |k: usize| groups.iter().any(|g| g.phases.contains(&k));
         let split = (0..scans.len())
             .position(|k| grouped(k) || !self.scan(scans[k]).per_tree(input))
             .unwrap_or(scans.len());
-        for region in &mut self.regions {
-            if region.nodes.iter().any(|n| scans[..split].contains(n)) {
-                region.exhaust = Exhaust::Fail;
-            }
-        }
         let mut order = vec![parse_at];
         order.extend(&scans[..split]);
         order.push(self.add(None, Body::Barrier, "barrier".into()));

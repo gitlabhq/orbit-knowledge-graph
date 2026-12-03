@@ -61,11 +61,6 @@ pub(crate) enum Numbering {
 }
 
 impl Tree {
-    pub fn freeze(mut self) -> Tree {
-        self.settle();
-        self
-    }
-
     /// Numbers an open tree in preorder once; later writes keep the numbers.
     pub(crate) fn settle(&mut self) {
         if self.numbering == Numbering::Open {
@@ -79,11 +74,6 @@ impl Tree {
         if self.numbering == Numbering::Preorder {
             self.numbering = Numbering::Kept;
         }
-    }
-
-    pub fn thaw(mut self) -> Tree {
-        self.numbering = Numbering::Kept;
-        self
     }
 }
 

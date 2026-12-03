@@ -100,7 +100,7 @@ fn mount(
     let depth = std::iter::successors(group[k].mount, |m| group[m.host as usize].mount).count();
     let host = &group[k];
     let point = *host.node(at);
-    let name = format!("{}#{}", host.name, group.len());
+    let name = format!("{}#{}-{}", host.name, point.start, point.end);
     let input = Input {
         name: &name,
         grammar: Some(key),

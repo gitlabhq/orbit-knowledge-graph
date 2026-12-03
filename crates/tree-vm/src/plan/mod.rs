@@ -158,13 +158,6 @@ pub(crate) enum Body {
     Resource(Resource, Vec<IndexRule>),
 }
 
-/// What a region does when its meter runs out: before the barrier the tree fails, after it the scan ends.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Exhaust {
-    Fail,
-    End,
-}
-
 /// A limit over plan nodes: while one of them runs, the executor charges this meter.
 #[derive(Debug)]
 pub(crate) struct Region {
@@ -172,7 +165,6 @@ pub(crate) struct Region {
     pub(crate) label: &'static str,
     pub(crate) tree: Option<String>,
     pub(crate) scope: Option<String>,
-    pub(crate) exhaust: Exhaust,
     /// The failure reason a failed input records when this region's own meter ran out.
     pub(crate) reason: Option<String>,
 }

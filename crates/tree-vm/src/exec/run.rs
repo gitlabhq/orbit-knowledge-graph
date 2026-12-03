@@ -11,7 +11,7 @@ use crate::exec::step::Step;
 use crate::exec::store::{Local, SetStore};
 use crate::exec::{Engine, Failure, Input, Report};
 use crate::observe::Event;
-use crate::plan::{Again, At, Body, Exhaust, Op, ROUNDS};
+use crate::plan::{Again, At, Body, Op, ROUNDS};
 use crate::program::TreeSets;
 use crate::program::counters::Counters;
 use crate::program::out::Row;
@@ -355,13 +355,12 @@ impl<'a> Exec<'a> {
         Ok(stop)
     }
 
-    /// A tree's stop fails its input when the region says so or the barrier has passed; any other stop ends the scan.
+    /// A stop fails its tree's input, except a scope cap after the barrier, which ends the scan.
     fn stopped(&mut self, at: At, s: u32, stop: Stop) -> Option<Stop> {
         let engine = self.engine;
         let region = engine.image.plan.region(at);
         let name = (self.session.slots[s as usize].as_ref()).map(|slot| slot.trees[0].name.clone());
-        let fails = region.is_some_and(|r| r.exhaust == Exhaust::Fail)
-            || (self.barrier && name.as_ref() == Some(&stop.name));
+        let fails = !self.barrier || name.as_ref() == Some(&stop.name);
         match (fails, name) {
             (true, Some(name)) => {
                 self.fail(&name, engine.reason(region, &stop), Some(stop));

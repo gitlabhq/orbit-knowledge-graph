@@ -63,10 +63,6 @@ impl<'a> Link<'a> {
 }
 
 impl Session {
-    pub fn len(&self) -> usize {
-        self.inputs().map(|(_, slot)| slot.trees.len()).sum()
-    }
-
     pub fn is_empty(&self) -> bool {
         self.inputs().next().is_none()
     }

@@ -90,10 +90,10 @@ impl Engine {
             return Ok(Vec::new());
         };
         let name = self.sets[set.index()].expect("a whole tree set has a source");
-        let (TreeBuilder(tree), _) =
+        let (TreeBuilder(mut tree), _) =
             self.frontend
                 .build(name, inputs, self.vocab(), &self.image.config, limits)?;
-        let tree = tree.freeze();
+        tree.settle();
         let (symbols, mut caps) = (&self.image.symbols, Vec::new());
         let mut hits = |when: &[crate::program::Match]| {
             (tree.root().subtree())

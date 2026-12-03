@@ -120,11 +120,12 @@ mod tests {
         let mut tree = Tree::new(node(1, 10));
         let a = tree.append(tree.root, node(2, 20));
         let b = tree.append(tree.root, node(3, 30));
-        let mut tree = tree.freeze().thaw();
+        tree.settle();
+        tree.reopen();
         tree.remove_subtree(a);
         tree.recycle();
         let c = tree.append(b, node(4, 40));
-        let tree = tree.freeze();
+        tree.settle();
         assert!(tree.is_removed(a));
         assert_eq!(tree.node(b).kind, 3);
         assert_eq!(c.get(), 3);
@@ -143,7 +144,7 @@ mod tests {
         assert!(tree.is_removed(replaced));
         assert_eq!(tree.get_tag(replaced, 7), None);
         assert_eq!(tree.cursor(replacement).parent().unwrap().index().get(), 0);
-        let tree = tree.freeze();
+        tree.settle();
         assert_eq!(
             tree.tags.keys().collect::<Vec<_>>(),
             Vec::<&Id<NodeSpec>>::new()
