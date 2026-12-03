@@ -156,8 +156,6 @@ fn index_and_check(yaml: &str, run: &Meter) -> Result<(), Error> {
         .collect();
     let lang_id = detect_lang(&suite, &paths);
     let ontology = Arc::new(Ontology::load_embedded().expect("embedded ontology"));
-    let engine =
-        code_graph_incremental::CodeGraph::engine(lang_id.group()).config(suite_limits(&suite));
     #[cfg(feature = "profile")]
     let inner = std::env::var_os("CGI_OBSERVE_DIR").map(|dir| {
         let name = suite
@@ -172,10 +170,14 @@ fn index_and_check(yaml: &str, run: &Meter) -> Result<(), Error> {
         inner,
         ..Stops::default()
     });
-    let engine = engine
-        .observer(stops.clone())
-        .build()
-        .expect("rules compile");
+    let build = || {
+        code_graph_incremental::CodeGraph::engine(lang_id.group())
+            .config(suite_limits(&suite))
+            .observer(stops.clone())
+            .build()
+            .expect("rules compile")
+    };
+    let mut engine = build();
     let family = lang_id.group();
 
     let repository = Arc::new(
@@ -199,12 +201,13 @@ fn index_and_check(yaml: &str, run: &Meter) -> Result<(), Error> {
         &suite.skipped,
         &suite.limited,
     );
+    let saved = tempfile::tempdir().expect("session directory");
     for step in &suite.steps {
-        assert!(
-            !step.snapshot,
-            "suite {:?}: snapshots are not supported",
-            suite.name
-        );
+        if step.snapshot {
+            state.save(saved.path(), &engine).expect("save session");
+            engine = build();
+            state = Session::open(saved.path(), &engine).expect("open session");
+        }
         for removed in &step.remove {
             std::fs::remove_file(repo.path().join(removed)).ok();
         }
