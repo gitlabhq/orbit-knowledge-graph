@@ -70,6 +70,44 @@ impl DataSpec {
 
 pub(crate) type Key = (Id<Entry>, SmallVec<[Val; 4]>);
 
+/// The cycle heads a call read, as ids from `Run::head`, shared copy-on-write. A hit inside
+/// a large cycle replays its whole set, so merging hashes ids rather than keys.
+#[derive(Clone, Default)]
+pub struct Reads(std::rc::Rc<rustc_hash::FxHashSet<u32>>);
+
+impl Reads {
+    pub(crate) fn insert(&mut self, head: u32) {
+        if !self.0.contains(&head) {
+            std::rc::Rc::make_mut(&mut self.0).insert(head);
+        }
+    }
+
+    pub(crate) fn merge(&mut self, other: &Reads) {
+        if std::rc::Rc::ptr_eq(&self.0, &other.0) || other.0.is_empty() {
+            return;
+        }
+        if self.0.is_empty() {
+            *self = other.clone();
+            return;
+        }
+        for &head in other.0.iter() {
+            self.insert(head);
+        }
+    }
+
+    pub(crate) fn remove(&mut self, head: u32) -> bool {
+        self.0.contains(&head) && std::rc::Rc::make_mut(&mut self.0).remove(&head)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
 pub(crate) struct Match {
     pub(crate) src: Box<str>,
     pub(crate) pat: Pat,

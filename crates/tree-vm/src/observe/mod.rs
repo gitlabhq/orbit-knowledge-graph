@@ -95,7 +95,7 @@ pub enum Event<'a> {
         vals: &'a Vals,
         deps: u64,
         stamp: u64,
-        within: &'a Option<(u64, Vec<Key>)>,
+        within: &'a Option<(u64, crate::program::Reads)>,
         capped: bool,
         size: usize,
     },
