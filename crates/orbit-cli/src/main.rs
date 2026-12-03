@@ -1172,9 +1172,9 @@ fn exit_code_for(err: &anyhow::Error) -> i32 {
 
 fn subcommand_path(matches: &clap::ArgMatches) -> String {
     let path = match matches.subcommand() {
-        Some(("workspace", nested)) => match nested.subcommand_name() {
-            Some(verb) => format!("workspace_{verb}"),
-            None => "workspace".to_string(),
+        Some((top @ ("workspace" | "playbook"), nested)) => match nested.subcommand_name() {
+            Some(verb) => format!("{top}_{verb}"),
+            None => top.to_string(),
         },
         Some((top, _)) => top.to_string(),
         None => String::new(),
@@ -1535,6 +1535,19 @@ mod tests {
         assert_eq!(
             action_for(&["orbit", "workspace", "sql", "SELECT 1"]),
             "workspace_sql"
+        );
+        assert_eq!(action_for(&["orbit", "playbook", "list"]), "playbook_list");
+        assert_eq!(
+            action_for(&["orbit", "playbook", "show", "mr-brief"]),
+            "playbook_show"
+        );
+        assert_eq!(
+            action_for(&["orbit", "playbook", "check"]),
+            "playbook_check"
+        );
+        assert_eq!(
+            action_for(&["orbit", "playbook", "run", "mr-brief"]),
+            "playbook_run"
         );
         assert_eq!(action_for(&["orbit", "ontology"]), "schema");
     }
