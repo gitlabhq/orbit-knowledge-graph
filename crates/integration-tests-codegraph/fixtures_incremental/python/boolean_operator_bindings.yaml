@@ -1,0 +1,132 @@
+name: "Python: a local assigned from or / and takes the types of its operands"
+
+fixtures:
+  - path: boolean.py
+    content: |
+      class Client:
+          def get(self):
+              pass
+
+
+      class Other:
+          def get(self):
+              pass
+
+
+      def helper():
+          return True
+
+
+      def other():
+          return True
+
+
+      def or_local(cached):
+          c = cached or Client()
+          c.get()
+
+
+      def and_local(ready):
+          c = ready and Client()
+          c.get()
+
+
+      def both_arms():
+          c = Other() or Client()
+          c.get()
+
+
+      def chained(a):
+          c = a or Other() or Client()
+          c.get()
+
+
+      def member(cfg):
+          c = cfg.client or Client()
+          c.get()
+
+
+      class Holder:
+          def __init__(self, client):
+              self.client = client
+
+          def run(self):
+              c = self.client or Client()
+              c.get()
+
+
+      def walrus_guard():
+          if (c := Client()) and c.get():
+              pass
+
+
+      def call_arg():
+          if isinstance(c := Client(), Client) and c.get():
+              pass
+
+
+      def chained_guard(line):
+          if line and (c := Client()) and c.get():
+              pass
+
+
+      def member_obj():
+          if (c := Client()).attr and c.get():
+              pass
+
+
+      def in_condition():
+          if helper() and other():
+              pass
+
+
+      def plus_local(base):
+          c = base + Client()
+          c.get()
+
+tests:
+  - name: "a local assigned from or / and is typed from the operands"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["or_local", "and_local", "both_arms", "chained", "member", "run"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 8 }
+      - { row: { caller: or_local, owner: Client } }
+      - { row: { caller: and_local, owner: Client } }
+      - { row: { caller: both_arms, owner: Other } }
+      - { row: { caller: both_arms, owner: Client } }
+      - { row: { caller: chained, owner: Other } }
+      - { row: { caller: chained, owner: Client } }
+      - { row: { caller: member, owner: Client } }
+      - { row: { caller: run, owner: Client } }
+
+  - name: "a binding in the left operand is seen by the right operand"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["walrus_guard", "call_arg", "chained_guard", "member_obj"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: walrus_guard, owner: Client } }
+      - { row: { caller: call_arg, owner: Client } }
+      - { row: { caller: chained_guard, owner: Client } }
+      - { row: { caller: member_obj, owner: Client } }
+
+  - name: "both operands of a boolean condition link"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "in_condition"
+      RETURN callee.name AS callee
+    assert:
+      - { row_count: 2 }
+      - { row: { callee: helper } }
+      - { row: { callee: other } }
+
+  - name: "Control: a local assigned from + is not typed from its operands"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "plus_local" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
