@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use anyhow::anyhow;
 use async_trait::async_trait;
@@ -35,8 +36,9 @@ impl Engine {
             reconciler: entry.name.to_owned(),
         };
         let started = self.backend.clock.now().await;
-        let mut tick_at_millis = find_current_tick(started, entry.every);
+        let (mut tick_at_millis, mut wait) = find_start_tick(started, entry.every);
         loop {
+            self.backend.clock.sleep(wait).await;
             match self.claim_tick(&key, tick_at_millis).await {
                 Ok(true) => self.reconcile_once(entry).await,
                 Ok(false) => {}
@@ -47,9 +49,7 @@ impl Engine {
                 }
             }
             let now = self.backend.clock.now().await;
-            let (next_tick_at_millis, wait) = find_next_tick(now, entry.every);
-            self.backend.clock.sleep(wait).await;
-            tick_at_millis = next_tick_at_millis;
+            (tick_at_millis, wait) = find_next_tick(now, entry.every);
         }
     }
 
@@ -113,4 +113,12 @@ impl ReconcileHost for Engine {
             }
         }
     }
+}
+
+fn find_start_tick(now: SystemTime, every: Duration) -> (u64, Duration) {
+    let (next_tick_at_millis, wait) = find_next_tick(now, every);
+    if wait < TICK_LIMIT {
+        return (next_tick_at_millis, wait);
+    }
+    (find_current_tick(now, every), Duration::ZERO)
 }

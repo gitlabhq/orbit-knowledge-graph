@@ -276,6 +276,32 @@ async fn a_pod_that_restarts_in_a_period_another_pod_ran_waits_for_the_next_one(
     assert_eq!(reconciler.list_ticks(), [Duration::ZERO, MINUTE]);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_pod_that_starts_too_late_in_a_period_to_finish_a_tick_waits_for_the_next_one() {
+    let reconciler = TickReconciler::new();
+    let memory = MemoryBackend::default();
+
+    tokio::time::sleep(50 * SECOND).await;
+    let engine = build_pod(&memory, "p1", reconciler.clone(), true);
+    tokio::spawn(async move { engine.serve().await });
+    tokio::time::sleep(10 * SECOND + SECOND).await;
+
+    assert_eq!(reconciler.list_ticks(), [MINUTE]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pod_that_starts_early_enough_in_a_period_to_finish_a_tick_runs_it() {
+    let reconciler = TickReconciler::new();
+    let memory = MemoryBackend::default();
+
+    tokio::time::sleep(20 * SECOND).await;
+    let engine = build_pod(&memory, "p1", reconciler.clone(), true);
+    tokio::spawn(async move { engine.serve().await });
+    tokio::time::sleep(40 * SECOND + SECOND).await;
+
+    assert_eq!(reconciler.list_ticks(), [20 * SECOND, MINUTE]);
+}
+
 #[test]
 fn a_reconciler_that_ticks_more_often_than_a_tick_may_last_does_not_build() {
     let built = Engine::builder()
