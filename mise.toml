@@ -629,6 +629,10 @@ description = "Lint the prose LLMs read: prompts, skills, agent guides, template
 run = "uv run --quiet scripts/linting/prose_lint_test.py"
 description = "Run the prose linter's unit tests"
 
+[tasks."lint:mr-base:test"]
+run = "sh scripts/checks/mr-base_test.sh"
+description = "Test the shared MR base selection used by the version-bump and docs checks"
+
 [tasks."lint:yaml"]
 run = "uv run --quiet scripts/linting/yaml_lint.py"
 description = "Check the layout of the YAML test suites with Prettier and the blank-line rule (pass files to scope)"

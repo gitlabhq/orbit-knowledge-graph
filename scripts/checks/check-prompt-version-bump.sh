@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-base="${1:-${CI_MERGE_REQUEST_DIFF_BASE_SHA:-origin/main}}"
+base="${1:-${CI_MERGE_REQUEST_TARGET_BRANCH_SHA:-${CI_MERGE_REQUEST_DIFF_BASE_SHA:-origin/main}}}"
 status=0
 
 for f in $(git diff --name-only "$base" -- config/prompts/); do
