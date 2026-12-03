@@ -12,7 +12,7 @@ mod cursor;
 pub(crate) mod edit;
 pub(crate) mod group;
 mod node;
-mod view;
+pub(crate) mod view;
 
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -24,7 +24,8 @@ pub use build::{NodeRef, TreeBuilder};
 pub use cursor::Node;
 pub use group::GroupIds;
 pub use node::{NodeSpec, Tag};
-pub use view::{Layout, Slot, Trees};
+pub use view::{Slot, Trees};
+pub(crate) use view::{split, tree_id};
 
 #[derive(Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct TreeData {
@@ -121,25 +122,17 @@ impl Tree<Building> {
 
 impl Tree<Frozen> {
     pub fn thaw(self) -> Tree<Building> {
-        let mut tree = self.open();
+        let mut tree = Tree::from_data(self.data);
         tree.numbering = Numbering::Kept;
         tree
     }
-
-    pub(crate) fn open(self) -> Tree<Building> {
-        Tree::from_data(self.data)
-    }
 }
 
-pub(crate) fn settle_group(group: &mut Vec<Tree<Building>>, vocab: Vocab) {
-    if group[0].numbering == Numbering::Open {
-        order_mounted(group);
+pub(crate) fn settle_group(slot: &mut Slot, vocab: Vocab) {
+    if slot.trees[0].numbering == Numbering::Open {
+        order_mounted(slot);
     }
-    settle_slice(group, vocab);
-}
-
-/// Settles a group whose trees already have their final order.
-pub(crate) fn settle_slice(group: &mut [Tree<Building>], vocab: Vocab) {
+    let group = &mut slot.trees;
     group.iter_mut().for_each(|t| t.keep_vocabulary(vocab));
     seat_mounted_roots(group);
     group.iter_mut().for_each(Tree::settle);
@@ -168,17 +161,23 @@ pub struct Mount {
     pub frontend: u32,
 }
 
-fn order_mounted(group: &mut Vec<Tree<Building>>) {
-    if group.len() < 3 {
+fn order_mounted(slot: &mut Slot) {
+    if slot.trees.len() < 3 {
         return;
     }
     let order: Vec<u32> = {
-        Node::new(Trees::Own(Id::new(0), group), Id::default(), group[0].root)
+        let trees = Trees::Store {
+            slots: &[],
+            own: Some((0, slot)),
+            read: 0,
+        };
+        Node::new(trees, Id::default(), slot.trees[0].root)
             .subtree()
             .filter(|c| c.ti().get() != 0 && c.index() == c.tree().root)
             .map(|c| c.ti().get())
             .collect()
     };
+    let group = &mut slot.trees;
     let mut to = vec![0u32; group.len()];
     for (new, &old) in order.iter().enumerate() {
         to[old as usize] = new as u32 + 1;

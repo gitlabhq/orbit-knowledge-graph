@@ -131,7 +131,7 @@ pub(crate) fn declare(symbols: &Symbols, modules: &Modules) -> R<Declared> {
             })
         })
         .collect::<R<_>>()?;
-    let mut tree_sets: Vec<TreeSet> = (dict(p, "tree_sets").into_iter())
+    let tree_sets: Vec<TreeSet> = (dict(p, "tree_sets").into_iter())
         .map(|(name, kind)| {
             let table = [("per_input", 0), ("whole", 1), ("failures", 2)];
             let at = format!("tree set {name}: kind");
@@ -143,8 +143,6 @@ pub(crate) fn declare(symbols: &Symbols, modules: &Modules) -> R<Declared> {
             })
         })
         .collect::<R<_>>()?;
-    // Session edges number input trees from zero, so the input set comes first.
-    tree_sets.sort_by_key(|s| !s.per_input);
     if tree_sets.iter().filter(|s| s.per_input).count() != 1 {
         return Err(fail(
             p,

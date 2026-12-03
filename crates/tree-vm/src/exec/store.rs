@@ -17,7 +17,6 @@ use crate::tree::value::{Loc, Vals};
 use crate::tree::{Edge, GroupIds, NodeSpec};
 
 pub(crate) type Piece = FxHashMap<((u32, Id<NodeSpec>), u32), Vec<(u32, Id<NodeSpec>)>>;
-/// Locations hold the tree's index within its set, since sets sit at different offsets per task.
 pub(crate) type SetIndex = FxHashMap<u32, Vec<Loc>>;
 pub(crate) type Tails = FxHashMap<u32, Vec<u32>>;
 /// Every memo reads its tree, so the tree takes the last epoch slot and a write moves it instead of clearing memos.
@@ -71,26 +70,19 @@ impl Dirt {
     }
 }
 
-/// The index resources of one tree set no task of the scan writes, built on first read and shared by its tasks.
+/// The whole-set indexes of one tree set, kept across scans until a write dirties the set.
 #[derive(Default)]
 pub(crate) struct SetStore {
-    pieces: Box<[OnceLock<Box<[OnceLock<Piece>]>>]>,
     index: Box<[OnceLock<SetIndex>]>,
     tails: Box<[OnceLock<Tails>]>,
 }
 
 impl SetStore {
-    pub(crate) fn new(trees: usize, count: usize) -> Self {
+    pub(crate) fn new(count: usize) -> Self {
         SetStore {
-            pieces: cells(trees),
             index: cells(count),
             tails: cells(count),
         }
-    }
-
-    pub(crate) fn piece(&self, at: u32, ix: u32, build: impl FnOnce() -> Piece) -> &Piece {
-        let count = self.index.len();
-        self.pieces[at as usize].get_or_init(|| cells(count))[ix as usize].get_or_init(build)
     }
 
     pub(crate) fn index(&self, ix: u32, build: impl FnOnce() -> SetIndex) -> &SetIndex {
@@ -102,7 +94,7 @@ impl SetStore {
     }
 }
 
-fn cells<T: Default>(n: usize) -> Box<[T]> {
+pub(crate) fn cells<T: Default>(n: usize) -> Box<[T]> {
     (0..n).map(|_| T::default()).collect()
 }
 

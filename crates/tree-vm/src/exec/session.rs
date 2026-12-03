@@ -3,9 +3,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::base::id::Id;
 use crate::exec::Failure;
 use crate::tree::edge::EdgeKind;
-use crate::tree::symbols::Vocab;
+use crate::tree::symbols::{TreeSet, Vocab};
 use crate::tree::value::Loc;
-use crate::tree::{Edge, Node, Tree, Trees};
+use crate::tree::{Edge, Node, Slot, Trees, split, tree_id};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Fingerprint(pub [u8; 20]);
@@ -25,17 +25,14 @@ pub(crate) struct Prints {
     pub(crate) raw: Fingerprint,
 }
 
+/// The executor's store: every slot at its permanent id, and the edges between slots.
 #[derive(Default)]
 pub struct Session {
-    pub(crate) trees: Vec<Tree>,
-    /// How many trees each input owns, in order: its own and its mounts.
-    pub(crate) slots: Vec<u32>,
-    pub(crate) own: Vec<Edge>,
+    pub(crate) slots: Vec<Option<Slot>>,
     pub(crate) group: Vec<Edge>,
     pub(crate) fingerprints: FxHashMap<String, Prints>,
     pub(crate) texts: Vec<(String, String)>,
-    pub(crate) sets: Vec<Vec<Tree>>,
-    pub(crate) input: usize,
+    pub(crate) input: Id<TreeSet>,
     pub(crate) failures: Vec<Failure>,
     pending: FxHashMap<String, Prints>,
 }
@@ -68,43 +65,31 @@ impl<'a> Link<'a> {
 
 impl Session {
     pub fn len(&self) -> usize {
-        self.trees.len()
+        self.inputs().map(|(_, slot)| slot.trees.len()).sum()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.trees.is_empty()
+        self.inputs().next().is_none()
     }
 
     pub fn tree_names(&self) -> impl Iterator<Item = &str> {
-        self.trees.iter().map(|tree| tree.name.as_str())
+        self.inputs()
+            .flat_map(|(_, slot)| slot.trees.iter().map(|tree| tree.name.as_str()))
     }
 
     pub fn nodes(&self) -> impl Iterator<Item = Node<'_>> {
-        let offset = self.offset(self.input);
-        (self.trees.iter().enumerate()).map(move |(at, tree)| {
-            Node::new(Trees::One(tree), Id::new(offset + at as u32), tree.root)
-        })
+        self.inputs().flat_map(|(s, slot)| Self::roots_of(s, slot))
     }
 
     pub fn resolve(&self, at: Loc) -> Node<'_> {
-        let mut set_at = at.ti.index();
-        for set in 0..self.sets.len().max(self.input + 1) {
-            let trees = self.set(set);
-            match trees.get(set_at) {
-                Some(tree) => return Node::new(Trees::One(tree), at.ti, at.node),
-                None => set_at -= trees.len(),
-            }
-        }
-        panic!("{at:?} names no tree")
+        let (s, k) = split(at.ti);
+        let slot = self.slots[s as usize].as_ref().expect("a live slot");
+        Node::new(Trees::One(&slot.trees[k]), at.ti, at.node)
     }
 
     #[cfg(feature = "testkit")]
     pub fn roots(&self) -> impl Iterator<Item = Node<'_>> {
-        let sets = self.sets.len().max(self.input + 1);
-        (0..sets)
-            .flat_map(move |set| self.set(set))
-            .enumerate()
-            .map(|(ti, tree)| Node::new(Trees::One(tree), Id::new(ti as u32), tree.root))
+        self.live().flat_map(|(s, slot)| Self::roots_of(s, slot))
     }
 
     pub fn links(&self) -> impl Iterator<Item = Link<'_>> {
@@ -116,15 +101,17 @@ impl Session {
         })
     }
 
-    fn set(&self, set: usize) -> &[Tree] {
-        match set == self.input {
-            true => &self.trees,
-            false => self.sets.get(set).map_or(&[][..], Vec::as_slice),
-        }
+    fn roots_of(s: u32, slot: &Slot) -> impl Iterator<Item = Node<'_>> {
+        (slot.trees.iter().enumerate())
+            .map(move |(k, tree)| Node::new(Trees::One(tree), tree_id(s, k), tree.root))
     }
 
-    fn offset(&self, set: usize) -> u32 {
-        (0..set).map(|s| self.set(s).len() as u32).sum()
+    pub(crate) fn live(&self) -> impl Iterator<Item = (u32, &Slot)> {
+        (self.slots.iter().enumerate()).filter_map(|(s, slot)| Some((s as u32, slot.as_ref()?)))
+    }
+
+    fn inputs(&self) -> impl Iterator<Item = (u32, &Slot)> {
+        self.live().filter(|(_, slot)| slot.set == self.input)
     }
 
     /// Whether an input changed since this session saw it, so the client knows which to read.
@@ -152,7 +139,7 @@ impl Session {
     }
 
     pub(crate) fn edges(&self) -> impl Iterator<Item = &Edge> {
-        self.own.iter().chain(&self.group)
+        (self.inputs().flat_map(|(_, slot)| &slot.edges)).chain(&self.group)
     }
 
     pub(crate) fn diff(&mut self, entries: &[(&str, Prints)]) -> (Vec<String>, Vec<String>) {
@@ -170,52 +157,25 @@ impl Session {
             .map(|label| (label.clone(), *now[label.as_str()]))
             .collect();
         let gone: FxHashSet<&str> = changed.iter().chain(&removed).map(String::as_str).collect();
-        self.retain(|label| !gone.contains(label));
+        self.fingerprints
+            .retain(|label, _| !gone.contains(label.as_str()));
+        for slot in &mut self.slots {
+            if (slot.as_ref())
+                .is_some_and(|s| s.set == self.input && gone.contains(s.trees[0].name.as_str()))
+            {
+                *slot = None;
+            }
+        }
+        self.group.clear();
         self.texts.retain(|(name, _)| !gone.contains(name.as_str()));
         self.failures.retain(|f| !gone.contains(f.name.as_str()));
         (changed, removed)
     }
 
-    pub(crate) fn push(&mut self, label: &str, trees: Vec<Tree>, edges: Vec<Edge>) {
+    /// Records a fresh input's print once its slot holds a tree.
+    pub(crate) fn seen(&mut self, label: &str) {
         if let Some(print) = self.pending.get(label).copied() {
             self.fingerprints.insert(label.to_string(), print);
         }
-        let ti = u32::try_from(self.trees.len()).expect("tree index exceeds u32");
-        self.slots.push(trees.len() as u32);
-        self.trees.extend(trees);
-        self.own.extend(edges.into_iter().map(|e| Edge {
-            from_tree: Id::new(e.from_tree.get() + ti),
-            to_tree: Id::new(e.to_tree.get() + ti),
-            ..e
-        }));
-    }
-
-    fn retain(&mut self, keep: impl Fn(&str) -> bool) {
-        self.fingerprints.retain(|label, _| keep(label));
-        let mut next = 0u32;
-        let to: Vec<Option<Id<Tree>>> = (self.trees.iter())
-            .map(|tree| {
-                keep(&tree.name).then(|| {
-                    next += 1;
-                    Id::new(next - 1)
-                })
-            })
-            .collect();
-        let mut at = 0;
-        self.slots.retain(|&n| {
-            at += n as usize;
-            keep(&self.trees[at - n as usize].name)
-        });
-        self.trees.retain(|tree| keep(&tree.name));
-        self.group.clear();
-        self.own = (std::mem::take(&mut self.own).into_iter())
-            .filter_map(|e| {
-                Some(Edge {
-                    from_tree: to[e.from_tree.index()]?,
-                    to_tree: to[e.to_tree.index()]?,
-                    ..e
-                })
-            })
-            .collect();
     }
 }

@@ -208,11 +208,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.view.piece(ti, ix)
     }
 
-    pub(crate) fn set_index(
-        &self,
-        set: u32,
-        ix: u32,
-    ) -> Option<(u32, &crate::exec::store::SetIndex)> {
+    pub(crate) fn set_index(&self, set: u32, ix: u32) -> Option<&crate::exec::store::SetIndex> {
         self.view.set_index(Id::new(set), ix)
     }
 

@@ -1,90 +1,88 @@
-use super::{Building, Tree, TreeData};
+use std::sync::OnceLock;
+
+use super::{Building, Edge, Tree, TreeData};
 use crate::base::id::Id;
+use crate::exec::store::Piece;
 use crate::tree::symbols::TreeSet;
 
-/// One input's trees: its own tree first, then the trees mounted into it.
-pub type Slot = Vec<Tree<Building>>;
+/// A tree id is its slot's permanent id over its position in the slot.
+pub(crate) const SLOT_SHIFT: u32 = 10;
+
+pub(crate) fn tree_id(slot: u32, k: usize) -> Id<Tree> {
+    Id::new(slot << SLOT_SHIFT | k as u32)
+}
+
+pub(crate) fn split(ti: Id<Tree>) -> (u32, usize) {
+    (
+        ti.get() >> SLOT_SHIFT,
+        (ti.get() & ((1 << SLOT_SHIFT) - 1)) as usize,
+    )
+}
+
+/// One input's trees, its own first and then the ones mounted into it, with its own edges and index pieces.
+pub struct Slot {
+    pub(crate) set: Id<TreeSet>,
+    pub(crate) trees: Vec<Tree<Building>>,
+    pub(crate) edges: Vec<Edge>,
+    pub(crate) pieces: OnceLock<Box<[OnceLock<Piece>]>>,
+}
+
+impl Slot {
+    pub(crate) fn new(set: Id<TreeSet>, trees: Vec<Tree<Building>>) -> Self {
+        Slot {
+            set,
+            trees,
+            edges: Vec::new(),
+            pieces: OnceLock::new(),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub enum Trees<'a> {
     One(&'a TreeData),
-    /// The slot a writing task owns, as the only trees of its set.
-    Own(Id<TreeSet>, &'a [Tree<Building>]),
-    Slots(&'a Layout<'a>),
-    /// The slot a writing task owns at `start` in a layout whose other sets it reads.
-    Mixed(&'a Layout<'a>, Id<TreeSet>, u32, &'a [Tree<Building>]),
-}
-
-/// Every slot of every tree set, numbered set by set and slot by slot.
-pub struct Layout<'a> {
-    slots: Vec<&'a Slot>,
-    at: Vec<(u32, u32)>,
-    starts: Vec<u32>,
-    read: u64,
-}
-
-impl<'a> Layout<'a> {
-    /// `gap` numbers a set whose slots a writer holds apart, `len` trees, without borrowing them.
-    pub(crate) fn new(sets: &'a [Vec<Slot>], read: u64, gap: Option<(Id<TreeSet>, u32)>) -> Self {
-        let (mut slots, mut at, mut starts) = (Vec::new(), Vec::new(), vec![0]);
-        for (k, set) in sets.iter().enumerate() {
-            if let Some((_, len)) = gap.filter(|(g, _)| g.index() == k) {
-                at.extend((0..len).map(|_| (u32::MAX, 0)));
-            }
-            for slot in set {
-                at.extend((0..slot.len() as u32).map(|k| (slots.len() as u32, k)));
-                slots.push(slot);
-            }
-            starts.push(at.len() as u32);
-        }
-        Layout {
-            slots,
-            at,
-            starts,
-            read,
-        }
-    }
+    /// The store, with the slot a writing task holds apart; `read` masks the sets visible beyond that slot.
+    Store {
+        slots: &'a [Option<Slot>],
+        own: Option<(u32, &'a Slot)>,
+        read: u64,
+    },
 }
 
 impl<'a> Trees<'a> {
+    pub(crate) fn slot(self, s: u32) -> &'a Slot {
+        match self {
+            Trees::Store {
+                own: Some((at, slot)),
+                ..
+            } if at == s => slot,
+            Trees::Store { slots, .. } => slots[s as usize].as_ref().expect("a live slot"),
+            Trees::One(_) => unreachable!("one tree has no slots"),
+        }
+    }
+
     pub(crate) fn get(self, ti: Id<Tree>) -> &'a TreeData {
         match self {
             Trees::One(tree) => tree,
-            Trees::Own(_, trees) => &trees[ti.index()],
-            Trees::Mixed(_, _, start, trees)
-                if (start..start + trees.len() as u32).contains(&ti.get()) =>
-            {
-                &trees[(ti.get() - start) as usize]
-            }
-            Trees::Slots(layout) | Trees::Mixed(layout, ..) => {
-                let (slot, k) = layout.at[ti.index()];
-                &layout.slots[slot as usize][k as usize]
+            Trees::Store { .. } => {
+                let (s, k) = split(ti);
+                &self.slot(s).trees[k]
             }
         }
     }
 
-    pub(crate) fn set_of(self, ti: Id<Tree>) -> Id<TreeSet> {
+    /// The slots of a set this view sees: a writer sees only its own slot of its own set.
+    pub(crate) fn members(self, set: Id<TreeSet>) -> Vec<u32> {
         match self {
-            Trees::One(_) => Id::new(0),
-            Trees::Own(set, _) => set,
-            Trees::Slots(layout) | Trees::Mixed(layout, ..) => {
-                Id::new(layout.starts.partition_point(|&s| s <= ti.get()) as u32 - 1)
-            }
-        }
-    }
-
-    pub(crate) fn range(self, set: Id<TreeSet>) -> std::ops::Range<u32> {
-        match self {
-            Trees::One(_) => 0..u32::from(set.get() == 0),
-            Trees::Own(own, trees) if own == set => 0..trees.len() as u32,
-            Trees::Own(..) => 0..0,
-            Trees::Mixed(_, own, start, trees) if own == set => start..start + trees.len() as u32,
-            Trees::Slots(layout) | Trees::Mixed(layout, ..)
-                if layout.read & (1 << set.get()) != 0 =>
-            {
-                layout.starts[set.index()]..layout.starts[set.index() + 1]
-            }
-            Trees::Slots(_) | Trees::Mixed(..) => 0..0,
+            Trees::Store {
+                own: Some((at, slot)),
+                ..
+            } if slot.set == set => vec![at],
+            Trees::Store { slots, read, .. } if read & (1 << set.get()) != 0 => (0..slots.len())
+                .filter(|&s| slots[s].as_ref().is_some_and(|slot| slot.set == set))
+                .map(|s| s as u32)
+                .collect(),
+            _ => Vec::new(),
         }
     }
 }

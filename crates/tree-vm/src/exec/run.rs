@@ -19,17 +19,18 @@ use crate::sentinel::{Axis, Meter, Stop};
 use crate::tree::graph::{End, Graph, ends};
 use crate::tree::symbols::TreeSet;
 use crate::tree::value::{Loc, Val};
-use crate::tree::{Edge, Layout, NodeSpec, Slot, Tree, Trees, settle_group};
+use crate::tree::{Edge, NodeSpec, Slot, Tree, Trees, settle_group, tree_id};
 
-/// The executor's state: the store's slots per tree set, the session, and the report.
+/// The executor's state: the store, which sets are open, and the report.
 pub(crate) struct Exec<'a> {
     engine: &'a Engine,
     limits: &'a Meter,
     inputs: &'a [Input<'a>],
     active: Vec<u32>,
     pub(crate) parse: Vec<Input<'a>>,
-    sets: Vec<Vec<Slot>>,
-    own: Vec<Vec<Edge>>,
+    /// Slots from here on are this run's fresh inputs, the only ones scans before the barrier walk.
+    fresh: usize,
+    indexes: Vec<SetStore>,
     known: FxHashSet<Edge>,
     open: u64,
     barrier: bool,
@@ -43,46 +44,27 @@ struct Out {
     rows: Vec<Row>,
     reads: FxHashSet<End>,
     counters: Counters,
-}
-
-/// A task's trees: the slot it owns and writes, placed in the layout of the sets it reads, or every tree read through the layout.
-enum Access<'s> {
-    Write(Id<TreeSet>, &'s mut Slot, Option<(&'s Layout<'s>, u32)>),
-    Read(Trees<'s>, u32, usize),
-}
-
-impl Access<'_> {
-    fn trees(&self) -> Trees<'_> {
-        match self {
-            Access::Write(set, slot, None) => Trees::Own(*set, slot),
-            Access::Write(set, slot, Some((layout, start))) => {
-                Trees::Mixed(layout, *set, *start, slot)
-            }
-            Access::Read(trees, ..) => *trees,
-        }
-    }
-
-    fn start(&self) -> u32 {
-        match self {
-            Access::Write(_, _, placed) => placed.map_or(0, |(_, start)| start),
-            Access::Read(_, start, _) => *start,
-        }
-    }
-
-    fn len(&self) -> usize {
-        match self {
-            Access::Write(_, slot, _) => slot.len(),
-            Access::Read(_, _, len) => *len,
-        }
-    }
+    reindex: bool,
 }
 
 struct Task<'a> {
     at: At,
     scope: &'a Meter,
     graph: Option<&'a Graph>,
+    slots: &'a [Option<Slot>],
     stores: &'a [SetStore],
     own: Option<Id<TreeSet>>,
+    read: u64,
+}
+
+impl Task<'_> {
+    fn trees<'s>(&'s self, s: u32, own: Option<&'s Slot>) -> Trees<'s> {
+        Trees::Store {
+            slots: self.slots,
+            own: own.map(|slot| (s, slot)),
+            read: self.read,
+        }
+    }
 }
 
 impl<'a> Exec<'a> {
@@ -91,20 +73,21 @@ impl<'a> Exec<'a> {
         limits: &'a Meter,
         inputs: &'a [Input<'a>],
         active: Vec<u32>,
-        session: Session,
+        mut session: Session,
         report: Report,
     ) -> Self {
-        let sets = engine.image.declared.tree_sets.len();
+        let input = engine.image.declared.input_set();
+        session.input = input;
         Exec {
             engine,
             limits,
             inputs,
             active,
             parse: Vec::new(),
-            sets: (0..sets).map(|_| Vec::new()).collect(),
-            own: Vec::new(),
+            fresh: session.slots.len(),
+            indexes: Vec::new(),
             known: FxHashSet::default(),
-            open: TreeSets::only(engine.image.declared.input_set()).0,
+            open: TreeSets::only(input).0,
             barrier: false,
             session,
             report,
@@ -150,7 +133,7 @@ impl<'a> Exec<'a> {
                     }
                 }
                 Body::Parse => self.parse_inputs(at)?,
-                Body::Barrier => self.cross(),
+                Body::Barrier => self.barrier(),
                 Body::Scan(_) => ended = self.scan(at)?,
                 body => unreachable!("the pipeline holds no {body:?}"),
             }
@@ -200,15 +183,14 @@ impl<'a> Exec<'a> {
                 Ok::<_, Stop>((tree, cut))
             })
             .collect();
-        let input = engine.image.declared.input_set().index();
+        let input = engine.image.declared.input_set();
         for (parsed, built) in parse.iter().zip(built) {
             match built {
                 Ok((tree, cut)) => {
                     if let Some(cut) = cut {
                         engine.on(Event::Killed(&cut));
                     }
-                    self.sets[input].push(vec![tree]);
-                    self.own.push(Vec::new());
+                    self.session.slots.push(Some(Slot::new(input, vec![tree])));
                 }
                 Err(stop) if stop.axis == Axis::Cancel => return Err(stop),
                 Err(stop) => self.fail(parsed.name, engine.reason(region, &stop), Some(stop)),
@@ -217,70 +199,86 @@ impl<'a> Exec<'a> {
         Ok(())
     }
 
-    /// The barrier: fresh inputs join the session, and the store takes every tree of every set.
-    fn cross(&mut self) {
+    /// The barrier: fresh inputs join the session where they lie, and the derived sets are rebuilt.
+    fn barrier(&mut self) {
         let (engine, declared) = (self.engine, &self.engine.image.declared);
         let input = declared.input_set();
         self.ready(TreeSets::default(), false);
-        let fresh = std::mem::take(&mut self.sets[input.index()]);
-        for (slot, edges) in fresh.into_iter().zip(std::mem::take(&mut self.own)) {
-            let Some(name) = slot.first().map(|t| t.name.clone()) else {
-                continue;
-            };
-            let mut seen = FxHashSet::default();
-            let edges = edges.into_iter().filter(|e| seen.insert(*e)).collect();
-            self.session
-                .push(&name, slot.into_iter().map(Tree::freeze).collect(), edges);
-        }
-        let mut trees = std::mem::take(&mut self.session.trees).into_iter();
-        self.sets[input.index()] = (self.session.slots.iter())
-            .map(|&n| trees.by_ref().take(n as usize).map(Tree::open).collect())
-            .collect();
-        for (k, set) in declared.tree_sets.iter().enumerate() {
-            if set.whole() {
-                let name = engine.sets[k].expect("a whole tree set has a source");
-                self.sets[k] = engine
-                    .whole_set(name, self.inputs, &self.session, self.limits)
-                    .into_iter()
-                    .collect();
-            } else if set.failures {
-                let failures = self.session.failures();
-                self.sets[k] = failures
-                    .iter()
-                    .filter_map(|f| engine.failure_tree(&set.name, f, self.limits))
-                    .collect();
+        for s in self.fresh..self.session.slots.len() {
+            if let Some(slot) = &self.session.slots[s] {
+                let name = slot.trees[0].name.clone();
+                self.session.seen(&name);
             }
         }
+        for slot in &mut self.session.slots {
+            if slot.as_ref().is_some_and(|s| s.set != input) {
+                *slot = None;
+            }
+        }
+        for (k, set) in declared.tree_sets.iter().enumerate() {
+            let built = match (set.whole(), set.failures) {
+                (true, _) => {
+                    let name = engine.sets[k].expect("a whole tree set has a source");
+                    let whole = engine.whole_set(name, self.inputs, &self.session, self.limits);
+                    whole.into_iter().collect()
+                }
+                (_, true) => (self.session.failures().iter())
+                    .filter_map(|f| engine.failure_tree(&set.name, f, self.limits))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let set = Id::new(k as u32);
+            (self.session.slots).extend(built.into_iter().map(|t| Some(Slot::new(set, vec![t]))));
+        }
+        let count = engine.image.pipeline.index_count;
+        self.indexes = (0..declared.tree_sets.len())
+            .map(|_| SetStore::new(count))
+            .collect();
         self.open = !TreeSets::only(input).0;
         self.known = self.session.edges().copied().collect();
         self.barrier = true;
     }
 
+    /// The live slots of a set a scan walks: before the barrier only this run's fresh inputs.
+    fn walked(&self, set: Id<TreeSet>) -> Vec<u32> {
+        let from = if self.barrier { 0 } else { self.fresh };
+        (from..self.session.slots.len())
+            .filter(|&s| {
+                self.session.slots[s]
+                    .as_ref()
+                    .is_some_and(|slot| slot.set == set)
+            })
+            .map(|s| s as u32)
+            .collect()
+    }
+
     /// A scan that builds opens the sets it walks; any other scan first settles every open set.
     fn ready(&mut self, walks: TreeSets, builds: bool) {
-        let (vocab, input) = (
-            self.engine.vocab(),
-            self.engine.image.declared.input_set().index(),
-        );
-        for (k, set) in self.sets.iter_mut().enumerate() {
-            let bit = 1u64 << k;
-            let open = self.open & bit != 0;
-            if builds && walks.0 & bit != 0 && !open {
-                set.par_iter_mut()
-                    .for_each(|slot| slot.iter_mut().for_each(Tree::reopen));
-                self.open |= bit;
-            } else if !builds && open {
-                set.par_iter_mut().for_each(|slot| match k == input {
-                    true if !slot.is_empty() => settle_group(slot, vocab),
-                    true => {}
-                    false => slot.iter_mut().for_each(Tree::settle),
-                });
-                self.open &= !bit;
+        let (vocab, input) = (self.engine.vocab(), self.engine.image.declared.input_set());
+        let open = self.open;
+        let flip = |set: Id<TreeSet>| {
+            let bit = 1u64 << set.get();
+            (
+                builds && walks.0 & bit != 0 && open & bit == 0,
+                !builds && open & bit != 0,
+            )
+        };
+        (self.session.slots.par_iter_mut().flatten()).for_each(|slot| match flip(slot.set) {
+            (true, _) => slot.trees.iter_mut().for_each(Tree::reopen),
+            (_, true) if slot.set == input => settle_group(slot, vocab),
+            (_, true) => slot.trees.iter_mut().for_each(Tree::settle),
+            _ => {}
+        });
+        for set in 0..self.engine.image.declared.tree_sets.len() {
+            match flip(Id::new(set as u32)) {
+                (true, _) => self.open |= 1 << set,
+                (_, true) => self.open &= !(1 << set),
+                _ => {}
             }
         }
     }
 
-    /// Runs a scan in the access mode its effects pick: writers own their slots, readers share every tree.
+    /// Runs a scan in the access mode its effects pick: writers hold their slots apart, readers share the store.
     fn scan(&mut self, at: At) -> Result<bool, Stop> {
         let engine = self.engine;
         let (scan, region) = (engine.image.plan.scan(at), engine.image.plan.region(at));
@@ -305,77 +303,73 @@ impl<'a> Exec<'a> {
 
     fn write(&mut self, at: At, walks: TreeSets, scope: &Meter) -> Result<Option<Stop>, Stop> {
         let engine = self.engine;
-        let region = engine.image.plan.region(at);
-        let reads = engine.image.plan.scan(at).reads;
-        let count = engine.image.pipeline.index_count;
+        let read = match self.barrier {
+            true => engine.image.plan.scan(at).reads.0,
+            false => 0,
+        };
         let mut stop = None;
         for set in walks.iter() {
-            let placed = self.barrier && reads != TreeSets::default();
-            let mut own = std::mem::take(&mut self.sets[set.index()]);
-            let mut start: u32 = self.sets[..set.index()]
-                .iter()
-                .flatten()
-                .map(|s| s.len() as u32)
-                .sum();
-            let starts: Vec<u32> = (own.iter())
-                .scan(start, |at, slot| {
-                    let here = *at;
-                    *at += slot.len() as u32;
-                    Some(here)
-                })
-                .collect();
-            let len = own.iter().map(|s| s.len() as u32).sum();
-            let layout = Layout::new(&self.sets, reads.0, Some((set, len)));
-            let stores: Vec<SetStore> = (0..self.sets.len())
-                .map(|s| match placed {
-                    true => {
-                        SetStore::new(Trees::Slots(&layout).range(Id::new(s as u32)).len(), count)
-                    }
-                    false => SetStore::default(),
-                })
+            let ids = self.walked(set);
+            let mut held: Vec<Slot> = (ids.iter())
+                .map(|&s| self.session.slots[s as usize].take().expect("a live slot"))
                 .collect();
             let task = Task {
                 at,
                 scope,
                 graph: None,
-                stores: &stores,
+                slots: &self.session.slots,
+                stores: &self.indexes,
                 own: Some(set),
+                read,
             };
-            let done: Vec<Result<Out, Stop>> = (own.par_iter_mut().zip(&starts))
-                .map(|(slot, &at)| match slot.is_empty() {
-                    true => Ok(Out::default()),
-                    false => {
-                        let placed = placed.then_some((&layout, at));
-                        run_task(engine, &task, Access::Write(set, slot, placed))
-                    }
-                })
+            let done: Vec<Result<Out, Stop>> = (held.par_iter_mut().zip(&ids))
+                .map(|(slot, &s)| run_task(engine, &task, s, Some(slot)))
                 .collect();
-            drop(task);
-            drop(stores);
-            drop(layout);
-            self.sets[set.index()] = own;
-            for (i, done) in done.into_iter().enumerate() {
-                let len = self.sets[set.index()][i].len() as u32;
+            for (&s, slot) in ids.iter().zip(held) {
+                self.session.slots[s as usize] = Some(slot);
+            }
+            for (&s, done) in ids.iter().zip(done) {
                 match done {
                     Ok(out) if !self.barrier => {
-                        self.own[i].extend(out.edges);
+                        let slot = self.session.slots[s as usize]
+                            .as_mut()
+                            .expect("a live slot");
+                        let mut seen: FxHashSet<Edge> = slot.edges.iter().copied().collect();
+                        slot.edges
+                            .extend(out.edges.into_iter().filter(|e| seen.insert(*e)));
                         self.report.rows.extend(out.rows);
                         self.report.counters.add(&out.counters);
                     }
-                    Ok(out) if placed => self.add(out, 0),
-                    Ok(out) => self.add(out, start),
-                    Err(s) if s.axis == Axis::Cancel => return Err(s),
-                    Err(s) if region.is_some_and(|r| r.exhaust == Exhaust::Fail) => {
-                        let name = self.sets[set.index()][i][0].name.clone();
-                        self.fail(&name, engine.reason(region, &s), Some(s));
-                        self.sets[set.index()][i].clear();
+                    Ok(out) => {
+                        if out.reindex {
+                            let count = engine.image.pipeline.index_count;
+                            self.indexes[set.index()] = SetStore::new(count);
+                        }
+                        self.add(out);
                     }
-                    Err(s) => stop = stop.or(Some(s)),
+                    Err(s) if s.axis == Axis::Cancel => return Err(s),
+                    Err(e) => stop = self.stopped(at, s, e).or(stop),
                 }
-                start += len;
             }
         }
         Ok(stop)
+    }
+
+    /// A tree's stop fails its input when the region says so or the barrier has passed; any other stop ends the scan.
+    fn stopped(&mut self, at: At, s: u32, stop: Stop) -> Option<Stop> {
+        let engine = self.engine;
+        let region = engine.image.plan.region(at);
+        let name = (self.session.slots[s as usize].as_ref()).map(|slot| slot.trees[0].name.clone());
+        let fails = region.is_some_and(|r| r.exhaust == Exhaust::Fail)
+            || (self.barrier && name.as_ref() == Some(&stop.name));
+        match (fails, name) {
+            (true, Some(name)) => {
+                self.fail(&name, engine.reason(region, &stop), Some(stop));
+                self.session.slots[s as usize] = None;
+                None
+            }
+            _ => Some(stop),
+        }
     }
 
     /// Readers run in rounds; an until-stable scan re-runs the trees whose edge reads its last round changed.
@@ -384,42 +378,31 @@ impl<'a> Exec<'a> {
         let (plan, declared) = (&engine.image.plan, &engine.image.declared);
         let scan = plan.scan(at);
         let until = plan.node(at).again.is_some();
-        let layout = Layout::new(&self.sets, scan.walks.0 | scan.reads.0, None);
-        let trees = Trees::Slots(&layout);
-        let count = engine.image.pipeline.index_count;
-        let stores: Vec<SetStore> = (0..self.sets.len())
-            .map(|s| SetStore::new(trees.range(Id::new(s as u32)).len(), count))
-            .collect();
-        let mut tasks = Vec::new();
-        for set in scan.walks.iter() {
-            let mut ti = trees.range(set).start;
-            for slot in &self.sets[set.index()] {
-                tasks.push((ti, slot.len()));
-                ti += slot.len() as u32;
-            }
-        }
+        let tasks: Vec<u32> = scan.walks.iter().flat_map(|set| self.walked(set)).collect();
         let edges: Vec<Edge> = self.session.edges().copied().collect();
-        let (mut runs, mut last, mut stop): (Vec<Option<Out>>, Vec<Edge>, _) =
-            (Vec::new(), Vec::new(), None);
+        let (mut runs, mut last, mut stops): (Vec<Option<Out>>, Vec<Edge>, Vec<_>) =
+            (Vec::new(), Vec::new(), Vec::new());
         runs.resize_with(tasks.len(), || None);
-        let mut pending: Vec<usize> = (0..tasks.len()).filter(|&i| tasks[i].1 > 0).collect();
+        let mut pending: Vec<usize> = (0..tasks.len()).collect();
         for round in 0.. {
             let graph = Graph::new(&declared.edge_attributes, edges.iter().chain(&last));
             let task = Task {
                 at,
                 scope,
                 graph: Some(&graph),
-                stores: &stores,
+                slots: &self.session.slots,
+                stores: &self.indexes,
                 own: None,
+                read: scan.walks.0 | scan.reads.0,
             };
             let done: Vec<Result<Out, Stop>> = (pending.par_iter())
-                .map(|&i| run_task(engine, &task, Access::Read(trees, tasks[i].0, tasks[i].1)))
+                .map(|&i| run_task(engine, &task, tasks[i], None))
                 .collect();
             for (&i, done) in pending.iter().zip(done) {
                 match done {
                     Ok(out) => runs[i] = Some(out),
                     Err(s) if s.axis == Axis::Cancel => return Err(s),
-                    Err(s) => stop = stop.or(Some(s)),
+                    Err(s) => stops.push((tasks[i], s)),
                 }
             }
             let mut seen = FxHashSet::default();
@@ -439,7 +422,7 @@ impl<'a> Exec<'a> {
                         .is_some_and(|r| !r.reads.is_disjoint(&changed))
                 })
                 .collect();
-            if stop.is_some() || !until || pending.is_empty() {
+            if !stops.is_empty() || !until || pending.is_empty() {
                 break;
             }
             if round + 1 == ROUNDS {
@@ -452,7 +435,6 @@ impl<'a> Exec<'a> {
                 break;
             }
         }
-        drop(layout);
         let mut out = Out {
             edges: last,
             ..Out::default()
@@ -461,60 +443,41 @@ impl<'a> Exec<'a> {
             out.rows.extend(run.rows);
             out.counters.add(&run.counters);
         }
-        self.add(out, 0);
+        self.add(out);
+        let mut stop = None;
+        for (s, e) in stops {
+            stop = self.stopped(at, s, e).or(stop);
+        }
         Ok(stop)
     }
 
-    /// Adds a task's output, its tree ids moved by `by`, keeping only edges the session lacks.
-    fn add(&mut self, out: Out, by: u32) {
-        let shift = |ti: Id<Tree>| Id::new(ti.get() + by);
+    /// Adds a task's output, keeping only edges the session lacks.
+    fn add(&mut self, out: Out) {
         for e in out.edges {
-            let e = Edge {
-                from_tree: shift(e.from_tree),
-                to_tree: shift(e.to_tree),
-                ..e
-            };
             if self.known.insert(e) {
                 self.session.group.push(e);
             }
         }
-        (self.report.rows).extend(out.rows.into_iter().map(|r| Row {
-            at: Loc {
-                ti: shift(r.at.ti),
-                ..r.at
-            },
-            ..r
-        }));
+        self.report.rows.extend(out.rows);
         self.report.counters.add(&out.counters);
     }
 
     pub(crate) fn finish(mut self) -> (Session, Report) {
         self.ready(TreeSets::default(), false);
-        let input = self.engine.image.declared.input_set().index();
-        let mut sets = Vec::new();
-        for (k, set) in std::mem::take(&mut self.sets).into_iter().enumerate() {
-            let set: Vec<Slot> = set.into_iter().filter(|s| !s.is_empty()).collect();
-            let trees: Vec<Tree> = set.iter().flatten().cloned().map(Tree::freeze).collect();
-            match k == input {
-                true => {
-                    self.session.slots = set.iter().map(|s| s.len() as u32).collect();
-                    self.session.trees = trees;
-                    sets.push(Vec::new());
-                }
-                false => sets.push(trees),
-            }
-        }
-        (self.session.sets, self.session.input) = (sets, input);
         (self.session, self.report)
     }
 }
 
 /// One task: every tree of its slot, host first, runs the walks its rules pick, then its modules finish.
-fn run_task(engine: &Engine, task: &Task<'_>, mut access: Access<'_>) -> Result<Out, Stop> {
+fn run_task(
+    engine: &Engine,
+    task: &Task<'_>,
+    s: u32,
+    mut own: Option<&mut Slot>,
+) -> Result<Out, Stop> {
     let plan = &engine.image.plan;
     let region = plan.region(task.at);
-    let start = access.start();
-    let name = access.trees().get(Id::new(start)).name.clone();
+    let name = task.trees(s, own.as_deref()).slot(s).trees[0].name.clone();
     let label = region.map_or("", |r| r.label);
     let tree_meter = Meter::tree(
         &engine.image.config,
@@ -526,11 +489,11 @@ fn run_task(engine: &Engine, task: &Task<'_>, mut access: Access<'_>) -> Result<
     let begun = Instant::now();
     let mut out = Out::default();
     let mut k = 0;
-    while k < access.len() {
-        let ti = Id::new(start + k as u32);
+    while k < task.trees(s, own.as_deref()).slot(s).trees.len() {
+        let ti = tree_id(s, k);
         let mut local = Local::new(engine.hooks.len());
         let picks: Vec<(usize, bool)> = {
-            let trees = access.trees();
+            let trees = task.trees(s, own.as_deref());
             let tree = trees.get(ti);
             let host = tree
                 .mount
@@ -550,14 +513,22 @@ fn run_task(engine: &Engine, task: &Task<'_>, mut access: Access<'_>) -> Result<
                     rules,
                     walk,
                 };
-                if !at.run(engine, &mut access, &mut local) {
+                if !at.run(engine, &mut own, &mut local, &mut out.reindex) {
                     break 'walks;
                 }
             }
         }
-        finish(engine, task, &access, &mut local, &meter, ti, &mut out);
-        if let Access::Write(_, slot, _) = &mut access {
-            slot[k].recycle();
+        finish(
+            engine,
+            task,
+            task.trees(s, own.as_deref()),
+            &mut local,
+            &meter,
+            ti,
+            &mut out,
+        );
+        if let Some(slot) = &mut own {
+            slot.trees[k].recycle();
         }
         if let Some(stop) = meter.take() {
             return Err(stop);
@@ -585,20 +556,32 @@ struct Walking<'w> {
 
 impl Walking<'_> {
     /// Runs the walk's cases at each node in order and applies each node's edits at once; a repeat walk goes again while it replaced nodes.
-    fn run(&self, engine: &Engine, access: &mut Access<'_>, local: &mut Local) -> bool {
+    fn run(
+        &self,
+        engine: &Engine,
+        own: &mut Option<&mut Slot>,
+        local: &mut Local,
+        reindex: &mut bool,
+    ) -> bool {
         let plan = &engine.image.plan;
         let node = plan.node(self.walk);
         let Op::Switch { table, any } = plan.op(node.ops.start) else {
             unreachable!("a walk starts with SWITCH")
         };
         let (walk, end) = (plan.walk(self.walk), node.ops.end - 1);
+        let s = crate::tree::split(self.ti).0;
         for _ in 0..ROUNDS {
             let mut replaced = false;
-            for n in order(access.trees().get(self.ti), walk.post, self.meter) {
+            let nodes = order(
+                self.task.trees(s, own.as_deref()).get(self.ti),
+                walk.post,
+                self.meter,
+            );
+            for n in nodes {
                 if !self.meter.flush() {
                     return false;
                 }
-                let trees = access.trees();
+                let trees = self.task.trees(s, own.as_deref());
                 let tree = trees.get(self.ti);
                 if tree.is_removed(n)
                     || table.get(&tree.node(n).kind).copied().unwrap_or(*any) == end
@@ -627,9 +610,19 @@ impl Walking<'_> {
                     .one()],
                 );
                 let edits = std::mem::take(&mut local.out.edits);
-                if let (false, Access::Write(_, slot, _)) = (edits.is_empty(), &mut *access) {
-                    let (dirt, moved) =
-                        edit::apply(slot, self.k, walk, engine, self.tree_meter, edits);
+                if let (false, Some(slot)) = (edits.is_empty(), own.as_deref_mut()) {
+                    let (dirt, moved) = edit::apply(
+                        &mut slot.trees,
+                        self.k,
+                        walk,
+                        engine,
+                        self.tree_meter,
+                        edits,
+                    );
+                    if dirt.indexes {
+                        slot.pieces.take();
+                        *reindex = true;
+                    }
                     local.dirty(dirt);
                     replaced |= moved;
                 }
@@ -657,13 +650,13 @@ fn order(tree: &crate::tree::TreeData, post: bool, meter: &Meter) -> Vec<Id<Node
 fn finish(
     engine: &Engine,
     task: &Task<'_>,
-    access: &Access<'_>,
+    trees: Trees<'_>,
     local: &mut Local,
     meter: &Meter,
     ti: Id<Tree>,
     out: &mut Out,
 ) {
-    let (trees, scan) = (access.trees(), engine.image.plan.scan(task.at));
+    let scan = engine.image.plan.scan(task.at);
     let rules = engine.rules_of(trees.get(ti));
     let started: Vec<usize> = (0..local.states.len())
         .filter(|&m| local.states[m].is_some())

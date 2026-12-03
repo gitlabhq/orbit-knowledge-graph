@@ -185,13 +185,11 @@ fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
     if let Some(set) = region.checked_sub(SETS) {
         for &k in cx.each(&a[3]) {
             let Some(key) = cx.text(k) else { continue };
-            let Some((start, index)) = cx.set_index(set, id) else {
+            let Some(index) = cx.set_index(set, id) else {
                 continue;
             };
-            let found = index.get(&key);
-            for &found in cx.each(found.into_iter().flatten()) {
-                let ti = Id::new(start + found.ti.get());
-                out.push(Val::Node(Loc { ti, ..found }));
+            for &found in cx.each(index.get(&key).into_iter().flatten()) {
+                out.push(Val::Node(found));
             }
         }
         return out.into_vals();

@@ -9,6 +9,7 @@ use crate::plan::Walk;
 use crate::program::Template;
 use crate::sentinel::Meter;
 use crate::tree::edit::Edit;
+use crate::tree::view::SLOT_SHIFT;
 use crate::tree::{Building, Mount, NodeSpec, Tree};
 
 const MAX_MOUNT_DEPTH: usize = 8;
@@ -108,11 +109,12 @@ fn mount(
         bytes: u64::from(point.end - point.start),
         content: Content::Text(&host.source[point.start as usize..point.end as usize]),
     };
-    let built = match depth < MAX_MOUNT_DEPTH {
-        true => engine
+    let built = match (depth < MAX_MOUNT_DEPTH, group.len() < 1 << SLOT_SHIFT) {
+        (true, true) => engine
             .build(key, input, meter)
             .map_err(|stop| stop.label.to_string()),
-        false => Err("too_deep".to_string()),
+        (false, _) => Err("too_deep".to_string()),
+        (_, false) => Err("too_many".to_string()),
     };
     let sub = match built {
         Ok((sub, _)) => sub,

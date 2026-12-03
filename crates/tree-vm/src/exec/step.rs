@@ -2,7 +2,7 @@ use crate::base::id::Id;
 use crate::exec::Engine;
 use crate::exec::cases::{eval, matches};
 use crate::exec::memo::cached;
-use crate::exec::store::{Local, Piece, SetIndex, SetStore, Tails};
+use crate::exec::store::{Local, Piece, SetIndex, SetStore, Tails, cells};
 use crate::plan::Scan;
 use crate::program::Scratch;
 use crate::program::host::Entry;
@@ -11,7 +11,7 @@ use crate::sentinel::Meter;
 use crate::tree::graph::Graph;
 use crate::tree::symbols::{Symbols, TreeSet};
 use crate::tree::value::{Loc, Val, Vals};
-use crate::tree::{EdgeKind, GroupIds, Node, Tree, Trees};
+use crate::tree::{EdgeKind, GroupIds, Node, Tree, Trees, split, tree_id};
 
 /// What an op sees: the trees, the tree the scan gave it, the store, and the meter of the active region.
 pub(crate) struct Step<'t> {
@@ -131,37 +131,36 @@ impl<'t> Step<'t> {
         all.iter().copied().chain(keyed.iter().map(|&(_, to)| to))
     }
 
-    /// The store of a tree set: the group's own while the scan writes it, else the scan-wide one.
+    /// The store of a tree set: the slot's own while the scan writes it, else the scan-wide one.
     fn set_store(&self, set: Id<TreeSet>) -> Option<&SetStore> {
         let sets = self.sets?;
+        let count = self.engine.image.pipeline.index_count;
         Some(match self.own == Some(set) {
-            true => {
-                let count = self.engine.image.pipeline.index_count;
-                self.local
-                    .own
-                    .get_or_init(|| SetStore::new(self.trees.range(set).len(), count))
-            }
+            true => self.local.own.get_or_init(|| SetStore::new(count)),
             false => &sets[set.index()],
         })
     }
 
     pub(crate) fn piece(&self, ti: Id<Tree>, ix: u32) -> Option<(Id<Tree>, &Piece)> {
+        self.sets?;
         let top = Id::new(ti.get() - self.trees.get(ti).mount.map_or(0, |m| m.pos));
-        let set = self.trees.set_of(top);
-        let at = top.get() - self.trees.range(set).start;
-        let piece = self
-            .set_store(set)?
-            .piece(at, ix, || self.build_piece(top, ix));
-        Some((top, piece))
+        let count = self.engine.image.pipeline.index_count;
+        let pieces = self
+            .trees
+            .slot(split(top).0)
+            .pieces
+            .get_or_init(|| cells(count));
+        Some((
+            top,
+            pieces[ix as usize].get_or_init(|| self.build_piece(top, ix)),
+        ))
     }
 
-    pub(crate) fn set_index(&self, set: Id<TreeSet>, ix: u32) -> Option<(u32, &SetIndex)> {
-        let start = self.trees.range(set).start;
-        Some((
-            start,
+    pub(crate) fn set_index(&self, set: Id<TreeSet>, ix: u32) -> Option<&SetIndex> {
+        Some(
             self.set_store(set)?
                 .index(ix, || self.build_set_index(set, ix)),
-        ))
+        )
     }
 
     pub(crate) fn tails(&self, set: Id<TreeSet>, ix: u32) -> Option<&Tails> {
@@ -216,14 +215,9 @@ impl<'t> Step<'t> {
     }
 
     fn build_set_index(&self, set: Id<TreeSet>, ix: u32) -> SetIndex {
-        let range = self.trees.range(set);
         let mut map = SetIndex::default();
-        let tops = range
-            .clone()
-            .map(Id::new)
-            .filter(|&ti| self.trees.get(ti).mount.is_none());
-        for ti in tops {
-            let Some((_, piece)) = self.piece(ti, ix) else {
+        for s in self.trees.members(set) {
+            let Some((top, piece)) = self.piece(tree_id(s, 0), ix) else {
                 continue;
             };
             let whole = piece
@@ -231,7 +225,7 @@ impl<'t> Step<'t> {
                 .filter(|((anchor, _), _)| *anchor == (WHOLE, Id::new(WHOLE)));
             for (&(_, key), nodes) in whole {
                 let at = |&(pos, node)| Loc {
-                    ti: Id::new(ti.get() - range.start + pos),
+                    ti: Id::new(top.get() + pos),
                     node,
                 };
                 map.entry(key).or_default().extend(nodes.iter().map(at));
@@ -243,7 +237,7 @@ impl<'t> Step<'t> {
     fn build_tails(&self, set: Id<TreeSet>, ix: u32) -> Tails {
         let syms = &self.symbols().syms;
         let mut keys: Vec<u32> = (self.set_index(set, ix).into_iter())
-            .flat_map(|(_, m)| m.keys().copied())
+            .flat_map(|m| m.keys().copied())
             .collect();
         keys.sort_unstable();
         let mut map = Tails::default();
