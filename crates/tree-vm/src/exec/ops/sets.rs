@@ -75,16 +75,12 @@ impl Op for Sets {
         };
         let derived = Run::sets(&run.node(at).writes);
         let old: Vec<u32> = run.session.trees.of(derived).collect();
-        for s in old {
-            run.session.trees.drop(s);
-            run.epochs.wrote(s);
-        }
-        for (set, t) in built
-            .into_iter()
-            .flat_map(|(set, ts)| ts.into_iter().map(move |t| (set, t)))
-        {
-            let s = run.session.trees.place(Slot::new(set, vec![t]));
-            run.epochs.wrote(s);
+        let (trees, epochs) = (&mut run.session.trees, &mut run.epochs);
+        old.into_iter().for_each(|s| _ = trees.drop(s, epochs));
+        for (set, built) in built {
+            built
+                .into_iter()
+                .for_each(|t| _ = trees.place(Slot::new(set, vec![t]), epochs));
         }
         run.epochs.bump(Res::Trees {
             sets: TreeSets(derived.0),

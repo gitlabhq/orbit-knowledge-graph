@@ -6,7 +6,7 @@ mod walk;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::id::Id;
-use crate::exec::res::{Delta, Derived, Epochs, Index, Of, Prints, Rows};
+use crate::exec::res::{Delta, Derived, Entries, Epochs, Index, Of, Prints, Rows};
 use crate::exec::work::{self, World};
 use crate::exec::{Content, Engine, Failure, Fingerprint, Input, Report, Session, Source};
 use crate::observe::Event;
@@ -59,7 +59,7 @@ pub(crate) struct Run<'a> {
     texts: FxHashMap<String, String>,
     session: Session,
     index: Index,
-    graph: Derived<u32, Graph>,
+    graph: Derived<(), Graph>,
     rows: Rows,
     epochs: Epochs,
     scope: Option<Meter>,
@@ -95,7 +95,9 @@ impl Engine {
             .filter(|(_, slot)| slot.set == input && gone.contains(slot.trees[0].name.as_str()))
             .map(|(s, _)| s)
             .collect();
-        left.iter().for_each(|&s| _ = session.trees.drop(s));
+        let mut epochs = Epochs::default();
+        left.iter()
+            .for_each(|&s| _ = session.trees.drop(s, &mut epochs));
         session
             .edges
             .drop_where(|(after, slot, _)| after || left.contains(&slot));
@@ -108,10 +110,10 @@ impl Engine {
             active,
             texts: FxHashMap::default(),
             session,
-            index: Index::new("index", "trees"),
-            graph: Derived::new("graph", "edges"),
+            index: Index::default(),
+            graph: Derived::default(),
             rows: Rows::default(),
-            epochs: Epochs::default(),
+            epochs,
             scope: None,
             stop: None,
             failures: Vec::new(),
@@ -274,8 +276,7 @@ impl<'a> Run<'a> {
             (true, Some(name)) => {
                 let reason = self.engine.reason(limit, &stop);
                 self.fail(&name, reason, Some(stop));
-                let set = self.session.trees.drop(s).map(|slot| slot.set);
-                self.epochs.wrote(s);
+                let set = (self.session.trees.drop(s, &mut self.epochs)).map(|slot| slot.set);
                 if let Some(set) = set {
                     self.epochs.bump(Res::Trees {
                         sets: TreeSets::only(set),
@@ -350,8 +351,7 @@ impl World for Run<'_> {
     ) -> Result<Vec<Delta>, Stop> {
         if let Some(slot) = held {
             if let Writes::Walk { wrote: true, .. } = writes {
-                self.session.trees.wrote(part);
-                self.epochs.wrote(part);
+                self.session.trees.wrote(part, &mut self.epochs);
                 self.epochs.bump(Res::Trees {
                     sets: TreeSets::only(slot.set),
                     shape: true,
@@ -383,17 +383,21 @@ impl World for Run<'_> {
         let on = |e: Event<'_>| engine.on(e);
         for &res in last {
             match res {
-                Res::Edges => self.graph.release(|_| true, &on),
+                Res::Edges => self.graph.release(res, |_| Some(0), Graph::bytes, &on),
                 Res::Trees { sets, .. } => {
                     let slots = &self.session.trees.slots;
                     let gone = |&(of, _): &(Of, u32)| match of {
-                        Of::Set(set) => sets.has(Id::new(set)),
-                        Of::Slot(s) => slots
-                            .get(s as usize)
-                            .and_then(Option::as_ref)
-                            .is_none_or(|slot| sets.has(slot.set)),
+                        Of::Set(set) => sets.has(Id::new(set)).then_some(set),
+                        Of::Slot(s) => (slots.get(s as usize).and_then(Option::as_ref))
+                            .is_none_or(|slot| sets.has(slot.set))
+                            .then_some(s),
                     };
-                    self.index.release(gone, &on);
+                    let bytes = |e: &Entries| {
+                        e.values()
+                            .map(|v| v.len() * size_of::<crate::tree::value::Loc>())
+                            .sum()
+                    };
+                    self.index.release(res, gone, bytes, &on);
                 }
                 _ => {}
             }

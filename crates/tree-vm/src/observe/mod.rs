@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::base::id::Id;
+use crate::plan::Res;
 use crate::program::counters::Counts;
 use crate::sentinel::Stop;
 use crate::tree::NodeSpec;
@@ -48,24 +49,19 @@ pub enum Event<'a> {
         node: u32,
         part: u32,
         pass: u32,
-        by: &'static str,
+        by: Res,
     },
     /// A derived value built: `why` is the input whose epoch moved, none on the first build.
     Built {
-        res: &'static str,
+        res: Res,
         part: u32,
-        why: Option<&'static str>,
+        why: Option<Res>,
     },
     /// A derived value its last reader let go of.
     Released {
-        res: &'static str,
+        res: Res,
         part: u32,
         bytes: usize,
-    },
-    Node {
-        at: u32,
-        tree: &'a str,
-        elapsed: std::time::Duration,
     },
     Fired {
         at: u32,

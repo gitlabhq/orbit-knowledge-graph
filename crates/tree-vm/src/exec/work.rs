@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-
 use std::time::Instant;
 
 use rayon::prelude::*;
@@ -115,7 +114,7 @@ impl<W: World> Work<'_, W> {
                             false => (&mut next, pass as u32 + 1),
                         };
                         if queue.entry(node).or_default().insert(part) {
-                            let by = watch.name();
+                            let by = watch;
                             self.w.on(Event::Requeued {
                                 node,
                                 part,

@@ -4,14 +4,12 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use rustc_hash::FxHashMap;
-
 use super::{Event, Observer};
 
 const STREAMS: [(&str, &str); 7] = [
     ("plan", "group\tat\tname"),
-    ("ran", "ts_ms\tgroup\tat\tname\tpart\tpass\tns"),
-    ("requeued", "ts_ms\tgroup\tat\tname\tpart\tpass\tby"),
+    ("ran", "ts_ms\tgroup\tat\tpart\tpass\tns"),
+    ("requeued", "ts_ms\tgroup\tat\tpart\tpass\tby"),
     ("built", "ts_ms\tgroup\tres\tpart\twhy"),
     ("released", "ts_ms\tgroup\tres\tpart\tbytes"),
     ("kills", "ts_ms\tgroup\tstop"),
@@ -27,7 +25,6 @@ pub struct Tsv {
 
 struct State {
     files: Vec<BufWriter<File>>,
-    names: FxHashMap<(Box<str>, u32), Box<str>>,
 }
 
 impl Tsv {
@@ -41,10 +38,7 @@ impl Tsv {
         }
         let tsv = Arc::new(Self {
             start: Instant::now(),
-            state: Mutex::new(State {
-                files,
-                names: FxHashMap::default(),
-            }),
+            state: Mutex::new(State { files }),
         });
         let weak = Arc::downgrade(&tsv);
         std::thread::spawn(move || sample_every(&weak, sample));
@@ -70,23 +64,16 @@ impl Observer for Tsv {
     fn on(&self, group: &str, e: Event<'_>) {
         let ts = self.ms();
         let mut state = self.state();
-        let State { files, names } = &mut *state;
+        let files = &mut state.files;
         let _ = match e {
-            Event::Plan { at, name } => {
-                names.insert((group.into(), at), name.into());
-                writeln!(files[0], "{group}\t{at}\t{name}")
-            }
+            Event::Plan { at, name } => writeln!(files[0], "{group}\t{at}\t{name}"),
             Event::Ran {
                 node,
                 part,
                 pass,
                 ns,
             } => {
-                let name = names.get(&(group.into(), node)).map_or("", |n| n);
-                writeln!(
-                    files[1],
-                    "{ts:.3}\t{group}\t{node}\t{name}\t{part}\t{pass}\t{ns}"
-                )
+                writeln!(files[1], "{ts:.3}\t{group}\t{node}\t{part}\t{pass}\t{ns}")
             }
             Event::Requeued {
                 node,
@@ -94,18 +81,13 @@ impl Observer for Tsv {
                 pass,
                 by,
             } => {
-                let name = names.get(&(group.into(), node)).map_or("", |n| n);
-                writeln!(
-                    files[2],
-                    "{ts:.3}\t{group}\t{node}\t{name}\t{part}\t{pass}\t{by}"
-                )
+                writeln!(files[2], "{ts:.3}\t{group}\t{node}\t{part}\t{pass}\t{by:?}")
             }
             Event::Built { res, part, why } => {
-                let why = why.unwrap_or("");
-                writeln!(files[3], "{ts:.3}\t{group}\t{res}\t{part}\t{why}")
+                writeln!(files[3], "{ts:.3}\t{group}\t{res:?}\t{part}\t{why:?}")
             }
             Event::Released { res, part, bytes } => {
-                writeln!(files[4], "{ts:.3}\t{group}\t{res}\t{part}\t{bytes}")
+                writeln!(files[4], "{ts:.3}\t{group}\t{res:?}\t{part}\t{bytes}")
             }
             Event::Killed(stop) => writeln!(files[5], "{ts:.3}\t{group}\t{stop}"),
             _ => Ok(()),

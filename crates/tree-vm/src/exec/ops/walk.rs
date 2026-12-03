@@ -75,7 +75,7 @@ fn task(run: &Run<'_>, at: At, s: u32, mut held: Option<&mut Slot>) -> Writes {
         let attributes = &engine.image.runtime.declared.edge_attributes;
         let edges = &run.session.edges;
         let on = |e: Event<'_>| engine.on(e);
-        (run.graph).get(0, run.epochs.get(Res::Edges), &on, || {
+        (run.graph).get((), run.epochs.get(Res::Edges), (Res::Edges, 0), &on, || {
             Graph::new(attributes, edges.iter())
         })
     });

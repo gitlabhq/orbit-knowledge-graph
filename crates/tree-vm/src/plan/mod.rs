@@ -15,7 +15,7 @@ pub(crate) type At = u32;
 
 /// A resource: the scheduler keys epochs, deltas and fan-out by it, and never looks inside.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Res {
+pub enum Res {
     /// The trees of these sets; `shape` when a write may move nodes, not only tag them.
     Trees {
         sets: TreeSets,
@@ -31,18 +31,6 @@ pub(crate) enum Res {
 }
 
 impl Res {
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Res::Trees { .. } => "trees",
-            Res::Edges => "edges",
-            Res::Inputs => "inputs",
-            Res::Texts => "texts",
-            Res::Parsed => "parsed",
-            Res::Failures => "failures",
-            Res::Rows => "rows",
-        }
-    }
-
     pub(crate) fn overlaps(self, other: Res) -> bool {
         match (self, other) {
             (Res::Trees { sets: a, .. }, Res::Trees { sets: b, .. }) => a.0 & b.0 != 0,

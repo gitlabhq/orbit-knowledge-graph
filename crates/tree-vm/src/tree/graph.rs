@@ -55,13 +55,7 @@ impl Graph {
     }
 
     pub(crate) fn bytes(&self) -> usize {
-        let outgoing = self.outgoing.get().map_or(0, |m| m.len());
-        let keyed: usize = (self.by_attribute.iter())
-            .map(|m| m.get().map_or(0, |m| m.len()))
-            .sum();
         self.edges.len() * size_of::<Edge>()
-            + outgoing * size_of::<(End, SmallVec<[Loc; 2]>)>()
-            + keyed * size_of::<(End, SmallVec<[(Loc, Loc); 1]>)>()
     }
 
     pub fn targets(&self, kind: EdgeKind, at: Loc) -> &[Loc] {

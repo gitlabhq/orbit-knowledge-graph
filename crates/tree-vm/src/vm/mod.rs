@@ -13,12 +13,13 @@ use smallvec::SmallVec;
 use crate::base::id::Id;
 use crate::exec::Engine;
 use crate::exec::res::{Entries, Got, Index, Keyed, Of, WHOLE};
-use crate::plan::{Case, Cases, Program};
+use crate::observe::Event;
+use crate::plan::{Case, Cases, Program, Res};
 use crate::program::counters::Counts;
 use crate::program::expr::Expr;
 use crate::program::host::{Arg, Entry};
 use crate::program::out::Row;
-use crate::program::{Match, Scratch};
+use crate::program::{Match, Scratch, TreeSets};
 use crate::sentinel::Meter;
 use crate::tree::edit::Edit;
 use crate::tree::graph::{End, Graph};
@@ -209,15 +210,18 @@ impl<'t> Vm<'t> {
             }
             return self.inst.index.get(&ix, tag).cloned();
         }
-        let seen = match of {
-            Of::Set(set) => self.view.trees.reads(Id::new(set)),
-            Of::Slot(s) => {
-                s == split(self.ti).0 || self.view.trees.reads(self.view.trees.slot(s).set)
-            }
+        let (set, id) = match of {
+            Of::Set(set) => (Id::new(set), set),
+            Of::Slot(s) => (self.view.trees.slot(s).set, s),
         };
+        let seen = of == Of::Slot(split(self.ti).0) || self.view.trees.reads(set);
         let engine = self.view.engine;
-        let on = |e: crate::observe::Event<'_>| engine.on(e);
-        seen.then(|| index.get((of, ix), epoch(of), &on, || self.build(of, ix)))
+        let res = Res::Trees {
+            sets: TreeSets::only(set),
+            shape: false,
+        };
+        let on = |e: Event<'_>| engine.on(e);
+        seen.then(|| index.get((of, ix), epoch(of), (res, id), &on, || self.build(of, ix)))
     }
 
     fn build(&self, of: Of, ix: u32) -> Entries {
