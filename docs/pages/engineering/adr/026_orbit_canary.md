@@ -136,6 +136,8 @@ Rules for the rebuild:
 - When a schema-changing merge request gets new commits, the canary graph database and NATS state are reset, and the canary rebuilds from the datalake.
   The schema version number alone does not show that the tables changed.
   A rebuild indexes the whole allowlist again, code included, and takes hours.
+- A reset takes routing to the canary off until the rebuild completes, as in the first production build.
+  After a reset the dispatcher takes the fresh-install path and marks the new version active at once, so the web servers would otherwise serve empty or partial tables.
 
 When the web servers check tokens with a public key instead of a shared key ([#181](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/issues/181)), the web server part of this restriction can be relaxed.
 The indexer keeps a shared secret for its own service token.
@@ -153,7 +155,7 @@ Team members routed to the canary get complete answers inside the allowlist, and
 | Shared resource | Isolation |
 | --------------- | --------- |
 | Graph database | A separate ClickHouse service |
-| NATS streams and consumers | Already named by release, so they separate automatically |
+| NATS streams and consumers | Already named by release, so they separate automatically; the next indexing engine needs per-deployment names (see Prerequisites) |
 | NATS key-value buckets | A per-deployment bucket name (see Prerequisites) |
 | Object storage for code indexing | A separate prefix |
 | Datalake | Shared and read-only; the canary's indexing concurrency is capped |
@@ -178,11 +180,13 @@ Each is a separate code change, made before the canary runs on the production NA
     It also holds the locks of the scheduled dispatchers, so a canary on the same schema version would take some of production's scheduled runs.
   The per-deployment names must also cover cleanup: when it cleans up a dropped schema version, the dispatcher deletes that version's lock bucket by name, which would delete production's live bucket.
   Production keeps its current bucket names.
-- **A namespace allowlist** for indexing.
+- **A namespace allowlist** that replaces the enabled-namespace set everywhere the indexer reads it: dispatch, the migration completion gate, graph stats, and freshness.
+  If only dispatch used it, a forward migration on the canary would wait forever for namespaces it never indexes.
   Empty means every enabled namespace, as today.
   The canary refuses to start with an empty allowlist, so a lost or mis-templated value cannot make it index every namespace.
 - **Claim routing in the Gateway**, with a pool per deployment, reading the team-member claim from the token payload without verifying it.
-- **The same for new buckets.** The next indexing engine adds two more fixed bucket names, and needs per-deployment names before it ships.
+- **The same for the next indexing engine.** It adds two more fixed bucket names and a fixed task stream, subjects, and consumer names that are not named by release, so a canary would split production's work.
+  All of them need per-deployment names before the next engine ships.
 
 ### Rollout
 
@@ -206,6 +210,7 @@ Each is a separate code change, made before the canary runs on the production NA
 - Team members on the canary see a different Orbit from customers, including bugs from changes under test.
 - Team members get empty results for namespaces outside the allowlist, such as customer groups, while routing is on.
   A team member who needs those results must be taken off the canary.
+- Team members go back to production for the hours each canary reset takes.
 - The canary branch rebuild is new CI to own.
 - The canary web servers hold the production token key until the web servers check tokens with a public key.
 
