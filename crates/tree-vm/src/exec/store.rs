@@ -1,10 +1,10 @@
 use std::any::Any;
 use std::cell::{Cell, OnceCell};
 use std::collections::VecDeque;
-use std::rc::Rc;
-use std::sync::OnceLock;
+use std::hash::BuildHasher;
+use std::sync::{Arc, OnceLock};
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use crate::base::id::Id;
 use crate::plan::{At, Body, Plan, Resource};
@@ -103,17 +103,17 @@ pub(crate) fn cells<T: Default>(n: usize) -> Box<[T]> {
 /// The cycle heads a call read, as ids from `Local::head`, shared copy-on-write: a hit inside a
 /// large cycle replays its whole set, so a merge hashes ids rather than keys.
 #[derive(Clone, Default)]
-pub(crate) struct Reads(Rc<FxHashSet<u32>>);
+pub(crate) struct Reads(Arc<FxHashSet<u32>>);
 
 impl Reads {
     pub(crate) fn insert(&mut self, head: u32) {
         if !self.0.contains(&head) {
-            Rc::make_mut(&mut self.0).insert(head);
+            Arc::make_mut(&mut self.0).insert(head);
         }
     }
 
     pub(crate) fn merge(&mut self, other: &Reads) {
-        if Rc::ptr_eq(&self.0, &other.0) || other.0.is_empty() {
+        if Arc::ptr_eq(&self.0, &other.0) || other.0.is_empty() {
             return;
         }
         if self.0.is_empty() {
@@ -126,7 +126,7 @@ impl Reads {
     }
 
     pub(crate) fn remove(&mut self, head: u32) -> bool {
-        self.0.contains(&head) && Rc::make_mut(&mut self.0).remove(&head)
+        self.0.contains(&head) && Arc::make_mut(&mut self.0).remove(&head)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -175,6 +175,24 @@ pub(crate) struct Out {
     pub(crate) edges: Vec<Edge>,
     pub(crate) rows: Vec<Row>,
     pub(crate) reads: Vec<End>,
+}
+
+pub(crate) struct Parked {
+    memos: Memos,
+    heads: FxHashMap<Key, u32>,
+    round: u64,
+    epochs: [u64; 64],
+    scopes: FxHashMap<Loc, (u64, Option<Loc>)>,
+}
+
+impl Parked {
+    pub(crate) fn changed<'e>(&mut self, modules: usize, ends: impl IntoIterator<Item = &'e End>) {
+        for end in ends {
+            self.epochs[end_slot(modules, end)] += 1;
+        }
+        let epochs = &self.epochs;
+        (self.memos.entries).retain(|_, kept| stamp(epochs, kept.deps) == kept.stamp);
+    }
 }
 
 /// One tree's resources for one scan, each with an epoch that a write moves along `derives`.
@@ -244,6 +262,38 @@ impl Local {
         stamp(&self.epochs, deps)
     }
 
+    pub(crate) fn read_end(&mut self, end: End) {
+        self.used |= 1 << end_slot(self.states.len(), &end);
+        self.out.reads.push(end);
+    }
+
+    /// What a reader's tree keeps between the rounds of an until-stable scan; module states restart.
+    pub(crate) fn park(mut self) -> Parked {
+        for (m, state) in self.states.iter().enumerate() {
+            self.epochs[m] += u64::from(state.is_some());
+        }
+        self.memos.swept = 0;
+        self.sweep();
+        Parked {
+            memos: self.memos,
+            heads: self.heads,
+            round: self.round,
+            epochs: self.epochs,
+            scopes: self.scopes,
+        }
+    }
+
+    pub(crate) fn resume(modules: usize, parked: Parked) -> Self {
+        Local {
+            memos: parked.memos,
+            heads: parked.heads,
+            round: parked.round,
+            epochs: parked.epochs,
+            scopes: parked.scopes,
+            ..Local::new(modules)
+        }
+    }
+
     pub(crate) fn dirty(&mut self, dirt: Dirt) {
         if dirt.memos {
             self.epochs[TREE] += 1;
@@ -262,6 +312,11 @@ impl Local {
             }
         }
     }
+}
+
+/// Edge reads hash into the epoch slots between the modules and the tree, so a changed end drops only the memos that may have read it.
+fn end_slot(modules: usize, end: &End) -> usize {
+    modules + (FxBuildHasher.hash_one(end) % (TREE - modules) as u64) as usize
 }
 
 fn stamp(epochs: &[u64; 64], mut deps: u64) -> u64 {

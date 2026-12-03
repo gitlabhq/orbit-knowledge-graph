@@ -122,7 +122,7 @@ impl<'t> Step<'t> {
         key: Option<u8>,
         from: Loc,
     ) -> impl Iterator<Item = Loc> + use<'t> {
-        self.local.out.reads.push((kind, from.ti, from.node));
+        self.local.read_end((kind, from.ti, from.node));
         let (all, keyed): (&[Loc], &[(Loc, Loc)]) = match (self.graph, key) {
             (None, _) => (&[], &[]),
             (Some(g), None) => (g.targets(kind, from), &[]),

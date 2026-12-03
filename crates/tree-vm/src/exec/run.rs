@@ -9,7 +9,7 @@ use crate::exec::cases::run_cases;
 use crate::exec::edit;
 use crate::exec::session::Session;
 use crate::exec::step::Step;
-use crate::exec::store::{Local, SetStore};
+use crate::exec::store::{Local, Parked, SetStore};
 use crate::exec::{Content, Engine, Failure, Input, Report, Source};
 use crate::observe::Event;
 use crate::plan::{Again, At, Body, Op, ROUNDS};
@@ -397,7 +397,7 @@ impl<'a> Exec<'a> {
                 read,
             };
             let done: Vec<Result<Out, Stop>> = (held.par_iter_mut().zip(&ids))
-                .map(|(slot, &s)| run_task(engine, &task, s, Some(slot)))
+                .map(|(slot, &s)| run_task(engine, &task, s, Some(slot), None))
                 .collect();
             for (&s, slot) in ids.iter().zip(held) {
                 self.session.slots[s as usize] = Some(slot);
@@ -456,6 +456,8 @@ impl<'a> Exec<'a> {
         let (mut runs, mut last, mut stops): (Vec<Option<Out>>, Vec<Edge>, Vec<_>) =
             (Vec::new(), Vec::new(), Vec::new());
         runs.resize_with(tasks.len(), || None);
+        let mut parked: Vec<Vec<Option<Parked>>> = Vec::new();
+        parked.resize_with(tasks.len(), Vec::new);
         let mut pending: Vec<usize> = (0..tasks.len()).collect();
         for round in 0.. {
             let graph = Graph::new(&declared.edge_attributes, edges.iter().chain(&last));
@@ -468,12 +470,24 @@ impl<'a> Exec<'a> {
                 own: None,
                 read: scan.walks.0 | scan.reads.0,
             };
-            let done: Vec<Result<Out, Stop>> = (pending.par_iter())
-                .map(|&i| run_task(engine, &task, tasks[i], None))
+            let work: Vec<(usize, Vec<Option<Parked>>)> = (pending.iter())
+                .map(|&i| (i, std::mem::take(&mut parked[i])))
                 .collect();
-            for (&i, done) in pending.iter().zip(done) {
+            let done: Vec<(usize, Vec<Option<Parked>>, Result<Out, Stop>)> = (work.into_par_iter())
+                .map(|(i, mut p)| {
+                    let done = run_task(engine, &task, tasks[i], None, until.then_some(&mut p));
+                    (i, p, done)
+                })
+                .collect();
+            for (i, p, done) in done {
+                parked[i] = p;
                 match done {
-                    Ok(out) => runs[i] = Some(out),
+                    Ok(mut out) => {
+                        if let Some(old) = runs[i].take() {
+                            out.reads.extend(old.reads);
+                        }
+                        runs[i] = Some(out);
+                    }
                     Err(s) if self.limits.cancelled() => return Err(s),
                     Err(s) => stops.push((tasks[i], s)),
                 }
@@ -497,6 +511,16 @@ impl<'a> Exec<'a> {
                 .collect();
             if !stops.is_empty() || !until || pending.is_empty() {
                 break;
+            }
+            let mut rerun = vec![false; tasks.len()];
+            for &i in &pending {
+                rerun[i] = true;
+                for p in parked[i].iter_mut().flatten() {
+                    p.changed(engine.hooks.len(), &changed);
+                }
+            }
+            for (p, _) in parked.iter_mut().zip(rerun).filter(|(_, r)| !r) {
+                p.clear();
             }
             if round + 1 == ROUNDS {
                 engine.on(Event::Killed(&Stop::cut(
@@ -547,6 +571,7 @@ fn run_task(
     task: &Task<'_>,
     s: u32,
     mut own: Option<&mut Slot>,
+    mut parked: Option<&mut Vec<Option<Parked>>>,
 ) -> Result<Out, Stop> {
     let plan = &engine.image.plan;
     let region = plan.region(task.at);
@@ -558,7 +583,12 @@ fn run_task(
     let mut k = 0;
     while k < task.trees(s, own.as_deref()).slot(s).trees.len() {
         let ti = tree_id(s, k);
-        let mut local = Local::new(engine.hooks.len());
+        let modules = engine.hooks.len();
+        let resumed = parked.as_mut().and_then(|p| p.get_mut(k)?.take());
+        let mut local = match resumed {
+            Some(p) => Local::resume(modules, p),
+            None => Local::new(modules),
+        };
         let mut preorder = None;
         let picks: Vec<(usize, bool)> = {
             let trees = task.trees(s, own.as_deref());
@@ -600,6 +630,11 @@ fn run_task(
             ti,
             &mut out,
         );
+        match parked.as_mut().map(|p| (p.get_mut(k).is_some(), p)) {
+            Some((true, p)) => p[k] = Some(local.park()),
+            Some((false, p)) => p.push(Some(local.park())),
+            None => {}
+        }
         if let Some(slot) = &mut own {
             slot.trees[k].recycle();
         }

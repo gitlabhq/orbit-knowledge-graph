@@ -54,8 +54,7 @@ impl Engine {
         for input in inputs.iter().filter(|i| fresh.contains(i.name)) {
             match (input.grammar, input.content) {
                 (_, Content::Skipped(reason)) => exec.fail(input.name, reason.into(), None),
-                (None, Content::Unread) if !input.sets.is_empty() => {}
-                (None, _) => exec.fail(input.name, String::new(), None),
+                (None, _) => {}
                 _ if built == take => {}
                 (Some(_), _) => {
                     built += 1;
