@@ -300,7 +300,6 @@ mod tests {
                 let input = Input {
                     name: &path,
                     grammar: None,
-                    sets: &["project"],
                     print: tree_vm::Fingerprint::default(),
                     bytes: 0,
                     content: tree_vm::ext::Content::Unread,

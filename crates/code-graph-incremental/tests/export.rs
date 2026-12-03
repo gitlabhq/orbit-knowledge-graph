@@ -20,7 +20,6 @@ fn export_with(
 ) -> Result<Exported, Error> {
     let (state, report) = driver::index(
         engine,
-        "python",
         tree_vm::Session::default(),
         repository,
         &driver::content_print,
@@ -77,10 +76,11 @@ fn export_config_emits_typed_metadata_and_envelope_overrides() {
     let repo = tempfile::tempdir().unwrap();
     write_all(repo.path(), &[("main.py", MAIN.as_bytes())]);
     let sources = common::walk(repo.path());
-    let engine = code_graph_incremental::CodeGraph::engine("python")
-        .config(Config::UNLIMITED)
-        .build()
-        .unwrap();
+    let engine =
+        code_graph_incremental::engine(&code_graph_incremental::language::members("python"))
+            .config(Config::UNLIMITED)
+            .build()
+            .unwrap();
     let ontology = Ontology::load_embedded().unwrap();
     let mut config = ExportConfig::default();
     let specs = ontology
@@ -145,10 +145,11 @@ fn export_config_emits_typed_metadata_and_envelope_overrides() {
 }
 
 fn export_repo(root: &Path) -> Exported {
-    let engine = code_graph_incremental::CodeGraph::engine("python")
-        .config(Config::UNLIMITED)
-        .build()
-        .unwrap();
+    let engine =
+        code_graph_incremental::engine(&code_graph_incremental::language::members("python"))
+            .config(Config::UNLIMITED)
+            .build()
+            .unwrap();
     let ontology = Ontology::load_embedded().unwrap();
     export_with(
         &engine,
@@ -190,12 +191,7 @@ fn rows(batch: &RecordBatch, names: &[&str]) -> Vec<Vec<String>> {
 fn options() -> driver::Options {
     driver::Options {
         limits: Config::UNLIMITED,
-        groups: tree_vm::Groups {
-            threads: 0,
-            concurrent: 2,
-            small_inputs: 0,
-            ..tree_vm::Groups::default()
-        },
+        threads: 0,
         batch_bytes: orbit_arrow::BATCH_BYTES,
         cancelled: std::sync::Arc::new(|| false),
         family_finished: std::sync::Arc::new(|| {}),
@@ -212,93 +208,6 @@ const FAMILIES: &[(&str, &[u8])] = &[
 ];
 
 #[test]
-fn families_follow_the_worker_budget_and_the_family_cap() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Condvar, Mutex};
-    let repo = tempfile::tempdir().unwrap();
-    write_all(repo.path(), FAMILIES);
-    let ontology = Ontology::load_embedded().unwrap();
-    let main = std::thread::current().id();
-    for (worker_threads, small_family_files, cap, pool) in [(3, 0, 1, 3), (8, 1, 2, 2)] {
-        let finished = Arc::new(AtomicUsize::new(0));
-        let arrivals = Arc::new(Mutex::new((std::collections::HashSet::new(), Vec::new())));
-        let state = Arc::new(Mutex::new((0, 0, 0, Vec::new())));
-        let changed = Arc::new(Condvar::new());
-        driver::repository(
-            common::walk(repo.path()),
-            driver::Options {
-                groups: tree_vm::Groups {
-                    threads: worker_threads,
-                    concurrent: cap,
-                    small_inputs: small_family_files,
-                    ..tree_vm::Groups::default()
-                },
-                cancelled: Arc::new({
-                    let (finished, arrivals) = (finished.clone(), arrivals.clone());
-                    move || {
-                        let thread = std::thread::current().id();
-                        if thread != main && rayon::current_thread_index().is_none() {
-                            let mut arrivals = arrivals.lock().unwrap();
-                            if arrivals.0.insert(thread) {
-                                arrivals.1.push(finished.load(Ordering::SeqCst));
-                            }
-                        }
-                        false
-                    }
-                }),
-                family_finished: Arc::new({
-                    let finished = finished.clone();
-                    move || {
-                        finished.fetch_add(1, Ordering::SeqCst);
-                    }
-                }),
-                phase_started: Arc::new({
-                    let (state, changed) = (state.clone(), changed.clone());
-                    move |_, phase, _| {
-                        if phase != "export" {
-                            return;
-                        }
-                        let mut guard = state.lock().unwrap();
-                        let (active, arrived, peak, pools) = &mut *guard;
-                        let wave = (*arrived / cap + 1) * cap;
-                        *active += 1;
-                        *arrived += 1;
-                        *peak = (*peak).max(*active);
-                        pools.push(rayon::current_num_threads());
-                        changed.notify_all();
-                        let mut guard = changed
-                            .wait_while(guard, |(_, arrived, _, _)| {
-                                *arrived < wave.min(FAMILIES.len())
-                            })
-                            .unwrap();
-                        guard.0 -= 1;
-                        changed.notify_all();
-                    }
-                }),
-                ..options()
-            },
-            &envelope(),
-            &ontology,
-            &code_graph_incremental::backend::tables::ExportConfig::default(),
-            |_| -> Result<(), String> { Ok(()) },
-        )
-        .unwrap();
-        let (_, arrived, peak, pools) = std::mem::take(&mut *state.lock().unwrap());
-        assert_eq!(arrived, FAMILIES.len());
-        assert_eq!(peak, cap);
-        assert_eq!(pools, [pool; 4]);
-        let started = &arrivals.lock().unwrap().1;
-        assert_eq!(started.len(), FAMILIES.len());
-        for (order, finished) in started.iter().enumerate() {
-            assert!(
-                finished + cap > order,
-                "family {order} started after {finished} finished"
-            );
-        }
-    }
-}
-
-#[test]
 fn a_family_panic_ends_the_run_with_a_typed_error() {
     let repo = tempfile::tempdir().unwrap();
     write_all(repo.path(), FAMILIES);
@@ -306,13 +215,7 @@ fn a_family_panic_ends_the_run_with_a_typed_error() {
     let emitted = std::sync::atomic::AtomicUsize::new(0);
     let result = driver::repository(
         common::walk(repo.path()),
-        driver::Options {
-            groups: tree_vm::Groups {
-                concurrent: 1,
-                ..options().groups
-            },
-            ..options()
-        },
+        options(),
         &envelope(),
         &ontology,
         &code_graph_incremental::backend::tables::ExportConfig::default(),
@@ -476,16 +379,16 @@ fn exporting_deeply_nested_definitions_grows_linearly() {
         source += &"}\n".repeat(levels);
         let repo = tempfile::tempdir().unwrap();
         write_all(repo.path(), &[("deep.js", source.as_bytes())]);
-        let engine = code_graph_incremental::CodeGraph::engine("js_ts")
-            .config(Config::UNLIMITED)
-            .build()
-            .unwrap();
+        let engine =
+            code_graph_incremental::engine(&code_graph_incremental::language::members("js_ts"))
+                .config(Config::UNLIMITED)
+                .build()
+                .unwrap();
         let ontology = Ontology::load_embedded().unwrap();
         let tables = Tables::load(&engine, &ontology, &ExportConfig::default()).unwrap();
         let started = Instant::now();
         let (state, report) = driver::index(
             &engine,
-            "js_ts",
             tree_vm::Session::default(),
             &common::walk(repo.path()),
             &driver::content_print,
@@ -523,15 +426,15 @@ fn exporting_some_trees_matches_the_full_export_of_those_files() {
         repo.path(),
         &[("utils.py", UTILS.as_bytes()), ("main.py", MAIN.as_bytes())],
     );
-    let engine = code_graph_incremental::CodeGraph::engine("python")
-        .config(Config::UNLIMITED)
-        .build()
-        .unwrap();
+    let engine =
+        code_graph_incremental::engine(&code_graph_incremental::language::members("python"))
+            .config(Config::UNLIMITED)
+            .build()
+            .unwrap();
     let ontology = Ontology::load_embedded().unwrap();
     let tables = Tables::load(&engine, &ontology, &ExportConfig::default()).unwrap();
     let (state, report) = driver::index(
         &engine,
-        "python",
         tree_vm::Session::default(),
         &common::walk(repo.path()),
         &driver::content_print,

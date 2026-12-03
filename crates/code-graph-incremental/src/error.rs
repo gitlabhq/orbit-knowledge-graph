@@ -43,12 +43,3 @@ impl From<arrow::error::ArrowError> for Error {
         Self::Export(e)
     }
 }
-
-impl From<tree_vm::ext::Panicked> for Error {
-    fn from(p: tree_vm::ext::Panicked) -> Self {
-        Self::Panic {
-            family: p.group,
-            message: p.message,
-        }
-    }
-}

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use code_graph_incremental::language::Language;
+use code_graph_incremental::language::{self, Language};
 use code_graph_incremental::{driver, frontend};
 use orbit_utils::vfs::{Decision, Vfs};
 use tree_vm::ext::TreeBuilder;
@@ -17,8 +17,8 @@ fn write_all(root: &Path, files: &[(&str, &[u8])]) {
 
 fn parse_repo(engine: &Engine, family: &str, root: &Path) -> Vec<TreeBuilder> {
     let repository = common::walk(root);
-    driver::candidates(&repository, 0)
-        .filter(|file| driver::grammar(family, &file.path).is_some())
+    let routing = language::routing(&language::members(family));
+    driver::candidates(&repository, &routing, 0)
         .map(|file| {
             let source = String::from_utf8(repository.read(&file.path).unwrap().to_vec()).unwrap();
             frontend::parse(engine, &file.path, &source, &Meter::none())
@@ -62,13 +62,13 @@ fn unread_sources_and_manifests_remain_in_the_graph_and_report() {
     for path in ["main.ts", "package.json"] {
         std::fs::remove_file(root.path().join(path)).unwrap();
     }
-    let engine = code_graph_incremental::CodeGraph::engine("js_ts")
-        .config(Config::UNLIMITED)
-        .build()
-        .unwrap();
+    let engine =
+        code_graph_incremental::engine(&code_graph_incremental::language::members("js_ts"))
+            .config(Config::UNLIMITED)
+            .build()
+            .unwrap();
     let (state, report) = driver::index(
         &engine,
-        "js_ts",
         tree_vm::Session::default(),
         &repository,
         &driver::content_print,
@@ -100,10 +100,12 @@ fn every_configured_language_parses_when_classified_for_parsing() {
             _ => b"x",
         };
         write_all(repo.path(), &[(&path, source)]);
-        let engine = code_graph_incremental::CodeGraph::engine(lang.group())
-            .config(Config::UNLIMITED)
-            .build()
-            .unwrap();
+        let engine = code_graph_incremental::engine(&code_graph_incremental::language::members(
+            lang.group(),
+        ))
+        .config(Config::UNLIMITED)
+        .build()
+        .unwrap();
 
         let parsed = parse_repo(&engine, lang.group(), repo.path());
 
@@ -121,10 +123,11 @@ fn tsx_inside_the_typescript_pipeline_gets_the_tsx_grammar() {
         repo.path(),
         &[("app.tsx", jsx), ("util.ts", b"export const n = 1;\n")],
     );
-    let engine = code_graph_incremental::CodeGraph::engine("js_ts")
-        .config(Config::UNLIMITED)
-        .build()
-        .unwrap();
+    let engine =
+        code_graph_incremental::engine(&code_graph_incremental::language::members("js_ts"))
+            .config(Config::UNLIMITED)
+            .build()
+            .unwrap();
 
     let parsed = parse_repo(&engine, "js_ts", repo.path());
 
@@ -152,10 +155,11 @@ fn only_this_familys_files_are_parsed() {
             ("data.json", b"{}"),
         ],
     );
-    let engine = code_graph_incremental::CodeGraph::engine("python")
-        .config(Config::UNLIMITED)
-        .build()
-        .unwrap();
+    let engine =
+        code_graph_incremental::engine(&code_graph_incremental::language::members("python"))
+            .config(Config::UNLIMITED)
+            .build()
+            .unwrap();
 
     let parsed = parse_repo(&engine, "python", repo.path());
 
@@ -205,7 +209,7 @@ fn a_family_parses_each_member_with_its_own_grammar() {
             ("main.py", b"x = 1\n"),
         ],
     );
-    let engine = code_graph_incremental::CodeGraph::engine("jvm")
+    let engine = code_graph_incremental::engine(&code_graph_incremental::language::members("jvm"))
         .config(Config::UNLIMITED)
         .build()
         .unwrap();
@@ -215,7 +219,8 @@ fn a_family_parses_each_member_with_its_own_grammar() {
         ("B.scala", true),
         ("main.py", false),
     ] {
-        assert_eq!(driver::grammar("jvm", path).is_some(), read, "{path}");
+        let routing = language::routing(&language::members("jvm"));
+        assert_eq!(routing.route(path).is_some(), read, "{path}");
     }
 
     let parsed = parse_repo(&engine, "jvm", repo.path());

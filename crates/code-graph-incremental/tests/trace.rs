@@ -8,14 +8,14 @@ fn observer_times_plan_nodes_and_tasks_by_name() {
     std::fs::write(repo.path().join("main.py"), "def run():\n    return 1\n").unwrap();
     let out = tempfile::tempdir().unwrap();
     let tsv = Tsv::new(out.path(), std::time::Duration::from_secs(60)).unwrap();
-    let engine = code_graph_incremental::CodeGraph::engine("python")
-        .config(Config::UNLIMITED)
-        .observer(tsv.clone())
-        .build()
-        .unwrap();
+    let engine =
+        code_graph_incremental::engine(&code_graph_incremental::language::members("python"))
+            .config(Config::UNLIMITED)
+            .observer(tsv.clone())
+            .build()
+            .unwrap();
     driver::index(
         &engine,
-        "python",
         tree_vm::Session::default(),
         &common::walk(repo.path()),
         &driver::content_print,

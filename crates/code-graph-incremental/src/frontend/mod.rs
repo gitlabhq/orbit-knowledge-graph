@@ -117,7 +117,6 @@ pub fn parse(
     let input = Input {
         name: path,
         grammar: Some(language.name()),
-        sets: &[],
         print: tree_vm::Fingerprint::default(),
         bytes: source.len() as u64,
         content: tree_vm::ext::Content::Text(source),

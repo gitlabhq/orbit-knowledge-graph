@@ -514,28 +514,16 @@ pub fn export_directories(
         .map(|path| Input {
             name: path,
             grammar: None,
-            sets: &["project"],
             print: Fingerprint::of(b""),
             bytes: 0,
             content: Content::Skipped(""),
         })
         .collect();
-    export_unparsed(tables, envelope, &scope, |engine| {
-        Ok(engine.run(Session::default(), &inputs, &|_: &str| None, &Meter::none())?)
-    })
-}
-
-/// Exports files no family parses, through the markdown engine's placeholders.
-pub(crate) fn export_unparsed(
-    tables: impl FnOnce(&Engine) -> Result<Tables, tree_vm::Error>,
-    envelope: &Envelope,
-    scope: &Scope,
-    index: impl FnOnce(&Engine) -> Result<(Session, Report), Error>,
-) -> Result<Vec<(String, RecordBatch)>, Error> {
-    let engine = crate::CodeGraph::engine("markdown").build()?;
+    let engine = crate::engine(&["markdown"]).build()?;
     let tables = tables(&engine)?;
-    let (session, report) = index(&engine)?;
-    export(&engine, &session, &report, &tables, envelope, scope)
+    let (session, report) =
+        engine.run(Session::default(), &inputs, &|_: &str| None, &Meter::none())?;
+    export(&engine, &session, &report, &tables, envelope, &scope)
 }
 
 struct Sink<'a> {
@@ -571,6 +559,16 @@ impl Sink<'_> {
             .iter()
             .partition(|r| self.tables.shapes[r.shape()].id.is_some());
         let mut ids = Ids::default();
+        let label = |row: &Row| self.session.resolve(row.at).name();
+        let directory = |row: &Row| {
+            let table = self.tables.shapes[row.shape()].table;
+            tables[table].entity == "Directory"
+        };
+        // Every project tree holds every directory; one tree's rows stand for them all.
+        let directories = (entities.iter())
+            .filter(|r| directory(r))
+            .map(|r| label(r))
+            .min();
         for row in entities {
             let shape = &self.tables.shapes[row.shape()];
             let at = shape.table;
@@ -580,8 +578,9 @@ impl Sink<'_> {
                 .map(|&i| self.text(row.values[i]).into_owned())
                 .collect();
             let id = self.envelope.id(&self.tables.id_prefix, seed, &parts);
-            let label = self.session.resolve(row.at).name();
-            let written = scope.writes(&tables[at].entity, label);
+            let label = label(row);
+            let written = scope.writes(&tables[at].entity, label)
+                && (!directory(row) || Some(label) == directories);
             ids.insert(row.at, (id, at, written));
             if written {
                 self.row(&mut builders[at], &tables[at], shape, row, Some(id), &ids)?;
@@ -702,7 +701,7 @@ mod tests {
     use super::*;
 
     fn python() -> Engine {
-        crate::CodeGraph::engine("python")
+        crate::engine(&["python"])
             .build()
             .expect("python rules load")
     }

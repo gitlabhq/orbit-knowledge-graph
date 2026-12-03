@@ -3,7 +3,7 @@ module:
   layer: languages
   applies: { scope: scala }
   imports: [canonical, display_fragments, shapes, statements]
-  files: { extensions: [scala, sc], grammar: scala }
+  files: { extensions: [scala, sc], grammar: scala, shares: jvm }
 
 data:
   source_roots:

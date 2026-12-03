@@ -3,7 +3,7 @@ module:
   layer: languages
   applies: { scope: typescript }
   imports: [canonical, display_fragments, shapes, statements]
-  files: { extensions: [ts, mts, cts], grammar: typescript, aliases: [ts, typescript] }
+  files: { extensions: [ts, mts, cts], grammar: typescript, aliases: [ts, typescript], shares: js_ts }
 
 data:
   fqn_separator: '::'

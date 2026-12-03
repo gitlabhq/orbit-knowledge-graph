@@ -42,12 +42,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let observer: Arc<dyn tree_vm::Observer> = Arc::new(());
     let options = driver::Options {
         limits: Config::UNLIMITED,
-        groups: tree_vm::Groups {
-            threads: setting("CGI_WORKER_THREADS", 0),
-            concurrent: setting("CGI_CONCURRENT_FAMILIES", 2),
-            small_inputs: 0,
-            ..tree_vm::Groups::default()
-        },
+        threads: setting("CGI_WORKER_THREADS", 0),
         batch_bytes: orbit_arrow::BATCH_BYTES,
         cancelled: Arc::new(|| false),
         family_finished: Arc::new(move || {
@@ -67,8 +62,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }),
         observer,
     };
+    let routing = code_graph_incremental::language::routing(&[]);
     let selected_files =
-        code_graph_incremental::driver::candidates(&repository, options.limits.max_inputs).count();
+        driver::candidates(&repository, &routing, options.limits.max_inputs).count();
     let ontology = ontology::Ontology::load_embedded()?;
     let written = std::sync::Mutex::new((BTreeMap::<String, usize>::new(), 0));
     let report = driver::repository(

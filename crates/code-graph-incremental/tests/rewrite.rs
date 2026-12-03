@@ -21,7 +21,6 @@ def run():
 fn rewrite_repo(engine: &Engine, root: &Path) -> (Session, Vec<Stop>) {
     let (state, report) = driver::index(
         engine,
-        "python",
         Session::default(),
         &common::walk(root),
         &driver::content_print,
@@ -33,7 +32,7 @@ fn rewrite_repo(engine: &Engine, root: &Path) -> (Session, Vec<Stop>) {
 }
 
 fn python_env(limits: Config) -> Engine {
-    code_graph_incremental::CodeGraph::engine("python")
+    code_graph_incremental::engine(&code_graph_incremental::language::members("python"))
         .config(limits)
         .build()
         .unwrap()
