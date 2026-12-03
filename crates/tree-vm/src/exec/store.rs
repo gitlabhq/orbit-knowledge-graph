@@ -44,11 +44,10 @@ impl Dirt {
 pub(crate) struct Dirts {
     pub(crate) tag: Dirt,
     pub(crate) structure: Dirt,
-    pub(crate) state: Vec<Dirt>,
 }
 
 impl Dirts {
-    pub(crate) fn new(plan: &Plan, modules: usize) -> Self {
+    pub(crate) fn new(plan: &Plan) -> Self {
         let tree = plan.resource(Resource::Tree);
         Dirts {
             tag: reach(plan, tree, false),
@@ -56,9 +55,6 @@ impl Dirts {
                 shape: true,
                 ..reach(plan, tree, true)
             },
-            state: (0..modules)
-                .map(|m| reach(plan, plan.resource(Resource::State(m as u8)), true))
-                .collect(),
         }
     }
 }
@@ -159,8 +155,11 @@ fn fresh<T: Default>(n: usize) -> Vec<T> {
     (0..n).map(|_| T::default()).collect()
 }
 
+/// A memo entry is fresh while the epochs of the module states it read are unchanged.
 pub(crate) struct Kept {
     pub(crate) vals: Vals,
+    pub(crate) deps: u64,
+    pub(crate) stamp: u64,
     pub(crate) within: Option<(u64, Vec<Key>)>,
     pub(crate) hit: Cell<bool>,
 }
@@ -210,6 +209,8 @@ pub(crate) struct Local {
     pub(crate) reinvoking: FxHashSet<Key>,
     pub(crate) round: u64,
     pub(crate) written: u64,
+    pub(crate) used: u64,
+    pub(crate) epochs: Vec<u64>,
     pub(crate) states: Vec<Option<Box<dyn Any>>>,
     pub(crate) scratch: Vec<Scratch>,
     pub(crate) scopes: FxHashMap<Loc, Option<Loc>>,
@@ -230,6 +231,8 @@ impl Local {
             reinvoking: FxHashSet::default(),
             round: 0,
             written: 0,
+            used: 0,
+            epochs: vec![0; modules],
             states: (0..modules).map(|_| None).collect(),
             scratch: Vec::new(),
             scopes: FxHashMap::default(),
@@ -241,6 +244,15 @@ impl Local {
             counts: Vec::new(),
             fires: 0,
         }
+    }
+
+    pub(crate) fn stamp(&self, mut deps: u64) -> u64 {
+        let mut sum = 0;
+        while deps != 0 {
+            sum += self.epochs[deps.trailing_zeros() as usize];
+            deps &= deps - 1;
+        }
+        sum
     }
 
     pub(crate) fn dirty(&mut self, dirt: Dirt) {
@@ -260,6 +272,7 @@ impl Local {
             for (m, state) in self.states.iter_mut().enumerate() {
                 if dirt.states & (1 << m) != 0 {
                     *state = None;
+                    self.epochs[m] += 1;
                 }
             }
         }

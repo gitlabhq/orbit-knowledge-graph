@@ -178,7 +178,7 @@ impl EngineBuilder {
                 format!("tree set {} has no source", missing.name),
             ));
         }
-        let dirts = Dirts::new(&image.plan, hooks.len());
+        let dirts = Dirts::new(&image.plan);
         Ok(Engine {
             routes,
             sets,

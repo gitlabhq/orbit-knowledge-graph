@@ -72,6 +72,7 @@ impl<'t> View<'t> {
     /// A module starts on the first read of its state since it was last dirtied.
     pub(crate) fn state<S: 'static>(&mut self, slot: u8) -> &mut S {
         let at = usize::from(slot);
+        self.local.used |= 1 << slot;
         if self.local.states[at].is_none() {
             let hooks = &self.engine.hooks[at];
             self.local.states[at] = Some((hooks.state)());
@@ -84,8 +85,8 @@ impl<'t> View<'t> {
 
     pub(crate) fn wrote_state(&mut self, slot: u8) {
         self.local.written += 1;
-        let dirt = self.engine.dirts.state[usize::from(slot)];
-        self.local.dirty(dirt);
+        self.local.used |= 1 << slot;
+        self.local.epochs[usize::from(slot)] += 1;
     }
 
     pub(crate) fn shadow(&self, id: Id<Entry>) -> Id<Entry> {
@@ -426,8 +427,8 @@ fn cached(view: &mut View<'_>, callee: Id<Entry>, args: Args) -> Vals {
     }
     let key = key(view, callee, &args);
     let (mut found, mut pc, mut rounds) = (Vals::new(), ops.start, 0);
-    let (mut outer, mut written, mut read) = (Default::default(), 0, Vec::new());
-    let (mut killed, mut capped) = (false, false);
+    let (mut outer, mut written, mut read, mut used) = (Default::default(), 0, Vec::new(), 0);
+    let mut killed = false;
     loop {
         pc = match plan.op(pc) {
             Op::MemoEnter { cycle } => match view.local.memos.open.get(&key) {
@@ -444,8 +445,9 @@ fn cached(view: &mut View<'_>, callee: Id<Entry>, args: Args) -> Vals {
                 None => pc + 1,
             },
             Op::MemoGet { hit } => match fresh(view, &key) {
-                Some((vals, within)) => {
+                Some((vals, deps, within)) => {
                     found = vals;
+                    view.local.used |= deps;
                     view.local.cycle_reads.extend(within);
                     view.count(callee, |c| c.hits += 1);
                     *hit
@@ -458,6 +460,7 @@ fn cached(view: &mut View<'_>, callee: Id<Entry>, args: Args) -> Vals {
                 view.local.memos.open.insert(key.clone(), Vals::new());
                 outer = std::mem::take(&mut view.local.cycle_reads);
                 written = view.local.written;
+                used = std::mem::take(&mut view.local.used);
                 pc + 1
             }
             Op::Body => {
@@ -477,10 +480,7 @@ fn cached(view: &mut View<'_>, callee: Id<Entry>, args: Args) -> Vals {
                     });
                 match grew {
                     false => pc + 1,
-                    true if rounds == ROUNDS => {
-                        capped = true;
-                        pc + 1
-                    }
+                    true if rounds == ROUNDS => pc + 1,
                     true => {
                         rounds += 1;
                         view.count(callee, |c| c.cycles += 1);
@@ -506,15 +506,9 @@ fn cached(view: &mut View<'_>, callee: Id<Entry>, args: Args) -> Vals {
                 } else if written != view.local.written || cache == Cache::Off {
                     view.local.memos.entries.remove(&key);
                 } else {
-                    store(
-                        view,
-                        key.clone(),
-                        &found,
-                        std::mem::take(&mut read),
-                        capped,
-                        cache,
-                    );
+                    store(view, key.clone(), &found, std::mem::take(&mut read), cache);
                 }
+                view.local.used |= used;
                 pc + 1
             }
             Op::Ret => return found,
@@ -527,25 +521,24 @@ fn is_def(view: &View<'_>, id: Id<Entry>) -> bool {
     view.engine.image.pipeline.registry.def_of(id).is_some()
 }
 
-fn fresh(view: &View<'_>, key: &Key) -> Option<(Vals, Vec<Key>)> {
+fn fresh(view: &View<'_>, key: &Key) -> Option<(Vals, u64, Vec<Key>)> {
     let kept = view.local.memos.entries.get(key)?;
-    if kept
-        .within
-        .as_ref()
-        .is_some_and(|(r, _)| *r != view.local.round)
+    if view.local.stamp(kept.deps) != kept.stamp
+        || (kept.within.as_ref()).is_some_and(|(r, _)| *r != view.local.round)
     {
         return None;
     }
     kept.hit.set(true);
     let within = kept.within.as_ref().map(|(_, read)| read.clone());
-    Some((kept.vals.clone(), within.unwrap_or_default()))
+    Some((kept.vals.clone(), kept.deps, within.unwrap_or_default()))
 }
 
-fn store(view: &mut View<'_>, key: Key, found: &Vals, read: Vec<Key>, capped: bool, cache: Cache) {
-    let _ = capped;
+fn store(view: &mut View<'_>, key: Key, found: &Vals, read: Vec<Key>, cache: Cache) {
     let provisional = !read.is_empty();
     let kept = Kept {
         vals: found.clone(),
+        deps: view.local.used,
+        stamp: view.local.stamp(view.local.used),
         within: provisional.then_some((view.local.round, read)),
         hit: Cell::new(false),
     };

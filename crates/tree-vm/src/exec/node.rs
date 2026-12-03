@@ -208,6 +208,15 @@ enum Mine<'a> {
 }
 
 impl Mine<'_> {
+    /// Mounts grow a building group while it is walked.
+    fn len(&self, shared: usize) -> usize {
+        match self {
+            Mine::Shared { .. } => shared,
+            Mine::Building { trees, .. } => trees.len(),
+            Mine::Frozen { trees, .. } => trees.len(),
+        }
+    }
+
     fn view(&self) -> SmallVec<[Part<'_>; 4]> {
         let (before, mine, after) = match self {
             Mine::Shared { parts } => return parts.iter().copied().collect(),
@@ -407,7 +416,8 @@ fn walk_group(
     });
     let mut done = TreeRun::default();
     let walked = (|| {
-        for k in 0..len {
+        let mut k = 0;
+        while k < mine.len(len) {
             let ti = Id::new(start + k as u32);
             let mut local = Local::new(engine.hooks.len(), engine.image.pipeline.index_count);
             let list = scans(engine, task.at, Trees::Sets(&mine.view(), task.reads), ti);
@@ -423,6 +433,7 @@ fn walk_group(
             if let Some(killed) = meter.take() {
                 return Err(killed);
             }
+            k += 1;
         }
         Ok(())
     })();
