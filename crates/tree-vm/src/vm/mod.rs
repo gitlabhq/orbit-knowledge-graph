@@ -312,7 +312,8 @@ fn reuse(run: &mut Run<'_>, callee: Id<Entry>, key: &Key, args: &[Vals]) -> Opti
             key,
             vals: &partial,
         });
-        run.cycle_reads.insert(key.clone());
+        let head = run.head(key);
+        run.cycle_reads.insert(head);
         run.used |= run.phase.deps[callee.index()];
         return Some(partial);
     }
@@ -335,7 +336,7 @@ fn reuse(run: &mut Run<'_>, callee: Id<Entry>, key: &Key, args: &[Vals]) -> Opti
     });
     run.used |= deps;
     if let Some(read) = read {
-        run.cycle_reads.extend(read);
+        run.cycle_reads.merge(&read);
     }
     Some(vals)
 }
@@ -347,7 +348,10 @@ fn settle(run: &mut Run<'_>, callee: Id<Entry>, key: &Key, args: &[Vals]) -> Opt
         if run.input.meter.killed() {
             return None;
         }
-        let heads = run.cycle_reads.remove(key);
+        let heads = run
+            .heads
+            .get(key)
+            .is_some_and(|&head| run.cycle_reads.remove(head));
         let grew = heads
             && run.cycle_reads.is_empty()
             && run.memo.open.get(key).is_some_and(|partial| {
@@ -377,7 +381,14 @@ fn settle(run: &mut Run<'_>, callee: Id<Entry>, key: &Key, args: &[Vals]) -> Opt
     }
 }
 
-fn store(run: &mut Run<'_>, key: Key, found: &Vals, read: Vec<Key>, capped: bool, cache: Cache) {
+fn store(
+    run: &mut Run<'_>,
+    key: Key,
+    found: &Vals,
+    read: crate::program::Reads,
+    capped: bool,
+    cache: Cache,
+) {
     let stamp = run.stamp(run.used);
     let provisional = !read.is_empty();
     let memo = Memo {
@@ -409,7 +420,7 @@ fn store(run: &mut Run<'_>, key: Key, found: &Vals, read: Vec<Key>, capped: bool
 #[must_use]
 struct Frame {
     written: u64,
-    outer: rustc_hash::FxHashSet<Key>,
+    outer: crate::program::Reads,
     used: u64,
 }
 
@@ -429,15 +440,15 @@ impl Frame {
         }
     }
 
-    fn close(self, run: &mut Run<'_>, key: &Key) -> Vec<Key> {
+    fn close(self, run: &mut Run<'_>, key: &Key) -> crate::program::Reads {
         run.memo.open.remove(key);
         #[cfg(feature = "profile")]
         run.on(Event::Call {
             id: key.0,
             begin: false,
         });
-        let read = run.cycle_reads.iter().cloned().collect();
-        run.cycle_reads.extend(self.outer);
+        let read = run.cycle_reads.clone();
+        run.cycle_reads.merge(&self.outer);
         read
     }
 }

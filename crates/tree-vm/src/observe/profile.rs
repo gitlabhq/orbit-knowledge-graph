@@ -349,7 +349,12 @@ impl Run {
     }
 }
 
-fn bytes(key: &Key, vals: &Vals, within: &Option<(u64, Vec<Key>)>, size: usize) -> u64 {
+fn bytes(
+    key: &Key,
+    vals: &Vals,
+    within: &Option<(u64, crate::program::Reads)>,
+    size: usize,
+) -> u64 {
     let val = std::mem::size_of::<Val>();
     let heap = |spilled: bool, capacity: usize| match spilled {
         true => capacity * val,
@@ -357,9 +362,9 @@ fn bytes(key: &Key, vals: &Vals, within: &Option<(u64, Vec<Key>)>, size: usize) 
     };
     let key_heap = |key: &Key| heap(key.1.spilled(), key.1.capacity());
     let held = heap(vals.spilled(), vals.capacity())
-        + within.as_ref().map_or(0, |(_, read)| {
-            read.capacity() * std::mem::size_of::<Key>() + read.iter().map(key_heap).sum::<usize>()
-        });
+        + within
+            .as_ref()
+            .map_or(0, |(_, read)| read.len() * std::mem::size_of::<u32>());
     (size + 1 + key_heap(key) + held) as u64
 }
 

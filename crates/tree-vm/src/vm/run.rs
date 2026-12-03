@@ -91,7 +91,7 @@ pub(crate) struct Memo {
     pub(crate) vals: Vals,
     pub(crate) deps: u64,
     pub(crate) stamp: u64,
-    pub(crate) within: Option<(u64, Vec<Key>)>,
+    pub(crate) within: Option<(u64, crate::program::Reads)>,
     #[cfg_attr(
         not(feature = "profile"),
         expect(dead_code, reason = "only the profile feature reads it")
@@ -163,7 +163,8 @@ pub struct Run<'t> {
     pub(crate) written: u64,
     pub(crate) used: u64,
     pub(crate) memo: Table,
-    pub(crate) cycle_reads: FxHashSet<Key>,
+    pub(crate) cycle_reads: crate::program::Reads,
+    pub(crate) heads: FxHashMap<Key, u32>,
     pub(crate) reinvoking: FxHashSet<Key>,
     pub(crate) round: u64,
     pub(crate) scratch: Vec<program::Scratch>,
@@ -200,7 +201,8 @@ impl<'t> Run<'t> {
             written: 0,
             used: 0,
             memo: Table::default(),
-            cycle_reads: FxHashSet::default(),
+            cycle_reads: crate::program::Reads::default(),
+            heads: FxHashMap::default(),
             reinvoking: FxHashSet::default(),
             round: 0,
             scratch: Vec::new(),
@@ -285,6 +287,15 @@ impl<'t> Run<'t> {
             key.extend_from_slice(arg);
         }
         (id, key)
+    }
+
+    pub(crate) fn head(&mut self, key: &Key) -> u32 {
+        if let Some(&head) = self.heads.get(key) {
+            return head;
+        }
+        let head = self.heads.len() as u32;
+        self.heads.insert(key.clone(), head);
+        head
     }
 
     pub(crate) fn sweep(&mut self) {
