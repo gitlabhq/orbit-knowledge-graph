@@ -62,8 +62,9 @@ status_of() (
     export "$@"
     . "$HELPER"
     cd "$WORK/clone-detached-short"
-    mr_base_sha >/dev/null 2>&1
-    echo $?
+    status=0
+    mr_base_sha >/dev/null 2>&1 || status=$?
+    echo "$status"
 )
 if [ "$(status_of CI_MERGE_REQUEST_DIFF_BASE_SHA=)" = 1 ] && [ "$(status_of CI_MERGE_REQUEST_DIFF_BASE_SHA=$(printf 'a%.0s' $(seq 40)))" = 2 ]; then
     echo "ok   missing and unfetchable base"
