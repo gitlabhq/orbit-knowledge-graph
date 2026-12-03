@@ -53,7 +53,7 @@ def get_base_ref(args: argparse.Namespace) -> str:
         log_debug(f"Using explicit base ref: {args.base_ref}")
         return args.base_ref
 
-    ci_base = os.environ.get("CI_MERGE_REQUEST_DIFF_BASE_SHA")
+    ci_base = os.environ.get("CI_MERGE_REQUEST_TARGET_BRANCH_SHA") or os.environ.get("CI_MERGE_REQUEST_DIFF_BASE_SHA")
     if ci_base:
         log_debug(f"Using CI base ref: {ci_base}")
         return ci_base
@@ -62,6 +62,11 @@ def get_base_ref(args: argparse.Namespace) -> str:
     base_ref = f"origin/{default_branch}"
     log_debug(f"Using local base ref: {base_ref}")
     return base_ref
+
+
+def diff_range(base_ref: str) -> str:
+    dots = ".." if os.environ.get("CI_MERGE_REQUEST_IID") else "..."
+    return f"{base_ref}{dots}HEAD"
 
 
 def split_files(output: str) -> list[str]:
@@ -76,7 +81,7 @@ def get_changed_files(base_ref: str, staged: bool, include_worktree: bool) -> li
             result = run_git(["diff", "--name-only", "--cached", base_ref, "--"])
             files.update(split_files(result.stdout))
         else:
-            result = run_git(["diff", "--name-only", f"{base_ref}...HEAD", "--"])
+            result = run_git(["diff", "--name-only", diff_range(base_ref), "--"])
             files.update(split_files(result.stdout))
 
             if include_worktree:

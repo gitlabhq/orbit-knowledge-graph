@@ -46,6 +46,8 @@ pub struct Config {
     >,
     #[prost(message, optional, tag = "21")]
     pub object_storage: ::core::option::Option<ObjectStorage>,
+    #[prost(message, optional, tag = "22")]
+    pub engine_next: ::core::option::Option<EngineNext>,
 }
 impl ::prost::Name for Config {
     const NAME: &'static str = "Config";
@@ -480,6 +482,95 @@ impl ::prost::Name for Engine {
     }
     fn type_url() -> ::prost::alloc::string::String {
         "/orbit.config.v1.Engine".into()
+    }
+}
+/// The config of indexing-engine-next. Durations are strings such as 15m.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct EngineNext {
+    #[prost(enumeration = "IndexerModule", repeated, packed = "false", tag = "1")]
+    pub modules: ::prost::alloc::vec::Vec<i32>,
+    #[prost(bool, optional, tag = "2")]
+    pub planner: ::core::option::Option<bool>,
+    #[prost(map = "string, message", tag = "3")]
+    pub timers: ::std::collections::HashMap<
+        ::prost::alloc::string::String,
+        EngineNextTimer,
+    >,
+    #[prost(map = "string, message", tag = "4")]
+    pub lanes: ::std::collections::HashMap<
+        ::prost::alloc::string::String,
+        EngineNextLane,
+    >,
+    #[prost(message, optional, tag = "5")]
+    pub nats: ::core::option::Option<EngineNextNats>,
+}
+impl ::prost::Name for EngineNext {
+    const NAME: &'static str = "EngineNext";
+    const PACKAGE: &'static str = "orbit.config.v1";
+    fn full_name() -> ::prost::alloc::string::String {
+        "orbit.config.v1.EngineNext".into()
+    }
+    fn type_url() -> ::prost::alloc::string::String {
+        "/orbit.config.v1.EngineNext".into()
+    }
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct EngineNextTimer {
+    #[prost(string, optional, tag = "1")]
+    pub every: ::core::option::Option<::prost::alloc::string::String>,
+}
+impl ::prost::Name for EngineNextTimer {
+    const NAME: &'static str = "EngineNextTimer";
+    const PACKAGE: &'static str = "orbit.config.v1";
+    fn full_name() -> ::prost::alloc::string::String {
+        "orbit.config.v1.EngineNextTimer".into()
+    }
+    fn type_url() -> ::prost::alloc::string::String {
+        "/orbit.config.v1.EngineNextTimer".into()
+    }
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct EngineNextLane {
+    #[prost(uint32, optional, tag = "1")]
+    pub slots: ::core::option::Option<u32>,
+    #[prost(string, optional, tag = "2")]
+    pub timeout: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "3")]
+    pub max_age: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "4")]
+    pub on_timeout: ::core::option::Option<::prost::alloc::string::String>,
+}
+impl ::prost::Name for EngineNextLane {
+    const NAME: &'static str = "EngineNextLane";
+    const PACKAGE: &'static str = "orbit.config.v1";
+    fn full_name() -> ::prost::alloc::string::String {
+        "orbit.config.v1.EngineNextLane".into()
+    }
+    fn type_url() -> ::prost::alloc::string::String {
+        "/orbit.config.v1.EngineNextLane".into()
+    }
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct EngineNextNats {
+    #[prost(uint32, optional, tag = "1")]
+    pub replicas: ::core::option::Option<u32>,
+    #[prost(string, optional, tag = "2")]
+    pub ack_wait: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "3")]
+    pub idle_poll: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "4")]
+    pub fetch_expires: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "5")]
+    pub stream_check: ::core::option::Option<::prost::alloc::string::String>,
+}
+impl ::prost::Name for EngineNextNats {
+    const NAME: &'static str = "EngineNextNats";
+    const PACKAGE: &'static str = "orbit.config.v1";
+    fn full_name() -> ::prost::alloc::string::String {
+        "orbit.config.v1.EngineNextNats".into()
+    }
+    fn type_url() -> ::prost::alloc::string::String {
+        "/orbit.config.v1.EngineNextNats".into()
     }
 }
 /// The Rust task structs flatten ScheduleConfiguration, so cron and
@@ -951,7 +1042,8 @@ impl ::prost::Name for Deployment {
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Analytics {
-    /// Unset follows the GitLab product usage data setting.
+    /// Deprecated: use consent. true is always, false is never.
+    #[deprecated]
     #[prost(bool, optional, tag = "1")]
     pub enabled: ::core::option::Option<bool>,
     #[prost(string, optional, tag = "2")]
@@ -960,6 +1052,9 @@ pub struct Analytics {
     pub deployment: ::core::option::Option<Deployment>,
     #[prost(string, optional, tag = "4")]
     pub local_collector_url: ::core::option::Option<::prost::alloc::string::String>,
+    /// Unset follows the GitLab product usage data setting.
+    #[prost(enumeration = "AnalyticsConsent", optional, tag = "5")]
+    pub consent: ::core::option::Option<i32>,
 }
 impl ::prost::Name for Analytics {
     const NAME: &'static str = "Analytics";
@@ -1160,6 +1255,35 @@ impl DeploymentEnvironment {
             "development" => Some(Self::Development),
             "staging" => Some(Self::Staging),
             "production" => Some(Self::Production),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum AnalyticsConsent {
+    FollowGitlab = 0,
+    Always = 1,
+    Never = 2,
+}
+impl AnalyticsConsent {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::FollowGitlab => "follow_gitlab",
+            Self::Always => "always",
+            Self::Never => "never",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "follow_gitlab" => Some(Self::FollowGitlab),
+            "always" => Some(Self::Always),
+            "never" => Some(Self::Never),
             _ => None,
         }
     }

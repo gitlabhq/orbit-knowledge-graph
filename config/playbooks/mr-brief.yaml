@@ -1,0 +1,28 @@
+name: mr-brief
+version: 0.1.0
+description: What is the state of this MR, and what waits on me?
+triggers: [on_demand, schedule]
+inputs:
+  mr_id: { type: int(1..)?, example: 1 }
+  username: { type: string(1..)?, example: gitlab-bot }
+  limit: 50
+queries:
+  - id: expand_mr
+    when: mr_id
+    named: expand_merge_request
+    parameters: { node_ids: [$mr_id], limit: $limit }
+  - id: review_context
+    when: mr_id
+    named: context_for_review
+    parameters: { node_ids: [$mr_id], limit: $limit }
+  - id: my_mrs
+    named: my_mrs_with_pipelines
+  - id: review_queue
+    when: username
+    gql: |
+      MATCH (u:User)-[:REVIEWER]->(mr:MergeRequest)-[:IN_PROJECT]->(p:Project)
+      WHERE u.username = $username AND mr.state = "opened"
+      RETURN u.username, mr.id, mr.iid, mr.title, mr.state, mr.draft, p.full_path
+      LIMIT $limit
+prompt: |
+  Produce an MR brief: report expanded MR state, approvals, and pipeline status; list authored MRs with failing/pending pipelines; prioritize non-draft MRs awaiting review.

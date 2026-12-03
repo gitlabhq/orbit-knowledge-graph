@@ -9,6 +9,7 @@ default = []
 testkit = ["nats-client/testkit"]
 
 [dependencies]
+indexing-engine-next = { workspace = true }
 async-nats = { workspace = true }
 async-trait = { workspace = true }
 arrow = { workspace = true }

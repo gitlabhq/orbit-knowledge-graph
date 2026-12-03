@@ -156,6 +156,41 @@ fn a_config_pool_must_be_registered_by_a_module() {
     );
 }
 
+struct EmptyBatchPlanner;
+
+#[async_trait]
+impl Planner for EmptyBatchPlanner {
+    const NAME: &'static str = "empty.batch.planner";
+
+    fn triggers() -> Vec<Trigger> {
+        vec![Trigger::Stream {
+            subjects: &["tasks.changed"],
+            batch: 0,
+            linger: Duration::from_secs(1),
+        }]
+    }
+
+    async fn plan(&self, _: &mut PlanContext, _: Fired) -> Result<(), PlanError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_stream_trigger_must_take_at_least_one_event_at_a_time() {
+    let built = Engine::builder()
+        .module(|engine| {
+            engine.planner(EmptyBatchPlanner);
+        })
+        .build();
+
+    assert_eq!(
+        built.err(),
+        Some(BuildError::EmptyTriggerBatch {
+            planner: "empty.batch.planner"
+        })
+    );
+}
+
 #[test]
 fn a_done_trigger_must_wait_on_a_registered_worker() {
     let built = Engine::builder()
