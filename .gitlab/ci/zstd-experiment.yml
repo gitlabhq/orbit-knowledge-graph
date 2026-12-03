@@ -1,0 +1,107 @@
+.zstd-experiment-build:
+  stage: build
+  image: docker:29
+  needs: []
+  services:
+    - name: docker:29-dind
+      alias: docker
+  variables:
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_TLS_CERTDIR: ""
+    IMAGE_NAME: gkg
+  rules:
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+      allow_failure: true
+  artifacts:
+    when: always
+    paths:
+      - zstd-timings-*.txt
+  script:
+    - export GKG_VERSION="0.0.0-zstd-experiment+${CI_COMMIT_SHORT_SHA}"
+    - |
+      # First variant pays for the build; later exports reuse the local build cache.
+      : > "zstd-timings-${ARCH}.txt"
+      for variant in $VARIANTS; do
+        export IMAGE_COMPRESSION="${variant%%-*}"
+        export IMAGE_COMPRESSION_LEVEL="${variant##*-}"
+        tag="${CI_REGISTRY_IMAGE}/${IMAGE_NAME}:develop-mr-${CI_MERGE_REQUEST_IID}-${CI_COMMIT_SHORT_SHA}-${ARCH}-${variant}"
+        start=$(date +%s)
+        ./scripts/release/docker-build.sh "$tag"
+        end=$(date +%s)
+        echo "${ARCH} ${variant} export_seconds=$((end - start))" | tee -a "zstd-timings-${ARCH}.txt"
+      done
+
+zstd-experiment-build-amd64:
+  extends: .zstd-experiment-build
+  tags:
+    - ${RUNNER_LARGE}
+  variables:
+    ARCH: amd64
+    VARIANTS: "gzip-6 zstd-3 zstd-9 zstd-19"
+
+zstd-experiment-build-arm64:
+  extends: .zstd-experiment-build
+  tags:
+    - ${RUNNER_LARGE_ARM}
+  variables:
+    ARCH: arm64
+    VARIANTS: "gzip-6 zstd-9"
+
+zstd-experiment-measure:
+  stage: e2e
+  image: docker:29
+  tags:
+    - ${RUNNER_LARGE}
+  needs:
+    - zstd-experiment-build-amd64
+    - zstd-experiment-build-arm64
+  services:
+    - name: docker:29-dind
+      alias: docker
+  variables:
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_TLS_CERTDIR: ""
+  rules:
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+      allow_failure: true
+  artifacts:
+    when: always
+    paths:
+      - zstd-measure.txt
+  script:
+    - apk add --no-cache jq
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - |
+      base="${CI_REGISTRY_IMAGE}/gkg:develop-mr-${CI_MERGE_REQUEST_IID}-${CI_COMMIT_SHORT_SHA}"
+      out=zstd-measure.txt
+      : > "$out"
+      for spec in amd64-gzip-6 amd64-zstd-3 amd64-zstd-9 amd64-zstd-19 arm64-gzip-6 arm64-zstd-9; do
+        arch="${spec%%-*}"
+        tag="${base}-${spec}"
+        index=$(docker buildx imagetools inspect --raw "$tag")
+        digest=$(echo "$index" | jq -r --arg a "$arch" '.manifests[] | select(.platform.os=="linux" and .platform.architecture==$a) | .digest' | head -n1)
+        if [ -z "$digest" ]; then digest=""; manifest="$index"; else manifest=$(docker buildx imagetools inspect --raw "${tag%:*}@${digest}"); fi
+        layers=$(echo "$manifest" | jq '.layers | length')
+        bytes=$(echo "$manifest" | jq '[.layers[].size] | add')
+        types=$(echo "$manifest" | jq -r '[.layers[].mediaType] | group_by(.) | map("\(.[0]) x\(length)") | join("; ")')
+        echo "$spec layers=$layers layer_bytes=$bytes types=[$types]" | tee -a "$out"
+        [ "$arch" = amd64 ] || continue
+        docker image prune -af >/dev/null 2>&1 || true
+        start=$(date +%s)
+        docker pull "$tag" >/dev/null
+        end=$(date +%s)
+        echo "$spec pull_seconds=$((end - start))" | tee -a "$out"
+        docker run --rm "$tag" --help | head -n 3 | tee -a "$out"
+        docker rmi -f "$tag" >/dev/null 2>&1 || true
+      done
+
+zstd-experiment-container-scanning:
+  extends: container_scanning
+  stage: publish
+  needs:
+    - zstd-experiment-build-amd64
+  variables:
+    CS_IMAGE: ${CI_REGISTRY_IMAGE}/gkg:develop-mr-${CI_MERGE_REQUEST_IID}-${CI_COMMIT_SHORT_SHA}-amd64-zstd-9
+  rules:
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+      allow_failure: true

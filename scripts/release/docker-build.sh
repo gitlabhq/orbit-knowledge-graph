@@ -39,9 +39,18 @@ if [ -n "$SCCACHE_GCS_KEY" ] && [ -f "$SCCACHE_GCS_KEY" ]; then
 fi
 
 TAGS=""
+TAG_LIST=""
 for tag in "$@"; do
   TAGS="$TAGS -t $tag"
+  TAG_LIST="${TAG_LIST:+$TAG_LIST,}$tag"
 done
+
+if [ -n "${IMAGE_COMPRESSION:-}" ]; then
+  OUTPUT_ARGS="--output type=image,\"name=${TAG_LIST}\",push=true,oci-mediatypes=true,compression=${IMAGE_COMPRESSION},compression-level=${IMAGE_COMPRESSION_LEVEL:-6},force-compression=true"
+  TAGS=""
+else
+  OUTPUT_ARGS="--push"
+fi
 
 echo "Building for ${PLATFORM}:$TAGS"
 
@@ -51,7 +60,7 @@ METADATA_FILE=$(mktemp)
 
 docker buildx build \
   --platform "$PLATFORM" \
-  --push \
+  $OUTPUT_ARGS \
   --metadata-file "$METADATA_FILE" \
   --cache-from "type=registry,ref=${CACHE_REF}" \
   $CACHE_TO \

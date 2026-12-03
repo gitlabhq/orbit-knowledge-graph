@@ -87,6 +87,7 @@ include:
   - template: Jobs/SAST.gitlab-ci.yml
   - template: Jobs/Secret-Detection.gitlab-ci.yml
   - template: Jobs/Container-Scanning.gitlab-ci.yml
+  - local: .gitlab/ci/zstd-experiment.yml
   - local: .gitlab/ci/orbit-perf-base.yml
   - local: .gitlab/ci/orbit-perf.yml
   - local: .gitlab/ci/release-local.yml
