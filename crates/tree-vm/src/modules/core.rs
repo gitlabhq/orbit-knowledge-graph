@@ -50,6 +50,36 @@ static FUNCTIONS: &[Function<Core>] = &[
     function!(reads [tree], writes [], cache off, "list", [set], |cx, a| Val::one(Val::List(
         cx.vm.symbols().intern_list(&a[0])
     ))),
+    function!(reads [tree], writes [], cache off, "entry", [set, set], |cx, a| {
+        let keys: Vec<u32> = cx.each(&a[0]).filter_map(|&k| cx.vm.text(k)).collect();
+        let symbols = cx.vm.symbols();
+        set(keys.iter().flat_map(|&k| {
+            a[1].iter().map(move |&v| Val::List(symbols.intern_list(&[Val::Sym(k), v])))
+        }))
+    }),
+    function!(reads [tree], writes [], cache off, "get", [set, set], |cx, a| {
+        let keys: Distinct = cx.each(&a[1]).filter_map(|&k| cx.vm.text(k).map(Val::Sym)).collect();
+        set(entries(cx, &a[0]).filter(|(k, _)| keys.contains(k)).map(|(_, v)| v))
+    }),
+    function!(reads [tree], writes [], cache off, "values", [set], |cx, a| set(
+        entries(cx, &a[0]).map(|(_, v)| v)
+    )),
+    function!(reads [tree], writes [], cache off, "restrict", [set, set], |cx, a| {
+        let keep: Distinct = cx.each(&a[1]).copied().collect();
+        set(cx.each(&a[0]).copied().filter(|&e| entry_of(cx, e).is_some_and(|(_, v)| keep.contains(&v))))
+    }),
+    function!(reads [tree], writes [], cache off, "prefer", [set, set], |cx, a| {
+        let taken: Distinct = entries(cx, &a[0]).map(|(k, _)| k).collect();
+        let rest = cx.each(&a[1]).copied().filter(|&e| entry_of(cx, e).is_some_and(|(k, _)| !taken.contains(&k)));
+        set(a[0].iter().copied().chain(rest.collect::<Vec<_>>()))
+    }),
+    function!(reads [tree], writes [], cache off, "single", [set], |cx, a| {
+        let mut count = rustc_hash::FxHashMap::<Val, usize>::default();
+        for (k, _) in entries(cx, &a[0]) {
+            *count.entry(k).or_default() += 1;
+        }
+        set(cx.each(&a[0]).copied().filter(|&e| entry_of(cx, e).is_some_and(|(k, _)| count[&k] == 1)))
+    }),
     function!(reads [tree], writes [], cache off, "last", [set], |_, a| {
         a[0].last().map_or_else(Vals::new, |&v| v.one())
     }),
@@ -214,6 +244,18 @@ fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
         }
     }
     out.into_vals()
+}
+
+fn entry_of(cx: &Cx<'_, '_, Core>, v: Val) -> Option<(Val, Val)> {
+    let Val::List(id) = v else { return None };
+    match *cx.vm.symbols().list(id) {
+        [k @ Val::Sym(_), v] => Some((k, v)),
+        _ => None,
+    }
+}
+
+fn entries<'a>(cx: &'a Cx<'_, '_, Core>, vals: &'a Vals) -> impl Iterator<Item = (Val, Val)> + 'a {
+    cx.each(vals).filter_map(|&v| entry_of(cx, v))
 }
 
 fn scope_of(cx: &mut Cx<'_, '_, Core>, at: Loc) -> Option<Loc> {
