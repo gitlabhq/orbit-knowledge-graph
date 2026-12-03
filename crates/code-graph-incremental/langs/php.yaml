@@ -115,6 +115,9 @@ stages:
       - match: '(binary_expression left: $L (instanceof) right: $T:name)'
         replace: '(binary_expression $L (__member (__object @$T $T)))'
 
+      - match: '(parenthesized_expression $E:object_creation_expression)'
+        replace: '$E'
+
   - name: retag-expressions
     rules:
       - match: '(member_access_expression object: $O:__ivar name: $M:name)'
