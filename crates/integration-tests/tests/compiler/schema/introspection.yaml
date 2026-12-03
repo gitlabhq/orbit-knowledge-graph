@@ -9,7 +9,7 @@ cases:
     scope: all
     expect:
       schema:
-        domains: [{ name: source_code }, { name: code_review }, "..."]
+        domains: [{ name: source_code, nodes: [File, "..."] }, { name: code_review, nodes: [{ name: MergeRequest }, "..."] }, "..."]
 
   - name: The local full schema call returns the local compact overview
     call: "CALL db.schema()"
