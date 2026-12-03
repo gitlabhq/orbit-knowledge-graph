@@ -69,16 +69,18 @@ fn strip_html_comments(text: &str) -> String {
     #[derive(PartialEq)]
     enum Block {
         Other,
+        Discussions,
         Verbatim,
     }
     let mut out = String::with_capacity(text.len());
     let (mut in_comment, mut fenced, mut blank) = (false, false, false);
-    let (mut block, mut opened_at) = (Block::Other, 0);
+    let mut block = Block::Other;
     for line in text.lines() {
         let indent = line.len() - line.trim_start().len();
         let header = indent <= 2 && !line.trim().is_empty();
         if header {
             block = match line.trim_start() {
+                rest if rest.starts_with("discussions[") => Block::Discussions,
                 rest if rest.starts_with("changed_files[") => Block::Verbatim,
                 rest if rest.starts_with("failed_jobs[") => Block::Verbatim,
                 _ => Block::Other,
@@ -88,13 +90,16 @@ fn strip_html_comments(text: &str) -> String {
             out.push('\n');
             continue;
         }
-        let left_block = !line.trim().is_empty() && indent < opened_at;
+        let body_indent = match block {
+            Block::Discussions => 6,
+            Block::Other | Block::Verbatim => 4,
+        };
+        let left_block = !line.trim().is_empty() && indent < body_indent;
         if left_block {
             (in_comment, fenced) = (false, false);
         }
         if !in_comment && line.trim_start().starts_with("```") {
             fenced = !fenced;
-            opened_at = indent;
         }
         let (mut kept, mut touched, mut rest) = (String::new(), in_comment, line);
         match fenced {
@@ -109,7 +114,6 @@ fn strip_html_comments(text: &str) -> String {
                         Some(at) => {
                             kept.push_str(&rest[..at]);
                             (rest, in_comment, touched) = (&rest[at + 4..], true, true);
-                            opened_at = indent;
                         }
                         None => {
                             kept.push_str(rest);
