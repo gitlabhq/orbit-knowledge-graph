@@ -297,14 +297,23 @@ impl<'t> Vm<'t> {
             if !self.view.meter.tick() {
                 break;
             }
-            if fired.contains(&case.group)
-                || !self.matched(&mut w, case.pattern.as_deref(), node, args, &bound)
-            {
+            if fired.contains(&case.group) {
                 continue;
             }
-            if let Some(guard) = &case.guard
-                && !Val::truthy(&self.value(guard, &mut w.vals))
-            {
+            #[cfg(feature = "profile")]
+            let src = case.pattern.as_deref().map_or("", |m| &m.src);
+            #[cfg(feature = "profile")]
+            self.view
+                .engine
+                .on(crate::observe::Event::Rule { src, fired: None });
+            let fires = self.matched(&mut w, case.pattern.as_deref(), node, args, &bound)
+                && (case.guard.as_ref()).is_none_or(|g| Val::truthy(&self.value(g, &mut w.vals)));
+            #[cfg(feature = "profile")]
+            self.view.engine.on(crate::observe::Event::Rule {
+                src,
+                fired: Some(fires),
+            });
+            if !fires {
                 continue;
             }
             let outer = self.frame.firing.replace(case.clone());

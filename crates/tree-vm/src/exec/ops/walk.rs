@@ -182,6 +182,11 @@ fn task(run: &Run<'_>, at: At, s: u32, mut held: Option<&mut Slot>) -> Writes {
             }
         }
         counted(run, at, &view.trees.get(ti).name, &mut frame);
+        #[cfg(feature = "profile")]
+        engine.on(Event::Tree {
+            node: &node.name,
+            tree: &view.trees.get(ti).name,
+        });
         (inst.memo, inst.state) = Default::default();
         inst.order.drop(&ti.get());
         if let Some(slot) = held.as_deref_mut() {

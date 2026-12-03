@@ -32,6 +32,40 @@ impl Observed {
 
 #[derive(Clone, Copy)]
 pub enum Event<'a> {
+    /// A function call through the VM, opening or closing; `module` is empty for a definition.
+    #[cfg(feature = "profile")]
+    Call {
+        module: &'a str,
+        name: &'a str,
+        begin: bool,
+    },
+    /// A memo lookup by key hash: a hit, a miss, or a call already open on the stack.
+    #[cfg(feature = "profile")]
+    Memo {
+        name: &'a str,
+        key: u64,
+        op: MemoOp,
+    },
+    /// A stored memo entry's bytes: the table slot, and the heap of its key, value, deps and cycle reads.
+    #[cfg(feature = "profile")]
+    Stored {
+        name: &'a str,
+        key: u64,
+        bytes: [usize; 5],
+        deps: usize,
+    },
+    /// A case tried at a node: opening, then whether it fired.
+    #[cfg(feature = "profile")]
+    Rule {
+        src: &'a str,
+        fired: Option<bool>,
+    },
+    /// A walk finished one tree.
+    #[cfg(feature = "profile")]
+    Tree {
+        node: &'a str,
+        tree: &'a str,
+    },
     /// A plan node, once per run.
     Plan {
         at: u32,
@@ -102,6 +136,14 @@ pub enum Event<'a> {
         frontend: &'a str,
         reason: &'a str,
     },
+}
+
+#[cfg(feature = "profile")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MemoOp {
+    Hit,
+    Miss,
+    Busy,
 }
 
 #[derive(Clone, Copy, Default)]

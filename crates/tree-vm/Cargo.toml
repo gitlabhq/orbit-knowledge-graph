@@ -13,10 +13,11 @@ path = "testkit/main.rs"
 required-features = ["testkit"]
 
 [features]
-profile = ["dep:libproc"]
+profile = ["dep:libproc", "dep:thread_local"]
 testkit = []
 
 [dependencies]
+thread_local = { workspace = true, optional = true }
 cpu-time = { workspace = true }
 lasso = { workspace = true, features = ["multi-threaded", "ahasher"] }
 pest = { workspace = true }

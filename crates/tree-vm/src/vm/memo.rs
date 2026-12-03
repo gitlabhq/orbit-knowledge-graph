@@ -6,10 +6,16 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::base::id::Id;
+#[cfg(feature = "profile")]
+use crate::observe::{Event, MemoOp};
 use crate::program::host::{Arg, Entry};
 use crate::program::{Cache, Key};
 use crate::tree::value::{Val, Vals};
 use crate::vm::{Instances, TREE, Vm};
+#[cfg(feature = "profile")]
+use rustc_hash::FxBuildHasher;
+#[cfg(feature = "profile")]
+use std::hash::BuildHasher as _;
 
 /// The cycle heads a call read, shared copy-on-write: a hit inside a large cycle replays its whole set.
 #[derive(Clone, Default)]
@@ -71,6 +77,22 @@ impl Cycle {
     }
 }
 
+#[cfg(feature = "profile")]
+impl Kept {
+    fn bytes(&self, key: &Key) -> [usize; 5] {
+        let heap = |spilled: bool, n: usize| usize::from(spilled) * n * size_of::<Val>();
+        let deps = usize::from(self.read.spilled()) * self.read.capacity() * size_of::<(u8, u64)>();
+        let reads = (self.within.as_ref()).map_or(0, |(_, r)| r.0.capacity() * size_of::<u32>());
+        [
+            size_of::<(Key, Kept)>() + 1,
+            heap(key.1.spilled(), key.1.capacity()),
+            heap(self.vals.spilled(), self.vals.capacity()),
+            deps,
+            reads,
+        ]
+    }
+}
+
 fn fresh(kept: &Kept, inst: &Instances, round: u64) -> bool {
     kept.read.iter().all(|&(r, e)| inst.read(r) == Some(e))
         && (kept.within.as_ref()).is_none_or(|(at, _)| *at == round)
@@ -118,12 +140,38 @@ impl Vm<'_> {
         let engine = self.view.engine;
         let registry = &engine.image.runtime.registry;
         let def = registry.def_of(callee).map(|d| &engine.image.plan.defs[d]);
+        #[cfg(feature = "profile")]
+        let (module, name) = match def {
+            Some(d) => ("", d.name.as_str()),
+            None => (registry.module_of(callee), registry.function(callee).name),
+        };
+        #[cfg(feature = "profile")]
+        let call = |begin| {
+            engine.on(Event::Call {
+                module,
+                name,
+                begin,
+            })
+        };
+        #[cfg(feature = "profile")]
+        let memo = |key: &Key, op| {
+            engine.on(Event::Memo {
+                name,
+                key: FxBuildHasher.hash_one(key),
+                op,
+            })
+        };
         let cache = match def {
             Some(d) => d.cache,
             None if registry.function(callee).cache => Cache::On,
             None => {
                 self.count(callee, |c| c.calls += 1);
-                return self.invoke(callee, &args);
+                #[cfg(feature = "profile")]
+                call(true);
+                let found = self.invoke(callee, &args);
+                #[cfg(feature = "profile")]
+                call(false);
+                return found;
             }
         };
         let key = key(
@@ -137,6 +185,8 @@ impl Vm<'_> {
                 self.frame.cycle.reinvoking.remove(&key);
                 return found;
             }
+            #[cfg(feature = "profile")]
+            memo(&key, MemoOp::Busy);
             let found = partial.clone();
             let head = self.frame.cycle.head(&key);
             self.frame.cycle.reads.insert(head);
@@ -155,12 +205,16 @@ impl Vm<'_> {
                 self.frame.cycle.reads.merge(&read);
             }
             self.count(callee, |c| c.hits += 1);
+            #[cfg(feature = "profile")]
+            memo(&key, MemoOp::Hit);
             return found;
         }
         self.count(callee, |c| {
             c.misses += 1;
             c.calls += 1;
         });
+        #[cfg(feature = "profile")]
+        (memo(&key, MemoOp::Miss), call(true));
         Memo::sweep(self.inst, round);
         self.frame.cycle.open.insert(key.clone(), Vals::new());
         let outer = std::mem::take(&mut self.frame.cycle.reads);
@@ -188,6 +242,8 @@ impl Vm<'_> {
             cycle.round += 1;
             self.count(callee, |c| c.cycles += 1);
         };
+        #[cfg(feature = "profile")]
+        call(false);
         let cycle = &mut self.frame.cycle;
         cycle.open.remove(&key);
         let read = cycle.reads.clone();
@@ -212,6 +268,13 @@ impl Vm<'_> {
                         within: provisional.then(|| (round, read)),
                         hit: Cell::new(false),
                     };
+                    #[cfg(feature = "profile")]
+                    engine.on(Event::Stored {
+                        name,
+                        key: FxBuildHasher.hash_one(&key),
+                        bytes: kept.bytes(&key),
+                        deps: kept.read.len(),
+                    });
                     memo.entries.insert(key.clone(), kept);
                     if let Cache::Lru(bound) = cache
                         && !provisional
