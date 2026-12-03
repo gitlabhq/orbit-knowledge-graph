@@ -457,7 +457,7 @@ async fn run_stages(ctx: &mut QueryPipelineContext) -> Result<PipelineOutput, Pi
         .await?
         .then(&Traced(
             compilation,
-            &CompilationStage::<query_data_model::ClickHouseDataModel>::new(),
+            &CompilationStage::<query_data_model::ClickHouseDataModel>::default(),
         ))
         .await?
         .then(&Traced(execution, &ExecutionStage(executor)))

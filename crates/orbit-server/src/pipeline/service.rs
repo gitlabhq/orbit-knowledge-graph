@@ -16,7 +16,8 @@ use tonic::{Status, Streaming};
 use ontology::introspection::SchemaResponse;
 use query_engine::compiler::Frontend;
 use query_engine::pipeline::{
-    MultiObserver, PipelineError, PipelineObserver, PipelineRunner, QueryPipelineContext, TypeMap,
+    MultiObserver, PipelineError, PipelineObserver, PipelineRunner, PipelineStage,
+    QueryPipelineContext, TypeMap,
 };
 use query_engine::shared::{PipelineOutput, RemoteStages, run_remote};
 
@@ -144,11 +145,11 @@ impl QueryPipelineService {
                 return Ok(QueryServiceOutput::Schema(response));
             }
 
+            SecurityStage.execute(&mut ctx, &mut obs).await?;
             let output = run_remote(
                 &mut ctx,
                 &mut obs,
                 RemoteStages {
-                    security: &SecurityStage,
                     executor: ClickHouseExecutor {
                         migration_version: schema.migration_version,
                     },

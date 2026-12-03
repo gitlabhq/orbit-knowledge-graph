@@ -10,30 +10,26 @@ use crate::types::{
     AuthorizationOutput, ExtractionOutput, HydrationOutput, PipelineOutput, RedactionOutput,
 };
 
-pub struct RemoteStages<'a, Sec, X, Auth, Red, Hyd> {
-    pub security: &'a Sec,
+pub struct RemoteStages<'a, X, Auth, Red, Hyd> {
     pub executor: X,
     pub authorization: &'a Auth,
     pub redaction: &'a Red,
     pub hydration: &'a Hyd,
 }
 
-pub async fn run_remote<Sec, X, Auth, Red, Hyd>(
+pub async fn run_remote<X, Auth, Red, Hyd>(
     ctx: &mut QueryPipelineContext,
     obs: &mut dyn PipelineObserver,
-    stages: RemoteStages<'_, Sec, X, Auth, Red, Hyd>,
+    stages: RemoteStages<'_, X, Auth, Red, Hyd>,
 ) -> Result<PipelineOutput, PipelineError>
 where
-    Sec: PipelineStage<Input = (), Output = ()>,
     X: QueryExecutor,
     Auth: PipelineStage<Input = ExtractionOutput, Output = AuthorizationOutput>,
     Red: PipelineStage<Input = AuthorizationOutput, Output = RedactionOutput>,
     Hyd: PipelineStage<Input = RedactionOutput, Output = HydrationOutput>,
 {
     let output = PipelineRunner::start(ctx, obs)
-        .then(stages.security)
-        .await?
-        .then(&CompilationStage::<ClickHouseDataModel>::new())
+        .then(&CompilationStage::<ClickHouseDataModel>::default())
         .await?
         .then(&ExecutionStage(stages.executor))
         .await?
@@ -48,9 +44,7 @@ where
         .then(&OutputStage)
         .await?
         .finish();
-    output
-        .ok_or_else(|| PipelineError::custom("OutputStage did not produce PipelineOutput"))
-        .inspect_err(|error| obs.record_error(error))
+    require_output(output, obs)
 }
 
 struct NoHydrationStage;
@@ -81,8 +75,8 @@ pub async fn run_local<X: QueryExecutor>(
     obs: &mut dyn PipelineObserver,
     executor: X,
 ) -> Result<PipelineOutput, PipelineError> {
-    PipelineRunner::start(ctx, obs)
-        .then(&CompilationStage::<DuckDbDataModel>::new())
+    let output = PipelineRunner::start(ctx, obs)
+        .then(&CompilationStage::<DuckDbDataModel>::default())
         .await?
         .then(&ExecutionStage(executor))
         .await?
@@ -92,6 +86,15 @@ pub async fn run_local<X: QueryExecutor>(
         .await?
         .then(&OutputStage)
         .await?
-        .finish()
+        .finish();
+    require_output(output, obs)
+}
+
+fn require_output(
+    output: Option<PipelineOutput>,
+    obs: &mut dyn PipelineObserver,
+) -> Result<PipelineOutput, PipelineError> {
+    output
         .ok_or_else(|| PipelineError::custom("OutputStage did not produce PipelineOutput"))
+        .inspect_err(|error| obs.record_error(error))
 }

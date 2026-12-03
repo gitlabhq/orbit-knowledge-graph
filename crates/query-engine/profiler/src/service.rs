@@ -57,7 +57,7 @@ impl ProfilerPipelineService {
         };
 
         let output = PipelineRunner::start(&mut ctx, &mut obs)
-            .then(&CompilationStage::<query_data_model::ClickHouseDataModel>::new())
+            .then(&CompilationStage::<query_data_model::ClickHouseDataModel>::default())
             .await?
             .then(&ProfilerExecutor)
             .await?

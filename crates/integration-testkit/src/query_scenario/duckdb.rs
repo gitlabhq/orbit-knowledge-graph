@@ -10,7 +10,7 @@ use query_engine::pipeline::{NoOpObserver, PipelineError, QueryPipelineContext, 
 use query_engine::shared::{PipelineOutput, run_local};
 
 use super::coverage::Coverage;
-use super::engine::{Engine, Planned, run_all, run_steps};
+use super::engine::{Engine, Plan, plans, run_all, run_steps};
 use super::seed_preset;
 use super::stages::RecordingExecutor;
 use crate::scenario::seed::{group_by_columns, values_insert};
@@ -18,18 +18,20 @@ use crate::scenario::{Backend, Seed};
 
 pub fn run_duckdb_dir(root: &str, presets: &str, seed: &str) -> Coverage {
     let presets = Path::new(presets);
-    let env = DuckdbEnv {
+    let env = Arc::new(DuckdbEnv {
         ontology: Arc::new(crate::load_unprefixed_ontology()),
         base: seed_preset(presets, seed),
-        coverage: Mutex::new(Coverage::default()),
-    };
+        coverage: Mutex::default(),
+    });
     tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("DuckDB scenario runtime")
-        .block_on(run_all::<DuckdbEngine>(Path::new(root), presets, |_| env))
-        .coverage
-        .into_inner()
-        .unwrap()
+        .block_on(run_all::<DuckdbEngine>(
+            plans::<DuckdbEngine>(Path::new(root)),
+            Arc::clone(&env),
+            presets,
+        ));
+    std::mem::take(&mut env.coverage.lock().unwrap())
 }
 
 struct DuckdbEnv {
@@ -78,12 +80,7 @@ impl Engine for DuckdbEngine<'_> {
         .await
     }
 
-    async fn run_scenario(env: &DuckdbEnv, plan: Planned, presets: &Path) {
-        let Planned {
-            name,
-            config,
-            steps,
-        } = plan;
+    async fn run_scenario(env: &DuckdbEnv, (name, config, steps): Plan, presets: &Path) {
         let ontology = config.ontology_overlay.as_deref().map_or_else(
             || Arc::clone(&env.ontology),
             |name| Arc::new(crate::load_ontology_overlay(name)),

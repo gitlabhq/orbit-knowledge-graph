@@ -76,7 +76,7 @@ async fn execute_project_query(db: &TestContext) -> Result<String, PipelineError
     PipelineRunner::start(&mut ctx, &mut NoOpObserver)
         .then(&SecurityStage)
         .await?
-        .then(&CompilationStage::<query_data_model::ClickHouseDataModel>::new())
+        .then(&CompilationStage::<query_data_model::ClickHouseDataModel>::default())
         .await?
         .then(&ExecutionStage(executor))
         .await?;

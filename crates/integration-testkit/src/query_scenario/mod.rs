@@ -10,6 +10,7 @@ mod regression;
 mod response;
 mod stages;
 
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::path::Path;
 use std::sync::Arc;
@@ -17,16 +18,14 @@ use std::sync::Arc;
 use datasets::{Database, Datasets};
 use futures::FutureExt;
 use query_engine::compiler::{AccessLevel, AuthorizedPath, Frontend, Input, SecurityContext};
-use query_engine::pipeline::{
-    NoOpObserver, PipelineError, PipelineRunner, QueryPipelineContext, TypeMap,
-};
+use query_engine::pipeline::{NoOpObserver, PipelineError, QueryPipelineContext, TypeMap};
 use query_engine::shared::content::ColumnResolverRegistry;
 use query_engine::shared::{PipelineOutput, RemoteStages, run_remote};
 use response::{
     assert_compilation, assert_output, assert_pagination, assert_repeated_response, repeat_count,
     validate_response,
 };
-use stages::{MockAuthorizationStage, Passthrough};
+use stages::MockAuthorizationStage;
 
 use crate::context::TestContext;
 use crate::mock_redaction::MockRedactionService;
@@ -42,9 +41,7 @@ pub use format::{
 };
 pub(crate) use response::shown_private_detail;
 
-use orbit_server::pipeline::{
-    ClickHouseExecutor, HydrationStage, RedactionStage, RoutingOutput, RoutingStage,
-};
+use orbit_server::pipeline::{ClickHouseExecutor, HydrationStage, RedactionStage};
 
 pub fn validate_parse(root: &str) {
     let root = Path::new(root);
@@ -90,61 +87,23 @@ fn seed_preset(presets_dir: &Path, name: &str) -> Seed {
 }
 
 pub async fn run_dir(ctx: &TestContext, root: &str, presets: &str) {
-    engine::run_all::<ClickhouseEngine>(Path::new(root), Path::new(presets), |plans| {
-        let databases: Vec<_> = plans
-            .iter()
-            .map(|plan| Database::for_scenario(&plan.config, &plan.steps, &plan.name))
-            .collect();
-        ClickhouseEnv {
-            ctx: ctx.clone(),
-            datasets: Datasets::new(databases.iter()),
-        }
-    })
-    .await;
+    let plans = engine::plans::<ClickhouseEngine>(Path::new(root));
+    let databases: HashMap<String, Database> = plans
+        .iter()
+        .map(|(name, config, steps)| (name.clone(), Database::for_scenario(config, steps, name)))
+        .collect();
+    let env = ClickhouseEnv {
+        ctx: ctx.clone(),
+        datasets: Datasets::new(databases.values()),
+        databases,
+    };
+    engine::run_all::<ClickhouseEngine>(plans, Arc::new(env), Path::new(presets)).await;
 }
 
 struct ClickhouseEnv {
     ctx: TestContext,
     datasets: Datasets,
-}
-
-async fn run_scenario(env: &ClickhouseEnv, plan: engine::Planned, presets: &Path) {
-    let engine::Planned {
-        name,
-        config,
-        steps,
-    } = plan;
-    let (ctx, datasets) = (&env.ctx, &env.datasets);
-    let database = Database::for_scenario(&config, &steps, &name);
-    let outcome = AssertUnwindSafe(async {
-        let ctx = match &database {
-            Database::Base => ctx.clone(),
-            Database::Shared(dataset) => {
-                datasets
-                    .acquire(
-                        dataset,
-                        datasets::prepare(ctx, &config, dataset, presets, &name),
-                    )
-                    .await
-            }
-            Database::Private(fork) => datasets::prepare(ctx, &config, fork, presets, &name).await,
-        };
-        run_case(&ctx, &config, &steps, &name, presets).await;
-    })
-    .catch_unwind()
-    .await;
-    let cleanup = match &database {
-        Database::Base => Ok(()),
-        Database::Shared(dataset) => {
-            AssertUnwindSafe(datasets.release(ctx, dataset))
-                .catch_unwind()
-                .await
-        }
-        Database::Private(fork) => AssertUnwindSafe(ctx.drop_fork(fork)).catch_unwind().await,
-    };
-    if let Err(failure) = outcome.and(cleanup) {
-        resume_unwind(failure);
-    }
+    databases: HashMap<String, Database>,
 }
 
 async fn run_case(
@@ -194,8 +153,44 @@ impl engine::Engine for ClickhouseEngine<'_> {
 
     type Env = ClickhouseEnv;
 
-    async fn run_scenario(env: &ClickhouseEnv, plan: engine::Planned, presets: &Path) {
-        run_scenario(env, plan, presets).await;
+    async fn run_scenario(
+        env: &ClickhouseEnv,
+        (name, config, steps): engine::Plan,
+        presets: &Path,
+    ) {
+        let (ctx, datasets) = (&env.ctx, &env.datasets);
+        let database = &env.databases[&name];
+        let outcome = AssertUnwindSafe(async {
+            let ctx = match database {
+                Database::Base => ctx.clone(),
+                Database::Shared(dataset) => {
+                    datasets
+                        .acquire(
+                            dataset,
+                            datasets::prepare(ctx, &config, dataset, presets, &name),
+                        )
+                        .await
+                }
+                Database::Private(fork) => {
+                    datasets::prepare(ctx, &config, fork, presets, &name).await
+                }
+            };
+            run_case(&ctx, &config, &steps, &name, presets).await;
+        })
+        .catch_unwind()
+        .await;
+        let cleanup = match database {
+            Database::Base => Ok(()),
+            Database::Shared(dataset) => {
+                AssertUnwindSafe(datasets.release(ctx, dataset))
+                    .catch_unwind()
+                    .await
+            }
+            Database::Private(fork) => AssertUnwindSafe(ctx.drop_fork(fork)).catch_unwind().await,
+        };
+        if let Err(failure) = outcome.and(cleanup) {
+            resume_unwind(failure);
+        }
     }
 
     async fn seed(&self, seed: &Seed, name: &str) {
@@ -224,19 +219,10 @@ impl engine::Engine for ClickhouseEngine<'_> {
             server_extensions,
             phases: TypeMap::default(),
         };
-        let mut obs = NoOpObserver;
-        let route = PipelineRunner::start(&mut ctx, &mut obs)
-            .then(&RoutingStage)
-            .await?
-            .finish();
-        if let Some(RoutingOutput::Schema(_)) = route {
-            return Err(PipelineError::custom("schema calls are not graph queries"));
-        }
         run_remote(
             &mut ctx,
-            &mut obs,
+            &mut NoOpObserver,
             RemoteStages {
-                security: &Passthrough,
                 executor: ClickHouseExecutor {
                     migration_version: 0,
                 },

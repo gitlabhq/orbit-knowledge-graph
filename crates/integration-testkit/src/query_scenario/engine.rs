@@ -6,7 +6,7 @@ use query_engine::formatters::{GraphFormatter, ResultFormatter};
 use query_engine::pipeline::PipelineError;
 use query_engine::shared::PipelineOutput;
 
-use super::format::{QueryExpect, QueryScenario, QueryStep, ScenarioConfig};
+use super::format::{QueryExpect, QueryStep, ScenarioConfig};
 use super::pagination::{PageCollection, assert_page_bounds, page_query, unpaginated};
 use super::{
     assert_compilation, assert_output, assert_pagination, assert_repeated_response, read_scenarios,
@@ -15,11 +15,7 @@ use super::{
 use crate::collect_subtest_results;
 use crate::scenario::{self, Backend, Seed};
 
-pub(super) struct Planned {
-    pub(super) name: String,
-    pub(super) config: ScenarioConfig,
-    pub(super) steps: Vec<QueryStep>,
-}
+pub(super) type Plan = (String, ScenarioConfig, Vec<QueryStep>);
 
 pub(super) trait Engine: Sized {
     const BACKEND: Backend;
@@ -30,19 +26,19 @@ pub(super) trait Engine: Sized {
 
     async fn run(&self, query: &str, frontend: Frontend) -> Result<PipelineOutput, PipelineError>;
 
-    fn run_scenario(
-        env: &Self::Env,
-        plan: Planned,
-        presets: &Path,
-    ) -> impl Future<Output = ()> + Send;
+    fn run_scenario(env: &Self::Env, plan: Plan, presets: &Path)
+    -> impl Future<Output = ()> + Send;
 }
 
-pub(super) async fn run_all<E: Engine>(
-    root: &Path,
-    presets: &Path,
-    env: impl FnOnce(&[Planned]) -> E::Env,
-) -> E::Env {
-    let mut scenarios = scenarios_for::<E>(root);
+pub(super) fn plans<E: Engine>(root: &Path) -> Vec<Plan> {
+    let mut files = Vec::new();
+    scenario::discover(root, &mut files);
+    files.sort();
+    let mut scenarios: Vec<_> = files
+        .iter()
+        .flat_map(|file| read_scenarios(root, file))
+        .filter(|(_, scenario)| scenario.config.backends.contains(&E::BACKEND))
+        .collect();
     assert!(
         !scenarios.is_empty(),
         "no {} query scenarios found under {}",
@@ -63,24 +59,21 @@ pub(super) async fn run_all<E: Engine>(
     }
 
     scenario::assert_distinct_database_names(scenarios.iter().map(|(name, _)| name.clone()));
+    scenarios
+        .into_iter()
+        .map(|(name, scenario)| {
+            let (config, steps) = scenario.into_steps(&name);
+            (name, config, steps)
+        })
+        .collect()
+}
 
+pub(super) async fn run_all<E: Engine>(plans: Vec<Plan>, env: Arc<E::Env>, presets: &Path) {
     let concurrency: usize = std::env::var("SUBTEST_CONCURRENCY")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(8);
     let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency));
-    let plans: Vec<Planned> = scenarios
-        .into_iter()
-        .map(|(name, scenario)| {
-            let (config, steps) = scenario.into_steps(&name);
-            Planned {
-                name,
-                config,
-                steps,
-            }
-        })
-        .collect();
-    let env = Arc::new(env(&plans));
     let presets: Arc<Path> = Arc::from(presets);
 
     let mut handles = Vec::new();
@@ -88,7 +81,7 @@ pub(super) async fn run_all<E: Engine>(
         let semaphore = Arc::clone(&semaphore);
         let env = Arc::clone(&env);
         let presets = Arc::clone(&presets);
-        let name = plan.name.clone();
+        let name = plan.0.clone();
         let task_name = name.clone();
         let handle = tokio::task::spawn(async move {
             let _permit = semaphore.acquire_owned().await.unwrap();
@@ -101,18 +94,6 @@ pub(super) async fn run_all<E: Engine>(
     }
 
     collect_subtest_results(handles).await;
-    Arc::into_inner(env).expect("scenario tasks released the environment")
-}
-
-pub(super) fn scenarios_for<E: Engine>(root: &Path) -> Vec<(String, QueryScenario)> {
-    let mut files = Vec::new();
-    scenario::discover(root, &mut files);
-    files.sort();
-    files
-        .iter()
-        .flat_map(|file| read_scenarios(root, file))
-        .filter(|(_, scenario)| scenario.config.backends.contains(&E::BACKEND))
-        .collect()
 }
 
 pub(super) async fn run_steps(engine: &impl Engine, steps: &[QueryStep], name: &str) {
@@ -137,7 +118,7 @@ async fn run_frontend<E: Engine>(
     expect: &QueryExpect,
     name: &str,
 ) {
-    let backend = E::BACKEND.name();
+    let backend = &E::BACKEND.to_string();
     let label = &format!("{name} [{key} on {backend}]");
     expect.validate_pages_exclusive(label);
 
