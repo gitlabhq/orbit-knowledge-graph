@@ -33,6 +33,7 @@ pub(crate) fn run(path: PathBuf, options: incremental::Options, detach: bool) ->
     }
 
     tui::intro("Orbit index")?;
+    let stats = options.stats;
     let outcome = index_showing_progress(path, options);
     if let Err(error) = &outcome
         && let Some(NoRepositoryFound(folder)) = error.downcast_ref()
@@ -40,6 +41,11 @@ pub(crate) fn run(path: PathBuf, options: incremental::Options, detach: bool) ->
         return show_how_to_pick_a_repository(folder);
     }
     let outputs = close_screen_on_failure(outcome)?;
+    if stats {
+        for output in &outputs {
+            tui::card("Slowest files", output.slowest_files().join("\n"))?;
+        }
+    }
     if let Some(name) = suggested_grep(&outputs) {
         tui::card("Try it", grep_command_line(&name))?;
     }

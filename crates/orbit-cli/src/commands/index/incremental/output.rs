@@ -7,7 +7,11 @@ use code_graph_incremental::language::Language;
 use code_graph_incremental::{Envelope, Scalar};
 use orbit_arrow::ArrowUtils;
 use rustc_hash::FxHashSet;
-use tree_vm::{Engine, Session};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use rustc_hash::FxHashMap;
+use tree_vm::{Engine, Event, Observer, Session};
 
 use crate::database::GraphWriter;
 use crate::workspace::GitInfo;
@@ -17,6 +21,52 @@ pub(crate) struct FamilyOutput {
     family: String,
     files: usize,
     pub(super) skipped_files: usize,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub(super) struct SlowFile {
+    path: String,
+    language: String,
+    ms: f64,
+}
+
+impl SlowFile {
+    pub(super) fn line(&self) -> String {
+        format!("{:<10} {:>6.0} ms  {}", self.language, self.ms, self.path)
+    }
+}
+
+/// Each input's time summed over the scans that walked it.
+#[derive(Default)]
+pub(super) struct Timings(Mutex<FxHashMap<String, Duration>>);
+
+impl Observer for Timings {
+    fn on(&self, _: &str, e: Event<'_>) {
+        if let Event::Node { tree, elapsed, .. } = e
+            && !tree.is_empty()
+        {
+            let mut spent = self.0.lock().expect("timings are never poisoned");
+            *spent.entry(tree.to_string()).or_default() += elapsed;
+        }
+    }
+}
+
+impl Timings {
+    pub(super) fn slowest(&self, count: usize) -> Vec<SlowFile> {
+        let spent = self.0.lock().expect("timings are never poisoned");
+        let mut files: Vec<(&String, &Duration)> = spent.iter().collect();
+        files.sort_by_key(|(_, elapsed)| std::cmp::Reverse(**elapsed));
+        (files.into_iter())
+            .filter_map(|(path, elapsed)| {
+                Some(SlowFile {
+                    path: path.clone(),
+                    language: Language::from_path(path)?.name().to_owned(),
+                    ms: elapsed.as_secs_f64() * 1000.0,
+                })
+            })
+            .take(count)
+            .collect()
+    }
 }
 
 pub(super) struct Exporter<'a> {

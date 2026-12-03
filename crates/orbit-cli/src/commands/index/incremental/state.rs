@@ -12,7 +12,7 @@ use rustc_hash::FxHashSet;
 use tree_vm::{Engine, Meter, Session};
 
 use super::input;
-use super::output::{self, Exporter, FamilyOutput, Replacement};
+use super::output::{self, Exporter, FamilyOutput, Replacement, Timings};
 use super::{FamilyBars, RepositoryBars};
 use crate::database::{GraphWriter, manifest};
 use crate::tui;
@@ -25,6 +25,7 @@ pub(super) struct Project<'a> {
     pub manifest_path: &'a Path,
     pub state_dir: PathBuf,
     pub budget_ms: u64,
+    pub timings: &'a Arc<Timings>,
     pub cancel: &'a Arc<AtomicBool>,
     pub progress: Option<&'a Arc<RepositoryBars>>,
     pub working: workspace::GitChanges,
@@ -75,7 +76,7 @@ impl Project<'_> {
                     return Err(tui::cancelled("Indexing cancelled."));
                 }
                 let read_at = SystemTime::now();
-                let engine = code_graph_incremental::CodeGraph::engine(family.group()).build()?;
+                let engine = engine(family, self.timings)?;
                 let (session, report) =
                     self.indexing(paths)
                         .reindex(&engine, family, Session::default())?;
@@ -108,7 +109,7 @@ impl Project<'_> {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let sessions = Saved::open(&self.state_dir, &families)?;
+        let sessions = Saved::open(&self.state_dir, &families, self.timings)?;
         let saved_files = sessions.files();
         let changes = self.changes(&saved, owner, &families, &saved_files)?;
         let reader = Reader {
@@ -118,6 +119,7 @@ impl Project<'_> {
             owner,
             families: &families,
             saved_files: &saved_files,
+            timings: self.timings,
             indexing: &|paths| self.indexing(paths),
         };
         let work = reader.work(changes.changed, changes.removed)?;
@@ -265,6 +267,12 @@ impl Project<'_> {
     }
 }
 
+fn engine(family: Language, timings: &Arc<Timings>) -> Result<Engine> {
+    Ok(code_graph_incremental::CodeGraph::engine(family.group())
+        .observer(timings.clone())
+        .build()?)
+}
+
 fn snapshot_file(state_dir: &Path, family: Language) -> PathBuf {
     state_dir.join(format!("graph.{}.bin", family.group()))
 }
@@ -370,9 +378,13 @@ pub(super) type SavedFiles = BTreeMap<&'static str, Vec<String>>;
 pub(super) struct Saved(BTreeMap<&'static str, (Engine, Session)>);
 
 impl Saved {
-    pub(super) fn open(state_dir: &Path, families: &[Language]) -> Result<Self> {
+    pub(super) fn open(
+        state_dir: &Path,
+        families: &[Language],
+        timings: &Arc<Timings>,
+    ) -> Result<Self> {
         let open = |family: &Language| -> Result<_> {
-            let engine = code_graph_incremental::CodeGraph::engine(family.group()).build()?;
+            let engine = engine(*family, timings)?;
             let path = snapshot_file(state_dir, *family);
             let session = match Session::open(&path, &engine) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Session::default(),
@@ -447,6 +459,7 @@ pub(super) struct Reader<'a> {
     pub owner: Option<Language>,
     pub families: &'a [Language],
     pub saved_files: &'a SavedFiles,
+    pub timings: &'a Arc<Timings>,
     pub indexing: &'a IndexingFor<'a>,
 }
 
@@ -522,10 +535,7 @@ impl Reader<'_> {
     ) -> Result<(Refreshed, Vec<String>, bool)> {
         let (engine, session) = match opened {
             Some(opened) => opened,
-            None => (
-                code_graph_incremental::CodeGraph::engine(family.group()).build()?,
-                Session::default(),
-            ),
+            None => (engine(family, self.timings)?, Session::default()),
         };
         let before: FxHashSet<String> = driver::names(&session).map(str::to_string).collect();
         let (session, report) = (self.indexing)(paths).reindex(&engine, family, session)?;
@@ -607,6 +617,7 @@ mod tests {
             manifest_path: &manifest_path,
             state_dir: state_dir.clone(),
             budget_ms: u64::MAX,
+            timings: &Arc::default(),
             cancel: &Arc::new(AtomicBool::new(false)),
             progress: None,
             working: workspace::GitChanges::default(),
