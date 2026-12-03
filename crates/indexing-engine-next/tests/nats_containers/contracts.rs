@@ -13,6 +13,7 @@ use indexing_engine_next::backend::{
     DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome,
 };
 use indexing_engine_next::backend::{Delivery, TaskMessage, TaskProgress, WorkerKey};
+use indexing_engine_next::backend::{EventConsumer, EventDelivery, EventStream, StreamEvent};
 use indexing_engine_next::lease::{Fence, HeldLease, HolderId, Lease};
 use indexing_engine_next::nats::{NatsSettings, open_backend};
 use indexing_engine_next::testkit::memory::MemoryBackend;
@@ -494,4 +495,245 @@ fn task_message(id: u128) -> TaskMessage {
 
 fn lane_of(message: &TaskMessage) -> LaneId {
     LaneId::new(message.worker.clone(), message.lane.clone())
+}
+
+const LINGER: Duration = Duration::from_millis(300);
+
+#[tokio::test(start_paused = true)]
+async fn the_memory_event_stream_keeps_every_contract() {
+    check_every_event_contract(&Harness::Memory(MemoryBackend::default())).await;
+}
+
+#[tokio::test]
+async fn the_nats_event_stream_keeps_every_contract() {
+    check_every_event_contract(&Harness::start_nats().await).await;
+}
+
+#[tokio::test]
+async fn the_nats_event_stream_reads_a_stream_that_another_system_owns() {
+    let harness = NatsHarness::start().await;
+    let jetstream = async_nats::jetstream::new(harness.client.clone());
+    jetstream
+        .create_stream(async_nats::jetstream::stream::Config {
+            name: "SIPHON_CONTRACT".to_owned(),
+            subjects: vec!["siphon.contract.>".to_owned()],
+            ..Default::default()
+        })
+        .await
+        .expect("the other system creates its stream");
+    jetstream
+        .publish(
+            "siphon.contract.projects",
+            b"\x28\xb5\x2f\xfd".as_slice().into(),
+        )
+        .await
+        .expect("the other system publishes")
+        .await
+        .expect("NATS stores the event");
+    let events = harness
+        .backend
+        .events
+        .clone()
+        .expect("NATS has an event stream");
+
+    let delivery = pull_events_within(
+        events.as_ref(),
+        &consumer("siphon", &["siphon.contract.projects"], 10),
+        Duration::from_secs(2),
+    )
+    .await;
+
+    let delivery = delivery.expect("the consumer reads the stream of the other system");
+    assert_eq!(delivery.events[0].payload, b"\x28\xb5\x2f\xfd");
+    assert_eq!(delivery.events[0].lane, None);
+}
+
+#[tokio::test]
+async fn a_nats_event_consumer_of_a_subject_that_no_stream_holds_fails() {
+    let harness = NatsHarness::start().await;
+    let events = harness
+        .backend
+        .events
+        .clone()
+        .expect("NATS has an event stream");
+
+    let pulled = events
+        .pull(&consumer("nowhere", &["nobody.publishes.here"], 10))
+        .await;
+
+    let message = pulled
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(message.contains("nobody.publishes.here"), "{message}");
+}
+
+async fn check_every_event_contract(harness: &Harness) {
+    let events = harness
+        .backend()
+        .events
+        .expect("the backend has an event stream");
+    let events = events.as_ref();
+    a_consumer_reads_only_its_subjects_in_order(events).await;
+    a_full_batch_comes_at_once_and_holds_back_the_next_one(harness, events).await;
+    a_short_batch_comes_after_its_linger(harness, events).await;
+    a_negative_ack_brings_the_batch_back_after_its_delay_with_its_count(harness, events).await;
+    two_consumers_of_one_subject_each_read_every_event(events).await;
+}
+
+async fn a_consumer_reads_only_its_subjects_in_order(events: &dyn EventStream) {
+    publish_events(events, "orbit.external.order.a", &[1, 2]).await;
+    publish_events(events, "orbit.external.order.b", &[3]).await;
+    publish_events(events, "orbit.done.order", &[4]).await;
+
+    let reader = consumer("order", &["orbit.external.order.a", "orbit.done.order"], 3);
+    let delivery = pull_events_within(events, &reader, Duration::from_secs(2)).await;
+
+    let delivery = delivery.expect("the consumer reads its subjects");
+    assert_eq!(payloads_of(&delivery), [b"1", b"2", b"4"]);
+    assert_eq!(delivery.events[2].lane, Some(Lane::BACKFILL));
+    delivery
+        .in_flight
+        .ack()
+        .await
+        .expect("the stream takes the ack");
+}
+
+async fn a_full_batch_comes_at_once_and_holds_back_the_next_one(
+    harness: &Harness,
+    events: &dyn EventStream,
+) {
+    publish_events(events, "orbit.external.batch", &[1, 2, 3]).await;
+    let reader = consumer("batch", &["orbit.external.batch"], 2);
+
+    let first = pull_events_within(events, &reader, LINGER / 2).await;
+    let first = first.expect("a full batch does not wait for its linger");
+    assert_eq!(payloads_of(&first), [b"1", b"2"]);
+    let held = pull_events_within(events, &reader, LINGER * 2).await;
+    assert!(
+        held.is_none(),
+        "the next batch waits for the ack of the first"
+    );
+
+    first
+        .in_flight
+        .ack()
+        .await
+        .expect("the stream takes the ack");
+    harness.wait(LINGER).await;
+    let next = pull_events_within(events, &reader, LINGER * 3).await;
+    let next = next.expect("the ack frees the next batch");
+    assert_eq!(payloads_of(&next), [b"3"]);
+    next.in_flight
+        .ack()
+        .await
+        .expect("the stream takes the ack");
+}
+
+async fn a_short_batch_comes_after_its_linger(harness: &Harness, events: &dyn EventStream) {
+    publish_events(events, "orbit.external.linger", &[1]).await;
+    let reader = consumer("linger", &["orbit.external.linger"], 10);
+
+    let early = pull_events_within(events, &reader, LINGER / 3).await;
+    assert!(early.is_none(), "a short batch waits for its linger");
+    harness.wait(LINGER).await;
+    let late = pull_events_within(events, &reader, LINGER * 3).await;
+
+    let late = late.expect("a short batch comes once its linger ends");
+    assert_eq!(payloads_of(&late), [b"1"]);
+    late.in_flight
+        .ack()
+        .await
+        .expect("the stream takes the ack");
+}
+
+async fn a_negative_ack_brings_the_batch_back_after_its_delay_with_its_count(
+    harness: &Harness,
+    events: &dyn EventStream,
+) {
+    publish_events(events, "orbit.external.nack", &[1, 2]).await;
+    let reader = consumer("nack", &["orbit.external.nack"], 2);
+    let first = pull_events_within(events, &reader, Duration::from_secs(2)).await;
+    let first = first.expect("the consumer reads the batch");
+
+    first
+        .in_flight
+        .nack(LINGER * 2)
+        .await
+        .expect("the stream takes the negative ack");
+    let early = pull_events_within(events, &reader, LINGER / 2).await;
+    assert!(early.is_none(), "a batch comes back only after its delay");
+    harness.wait(LINGER * 2).await;
+    let again = pull_events_within(events, &reader, Duration::from_secs(2)).await;
+
+    let again = again.expect("the batch comes back");
+    assert_eq!(payloads_of(&again), [b"1", b"2"]);
+    assert_eq!(again.delivery_count, 2);
+    again
+        .in_flight
+        .ack()
+        .await
+        .expect("the stream takes the ack");
+}
+
+async fn two_consumers_of_one_subject_each_read_every_event(events: &dyn EventStream) {
+    publish_events(events, "orbit.external.fanout", &[1, 2]).await;
+
+    for name in ["fanout-a", "fanout-b"] {
+        let reader = consumer(name, &["orbit.external.fanout"], 2);
+        let delivery = pull_events_within(events, &reader, Duration::from_secs(2)).await;
+        let delivery = delivery.expect("each consumer reads the subject");
+        assert_eq!(payloads_of(&delivery), [b"1", b"2"]);
+        delivery
+            .in_flight
+            .ack()
+            .await
+            .expect("the stream takes the ack");
+    }
+}
+
+async fn publish_events(events: &dyn EventStream, subject: &str, payloads: &[u8]) {
+    for payload in payloads {
+        let lane = subject.starts_with("orbit.done.").then_some(Lane::BACKFILL);
+        let event = StreamEvent {
+            subject: subject.to_owned(),
+            payload: payload.to_string().into_bytes(),
+            lane,
+        };
+        events
+            .publish(event)
+            .await
+            .expect("the stream takes the event");
+    }
+}
+
+async fn pull_events_within(
+    events: &dyn EventStream,
+    reader: &EventConsumer,
+    window: Duration,
+) -> Option<EventDelivery> {
+    match tokio::time::timeout(window, events.pull(reader)).await {
+        Ok(pulled) => Some(pulled.expect("the consumer pulls")),
+        Err(_) => None,
+    }
+}
+
+fn consumer(name: &str, subjects: &[&str], batch: usize) -> EventConsumer {
+    EventConsumer {
+        name: format!("contract-{name}"),
+        subjects: subjects
+            .iter()
+            .map(|subject| (*subject).to_owned())
+            .collect(),
+        batch,
+        linger: LINGER,
+    }
+}
+
+fn payloads_of(delivery: &EventDelivery) -> Vec<&[u8]> {
+    delivery
+        .events
+        .iter()
+        .map(|event| event.payload.as_slice())
+        .collect()
 }

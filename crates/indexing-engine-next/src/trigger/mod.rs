@@ -102,6 +102,10 @@ impl EventBatch {
             .collect()
     }
 
+    pub fn payloads(&self) -> impl Iterator<Item = &[u8]> {
+        self.events.iter().map(|event| event.payload.as_slice())
+    }
+
     pub fn outputs<W: Worker>(&self) -> Result<Vec<W::Output>, serde_json::Error> {
         let subject = done_subject(W::NAME);
         self.events

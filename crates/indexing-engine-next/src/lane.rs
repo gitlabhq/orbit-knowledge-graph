@@ -29,6 +29,10 @@ impl Lane {
         );
         Self(Cow::Borrowed(name))
     }
+
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        is_valid_part(name).then(|| Self(Cow::Owned(name.to_owned())))
+    }
 }
 
 impl LaneId {
@@ -66,10 +70,11 @@ impl FromStr for LaneId {
     fn from_str(id: &str) -> Result<Self, Self::Err> {
         let invalid = || InvalidLaneId(id.to_owned());
         let (worker, lane) = id.split_once('/').ok_or_else(invalid)?;
-        if !is_valid_name(worker) || !is_valid_part(lane) {
+        if !is_valid_name(worker) {
             return Err(invalid());
         }
-        Ok(Self::new(worker, Lane(Cow::Owned(lane.to_owned()))))
+        let lane = Lane::parse(lane).ok_or_else(invalid)?;
+        Ok(Self::new(worker, lane))
     }
 }
 

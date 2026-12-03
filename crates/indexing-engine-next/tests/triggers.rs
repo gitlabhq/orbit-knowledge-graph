@@ -1,12 +1,15 @@
 mod support;
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::anyhow;
 use async_trait::async_trait;
 use indexing_engine_next::Engine;
+use indexing_engine_next::backend::StreamEvent;
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::Testkit;
+use parking_lot::Mutex;
 use support::{SECOND, TestPlanner, TestWorker, tenant};
 
 #[derive(Default)]
@@ -215,4 +218,60 @@ async fn a_stream_trigger_matches_wildcard_subjects() {
             "1s test.worker/default task:2 submitted",
         ]
     );
+}
+
+#[derive(Clone, Default)]
+struct RawPayloadPlanner {
+    payloads: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+#[async_trait]
+impl Planner for RawPayloadPlanner {
+    const NAME: &'static str = "raw.payload.planner";
+
+    fn triggers() -> Vec<Trigger> {
+        vec![Trigger::Stream {
+            subjects: &["siphon.projects"],
+            batch: 10,
+            linger: SECOND,
+        }]
+    }
+
+    async fn plan(&self, _ctx: &mut PlanContext, fired: Fired) -> Result<(), PlanError> {
+        match fired {
+            Fired::Events(batch) => {
+                let mut payloads = self.payloads.lock();
+                payloads.extend(batch.payloads().map(<[u8]>::to_vec));
+            }
+            Fired::Manual { .. } | Fired::Sweep { .. } | Fired::Timer(_) => {}
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_planner_reads_the_raw_payloads_of_events_in_a_format_of_another_system() {
+    let planner = RawPayloadPlanner::default();
+    let payloads = Arc::clone(&planner.payloads);
+    let kit = Testkit::start(Engine::builder().module(|engine| {
+        engine.planner(planner);
+    }));
+    let compressed = b"\x28\xb5\x2f\xfd\x00".to_vec();
+    let event = StreamEvent {
+        subject: "siphon.projects".to_owned(),
+        payload: compressed.clone(),
+        lane: None,
+    };
+    let events = kit
+        .backend()
+        .events
+        .expect("the testkit has an event stream");
+
+    events
+        .publish(event)
+        .await
+        .expect("the stream takes the event");
+    kit.run_until_idle().await;
+
+    assert_eq!(*payloads.lock(), [compressed]);
 }

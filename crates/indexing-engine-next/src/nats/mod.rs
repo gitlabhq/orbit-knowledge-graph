@@ -1,3 +1,4 @@
+mod events;
 mod queue;
 mod resources;
 mod store;
@@ -11,6 +12,7 @@ use crate::backend::Backend;
 use crate::clock::SystemClock;
 use crate::config::NonZeroDuration;
 use crate::lease::LeaseRules;
+use events::NatsEventStream;
 use queue::NatsTaskQueue;
 use resources::{OpenResources, open_resources};
 use store::NatsVersionedStore;
@@ -52,12 +54,17 @@ pub async fn open_backend(
     } = open_resources(&jetstream, &settings).await?;
     Ok(Backend {
         clock: Arc::new(SystemClock),
-        queue: Arc::new(NatsTaskQueue::new(jetstream, stream, opened, &settings)),
+        queue: Arc::new(NatsTaskQueue::new(
+            jetstream.clone(),
+            stream,
+            opened,
+            &settings,
+        )),
         leases: Arc::new(NatsVersionedStore::new(bucket.clone(), "lease")),
         timers: Arc::new(NatsVersionedStore::new(bucket.clone(), "timer")),
         pending: Arc::new(NatsVersionedStore::new(bucket, "pending")),
         progress: Arc::new(NatsVersionedStore::new(progress_bucket, "progress")),
-        events: None,
+        events: Some(Arc::new(NatsEventStream::new(jetstream, &settings))),
         lease_rules: renew_before_ack_wait(&settings),
     })
 }
