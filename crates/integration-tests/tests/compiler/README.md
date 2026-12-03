@@ -221,11 +221,12 @@ ctes:
 
 ```yaml
 ctes:
-  exact_order: [_candidate_p, _candidate_mr]
+  defined: [_candidate_p, _candidate_mr]
 ```
 
-The exact order must list every top-level CTE and can use bound captures.
-Omitting `ctes` leaves definitions unchecked. Empty blocks, empty orders,
+The `defined` list must name every top-level CTE, in any order, and can use
+bound captures. The check also fails when a CTE reads a CTE defined after it.
+Omitting `ctes` leaves definitions unchecked. Empty blocks, empty lists,
 `absent: false`, and combining both forms are rejected.
 
 ## Schema calls
