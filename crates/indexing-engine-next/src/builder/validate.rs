@@ -55,17 +55,28 @@ pub enum BuildError {
 }
 
 pub(super) fn reject_invalid_or_duplicate_names(builder: &EngineBuilder) -> Result<(), BuildError> {
-    reject_invalid_or_duplicate("worker", builder.workers.iter().map(|entry| entry.name))?;
-    reject_invalid_or_duplicate("planner", builder.planners.iter().map(|entry| entry.name))?;
+    reject_invalid_or_duplicate(
+        "worker",
+        builder.module.workers.iter().map(|entry| entry.name),
+    )?;
+    reject_invalid_or_duplicate(
+        "planner",
+        builder.module.planners.iter().map(|entry| entry.name),
+    )?;
     reject_invalid_or_duplicate(
         "reconciler",
-        builder.reconcilers.iter().map(|entry| entry.name),
+        builder.module.reconcilers.iter().map(|entry| entry.name),
     )?;
-    reject_invalid_or_duplicate("pool", builder.pools.iter().copied())
+    reject_invalid_or_duplicate("pool", builder.module.pools.iter().copied())
 }
 
 pub(super) fn reject_unknown_lanes(builder: &EngineBuilder) -> Result<(), BuildError> {
-    let workers: BTreeSet<&str> = builder.workers.iter().map(|entry| entry.name).collect();
+    let workers: BTreeSet<&str> = builder
+        .module
+        .workers
+        .iter()
+        .map(|entry| entry.name)
+        .collect();
     for (lane, config) in &builder.config.lanes {
         if !workers.contains(lane.worker()) {
             return Err(BuildError::UnknownLaneWorker { lane: lane.clone() });
@@ -98,7 +109,7 @@ pub(super) fn reject_lanes_older_than_max_task_age(
 
 pub(super) fn reject_unregistered_pools(builder: &EngineBuilder) -> Result<(), BuildError> {
     for pool in builder.config.pools.keys() {
-        if !builder.pools.contains(&pool.as_str()) {
+        if !builder.module.pools.contains(&pool.as_str()) {
             return Err(BuildError::UnregisteredPool { pool: pool.clone() });
         }
     }
@@ -108,8 +119,13 @@ pub(super) fn reject_unregistered_pools(builder: &EngineBuilder) -> Result<(), B
 pub(super) fn reject_done_triggers_on_unknown_workers(
     builder: &EngineBuilder,
 ) -> Result<(), BuildError> {
-    let workers: BTreeSet<&str> = builder.workers.iter().map(|entry| entry.name).collect();
-    for planner in &builder.planners {
+    let workers: BTreeSet<&str> = builder
+        .module
+        .workers
+        .iter()
+        .map(|entry| entry.name)
+        .collect();
+    for planner in &builder.module.planners {
         for trigger in &planner.triggers {
             if let Trigger::Done(done) = trigger
                 && !workers.contains(done.worker())
@@ -125,7 +141,7 @@ pub(super) fn reject_done_triggers_on_unknown_workers(
 }
 
 pub(super) fn reject_empty_trigger_batches(builder: &EngineBuilder) -> Result<(), BuildError> {
-    for planner in &builder.planners {
+    for planner in &builder.module.planners {
         for trigger in &planner.triggers {
             if let Trigger::Stream { batch: 0, .. } = trigger {
                 return Err(BuildError::EmptyTriggerBatch {
@@ -141,7 +157,7 @@ pub(super) fn reject_unconfigured_timers(builder: &EngineBuilder) -> Result<(), 
     if !builder.config.planner {
         return Ok(());
     }
-    for planner in &builder.planners {
+    for planner in &builder.module.planners {
         for trigger in &planner.triggers {
             if let Trigger::Timer(timer) = trigger
                 && !builder.config.timers.contains_key(*timer)
@@ -158,7 +174,7 @@ pub(super) fn reject_unconfigured_timers(builder: &EngineBuilder) -> Result<(), 
 
 pub(super) fn reject_tables_with_two_writers(builder: &EngineBuilder) -> Result<(), BuildError> {
     let mut writers: BTreeMap<&'static str, &'static str> = BTreeMap::new();
-    for reconciler in &builder.reconcilers {
+    for reconciler in &builder.module.reconcilers {
         for table in reconciler.writes {
             if let Some(first) = writers.insert(table, reconciler.name) {
                 return Err(BuildError::SharedWrite {
@@ -201,7 +217,7 @@ pub(super) fn reject_event_triggers_without_event_stream(
     if backend.events.is_some() {
         return Ok(());
     }
-    for entry in &builder.planners {
+    for entry in &builder.module.planners {
         for trigger in &entry.triggers {
             match trigger {
                 Trigger::Timer(_) => {}

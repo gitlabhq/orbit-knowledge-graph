@@ -3,10 +3,11 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
+use indexing_engine_next::backend::WorkerKey;
+use indexing_engine_next::event::{EngineEvent, Observer, TaskStep};
 use indexing_engine_next::lease::{Fence, Lease};
-use indexing_engine_next::task::WorkerKey;
 use indexing_engine_next::testkit::Testkit;
-use indexing_engine_next::{EngineEvent, Lane, LaneConfig, Observer, TaskStep};
+use indexing_engine_next::{Lane, LaneConfig};
 use parking_lot::Mutex;
 
 use support::{ExclusivePlanner, ExclusiveWorker, HOUR, Run, SECOND, events, nonzero, task_key};
@@ -37,11 +38,9 @@ fn exclusive_flow(slots: u32, worker: ExclusiveWorker, runs: &RecordRuns) -> Tes
     let runs = runs.clone();
     Testkit::new()
         .lane::<ExclusiveWorker>(Lane::DEFAULT, lane)
+        .observer(runs)
         .module(|engine| {
-            engine
-                .worker(worker)
-                .planner(ExclusivePlanner::default())
-                .observer(runs);
+            engine.worker(worker).planner(ExclusivePlanner::default());
         })
 }
 

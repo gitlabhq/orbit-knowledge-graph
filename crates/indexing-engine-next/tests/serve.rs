@@ -5,10 +5,11 @@ use std::time::Duration;
 
 use anyhow::anyhow;
 use async_trait::async_trait;
+use indexing_engine_next::backend::Backend;
+use indexing_engine_next::backend::{Delivery, TaskMessage, TaskQueue};
 use indexing_engine_next::prelude::*;
-use indexing_engine_next::task::{Delivery, TaskMessage, TaskQueue};
 use indexing_engine_next::testkit::memory::MemoryBackend;
-use indexing_engine_next::{Backend, Engine, EngineConfig, LaneConfig, LaneId};
+use indexing_engine_next::{Engine, EngineConfig, LaneConfig, LaneId, Module};
 
 struct NoopWorker;
 
@@ -79,6 +80,10 @@ impl TaskQueue for QuietQueue {
     }
 }
 
+fn register_noop(module: &mut Module) {
+    module.worker(NoopWorker);
+}
+
 fn build_noop_engine(memory: &MemoryBackend, backend: Backend) -> Engine {
     let lane = LaneId::new(NoopWorker::NAME, Lane::DEFAULT);
     let slots = NonZeroU32::new(4).unwrap_or(NonZeroU32::MIN);
@@ -87,9 +92,7 @@ fn build_noop_engine(memory: &MemoryBackend, backend: Backend) -> Engine {
     Engine::builder()
         .config(config)
         .ledger(memory.ledger())
-        .module(|module| {
-            module.worker(NoopWorker);
-        })
+        .module(register_noop)
         .build(backend)
         .expect("the engine builds")
 }
@@ -121,7 +124,8 @@ async fn a_host_builds_the_engine_on_a_backend_then_submits_and_serves() {
     let engine = build_noop_engine(&memory, memory.backend());
 
     let task = engine
-        .submit::<NoopWorker>(Tenant::new("serve"), &7, Lane::DEFAULT)
+        .submit::<NoopWorker>(Tenant::new("serve"), 7)
+        .lane(Lane::DEFAULT)
         .await
         .expect("the submit reaches the backend");
     let serving = tokio::spawn({
@@ -168,9 +172,7 @@ async fn a_submit_fails_for_a_worker_that_no_module_registered() {
         .build(memory.backend())
         .expect("an empty engine builds");
 
-    let submitted = engine
-        .submit::<NoopWorker>(Tenant::new("serve"), &1, Lane::DEFAULT)
-        .await;
+    let submitted = engine.submit::<NoopWorker>(Tenant::new("serve"), 1).await;
 
     let error = submitted.expect_err("the submit names an unregistered worker");
     assert!(error.to_string().contains("serve.noop"), "{error}");

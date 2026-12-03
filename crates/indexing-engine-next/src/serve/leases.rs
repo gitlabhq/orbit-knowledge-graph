@@ -1,10 +1,10 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use super::{Claim, Hold, HolderId, Lease, LeaseRules, Renewal};
-use crate::backend::Ports;
+use crate::backend::Backend;
 use crate::clock::Clock;
-use crate::event::{Failure, Observer, TaskStep};
+use crate::event::{EngineEvent, Failure, Observer, TaskStep};
+use crate::lease::{Claim, Hold, HolderId, Lease, LeaseRules, Renewal};
 use crate::task::{InFlight, TaskMessage, WorkerKey};
 use crate::versioned::{VersionedStore, WriteOutcome};
 
@@ -28,14 +28,14 @@ pub(crate) struct Leases {
 
 impl Leases {
     pub(crate) fn new(
-        ports: &Ports,
+        backend: &Backend,
         observer: Arc<dyn Observer>,
         holder: HolderId,
         rules: LeaseRules,
     ) -> Self {
         Self {
-            store: Arc::clone(&ports.leases),
-            clock: Arc::clone(&ports.clock),
+            store: Arc::clone(&backend.leases),
+            clock: Arc::clone(&backend.clock),
             observer,
             holder,
             rules,
@@ -52,17 +52,20 @@ impl Leases {
         match self.take_if_free(claim, &message.worker_key(), now).await? {
             Some(hold) => {
                 let acquired = TaskStep::LeaseAcquired(hold.clone());
-                self.observer.observe(&message.build_event(now, acquired));
+                self.observer
+                    .observe(&EngineEvent::of_task(message, now, acquired));
                 Ok(Acquisition::Held(hold))
             }
             None => {
                 let delay = self.rules.renew_every;
                 if let Err(error) = in_flight.nack(delay).await {
                     let failed = TaskStep::PortCallFailed(Failure::new("nack_failed", error));
-                    self.observer.observe(&message.build_event(now, failed));
+                    self.observer
+                        .observe(&EngineEvent::of_task(message, now, failed));
                 }
                 let given_back = TaskStep::GivenBack { delay };
-                self.observer.observe(&message.build_event(now, given_back));
+                self.observer
+                    .observe(&EngineEvent::of_task(message, now, given_back));
                 Ok(Acquisition::GivenBack)
             }
         }
@@ -86,20 +89,24 @@ impl Leases {
                     if let Err(error) = in_flight.ack_progress().await {
                         let failure = Failure::new("ack_progress_failed", error);
                         let failed = TaskStep::PortCallFailed(failure);
-                        self.observer.observe(&message.build_event(now, failed));
+                        self.observer
+                            .observe(&EngineEvent::of_task(message, now, failed));
                     }
                     let renewed = TaskStep::Renewed(hold.clone());
-                    self.observer.observe(&message.build_event(now, renewed));
+                    self.observer
+                        .observe(&EngineEvent::of_task(message, now, renewed));
                 }
                 Ok(Extension::Lost) => {
                     let lost = TaskStep::RenewalLost;
-                    self.observer.observe(&message.build_event(now, lost));
+                    self.observer
+                        .observe(&EngineEvent::of_task(message, now, lost));
                     return;
                 }
                 Err(error) => {
                     let failure = Failure::new("lease_renewal_failed", error);
                     let failed = TaskStep::RenewalFailed(failure);
-                    self.observer.observe(&message.build_event(now, failed));
+                    self.observer
+                        .observe(&EngineEvent::of_task(message, now, failed));
                     return;
                 }
             }

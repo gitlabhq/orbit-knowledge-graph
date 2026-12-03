@@ -16,16 +16,18 @@ use serde::Serialize;
 use tokio::runtime::{Handle, RuntimeFlavor};
 
 use crate::backend::Backend;
-use crate::builder::{Engine, EngineBuilder, ErasedPlanner};
+use crate::builder::{Engine, EngineBuilder, ErasedPlanner, Module};
 use crate::config::{EngineConfig, LaneConfig, PoolConfig, TimerConfig};
+use crate::event::Observer;
 use crate::lane::{Lane, LaneId};
 use crate::lease::HolderId;
 use crate::ledger::{JobSummary, Ledger};
 use crate::payload::{Key, Tenant};
 use crate::planner::{Plan, PlanError, Planner};
 use crate::reconciler::{ReconcileBackend, ReconcileContext, Reconciler};
+use crate::serve::list_event_sources;
 use crate::stream::{EventConsumer, EventStream, StreamEvent};
-use crate::trigger::{Fired, list_event_sources};
+use crate::trigger::Fired;
 use crate::worker::Worker;
 
 pub use ledger::{MemoryLedger, TaskSummary};
@@ -65,8 +67,13 @@ impl Testkit {
         Self::default()
     }
 
-    pub fn module(mut self, register: impl FnOnce(&mut EngineBuilder)) -> Self {
+    pub fn module(mut self, register: impl FnOnce(&mut Module)) -> Self {
         self.builder = self.builder.module(register);
+        self
+    }
+
+    pub fn observer<O: Observer>(mut self, observer: O) -> Self {
+        self.builder = self.builder.observer(observer);
         self
     }
 
@@ -188,9 +195,7 @@ impl Testkit {
                     planner: true,
                     ..self.config.clone()
                 })
-                .module(|engine| {
-                    engine.observer(observer);
-                });
+                .observer(observer);
             let memory = MemoryBackend::default();
             let backend = match &self.wrap_backend {
                 Some(wrap) => wrap(memory.backend()),

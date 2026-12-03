@@ -211,7 +211,7 @@ impl Cluster {
         let tenant = Tenant::new("simulation");
         let _recorded_by_the_world = self
             .planner
-            .submit::<SimulatedWrite>(tenant, &WriteInput, Lane::DEFAULT)
+            .submit::<SimulatedWrite>(tenant, WriteInput)
             .await;
     }
 
@@ -270,18 +270,18 @@ fn build_engine(
 ) -> Engine {
     let worker = SimulatedWrite::new(world, actor, process);
     let world_observer = build_world_observer(world, actor);
-    let built = Engine::builder()
+    let mut builder = Engine::builder()
         .config(config)
         .ledger(world.ledger.clone())
         .holder(holder)
+        .observer(world_observer)
         .module(|module| {
             module.worker(worker);
-            module.observer(world_observer);
-            for observer in observers {
-                module.observer(Arc::clone(observer));
-            }
-        })
-        .build(build_backend(world, actor));
+        });
+    for observer in observers {
+        builder = builder.observer(Arc::clone(observer));
+    }
+    let built = builder.build(build_backend(world, actor));
     match built {
         Ok(engine) => engine,
         Err(error) => panic!("the simulated engine failed to build: {error}"),

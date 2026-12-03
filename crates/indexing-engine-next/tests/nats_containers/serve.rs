@@ -7,11 +7,12 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::server::connect_to_empty_nats;
+use indexing_engine_next::event::{EngineEvent, Observer, TaskStep};
 use indexing_engine_next::nats::{NatsSettings, open_backend};
 use indexing_engine_next::{
-    BuildError, Engine, EngineBuilder, EngineConfig, EngineEvent, Exclusive, Fired, Key, Lane,
-    LaneConfig, LaneId, NonZeroDuration, Observer, Outcome, PlanContext, PlanError, Planner,
-    TaskContext, TaskError, TaskStep, Tenant, Trigger, Worker,
+    BuildError, Engine, EngineBuilder, EngineConfig, Exclusive, Fired, Key, Lane, LaneConfig,
+    LaneId, Module, NonZeroDuration, Outcome, PlanContext, PlanError, Planner, TaskContext,
+    TaskError, Tenant, Trigger, Worker,
 };
 
 const SETTINGS: NatsSettings = NatsSettings {
@@ -105,7 +106,7 @@ async fn a_run_longer_than_the_ack_wait_is_delivered_once() {
         .expect("the engine builds on NATS");
 
     engine
-        .submit::<LongRun>(Tenant::new("serve"), &LongInput, Lane::DEFAULT)
+        .submit::<LongRun>(Tenant::new("serve"), LongInput)
         .await
         .expect("the submit reaches NATS");
     let serving = tokio::spawn({
@@ -142,15 +143,18 @@ async fn an_engine_whose_planner_fires_on_events_does_not_build_on_nats() {
     );
 }
 
-fn build_engine_builder(steps: TaskSteps, register: fn(&mut EngineBuilder)) -> EngineBuilder {
+fn build_engine_builder(steps: TaskSteps, register: fn(&mut Module)) -> EngineBuilder {
     let lane = LaneId::new(LongRun::NAME, Lane::DEFAULT);
     let slots = NonZeroU32::new(4).unwrap_or(NonZeroU32::MIN);
     let config =
         EngineConfig::default().with_lane(lane, LaneConfig::new(slots, Duration::from_secs(60)));
-    Engine::builder().config(config).module(|module| {
-        module.worker(LongRun).observer(steps);
-        register(module);
-    })
+    Engine::builder()
+        .config(config)
+        .observer(steps)
+        .module(|module| {
+            module.worker(LongRun);
+            register(module);
+        })
 }
 
 async fn wait_until_finished(steps: &TaskSteps) {

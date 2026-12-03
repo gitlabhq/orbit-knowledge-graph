@@ -3,10 +3,11 @@ mod support;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use indexing_engine_next::backend::Backend;
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::memory::MemoryBackend;
 use indexing_engine_next::{
-    Backend, BuildError, Engine, EngineConfig, LaneConfig, LaneId, MAX_TASK_AGE, PoolConfig,
+    BuildError, Engine, EngineConfig, LaneConfig, LaneId, MAX_TASK_AGE, PoolConfig,
 };
 use support::{DownstreamPlanner, TestPlanner, TestWorker, nonzero};
 

@@ -6,7 +6,7 @@ use crate::config::EngineConfig;
 use crate::event::{Failure, TriggerStep};
 use crate::versioned::WriteOutcome;
 
-use super::{Fired, TimerKey, Trigger};
+use crate::trigger::{Fired, TimerKey, Trigger};
 
 pub(crate) struct TimerSource {
     planner_name: &'static str,
@@ -44,9 +44,9 @@ pub(crate) fn list_timer_sources(registry: &Registry, config: &EngineConfig) -> 
 impl Engine {
     pub(super) async fn serve_timer(&self, source: &TimerSource) {
         loop {
-            let now = self.ports.clock.now().await;
+            let now = self.backend.clock.now().await;
             let (tick_at_millis, wait) = find_next_tick(now, source.every);
-            self.ports.clock.sleep(wait).await;
+            self.backend.clock.sleep(wait).await;
             if self.claim_tick(source, tick_at_millis).await {
                 self.fire_timer(source).await;
             }
@@ -55,12 +55,12 @@ impl Engine {
 
     async fn claim_tick(&self, source: &TimerSource, tick_at_millis: u64) -> bool {
         let claimed = async {
-            let stored = self.ports.timers.read(&source.key).await?;
+            let stored = self.backend.timers.read(&source.key).await?;
             if stored.value.is_some_and(|last| last >= tick_at_millis) {
                 return Ok(false);
             }
             let written = self
-                .ports
+                .backend
                 .timers
                 .write(&source.key, stored.revision, &tick_at_millis)
                 .await?;

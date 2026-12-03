@@ -8,9 +8,9 @@ use cluster::{
     Bounds, SMALL_CLUSTER, SMALL_CLUSTER_WITH_DUPLICATE, SMALL_CLUSTER_WITH_NATS_WIPE,
     SMALL_CLUSTER_WITH_TWO_TASKS, StateGraph, explore_graph, read_spec_graph,
 };
+use indexing_engine_next::TaskId;
+use indexing_engine_next::backend::{Revision, Versioned};
 use indexing_engine_next::lease::{Claim, Fence, HeldLease, HolderId, Lease, LeaseRules, Renewal};
-use indexing_engine_next::task::TaskId;
-use indexing_engine_next::versioned::{Revision, Versioned};
 use uuid::Uuid;
 
 const SMALL_CLUSTERS: [(&str, Bounds); 4] = [

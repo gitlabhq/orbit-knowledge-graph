@@ -8,8 +8,8 @@ use crate::next_step::RETRY_BACKOFF;
 use crate::planner::PlanError;
 use crate::stream::{EventConsumer, EventDelivery, EventStream, StreamEvent};
 
-use super::timer::list_timer_sources;
-use super::{EventBatch, Fired};
+use super::timers::list_timer_sources;
+use crate::trigger::{EventBatch, Fired};
 
 const PULL_RETRY: Duration = Duration::from_secs(1);
 
@@ -40,7 +40,7 @@ impl Engine {
     pub(crate) async fn serve_triggers(&self) {
         let events = list_event_sources(&self.registry);
         let timers = list_timer_sources(&self.registry, &self.config);
-        let event_loops = match &self.ports.events {
+        let event_loops = match &self.backend.events {
             Some(stream) => events
                 .iter()
                 .map(|source| self.serve_event_source(stream.as_ref(), source))
@@ -61,7 +61,7 @@ impl Engine {
                 Err(error) => {
                     let failed = TriggerStep::PullFailed(Failure::new("pull_failed", error));
                     self.observe_trigger(source.planner_name, failed).await;
-                    self.ports.clock.sleep(PULL_RETRY).await;
+                    self.backend.clock.sleep(PULL_RETRY).await;
                 }
             }
         }
@@ -115,7 +115,7 @@ impl Engine {
 
     pub(super) async fn observe_trigger(&self, planner: &'static str, step: TriggerStep) {
         let event = TriggerEvent {
-            at: self.ports.clock.now().await,
+            at: self.backend.clock.now().await,
             planner,
             step,
         };

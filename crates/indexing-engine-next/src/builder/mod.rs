@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use crate::backend::{Backend, Ports};
+use crate::backend::Backend;
 use crate::config::{EngineConfig, LaneConfig};
 use crate::event::{LogObserver, Observer, Observers};
 use crate::lane::{Lane, LaneId};
-use crate::lease::{HolderId, LeaseRules};
+use crate::lease::HolderId;
 use crate::ledger::{Ledger, LogLedger};
 use crate::planner::Planner;
 use crate::reconciler::Reconciler;
@@ -26,21 +26,26 @@ pub struct Engine {
     pub(crate) registry: Arc<Registry>,
     pub(crate) config: EngineConfig,
     pub(crate) observer: Arc<dyn Observer>,
-    pub(crate) ports: Ports,
+    pub(crate) backend: Backend,
+    pub(crate) ledger: Arc<dyn Ledger>,
     pub(crate) holder: HolderId,
-    pub(crate) lease_rules: LeaseRules,
 }
 
 #[derive(Clone, Default)]
 pub struct EngineBuilder {
     config: EngineConfig,
+    module: Module,
+    observers: Vec<Arc<dyn Observer>>,
+    ledger: Option<Arc<dyn Ledger>>,
+    holder: Option<HolderId>,
+}
+
+#[derive(Clone, Default)]
+pub struct Module {
     workers: Vec<WorkerEntry>,
     planners: Vec<PlannerEntry>,
     reconcilers: Vec<ReconcilerEntry>,
     pools: Vec<&'static str>,
-    observers: Vec<Arc<dyn Observer>>,
-    ledger: Option<Arc<dyn Ledger>>,
-    holder: Option<HolderId>,
 }
 
 impl Engine {
@@ -55,8 +60,13 @@ impl EngineBuilder {
         self
     }
 
-    pub fn ledger(mut self, ledger: Arc<dyn Ledger>) -> Self {
-        self.ledger = Some(ledger);
+    pub fn ledger<L: Ledger + 'static>(mut self, ledger: L) -> Self {
+        self.ledger = Some(Arc::new(ledger));
+        self
+    }
+
+    pub fn observer<O: Observer>(mut self, observer: O) -> Self {
+        self.observers.push(Arc::new(observer));
         self
     }
 
@@ -65,38 +75,13 @@ impl EngineBuilder {
         self
     }
 
-    pub fn module(mut self, register: impl FnOnce(&mut EngineBuilder)) -> Self {
-        register(&mut self);
-        self
-    }
-
-    pub fn worker<W: Worker>(&mut self, worker: W) -> &mut Self {
-        self.workers.push(WorkerEntry::of(worker));
-        self
-    }
-
-    pub fn planner<P: Planner>(&mut self, planner: P) -> &mut Self {
-        self.planners.push(PlannerEntry::of(planner));
-        self
-    }
-
-    pub fn reconciler<R: Reconciler>(&mut self, reconciler: R) -> &mut Self {
-        self.reconcilers.push(ReconcilerEntry::of(reconciler));
-        self
-    }
-
-    pub fn pool(&mut self, name: &'static str) -> &mut Self {
-        self.pools.push(name);
-        self
-    }
-
-    pub fn observer<O: Observer>(&mut self, observer: O) -> &mut Self {
-        self.observers.push(Arc::new(observer));
+    pub fn module(mut self, register: impl FnOnce(&mut Module)) -> Self {
+        register(&mut self.module);
         self
     }
 
     pub(crate) fn fill_worker_lanes(mut self, lane: &LaneConfig) -> Self {
-        for entry in &self.workers {
+        for entry in &self.module.workers {
             for name in [Lane::DEFAULT, Lane::BACKFILL] {
                 self.config
                     .lanes
@@ -117,11 +102,14 @@ impl EngineBuilder {
         validate::reject_unconfigured_timers(&self)?;
         validate::reject_tables_with_two_writers(&self)?;
         validate::reject_event_triggers_without_event_stream(&self, &backend)?;
-        let registry =
-            Registry::from_entries(self.workers, self.planners, self.reconcilers, self.pools);
+        let registry = Registry::from_entries(
+            self.module.workers,
+            self.module.planners,
+            self.module.reconcilers,
+            self.module.pools,
+        );
         let mut observers: Vec<Arc<dyn Observer>> = vec![Arc::new(LogObserver)];
         observers.extend(self.observers);
-        let lease_rules = backend.lease_rules;
         let ledger = self.ledger.unwrap_or_else(|| Arc::new(LogLedger));
         let holder = self
             .holder
@@ -130,9 +118,31 @@ impl EngineBuilder {
             registry: Arc::new(registry),
             config: self.config,
             observer: Arc::new(Observers::new(observers)),
-            ports: Ports::new(backend, ledger),
+            backend,
+            ledger,
             holder,
-            lease_rules,
         })
+    }
+}
+
+impl Module {
+    pub fn worker<W: Worker>(&mut self, worker: W) -> &mut Self {
+        self.workers.push(WorkerEntry::of(worker));
+        self
+    }
+
+    pub fn planner<P: Planner>(&mut self, planner: P) -> &mut Self {
+        self.planners.push(PlannerEntry::of(planner));
+        self
+    }
+
+    pub fn reconciler<R: Reconciler>(&mut self, reconciler: R) -> &mut Self {
+        self.reconcilers.push(ReconcilerEntry::of(reconciler));
+        self
+    }
+
+    pub fn pool(&mut self, name: &'static str) -> &mut Self {
+        self.pools.push(name);
+        self
     }
 }

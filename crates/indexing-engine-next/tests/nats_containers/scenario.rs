@@ -10,10 +10,11 @@ use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 
 use crate::server::{connect_to_empty_nats, delete_every_stream};
+use indexing_engine_next::backend::Backend;
 use indexing_engine_next::lease::{HolderId, LeaseRules};
 use indexing_engine_next::nats::{NatsSettings, open_backend};
 use indexing_engine_next::testkit::{MemoryLedger, fail_every_nth_progress_read};
-use indexing_engine_next::{Backend, Engine, EngineConfig, Exclusive, LaneConfig, Outcome};
+use indexing_engine_next::{Engine, EngineConfig, Exclusive, LaneConfig, Outcome};
 use indexing_engine_next::{Key, Lane, LaneId, NonZeroDuration, Tenant};
 use indexing_engine_next::{TaskContext, TaskError, Worker};
 
@@ -107,9 +108,7 @@ impl Cluster {
     async fn submit_every_key(&self, pod: &Pod) {
         for key in 0..KEYS {
             let input = WriteInput { key };
-            let submitted = pod
-                .engine
-                .submit::<SlowWrite>(tenant(), &input, Lane::DEFAULT);
+            let submitted = pod.engine.submit::<SlowWrite>(tenant(), input);
             submitted.await.expect("the submit reaches NATS");
         }
     }

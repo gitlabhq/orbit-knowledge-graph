@@ -5,10 +5,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::anyhow;
 use async_trait::async_trait;
+use indexing_engine_next::backend::Backend;
+use indexing_engine_next::backend::{Delivery, TaskMessage, TaskQueue};
+use indexing_engine_next::ledger::{Ledger, LedgerEntry};
 use indexing_engine_next::prelude::*;
-use indexing_engine_next::task::{Delivery, TaskMessage, TaskQueue};
 use indexing_engine_next::testkit::{Testkit, fail_every_nth_progress_read};
-use indexing_engine_next::{Backend, LaneConfig, LaneId, Ledger, LedgerEntry, MAX_TASK_AGE};
+use indexing_engine_next::{LaneConfig, LaneId, MAX_TASK_AGE};
 
 use support::{
     ExclusivePlanner, ExclusiveWorker, MINUTE, Run, TestPlanner, TestWorker, events, nonzero,
