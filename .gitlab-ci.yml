@@ -1412,6 +1412,8 @@ semantic-release:
   needs:
     - job: build-proto-gem
       optional: true
+    - job: e2e
+      optional: true
   rules:
     - if: $CI_PROJECT_ID != $CANONICAL_PROJECT_ID
       when: never
