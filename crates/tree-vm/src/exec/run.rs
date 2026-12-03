@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use std::time::Instant;
 
 use rayon::prelude::*;
@@ -558,6 +559,7 @@ fn run_task(
     while k < task.trees(s, own.as_deref()).slot(s).trees.len() {
         let ti = tree_id(s, k);
         let mut local = Local::new(engine.hooks.len());
+        let mut preorder = None;
         let picks: Vec<(usize, bool)> = {
             let trees = task.trees(s, own.as_deref());
             let tree = trees.get(ti);
@@ -578,7 +580,13 @@ fn run_task(
                     rules,
                     walk,
                 };
-                if !at.run(engine, &mut own, &mut local, &mut out.reindex) {
+                if !at.run(
+                    engine,
+                    &mut own,
+                    &mut local,
+                    &mut preorder,
+                    &mut out.reindex,
+                ) {
                     break 'walks;
                 }
             }
@@ -620,11 +628,13 @@ struct Walking<'w> {
 
 impl Walking<'_> {
     /// Runs the walk's cases at each node in order and applies each node's edits at once; a repeat walk goes again while it replaced nodes.
+    /// The tree's preorder is shared by its walks until a structural edit or a repeat round.
     fn run(
         &self,
         engine: &Engine,
         own: &mut Option<&mut Slot>,
         local: &mut Local,
+        preorder: &mut Option<Rc<[Id<NodeSpec>]>>,
         reindex: &mut bool,
     ) -> bool {
         let plan = &engine.image.plan;
@@ -634,14 +644,25 @@ impl Walking<'_> {
         };
         let (walk, end) = (plan.walk(self.walk), node.ops.end - 1);
         let s = crate::tree::split(self.ti).0;
-        for _ in 0..ROUNDS {
+        let tree = self.task.trees(s, own.as_deref()).get(self.ti);
+        if *any == end && table.keys().all(|&kind| tree.lacks(kind)) {
+            return true;
+        }
+        for round in 0..ROUNDS {
             let mut replaced = false;
-            let nodes = order(
-                self.task.trees(s, own.as_deref()).get(self.ti),
-                walk.post,
-                self.meter,
-            );
-            for n in nodes {
+            if round > 0 {
+                *preorder = None;
+            }
+            let nodes = (preorder.get_or_insert_with(|| {
+                order(self.task.trees(s, own.as_deref()).get(self.ti), self.meter)
+            }))
+            .clone();
+            let at = |i: usize| match walk.post {
+                true => nodes[nodes.len() - 1 - i],
+                false => nodes[i],
+            };
+            for i in 0..nodes.len() {
+                let n = at(i);
                 if !self.meter.flush() {
                     return false;
                 }
@@ -681,6 +702,9 @@ impl Walking<'_> {
                         slot.pieces.take();
                         *reindex = true;
                     }
+                    if dirt.shape {
+                        *preorder = None;
+                    }
                     local.dirty(dirt);
                     replaced |= moved;
                 }
@@ -693,15 +717,11 @@ impl Walking<'_> {
     }
 }
 
-fn order(tree: &crate::tree::Tree, post: bool, meter: &Meter) -> Vec<Id<NodeSpec>> {
-    let mut nodes: Vec<Id<NodeSpec>> = (tree.root().metered(meter).subtree())
+fn order(tree: &crate::tree::Tree, meter: &Meter) -> Rc<[Id<NodeSpec>]> {
+    (tree.root().metered(meter).subtree())
         .map(|c| c.index())
         .filter(|n| !tree.mounts.contains_key(n))
-        .collect();
-    if post {
-        nodes.reverse();
-    }
-    nodes
+        .collect()
 }
 
 /// Ends a tree: its started modules finish in reverse slot order, then its edges, rows, reads and counters join the task's.

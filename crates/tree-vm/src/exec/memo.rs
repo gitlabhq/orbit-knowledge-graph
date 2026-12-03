@@ -57,6 +57,7 @@ pub(crate) fn cached(step: &mut Step<'_>, callee: Id<Entry>, args: SmallVec<[Val
                 count(step, callee, |c| c.misses += 1);
                 count(step, callee, |c| c.calls += 1);
                 let local = &mut *step.local;
+                local.sweep();
                 local.memos.open.insert(key.clone(), Vals::new());
                 outer = std::mem::take(&mut local.cycle_reads);
                 written = local.written;

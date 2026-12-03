@@ -263,7 +263,21 @@ fn spread(step: &mut Step<'_>, callee: Id<Entry>, mut args: Args) -> Vals {
         return cached(step, callee, args);
     };
     let list = std::mem::take(&mut args[at]);
+    let plan = &step.engine.image.plan;
+    let kinds =
+        registry
+            .def_of(callee)
+            .and_then(|_| match plan.op(plan.program(plan.callee[&callee])) {
+                Op::Switch { table, any } if matches!(plan.op(*any), Op::End) => Some(table),
+                _ => None,
+            });
     each(step, &list, Combine::Union, |step, v| {
+        if let Some(kinds) = kinds
+            && v.loc()
+                .is_none_or(|at| !kinds.contains_key(&step.cursor(at).kind()))
+        {
+            return Vals::new();
+        }
         args[at] = SmallVec::from_elem(v, 1);
         cached(step, callee, args.clone())
     })

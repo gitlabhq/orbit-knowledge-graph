@@ -147,6 +147,7 @@ pub(crate) struct Memos {
     pub(crate) entries: FxHashMap<Key, Kept>,
     pub(crate) open: FxHashMap<Key, Vals>,
     clocks: FxHashMap<Id<Entry>, VecDeque<Key>>,
+    swept: usize,
 }
 
 impl Memos {
@@ -225,13 +226,22 @@ impl Local {
         *self.heads.entry(key.clone()).or_insert(next)
     }
 
-    pub(crate) fn stamp(&self, mut deps: u64) -> u64 {
-        let mut sum = 0;
-        while deps != 0 {
-            sum += self.epochs[deps.trailing_zeros() as usize];
-            deps &= deps - 1;
+    /// Drops stale entries once the table doubles since the last sweep; a provisional entry goes stale when its round ends.
+    pub(crate) fn sweep(&mut self) {
+        let len = self.memos.entries.len();
+        if len < 1024 || len < 2 * self.memos.swept {
+            return;
         }
-        sum
+        let (epochs, round) = (&self.epochs, self.round);
+        (self.memos.entries).retain(|_, kept| {
+            stamp(epochs, kept.deps) == kept.stamp
+                && kept.within.as_ref().is_none_or(|(r, _)| *r == round)
+        });
+        self.memos.swept = self.memos.entries.len();
+    }
+
+    pub(crate) fn stamp(&self, deps: u64) -> u64 {
+        stamp(&self.epochs, deps)
     }
 
     pub(crate) fn dirty(&mut self, dirt: Dirt) {
@@ -252,4 +262,13 @@ impl Local {
             }
         }
     }
+}
+
+fn stamp(epochs: &[u64; 64], mut deps: u64) -> u64 {
+    let mut sum = 0;
+    while deps != 0 {
+        sum += epochs[deps.trailing_zeros() as usize];
+        deps &= deps - 1;
+    }
+    sum
 }
