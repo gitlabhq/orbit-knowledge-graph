@@ -70,6 +70,11 @@ impl Tree {
         self.kinds = self.kind_set();
     }
 
+    /// Rebuilds what a saved tree skips.
+    pub(crate) fn loaded(&mut self) {
+        self.kinds = self.kind_set();
+    }
+
     pub(crate) fn reopen(&mut self) {
         if self.numbering == Numbering::Preorder {
             self.numbering = Numbering::Kept;

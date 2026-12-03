@@ -20,10 +20,12 @@ pub(crate) fn split(ti: Id<Tree>) -> (u32, usize) {
 }
 
 /// One input's trees, its own first and then the ones mounted into it, with its own edges and index pieces.
+#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct Slot {
     pub(crate) set: Id<TreeSet>,
     pub(crate) trees: Vec<Tree>,
     pub(crate) edges: Vec<Edge>,
+    #[rkyv(with = rkyv::with::Skip)]
     pub(crate) pieces: OnceLock<Box<[OnceLock<Piece>]>>,
 }
 

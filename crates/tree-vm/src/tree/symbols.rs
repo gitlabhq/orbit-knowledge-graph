@@ -38,6 +38,20 @@ impl<K: Copy + Default + TryFrom<u32> + Into<u32>> Interner<K> {
         self.rodeo.get(s).map_or_else(K::default, Self::key)
     }
 
+    pub(crate) fn names(&self) -> Vec<String> {
+        (1..=self.rodeo.len() as u32)
+            .map(|i| {
+                self.name(K::try_from(i).ok().expect("a held id"))
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// Interns `names` at the ids they had when saved; false if this table already holds others there.
+    pub(crate) fn extend(&self, names: &[String]) -> bool {
+        (names.iter().enumerate()).all(|(i, name)| self.intern(name).into() == i as u32 + 1)
+    }
+
     pub(crate) fn name(&self, id: K) -> &str {
         match id.into() {
             0 => "",
@@ -87,6 +101,15 @@ impl Symbols {
         lists.1.push(list.clone());
         lists.0.insert(list, id);
         id
+    }
+
+    pub(crate) fn lists(&self) -> Vec<Vec<Val>> {
+        let lists = self.lists.lock().expect("the list table is never poisoned");
+        lists.1.iter().map(|l| l.to_vec()).collect()
+    }
+
+    pub(crate) fn extend_lists(&self, saved: &[Vec<Val>]) -> bool {
+        (saved.iter().enumerate()).all(|(i, list)| self.intern_list(list) == i as u32)
     }
 
     fn list(&self, id: u32) -> Arc<[Val]> {

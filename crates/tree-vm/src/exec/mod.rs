@@ -3,6 +3,7 @@ mod edit;
 pub(crate) mod index;
 mod memo;
 mod run;
+mod saved;
 pub(crate) mod session;
 pub(crate) mod step;
 pub(crate) mod store;
@@ -106,6 +107,8 @@ pub struct Engine {
     pub(crate) dirts: (Dirt, Dirt),
     pub(crate) observer: Observed,
     pub(crate) frontend: Box<dyn Frontend>,
+    /// Keys a saved session to the rules and scopes that built it.
+    pub(crate) program: u64,
 }
 
 pub struct EngineBuilder {
@@ -165,6 +168,7 @@ impl EngineBuilder {
             ));
         }
         let group = scopes.iter().find_map(|(scope, _)| *scope).unwrap_or("");
+        let program = program_hash(&source, &scopes);
         let (modules, hooks): (Vec<_>, Vec<_>) = self.modules.into_iter().unzip();
         let (image, routes) =
             crate::program::load::load(Symbols::default(), &source, &scopes, modules, self.config)?;
@@ -204,6 +208,7 @@ impl EngineBuilder {
             },
             image,
             frontend,
+            program,
         })
     }
 }
@@ -287,6 +292,19 @@ impl Engine {
     }
 }
 
+fn program_hash(source: &PipelineSource, scopes: &[(Option<&str>, bool)]) -> u64 {
+    let texts = [source.pipeline]
+        .into_iter()
+        .chain(source.modules.iter().flat_map(|(n, y)| [*n, *y]))
+        .chain(scopes.iter().map(|(s, _)| s.unwrap_or("")));
+    let mut bytes = Vec::new();
+    for text in texts {
+        bytes.extend_from_slice(text.as_bytes());
+        bytes.push(0);
+    }
+    twox_hash::XxHash3_64::oneshot(&bytes)
+}
+
 fn setting(image: &Image, name: &str) -> Vec<Vec<String>> {
     match image.plan.setting.get(name) {
         Some(DataSpec::List(entries)) => entries.iter().map(DataSpec::texts).collect(),
@@ -295,7 +313,7 @@ fn setting(image: &Image, name: &str) -> Vec<Vec<String>> {
 }
 
 /// Why an input has no tree: one row of the failures resource.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct Failure {
     pub name: String,
     pub reason: String,

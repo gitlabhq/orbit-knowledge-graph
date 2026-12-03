@@ -7,7 +7,20 @@ use crate::tree::symbols::{TreeSet, Vocab};
 use crate::tree::value::Loc;
 use crate::tree::{Edge, Node, Slot, Trees, split, tree_id};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
 pub struct Fingerprint(pub [u8; 20]);
 
 impl Fingerprint {
@@ -19,20 +32,22 @@ impl Fingerprint {
 }
 
 /// An input's print as the client gave it, and with its grammar's guard variant mixed in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub(crate) struct Prints {
     pub(crate) built: Fingerprint,
     pub(crate) raw: Fingerprint,
 }
 
 /// The executor's store: every slot at its permanent id, and the edges between slots.
-#[derive(Default)]
+#[derive(Default, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct Session {
     pub(crate) slots: Vec<Option<Slot>>,
     pub(crate) group: Vec<Edge>,
+    #[rkyv(with = rkyv::with::AsVec)]
     pub(crate) fingerprints: FxHashMap<String, Prints>,
     pub(crate) input: Id<TreeSet>,
     pub(crate) failures: Vec<Failure>,
+    #[rkyv(with = rkyv::with::Skip)]
     pending: FxHashMap<String, Prints>,
 }
 
