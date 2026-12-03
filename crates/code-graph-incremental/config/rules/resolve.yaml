@@ -56,7 +56,8 @@ define:
   aliased(ROOT):
     cache: off
     body: >-
-      first(union(governing($ROOT) | config_aliases, select(project, '(__alias)')) | longest_first,
+      first(union(governing($ROOT) | config_aliases,
+        select(project, '(__alias)' by $ROOT, $ROOT | child("__source_path") | prefix_patterns)) | longest_first,
         a => alias_files(a, $ROOT))
   governing(ROOT):
     cache: off
@@ -67,8 +68,10 @@ define:
     or $ROOT | child("__extends") | config_file | config_aliases
     or select(under($ROOT), '(__reference)') | config_file | config_aliases
   alias_files(ROOT, imp):
-    '(_ $S:__scope) when in($S, $imp | tag("alias_scope"))': 'locate("roots", $imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str")))'
-    '(_ !(__scope))': 'locate("roots", $imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str")))'
+    cache: off
+    body:
+      '(_ $S:__scope) when in($S, $imp | tag("alias_scope"))': 'locate("roots", $imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str")))'
+      '(_ !(__scope))': 'locate("roots", $imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str")))'
   submodule(ROOT, N): 'files($ROOT | tag("resolved_source") | concat("/", @$N))'
   exported(module, name):
     cache: lru(16384)

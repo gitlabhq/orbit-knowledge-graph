@@ -50,11 +50,13 @@ define:
   reopened(ROOT):
     '(__def) when in($ROOT | tag("flavor"), "namespace")': 'other_parts($ROOT)'
   seen_from(ROOT, at):
-    '_ when same(file($ROOT), translation_unit(at))': '$ROOT'
-  translation_unit(at): >-
-    union(file(at), included(at), select(files, '(__source_file)' by $ROOT | stem, included(at) | stem))
-  included(at): >-
-    select(under(file(at)), '(__import $ROOT:__name)' by $ROOT | written, "*") | follow(imports, from)
+    cache: off
+    body:
+      '_ when same(file($ROOT), translation_unit(file(at)))': '$ROOT'
+  translation_unit(source): >-
+    union(source, included(source), select(files, '(__source_file)' by $ROOT | stem, included(source) | stem))
+  included(source): >-
+    select(under(source), '(__import $ROOT:__name)' by $ROOT | written, "*") | follow(imports, from)
   impl_pair(ROOT, owner):
     cache: off
     body:

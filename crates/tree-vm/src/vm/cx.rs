@@ -116,6 +116,10 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.each(vals).filter_map(|v| v.loc())
     }
 
+    pub fn span<T>(&mut self, _what: &str, f: impl FnOnce(&mut Self) -> T) -> T {
+        f(self)
+    }
+
     pub fn tick(&self) -> bool {
         self.view.meter.tick()
     }

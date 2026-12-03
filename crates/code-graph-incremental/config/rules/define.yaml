@@ -50,7 +50,7 @@ define:
   ivar_in(ROOT, owner): "first(select(under(owner), '(__binding $I:__ivar)', $ROOT), b => typed_field(b)) | producer"
   typed_field(ROOT):
     '_ when typed($ROOT)': '$ROOT'
-  resolution(ROOT, site):
+  resolution(ROOT):
     '(__call) when shadowed($ROOT)': '"non_callable"'
   shadowed(ROOT):
     '(__call (__callee (__ivar)))': none
