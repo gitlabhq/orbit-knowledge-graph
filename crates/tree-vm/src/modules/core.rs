@@ -47,9 +47,6 @@ static FUNCTIONS: &[Function<Core>] = &[
     function!(reads [tree], writes [], cache off, "nodes", [set], |cx, a| set(cx
         .nodes(&a[0])
         .map(Val::Node))),
-    function!(reads [tree], writes [], cache off, "list", [set], |cx, a| Val::one(Val::List(
-        cx.vm.symbols().intern_list(&a[0])
-    ))),
     function!(reads [tree], writes [], cache off, "entry", [set, set], |cx, a| {
         let keys: Vec<u32> = cx.each(&a[0]).filter_map(|&k| cx.vm.text(k)).collect();
         let to: Vec<Loc> = cx.nodes(&a[1]).collect();

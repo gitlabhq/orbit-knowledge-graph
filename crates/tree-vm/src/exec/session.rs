@@ -8,7 +8,7 @@ use crate::exec::res::{Edges, Inputs, Trees};
 use crate::exec::{Engine, Failure};
 use crate::tree::edge::EdgeKind;
 use crate::tree::symbols::Vocab;
-use crate::tree::value::{Loc, Val};
+use crate::tree::value::Loc;
 use crate::tree::{Node, Slot, Trees as View, split, tree_id};
 
 #[derive(
@@ -129,7 +129,6 @@ impl Session {
                 symbols.fields.names(),
                 symbols.syms.names(),
             ],
-            lists: symbols.lists(),
         };
         let header = rkyv::to_bytes::<BoxedError>(&header).map_err(io::Error::other)?;
         let body = rkyv::to_bytes::<BoxedError>(self).map_err(io::Error::other)?;
@@ -159,8 +158,7 @@ impl Session {
         let [kinds, fields, syms] = &header.symbols;
         let fits = symbols.kinds.extend(kinds)
             && symbols.fields.extend(fields)
-            && symbols.syms.extend(syms)
-            && symbols.extend_lists(&header.lists);
+            && symbols.syms.extend(syms);
         if !fits {
             return Err(invalid(
                 "the engine's symbols disagree with the saved session",
@@ -185,7 +183,6 @@ fn roots(s: u32, slot: &Slot) -> impl Iterator<Item = Node<'_>> {
 struct Header {
     program: u64,
     symbols: [Vec<String>; 3],
-    lists: Vec<Vec<Val>>,
 }
 
 fn aligned(bytes: &[u8]) -> AlignedVec {

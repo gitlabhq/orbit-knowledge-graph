@@ -550,18 +550,13 @@ type Ids = FxHashMap<Loc, (i64, usize, bool)>;
 impl Sink<'_> {
     fn text(&self, value: Option<Val>) -> Cow<'_, str> {
         let lang = self.engine.vocab();
-        if let Some(Val::List(id)) = value {
-            let items: Vec<Cow<'_, str>> =
-                lang.list(id).iter().map(|&v| self.text(Some(v))).collect();
-            return Cow::Owned(items.join(","));
-        }
         Cow::Borrowed(match value {
             Some(Val::Sym(s)) => lang.text(s),
             Some(Val::Node(l) | Val::Type(l)) => self.session.resolve(l).text(lang),
             Some(Val::Kind(k)) => lang.kind_name(k),
             Some(Val::Bool(true)) => "true",
             Some(Val::Bool(false)) => "false",
-            Some(Val::Opaque | Val::List(_) | Val::Pair(..)) | None => "",
+            Some(Val::Opaque | Val::Pair(..)) | None => "",
         })
     }
 

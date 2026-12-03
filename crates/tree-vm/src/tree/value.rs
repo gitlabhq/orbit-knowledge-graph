@@ -49,7 +49,6 @@ pub enum Val {
     Sym(u32),
     Kind(u16),
     Bool(bool),
-    List(u32),
     /// A key and a node: a set of pairs is a map from keys to nodes.
     Pair(u32, Loc),
     Opaque,

@@ -1,13 +1,10 @@
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 
 use lasso::{Key, Spur, ThreadedRodeo};
-use rustc_hash::FxHashMap;
 
 use crate::base::id::Id;
 use crate::tree::edge::{EdgeAttribute, EdgeKind};
-use crate::tree::value::Val;
 
 pub(crate) struct Interner<K> {
     rodeo: ThreadedRodeo,
@@ -62,14 +59,11 @@ impl<K: Copy + Default + TryFrom<u32> + Into<u32>> Interner<K> {
     }
 }
 
-type Lists = (FxHashMap<Arc<[Val]>, u32>, Vec<Arc<[Val]>>);
-
 pub(crate) struct Symbols {
     pub(crate) id: u64,
     pub(crate) kinds: Interner<u16>,
     pub(crate) fields: Interner<u16>,
     pub(crate) syms: Interner<u32>,
-    pub(crate) lists: Mutex<Lists>,
 }
 
 static NEXT_SYMBOLS: AtomicU64 = AtomicU64::new(1);
@@ -85,39 +79,7 @@ impl Default for Symbols {
             kinds,
             fields: Interner::default(),
             syms: Interner::default(),
-            lists: Mutex::default(),
         }
-    }
-}
-
-impl Symbols {
-    pub(crate) fn intern_list(&self, vals: &[Val]) -> u32 {
-        let mut lists = self.lists.lock().expect("the list table is never poisoned");
-        if let Some(&id) = lists.0.get(vals) {
-            return id;
-        }
-        let list: Arc<[Val]> = vals.into();
-        let id = lists.1.len() as u32;
-        lists.1.push(list.clone());
-        lists.0.insert(list, id);
-        id
-    }
-
-    pub(crate) fn lists(&self) -> Vec<Vec<Val>> {
-        let lists = self.lists.lock().expect("the list table is never poisoned");
-        lists.1.iter().map(|l| l.to_vec()).collect()
-    }
-
-    pub(crate) fn extend_lists(&self, saved: &[Vec<Val>]) -> bool {
-        (saved.iter().enumerate()).all(|(i, list)| self.intern_list(list) == i as u32)
-    }
-
-    fn list(&self, id: u32) -> Arc<[Val]> {
-        self.lists
-            .lock()
-            .expect("the list table is never poisoned")
-            .1[id as usize]
-            .clone()
     }
 }
 
@@ -218,10 +180,6 @@ impl<'a> Vocab<'a> {
 
     pub fn edge_kind(self, name: &str) -> Option<EdgeKind> {
         self.declared.edge_kind(name)
-    }
-
-    pub fn list(self, id: u32) -> Arc<[Val]> {
-        self.symbols.list(id)
     }
 
     #[cfg(feature = "testkit")]
