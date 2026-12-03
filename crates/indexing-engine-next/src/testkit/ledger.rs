@@ -1,10 +1,13 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
-use uuid::Uuid;
+use async_trait::async_trait;
+use parking_lot::Mutex;
 
 use crate::lane::Lane;
-use crate::ledger::{JobStatus, JobSummary};
+use crate::ledger::{JobStatus, JobSummary, Ledger, LedgerEntry, TaskEnd, TaskResult};
 use crate::payload::{Key, Tenant};
+use crate::task::JobId;
+use crate::task::TaskId;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskSummary {
@@ -16,15 +19,22 @@ pub struct TaskSummary {
 }
 
 #[derive(Default)]
-pub(super) struct MemoryLedger {
+pub struct MemoryLedger {
+    state: Mutex<LedgerState>,
+}
+
+#[derive(Default)]
+struct LedgerState {
     jobs: Vec<JobRecord>,
-    tasks: Vec<(&'static str, TaskSummary)>,
+    tasks: Vec<(String, TaskSummary)>,
+    submitted: HashSet<TaskId>,
+    ended: HashSet<TaskId>,
 }
 
 struct JobRecord {
-    job_id: Uuid,
+    job: JobId,
     tenant: Tenant,
-    worker: &'static str,
+    worker: String,
     key: Key,
     open_tasks: u32,
     tasks: u32,
@@ -33,71 +43,99 @@ struct JobRecord {
 }
 
 impl MemoryLedger {
-    pub(super) fn open_job(&mut self, tenant: &Tenant, worker: &'static str, key: &Key) -> Uuid {
-        let job_id = Uuid::now_v7();
-        self.jobs.push(JobRecord {
-            job_id,
-            tenant: tenant.clone(),
-            worker,
-            key: key.clone(),
-            open_tasks: 0,
-            tasks: 0,
-            failed: false,
-            rows: BTreeMap::new(),
-        });
-        job_id
+    pub fn find_tasks(&self, worker: &str) -> Vec<TaskSummary> {
+        let state = self.state.lock();
+        state
+            .tasks
+            .iter()
+            .filter(|(task_worker, _)| task_worker == worker)
+            .map(|(_, task)| task.clone())
+            .collect()
     }
 
-    pub(super) fn add_task(&mut self, job_id: Uuid) {
-        if let Some(job) = self.find_job(job_id) {
-            job.open_tasks += 1;
-            job.tasks += 1;
-        }
-    }
-
-    pub(super) fn finish_task(&mut self, job_id: Uuid, rows: &BTreeMap<&'static str, u64>) {
-        if let Some(job) = self.find_job(job_id) {
-            job.open_tasks -= 1;
-            for (label, count) in rows {
-                *job.rows.entry(label).or_default() += count;
-            }
-        }
-    }
-
-    pub(super) fn fail_task(&mut self, job_id: Uuid) {
-        if let Some(job) = self.find_job(job_id) {
-            job.open_tasks -= 1;
-            job.failed = true;
-        }
-    }
-
-    pub(super) fn record_task(&mut self, worker: &'static str, task: TaskSummary) {
-        self.tasks.push((worker, task));
-    }
-
-    pub(super) fn find_last_job(
-        &self,
-        tenant: &Tenant,
-        worker: &str,
-        key: &Key,
-    ) -> Option<JobSummary> {
-        self.jobs
+    pub fn read_last_job(&self, tenant: &Tenant, worker: &str, key: &Key) -> Option<JobSummary> {
+        let state = self.state.lock();
+        state
+            .jobs
             .iter()
             .rev()
             .find(|job| &job.tenant == tenant && job.worker == worker && &job.key == key)
             .map(JobRecord::summarize)
     }
+}
 
-    pub(super) fn find_tasks(&self, worker: &str) -> Vec<TaskSummary> {
-        self.tasks
-            .iter()
-            .filter(|(task_worker, _)| *task_worker == worker)
-            .map(|(_, task)| task.clone())
-            .collect()
+#[async_trait]
+impl Ledger for MemoryLedger {
+    async fn record(&self, entry: LedgerEntry) -> anyhow::Result<()> {
+        let mut state = self.state.lock();
+        match entry {
+            LedgerEntry::TaskSubmitted {
+                job,
+                task,
+                tenant,
+                worker,
+                key,
+            } => state.add_task(job, task, tenant, worker, key),
+            LedgerEntry::TaskEnded(end) => state.end_task(end),
+        }
+        Ok(())
+    }
+}
+
+impl LedgerState {
+    fn find_job(&mut self, job: JobId) -> Option<&mut JobRecord> {
+        self.jobs.iter_mut().find(|record| record.job == job)
     }
 
-    fn find_job(&mut self, job_id: Uuid) -> Option<&mut JobRecord> {
-        self.jobs.iter_mut().find(|job| job.job_id == job_id)
+    fn add_task(&mut self, job: JobId, task: TaskId, tenant: Tenant, worker: String, key: Key) {
+        if !self.submitted.insert(task) {
+            return;
+        }
+
+        if let Some(record) = self.find_job(job) {
+            record.open_tasks += 1;
+            record.tasks += 1;
+            return;
+        }
+
+        self.jobs.push(JobRecord {
+            job,
+            tenant,
+            worker,
+            key,
+            open_tasks: 1,
+            tasks: 1,
+            failed: false,
+            rows: BTreeMap::new(),
+        });
+    }
+
+    fn end_task(&mut self, end: TaskEnd) {
+        if !self.ended.insert(end.task) {
+            return;
+        }
+
+        if let Some(record) = self.find_job(end.job) {
+            record.open_tasks = record.open_tasks.saturating_sub(1);
+            for (label, count) in &end.rows {
+                *record.rows.entry(label).or_default() += count;
+            }
+            record.failed |= matches!(end.result, TaskResult::DeadLetter { .. });
+        }
+
+        let (error_class, error_message) = match end.result {
+            TaskResult::NoChange => return,
+            TaskResult::Done => (None, None),
+            TaskResult::DeadLetter { class, reason } => (Some(class), Some(reason)),
+        };
+        let summary = TaskSummary {
+            key: end.key,
+            lane: end.lane,
+            attempts: end.attempts,
+            error_class,
+            error_message,
+        };
+        self.tasks.push((end.worker, summary));
     }
 }
 

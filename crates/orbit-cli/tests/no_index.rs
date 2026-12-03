@@ -119,7 +119,14 @@ fn grep_and_context_print_the_shapes_the_search_guard_parses() {
     let grep = orbit(
         repo.path(),
         data.path(),
-        &["grep", "--no-index", "--db", database, "parse_widget", top],
+        &[
+            "grep",
+            "--no-index",
+            "--db",
+            database,
+            "def:parse_widget",
+            top,
+        ],
     );
     let grep = String::from_utf8_lossy(&grep.stdout);
     assert!(

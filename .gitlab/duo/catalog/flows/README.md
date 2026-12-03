@@ -1,196 +1,109 @@
-# docs-write flow
+# docs-write and docs-review flows
 
-A GitLab Duo custom flow that drafts, reviews, and hands off the docs MR for
-a feature MR in this project. Plan and coordination:
-[#1494](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/work_items/1494).
-The logic lives in two skills in
-[`gitlab-org/orbit/team/skills`](https://gitlab.com/gitlab-org/orbit/team/skills),
-which the flow fetches at runtime: `docs-write` for the writer and the fixers,
-and `docs-review` for the reviewer. File shapes and route tokens:
-`skills/docs-write/references/contracts.md` there.
+Two GitLab Duo custom flows for this project's user docs.
+How they work and how they were tested: [docs-write flow](../../../../docs/pages/engineering/development/docs-write-flow.md).
+Plan: [#1494](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/work_items/1494).
 
-`docs-write.yml` is the reviewable copy. The AI Catalog item is what runs:
-after a change here, update the catalog item from the file, then update
-this table.
+- `docs-write.yml` drafts a docs MR for a feature MR, fixes failed docs jobs and review threads, and hands it off.
+- `docs-review.yml` reviews a docs MR head and posts threads. It never pushes.
+
+Both fetch their logic at runtime from the `docs-write` and `docs-review` skills in
+[`team/skills`](https://gitlab.com/gitlab-org/orbit/team/skills).
+The YAML here is the reviewable copy; the AI Catalog item is what runs.
+After a change here, update the catalog item from the file, then this table.
+
+## Settings
 
 | Setting | Value |
 |---|---|
-| `SKILLS_REF` in `docs-write.yml` | `7ff82867e8bb0b036dd0292af3db469141fa411b`, the squash commit of `team/skills` MR 30 on main |
-| `MODE` in `docs-write.yml` | `shadow` |
-| `DOCS_REVIEWERS` in `docs-write.yml` | `fneill,z_painter`: technical writers who approve and merge the docs MRs |
-| AI Catalog item in this project | Not registered yet |
+| `SKILLS_REF` (both) | `c40b5d424776617f0783af1a7924bd93b63196e3`, `team/skills` MR 49 |
+| `MODE` (both) | `full`. `shadow` logs the decision and writes nothing. |
+| `FLOW_USER` (docs-write) | `44621578`, `ai-docs-write-gitlab-org_510eee` |
+| `REVIEW_USER` (docs-write) | `45034278`, `ai-docs-review-gitlab-org` |
+| `DOCS_REVIEWERS` (docs-write) | `23501095`, the user ID of `z_painter`, the technical writer added as reviewer at handoff |
+| `FLOW_USER` (docs-review) | `45034278`, `ai-docs-review-gitlab-org` |
+| `WRITE_USER` (docs-review) | `ai-docs-write-gitlab-org_510eee` |
+| `MIN_IMPORTANCE` (docs-review) | `4`: post importance 4 and 5, and blockers |
+| `REVIEW_PATHS` (docs-review) | `docs/docs-gitlab-com/,docs/navigation.yaml`. Add `docs/pages/engineering/` for a light review of engineering pages: claims against the code, links and anchors, and missing runbook steps only. |
+| Catalog item `docs-write` | 1020976, private. Trigger: **Mention**. |
+| Catalog item `docs-review` | 1021372, private. Triggers: **Mention** and **Assign reviewer**. |
 
-## How the flow runs
+Both service accounts need the Reporter role in `team/skills`, or every run ends in setup.
+`FLOW_USER` names the account because, under composite identity, `GET /user` returns the person who started the run.
 
-1. `setup` fetches `SKILLS_REPO` at `SKILLS_REF` with the flow's
-   `GITLAB_TOKEN`, then runs the gate (threshold 6) and the related-MR check.
-   Most MRs end here, with no model call and no GitLab Credits.
-1. `MODE=shadow`, the committed default, stops after the gate and logs one
-   line per MR. `MODE=full` runs the rest.
-1. A writer agent writes the change in one context. It runs `check.py`, the
-   docs linters and the rules a script can check, until the check is clean.
-1. `publish` checks the writer report, runs `check.py` again as a hard gate,
-   refuses a branch that changes files outside the user docs, pushes, and
-   opens or updates the draft docs MR. The description lists what to check.
-1. The CI loop polls for up to 15 minutes per step, 90 minutes in all. Docs
-   failures go to the fixer.
-1. On the first green pipeline, a fresh reviewer agent reviews the change,
-   read-only. It loads only `docs-review` and sees only what a human
-   reviewer sees: the changed pages, the docs diff, and the feature MR diff
-   and code.
-1. A script applies the exact fixes and posts the review as one comment,
-   `For agent: docs review`, with every finding numbered. Each finding that
-   needs a person also gets a thread titled **Needs reviewer decision**.
-1. A fresh fixer agent, one per cycle and four at most, fixes the numbered
-   items in one pass, and the unresolved threads from trusted authors: the
-   flow identity, Duo Code Review, the authors and reviewers of the feature
-   MRs in the group, the docs MR reviewers, and project members with the
-   Developer role or higher. Only MRs from this project join the group, never
-   a fork MR.
-   Replies from anyone else inside a trusted thread are dropped. The flow
-   never shows other threads to an agent. They stay open for the person who
-   merges and do not hold the handoff. The flow replies
-   once on the review comment and once per thread. It resolves what it fixed
-   once `check.py` is clean. A thread it cannot fix gets a reply and stays
-   open as a reviewer decision.
-1. When CI is green and only decision threads and threads from other people
-   are open, the flow removes `Draft:`, adds the feature MR author and the
-   `DOCS_REVIEWERS` as reviewers, and posts one note. The note lists the decision threads and
-   links the other threads without their text. The flow assigns nobody.
-   Otherwise the MR stays in draft, with the reason in its description. A
-   person always merges the docs MR: one of the `DOCS_REVIEWERS` approves and
-   merges it.
+## How a chain runs
 
-```mermaid
-flowchart TD
-  T[MR created, marked ready, or a mention] --> S[setup: gate, related]
-  S -->|no docs, shadow| E[end]
-  S --> W[writer agent: docs-write, check.py]
-  S -->|mention on a docs MR| TH
-  W --> P[publish: check.py gate, push, draft MR]
-  P -->|findings| F[fresh fixer agent: docs-write fix.md]
-  F --> P
-  P --> C[CI loop]
-  C -->|docs failure| F
-  C -->|first green| R[reviewer agent: docs-review only]
-  R --> TH[threads: exact fixes, review comment, decision threads]
-  C -->|later green| TH
-  TH -->|review items, open threads| F
-  TH -->|only decisions left| H[handoff: ready, reviewer, note]
-```
+1. A person mentions `@ai-docs-write-gitlab-org_510eee` on a feature MR.
+1. docs-write runs a script gate. Most MRs end here, with no model call.
+1. Otherwise a writer agent writes the change, `check.py` gates it, and the flow pushes a draft docs MR labeled `~"docs-factory"`.
+1. docs-write mentions docs-review in one note per pushed head, and the run ends.
+   A flow's mention starts the other flow as a child workflow (`ai_flow_trigger_chaining`).
+   GitLab drops a reviewer request that a flow makes (seen in the first live run), and starts no flow for a pipeline from a flow's push, so docs-write mentions docs-review.
+1. docs-review waits up to 840 seconds for the pipeline, then posts findings as threads and one summary,
+   or, on a failed docs job, one note that asks docs-write to fix CI. Either way it mentions docs-write.
+1. docs-write fixes the failed docs job or the trusted threads in one fix cycle, pushes, and mentions docs-review again.
+   At most three fix cycles per docs MR, which fits the GitLab chain depth limit of 10.
+1. When CI is green, the head has a review, and only decision threads or threads the flow does not take are open,
+   docs-write marks the MR ready, assigns the feature MR author, adds them and `DOCS_REVIEWERS` as reviewers, and posts a handoff note.
+   A person always merges.
 
-## Guardrails and residual risk
+## Guardrails
 
-Every agent has `run_command`, a shell in the same workload as the run's
-`GITLAB_TOKEN`. Tool options cannot restrict a shell, so an agent can read
-the token or call the GitLab API. What stands between text an agent reads
-and a write:
+- Every agent has a shell with the run's `GITLAB_TOKEN`, which has the scope of the person who started the run.
+- Scripts, not prompts, enforce the docs-only push, thread intake from trusted authors, and that the flow never resolves a **Needs reviewer decision** thread.
+- docs-review discards any edit before it posts, and neutralizes finding text.
+- Both flows end in setup on fork MRs and on MRs with `~"docs-factory::skip"`.
+- Never add `.docs-write/` to `.gitignore`: the flows' `read_file` steps read route files there.
+- Residual risk: a prompt injection in a diff, the code, or a trusted thread could make an agent use the token before a check runs.
 
-- The prompts forbid pushes, API writes, and resolving threads, and treat
-  MR, thread, and file text as data.
-- Scripts enforce three rules: the docs-only push guard, that the flow
-  never resolves a **Needs reviewer decision** thread, and thread intake.
-  Thread intake limits who can put thread text in front of a fixer to the
-  trusted authors above. Thread markers count only when the flow identity
-  wrote them. The gate ends the run on a fork MR, and the related-MR check
-  groups only MRs from this project, so a fork MR that names the same issue
-  never joins the group.
-- A mention on a docs MR runs the threads stage only when its `docs-write/`
-  branch is in this project, not a fork, and the flow identity already has
-  a note on the MR.
-- The other rules are prompt rules that flow steps check afterward:
-  `publish` runs `check.py` as a gate, and the flow discards reviewer edits
-  outside `.docs-write/`.
+## Drift and merge order
 
-Residual risk: a prompt injection in text the agents do read (the diffs and
-code of the feature MRs in the group, which no filter checks, or a thread
-from an allowed author) could make an agent
-use the token before any check runs. The token has the scope of the person
-who triggered the run. The checks cannot undo an API write or a push to
-another branch.
+- **Drift:** with the docs-write **Pipeline** trigger on, a green pipeline on a feature MR with a docs MR
+  checks whether the feature MR head moved since the last docs update. On drift, the writer updates the docs MR
+  with new commits and posts one drift note per head. After the feature MR merges, it posts that the docs match.
+- **Merge order:** `docs-write-merge-order-check` fails on a docs MR while any feature MR it covers is unmerged,
+  so docs never merge before the code. Retry the job after the feature MR merges.
+  Both flows treat this one failure as expected. They match the job by name, so don't rename it.
 
 ## Validate
 
-From a `gitlab-org/orbit/team/skills` checkout, with PyYAML (and `jsonschema`
-for the full schema check):
+From a `team/skills` checkout, with PyYAML and `jsonschema` (without `jsonschema`, the schema check is skipped):
 
 ```shell
 python3 skills/docs-write/scripts/validate_flow.py \
-  <knowledge-graph>/.gitlab/duo/catalog/flows/docs-write.yml
+  <orbit>/.gitlab/duo/catalog/flows/docs-write.yml \
+  <orbit>/.gitlab/duo/catalog/flows/docs-review.yml
 ```
 
-It checks the 40 KiB catalog limit on the raw YAML, the schema fields, that
-every router target exists, that every route file has a reader whose router
-ends by default, that every component has a toolset, and that `setup` sets
-`MODE`.
+It checks the 40 KiB catalog limit, the schema, routes, and toolsets.
 
-## Set up
+## Triggers to add later
 
-Prerequisites:
+Both flows are set up in this project. To set one up again, for example after it was disabled,
+follow the [earlier setup steps](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/blob/a371e3914843/.gitlab/duo/catalog/flows/README.md#set-up).
 
-- The Maintainer or Owner role in the project.
-- Custom flows turned on for the top-level group, and a runner for flows.
+Add each in a reviewed MR here first, then update the trigger rows in the settings table:
 
-### Register the flow as a private AI Catalog item
+- **Pipeline** for docs-review, to review docs MRs that people push.
+- **Pipeline** for docs-write, to update docs when a feature MR changes or merges (drift).
+- **Merge request** created and ready for docs-write, to run on every feature MR.
 
-1. In the project, select **AI** > **Flows** > **New flow**.
-1. In **Display name**, enter `docs-write`.
-1. For **Visibility**, select **Private**.
-1. Under **Configuration**, select **Flow**, and paste `docs-write.yml`.
-1. Keep `setup` as committed: `MODE=shadow` and `SKILLS_REF` pinned to a
-   `team/skills` commit. Full mode is a one-word change to `MODE=full`,
-   made and reviewed in an MR here first.
-1. Select **Create flow**.
+Filters (`eventTypes`: 3 is Pipeline, 6 is Merge request, 4 is Marked ready, which takes no filter):
 
-The GraphQL mutations are `aiCatalogFlowCreate` (with `visibility: PRIVATE`
-and `release: true`) and `aiCatalogFlowUpdate` (with `versionBump`).
+| Trigger | Filter |
+|---|---|
+| docs-write **Pipeline** | `object_attributes.status` in `success`; `object_attributes.source` in `merge_request_event`, `push` |
+| docs-review **Pipeline** | `object_attributes.status` in `success`, `failed`; `object_attributes.source` in `merge_request_event` |
+| docs-write **Merge request** | `action` in `created` |
 
-### Enable the flow and give it access to the skill
-
-1. Select **AI** > **Flows** > **Managed**, select the flow, then **Enable**.
-1. Select the project. GitLab creates the service account
-   `ai-docs-write-<group>`, for example `ai-docs-write-gitlab-org`.
-1. Ask an Owner of `gitlab-org/orbit/team/skills` to add that service account
-   with the Reporter role. Without it, every run ends at `setup`. The flow
-   clones the whole project: `docs-write` runs scripts from `docs-review`.
-
-### Create the trigger
-
-In **AI** > **Triggers**, select the flow's service account and the flow,
-and add these conditions:
-
-| Event | Run when | Why |
-|---|---|---|
-| **Merge request** | **Created** | New MRs. The gate skips drafts and fork MRs. |
-| **Merge request** | **Marked ready** | Draft MRs that become ready. |
-| **Mention** | | On a feature MR: run the gate again on demand. On a docs MR the flow opened in this project: fix open threads from trusted authors (the flow, Duo Code Review, authors and reviewers of feature MRs from this project, docs MR reviewers, and Developer+ members), then hand off again. |
-
-Leave **Instructions** empty. GraphQL: `aiFlowTriggerCreate` with
-`eventTypes: [0, 4, 6]` (mention, merge request ready, merge request) and
-the filter `{"merge_request": {"rules": [{"field": "action", "operator": "in", "value": ["created"]}]}}`.
-Filters are keyed by event type, so this one applies only to **Merge
-request** events. **Marked ready** events have no filter and always start
-the flow (`Ai::FlowTriggers::FilterEvaluator` in `gitlab-org/gitlab`).
-
-Events that a flow causes start triggers too, so the docs MR the flow opens
-starts the flow again. The gate ends that run with no model call: it skips
-fork MRs, MRs on a `docs-write/` branch or with the docs-write marker, and
-MRs with `~documentation` or `~"docs-factory::skip"`. Each run still spends about
-100 seconds of runner time on setup.
-
-## Shadow mode (rollout stage 1)
-
-`MODE=shadow` is the committed default. Each run logs one line in the session
-(**AI** > **Sessions**, and the workload job log), and writes nothing:
-
-```plaintext
-DOCS-WRITE SHADOW {"mr":123,"gate":{"decision":"small","score":7.5,...},"pages":[...],"related":{...}}
-```
-
-Compare these lines with what a technical writer decides for the same MRs.
+- Flow sessions run as pipelines. The source rule keeps their pipelines out, and branch pipelines have no MR to review.
+- docs-review needs `failed`: a docs MR fails on the merge-order job until its feature MRs merge.
+- Add a **Pipeline** trigger only while `SKILLS_REF` points at skills that read pipeline goals, as `c40b5d42` does. Older skills fail on every pipeline.
+- Each run costs about 100 seconds of runner time, even when the gate ends it.
 
 ## Turn it off
 
-Turn the trigger off in **AI** > **Triggers**, or disable the flow in
-**AI** > **Flows**. Disabling removes the service account and its triggers.
-To skip one MR, add `~"docs-factory::skip"`.
+- Turn off a trigger in **AI** > **Automations**.
+  Disabling a flow in **AI** > **Flows** also deletes its service account and triggers.
+- Turn off both flows together. docs-write hands off only after a docs-review summary, so with docs-review off its docs MRs stay in draft.
+- To skip one MR, add `~"docs-factory::skip"`.

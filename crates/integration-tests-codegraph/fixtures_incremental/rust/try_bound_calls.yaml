@@ -1,0 +1,131 @@
+name: "Rust: a value unwrapped from a Result keeps the Ok type"
+
+fixtures:
+  - path: Cargo.toml
+    content: |
+      [package]
+      name = "try_bound_calls"
+      version = "0.1.0"
+      edition = "2021"
+
+  - path: src/client.rs
+    content: |
+      pub struct Error;
+
+      pub type Result<T> = std::result::Result<T, Error>;
+
+      pub struct Client;
+
+      impl Client {
+          pub fn open() -> Result<Self> {
+              Ok(Client)
+          }
+
+          pub fn execute(&self) {}
+      }
+
+      pub fn open_client() -> Result<Client> {
+          Client::open()
+      }
+
+      pub trait Describe {
+          fn describe(&self);
+      }
+
+      impl<T> Describe for Option<T> {
+          fn describe(&self) {}
+      }
+
+  - path: src/lib.rs
+    content: |
+      pub mod client;
+
+      use crate::client::{Client, Error, open_client};
+
+      pub fn tried() -> Result<(), Error> {
+          let client = Client::open()?;
+          client.execute();
+          Ok(())
+      }
+
+      pub fn unwrapped() {
+          let client = Client::open().unwrap();
+          client.execute();
+      }
+
+      pub fn expected() {
+          let client = Client::open().expect("open");
+          client.execute();
+      }
+
+      fn convert(error: Error) -> Error {
+          error
+      }
+
+      pub fn mapped() -> Result<(), Error> {
+          let client = Client::open().map_err(|error| convert(error))?;
+          client.execute();
+          Ok(())
+      }
+
+      pub fn with_context() -> Result<(), Error> {
+          let client = Client::open().context("open")?;
+          client.execute();
+          Ok(())
+      }
+
+      pub fn chained() -> Result<(), Error> {
+          open_client()?.execute();
+          Ok(())
+      }
+
+      pub fn chained_unwrap() {
+          open_client().unwrap().execute();
+      }
+
+      pub fn wrapped() -> Option<Client> {
+          Some(crate::client::open_client().unwrap())
+      }
+
+tests:
+  - name: "A Result value keeps the Ok type through ?, unwrap, expect, map_err, and context"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.name = 'execute'
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 7 }
+      - { row: { caller: tried, target: client::Client::execute } }
+      - { row: { caller: unwrapped, target: client::Client::execute } }
+      - { row: { caller: expected, target: client::Client::execute } }
+      - { row: { caller: mapped, target: client::Client::execute } }
+      - { row: { caller: with_context, target: client::Client::execute } }
+      - { row: { caller: chained, target: client::Client::execute } }
+      - { row: { caller: chained_unwrap, target: client::Client::execute } }
+
+  - name: "A call inside the adapter argument keeps its edge"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'mapped' AND callee.name = 'convert'
+      RETURN caller.name AS caller, callee.name AS target
+    assert:
+      - { row_count: 1 }
+
+  - name: "A crate path call inside an argument keeps its edge"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'wrapped' AND callee.name = 'open_client'
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: client::open_client } }
+
+  - name: "An impl for Option keeps Option as its type"
+    query: |
+      MATCH (method:Definition)
+      WHERE method.name = 'describe' AND method.definition_type = 'Method'
+      RETURN method.fqn AS fqn
+    assert:
+      - { row_count: 2 }
+      - { row: { fqn: client::Describe::describe } }
+      - { row: { fqn: client::Option::describe } }

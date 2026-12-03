@@ -119,14 +119,14 @@ fn concurrent_readers() {
 }
 
 #[test]
-fn search_hook_recognizes_the_separate_manifest() {
+fn gitlab_hook_recognizes_the_separate_manifest() {
     use std::io::Write;
 
     let data_dir = tempfile::TempDir::new().unwrap();
     let repo = create_test_repo();
     let invoke = || {
         let mut child = orbit_cmd()
-            .args(["hook-guard", "search"])
+            .args(["hook-guard", "search", "--gitlab"])
             .env("ORBIT_DATA_DIR", data_dir.path())
             .env("ORBIT_TELEMETRY_DISABLED", "1")
             .stdin(std::process::Stdio::piped())
@@ -138,8 +138,8 @@ fn search_hook_recognizes_the_separate_manifest() {
             "{}",
             json!({
                 "cwd": repo.path,
-                "tool_name": "Grep",
-                "tool_input": {"pattern": "hello"}
+                "tool_name": "Bash",
+                "tool_input": {"command": "glab mr view 42"}
             })
         )
         .unwrap();
@@ -294,7 +294,6 @@ fn write_file(repo: &std::path::Path, path: &str, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
-/// Every row of every graph table, in a stable order.
 fn graph_tables(data: &std::path::Path) -> Vec<Value> {
     [
         "gl_directory",
@@ -434,6 +433,7 @@ fn indexes_and_refreshes_files_git_tracks_under_ignored_directories() {
         names(definitions),
         [
             ".claude.tool.tool",
+            "SKILL",
             "SKILL#Demo",
             "SKILL#Demo#Usage",
             "app.app"
@@ -577,6 +577,54 @@ fn a_tracked_ignored_file_with_a_non_utf8_name_is_skipped() {
     .map(|row| row["path"].as_str().unwrap().to_string())
     .collect();
     assert_eq!(files, [".claude/tool.py", ".gitignore", "app.py"]);
+}
+
+fn indexed_files(data: &std::path::Path) -> Vec<String> {
+    rows(&orbit_sql("SELECT path FROM gl_file ORDER BY path", data))
+        .iter()
+        .map(|row| row["path"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn an_untracked_file_with_a_non_utf8_name_does_not_fail_the_index() {
+    use std::os::unix::ffi::OsStrExt;
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    let repo = repo_dir.path();
+    init_repo_at(repo, &[("app.py", "def app():\n    pass\n")]);
+    let name = std::ffi::OsStr::from_bytes(b"\xff.py");
+    std::fs::write(repo.join(name), "def bad():\n    pass\n").unwrap();
+    write_file(repo, "new.py", "def new():\n    pass\n");
+
+    assert!(orbit_index(repo, data.path()));
+    assert_eq!(indexed_files(data.path()), ["app.py", "new.py"]);
+}
+
+#[test]
+fn a_skip_worktree_file_stays_out_of_full_and_incremental_indexes() {
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    let repo = repo_dir.path();
+    init_repo_at(
+        repo,
+        &[
+            ("app.py", "def app():\n    pass\n"),
+            ("local.py", "def local():\n    pass\n"),
+        ],
+    );
+    git(repo, &["update-index", "--skip-worktree", "local.py"]);
+    write_file(repo, "local.py", "def edited():\n    pass\n");
+
+    assert!(orbit_index(repo, data.path()));
+    assert_eq!(indexed_files(data.path()), ["app.py"]);
+    assert_eq!(graph_tables(data.path()), full_index_tables(repo));
+
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    write_file(repo, "local.py", "def edited_again():\n    pass\n");
+    assert!(orbit_index(repo, data.path()));
+    assert_eq!(graph_tables(data.path()), full_index_tables(repo));
 }
 
 #[test]
@@ -733,7 +781,6 @@ fn sequential_read_consistency() {
 fn unindexable_repo_records_error_in_manifest() {
     let data_dir = tempfile::TempDir::new().unwrap();
     let repo = tempfile::TempDir::new().unwrap();
-    // A commitless repo is discovered (.git exists) but git_info fails on HEAD.
     git(repo.path(), &["init"]);
 
     let ok = orbit_cmd()
@@ -1265,8 +1312,6 @@ fn workspace_sql_indexes_the_current_repository_on_first_use() {
     assert_eq!(counts, json!([{"n": 2}]));
 }
 
-/// `orbit` with no credentials and no glab on PATH, so skills commands never
-/// reach a real login or instance.
 fn hermetic_skills_cmd(cache: &std::path::Path) -> std::process::Command {
     let mut cmd = orbit_cmd();
     for key in [
@@ -1447,8 +1492,7 @@ fn grep_lists_matching_lines_with_their_definitions() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout
-            .contains("src/utils.py\n3-» Function read_file:3-4\n4:    return open(path).read()\n"),
+        stdout.contains("src/utils.py:4:    return open(path).read()  » read_file\n"),
         "{stdout}"
     );
     let repo_arg = repo.path.to_str().unwrap();
@@ -1470,9 +1514,13 @@ fn grep_lists_matching_lines_with_their_definitions() {
         (
             "grep",
             "App|read_file|READ_FILE",
-            "src/utils.py\n3-» Function read_file:3-4\n3:def read_file(path):\n",
+            "src/utils.py:3:def read_file(path):\n",
         ),
-        ("grep", "App|missing_symbol", " (App 1, missing_symbol 0)\n"),
+        (
+            "grep",
+            "App|missing_symbol",
+            "orbit: no matches for missing_symbol\n",
+        ),
         ("context", "src/utils.py:3-4", "3|def read_file(path):"),
         (
             "context",
@@ -1487,12 +1535,17 @@ fn grep_lists_matching_lines_with_their_definitions() {
         ("context", "src", "Dir:  src  (2 files,"),
     ] {
         let (out, err, ok) = run_cmd(&[command, query, "--repo", repo_arg], dd);
-        assert!(ok && out.contains(expected), "{query}: {err}\n{out}");
+        assert!(
+            ok && (out.contains(expected) || err.contains(expected)),
+            "{query}: {err}\n{out}"
+        );
     }
     let (out, err, ok) = run_cmd(&["grep", "open", "src/main.py", "--repo", repo_arg], dd);
     assert!(
-        ok && out.contains("» 0 matching lines in src/main.py; showing matches in src\n")
-            && out.contains("src/utils.py\n"),
+        !ok && out.is_empty()
+            && err.contains(
+                "orbit: 0 matching lines in src/main.py; 1 in 1 files of src, most in src/utils.py\n"
+            ),
         "{err}\n{out}"
     );
     let (out, err, ok) = run_cmd(
@@ -1500,7 +1553,7 @@ fn grep_lists_matching_lines_with_their_definitions() {
         dd,
     );
     assert!(
-        ok && out.contains("» lib/utils.py not found; searched src/utils.py\n"),
+        ok && err.contains("orbit: lib/utils.py not found; searched src/utils.py\n"),
         "{err}\n{out}"
     );
     for missing in ["src.utils.read", "' OR true --", "../outside.py"] {
@@ -1520,6 +1573,437 @@ fn grep_lists_matching_lines_with_their_definitions() {
             "{out}\n{err}"
         );
     }
+}
+
+#[test]
+fn grep_only_suggests_tracked_files_for_a_missing_path() {
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    let repo = repo_dir.path();
+    init_repo_at(repo, &[("src/utils.py", "def read_file():\n    pass\n")]);
+    write_file(repo, "extra/utils.py", "def read_file():\n    pass\n");
+    let repo_arg = repo.to_str().unwrap();
+    let (out, err, ok) = run_cmd(
+        &["grep", "read_file", "lib/utils.py", "--repo", repo_arg],
+        data.path(),
+    );
+    assert!(
+        ok && err.contains("orbit: lib/utils.py not found; searched src/utils.py\n"),
+        "{err}\n{out}"
+    );
+}
+
+#[test]
+fn grep_names_the_owner_and_marks_test_code() {
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    let repo = repo_dir.path();
+    init_repo_at(
+        repo,
+        &[
+            (
+                "server.go",
+                concat!(
+                    "package main\n",
+                    "\n",
+                    "type Server struct{}\n",
+                    "\n",
+                    "func (s *Server) Start() {\n",
+                    "\tping()\n",
+                    "}\n",
+                ),
+            ),
+            (
+                "src/lib.rs",
+                concat!(
+                    "pub fn serve() {\n",
+                    "    ping();\n",
+                    "}\n",
+                    "\n",
+                    "#[cfg(feature = \"testkit\")]\n",
+                    "pub fn fake() {\n",
+                    "    ping();\n",
+                    "}\n",
+                    "\n",
+                    "#[cfg(test)]\n",
+                    "mod tests {\n",
+                    "    fn helper() {\n",
+                    "        ping();\n",
+                    "    }\n",
+                    "}\n",
+                    "\n",
+                    "pub struct Server;\n",
+                    "\n",
+                    "impl Server {\n",
+                    "    pub fn start(&self) {\n",
+                    "        ping();\n",
+                    "    }\n",
+                    "}\n",
+                ),
+            ),
+        ],
+    );
+    let repo_arg = repo.to_str().unwrap();
+
+    let (out, err, ok) = run_cmd(&["grep", "ping", "--repo", repo_arg], data.path());
+
+    assert!(ok, "{err}\n{out}");
+    for expected in [
+        "src/lib.rs:2:    ping();  » serve\n",
+        "src/lib.rs:7:    ping();  » fake [test]\n",
+        "src/lib.rs:13:        ping();  » helper [test]\n",
+        "src/lib.rs:21:        ping();  » Server::start\n",
+        "server.go:6:\tping()  » Server::Start\n",
+    ] {
+        assert!(out.contains(expected), "{expected:?} missing from\n{out}");
+    }
+}
+
+const TWO_EXECUTE_TYPES: &str = concat!(
+    "pub struct Database;\n",
+    "\n",
+    "impl Database {\n",
+    "    pub fn execute(&self) {}\n",
+    "}\n",
+    "\n",
+    "pub struct Cache;\n",
+    "\n",
+    "impl Cache {\n",
+    "    pub fn execute(&self) {}\n",
+    "}\n",
+    "\n",
+    "pub fn save(database: &Database) {\n",
+    "    database.execute();\n",
+    "}\n",
+    "\n",
+    "pub fn warm(cache: &Cache) {\n",
+    "    cache.execute();\n",
+    "}\n",
+    "\n",
+    "pub fn mixed(database: &Database, remote: &external::Remote) {\n",
+    "    database.execute();\n",
+    "    remote.execute();\n",
+    "}\n",
+);
+
+#[test]
+fn grep_names_the_type_a_searched_call_resolves_to() {
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    let repo = repo_dir.path();
+    init_repo_at(repo, &[("src/lib.rs", TWO_EXECUTE_TYPES)]);
+    let repo_arg = repo.to_str().unwrap();
+
+    let (out, err, ok) = run_cmd(&["grep", r"\.execute\(", "--repo", repo_arg], data.path());
+
+    assert!(ok, "{err}\n{out}");
+    assert_eq!(
+        out,
+        concat!(
+            "src/lib.rs:14:    database.execute();  » save → Database::execute\n",
+            "src/lib.rs:18:    cache.execute();  » warm → Cache::execute\n",
+            "src/lib.rs:22:    database.execute();  » mixed\n",
+            "src/lib.rs:23:    remote.execute();  » mixed\n",
+        )
+    );
+
+    let (out, err, ok) = run_cmd(
+        &["grep", "Database::execute", "--repo", repo_arg],
+        data.path(),
+    );
+
+    assert!(ok, "{err}\n{out}");
+    assert_eq!(
+        out,
+        concat!(
+            "src/lib.rs:4:    pub fn execute(&self) {}  » Database::execute\n",
+            "src/lib.rs:14:    database.execute();  » save → Database::execute\n",
+        )
+    );
+
+    let (_, err, ok) = run_cmd(&["grep", "fn execute", "--repo", repo_arg], data.path());
+
+    assert!(ok, "{err}");
+    assert!(
+        err.contains(
+            "the graph resolves 2 callers of Database::execute (src/lib.rs:4); calls it could not \
+             resolve are not listed: save (src/lib.rs:13), mixed (src/lib.rs:21)"
+        ),
+        "{err}"
+    );
+}
+
+#[test]
+fn grep_names_each_unresolved_method_once_for_several_types() {
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    let repo = repo_dir.path();
+    init_repo_at(repo, &[("src/lib.rs", TWO_EXECUTE_TYPES)]);
+
+    let (_, err, ok) = run_cmd(
+        &[
+            "grep",
+            "Database::execute|Cache::execute",
+            "--repo",
+            repo.to_str().unwrap(),
+        ],
+        data.path(),
+    );
+
+    assert!(ok, "{err}");
+    assert!(
+        err.contains("2 more calls to execute( have no resolved type"),
+        "{err}"
+    );
+}
+
+#[test]
+fn grep_searches_a_file_name_as_text_not_as_a_type_and_method() {
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    let repo = repo_dir.path();
+    init_repo_at(
+        repo,
+        &[
+            ("README.md", "# Demo\n\nSee [guide](docs/guide.md).\n"),
+            (
+                "src/lib.rs",
+                "pub fn run() {\n    open(\"README.md\");\n}\n",
+            ),
+        ],
+    );
+
+    let (out, err, ok) = run_cmd(
+        &["grep", "README.md", "--repo", repo.to_str().unwrap()],
+        data.path(),
+    );
+
+    assert!(ok, "{err}\n{out}");
+    assert_eq!(out, "src/lib.rs:2:    open(\"README.md\");  » run\n");
+    assert!(!err.contains("have no resolved type"), "{err}");
+}
+
+#[test]
+fn grep_inverts_a_type_qualified_search_like_rg() {
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    let repo = repo_dir.path();
+    init_repo_at(repo, &[("src/lib.rs", TWO_EXECUTE_TYPES)]);
+
+    let (out, err, ok) = run_cmd(
+        &[
+            "grep",
+            "-v",
+            "Database::execute",
+            "--repo",
+            repo.to_str().unwrap(),
+        ],
+        data.path(),
+    );
+
+    assert!(ok, "{err}\n{out}");
+    assert_eq!(
+        out.lines().count(),
+        TWO_EXECUTE_TYPES.lines().count(),
+        "{out}"
+    );
+}
+
+#[test]
+fn grep_refreshes_files_that_only_a_type_qualified_search_finds() {
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    let repo = repo_dir.path();
+    init_repo_at(repo, &[("src/lib.rs", TWO_EXECUTE_TYPES)]);
+    let repo_arg = repo.to_str().unwrap();
+    let (_, err, ok) = run_cmd(
+        &["grep", "Database::execute", "--repo", repo_arg],
+        data.path(),
+    );
+    assert!(ok, "{err}");
+
+    std::fs::write(
+        repo.join("src/lib.rs"),
+        format!("use std::fmt;\n\n{TWO_EXECUTE_TYPES}"),
+    )
+    .unwrap();
+    let (out, err, ok) = run_cmd(
+        &["grep", "Database::execute", "--repo", repo_arg],
+        data.path(),
+    );
+
+    assert!(ok, "{err}\n{out}");
+    assert_eq!(
+        out,
+        concat!(
+            "src/lib.rs:6:    pub fn execute(&self) {}  » Database::execute\n",
+            "src/lib.rs:16:    database.execute();  » save → Database::execute\n",
+        )
+    );
+}
+
+#[test]
+fn grep_counts_the_types_that_searched_calls_resolve_to() {
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    let repo = repo_dir.path();
+    let mut source = String::from(concat!(
+        "pub struct Database;\n",
+        "impl Database {\n",
+        "    pub fn execute(&self) {}\n",
+        "}\n",
+        "pub struct Cache;\n",
+        "impl Cache {\n",
+        "    pub fn execute(&self) {}\n",
+        "}\n",
+    ));
+    for index in 0..8 {
+        source.push_str(&format!(
+            "pub fn save_{index}(database: &Database) {{\n    database.execute();\n}}\n"
+        ));
+    }
+    for index in 0..3 {
+        source.push_str(&format!(
+            "pub fn warm_{index}(cache: &Cache) {{\n    cache.execute();\n}}\n"
+        ));
+    }
+    init_repo_at(repo, &[("src/lib.rs", source.as_str())]);
+    let repo_arg = repo.to_str().unwrap();
+
+    let (out, err, ok) = run_cmd(&["grep", r"\.execute\(", "--repo", repo_arg], data.path());
+
+    assert!(ok, "{err}\n{out}");
+    assert!(
+        err.contains(
+            "11 of 11 matching lines call a resolved type: Database::execute (8), Cache::execute (3)"
+        ),
+        "{err}"
+    );
+}
+
+#[test]
+fn grep_function_context_prints_the_function_around_each_match() {
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    let repo = repo_dir.path();
+    init_repo_at(
+        repo,
+        &[(
+            "src/lib.rs",
+            concat!(
+                "pub fn first() {\n",
+                "    let value = 1;\n",
+                "    ping(value);\n",
+                "}\n",
+                "\n",
+                "pub fn second() {\n",
+                "    let other = 2;\n",
+                "}\n",
+            ),
+        )],
+    );
+    let repo_arg = repo.to_str().unwrap();
+
+    let (out, err, ok) = run_cmd(&["grep", "-W", "ping", "--repo", repo_arg], data.path());
+
+    assert!(ok, "{err}\n{out}");
+    assert_eq!(
+        out,
+        concat!(
+            "src/lib.rs-1-pub fn first() {\n",
+            "src/lib.rs-2-    let value = 1;\n",
+            "src/lib.rs:3:    ping(value);  » first\n",
+            "src/lib.rs-4-}\n",
+        )
+    );
+}
+
+#[test]
+fn grep_chains_like_rg() {
+    use std::io::Write;
+
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    let repo = repo_dir.path();
+    init_repo_at(
+        repo,
+        &[
+            ("src/a.rs", "fn serve() {\n    Ping::send();\n}\n"),
+            ("src/b.rs", "fn idle() {}\n"),
+        ],
+    );
+    let repo_arg = repo.to_str().unwrap();
+    let grep = |args: &[&str]| {
+        let mut full = vec!["grep"];
+        full.extend_from_slice(args);
+        full.extend_from_slice(&["--repo", repo_arg]);
+        run_cmd(&full, data.path())
+    };
+
+    assert_eq!(grep(&["--files", "src"]).0, "src/a.rs\nsrc/b.rs\n");
+    assert_eq!(grep(&["-L", "Ping", "src"]).0, "src/b.rs\n");
+    assert_eq!(grep(&["-l", "--null", "Ping", "src"]).0, "src/a.rs\0");
+    assert_eq!(
+        grep(&["-o", "Ping::send", "src"]).0,
+        "src/a.rs:2:Ping::send\n"
+    );
+    assert_eq!(grep(&["-c", "ping", "src"]).0, "src/a.rs:1\n");
+
+    let (_, dashed, _) = grep(&["-e", "-> u8", "src"]);
+    assert!(!dashed.contains("unexpected argument"), "{dashed}");
+
+    let (exact, folded, _) = grep(&["ping", "src"]);
+    assert_eq!(exact, "src/a.rs:2:    Ping::send();  » serve\n");
+    assert!(folded.contains("orbit: 0 exact matches"), "{folded}");
+
+    let elsewhere = tempfile::TempDir::new().unwrap();
+    let notes = elsewhere.path().join("notes.txt");
+    std::fs::write(&notes, "alpha\nbeta\n").unwrap();
+    let notes_arg = notes.to_str().unwrap();
+    assert_eq!(
+        grep(&["beta", notes_arg]).0,
+        format!("{notes_arg}:2:beta\n"),
+        "a path outside the repository is searched like rg"
+    );
+
+    let mut child = orbit_cmd()
+        .args(["grep", "-n", "beta"])
+        .current_dir(repo)
+        .env("ORBIT_DATA_DIR", data.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"alpha\nbeta\n")
+        .unwrap();
+    let piped = child.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&piped.stdout), "2:beta\n");
+}
+
+#[test]
+fn context_reads_a_file_outside_the_repository() {
+    let data = tempfile::TempDir::new().unwrap();
+    let repo_dir = tempfile::TempDir::new().unwrap();
+    init_repo_at(repo_dir.path(), &[("src/a.rs", "fn serve() {}\n")]);
+    let repo_arg = repo_dir.path().to_str().unwrap();
+
+    let elsewhere = tempfile::TempDir::new().unwrap();
+    let notes = elsewhere.path().join("notes.txt");
+    std::fs::write(&notes, "alpha\nbeta\n").unwrap();
+    let notes_arg = notes.to_str().unwrap();
+
+    let (whole, err, ok) = run_cmd(&["context", notes_arg, "--repo", repo_arg], data.path());
+    assert!(ok, "{err}");
+    assert_eq!(whole, format!("{notes_arg}:1-2\n1|alpha\n2|beta\n"));
+
+    let range = format!("{notes_arg}:2-2");
+    let (line, err, ok) = run_cmd(&["context", &range, "--repo", repo_arg], data.path());
+    assert!(ok, "{err}");
+    assert_eq!(line, format!("{notes_arg}:2-2\n2|beta\n"));
 }
 
 #[test]

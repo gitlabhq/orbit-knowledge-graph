@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use crate::lane::Lane;
 use crate::payload::{TaskInput, Tenant};
 use crate::trigger::{Fired, Trigger};
-use crate::worker::Worker;
+use crate::worker::{Worker, encode_input};
 
 #[async_trait]
 pub trait Planner: Send + Sync + 'static {
@@ -54,7 +54,7 @@ impl PlanContext {
         let index = self.submissions.len();
         self.submissions.push(Submission {
             tenant,
-            input: TaskInput::encode::<W>(&input),
+            input: encode_input::<W>(&input),
             lane: None,
         });
         Submit {
@@ -72,7 +72,7 @@ impl PlanContext {
             Fired::Events(batch) => Routing::Live {
                 source_lane: batch.source_lane().cloned().unwrap_or(Lane::DEFAULT),
             },
-            Fired::Manual { .. } | Fired::Cron => Routing::Live {
+            Fired::Manual { .. } | Fired::Timer(_) => Routing::Live {
                 source_lane: Lane::DEFAULT,
             },
         };

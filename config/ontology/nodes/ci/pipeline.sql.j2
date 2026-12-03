@@ -1,3 +1,6 @@
+{% set page_filter -%}
+startsWith(traversal_path, {traversal_path:String}) {{filters}}
+{%- endset %}
 WITH page AS (
   SELECT
     id,
@@ -26,9 +29,15 @@ WITH page AS (
     {{version_column}} AS _version,
     {{deleted_column}} AS _deleted
   FROM siphon_p_ci_pipelines
-  WHERE startsWith(traversal_path, {traversal_path:String}) {{filters}}
+  WHERE {{ page_filter }}
+    AND (traversal_path, id, partition_id) IN (
+      SELECT traversal_path, id, partition_id
+      FROM siphon_p_ci_pipelines
+      WHERE {{ page_filter }}
+      ORDER BY traversal_path, id, partition_id
+      LIMIT {{batch_size}} WITH TIES)
   ORDER BY traversal_path, id, partition_id
-  LIMIT {{batch_size}} )
+  LIMIT {{batch_size}} WITH TIES )
 SELECT
   page.*,
   coalesce(metadata.name, '') AS name

@@ -1,39 +1,3 @@
-//! Graph Query Compiler
-//!
-//! Compiles graph queries into parameterized ClickHouse SQL.
-//!
-//! # Pipeline
-//!
-//! ```text
-//! raw → {JSON | GQL} frontend → Input → shared compiler passes → SQL
-//! ```
-//!
-//! # Example
-//!
-//! ```rust
-//! use std::sync::Arc;
-//! use compiler::{compile, Frontend, SecurityContext};
-//! use ontology::{Ontology, DataType};
-//!
-//! let ontology = Arc::new(
-//!     Ontology::new()
-//!         .with_nodes(["User", "Project"])
-//!         .with_edges(["MEMBER_OF"])
-//!         .with_fields("User", [("username", DataType::String)]),
-//! );
-//!
-//! let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
-//!
-//! let json = r#"{
-//!     "query_type": "traversal",
-//!     "nodes": [{"id": "u", "entity": "User", "node_ids": [1], "columns": ["username"]}],
-//!     "limit": 10
-//! }"#;
-//!
-//! let result = compile(json, Frontend::JsonDsl, &ontology, &ctx).unwrap();
-//! println!("SQL: {}", result.base.sql);
-//! ```
-
 pub mod analytics;
 pub mod ast;
 pub mod constants;
@@ -87,11 +51,11 @@ use std::sync::Arc;
 
 use config::CompilerCtx as _;
 
-fn finish<C: config::CompilerCtx>(
+pub(crate) fn finish<C: config::Pipeline>(
     ctx: &mut C,
-    run: impl FnOnce(&mut C) -> Result<()>,
+    observer: &mut impl config::PhaseObserver,
 ) -> Result<CompiledQueryContext> {
-    run(ctx)
+    config::run_observed(ctx, observer)
         .and_then(|()| {
             ctx.take_output().ok_or_else(|| {
                 error::QueryError::PipelineInvariant("pipeline did not produce output".into())
@@ -109,27 +73,65 @@ pub fn compile(
 ) -> Result<CompiledQueryContext> {
     let data_model = data_model::clickhouse(Arc::clone(ontology))
         .map_err(|error| QueryError::PipelineInvariant(error.to_string()))?;
-    compile_model(raw, fe, &data_model, ctx)
+    compile_model(raw, fe, &data_model, Some(ctx))
 }
 
-pub fn compile_model(
-    raw: &str,
-    fe: Frontend,
-    data_model: &Arc<query_data_model::ClickHouseDataModel>,
-    ctx: &SecurityContext,
-) -> Result<CompiledQueryContext> {
-    match fe {
-        Frontend::JsonDsl => {
-            let mut ctx = config::ClickhouseJsonDslCtx::new(ctx.clone(), Arc::clone(data_model));
-            ctx.set_raw(raw.to_string());
-            finish(&mut ctx, config::run_clickhouse_json_dsl)
-        }
-        Frontend::Gql => {
-            let mut ctx = config::ClickhouseGqlCtx::new(ctx.clone(), Arc::clone(data_model));
-            ctx.set_raw(raw.to_string());
-            finish(&mut ctx, config::run_clickhouse_gql)
+pub enum CompileSource<'a> {
+    Raw(&'a str, Frontend),
+    Parsed(Box<gql::ParsedQuery>),
+}
+
+impl CompileSource<'_> {
+    pub(crate) fn frontend(&self) -> Frontend {
+        match self {
+            Self::Raw(_, fe) => *fe,
+            Self::Parsed(_) => Frontend::Gql,
         }
     }
+
+    pub(crate) fn load(self, ctx: &mut impl config::CompilerCtx) {
+        match self {
+            Self::Raw(raw, _) => ctx.set_raw(raw.to_string()),
+            Self::Parsed(query) => query.load(ctx),
+        }
+    }
+}
+
+pub trait CompileTarget: Sized {
+    fn phases(fe: Frontend) -> config::PhaseTable;
+
+    fn compile_observed(
+        source: CompileSource,
+        model: &Arc<Self>,
+        security: Option<&SecurityContext>,
+        observer: &mut impl config::PhaseObserver,
+    ) -> Result<CompiledQueryContext>;
+
+    fn compile(
+        source: CompileSource,
+        model: &Arc<Self>,
+        security: Option<&SecurityContext>,
+    ) -> Result<CompiledQueryContext> {
+        Self::compile_observed(source, model, security, &mut config::NoObserver)
+    }
+}
+
+pub fn compile_model<M: CompileTarget>(
+    raw: &str,
+    fe: Frontend,
+    model: &Arc<M>,
+    security: Option<&SecurityContext>,
+) -> Result<CompiledQueryContext> {
+    M::compile(CompileSource::Raw(raw, fe), model, security)
+}
+
+pub fn local_data_model(
+    ontology: &Arc<Ontology>,
+) -> Result<Arc<query_data_model::DuckDbDataModel>> {
+    let mut ontology = ontology.as_ref().clone();
+    ontology.remove_data_model_optimizations();
+    data_model::duckdb(Arc::new(ontology))
+        .map_err(|error| QueryError::PipelineInvariant(error.to_string()))
 }
 
 /// Compile a graph query into DuckDB SQL for local execution.
@@ -142,32 +144,15 @@ pub fn compile_local(
     fe: Frontend,
     ontology: &Arc<Ontology>,
 ) -> Result<CompiledQueryContext> {
-    let mut ontology = ontology.as_ref().clone();
-    ontology.remove_data_model_optimizations();
-    let ontology = Arc::new(ontology);
-    let data_model = data_model::duckdb(Arc::clone(&ontology))
-        .map_err(|error| QueryError::PipelineInvariant(error.to_string()))?;
-    match fe {
-        Frontend::JsonDsl => {
-            let mut c = config::DuckdbJsonDslCtx::new(Arc::clone(&data_model));
-            c.set_raw(raw.to_string());
-            finish(&mut c, config::run_duckdb_json_dsl)
-        }
-        Frontend::Gql => {
-            let mut c = config::DuckdbGqlCtx::new(Arc::clone(&data_model));
-            c.set_raw(raw.to_string());
-            finish(&mut c, config::run_duckdb_gql)
-        }
-    }
+    compile_model(raw, fe, &local_data_model(ontology)?, None)
 }
 
-/// Run only `validate` + `normalize`, returning the normalized [`Input`].
 pub fn validate_normalize(json_input: &str, ontology: &Arc<Ontology>) -> Result<Input> {
     let data_model = data_model::clickhouse(Arc::clone(ontology))
         .map_err(|error| QueryError::PipelineInvariant(error.to_string()))?;
     let mut ctx = config::ValidateNormalizeCtx::new(data_model);
     ctx.set_raw(json_input.to_string());
-    config::run_validate_normalize(&mut ctx)
+    config::run_observed(&mut ctx, &mut config::NoObserver)
         .and_then(|()| {
             ctx.take_input().ok_or_else(|| {
                 error::QueryError::PipelineInvariant("validate_normalize produced no input".into())
@@ -181,7 +166,7 @@ pub fn validate_normalize_gql(raw: &str, ontology: &Arc<Ontology>) -> Result<Inp
         .map_err(|error| QueryError::PipelineInvariant(error.to_string()))?;
     let mut ctx = config::ValidateNormalizeGqlCtx::new(data_model);
     ctx.set_raw(raw.to_string());
-    config::run_validate_normalize_gql(&mut ctx)
+    config::run_observed(&mut ctx, &mut config::NoObserver)
         .and_then(|()| {
             ctx.take_input().ok_or_else(|| {
                 error::QueryError::PipelineInvariant(
@@ -192,11 +177,6 @@ pub fn validate_normalize_gql(raw: &str, ontology: &Arc<Ontology>) -> Result<Inp
         .count_err()
 }
 
-/// Compile a pre-built hydration `Input` into ClickHouse SQL.
-///
-/// Runs the hydration pipeline: Restrict → Plan → Lower → Enforce → Settings → Codegen.
-/// Skips validation, normalization, security, check, and hydrate plan passes.
-/// Codegen defaults to `HydrationPlan::None`.
 pub fn compile_input(
     input: Input,
     options: HydrationCompileOptions,
@@ -217,7 +197,7 @@ pub fn compile_input_model(
     let mut ctx = config::ChHydrationCtx::new(ctx.clone(), Arc::clone(data_model));
     ctx.set_input(input);
     ctx.set_hydration_options(options);
-    config::run_ch_hydration(&mut ctx)
+    config::run_observed(&mut ctx, &mut config::NoObserver)
         .and_then(|()| {
             ctx.take_output().ok_or_else(|| {
                 error::QueryError::PipelineInvariant("pipeline did not produce output".into())
@@ -255,6 +235,25 @@ mod tests {
 
     fn security_ctx() -> SecurityContext {
         crate::testkit::non_admin_ctx()
+    }
+
+    #[test]
+    fn compiles_traversal_against_builder_ontology() {
+        let ontology = Arc::new(
+            Ontology::new()
+                .with_nodes(["User", "Project"])
+                .with_edges(["MEMBER_OF"])
+                .with_fields("User", [("username", ontology::DataType::String)]),
+        );
+        let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
+        let json = r#"{
+            "query_type": "traversal",
+            "nodes": [{"id": "u", "entity": "User", "node_ids": [1], "columns": ["username"]}],
+            "limit": 10
+        }"#;
+
+        let result = compile(json, Frontend::JsonDsl, &ontology, &ctx).unwrap();
+        assert!(!result.base.sql.is_empty());
     }
 
     #[test]
@@ -419,5 +418,26 @@ mod tests {
             (1000..3000).contains(&wide_page),
             "wide page got {wide_page} chars"
         );
+    }
+
+    #[test]
+    fn compile_targets_select_the_pipeline_by_data_model() {
+        let query = r#"{"query_type":"traversal","nodes":[{"id":"d","entity":"Definition","node_ids":[1],"columns":["name"]}]}"#;
+        let clickhouse = data_model::clickhouse(Arc::clone(&ONTOLOGY)).unwrap();
+        let duckdb = data_model::duckdb(Arc::clone(&ONTOLOGY)).unwrap();
+
+        let error = compile_model(query, Frontend::JsonDsl, &clickhouse, None).unwrap_err();
+        assert!(error.to_string().contains("security context is required"));
+        assert!(matches!(error, QueryError::Security(_)));
+        let local = compile_model(query, Frontend::JsonDsl, &duckdb, None).unwrap();
+        assert_eq!(local.base.dialect, SqlDialect::DuckDb);
+        let remote = compile_model(
+            query,
+            Frontend::JsonDsl,
+            &clickhouse,
+            Some(&testkit::non_admin_ctx()),
+        )
+        .unwrap();
+        assert_eq!(remote.base.dialect, SqlDialect::ClickHouse);
     }
 }

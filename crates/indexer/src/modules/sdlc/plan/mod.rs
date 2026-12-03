@@ -105,7 +105,6 @@ pub(in crate::modules::sdlc) trait Filter {
     }
 }
 
-// A `None` filter contributes nothing, keeping optional filters chainable at call sites.
 impl<F: Filter> Filter for Option<F> {
     fn condition(&self) -> String {
         self.as_ref().map(|f| f.condition()).unwrap_or_default()
@@ -147,16 +146,6 @@ impl Filter for WatermarkFilter<'_> {
 
 pub(in crate::modules::sdlc) struct TraversalPathFilter<'a> {
     pub path: &'a TraversalPath,
-}
-
-pub(in crate::modules::sdlc) struct DeletedFilter<'a> {
-    pub column: &'a str,
-}
-
-impl Filter for DeletedFilter<'_> {
-    fn condition(&self) -> String {
-        format!("{} = false", self.column)
-    }
 }
 
 impl Filter for TraversalPathFilter<'_> {
@@ -203,7 +192,6 @@ enum KeyComparison {
 }
 
 impl KeyComparison {
-    // Lexicographic `>=` is `>` at every depth except the last column.
     fn operator(&self, at_last_column: bool) -> &'static str {
         match self {
             KeyComparison::Greater => ">",
@@ -253,7 +241,6 @@ impl Filter for CursorFilter<'_> {
     }
 }
 
-// `{{filters}}`/`{{batch_size}}` markers are substituted by `PreparedQuery::to_sql`.
 #[derive(Debug, Clone)]
 pub(in crate::modules::sdlc) struct Plan {
     pub name: String,
@@ -261,7 +248,6 @@ pub(in crate::modules::sdlc) struct Plan {
     pub scope: EtlScope,
     pub extract_template: ExtractTemplate,
     pub watermark_column: String,
-    pub deleted_column: String,
     pub sort_key: Vec<String>,
     pub batch_size: u64,
     pub transform: TransformSpec,
@@ -273,6 +259,7 @@ pub(in crate::modules::sdlc) struct PreparedQuery {
     filters: Vec<String>,
     params: serde_json::Map<String, Value>,
     batch_size: u64,
+    reads_keys_first: bool,
 }
 
 impl Plan {
@@ -282,6 +269,7 @@ impl Plan {
             filters: Vec::new(),
             params: serde_json::Map::new(),
             batch_size: self.batch_size,
+            reads_keys_first: self.extract_template.reads_keys_first(),
         }
     }
 }
@@ -325,6 +313,10 @@ impl PreparedQuery {
         Value::Object(self.params.clone())
     }
 
+    pub fn reads_keys_first(&self) -> bool {
+        self.reads_keys_first
+    }
+
     pub fn batch_size(&self) -> u64 {
         self.batch_size
     }
@@ -333,14 +325,10 @@ impl PreparedQuery {
         self.batch_size = batch_size;
     }
 
-    /// Partitions share the one worker-pool permit the handler holds, so an undivided
-    /// budget puts `partitions.len()` pages in flight for a slot accounted as holding one.
     pub fn into_partitions(
         self,
         partitions: Vec<PartitionAssignment>,
     ) -> Vec<(PartitionAssignment, PreparedQuery)> {
-        // Below the config minimum the extra round trips cost more than the smaller
-        // pages save.
         let share = (self.batch_size / partitions.len().max(1) as u64)
             .max(orbit_server_config::MIN_DATALAKE_BATCH_SIZE)
             .min(self.batch_size);
@@ -411,8 +399,6 @@ mod tests {
         }
     }
 
-    // The floor must not raise a share above what the operator configured, or every
-    // partition would read more rows per page than the unpartitioned plan would.
     #[test]
     fn into_partitions_never_raises_the_share_above_the_plan_budget() {
         let plan = test_plan(vec!["id"], 50_000);
@@ -440,7 +426,6 @@ mod tests {
             ))
             .expect("valid template"),
             watermark_column: "_siphon_watermark".to_string(),
-            deleted_column: "_siphon_deleted".to_string(),
             sort_key,
             batch_size,
             transform: TransformSpec::DataFusion(vec![]),
@@ -680,30 +665,6 @@ mod tests {
         let map = params.as_object().unwrap();
         assert_eq!(map["last_watermark"], "1970-01-01 00:00:00.000000");
         assert_eq!(map["is_incremental"], Value::Bool(false));
-    }
-
-    #[test]
-    fn deleted_filter_full_load_drops_soft_deleted_rows() {
-        let plan = test_plan(vec!["id"], 1000);
-        let sql = plan
-            .prepare()
-            .with(Some(DeletedFilter {
-                column: &plan.deleted_column,
-            }))
-            .to_sql()
-            .expect("renders extract SQL");
-        assert!(sql.contains("_siphon_deleted = false"), "sql: {sql}");
-    }
-
-    #[test]
-    fn deleted_filter_omitted_on_incremental() {
-        let plan = test_plan(vec!["id"], 1000);
-        let sql = plan
-            .prepare()
-            .with(None::<DeletedFilter>)
-            .to_sql()
-            .expect("renders extract SQL");
-        assert!(!sql.contains("_siphon_deleted = false"), "sql: {sql}");
     }
 
     #[test]

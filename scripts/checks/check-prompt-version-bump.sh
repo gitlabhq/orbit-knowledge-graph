@@ -1,10 +1,7 @@
 #!/bin/sh
-# Fails when a file under config/prompts/ changes without a version: change.
-# Compares the working tree against $1 (default: MR diff base, then
-# origin/main). Semver format itself is validated by orbit-prompts.
 set -eu
 
-base="${1:-${CI_MERGE_REQUEST_DIFF_BASE_SHA:-origin/main}}"
+base="${1:-${CI_MERGE_REQUEST_TARGET_BRANCH_SHA:-${CI_MERGE_REQUEST_DIFF_BASE_SHA:-origin/main}}}"
 status=0
 
 for f in $(git diff --name-only "$base" -- config/prompts/); do

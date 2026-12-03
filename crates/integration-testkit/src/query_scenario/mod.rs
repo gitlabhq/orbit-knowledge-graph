@@ -1,46 +1,37 @@
-//! YAML-driven query pipeline scenarios. Parallels `scenario/` for indexer
-//! tests but exercises the full query path: compile, execute, redact,
-//! hydrate, paginate, format, assert.
-
 pub mod coverage;
 mod datasets;
 mod duckdb;
+mod engine;
 mod format;
 mod output_format;
 mod pagination;
 #[cfg(test)]
 mod regression;
 mod response;
+mod stages;
 
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::path::Path;
 use std::sync::Arc;
 
 use datasets::{Database, Datasets};
 use futures::FutureExt;
-use pagination::{PageCollection, assert_page_bounds, page_query, unpaginated};
-use query_engine::compiler::{
-    AccessLevel, AuthorizedPath, CompiledQueryContext, Frontend, Input, ResultContext,
-    SecurityContext,
-};
-use query_engine::formatters::{GraphFormatter, ResultFormatter};
-use query_engine::pipeline::{
-    NoOpObserver, PipelineError, PipelineStage, QueryPipelineContext, TypeMap,
-};
+use query_engine::compiler::{AccessLevel, AuthorizedPath, Frontend, Input, SecurityContext};
+use query_engine::pipeline::{NoOpObserver, PipelineError, QueryPipelineContext, TypeMap};
 use query_engine::shared::content::ColumnResolverRegistry;
-use query_engine::shared::{CompilationStage, PipelineOutput, RedactionOutput};
+use query_engine::shared::{PipelineOutput, RemoteStages, run_remote};
 use response::{
     assert_compilation, assert_output, assert_pagination, assert_repeated_response, repeat_count,
     validate_response,
 };
+use stages::MockAuthorizationStage;
 
 use crate::context::TestContext;
 use crate::mock_redaction::MockRedactionService;
-use crate::scenario::{self, Seed};
+use crate::scenario::{self, Backend, Seed};
 use crate::visitor::{NodeExt, ResponseView};
-use crate::{
-    SeededColumnResolver, collect_subtest_results, derive_clickhouse_data_model, load_ontology,
-};
+use crate::{SeededColumnResolver, derive_clickhouse_data_model, load_ontology};
 
 pub use duckdb::run_duckdb_dir;
 pub(crate) use format::rejection_reason;
@@ -50,12 +41,8 @@ pub use format::{
 };
 pub(crate) use response::shown_private_detail;
 
-use orbit_server::pipeline::{HydrationStage, RoutingOutput, RoutingStage};
-use orbit_server::redaction::QueryResult;
+use orbit_server::pipeline::{ClickHouseExecutor, HydrationStage, RedactionStage};
 
-/// Parse all YAML scenario files under `root` without executing them.
-/// Catches syntax errors and serde mismatches in `cargo nextest --lib`
-/// before the integration stage spins up Docker.
 pub fn validate_parse(root: &str) {
     let root = Path::new(root);
     let mut files = Vec::new();
@@ -83,7 +70,6 @@ fn read_scenarios(root: &Path, file: &Path) -> Vec<(String, QueryScenario)> {
         .collect()
 }
 
-/// Load a named seed preset from `presets/seed.yaml` and apply it.
 pub async fn load_yaml_seed(ctx: &TestContext, presets_dir: &str, name: &str) {
     let seed = seed_preset(Path::new(presets_dir), name);
     let columns = crate::scenario::seed::fetch_table_columns(ctx).await;
@@ -101,116 +87,23 @@ fn seed_preset(presets_dir: &Path, name: &str) -> Seed {
 }
 
 pub async fn run_dir(ctx: &TestContext, root: &str, presets: &str) {
-    let root = Path::new(root);
-    let presets: Arc<Path> = Arc::from(Path::new(presets));
-    let mut files = Vec::new();
-    scenario::discover(root, &mut files);
-    files.sort();
-    let mut scenarios: Vec<_> = files
+    let plans = engine::plans::<ClickhouseEngine>(Path::new(root));
+    let databases: HashMap<String, Database> = plans
         .iter()
-        .flat_map(|file| read_scenarios(root, file))
-        .filter(|(_, scenario)| {
-            scenario
-                .config
-                .backends
-                .contains(&format::Backend::Clickhouse)
-        })
+        .map(|(name, config, steps)| (name.clone(), Database::for_scenario(config, steps, name)))
         .collect();
-    assert!(
-        !scenarios.is_empty(),
-        "no query scenario files found under {}",
-        root.display()
-    );
-
-    if let Ok(filter) = std::env::var("SCENARIO_FILTER") {
-        let filter = filter.trim();
-        if !filter.is_empty() {
-            scenarios.retain(|(name, _)| name.contains(filter));
-            assert!(
-                !scenarios.is_empty(),
-                "SCENARIO_FILTER='{filter}' matched no query scenarios under {}",
-                root.display()
-            );
-        }
-    }
-
-    scenario::assert_distinct_database_names(scenarios.iter().map(|(name, _)| name.clone()));
-
-    let concurrency: usize = std::env::var("SUBTEST_CONCURRENCY")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(8);
-    let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency));
-    let ctx = Arc::new(ctx.clone());
-    let scenarios: Vec<_> = scenarios
-        .into_iter()
-        .map(|(name, scenario)| {
-            let (config, steps) = scenario.into_steps(&name);
-            let database = Database::for_scenario(&config, &steps, &name);
-            (name, config, steps, database)
-        })
-        .collect();
-    let datasets = Arc::new(Datasets::new(
-        scenarios.iter().map(|(.., database)| database),
-    ));
-
-    let mut handles = Vec::new();
-    for (name, config, steps, database) in scenarios {
-        let semaphore = Arc::clone(&semaphore);
-        let ctx = Arc::clone(&ctx);
-        let presets = Arc::clone(&presets);
-        let datasets = Arc::clone(&datasets);
-        let task_name = name.clone();
-        let handle = tokio::task::spawn(async move {
-            let _permit = semaphore.acquire_owned().await.unwrap();
-            let started = std::time::Instant::now();
-            eprintln!("--- {task_name}");
-            let scenario = (config, steps, database);
-            run_scenario(&ctx, &datasets, scenario, &task_name, &presets).await;
-            eprintln!("    {task_name} {:.2?}", started.elapsed());
-        });
-        handles.push((name, handle));
-    }
-
-    collect_subtest_results(handles).await;
+    let env = ClickhouseEnv {
+        ctx: ctx.clone(),
+        datasets: Datasets::new(databases.values()),
+        databases,
+    };
+    engine::run_all::<ClickhouseEngine>(plans, Arc::new(env), Path::new(presets)).await;
 }
 
-async fn run_scenario(
-    ctx: &TestContext,
-    datasets: &Datasets,
-    (config, steps, database): (ScenarioConfig, Vec<QueryStep>, Database),
-    name: &str,
-    presets: &Path,
-) {
-    let outcome = AssertUnwindSafe(async {
-        let ctx = match &database {
-            Database::Base => ctx.clone(),
-            Database::Shared(dataset) => {
-                datasets
-                    .acquire(
-                        dataset,
-                        datasets::prepare(ctx, &config, dataset, presets, name),
-                    )
-                    .await
-            }
-            Database::Private(fork) => datasets::prepare(ctx, &config, fork, presets, name).await,
-        };
-        run_case(&ctx, &config, &steps, name, presets).await;
-    })
-    .catch_unwind()
-    .await;
-    let cleanup = match &database {
-        Database::Base => Ok(()),
-        Database::Shared(dataset) => {
-            AssertUnwindSafe(datasets.release(ctx, dataset))
-                .catch_unwind()
-                .await
-        }
-        Database::Private(fork) => AssertUnwindSafe(ctx.drop_fork(fork)).catch_unwind().await,
-    };
-    if let Err(failure) = outcome.and(cleanup) {
-        resume_unwind(failure);
-    }
+struct ClickhouseEnv {
+    ctx: TestContext,
+    datasets: Datasets,
+    databases: HashMap<String, Database>,
 }
 
 async fn run_case(
@@ -237,31 +130,108 @@ async fn run_case(
                 crate::load_ontology_overlay(name).with_schema_version_prefix(&crate::TABLE_PREFIX),
             )
         });
-    let data_model = derive_clickhouse_data_model(&ontology);
+    let engine = ClickhouseEngine {
+        ctx,
+        data_model: derive_clickhouse_data_model(&ontology),
+        ontology,
+        security,
+        redaction,
+    };
+    engine::run_steps(&engine, steps, name).await;
+}
 
-    for (index, step) in steps.iter().enumerate() {
-        if !step.seed.is_empty() {
-            let columns = crate::scenario::seed::fetch_table_columns(ctx).await;
-            crate::scenario::seed::apply_seed(ctx, &step.seed, &Default::default(), &columns, name)
-                .await;
-            ctx.optimize_if_needed().await;
+struct ClickhouseEngine<'a> {
+    ctx: &'a TestContext,
+    data_model: Arc<query_data_model::ClickHouseDataModel>,
+    ontology: Arc<ontology::Ontology>,
+    security: SecurityContext,
+    redaction: MockRedactionService,
+}
+
+impl engine::Engine for ClickhouseEngine<'_> {
+    const BACKEND: Backend = Backend::ClickHouse;
+
+    type Env = ClickhouseEnv;
+
+    async fn run_scenario(
+        env: &ClickhouseEnv,
+        (name, config, steps): engine::Plan,
+        presets: &Path,
+    ) {
+        let (ctx, datasets) = (&env.ctx, &env.datasets);
+        let database = &env.databases[&name];
+        let outcome = AssertUnwindSafe(async {
+            let ctx = match database {
+                Database::Base => ctx.clone(),
+                Database::Shared(dataset) => {
+                    datasets
+                        .acquire(
+                            dataset,
+                            datasets::prepare(ctx, &config, dataset, presets, &name),
+                        )
+                        .await
+                }
+                Database::Private(fork) => {
+                    datasets::prepare(ctx, &config, fork, presets, &name).await
+                }
+            };
+            run_case(&ctx, &config, &steps, &name, presets).await;
+        })
+        .catch_unwind()
+        .await;
+        let cleanup = match database {
+            Database::Base => Ok(()),
+            Database::Shared(dataset) => {
+                AssertUnwindSafe(datasets.release(ctx, dataset))
+                    .catch_unwind()
+                    .await
+            }
+            Database::Private(fork) => AssertUnwindSafe(ctx.drop_fork(fork)).catch_unwind().await,
+        };
+        if let Err(failure) = outcome.and(cleanup) {
+            resume_unwind(failure);
         }
-        let name = &step_label(name, index, steps.len());
-        for (frontend_key, query_str) in &step.query {
-            let frontend = frontend_key
-                .parse::<Frontend>()
-                .unwrap_or_else(|_| panic!("{name}: unknown query language '{frontend_key}'"));
-            run_frontend(
-                (ctx, &data_model, &ontology),
-                (frontend, frontend_key),
-                query_str,
-                &security,
-                &redaction,
-                &step.expect,
-                name,
-            )
+    }
+
+    async fn seed(&self, seed: &Seed, name: &str) {
+        let columns = crate::scenario::seed::fetch_table_columns(self.ctx).await;
+        crate::scenario::seed::apply_seed(self.ctx, seed, &Default::default(), &columns, name)
             .await;
-        }
+        self.ctx.optimize_if_needed().await;
+    }
+
+    async fn run(&self, query: &str, frontend: Frontend) -> Result<PipelineOutput, PipelineError> {
+        let mut server_extensions = TypeMap::default();
+        server_extensions.insert(Arc::new(self.ctx.create_client()));
+        server_extensions.insert(Arc::clone(&self.data_model));
+        let mut resolvers = ColumnResolverRegistry::new();
+        resolvers.register(
+            "gitaly",
+            Arc::new(SeededColumnResolver::from_seed_file()) as _,
+        );
+        server_extensions.insert(resolvers);
+        let mut ctx = QueryPipelineContext {
+            frontend,
+            query_json: query.to_owned(),
+            compiled: None,
+            ontology: Arc::clone(&self.ontology),
+            security_context: Some(self.security.clone()),
+            server_extensions,
+            phases: TypeMap::default(),
+        };
+        run_remote(
+            &mut ctx,
+            &mut NoOpObserver,
+            RemoteStages {
+                executor: ClickHouseExecutor {
+                    migration_version: 0,
+                },
+                authorization: &MockAuthorizationStage(&self.redaction),
+                redaction: &RedactionStage,
+                hydration: &HydrationStage,
+            },
+        )
+        .await
     }
 }
 
@@ -270,252 +240,6 @@ pub(super) fn step_label(name: &str, index: usize, steps: usize) -> String {
         format!("{name} step {}", index + 1)
     } else {
         name.to_string()
-    }
-}
-
-async fn run_frontend(
-    (ctx, data_model, ontology): (
-        &TestContext,
-        &Arc<query_data_model::ClickHouseDataModel>,
-        &Arc<ontology::Ontology>,
-    ),
-    (frontend, frontend_key): (Frontend, &str),
-    query: &str,
-    security: &SecurityContext,
-    redaction: &MockRedactionService,
-    expect: &QueryExpect,
-    name: &str,
-) {
-    let label = &format!("{name} [{frontend_key}]");
-    expect.validate_pages_exclusive(label);
-
-    let compiled = compile_like_server(query, frontend, (data_model, ontology), security).await;
-    let Some(compiled) = assert_compilation(compiled, expect, ("clickhouse", frontend_key), label)
-    else {
-        return;
-    };
-
-    if !expect.pages.is_empty() {
-        run_pages(
-            ctx,
-            frontend,
-            query,
-            (data_model, ontology),
-            security,
-            redaction,
-            expect,
-            label,
-        )
-        .await;
-        return;
-    }
-
-    let output = execute_output(
-        ctx,
-        frontend,
-        &compiled,
-        (data_model, ontology),
-        security,
-        redaction,
-    )
-    .await;
-    let baseline = assert_output(&output, expect, label);
-    let count = repeat_count(expect, label);
-    for run in 2..=count {
-        let compiled = compile_like_server(query, frontend, (data_model, ontology), security).await;
-        let compiled = assert_compilation(compiled, expect, ("clickhouse", frontend_key), label)
-            .expect("repeated query should compile");
-        let output = execute_output(
-            ctx,
-            frontend,
-            &compiled,
-            (data_model, ontology),
-            security,
-            redaction,
-        )
-        .await;
-        let rerun = assert_output(&output, expect, label);
-        assert_repeated_response(&baseline, &rerun, run, label);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn run_pages(
-    ctx: &TestContext,
-    frontend: Frontend,
-    base_query: &str,
-    (data_model, ontology): (
-        &Arc<query_data_model::ClickHouseDataModel>,
-        &Arc<ontology::Ontology>,
-    ),
-    security: &SecurityContext,
-    redaction: &MockRedactionService,
-    expect: &QueryExpect,
-    label: &str,
-) {
-    let mut collected = PageCollection::default();
-
-    for (i, page_expect) in expect.pages.iter().enumerate() {
-        let page_label = format!("{label} page {}", i + 1);
-        let query_str = page_query(frontend, base_query, i);
-
-        let compiled = compile_like_server(&query_str, frontend, (data_model, ontology), security)
-            .await
-            .unwrap_or_else(|e| panic!("{page_label}: compile failed: {e}"));
-
-        let output = execute_output(
-            ctx,
-            frontend,
-            &compiled,
-            (data_model, ontology),
-            security,
-            redaction,
-        )
-        .await;
-        let response = assert_output(&output, page_expect, &page_label);
-        let response = serde_json::from_value(response).expect("response should deserialize");
-        collected.push(&response);
-        assert_page_bounds(&response, i, expect.pages.len(), &page_label);
-    }
-
-    if let Some(all_pages) = &expect.all_pages {
-        collected.assert_expect(all_pages, label);
-        if all_pages.matches_unpaginated {
-            let query = unpaginated(frontend, base_query);
-            let compiled = compile_like_server(&query, frontend, (data_model, ontology), security)
-                .await
-                .unwrap_or_else(|error| panic!("{label}: unpaginated compile failed: {error}"));
-            let output = execute_output(
-                ctx,
-                frontend,
-                &compiled,
-                (data_model, ontology),
-                security,
-                redaction,
-            )
-            .await;
-            assert_pagination(&output, label);
-            let response =
-                validate_response(&compiled.input, GraphFormatter.format(&output), label);
-            collected.assert_matches(&response, label);
-        }
-    }
-}
-
-async fn compile_like_server(
-    query: &str,
-    frontend: Frontend,
-    (data_model, ontology): (
-        &Arc<query_data_model::ClickHouseDataModel>,
-        &Arc<ontology::Ontology>,
-    ),
-    security: &SecurityContext,
-) -> Result<Arc<CompiledQueryContext>, PipelineError> {
-    let mut server_extensions = TypeMap::default();
-    server_extensions.insert(Arc::clone(data_model));
-    let mut pipeline_ctx = QueryPipelineContext {
-        frontend,
-        query_json: query.to_owned(),
-        compiled: None,
-        ontology: Arc::clone(ontology),
-        security_context: Some(security.clone()),
-        server_extensions,
-        phases: TypeMap::default(),
-    };
-    let mut obs = NoOpObserver;
-    if let RoutingOutput::Schema(_) = RoutingStage.execute(&mut pipeline_ctx, &mut obs).await? {
-        return Err(PipelineError::custom("schema calls are not graph queries"));
-    }
-    CompilationStage
-        .execute(&mut pipeline_ctx, &mut obs)
-        .await?;
-    pipeline_ctx
-        .compiled
-        .ok_or_else(|| PipelineError::custom("CompilationStage produced no query"))
-}
-
-async fn execute_output(
-    ctx: &TestContext,
-    frontend: Frontend,
-    compiled: &Arc<CompiledQueryContext>,
-    (data_model, ontology): (
-        &Arc<query_data_model::ClickHouseDataModel>,
-        &Arc<ontology::Ontology>,
-    ),
-    security: &SecurityContext,
-    redaction: &MockRedactionService,
-) -> PipelineOutput {
-    let batches = ctx.query_parameterized(&compiled.base).await;
-    let mut result = QueryResult::from_batches(&batches, &compiled.base.result_context).unwrap();
-
-    let resolver = Arc::new(SeededColumnResolver::from_seed_file());
-    let mut resolver_registry = ColumnResolverRegistry::new();
-    resolver_registry.register("gitaly", resolver as _);
-
-    let client = Arc::new(ctx.create_client());
-    let mut server_extensions = TypeMap::default();
-    server_extensions.insert(client);
-    server_extensions.insert(Arc::clone(data_model));
-    server_extensions.insert(resolver_registry);
-
-    let mut pipeline_ctx = QueryPipelineContext {
-        frontend,
-        query_json: String::new(),
-        compiled: Some(Arc::clone(compiled)),
-        ontology: Arc::clone(ontology),
-        security_context: Some(security.clone()),
-        server_extensions,
-        phases: TypeMap::default(),
-    };
-
-    HydrationStage::resolve_owners(&mut pipeline_ctx, &mut result)
-        .await
-        .expect("owner lookup should succeed");
-    let checks = result.resource_checks();
-    let authorizations = redaction.check(&checks);
-    let redacted_count = result.apply_authorizations(&authorizations);
-
-    pipeline_ctx.phases.insert(RedactionOutput {
-        query_result: result,
-        redacted_count,
-    });
-    let mut obs = NoOpObserver;
-
-    let hydration_output = HydrationStage
-        .execute(&mut pipeline_ctx, &mut obs)
-        .await
-        .expect("hydration should succeed");
-
-    pipeline_output(
-        compiled,
-        hydration_output.query_result,
-        hydration_output.redacted_count,
-        hydration_output.result_context,
-        compiled.base.sql.clone(),
-    )
-}
-
-fn pipeline_output(
-    compiled: &Arc<CompiledQueryContext>,
-    mut query_result: QueryResult,
-    redacted_count: usize,
-    result_context: ResultContext,
-    sql: String,
-) -> PipelineOutput {
-    let pagination = Some(query_engine::shared::paginate(
-        &mut query_result,
-        &compiled.input,
-    ));
-    PipelineOutput {
-        row_count: query_result.authorized_count(),
-        redacted_count,
-        query_type: compiled.query_type.to_string(),
-        raw_query_strings: vec![sql],
-        compiled: Arc::clone(compiled),
-        query_result,
-        result_context,
-        execution_log: vec![],
-        pagination,
     }
 }
 
@@ -789,8 +513,6 @@ fn apply_expect(view: &ResponseView, expect: &QueryExpect, label: &str) {
             expect.path_edges.len(),
             pids.len()
         );
-        // Sort both actual paths and expected paths by destination ID
-        // so the zip is deterministic regardless of path_ids() ordering.
         let mut actual_paths: Vec<_> = pids
             .iter()
             .map(|&pid| {

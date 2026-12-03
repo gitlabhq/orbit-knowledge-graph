@@ -1,7 +1,3 @@
-//! Each scenario file seeds datalake rows, runs one or more indexer
-//! handlers, and asserts on the resulting graph nodes and edges. See
-//! `config/schemas/indexer_scenario.schema.json` for the format.
-
 mod expect;
 mod format;
 pub(crate) mod generate;
@@ -25,16 +21,12 @@ pub use format::{
 };
 pub use seed::DEFAULT_REPLICATED_AT;
 
-/// A request a dispatch handler published, drained back for `expect.dispatched`.
-/// `kind` is the logical request type, free of the versioned NATS subject.
 #[derive(Debug, Clone)]
 pub struct DispatchedMessage {
     pub kind: String,
     pub payload: serde_json::Value,
 }
 
-/// Per-step inputs a handler may consume, folded into one argument so the trait
-/// stays stable as scenarios grow new inputs.
 #[derive(Clone, Copy)]
 pub struct HandlerInput<'a> {
     pub scope: Option<Scope>,
@@ -42,10 +34,6 @@ pub struct HandlerInput<'a> {
     pub cdc: &'a [CdcEvent],
 }
 
-/// Maps a scenario `run:` handler name to an actual indexer handler
-/// invocation. Implemented by test crates because handler construction
-/// depends on the `indexer` crate, which this crate must not depend on.
-/// Returns the requests a dispatch handler published; empty for graph handlers.
 #[async_trait]
 pub trait ScenarioHandlers: Send + Sync {
     async fn run(
@@ -56,13 +44,6 @@ pub trait ScenarioHandlers: Send + Sync {
     ) -> Vec<DispatchedMessage>;
 }
 
-/// Discover and run every scenario under `root` as a concurrent subtest
-/// with its own forked database. Pass an absolute path, e.g.
-/// `concat!(env!("CARGO_MANIFEST_DIR"), "/tests/indexer/scenarios/sdlc")`.
-///
-/// Set `SCENARIO_FILTER` to a substring to run only matching scenarios
-/// (matched against the `<dir>/<relative path>` name, so it selects by
-/// folder, e.g. `ci/`, or by name, e.g. `processes_jobs`).
 pub async fn run_dir(ctx: &TestContext, root: &str, handlers: Arc<dyn ScenarioHandlers>) {
     let root = Path::new(root);
     let mut files = Vec::new();
@@ -195,9 +176,6 @@ pub(crate) fn scenario_name(root: &Path, file: &Path) -> String {
     format!("{prefix}/{}", relative.display())
 }
 
-// database_name collapses every non-alphanumeric character to '_', so two scenario
-// paths differing only in such characters would fork the same database and silently
-// interfere. Catch the collision loudly before any task spawns.
 pub(crate) fn assert_distinct_database_names(names: impl IntoIterator<Item = String>) {
     let mut seen: HashMap<String, String> = HashMap::new();
     for name in names {
@@ -265,9 +243,33 @@ pub(crate) fn database_name(scenario_name: &str) -> String {
         .collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Backend {
+    ClickHouse,
+    DuckDb,
+}
+
+impl std::fmt::Display for Backend {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::ClickHouse => "clickhouse",
+            Self::DuckDb => "duckdb",
+        })
+    }
+}
+
 pub(crate) const EXACT_KEYS: &str = "$exact";
+const OPEN_ARRAY: &str = "...";
+
+#[derive(Clone, Copy)]
+pub(crate) enum ArrayOrder {
+    Any,
+    Position,
+}
 
 pub(crate) fn subset_mismatch(
+    order: ArrayOrder,
     path: &str,
     expected: &serde_json::Value,
     actual: &serde_json::Value,
@@ -291,27 +293,53 @@ pub(crate) fn subset_mismatch(
                 listed
                     .iter()
                     .find_map(|(key, value)| match actual.get(key) {
-                        Some(found) => subset_mismatch(&format!("{path}.{key}"), value, found),
+                        Some(found) => {
+                            subset_mismatch(order, &format!("{path}.{key}"), value, found)
+                        }
                         None => Some(format!("{path}.{key} is missing")),
                     })
             })
         }
-        (serde_json::Value::Array(expected), serde_json::Value::Array(actual))
-            if expected.len() == actual.len() =>
-        {
-            expected
-                .iter()
-                .zip(actual)
-                .enumerate()
-                .find_map(|(index, (value, found))| {
-                    subset_mismatch(&format!("{path}[{index}]"), value, found)
-                })
+        (serde_json::Value::Array(expected), serde_json::Value::Array(actual)) => {
+            let (listed, open) = match expected.split_last() {
+                Some((last, listed)) if *last == serde_json::json!(OPEN_ARRAY) => (listed, true),
+                _ => (expected.as_slice(), false),
+            };
+            if if open {
+                actual.len() < listed.len()
+            } else {
+                actual.len() != listed.len()
+            } {
+                return Some(format!(
+                    "{path} has {} items, expected {}{}",
+                    actual.len(),
+                    if open { "at least " } else { "" },
+                    listed.len()
+                ));
+            }
+            match order {
+                ArrayOrder::Position => {
+                    listed
+                        .iter()
+                        .zip(actual)
+                        .enumerate()
+                        .find_map(|(index, (value, found))| {
+                            subset_mismatch(order, &format!("{path}[{index}]"), value, found)
+                        })
+                }
+                ArrayOrder::Any => {
+                    let fits = |pattern: usize, found: usize| {
+                        subset_mismatch(order, path, &listed[pattern], &actual[found]).is_none()
+                    };
+                    (!crate::bipartite::assign(listed.len(), actual.len(), fits)).then(|| {
+                        format!(
+                            "{path} has no distinct item for each of {}",
+                            serde_json::Value::from(listed)
+                        )
+                    })
+                }
+            }
         }
-        (serde_json::Value::Array(expected), serde_json::Value::Array(actual)) => Some(format!(
-            "{path} has {} items, expected {}",
-            actual.len(),
-            expected.len()
-        )),
         _ if expected == actual => None,
         _ => Some(format!("{path} is {actual}, expected {expected}")),
     }
@@ -319,4 +347,78 @@ pub(crate) fn subset_mismatch(
 
 pub(crate) fn repeat_text(text: &str, count: usize, suffix: &str) -> String {
     format!("{}{suffix}", text.repeat(count))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ArrayOrder, subset_mismatch};
+    use serde_json::json;
+
+    #[test]
+    fn open_array_matches_listed_items_in_any_order() {
+        let actual = json!([{ "name": "a", "x": 1 }, { "name": "b" }, { "name": "c" }]);
+        assert_eq!(
+            subset_mismatch(
+                ArrayOrder::Any,
+                "$",
+                &json!([{ "name": "c" }, { "name": "a" }, "..."]),
+                &actual
+            ),
+            None
+        );
+        assert_eq!(
+            subset_mismatch(ArrayOrder::Any, "$", &json!(["..."]), &actual),
+            None
+        );
+        assert!(
+            subset_mismatch(
+                ArrayOrder::Any,
+                "$",
+                &json!([{ "name": "d" }, "..."]),
+                &actual
+            )
+            .is_some()
+        );
+        assert!(
+            subset_mismatch(
+                ArrayOrder::Any,
+                "$",
+                &json!([{ "name": "a" }, { "name": "a" }, "..."]),
+                &actual
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn closed_array_matches_as_multiset_of_equal_length() {
+        let actual = json!([1, 2]);
+        assert_eq!(
+            subset_mismatch(ArrayOrder::Any, "$", &json!([2, 1]), &actual),
+            None
+        );
+        assert!(subset_mismatch(ArrayOrder::Any, "$", &json!([1]), &actual).is_some());
+        assert!(subset_mismatch(ArrayOrder::Any, "$", &json!([1, 1]), &actual).is_some());
+        assert!(subset_mismatch(ArrayOrder::Any, "$", &json!([1, 2, 2]), &actual).is_some());
+    }
+
+    #[test]
+    fn position_order_matches_by_index_with_open_tail() {
+        let actual = json!([1, 2, 3]);
+        let check = |expected| subset_mismatch(ArrayOrder::Position, "$", &expected, &actual);
+        assert_eq!(check(json!([1, 2, 3])), None);
+        assert_eq!(check(json!([1, 2, "..."])), None);
+        assert!(check(json!([2, 1, 3])).is_some());
+        assert!(check(json!([2, "..."])).is_some());
+        assert!(check(json!([1, 2])).is_some());
+    }
+
+    #[test]
+    fn array_match_reassigns_items_that_greedy_pairing_would_take() {
+        let actual = json!([{ "name": "a" }, { "name": "b" }]);
+        assert_eq!(
+            subset_mismatch(ArrayOrder::Any, "$", &json!([{}, { "name": "a" }]), &actual),
+            None
+        );
+    }
 }

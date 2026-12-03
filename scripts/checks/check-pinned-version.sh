@@ -1,23 +1,15 @@
 #!/usr/bin/env bash
-# Verify that every pin in config/versions.yaml whose covered files changed
-# was bumped. Checks all pins and reports every failure before exiting, so a
-# single run surfaces everything that needs bumping.
-#
-# Usage: check-pinned-version.sh [base-ref]
-#
-# Skip with [skip pinned-version-check] in the MR description, or
-# SKIP_PINNED_VERSION_CHECK=1 locally.
 set -euo pipefail
 
 BASE_REF="${1:-origin/main}"
 
 source "$(dirname "$0")/ci-skip-utils.sh"
+DIFF_RANGE=$(mr_diff_range "$BASE_REF")
 if ci_skip_requested "pinned-version-check"; then
     echo "✅ [skip pinned-version-check] requested — skipping."
     exit 0
 fi
 
-# pin, regex of files that require a bump when changed
 COVERS='
 query_dsl          ^(config/schemas/graph_query\.schema\.json|crates/query-engine/compiler/src/(input\.rs|passes/validate(\.rs|/[^/]+\.rs)))$
 raw_output_format  ^(crates/query-engine/formatters/src/(graph|lib)\.rs|config/schemas/query_response\.json)$
@@ -25,8 +17,8 @@ toon_output_format ^(crates/query-engine/formatters/src/(toon|graph|lib|text)\.r
 gql_output_format  ^(crates/query-engine/formatters/src/gql/[^/]+\.rs|crates/query-engine/formatters/src/(graph|lib|text)\.rs)$
 '
 
-changed_files=$(git diff --name-only "$BASE_REF"...HEAD)
-versions_diff=$(git diff "$BASE_REF"...HEAD -- config/versions.yaml)
+changed_files=$(git diff --name-only "$DIFF_RANGE")
+versions_diff=$(git diff "$DIFF_RANGE" -- config/versions.yaml)
 failed=()
 
 while read -r pin pattern; do

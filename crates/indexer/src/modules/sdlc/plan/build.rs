@@ -1,5 +1,3 @@
-//! Walks the ontology and builds each pipeline as an extract plus a transform.
-
 use std::collections::HashMap;
 
 use ontology::{EtlScope, Extract, ExtractQuery, NodeEntity, Ontology, Pipeline, Transform};
@@ -181,7 +179,6 @@ fn assemble(
         scope: pipeline.scope,
         extract_template: spec.template,
         watermark_column: spec.watermark,
-        deleted_column: spec.deleted,
         sort_key: extract.order_by.clone(),
         batch_size: sizing.resolve(&pipeline.name, pipeline.scope),
         transform,
@@ -391,7 +388,6 @@ mod tests {
 
     #[test]
     fn embedded_ontology_yields_unique_plan_names() {
-        // `build_plans` rejects duplicate names, so building without error is the assertion.
         let _ = plans(&test_ontology(), 1000);
     }
 
@@ -409,7 +405,6 @@ mod tests {
             )
             .unwrap(),
             watermark_column: String::new(),
-            deleted_column: String::new(),
             sort_key: vec![],
             batch_size: 1,
             transform: TransformSpec::DataFusion(vec![]),
@@ -506,7 +501,6 @@ mod tests {
 
     #[test]
     fn reopened_standalone_plans_carry_state_filter_for_both_issuable_sides() {
-        // Source of truth: app/models/resource_state_event.rb (`enum :state ... reopened: 5`).
         const REOPENED_STATE: i64 = 5;
 
         let built = plans(&test_ontology(), 1000);
@@ -648,7 +642,7 @@ mod tests {
         assert!(normalized.contains("WITH _batch AS ("), "sql: {sql}");
         assert!(normalized.contains("LIMIT 10000"), "sql: {sql}");
 
-        // Bare siphon_notes scan, not the INNER JOIN that caused FillingRightJoinSide OOM (#830).
+        // Bare siphon_notes scan, not the INNER JOIN that caused FillingRightJoinSide OOM.
         let batch_body = normalized
             .split("WITH _batch AS (")
             .nth(1)
@@ -671,7 +665,6 @@ mod tests {
             "sql: {sql}"
         );
         assert!(normalized.contains("_e0.action AS action"), "sql: {sql}");
-        // The #830 invariants, now generated: metadata join page-bounded and namespace-scoped.
         assert!(
             normalized.contains("FROM siphon_system_note_metadata"),
             "sql: {sql}"
@@ -765,6 +758,34 @@ mod tests {
             }
         }
         assert!(count > 0, "ontology produced no plans");
+    }
+
+    #[test]
+    fn wide_extracts_read_their_page_keys_first() {
+        let plans = plans(&test_ontology(), 1_000_000);
+        let plan = |name: &str| {
+            plans
+                .namespaced
+                .iter()
+                .chain(plans.global.iter())
+                .find(|p| p.name == name)
+                .unwrap_or_else(|| panic!("{name} plan"))
+        };
+        for name in [
+            "Finding",
+            "Job",
+            "AgentSession",
+            "PackageFile",
+            "Pipeline",
+            "MergeRequestDiffFile",
+            "SystemNote",
+            "User",
+        ] {
+            assert!(plan(name).extract_template.reads_keys_first(), "{name}");
+        }
+        for name in ["Group", "Project", "Commit", "MergeRequest"] {
+            assert!(!plan(name).extract_template.reads_keys_first(), "{name}");
+        }
     }
 
     #[test]

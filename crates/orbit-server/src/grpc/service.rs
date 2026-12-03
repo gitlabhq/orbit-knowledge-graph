@@ -995,6 +995,7 @@ mod tests {
     mod query_errors;
     mod quota;
     mod request_span;
+    mod shutdown;
     mod skills;
     mod status;
 
@@ -1360,7 +1361,8 @@ mod tests {
                     node.name, property.name
                 );
                 let compiles =
-                    compiler::compile_model(&query, compiler::Frontend::Gql, &model, &ctx).is_ok();
+                    compiler::compile_model(&query, compiler::Frontend::Gql, &model, Some(&ctx))
+                        .is_ok();
                 assert_eq!(property.text_searchable, Some(compiles), "{query}");
             }
         }
@@ -1544,6 +1546,7 @@ mod tests {
             deployment_type: None,
             realm: None,
             is_gitlab_team_member: None,
+            orbit_quota_exempt: None,
             user_type: None,
             token_type: None,
             license_checksum: None,

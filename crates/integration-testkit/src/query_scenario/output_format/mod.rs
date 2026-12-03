@@ -83,7 +83,12 @@ fn assert_encoded<E: Encoding>(
         );
     }
     if let Some(expected) = &expect.value
-        && let Some(mismatch) = crate::scenario::subset_mismatch(format, expected, &value)
+        && let Some(mismatch) = crate::scenario::subset_mismatch(
+            crate::scenario::ArrayOrder::Position,
+            format,
+            expected,
+            &value,
+        )
     {
         panic!("{label}: {mismatch}\n{value}");
     }

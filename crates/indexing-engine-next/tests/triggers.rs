@@ -1,0 +1,218 @@
+mod support;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use anyhow::anyhow;
+use async_trait::async_trait;
+use indexing_engine_next::Engine;
+use indexing_engine_next::prelude::*;
+use indexing_engine_next::testkit::Testkit;
+use support::{SECOND, TestPlanner, TestWorker, tenant};
+
+#[derive(Default)]
+struct SmallBatchPlanner;
+
+#[derive(Default)]
+struct WildcardPlanner;
+
+#[derive(Default)]
+struct FlakyPlanner {
+    failures_left: AtomicUsize,
+}
+
+#[async_trait]
+impl Planner for SmallBatchPlanner {
+    const NAME: &'static str = "small.batch.planner";
+
+    fn triggers() -> Vec<Trigger> {
+        vec![Trigger::Stream {
+            subjects: &["tasks.changed"],
+            batch: 2,
+            linger: 5 * SECOND,
+        }]
+    }
+
+    async fn plan(&self, ctx: &mut PlanContext, fired: Fired) -> Result<(), PlanError> {
+        submit_events(ctx, fired)
+    }
+}
+
+#[async_trait]
+impl Planner for FlakyPlanner {
+    const NAME: &'static str = "flaky.planner";
+
+    fn triggers() -> Vec<Trigger> {
+        vec![Trigger::Stream {
+            subjects: &["tasks.changed"],
+            batch: 10,
+            linger: SECOND,
+        }]
+    }
+
+    async fn plan(&self, ctx: &mut PlanContext, fired: Fired) -> Result<(), PlanError> {
+        let failed = self
+            .failures_left
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            });
+        if failed.is_ok() {
+            return Err(anyhow!("the source of truth did not answer").into());
+        }
+        submit_events(ctx, fired)
+    }
+}
+
+#[async_trait]
+impl Planner for WildcardPlanner {
+    const NAME: &'static str = "wildcard.planner";
+
+    fn triggers() -> Vec<Trigger> {
+        vec![Trigger::Stream {
+            subjects: &["orbit.external.changed.>", "orbit.*.renamed"],
+            batch: 10,
+            linger: SECOND,
+        }]
+    }
+
+    async fn plan(&self, ctx: &mut PlanContext, fired: Fired) -> Result<(), PlanError> {
+        submit_events(ctx, fired)
+    }
+}
+
+fn submit_events(ctx: &mut PlanContext, fired: Fired) -> Result<(), PlanError> {
+    let tasks: Vec<u64> = match fired {
+        Fired::Events(batch) => batch.decode()?,
+        Fired::Manual { .. } | Fired::Sweep { .. } | Fired::Timer(_) => return Ok(()),
+    };
+    for task in tasks {
+        ctx.submit::<TestWorker>(tenant(), task);
+    }
+    Ok(())
+}
+
+fn flaky(failures: usize) -> FlakyPlanner {
+    FlakyPlanner {
+        failures_left: AtomicUsize::new(failures),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_trigger_plans_its_events_once_the_linger_ends() {
+    let kit = Testkit::start(Engine::builder().module(|engine| {
+        engine
+            .worker(TestWorker::default())
+            .planner(TestPlanner::default());
+    }));
+
+    kit.publish_events("tasks.changed", &[1u64, 2]).await;
+    kit.run_until_idle().await;
+
+    assert_eq!(
+        kit.timeline(),
+        [
+            "2s test.worker/default task:1 submitted",
+            "2s test.worker/default task:2 submitted",
+            "2s test.worker/default task:1 started attempt 1",
+            "2s test.worker/default task:1 done",
+            "2s test.worker/default task:2 started attempt 1",
+            "2s test.worker/default task:2 done",
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_trigger_plans_at_once_when_its_batch_is_full() {
+    let kit = Testkit::start(Engine::builder().module(|engine| {
+        engine
+            .worker(TestWorker::default())
+            .planner(SmallBatchPlanner);
+    }));
+
+    kit.publish_events("tasks.changed", &[1u64, 2, 3]).await;
+    kit.run_until_idle().await;
+
+    let submits: Vec<String> = kit
+        .timeline()
+        .into_iter()
+        .filter(|line| line.ends_with("submitted"))
+        .collect();
+    assert_eq!(
+        submits,
+        [
+            "0s test.worker/default task:1 submitted",
+            "0s test.worker/default task:2 submitted",
+            "5s test.worker/default task:3 submitted",
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_plan_gets_its_events_again_after_a_backoff() {
+    let kit = Testkit::start(Engine::builder().module(|engine| {
+        engine.worker(TestWorker::default()).planner(flaky(1));
+    }));
+
+    kit.publish_events("tasks.changed", &[1u64]).await;
+    kit.run_until_idle().await;
+
+    assert_eq!(
+        kit.timeline(),
+        [
+            "1s flaky.planner plan failed, retry in 1s: the source of truth did not answer",
+            "2s test.worker/default task:1 submitted",
+            "2s test.worker/default task:1 started attempt 1",
+            "2s test.worker/default task:1 done",
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_plan_that_keeps_failing_drops_its_events_after_five_tries() {
+    let kit = Testkit::start(Engine::builder().module(|engine| {
+        engine
+            .worker(TestWorker::default())
+            .planner(flaky(usize::MAX));
+    }));
+
+    kit.publish_events("tasks.changed", &[1u64]).await;
+    kit.run_until_idle().await;
+
+    assert_eq!(
+        kit.timeline(),
+        [
+            "1s flaky.planner plan failed, retry in 1s: the source of truth did not answer",
+            "2s flaky.planner plan failed, retry in 10s: the source of truth did not answer",
+            "12s flaky.planner plan failed, retry in 1m: the source of truth did not answer",
+            "1m12s flaky.planner plan failed, retry in 5m: the source of truth did not answer",
+            "6m12s flaky.planner plan failed, dropped 1 event: the source of truth did not answer",
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_trigger_matches_wildcard_subjects() {
+    let kit = Testkit::start(Engine::builder().module(|engine| {
+        engine
+            .worker(TestWorker::default())
+            .planner(WildcardPlanner);
+    }));
+
+    kit.publish_events("orbit.external.changed.project.7", &[1u64])
+        .await;
+    kit.publish_events("orbit.group.renamed", &[2u64]).await;
+    kit.publish_events("orbit.group.moved", &[3u64]).await;
+    kit.run_until_idle().await;
+
+    let submits: Vec<String> = kit
+        .timeline()
+        .into_iter()
+        .filter(|line| line.ends_with("submitted"))
+        .collect();
+    assert_eq!(
+        submits,
+        [
+            "1s test.worker/default task:1 submitted",
+            "1s test.worker/default task:2 submitted",
+        ]
+    );
+}
