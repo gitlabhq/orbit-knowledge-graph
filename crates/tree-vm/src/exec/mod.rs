@@ -196,7 +196,7 @@ impl EngineBuilder {
             ));
         }
         let dirts = (Dirt::of(&image.plan, false), Dirt::of(&image.plan, true));
-        Ok(Engine {
+        let engine = Engine {
             routes,
             scopes: scopes.iter().map(|(name, _)| *name).collect(),
             sets,
@@ -209,7 +209,10 @@ impl EngineBuilder {
             image,
             frontend,
             program,
-        })
+        };
+        #[cfg(feature = "profile")]
+        engine.announce_plan();
+        Ok(engine)
     }
 }
 
@@ -246,6 +249,25 @@ impl Engine {
     /// A whole-rules list setting, as the frontend's load sees it.
     pub fn setting(&self, name: &str) -> Vec<Vec<String>> {
         setting(&self.image, name)
+    }
+
+    #[cfg(feature = "profile")]
+    fn announce_plan(&self) {
+        let plan = &self.image.plan;
+        let mut parent = vec![None; plan.nodes.len()];
+        for (at, node) in plan.nodes.iter().enumerate() {
+            for &c in &node.children {
+                parent[c as usize].get_or_insert(at as u32);
+            }
+        }
+        for (at, node) in plan.nodes.iter().enumerate() {
+            self.on(Event::Plan {
+                at: at as u32,
+                parent: parent[at],
+                kind: node.kind(),
+                name: &node.name,
+            });
+        }
     }
 
     pub fn on(&self, e: Event<'_>) {

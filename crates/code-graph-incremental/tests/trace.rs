@@ -1,28 +1,13 @@
 use code_graph_incremental::driver;
-use code_graph_incremental::language::Language;
 use tree_vm::{Config, Meter, Tsv};
 mod common;
 
 #[test]
-fn traced_firing_records_calls_results_and_edges() {
+fn observer_times_plan_nodes_and_tasks_by_name() {
     let repo = tempfile::tempdir().unwrap();
-    std::fs::write(
-        repo.path().join("utils.py"),
-        "def helper(x):\n    return x\n",
-    )
-    .unwrap();
-    std::fs::write(
-        repo.path().join("main.py"),
-        "from utils import helper\n\ndef run():\n    helper(1)\n",
-    )
-    .unwrap();
+    std::fs::write(repo.path().join("main.py"), "def run():\n    return 1\n").unwrap();
     let out = tempfile::tempdir().unwrap();
-    let tsv = Tsv::new(
-        out.path(),
-        std::time::Duration::from_secs(60),
-        "resolve:main.py:*",
-    )
-    .unwrap();
+    let tsv = Tsv::new(out.path(), std::time::Duration::from_secs(60)).unwrap();
     let engine = code_graph_incremental::CodeGraph::engine("python")
         .config(Config::UNLIMITED)
         .observer(tsv.clone())
@@ -39,12 +24,11 @@ fn traced_firing_records_calls_results_and_edges() {
     .unwrap();
     tsv.flush();
 
-    let trace = std::fs::read_to_string(out.path().join("trace.tsv")).unwrap();
-    assert!(
-        trace.starts_with("TRACE ==== fire resolve:main.py:"),
-        "{trace}"
-    );
-    for event in [") MISS: ", ") DONE vals ", "  EMIT edge kind "] {
-        assert!(trace.contains(event), "no {event:?} in\n{trace}");
-    }
+    let read = |s: &str| std::fs::read_to_string(out.path().join(format!("{s}.tsv"))).unwrap();
+    let plan = read("plan");
+    assert!(plan.lines().any(|l| l.contains("\tscan\t")), "{plan}");
+    let nodes = read("nodes");
+    assert!(nodes.lines().count() > 1, "{nodes}");
+    let tasks = read("tasks");
+    assert!(tasks.lines().any(|l| l.contains("\tmain.py\t")), "{tasks}");
 }

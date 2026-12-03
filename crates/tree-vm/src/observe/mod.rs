@@ -3,11 +3,16 @@ use std::sync::Arc;
 use crate::base::id::Id;
 use crate::sentinel::Stop;
 use crate::tree::NodeSpec;
+
+#[cfg(feature = "profile")]
+mod tsv;
 #[cfg(feature = "profile")]
 use crate::{
     program::{Key, expr::IndexSpec, host::Entry, host::Kind},
     tree::{Edge, value::Vals},
 };
+#[cfg(feature = "profile")]
+pub use tsv::Tsv;
 
 pub trait Observer: Send + Sync {
     fn on(&self, group: &str, e: Event<'_>) {
@@ -100,6 +105,13 @@ pub enum Event<'a> {
     },
     #[cfg(feature = "profile")]
     Emit(&'a Edge),
+    #[cfg(feature = "profile")]
+    Plan {
+        at: u32,
+        parent: Option<u32>,
+        kind: &'static str,
+        name: &'a str,
+    },
     Node {
         at: u32,
         tree: &'a str,
