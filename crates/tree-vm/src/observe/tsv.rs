@@ -4,10 +4,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use std::cell::RefCell;
 use std::sync::atomic::{AtomicI64, Ordering};
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use thread_local::ThreadLocal;
 
 use super::{Event, MemoOp, Observer};
@@ -32,19 +31,23 @@ pub struct Tsv {
     state: Mutex<State>,
     dir: std::path::PathBuf,
     live: [AtomicI64; 2],
-    threads: ThreadLocal<RefCell<Vm>>,
+    threads: ThreadLocal<Mutex<Vm>>,
 }
 
-/// One thread's VM counts: per function or rule, and the memo bytes the open tree holds.
+/// One thread's VM counts: per function or rule, the memo bytes the open tree holds, the open
+/// calls with their start and child time, the distinct missed keys, and caller to callee counts.
 #[derive(Default)]
 struct Vm {
     rows: FxHashMap<usize, (String, [u64; COLUMNS.len()])>,
     live: [i64; 2],
+    open: Vec<(usize, Instant, u64)>,
+    keys: FxHashMap<usize, FxHashSet<u64>>,
+    edges: FxHashMap<(usize, usize), [u64; 2]>,
 }
 
-const COLUMNS: [&str; 12] = [
+const COLUMNS: [&str; 14] = [
     "calls", "hits", "misses", "cycles", "stored", "bytes", "slot_b", "key_b", "vals_b", "deps_b",
-    "reads_b", "deps",
+    "reads_b", "deps", "ns", "self_ns",
 ];
 
 struct State {
@@ -128,11 +131,16 @@ impl Observer for Tsv {
 impl Tsv {
     /// Counts a VM event on its thread; true when `e` was one.
     fn vm(&self, e: Event<'_>) -> bool {
-        let mut vm = self.threads.get_or_default().borrow_mut();
+        let mut guard = self
+            .threads
+            .get_or_default()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let vm = &mut *guard;
+        let rows = &mut vm.rows;
         let mut row = |name: &str, f: &dyn Fn(&mut [u64; COLUMNS.len()])| {
             let at = name.as_ptr() as usize;
-            f(&mut vm
-                .rows
+            f(&mut rows
                 .entry(at)
                 .or_insert_with(|| (name.into(), [0; COLUMNS.len()]))
                 .1);
@@ -140,14 +148,40 @@ impl Tsv {
         match e {
             Event::Call {
                 name, begin: true, ..
-            } => row(name, &|r| r[0] += 1),
-            Event::Memo { name, op, .. } => {
+            } => {
+                row(name, &|r| r[0] += 1);
+                vm.open.push((name.as_ptr() as usize, Instant::now(), 0));
+            }
+            Event::Call {
+                name, begin: false, ..
+            } => {
+                if let Some((at, start, child)) = vm.open.pop() {
+                    let ns = start.elapsed().as_nanos() as u64;
+                    row(name, &|r| {
+                        r[12] += ns;
+                        r[13] += ns.saturating_sub(child);
+                    });
+                    if let Some(caller) = vm.open.last_mut() {
+                        caller.2 += ns;
+                        let edge = vm.edges.entry((caller.0, at)).or_default();
+                        edge[0] += 1;
+                        edge[1] += ns;
+                    }
+                }
+            }
+            Event::Memo { name, key, op } => {
                 let at = match op {
                     MemoOp::Hit => 1,
                     MemoOp::Miss => 2,
                     MemoOp::Busy => 3,
                 };
-                row(name, &|r| r[at] += 1)
+                row(name, &|r| r[at] += 1);
+                if matches!(op, MemoOp::Miss) {
+                    vm.keys
+                        .entry(name.as_ptr() as usize)
+                        .or_default()
+                        .insert(key);
+                }
             }
             Event::Rule { src, fired } => match fired {
                 None => row(src, &|r| r[0] += 1),
@@ -173,7 +207,6 @@ impl Tsv {
                     self.live[at].fetch_sub(n, Ordering::Relaxed);
                 }
             }
-            Event::Call { .. } => {}
             _ => return false,
         }
         true
@@ -182,24 +215,50 @@ impl Tsv {
 
 impl Drop for Tsv {
     fn drop(&mut self) {
-        let mut rows: FxHashMap<String, [u64; COLUMNS.len()]> = FxHashMap::default();
-        for vm in self.threads.iter_mut() {
-            for (name, r) in vm.get_mut().rows.values() {
-                let sum = rows.entry(name.clone()).or_insert([0; COLUMNS.len()]);
-                sum.iter_mut().zip(r).for_each(|(s, n)| *s += n);
-            }
-        }
-        if let Ok(f) = File::create(self.dir.join("counters.tsv")) {
-            let mut w = BufWriter::new(f);
-            let _ = writeln!(w, "definition\t{}", COLUMNS.join("\t"));
-            for (name, r) in rows {
-                let name = name.replace(['\t', '\n'], " ");
-                let r: Vec<String> = r.iter().map(u64::to_string).collect();
-                let _ = writeln!(w, "{name}\t{}", r.join("\t"));
-            }
-        }
+        self.counters();
         self.sample();
         self.flush();
+    }
+}
+
+impl Tsv {
+    /// Rewrites counters.tsv and calls.tsv from every thread's counts so far, so a killed run keeps
+    /// the last sample's counts.
+    fn counters(&self) {
+        let mut rows: FxHashMap<String, ([u64; COLUMNS.len()], FxHashSet<u64>)> =
+            FxHashMap::default();
+        let mut edges: FxHashMap<(String, String), [u64; 2]> = FxHashMap::default();
+        for vm in self.threads.iter() {
+            let vm = vm.lock().unwrap_or_else(|e| e.into_inner());
+            let name = |at: &usize| vm.rows.get(at).map_or_else(String::new, |r| r.0.clone());
+            for (at, (n, r)) in &vm.rows {
+                let sum = rows.entry(n.clone()).or_default();
+                sum.0.iter_mut().zip(r).for_each(|(s, n)| *s += n);
+                if let Some(keys) = vm.keys.get(at) {
+                    sum.1.extend(keys);
+                }
+            }
+            for ((from, to), e) in &vm.edges {
+                let sum = edges.entry((name(from), name(to))).or_default();
+                sum.iter_mut().zip(e).for_each(|(s, n)| *s += n);
+            }
+        }
+        let clean = |n: &str| n.replace(['\t', '\n'], " ");
+        if let Ok(f) = File::create(self.dir.join("counters.tsv")) {
+            let mut w = BufWriter::new(f);
+            let _ = writeln!(w, "definition\t{}\tkeys", COLUMNS.join("\t"));
+            for (name, (r, keys)) in rows {
+                let r: Vec<String> = r.iter().map(u64::to_string).collect();
+                let _ = writeln!(w, "{}\t{}\t{}", clean(&name), r.join("\t"), keys.len());
+            }
+        }
+        if let Ok(f) = File::create(self.dir.join("calls.tsv")) {
+            let mut w = BufWriter::new(f);
+            let _ = writeln!(w, "caller\tcallee\tcalls\tns");
+            for ((from, to), [n, ns]) in edges {
+                let _ = writeln!(w, "{}\t{}\t{n}\t{ns}", clean(&from), clean(&to));
+            }
+        }
     }
 }
 
@@ -208,6 +267,7 @@ fn sample_every(tsv: &Weak<Tsv>, every: Duration) {
         std::thread::sleep(every);
         let Some(tsv) = tsv.upgrade() else { return };
         tsv.sample();
+        tsv.counters();
         tsv.flush();
     }
 }

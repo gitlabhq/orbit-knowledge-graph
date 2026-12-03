@@ -1,16 +1,17 @@
 # /// script
 # requires-python = ">=3.11"
 # ///
-"""Draw the plan tree in a CGI_OBSERVE_DIR's streams as an icicle weighted by elapsed time.
+"""Draw a CGI_OBSERVE_DIR's plan nodes and VM call graph.
 
 uv run callgraph.py OBSERVE_DIR OUT.svg [--min-share 0.002] [--title TEXT]
 
-One column per group (engine family), side by side. A block's width is the
-summed elapsed of its plan node from nodes.tsv; its children are the plan
-children from plan.tsv that ran. A scan block also lists its tasks from
-tasks.tsv: count, summed task time (across workers, so it can pass the wall
-time) and the slowest tree. Color is the share of the block not covered by
-its children.
+OUT.svg has one row per group (engine family): a block per plan node from
+plan.tsv, its width the summed partition time from ran.tsv (across workers,
+so it can pass the wall time). OUT.dot, written next to it, is the function
+call graph from calls.tsv (profile builds): an edge per caller and callee
+with its call count and summed inclusive time, a node per function with its
+summed self time from counters.tsv. Edges and nodes under --min-share of the
+summed self time are dropped.
 """
 import argparse
 import csv
@@ -22,42 +23,66 @@ ROW, WIDTH = 22.0, 1600.0
 
 
 def rows(root: Path, stream: str):
-    with open(root / f"{stream}.tsv", newline="") as f:
+    path = root / f"{stream}.tsv"
+    if not path.exists():
+        return
+    with open(path, newline="") as f:
         yield from csv.DictReader(f, delimiter="\t", quoting=csv.QUOTE_NONE)
 
 
-def load(root: Path):
-    names, children, roots = {}, defaultdict(list), defaultdict(list)
-    for r in rows(root, "plan"):
-        key = (r["group"], int(r["at"]))
-        names[key] = f"#{r['at']} {r['name']}"
-        if r["parent"]:
-            children[(r["group"], int(r["parent"]))].append(key)
-        else:
-            roots[r["group"]].append(key)
+def secs(ns: float) -> str:
+    return f"{ns / 1e9:.2f}s" if ns >= 1e8 else f"{ns / 1e6:.1f}ms"
+
+
+def icicle(root: Path, out: Path, min_share: float, title: str) -> None:
+    names = {(r["group"], r["at"]): r["name"] for r in rows(root, "plan")}
     elapsed, calls = defaultdict(float), defaultdict(int)
-    for r in rows(root, "nodes"):
-        key = (r["group"], int(r["at"]))
-        elapsed[key] += float(r["elapsed_us"])
+    for r in rows(root, "ran"):
+        key = (r["group"], r["at"])
+        elapsed[key] += float(r["ns"])
         calls[key] += 1
-    tasks = defaultdict(lambda: [0, 0.0, "", 0.0])
-    for r in rows(root, "tasks"):
-        t = tasks[(r["group"], int(r["at"]))]
-        us = float(r["elapsed_us"])
-        t[0] += 1
-        t[1] += us
-        if us > t[3]:
-            t[2], t[3] = r["tree"], us
-    return names, children, roots, elapsed, calls, tasks
+    groups = sorted({g for g, _ in elapsed})
+    total = max((sum(v for (g, _), v in elapsed.items() if g == grp) for grp in groups), default=1.0) or 1.0
+    scale, blocks = WIDTH / total, []
+    for i, grp in enumerate(groups):
+        y, x = 30 + i * ROW, 0.0
+        for key in sorted((k for k in elapsed if k[0] == grp), key=lambda k: int(k[1])):
+            w = elapsed[key] * scale
+            if elapsed[key] / total >= min_share:
+                label = f"{grp} #{key[1]} {names.get(key, '?')} {secs(elapsed[key])}"
+                tip = f"{label} over {calls[key]} partition calls"
+                blocks.append(
+                    f'<g><title>{html.escape(tip)}</title>'
+                    f'<rect x="{x:.1f}" y="{y:.1f}" width="{max(w - 0.5, 0.5):.1f}" height="{ROW - 1}" fill="rgb(255,200,120)" stroke="#999" stroke-width="0.3"/>'
+                    + (f'<text x="{x + 3:.1f}" y="{y + 15:.1f}" font-size="11">{html.escape(label[: int(w / 6.2)])}</text>' if w > 30 else "")
+                    + "</g>"
+                )
+            x += w
+    height = 30 + (len(groups) + 1) * ROW
+    title = title or f"plan nodes, widest group {secs(total)} summed over workers"
+    out.write_text(
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{height}" font-family="monospace">'
+        f'<rect width="100%" height="100%" fill="white"/>'
+        f'<text x="4" y="18" font-size="14">{html.escape(title)}</text>' + "".join(blocks) + "</svg>\n"
+    )
 
 
-def heat(t: float) -> str:
-    t = max(0.0, min(1.0, t))
-    return f"rgb(255,{int(235 - 150 * t)},{int(200 - 170 * t)})"
-
-
-def secs(us: float) -> str:
-    return f"{us / 1e6:.2f}s" if us >= 1e5 else f"{us / 1e3:.1f}ms"
+def calls(root: Path, out: Path, min_share: float) -> bool:
+    own = {r["definition"]: float(r["self_ns"]) for r in rows(root, "counters") if "self_ns" in r}
+    edges = list(rows(root, "calls"))
+    if not edges:
+        return False
+    total = sum(own.values()) or 1.0
+    keep = lambda ns: ns / total >= min_share
+    lines = ["digraph calls {", "  node [shape=box, fontname=monospace];"]
+    for name, ns in own.items():
+        if keep(ns):
+            lines.append(f'  "{name}" [label="{name}\\nself {secs(ns)}"];')
+    for e in edges:
+        if keep(float(e["ns"])):
+            lines.append(f'  "{e["caller"]}" -> "{e["callee"]}" [label="{e["calls"]}x {secs(float(e["ns"]))}"];')
+    out.write_text("\n".join(lines) + "\n}\n")
+    return True
 
 
 def main() -> None:
@@ -67,49 +92,9 @@ def main() -> None:
     p.add_argument("--min-share", type=float, default=0.002)
     p.add_argument("--title", default="")
     a = p.parse_args()
-    names, children, roots, elapsed, calls, tasks = load(a.observe_dir)
-    ran = lambda k: elapsed.get(k, 0.0) > 0
-    groups = {g: [k for k in ks if ran(k)] for g, ks in roots.items()}
-    total = sum(elapsed[k] for ks in groups.values() for k in ks) or 1.0
-    scale = WIDTH / total
-    out, depth = [], 0
-
-    def block(key, x, y, label_extra=""):
-        nonlocal depth
-        w = elapsed[key] * scale
-        if elapsed[key] / total < a.min_share:
-            return
-        depth = max(depth, int(y / ROW))
-        kids = sorted((k for k in children[key] if ran(k)), key=lambda k: -elapsed[k])
-        covered = sum(elapsed[k] for k in kids)
-        own = 1 - covered / elapsed[key] if kids else 1.0
-        n, cpu, slow, slow_us = tasks.get(key, (0, 0.0, "", 0.0))
-        task = f" | {n} tasks {secs(cpu)}, slowest {slow} {secs(slow_us)}" if n else ""
-        tip = f"{key[0]} {names[key]}: {secs(elapsed[key])} over {calls[key]} calls{task}"
-        label = f"{label_extra}{names[key]} {secs(elapsed[key])}"
-        out.append(
-            f'<g><title>{html.escape(tip)}</title>'
-            f'<rect x="{x:.1f}" y="{y:.1f}" width="{max(w - 0.5, 0.5):.1f}" height="{ROW - 1}" fill="{heat(own)}" stroke="#999" stroke-width="0.3"/>'
-            + (f'<text x="{x + 3:.1f}" y="{y + 15:.1f}" font-size="11">{html.escape(label[: int(w / 6.2)])}</text>' if w > 30 else "")
-            + "</g>"
-        )
-        cx = x
-        for k in kids:
-            block(k, cx, y + ROW)
-            cx += elapsed[k] * scale
-
-    x = 0.0
-    for g, ks in sorted(groups.items()):
-        for k in ks:
-            block(k, x, 30.0, f"{g} ")
-            x += elapsed[k] * scale
-    height = 30 + (depth + 2) * ROW
-    title = a.title or f"plan icicle, {secs(total)} summed over groups"
-    a.out.write_text(
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{height}" font-family="monospace">'
-        f'<rect width="100%" height="100%" fill="white"/>'
-        f'<text x="4" y="18" font-size="14">{html.escape(title)}</text>' + "".join(out) + "</svg>\n"
-    )
+    icicle(a.observe_dir, a.out, a.min_share, a.title)
+    if not calls(a.observe_dir, a.out.with_suffix(".dot"), a.min_share):
+        print("no calls.tsv: the run was not a profile build")
 
 
 if __name__ == "__main__":
