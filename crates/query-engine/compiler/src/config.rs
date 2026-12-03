@@ -29,25 +29,16 @@ pub trait Pipeline: CompilerCtx + Sized {
 }
 
 pub trait PhaseObserver {
-    fn start<C: Pipeline>(&mut self) -> bool {
-        true
-    }
-
     fn phase<C: Pipeline>(&mut self, _phase: &'static str, _ctx: &C) {}
 
     fn finished<C: Pipeline>(&mut self, _result: &Result<()>, _ctx: &mut C) {}
 }
 
-pub struct NoObserver;
+pub(crate) struct NoObserver;
 
 impl PhaseObserver for NoObserver {}
 
 pub fn run_observed<C: Pipeline>(ctx: &mut C, observer: &mut impl PhaseObserver) -> Result<()> {
-    if !observer.start::<C>() {
-        return Err(QueryError::PipelineInvariant(
-            "the observer skipped the pipeline".into(),
-        ));
-    }
     let result = ctx.run_phases(&mut |phase, ctx| observer.phase(phase, ctx));
     observer.finished(&result, ctx);
     result

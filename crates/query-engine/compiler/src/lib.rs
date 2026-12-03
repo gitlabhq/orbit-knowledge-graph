@@ -73,36 +73,35 @@ pub fn compile(
 ) -> Result<CompiledQueryContext> {
     let data_model = data_model::clickhouse(Arc::clone(ontology))
         .map_err(|error| QueryError::PipelineInvariant(error.to_string()))?;
-    compile_model(raw, fe, &data_model, ctx)
+    compile_model(raw, fe, &data_model, Some(ctx))
 }
 
 pub enum CompileSource<'a> {
-    Raw(&'a str),
+    Raw(&'a str, Frontend),
     Parsed(Box<gql::ParsedQuery>),
 }
 
 impl CompileSource<'_> {
-    pub(crate) fn frontend(&self, requested: Frontend) -> Frontend {
+    pub(crate) fn frontend(&self) -> Frontend {
         match self {
-            Self::Raw(_) => requested,
+            Self::Raw(_, fe) => *fe,
             Self::Parsed(_) => Frontend::Gql,
         }
     }
 
     pub(crate) fn load(self, ctx: &mut impl config::CompilerCtx) {
         match self {
-            Self::Raw(raw) => ctx.set_raw(raw.to_string()),
+            Self::Raw(raw, _) => ctx.set_raw(raw.to_string()),
             Self::Parsed(query) => query.load(ctx),
         }
     }
 }
 
 pub trait CompileTarget: Sized {
-    const REQUIRES_SECURITY: bool;
+    fn phases(fe: Frontend) -> config::PhaseTable;
 
     fn compile_observed(
         source: CompileSource,
-        fe: Frontend,
         model: &Arc<Self>,
         security: Option<&SecurityContext>,
         observer: &mut impl config::PhaseObserver,
@@ -110,30 +109,20 @@ pub trait CompileTarget: Sized {
 
     fn compile(
         source: CompileSource,
-        fe: Frontend,
         model: &Arc<Self>,
         security: Option<&SecurityContext>,
     ) -> Result<CompiledQueryContext> {
-        Self::compile_observed(source, fe, model, security, &mut config::NoObserver)
+        Self::compile_observed(source, model, security, &mut config::NoObserver)
     }
 }
 
-pub fn compile_source<'a, M: CompileTarget>(
-    source: CompileSource<'a>,
+pub fn compile_model<M: CompileTarget>(
+    raw: &str,
     fe: Frontend,
     model: &Arc<M>,
-    security: impl Into<Option<&'a SecurityContext>>,
+    security: Option<&SecurityContext>,
 ) -> Result<CompiledQueryContext> {
-    M::compile(source, fe, model, security.into())
-}
-
-pub fn compile_model<'a, M: CompileTarget>(
-    raw: &'a str,
-    fe: Frontend,
-    model: &Arc<M>,
-    security: impl Into<Option<&'a SecurityContext>>,
-) -> Result<CompiledQueryContext> {
-    compile_source(CompileSource::Raw(raw), fe, model, security)
+    M::compile(CompileSource::Raw(raw, fe), model, security)
 }
 
 pub fn local_data_model(
@@ -440,14 +429,13 @@ mod tests {
         let error = compile_model(query, Frontend::JsonDsl, &clickhouse, None).unwrap_err();
         assert!(error.to_string().contains("security context is required"));
         assert!(matches!(error, QueryError::Security(_)));
-        assert!(matches!(error, QueryError::Security(_)));
         let local = compile_model(query, Frontend::JsonDsl, &duckdb, None).unwrap();
         assert_eq!(local.base.dialect, SqlDialect::DuckDb);
         let remote = compile_model(
             query,
             Frontend::JsonDsl,
             &clickhouse,
-            &testkit::non_admin_ctx(),
+            Some(&testkit::non_admin_ctx()),
         )
         .unwrap();
         assert_eq!(remote.base.dialect, SqlDialect::ClickHouse);

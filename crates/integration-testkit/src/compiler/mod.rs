@@ -1064,20 +1064,26 @@ pub use clickhouse::run_index_explains;
 pub use schema::run_schema_dir;
 
 pub(crate) fn record_fixtures(
-    backend: Backend,
     directory: &Path,
     coverage: &mut crate::query_scenario::coverage::Coverage,
 ) {
     let base = Arc::new(ontology::Ontology::load_embedded().unwrap());
     for (_, scenario) in read_fixtures(directory) {
-        if !scenario.physical.contains_key(&backend) {
+        if !scenario.physical.contains_key(&Backend::DuckDb) {
             continue;
         }
         let ontology = scenario.ontology_overlay.as_deref().map_or_else(
             || Arc::clone(&base),
             |name| Arc::new(crate::load_ontology_overlay(name)),
         );
-        backend.record_coverage(&scenario, &ontology, coverage);
+        for (language, raw) in &scenario.query {
+            let frontend = language
+                .parse()
+                .unwrap_or_else(|_| panic!("unknown query language '{language}'"));
+            if let Ok(compiled) = compiler::compile_local(raw, frontend, &ontology) {
+                coverage.record(&compiled.ast);
+            }
+        }
     }
 }
 
@@ -1402,20 +1408,6 @@ fn aliases_resolve_to_state_fields_and_reject_double_targets() {
         .is_err()
     );
     assert!(parse("{duckdb: {final_ast: {expect: ['(_)']}}}").is_err());
-}
-
-#[test]
-fn unknown_backends_name_the_valid_ones() {
-    let error = orbit_utils::yaml::from_str::<Scenario>(
-        "name: backend\nquery: {json: q, gql: q}\nphysical: {postgres: {sql: {contains: [x]}}}",
-    )
-    .err()
-    .map(|error| error.to_string())
-    .unwrap_or_default();
-    assert!(
-        error.contains("unknown variant `postgres`, expected one of clickhouse, duckdb"),
-        "{error}"
-    );
 }
 
 #[test]

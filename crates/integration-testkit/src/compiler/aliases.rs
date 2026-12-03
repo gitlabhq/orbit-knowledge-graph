@@ -25,23 +25,11 @@ const ALIASES: &[(&str, Backend, &str, &str)] = &[
     ("indexes",      Backend::ClickHouse, "codegen",         "output.indexes"),
 ];
 
-const HYDRATION_ALIASES: &[(&str, &str, &str)] = &[("logical", "plan_clickhouse", "input")];
-
-fn find(name: &str, backend: Backend, hydration: bool) -> Option<(&'static str, &'static str)> {
-    hydration
-        .then(|| {
-            HYDRATION_ALIASES
-                .iter()
-                .find(|(alias, _, _)| *alias == name)
-                .map(|(_, phase, path)| (*phase, *path))
-        })
-        .flatten()
-        .or_else(|| {
-            ALIASES
-                .iter()
-                .find(|(alias, on, _, _)| *alias == name && *on == backend)
-                .map(|(_, _, phase, path)| (*phase, *path))
-        })
+fn find(name: &str, backend: Backend) -> Option<(&'static str, &'static str)> {
+    ALIASES
+        .iter()
+        .find(|(alias, on, _, _)| *alias == name && *on == backend)
+        .map(|(_, _, phase, path)| (*phase, *path))
 }
 
 pub(super) fn resolve(
@@ -72,15 +60,18 @@ pub(super) fn resolve(
         }
     };
     if let Some(logical) = logical {
-        let (phase, path) = find("logical", backend, hydration)
-            .ok_or_else(|| format!("logical has no target on {backend}"))?;
+        let (phase, path) = if hydration {
+            ("plan_clickhouse", "input")
+        } else {
+            find("logical", backend).ok_or_else(|| format!("logical has no target on {backend}"))?
+        };
         put(phase, path, logical.clone(), "logical")?;
     }
     for (key, value) in entries {
         if key == "logical" {
             return Err(format!("{backend}: logical belongs at the top level"));
         }
-        if let Some((phase, path)) = find(&key, backend, hydration) {
+        if let Some((phase, path)) = find(&key, backend) {
             put(phase, path, value, &key)?;
         } else if ALIASES.iter().any(|(alias, ..)| *alias == key) {
             return Err(format!("{backend}: {key} has no target on this backend"));

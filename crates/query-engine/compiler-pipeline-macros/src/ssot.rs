@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use proc_macro::TokenStream;
 use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
@@ -253,17 +255,15 @@ pub fn generate(input: TokenStream) -> TokenStream {
         }
     });
 
-    let mut targets: Vec<(Type, Ident, Ident, bool)> = Vec::new();
+    let mut targets: BTreeMap<String, Vec<&PipelineDecl>> = BTreeMap::new();
     for pipeline in &ctx.pipelines {
         let ctx_name = format_ident!("{}Ctx", to_pascal(&pipeline.name.to_string()));
         let model_ty = &pipeline.model;
-        if let Some(frontend) = &pipeline.frontend {
-            targets.push((
-                pipeline.model.clone(),
-                frontend.clone(),
-                ctx_name.clone(),
-                pipeline.env.iter().any(|name| name == "security_ctx"),
-            ));
+        if pipeline.frontend.is_some() {
+            targets
+                .entry(quote!(#model_ty).to_string())
+                .or_default()
+                .push(pipeline);
         }
 
         let env_fields: Vec<_> = pipeline
@@ -500,59 +500,56 @@ pub fn generate(input: TokenStream) -> TokenStream {
         });
     }
 
-    let mut models: Vec<&Type> = Vec::new();
-    for (model, ..) in &targets {
-        if !models
-            .iter()
-            .any(|seen| quote!(#seen).to_string() == quote!(#model).to_string())
-        {
-            models.push(model);
-        }
-    }
-    for model in models {
-        let arms: Vec<_> = targets
-            .iter()
-            .filter(|(candidate, ..)| quote!(#candidate).to_string() == quote!(#model).to_string())
-            .map(|(_, frontend, ctx_name, secured)| {
-                let constructor = if *secured {
-                    quote! {
-                        #ctx_name::new(
-                            security
-                                .ok_or_else(|| crate::error::QueryError::Security(
-                                    "security context is required".into(),
-                                ))?
-                                .clone(),
-                            std::sync::Arc::clone(model),
-                        )
-                    }
-                } else {
-                    quote! { #ctx_name::new(std::sync::Arc::clone(model)) }
-                };
+    for pipelines in targets.values() {
+        let model = &pipelines[0].model;
+        let arms = pipelines.iter().map(|pipeline| {
+            let ctx_name = format_ident!("{}Ctx", to_pascal(&pipeline.name.to_string()));
+            let frontend = &pipeline.frontend;
+            let secured = pipeline.env.iter().any(|name| name == "security_ctx");
+            (frontend, ctx_name, secured)
+        });
+        let phase_arms = arms.clone().map(|(frontend, ctx_name, _)| {
+            quote! { crate::Frontend::#frontend => <#ctx_name as Pipeline>::PHASES, }
+        });
+        let compile_arms = arms.map(|(frontend, ctx_name, secured)| {
+            let constructor = if secured {
                 quote! {
-                    crate::Frontend::#frontend => {
-                        let mut ctx = #constructor;
-                        source.load(&mut ctx);
-                        crate::finish(&mut ctx, observer)
-                    }
+                    #ctx_name::new(
+                        security
+                            .ok_or_else(|| crate::error::QueryError::Security(
+                                "security context is required".into(),
+                            ))?
+                            .clone(),
+                        std::sync::Arc::clone(model),
+                    )
                 }
-            })
-            .collect();
-        let requires_security = targets.iter().any(|(candidate, _, _, secured)| {
-            *secured && quote!(#candidate).to_string() == quote!(#model).to_string()
+            } else {
+                quote! { #ctx_name::new(std::sync::Arc::clone(model)) }
+            };
+            quote! {
+                crate::Frontend::#frontend => {
+                    let mut ctx = #constructor;
+                    source.load(&mut ctx);
+                    crate::finish(&mut ctx, observer)
+                }
+            }
         });
         out.extend(quote! {
             impl crate::CompileTarget for #model {
-                const REQUIRES_SECURITY: bool = #requires_security;
+                fn phases(fe: crate::Frontend) -> PhaseTable {
+                    match fe {
+                        #(#phase_arms)*
+                    }
+                }
 
                 fn compile_observed(
                     source: crate::CompileSource,
-                    fe: crate::Frontend,
                     model: &std::sync::Arc<Self>,
                     security: Option<&crate::types::SecurityContext>,
                     observer: &mut impl PhaseObserver,
                 ) -> crate::error::Result<crate::passes::codegen::CompiledQueryContext> {
-                    match source.frontend(fe) {
-                        #(#arms)*
+                    match source.frontend() {
+                        #(#compile_arms)*
                     }
                 }
             }

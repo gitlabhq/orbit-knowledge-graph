@@ -65,7 +65,7 @@ fn check(case: &SchemaCase, ontology: &ontology::Ontology) -> Result<(), String>
     let scope = case.scope.into();
     let prepared = prepare(&case.call, ontology, &security, scope);
     match (&case.expect, &case.rejected, prepared) {
-        (Some(expect), None, Ok(prepared)) => check_prepared(expect, prepared, "expect"),
+        (Some(expect), None, Ok(prepared)) => check_prepared(expect, prepared),
         (None, Some(rejection), Err(error)) => {
             let message = error.to_string();
             if !error.is_client_safe() {
@@ -94,19 +94,15 @@ fn check(case: &SchemaCase, ontology: &ontology::Ontology) -> Result<(), String>
     }
 }
 
-fn check_prepared(
-    expect: &serde_json::Value,
-    prepared: PreparedStatement,
-    label: &str,
-) -> Result<(), String> {
+fn check_prepared(expect: &serde_json::Value, prepared: PreparedStatement) -> Result<(), String> {
     let actual = match prepared {
         PreparedStatement::Query(_) => serde_json::json!("query"),
         PreparedStatement::Schema(response) => serde_json::json!({"schema": response}),
     };
-    if let Some(path) = super::empty_map_path(expect, label) {
+    if let Some(path) = super::empty_map_path(expect, "expect") {
         return Err(format!("{path} is an empty map, which matches anything"));
     }
-    match crate::scenario::subset_mismatch(label, expect, &actual) {
+    match crate::scenario::subset_mismatch("expect", expect, &actual) {
         Some(mismatch) => Err(mismatch),
         None => Ok(()),
     }

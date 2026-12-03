@@ -250,18 +250,12 @@ pub enum Backend {
     DuckDb,
 }
 
-impl Backend {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::ClickHouse => "clickhouse",
-            Self::DuckDb => "duckdb",
-        }
-    }
-}
-
 impl std::fmt::Display for Backend {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.name())
+        formatter.write_str(match self {
+            Self::ClickHouse => "clickhouse",
+            Self::DuckDb => "duckdb",
+        })
     }
 }
 

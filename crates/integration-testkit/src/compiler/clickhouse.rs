@@ -8,12 +8,23 @@ use super::{IndexAssertion, Scenario, hydration_input, read_fixtures};
 use crate::context::TestContext;
 use crate::scenario::Backend;
 
+fn indexes(scenario: &Scenario) -> Vec<&IndexAssertion> {
+    scenario
+        .physical
+        .get(&Backend::ClickHouse)
+        .into_iter()
+        .flat_map(|phases| phases.values())
+        .filter_map(|fields| fields.output.as_ref())
+        .flat_map(|output| &output.indexes)
+        .collect()
+}
+
 pub async fn run_index_explains(ctx: &TestContext, directory: &Path) {
     let model = crate::derive_clickhouse_data_model(&crate::load_ontology());
     let fixtures = read_fixtures(directory);
     let tables: std::collections::BTreeSet<&str> = fixtures
         .iter()
-        .flat_map(|(_, scenario)| Backend::ClickHouse.indexes(scenario))
+        .flat_map(|(_, scenario)| indexes(scenario))
         .map(|index| index.table.as_str())
         .collect();
     for table in tables {
@@ -22,7 +33,7 @@ pub async fn run_index_explains(ctx: &TestContext, directory: &Path) {
     let mut checked = 0;
     let mut failures = Vec::new();
     for (path, scenario) in fixtures {
-        let indexes = Backend::ClickHouse.indexes(&scenario);
+        let indexes = indexes(&scenario);
         if indexes.is_empty() {
             continue;
         }
@@ -80,7 +91,7 @@ fn compile(
             let frontend = language
                 .parse::<Frontend>()
                 .map_err(|error| compiler::QueryError::PipelineInvariant(error.to_string()))?;
-            compiler::compile_model(raw, frontend, model, &security)
+            compiler::compile_model(raw, frontend, model, Some(&security))
         }
     }
 }

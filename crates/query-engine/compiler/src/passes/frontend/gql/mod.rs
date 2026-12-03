@@ -109,11 +109,10 @@ fn compile_query(
     let ontology = Arc::new(ontology.clone());
     let data_model = crate::data_model::clickhouse(Arc::clone(&ontology))
         .map_err(|error| QueryError::PipelineInvariant(error.to_string()))?;
-    crate::compile_source(
+    <query_data_model::ClickHouseDataModel as crate::CompileTarget>::compile(
         crate::CompileSource::Parsed(Box::new(query)),
-        crate::Frontend::Gql,
         &data_model,
-        security_context,
+        Some(security_context),
     )
 }
 

@@ -3,39 +3,17 @@ use std::sync::Arc;
 use query_data_model::{ClickHouseDataModel, DuckDbDataModel};
 use query_engine::compiler;
 
-use super::{
-    Compiled, Expectations, IndexAssertion, Models, Scenario, clickhouse, hydration_input,
-};
+use super::{Compiled, Expectations, Models, Scenario, clickhouse, hydration_input};
 use crate::scenario::Backend;
-use compiler::config::{self, CompilerCtx, PhaseObserver, Pipeline};
-use compiler::{CompileSource, CompileTarget, Frontend};
+use compiler::config::{self, CompilerCtx, PhaseObserver, PhaseTable, Pipeline};
+use compiler::{CompileSource, CompileTarget, CompiledQueryContext, Frontend};
 
-pub(super) struct Observer<'a, 'b> {
+struct Observer<'a, 'b> {
     expectations: &'a Expectations<'b>,
     failures: Vec<String>,
-    output: Option<compiler::CompiledQueryContext>,
-}
-
-impl<'a, 'b> Observer<'a, 'b> {
-    pub(super) fn new(expectations: &'a Expectations<'b>) -> Self {
-        Self {
-            expectations,
-            failures: Vec::new(),
-            output: None,
-        }
-    }
-
-    pub(super) fn into_compiled(self) -> Compiled {
-        (self.failures, self.output)
-    }
 }
 
 impl PhaseObserver for Observer<'_, '_> {
-    fn start<C: Pipeline>(&mut self) -> bool {
-        self.failures = self.expectations.unknown_targets(C::PHASES);
-        self.failures.is_empty()
-    }
-
     fn phase<C: Pipeline>(&mut self, phase: &'static str, ctx: &C) {
         self.failures
             .extend(self.expectations.check_phase(phase, ctx));
@@ -65,10 +43,26 @@ impl PhaseObserver for Observer<'_, '_> {
                         expectations.label,
                     ));
                 }
-                self.output = ctx.output().clone();
             }
         }
     }
+}
+
+fn observe(
+    expectations: &Expectations,
+    phases: PhaseTable,
+    compile: impl FnOnce(&mut Observer) -> Option<CompiledQueryContext>,
+) -> Compiled {
+    let failures = expectations.unknown_targets(phases);
+    if !failures.is_empty() {
+        return (failures, None);
+    }
+    let mut observer = Observer {
+        expectations,
+        failures,
+    };
+    let output = compile(&mut observer);
+    (observer.failures, output)
 }
 
 fn security(scenario: &Scenario) -> compiler::SecurityContext {
@@ -84,54 +78,58 @@ impl Backend {
         raw: &str,
         expectations: &Expectations,
     ) -> Compiled {
-        let mut observer = Observer::new(expectations);
-        let frontend = language.parse::<Frontend>().ok();
-        match (self, frontend, scenario.hydration.as_ref()) {
+        let label = expectations.label;
+        match (
+            self,
+            language.parse::<Frontend>(),
+            scenario.hydration.as_ref(),
+        ) {
             (Self::ClickHouse, _, Some(setup)) => {
-                match hydration_input(setup, language, raw, models.remote.as_ref()) {
-                    Ok((input, options)) => {
-                        let mut ctx = config::ChHydrationCtx::new(
-                            security(scenario),
-                            Arc::clone(&models.remote),
-                        );
-                        ctx.set_input(input);
-                        ctx.set_hydration_options(options);
-                        let _ = config::run_observed(&mut ctx, &mut observer);
-                    }
-                    Err(error) => {
-                        return (vec![format!("{}: {error}", expectations.label)], None);
-                    }
-                }
+                let (input, options) =
+                    match hydration_input(setup, language, raw, models.remote.as_ref()) {
+                        Ok(prepared) => prepared,
+                        Err(error) => return (vec![format!("{label}: {error}")], None),
+                    };
+                observe(expectations, config::ChHydrationCtx::PHASES, |observer| {
+                    let mut ctx =
+                        config::ChHydrationCtx::new(security(scenario), Arc::clone(&models.remote));
+                    ctx.set_input(input);
+                    ctx.set_hydration_options(options);
+                    config::run_observed(&mut ctx, observer).ok()?;
+                    ctx.take_output()
+                })
             }
-            (Self::ClickHouse, Some(frontend), None) => {
-                let _ = ClickHouseDataModel::compile_observed(
-                    CompileSource::Raw(raw),
-                    frontend,
-                    &models.remote,
-                    Some(&security(scenario)),
-                    &mut observer,
-                );
-            }
-            (Self::DuckDb, Some(frontend), None) => {
-                let _ = DuckDbDataModel::compile_observed(
-                    CompileSource::Raw(raw),
-                    frontend,
-                    &models.local,
-                    None,
-                    &mut observer,
-                );
-            }
-            _ => {
-                return (
-                    vec![format!(
-                        "{}: no {self} pipeline for this fixture",
-                        expectations.label
-                    )],
-                    None,
-                );
-            }
+            (Self::ClickHouse, Ok(frontend), None) => observe(
+                expectations,
+                ClickHouseDataModel::phases(frontend),
+                |observer| {
+                    ClickHouseDataModel::compile_observed(
+                        CompileSource::Raw(raw, frontend),
+                        &models.remote,
+                        Some(&security(scenario)),
+                        observer,
+                    )
+                    .ok()
+                },
+            ),
+            (Self::DuckDb, Ok(frontend), None) => observe(
+                expectations,
+                DuckDbDataModel::phases(frontend),
+                |observer| {
+                    DuckDbDataModel::compile_observed(
+                        CompileSource::Raw(raw, frontend),
+                        &models.local,
+                        None,
+                        observer,
+                    )
+                    .ok()
+                },
+            ),
+            _ => (
+                vec![format!("{label}: no {self} pipeline for this fixture")],
+                None,
+            ),
         }
-        observer.into_compiled()
     }
 
     pub(super) fn settings(
@@ -143,37 +141,6 @@ impl Backend {
                 .to_clickhouse_settings()
                 .map_err(|error| error.to_string()),
             Self::DuckDb => Err("DuckDB has no query settings".into()),
-        }
-    }
-
-    pub(super) fn indexes(self, scenario: &Scenario) -> Vec<&IndexAssertion> {
-        scenario
-            .physical
-            .get(&self)
-            .into_iter()
-            .flat_map(|phases| phases.values())
-            .filter_map(|fields| fields.output.as_ref())
-            .flat_map(|output| &output.indexes)
-            .collect()
-    }
-
-    pub(super) fn record_coverage(
-        self,
-        scenario: &Scenario,
-        ontology: &Arc<ontology::Ontology>,
-        coverage: &mut crate::query_scenario::coverage::Coverage,
-    ) {
-        if self != Self::DuckDb {
-            return;
-        }
-        for (language, raw) in &scenario.query {
-            let frontend = match language.as_str() {
-                "json" => compiler::Frontend::JsonDsl,
-                _ => compiler::Frontend::Gql,
-            };
-            if let Ok(compiled) = compiler::compile_local(raw, frontend, ontology) {
-                coverage.record(&compiled.ast);
-            }
         }
     }
 
