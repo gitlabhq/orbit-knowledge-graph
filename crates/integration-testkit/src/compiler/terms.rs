@@ -407,16 +407,6 @@ pub fn match_prefix(pattern: &str, actual: &str, captures: &Captures) -> Option<
     )
 }
 
-pub fn mentions(text: &str, name: &str) -> bool {
-    fn any(terms: &[Term], name: &str) -> bool {
-        terms.iter().any(|term| match term {
-            Term::Atom(value) => value == name,
-            Term::Group(_, children) => any(children, name),
-        })
-    }
-    parse(text).is_ok_and(|terms| any(&terms, name))
-}
-
 pub fn variables(text: &str) -> Result<Vec<String>, String> {
     fn collect(terms: &[Term], names: &mut Vec<String>) -> Result<(), String> {
         for term in terms {

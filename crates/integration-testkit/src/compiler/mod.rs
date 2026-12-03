@@ -523,26 +523,10 @@ impl Assertions {
                     }
                 }
             }
-            let definitions = defined_ctes(actual);
-            let names: Vec<_> = definitions.iter().map(|(name, _)| name.clone()).collect();
+            let names = defined_ctes(actual);
             if terms::match_items(order, &names, &captures).is_none_or(|result| result != captures)
             {
                 return Err(format!("{label}.ctes: expected {order:?}, found {names:?}"));
-            }
-            if let Some((name, read)) =
-                definitions
-                    .iter()
-                    .enumerate()
-                    .find_map(|(index, (name, body))| {
-                        names[index + 1..]
-                            .iter()
-                            .find(|later| reads(body, later))
-                            .map(|later| (name, later))
-                    })
-            {
-                return Err(format!(
-                    "{label}.ctes: {name} reads {read}, which is defined after it"
-                ));
             }
         }
         if let Some(exact) = &self.exact {
@@ -562,22 +546,35 @@ impl Assertions {
     }
 }
 
-fn defined_ctes(tree: &pattern::Expression) -> Vec<(String, &pattern::Expression)> {
+fn defined_ctes(tree: &pattern::Expression) -> Vec<String> {
     if tree.label != operator::Operator::With {
         return vec![];
     }
     tree.children
         .iter()
         .filter(|child| child.label == operator::Operator::Cte)
-        .map(|child| (child.head.clone(), child))
+        .map(|child| child.head.clone())
         .collect()
 }
 
-fn reads(tree: &pattern::Expression, name: &str) -> bool {
-    std::iter::once(&tree.head)
-        .chain(&tree.items)
-        .any(|text| terms::mentions(text, name))
-        || tree.children.iter().any(|child| reads(child, name))
+fn check_ctes_defined_before_use(ast: &compiler::Node, label: &str) -> Result<(), String> {
+    let compiler::Node::Query(query) = ast else {
+        return Ok(());
+    };
+    for (index, cte) in query.ctes.iter().enumerate() {
+        let mut reads = Vec::new();
+        clickhouse::query_cte_reads(&cte.query, &mut reads);
+        if let Some(later) = query.ctes[index + 1..]
+            .iter()
+            .find(|later| reads.iter().any(|(name, _)| *name == later.name))
+        {
+            return Err(format!(
+                "{label}.ctes: {} reads {}, which is defined after it",
+                cte.name, later.name
+            ));
+        }
+    }
+    Ok(())
 }
 
 type PhaseTable = [(&'static str, &'static [&'static str])];
@@ -1019,7 +1016,14 @@ impl Expectations<'_> {
             check(
                 "node",
                 ctx.node().as_ref().map(|node| {
-                    assertions.check(&explain::emitted(node), &format!("{label}.node"))
+                    let label = format!("{label}.node");
+                    assertions.check(&explain::emitted(node), &label)?;
+                    match &assertions.ctes {
+                        Some(CteAssertions {
+                            defined: Some(_), ..
+                        }) => check_ctes_defined_before_use(node, &label),
+                        _ => Ok(()),
+                    }
                 }),
             );
         }
@@ -2076,6 +2080,37 @@ node:
 }
 
 #[test]
+fn cte_definition_order_counts_only_real_cte_reads() {
+    use compiler::ast::Cte;
+    use compiler::{Node, Query, SelectExpr, TableRef};
+    let scan = |alias: &str| Query {
+        select: vec![SelectExpr::col(alias, "second")],
+        from: TableRef::scan("gl_user", alias),
+        ..Default::default()
+    };
+    let read = |cte: &str| Query {
+        select: vec![SelectExpr::col("r", "id")],
+        from: TableRef::Cte {
+            name: cte.into(),
+            alias: "r".into(),
+        },
+        ..Default::default()
+    };
+    let statement = |first: Query| {
+        Node::Query(Box::new(Query {
+            ctes: vec![Cte::new("first", first), Cte::new("second", scan("t"))],
+            ..read("first")
+        }))
+    };
+    check_ctes_defined_before_use(&statement(scan("second")), "order").unwrap();
+    assert!(
+        check_ctes_defined_before_use(&statement(read("second")), "order")
+            .unwrap_err()
+            .contains("first reads second")
+    );
+}
+
+#[test]
 fn yaml_cte_assertions_check_absence_and_defined() {
     let actual =
         pattern::parse("(With (CTE first (Scan a)) (CTE second (Scan b)) (Scan c))").unwrap();
@@ -2086,15 +2121,6 @@ fn yaml_cte_assertions_check_absence_and_defined() {
     };
     check("ctes: {defined: [first, second]}", &actual).unwrap();
     check("ctes: {defined: [second, first]}", &actual).unwrap();
-    let forward = pattern::parse(
-        "(With (CTE first (Scan Table(second) AS s)) (CTE second (Scan b)) (Scan c))",
-    )
-    .unwrap();
-    assert!(
-        check("ctes: {defined: [first, second]}", &forward)
-            .unwrap_err()
-            .contains("first reads second")
-    );
     check("ctes: {absent: true}", &pattern::parse("(Scan a)").unwrap()).unwrap();
     assert!(check("ctes: {absent: true}", &actual).is_err());
     assert!(check("ctes: {defined: [first]}", &actual).is_err());
