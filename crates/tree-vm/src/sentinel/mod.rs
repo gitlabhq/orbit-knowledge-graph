@@ -33,7 +33,7 @@ impl Axis {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stop {
     pub label: Cow<'static, str>,
-    pub path: String,
+    pub name: String,
     pub axis: Axis,
     pub spent: u64,
     pub limit: u64,
@@ -43,14 +43,14 @@ pub struct Stop {
 impl Stop {
     pub fn new(
         label: impl Into<Cow<'static, str>>,
-        path: &str,
+        name: &str,
         axis: Axis,
         spent: u64,
         limit: u64,
     ) -> Self {
         Self {
             label: label.into(),
-            path: path.to_string(),
+            name: name.to_string(),
             axis,
             spent,
             limit,
@@ -58,17 +58,17 @@ impl Stop {
         }
     }
 
-    pub fn cut(label: impl Into<Cow<'static, str>>, path: &str, spent: u64, limit: u64) -> Self {
+    pub fn cut(label: impl Into<Cow<'static, str>>, name: &str, spent: u64, limit: u64) -> Self {
         Self {
             fatal: false,
-            ..Self::new(label, path, Axis::Count, spent, limit)
+            ..Self::new(label, name, Axis::Count, spent, limit)
         }
     }
 }
 
 impl std::fmt::Display for Stop {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (label, path, spent, limit) = (&self.label, &self.path, self.spent, self.limit);
+        let (label, path, spent, limit) = (&self.label, &self.name, self.spent, self.limit);
         match (self.axis, path.is_empty()) {
             (Axis::Cancel, _) => write!(f, "{label} cancelled"),
             (Axis::Count, true) => write!(f, "{label} reached {spent} against a limit of {limit}"),
@@ -274,17 +274,6 @@ impl Meter {
         Self::new(label, path, budget(config, key)).on_thread_cpu()
     }
 
-    pub(crate) fn input(
-        &self,
-        config: &Config,
-        label: &'static str,
-        key: &str,
-        path: &str,
-    ) -> Self {
-        self.child(label, path, budget(config, Some(key)))
-            .on_thread_cpu()
-    }
-
     pub(crate) fn under(&self, scope: &Meter) -> Self {
         Self {
             scope: Some(Box::new(scope.clone())),
@@ -316,10 +305,6 @@ impl Meter {
             self.kill(stop);
         }
         !self.killed()
-    }
-
-    pub(crate) fn ticks(&self) -> u64 {
-        u64::from(self.ticks.load(Relaxed))
     }
 
     pub(crate) fn kill(&self, stop: Stop) {
@@ -396,7 +381,7 @@ mod tests {
         assert!(s.spend(0).is_ok());
         std::thread::sleep(Duration::from_millis(3));
         let k = s.spend(0).unwrap_err();
-        assert_eq!((k.label.as_ref(), k.path.as_str()), ("walk", "a.py"));
+        assert_eq!((k.label.as_ref(), k.name.as_str()), ("walk", "a.py"));
     }
 
     #[test]

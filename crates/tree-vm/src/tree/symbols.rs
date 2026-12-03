@@ -102,6 +102,14 @@ impl Symbols {
 pub struct TreeSet {
     pub name: String,
     pub per_input: bool,
+    /// Built by the kit from the failures resource, one tree per input that ended without one.
+    pub failures: bool,
+}
+
+impl TreeSet {
+    pub(crate) fn whole(&self) -> bool {
+        !self.per_input && !self.failures
+    }
 }
 
 #[derive(Default)]

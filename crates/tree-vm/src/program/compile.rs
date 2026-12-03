@@ -5,13 +5,12 @@ use crate::base::error::Error;
 use crate::base::id::Id;
 use crate::pattern::{self, Shapes, Slots, Tpl};
 use crate::plan::emit::{Case, Group};
-use crate::plan::{At, IndexRule, Phase, Plan};
+use crate::plan::{At, IndexRule, Plan, Scan};
 use crate::program::checks::{cancelled_tags, pattern_of, when_of};
 use crate::program::expr::{Expr, IndexSpec, Scope, word};
 use crate::program::host::{Entry, Kind, Registration, Registry};
 use crate::program::{
-    BudgetSpec, Budgeted, Cache, DataSpec, Labels, Match, Pipeline, Roles, StubSpec, Template,
-    TreeSets,
+    BudgetSpec, Cache, DataSpec, Labels, Match, Pipeline, Reasons, Roles, Template, TreeSets,
 };
 use crate::syntax::Parsed;
 use crate::syntax::parse::{Rule, child, first, rule, text};
@@ -74,19 +73,17 @@ fn budget(n: Option<Node<'_>>) -> BudgetSpec {
         label: field(n, "label"),
         tree: field(n, "tree"),
         scope: field(n, "scope"),
+        exhausted: field(n.and_then(|n| get(n, "exhausted")), "fail_input"),
     }
 }
 
-fn stubs(n: Node<'_>) -> StubSpec {
-    let text = |key| field(Some(n), key).unwrap_or_default();
-    StubSpec {
-        kind: text("kind"),
-        tag: text("tag"),
-        unread: text("unread"),
-        killed: (dict(n, "killed").into_iter())
+fn reasons(n: Option<Node<'_>>) -> Reasons {
+    Reasons {
+        unread: field(n, "unread").unwrap_or_default(),
+        killed: (n.into_iter().flat_map(|n| dict(n, "killed")))
             .map(|(k, v)| (k.to_owned(), yaml::text(v).to_owned()))
             .collect(),
-        other: text("other"),
+        other: field(n, "other").unwrap_or_default(),
     }
 }
 
@@ -136,15 +133,13 @@ pub(crate) fn declare(symbols: &Symbols, modules: &Modules) -> R<Declared> {
         .collect::<R<_>>()?;
     let tree_sets: Vec<TreeSet> = (dict(p, "tree_sets").into_iter())
         .map(|(name, kind)| {
-            let table = [("per_input", true), ("whole", false)];
+            let table = [("per_input", 0), ("whole", 1), ("failures", 2)];
+            let at = format!("tree set {name}: kind");
+            let kind = pick(kind, "unknown_tree_set_kind", &table, at)?;
             Ok(TreeSet {
                 name: name.to_owned(),
-                per_input: pick(
-                    kind,
-                    "unknown_tree_set_kind",
-                    &table,
-                    format!("tree set {name}: kind"),
-                )?,
+                per_input: kind == 0,
+                failures: kind == 2,
             })
         })
         .collect::<R<_>>()?;
@@ -254,7 +249,7 @@ pub(crate) fn build(
     let mut plan = out.plan;
     let named: Vec<&str> = lowered
         .iter()
-        .map(|&at| plan.phase(at).name.as_str())
+        .map(|&at| plan.scan(at).name.as_str())
         .collect();
     let groups = (get(p, "groups").into_iter().flat_map(|n| n.children()))
         .map(|g| group(g, &named))
@@ -262,12 +257,16 @@ pub(crate) fn build(
     validate(&plan, &lowered, &groups, declared)?;
     let index_count = indexes.into_inner().len();
     plan.indexes(rules, index_count as u32, declared.tree_sets.len() as u32);
-    plan.assemble(&lowered, &groups);
+    plan.assemble(
+        &lowered,
+        &groups,
+        declared.input_set(),
+        budget(get(p, "parse")),
+    );
     let functions = (registry.table.iter())
         .map(|f| format!("{}.{}", registry.module(f.slot).name, f.name).into())
         .chain(out.names)
         .collect();
-    let parse = budget(get(p, "parse"));
     let pipeline = Pipeline {
         labels: std::sync::Arc::new(Labels { functions }),
         registry,
@@ -279,11 +278,7 @@ pub(crate) fn build(
         settings,
         hooks,
         mount,
-        parse: Budgeted {
-            label: Box::leak(parse.label.as_deref().unwrap_or("parse").into()),
-            key: parse.tree,
-        },
-        stubs: get(p, "stubs").map(stubs),
+        failures: reasons(get(p, "failures")),
         guards,
         guard_set,
     };
@@ -291,7 +286,8 @@ pub(crate) fn build(
 }
 
 fn validate(plan: &Plan, phases: &[At], groups: &[Group], declared: &Declared) -> R<()> {
-    let phase = |k: usize| plan.phase(phases[k]);
+    let phase = |k: usize| plan.scan(phases[k]);
+    let input = declared.input_set();
     for k in 0..phases.len() {
         let phase = phase(k);
         let fail = |code, why: &str| err(code, format!("phase {}: {why}", phase.name));
@@ -302,9 +298,9 @@ fn validate(plan: &Plan, phases: &[At], groups: &[Group], declared: &Declared) -
                 "writes trees that its other walks read",
             )?,
             (2.., false, _) => fail("writes_many_sets", "writes trees, so it walks one tree set")?,
-            _ if phase.builds && phase.reads != TreeSets::default() => fail(
-                "build_reads_other_sets",
-                "builds or parses trees, so it reads no other tree set",
+            _ if phase.writes && phase.reads != TreeSets::default() => fail(
+                "writes_and_reads_other_sets",
+                "writes trees, so it reads no other tree set",
             )?,
             _ => {}
         }
@@ -321,7 +317,7 @@ fn validate(plan: &Plan, phases: &[At], groups: &[Group], declared: &Declared) -
     let grouped = |k: usize| groups.iter().any(|g| g.phases.contains(&k));
     let late = |k: usize, set| phase(k).walks.has(set) && phase(k).builds && !grouped(k);
     let split = (0..phases.len())
-        .position(|k| !phase(k).per_tree())
+        .position(|k| !phase(k).per_tree(input))
         .into_iter()
         .chain(groups.iter().map(|g| g.phases.start))
         .min()
@@ -1094,27 +1090,22 @@ impl<'a> Compiler<'a> {
         let parses = passes.iter().any(|(_, _, r)| r.parses);
         let builds =
             flag(n, "builds") || parses || passes.iter().any(|(_, _, r)| !r.templates.is_empty());
-        let budget = budget(get(n, "budget"));
-        let label = budget.label.as_deref().unwrap_or(name);
-        let phase = Phase {
+        let scan = Scan {
             name: name.to_owned(),
-            label: Box::leak(label.into()),
             walks: tree_sets("walks")?,
             reads: tree_sets("reads")?,
-            budget,
-            input: self.declared.input_set(),
             builds,
             writes: builds || passes.iter().any(|(_, _, r)| r.tags),
             parses,
             shadows,
         };
         let plan = &mut out.plan;
-        let node = plan.add_phase(phase, until_stable);
+        let node = plan.add_scan(scan, budget(get(n, "budget")), until_stable);
         let mut seqs: HashMap<(usize, bool), At> = HashMap::new();
         let mut seq = |plan: &mut Plan, rules: usize, mounted: bool| {
             *seqs
                 .entry((rules, mounted))
-                .or_insert_with(|| plan.rules_seq(node, rules, mounted))
+                .or_insert_with(|| plan.add_rules(node, rules, mounted))
         };
         let mut grouped_at = None;
         for (k, (set, mounted, rules)) in passes.into_iter().enumerate() {
@@ -1127,7 +1118,7 @@ impl<'a> Compiler<'a> {
                 }
                 set => seq(plan, set, mounted),
             };
-            plan.add_scan(
+            plan.add_walk(
                 parent,
                 label,
                 post,

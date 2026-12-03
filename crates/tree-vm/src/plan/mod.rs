@@ -9,23 +9,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::base::id::Id;
 use crate::program::expr::Expr;
 use crate::program::host::Entry;
-use crate::program::{BudgetSpec, Cache, Match, Template, TreeSets};
+use crate::program::{Cache, Match, Template, TreeSets};
 use crate::tree::symbols::TreeSet;
 
 pub type At = u32;
 
 pub(crate) const ROUNDS: u32 = 64;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
-    Seq,
-    Scan,
-    Op,
-    Def,
-    Native,
-    Module,
-    Resource,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Link {
@@ -52,48 +41,37 @@ pub(crate) enum Stream {
     Rows,
 }
 
+/// The condition of a `loop_back`: a walk repeats while it replaced nodes, a seq or scan until its edges hold still.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Again {
+    Repeat,
+    UntilStable(usize),
+}
+
+/// A scan over the trees of `walks`; each tree runs the rules child its route and guards pick.
 #[derive(Debug)]
-pub(crate) struct Phase {
+pub(crate) struct Scan {
     pub(crate) name: String,
-    pub(crate) label: &'static str,
-    pub(crate) budget: BudgetSpec,
     pub(crate) walks: TreeSets,
     pub(crate) reads: TreeSets,
-    pub(crate) input: Id<TreeSet>,
     pub(crate) builds: bool,
     pub(crate) writes: bool,
     pub(crate) parses: bool,
     pub(crate) shadows: Vec<HashMap<Id<Entry>, Id<Entry>>>,
 }
 
-impl Phase {
+impl Scan {
     pub(crate) fn shared(&self) -> bool {
         self.walks.0 & self.reads.0 != 0
     }
 
-    pub(crate) fn per_tree(&self) -> bool {
-        self.walks == TreeSets::only(self.input) && self.reads == TreeSets::default()
+    pub(crate) fn per_tree(&self, input: Id<TreeSet>) -> bool {
+        self.walks == TreeSets::only(input) && self.reads == TreeSets::default()
     }
 
     pub(crate) fn shadow(&self, rules: usize, id: Id<Entry>) -> Id<Entry> {
         self.shadows[rules].get(&id).copied().unwrap_or(id)
     }
-}
-
-#[derive(Debug)]
-pub(crate) enum Seq {
-    Pipeline,
-    Group { name: String, max_passes: usize },
-    Phase(Box<Phase>),
-    Rules(usize),
-    Mounted(usize),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Again {
-    Repeat,
-    UntilStable,
-    EdgesChanged(usize),
 }
 
 #[derive(Debug, Default)]
@@ -103,8 +81,9 @@ pub(crate) struct Cases {
     pub(crate) binds_kinds: bool,
 }
 
+/// A walk over one tree's nodes in `post` or pre order, running its cases at each.
 #[derive(Debug)]
-pub(crate) struct Scan {
+pub(crate) struct Walk {
     pub(crate) cases: Cases,
     pub(crate) post: bool,
     pub(crate) templates: Vec<(Template, Option<Arc<Match>>)>,
@@ -112,7 +91,6 @@ pub(crate) struct Scan {
 
 #[derive(Debug)]
 pub(crate) struct Def {
-    pub(crate) name: Box<str>,
     pub(crate) cases: Cases,
     pub(crate) cache: Cache,
 }
@@ -167,13 +145,36 @@ pub(crate) enum Op {
 
 #[derive(Debug)]
 pub(crate) enum Body {
-    Seq(Seq),
+    Seq,
+    Parse,
+    Barrier,
     Scan(Box<Scan>),
+    Rules { rules: usize, mounted: bool },
+    Walk(Box<Walk>),
     Op(Op),
     Def(Box<Def>),
-    Native(Id<Entry>),
-    Module(u8),
+    Native,
+    Module,
     Resource(Resource, Vec<IndexRule>),
+}
+
+/// What a region does when its meter runs out: before the barrier the tree fails, after it the scan ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Exhaust {
+    Fail,
+    End,
+}
+
+/// A limit over plan nodes: while one of them runs, the executor charges this meter.
+#[derive(Debug)]
+pub(crate) struct Region {
+    pub(crate) nodes: Vec<At>,
+    pub(crate) label: &'static str,
+    pub(crate) tree: Option<String>,
+    pub(crate) scope: Option<String>,
+    pub(crate) exhaust: Exhaust,
+    /// The failure reason a failed input records when this region's own meter ran out.
+    pub(crate) reason: Option<String>,
 }
 
 #[derive(Debug)]
@@ -186,15 +187,19 @@ pub(crate) struct Node {
 }
 
 impl Node {
-    pub(crate) fn kind(&self) -> Kind {
+    pub(crate) fn kind(&self) -> &'static str {
         match self.body {
-            Body::Seq(_) => Kind::Seq,
-            Body::Scan(_) => Kind::Scan,
-            Body::Op(_) => Kind::Op,
-            Body::Def(_) => Kind::Def,
-            Body::Native(_) => Kind::Native,
-            Body::Module(_) => Kind::Module,
-            Body::Resource(..) => Kind::Resource,
+            Body::Seq => "seq",
+            Body::Parse => "parse",
+            Body::Barrier => "barrier",
+            Body::Scan(_) => "scan",
+            Body::Rules { .. } => "rules",
+            Body::Walk(_) => "walk",
+            Body::Op(_) => "op",
+            Body::Def(_) => "def",
+            Body::Native => "native",
+            Body::Module => "module",
+            Body::Resource(..) => "resource",
         }
     }
 }
@@ -207,6 +212,7 @@ pub struct Plan {
     pub(crate) root: At,
     pub(crate) callee: FxHashMap<Id<Entry>, At>,
     pub(crate) resources: FxHashMap<Resource, At>,
+    pub(crate) regions: Vec<Region>,
     derived: FxHashMap<At, Vec<At>>,
     calls: Vec<(At, Vec<Id<Entry>>)>,
 }
@@ -223,33 +229,30 @@ impl Plan {
         }
     }
 
+    pub(crate) fn scan(&self, at: At) -> &Scan {
+        match &self.node(at).body {
+            Body::Scan(scan) => scan,
+            body => unreachable!("{at} is {body:?}, not a scan"),
+        }
+    }
+
+    pub(crate) fn walk(&self, at: At) -> &Walk {
+        match &self.node(at).body {
+            Body::Walk(walk) => walk,
+            body => unreachable!("{at} is {body:?}, not a walk"),
+        }
+    }
+
+    pub(crate) fn region(&self, at: At) -> Option<&Region> {
+        self.regions.iter().find(|r| r.nodes.contains(&at))
+    }
+
     pub(crate) fn resource(&self, r: Resource) -> At {
         self.resources[&r]
     }
 
     pub(crate) fn derived_from(&self, at: At) -> &[At] {
         self.derived.get(&at).map_or(&[], Vec::as_slice)
-    }
-
-    pub(crate) fn seq(&self, at: At) -> &Seq {
-        match &self.node(at).body {
-            Body::Seq(seq) => seq,
-            body => unreachable!("{at} is {body:?}, not a seq"),
-        }
-    }
-
-    pub(crate) fn phase(&self, at: At) -> &Phase {
-        match self.seq(at) {
-            Seq::Phase(phase) => phase,
-            seq => unreachable!("{at} is {seq:?}, not a phase"),
-        }
-    }
-
-    pub(crate) fn scan(&self, at: At) -> &Scan {
-        match &self.node(at).body {
-            Body::Scan(scan) => scan,
-            body => unreachable!("{at} is {body:?}, not a scan"),
-        }
     }
 
     pub(crate) fn index_rules(&self, ix: u32) -> &[IndexRule] {
@@ -260,13 +263,12 @@ impl Plan {
         }
     }
 
-    pub(crate) fn rules(&self, phase: At, rules: usize, mounted: bool) -> Option<At> {
-        self.node(phase).children.iter().copied().find(|&c| {
-            matches!(
-                (self.seq(c), mounted),
-                (Seq::Rules(r), false) | (Seq::Mounted(r), true) if *r == rules
-            )
-        })
+    /// The walks a tree with these rules runs in a scan, mounted or its own.
+    pub(crate) fn rules(&self, scan: At, rules: usize, mounted: bool) -> &[At] {
+        let found = self.node(scan).children.iter().find(|&&c| {
+            matches!(self.node(c).body, Body::Rules { rules: r, mounted: m } if r == rules && m == mounted)
+        });
+        found.map_or(&[], |&c| &self.node(c).children)
     }
 
     pub(crate) fn add(&mut self, parent: Option<At>, body: Body, name: String) -> At {

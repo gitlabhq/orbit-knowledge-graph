@@ -50,7 +50,8 @@ impl Tree<Building> {
             retired: Vec::new(),
             numbering: Numbering::Open,
             root: Id::default(),
-            label: String::new(),
+            name: String::new(),
+            grammar: String::new(),
             tags: FxHashMap::default(),
             source: std::sync::Arc::from(""),
             origin: None,
@@ -67,9 +68,9 @@ impl Tree<Building> {
         Self::with_capacity(1, root_node)
     }
 
-    pub fn for_source(capacity: usize, root_node: NodeSpec, label: &str, source: &str) -> Self {
+    pub fn for_source(capacity: usize, root_node: NodeSpec, name: &str, source: &str) -> Self {
         let mut tree = Self::with_capacity(capacity, root_node);
-        tree.label = label.to_string();
+        tree.name = name.to_string();
         tree.source = std::sync::Arc::from(source);
         tree
     }

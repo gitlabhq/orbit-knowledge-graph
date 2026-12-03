@@ -7,8 +7,13 @@ pub struct TreeBuilder(pub(crate) Tree<Building>);
 pub struct NodeRef(pub(crate) Id<NodeSpec>);
 
 impl TreeBuilder {
-    pub fn new(capacity: usize, root: NodeSpec, label: &str, source: &str) -> Self {
-        TreeBuilder(Tree::for_source(capacity, root, label, source))
+    pub fn new(capacity: usize, root: NodeSpec, name: &str, source: &str) -> Self {
+        TreeBuilder(Tree::for_source(capacity, root, name, source))
+    }
+
+    /// Names the grammar whose rules the tree runs, when it differs from the key it was built with.
+    pub fn grammar(&mut self, grammar: &str) {
+        self.0.grammar = grammar.to_string();
     }
 
     pub fn root(&self) -> NodeRef {

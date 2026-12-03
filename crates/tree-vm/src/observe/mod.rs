@@ -110,7 +110,7 @@ pub enum Event<'a> {
     Node {
         at: u32,
         tree: &'a str,
-        begin: bool,
+        elapsed: std::time::Duration,
     },
     Fired {
         at: u32,

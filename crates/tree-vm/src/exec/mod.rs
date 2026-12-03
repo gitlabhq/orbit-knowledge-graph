@@ -1,16 +1,17 @@
-mod commit;
-pub(crate) mod drive;
-mod node;
-pub(crate) mod ops;
+mod cases;
+mod edit;
+pub(crate) mod index;
+mod memo;
+mod run;
 pub(crate) mod session;
+pub(crate) mod step;
 pub(crate) mod store;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::base::error::Error;
-use crate::base::id::Id;
-use crate::exec::store::Dirts;
+use crate::exec::session::Fingerprint;
+use crate::exec::store::Dirt;
 use crate::observe::{Event, Observed, Observer};
 use crate::program::DataSpec;
 use crate::program::counters::Counters;
@@ -21,13 +22,37 @@ use crate::program::out::Row;
 use crate::sentinel::config::Config;
 use crate::sentinel::{Meter, Stop};
 use crate::tree::symbols::{Symbols, Vocab};
-use crate::tree::{Building, Tree, TreeBuilder, Trees};
+use crate::tree::{Tree, TreeBuilder, TreeData};
 use crate::vm::cx::{Hooks, Module, register};
 
+/// One input as the client hands it over: an opaque name, the grammar it parses with, and the whole sets it joins.
 #[derive(Clone, Copy)]
 pub struct Input<'a> {
-    pub label: &'a str,
-    pub text: Option<&'a str>,
+    pub name: &'a str,
+    pub grammar: Option<&'a str>,
+    pub sets: &'a [&'a str],
+    pub print: Fingerprint,
+    pub bytes: u64,
+    pub content: Content<'a>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Content<'a> {
+    Text(&'a str),
+    /// Unchanged since the session; the client need not read it.
+    Kept,
+    Unread,
+    /// The client chose not to build it, for this YAML-declared reason.
+    Skipped(&'a str),
+}
+
+impl<'a> Content<'a> {
+    pub fn text(self) -> Option<&'a str> {
+        match self {
+            Content::Text(text) => Some(text),
+            _ => None,
+        }
+    }
 }
 
 pub struct Scope {
@@ -35,31 +60,11 @@ pub struct Scope {
     pub reads: bool,
 }
 
-#[derive(Clone, Copy)]
-pub enum Route<'a> {
-    Input(usize),
-    Set(&'a str),
-}
-
 pub trait Frontend: Send + Sync {
     fn scopes(&self) -> Vec<Scope>;
 
     fn sets(&self) -> Vec<&'static str> {
         Vec::new()
-    }
-
-    fn route(&self, label: &str) -> Option<usize>;
-
-    fn candidate(&self, label: &str) -> bool {
-        self.route(label).is_some()
-    }
-
-    fn in_set(&self, _label: &str) -> bool {
-        false
-    }
-
-    fn named(&self, _name: &str) -> Option<usize> {
-        None
     }
 
     fn load(
@@ -70,26 +75,25 @@ pub trait Frontend: Send + Sync {
         Ok(())
     }
 
+    /// Builds one tree: an input's or a mount's grammar from one input, or a whole set's from its members.
     fn build(
         &self,
-        route: Route<'_>,
+        grammar: &str,
         inputs: &[Input<'_>],
         vocab: Vocab<'_>,
         config: &Config,
         limits: &Meter,
     ) -> Result<(TreeBuilder, Option<Stop>), Stop>;
-
-    fn frozen(&self, _label: &str, _vocab: Vocab<'_>) -> Vec<(u32, u32)> {
-        Vec::new()
-    }
 }
 
 pub struct Engine {
     pub(crate) routes: Routes,
+    pub(crate) scopes: Vec<Option<&'static str>>,
     pub(crate) sets: Vec<Option<&'static str>>,
     pub(crate) image: Image,
     pub(crate) hooks: Vec<Hooks>,
-    pub(crate) dirts: Dirts,
+    /// What a tag write and a structural write dirty.
+    pub(crate) dirts: (Dirt, Dirt),
     pub(crate) observer: Observed,
     pub(crate) frontend: Box<dyn Frontend>,
 }
@@ -133,11 +137,13 @@ impl EngineBuilder {
     }
 
     pub fn build(self) -> Result<Engine, Error> {
-        let source =
-            (self.rules).ok_or_else(|| Error::new("needs_rules", "an engine needs rules"))?;
-        let mut frontend = (self.frontend)
+        let source = self
+            .rules
+            .ok_or_else(|| Error::new("needs_rules", "an engine needs rules"))?;
+        let mut frontend = self
+            .frontend
             .ok_or_else(|| Error::new("needs_frontend", "an engine needs a frontend"))?;
-        let scopes: Vec<(Option<&str>, bool)> = frontend
+        let scopes: Vec<(Option<&'static str>, bool)> = frontend
             .scopes()
             .iter()
             .map(|s| (s.name, s.reads))
@@ -160,7 +166,7 @@ impl EngineBuilder {
         };
         for name in frontend.sets() {
             let set = (declared.tree_set(name))
-                .filter(|&set| !declared.tree_sets[set.index()].per_input)
+                .filter(|&set| declared.tree_sets[set.index()].whole())
                 .ok_or_else(|| {
                     Error::new(
                         "not_whole_tree_set",
@@ -170,17 +176,18 @@ impl EngineBuilder {
             frontend.load(name, &setting)?;
             sets[set.index()] = Some(name);
         }
-        let missing =
-            (declared.tree_sets.iter().zip(&sets)).find(|(s, f)| !s.per_input && f.is_none());
-        if let Some((missing, _)) = missing {
+        let unsourced =
+            (declared.tree_sets.iter().zip(&sets)).find(|(s, f)| s.whole() && f.is_none());
+        if let Some((set, _)) = unsourced {
             return Err(Error::new(
                 "tree_set_without_source",
-                format!("tree set {} has no source", missing.name),
+                format!("tree set {} has no source", set.name),
             ));
         }
-        let dirts = Dirts::new(&image.plan);
+        let dirts = (Dirt::of(&image.plan, false), Dirt::of(&image.plan, true));
         Ok(Engine {
             routes,
+            scopes: scopes.iter().map(|(name, _)| *name).collect(),
             sets,
             hooks,
             dirts,
@@ -224,96 +231,64 @@ impl Engine {
         }
     }
 
-    pub fn reads(&self, label: &str) -> bool {
-        self.frontend.route(label).is_some()
-    }
-
-    pub fn set_reads(&self, label: &str) -> bool {
-        self.frontend.in_set(label)
-    }
-
     pub(crate) fn on(&self, e: Event<'_>) {
         self.observer.on(e);
     }
 
-    pub(crate) fn build_input(
-        &self,
-        input: Input<'_>,
-        budget: &Meter,
-    ) -> Result<(Tree<Building>, Option<Stop>), Stop> {
-        self.on(Event::Enter {
-            phase: "parse",
-            round: None,
-            tree: input.label,
-        });
-        let parse = &self.image.pipeline.parse;
-        let budget = match &parse.key {
-            Some(key) => budget.input(&self.image.config, parse.label, key, input.label),
-            None => budget.clone(),
-        };
-        let route = Route::Input(self.frontend.route(input.label).unwrap_or(0));
-        let built = budget.spend(0).and_then(|()| {
-            (self.frontend).build(route, &[input], self.vocab(), &self.image.config, &budget)
-        });
-        if let Err(killed) = &built {
-            self.on(Event::Killed(killed));
-        }
-        let (TreeBuilder(tree), cut) = built?;
-        Ok((tree, cut))
+    fn route(&self, grammar: &str) -> usize {
+        self.scopes
+            .iter()
+            .position(|s| *s == Some(grammar))
+            .unwrap_or(0)
     }
 
-    pub(crate) fn rules_of(&self, trees: Trees<'_>, ti: Id<Tree>) -> usize {
-        let tree = trees.get(ti);
-        let route = match tree.mount {
-            Some(m) => (self.frontend).named(self.image.symbols.syms.name(m.frontend)),
-            None if trees.set_of(ti) == self.image.declared.input_set() => {
-                self.frontend.route(&tree.label)
-            }
-            None => return self.image.whole_rules,
-        };
-        let variants = &self.routes[route.unwrap_or(0)].1;
+    /// The rules a tree runs: its grammar's, in the variant its active guards pick; a whole-set tree runs the whole rules.
+    pub(crate) fn rules_of(&self, tree: &TreeData) -> usize {
+        if tree.grammar.is_empty() {
+            return self.image.whole_rules;
+        }
+        let variants = &self.routes[self.route(&tree.grammar)].1;
         (variants.iter())
             .find(|(active, _)| *active == tree.guards)
             .map_or(variants[0].1, |&(_, at)| at)
     }
 
-    pub(crate) fn variant(&self, label: &str, active: &[u32]) -> Vec<u32> {
-        let Some(route) = self.frontend.route(label) else {
-            return Vec::new();
-        };
-        (self.routes[route].0.iter().copied())
+    pub(crate) fn variant(&self, grammar: &str, active: &[u32]) -> Vec<u32> {
+        (self.routes[self.route(grammar)].0.iter().copied())
             .filter(|g| active.contains(g))
             .collect()
     }
+
+    pub(crate) fn build(
+        &self,
+        grammar: &str,
+        input: Input<'_>,
+        meter: &Meter,
+    ) -> Result<(Tree<crate::tree::Building>, Option<Stop>), Stop> {
+        let (TreeBuilder(mut tree), cut) =
+            self.frontend
+                .build(grammar, &[input], self.vocab(), &self.image.config, meter)?;
+        if tree.grammar.is_empty() {
+            tree.grammar = grammar.into();
+        }
+        Ok((tree, cut))
+    }
+}
+
+/// Why an input has no tree: one row of the failures resource.
+#[derive(Clone, Debug)]
+pub struct Failure {
+    pub name: String,
+    pub reason: String,
+    pub bytes: u64,
+    pub stop: Option<Stop>,
 }
 
 #[derive(Default)]
 pub struct Report {
     pub changed: Vec<String>,
     pub removed: Vec<String>,
-    pub inputs: Vec<Parsed>,
-    pub unread: Vec<String>,
     pub rows: Vec<Row>,
-    pub kills: Vec<Stop>,
-    pub cuts: Vec<Stop>,
     pub counters: Counters,
-}
-
-pub struct Parsed {
-    pub label: String,
-    pub bytes: u64,
-    pub elapsed: Duration,
-}
-
-impl Report {
-    pub(crate) fn add(&mut self, mut other: Report) {
-        self.changed.append(&mut other.changed);
-        self.removed.append(&mut other.removed);
-        self.inputs.append(&mut other.inputs);
-        self.unread.append(&mut other.unread);
-        self.rows.append(&mut other.rows);
-        self.kills.append(&mut other.kills);
-        self.cuts.append(&mut other.cuts);
-        self.counters.add(&other.counters);
-    }
+    pub failures: Vec<Failure>,
 }

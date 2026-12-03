@@ -23,7 +23,7 @@ impl Plan {
 
     fn dump_node(&self, out: &mut String, at: At, depth: usize) {
         let node = self.node(at);
-        let kind = format!("{:?}", node.kind()).to_lowercase();
+        let kind = node.kind();
         let _ = write!(
             out,
             "{:indent$}#{at} {kind} {}",

@@ -1,12 +1,13 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::id::Id;
+use crate::exec::Failure;
 use crate::tree::edge::EdgeKind;
 use crate::tree::symbols::Vocab;
 use crate::tree::value::Loc;
 use crate::tree::{Edge, Node, Tree, Trees};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Fingerprint(pub [u8; 20]);
 
 impl Fingerprint {
@@ -20,12 +21,15 @@ impl Fingerprint {
 #[derive(Default)]
 pub struct Session {
     pub(crate) trees: Vec<Tree>,
+    /// How many trees each input owns, in order: its own and its mounts.
+    pub(crate) slots: Vec<u32>,
     pub(crate) own: Vec<Edge>,
     pub(crate) group: Vec<Edge>,
     pub(crate) fingerprints: FxHashMap<String, Fingerprint>,
     pub(crate) texts: Vec<(String, String)>,
     pub(crate) sets: Vec<Vec<Tree>>,
     pub(crate) input: usize,
+    pub(crate) failures: Vec<Failure>,
     pending: FxHashMap<String, Fingerprint>,
 }
 
@@ -64,8 +68,8 @@ impl Session {
         self.trees.is_empty()
     }
 
-    pub fn tree_labels(&self) -> impl Iterator<Item = &str> {
-        self.trees.iter().map(|tree| tree.label.as_str())
+    pub fn tree_names(&self) -> impl Iterator<Item = &str> {
+        self.trees.iter().map(|tree| tree.name.as_str())
     }
 
     pub fn nodes(&self) -> impl Iterator<Item = Node<'_>> {
@@ -116,6 +120,30 @@ impl Session {
         (0..set).map(|s| self.set(s).len() as u32).sum()
     }
 
+    /// Whether an input changed since this session saw it, so the client knows which to read.
+    pub fn stale(&self, name: &str, print: Fingerprint) -> bool {
+        self.fingerprints.get(name) != Some(&print)
+    }
+
+    /// The failures of every input that has no tree, this run's and kept ones.
+    pub fn failures(&self) -> &[Failure] {
+        &self.failures
+    }
+
+    pub(crate) fn text(&self, name: &str) -> Option<&str> {
+        self.texts
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, text)| text.as_str())
+    }
+
+    pub(crate) fn fail(&mut self, failure: Failure) {
+        if let Some(print) = self.pending.get(&failure.name).copied() {
+            self.fingerprints.insert(failure.name.clone(), print);
+        }
+        self.failures.push(failure);
+    }
+
     pub(crate) fn edges(&self) -> impl Iterator<Item = &Edge> {
         self.own.iter().chain(&self.group)
     }
@@ -136,8 +164,8 @@ impl Session {
             .collect();
         let gone: FxHashSet<&str> = changed.iter().chain(&removed).map(String::as_str).collect();
         self.retain(|label| !gone.contains(label));
-        self.texts
-            .retain(|(label, _)| !gone.contains(label.as_str()));
+        self.texts.retain(|(name, _)| !gone.contains(name.as_str()));
+        self.failures.retain(|f| !gone.contains(f.name.as_str()));
         (changed, removed)
     }
 
@@ -146,6 +174,7 @@ impl Session {
             self.fingerprints.insert(label.to_string(), print);
         }
         let ti = u32::try_from(self.trees.len()).expect("tree index exceeds u32");
+        self.slots.push(trees.len() as u32);
         self.trees.extend(trees);
         self.own.extend(edges.into_iter().map(|e| Edge {
             from_tree: Id::new(e.from_tree.get() + ti),
@@ -159,13 +188,18 @@ impl Session {
         let mut next = 0u32;
         let to: Vec<Option<Id<Tree>>> = (self.trees.iter())
             .map(|tree| {
-                keep(&tree.label).then(|| {
+                keep(&tree.name).then(|| {
                     next += 1;
                     Id::new(next - 1)
                 })
             })
             .collect();
-        self.trees.retain(|tree| keep(&tree.label));
+        let mut at = 0;
+        self.slots.retain(|&n| {
+            at += n as usize;
+            keep(&self.trees[at - n as usize].name)
+        });
+        self.trees.retain(|tree| keep(&tree.name));
         self.group.clear();
         self.own = (std::mem::take(&mut self.own).into_iter())
             .filter_map(|e| {

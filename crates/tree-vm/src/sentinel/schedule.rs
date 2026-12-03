@@ -1,7 +1,5 @@
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
-use rayon::prelude::*;
-
 use crate::base::error::Error;
 use crate::sentinel::{Meter, Stop};
 
@@ -35,10 +33,6 @@ pub struct Panicked {
 }
 
 impl Scheduler {
-    pub(crate) fn ambient() -> Self {
-        Self { pool: None }
-    }
-
     fn threads(threads: usize, stack_bytes: usize) -> Result<Self, Error> {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
@@ -53,22 +47,6 @@ impl Scheduler {
             Some(pool) => pool.install(work),
             None => work(),
         }
-    }
-
-    pub(crate) fn each<T: Send>(
-        &self,
-        n: usize,
-        work: impl Fn(usize) -> T + Sync + Send,
-    ) -> Vec<T> {
-        self.install(|| (0..n).into_par_iter().map(work).collect())
-    }
-
-    pub(crate) fn map<T: Send, U: Send>(
-        &self,
-        items: Vec<T>,
-        work: impl Fn(T) -> U + Sync + Send,
-    ) -> Vec<U> {
-        self.install(|| items.into_par_iter().map(work).collect())
     }
 
     pub fn groups<T, R, E>(

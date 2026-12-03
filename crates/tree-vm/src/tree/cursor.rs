@@ -56,8 +56,8 @@ impl<'a> Node<'a> {
     pub fn key(self) -> NodeKey {
         NodeKey(self.id)
     }
-    pub fn label(self) -> &'a str {
-        &self.tree().label
+    pub fn name(self) -> &'a str {
+        &self.tree().name
     }
     pub fn source(self) -> &'a str {
         &self.tree().source
@@ -123,7 +123,7 @@ impl<'a> Node<'a> {
     }
 
     fn crosses(self) -> bool {
-        matches!(self.trees, Trees::Sets(..))
+        !matches!(self.trees, Trees::One(_))
     }
 
     fn at(self, id: Id<NodeSpec>) -> Self {

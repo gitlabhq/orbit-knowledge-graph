@@ -2,7 +2,7 @@ use std::any::Any;
 use std::marker::PhantomData;
 
 use crate::base::id::Id;
-use crate::exec::ops::View;
+use crate::exec::step::Step;
 use crate::program::host::{Arg, Entry, Kind, Registration};
 use crate::program::out::Row;
 use crate::sentinel::{Axis, Stop};
@@ -33,9 +33,9 @@ pub struct Function<M: Module> {
 
 pub(crate) struct Hooks {
     pub(crate) state: fn() -> Box<dyn Any>,
-    pub(crate) invoke: fn(&mut View<'_>, u8, u16, &[Vals]) -> Vals,
-    pub(crate) start: fn(&mut View<'_>, u8),
-    pub(crate) finish: fn(&mut View<'_>, u8),
+    pub(crate) invoke: fn(&mut Step<'_>, u8, u16, &[Vals]) -> Vals,
+    pub(crate) start: fn(&mut Step<'_>, u8),
+    pub(crate) finish: fn(&mut Step<'_>, u8),
 }
 
 pub(crate) fn register<M: Module>() -> (Registration, Hooks) {
@@ -72,13 +72,13 @@ pub(crate) fn register<M: Module>() -> (Registration, Hooks) {
 
 /// A native's only door to the tree and its state; every state access marks the resource.
 pub struct Cx<'r, 't, M: Module> {
-    pub(crate) view: &'r mut View<'t>,
+    pub(crate) view: &'r mut Step<'t>,
     pub(crate) slot: u8,
     module: PhantomData<fn() -> M>,
 }
 
 impl<'r, 't, M: Module> Cx<'r, 't, M> {
-    pub(crate) fn new(view: &'r mut View<'t>, slot: u8) -> Self {
+    pub(crate) fn new(view: &'r mut Step<'t>, slot: u8) -> Self {
         Self {
             view,
             slot,
@@ -172,7 +172,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         edges.push(edge);
         let (count, cap) = (edges.len(), self.view.engine.image.config.max_tree_edges);
         if cap != 0 && count > cap {
-            let path = &self.tree().label;
+            let path = &self.tree().name;
             let stop = Stop::new("edges", path, Axis::Count, count as u64, cap as u64);
             self.view.meter.kill(stop);
         }

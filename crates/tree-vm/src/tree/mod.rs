@@ -24,7 +24,7 @@ pub use build::{NodeRef, TreeBuilder};
 pub use cursor::Node;
 pub use group::GroupIds;
 pub use node::{NodeSpec, Tag};
-pub use view::{Part, Trees};
+pub use view::{Layout, Slot, Trees};
 
 #[derive(Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct TreeData {
@@ -33,7 +33,8 @@ pub struct TreeData {
     retired: Vec<Id<NodeSpec>>,
     numbering: Numbering,
     pub root: Id<NodeSpec>,
-    pub label: String,
+    pub name: String,
+    pub grammar: String,
     #[rkyv(with = rkyv::with::AsVec)]
     pub tags: FxHashMap<Id<NodeSpec>, SmallVec<[Tag; 2]>>,
     #[rkyv(with = rkyv::with::Skip)]
@@ -98,66 +99,50 @@ impl<S> Tree<S> {
 
 impl Tree<Building> {
     pub fn freeze(mut self) -> Tree<Frozen> {
+        self.settle();
+        Tree::from_data(self.data)
+    }
+
+    /// Numbers an open tree in preorder once; later writes keep the numbers.
+    pub(crate) fn settle(&mut self) {
         if self.numbering == Numbering::Open {
             self.compact();
             self.numbering = Numbering::Preorder;
         }
         self.kinds = self.kind_set();
-        Tree::from_data(self.data)
+    }
+
+    pub(crate) fn reopen(&mut self) {
+        if self.numbering == Numbering::Preorder {
+            self.numbering = Numbering::Kept;
+        }
     }
 }
 
 impl Tree<Frozen> {
     pub fn thaw(self) -> Tree<Building> {
-        let mut tree = Tree::from_data(self.data);
+        let mut tree = self.open();
         tree.numbering = Numbering::Kept;
         tree
     }
-}
 
-pub enum Set {
-    Building(Vec<Tree<Building>>),
-    Frozen(Vec<Tree>),
-}
-
-impl Set {
-    pub fn part(&self) -> Part<'_> {
-        match self {
-            Set::Building(trees) => Part::Building(trees),
-            Set::Frozen(trees) => Part::Frozen(trees),
-        }
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.part().len()
-    }
-
-    pub fn thaw(self) -> Set {
-        match self {
-            Set::Frozen(trees) => Set::Building(trees.into_iter().map(Tree::thaw).collect()),
-            building => building,
-        }
-    }
-
-    pub fn into_frozen(self) -> Vec<Tree> {
-        match self {
-            Set::Building(trees) => trees.into_iter().map(Tree::freeze).collect(),
-            Set::Frozen(trees) => trees,
-        }
+    pub(crate) fn open(self) -> Tree<Building> {
+        Tree::from_data(self.data)
     }
 }
 
-pub fn tag(tree: &mut Tree<Frozen>, node: Id<NodeSpec>, key: u32, val: u32) {
-    tree.data.set_tag(node, key, val);
-}
-
-pub fn freeze_group(mut group: Vec<Tree<Building>>, vocab: Vocab) -> Vec<Tree> {
-    group.iter_mut().for_each(|t| t.keep_vocabulary(vocab));
-    seat_mounted_roots(&mut group);
+pub(crate) fn settle_group(group: &mut Vec<Tree<Building>>, vocab: Vocab) {
     if group[0].numbering == Numbering::Open {
-        order_mounted(&mut group);
+        order_mounted(group);
     }
-    group.into_iter().map(Tree::freeze).collect()
+    settle_slice(group, vocab);
+}
+
+/// Settles a group whose trees already have their final order.
+pub(crate) fn settle_slice(group: &mut [Tree<Building>], vocab: Vocab) {
+    group.iter_mut().for_each(|t| t.keep_vocabulary(vocab));
+    seat_mounted_roots(group);
+    group.iter_mut().for_each(Tree::settle);
 }
 
 fn seat_mounted_roots(group: &mut [Tree<Building>]) {
@@ -188,8 +173,7 @@ fn order_mounted(group: &mut Vec<Tree<Building>>) {
         return;
     }
     let order: Vec<u32> = {
-        let parts = [Part::from(&group[..])];
-        Node::new(Trees::Sets(&parts, 1), Id::default(), group[0].root)
+        Node::new(Trees::Own(Id::new(0), group), Id::default(), group[0].root)
             .subtree()
             .filter(|c| c.ti().get() != 0 && c.index() == c.tree().root)
             .map(|c| c.ti().get())

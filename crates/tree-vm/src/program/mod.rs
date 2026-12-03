@@ -24,15 +24,15 @@ pub struct BudgetSpec {
     pub label: Option<String>,
     pub tree: Option<String>,
     pub scope: Option<String>,
+    pub exhausted: Option<String>,
 }
 
-#[derive(Clone, Debug)]
-pub struct StubSpec {
-    pub kind: String,
-    pub tag: String,
-    pub unread: String,
-    pub killed: BTreeMap<String, String>,
-    pub other: String,
+/// The reasons a failed input records, by the label of the stop that ended it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Reasons {
+    pub(crate) unread: String,
+    pub(crate) killed: BTreeMap<String, String>,
+    pub(crate) other: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,8 +152,7 @@ pub(crate) struct Pipeline {
     pub(crate) settings: Vec<BTreeMap<String, DataSpec>>,
     pub(crate) hooks: Vec<Vec<Id<Entry>>>,
     pub(crate) mount: u16,
-    pub(crate) parse: Budgeted,
-    pub(crate) stubs: Option<StubSpec>,
+    pub(crate) failures: Reasons,
     pub(crate) labels: std::sync::Arc<Labels>,
     pub(crate) guards: Vec<Vec<Match>>,
     pub(crate) guard_set: Option<Id<TreeSet>>,
@@ -173,12 +172,6 @@ impl Labels {
     pub fn function(&self, id: Id<Entry>) -> &str {
         &self.functions[id.index()]
     }
-}
-
-#[derive(Debug)]
-pub(crate) struct Budgeted {
-    pub(crate) label: &'static str,
-    pub(crate) key: Option<String>,
 }
 
 pub(crate) struct Scratch {
