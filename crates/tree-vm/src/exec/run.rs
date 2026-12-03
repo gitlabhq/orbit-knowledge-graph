@@ -31,8 +31,8 @@ pub(crate) struct Exec<'a> {
     texts: FxHashMap<String, String>,
     active: Vec<u32>,
     pub(crate) parse: Vec<Input<'a>>,
-    /// Slots from here on are this run's fresh inputs, the only ones scans before the barrier walk.
-    fresh: usize,
+    /// This run's fresh inputs, the only slots scans before the barrier walk.
+    fresh: Vec<u32>,
     indexes: Vec<SetStore>,
     known: FxHashSet<Edge>,
     open: u64,
@@ -90,7 +90,7 @@ impl<'a> Exec<'a> {
             texts: FxHashMap::default(),
             active,
             parse: Vec::new(),
-            fresh: session.slots.len(),
+            fresh: Vec::new(),
             indexes: Vec::new(),
             known: FxHashSet::default(),
             open: TreeSets::only(input).0,
@@ -229,19 +229,22 @@ impl<'a> Exec<'a> {
             })
             .collect();
         let input = engine.image.declared.input_set();
+        let mut trees = Vec::new();
         for (parsed, built) in parse.iter().zip(built) {
             match built {
                 Ok((tree, cut)) => {
                     if let Some(cut) = cut {
                         engine.on(Event::Killed(&cut));
                     }
-                    self.session.slots.push(Some(Slot::new(input, vec![tree])));
+                    trees.push(Slot::new(input, vec![tree]));
                 }
                 Err(stop) if stop.axis == Axis::Cancel => return Err(stop),
                 Err(stop) => self.fail(parsed.name, engine.reason(region, &stop), Some(stop)),
             }
         }
         self.texts.clear();
+        let placed = self.session.place(trees);
+        self.fresh.extend(placed);
         Ok(())
     }
 
@@ -250,7 +253,8 @@ impl<'a> Exec<'a> {
         let (engine, declared) = (self.engine, &self.engine.image.declared);
         let input = declared.input_set();
         self.ready(TreeSets::default(), false);
-        for s in self.fresh..self.session.slots.len() {
+        for &s in &self.fresh {
+            let s = s as usize;
             if let Some(slot) = &self.session.slots[s] {
                 let name = slot.trees[0].name.clone();
                 self.session.seen(&name);
@@ -285,7 +289,7 @@ impl<'a> Exec<'a> {
                 _ => Vec::new(),
             };
             let set = Id::new(k as u32);
-            (self.session.slots).extend(built.into_iter().map(|t| Some(Slot::new(set, vec![t]))));
+            (self.session).place(built.into_iter().map(|t| Slot::new(set, vec![t])));
         }
         let count = engine.image.pipeline.index_count;
         self.indexes = (0..declared.tree_sets.len())
@@ -299,15 +303,13 @@ impl<'a> Exec<'a> {
 
     /// The live slots of a set a scan walks: before the barrier only this run's fresh inputs.
     fn walked(&self, set: Id<TreeSet>) -> Vec<u32> {
-        let from = if self.barrier { 0 } else { self.fresh };
-        (from..self.session.slots.len())
-            .filter(|&s| {
-                self.session.slots[s]
-                    .as_ref()
-                    .is_some_and(|slot| slot.set == set)
-            })
-            .map(|s| s as u32)
-            .collect()
+        let live = |&s: &u32| {
+            (self.session.slots[s as usize].as_ref()).is_some_and(|slot| slot.set == set)
+        };
+        match self.barrier {
+            true => (0..self.session.slots.len() as u32).filter(live).collect(),
+            false => self.fresh.iter().copied().filter(live).collect(),
+        }
     }
 
     /// A scan that builds opens the sets it walks; any other scan first settles every open set.

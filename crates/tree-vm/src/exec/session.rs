@@ -159,6 +159,24 @@ impl Session {
         (changed, removed)
     }
 
+    /// Puts slots at the lowest free ids, then past the end, and returns their ids in order.
+    pub(crate) fn place(&mut self, slots: impl IntoIterator<Item = Slot>) -> Vec<u32> {
+        let mut free: Vec<usize> = (0..self.slots.len())
+            .rev()
+            .filter(|&s| self.slots[s].is_none())
+            .collect();
+        (slots.into_iter())
+            .map(|slot| {
+                let s = free.pop().unwrap_or_else(|| {
+                    self.slots.push(None);
+                    self.slots.len() - 1
+                });
+                self.slots[s] = Some(slot);
+                s as u32
+            })
+            .collect()
+    }
+
     /// Records a fresh input's print once its slot holds a tree.
     pub(crate) fn seen(&mut self, label: &str) {
         if let Some(print) = self.pending.get(label).copied() {
