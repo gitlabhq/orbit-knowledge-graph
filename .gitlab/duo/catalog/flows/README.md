@@ -25,7 +25,7 @@ After a change here, update the catalog item from the file, then this table.
 | `WRITE_USER` (docs-review) | `ai-docs-write-gitlab-org_510eee` |
 | `MIN_IMPORTANCE` (docs-review) | `4`: post importance 4 and 5, and blockers |
 | `REVIEW_PATHS` (docs-review) | `docs/docs-gitlab-com/,docs/navigation.yaml`. Add `docs/pages/engineering/` for a light review of engineering pages: claims against the code, links and anchors, and missing runbook steps only. |
-| Catalog item `docs-write` | 1020976, private. Trigger: **Mention**. |
+| Catalog item `docs-write` | 1020976, private. Triggers: **Mention**, and **Merge request** created and marked ready. |
 | Catalog item `docs-review` | 1021372, private. Triggers: **Mention** and **Assign reviewer**. |
 
 Both service accounts need the Reporter role in `team/skills`, or every run ends in setup.
@@ -33,7 +33,7 @@ Both service accounts need the Reporter role in `team/skills`, or every run ends
 
 ## How a chain runs
 
-1. A person mentions `@ai-docs-write-gitlab-org_510eee` on a feature MR.
+1. A feature MR is created or marked ready, or a person mentions `@ai-docs-write-gitlab-org_510eee` on it.
 1. docs-write runs a script gate. Most MRs end here, with no model call.
 1. Otherwise a writer agent writes the change, `check.py` gates it, and the flow pushes a draft docs MR labeled `~"docs-factory"`.
 1. docs-write mentions docs-review in one note per pushed head, and the run ends.
@@ -86,7 +86,6 @@ Add each in a reviewed MR here first, then update the trigger rows in the settin
 
 - **Pipeline** for docs-review, to review docs MRs that people push.
 - **Pipeline** for docs-write, to update docs when a feature MR changes or merges (drift).
-- **Merge request** created and ready for docs-write, to run on every feature MR.
 
 Filters (`eventTypes`: 3 is Pipeline, 6 is Merge request, 4 is Marked ready, which takes no filter):
 
@@ -94,12 +93,13 @@ Filters (`eventTypes`: 3 is Pipeline, 6 is Merge request, 4 is Marked ready, whi
 |---|---|
 | docs-write **Pipeline** | `object_attributes.status` in `success`; `object_attributes.source` in `merge_request_event`, `push` |
 | docs-review **Pipeline** | `object_attributes.status` in `success`, `failed`; `object_attributes.source` in `merge_request_event` |
-| docs-write **Merge request** | `action` in `created` |
+| docs-write **Merge request** (on) | `action` in `created` |
 
 - Flow sessions run as pipelines. The source rule keeps their pipelines out, and branch pipelines have no MR to review.
 - docs-review needs `failed`: a docs MR fails on the merge-order job until its feature MRs merge.
 - Add a **Pipeline** trigger only while `SKILLS_REF` points at skills that read pipeline goals, as `c40b5d42` does. Older skills fail on every pipeline.
 - Each run costs about 100 seconds of runner time, even when the gate ends it.
+- On **Merge request** events, the docs MR the flow opens starts it again. The gate ends that run: it skips `docs-write/` branches, MRs with the docs-write marker, `~documentation`, and `~"docs-factory::skip"`.
 
 ## Turn it off
 
