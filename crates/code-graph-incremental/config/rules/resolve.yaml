@@ -141,7 +141,7 @@ define:
   contract_impls(ROOT, contract): '$ROOT | other_parts | implements(contract)'
   implements(ROOT, contract):
     '_ when same(supertypes($ROOT), contract)': '$ROOT'
-  linked_file(ROOT): "select(files, '(__source_file)' by $ROOT, @ROOT)"
+  linked_file(ROOT): "union(select(files, '(__source_file)' by $ROOT, @ROOT), select(failures, '(__source_file)' by $ROOT, @ROOT))"
   linked_section(ROOT, anchor): "select(under(linked_file($ROOT)), '(__def $N:__anchor)', @anchor)"
   unwrapped_return(ROOT):
     '(__def (__ssa_return_type $A:__type_arg))': '$A | type'
