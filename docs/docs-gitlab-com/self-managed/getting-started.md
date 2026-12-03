@@ -25,9 +25,9 @@ Set up all four before you install GitLab Orbit.
 - [ClickHouse](clickhouse.md), set up for GitLab.
 - Kubernetes 1.36 or later. For Kubernetes 1.33 to 1.35, see [Image volumes](#image-volumes).
 - A container runtime that can pull zstd-compressed images: containerd 1.5 or later, Docker Engine 23 or later, or CRI-O 1.19 or later.
-  Release images are zstd-compressed from the first release after v1.11.0.
+  Release images are zstd-compressed from the first release after 1.11.0.
   Older runtimes fail to pull them with an `archive/tar: invalid tar header` error.
-  Kubernetes 1.26 and later need containerd 1.6 or later, so containerd and CRI-O clusters already meet this requirement.
+  Kubernetes 1.26 and later need containerd 1.6 or later, and CRI-O versions follow Kubernetes versions, so containerd and CRI-O clusters on supported Kubernetes already meet this requirement.
   If you use Docker Engine through `cri-dockerd`, check the Docker Engine version.
 - NATS with JetStream turned on.
 - An S3-compatible or Google Cloud Storage bucket for Siphon.
