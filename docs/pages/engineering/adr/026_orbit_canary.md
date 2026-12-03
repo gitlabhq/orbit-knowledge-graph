@@ -111,6 +111,15 @@ The canary runs a protected `canary` branch that CI rebuilds automatically:
 3. Push the result to the `canary` branch.
    Only the CI bot can push to it.
 
+The label is only a request: anyone who can label a merge request can add it.
+The rebuild checks the review itself:
+
+- The approval must come from a maintainer who is neither the author nor a committer.
+  The project's approval settings already block author and committer approvals.
+- The approved commit is the head of the last merge request version created before that approval.
+  The rebuild merges that commit and never reads the branch head, because the project does not reset approvals when commits are added.
+- The rebuild and deploy jobs run only in pipelines for protected branches, never in merge request or fork pipelines.
+
 The canary uses production's billing and quota configuration.
 
 Each canary build sets its own release name (`ORBIT_VERSION`), for example `canary-<commit>`.
@@ -122,7 +131,7 @@ Removing the label drops an experiment.
 
 Rules for the rebuild:
 
-- Approvals reset when commits are added, so a change after approval leaves the canary until it is approved again.
+- Commits added after approval reach the canary only once a maintainer approves them.
 - At most one merge request that changes the schema is on the canary at a time.
 - When a schema-changing merge request gets new commits, the canary graph database and NATS state are reset, and the canary rebuilds from the datalake.
   The schema version number alone does not show that the tables changed.
@@ -171,6 +180,7 @@ Each is a separate code change, made before the canary runs on the production NA
   Production keeps its current bucket names.
 - **A namespace allowlist** for indexing.
   Empty means every enabled namespace, as today.
+  The canary refuses to start with an empty allowlist, so a lost or mis-templated value cannot make it index every namespace.
 - **Claim routing in the Gateway**, with a pool per deployment, reading the team-member claim from the token payload without verifying it.
 - **The same for new buckets.** The next indexing engine adds two more fixed bucket names, and needs per-deployment names before it ships.
 
