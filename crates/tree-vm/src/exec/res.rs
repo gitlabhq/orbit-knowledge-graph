@@ -149,6 +149,9 @@ pub(crate) struct Edges {
     count: FxHashMap<Edge, u32>,
     #[rkyv(with = rkyv::with::Skip)]
     reads: FxHashMap<Owner, FxHashSet<End>>,
+    /// The ends the open batch changed: its partitions all read the edges from before the batch.
+    #[rkyv(with = rkyv::with::Skip)]
+    batch: FxHashSet<End>,
 }
 
 impl Edges {
@@ -166,6 +169,10 @@ impl Edges {
         for e in self.by_owner.values().flatten() {
             *self.count.entry(*e).or_default() += 1;
         }
+    }
+
+    pub(crate) fn begin_batch(&mut self) {
+        self.batch.clear();
     }
 
     /// Replaces an owner's contribution; the delta is the ends of edges whose count crossed zero.
@@ -199,14 +206,18 @@ impl Edges {
         if !edges.is_empty() {
             self.by_owner.insert(owner, edges);
         }
+        self.batch.extend(changed.iter().copied());
+        let stale = owner.0 && reads.iter().any(|end| self.batch.contains(end));
         self.reads.insert(owner, reads);
-        if changed.is_empty() {
+        if changed.is_empty() && !stale {
             return None;
         }
+        let stale = stale.then_some((owner.1, owner.2));
         let readers = (self.reads.iter())
             .filter(|(_, r)| r.iter().any(|end| changed.contains(end)))
             .filter(|((after, ..), _)| *after)
             .map(|(&(_, node, part), _)| (node, part))
+            .chain(stale)
             .collect();
         Some(Delta {
             res: Res::Edges,

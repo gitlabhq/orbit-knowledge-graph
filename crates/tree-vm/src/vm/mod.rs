@@ -196,6 +196,13 @@ impl<'t> Vm<'t> {
         all.iter().copied().chain(keyed.iter().map(|&(_, to)| to))
     }
 
+    pub(crate) fn edges_from(&mut self, kind: EdgeKind, from: Loc) -> Vec<Edge> {
+        self.frame.out.reads.insert((kind, from.ti, from.node));
+        self.view
+            .graph
+            .map_or_else(Vec::new, |g| g.edges_from(kind, from).copied().collect())
+    }
+
     /// An index's entries over a slot or a set this view sees. The held slot's own entries, and its
     /// set's, which no other slot of the set is visible beside, live with the call.
     pub(crate) fn entries(&mut self, of: Of, ix: u32) -> Option<Got<Entries>> {

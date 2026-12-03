@@ -303,6 +303,7 @@ impl World for Run<'_> {
         };
         let vocab = self.engine.vocab();
         (self.session.trees).ready(&open, Self::sets(&node.reads), vocab);
+        self.session.edges.begin_batch();
         let limit = self.engine.image.plan.limit(at);
         let scope = self.limits.enter(
             limit.map_or("", |l| l.label),

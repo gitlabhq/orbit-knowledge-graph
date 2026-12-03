@@ -17,6 +17,7 @@ pub struct Graph {
     edges: Vec<Edge>,
     attributes: Vec<EdgeAttribute>,
     outgoing: OnceLock<FxHashMap<End, SmallVec<[Loc; 2]>>>,
+    edges_from: OnceLock<FxHashMap<End, SmallVec<[u32; 2]>>>,
     by_attribute: Vec<OnceLock<FxHashMap<End, SmallVec<[(Loc, Loc); 1]>>>>,
 }
 
@@ -69,6 +70,22 @@ impl Graph {
         outgoing
             .get(&(kind, at.ti, at.node))
             .map_or(&[], |t| t.as_slice())
+    }
+
+    /// The edges of `kind` from `at`, with their attributes.
+    pub fn edges_from(&self, kind: EdgeKind, at: Loc) -> impl Iterator<Item = &Edge> {
+        let index = self.edges_from.get_or_init(|| {
+            let mut index: FxHashMap<End, SmallVec<[u32; 2]>> = FxHashMap::default();
+            for (i, e) in self.edges.iter().enumerate() {
+                index.entry(from(e)).or_default().push(i as u32);
+            }
+            index
+        });
+        let found = index.get(&(kind, at.ti, at.node));
+        found
+            .into_iter()
+            .flatten()
+            .map(|&i| &self.edges[i as usize])
     }
 
     pub fn by_attribute(&self, slot: usize, kind: EdgeKind, at: Loc) -> &[(Loc, Loc)] {

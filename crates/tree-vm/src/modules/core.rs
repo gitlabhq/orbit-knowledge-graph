@@ -164,33 +164,58 @@ static FUNCTIONS: &[Function<Core>] = &[
     )),
     function!(reads [tree], writes [out], cache off, "edge", [edge, set, set, rest], |cx, a| {
         let kind = edge_kind(&a[0]);
-        let attrs: Vec<(usize, u32)> = cx
-            .vocab()
-            .declared
-            .edge_attributes
-            .iter()
+        let mut attrs: Vec<(usize, Vec<u32>)> = Vec::new();
+        for (slot, (attribute, vals)) in (cx.vocab().declared.edge_attributes.iter())
             .zip(&a[3..])
             .enumerate()
-            .filter_map(|(slot, (attribute, vals))| {
-                let value = match (attribute.node, vals.first()) {
-                    (true, Some(v)) => v.loc()?.node.get(),
-                    (false, Some(&Val::Sym(sym))) => sym,
-                    _ => return None,
-                };
-                Some((slot, value))
-            })
-            .collect();
+        {
+            let values: Vec<u32> = match attribute.node {
+                true => vals.first().and_then(|v| v.loc()).map(|l| l.node.get()).into_iter().collect(),
+                false => vals.iter().filter_map(|&v| match v {
+                    Val::Sym(sym) => Some(sym),
+                    _ => None,
+                }).collect(),
+            };
+            if !values.is_empty() {
+                attrs.push((slot, values));
+            }
+        }
         for from in cx.nodes(&a[1]) {
             for to in cx.nodes(&a[2]) {
-                let edge = Edge::new(from.ti, from.node, to.ti, to.node, kind);
-                cx.emit_edge(
-                    attrs
+                let mut edges = vec![Edge::new(from.ti, from.node, to.ti, to.node, kind)];
+                for (slot, values) in &attrs {
+                    edges = edges
                         .iter()
-                        .fold(edge, |edge, &(slot, value)| edge.with_attr(slot, value)),
-                );
+                        .flat_map(|e| values.iter().map(|&v| e.with_attr(*slot, v)))
+                        .collect();
+                }
+                edges.into_iter().for_each(|e| cx.emit_edge(e));
             }
         }
         Vals::new()
+    }),
+    function!(reads [tree], writes [], cache off, "table", [set, edge, set], |cx, a| {
+        let kind = edge_kind(&a[1]);
+        let declared = &cx.vocab().declared;
+        let slot = (a[2].first().and_then(|&v| cx.vm.text(v)))
+            .and_then(|sym| declared.edge_attribute(cx.vocab().text(sym)));
+        let Some(slot) = slot else { return Vals::new() };
+        let mut map = Pairs::new();
+        for at in cx.nodes(&a[0]).collect::<Vec<_>>() {
+            for e in cx.vm.edges_from(kind, at) {
+                if let Some(key) = e.attr(slot) {
+                    let into = map.entry(key).or_default();
+                    let to = Val::Node(e.to_loc());
+                    if !into.contains(&to) {
+                        into.push(to);
+                    }
+                }
+            }
+        }
+        make(cx, map)
+    }),
+    function!(reads [tree], writes [], cache off, "keys", [set], |cx, a| {
+        set(maps(cx, &a[0]).into_iter().flatten().map(|(k, _)| Val::Sym(k)))
     }),
     function!(reads [tree], writes [out], cache off, "set_tag", [one, one, set, set], |cx, a| {
         let (key, on) = (number(&a[0]), number(&a[1]) as u16);
