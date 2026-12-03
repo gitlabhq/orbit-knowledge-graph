@@ -258,11 +258,25 @@ fn list(inner: &[Term], set: bool) -> Result<Vec<Expr>, String> {
         .collect()
 }
 
-fn matches(pattern: &Expr, actual: &Expr, captures: &Captures) -> Option<Captures> {
+fn one_term(value: &Expr) -> bool {
+    matches!(
+        value,
+        Expr::Atom(_)
+            | Expr::List {
+                open: '(' | '[',
+                ..
+            }
+    )
+}
+
+fn matches(pattern: &Expr, actual: &Expr, captures: &Captures, whole: bool) -> Option<Captures> {
     match (pattern, actual) {
-        (Expr::Atom(hole), _) if hole == "?" => Some(captures.clone()),
+        (Expr::Atom(hole), _) if hole == "?" => {
+            (whole || one_term(actual)).then(|| captures.clone())
+        }
         (Expr::Atom(name), actual) if name.starts_with('$') => match captures.get(name) {
             Some(bound) => (bound == actual).then(|| captures.clone()),
+            None if !whole && !one_term(actual) => None,
             None => {
                 let mut captures = captures.clone();
                 captures.insert(name.clone(), actual.clone());
@@ -283,27 +297,27 @@ fn matches(pattern: &Expr, actual: &Expr, captures: &Captures) -> Option<Capture
             },
         ) if open == other && set == other_set => {
             if *set {
-                bag(&distinct(pattern), &distinct(actual), captures)
+                bag(&distinct(pattern), &distinct(actual), captures, true)
             } else {
                 positional(pattern, actual, captures)
             }
         }
         (Expr::Bag(connective, pattern), Expr::Bag(other, actual)) if connective == other => {
-            bag(pattern, actual, captures)
+            bag(pattern, actual, captures, true)
         }
         (Expr::Compare(operator, left, right), Expr::Compare(other, actual_left, actual_right))
             if operator == other =>
         {
-            matches(left, actual_left, captures)
-                .and_then(|captures| matches(right, actual_right, &captures))
+            matches(left, actual_left, captures, false)
+                .and_then(|captures| matches(right, actual_right, &captures, false))
                 .or_else(|| {
                     matches!(*operator, "=" | "!=")
-                        .then(|| matches(left, actual_right, captures))
+                        .then(|| matches(left, actual_right, captures, false))
                         .flatten()
-                        .and_then(|captures| matches(right, actual_left, &captures))
+                        .and_then(|captures| matches(right, actual_left, &captures, false))
                 })
         }
-        (Expr::Not(pattern), Expr::Not(actual)) => matches(pattern, actual, captures),
+        (Expr::Not(pattern), Expr::Not(actual)) => matches(pattern, actual, captures, false),
         _ => (pattern == actual).then(|| captures.clone()),
     }
 }
@@ -316,7 +330,7 @@ fn positional(pattern: &[Expr], actual: &[Expr], captures: &Captures) -> Option<
         .iter()
         .zip(actual)
         .try_fold(captures.clone(), |captures, (pattern, actual)| {
-            matches(pattern, actual, &captures)
+            matches(pattern, actual, &captures, false)
         })
 }
 
@@ -330,7 +344,7 @@ fn distinct(values: &[Expr]) -> Vec<Expr> {
     unique
 }
 
-fn bag(pattern: &[Expr], actual: &[Expr], captures: &Captures) -> Option<Captures> {
+fn bag(pattern: &[Expr], actual: &[Expr], captures: &Captures, whole: bool) -> Option<Captures> {
     let open = pattern
         .iter()
         .any(|value| *value == Expr::Atom(OPEN.into()));
@@ -345,7 +359,7 @@ fn bag(pattern: &[Expr], actual: &[Expr], captures: &Captures) -> Option<Capture
         .into_iter()
         .map(|value| {
             let fits = (0..actual.len())
-                .filter(|&index| matches(value, &actual[index], captures).is_some())
+                .filter(|&index| matches(value, &actual[index], captures, whole).is_some())
                 .collect();
             (value, fits)
         })
@@ -356,6 +370,7 @@ fn bag(pattern: &[Expr], actual: &[Expr], captures: &Captures) -> Option<Capture
         actual: &[Expr],
         used: &mut [bool],
         captures: &Captures,
+        whole: bool,
     ) -> Option<Captures> {
         let Some(((value, fits), rest)) = candidates.split_first() else {
             return Some(captures.clone());
@@ -364,9 +379,9 @@ fn bag(pattern: &[Expr], actual: &[Expr], captures: &Captures) -> Option<Capture
             if used[index] {
                 return None;
             }
-            let captures = matches(value, &actual[index], captures)?;
+            let captures = matches(value, &actual[index], captures, whole)?;
             used[index] = true;
-            let result = assign(rest, actual, used, &captures);
+            let result = assign(rest, actual, used, &captures, whole);
             used[index] = false;
             result
         })
@@ -376,6 +391,7 @@ fn bag(pattern: &[Expr], actual: &[Expr], captures: &Captures) -> Option<Capture
         actual,
         &mut vec![false; actual.len()],
         captures,
+        whole,
     )
 }
 
@@ -386,7 +402,7 @@ pub fn match_items(pattern: &[String], actual: &[String], captures: &Captures) -
             .map(|text| operand(&parse(text).ok()?).ok())
             .collect()
     };
-    bag(&parse(pattern)?, &parse(actual)?, captures)
+    bag(&parse(pattern)?, &parse(actual)?, captures, false)
 }
 
 pub fn match_text(pattern: &str, actual: &str, captures: &Captures) -> Option<Captures> {
@@ -394,6 +410,7 @@ pub fn match_text(pattern: &str, actual: &str, captures: &Captures) -> Option<Ca
         &expression(pattern).ok()?,
         &expression(actual).ok()?,
         captures,
+        false,
     )
 }
 
@@ -404,6 +421,7 @@ pub fn match_prefix(pattern: &str, actual: &str, captures: &Captures) -> Option<
         &build(&pattern).ok()?,
         &build(actual.get(..pattern.len())?).ok()?,
         captures,
+        false,
     )
 }
 

@@ -1986,6 +1986,29 @@ fn expression_matching_ignores_commutative_order_but_not_meaning() {
 }
 
 #[test]
+fn holes_match_one_term_unless_they_are_a_whole_operand() {
+    let none = terms::Captures::new();
+    let same = |pattern: &str, actual: &str| terms::match_text(pattern, actual, &none).is_some();
+    for (pattern, actual) in [
+        ("a = ?", "a = 1"),
+        ("f(?, b)", "f([1, 2], b)"),
+        ("? AND a = 1", "b + 1 = 2 AND a = 1"),
+        ("a IN [?, 1]", "a IN [1, b + 2]"),
+        ("$x AND a = 1", "b + 1 = 2 AND a = 1"),
+    ] {
+        assert!(same(pattern, actual), "{pattern} vs {actual}");
+    }
+    for (pattern, actual) in [
+        ("a = ?", "a = b + 1"),
+        ("f(?, b)", "f(x + 1, b)"),
+        ("NOT ?", "NOT a = 1"),
+        ("a = $x", "a = b + 1"),
+    ] {
+        assert!(!same(pattern, actual), "{pattern} vs {actual}");
+    }
+}
+
+#[test]
 fn bag_matching_prunes_before_backtracking() {
     let operands = (0..40).map(|index| format!("a.c{index} = {index}"));
     let actual = operands.clone().collect::<Vec<_>>().join(" AND ");
