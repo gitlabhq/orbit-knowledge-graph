@@ -7,7 +7,7 @@ pub mod simulation;
 mod timeline;
 
 use std::num::NonZeroU32;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::anyhow;
@@ -16,10 +16,9 @@ use serde::Serialize;
 use tokio::runtime::{Handle, RuntimeFlavor};
 
 use crate::backend::Backend;
-use crate::builder::{Engine, EngineBuilder, ErasedPlanner, Module};
-use crate::config::{EngineConfig, LaneConfig, PoolConfig, TimerConfig};
-use crate::event::Observer;
-use crate::lane::{Lane, LaneId};
+use crate::builder::{Engine, EngineBuilder, ErasedPlanner};
+use crate::config::LaneConfig;
+use crate::lane::Lane;
 use crate::lease::HolderId;
 use crate::ledger::{JobSummary, Ledger};
 use crate::payload::{Key, Tenant};
@@ -38,16 +37,8 @@ use timeline::Timeline;
 
 const UNCONFIGURED_LANE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
-type WrapBackend = Arc<dyn Fn(Backend) -> Backend + Send + Sync>;
-type WrapLedger = Arc<dyn Fn(Arc<dyn Ledger>) -> Arc<dyn Ledger> + Send + Sync>;
-
-#[derive(Default)]
 pub struct Testkit {
-    builder: EngineBuilder,
-    config: EngineConfig,
-    wrap_backend: Option<WrapBackend>,
-    wrap_ledger: Option<WrapLedger>,
-    pod: OnceLock<Arc<KitPod>>,
+    pod: Arc<KitPod>,
 }
 
 pub struct PlannedTasks {
@@ -63,53 +54,45 @@ struct KitPod {
 }
 
 impl Testkit {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn start(builder: EngineBuilder) -> Self {
+        let memory = MemoryBackend::default();
+        let backend = memory.backend();
+        Self::start_on(builder, memory, backend)
     }
 
-    pub fn module(mut self, register: impl FnOnce(&mut Module)) -> Self {
-        self.builder = self.builder.module(register);
-        self
-    }
+    pub fn start_on(builder: EngineBuilder, memory: MemoryBackend, backend: Backend) -> Self {
+        let timeline = Arc::new(Timeline::default());
+        let ledger: Arc<dyn Ledger> = memory.ledger();
+        let unconfigured = LaneConfig::new(NonZeroU32::MIN, UNCONFIGURED_LANE_TIMEOUT);
+        let built = builder
+            .run_planners()
+            .fill_worker_lanes(&unconfigured)
+            .default_ledger(ledger)
+            .observer(Arc::clone(&timeline))
+            .holder(HolderId::new("testkit"))
+            .build(backend.clone());
+        let engine = match built {
+            Ok(engine) => engine,
+            Err(error) => panic!("the testkit engine failed to build: {error}"),
+        };
+        let serving = engine.clone();
+        tokio::spawn(async move { serving.serve().await });
 
-    pub fn observer<O: Observer>(mut self, observer: O) -> Self {
-        self.builder = self.builder.observer(observer);
-        self
-    }
-
-    pub fn timer(mut self, timer: &str, config: TimerConfig) -> Self {
-        self.config = self.config.with_timer(timer, config);
-        self
-    }
-
-    pub fn lane<W: Worker>(mut self, lane: Lane, config: LaneConfig) -> Self {
-        self.config = self.config.with_lane(LaneId::new(W::NAME, lane), config);
-        self
-    }
-
-    pub fn pool(mut self, name: &str, config: PoolConfig) -> Self {
-        self.config = self.config.with_pool(name, config);
-        self
-    }
-
-    pub fn wrap_backend(
-        mut self,
-        wrap: impl Fn(Backend) -> Backend + Send + Sync + 'static,
-    ) -> Self {
-        self.wrap_backend = Some(Arc::new(wrap));
-        self
-    }
-
-    pub fn wrap_ledger(
-        mut self,
-        wrap: impl Fn(Arc<dyn Ledger>) -> Arc<dyn Ledger> + Send + Sync + 'static,
-    ) -> Self {
-        self.wrap_ledger = Some(Arc::new(wrap));
-        self
+        let pod = KitPod {
+            consumers: list_event_sources(&engine.registry)
+                .into_iter()
+                .map(|source| source.consumer)
+                .collect(),
+            engine,
+            backend,
+            memory,
+            timeline,
+        };
+        Self { pod: Arc::new(pod) }
     }
 
     pub async fn plan<P: Planner>(&self, fired: Fired) -> PlannedTasks {
-        let planner = self.get_or_start_pod().find_planner(P::NAME);
+        let planner = self.pod.find_planner(P::NAME);
         match planner.plan(fired).await {
             Ok(plan) => PlannedTasks { plan },
             Err(error) => panic!("the planner {} failed: {error}", P::NAME),
@@ -123,18 +106,18 @@ impl Testkit {
     }
 
     pub async fn try_fire<P: Planner>(&self, fired: Fired) -> Result<(), PlanError> {
-        self.get_or_start_pod().fire(P::NAME, fired).await?;
+        self.pod.fire(P::NAME, fired).await?;
         Ok(())
     }
 
     pub async fn campaign<P: Planner>(&self, tag: &str) {
-        if let Err(error) = self.get_or_start_pod().run_campaign(P::NAME, tag).await {
+        if let Err(error) = self.pod.run_campaign(P::NAME, tag).await {
             panic!("the campaign {tag} of {} failed: {error}", P::NAME);
         }
     }
 
     pub async fn reconcile<R: Reconciler>(&self) {
-        let pod = Arc::clone(self.get_or_start_pod());
+        let pod = Arc::clone(&self.pod);
         let Some(reconciler) = pod.engine.registry.find_reconciler(R::NAME).cloned() else {
             panic!("no module registered the reconciler {}", R::NAME);
         };
@@ -150,86 +133,36 @@ impl Testkit {
                 "the testkit keeps a fixed order of events only on a current-thread runtime, so use #[tokio::test(start_paused = true)]"
             );
         }
-        self.get_or_start_pod().run_until_idle().await;
+        self.pod.run_until_idle().await;
     }
 
     pub fn backend(&self) -> Backend {
-        self.get_or_start_pod().backend.clone()
+        self.pod.backend.clone()
     }
 
     pub fn count_progress_entries(&self) -> usize {
-        self.get_or_start_pod().memory.count_progress_entries()
+        self.pod.memory.count_progress_entries()
     }
 
     pub fn wipe(&self) {
-        self.get_or_start_pod().memory.wipe();
+        self.pod.memory.wipe();
     }
 
     pub async fn publish_events<T: Serialize>(&self, subject: &str, payloads: &[T]) {
-        self.get_or_start_pod()
-            .publish_events(subject, payloads)
-            .await;
+        self.pod.publish_events(subject, payloads).await;
     }
 
     pub fn timeline(&self) -> Vec<String> {
-        self.get_or_start_pod().timeline.list_lines()
+        self.pod.timeline.list_lines()
     }
 
     pub fn last_job<W: Worker>(&self, tenant: &Tenant, key: &Key) -> Option<JobSummary> {
-        let ledger = self.get_or_start_pod().memory.ledger();
+        let ledger = self.pod.memory.ledger();
         ledger.read_last_job(tenant, W::NAME, key)
     }
 
     pub fn find_tasks<W: Worker>(&self) -> Vec<TaskSummary> {
-        self.get_or_start_pod().memory.ledger().find_tasks(W::NAME)
-    }
-
-    fn get_or_start_pod(&self) -> &Arc<KitPod> {
-        self.pod.get_or_init(|| {
-            let timeline = Arc::new(Timeline::default());
-            let observer = Arc::clone(&timeline);
-            let builder = self
-                .builder
-                .clone()
-                .config(EngineConfig {
-                    planner: true,
-                    ..self.config.clone()
-                })
-                .observer(observer);
-            let memory = MemoryBackend::default();
-            let backend = match &self.wrap_backend {
-                Some(wrap) => wrap(memory.backend()),
-                None => memory.backend(),
-            };
-            let ledger: Arc<dyn Ledger> = memory.ledger();
-            let ledger = match &self.wrap_ledger {
-                Some(wrap) => wrap(ledger),
-                None => ledger,
-            };
-            let unconfigured = LaneConfig::new(NonZeroU32::MIN, UNCONFIGURED_LANE_TIMEOUT);
-            let built = builder
-                .fill_worker_lanes(&unconfigured)
-                .ledger(ledger)
-                .holder(HolderId::new("testkit"))
-                .build(backend.clone());
-            let engine = match built {
-                Ok(engine) => engine,
-                Err(error) => panic!("the testkit engine failed to build: {error}"),
-            };
-            let serving = engine.clone();
-            tokio::spawn(async move { serving.serve().await });
-
-            Arc::new(KitPod {
-                consumers: list_event_sources(&engine.registry)
-                    .into_iter()
-                    .map(|source| source.consumer)
-                    .collect(),
-                engine,
-                backend,
-                memory,
-                timeline,
-            })
-        })
+        self.pod.memory.ledger().find_tasks(W::NAME)
     }
 }
 

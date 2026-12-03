@@ -3,6 +3,7 @@ mod support;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use indexing_engine_next::Engine;
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::Testkit;
 use support::{ReplanReconciler, TestPlanner, TestWorker};
@@ -22,12 +23,12 @@ impl Reconciler for CampaignReconciler {
 
 #[tokio::test(start_paused = true)]
 async fn a_reconciler_asks_a_planner_to_replan_a_key_with_no_job() {
-    let kit = Testkit::new().module(|engine| {
+    let kit = Testkit::start(Engine::builder().module(|engine| {
         engine
             .worker(TestWorker::default())
             .planner(TestPlanner::default().with_keys([1]))
             .reconciler(ReplanReconciler::for_keys([1]));
-    });
+    }));
 
     kit.reconcile::<ReplanReconciler>().await;
     kit.run_until_idle().await;
@@ -45,12 +46,12 @@ async fn a_reconciler_asks_a_planner_to_replan_a_key_with_no_job() {
 
 #[tokio::test(start_paused = true)]
 async fn a_reconciler_asks_a_planner_to_start_a_campaign() {
-    let kit = Testkit::new().module(|engine| {
+    let kit = Testkit::start(Engine::builder().module(|engine| {
         engine
             .worker(TestWorker::default())
             .planner(TestPlanner::default().with_keys([1, 2, 3]))
             .reconciler(CampaignReconciler);
-    });
+    }));
 
     kit.reconcile::<CampaignReconciler>().await;
 

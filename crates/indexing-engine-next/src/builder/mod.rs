@@ -80,6 +80,16 @@ impl EngineBuilder {
         self
     }
 
+    pub(crate) fn run_planners(mut self) -> Self {
+        self.config.planner = true;
+        self
+    }
+
+    pub(crate) fn default_ledger(mut self, ledger: Arc<dyn Ledger>) -> Self {
+        self.ledger.get_or_insert(ledger);
+        self
+    }
+
     pub(crate) fn fill_worker_lanes(mut self, lane: &LaneConfig) -> Self {
         for entry in &self.module.workers {
             for name in [Lane::DEFAULT, Lane::BACKFILL] {

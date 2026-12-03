@@ -88,11 +88,13 @@ fn spawn_planner_pod(
 }
 
 fn refresh_flow(planner: RefreshPlanner) -> Testkit {
-    Testkit::new()
-        .timer("refresh", every_minute())
-        .module(|engine| {
-            engine.worker(TestWorker::default()).planner(planner);
-        })
+    Testkit::start(
+        Engine::builder()
+            .config(EngineConfig::default().with_timer("refresh", every_minute()))
+            .module(|engine| {
+                engine.worker(TestWorker::default()).planner(planner);
+            }),
+    )
 }
 
 fn list_submits(kit: &Testkit) -> Vec<String> {
@@ -175,12 +177,17 @@ async fn a_timer_keeps_firing_after_its_interval_grows() {
 async fn a_planner_with_two_timers_knows_which_one_fired() {
     let planner = TwoTimersPlanner::default();
     let fired = Arc::clone(&planner.fired);
-    let kit = Testkit::new()
-        .timer("refresh", every_minute())
-        .timer("cleanup", every_secs(2 * 60))
-        .module(|engine| {
-            engine.planner(planner);
-        });
+    let kit = Testkit::start(
+        Engine::builder()
+            .config(
+                EngineConfig::default()
+                    .with_timer("refresh", every_minute())
+                    .with_timer("cleanup", every_secs(2 * 60)),
+            )
+            .module(|engine| {
+                engine.planner(planner);
+            }),
+    );
 
     kit.run_until_idle().await;
     tokio::time::sleep(2 * MINUTE + SECOND).await;
