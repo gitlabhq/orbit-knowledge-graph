@@ -270,6 +270,12 @@ impl Engine {
         &self.routing
     }
 
+    /// A whole set's list setting, as the frontend's load sees it.
+    pub fn setting(&self, set: &str, name: &str) -> Vec<Vec<String>> {
+        (self.wholes.iter().find(|w| w.name == set))
+            .map_or_else(Vec::new, |w| setting(&self.image, w.rules, name))
+    }
+
     pub fn on(&self, e: Event<'_>) {
         self.observer.on(e);
     }

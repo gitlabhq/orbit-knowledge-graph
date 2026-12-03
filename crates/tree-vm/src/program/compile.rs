@@ -534,7 +534,10 @@ fn validate(phases: &[Phase], groups: &[Group], declared: &Declared) -> R<()> {
         let phase = phase(k);
         let fail = |code, why: &str| err(code, format!("phase {}: {why}", phase.name));
         let shared = phase.reads.0 & phase.walks.0 != 0;
-        match (phase.walks.iter().count(), shared, phase.writes) {
+        let declared_sets: BTreeSet<Id<TreeSet>> = (phase.walks.iter())
+            .map(|s| declared.tree_sets[s.index()].of.unwrap_or(s))
+            .collect();
+        match (declared_sets.len(), shared, phase.writes) {
             (0, _, _) => fail("walks_nothing", "walks no trees")?,
             (_, true, true) => fail(
                 "writes_shared_reads",

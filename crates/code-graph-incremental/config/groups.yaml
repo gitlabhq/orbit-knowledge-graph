@@ -1,3 +1,0 @@
-c_family: [c, cpp]
-jvm: [java, kotlin, scala]
-js_ts: [javascript, typescript, tsx, vue, graphql]
