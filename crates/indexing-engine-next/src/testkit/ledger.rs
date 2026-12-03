@@ -79,15 +79,6 @@ impl Ledger for MemoryLedger {
         }
         Ok(())
     }
-
-    async fn find_last_job(
-        &self,
-        tenant: &Tenant,
-        worker: &str,
-        key: &Key,
-    ) -> anyhow::Result<Option<JobSummary>> {
-        Ok(self.read_last_job(tenant, worker, key))
-    }
 }
 
 impl LedgerState {

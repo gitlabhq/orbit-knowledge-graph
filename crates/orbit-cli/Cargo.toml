@@ -31,6 +31,7 @@ orbit-search = { workspace = true }
 orbit-utils = { workspace = true }
 orbit-arrow = { workspace = true }
 ontology = { workspace = true }
+playbooks = { workspace = true }
 gitalisk-core = { workspace = true }
 clap = { workspace = true, features = ["color", "suggestions"] }
 cliclack = { workspace = true }

@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 use std::net::{AddrParseError, SocketAddr};
 
-use crate::analytics::{AnalyticsConfig, DeploymentConfig, DeploymentEnvironment, DeploymentKind};
+use crate::analytics::{
+    AnalyticsConfig, AnalyticsConsent, DeploymentConfig, DeploymentEnvironment, DeploymentKind,
+};
 use crate::app::AppConfig;
 use crate::billing::{BillingAuthMode, BillingConfig, QuotaAuthMode, QuotaConfig};
 use crate::clickhouse::{ClickHouseConfiguration, ProfilingConfig};
@@ -15,6 +17,9 @@ use crate::engine::{
     MigrationCompletionConfig, NamespaceDeletionSchedulerConfig, NamespaceDispatcherConfig,
     NamespaceFreshnessConfig, ScheduleConfig, ScheduleConfiguration, ScheduledTasksConfiguration,
     SiphonRouterConfig, StaleEdgeReconciliationConfig, SubscriptionConfig, TableCleanupConfig,
+};
+use crate::engine_next::{
+    EngineNextConfiguration, EngineNextLane, EngineNextNats, EngineNextTimer,
 };
 use crate::features::{Feature, FeatureScope, FeaturesConfig};
 use crate::gitlab::{GitlabConfig, JwtConfig};
@@ -52,6 +57,10 @@ pub enum ConvertError {
     UnknownEnum { field: &'static str, value: i32 },
     #[error("metrics.prometheus.port is {0}, which is not a port number")]
     PortRange(u32),
+    #[error(
+        "analytics.consent and the deprecated analytics.enabled are both set; set analytics.consent alone"
+    )]
+    AnalyticsConsentConflict,
 }
 
 type Result<T> = std::result::Result<T, ConvertError>;
@@ -107,6 +116,7 @@ impl TryFrom<proto::Config> for AppConfig {
             billing: billing(present(config.billing))?,
             features: features(config.features),
             object_storage: object_storage(present(config.object_storage))?,
+            engine_next: config.engine_next.map(engine_next).transpose()?,
             observability: observability(present(config.observability)),
         })
     }
@@ -244,21 +254,65 @@ fn engine(value: proto::Engine) -> Result<EngineConfiguration> {
         modules: value
             .modules
             .into_iter()
-            .map(indexer_module)
+            .map(|module| indexer_module(module, "engine.modules"))
             .collect::<Result<_>>()?,
     })
 }
 
-fn indexer_module(value: i32) -> Result<IndexerModule> {
+fn indexer_module(value: i32, field: &'static str) -> Result<IndexerModule> {
     match proto::IndexerModule::try_from(value) {
         Ok(proto::IndexerModule::Sdlc) => Ok(IndexerModule::Sdlc),
         Ok(proto::IndexerModule::Code) => Ok(IndexerModule::Code),
         Ok(proto::IndexerModule::NamespaceDeletion) => Ok(IndexerModule::NamespaceDeletion),
-        Err(_) => Err(ConvertError::UnknownEnum {
-            field: "engine.modules",
-            value,
-        }),
+        Err(_) => Err(ConvertError::UnknownEnum { field, value }),
     }
+}
+
+fn engine_next(value: proto::EngineNext) -> Result<EngineNextConfiguration> {
+    let modules = value
+        .modules
+        .into_iter()
+        .map(|module| indexer_module(module, "engine_next.modules"))
+        .collect::<Result<_>>()?;
+    let timers = value
+        .timers
+        .into_iter()
+        .map(|(name, timer)| {
+            (
+                name,
+                EngineNextTimer {
+                    every: present(timer.every),
+                },
+            )
+        })
+        .collect();
+    let lanes = value
+        .lanes
+        .into_iter()
+        .map(|(lane, config)| {
+            let config = EngineNextLane {
+                slots: present(config.slots),
+                timeout: present(config.timeout),
+                max_age: config.max_age,
+                on_timeout: config.on_timeout,
+            };
+            (lane, config)
+        })
+        .collect();
+    let nats = value.nats.unwrap_or_default();
+    Ok(EngineNextConfiguration {
+        modules,
+        planner: value.planner.unwrap_or(false),
+        timers,
+        lanes,
+        nats: EngineNextNats {
+            replicas: nats.replicas,
+            ack_wait: nats.ack_wait,
+            idle_poll: nats.idle_poll,
+            fetch_expires: nats.fetch_expires,
+            stream_check: nats.stream_check,
+        },
+    })
 }
 
 fn code_indexing_pipeline(value: proto::CodeIndexingPipeline) -> CodeIndexingPipelineConfig {
@@ -486,10 +540,30 @@ fn schema(value: proto::Schema) -> SchemaConfig {
     }
 }
 
+#[allow(deprecated)]
+fn analytics_consent(value: &proto::Analytics) -> Result<AnalyticsConsent> {
+    match (value.enabled, value.consent) {
+        (Some(_), Some(_)) => Err(ConvertError::AnalyticsConsentConflict),
+        (Some(true), None) => Ok(AnalyticsConsent::Always),
+        (Some(false), None) => Ok(AnalyticsConsent::Never),
+        (None, None) => Ok(AnalyticsConsent::FollowGitlab),
+        (None, Some(consent)) => match proto::AnalyticsConsent::try_from(consent) {
+            Ok(proto::AnalyticsConsent::FollowGitlab) => Ok(AnalyticsConsent::FollowGitlab),
+            Ok(proto::AnalyticsConsent::Always) => Ok(AnalyticsConsent::Always),
+            Ok(proto::AnalyticsConsent::Never) => Ok(AnalyticsConsent::Never),
+            Err(_) => Err(ConvertError::UnknownEnum {
+                field: "analytics.consent",
+                value: consent,
+            }),
+        },
+    }
+}
+
 fn analytics(value: proto::Analytics) -> Result<AnalyticsConfig> {
+    let consent = analytics_consent(&value)?;
     let deployment = present(value.deployment);
     Ok(AnalyticsConfig {
-        enabled: value.enabled,
+        consent,
         collector_url: present(value.collector_url),
         local_collector_url: present(value.local_collector_url),
         deployment: DeploymentConfig {

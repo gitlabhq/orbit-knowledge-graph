@@ -1,4 +1,5 @@
 mod conformance;
+pub mod events;
 mod ledger;
 pub mod memory;
 mod port_faults;
@@ -11,10 +12,11 @@ use std::time::Duration;
 
 use anyhow::anyhow;
 use async_trait::async_trait;
+use serde::Serialize;
 use tokio::runtime::{Handle, RuntimeFlavor};
 
 use crate::builder::{Engine, EngineBuilder, ErasedPlanner};
-use crate::config::{EngineConfig, LaneConfig, PoolConfig};
+use crate::config::{EngineConfig, LaneConfig, PoolConfig, TimerConfig};
 use crate::lane::{Lane, LaneId};
 use crate::lease::{HolderId, LeaseRules};
 use crate::ledger::JobSummary;
@@ -22,7 +24,8 @@ use crate::payload::{Key, Tenant};
 use crate::planner::{Plan, PlanError, Planner};
 use crate::ports::Ports;
 use crate::reconciler::{ReconcileBackend, ReconcileContext, Reconciler};
-use crate::trigger::{EventBatch, Fired};
+use crate::stream::{EventConsumer, StreamEvent};
+use crate::trigger::{Fired, list_event_sources};
 use crate::worker::Worker;
 
 pub use ledger::{MemoryLedger, TaskSummary};
@@ -53,6 +56,7 @@ pub struct PlannedTasks {
 }
 
 struct KitPod {
+    consumers: Vec<EventConsumer>,
     engine: Arc<Engine>,
     ports: Ports,
     memory: MemoryPorts,
@@ -66,6 +70,11 @@ impl Testkit {
 
     pub fn module(mut self, register: impl FnOnce(&mut EngineBuilder)) -> Self {
         self.builder = self.builder.module(register);
+        self
+    }
+
+    pub fn timer(mut self, timer: &str, config: TimerConfig) -> Self {
+        self.config = self.config.with_timer(timer, config);
         self
     }
 
@@ -141,6 +150,12 @@ impl Testkit {
         self.get_or_start_pod().memory.wipe();
     }
 
+    pub async fn publish_events<T: Serialize>(&self, subject: &str, payloads: &[T]) {
+        self.get_or_start_pod()
+            .publish_events(subject, payloads)
+            .await;
+    }
+
     pub fn timeline(&self) -> Vec<String> {
         self.get_or_start_pod().timeline.list_lines()
     }
@@ -161,7 +176,10 @@ impl Testkit {
             let builder = self
                 .builder
                 .clone()
-                .config(self.config.clone())
+                .config(EngineConfig {
+                    planner: true,
+                    ..self.config.clone()
+                })
                 .module(|engine| {
                     engine.observer(observer);
                 });
@@ -184,6 +202,10 @@ impl Testkit {
             );
 
             Arc::new(KitPod {
+                consumers: list_event_sources(&engine.registry)
+                    .into_iter()
+                    .map(|source| source.consumer)
+                    .collect(),
                 engine,
                 ports,
                 memory,
@@ -224,34 +246,39 @@ impl KitPod {
 
     async fn run_until_idle(&self) {
         loop {
-            let changed = self.timeline.changed.notified();
-            if self.wake_planners_on_done_events().await {
-                continue;
-            }
-            if self.memory.is_idle() && !self.timeline.has_open_runs() {
+            let timeline_changed = self.timeline.changed.notified();
+            let events_changed = self.memory.events().changed();
+            if self.is_idle() {
                 return;
             }
-            changed.await;
+            tokio::select! {
+                () = timeline_changed => {}
+                () = events_changed => {}
+            }
         }
     }
 
-    async fn wake_planners_on_done_events(&self) -> bool {
-        let events = self.memory.take_done_events();
-        for event in &events {
-            for planner in self.engine.registry.find_planners_waiting_on(&event.worker) {
-                let fired = Fired::Events(EventBatch::done(event.clone()));
-                let fired = self
-                    .engine
-                    .fire_planner(&self.ports, planner.as_ref(), fired);
-                if let Err(error) = fired.await {
-                    panic!(
-                        "a planner failed on a done event of {}: {error}",
-                        event.worker
-                    );
-                }
+    fn is_idle(&self) -> bool {
+        self.memory.events().is_idle(&self.consumers)
+            && self.memory.is_idle()
+            && !self.timeline.has_open_runs()
+    }
+
+    async fn publish_events<T: Serialize>(&self, subject: &str, payloads: &[T]) {
+        for payload in payloads {
+            let payload = match serde_json::to_vec(payload) {
+                Ok(payload) => payload,
+                Err(error) => panic!("an event for {subject} does not encode: {error}"),
+            };
+            let event = StreamEvent {
+                subject: subject.to_owned(),
+                payload,
+                lane: None,
+            };
+            if let Err(error) = self.ports.events.publish(event).await {
+                panic!("the event stream refused an event for {subject}: {error}");
             }
         }
-        !events.is_empty()
     }
 }
 

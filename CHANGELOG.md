@@ -1,3 +1,62 @@
+## [1.12.0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/compare/v1.11.0...v1.12.0) (2026-12-03)
+
+### Features
+
+* **analytics:** replace analytics.enabled with a three-state consent ([1619c1e](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/1619c1e240e77f10699ea0e260758967147fd2d8)) by Jean-Gabriel Doyon
+* **cli:** add Orbit playbooks format, checker, and CLI runner ([2fc449d](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/2fc449d0966ad9bfb19dfd91b4204cb83dd8d8a2)) by Aaron Algutifan
+* **code-graph:** add file-level AgentInstructions and Skill definitions ([8ed2bf0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/8ed2bf06f0e668f8f896be64e30d201212c81090)) by Dmitry Gruzd
+* **indexer:** read the engine_next block of the pod config ([00baa51](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/00baa511ae5eb93417e6dc2a68d68513baffa52b)) by Jean-Gabriel Doyon
+
+### Fixes
+
+* **ci:** pick the MR diff base from the target branch SHA in shallow clones ([e3504bd](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/e3504bdc407955d2d8a630edf379449847a54398)) by Dmitry Gruzd
+* **code-graph-incremental:** resolve a PHP call on a parenthesized new expression ([66ba36d](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/66ba36dec9edf6aae68275adaefd7ba2c91fc2c2)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a PHP variable assigned with ??= ([358cf0a](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/358cf0afdc62cdcc305c21c9593c9bf70ae6bbda)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Python local assigned from or / and ([a39aa15](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/a39aa1503b8059871ec343b622a574e738d034ac)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Rust let from its type annotation ([ad294f8](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/ad294f8546cfe522431cbe13f66817b32ebeaccd)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Swift local assigned from ?? ([8db0cbe](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/8db0cbec22fe6241f13fa5cdb4312f0dd5a763fa)) by ANBUCHELVAN GANESAN CSE
+* **code-graph-incremental:** type a Swift local assigned from as! or as? ([c094bf8](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/c094bf8e5266f522d2ac73a777f735539f6f71db)) by ANBUCHELVAN GANESAN CSE
+* **indexer:** back off SDLC loads when the graph store connection fails ([1fcf83f](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/1fcf83f7f9002521e880c7b916088a3cd51eef43)) by Jean-Gabriel Doyon
+* **indexer:** measure freshness when a source table is missing ([3d953f0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/3d953f09e5e74ceec41fe09d4a09cbed64ee7b7b)) by Michael Angelo Rivera
+* **indexer:** treat ClickHouse query-slot rejection as backpressure ([a70c12b](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/a70c12b72a6bf9aa5dd6af1f390e752ad6c0f89e)) by Michael Angelo Rivera
+* **orbit-cli:** keep notes after an unclosed HTML comment or fence ([a6a2525](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/a6a2525822acb7fb5c1ffb0a5715e8286dc8983c)) by Aanjaney Kumar Verma
+* **site:** publish the runbooks on gitlaborbit.dev again ([4e916c0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/4e916c01a41a509b233d3074d1d5eea934642f47)) by Michael Angelo Rivera
+
+### Performance
+
+* **compiler:** don't seed an FK hop from a loose range filter on the far node ([f317d15](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/f317d15869618b163933ace8ff6e9f13f8b4a9f2)) by Jean-Gabriel Doyon
+
+### Other
+
+* **ci:** push gkg images with zstd layer compression ([49eae21](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/49eae21c5a1b13e9133c0d249b8302160c61cb37)) by Dmitry Gruzd
+* **cli:** list workspace sql, schema and reset in the command catalog ([af07850](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/af07850b4658871ca5a44cc173597c1a16bdc287)) by Rasheed Babatunde
+* **orbit:** add Admin Mode and empty result troubleshooting ([9787e97](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/9787e975281ab87438a0fa712ef4f52ad5924e02)) by Eric Glasser
+* **orbit:** add common failures to Self-Managed troubleshooting ([41e82f9](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/41e82f9a08e4922c2b1fc66e19af938ab6cac4a7)) by Eric Glasser
+* require e2e to pass before semantic-release ([146d3f2](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/146d3f20b51e2116ce66afcd45772aa9438f46ef)) by Michael Angelo Rivera
+* **testkit:** match plan-shape fixtures up to execution-equivalent forms ([c411ae9](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/c411ae9fa69c734fe3a2a63fb709dfbca7c85a5b)) by Michael Usachenko
+
+## [1.11.0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/compare/v1.10.1...v1.11.0) (2026-12-02)
+
+### Features
+
+* **indexing-engine-next:** check that a flow keeps the engine rules in the testkit ([24e352e](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/24e352ed5bdb8136451869643d824f414de29147)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** fire planners from stream and done events ([ab1564c](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/ab1564cf47b831fdb4b6866216c058d20a6bb001)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** fire planners on timers that the pod config sets ([53a429f](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/53a429fcb245ce512c166e9f2c68839b3c3ad355)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** free the lane slot of a run with ctx.detach() ([71460f8](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/71460f821cc7dd94507c3ba684d39ce1b0f0c104)) by Jean-Gabriel Doyon
+* **indexing-engine-next:** record task ends in the logs until the ledger has a store ([61c435a](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/61c435ae5a05afc3fe8673dc121ad2136fd819fc)) by Jean-Gabriel Doyon
+
+### Fixes
+
+* **indexer:** keep page block sizes while reading wide columns by key ([e44f77a](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/e44f77a4d75292c0f3319b46473fb9c81bbbb6db)) by Michael Angelo Rivera
+* **indexer:** stop indexing deleted source rows as live ([9b18547](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/9b1854741cb89dcd8f3e1506f8486450305100c9)) by Michael Angelo Rivera
+* **indexing-engine-next:** expire progress entries after the max task age ([3bc49f0](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/3bc49f01e07302f2c6877eb43e6b05a464fa085a)) by Jean-Gabriel Doyon
+
+### Other
+
+* **docs-write:** pin flows to skills MR 49 and add only Zach at handoff ([1317010](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/1317010c8d19a8e820851a5d480c97fdd28dfd93)) by Gabriel Engel
+* **engineering:** update the docs-write page for the docs reviewer fix ([30e4f40](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/30e4f402b569e7947d803cda112beb20d19baad4)) by Gabriel Engel
+* **indexing-engine-next:** check that any run of failures ends in bounded attempts ([be9df51](https://gitlab.com/gitlab-org/orbit/knowledge-graph/commit/be9df51d2f537f6fa9633fc7933c144b74e72ef0)) by Jean-Gabriel Doyon
+
 ## [1.10.1](https://gitlab.com/gitlab-org/orbit/knowledge-graph/compare/v1.10.0...v1.10.1) (2026-12-01)
 
 ### Fixes

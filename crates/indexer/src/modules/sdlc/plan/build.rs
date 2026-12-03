@@ -179,7 +179,6 @@ fn assemble(
         scope: pipeline.scope,
         extract_template: spec.template,
         watermark_column: spec.watermark,
-        deleted_column: spec.deleted,
         sort_key: extract.order_by.clone(),
         batch_size: sizing.resolve(&pipeline.name, pipeline.scope),
         transform,
@@ -406,7 +405,6 @@ mod tests {
             )
             .unwrap(),
             watermark_column: String::new(),
-            deleted_column: String::new(),
             sort_key: vec![],
             batch_size: 1,
             transform: TransformSpec::DataFusion(vec![]),
