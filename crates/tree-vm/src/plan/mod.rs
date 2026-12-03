@@ -31,6 +31,18 @@ pub(crate) enum Res {
 }
 
 impl Res {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Res::Trees { .. } => "trees",
+            Res::Edges => "edges",
+            Res::Inputs => "inputs",
+            Res::Texts => "texts",
+            Res::Parsed => "parsed",
+            Res::Failures => "failures",
+            Res::Rows => "rows",
+        }
+    }
+
     pub(crate) fn overlaps(self, other: Res) -> bool {
         match (self, other) {
             (Res::Trees { sets: a, .. }, Res::Trees { sets: b, .. }) => a.0 & b.0 != 0,

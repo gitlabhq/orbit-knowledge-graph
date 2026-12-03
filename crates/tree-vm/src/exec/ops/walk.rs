@@ -74,12 +74,13 @@ fn task(run: &Run<'_>, at: At, s: u32, mut held: Option<&mut Slot>) -> Writes {
     let graph = node.reads.contains(&Res::Edges).then(|| {
         let attributes = &engine.image.runtime.declared.edge_attributes;
         let edges = &run.session.edges;
-        (run.graph).get((), run.epochs.get(Res::Edges), || {
+        let on = |e: Event<'_>| engine.on(e);
+        (run.graph).get(0, run.epochs.get(Res::Edges), &on, || {
             Graph::new(attributes, edges.iter())
         })
     });
     let epoch = |of: Of| match of {
-        Of::Slot(s) => run.session.trees.epoch(s),
+        Of::Slot(s) => run.epochs.slot(s),
         Of::Set(set) => run.epochs.get(Res::Trees {
             sets: TreeSets::only(Id::new(set)),
             shape: false,

@@ -215,7 +215,9 @@ impl<'t> Vm<'t> {
                 s == split(self.ti).0 || self.view.trees.reads(self.view.trees.slot(s).set)
             }
         };
-        seen.then(|| index.get((of, ix), epoch(of), || self.build(of, ix)))
+        let engine = self.view.engine;
+        let on = |e: crate::observe::Event<'_>| engine.on(e);
+        seen.then(|| index.get((of, ix), epoch(of), &on, || self.build(of, ix)))
     }
 
     fn build(&self, of: Of, ix: u32) -> Entries {

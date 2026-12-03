@@ -8,11 +8,6 @@ use crate::tree::NodeSpec;
 #[cfg(feature = "profile")]
 mod tsv;
 #[cfg(feature = "profile")]
-use crate::{
-    program::{Key, expr::IndexSpec, host::Entry, host::Kind},
-    tree::{Edge, value::Vals},
-};
-#[cfg(feature = "profile")]
 pub use tsv::Tsv;
 
 pub trait Observer: Send + Sync {
@@ -36,82 +31,36 @@ impl Observed {
 
 #[derive(Clone, Copy)]
 pub enum Event<'a> {
-    #[cfg(feature = "profile")]
-    Firing {
-        tree: &'a str,
-        node: Id<NodeSpec>,
-        begin: bool,
-    },
-    #[cfg(feature = "profile")]
-    Call {
-        id: Id<Entry>,
-        begin: bool,
-    },
-    #[cfg(feature = "profile")]
-    Native {
-        id: Id<Entry>,
-        kind: Kind,
-        args: &'a [Vals],
-        found: &'a Vals,
-    },
-    #[cfg(feature = "profile")]
-    Memo {
-        op: MemoOp,
-        key: &'a Key,
-        vals: &'a Vals,
-    },
-    #[cfg(feature = "profile")]
-    Stored {
-        key: &'a Key,
-        vals: &'a Vals,
-        deps: u64,
-        stamp: u64,
-        within: &'a Option<(u64, Vec<Key>)>,
-        capped: bool,
-        size: usize,
-    },
-    #[cfg(feature = "profile")]
-    Rule {
-        src: &'a str,
-        fired: Option<bool>,
-    },
-    #[cfg(feature = "profile")]
-    Case {
-        src: Option<&'a str>,
-        group: u16,
-        at: usize,
-        matched: bool,
-    },
-    #[cfg(feature = "profile")]
-    Guard {
-        at: usize,
-        holds: &'a Vals,
-    },
-    #[cfg(feature = "profile")]
-    Value {
-        group: u16,
-        at: usize,
-        found: &'a Vals,
-    },
-    #[cfg(feature = "profile")]
-    Select {
-        index: Id<IndexSpec>,
-        scanned: u32,
-        matched: u32,
-    },
-    #[cfg(feature = "profile")]
-    Engine {
-        what: &'a str,
-        begin: bool,
-    },
-    #[cfg(feature = "profile")]
-    Emit(&'a Edge),
-    #[cfg(feature = "profile")]
+    /// A plan node, once per run.
     Plan {
         at: u32,
-        parent: Option<u32>,
-        kind: &'static str,
         name: &'a str,
+    },
+    /// One partition call of a node in a loop pass.
+    Ran {
+        node: u32,
+        part: u32,
+        pass: u32,
+        ns: u64,
+    },
+    /// A partition queued again because a resource it read moved.
+    Requeued {
+        node: u32,
+        part: u32,
+        pass: u32,
+        by: &'static str,
+    },
+    /// A derived value built: `why` is the input whose epoch moved, none on the first build.
+    Built {
+        res: &'static str,
+        part: u32,
+        why: Option<&'static str>,
+    },
+    /// A derived value its last reader let go of.
+    Released {
+        res: &'static str,
+        part: u32,
+        bytes: usize,
     },
     Node {
         at: u32,
@@ -157,17 +106,6 @@ pub enum Event<'a> {
         frontend: &'a str,
         reason: &'a str,
     },
-}
-
-#[cfg(feature = "profile")]
-#[derive(Clone, Copy)]
-pub enum MemoOp {
-    Busy,
-    Hit { deps: u64, stamp: u64 },
-    Miss,
-    Rerun,
-    Capped,
-    Discarded,
 }
 
 #[derive(Clone, Copy, Default)]

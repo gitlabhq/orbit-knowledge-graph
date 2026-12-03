@@ -8,15 +8,18 @@ use rustc_hash::FxHashMap;
 
 use super::{Event, Observer};
 
-const STREAMS: [(&str, &str); 5] = [
-    ("plan", "group\tat\tparent\tkind\tname"),
-    ("nodes", "ts_ms\tgroup\tat\tname\telapsed_us"),
-    ("tasks", "ts_ms\tgroup\tat\tname\ttree\telapsed_us"),
+const STREAMS: [(&str, &str); 7] = [
+    ("plan", "group\tat\tname"),
+    ("ran", "ts_ms\tgroup\tat\tname\tpart\tpass\tns"),
+    ("requeued", "ts_ms\tgroup\tat\tname\tpart\tpass\tby"),
+    ("built", "ts_ms\tgroup\tres\tpart\twhy"),
+    ("released", "ts_ms\tgroup\tres\tpart\tbytes"),
     ("kills", "ts_ms\tgroup\tstop"),
     ("memory", "ts_ms\trss_bytes\tfootprint_bytes"),
 ];
 
-/// Writes plan node timings, per-task timings, kills and memory samples as TSV streams, flushed every sample.
+/// Writes the plan, partition calls, requeues, derived builds and releases, kills and memory
+/// samples as TSV streams, flushed every sample.
 pub struct Tsv {
     start: Instant,
     state: Mutex<State>,
@@ -69,25 +72,42 @@ impl Observer for Tsv {
         let mut state = self.state();
         let State { files, names } = &mut *state;
         let _ = match e {
-            Event::Plan {
-                at,
-                parent,
-                kind,
-                name,
-            } => {
+            Event::Plan { at, name } => {
                 names.insert((group.into(), at), name.into());
-                let parent = parent.map_or(String::new(), |p| p.to_string());
-                writeln!(files[0], "{group}\t{at}\t{parent}\t{kind}\t{name}")
+                writeln!(files[0], "{group}\t{at}\t{name}")
             }
-            Event::Node { at, tree, elapsed } => {
-                let name = names.get(&(group.into(), at)).map_or("", |n| n);
-                let us = elapsed.as_micros();
-                match tree {
-                    "" => writeln!(files[1], "{ts:.3}\t{group}\t{at}\t{name}\t{us}"),
-                    tree => writeln!(files[2], "{ts:.3}\t{group}\t{at}\t{name}\t{tree}\t{us}"),
-                }
+            Event::Ran {
+                node,
+                part,
+                pass,
+                ns,
+            } => {
+                let name = names.get(&(group.into(), node)).map_or("", |n| n);
+                writeln!(
+                    files[1],
+                    "{ts:.3}\t{group}\t{node}\t{name}\t{part}\t{pass}\t{ns}"
+                )
             }
-            Event::Killed(stop) => writeln!(files[3], "{ts:.3}\t{group}\t{stop}"),
+            Event::Requeued {
+                node,
+                part,
+                pass,
+                by,
+            } => {
+                let name = names.get(&(group.into(), node)).map_or("", |n| n);
+                writeln!(
+                    files[2],
+                    "{ts:.3}\t{group}\t{node}\t{name}\t{part}\t{pass}\t{by}"
+                )
+            }
+            Event::Built { res, part, why } => {
+                let why = why.unwrap_or("");
+                writeln!(files[3], "{ts:.3}\t{group}\t{res}\t{part}\t{why}")
+            }
+            Event::Released { res, part, bytes } => {
+                writeln!(files[4], "{ts:.3}\t{group}\t{res}\t{part}\t{bytes}")
+            }
+            Event::Killed(stop) => writeln!(files[5], "{ts:.3}\t{group}\t{stop}"),
             _ => Ok(()),
         };
     }
@@ -113,7 +133,7 @@ impl Tsv {
     fn sample(&self) {
         let (rss, footprint) = usage();
         let ts = self.ms();
-        let _ = writeln!(self.state().files[4], "{ts:.3}\t{rss}\t{footprint}");
+        let _ = writeln!(self.state().files[6], "{ts:.3}\t{rss}\t{footprint}");
     }
 }
 

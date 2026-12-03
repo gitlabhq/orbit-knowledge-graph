@@ -6,7 +6,7 @@ mod walk;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::id::Id;
-use crate::exec::res::{Delta, Derived, Epochs, Index, Prints, Rows};
+use crate::exec::res::{Delta, Derived, Epochs, Index, Of, Prints, Rows};
 use crate::exec::work::{self, World};
 use crate::exec::{Content, Engine, Failure, Fingerprint, Input, Report, Session, Source};
 use crate::observe::Event;
@@ -59,7 +59,7 @@ pub(crate) struct Run<'a> {
     texts: FxHashMap<String, String>,
     session: Session,
     index: Index,
-    graph: Derived<(), Graph>,
+    graph: Derived<u32, Graph>,
     rows: Rows,
     epochs: Epochs,
     scope: Option<Meter>,
@@ -108,8 +108,8 @@ impl Engine {
             active,
             texts: FxHashMap::default(),
             session,
-            index: Index::default(),
-            graph: Derived::default(),
+            index: Index::new("index", "trees"),
+            graph: Derived::new("graph", "edges"),
             rows: Rows::default(),
             epochs: Epochs::default(),
             scope: None,
@@ -275,6 +275,7 @@ impl<'a> Run<'a> {
                 let reason = self.engine.reason(limit, &stop);
                 self.fail(&name, reason, Some(stop));
                 let set = self.session.trees.drop(s).map(|slot| slot.set);
+                self.epochs.wrote(s);
                 if let Some(set) = set {
                     self.epochs.bump(Res::Trees {
                         sets: TreeSets::only(set),
@@ -350,6 +351,7 @@ impl World for Run<'_> {
         if let Some(slot) = held {
             if let Writes::Walk { wrote: true, .. } = writes {
                 self.session.trees.wrote(part);
+                self.epochs.wrote(part);
                 self.epochs.bump(Res::Trees {
                     sets: TreeSets::only(slot.set),
                     shape: true,
@@ -374,5 +376,31 @@ impl World for Run<'_> {
             passes as u64,
             passes as u64,
         )));
+    }
+
+    fn release(&mut self, _: At, last: &[Res]) {
+        let engine = self.engine;
+        let on = |e: Event<'_>| engine.on(e);
+        for &res in last {
+            match res {
+                Res::Edges => self.graph.release(|_| true, &on),
+                Res::Trees { sets, .. } => {
+                    let slots = &self.session.trees.slots;
+                    let gone = |&(of, _): &(Of, u32)| match of {
+                        Of::Set(set) => sets.has(Id::new(set)),
+                        Of::Slot(s) => slots
+                            .get(s as usize)
+                            .and_then(Option::as_ref)
+                            .is_none_or(|slot| sets.has(slot.set)),
+                    };
+                    self.index.release(gone, &on);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn on(&self, e: Event<'_>) {
+        self.engine.on(e);
     }
 }

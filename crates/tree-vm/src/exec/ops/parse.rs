@@ -47,7 +47,8 @@ impl Op for Parse {
                     engine.on(Event::Killed(&cut));
                 }
                 let set = run.session.trees.input;
-                run.session.trees.place(Slot::new(set, vec![tree]));
+                let s = run.session.trees.place(Slot::new(set, vec![tree]));
+                run.epochs.wrote(s);
                 run.session.inputs.seen(name);
                 run.epochs.bump(Res::Parsed);
             }
