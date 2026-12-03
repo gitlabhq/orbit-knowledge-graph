@@ -111,7 +111,7 @@ impl<'a, M: OrbitQueryModel + ?Sized> RelationBuilder<'a, M> {
     }
 
     fn reached_ids(&self, node: &str) -> Option<IdSet> {
-        if self.pattern.endpoint_is_selective(node) {
+        if self.pattern.endpoint_has_point_filter(node) {
             return None;
         }
         self.ids(node).cloned()

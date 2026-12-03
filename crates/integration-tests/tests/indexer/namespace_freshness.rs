@@ -10,6 +10,7 @@ use indexer::orchestrator::scheduled::{NamespaceFreshness, ScheduledTask};
 use indexer::schema::version::{
     SCHEMA_VERSION, ensure_version_table, mark_version_active, prefixed_table_name,
 };
+use indexer::testkit::TestEnvelopeFactory;
 use ontology::EtlScope;
 use ontology::archive::OntologyArchive;
 use ontology::migrations::embedded_sources;
@@ -20,7 +21,10 @@ use orbit_migrations::execute::CHECKPOINT_TABLE;
 use orbit_server_config::{AppConfig, NatsConfiguration};
 
 use super::common::siphon::create_namespace;
-use super::common::{GRAPH_SCHEMA_SQL, SIPHON_SCHEMA_SQL, TestContext, start_nats};
+use super::common::{
+    GRAPH_SCHEMA_SQL, SIPHON_SCHEMA_SQL, TestContext, entity_handler_with_partitions,
+    handler_context, start_nats,
+};
 
 const IN_SYNC: i64 = 100;
 const PENDING: i64 = 200;
@@ -28,9 +32,19 @@ const STALE: i64 = 300;
 const NEVER_SYNCED: i64 = 400;
 const MOVED_PARENT: i64 = 500;
 const MOVED: i64 = 600;
+const ABSENT_SOURCE: &str = "siphon_ai_governance_sessions";
+const ABSENT_SOURCE_PLAN: &str = "AgentSession";
 
-#[tokio::test]
-async fn records_how_far_each_enabled_namespace_trails_the_datalake() {
+struct Freshness {
+    exporter: InMemoryMetricExporter,
+    provider: SdkMeterProvider,
+    clickhouse: TestContext,
+    graph: indexer::clickhouse::ArrowClickHouseClient,
+    task: NamespaceFreshness,
+    _nats: testcontainers::ContainerAsync<testcontainers_modules::nats::Nats>,
+}
+
+async fn freshness_serving(served: u32) -> Freshness {
     let exporter = InMemoryMetricExporter::default();
     let provider = SdkMeterProvider::builder()
         .with_reader(PeriodicReader::builder(exporter.clone()).build())
@@ -38,7 +52,7 @@ async fn records_how_far_each_enabled_namespace_trails_the_datalake() {
     opentelemetry::global::set_meter_provider(provider.clone());
 
     let clickhouse = TestContext::new(&[SIPHON_SCHEMA_SQL, *GRAPH_SCHEMA_SQL]).await;
-    let (_nats, nats_url) = start_nats().await;
+    let (nats, nats_url) = start_nats().await;
     let services = indexer::orchestrator::scheduled::connect(&NatsConfiguration {
         url: nats_url,
         ..AppConfig::embedded_defaults().nats
@@ -48,7 +62,6 @@ async fn records_how_far_each_enabled_namespace_trails_the_datalake() {
     let catalog = OntologyCatalog::open(services.nats_client.clone())
         .await
         .unwrap();
-    let served = *SCHEMA_VERSION - 1;
     catalog
         .publish(&OntologyArchive::from_sources(served, &embedded_sources()).unwrap())
         .await
@@ -57,13 +70,6 @@ async fn records_how_far_each_enabled_namespace_trails_the_datalake() {
     let graph = clickhouse.create_client();
     ensure_version_table(&graph).await.unwrap();
     mark_version_active(&graph, served).await.unwrap();
-    clickhouse
-        .execute(&format!(
-            "CREATE TABLE {} AS {}",
-            prefixed_table_name(CHECKPOINT_TABLE, served),
-            prefixed_table_name(CHECKPOINT_TABLE, *SCHEMA_VERSION)
-        ))
-        .await;
 
     let config = AppConfig::embedded_defaults().schedule.tasks;
     let task = NamespaceFreshness::new(
@@ -73,6 +79,45 @@ async fn records_how_far_each_enabled_namespace_trails_the_datalake() {
         config.namespace_freshness,
         config.namespace.sweep_interval_secs,
     );
+    Freshness {
+        exporter,
+        provider,
+        clickhouse,
+        graph,
+        task,
+        _nats: nats,
+    }
+}
+
+async fn enable_namespace(clickhouse: &TestContext, id: i64, enabled_minutes_ago: i64) {
+    clickhouse
+        .execute(&format!(
+            "INSERT INTO siphon_knowledge_graph_enabled_namespaces \
+             (id, root_namespace_id, traversal_path, created_at, updated_at) \
+             VALUES ({id}, {id}, '1/{id}/', now() - INTERVAL {enabled_minutes_ago} MINUTE, now())"
+        ))
+        .await;
+    create_namespace(clickhouse, id, None, 20, &format!("1/{id}/")).await;
+}
+
+#[tokio::test]
+async fn records_how_far_each_enabled_namespace_trails_the_datalake() {
+    let served = *SCHEMA_VERSION - 1;
+    let Freshness {
+        exporter,
+        provider,
+        clickhouse,
+        graph,
+        task,
+        _nats,
+    } = freshness_serving(served).await;
+    clickhouse
+        .execute(&format!(
+            "CREATE TABLE {} AS {}",
+            prefixed_table_name(CHECKPOINT_TABLE, served),
+            prefixed_table_name(CHECKPOINT_TABLE, *SCHEMA_VERSION)
+        ))
+        .await;
     task.run().await.unwrap();
     provider.force_flush().unwrap();
     let before_enabling = exporter.get_finished_metrics().unwrap();
@@ -84,14 +129,7 @@ async fn records_how_far_each_enabled_namespace_trails_the_datalake() {
         (STALE, 1440),
         (NEVER_SYNCED, 90),
     ] {
-        clickhouse
-            .execute(&format!(
-                "INSERT INTO siphon_knowledge_graph_enabled_namespaces \
-                 (id, root_namespace_id, traversal_path, created_at, updated_at) \
-                 VALUES ({id}, {id}, '1/{id}/', now() - INTERVAL {enabled_minutes_ago} MINUTE, now())"
-            ))
-            .await;
-        create_namespace(&clickhouse, id, None, 20, &format!("1/{id}/")).await;
+        enable_namespace(&clickhouse, id, enabled_minutes_ago).await;
     }
     clickhouse
         .execute(&format!(
@@ -196,6 +234,119 @@ async fn records_how_far_each_enabled_namespace_trails_the_datalake() {
             "{plan} has no enabled namespace to measure"
         );
     }
+}
+
+#[tokio::test]
+async fn a_plan_whose_source_table_appears_later_never_reports_the_epoch() {
+    source_table_appears_later(1).await;
+}
+
+#[tokio::test]
+async fn a_partitioned_plan_whose_source_table_appears_later_never_reports_the_epoch() {
+    source_table_appears_later(2).await;
+}
+
+async fn source_table_appears_later(partitions: u32) {
+    let Freshness {
+        exporter,
+        provider,
+        clickhouse,
+        graph,
+        task,
+        _nats,
+    } = freshness_serving(*SCHEMA_VERSION).await;
+    enable_namespace(&clickhouse, PENDING, 1440).await;
+    clickhouse
+        .execute(&format!(
+            "INSERT INTO work_items (id, traversal_path, _siphon_watermark) VALUES \
+             (2, '1/{PENDING}/7/', now64(6) - INTERVAL 3 MINUTE)"
+        ))
+        .await;
+    let store = ClickHouseCheckpointStore::new(Arc::new(graph));
+    let seeded = Utc::now();
+    complete(&store, &namespace_key(PENDING, "WorkItem"), 10).await;
+    let handler = entity_handler_with_partitions(&clickhouse, ABSENT_SOURCE_PLAN, partitions).await;
+    let run_plan = || async {
+        let started = Utc::now().timestamp();
+        let request = serde_json::json!({
+            "namespace": PENDING,
+            "traversal_path": format!("1/{PENDING}/"),
+            "watermark": Utc::now().to_rfc3339(),
+            "dispatch_id": uuid::Uuid::new_v4(),
+            "targets": [ABSENT_SOURCE_PLAN],
+        });
+        handler
+            .handle(
+                handler_context(),
+                TestEnvelopeFactory::simple(&request.to_string()),
+            )
+            .await
+            .unwrap();
+        started
+    };
+    let oldest_syncs = || async {
+        exporter.reset();
+        task.run().await.unwrap();
+        provider.force_flush().unwrap();
+        let metrics = exporter.get_finished_metrics().unwrap();
+        (
+            oldest_sync(&metrics, ABSENT_SOURCE_PLAN).unwrap(),
+            oldest_sync(&metrics, "WorkItem").unwrap(),
+        )
+    };
+
+    clickhouse.drop_table(ABSENT_SOURCE).await;
+    let started = run_plan().await;
+    let completed = Utc::now().timestamp();
+    let (oldest, oldest_work_item) = oldest_syncs().await;
+
+    assert_eq!(
+        store
+            .load(&namespace_key(PENDING, ABSENT_SOURCE_PLAN))
+            .await
+            .unwrap()
+            .unwrap()
+            .watermark,
+        Checkpoint::SOURCE_UNAVAILABLE_WATERMARK,
+        "the stored watermark makes the first run after the table appears read every row"
+    );
+    assert!(
+        oldest >= started,
+        "a plan with no source table is as fresh as its last run, not the epoch: {oldest}"
+    );
+    assert!(
+        ((seeded - TimeDelta::minutes(10)).timestamp()..started).contains(&oldest_work_item),
+        "a missing source table does not hide the changes in the other tables: {oldest_work_item}"
+    );
+
+    clickhouse.create_table(ABSENT_SOURCE).await;
+    let (oldest, _) = oldest_syncs().await;
+    assert!(
+        oldest >= started,
+        "an empty new table leaves the plan as fresh as its last run: {oldest}"
+    );
+
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    clickhouse
+        .execute(&format!(
+            "INSERT INTO {ABSENT_SOURCE} \
+             (id, namespace_id, project_id, user_id, workflow_id, flow_type, traversal_path, \
+              session_started_at, created_at, updated_at) \
+             VALUES (11, {PENDING}, 1000, 7, 1, 'developer', '1/{PENDING}/1000/', now64(6), now64(6), now64(6))"
+        ))
+        .await;
+    let (oldest, _) = oldest_syncs().await;
+    assert!(
+        (started..=completed).contains(&oldest),
+        "rows in the new table leave the plan behind since its last run: {oldest}"
+    );
+
+    let started = run_plan().await;
+    let (oldest, _) = oldest_syncs().await;
+    assert!(
+        oldest >= started,
+        "the plan is in sync once it ran against the new table: {oldest}"
+    );
 }
 
 fn namespace_key(namespace: i64, plan: &str) -> String {

@@ -3385,6 +3385,7 @@ dependencies = [
  "futures",
  "gitaly-protos",
  "gitlab-client",
+ "indexing-engine-next",
  "indexmap 2.14.2",
  "jsonschema",
  "labkit-events",
@@ -3452,6 +3453,8 @@ dependencies = [
  "testcontainers-modules",
  "thiserror 2.0.18",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -5029,6 +5032,7 @@ dependencies = [
  "orbit-prompts",
  "orbit-search",
  "orbit-utils",
+ "playbooks",
  "rand 0.10.2",
  "regex",
  "reqwest 0.13.4",
@@ -6150,6 +6154,24 @@ name = "plain"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
+
+[[package]]
+name = "playbooks"
+version = "0.1.0"
+dependencies = [
+ "compiler",
+ "named-queries",
+ "ontology",
+ "orbit-utils",
+ "pest",
+ "pest_derive",
+ "rust-embed",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+]
 
 [[package]]
 name = "portable-atomic"

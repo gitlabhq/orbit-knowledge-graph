@@ -21,7 +21,6 @@ pub(super) const BATCH_SIZE_MARKER: &str = "{{batch_size}}";
 pub(in crate::modules::sdlc) struct ExtractSpec {
     pub template: ExtractTemplate,
     pub watermark: String,
-    pub deleted: String,
 }
 
 #[derive(Debug, Clone)]
@@ -162,7 +161,6 @@ impl ClickHouseExtractDeclaration {
         Ok(ExtractSpec {
             template: ExtractTemplate::new(sql)?,
             watermark: self.watermark.clone(),
-            deleted: self.deleted.clone(),
         })
     }
 }

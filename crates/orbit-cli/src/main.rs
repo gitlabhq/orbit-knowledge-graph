@@ -994,6 +994,58 @@ enum Commands {
         #[command(subcommand)]
         command: ConfigCommands,
     },
+    #[command(about = "Run, inspect, list, and validate Orbit playbooks.")]
+    Playbook(PlaybookArgs),
+}
+
+#[derive(Args, Debug, PartialEq)]
+struct PlaybookArgs {
+    #[command(subcommand)]
+    command: PlaybookCommands,
+}
+
+#[derive(Subcommand, Debug, PartialEq)]
+enum PlaybookCommands {
+    #[command(about = "List available playbooks from repo, user directory, and built-ins.")]
+    List {
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(about = "Show inputs, queries, and prompt for a playbook.")]
+    Show {
+        #[arg(value_name = "PLAYBOOK")]
+        target: String,
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(about = "Validate playbook files offline against named queries and the ontology.")]
+    Check {
+        #[arg(value_name = "PATH")]
+        paths: Vec<PathBuf>,
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(about = "Run a playbook by name or file path against Orbit.")]
+    Run {
+        #[arg(value_name = "PLAYBOOK")]
+        target: String,
+        #[arg(short = 'i', long = "input", value_name = "KEY=VALUE")]
+        inputs: Vec<String>,
+        #[arg(long, value_enum)]
+        response_format: Option<remote::ResponseFormat>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(short = 'o', long = "output", value_name = "FILE")]
+        output: Option<PathBuf>,
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1120,9 +1172,9 @@ fn exit_code_for(err: &anyhow::Error) -> i32 {
 
 fn subcommand_path(matches: &clap::ArgMatches) -> String {
     let path = match matches.subcommand() {
-        Some(("workspace", nested)) => match nested.subcommand_name() {
-            Some(verb) => format!("workspace_{verb}"),
-            None => "workspace".to_string(),
+        Some((top @ ("workspace" | "playbook"), nested)) => match nested.subcommand_name() {
+            Some(verb) => format!("{top}_{verb}"),
+            None => top.to_string(),
         },
         Some((top, _)) => top.to_string(),
         None => String::new(),
@@ -1185,6 +1237,33 @@ async fn dispatch(
             ConfigCommands::Get { key } => commands::config::get(&key),
             ConfigCommands::Set { key, value } => commands::config::set(&key, &value),
             ConfigCommands::List => commands::config::list(),
+        },
+        Commands::Playbook(PlaybookArgs { command }) => match command {
+            PlaybookCommands::List { repo, json } => {
+                Ok(remote::playbook::run_list(repo.as_deref(), json)?)
+            }
+            PlaybookCommands::Show { target, repo, json } => {
+                Ok(remote::playbook::run_show(&target, repo.as_deref(), json)?)
+            }
+            PlaybookCommands::Check { paths, repo, json } => {
+                Ok(remote::playbook::run_check(&paths, repo.as_deref(), json)?)
+            }
+            PlaybookCommands::Run {
+                target,
+                inputs,
+                response_format,
+                dry_run,
+                output,
+                repo,
+            } => Ok(remote::playbook::run_execute(remote::playbook::RunOptions {
+                target,
+                inputs,
+                response_format,
+                dry_run,
+                output_file: output,
+                repo,
+            })
+            .await?),
         },
         Commands::Skills(SkillsArgs {
             command,
@@ -1456,6 +1535,19 @@ mod tests {
         assert_eq!(
             action_for(&["orbit", "workspace", "sql", "SELECT 1"]),
             "workspace_sql"
+        );
+        assert_eq!(action_for(&["orbit", "playbook", "list"]), "playbook_list");
+        assert_eq!(
+            action_for(&["orbit", "playbook", "show", "mr-brief"]),
+            "playbook_show"
+        );
+        assert_eq!(
+            action_for(&["orbit", "playbook", "check"]),
+            "playbook_check"
+        );
+        assert_eq!(
+            action_for(&["orbit", "playbook", "run", "mr-brief"]),
+            "playbook_run"
         );
         assert_eq!(action_for(&["orbit", "ontology"]), "schema");
     }

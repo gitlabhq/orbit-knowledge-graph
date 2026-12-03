@@ -847,5 +847,6 @@ fn dispatcher_config(context: &TestContext) -> DispatcherConfig {
         schema: orbit_server_config::AppConfig::embedded_defaults().schema,
         gitlab: None,
         analytics: orbit_server_config::AppConfig::embedded_defaults().analytics,
+        engine_next: None,
     }
 }

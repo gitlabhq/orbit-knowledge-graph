@@ -115,6 +115,9 @@ stages:
       - match: '(binary_expression left: $L (instanceof) right: $T:name)'
         replace: '(binary_expression $L (__member (__object @$T $T)))'
 
+      - match: '(parenthesized_expression $E:object_creation_expression)'
+        replace: '$E'
+
   - name: retag-expressions
     rules:
       - match: '(member_access_expression object: $O:__ivar name: $M:name)'
@@ -192,6 +195,10 @@ stages:
         replace: '(__binding @$N $N (__rhs $R))'
       - match: '(assignment_expression left: $N:variable_name right: $R)'
         replace: '(__binding @$N $N (__rhs @$R $R))'
+      - match: '(augmented_assignment_expression left: $N:__ivar ("??=") right: $R)'
+        replace: '(__binding $N (__rhs $R))'
+      - match: '(augmented_assignment_expression left: $N:variable_name ("??=") right: $R)'
+        replace: '(__binding @$N (__rhs (__ssa_branch (__ssa_arm @$N $N) (__ssa_arm $R))))'
       - match: '(static_variable_declaration name: $N:variable_name value: $V:__call)'
         replace: '(__binding @$N (__rhs $V))'
       - match: '(static_variable_declaration name: $N:variable_name value: $V)'

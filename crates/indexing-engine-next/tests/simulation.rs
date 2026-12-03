@@ -245,7 +245,7 @@ impl RecordedEvents {
             .iter()
             .filter_map(|event| match event {
                 EngineEvent::Task(event) => Some(event.clone()),
-                EngineEvent::Lane(_) => None,
+                EngineEvent::Lane(_) | EngineEvent::Trigger(_) => None,
             })
             .collect()
     }

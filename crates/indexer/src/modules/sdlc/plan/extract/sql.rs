@@ -1,5 +1,5 @@
 use super::super::build::PlanError;
-use ontology::constants::{DELETED_COLUMN, VERSION_COLUMN};
+use ontology::constants::VERSION_COLUMN;
 use ontology::sql_template;
 
 use super::{
@@ -38,13 +38,10 @@ pub(in crate::modules::sdlc) fn compile_authored_extract(
                     declaration.entity, declaration.version
                 ))
             })?;
-    let deleted = aliased_expression(&rendered, DELETED_COLUMN)
-        .unwrap_or_else(|| declaration.deleted.clone());
 
     Ok(ExtractSpec {
         template: ExtractTemplate::new(rendered)?,
         watermark,
-        deleted,
     })
 }
 
@@ -102,10 +99,6 @@ mod tests {
                 .contains("namespace._siphon_replicated_at AS _version")
         );
         assert_eq!(spec.watermark, "namespace._siphon_watermark");
-        assert_eq!(
-            spec.deleted,
-            "(namespace._siphon_deleted OR namespace.type != 'Group')"
-        );
     }
 
     #[test]
