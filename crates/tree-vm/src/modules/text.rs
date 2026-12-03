@@ -77,6 +77,23 @@ static FUNCTIONS: &[Function<Text>] = &[
             Val::one(Val::Sym(cx.symbols().syms.intern(&m)))
         })
     }),
+    function!(Pure, "prefix_patterns", [one], |cx, a| {
+        let Some(path) = a[0].first().and_then(|&v| text(cx, v)).map(str::to_owned) else {
+            return Vals::new();
+        };
+        let syms = &cx.symbols().syms;
+        let exact = std::iter::once(0)
+            .chain(path.match_indices('/').map(|(at, _)| at))
+            .chain(std::iter::once(path.len()))
+            .map(|at| syms.intern(&path[..at]));
+        let star = path
+            .char_indices()
+            .map(|(at, _)| at)
+            .chain(std::iter::once(path.len()))
+            .map(|at| syms.intern(&format!("{}*", &path[..at])));
+        let keys: FxHashSet<u32> = exact.chain(star).collect();
+        keys.into_iter().map(Val::Sym).collect()
+    }),
     function!(Pure, "longest_first", [set], |cx, a| {
         let mut vals: Vec<(usize, Val)> = cx
             .each(&a[0])
