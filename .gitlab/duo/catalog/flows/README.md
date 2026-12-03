@@ -87,19 +87,22 @@ Add each in a reviewed MR here first, then update the trigger rows in the settin
 - **Pipeline** for docs-review, to review docs MRs that people push.
 - **Pipeline** for docs-write, to update docs when a feature MR changes or merges (drift).
 
-Filters (`eventTypes`: 3 is Pipeline, 6 is Merge request, 4 is Marked ready, which takes no filter):
+## Trigger filters
+
+Filters for the live trigger and the ones to add later (`eventTypes`: 3 is Pipeline, 6 is Merge request, 4 is Marked ready, which takes no filter):
 
 | Trigger | Filter |
 |---|---|
 | docs-write **Pipeline** | `object_attributes.status` in `success`; `object_attributes.source` in `merge_request_event`, `push` |
 | docs-review **Pipeline** | `object_attributes.status` in `success`, `failed`; `object_attributes.source` in `merge_request_event` |
-| docs-write **Merge request** (on) | `action` in `created` |
+| docs-write **Merge request**, live | `action` in `created` |
 
 - Flow sessions run as pipelines. The source rule keeps their pipelines out, and branch pipelines have no MR to review.
 - docs-review needs `failed`: a docs MR fails on the merge-order job until its feature MRs merge.
 - Add a **Pipeline** trigger only while `SKILLS_REF` points at skills that read pipeline goals, as `6e1dce5d` does. Older skills fail on every pipeline.
 - Each run costs about 100 seconds of runner time, even when the gate ends it.
-- On **Merge request** events, the docs MR the flow opens starts it again. The gate ends that run: it skips `docs-write/` branches, MRs with the docs-write marker, `~documentation`, and `~"docs-factory::skip"`.
+- On **Merge request** events, the docs MR the flow opens starts it again. The gate ends that run: it skips drafts, `docs-write/` branches, MRs with the docs-write marker, `~documentation`, and `~"docs-factory::skip"`. A draft feature MR runs when it is marked ready.
+- A mention right after a feature MR is created can race the automatic run. That wastes one writer call but opens no second docs MR.
 
 ## Turn it off
 
