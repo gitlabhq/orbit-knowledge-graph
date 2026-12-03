@@ -393,20 +393,6 @@ async fn language_timings_exclude_files_killed_by_the_parse_budget() {
 }
 
 #[tokio::test]
-async fn language_timings_keep_files_killed_by_the_resolve_budget() {
-    let files: &[(&str, &[u8])] = &[
-        ("root/a.js", b"function a() {}\n"),
-        ("root/b.js", b"function b() {}\n"),
-    ];
-    let limits = tree_vm::Config::UNLIMITED.budget("file_resolve_ms", 0);
-    let timings = timings_for(files, limits).await;
-    assert_eq!(timings.errors, 0);
-    assert_eq!(timings.skipped_paths, ["a.js", "b.js"]);
-    assert_eq!(timings.languages, [("javascript".to_owned(), 2)]);
-    assert_eq!(timings.slowest_paths, ["a.js", "b.js"]);
-}
-
-#[tokio::test]
 async fn a_file_under_thousands_of_directories_is_indexed() {
     let deep = format!("root/{}notes.txt", "d/".repeat(3_000));
     let files: &[(&str, &[u8])] = &[(deep.as_str(), b"notes")];
@@ -729,29 +715,24 @@ fn engine_limits_come_from_the_server_config_and_zero_means_no_limit() {
             mapped
                 .budgets
                 .get("file_parse_ms")
-                .map(|&(_, ms)| format!("{ms}ms")),
+                .map(|ms| format!("{ms}ms")),
             mapped
                 .budgets
                 .get("file_rewrite_ms")
-                .map(|&(_, ms)| format!("{ms}ms")),
+                .map(|ms| format!("{ms}ms")),
             mapped
                 .budgets
                 .get("file_link_ms")
-                .map(|&(_, ms)| format!("{ms}ms")),
-            mapped
-                .budgets
-                .get("file_resolve_ms")
-                .map(|&(_, ms)| format!("{ms}ms")),
+                .map(|ms| format!("{ms}ms")),
             mapped
                 .budgets
                 .get("cross_file_resolve_ms")
-                .map(|&(_, ms)| format!("{ms}ms")),
+                .map(|ms| format!("{ms}ms")),
         ],
         [
             configured.per_file_parse_timeout_ms,
             configured.per_file_walk_timeout_ms,
             configured.per_file_ssa_timeout_ms,
-            configured.per_file_timeout_ms,
             configured.cross_file_resolve_timeout_ms,
         ]
         .map(|ms| Some(format!("{ms}ms")))
@@ -877,7 +858,7 @@ async fn excluded_files_past_the_file_limit_do_not_fail_the_repository() {
 }
 
 #[tokio::test]
-async fn each_engine_phase_of_a_family_reports_its_start() {
+async fn each_driver_phase_of_a_family_reports_its_start() {
     let started = Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = started.clone();
     let mut options = options();
@@ -893,17 +874,7 @@ async fn each_engine_phase_of_a_family_reports_its_start() {
     let sink = Arc::new(|_: &str, _: RecordBatch| Ok(()));
     IndexFixture::new().run(files, options, sink).await.unwrap();
     let started = started.lock().unwrap().clone();
-    assert_eq!(
-        started,
-        [
-            "js_ts prepare 2",
-            "js_ts parse+rewrite+canonicalize+link 2",
-            "js_ts insert 2",
-            "js_ts resolve 2",
-            "js_ts display 2",
-            "js_ts export 2",
-        ]
-    );
+    assert_eq!(started, ["js_ts index 2", "js_ts export 2",]);
 }
 
 #[tokio::test]

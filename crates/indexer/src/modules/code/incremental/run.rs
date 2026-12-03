@@ -1,5 +1,8 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::super::pipeline::IndexingReport;
 use code_graph::v2::pipeline::{FileTimingEntry, LanguageTimings};
@@ -16,7 +19,7 @@ use super::{Repository, output::Output};
 
 pub(in crate::modules::code) fn run(
     repository: Repository,
-    options: driver::Options,
+    mut options: driver::Options,
     envelope: IndexerEnvelope,
     ontology: Arc<ontology::Ontology>,
     tables: Arc<CodeTableNames>,
@@ -65,6 +68,15 @@ pub(in crate::modules::code) fn run(
             super::super::arrow_converter::entity_specs(&ontology, name),
         );
     }
+    let sizes: FxHashMap<String, u64> = (repository.files())
+        .map(|file| (file.path.to_string(), file.size))
+        .collect();
+    let observed = Arc::new(Observed {
+        inner: options.observer.clone(),
+        stops: Mutex::default(),
+        elapsed: Mutex::default(),
+    });
+    options.observer = observed.clone();
     let indexed = std::sync::Mutex::new(stats);
     let sink_failed = std::sync::atomic::AtomicBool::new(false);
     let report = driver::repository(
@@ -153,34 +165,87 @@ pub(in crate::modules::code) fn run(
             });
         }
     };
-    stats.slowest_files = file_timings(&report.inputs);
+    #[expect(
+        clippy::expect_used,
+        reason = "mutex poisoning means another thread already panicked; propagating is intended"
+    )]
+    let (stops, mut elapsed) = (
+        std::mem::take(&mut *observed.stops.lock().expect("stops lock")),
+        std::mem::take(&mut *observed.elapsed.lock().expect("timings lock")),
+    );
+    for failure in &report.failures {
+        elapsed.remove(&failure.name);
+    }
+    stats.slowest_files = file_timings(elapsed, &sizes);
     stats.language_timings = language_timings(&stats.slowest_files);
     stats.slowest_files.truncate(SLOWEST_FILES);
     stats.phase_timings.total_ms = started.elapsed().as_secs_f64() * 1000.0;
     stats.phase_timings.language_processing_ms = stats.phase_timings.total_ms;
+    let failed: FxHashSet<&str> = (report.failures.iter())
+        .filter(|failure| failure.stop.is_some())
+        .map(|failure| failure.name.as_str())
+        .collect();
+    let (scope_kills, cuts): (Vec<_>, Vec<_>) = (stops.into_iter())
+        .filter(|(_, stop)| !stop.fatal || !failed.contains(stop.name.as_str()))
+        .partition(|(_, stop)| stop.fatal);
+    let unread = |failure: &tree_vm::ext::Failure| failure.reason == "fault_file_read";
+    let to_skip =
+        |(family, stop): (Option<String>, tree_vm::ext::Stop)| code_graph::v2::error::SkippedFile {
+            family,
+            ..skipped_file(&stop.label, stop.name.clone(), stop.to_string())
+        };
     Ok(IndexingReport {
         stats,
         errors: Vec::new(),
-        skipped: report
-            .kills
-            .into_iter()
-            .map(|k| skipped_file(&k.label, k.path.clone(), k.to_string()))
+        skipped: (report.failures.iter())
+            .filter_map(|failure| Some((None, failure.stop.clone()?)))
+            .chain(
+                scope_kills
+                    .into_iter()
+                    .map(|(group, stop)| (Some(group), stop)),
+            )
+            .map(to_skip)
             .collect(),
-        limited: report
-            .cuts
-            .into_iter()
-            .map(|c| skipped_file(&c.label, c.path.clone(), c.to_string()))
+        limited: (cuts.into_iter())
+            .map(|(_, stop)| to_skip((None, stop)))
             .collect(),
-        faults: report
-            .unread
-            .into_iter()
-            .map(|path| FaultedFile {
-                path,
+        faults: (report.failures.into_iter())
+            .filter(unread)
+            .map(|failure| FaultedFile {
+                path: failure.name,
                 kind: FileFault::FileRead,
                 detail: "source or manifest could not be read".into(),
             })
             .collect(),
     })
+}
+
+/// Collects stops and per-tree run time, forwarding every event to `inner`.
+struct Observed {
+    inner: Arc<dyn tree_vm::Observer>,
+    stops: Mutex<Vec<(String, tree_vm::ext::Stop)>>,
+    elapsed: Mutex<FxHashMap<String, Duration>>,
+}
+
+impl tree_vm::Observer for Observed {
+    #[expect(
+        clippy::expect_used,
+        reason = "mutex poisoning means another thread already panicked; propagating is intended"
+    )]
+    fn on(&self, group: &str, event: tree_vm::Event<'_>) {
+        match event {
+            tree_vm::Event::Killed(stop) => {
+                (self.stops.lock().expect("stops lock")).push((group.to_owned(), stop.clone()));
+            }
+            tree_vm::Event::Node { tree, elapsed, .. } if !tree.is_empty() => {
+                *(self.elapsed.lock().expect("timings lock"))
+                    .entry(tree.to_owned())
+                    .or_default() += elapsed;
+            }
+            _ => {}
+        }
+        self.inner.on(group, event);
+    }
 }
 
 fn skipped_file(label: &str, path: String, detail: String) -> code_graph::v2::error::SkippedFile {
@@ -209,18 +274,20 @@ fn skipped_file(label: &str, path: String, detail: String) -> code_graph::v2::er
 
 const SLOWEST_FILES: usize = 100;
 
-fn file_timings(inputs: &[tree_vm::ext::Parsed]) -> Vec<FileTimingEntry> {
-    let mut entries: Vec<_> = inputs
-        .iter()
-        .filter_map(|input| {
-            let parse_ms = input.elapsed.as_secs_f64() * 1000.0;
+fn file_timings(
+    elapsed: FxHashMap<String, Duration>,
+    sizes: &FxHashMap<String, u64>,
+) -> Vec<FileTimingEntry> {
+    let mut entries: Vec<_> = (elapsed.into_iter())
+        .filter_map(|(path, elapsed)| {
+            let parse_ms = elapsed.as_secs_f64() * 1000.0;
             Some(FileTimingEntry {
-                path: input.label.clone(),
-                size_bytes: input.bytes,
+                language: Language::from_path(&path)?.name().to_owned(),
+                size_bytes: sizes.get(&path).copied().unwrap_or_default(),
                 parse_ms,
                 resolve_ms: 0.0,
                 total_ms: parse_ms,
-                language: Language::from_path(&input.label)?.name().to_owned(),
+                path,
             })
         })
         .collect();
