@@ -159,6 +159,7 @@ impl<T> Builder<'_, T> {
 
     fn rekind(&mut self, id: Id<NodeSpec>, kind: u16) {
         let sym = self.tree.sym_of(id, self.symbols);
+        self.tree.note_kind(kind);
         let n = self.tree.node_mut(id);
         n.kind = kind;
         n.sym = sym;

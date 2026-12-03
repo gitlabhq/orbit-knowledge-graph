@@ -41,9 +41,10 @@ fn held(id: Id<NodeSpec>) -> Option<Id<NodeSpec>> {
 
 impl Tree<Building> {
     pub fn with_capacity(capacity: usize, root_node: NodeSpec) -> Self {
+        let kind = root_node.kind;
         let mut nodes = Vec::with_capacity(capacity);
         nodes.push(Entry::new(root_node));
-        Self::from_data(TreeData {
+        let mut tree = Self::from_data(TreeData {
             nodes,
             free: Vec::new(),
             retired: Vec::new(),
@@ -55,9 +56,11 @@ impl Tree<Building> {
             origin: None,
             mount: None,
             mounts: FxHashMap::default(),
-            kinds: Box::default(),
+            kinds: Box::new([0]),
             guards: Vec::new(),
-        })
+        });
+        tree.note_kind(kind);
+        tree
     }
 
     pub fn new(root_node: NodeSpec) -> Self {
@@ -108,6 +111,7 @@ impl Tree<Building> {
     }
 
     pub(crate) fn new_node(&mut self, node: NodeSpec) -> Id<NodeSpec> {
+        self.note_kind(node.kind);
         if let Some(id) = self.free.pop() {
             self.nodes[id.index()] = Entry::new(node);
             return id;
