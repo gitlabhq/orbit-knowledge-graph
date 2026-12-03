@@ -201,12 +201,13 @@ fn index_and_check(yaml: &str, run: &Meter) -> Result<(), Error> {
         &suite.skipped,
         &suite.limited,
     );
-    let saved = tempfile::tempdir().expect("session directory");
+    let dir = tempfile::tempdir().expect("session directory");
+    let saved = dir.path().join("session");
     for step in &suite.steps {
         if step.snapshot {
-            state.save(saved.path(), &engine).expect("save session");
+            state.save(&saved, &engine).expect("save session");
             engine = build();
-            state = Session::open(saved.path(), &engine).expect("open session");
+            state = Session::open(&saved, &engine).expect("open session");
         }
         for removed in &step.remove {
             std::fs::remove_file(repo.path().join(removed)).ok();

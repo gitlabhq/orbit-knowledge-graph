@@ -8,8 +8,6 @@ use crate::exec::Engine;
 use crate::exec::session::Session;
 use crate::tree::value::Val;
 
-const FILE: &str = "session";
-
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 struct Header {
     program: u64,
@@ -18,8 +16,8 @@ struct Header {
 }
 
 impl Session {
-    /// Writes the store to `dir/session`, replacing the last one only once the whole file is down.
-    pub fn save(&self, dir: &Path, engine: &Engine) -> io::Result<()> {
+    /// Writes the store to `path`, replacing the last one only once the whole file is down.
+    pub fn save(&self, path: &Path, engine: &Engine) -> io::Result<()> {
         let symbols = &engine.image.symbols;
         let header = Header {
             program: engine.program,
@@ -36,15 +34,15 @@ impl Session {
         out.extend_from_slice(&(header.len() as u64).to_le_bytes());
         out.extend_from_slice(&header);
         out.extend_from_slice(&body);
-        std::fs::create_dir_all(dir)?;
-        let temp = dir.join(format!("{FILE}.tmp"));
+        let mut temp = path.as_os_str().to_owned();
+        temp.push(".tmp");
         std::fs::write(&temp, out)?;
-        std::fs::rename(temp, dir.join(FILE))
+        std::fs::rename(temp, path)
     }
 
     /// Loads the store `save` wrote, if `engine` runs the program that wrote it.
-    pub fn open(dir: &Path, engine: &Engine) -> io::Result<Self> {
-        let bytes = std::fs::read(dir.join(FILE))?;
+    pub fn open(path: &Path, engine: &Engine) -> io::Result<Self> {
+        let bytes = std::fs::read(path)?;
         let (len, rest) = bytes
             .split_first_chunk::<8>()
             .ok_or_else(|| invalid("the saved session is truncated"))?;
