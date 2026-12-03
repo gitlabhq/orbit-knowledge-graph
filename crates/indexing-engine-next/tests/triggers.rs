@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::anyhow;
 use async_trait::async_trait;
+use indexing_engine_next::Engine;
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::Testkit;
 use support::{SECOND, TestPlanner, TestWorker, tenant};
@@ -97,11 +98,11 @@ fn flaky(failures: usize) -> FlakyPlanner {
 
 #[tokio::test(start_paused = true)]
 async fn a_stream_trigger_plans_its_events_once_the_linger_ends() {
-    let kit = Testkit::new().module(|engine| {
+    let kit = Testkit::start(Engine::builder().module(|engine| {
         engine
             .worker(TestWorker::default())
             .planner(TestPlanner::default());
-    });
+    }));
 
     kit.publish_events("tasks.changed", &[1u64, 2]).await;
     kit.run_until_idle().await;
@@ -121,11 +122,11 @@ async fn a_stream_trigger_plans_its_events_once_the_linger_ends() {
 
 #[tokio::test(start_paused = true)]
 async fn a_stream_trigger_plans_at_once_when_its_batch_is_full() {
-    let kit = Testkit::new().module(|engine| {
+    let kit = Testkit::start(Engine::builder().module(|engine| {
         engine
             .worker(TestWorker::default())
             .planner(SmallBatchPlanner);
-    });
+    }));
 
     kit.publish_events("tasks.changed", &[1u64, 2, 3]).await;
     kit.run_until_idle().await;
@@ -147,9 +148,9 @@ async fn a_stream_trigger_plans_at_once_when_its_batch_is_full() {
 
 #[tokio::test(start_paused = true)]
 async fn a_failed_plan_gets_its_events_again_after_a_backoff() {
-    let kit = Testkit::new().module(|engine| {
+    let kit = Testkit::start(Engine::builder().module(|engine| {
         engine.worker(TestWorker::default()).planner(flaky(1));
-    });
+    }));
 
     kit.publish_events("tasks.changed", &[1u64]).await;
     kit.run_until_idle().await;
@@ -167,11 +168,11 @@ async fn a_failed_plan_gets_its_events_again_after_a_backoff() {
 
 #[tokio::test(start_paused = true)]
 async fn a_plan_that_keeps_failing_drops_its_events_after_five_tries() {
-    let kit = Testkit::new().module(|engine| {
+    let kit = Testkit::start(Engine::builder().module(|engine| {
         engine
             .worker(TestWorker::default())
             .planner(flaky(usize::MAX));
-    });
+    }));
 
     kit.publish_events("tasks.changed", &[1u64]).await;
     kit.run_until_idle().await;
@@ -190,11 +191,11 @@ async fn a_plan_that_keeps_failing_drops_its_events_after_five_tries() {
 
 #[tokio::test(start_paused = true)]
 async fn a_stream_trigger_matches_wildcard_subjects() {
-    let kit = Testkit::new().module(|engine| {
+    let kit = Testkit::start(Engine::builder().module(|engine| {
         engine
             .worker(TestWorker::default())
             .planner(WildcardPlanner);
-    });
+    }));
 
     kit.publish_events("orbit.external.changed.project.7", &[1u64])
         .await;

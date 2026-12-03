@@ -1,15 +1,11 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::lane::Lane;
 use crate::payload::{Key, Tenant};
-use crate::task::TaskId;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct JobId(Uuid);
+use crate::task::{JobId, TaskId, TaskMessage};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LedgerEntry {
@@ -21,6 +17,18 @@ pub enum LedgerEntry {
         key: Key,
     },
     TaskEnded(TaskEnd),
+}
+
+impl LedgerEntry {
+    pub(crate) fn submitted(message: &TaskMessage) -> Self {
+        Self::TaskSubmitted {
+            job: message.job,
+            task: message.task,
+            tenant: message.tenant.clone(),
+            worker: message.worker.clone(),
+            key: message.key.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +57,13 @@ pub trait Ledger: Send + Sync {
 
 pub struct LogLedger;
 
+#[async_trait]
+impl<L: Ledger + ?Sized> Ledger for Arc<L> {
+    async fn record(&self, entry: LedgerEntry) -> anyhow::Result<()> {
+        L::record(self, entry).await
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobSummary {
     status: JobStatus,
@@ -61,16 +76,6 @@ pub(crate) enum JobStatus {
     Running,
     Done,
     Failed,
-}
-
-impl JobId {
-    pub fn new(id: Uuid) -> Self {
-        Self(id)
-    }
-
-    pub(crate) fn open() -> Self {
-        Self(Uuid::now_v7())
-    }
 }
 
 impl JobSummary {

@@ -3,10 +3,12 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
+use indexing_engine_next::backend::WorkerKey;
+use indexing_engine_next::event::{EngineEvent, Observer, TaskStep};
 use indexing_engine_next::lease::{Fence, Lease};
-use indexing_engine_next::task::WorkerKey;
 use indexing_engine_next::testkit::Testkit;
-use indexing_engine_next::{EngineEvent, Lane, LaneConfig, Observer, TaskStep};
+use indexing_engine_next::{Engine, EngineConfig, LaneId, Worker};
+use indexing_engine_next::{Lane, LaneConfig};
 use parking_lot::Mutex;
 
 use support::{ExclusivePlanner, ExclusiveWorker, HOUR, Run, SECOND, events, nonzero, task_key};
@@ -35,14 +37,17 @@ impl Observer for RecordRuns {
 fn exclusive_flow(slots: u32, worker: ExclusiveWorker, runs: &RecordRuns) -> Testkit {
     let lane = LaneConfig::new(nonzero(slots), HOUR);
     let runs = runs.clone();
-    Testkit::new()
-        .lane::<ExclusiveWorker>(Lane::DEFAULT, lane)
-        .module(|engine| {
-            engine
-                .worker(worker)
-                .planner(ExclusivePlanner::default())
-                .observer(runs);
-        })
+    Testkit::start(
+        Engine::builder()
+            .config(
+                EngineConfig::default()
+                    .with_lane(LaneId::new(ExclusiveWorker::NAME, Lane::DEFAULT), lane),
+            )
+            .observer(runs)
+            .module(|engine| {
+                engine.worker(worker).planner(ExclusivePlanner::default());
+            }),
+    )
 }
 
 #[tokio::test(start_paused = true)]
@@ -72,7 +77,7 @@ async fn each_run_of_a_key_gets_a_higher_fence_even_after_a_wipe() {
 async fn a_run_fences_above_the_last_released_fence_and_releases_its_own() {
     let runs = RecordRuns::default();
     let kit = exclusive_flow(1, ExclusiveWorker::default(), &runs);
-    let leases = kit.ports().leases;
+    let leases = kit.backend().leases;
     let key = WorkerKey {
         worker: "exclusive.worker".to_owned(),
         key: task_key(1),

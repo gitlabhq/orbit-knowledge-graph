@@ -3,8 +3,6 @@ use std::fmt;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::worker::Worker;
-
 pub trait Payload: Serialize + DeserializeOwned + Send + Sync + 'static {}
 
 impl<T> Payload for T where T: Serialize + DeserializeOwned + Send + Sync + 'static {}
@@ -44,14 +42,4 @@ pub(crate) struct TaskInput {
     pub(crate) worker: &'static str,
     pub(crate) key: Key,
     pub(crate) bytes: Vec<u8>,
-}
-
-impl TaskInput {
-    pub(crate) fn encode<W: Worker>(input: &W::Input) -> Result<Self, serde_json::Error> {
-        Ok(Self {
-            worker: W::NAME,
-            key: W::key(input),
-            bytes: serde_json::to_vec(input)?,
-        })
-    }
 }

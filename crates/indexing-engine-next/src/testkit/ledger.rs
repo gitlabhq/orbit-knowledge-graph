@@ -4,8 +4,9 @@ use async_trait::async_trait;
 use parking_lot::Mutex;
 
 use crate::lane::Lane;
-use crate::ledger::{JobId, JobStatus, JobSummary, Ledger, LedgerEntry, TaskEnd, TaskResult};
+use crate::ledger::{JobStatus, JobSummary, Ledger, LedgerEntry, TaskEnd, TaskResult};
 use crate::payload::{Key, Tenant};
+use crate::task::JobId;
 use crate::task::TaskId;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

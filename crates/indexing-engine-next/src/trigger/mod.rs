@@ -1,17 +1,11 @@
-mod serve;
-mod timer;
-
 use std::time::Duration;
 
 use serde::Serialize;
 
 use crate::lane::Lane;
 use crate::payload::{Key, Payload, Tenant};
-use crate::planner::PlanError;
 use crate::stream::{EventConsumer, StreamEvent, done_subject};
 use crate::worker::Worker;
-
-pub(crate) use serve::list_event_sources;
 
 const DONE_BATCH: usize = 100;
 
@@ -101,19 +95,19 @@ impl EventBatch {
         })
     }
 
-    pub fn decode<T: Payload>(&self) -> Result<Vec<T>, PlanError> {
+    pub fn decode<T: Payload>(&self) -> Result<Vec<T>, serde_json::Error> {
         self.events
             .iter()
-            .map(|event| Ok(serde_json::from_slice(&event.payload)?))
+            .map(|event| serde_json::from_slice(&event.payload))
             .collect()
     }
 
-    pub fn outputs<W: Worker>(&self) -> Result<Vec<W::Output>, PlanError> {
+    pub fn outputs<W: Worker>(&self) -> Result<Vec<W::Output>, serde_json::Error> {
         let subject = done_subject(W::NAME);
         self.events
             .iter()
             .filter(|event| event.subject == subject)
-            .map(|event| Ok(serde_json::from_slice(&event.payload)?))
+            .map(|event| serde_json::from_slice(&event.payload))
             .collect()
     }
 
