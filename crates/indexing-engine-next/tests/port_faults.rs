@@ -9,7 +9,7 @@ use indexing_engine_next::ports::Ports;
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::task::{Delivery, TaskMessage, TaskQueue};
 use indexing_engine_next::testkit::{Testkit, fail_every_nth_progress_read};
-use indexing_engine_next::{JobSummary, LaneConfig, LaneId, Ledger, LedgerEntry, MAX_TASK_AGE};
+use indexing_engine_next::{LaneConfig, LaneId, Ledger, LedgerEntry, MAX_TASK_AGE};
 
 use support::{
     ExclusivePlanner, ExclusiveWorker, MINUTE, Run, TestPlanner, TestWorker, events, nonzero,
@@ -57,15 +57,6 @@ impl Ledger for FailFirstSubmitted {
             return Err(anyhow!("the ledger is unreachable"));
         }
         self.ledger.record(entry).await
-    }
-
-    async fn find_last_job(
-        &self,
-        tenant: &Tenant,
-        worker: &str,
-        key: &Key,
-    ) -> anyhow::Result<Option<JobSummary>> {
-        self.ledger.find_last_job(tenant, worker, key).await
     }
 }
 

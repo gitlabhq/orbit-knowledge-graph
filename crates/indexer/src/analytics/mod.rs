@@ -11,7 +11,7 @@ use orbit_analytics::{
 };
 use orbit_log_fields::{info, warn};
 use orbit_server_config::{
-    AnalyticsConfig, DeploymentConfig, DeploymentEnvironment, DeploymentKind,
+    AnalyticsConfig, AnalyticsConsent, DeploymentConfig, DeploymentEnvironment, DeploymentKind,
 };
 
 use crate::observer::IndexingObserver;
@@ -41,7 +41,7 @@ impl IndexingAnalytics {
             tracker: None,
             local: None,
             config: Arc::new(AnalyticsConfig {
-                enabled: Some(false),
+                consent: AnalyticsConsent::Never,
                 collector_url: String::new(),
                 local_collector_url: String::new(),
                 deployment: DeploymentConfig {
@@ -116,14 +116,14 @@ fn build_tracker(
         return Ok(None);
     }
     if config.collector_url.trim().is_empty() {
-        if config.enabled == Some(true) {
+        if config.consent == AnalyticsConsent::Always {
             if config.local_collector().is_some() {
                 warn!(
-                    "analytics.enabled=true but analytics.collector_url is empty; indexing analytics go to analytics.local_collector_url only"
+                    "analytics.consent=always but analytics.collector_url is empty; indexing analytics go to analytics.local_collector_url only"
                 );
             } else {
                 warn!(
-                    "analytics.enabled=true but analytics.collector_url is empty; indexing analytics disabled"
+                    "analytics.consent=always but analytics.collector_url is empty; indexing analytics disabled"
                 );
             }
         }
@@ -142,7 +142,7 @@ mod tests {
 
     fn config(kind: DeploymentKind) -> AnalyticsConfig {
         AnalyticsConfig {
-            enabled: Some(false),
+            consent: AnalyticsConsent::Never,
             collector_url: String::new(),
             local_collector_url: "http://dip.example".into(),
             deployment: DeploymentConfig {

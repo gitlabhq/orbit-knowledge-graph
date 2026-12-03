@@ -122,13 +122,15 @@ mod tests {
         InMemoryAnalyticsTracker, ORBIT_COMMON_SCHEMA, ORBIT_GRAPH_STATS_SCHEMA,
         ORBIT_NAMESPACE_GRAPH_STATS_SCHEMA, load_schema_json,
     };
-    use orbit_server_config::{DeploymentConfig, DeploymentEnvironment, DeploymentKind};
+    use orbit_server_config::{
+        AnalyticsConsent, DeploymentConfig, DeploymentEnvironment, DeploymentKind,
+    };
 
     use super::*;
 
     fn config() -> Arc<AnalyticsConfig> {
         Arc::new(AnalyticsConfig {
-            enabled: Some(true),
+            consent: AnalyticsConsent::Always,
             collector_url: String::new(),
             local_collector_url: String::new(),
             deployment: DeploymentConfig {

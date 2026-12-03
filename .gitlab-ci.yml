@@ -225,8 +225,8 @@ docs-in-code-mr-check:
   script:
     - apk add --no-cache git
     - |
-      BASE="${CI_MERGE_REQUEST_TARGET_BRANCH_SHA:-$CI_MERGE_REQUEST_DIFF_BASE_SHA}"
-      git cat-file -e "${BASE}^{commit}" 2>/dev/null || git fetch origin "$BASE" --depth=1 || git fetch --unshallow origin "$CI_COMMIT_SHA"
+      . scripts/checks/mr-base.sh
+      BASE=$(mr_base_sha)
       CHANGED=$(git -c core.quotePath=false diff --name-only --no-renames "$BASE" HEAD)
       # Keep the docs/ files that code checks read in sync with the workflow regexp.
       DOCS=$(echo "$CHANGED" | grep '^docs/' | grep -vxF -e docs/docs-gitlab-com/queries/query-language.md -e docs/pages/engineering/development/agents-crate-map.md || true)
@@ -492,10 +492,13 @@ pinned-version-check:
   script:
     - apk add --no-cache git bash
     - |
-      BASE="${CI_MERGE_REQUEST_TARGET_BRANCH_SHA:-$CI_MERGE_REQUEST_DIFF_BASE_SHA}"
-      if [ -z "$BASE" ]; then echo "No merge request diff base for this commit, so nothing to compare."; exit 0; fi
+      . scripts/checks/mr-base.sh
+      BASE=$(mr_base_sha) || {
+        [ "$?" -eq 1 ] || exit 1
+        echo "No merge request diff base for this commit, so nothing to compare."
+        exit 0
+      }
       echo "Comparing against $BASE"
-      git merge-base "$BASE" HEAD >/dev/null 2>&1 || git fetch --unshallow origin "$CI_COMMIT_SHA"
       bash ./scripts/checks/check-pinned-version.sh "$BASE"
 
 skill-version-bump-check:
@@ -509,11 +512,14 @@ skill-version-bump-check:
   script:
     - apk add --no-cache git
     - |
-      if ! git fetch origin "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --depth=1; then
-        git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=50
-        export BASE_REF_OVERRIDE="origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
-      fi
-      python3 scripts/checks/check-skill-version-bump.py --ci --no-worktree ${BASE_REF_OVERRIDE:+--base-ref "$BASE_REF_OVERRIDE"}
+      . scripts/checks/mr-base.sh
+      BASE=$(mr_base_sha) || {
+        [ "$?" -eq 1 ] || exit 1
+        echo "No merge request diff base for this commit, so nothing to compare."
+        exit 0
+      }
+      python3 scripts/checks/check-skill-version-bump.py --ci --no-worktree --base-ref "$BASE"
+      sh scripts/checks/mr-base_test.sh
 
 prompt-version-bump-check:
   stage: lint
@@ -526,11 +532,13 @@ prompt-version-bump-check:
   script:
     - apk add --no-cache git
     - |
-      if ! git fetch origin "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --depth=1; then
-        git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=50
-        export CI_MERGE_REQUEST_DIFF_BASE_SHA="origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
-      fi
-      sh scripts/checks/check-prompt-version-bump.sh
+      . scripts/checks/mr-base.sh
+      BASE=$(mr_base_sha) || {
+        [ "$?" -eq 1 ] || exit 1
+        echo "No merge request diff base for this commit, so nothing to compare."
+        exit 0
+      }
+      sh scripts/checks/check-prompt-version-bump.sh "$BASE"
 
 iglu-schema-check:
   stage: lint
@@ -1003,7 +1011,12 @@ cli-integration-test:
     - bash scripts/ci/stage-orbit-cli.sh orbit-cli-e2e
     - cargo nextest run --profile ci --test cli --test outside_repository --no-fail-fast
     - mv target/nextest/ci/junit.xml target/nextest/ci/junit-cli.xml
-    - cargo nextest run --profile ci -p orbit-cli --test remote_cli --test no_index --no-fail-fast
+    - cargo nextest run --profile ci -p orbit-cli --test remote_cli --test no_index --test playbook_cli --no-fail-fast
+    - ./target/debug/orbit playbook check
+    - |
+      if [ -n "${CI_MERGE_REQUEST_ID:-}" ]; then
+        ./target/debug/orbit playbook run mr-blast-radius -i "mr_id=$CI_MERGE_REQUEST_ID" --dry-run
+      fi
     - sccache --show-stats || true
   artifacts:
     paths:
@@ -1404,6 +1417,8 @@ semantic-release:
   needs:
     - job: build-proto-gem
       optional: true
+    - job: e2e
+      optional: true
   rules:
     - if: $CI_PROJECT_ID != $CANONICAL_PROJECT_ID
       when: never
@@ -1557,6 +1572,43 @@ ai:docs:
   variables:
     AI_AGENT: docs
     GOOGLE_CLOUD_LOCATION: "global"
+
+playbook:mr-blast-radius:
+  stage: ai
+  extends:
+    - .test-template
+  needs: []
+  allow_failure: true
+  environment:
+    name: orbit-playbooks
+    action: access
+  rules:
+    - if: $CI_PROJECT_ID != $CANONICAL_PROJECT_ID
+      when: never
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event' && $CI_MERGE_REQUEST_SOURCE_PROJECT_PATH == $CI_PROJECT_PATH
+      when: manual
+  script:
+    - cargo build -p orbit-cli --bin orbit
+    - ./target/debug/orbit playbook check
+    - |
+      if [ -n "${ORBIT_PLAYBOOK_TOKEN:-}" ]; then
+        ORBIT_API_BASE_URL="$CI_SERVER_URL" \
+        ORBIT_AUTH_HEADER_NAME="PRIVATE-TOKEN" \
+        ORBIT_AUTH_HEADER_VALUE="$ORBIT_PLAYBOOK_TOKEN" \
+        ./target/debug/orbit playbook run mr-blast-radius \
+          -i "mr_id=$CI_MERGE_REQUEST_ID" \
+          -o mr-blast-radius.md
+        cat mr-blast-radius.md
+      else
+        ./target/debug/orbit playbook run mr-blast-radius \
+          -i "mr_id=$CI_MERGE_REQUEST_ID" \
+          --dry-run | tee mr-blast-radius.md
+      fi
+  artifacts:
+    when: always
+    paths:
+      - mr-blast-radius.md
+    expire_in: 1 week
 
 e2e:
   stage: e2e

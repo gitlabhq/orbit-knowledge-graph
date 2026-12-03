@@ -3,7 +3,9 @@ mod support;
 use std::time::Duration;
 
 use indexing_engine_next::nats::NatsSettings;
-use indexing_engine_next::{ClusterPoolConfig, EngineConfig, Lane, LaneConfig, LaneId, PoolConfig};
+use indexing_engine_next::{
+    ClusterPoolConfig, EngineConfig, Lane, LaneConfig, LaneId, PoolConfig, read_duration,
+};
 use support::nonzero;
 
 fn read_lane_timeout(timeout: &str) -> Result<Duration, String> {
@@ -105,6 +107,16 @@ fn a_duration_with_an_unknown_unit_is_rejected() {
     let error = read_lane_timeout("15w").unwrap_err();
 
     assert!(error.contains("must end in ms, s, m, h or d"), "{error}");
+}
+
+#[test]
+fn a_duration_too_long_to_count_is_rejected() {
+    let error = read_duration("300000000000000000d").unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "duration \"300000000000000000d\" is too long"
+    );
 }
 
 #[test]

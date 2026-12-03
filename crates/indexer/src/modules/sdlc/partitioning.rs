@@ -9,7 +9,7 @@ use ontology::{Extract, Ontology};
 
 use crate::handler::HandlerError;
 
-use super::datalake::DatalakeQuery;
+use super::datalake::{DatalakeError, DatalakeQuery};
 use orbit_utils::traversal_path::TraversalPath;
 
 const TARGET_BUCKET_COUNT: i64 = 10_000;
@@ -87,14 +87,19 @@ impl PartitionStrategy {
             return Ok(Vec::new());
         }
 
-        let batches = datalake
+        let batches = match datalake
             .query_batches(
                 &self.probe_sql(traversal_path),
                 probe_params(traversal_path),
                 None,
             )
             .await
-            .map_err(|err| HandlerError::from(err).prefix_message_with("partition probe failed"))?;
+        {
+            Err(DatalakeError::SourceUnavailable(_)) => return Ok(Vec::new()),
+            probe => probe.map_err(|err| {
+                HandlerError::from(err).prefix_message_with("partition probe failed")
+            })?,
+        };
         let cuts = parse_cut_tuples(&batches, self.key_columns.len());
 
         if cuts.len() < self.count as usize {
@@ -232,7 +237,7 @@ fn parse_batch_cuts(batch: &RecordBatch, key_len: usize) -> Vec<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modules::sdlc::datalake::{DatalakeError, RecordBatchStream};
+    use crate::modules::sdlc::datalake::RecordBatchStream;
     use arrow::array::ArrayRef;
     use arrow::datatypes::{DataType, Field, Schema};
     use async_trait::async_trait;

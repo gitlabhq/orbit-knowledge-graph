@@ -119,8 +119,8 @@ fn keyset_page(select: &str, table: &str, where_clause: &str, order_by: &[String
     format!(
         "SELECT {select} FROM {table} WHERE {page_filter} \
          AND ({keys}) IN (SELECT {keys} FROM {table} WHERE {page_filter} \
-         ORDER BY {keys} LIMIT {{{{batch_size}}}}) \
-         ORDER BY {keys} LIMIT {{{{batch_size}}}}"
+         ORDER BY {keys} LIMIT {{{{batch_size}}}} WITH TIES) \
+         ORDER BY {keys} LIMIT {{{{batch_size}}}} WITH TIES"
     )
 }
 

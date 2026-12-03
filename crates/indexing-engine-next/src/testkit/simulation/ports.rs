@@ -15,6 +15,7 @@ use crate::versioned::{DeleteOutcome, Revision, Versioned, VersionedStore, Write
 
 use super::SimulatedKeyValue;
 use super::world::{Actor, SharedWorld, StepKind, ticks_in};
+use crate::testkit::memory::build_timer_store;
 
 struct SimulatedPorts {
     world: SharedWorld,
@@ -39,8 +40,9 @@ pub(super) fn build_ports(world: &SharedWorld, actor: Actor) -> Ports {
         leases: ports.clone(),
         pending: ports.clone(),
         progress: ports,
+        timers: build_timer_store(),
         ledger: world.ledger.clone(),
-        done: world.done.clone(),
+        events: world.events.clone(),
     }
 }
 
@@ -228,7 +230,7 @@ impl Observer for SimulatedPorts {
                     world.apply_task_event(self.actor, event);
                 }
             }
-            EngineEvent::Lane(_) => {}
+            EngineEvent::Lane(_) | EngineEvent::Trigger(_) => {}
         }
     }
 }

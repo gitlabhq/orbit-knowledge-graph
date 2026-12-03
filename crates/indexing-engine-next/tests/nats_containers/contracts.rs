@@ -16,7 +16,7 @@ use indexing_engine_next::testkit::simulation::SimulatedNats;
 use indexing_engine_next::versioned::{
     DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome,
 };
-use indexing_engine_next::{JobId, Key, MAX_TASK_AGE, NonZeroDuration, Tenant};
+use indexing_engine_next::{JobId, Key, MAX_TASK_AGE, NonZeroDuration, Tenant, TimerKey};
 use indexing_engine_next::{Lane, LaneId};
 
 const WORKER: &str = "contract.worker";
@@ -186,6 +186,11 @@ async fn check_every_contract(mut harness: Harness) {
         progress_of(2),
     )
     .await;
+    let timer = TimerKey {
+        planner: "contract.planner".to_owned(),
+        timer: "refresh".to_owned(),
+    };
+    a_write_or_delete_needs_the_version_of_the_last_read(ports.timers.as_ref(), timer, 1, 2).await;
     a_task_with_a_live_copy_is_published_once(&ports).await;
     a_lane_delivers_only_its_own_tasks(&ports).await;
     a_delivered_task_waits_for_its_ack_and_stays_gone_after_the_ack_wait(&harness).await;

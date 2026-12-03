@@ -41,6 +41,6 @@ WHERE {{ page_filter }}
     FROM siphon_ai_governance_sessions
     WHERE {{ page_filter }}
     ORDER BY traversal_path, session_started_at, id
-    LIMIT {{batch_size}})
+    LIMIT {{batch_size}} WITH TIES)
 ORDER BY traversal_path, session_started_at, id
-LIMIT {{batch_size}}
+LIMIT {{batch_size}} WITH TIES

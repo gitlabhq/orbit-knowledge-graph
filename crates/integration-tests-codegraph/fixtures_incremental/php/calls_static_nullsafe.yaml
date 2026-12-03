@@ -237,14 +237,14 @@ tests:
     assert:
       - { row_count: 1 }
 
-  - name: "Known gap: chained call on inline new (new Builder())->where()"
+  - name: "Chained call on inline new: CallSites.chainedOnNew -> Builder.where"
     query: |
       MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
       WHERE caller.fqn = 'App\Service\CallSites\chainedOnNew'
         AND callee.fqn = 'App\Query\Builder\where'
       RETURN caller.fqn AS c
     assert:
-      - { empty: true }
+      - { row_count: 1 }
 
   - name: "Nullsafe call head: UserRepo.findSafe -> Builder.where"
     query: |
