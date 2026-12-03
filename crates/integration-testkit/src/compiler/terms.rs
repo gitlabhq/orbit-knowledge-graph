@@ -85,7 +85,14 @@ pub enum Expr {
 }
 
 const OPEN: &str = "...";
-const SET_HEADS: [&str; 4] = ["outgoing", "incoming", "relationships", "tables"];
+const SET_HEADS: [&str; 6] = [
+    "outgoing",
+    "incoming",
+    "relationships",
+    "tables",
+    "incoming_scoped",
+    "incoming_cross_scope",
+];
 
 pub fn expression(text: &str) -> Result<Expr, String> {
     build(&parse(text)?)
@@ -221,6 +228,8 @@ fn sequence(terms: &[Term]) -> Result<Vec<Expr>, String> {
                 let set = *open == '['
                     && (before(1) == Some("IN")
                         || (before(2) == Some("HAS") && before(1) == Some("ANY"))
+                        || (before(2) == Some("PREFIX")
+                            && matches!(before(1), Some("UNION" | "SET")))
                         || (before(1) == Some("=")
                             && before(2).is_some_and(|name| SET_HEADS.contains(&name))));
                 let mut items = list(inner, set)?;

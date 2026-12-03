@@ -1947,6 +1947,15 @@ fn expression_matching_ignores_commutative_order_but_not_meaning() {
             "x  outgoing=[t1, t2]   incoming=[]",
         ),
         ("NOT (a = 1)", "NOT(1 = a)"),
+        (
+            "f.p PREFIX UNION ['2/', '1/']",
+            "f.p PREFIX UNION ['1/', '2/']",
+        ),
+        ("f.p PREFIX SET ['2/', '1/']", "f.p PREFIX SET ['1/', '2/']"),
+        (
+            "c incoming_scoped=[B, A] incoming_cross_scope=[D, C]",
+            "c incoming_scoped=[A, B] incoming_cross_scope=[C, D]",
+        ),
     ] {
         assert!(same(pattern, actual), "{pattern} vs {actual}");
     }
@@ -1963,6 +1972,7 @@ fn expression_matching_ignores_commutative_order_but_not_meaning() {
         ("x = 'a  b'", "x = 'a b'"),
         ("a.x DESC, a.y", "a.y, a.x DESC"),
         ("a.id IN [1, 2]", "a.id IN [1, 2, 3]"),
+        ("f.p PREFIX UNION ['1/']", "f.p PREFIX UNION ['1/', '2/']"),
     ] {
         assert!(!same(pattern, actual), "{pattern} vs {actual}");
     }
