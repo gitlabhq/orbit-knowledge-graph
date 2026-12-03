@@ -4,7 +4,7 @@ use smallvec::SmallVec;
 
 use crate::base::id::Id;
 use crate::exec::Engine;
-use crate::exec::store::{Kept, Local, Piece, SetIndex, Shared, Tails};
+use crate::exec::store::{Kept, Local, Piece, SetIndex, Shared, TREE, Tails};
 use crate::observe::Event;
 use crate::plan::{At, Body, Cases, Op, Phase, ROUNDS};
 use crate::program::expr::Expr;
@@ -112,7 +112,9 @@ impl<'t> View<'t> {
         let mut path = Vec::new();
         let mut c = self.cursor(at);
         let found = loop {
-            if let Some(&known) = self.local.scopes.get(&Loc::from(c)) {
+            if let Some(&(shape, known)) = self.local.scopes.get(&Loc::from(c))
+                && shape == self.local.shape
+            {
                 break known;
             }
             path.push(Loc::from(c));
@@ -125,7 +127,7 @@ impl<'t> View<'t> {
             }
         };
         for node in path {
-            self.local.scopes.insert(node, found);
+            self.local.scopes.insert(node, (self.local.shape, found));
         }
         found
     }
@@ -542,8 +544,8 @@ fn store(view: &mut View<'_>, key: Key, found: &Vals, read: Vec<Key>, cache: Cac
     let provisional = !read.is_empty();
     let kept = Kept {
         vals: found.clone(),
-        deps: view.local.used,
-        stamp: view.local.stamp(view.local.used),
+        deps: view.local.used | 1 << TREE,
+        stamp: view.local.stamp(view.local.used | 1 << TREE),
         within: provisional.then_some((view.local.round, read)),
         hit: Cell::new(false),
     };

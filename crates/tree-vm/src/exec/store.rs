@@ -20,6 +20,9 @@ use crate::tree::{Edge, GroupIds, NodeSpec};
 pub(crate) type Piece = FxHashMap<((u32, Id<NodeSpec>), u32), Vec<(u32, Id<NodeSpec>)>>;
 /// Locations hold the tree's index within its set, since sets sit at different offsets per task.
 pub(crate) type SetIndex = FxHashMap<u32, Vec<Loc>>;
+/// Every memo reads its tree, so the tree takes the last epoch slot and a write moves it instead of clearing memos.
+pub(crate) const TREE: usize = 63;
+
 pub(crate) type Tails = FxHashMap<u32, Vec<u32>>;
 
 /// What one write reaches along `derives`, read off the plan once.
@@ -187,11 +190,6 @@ impl Memos {
             }
         }
     }
-
-    fn clear(&mut self) {
-        self.entries.clear();
-        self.clocks.clear();
-    }
 }
 
 #[derive(Default)]
@@ -213,7 +211,8 @@ pub(crate) struct Local {
     pub(crate) epochs: Vec<u64>,
     pub(crate) states: Vec<Option<Box<dyn Any>>>,
     pub(crate) scratch: Vec<Scratch>,
-    pub(crate) scopes: FxHashMap<Loc, Option<Loc>>,
+    pub(crate) scopes: FxHashMap<Loc, (u64, Option<Loc>)>,
+    pub(crate) shape: u64,
     pub(crate) groups: OnceCell<GroupIds>,
     pub(crate) piece: Box<[OnceCell<Piece>]>,
     pub(crate) sets: Box<[OnceCell<SetIndex>]>,
@@ -232,10 +231,11 @@ impl Local {
             round: 0,
             written: 0,
             used: 0,
-            epochs: vec![0; modules],
+            epochs: vec![0; 64],
             states: (0..modules).map(|_| None).collect(),
             scratch: Vec::new(),
             scopes: FxHashMap::default(),
+            shape: 0,
             groups: OnceCell::new(),
             piece: fresh(count).into(),
             sets: fresh(count).into(),
@@ -257,7 +257,7 @@ impl Local {
 
     pub(crate) fn dirty(&mut self, dirt: Dirt) {
         if dirt.memos {
-            self.memos.clear();
+            self.epochs[TREE] += 1;
         }
         if dirt.indexes {
             self.piece.iter_mut().for_each(|p| _ = p.take());
@@ -265,7 +265,7 @@ impl Local {
             self.tails.iter_mut().for_each(|p| _ = p.take());
         }
         if dirt.shape {
-            self.scopes.clear();
+            self.shape += 1;
             self.groups.take();
         }
         if dirt.states != 0 {
