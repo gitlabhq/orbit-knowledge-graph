@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
+use crate::base::id::Id;
 use crate::program::Labels;
 use crate::sentinel::Stop;
+use crate::tree::NodeSpec;
 #[cfg(feature = "profile")]
 use crate::{
-    base::id::Id,
     program::{Key, expr::IndexSpec, host::Entry, host::Kind},
-    tree::{Edge, NodeSpec, value::Vals},
+    tree::{Edge, value::Vals},
 };
 
 pub trait Observer: Send + Sync {
@@ -25,25 +26,6 @@ pub(crate) struct Observed {
 impl Observed {
     pub(crate) fn on(&self, e: Event<'_>) {
         self.observer.on(&self.group, e);
-    }
-
-    pub(crate) fn span<T>(&self, what: impl std::fmt::Display, f: impl FnOnce() -> T) -> T {
-        #[cfg(feature = "profile")]
-        let what = what.to_string();
-        #[cfg(feature = "profile")]
-        self.on(Event::Engine {
-            what: &what,
-            begin: true,
-        });
-        #[cfg(not(feature = "profile"))]
-        let _ = what;
-        let out = f();
-        #[cfg(feature = "profile")]
-        self.on(Event::Engine {
-            what: &what,
-            begin: false,
-        });
-        out
     }
 }
 
@@ -125,6 +107,20 @@ pub enum Event<'a> {
     },
     #[cfg(feature = "profile")]
     Emit(&'a Edge),
+    Node {
+        at: u32,
+        tree: &'a str,
+        begin: bool,
+    },
+    Fired {
+        at: u32,
+        tree: &'a str,
+        node: Id<NodeSpec>,
+    },
+    Dirty {
+        resource: u32,
+        cause: u32,
+    },
     Transition(&'a Transition),
     Checkpoint {
         machine: &'static str,

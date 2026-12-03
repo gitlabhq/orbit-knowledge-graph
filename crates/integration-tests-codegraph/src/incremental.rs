@@ -170,19 +170,12 @@ fn index_and_check(yaml: &str, budget: Option<&Meter>) -> Result<(), Error> {
         &suite.skipped,
         &suite.limited,
     );
-    let mut engine = engine;
-    let snapshots = tempfile::tempdir().expect("snapshot directory");
-    let snapshot = snapshots.path().join("graph.bin");
-
     for step in &suite.steps {
-        if step.snapshot {
-            state
-                .save(&engine, tree_vm::DirStore::at(&snapshot))
-                .and_then(|pending| pending.commit())
-                .expect("save snapshot");
-            (engine, state) =
-                driver::open(&snapshot, lang_id, Config::UNLIMITED).expect("load snapshot");
-        }
+        assert!(
+            !step.snapshot,
+            "suite {:?}: snapshots are not supported",
+            suite.name
+        );
         for removed in &step.remove {
             std::fs::remove_file(repo.path().join(removed)).ok();
         }

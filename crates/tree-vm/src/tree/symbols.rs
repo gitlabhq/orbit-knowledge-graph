@@ -46,16 +46,6 @@ impl<K: Copy + Default + TryFrom<u32> + Into<u32>> Interner<K> {
                 .resolve(&Spur::try_from_usize(i as usize - 1).expect("invalid spur")),
         }
     }
-
-    pub(crate) fn names(&self) -> Vec<String> {
-        let mut pairs: Vec<(usize, &str)> = self
-            .rodeo
-            .iter()
-            .map(|(k, v)| (k.into_usize(), v))
-            .collect();
-        pairs.sort_by_key(|(k, _)| *k);
-        pairs.into_iter().map(|(_, v)| v.to_string()).collect()
-    }
 }
 
 type Lists = (FxHashMap<Arc<[Val]>, u32>, Vec<Arc<[Val]>>);

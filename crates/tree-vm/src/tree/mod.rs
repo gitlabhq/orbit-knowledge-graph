@@ -12,6 +12,7 @@ mod cursor;
 pub(crate) mod edit;
 pub(crate) mod group;
 mod node;
+mod view;
 
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -20,9 +21,10 @@ use crate::base::id::Id;
 pub use crate::tree::edge::{EDGE_ATTRIBUTES, Edge, EdgeAttribute, EdgeKind};
 use arena::Entry;
 pub use build::{NodeRef, TreeBuilder};
-pub use cursor::{Node, Part, Trees};
+pub use cursor::Node;
 pub use group::GroupIds;
 pub use node::{NodeSpec, Tag};
+pub use view::{Part, Trees};
 
 #[derive(Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct TreeData {
@@ -116,38 +118,14 @@ impl Tree<Frozen> {
 
 pub enum Set {
     Building(Vec<Tree<Building>>),
-    Frozen {
-        trees: Vec<Tree>,
-        caches: Vec<IndexCache>,
-        group: Vec<u32>,
-    },
+    Frozen(Vec<Tree>),
 }
 
 impl Set {
-    pub fn frozen(trees: Vec<Tree>) -> Set {
-        let group = groups_of(&trees);
-        let caches = (0..group.last().map_or(0, |&g| g as usize + 1))
-            .map(|_| IndexCache::default())
-            .collect();
-        Set::Frozen {
-            trees,
-            caches,
-            group,
-        }
-    }
-
     pub fn part(&self) -> Part<'_> {
         match self {
             Set::Building(trees) => Part::Building(trees),
-            Set::Frozen {
-                trees,
-                caches,
-                group,
-            } => Part::Frozen {
-                trees,
-                caches,
-                group,
-            },
+            Set::Frozen(trees) => Part::Frozen(trees),
         }
     }
 
@@ -157,7 +135,7 @@ impl Set {
 
     pub fn thaw(self) -> Set {
         match self {
-            Set::Frozen { trees, .. } => Set::Building(trees.into_iter().map(Tree::thaw).collect()),
+            Set::Frozen(trees) => Set::Building(trees.into_iter().map(Tree::thaw).collect()),
             building => building,
         }
     }
@@ -165,23 +143,9 @@ impl Set {
     pub fn into_frozen(self) -> Vec<Tree> {
         match self {
             Set::Building(trees) => trees.into_iter().map(Tree::freeze).collect(),
-            Set::Frozen { trees, .. } => trees,
+            Set::Frozen(trees) => trees,
         }
     }
-}
-
-pub(crate) fn groups_of<S>(trees: &[Tree<S>]) -> Vec<u32> {
-    let mut at = 0u32;
-    trees
-        .iter()
-        .enumerate()
-        .map(|(k, tree)| {
-            if k > 0 && tree.mount.is_none() {
-                at += 1;
-            }
-            at
-        })
-        .collect()
 }
 
 pub fn tag(tree: &mut Tree<Frozen>, node: Id<NodeSpec>, key: u32, val: u32) {
@@ -218,19 +182,6 @@ pub struct Mount {
     pub pos: u32,
     pub host: u32,
     pub frontend: u32,
-}
-
-pub type Piece = FxHashMap<((u32, Id<NodeSpec>), u32), Vec<(u32, Id<NodeSpec>)>>;
-
-#[derive(Clone, Default)]
-pub struct IndexCache(std::sync::OnceLock<Box<[std::sync::OnceLock<Piece>]>>);
-
-impl IndexCache {
-    pub fn piece(&self, count: usize, id: usize, build: impl FnOnce() -> Piece) -> &Piece {
-        self.0
-            .get_or_init(|| (0..count).map(|_| std::sync::OnceLock::new()).collect())[id]
-            .get_or_init(build)
-    }
 }
 
 fn order_mounted(group: &mut Vec<Tree<Building>>) {
@@ -283,10 +234,9 @@ impl TreeData {
 
     pub fn set_tag(&mut self, node: Id<NodeSpec>, key: u32, val: u32) {
         let tags = self.tags.entry(node).or_default();
-        if let Some(tag) = tags.iter_mut().find(|tag| tag.key == key) {
-            tag.val = val;
-        } else {
-            tags.push(Tag { key, val });
+        match tags.iter_mut().find(|tag| tag.key == key) {
+            Some(tag) => tag.val = val,
+            None => tags.push(Tag { key, val }),
         }
     }
 

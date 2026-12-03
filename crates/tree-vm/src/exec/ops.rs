@@ -3,20 +3,35 @@ use std::cell::Cell;
 use smallvec::SmallVec;
 
 use crate::base::id::Id;
-use crate::exec::run::{Memo, Run};
-#[cfg(feature = "profile")]
-use crate::observe::{Event, MemoOp};
-use crate::plan::{At, Op};
-use crate::program::expr::{Expr, IndexSpec};
+use crate::exec::Engine;
+use crate::exec::store::{Kept, Local, Piece, SetIndex, Shared, Tails};
+use crate::observe::Event;
+use crate::plan::{At, Body, Cases, Op, Phase, ROUNDS};
+use crate::program::expr::Expr;
 use crate::program::host::{Arg, Entry, Kind};
 use crate::program::out::WHOLE;
-use crate::program::{Cache, Cases, Key, Match, Scratch};
+use crate::program::{Cache, Key, Match, Scratch};
+use crate::sentinel::Meter;
+use crate::tree::graph::Graph;
+use crate::tree::symbols::{Symbols, TreeSet};
 use crate::tree::value::{Distinct, Loc, Val, Vals};
-use crate::tree::{Node, Piece};
+use crate::tree::{EdgeKind, GroupIds, Node, Tree, Trees};
 
 type Args = SmallVec<[Vals; 3]>;
 
-const ROUNDS: u32 = 64;
+/// One tree's borrowed view over the trees and its resources, made fresh for each op.
+pub(crate) struct View<'t> {
+    pub(crate) engine: &'t Engine,
+    pub(crate) trees: Trees<'t>,
+    pub(crate) ti: Id<Tree>,
+    pub(crate) rules: usize,
+    pub(crate) phase: &'t Phase,
+    pub(crate) meter: &'t Meter,
+    pub(crate) graph: Option<&'t Graph>,
+    pub(crate) shared: Option<&'t Shared>,
+    pub(crate) own: Option<Id<TreeSet>>,
+    pub(crate) local: &'t mut Local,
+}
 
 #[derive(Clone, Copy)]
 enum Combine {
@@ -25,73 +40,288 @@ enum Combine {
     Union,
 }
 
-impl Scratch {
-    fn matches(&mut self, run: &Run<'_>, at: &Match, c: Node<'_>, bound: &[(u16, u16)]) -> bool {
-        if at.owner.is_some_and(|l| usize::from(l) != run.input.rules)
-            || !at.capture(run.symbols(), c, &mut self.caps, bound)
-        {
-            return false;
+impl<'t> View<'t> {
+    pub(crate) fn symbols(&self) -> &'t Symbols {
+        &self.engine.image.symbols
+    }
+
+    pub(crate) fn cursor(&self, at: Loc) -> Node<'t> {
+        Node::new(self.trees, at.ti, at.node).metered(self.meter)
+    }
+
+    pub(crate) fn text_of(&self, val: Val) -> Option<u32> {
+        match val {
+            Val::Sym(sym) => Some(sym),
+            Val::Node(loc) | Val::Type(loc) => {
+                Some(self.trees.get(loc.ti).sym_of(loc.node, self.symbols())).filter(|&s| s != 0)
+            }
+            _ => None,
         }
-        let n = at.slots.len();
-        if self.vals.len() < n {
-            self.vals.resize(n, Vals::new());
+    }
+
+    pub(crate) fn group_ids(&self) -> GroupIds {
+        let root = Loc {
+            ti: self.ti,
+            node: Id::new(0),
+        };
+        (self.local.groups)
+            .get_or_init(|| GroupIds::new(self.ti, self.cursor(root).host_root()))
+            .clone()
+    }
+
+    /// A module starts on the first read of its state since it was last dirtied.
+    pub(crate) fn state<S: 'static>(&mut self, slot: u8) -> &mut S {
+        let at = usize::from(slot);
+        if self.local.states[at].is_none() {
+            let hooks = &self.engine.hooks[at];
+            self.local.states[at] = Some((hooks.state)());
+            (hooks.start)(self, slot);
         }
-        self.vals[0] = SmallVec::from_elem(Val::Node(c.into()), 1);
-        for slot in 1..n {
-            let filter = at.slots.filter(slot as u16);
-            self.vals[slot] = self.caps[slot]
-                .iter()
-                .copied()
-                .filter(|l| filter.admits(c.jump(l.ti, l.node).kind()))
-                .map(Val::Node)
+        (self.local.states[at].as_mut())
+            .and_then(|s| s.downcast_mut())
+            .expect("each slot holds its module's state")
+    }
+
+    pub(crate) fn wrote_state(&mut self, slot: u8) {
+        self.local.written += 1;
+        let dirt = self.engine.dirts.state[usize::from(slot)];
+        self.local.dirty(dirt);
+    }
+
+    pub(crate) fn shadow(&self, id: Id<Entry>) -> Id<Entry> {
+        self.phase.shadow(self.rules, id)
+    }
+
+    pub(crate) fn call(&mut self, id: Id<Entry>, args: &[Vals]) -> Vals {
+        let id = self.shadow(id);
+        cached(self, id, args.iter().cloned().collect())
+    }
+
+    fn count(&mut self, id: Id<Entry>, f: fn(&mut crate::program::counters::Counts)) {
+        crate::program::counters::count(&mut self.local.counts, id, f);
+    }
+
+    pub(crate) fn scope_above(&mut self, at: Loc) -> Option<Loc> {
+        let kinds = &self.engine.image.pipeline.enclosing;
+        let mut path = Vec::new();
+        let mut c = self.cursor(at);
+        let found = loop {
+            if let Some(&known) = self.local.scopes.get(&Loc::from(c)) {
+                break known;
+            }
+            path.push(Loc::from(c));
+            match c.parent() {
+                None => break None,
+                Some(p) if kinds.contains(&p.kind()) || p.parent().is_none() => {
+                    break Some(Loc::from(p));
+                }
+                Some(p) => c = p,
+            }
+        };
+        for node in path {
+            self.local.scopes.insert(node, found);
+        }
+        found
+    }
+
+    pub(crate) fn edge_targets(
+        &mut self,
+        kind: EdgeKind,
+        key: Option<u8>,
+        from: Loc,
+    ) -> impl Iterator<Item = Loc> + use<'t> {
+        self.local.out.reads.push((kind, from.ti, from.node));
+        let (all, keyed): (&[Loc], &[(Loc, Loc)]) = match (self.graph, key) {
+            (None, _) => (&[], &[]),
+            (Some(g), None) => (g.targets(kind, from), &[]),
+            (Some(g), Some(slot)) => (&[], g.by_attribute(usize::from(slot), kind, from)),
+        };
+        all.iter().copied().chain(keyed.iter().map(|&(_, to)| to))
+    }
+
+    pub(crate) fn piece(&self, ti: Id<Tree>, ix: u32) -> Option<(Id<Tree>, &Piece)> {
+        let shared = self.shared?;
+        let trees = self.trees;
+        let top = Id::new(ti.get() - trees.get(ti).mount.map_or(0, |m| m.pos));
+        let set = trees.set_of(top);
+        let build = || build_piece(self, top, ix);
+        let piece = match self.own == Some(set) {
+            true => self.local.piece[ix as usize].get_or_init(build),
+            false => {
+                let at = top.get() - trees.range(set).start;
+                shared.piece(set, at, ix, build)
+            }
+        };
+        Some((top, piece))
+    }
+
+    pub(crate) fn set_index(&self, set: Id<TreeSet>, ix: u32) -> Option<(u32, &SetIndex)> {
+        let shared = self.shared?;
+        let start = self.trees.range(set).start;
+        let build = || self.build_set_index(set, ix);
+        let found = match self.own == Some(set) {
+            true => self.local.sets[ix as usize].get_or_init(build),
+            false => shared.set_index(set, ix, build),
+        };
+        Some((start, found))
+    }
+
+    fn build_set_index(&self, set: Id<TreeSet>, ix: u32) -> SetIndex {
+        let trees = self.trees;
+        let range = trees.range(set);
+        let mut map = SetIndex::default();
+        for ti in range.clone().map(Id::new) {
+            if trees.get(ti).mount.is_some() {
+                continue;
+            }
+            let Some((_, piece)) = self.piece(ti, ix) else {
+                continue;
+            };
+            for (&(anchor, key), nodes) in piece {
+                if anchor == (WHOLE, Id::new(WHOLE)) {
+                    let at = |&(pos, node)| Loc {
+                        ti: Id::new(ti.get() - range.start + pos),
+                        node,
+                    };
+                    map.entry(key).or_default().extend(nodes.iter().map(at));
+                }
+            }
+        }
+        map
+    }
+
+    pub(crate) fn tails(&self, set: Id<TreeSet>, ix: u32) -> Option<&Tails> {
+        let shared = self.shared?;
+        let build = || {
+            let syms = &self.symbols().syms;
+            let mut keys: Vec<u32> = (self.set_index(set, ix).into_iter())
+                .flat_map(|(_, m)| m.keys().copied())
                 .collect();
-        }
-        true
+            keys.sort_unstable();
+            let mut map = Tails::default();
+            for key in keys {
+                let text = syms.name(key).to_string();
+                for (at, _) in text.match_indices('/') {
+                    let lead = syms.intern(&text[..at]);
+                    map.entry(syms.intern(&text[at + 1..]))
+                        .or_default()
+                        .push(lead);
+                }
+            }
+            map
+        };
+        Some(match self.own == Some(set) {
+            true => self.local.tails[ix as usize].get_or_init(build),
+            false => shared.tails(set, ix, build),
+        })
     }
 }
 
-pub(crate) fn eval<'t>(run: &mut Run<'t>, expr: &'t Expr, caps: &[Vals]) -> Vals {
-    let mut w = run.scratch.pop().unwrap_or_else(|| Scratch::new(0));
+/// Indexing runs its keys in a throwaway view whose selects find nothing.
+fn build_piece(view: &View<'_>, top: Id<Tree>, ix: u32) -> Piece {
+    let engine = view.engine;
+    let rules = engine.rules_of(view.trees, top);
+    let mut local = Local::new(engine.hooks.len(), 0);
+    let mut inner = View {
+        engine,
+        trees: view.trees,
+        ti: top,
+        rules,
+        phase: view.phase,
+        meter: view.meter,
+        graph: None,
+        shared: None,
+        own: None,
+        local: &mut local,
+    };
+    let plan = &engine.image.plan;
+    let mine = plan.index_rules(ix);
+    let slots = mine.iter().map(|i| i.at.slots.len()).max().unwrap_or(1);
+    let mut w = Scratch::new(slots);
+    let mut out = Piece::default();
+    let root = inner.cursor(Loc {
+        ti: top,
+        node: Id::new(0),
+    });
+    for c in root.subtree() {
+        for rule in mine
+            .iter()
+            .filter(|i| i.at.kinds.iter().any(|&k| k == 0 || k == c.kind()))
+        {
+            if !matches(&mut w, &inner, &rule.at, c, &[]) {
+                continue;
+            }
+            let at = (c.ti().get() - top.get(), c.index());
+            let owner =
+                (inner.scope_above(Loc::from(c))).map_or(at, |l| (l.ti.get() - top.get(), l.node));
+            let keys = eval(&mut inner, &rule.key, &w.vals);
+            for key in keys.iter().filter_map(|&k| inner.text_of(k)) {
+                out.entry((owner, key)).or_default().push(at);
+                (out.entry(((WHOLE, Id::new(WHOLE)), key)).or_default()).push(at);
+            }
+        }
+    }
+    out
+}
+
+fn matches(
+    w: &mut Scratch,
+    view: &View<'_>,
+    at: &Match,
+    c: Node<'_>,
+    bound: &[(u16, u16)],
+) -> bool {
+    if at.owner.is_some_and(|l| usize::from(l) != view.rules)
+        || !at.capture(view.symbols(), c, &mut w.caps, bound)
+    {
+        return false;
+    }
+    let n = at.slots.len();
+    if w.vals.len() < n {
+        w.vals.resize(n, Vals::new());
+    }
+    w.vals[0] = SmallVec::from_elem(Val::Node(c.into()), 1);
+    for slot in 1..n {
+        let filter = at.slots.filter(slot as u16);
+        w.vals[slot] = (w.caps[slot].iter().copied())
+            .filter(|l| filter.admits(c.jump(l.ti, l.node).kind()))
+            .map(Val::Node)
+            .collect();
+    }
+    true
+}
+
+pub(crate) fn eval<'t>(view: &mut View<'t>, expr: &'t Expr, caps: &[Vals]) -> Vals {
+    let mut w = view.local.scratch.pop().unwrap_or_else(|| Scratch::new(0));
     w.vals.clear();
     w.vals.extend_from_slice(caps);
-    let found = value(run, expr, &mut w.vals);
-    run.scratch.push(w);
+    let found = value(view, expr, &mut w.vals);
+    view.local.scratch.push(w);
     found
 }
 
-pub(crate) fn call(run: &mut Run<'_>, id: Id<Entry>, args: &[Vals]) -> Vals {
-    let id = run.shadow(id);
-    cached(run, id, args.iter().cloned().collect())
-}
-
-pub(crate) fn fire<'t>(run: &mut Run<'t>, scan: At, cases: &'t Cases, slots: usize, node: Loc) {
-    let args: Args = SmallVec::from_elem(SmallVec::from_elem(Val::Node(node), 1), 1);
-    let start = run.plan.program(scan);
-    run_cases(run, start, cases, slots, &args);
-}
-
-fn value<'t>(run: &mut Run<'t>, expr: &'t Expr, env: &mut [Vals]) -> Vals {
+fn value<'t>(view: &mut View<'t>, expr: &'t Expr, env: &mut [Vals]) -> Vals {
     match expr {
         Expr::Var(slot) => env[usize::from(*slot)].clone(),
         Expr::Lit(val) => SmallVec::from_elem(*val, 1),
         Expr::Empty => Vals::new(),
-        Expr::Data(at) => run.image.pipeline.data[run.input.rules][usize::from(*at)].clone(),
+        Expr::Data(at) => view.engine.image.pipeline.data[view.rules][usize::from(*at)].clone(),
         Expr::Edges(kind, lacking) => {
             let mut out = Vals::new();
             for at in env[0].iter().filter_map(|v| v.loc()) {
-                out.extend(run.edge_targets(*kind, *lacking, at).map(Val::Node));
+                out.extend(view.edge_targets(*kind, *lacking, at).map(Val::Node));
             }
             out
         }
         Expr::Union(parts) => {
             let mut out = Vals::new();
             for part in parts.iter() {
-                out.extend(value(run, part, env));
+                out.extend(value(view, part, env));
             }
             out
         }
-        Expr::Or(a, b) => match value(run, a, env) {
-            found if found.is_empty() => value(run, b, env),
+        Expr::Or(a, b) => match value(view, a, env) {
+            found if found.is_empty() => value(view, b, env),
             found => found,
         },
         Expr::First(list, slot, body) | Expr::Every(list, slot, body) => {
@@ -99,12 +329,12 @@ fn value<'t>(run: &mut Run<'t>, expr: &'t Expr, env: &mut [Vals]) -> Vals {
                 Expr::Every(..) => Combine::Every,
                 _ => Combine::First,
             };
-            let list = value(run, list, env);
+            let list = value(view, list, env);
             let slot = usize::from(*slot);
             let saved = std::mem::take(&mut env[slot]);
-            let found = each(run, &list, how, |run, v| {
+            let found = each(view, &list, how, |view, v| {
                 env[slot] = SmallVec::from_elem(v, 1);
-                value(run, body, env)
+                value(view, body, env)
             });
             env[slot] = saved;
             found
@@ -112,27 +342,27 @@ fn value<'t>(run: &mut Run<'t>, expr: &'t Expr, env: &mut [Vals]) -> Vals {
         Expr::Call { f, direct, args } => {
             let f = match direct {
                 true => *f,
-                false => run.shadow(*f),
+                false => view.shadow(*f),
             };
-            let args: Args = args.iter().map(|a| value(run, a, env)).collect();
-            spread(run, f, args)
+            let args: Args = args.iter().map(|a| value(view, a, env)).collect();
+            spread(view, f, args)
         }
     }
 }
 
 fn each<'t>(
-    run: &mut Run<'t>,
+    view: &mut View<'t>,
     list: &Vals,
     how: Combine,
-    mut body: impl FnMut(&mut Run<'t>, Val) -> Vals,
+    mut body: impl FnMut(&mut View<'t>, Val) -> Vals,
 ) -> Vals {
     let mut acc: Option<Vals> = None;
     let mut union = Distinct::default();
     for &v in list {
-        if run.input.meter.killed() {
+        if view.meter.killed() {
             return Vals::new();
         }
-        let found = body(run, v);
+        let found = body(view, v);
         match how {
             Combine::First if !found.is_empty() => return found,
             Combine::First => {}
@@ -152,171 +382,132 @@ fn each<'t>(
     }
 }
 
-fn spread(run: &mut Run<'_>, callee: Id<Entry>, mut args: Args) -> Vals {
-    let registry = run.registry();
+fn spread(view: &mut View<'_>, callee: Id<Entry>, mut args: Args) -> Vals {
+    let registry = &view.engine.image.pipeline.registry;
     let at = match registry.def_of(callee) {
         Some(_) => (args.first().is_some_and(|a| a.len() != 1)).then_some(0),
-        None => registry
-            .function(callee)
-            .sig
-            .iter()
-            .zip(&args)
+        None => (registry.function(callee).sig.iter().zip(&args))
             .position(|(arg, vals)| *arg == Arg::One && vals.len() != 1),
     };
     let Some(at) = at else {
-        return cached(run, callee, args);
+        return cached(view, callee, args);
     };
     let list = std::mem::take(&mut args[at]);
-    each(run, &list, Combine::Union, |run, v| {
+    each(view, &list, Combine::Union, |view, v| {
         args[at] = SmallVec::from_elem(v, 1);
-        cached(run, callee, args.clone())
+        cached(view, callee, args.clone())
     })
 }
 
-struct Frame {
-    written: u64,
-    outer: rustc_hash::FxHashSet<Key>,
-    used: u64,
+fn key(view: &View<'_>, id: Id<Entry>, args: &[Vals]) -> Key {
+    let registry = &view.engine.image.pipeline.registry;
+    let mut key = SmallVec::new();
+    let native = registry.def_of(id).is_none().then(|| registry.function(id));
+    for (at, arg) in args.iter().enumerate() {
+        let counted = native.is_none_or(|f| matches!(f.arg(at), Arg::Set | Arg::Rest));
+        if counted {
+            key.push(Val::Sym(arg.len() as u32));
+        }
+        key.extend_from_slice(arg);
+    }
+    (id, key)
 }
 
-fn cached(run: &mut Run<'_>, callee: Id<Entry>, args: Args) -> Vals {
-    if !run.input.meter.tick() {
+/// Runs a callee's memo ops: enter, probe, body, settle the cycle, store.
+fn cached(view: &mut View<'_>, callee: Id<Entry>, args: Args) -> Vals {
+    if !view.meter.tick() {
         return Vals::new();
     }
-    let node = run.plan.callee[&callee];
-    let ops = run.plan.node(node).ops.clone();
+    let plan = &view.engine.image.plan;
+    let owner = plan.callee[&callee];
+    let ops = plan.node(owner).ops.clone();
     if ops.is_empty() {
-        return uncached(run, callee, &args);
+        return invoke_counted(view, callee, &args);
     }
-    let key = match run.registry().def_of(callee) {
-        Some(def) => (callee, run.image.pipeline.defs[def].key(&args)),
-        None => run.key(callee, run.registry().function(callee), &args),
-    };
-    #[cfg(feature = "profile")]
-    run.on(Event::Span { node, begin: true });
-    let found = memo(run, ops.start, callee, &key, &args);
-    #[cfg(feature = "profile")]
-    run.on(Event::Span { node, begin: false });
-    found
-}
-
-fn memo(run: &mut Run<'_>, start: At, callee: Id<Entry>, key: &Key, args: &[Vals]) -> Vals {
-    let plan = run.plan;
-    let (mut pc, mut found, mut frame) = (start, Vals::new(), None);
-    let (mut round, mut capped, mut killed, mut read) = (0, false, false, Vec::new());
+    let key = key(view, callee, &args);
+    let (mut found, mut pc, mut rounds) = (Vals::new(), ops.start, 0);
+    let (mut outer, mut written, mut read) = (Default::default(), 0, Vec::new());
+    let (mut killed, mut capped) = (false, false);
     loop {
         pc = match plan.op(pc) {
-            Op::MemoEnter { cycle } => match run.res.memo.open.get(key) {
-                Some(_)
-                    if run.registry().def_of(callee).is_none()
-                        && run.res.reinvoking.insert(key.clone()) =>
-                {
-                    found = invoke(run, callee, args);
-                    run.res.reinvoking.remove(key);
+            Op::MemoEnter { cycle } => match view.local.memos.open.get(&key) {
+                Some(_) if !is_def(view, callee) && view.local.reinvoking.insert(key.clone()) => {
+                    found = invoke(view, callee, &args);
+                    view.local.reinvoking.remove(&key);
                     *cycle
                 }
                 Some(partial) => {
                     found = partial.clone();
-                    #[cfg(feature = "profile")]
-                    memo_event(run, MemoOp::Busy, key);
-                    run.res.cycle_reads.insert(key.clone());
-                    run.res.used |= run.phase.deps[callee.index()];
+                    view.local.cycle_reads.insert(key.clone());
                     *cycle
                 }
                 None => pc + 1,
             },
-            Op::MemoGet { hit } => match run.res.memo.entries.get(key) {
-                Some(memo) if memo.fresh(&run.res.epochs, run.res.round) => {
-                    memo.hit.set(true);
-                    found = memo.vals.clone();
-                    let deps = memo.deps;
-                    let within = memo.within.as_ref().map(|(_, read)| read.clone());
-                    run.count(key.0, |c| c.hits += 1);
-                    #[cfg(feature = "profile")]
-                    memo_event(run, MemoOp::Hit, key);
-                    run.res.used |= deps;
-                    if let Some(within) = within {
-                        run.res.cycle_reads.extend(within);
-                    }
+            Op::MemoGet { hit } => match fresh(view, &key) {
+                Some((vals, within)) => {
+                    found = vals;
+                    view.local.cycle_reads.extend(within);
+                    view.count(callee, |c| c.hits += 1);
                     *hit
                 }
-                _ => pc + 1,
+                None => pc + 1,
             },
             Op::Open => {
-                run.sweep();
-                run.count(key.0, |c| c.misses += 1);
-                run.count(key.0, |c| c.calls += 1);
-                #[cfg(feature = "profile")]
-                memo_event(run, MemoOp::Miss, key);
-                run.res.memo.open.insert(key.clone(), Vals::new());
-                frame = Some(Frame {
-                    written: run.res.written,
-                    outer: std::mem::take(&mut run.res.cycle_reads),
-                    used: std::mem::take(&mut run.res.used),
-                });
+                view.count(callee, |c| c.misses += 1);
+                view.count(callee, |c| c.calls += 1);
+                view.local.memos.open.insert(key.clone(), Vals::new());
+                outer = std::mem::take(&mut view.local.cycle_reads);
+                written = view.local.written;
                 pc + 1
             }
             Op::Body => {
-                found =
-                    stacker::maybe_grow(128 * 1024, 4 * 1024 * 1024, || body(run, callee, args));
+                found = stacker::maybe_grow(128 * 1024, 4 * 1024 * 1024, || {
+                    body(view, callee, owner, &args)
+                });
+                killed = view.meter.killed();
                 pc + 1
             }
             Op::Settled { head } => {
-                if run.input.meter.killed() {
-                    killed = true;
-                    pc + 1
-                } else {
-                    let heads = run.res.cycle_reads.remove(key);
-                    let grew = heads
-                        && run.res.cycle_reads.is_empty()
-                        && run.res.memo.open.get(key).is_some_and(|partial| {
-                            !(found.len() == partial.len()
-                                && found.iter().all(|v| partial.contains(v)))
-                        });
-                    match grew {
-                        false => pc + 1,
-                        true if round + 1 == ROUNDS + 1 => {
-                            capped = true;
-                            pc + 1
-                        }
-                        true => {
-                            round += 1;
-                            run.count(key.0, |c| c.cycles += 1);
-                            #[cfg(feature = "profile")]
-                            memo_event(run, MemoOp::Rerun, key);
-                            run.res.memo.open.insert(key.clone(), found.clone());
-                            run.res.round += 1;
-                            *head
-                        }
+                let heads = view.local.cycle_reads.remove(&key);
+                let grew = !killed
+                    && heads
+                    && view.local.cycle_reads.is_empty()
+                    && (view.local.memos.open.get(&key)).is_some_and(|partial| {
+                        !(found.len() == partial.len() && found.iter().all(|v| partial.contains(v)))
+                    });
+                match grew {
+                    false => pc + 1,
+                    true if rounds == ROUNDS => {
+                        capped = true;
+                        pc + 1
+                    }
+                    true => {
+                        rounds += 1;
+                        view.count(callee, |c| c.cycles += 1);
+                        view.local.memos.open.insert(key.clone(), found.clone());
+                        view.local.round += 1;
+                        *head
                     }
                 }
             }
             Op::Close => {
-                run.res.memo.open.remove(key);
-                let f = frame.as_mut().expect("a memo closes the frame it opened");
-                read = run.res.cycle_reads.iter().cloned().collect();
-                run.res.cycle_reads.extend(std::mem::take(&mut f.outer));
+                view.local.memos.open.remove(&key);
+                read = view.local.cycle_reads.iter().cloned().collect();
+                view.local.cycle_reads.extend(std::mem::take(&mut outer));
                 pc + 1
             }
             Op::Put => {
-                let f = frame.take().expect("a memo puts after it closes");
-                if killed {
-                    run.res.used |= f.used;
-                    return Vals::new();
-                }
-                let cache = match run.registry().def_of(callee) {
-                    Some(def) => run.image.pipeline.defs[def].cache,
-                    None => Cache::On,
+                let cache = match &plan.node(owner).body {
+                    Body::Def(def) => def.cache,
+                    _ => Cache::On,
                 };
-                if f.written != run.res.written {
-                    #[cfg(feature = "profile")]
-                    memo_event(run, MemoOp::Discarded, key);
-                    run.res.memo.remove(key);
-                } else if cache == Cache::Off {
-                    run.res.memo.remove(key);
+                if killed {
+                    found = Vals::new();
+                } else if written != view.local.written || cache == Cache::Off {
+                    view.local.memos.entries.remove(&key);
                 } else {
                     store(
-                        run,
+                        view,
                         key.clone(),
                         &found,
                         std::mem::take(&mut read),
@@ -324,7 +515,6 @@ fn memo(run: &mut Run<'_>, start: At, callee: Id<Entry>, key: &Key, args: &[Vals
                         cache,
                     );
                 }
-                run.res.used |= f.used;
                 pc + 1
             }
             Op::Ret => return found,
@@ -333,90 +523,83 @@ fn memo(run: &mut Run<'_>, start: At, callee: Id<Entry>, key: &Key, args: &[Vals
     }
 }
 
-#[cfg(feature = "profile")]
-fn memo_event(run: &Run<'_>, op: MemoOp, key: &Key) {
-    run.on(Event::Memo {
-        node: run.plan.callee[&key.0],
-        op,
-    });
+fn is_def(view: &View<'_>, id: Id<Entry>) -> bool {
+    view.engine.image.pipeline.registry.def_of(id).is_some()
 }
 
-fn store(run: &mut Run<'_>, key: Key, found: &Vals, read: Vec<Key>, capped: bool, cache: Cache) {
+fn fresh(view: &View<'_>, key: &Key) -> Option<(Vals, Vec<Key>)> {
+    let kept = view.local.memos.entries.get(key)?;
+    if kept
+        .within
+        .as_ref()
+        .is_some_and(|(r, _)| *r != view.local.round)
+    {
+        return None;
+    }
+    kept.hit.set(true);
+    let within = kept.within.as_ref().map(|(_, read)| read.clone());
+    Some((kept.vals.clone(), within.unwrap_or_default()))
+}
+
+fn store(view: &mut View<'_>, key: Key, found: &Vals, read: Vec<Key>, capped: bool, cache: Cache) {
     let _ = capped;
-    let res = &mut run.res;
-    let stamp = crate::exec::run::stamp(&res.epochs, res.used);
     let provisional = !read.is_empty();
-    let memo = Memo {
+    let kept = Kept {
         vals: found.clone(),
-        deps: res.used,
-        stamp,
-        within: provisional.then_some((res.round, read)),
+        within: provisional.then_some((view.local.round, read)),
         hit: Cell::new(false),
     };
-    res.memo.entries.insert(key.clone(), memo);
+    let memos = &mut view.local.memos;
+    memos.entries.insert(key.clone(), kept);
     if let Cache::Lru(bound) = cache
         && !provisional
     {
-        res.memo.bound(key, bound);
+        memos.bound(key, bound);
     }
 }
 
-fn uncached(run: &mut Run<'_>, callee: Id<Entry>, args: &[Vals]) -> Vals {
-    run.count(callee, |c| c.calls += 1);
-    #[cfg(feature = "profile")]
-    let node = run.plan.callee[&callee];
-    #[cfg(feature = "profile")]
-    run.on(Event::Span { node, begin: true });
-    let found = invoke(run, callee, args);
-    #[cfg(feature = "profile")]
-    run.on(Event::Span { node, begin: false });
-    found
-}
-
-fn body(run: &mut Run<'_>, callee: Id<Entry>, args: &[Vals]) -> Vals {
-    match run.registry().def_of(callee) {
-        Some(def) => {
-            let plan = run.plan;
-            let d = &run.image.pipeline.defs[def];
-            run_cases(
-                run,
-                plan.program(plan.callee[&callee]),
-                &d.cases,
-                d.slots,
-                args,
-            )
-        }
-        None => invoke(run, callee, args),
+fn body(view: &mut View<'_>, callee: Id<Entry>, owner: At, args: &[Vals]) -> Vals {
+    match view.engine.image.plan.node(owner).body {
+        Body::Def(_) => run_cases(view, owner, args),
+        _ => invoke(view, callee, args),
     }
 }
 
-fn invoke(run: &mut Run<'_>, id: Id<Entry>, args: &[Vals]) -> Vals {
-    let f = run.registry().function(id);
-    run.start(f.slot);
-    (run.hooks[usize::from(f.slot)].invoke)(run, f.slot, f.index, args)
+fn invoke_counted(view: &mut View<'_>, callee: Id<Entry>, args: &[Vals]) -> Vals {
+    view.count(callee, |c| c.calls += 1);
+    invoke(view, callee, args)
 }
 
-fn run_cases<'t>(
-    run: &mut Run<'t>,
-    start: At,
-    cases: &'t Cases,
-    slots: usize,
-    args: &[Vals],
-) -> Vals {
-    let plan = run.plan;
+fn invoke(view: &mut View<'_>, id: Id<Entry>, args: &[Vals]) -> Vals {
+    let f = view.engine.image.pipeline.registry.function(id);
+    debug_assert!(matches!(
+        f.kind,
+        Kind::Pure | Kind::Flow | Kind::Inline | Kind::Effect
+    ));
+    (view.engine.hooks[usize::from(f.slot)].invoke)(view, f.slot, f.index, args)
+}
+
+/// The first-match op chain of a scan or a def: SWITCH, then SKIP_IF_FIRED, MATCH, GUARD, FIRE per case.
+pub(crate) fn run_cases<'t>(view: &mut View<'t>, owner: At, args: &[Vals]) -> Vals {
+    let plan = &view.engine.image.plan;
+    let cases: &Cases = match &plan.node(owner).body {
+        Body::Scan(scan) => &scan.cases,
+        Body::Def(def) => &def.cases,
+        body => unreachable!("{body:?} runs no cases"),
+    };
     let node = args.first().and_then(|a| a.first()).and_then(|v| v.loc());
-    let kind = node.map(|h| run.cursor(h).kind());
-    let mut w = run.scratch.pop().unwrap_or_else(|| Scratch::new(0));
-    w.reset(slots.max(args.len()));
-    let bound = bound_kinds(run, cases, args);
+    let kind = node.map(|h| view.cursor(h).kind());
+    let mut w = view.local.scratch.pop().unwrap_or_else(|| Scratch::new(0));
+    w.reset(cases.slots.max(args.len()));
+    let bound = bound_kinds(view, cases, args);
     let mut fired: SmallVec<[u16; 4]> = SmallVec::new();
     let mut out = Vals::new();
-    let mut pc = start;
+    let mut pc = plan.program(owner);
     loop {
         pc = match plan.op(pc) {
             Op::Switch { table, any } => kind.and_then(|k| table.get(&k)).copied().unwrap_or(*any),
             Op::SkipIfFired { group, to } => {
-                if !run.input.meter.tick() {
+                if !view.meter.tick() {
                     break;
                 }
                 match fired.contains(group) {
@@ -424,36 +607,57 @@ fn run_cases<'t>(
                     false => pc + 1,
                 }
             }
-            Op::Match { case, miss } => {
-                match matched(run, cases, *case, node, args, &bound, &mut w) {
-                    true => pc + 1,
-                    false => {
-                        attempted(run, cases, *case, false);
-                        *miss
+            Op::Match { at, miss } => {
+                let matched = match (at, node) {
+                    (Some(m), Some(h)) => {
+                        matches(&mut w, view, m, view.cursor(h), &bound)
+                            && m.edge.is_none_or(|(kind, lacking)| {
+                                let roots: Vec<Loc> =
+                                    w.vals[0].iter().filter_map(|v| v.loc()).collect();
+                                (roots.into_iter()).any(|root| {
+                                    view.edge_targets(kind, lacking, root).next().is_some()
+                                })
+                            })
                     }
+                    (Some(_), None) => false,
+                    (None, _) => {
+                        if let Some(first) = args.first() {
+                            w.vals[0] = first.clone();
+                        }
+                        true
+                    }
+                };
+                if matched && args.len() > 1 {
+                    w.vals[1..args.len()].clone_from_slice(&args[1..]);
+                }
+                match matched {
+                    true => pc + 1,
+                    false => *miss,
                 }
             }
-            Op::Guard { case, miss } => {
-                let guard = cases.items[usize::from(*case)]
-                    .1
-                    .as_ref()
-                    .expect("a guard op has a guard");
-                match Val::truthy(&value(run, guard, &mut w.vals)) {
-                    true => pc + 1,
-                    false => {
-                        attempted(run, cases, *case, false);
-                        *miss
-                    }
-                }
-            }
+            Op::Guard { guard, miss } => match Val::truthy(&value(view, guard, &mut w.vals)) {
+                true => pc + 1,
+                false => *miss,
+            },
             Op::Fire {
-                case,
+                value: then,
+                rule,
                 group,
                 stops,
                 end,
             } => {
-                let found = value(run, &cases.items[usize::from(*case)].2, &mut w.vals);
-                attempted(run, cases, *case, true);
+                let found = value(view, then, &mut w.vals);
+                if *rule {
+                    view.local.fires += 1;
+                }
+                if let Some(h) = node {
+                    let tree = &view.trees.get(h.ti).label;
+                    view.engine.on(Event::Fired {
+                        at: pc,
+                        tree,
+                        node: h.node,
+                    });
+                }
                 out = match out.is_empty() {
                     true => found,
                     false => {
@@ -472,107 +676,26 @@ fn run_cases<'t>(
             op => unreachable!("{op:?} is not a case op"),
         };
     }
-    run.scratch.push(w);
+    view.local.scratch.push(w);
     out
 }
 
-fn bound_kinds(run: &Run<'_>, cases: &Cases, args: &[Vals]) -> SmallVec<[(u16, u16); 2]> {
-    let symbols = run.symbols();
-    args.iter()
+fn bound_kinds(view: &View<'_>, cases: &Cases, args: &[Vals]) -> SmallVec<[(u16, u16); 2]> {
+    let symbols = view.symbols();
+    (args
+        .iter()
         .filter(|_| cases.binds_kinds)
         .enumerate()
-        .skip(1)
-        .flat_map(|(slot, vals)| {
-            vals.iter().filter_map(move |&v| match v {
-                Val::Kind(kind) => Some((slot as u16, kind)),
-                Val::Sym(sym) => match symbols.kinds.get(symbols.syms.name(sym)) {
-                    0 => None,
-                    kind => Some((slot as u16, kind)),
-                },
-                _ => None,
-            })
+        .skip(1))
+    .flat_map(|(slot, vals)| {
+        vals.iter().filter_map(move |&v| match v {
+            Val::Kind(kind) => Some((slot as u16, kind)),
+            Val::Sym(sym) => match symbols.kinds.get(symbols.syms.name(sym)) {
+                0 => None,
+                kind => Some((slot as u16, kind)),
+            },
+            _ => None,
         })
-        .collect()
-}
-
-fn matched(
-    run: &mut Run<'_>,
-    cases: &Cases,
-    case: u16,
-    node: Option<Loc>,
-    args: &[Vals],
-    bound: &[(u16, u16)],
-    w: &mut Scratch,
-) -> bool {
-    let pat = &cases.items[usize::from(case)].0;
-    let matched = match (pat, node) {
-        (Some(m), Some(h)) => {
-            w.matches(run, m, run.cursor(h), bound)
-                && m.edge.is_none_or(|(kind, lacking)| {
-                    let mut any = false;
-                    for root in w.vals[0].iter().filter_map(|v| v.loc()) {
-                        any |= run.edge_targets(kind, lacking, root).next().is_some();
-                    }
-                    any
-                })
-        }
-        (Some(_), None) => false,
-        (None, _) => {
-            if let Some(first) = args.first() {
-                w.vals[0] = first.clone();
-            }
-            true
-        }
-    };
-    if matched && args.len() > 1 {
-        w.vals[1..args.len()].clone_from_slice(&args[1..]);
-    }
-    matched
-}
-
-fn attempted(run: &mut Run<'_>, cases: &Cases, case: u16, fired: bool) {
-    if fired && cases.items[usize::from(case)].0.is_some() {
-        run.res.fires += 1;
-    }
-}
-
-pub(crate) fn piece<'t>(run: &mut Run<'t>, root: Node<'_>, id: Id<IndexSpec>) -> Piece {
-    let mut out = Piece::default();
-    let mine: Vec<_> = run
-        .image
-        .pipeline
-        .indexers
-        .iter()
-        .filter(|i| i.id == id)
-        .collect();
-    let slots = mine.iter().map(|i| i.at.slots.len()).max().unwrap_or(1);
-    let mut w = Scratch::new(slots);
-    for c in root.subtree() {
-        for indexer in mine
-            .iter()
-            .filter(|i| i.at.kinds.iter().any(|&k| k == 0 || k == c.kind()))
-        {
-            if !w.matches(run, &indexer.at, c, &[]) {
-                continue;
-            }
-            let at = (c.ti().get() - root.ti().get(), c.index());
-            let owner = run
-                .scope_above(Loc::from(c))
-                .map_or(at, |l| (l.ti.get() - root.ti().get(), l.node));
-            for key in eval(run, &indexer.key, &w.vals)
-                .iter()
-                .filter_map(|&k| run.text_of(k))
-            {
-                out.entry((owner, key)).or_default().push(at);
-                out.entry(((WHOLE, Id::new(WHOLE)), key))
-                    .or_default()
-                    .push(at);
-            }
-        }
-    }
-    out
-}
-
-pub(crate) fn effect(kind: Kind) -> bool {
-    matches!(kind, Kind::Effect | Kind::Inline)
+    })
+    .collect()
 }
