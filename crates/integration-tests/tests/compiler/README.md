@@ -71,9 +71,9 @@ the defaults.
 the state and matches it with the fixture value. A map matches on the keys it
 lists, and other values compare exactly. A list matches in any order: each
 listed item must match a different actual item, and the lengths must be equal.
-A list that ends with `...` allows other items. Wrap a list as
-`{$ordered: [...]}` when its order is part of the result. The items then match
-by position. An empty map is rejected, because it matches anything. To assert
+A list that ends with `...` allows other items. Query output values in server
+scenarios match lists by position instead, because their order is part of the
+result. There a trailing `...` allows more items after the listed prefix. An empty map is rejected, because it matches anything. To assert
 the exact keys of a map, wrap it as `{$exact: {...}}`. The map then fails on
 any key it does not list, and `{$exact: {}}` asserts an empty map. A failure names
 the JSON path that differs. Collections of keyed records serialize as maps:

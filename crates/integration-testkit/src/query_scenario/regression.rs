@@ -265,7 +265,7 @@ fn toon_expectations_check_text_value_and_absent_keys() {
     rejects(
         query.clone(),
         &format!("{base}    value: {{nodes: {{Definition: [{{name: beta}}]}}}}"),
-        "toon.nodes.Definition has no distinct item for each of [{\"name\":\"beta\"}]",
+        "toon.nodes.Definition[0].name is \"alpha\", expected \"beta\"",
     );
     rejects(
         query.clone(),
@@ -293,7 +293,7 @@ fn gql_format_expectations_also_run_for_json_queries() {
     rejects(
         query,
         &format!("{base}    value: {{header: [e]}}"),
-        "gql.header has no distinct item for each of [\"e\"]",
+        "gql.header[0] is \"d\", expected \"e\"",
     );
 }
 
@@ -310,7 +310,7 @@ fn gql_format_expectations_check_text_and_table() {
     rejects(
         query.clone(),
         &format!("{base}    value: {{header: [e]}}"),
-        "gql.header has no distinct item for each of [\"e\"]",
+        "gql.header[0] is \"d\", expected \"e\"",
     );
     rejects(
         query,

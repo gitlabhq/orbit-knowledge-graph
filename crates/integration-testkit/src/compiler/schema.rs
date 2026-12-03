@@ -102,7 +102,12 @@ fn check_prepared(expect: &serde_json::Value, prepared: PreparedStatement) -> Re
     if let Some(path) = super::empty_map_path(expect, "expect") {
         return Err(format!("{path} is an empty map, which matches anything"));
     }
-    match crate::scenario::subset_mismatch("expect", expect, &actual) {
+    match crate::scenario::subset_mismatch(
+        crate::scenario::ArrayOrder::Any,
+        "expect",
+        expect,
+        &actual,
+    ) {
         Some(mismatch) => Err(mismatch),
         None => Ok(()),
     }

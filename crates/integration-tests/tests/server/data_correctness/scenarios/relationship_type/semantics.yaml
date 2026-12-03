@@ -23,7 +23,7 @@ cases:
         gql:
           value:
             columns:
-              kind: { $ordered: ['"AUTHORED"', '"AUTHORED"', '"APPROVED"'] }
+              kind: ['"AUTHORED"', '"AUTHORED"', '"APPROVED"']
 
   - name: columns_follow_return
     description: Two type() columns, written as TYPE(r2) and type(r1), keep their written names and follow
@@ -49,7 +49,7 @@ cases:
       format:
         gql:
           value:
-            header: { $ordered: [TYPE(r2), mr, type(r1), u, p] }
+            header: [TYPE(r2), mr, type(r1), u, p]
             columns:
               TYPE(r2): ['"IN_PROJECT"', '"IN_PROJECT"']
               type(r1): ['"AUTHORED"', '"AUTHORED"']
@@ -156,7 +156,7 @@ cases:
         gql:
           value:
             columns:
-              type(r): { $ordered: ['"APPROVED"', '"AUTHORED"', '"AUTHORED"'] }
+              type(r): ['"APPROVED"', '"AUTHORED"', '"AUTHORED"']
 
   - name: keeps_fk_hop
     description: RETURN type(r) on a hop that the planner answers from a foreign key still returns its edges
@@ -508,7 +508,7 @@ cases:
             header: [mr, rel, type(r), u]
             columns:
               rel: ["[:APPROVED]", "[:AUTHORED]", "[:AUTHORED]"]
-              type(r): { $ordered: ['"APPROVED"', '"AUTHORED"', '"AUTHORED"'] }
+              type(r): ['"APPROVED"', '"AUTHORED"', '"AUTHORED"']
 
   - name: traversal_returns_edges
     description: A JSON traversal over a relationship returns both endpoints and the edges between them

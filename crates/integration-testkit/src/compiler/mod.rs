@@ -350,7 +350,12 @@ fn state_mismatch(
         return Err(format!("{path} is an empty map, which matches anything"));
     }
     let actual = serde_json::to_value(state).map_err(|error| format!("{label}: {error}"))?;
-    match crate::scenario::subset_mismatch(label, expected, &actual) {
+    match crate::scenario::subset_mismatch(
+        crate::scenario::ArrayOrder::Any,
+        label,
+        expected,
+        &actual,
+    ) {
         Some(mismatch) => Err(mismatch),
         None => Ok(()),
     }
@@ -982,10 +987,15 @@ impl Expectations<'_> {
                 failures.push(format!(
                     "{mismatch} is an empty map, which matches anything"
                 ));
-            } else if !params
-                .iter()
-                .any(|param| crate::scenario::subset_mismatch(&label, expected, param).is_none())
-            {
+            } else if !params.iter().any(|param| {
+                crate::scenario::subset_mismatch(
+                    crate::scenario::ArrayOrder::Any,
+                    &label,
+                    expected,
+                    param,
+                )
+                .is_none()
+            }) {
                 failures.push(format!(
                     "{label}: no bound parameter matches {expected}\nparams: {}",
                     serde_json::Value::Array(params.clone())
