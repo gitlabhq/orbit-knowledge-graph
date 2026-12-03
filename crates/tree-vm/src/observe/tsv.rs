@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 use rustc_hash::FxHashMap;
 
+pub(crate) static SET_MAP_BYTES: AtomicI64 = AtomicI64::new(0);
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Stream {
     Transitions,
@@ -42,7 +44,7 @@ pub(crate) const STREAMS: [(&str, &str, usize); 10] = [
     ("kills", "tree\tphase\tcause\tspent\tbudget", 0),
     (
         "memory",
-        "ts_ms\trss_bytes\tfootprint_bytes\tmemo_entries\tmemo_bytes",
+        "ts_ms\trss_bytes\tfootprint_bytes\tmemo_entries\tmemo_bytes\tset_map_bytes",
         0,
     ),
     ("checkpoints", "group\tmachine\tphase\tat\tdirty\tedges", 0),
@@ -129,10 +131,11 @@ fn sample_every(tsv: &Weak<Tsv>, every: Duration) {
         let Some(tsv) = tsv.upgrade() else { return };
         let (rss, footprint) = usage();
         let row = format!(
-            "{:.3}\t{rss}\t{footprint}\t{}\t{}\n",
+            "{:.3}\t{rss}\t{footprint}\t{}\t{}\t{}\n",
             tsv.ms(),
             tsv.memo[0].load(Ordering::Relaxed),
-            tsv.memo[1].load(Ordering::Relaxed)
+            tsv.memo[1].load(Ordering::Relaxed),
+            SET_MAP_BYTES.load(Ordering::Relaxed)
         );
         tsv.write(&[(Stream::Memory, &row)], true);
     }

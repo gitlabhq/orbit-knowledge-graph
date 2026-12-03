@@ -4,6 +4,8 @@ mod profile;
 mod tsv;
 
 #[cfg(feature = "profile")]
+pub(crate) use tsv::SET_MAP_BYTES;
+#[cfg(feature = "profile")]
 pub use tsv::Tsv;
 
 use std::sync::Arc;

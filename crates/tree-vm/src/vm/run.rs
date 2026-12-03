@@ -29,9 +29,47 @@ impl<K, V> Lazy<K, V> {
         Self((0..slots).map(|_| OnceLock::new()).collect())
     }
 
-    fn get(&self, at: usize, build: impl FnOnce() -> FxHashMap<K, V>) -> &FxHashMap<K, V> {
-        self.0[at].get_or_init(build)
+    fn get(&self, at: usize, build: impl FnOnce() -> FxHashMap<K, V>) -> &FxHashMap<K, V>
+    where
+        V: Bytes,
+    {
+        self.0[at].get_or_init(|| {
+            let map = build();
+            #[cfg(feature = "profile")]
+            crate::observe::SET_MAP_BYTES
+                .fetch_add(map_bytes(&map), std::sync::atomic::Ordering::Relaxed);
+            map
+        })
     }
+}
+
+impl<K, V: Bytes> Lazy<K, V> {
+    #[cfg_attr(
+        not(feature = "profile"),
+        expect(dead_code, reason = "only the profile feature reads it")
+    )]
+    fn bytes(&self) -> i64 {
+        self.0.iter().filter_map(OnceLock::get).map(map_bytes).sum()
+    }
+}
+
+pub(crate) trait Bytes {
+    fn heap_bytes(&self) -> usize;
+}
+
+impl<T> Bytes for Vec<T> {
+    fn heap_bytes(&self) -> usize {
+        self.capacity() * size_of::<T>()
+    }
+}
+
+#[cfg_attr(
+    not(feature = "profile"),
+    expect(dead_code, reason = "only the profile feature reads it")
+)]
+fn map_bytes<K, V: Bytes>(map: &FxHashMap<K, V>) -> i64 {
+    let slots = map.capacity() * size_of::<(K, V)>();
+    (slots + map.values().map(Bytes::heap_bytes).sum::<usize>()) as i64
 }
 
 #[derive(Clone, Copy)]
@@ -84,6 +122,14 @@ impl SetMaps {
             set_index: Lazy::new(slots),
             tails: Lazy::new(slots),
         }
+    }
+}
+
+#[cfg(feature = "profile")]
+impl Drop for SetMaps {
+    fn drop(&mut self) {
+        let live = self.set_index.bytes() + self.tails.bytes();
+        crate::observe::SET_MAP_BYTES.fetch_sub(live, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
