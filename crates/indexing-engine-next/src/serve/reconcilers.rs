@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::anyhow;
 use async_trait::async_trait;
@@ -8,12 +7,10 @@ use crate::builder::{Engine, ReconcilerEntry};
 use crate::event::{EngineEvent, Failure, ReconcileEvent, ReconcileStep};
 use crate::ledger::JobSummary;
 use crate::payload::{Key, Tenant};
-use crate::reconciler::{ReconcileContext, ReconcileHost};
+use crate::reconciler::{ReconcileContext, ReconcileHost, TICK_LIMIT};
 use crate::trigger::{Fired, TimerKey};
 
 use super::timers::{find_current_tick, find_next_tick};
-
-const TICK_LIMIT: Duration = Duration::from_secs(30);
 
 impl Engine {
     pub(super) async fn serve_reconcilers(&self) {

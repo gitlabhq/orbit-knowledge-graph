@@ -13,10 +13,12 @@ use indexing_engine_next::ledger::LogLedger;
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::Testkit;
 use indexing_engine_next::testkit::memory::MemoryBackend;
-use indexing_engine_next::{Engine, EngineConfig};
+use indexing_engine_next::{BuildError, Engine, EngineConfig};
 use support::{HOUR, MINUTE, ReplanReconciler, SECOND, TestPlanner, TestWorker};
 
 struct CampaignReconciler;
+
+struct EveryTenSecondsReconciler;
 
 #[derive(Clone)]
 struct TickReconciler {
@@ -34,6 +36,17 @@ impl Reconciler for CampaignReconciler {
 
     async fn reconcile(&self, ctx: &ReconcileContext) -> Result<(), ReconcileError> {
         ctx.campaign::<TestPlanner>("rebuild").await
+    }
+}
+
+#[async_trait]
+impl Reconciler for EveryTenSecondsReconciler {
+    const NAME: &'static str = "every.ten.seconds.reconciler";
+    const WRITES: &'static [&'static str] = &[];
+    const EVERY: Duration = Duration::from_secs(10);
+
+    async fn reconcile(&self, _ctx: &ReconcileContext) -> Result<(), ReconcileError> {
+        Ok(())
     }
 }
 
@@ -244,5 +257,38 @@ async fn a_reconciler_on_a_ledger_that_keeps_no_jobs_fails_its_tick() {
     assert_eq!(
         kit.timeline(),
         ["0s replan.reconciler reconcile failed: the log ledger keeps no jobs"]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pod_that_restarts_in_a_period_another_pod_ran_waits_for_the_next_one() {
+    let reconciler = TickReconciler::new();
+    let memory = MemoryBackend::default();
+    let first = build_pod(&memory, "p1", reconciler.clone(), true);
+    let first = tokio::spawn(async move { first.serve().await });
+
+    tokio::time::sleep(10 * SECOND).await;
+    first.abort();
+    let restarted = build_pod(&memory, "p1", reconciler.clone(), true);
+    tokio::spawn(async move { restarted.serve().await });
+    tokio::time::sleep(MINUTE - 10 * SECOND + SECOND).await;
+
+    assert_eq!(reconciler.list_ticks(), [Duration::ZERO, MINUTE]);
+}
+
+#[test]
+fn a_reconciler_that_ticks_more_often_than_a_tick_may_last_does_not_build() {
+    let built = Engine::builder()
+        .module(|engine| {
+            engine.reconciler(EveryTenSecondsReconciler);
+        })
+        .build(MemoryBackend::default().backend());
+
+    assert_eq!(
+        built.err(),
+        Some(BuildError::ReconcilerTooFrequent {
+            reconciler: "every.ten.seconds.reconciler",
+            every: Duration::from_secs(10),
+        })
     );
 }

@@ -18,6 +18,8 @@ pub trait Reconciler: Send + Sync + 'static {
     async fn reconcile(&self, ctx: &ReconcileContext) -> Result<(), ReconcileError>;
 }
 
+pub(crate) const TICK_LIMIT: Duration = Duration::from_secs(30);
+
 pub struct ReconcileContext {
     host: Arc<dyn ReconcileHost>,
 }
