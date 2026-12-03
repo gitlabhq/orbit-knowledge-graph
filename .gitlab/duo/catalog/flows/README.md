@@ -16,7 +16,7 @@ After a change here, update the catalog item from the file, then this table.
 
 | Setting | Value |
 |---|---|
-| `SKILLS_REF` (both) | `c40b5d424776617f0783af1a7924bd93b63196e3`, `team/skills` MR 49 |
+| `SKILLS_REF` (both) | `6e1dce5dd4c421188841f6b4272c8b6945726eb6`, `team/skills` MR 51 |
 | `MODE` (both) | `full`. `shadow` logs the decision and writes nothing. |
 | `FLOW_USER` (docs-write) | `44621578`, `ai-docs-write-gitlab-org_510eee` |
 | `REVIEW_USER` (docs-write) | `45034278`, `ai-docs-review-gitlab-org` |
@@ -97,7 +97,7 @@ Filters (`eventTypes`: 3 is Pipeline, 6 is Merge request, 4 is Marked ready, whi
 
 - Flow sessions run as pipelines. The source rule keeps their pipelines out, and branch pipelines have no MR to review.
 - docs-review needs `failed`: a docs MR fails on the merge-order job until its feature MRs merge.
-- Add a **Pipeline** trigger only while `SKILLS_REF` points at skills that read pipeline goals, as `c40b5d42` does. Older skills fail on every pipeline.
+- Add a **Pipeline** trigger only while `SKILLS_REF` points at skills that read pipeline goals, as `6e1dce5d` does. Older skills fail on every pipeline.
 - Each run costs about 100 seconds of runner time, even when the gate ends it.
 - On **Merge request** events, the docs MR the flow opens starts it again. The gate ends that run: it skips `docs-write/` branches, MRs with the docs-write marker, `~documentation`, and `~"docs-factory::skip"`.
 
