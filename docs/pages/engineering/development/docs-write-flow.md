@@ -8,10 +8,10 @@ on a feature MR in this project, it decides whether users need a docs change. If
 it writes the change and gets CI green. A separate flow, docs-review, reviews each docs MR
 head in its own session and posts inline threads, and docs-write fixes them. Then
 docs-write marks the docs MR ready, assigns the feature MR author, and requests their review.
-It also adds the docs reviewer. It never merges or approves anything. During rollout its only trigger is
-**Mention**. Triggers for created, ready, and drifted feature MRs come later.
+It also adds the docs reviewer. It never merges or approves anything. It runs when a feature MR is created or marked
+ready, or when someone mentions it. A trigger for drifted feature MRs comes later.
 
-Status: design v2, live in this project. docs-write runs on **Mention** only, and docs-review on **Mention** and **Assign reviewer**. The first live run
+Status: design v2, live in this project. docs-write runs on **Mention** and **Merge request** created and marked ready, and docs-review on **Mention** and **Assign reviewer**. The first live run
 was on December 1, 2026 ([results](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/work_items/1494#note_4366973883)).
 Open bugs and untested changes are in [Known limits](#known-limits). Plan, decisions, and every result are in
 [#1494](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/work_items/1494).
