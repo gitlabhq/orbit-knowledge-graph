@@ -84,8 +84,15 @@ It writes only to its own graph database, its own NATS state, and its own object
 ### Routing
 
 The Gateway reads the claims in the token that Rails signs for each request.
-A request whose token says the user is a GitLab team member goes to the canary pool.
-Every other request goes to production.
+A request goes to the canary pool when its claims match the routing rule, and every other request goes to production.
+The rule can match:
+
+- Chosen users, by user ID.
+- Chosen groups, by root namespace ID, for example `gitlab-org`.
+- GitLab team members, by the team-member claim.
+- Later, chosen organizations, by organization ID.
+
+A narrow rule keeps a risky change, such as an indexing test at scale, away from most team members.
 
 The Gateway routes on the claims but does not authorize on them.
 It decodes the token payload without checking the signature, so the Gateway never holds the token key.
@@ -185,7 +192,7 @@ Each is a separate code change, made before the canary runs on the production NA
   If only dispatch used it, a forward migration on the canary would wait forever for namespaces it never indexes.
   Empty means every enabled namespace, as today.
   The canary refuses to start with an empty allowlist, so a lost or mis-templated value cannot make it index every namespace.
-- **Claim routing in the Gateway**, with a pool per deployment, reading the team-member claim from the token payload without verifying it.
+- **Claim routing in the Gateway**, with a pool per deployment, matching user, root namespace and team-member claims from the token payload without verifying it.
 - **The same for the next indexing engine.** It adds two more fixed bucket names and a fixed task stream, subjects, and consumer names that are not named by release, so a canary would split production's work.
   All of them need per-deployment names before the next engine ships.
 
@@ -193,7 +200,7 @@ Each is a separate code change, made before the canary runs on the production NA
 
 1. Run the canary in the staging Orbit cluster first, with staging's datalake.
 2. Run it in production with routing off, until its first build completes.
-3. Turn routing on for the Orbit team, then for all GitLab team members.
+3. Turn routing on for chosen Orbit team members, then for all GitLab team members.
 
 ## Benefits of this approach
 
