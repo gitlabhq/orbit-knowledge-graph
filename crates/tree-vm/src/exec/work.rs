@@ -14,7 +14,8 @@ pub(crate) trait World: Sync {
     fn open(&mut self, at: At) -> Result<Vec<u32>, Stop>;
     fn holds(&self, part: u32, kinds: &[u16]) -> bool;
     fn epoch(&self, res: Res) -> u64;
-    fn take(&mut self, at: At, part: u32) -> Self::Held;
+    /// Moves a partition out of the resource the node writes, when it owns it.
+    fn take(&mut self, at: At, part: u32) -> Option<Self::Held>;
     fn call(&self, at: At, part: u32, held: Option<&mut Self::Held>) -> Self::Writes;
     fn set(
         &mut self,
@@ -126,27 +127,12 @@ impl<W: World> Work<'_, W> {
             })
             .filter(|&p| only.is_none() || self.ran.get(&(at, p)) != Some(&reads))
             .collect();
-        let owns = node
-            .fan_out
-            .is_some_and(|f| node.writes.iter().any(|w| w.overlaps(f)));
-        let w = &mut *self.w;
-        let done: Vec<(Option<W::Held>, W::Writes)> = match owns {
-            true => {
-                let mut held: Vec<W::Held> = parts.iter().map(|&p| w.take(at, p)).collect();
-                let w = &*w;
-                let writes: Vec<W::Writes> = (held.par_iter_mut().zip(&parts))
-                    .map(|(h, &p)| w.call(at, p, Some(h)))
-                    .collect();
-                held.into_iter().map(Some).zip(writes).collect()
-            }
-            false => {
-                let w = &*w;
-                parts
-                    .par_iter()
-                    .map(|&p| (None, w.call(at, p, None)))
-                    .collect()
-            }
-        };
+        let mut held: Vec<Option<W::Held>> = parts.iter().map(|&p| self.w.take(at, p)).collect();
+        let w = &*self.w;
+        let writes: Vec<W::Writes> = (held.par_iter_mut().zip(&parts))
+            .map(|(h, &p)| w.call(at, p, h.as_mut()))
+            .collect();
+        let done = held.into_iter().zip(writes);
         for (&p, (held, writes)) in parts.iter().zip(done) {
             deltas.extend(self.w.set(at, p, held, writes)?);
             self.ran.insert((at, p), reads.clone());

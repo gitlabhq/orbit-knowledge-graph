@@ -9,7 +9,7 @@ use crate::base::id::Id;
 use crate::program::host::{Arg, Entry};
 use crate::program::{Cache, Key};
 use crate::tree::value::{Val, Vals};
-use crate::vm::{TREE, Vm};
+use crate::vm::{Instances, TREE, Vm};
 
 /// The cycle heads a call read, shared copy-on-write: a hit inside a large cycle replays its whole set.
 #[derive(Clone, Default)]
@@ -46,40 +46,48 @@ struct Kept {
     hit: Cell<bool>,
 }
 
-/// One tree's call results, and the frame of the cycles open on its call stack.
+/// One tree's call results.
 #[derive(Default)]
 pub(crate) struct Memo {
     entries: FxHashMap<Key, Kept>,
-    open: FxHashMap<Key, Vals>,
     clocks: FxHashMap<Id<Entry>, VecDeque<Key>>,
     swept: usize,
-    cycle_reads: Reads,
+}
+
+/// The cycles open on a call stack: each open call's partial result, the heads read, the round.
+#[derive(Default)]
+pub(crate) struct Cycle {
+    open: FxHashMap<Key, Vals>,
+    reads: Reads,
     heads: FxHashMap<Key, u32>,
     reinvoking: FxHashSet<Key>,
     round: u64,
 }
 
-impl Memo {
-    fn fresh(&self, kept: &Kept, epochs: &[u64]) -> bool {
-        kept.read.iter().all(|&(r, e)| epochs[usize::from(r)] == e)
-            && kept
-                .within
-                .as_ref()
-                .is_none_or(|(round, _)| *round == self.round)
+impl Cycle {
+    fn head(&mut self, key: &Key) -> u32 {
+        let next = self.heads.len() as u32;
+        *self.heads.entry(key.clone()).or_insert(next)
     }
+}
 
+fn fresh(kept: &Kept, inst: &Instances, round: u64) -> bool {
+    kept.read.iter().all(|&(r, e)| inst.read(r) == Some(e))
+        && (kept.within.as_ref()).is_none_or(|(at, _)| *at == round)
+}
+
+impl Memo {
     /// Drops stale entries once the table doubles since the last sweep.
-    fn sweep(&mut self, epochs: &[u64]) {
-        let len = self.entries.len();
-        if len < 1024 || len < 2 * self.swept {
+    fn sweep(inst: &mut Instances, round: u64) {
+        let len = inst.memo.entries.len();
+        if len < 1024 || len < 2 * inst.memo.swept {
             return;
         }
-        let entries = std::mem::take(&mut self.entries);
-        self.entries = entries
-            .into_iter()
-            .filter(|(_, k)| self.fresh(k, epochs))
+        let entries = std::mem::take(&mut inst.memo.entries);
+        inst.memo.entries = (entries.into_iter())
+            .filter(|(_, k)| fresh(k, inst, round))
             .collect();
-        self.swept = self.entries.len();
+        inst.memo.swept = inst.memo.entries.len();
     }
 
     /// Second-chance eviction: a hit since the last turn keeps an entry one more turn.
@@ -98,18 +106,13 @@ impl Memo {
             }
         }
     }
-
-    fn head(&mut self, key: &Key) -> u32 {
-        let next = self.heads.len() as u32;
-        *self.heads.entry(key.clone()).or_insert(next)
-    }
 }
 
 impl Vm<'_> {
     /// One call through the memo: a call on the stack returns its partial result and marks the cycle;
     /// a fresh entry returns; else the body runs, again while it heads a cycle whose result grew.
     pub(crate) fn cached(&mut self, callee: Id<Entry>, args: SmallVec<[Vals; 3]>) -> Vals {
-        if !self.meter().tick() {
+        if !self.view.meter.tick() {
             return Vals::new();
         }
         let engine = self.view.engine;
@@ -128,26 +131,28 @@ impl Vm<'_> {
             &args,
             def.is_none().then(|| registry.function(callee)),
         );
-        if let Some(partial) = self.st.memo.open.get(&key) {
-            if def.is_none() && self.st.memo.reinvoking.insert(key.clone()) {
+        if let Some(partial) = self.frame.cycle.open.get(&key) {
+            if def.is_none() && self.frame.cycle.reinvoking.insert(key.clone()) {
                 let found = self.invoke(callee, &args);
-                self.st.memo.reinvoking.remove(&key);
+                self.frame.cycle.reinvoking.remove(&key);
                 return found;
             }
             let found = partial.clone();
-            let head = self.st.memo.head(&key);
-            self.st.memo.cycle_reads.insert(head);
+            let head = self.frame.cycle.head(&key);
+            self.frame.cycle.reads.insert(head);
             return found;
         }
-        if let Some(kept) = self.st.memo.entries.get(&key)
-            && self.st.memo.fresh(kept, &self.st.epochs)
-        {
-            kept.hit.set(true);
-            let found = kept.vals.clone();
-            self.st.used |= kept.read.iter().fold(0, |m, &(r, _)| m | 1 << r);
-            if let Some((_, read)) = &kept.within {
-                let read = read.clone();
-                self.st.memo.cycle_reads.merge(&read);
+        let round = self.frame.cycle.round;
+        let hit = (self.inst.memo.entries.get(&key))
+            .filter(|kept| fresh(kept, self.inst, round))
+            .map(|kept| {
+                kept.hit.set(true);
+                (kept.vals.clone(), kept.read.clone(), kept.within.clone())
+            });
+        if let Some((found, read, within)) = hit {
+            self.frame.uses(&read);
+            if let Some((_, read)) = within {
+                self.frame.cycle.reads.merge(&read);
             }
             self.count(callee, |c| c.hits += 1);
             return found;
@@ -156,69 +161,69 @@ impl Vm<'_> {
             c.misses += 1;
             c.calls += 1;
         });
-        self.st.memo.sweep(&self.st.epochs);
-        self.st.memo.open.insert(key.clone(), Vals::new());
-        let outer = std::mem::take(&mut self.st.memo.cycle_reads);
-        let (written, used) = (self.st.written, std::mem::take(&mut self.st.used));
+        Memo::sweep(self.inst, round);
+        self.frame.cycle.open.insert(key.clone(), Vals::new());
+        let outer = std::mem::take(&mut self.frame.cycle.reads);
+        let (written, used) = (self.frame.written, std::mem::take(&mut self.frame.used));
         let mut rounds = 0;
         let (found, killed) = loop {
             let found = stacker::maybe_grow(128 * 1024, 4 * 1024 * 1024, || match def {
-                Some(d) => self.run_cases(&d.cases, &args, false),
+                Some(d) => self.run_cases(&d.cases, &args),
                 None => self.invoke(callee, &args),
             });
-            let killed = self.meter().killed();
-            let memo = &mut self.st.memo;
-            let heads = memo
-                .heads
-                .get(&key)
-                .is_some_and(|&h| memo.cycle_reads.remove(h));
+            let killed = self.view.meter.killed();
+            let cycle = &mut self.frame.cycle;
+            let heads = (cycle.heads.get(&key)).is_some_and(|&h| cycle.reads.remove(h));
             let grew = !killed
                 && heads
-                && memo.cycle_reads.0.is_empty()
-                && (memo.open.get(&key)).is_some_and(|p| {
+                && cycle.reads.0.is_empty()
+                && (cycle.open.get(&key)).is_some_and(|p| {
                     !(found.len() == p.len() && found.iter().all(|v| p.contains(v)))
                 });
             if !grew || rounds == self.view.program.cap {
                 break (found, killed);
             }
             rounds += 1;
-            memo.open.insert(key.clone(), found);
-            memo.round += 1;
+            cycle.open.insert(key.clone(), found);
+            cycle.round += 1;
             self.count(callee, |c| c.cycles += 1);
         };
-        let memo = &mut self.st.memo;
-        memo.open.remove(&key);
-        let read = memo.cycle_reads.clone();
-        memo.cycle_reads.merge(&outer);
+        let cycle = &mut self.frame.cycle;
+        cycle.open.remove(&key);
+        let read = cycle.reads.clone();
+        cycle.reads.merge(&outer);
+        let round = cycle.round;
         let found = match killed {
             true => Vals::new(),
             false => found,
         };
         if !killed {
-            if written != self.st.written || cache == Cache::Off {
-                self.st.memo.entries.remove(&key);
-            } else {
-                let provisional = !read.0.is_empty();
-                let deps = self.st.used | 1 << TREE;
-                let epochs = &self.st.epochs;
-                let kept = Kept {
-                    vals: found.clone(),
-                    read: (0..64u8)
-                        .filter(|&r| deps & (1 << r) != 0)
-                        .map(|r| (r, epochs[usize::from(r)]))
-                        .collect(),
-                    within: provisional.then(|| (self.st.memo.round, read)),
-                    hit: Cell::new(false),
-                };
-                self.st.memo.entries.insert(key.clone(), kept);
-                if let Cache::Lru(bound) = cache
-                    && !provisional
-                {
-                    self.st.memo.bound(key, bound);
+            let stale = written != self.frame.written || cache == Cache::Off;
+            let provisional = !read.0.is_empty();
+            let mut deps = std::mem::take(&mut self.frame.used);
+            deps.push((TREE, self.inst.tag));
+            let memo = &mut self.inst.memo;
+            match stale {
+                true => _ = memo.entries.remove(&key),
+                false => {
+                    let kept = Kept {
+                        vals: found.clone(),
+                        read: deps.clone(),
+                        within: provisional.then(|| (round, read)),
+                        hit: Cell::new(false),
+                    };
+                    memo.entries.insert(key.clone(), kept);
+                    if let Cache::Lru(bound) = cache
+                        && !provisional
+                    {
+                        memo.bound(key, bound);
+                    }
                 }
             }
+            deps.pop();
+            self.frame.used = deps;
         }
-        self.st.used |= used;
+        self.frame.uses(&used);
         found
     }
 }

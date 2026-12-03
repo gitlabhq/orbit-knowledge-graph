@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::base::id::Id;
+use crate::program::counters::Counts;
 use crate::sentinel::Stop;
 use crate::tree::NodeSpec;
 
@@ -144,6 +145,13 @@ pub enum Event<'a> {
         counts: VmCounts,
     },
     Killed(&'a Stop),
+    /// A walk node's calls of one function on one tree.
+    Counted {
+        node: &'a str,
+        tree: &'a str,
+        function: &'a str,
+        counts: Counts,
+    },
     Unmounted {
         tree: &'a str,
         frontend: &'a str,

@@ -6,25 +6,32 @@ use code_graph_incremental::language::Language;
 use code_graph_incremental::{Envelope, Error, Scalar};
 use ontology::Ontology;
 use tree_vm::ext::Stop;
-use tree_vm::{Config, Engine, Event, Meter, Observer, Session};
+use tree_vm::{Config, Counters, Engine, Event, Meter, Observer, Session};
 
-/// Collects every stop the engine reports, and forwards each event to `inner`.
+/// Collects every stop and call count the engine reports, and forwards each event to `inner`.
 #[derive(Default)]
 struct Stops {
-    seen: std::sync::Mutex<Vec<Stop>>,
+    seen: std::sync::Mutex<(Vec<Stop>, Counters)>,
     inner: Option<Arc<dyn Observer>>,
 }
 
 impl Stops {
-    fn take(&self) -> Vec<Stop> {
+    fn take(&self) -> (Vec<Stop>, Counters) {
         std::mem::take(&mut self.seen.lock().expect("stops"))
     }
 }
 
 impl Observer for Stops {
     fn on(&self, group: &str, e: Event<'_>) {
-        if let Event::Killed(stop) = e {
-            self.seen.lock().expect("stops").push(stop.clone());
+        match e {
+            Event::Killed(stop) => self.seen.lock().expect("stops").0.push(stop.clone()),
+            Event::Counted {
+                node,
+                tree,
+                function,
+                counts,
+            } => (self.seen.lock().expect("stops").1).add(tree, node, function, &counts),
+            _ => {}
         }
         if let Some(inner) = &self.inner {
             inner.on(group, e);
@@ -259,7 +266,7 @@ fn index_and_check(yaml: &str, run: &Meter) -> Result<(), Error> {
 fn check(
     engine: &Engine,
     (state, report): (Session, Report),
-    stops: Vec<Stop>,
+    (stops, counters): (Vec<Stop>, Counters),
     ontology: &Arc<Ontology>,
     tests: &[TestCase],
     rows: &BTreeMap<String, Vec<RowsCheck>>,
@@ -284,7 +291,7 @@ fn check(
     let tables =
         tables::export(engine, &state, &report, &plan, &envelope, &Scope::all()).expect("export");
     let mut failures = check_rows(&tables, rows);
-    failures.extend(check_graph(engine, &state, &report, graph));
+    failures.extend(check_graph(engine, &state, &counters, graph));
     for (table, batch) in tables {
         db.insert_batch(&table, &batch).expect("insert into DuckDB");
     }
@@ -319,7 +326,7 @@ fn failure(test: String, message: String) -> Failure {
 fn check_graph(
     engine: &Engine,
     state: &Session,
-    report: &Report,
+    counters: &Counters,
     graph: &GraphCheck,
 ) -> Vec<Failure> {
     let vocab = engine.vocab();
@@ -379,9 +386,7 @@ fn check_graph(
         }
     }
     for check in &graph.counters {
-        let total = report
-            .counters
-            .get(check.tree.as_deref(), &check.phase, &check.sum);
+        let total = counters.get(check.tree.as_deref(), &check.phase, &check.sum);
         for (key, bound, n) in [
             ("calls", &check.calls, total.calls),
             ("hits", &check.hits, total.hits),

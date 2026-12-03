@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::hash::Hash;
+use std::sync::{Arc, OnceLock, RwLock};
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -8,17 +9,11 @@ use crate::base::id::Id;
 use crate::exec::{Failure, Fingerprint};
 use crate::plan::{At, Res};
 use crate::program::TreeSets;
-use crate::program::counters::Counters;
 use crate::program::out::Row;
 use crate::tree::graph::{End, ends};
 use crate::tree::symbols::{TreeSet, Vocab};
 use crate::tree::value::Loc;
-use crate::tree::{Edge, EdgeAttribute, NodeSpec, Slot, Tree, settle_group};
-
-pub(crate) type Piece = FxHashMap<((u32, Id<NodeSpec>), u32), Vec<(u32, Id<NodeSpec>)>>;
-pub(crate) type Pieces = Box<[OnceLock<Piece>]>;
-pub(crate) type SetIndex = FxHashMap<u32, Vec<Loc>>;
-pub(crate) type Tails = FxHashMap<u32, Vec<u32>>;
+use crate::tree::{Edge, EdgeAttribute, Slot, Tree, settle_group};
 
 /// What changed in a resource, and the partitions that read the change: (node, partition).
 pub(crate) struct Delta {
@@ -111,16 +106,21 @@ impl Trees {
         self.slots.get_mut(s as usize)?.take()
     }
 
-    /// Numbers slots' trees for readers; an input's group first orders its mounted trees.
-    pub(crate) fn settle(&mut self, slots: &[u32], vocab: Vocab<'_>) {
-        let input = self.input;
-        let todo: Vec<u32> = slots
-            .iter()
-            .copied()
-            .filter(|s| !self.settled.contains(s))
+    /// Opens slots' trees to structural writes, then numbers the other slots of the read sets for
+    /// readers; an input's group first orders its mounted trees. A settled tree keeps its numbers.
+    pub(crate) fn ready(&mut self, open: &[u32], read: TreeSets, vocab: Vocab<'_>) {
+        for &s in open {
+            if self.settled.remove(&s)
+                && let Some(slot) = &mut self.slots[s as usize]
+            {
+                slot.trees.iter_mut().for_each(Tree::reopen);
+            }
+        }
+        let todo: Vec<u32> = (self.of(read))
+            .filter(|s| !open.contains(s) && !self.settled.contains(s))
             .collect();
-        let mut held: Vec<(u32, Slot)> = todo
-            .iter()
+        let input = self.input;
+        let mut held: Vec<(u32, Slot)> = (todo.iter())
             .filter_map(|&s| Some((s, self.slots[s as usize].take()?)))
             .collect();
         held.par_iter_mut()
@@ -131,17 +131,6 @@ impl Trees {
         for (s, slot) in held {
             self.slots[s as usize] = Some(slot);
             self.settled.insert(s);
-        }
-    }
-
-    /// Opens slots' trees to structural writes; a settled tree keeps its numbers from then on.
-    pub(crate) fn reopen(&mut self, slots: &[u32]) {
-        for &s in slots {
-            if self.settled.remove(&s)
-                && let Some(slot) = &mut self.slots[s as usize]
-            {
-                slot.trees.iter_mut().for_each(Tree::reopen);
-            }
         }
     }
 }
@@ -233,93 +222,91 @@ impl Edges {
 
 /// Rows as each partition's contribution, so a re-run replaces what it wrote.
 #[derive(Default)]
-pub(crate) struct Rows(BTreeMap<(At, u32), (Vec<Row>, Counters)>);
+pub(crate) struct Rows(BTreeMap<(At, u32), Vec<Row>>);
 
 impl Rows {
-    pub(crate) fn set(&mut self, owner: (At, u32), rows: Vec<Row>, counters: Counters) {
-        self.0.insert(owner, (rows, counters));
+    pub(crate) fn set(&mut self, owner: (At, u32), rows: Vec<Row>) {
+        self.0.insert(owner, rows);
     }
 
-    pub(crate) fn take(self) -> (Vec<Row>, Counters) {
-        let mut counters = Counters::default();
-        let mut rows = Vec::new();
-        for (r, c) in self.0.into_values() {
-            rows.extend(r);
-            counters.add(&c);
-        }
-        (rows, counters)
+    pub(crate) fn take(self) -> Vec<Row> {
+        self.0.into_values().flatten().collect()
     }
 }
 
-/// Per slot, its pieces: each index's entries keyed by enclosing scope; per set, the whole set's.
-/// Each records the epoch it was built from and rebuilds once its source moved.
-#[derive(Default)]
-pub(crate) struct Index {
-    pieces: FxHashMap<u32, (u64, Pieces)>,
-    sets: FxHashMap<u32, (u64, SetCells)>,
-    pub(crate) count: usize,
+/// One resource kind's instances by partition, each stamped with the epoch it was built at; a read
+/// at another epoch finds none.
+pub(crate) struct Keyed<K, T>(FxHashMap<K, (u64, T)>);
+
+impl<K, T> Default for Keyed<K, T> {
+    fn default() -> Self {
+        Keyed(FxHashMap::default())
+    }
 }
 
-pub(crate) type SetCells = (Box<[OnceLock<SetIndex>]>, Box<[OnceLock<Tails>]>);
+impl<K: Hash + Eq, T> Keyed<K, T> {
+    pub(crate) fn get(&self, part: &K, epoch: u64) -> Option<&T> {
+        (self.0.get(part)).and_then(|(at, v)| (*at == epoch).then_some(v))
+    }
 
-pub(crate) fn cells<T>(n: usize) -> Box<[OnceLock<T>]> {
-    (0..n).map(|_| OnceLock::new()).collect()
+    pub(crate) fn get_mut(&mut self, part: &K, epoch: u64) -> Option<&mut T> {
+        (self.0.get_mut(part)).and_then(|(at, v)| (*at == epoch).then_some(v))
+    }
+
+    pub(crate) fn set(&mut self, part: K, epoch: u64, value: T) {
+        self.0.insert(part, (epoch, value));
+    }
+
+    pub(crate) fn drop(&mut self, part: &K) -> Option<T> {
+        self.0.remove(part).map(|(_, v)| v)
+    }
 }
 
-impl Index {
-    pub(crate) fn new(count: usize) -> Self {
-        Index {
-            count,
-            ..Index::default()
-        }
-    }
+/// Shared instances derived from a source by partition: each is built once per source epoch, by its
+/// first reader.
+pub(crate) struct Derived<K, T>(RwLock<FxHashMap<K, (u64, Got<T>)>>);
 
-    pub(crate) fn pieces(&self, s: u32) -> Option<&Pieces> {
-        self.pieces.get(&s).map(|(_, p)| p)
-    }
+pub(crate) type Got<T> = Arc<OnceLock<T>>;
 
-    pub(crate) fn set(&self, set: u32) -> Option<&SetCells> {
-        self.sets.get(&set).map(|(_, c)| c)
+impl<K, T> Default for Derived<K, T> {
+    fn default() -> Self {
+        Derived(RwLock::default())
     }
+}
 
-    pub(crate) fn take(&mut self, s: u32, epoch: u64) -> Pieces {
-        match self.pieces.remove(&s) {
-            Some((at, pieces)) if at == epoch => pieces,
-            _ => cells(self.count),
-        }
-    }
-
-    pub(crate) fn put(&mut self, s: u32, epoch: u64, pieces: Pieces) {
-        self.pieces.insert(s, (epoch, pieces));
-    }
-
-    /// Brings the entries a node reads up to their sources' epochs.
-    pub(crate) fn read(
-        &mut self,
-        slots: impl Iterator<Item = (u32, u64)>,
-        sets: impl Iterator<Item = (u32, u64)>,
-    ) {
-        let count = self.count;
-        for (s, epoch) in slots {
-            let at = self
-                .pieces
-                .entry(s)
-                .or_insert_with(|| (epoch, cells(count)));
+impl<K: Hash + Eq + Copy, T> Derived<K, T> {
+    pub(crate) fn get(&self, part: K, epoch: u64, build: impl FnOnce() -> T) -> Got<T> {
+        let fresh = |e: &(u64, Got<T>)| (e.0 == epoch).then(|| e.1.clone());
+        let found = (self.0.read().expect("unpoisoned").get(&part)).and_then(fresh);
+        let cell = found.unwrap_or_else(|| {
+            let mut map = self.0.write().expect("unpoisoned");
+            let at = map.entry(part).or_insert_with(|| (epoch, Got::default()));
             if at.0 != epoch {
-                *at = (epoch, cells(count));
+                *at = (epoch, Got::default());
             }
-        }
-        for (set, epoch) in sets {
-            let at = self
-                .sets
-                .entry(set)
-                .or_insert_with(|| (epoch, (cells(count), cells(count))));
-            if at.0 != epoch {
-                *at = (epoch, (cells(count), cells(count)));
-            }
-        }
+            at.1.clone()
+        });
+        cell.get_or_init(build);
+        cell
     }
 }
+
+/// What an index's entries cover: one slot's trees, or every slot of a set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Of {
+    Slot(u32),
+    Set(u32),
+}
+
+/// An index's entries: per anchor and key, the nodes its rules matched. A slot's anchors are each
+/// match's enclosing scope and `WHOLE`; a set's are `WHOLE` only.
+pub(crate) type Entries = FxHashMap<(Loc, u32), Vec<Loc>>;
+pub(crate) type Index = Derived<(Of, u32), Entries>;
+
+pub(crate) const WHOLE: Loc = Loc {
+    ti: Id::new(crate::program::out::WHOLE),
+    node: Id::new(crate::program::out::WHOLE),
+};
 
 /// An input's print as the client gave it, and with its grammar's guard variant mixed in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]

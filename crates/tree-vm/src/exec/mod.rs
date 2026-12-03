@@ -10,7 +10,6 @@ use crate::base::error::Error;
 pub use crate::exec::session::{Attr, Fingerprint, Link, Session};
 use crate::observe::{Event, Observed, Observer};
 use crate::program::DataSpec;
-use crate::program::counters::Counters;
 use crate::program::host::Registration;
 use crate::program::image::Image;
 use crate::program::load::{PipelineSource, Routes};
@@ -318,6 +317,5 @@ pub struct Report {
     pub changed: Vec<String>,
     pub removed: Vec<String>,
     pub rows: Vec<Row>,
-    pub counters: Counters,
     pub failures: Vec<Failure>,
 }

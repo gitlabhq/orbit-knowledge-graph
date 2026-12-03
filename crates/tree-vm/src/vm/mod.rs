@@ -3,63 +3,72 @@ mod macros;
 mod memo;
 
 use std::any::Any;
-use std::cell::OnceCell;
+use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
 use crate::base::id::Id;
 use crate::exec::Engine;
-use crate::exec::res::{Index, Piece, Pieces, SetCells, SetIndex, Tails, cells};
+use crate::exec::res::{Entries, Got, Index, Keyed, Of, WHOLE};
 use crate::plan::{Case, Cases, Program};
 use crate::program::counters::Counts;
+use crate::program::expr::Expr;
 use crate::program::host::{Arg, Entry};
-use crate::program::out::{Row, WHOLE};
+use crate::program::out::Row;
 use crate::program::{Match, Scratch};
 use crate::sentinel::Meter;
 use crate::tree::edit::Edit;
 use crate::tree::graph::{End, Graph};
 use crate::tree::symbols::{Symbols, TreeSet};
 use crate::tree::value::{Distinct, Loc, Val, Vals};
-use crate::tree::{Edge, EdgeKind, GroupIds, Node, NodeSpec, Tree, Trees, split, tree_id};
-pub(crate) use memo::Memo;
+use crate::tree::{Edge, EdgeKind, GroupIds, Node, NodeSpec, Trees, split, tree_id};
+pub(crate) use memo::{Cycle, Memo};
 
 type Args = SmallVec<[Vals; 3]>;
-/// Every result reads its tree, so the tree takes the last epoch slot.
-pub(crate) const TREE: usize = 63;
+/// A memo entry's read of its tree; module states read as their slot.
+pub(crate) const TREE: u8 = u8::MAX;
 
-/// What a walk reads beyond its own tree: the engine, the program, the edges and the set indexes.
+/// What a partition's call reads and does not own: the engine, the program, the meter, the store's
+/// trees with the slot it holds, and the shared derived resources.
+#[derive(Clone, Copy)]
 pub(crate) struct View<'t> {
     pub(crate) engine: &'t Engine,
     pub(crate) program: &'t Program,
     pub(crate) meter: &'t Meter,
+    pub(crate) trees: Trees<'t>,
     pub(crate) graph: Option<&'t Graph>,
     /// None while an index builds, so its keys select nothing.
-    pub(crate) index: Option<&'t Index>,
-    pub(crate) own: Option<Id<TreeSet>>,
+    pub(crate) index: Option<(&'t Index, &'t dyn Fn(Of) -> u64)>,
+    /// The slot this call writes, and its set.
+    pub(crate) own: Option<(u32, Id<TreeSet>)>,
 }
 
-/// One tree's state while a walk node runs over it: memo, module states, call scratch, staged writes.
+/// One partition call's scratch: memo cycles, the reads and writes of the open call, and the writes
+/// staged until the call's resources set them.
 #[derive(Default)]
-pub(crate) struct TreeState {
-    pub(crate) memo: Memo,
-    pub(crate) states: Vec<Option<Box<dyn Any>>>,
-    pub(crate) epochs: Vec<u64>,
-    pub(crate) used: u64,
+pub(crate) struct Frame {
+    pub(crate) cycle: Cycle,
+    pub(crate) used: SmallVec<[(u8, u64); 4]>,
     pub(crate) written: u64,
-    pub(crate) scratch: Vec<Scratch>,
+    scratch: Vec<Scratch>,
     pub(crate) firing: Option<Arc<Case>>,
     pub(crate) out: Staged,
-    scopes: FxHashMap<Loc, (u64, Option<Loc>)>,
-    pub(crate) shape: u64,
-    groups: OnceCell<GroupIds>,
-    own_index: OnceCell<SetCells>,
-    pub(crate) order: Option<Rc<[Id<NodeSpec>]>>,
 }
 
-/// Writes staged until the batch applies them.
+impl Frame {
+    /// Records reads of the call that is open, at the versions it read.
+    pub(crate) fn uses(&mut self, deps: &[(u8, u64)]) {
+        for &dep in deps {
+            if !self.used.iter().any(|u| u.0 == dep.0) {
+                self.used.push(dep);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Staged {
     pub(crate) edits: Vec<(Arc<Case>, Edit)>,
@@ -67,125 +76,53 @@ pub(crate) struct Staged {
     pub(crate) rows: Vec<Row>,
     pub(crate) reads: FxHashSet<End>,
     pub(crate) counts: Vec<Counts>,
-    pub(crate) fires: u64,
 }
 
-impl TreeState {
-    pub(crate) fn new(modules: usize) -> Self {
-        TreeState {
-            states: (0..modules).map(|_| None).collect(),
-            epochs: vec![0; 64],
-            ..TreeState::default()
-        }
+/// A partition's instances of the per-tree resources during one call; memo and module states are
+/// the current tree's. Each is read at the epoch it was built at: every write to the held slot moves
+/// `tag`, a structural one moves `shape` too.
+#[derive(Default)]
+pub(crate) struct Instances {
+    pub(crate) tag: u64,
+    pub(crate) shape: u64,
+    clock: u64,
+    pub(crate) memo: Memo,
+    pub(crate) state: Keyed<u8, (u64, Box<dyn Any>)>,
+    pub(crate) scopes: Scopes,
+    pub(crate) groups: RefCell<Keyed<u32, GroupIds>>,
+    pub(crate) order: Keyed<u32, Rc<[Id<NodeSpec>]>>,
+    pub(crate) index: Keyed<u32, Got<Entries>>,
+}
+
+impl Instances {
+    pub(crate) fn wrote(&mut self, shape: bool) {
+        self.tag += 1;
+        self.shape += u64::from(shape);
     }
 
-    /// A tag write moves the tree's epoch and its indexes; a structural one also resets module state and order.
-    pub(crate) fn dirty(&mut self, shape: bool) {
-        self.epochs[TREE] += 1;
-        self.own_index.take();
-        if shape {
-            self.shape += 1;
-            self.groups.take();
-            self.order = None;
-            for (m, state) in self.states.iter_mut().enumerate() {
-                *state = None;
-                self.epochs[m] += 1;
-            }
+    /// A fresh version for a module state, so memo entries that read the old one go stale.
+    pub(crate) fn version(&mut self) -> u64 {
+        self.clock += 1;
+        self.clock
+    }
+
+    fn read(&self, dep: u8) -> Option<u64> {
+        match dep {
+            TREE => Some(self.tag),
+            m => self.state.get(&m, self.shape).map(|(v, _)| *v),
         }
     }
 }
 
-/// The one VM context: a tree of the view, its rule set, and its state.
-pub(crate) struct Vm<'t> {
-    pub(crate) view: &'t View<'t>,
-    pub(crate) trees: Trees<'t>,
-    pub(crate) own_pieces: Option<(u32, &'t Pieces)>,
-    pub(crate) ti: Id<Tree>,
-    pub(crate) rules: usize,
-    pub(crate) st: &'t mut TreeState,
-}
+/// Per node, the scope that encloses it.
+#[derive(Default)]
+pub(crate) struct Scopes(Keyed<Loc, Option<Loc>>);
 
-impl<'t> Vm<'t> {
-    pub(crate) fn symbols(&self) -> &'t Symbols {
-        &self.view.engine.image.symbols
-    }
-
-    pub(crate) fn meter(&self) -> &'t Meter {
-        self.view.meter
-    }
-
-    pub(crate) fn cursor(&self, at: Loc) -> Node<'t> {
-        Node::new(self.trees, at.ti, at.node).metered(self.view.meter)
-    }
-
-    pub(crate) fn text_of(&self, val: Val) -> Option<u32> {
-        match val {
-            Val::Sym(sym) => Some(sym),
-            Val::Node(loc) | Val::Type(loc) => {
-                Some(self.trees.get(loc.ti).sym_of(loc.node, self.symbols())).filter(|&s| s != 0)
-            }
-            _ => None,
-        }
-    }
-
-    pub(crate) fn group_ids(&self) -> GroupIds {
-        let root = Loc {
-            ti: self.ti,
-            node: Id::new(0),
-        };
-        (self
-            .st
-            .groups
-            .get_or_init(|| GroupIds::new(self.ti, self.cursor(root).host_root())))
-        .clone()
-    }
-
-    /// A module starts on the first read of its state since a structural write reset it.
-    pub(crate) fn state<S: 'static>(&mut self, slot: u8) -> &mut S {
-        self.st.used |= 1 << slot;
-        self.settled(slot)
-    }
-
-    pub(crate) fn settled<S: 'static>(&mut self, slot: u8) -> &mut S {
-        let at = usize::from(slot);
-        if self.st.states[at].is_none() {
-            let hooks = &self.view.engine.hooks[at];
-            self.st.states[at] = Some((hooks.state)());
-            (hooks.start)(self, slot);
-        }
-        (self.st.states[at].as_mut())
-            .and_then(|s| s.downcast_mut())
-            .expect("each slot holds its module's state")
-    }
-
-    pub(crate) fn wrote_state(&mut self, slot: u8) {
-        self.st.written += 1;
-        self.st.used |= 1 << slot;
-        self.st.epochs[usize::from(slot)] += 1;
-    }
-
-    pub(crate) fn shadow(&self, id: Id<Entry>) -> Id<Entry> {
-        self.view.program.shadow(self.rules, id)
-    }
-
-    pub(crate) fn call(&mut self, id: Id<Entry>, args: &[Vals]) -> Vals {
-        let id = self.shadow(id);
-        self.cached(id, args.iter().cloned().collect())
-    }
-
-    pub(crate) fn count(&mut self, id: Id<Entry>, f: fn(&mut Counts)) {
-        crate::program::counters::count(&mut self.st.out.counts, id, f);
-    }
-
-    pub(crate) fn scope_above(&mut self, at: Loc) -> Option<Loc> {
-        let kinds = &self.view.engine.image.runtime.enclosing;
-        let shape = self.st.shape;
+impl Scopes {
+    pub(crate) fn above(&mut self, mut c: Node<'_>, kinds: &[u16], shape: u64) -> Option<Loc> {
         let mut path = Vec::new();
-        let mut c = self.cursor(at);
         let found = loop {
-            if let Some(&(seen, known)) = self.st.scopes.get(&Loc::from(c))
-                && seen == shape
-            {
+            if let Some(&known) = self.0.get(&Loc::from(c), shape) {
                 break known;
             }
             path.push(Loc::from(c));
@@ -198,18 +135,58 @@ impl<'t> Vm<'t> {
             }
         };
         for node in path {
-            self.st.scopes.insert(node, (shape, found));
+            self.0.set(node, shape, found);
         }
         found
     }
+}
 
-    pub(crate) fn edge_targets(
+/// The one VM context: a partition's view, the tree it runs on with the rules it runs, its
+/// instances and its call scratch.
+pub(crate) struct Vm<'t> {
+    pub(crate) view: &'t View<'t>,
+    pub(crate) ti: Id<crate::tree::Tree>,
+    pub(crate) rules: usize,
+    pub(crate) inst: &'t mut Instances,
+    pub(crate) frame: &'t mut Frame,
+}
+
+impl<'t> Vm<'t> {
+    pub(crate) fn symbols(&self) -> &'t Symbols {
+        &self.view.engine.image.symbols
+    }
+
+    pub(crate) fn cursor(&self, at: Loc) -> Node<'t> {
+        Node::new(self.view.trees, at.ti, at.node).metered(self.view.meter)
+    }
+
+    pub(crate) fn text(&self, val: Val) -> Option<u32> {
+        match val {
+            Val::Sym(sym) => Some(sym),
+            Val::Node(loc) | Val::Type(loc) => {
+                let tree = self.view.trees.get(loc.ti);
+                Some(tree.sym_of(loc.node, self.symbols())).filter(|&s| s != 0)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn call(&mut self, id: Id<Entry>, args: &[Vals]) -> Vals {
+        let id = self.view.program.shadow(self.rules, id);
+        self.cached(id, args.iter().cloned().collect())
+    }
+
+    pub(crate) fn count(&mut self, id: Id<Entry>, f: fn(&mut Counts)) {
+        crate::program::counters::count(&mut self.frame.out.counts, id, f);
+    }
+
+    pub(crate) fn follow(
         &mut self,
         kind: EdgeKind,
         key: Option<u8>,
         from: Loc,
     ) -> impl Iterator<Item = Loc> + use<'t> {
-        self.st.out.reads.insert((kind, from.ti, from.node));
+        self.frame.out.reads.insert((kind, from.ti, from.node));
         let (all, keyed): (&[Loc], &[(Loc, Loc)]) = match (self.view.graph, key) {
             (None, _) => (&[], &[]),
             (Some(g), None) => (g.targets(kind, from), &[]),
@@ -218,43 +195,30 @@ impl<'t> Vm<'t> {
         all.iter().copied().chain(keyed.iter().map(|&(_, to)| to))
     }
 
-    pub(crate) fn piece(&self, ti: Id<Tree>, ix: u32) -> Option<(Id<Tree>, &Piece)> {
-        let index = self.view.index?;
-        let top = Id::new(ti.get() - self.trees.get(ti).mount.map_or(0, |m| m.pos));
-        let s = split(top).0;
-        let pieces = match self.own_pieces {
-            Some((own, pieces)) if own == s => pieces,
-            _ => index.pieces(s)?,
-        };
-        Some((
-            top,
-            pieces[ix as usize].get_or_init(|| self.build_piece(top, ix)),
-        ))
-    }
-
-    /// The writer's own set lives with its tree, as no other slot of the set is visible to it.
-    fn set_cells(&self, set: Id<TreeSet>) -> Option<&SetCells> {
-        let index = self.view.index?;
-        match self.view.own == Some(set) {
-            true => Some(
-                self.st
-                    .own_index
-                    .get_or_init(|| (cells(index.count), cells(index.count))),
-            ),
-            false => index.set(set.get()),
+    /// An index's entries over a slot or a set this view sees. The held slot's own entries, and its
+    /// set's, which no other slot of the set is visible beside, live with the call.
+    pub(crate) fn entries(&mut self, of: Of, ix: u32) -> Option<Got<Entries>> {
+        let (index, epoch) = self.view.index?;
+        if let Some((s, set)) = self.view.own
+            && (of == Of::Slot(s) || of == Of::Set(set.get()))
+        {
+            let tag = self.inst.tag;
+            if self.inst.index.get(&ix, tag).is_none() {
+                let built = Got::from(OnceLock::from(self.build(Of::Slot(s), ix)));
+                self.inst.index.set(ix, tag, built);
+            }
+            return self.inst.index.get(&ix, tag).cloned();
         }
+        let seen = match of {
+            Of::Set(set) => self.view.trees.reads(Id::new(set)),
+            Of::Slot(s) => {
+                s == split(self.ti).0 || self.view.trees.reads(self.view.trees.slot(s).set)
+            }
+        };
+        seen.then(|| index.get((of, ix), epoch(of), || self.build(of, ix)))
     }
 
-    pub(crate) fn set_index(&self, set: Id<TreeSet>, ix: u32) -> Option<&SetIndex> {
-        Some(self.set_cells(set)?.0[ix as usize].get_or_init(|| self.build_set_index(set, ix)))
-    }
-
-    pub(crate) fn tails(&self, set: Id<TreeSet>, ix: u32) -> Option<&Tails> {
-        Some(self.set_cells(set)?.1[ix as usize].get_or_init(|| self.build_tails(set, ix)))
-    }
-
-    /// Indexing evaluates its keys with no index in view, so their selects find nothing.
-    fn build_piece(&self, top: Id<Tree>, ix: u32) -> Piece {
+    fn build(&self, of: Of, ix: u32) -> Entries {
         let engine = self.view.engine;
         let view = View {
             index: None,
@@ -262,102 +226,63 @@ impl<'t> Vm<'t> {
             own: None,
             ..*self.view
         };
-        let mut st = TreeState::new(engine.hooks.len());
-        let mut vm = Vm {
-            view: &view,
-            trees: self.trees,
-            own_pieces: None,
-            ti: top,
-            rules: engine.rules_of(self.trees.get(top)),
-            st: &mut st,
+        let (mut inst, mut frame) = (Instances::default(), Frame::default());
+        let slots = match of {
+            Of::Slot(s) => vec![s],
+            Of::Set(set) => self.view.trees.members(Id::new(set)),
         };
         let rules = &engine.image.plan.indexes[ix as usize];
-        let mut w = Scratch::new(
-            rules
-                .iter()
-                .map(|i| i.pattern.slots.len())
-                .max()
-                .unwrap_or(1),
-        );
-        let mut out = Piece::default();
-        for c in vm
-            .cursor(Loc {
+        let slots_of = |i: &crate::plan::IndexRule| i.pattern.slots.len();
+        let mut w = Scratch::new(rules.iter().map(slots_of).max().unwrap_or(1));
+        let enclosing = &engine.image.runtime.enclosing;
+        let mut out = Entries::default();
+        for s in slots {
+            let top = tree_id(s, 0);
+            let mut vm = Vm {
+                view: &view,
                 ti: top,
-                node: Id::new(0),
-            })
-            .subtree()
-        {
-            let fits = |m: &Match| m.kinds.iter().any(|&k| k == 0 || k == c.kind());
-            for rule in rules.iter().filter(|i| fits(&i.pattern)) {
-                if !vm.matches(&mut w, &rule.pattern, c, &[]) {
-                    continue;
-                }
-                let at = (c.ti().get() - top.get(), c.index());
-                let owner =
-                    (vm.scope_above(Loc::from(c))).map_or(at, |l| (l.ti.get() - top.get(), l.node));
-                let vals = w.vals.clone();
-                for key in vm
-                    .eval(&rule.key, &vals)
-                    .iter()
-                    .filter_map(|&k| vm.text_of(k))
-                {
-                    out.entry((owner, key)).or_default().push(at);
-                    out.entry(((WHOLE, Id::new(WHOLE)), key))
-                        .or_default()
-                        .push(at);
+                rules: engine.rules_of(view.trees.get(top)),
+                inst: &mut inst,
+                frame: &mut frame,
+            };
+            for c in vm
+                .cursor(Loc {
+                    ti: top,
+                    node: Id::new(0),
+                })
+                .subtree()
+            {
+                let fits = |m: &Match| m.kinds.iter().any(|&k| k == 0 || k == c.kind());
+                for rule in rules.iter().filter(|i| fits(&i.pattern)) {
+                    if !vm.matches(&mut w, &rule.pattern, c, &[]) {
+                        continue;
+                    }
+                    let at = Loc::from(c);
+                    let owner = match of {
+                        Of::Slot(_) => Some(vm.inst.scopes.above(c, enclosing, 0).unwrap_or(at)),
+                        Of::Set(_) => None,
+                    };
+                    let vals = w.vals.clone();
+                    for key in (vm.eval(&rule.key, &vals).iter()).filter_map(|&k| vm.text(k)) {
+                        if let Some(owner) = owner {
+                            out.entry((owner, key)).or_default().push(at);
+                        }
+                        out.entry((WHOLE, key)).or_default().push(at);
+                    }
                 }
             }
         }
         out
     }
 
-    fn build_set_index(&self, set: Id<TreeSet>, ix: u32) -> SetIndex {
-        let mut map = SetIndex::default();
-        for s in self.trees.members(set) {
-            let Some((top, piece)) = self.piece(tree_id(s, 0), ix) else {
-                continue;
-            };
-            for (&(anchor, key), nodes) in piece {
-                if anchor != (WHOLE, Id::new(WHOLE)) {
-                    continue;
-                }
-                let at = |&(pos, node): &(u32, Id<NodeSpec>)| Loc {
-                    ti: Id::new(top.get() + pos),
-                    node,
-                };
-                map.entry(key).or_default().extend(nodes.iter().map(at));
-            }
-        }
-        map
-    }
-
-    fn build_tails(&self, set: Id<TreeSet>, ix: u32) -> Tails {
-        let syms = &self.symbols().syms;
-        let mut keys: Vec<u32> = (self.set_index(set, ix).into_iter())
-            .flat_map(|m| m.keys().copied())
-            .collect();
-        keys.sort_unstable();
-        let mut map = Tails::default();
-        for key in keys {
-            let text = syms.name(key).to_string();
-            for (at, _) in text.match_indices('/') {
-                let lead = syms.intern(&text[..at]);
-                map.entry(syms.intern(&text[at + 1..]))
-                    .or_default()
-                    .push(lead);
-            }
-        }
-        map
-    }
-
     /// Runs a case table at a node: per case in rule order, match, guard, fire; a group fires once,
     /// a stopping case ends the node. Results union.
-    pub(crate) fn run_cases(&mut self, cases: &'t Cases, args: &[Vals], walk: bool) -> Vals {
+    pub(crate) fn run_cases(&mut self, cases: &'t Cases, args: &[Vals]) -> Vals {
         let node = args.first().and_then(|a| a.first()).and_then(|v| v.loc());
         let kind = node.map(|h| self.cursor(h).kind());
         let table = cases.of(kind);
         let slots = table.iter().map(|c| c.slots).max().unwrap_or(0);
-        let mut w = self.st.scratch.pop().unwrap_or_else(|| Scratch::new(0));
+        let mut w = self.frame.scratch.pop().unwrap_or_else(|| Scratch::new(0));
         w.reset(slots.max(args.len()));
         let bound = self.bound_kinds(args);
         let mut fired: SmallVec<[u16; 4]> = SmallVec::new();
@@ -376,12 +301,9 @@ impl<'t> Vm<'t> {
             {
                 continue;
             }
-            let outer = self.st.firing.replace(case.clone());
+            let outer = self.frame.firing.replace(case.clone());
             let found = self.value(&case.body, &mut w.vals);
-            self.st.firing = outer;
-            if walk {
-                self.st.out.fires += 1;
-            }
+            self.frame.firing = outer;
             out = match out.is_empty() {
                 true => found,
                 false => {
@@ -395,7 +317,7 @@ impl<'t> Vm<'t> {
                 break;
             }
         }
-        self.st.scratch.push(w);
+        self.frame.scratch.push(w);
         out
     }
 
@@ -413,7 +335,7 @@ impl<'t> Vm<'t> {
                     && m.edge.is_none_or(|(kind, lacking)| {
                         let roots: Vec<Loc> = w.vals[0].iter().filter_map(|v| v.loc()).collect();
                         (roots.into_iter())
-                            .any(|root| self.edge_targets(kind, lacking, root).next().is_some())
+                            .any(|root| self.follow(kind, lacking, root).next().is_some())
                     })
             }
             (Some(_), None) => false,
@@ -472,11 +394,11 @@ impl<'t> Vm<'t> {
     }
 
     pub(crate) fn eval(&mut self, expr: &Expr, caps: &[Vals]) -> Vals {
-        let mut w = self.st.scratch.pop().unwrap_or_else(|| Scratch::new(0));
+        let mut w = self.frame.scratch.pop().unwrap_or_else(|| Scratch::new(0));
         w.vals.clear();
         w.vals.extend_from_slice(caps);
         let found = self.value(expr, &mut w.vals);
-        self.st.scratch.push(w);
+        self.frame.scratch.push(w);
         found
     }
 
@@ -492,7 +414,7 @@ impl<'t> Vm<'t> {
                 let from: Vec<Loc> = env[0].iter().filter_map(|v| v.loc()).collect();
                 let mut out = Vals::new();
                 for at in from {
-                    out.extend(self.edge_targets(*kind, *lacking, at).map(Val::Node));
+                    out.extend(self.follow(*kind, *lacking, at).map(Val::Node));
                 }
                 out
             }
@@ -540,7 +462,10 @@ impl<'t> Vm<'t> {
                 }
             }
             Expr::Call { f, direct, args } => {
-                let f = if *direct { *f } else { self.shadow(*f) };
+                let f = match direct {
+                    true => *f,
+                    false => self.view.program.shadow(self.rules, *f),
+                };
                 let args: Args = args.iter().map(|a| self.value(a, env)).collect();
                 self.spread(f, args)
             }
@@ -585,5 +510,3 @@ impl<'t> Vm<'t> {
         (self.view.engine.hooks[usize::from(f.slot)].invoke)(self, f.slot, f.index, args)
     }
 }
-
-use crate::program::expr::Expr;

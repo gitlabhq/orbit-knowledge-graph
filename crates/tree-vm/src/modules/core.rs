@@ -1,7 +1,7 @@
 use crate::base::id::Id;
+use crate::exec::res::{Of, WHOLE};
 use crate::function;
 use crate::program::host::SETS;
-use crate::program::out::WHOLE;
 use crate::tree::edit::Edit;
 use crate::tree::edit::Tag;
 use crate::tree::value::Distinct;
@@ -9,6 +9,7 @@ use crate::tree::value::Loc;
 use crate::tree::value::Val;
 use crate::tree::value::Vals;
 use crate::tree::{Edge, EdgeKind};
+use crate::tree::{split, tree_id};
 use crate::vm::cx::Cx;
 use crate::vm::cx::Function;
 use crate::vm::cx::Module;
@@ -47,7 +48,7 @@ static FUNCTIONS: &[Function<Core>] = &[
         .nodes(&a[0])
         .map(Val::Node))),
     function!(reads [tree], writes [], cache off, "list", [set], |cx, a| Val::one(Val::List(
-        cx.symbols().intern_list(&a[0])
+        cx.vm.symbols().intern_list(&a[0])
     ))),
     function!(reads [tree], writes [], cache off, "last", [set], |_, a| {
         a[0].last().map_or_else(Vals::new, |&v| v.one())
@@ -77,17 +78,17 @@ static FUNCTIONS: &[Function<Core>] = &[
     function!(reads [tree], writes [], cache off, "scope", [set], |cx, a| {
         let mut out = Distinct::default();
         for at in cx.nodes(&a[0]) {
-            out.push(Val::Node(cx.scope_above(at).unwrap_or(at)));
+            out.push(Val::Node(scope_of(cx, at).unwrap_or(at)));
         }
         out.into_vals()
     }),
     function!(reads [tree], writes [], cache off, "enclose", [set], |cx, a| {
         let mut out = Distinct::default();
         for at in cx.nodes(&a[0]) {
-            let mut next = cx.scope_above(at);
+            let mut next = scope_of(cx, at);
             while let Some(scope) = next {
                 out.push(Val::Node(scope));
-                next = cx.scope_above(scope);
+                next = scope_of(cx, scope);
             }
         }
         out.into_vals()
@@ -102,7 +103,7 @@ static FUNCTIONS: &[Function<Core>] = &[
         let key = (number(&a[2]) as u8).checked_sub(1);
         let mut out = Distinct::default();
         for at in cx.nodes(&a[0]) {
-            let targets = cx.edge_targets(kind, key, at);
+            let targets = cx.vm.follow(kind, key, at);
             cx.each(targets).for_each(|to| out.push(Val::Node(to)));
         }
         out.into_vals()
@@ -110,7 +111,6 @@ static FUNCTIONS: &[Function<Core>] = &[
     function!(reads [tree], writes [], cache off, "select", [region, pattern, set], |cx, a| select(
         cx, a
     )),
-    function!(reads [tree], writes [], cache on, "leads", [region, pattern, set], |cx, a| leads(cx, a)),
     function!(reads [tree], writes [out], cache off, "edge", [edge, set, set, rest], |cx, a| {
         let kind = edge_kind(&a[0]);
         let attrs: Vec<(usize, u32)> = cx
@@ -183,38 +183,31 @@ fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
     let (region, id) = (number(&a[1]), number(&a[2]));
     let mut out = Distinct::default();
     if let Some(set) = region.checked_sub(SETS) {
+        let Some(entries) = cx.vm.entries(Of::Set(set), id) else {
+            return out.into_vals();
+        };
+        let entries = entries.get().expect("built");
         for &k in cx.each(&a[3]) {
-            let Some(key) = cx.text(k) else { continue };
-            let Some(index) = cx.set_index(set, id) else {
-                continue;
-            };
-            for &found in cx.each(index.get(&key).into_iter().flatten()) {
+            let Some(key) = cx.vm.text(k) else { continue };
+            for &found in cx.each(entries.get(&(WHOLE, key)).into_iter().flatten()) {
                 out.push(Val::Node(found));
             }
         }
         return out.into_vals();
     }
-    for at in cx.nodes(&a[0]) {
-        let Some((top, piece)) = cx.piece(at.ti, id) else {
+    let whole = region == UNDER;
+    for at in cx.nodes(&a[0]).collect::<Vec<_>>() {
+        let s = split(at.ti).0;
+        let Some(entries) = cx.vm.entries(Of::Slot(s), id) else {
             break;
         };
-        let whole = region == UNDER;
-        let anchor = match whole {
-            true => (WHOLE, Id::new(WHOLE)),
-            false => (at.ti.get() - top.get(), at.node),
-        };
+        let entries = entries.get().expect("built");
+        let anchor = if whole { WHOLE } else { at };
+        let root = at.ti == tree_id(s, 0) && at.node == Id::new(0);
         for &k in cx.each(&a[3]) {
-            let Some(key) = cx.text(k) else { continue };
-            let found = piece.get(&(anchor, key));
-            for &(pos, node) in cx.each(found.into_iter().flatten()) {
-                let loc = Loc {
-                    ti: Id::new(top.get() + pos),
-                    node,
-                };
-                let inside = !whole
-                    || (at.ti == top && at.node == Id::new(0))
-                    || cx.jump(loc).ancestors().any(|a| Loc::from(a) == at);
-                if inside {
+            let Some(key) = cx.vm.text(k) else { continue };
+            for &loc in cx.each(entries.get(&(anchor, key)).into_iter().flatten()) {
+                if !whole || root || cx.jump(loc).ancestors().any(|a| Loc::from(a) == at) {
                     out.push(Val::Node(loc));
                 }
             }
@@ -223,20 +216,10 @@ fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
     out.into_vals()
 }
 
-fn leads(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
-    let (region, id) = (number(&a[1]), number(&a[2]));
-    let mut out = Distinct::default();
-    let Some(set) = region.checked_sub(SETS) else {
-        return out.into_vals();
-    };
-    for &k in cx.each(&a[3]) {
-        let Some(tail) = cx.text(k) else { continue };
-        let found = cx.tails(set, id).and_then(|t| t.get(&tail));
-        for &lead in found.into_iter().flatten() {
-            out.push(Val::Sym(lead));
-        }
-    }
-    out.into_vals()
+fn scope_of(cx: &mut Cx<'_, '_, Core>, at: Loc) -> Option<Loc> {
+    let (c, shape) = (cx.jump(at), cx.vm.inst.shape);
+    let enclosing = &cx.vm.view.engine.image.runtime.enclosing;
+    cx.vm.inst.scopes.above(c, enclosing, shape)
 }
 
 const UNDER: u32 = 1;
@@ -259,7 +242,7 @@ fn edge_kind(vals: &Vals) -> EdgeKind {
 
 fn first_sym(cx: &Cx<'_, '_, Core>, vals: &Vals) -> Option<u32> {
     vals.iter().find_map(|&v| match v {
-        Val::Sym(_) | Val::Node(_) => cx.text(v),
+        Val::Sym(_) | Val::Node(_) => cx.vm.text(v),
         _ => None,
     })
 }

@@ -6,20 +6,19 @@ mod walk;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::id::Id;
-use crate::exec::res::{Delta, Epochs, Index, Pieces, Prints, Rows};
+use crate::exec::res::{Delta, Derived, Epochs, Index, Prints, Rows};
 use crate::exec::work::{self, World};
 use crate::exec::{Content, Engine, Failure, Fingerprint, Input, Report, Session, Source};
 use crate::observe::Event;
 use crate::plan::{At, Limit, Node, OpId, Res};
 use crate::program::TreeSets;
-use crate::program::counters::Counters;
-use crate::program::out::Row;
 use crate::sentinel::{Meter, Stop};
-use crate::tree::graph::{End, Graph};
+use crate::tree::graph::Graph;
 use crate::tree::symbols::TreeSet;
-use crate::tree::{Edge, Slot, Tree, TreeBuilder};
+use crate::tree::{Slot, Tree, TreeBuilder};
+use crate::vm::Staged;
 
-pub(crate) type Held = (Slot, Pieces);
+pub(crate) type Held = Slot;
 
 /// What one partition of an op wrote, applied through the resources' `set`.
 pub(crate) enum Writes {
@@ -28,10 +27,7 @@ pub(crate) enum Writes {
     Sets(Vec<(Id<TreeSet>, Vec<Tree>)>),
     Walk {
         done: Result<(), Stop>,
-        edges: Vec<Edge>,
-        reads: FxHashSet<End>,
-        rows: Vec<Row>,
-        counters: Counters,
+        out: Staged,
         wrote: bool,
     },
 }
@@ -63,9 +59,9 @@ pub(crate) struct Run<'a> {
     texts: FxHashMap<String, String>,
     session: Session,
     index: Index,
+    graph: Derived<(), Graph>,
     rows: Rows,
     epochs: Epochs,
-    graph: Option<Graph>,
     scope: Option<Meter>,
     stop: Option<Stop>,
     failures: Vec<Failure>,
@@ -112,10 +108,10 @@ impl Engine {
             active,
             texts: FxHashMap::default(),
             session,
-            index: Index::new(self.image.plan.indexes.len()),
+            index: Index::default(),
+            graph: Derived::default(),
             rows: Rows::default(),
             epochs: Epochs::default(),
-            graph: None,
             scope: None,
             stop: None,
             failures: Vec::new(),
@@ -134,14 +130,11 @@ impl Engine {
         }
         work::run(&self.image.plan, &mut run)?;
         let mut session = run.session;
-        let all: Vec<u32> = session.trees.live().map(|(s, _)| s).collect();
-        session.trees.settle(&all, self.vocab());
-        let (rows, counters) = run.rows.take();
+        session.trees.ready(&[], TreeSets(u64::MAX), self.vocab());
         let report = Report {
             changed,
             removed,
-            rows,
-            counters,
+            rows: run.rows.take(),
             failures: run.failures,
         };
         Ok((session, report))
@@ -298,29 +291,16 @@ impl World for Run<'_> {
     type Held = Held;
     type Writes = Writes;
 
-    /// Readies what a node reads, then names its partitions: the trees it reads settle, the trees it
-    /// reshapes open, the edges and indexes it reads catch up to their epochs.
+    /// Opens the trees a node reshapes and settles the others it reads, then names its partitions.
     fn open(&mut self, at: At) -> Result<Vec<u32>, Stop> {
         let node = self.node(at);
-        let parts = self.slots(node.fan_out);
-        let reshapes = node
-            .writes
-            .iter()
-            .any(|w| matches!(w, Res::Trees { shape: true, .. }));
-        let read: Vec<u32> = self.session.trees.of(Self::sets(&node.reads)).collect();
+        let reshapes = (node.writes.iter()).any(|w| matches!(w, Res::Trees { shape: true, .. }));
+        let open = match reshapes && node.fan_out.is_some() {
+            true => self.slots(node.fan_out),
+            false => Vec::new(),
+        };
         let vocab = self.engine.vocab();
-        match reshapes && node.fan_out.is_some() {
-            true => {
-                self.session.trees.reopen(&parts);
-                let others: Vec<u32> = read
-                    .iter()
-                    .copied()
-                    .filter(|s| !parts.contains(s))
-                    .collect();
-                self.session.trees.settle(&others, vocab);
-            }
-            false => self.session.trees.settle(&read, vocab),
-        }
+        (self.session.trees).ready(&open, Self::sets(&node.reads), vocab);
         let limit = self.engine.image.plan.limit(at);
         let scope = self.limits.enter(
             limit.map_or("", |l| l.label),
@@ -330,28 +310,6 @@ impl World for Run<'_> {
         );
         scope.spend()?;
         self.scope = Some(scope);
-        if node.reads.contains(&Res::Edges) {
-            let attributes = &self.engine.image.runtime.declared.edge_attributes;
-            self.graph = Some(Graph::new(attributes, self.session.edges.iter()));
-        }
-        let trees = &self.session.trees;
-        let slots: Vec<(u32, u64)> = read
-            .iter()
-            .chain(&parts)
-            .map(|&s| (s, trees.epoch(s)))
-            .collect();
-        let sets: Vec<(u32, u64)> = (Self::sets(&node.reads).iter())
-            .map(|set| {
-                (
-                    set.get(),
-                    self.epochs.get(Res::Trees {
-                        sets: TreeSets::only(set),
-                        shape: false,
-                    }),
-                )
-            })
-            .collect();
-        self.index.read(slots.into_iter(), sets.into_iter());
         Ok(op(node.op).partitions(self, at))
     }
 
@@ -368,12 +326,14 @@ impl World for Run<'_> {
         self.epochs.get(res)
     }
 
-    fn take(&mut self, _: At, part: u32) -> Held {
-        let epoch = self.session.trees.epoch(part);
-        let slot = self.session.trees.slots[part as usize]
-            .take()
-            .expect("a live slot");
-        (slot, self.index.take(part, epoch))
+    fn take(&mut self, at: At, part: u32) -> Option<Held> {
+        let node = self.node(at);
+        let owns = (node.fan_out).is_some_and(|f| node.writes.iter().any(|w| w.overlaps(f)));
+        owns.then(|| {
+            self.session.trees.slots[part as usize]
+                .take()
+                .expect("a live slot")
+        })
     }
 
     fn call(&self, at: At, part: u32, held: Option<&mut Held>) -> Writes {
@@ -387,7 +347,7 @@ impl World for Run<'_> {
         held: Option<Held>,
         writes: Writes,
     ) -> Result<Vec<Delta>, Stop> {
-        if let Some((slot, pieces)) = held {
+        if let Some(slot) = held {
             if let Writes::Walk { wrote: true, .. } = writes {
                 self.session.trees.wrote(part);
                 self.epochs.bump(Res::Trees {
@@ -396,14 +356,12 @@ impl World for Run<'_> {
                 });
             }
             self.session.trees.slots[part as usize] = Some(slot);
-            self.index.put(part, self.session.trees.epoch(part), pieces);
         }
         op(self.node(at).op).set(self, at, part, writes)
     }
 
     fn close(&mut self, _: At) -> bool {
         self.scope = None;
-        self.graph = None;
         let stop = self.stop.take();
         stop.map(|stop| self.engine.on(Event::Killed(&stop)))
             .is_some()
