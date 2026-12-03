@@ -53,19 +53,22 @@ pub fn names(session: &Session) -> impl Iterator<Item = &str> {
     (session.tree_names()).chain(session.failures().iter().map(|f| f.name.as_str()))
 }
 
-/// Runs `family`'s engine over `repository`, reading only the files `session` has not seen.
+/// A print of a file's bytes, for clients with no cheaper print of their own.
+pub fn content_print(repository: &Vfs<()>, path: &str) -> Fingerprint {
+    Fingerprint::of(&repository.read(path).unwrap_or_default())
+}
+
+/// Runs `family`'s engine over `repository`, reading only the files whose `print` `session` has not seen.
 pub fn index(
     engine: &Engine,
     family: &str,
     session: Session,
     repository: &Vfs<()>,
+    print: &dyn Fn(&Vfs<()>, &str) -> Fingerprint,
     run: &Meter,
 ) -> Result<(Session, Report), Error> {
     let entries: Vec<(String, Fingerprint)> = (repository.files())
-        .map(|file| {
-            let bytes = repository.read(&file.path).unwrap_or_default();
-            (file.path.to_string(), Fingerprint::of(&bytes))
-        })
+        .map(|file| (file.path.to_string(), print(repository, &file.path)))
         .collect();
     let stale: Vec<String> = (entries.iter())
         .filter(|(name, print)| session.stale(name, *print))

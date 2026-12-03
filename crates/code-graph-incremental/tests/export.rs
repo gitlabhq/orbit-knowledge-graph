@@ -23,6 +23,7 @@ fn export_with(
         "python",
         tree_vm::Session::default(),
         repository,
+        &driver::content_print,
         &Meter::none(),
     )?;
     let tables = tables::export(
@@ -487,6 +488,7 @@ fn exporting_deeply_nested_definitions_grows_linearly() {
             "js_ts",
             tree_vm::Session::default(),
             &common::walk(repo.path()),
+            &driver::content_print,
             &Meter::none(),
         )
         .unwrap();
@@ -532,6 +534,7 @@ fn exporting_some_trees_matches_the_full_export_of_those_files() {
         "python",
         tree_vm::Session::default(),
         &common::walk(repo.path()),
+        &driver::content_print,
         &Meter::none(),
     )
     .unwrap();

@@ -24,6 +24,7 @@ fn rewrite_repo(engine: &Engine, root: &Path) -> (Session, Vec<Stop>) {
         "python",
         Session::default(),
         &common::walk(root),
+        &driver::content_print,
         &Meter::none(),
     )
     .unwrap();

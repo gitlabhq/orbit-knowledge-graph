@@ -57,6 +57,7 @@ fn reaches_the_root(depth: usize) -> bool {
             "js_ts",
             tree_vm::Session::default(),
             &common::walk(repo.path()),
+            &driver::content_print,
             &Meter::none(),
         )
         .unwrap();

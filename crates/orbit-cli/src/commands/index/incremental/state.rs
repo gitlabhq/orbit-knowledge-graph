@@ -418,12 +418,20 @@ impl Indexing {
         current.sort_unstable();
         current.dedup();
         let repository = input::paths(&self.root, current)?;
-        let indexed = driver::index(engine, family.group(), session, &repository, &self.run)
-            .map_err(|error| match error {
-                error @ code_graph_incremental::Error::Reindex { .. } => anyhow::Error::new(error)
-                    .context("the saved index is unchanged; run `orbit index` to reindex"),
-                error => error.into(),
-            })?;
+        let print = input::print(&self.root)?;
+        let indexed = driver::index(
+            engine,
+            family.group(),
+            session,
+            &repository,
+            &print,
+            &self.run,
+        )
+        .map_err(|error| match error {
+            error @ code_graph_incremental::Error::Reindex { .. } => anyhow::Error::new(error)
+                .context("the saved index is unchanged; run `orbit index` to reindex"),
+            error => error.into(),
+        })?;
         self.bars.inspect(FamilyBars::done);
         Ok(indexed)
     }

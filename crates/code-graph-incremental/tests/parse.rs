@@ -71,6 +71,7 @@ fn unread_sources_and_manifests_remain_in_the_graph_and_report() {
         "js_ts",
         tree_vm::Session::default(),
         &repository,
+        &driver::content_print,
         &Meter::none(),
     )
     .unwrap();

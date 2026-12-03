@@ -50,6 +50,8 @@ pub fn repository<E: std::fmt::Display>(
             *families.entry(language.group()).or_insert(0usize) += 1;
         }
     }
+    // No session outlives this run, so no print is ever compared.
+    let unkept = |_: &orbit_utils::vfs::Vfs<()>, _: &str| tree_vm::Fingerprint::default();
     let mut result = Report::default();
     if families.is_empty() {
         let single = tree_vm::Groups {
@@ -75,6 +77,7 @@ pub fn repository<E: std::fmt::Display>(
                         "",
                         tree_vm::Session::default(),
                         &repository,
+                        &unkept,
                         &Meter::none(),
                     )
                 })
@@ -107,6 +110,7 @@ pub fn repository<E: std::fmt::Display>(
                 family,
                 tree_vm::Session::default(),
                 &repository,
+                &unkept,
                 run,
             )?;
             report

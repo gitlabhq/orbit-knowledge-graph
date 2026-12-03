@@ -33,6 +33,7 @@ fn traced_firing_records_calls_results_and_edges() {
         "python",
         tree_vm::Session::default(),
         &common::walk(repo.path()),
+        &driver::content_print,
         &Meter::none(),
     )
     .unwrap();

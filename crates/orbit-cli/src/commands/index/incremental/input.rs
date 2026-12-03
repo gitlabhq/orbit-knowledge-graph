@@ -10,6 +10,7 @@ use orbit_utils::vfs::{
     sources::{Diff, Directory},
 };
 use orbit_utils::vfs_policies::CodePolicy;
+use tree_vm::Fingerprint;
 
 use crate::workspace;
 
@@ -51,6 +52,22 @@ impl Source for WorkingTree<'_> {
         }
         .fill(into)
     }
+}
+
+/// Prints each file by the blob id git's index holds while the file matches it,
+/// and by its bytes only when it is modified or untracked.
+pub(super) fn print(root: &Path) -> Result<impl Fn(&Vfs<()>, &str) -> Fingerprint> {
+    let blobs = workspace::git_index_blobs(root)?;
+    let dirty: std::collections::HashSet<String> = workspace::git_working_changes(root)?
+        .changed
+        .into_iter()
+        .collect();
+    Ok(
+        move |repository: &Vfs<()>, path: &str| match blobs.get(path) {
+            Some(blob) if !dirty.contains(path) => Fingerprint(*blob),
+            _ => code_graph_incremental::driver::content_print(repository, path),
+        },
+    )
 }
 
 pub(super) fn paths(root: &Path, paths: Vec<String>) -> Result<Repository> {

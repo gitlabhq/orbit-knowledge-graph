@@ -55,6 +55,7 @@ fn per_file_budgets_count_thread_cpu_time_not_time_asleep() {
         "python",
         tree_vm::Session::default(),
         &common::walk(repo.path()),
+        &driver::content_print,
         &sleeps_past_budget(),
     )
     .unwrap();
@@ -87,6 +88,7 @@ fn a_time_budget_kills_with_its_label() {
         "python",
         tree_vm::Session::default(),
         &common::walk(repo.path()),
+        &driver::content_print,
         &Meter::none(),
     )
     .unwrap();
