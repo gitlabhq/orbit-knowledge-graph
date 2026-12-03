@@ -378,32 +378,34 @@ A module registers its pieces, its lanes and its pools.
 ```rust
 pub const BIG: Lane = Lane::new("big");
 
-pub fn register(engine: &mut EngineBuilder) {
-    engine
-        .worker::<CodeIndex>()
-        .planner::<CodePlanner>()
+pub fn register(module: &mut Module) {
+    module
+        .worker(CodeIndex)
+        .planner(CodePlanner)
         .pool("gitaly_archives")
         .pool("parse")
         .pool("parse_big");
 }
 ```
 
-The host adds each module to the engine.
+The host opens a backend, adds each module to the engine, and serves it.
 
 ```rust
-Engine::builder()
+let backend = nats::open_backend(client, config.engine.nats.clone()).await?;
+let engine = Engine::builder()
     .config(config.engine.clone())
-    .resources(resources)
-    .system_stores(orbit_store::embed!("stores"), clickhouse)
+    .ledger(ledger)
+    .observer(metrics)
     .module(code::register)
-    .build()?
-    .serve()
-    .await
+    .build(backend)?;
+engine.submit::<CodeIndex>(tenant, project).lane(BIG).await?;
+engine.serve().await
 ```
 
 A pod does what its config lists. A config with `planner: true` runs the triggers, the reconcilers, the system migrations, the ledger sink and the admin API. A config with lanes or sinks pulls them. A local config can list everything, for development and tests.
 
-`build()` fails on a duplicate name, a missing resource or a worker without a `default` or `backfill` lane.
+`build()` fails on a duplicate name or a worker without a default or backfill lane.
+It fails on a planner that fires on events when the backend has no event stream.
 It also fails on an unknown `on_timeout` lane, a cycle of `done` triggers or a config pool that no module registered.
 `ctx.pool` with a name that no module registered is a permanent error.
 
