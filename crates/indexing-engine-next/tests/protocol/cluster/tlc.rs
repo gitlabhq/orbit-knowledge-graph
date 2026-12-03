@@ -4,8 +4,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
+use indexing_engine_next::TaskId;
 use indexing_engine_next::lease::Lease;
-use indexing_engine_next::task::TaskId;
 use indexing_engine_next::testkit::simulation::MessageState;
 
 use super::{Cluster, Holder};

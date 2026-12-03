@@ -1,17 +1,30 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use indexing_engine_next::nats::NatsSettings;
+use indexing_engine_next::backend::Backend;
+use indexing_engine_next::nats::{NatsSettings, open_backend};
 use indexing_engine_next::{
-    EngineConfig, InvalidDuration, InvalidLaneId, LaneConfig, LaneId, NonZeroDuration, TimerConfig,
-    read_duration,
+    BuildError, Engine, EngineConfig, InvalidDuration, InvalidLaneId, LaneConfig, LaneId,
+    NonZeroDuration, TimerConfig, read_duration,
 };
-use orbit_server_config::{EngineNextConfiguration, EngineNextNats};
+use orbit_server_config::{EngineNextConfiguration, EngineNextNats, IndexerModule};
 use thiserror::Error;
 
-pub struct EngineNextSetup {
-    pub engine: EngineConfig,
-    pub nats: NatsSettings,
+struct EngineNextSetup {
+    engine: EngineConfig,
+    nats: NatsSettings,
+}
+
+#[derive(Debug, Error)]
+pub enum EngineNextError {
+    #[error(transparent)]
+    Config(#[from] EngineNextConfigError),
+    #[error("engine_next.modules lists {0}, which does not run on indexing-engine-next yet")]
+    ModuleNotOnEngine(&'static str),
+    #[error("indexing-engine-next could not open its NATS streams and buckets: {0}")]
+    Nats(Box<dyn std::error::Error + Send + Sync>),
+    #[error("indexing-engine-next rejected its config: {0}")]
+    Build(#[from] BuildError),
 }
 
 #[derive(Debug, Error)]
@@ -28,7 +41,34 @@ pub enum EngineNextConfigError {
     Lane(#[from] InvalidLaneId),
 }
 
-pub fn build_engine_next(
+pub async fn build_on_nats(
+    config: &EngineNextConfiguration,
+    client: async_nats::Client,
+) -> Result<Engine, EngineNextError> {
+    let setup = read_engine_next_block(config)?;
+    let backend = open_backend(client, setup.nats)
+        .await
+        .map_err(|error| EngineNextError::Nats(error.into()))?;
+    build_engine(&config.modules, setup.engine, backend)
+}
+
+fn build_engine(
+    modules: &[IndexerModule],
+    config: EngineConfig,
+    backend: Backend,
+) -> Result<Engine, EngineNextError> {
+    reject_modules_without_engine_version(modules)?;
+    Ok(Engine::builder().config(config).build(backend)?)
+}
+
+fn reject_modules_without_engine_version(modules: &[IndexerModule]) -> Result<(), EngineNextError> {
+    match modules.first() {
+        Some(module) => Err(EngineNextError::ModuleNotOnEngine((*module).into())),
+        None => Ok(()),
+    }
+}
+
+fn read_engine_next_block(
     config: &EngineNextConfiguration,
 ) -> Result<EngineNextSetup, EngineNextConfigError> {
     let mut engine = EngineConfig {
@@ -88,7 +128,8 @@ fn read_nonzero(text: &str, field: String) -> Result<NonZeroDuration, EngineNext
 mod tests {
     use std::collections::BTreeMap;
 
-    use indexing_engine_next::Lane;
+    use indexing_engine_next::testkit::memory::MemoryBackend;
+    use indexing_engine_next::{BuildError, Lane};
     use orbit_server_config::{EngineNextLane, EngineNextTimer, IndexerModule};
 
     use super::*;
@@ -121,7 +162,7 @@ mod tests {
 
     #[test]
     fn the_engine_next_block_builds_the_engine_config_and_its_nats_settings() {
-        let setup = build_engine_next(&deletion_config()).unwrap();
+        let setup = read_engine_next_block(&deletion_config()).unwrap();
 
         assert!(setup.engine.planner);
         let every = setup.engine.timers["namespace_deletion"].every.get();
@@ -141,12 +182,57 @@ mod tests {
             .unwrap()
             .timeout = "12".to_owned();
 
-        let error = build_engine_next(&config).err().unwrap();
+        let error = read_engine_next_block(&config).err().unwrap();
 
         let message = error.to_string();
         assert!(
             message.contains("engine_next.lanes.namespace.deletion/default.timeout"),
             "{message}"
         );
+    }
+
+    fn build_on_memory(config: &EngineNextConfiguration) -> Result<Engine, EngineNextError> {
+        let setup = read_engine_next_block(config)?;
+        build_engine(
+            &config.modules,
+            setup.engine,
+            MemoryBackend::default().backend(),
+        )
+    }
+
+    #[test]
+    fn a_listed_module_with_no_engine_version_stops_startup() {
+        let error = build_on_memory(&deletion_config()).err().unwrap();
+
+        let message = error.to_string();
+        assert!(
+            message.contains("engine_next.modules lists namespace_deletion"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_lane_of_no_registered_worker_stops_startup() {
+        let mut config = deletion_config();
+        config.modules.clear();
+
+        let error = build_on_memory(&config).err().unwrap();
+
+        assert!(
+            matches!(
+                error,
+                EngineNextError::Build(BuildError::UnknownLaneWorker { .. })
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_block_with_no_modules_and_no_lanes_builds() {
+        let mut config = deletion_config();
+        config.modules.clear();
+        config.lanes.clear();
+
+        assert!(build_on_memory(&config).is_ok());
     }
 }

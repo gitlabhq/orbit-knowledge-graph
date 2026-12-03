@@ -5,11 +5,11 @@ use anyhow::anyhow;
 use async_trait::async_trait;
 use rand::RngExt;
 
+use crate::backend::Backend;
 use crate::clock::Clock;
 use crate::event::{EngineEvent, Observer};
 use crate::lane::LaneId;
-use crate::lease::Lease;
-use crate::ports::Ports;
+use crate::lease::{Lease, LeaseRules};
 use crate::task::{Delivery, InFlight, TaskId, TaskMessage, TaskProgress, TaskQueue, WorkerKey};
 use crate::versioned::{DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome};
 
@@ -29,20 +29,26 @@ struct SimulatedInFlight {
     consumer: usize,
 }
 
-pub(super) fn build_ports(world: &SharedWorld, actor: Actor) -> Ports {
+const LEASE_RULES: LeaseRules = LeaseRules {
+    ttl: Duration::from_secs(60),
+    renew_every: Duration::from_secs(20),
+    skew_margin: Duration::from_secs(20),
+};
+
+pub(super) fn build_backend(world: &SharedWorld, actor: Actor) -> Backend {
     let ports = Arc::new(SimulatedPorts {
         world: world.clone(),
         actor,
     });
-    Ports {
+    Backend {
         clock: ports.clone(),
         queue: ports.clone(),
         leases: ports.clone(),
         pending: ports.clone(),
         progress: ports,
         timers: build_timer_store(),
-        ledger: world.ledger.clone(),
-        events: world.events.clone(),
+        events: Some(world.events.clone()),
+        lease_rules: LEASE_RULES,
     }
 }
 

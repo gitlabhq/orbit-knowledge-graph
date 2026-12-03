@@ -6,17 +6,18 @@ use testcontainers::ContainerAsync;
 use testcontainers_modules::nats::Nats;
 use uuid::Uuid;
 
-use crate::server::{build_ports, connect_to_empty_nats, delete_every_stream};
-use indexing_engine_next::lease::{Fence, HeldLease, HolderId, Lease};
-use indexing_engine_next::nats::{NatsSettings, NatsTransport};
-use indexing_engine_next::ports::Ports;
-use indexing_engine_next::task::{Delivery, TaskId, TaskMessage, TaskProgress, WorkerKey};
-use indexing_engine_next::testkit::memory::MemoryPorts;
-use indexing_engine_next::testkit::simulation::SimulatedNats;
-use indexing_engine_next::versioned::{
+use crate::server::{connect_to_empty_nats, delete_every_stream};
+use indexing_engine_next::TaskId;
+use indexing_engine_next::backend::{Backend, TimerKey};
+use indexing_engine_next::backend::{
     DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome,
 };
-use indexing_engine_next::{JobId, Key, MAX_TASK_AGE, NonZeroDuration, Tenant, TimerKey};
+use indexing_engine_next::backend::{Delivery, TaskMessage, TaskProgress, WorkerKey};
+use indexing_engine_next::lease::{Fence, HeldLease, HolderId, Lease};
+use indexing_engine_next::nats::{NatsSettings, open_backend};
+use indexing_engine_next::testkit::memory::MemoryBackend;
+use indexing_engine_next::testkit::simulation::SimulatedNats;
+use indexing_engine_next::{JobId, Key, MAX_TASK_AGE, NonZeroDuration, Tenant};
 use indexing_engine_next::{Lane, LaneId};
 
 const WORKER: &str = "contract.worker";
@@ -29,26 +30,26 @@ const SETTINGS: NatsSettings = NatsSettings {
 };
 
 enum Harness {
-    Memory(MemoryPorts),
+    Memory(MemoryBackend),
     Simulated(SimulatedNats),
     Nats(Box<NatsHarness>),
 }
 
 struct NatsHarness {
     client: async_nats::Client,
-    transport: NatsTransport,
+    backend: Backend,
     _container: Option<ContainerAsync<Nats>>,
 }
 
 impl NatsHarness {
     async fn start() -> Self {
         let (client, container) = connect_to_empty_nats().await;
-        let transport = NatsTransport::open(client.clone(), SETTINGS)
+        let backend = open_backend(client.clone(), SETTINGS)
             .await
             .expect("the first pod creates the NATS resources");
         Self {
             client,
-            transport,
+            backend,
             _container: container,
         }
     }
@@ -59,11 +60,11 @@ impl Harness {
         Self::Nats(Box::new(NatsHarness::start().await))
     }
 
-    fn ports(&self) -> Ports {
+    fn backend(&self) -> Backend {
         match self {
-            Self::Memory(memory) => memory.ports(),
-            Self::Simulated(world) => world.ports(),
-            Self::Nats(nats) => build_ports(&nats.transport),
+            Self::Memory(memory) => memory.backend(),
+            Self::Simulated(world) => world.backend(),
+            Self::Nats(nats) => nats.backend.clone(),
         }
     }
 
@@ -95,7 +96,7 @@ impl Harness {
         match self {
             Self::Memory(_) | Self::Simulated(_) => {}
             Self::Nats(nats) => {
-                nats.transport = NatsTransport::open(nats.client.clone(), SETTINGS)
+                nats.backend = open_backend(nats.client.clone(), SETTINGS)
                     .await
                     .expect("a restarted pod creates the NATS resources again");
             }
@@ -104,24 +105,24 @@ impl Harness {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_memory_ports_keep_every_contract() {
-    check_every_contract(Harness::Memory(MemoryPorts::default())).await;
+async fn the_memory_backend_keeps_every_contract() {
+    check_every_contract(Harness::Memory(MemoryBackend::default())).await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_simulated_ports_keep_every_contract() {
+async fn the_simulated_backend_keeps_every_contract() {
     check_every_contract(Harness::Simulated(SimulatedNats::default())).await;
 }
 
 #[tokio::test]
-async fn the_nats_ports_keep_every_contract() {
+async fn the_nats_backend_keeps_every_contract() {
     check_every_contract(Harness::start_nats().await).await;
 }
 
 #[tokio::test]
 async fn the_nats_bucket_forgets_a_deleted_entry() {
     let nats = NatsHarness::start().await;
-    let progress = build_ports(&nats.transport).progress;
+    let progress = nats.backend.progress.clone();
     let task = TaskId::new(Uuid::from_u128(41));
 
     let written = expect_written(progress.write(&task, Revision(0), &progress_of(1)).await);
@@ -164,23 +165,23 @@ async fn the_nats_progress_bucket_expires_each_entry_after_the_max_task_age() {
 }
 
 async fn check_every_contract(mut harness: Harness) {
-    let ports = harness.ports();
+    let backend = harness.backend();
     a_write_or_delete_needs_the_version_of_the_last_read(
-        ports.leases.as_ref(),
+        backend.leases.as_ref(),
         worker_key("compare-and-set"),
         lease("p1"),
         lease("p2"),
     )
     .await;
     a_write_or_delete_needs_the_version_of_the_last_read(
-        ports.pending.as_ref(),
+        backend.pending.as_ref(),
         worker_key("compare-and-set"),
         task_message(1),
         task_message(2),
     )
     .await;
     a_write_or_delete_needs_the_version_of_the_last_read(
-        ports.progress.as_ref(),
+        backend.progress.as_ref(),
         TaskId::new(Uuid::from_u128(40)),
         progress_of(1),
         progress_of(2),
@@ -190,9 +191,10 @@ async fn check_every_contract(mut harness: Harness) {
         planner: "contract.planner".to_owned(),
         timer: "refresh".to_owned(),
     };
-    a_write_or_delete_needs_the_version_of_the_last_read(ports.timers.as_ref(), timer, 1, 2).await;
-    a_task_with_a_live_copy_is_published_once(&ports).await;
-    a_lane_delivers_only_its_own_tasks(&ports).await;
+    a_write_or_delete_needs_the_version_of_the_last_read(backend.timers.as_ref(), timer, 1, 2)
+        .await;
+    a_task_with_a_live_copy_is_published_once(&backend).await;
+    a_lane_delivers_only_its_own_tasks(&backend).await;
     a_delivered_task_waits_for_its_ack_and_stays_gone_after_the_ack_wait(&harness).await;
     an_unacked_task_comes_back_after_the_ack_wait(&harness).await;
     a_negative_ack_brings_the_task_back_after_its_delay(&harness).await;
@@ -238,21 +240,21 @@ async fn a_write_or_delete_needs_the_version_of_the_last_read<K, V>(
     expect_written(store.write(&key, deleted.revision, &second).await);
 }
 
-async fn a_task_with_a_live_copy_is_published_once(ports: &Ports) {
+async fn a_task_with_a_live_copy_is_published_once(backend: &Backend) {
     let message = task_message(10);
     let lane = lane_of(&message);
-    ports
+    backend
         .queue
         .publish(message.clone())
         .await
         .expect("the queue takes the task");
-    ports
+    backend
         .queue
         .publish(message.clone())
         .await
         .expect("the queue takes the copy");
 
-    let deliveries = pull_within(ports, &lane, Duration::from_secs(1)).await;
+    let deliveries = pull_within(backend, &lane, Duration::from_secs(1)).await;
     let tasks: Vec<TaskId> = deliveries
         .iter()
         .map(|delivery| delivery.message.task)
@@ -266,22 +268,22 @@ async fn a_task_with_a_live_copy_is_published_once(ports: &Ports) {
         .expect("the queue takes the ack");
 }
 
-async fn a_lane_delivers_only_its_own_tasks(ports: &Ports) {
+async fn a_lane_delivers_only_its_own_tasks(backend: &Backend) {
     let live = task_message(30);
     let backfill = TaskMessage {
         lane: Lane::BACKFILL,
         ..task_message(31)
     };
     for message in [&live, &backfill] {
-        ports
+        backend
             .queue
             .publish(message.clone())
             .await
             .expect("the queue takes the task");
     }
 
-    let on_live = pull_within(ports, &lane_of(&live), Duration::from_secs(1)).await;
-    let on_backfill = pull_within(ports, &lane_of(&backfill), Duration::from_secs(1)).await;
+    let on_live = pull_within(backend, &lane_of(&live), Duration::from_secs(1)).await;
+    let on_backfill = pull_within(backend, &lane_of(&backfill), Duration::from_secs(1)).await;
 
     assert_eq!(task_ids(&on_live), [live.task]);
     assert_eq!(task_ids(&on_backfill), [backfill.task]);
@@ -295,8 +297,8 @@ async fn a_lane_delivers_only_its_own_tasks(ports: &Ports) {
 }
 
 async fn a_delivered_task_waits_for_its_ack_and_stays_gone_after_the_ack_wait(harness: &Harness) {
-    let (ports, lane, delivered) = publish_and_deliver(harness, 11).await;
-    let in_flight = pull_within(&ports, &lane, harness.ack_wait() / 10).await;
+    let (backend, lane, delivered) = publish_and_deliver(harness, 11).await;
+    let in_flight = pull_within(&backend, &lane, harness.ack_wait() / 10).await;
     assert!(
         in_flight.is_empty(),
         "a task in flight is not delivered twice"
@@ -308,22 +310,22 @@ async fn a_delivered_task_waits_for_its_ack_and_stays_gone_after_the_ack_wait(ha
         .await
         .expect("the queue takes the ack");
     harness.wait(harness.ack_wait() * 2).await;
-    let acked = pull_within(&ports, &lane, harness.ack_wait() / 10).await;
+    let acked = pull_within(&backend, &lane, harness.ack_wait() / 10).await;
     assert!(acked.is_empty(), "an acked task is gone");
 }
 
 async fn an_unacked_task_comes_back_after_the_ack_wait(harness: &Harness) {
-    let (ports, lane, delivered) = publish_and_deliver(harness, 12).await;
+    let (backend, lane, delivered) = publish_and_deliver(harness, 12).await;
 
     harness.wait(harness.ack_wait() / 2).await;
-    let early = pull_within(&ports, &lane, harness.ack_wait() / 10).await;
+    let early = pull_within(&backend, &lane, harness.ack_wait() / 10).await;
     assert!(
         early.is_empty(),
         "a task comes back only after the ack wait"
     );
 
     harness.wait(harness.ack_wait()).await;
-    let again = pull_within(&ports, &lane, harness.ack_wait()).await;
+    let again = pull_within(&backend, &lane, harness.ack_wait()).await;
     assert_eq!(task_ids(&again), [delivered.message.task]);
     again[0]
         .in_flight
@@ -333,18 +335,18 @@ async fn an_unacked_task_comes_back_after_the_ack_wait(harness: &Harness) {
 }
 
 async fn a_negative_ack_brings_the_task_back_after_its_delay(harness: &Harness) {
-    let (ports, lane, delivered) = publish_and_deliver(harness, 13).await;
+    let (backend, lane, delivered) = publish_and_deliver(harness, 13).await;
 
     delivered
         .in_flight
         .nack(harness.ack_wait() / 2)
         .await
         .expect("the queue takes the negative ack");
-    let early = pull_within(&ports, &lane, harness.ack_wait() / 10).await;
+    let early = pull_within(&backend, &lane, harness.ack_wait() / 10).await;
     assert!(early.is_empty(), "a task comes back only after its delay");
 
     harness.wait(harness.ack_wait()).await;
-    let again = pull_within(&ports, &lane, harness.ack_wait()).await;
+    let again = pull_within(&backend, &lane, harness.ack_wait()).await;
     assert_eq!(task_ids(&again), [delivered.message.task]);
     again[0]
         .in_flight
@@ -354,7 +356,7 @@ async fn a_negative_ack_brings_the_task_back_after_its_delay(harness: &Harness) 
 }
 
 async fn a_progress_ack_restarts_the_ack_wait(harness: &Harness) {
-    let (ports, lane, delivered) = publish_and_deliver(harness, 14).await;
+    let (backend, lane, delivered) = publish_and_deliver(harness, 14).await;
 
     harness.wait(harness.ack_wait() * 6 / 10).await;
     delivered
@@ -363,14 +365,14 @@ async fn a_progress_ack_restarts_the_ack_wait(harness: &Harness) {
         .await
         .expect("the queue takes the progress ack");
     harness.wait(harness.ack_wait() * 6 / 10).await;
-    let kept = pull_within(&ports, &lane, harness.ack_wait() / 10).await;
+    let kept = pull_within(&backend, &lane, harness.ack_wait() / 10).await;
     assert!(
         kept.is_empty(),
         "a progress ack keeps the task in flight past the first ack wait"
     );
 
     harness.wait(harness.ack_wait()).await;
-    let again = pull_within(&ports, &lane, harness.ack_wait()).await;
+    let again = pull_within(&backend, &lane, harness.ack_wait()).await;
     assert_eq!(task_ids(&again), [delivered.message.task]);
     again[0]
         .in_flight
@@ -379,18 +381,18 @@ async fn a_progress_ack_restarts_the_ack_wait(harness: &Harness) {
         .expect("the queue takes the ack");
 }
 
-async fn publish_and_deliver(harness: &Harness, id: u128) -> (Ports, LaneId, Delivery) {
-    let ports = harness.ports();
+async fn publish_and_deliver(harness: &Harness, id: u128) -> (Backend, LaneId, Delivery) {
+    let backend = harness.backend();
     let message = task_message(id);
     let lane = lane_of(&message);
-    ports
+    backend
         .queue
         .publish(message.clone())
         .await
         .expect("the queue takes the task");
-    let mut delivered = pull_within(&ports, &lane, Duration::from_secs(1)).await;
+    let mut delivered = pull_within(&backend, &lane, Duration::from_secs(1)).await;
     assert_eq!(task_ids(&delivered), [message.task]);
-    (ports, lane, delivered.remove(0))
+    (backend, lane, delivered.remove(0))
 }
 
 fn task_ids(deliveries: &[Delivery]) -> Vec<TaskId> {
@@ -401,16 +403,21 @@ fn task_ids(deliveries: &[Delivery]) -> Vec<TaskId> {
 }
 
 async fn a_restart_after_a_wipe_starts_from_empty_state(harness: &mut Harness) {
-    let ports = harness.ports();
+    let backend = harness.backend();
     let key = worker_key("wipe");
-    let entry = ports
+    let entry = backend
         .leases
         .read(&key)
         .await
         .expect("the store reads the key");
-    expect_written(ports.leases.write(&key, entry.revision, &lease("p1")).await);
+    expect_written(
+        backend
+            .leases
+            .write(&key, entry.revision, &lease("p1"))
+            .await,
+    );
     let message = task_message(20);
-    ports
+    backend
         .queue
         .publish(message.clone())
         .await
@@ -419,21 +426,21 @@ async fn a_restart_after_a_wipe_starts_from_empty_state(harness: &mut Harness) {
     harness.wipe().await;
     harness.restart_after_wipe().await;
 
-    let ports = harness.ports();
-    let after_wipe = ports
+    let backend = harness.backend();
+    let after_wipe = backend
         .leases
         .read(&key)
         .await
         .expect("the store reads the key");
     assert_eq!(after_wipe.value, None);
-    let lost = pull_within(&ports, &lane_of(&message), Duration::from_secs(1)).await;
+    let lost = pull_within(&backend, &lane_of(&message), Duration::from_secs(1)).await;
     assert!(lost.is_empty(), "a wipe loses every task");
 }
 
-async fn pull_within(ports: &Ports, lane: &LaneId, window: Duration) -> Vec<Delivery> {
+async fn pull_within(backend: &Backend, lane: &LaneId, window: Duration) -> Vec<Delivery> {
     let started = tokio::time::Instant::now();
     loop {
-        let deliveries = ports.queue.pull(lane, 10).await.expect("the lane pulls");
+        let deliveries = backend.queue.pull(lane, 10).await.expect("the lane pulls");
         if !deliveries.is_empty() || started.elapsed() >= window {
             return deliveries;
         }

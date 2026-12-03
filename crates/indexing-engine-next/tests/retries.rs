@@ -10,6 +10,7 @@ use bolero::TypeGenerator;
 use indexing_engine_next::LaneConfig;
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::{TaskSummary, Testkit};
+use indexing_engine_next::{Engine, EngineConfig, LaneId};
 use support::{MINUTE, SECOND, events, nonzero};
 
 const MAX_ATTEMPTS: u16 = 5;
@@ -127,11 +128,16 @@ fn run_until_the_task_ends(script: Vec<Failure>) -> EndedTask {
             script,
             runs: Arc::clone(&runs),
         };
-        let kit = Testkit::new()
-            .lane::<EndlessFailures>(Lane::DEFAULT, LaneConfig::new(nonzero(1), MINUTE))
-            .module(|engine| {
-                engine.worker(worker).planner(OneTaskPlanner);
-            });
+        let kit = Testkit::start(
+            Engine::builder()
+                .config(EngineConfig::default().with_lane(
+                    LaneId::new(EndlessFailures::NAME, Lane::DEFAULT),
+                    LaneConfig::new(nonzero(1), MINUTE),
+                ))
+                .module(|engine| {
+                    engine.worker(worker).planner(OneTaskPlanner);
+                }),
+        );
         kit.fire::<OneTaskPlanner>(events([1])).await;
         kit.run_until_idle().await;
         EndedTask {
