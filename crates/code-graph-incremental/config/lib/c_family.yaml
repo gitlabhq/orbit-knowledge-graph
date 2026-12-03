@@ -10,8 +10,7 @@ data:
     items: [src, include]
 
 define:
-  exports(module):
-    cache: lru(16384)
+  offer_table(module):
     body:
       '_ when module | regex_match("[.](h|hh|hpp|hxx)$")': >-
         prefer(prefer(super(module),

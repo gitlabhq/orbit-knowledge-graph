@@ -75,8 +75,9 @@ define:
     cache: off
     body: 'get(exports(module), name)'
   exports(module):
-    cache: lru(16384)
-    body: >-
+    cache: off
+    body: 'table(module, offers, "name")'
+  offer_table(module): >-
       prefer(prefer(prefer(prefer(prefer(prefer(prefer(prefer(prefer(
         named_entries(module),
         nested_entries(module)),
@@ -176,6 +177,10 @@ define:
     '_': 'visible($ROOT | returns, $ROOT | returns)'
 
 stages:
+  offer:
+    table:
+      - '(__source_file)':
+          offers: { from: $ROOT, to: 'values(offer_table($ROOT))', name: 'keys(restrict(offer_table($ROOT), TARGET))' }
   resolve:
     destructure:
       - '(__destructure $S:__rhs $ROOT:__binding)':
