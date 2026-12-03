@@ -24,6 +24,9 @@ Set up all four before you install GitLab Orbit.
 - A maintenance window for one PostgreSQL restart.
 - [ClickHouse](clickhouse.md), set up for GitLab.
 - Kubernetes 1.36 or later. For Kubernetes 1.33 to 1.35, see [Image volumes](#image-volumes).
+- A container runtime that can pull zstd-compressed images: containerd 1.5 or later, Docker Engine 23 or later, or CRI-O 1.19 or later.
+  Older runtimes fail to pull GitLab Orbit images with an unsupported media type error.
+  Every Kubernetes version listed here ships a runtime that meets this requirement.
 - NATS with JetStream turned on.
 - An S3-compatible or Google Cloud Storage bucket for Siphon.
 - A [GitLab Orbit release](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/releases) and a [Helm chart](https://gitlab.com/gitlab-org/orbit/orbit-helm-charts/-/releases) release that support each other. See [Version requirements](version-requirements.md).
