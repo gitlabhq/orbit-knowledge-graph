@@ -6,6 +6,7 @@ pub(crate) mod host;
 pub(crate) mod image;
 pub(crate) mod load;
 pub(crate) mod out;
+pub(crate) mod routing;
 
 use std::collections::BTreeMap;
 

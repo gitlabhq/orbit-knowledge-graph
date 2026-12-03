@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use lasso::{Key, Spur, ThreadedRodeo};
 
 use crate::base::id::Id;
+use crate::program::TreeSets;
 use crate::tree::edge::{EdgeAttribute, EdgeKind};
 
 pub(crate) struct Interner<K> {
@@ -89,6 +90,8 @@ pub struct TreeSet {
     pub per_input: bool,
     /// Built by the kit from the failures resource, one tree per input that ended without one.
     pub failures: bool,
+    /// The declared whole set this one is a tree of, which a route's partitions read it as.
+    pub of: Option<Id<TreeSet>>,
 }
 
 impl TreeSet {
@@ -118,6 +121,15 @@ impl Declared {
 
     pub(crate) fn edge_attribute(&self, name: &str) -> Option<usize> {
         self.edge_attributes.iter().position(|a| a.name == name)
+    }
+
+    /// A set and the whole sets that are its trees.
+    pub(crate) fn with_instances(&self, set: Id<TreeSet>) -> TreeSets {
+        (self.tree_sets.iter().enumerate())
+            .filter(|(at, s)| *at == set.index() || s.of == Some(set))
+            .fold(TreeSets::default(), |m, (at, _)| {
+                TreeSets(m.0 | TreeSets::only(Id::new(at as u32)).0)
+            })
     }
 
     pub(crate) fn tree_set(&self, name: &str) -> Option<Id<TreeSet>> {

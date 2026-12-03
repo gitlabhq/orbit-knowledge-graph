@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::base::id::Id;
 use crate::exec::res::{Delta, Derived, Entries, Epochs, Index, Of, Prints, Rows};
 use crate::exec::work::{self, World};
-use crate::exec::{Content, Engine, Failure, Fingerprint, Input, Report, Session, Source};
+use crate::exec::{Content, Engine, Failure, Fingerprint, Input, Report, Session, Source, Whole};
 use crate::observe::Event;
 use crate::plan::{At, Limit, Node, OpId, Res};
 use crate::program::TreeSets;
@@ -54,8 +54,14 @@ pub(crate) struct Run<'a> {
     engine: &'a Engine,
     limits: &'a Meter,
     inputs: &'a [Input<'a>],
+    /// Per input, the whole sets whose trees read its content.
+    members: Vec<TreeSets>,
+    at: FxHashMap<&'a str, u32>,
+    /// The whole sets this run builds.
+    built: TreeSets,
     source: &'a dyn Source,
-    active: Vec<u32>,
+    /// Per route, the guards its whole sets matched.
+    active: Vec<Vec<u32>>,
     texts: FxHashMap<String, String>,
     session: Session,
     index: Index,
@@ -65,18 +71,21 @@ pub(crate) struct Run<'a> {
     scope: Option<Meter>,
     stop: Option<Stop>,
     failures: Vec<Failure>,
+    failed: FxHashSet<String>,
 }
 
 impl Engine {
-    /// Runs the plan over the inputs that changed since the session, and returns the next session.
+    /// Routes the inputs, then runs the plan over those that changed since the session, and
+    /// returns the next session.
     pub fn run(
         &self,
         mut session: Session,
-        inputs: &[Input<'_>],
+        given: &[Input<'_>],
         source: &dyn Source,
         limits: &Meter,
     ) -> Result<(Session, Report), Stop> {
-        let active = self.guards(inputs, limits)?;
+        let (inputs, members, built) = self.intake(&session, given);
+        let active = self.guards(&inputs, built, limits)?;
         let prints: Vec<(&str, Prints)> = (inputs.iter())
             .map(|i| {
                 (
@@ -102,10 +111,16 @@ impl Engine {
             .edges
             .drop_where(|(after, slot, _)| after || left.contains(&slot));
         session.trees.input = input;
+        let at = (inputs.iter().enumerate())
+            .map(|(k, i)| (i.name, k as u32))
+            .collect();
         let mut run = Run {
             engine: self,
             limits,
-            inputs,
+            inputs: &inputs,
+            members,
+            at,
+            built,
             source,
             active,
             texts: FxHashMap::default(),
@@ -117,15 +132,16 @@ impl Engine {
             scope: None,
             stop: None,
             failures: Vec::new(),
+            failed: FxHashSet::default(),
         };
-        let fresh: Vec<&Input<'_>> = inputs
-            .iter()
-            .filter(|i| run.session.inputs.fresh(i.name))
-            .collect();
-        for input in fresh {
+        for k in 0..inputs.len() {
+            let input = &inputs[k];
+            if !run.session.inputs.fresh(input.name) {
+                continue;
+            }
             match (input.grammar, input.content) {
                 (_, Content::Skipped(reason)) => run.fail(input.name, reason.into(), None),
-                (None, Content::Unread) if !input.sets.is_empty() => {}
+                (None, Content::Unread) if run.members[k] != TreeSets::default() => {}
                 (None, _) => run.fail(input.name, String::new(), None),
                 _ => {}
             }
@@ -142,7 +158,76 @@ impl Engine {
         Ok((session, report))
     }
 
-    fn print(&self, input: &Input<'_>, active: &[u32]) -> Fingerprint {
+    /// Gives each input its route, caps the inputs routes parse at `max_inputs`, and picks the whole
+    /// sets each joins until a set's changed members pass `max_set_input_bytes`.
+    fn intake<'a>(
+        &'a self,
+        session: &Session,
+        given: &[Input<'a>],
+    ) -> (Vec<Input<'a>>, Vec<TreeSets>, TreeSets) {
+        let config = &self.image.config;
+        let mut room = match config.max_inputs {
+            0 => usize::MAX,
+            n => n,
+        };
+        let mut claimed = vec![false; self.routing.routes.len()];
+        let inputs: Vec<Input<'a>> = (given.iter())
+            .map(|i| {
+                let route = (self.routing.route(i.name)).and_then(|r| self.route(r));
+                let mut input = Input {
+                    grammar: route.map(|r| self.routing.routes[r].name.as_str()),
+                    ..*i
+                };
+                if let Some(r) = route {
+                    claimed[r] = true;
+                    if !matches!(input.content, Content::Skipped(_)) {
+                        if room == 0 && session.stale(i.name, i.print) {
+                            input.content = Content::Skipped("");
+                        }
+                        room = room.saturating_sub(1);
+                    }
+                }
+                input
+            })
+            .collect();
+        let mut built = (claimed.iter().zip(&self.reads))
+            .filter(|(c, _)| **c)
+            .flat_map(|(_, sets)| sets)
+            .fold(TreeSets::default(), |m, &s| {
+                TreeSets(m.0 | TreeSets::only(s).0)
+            });
+        if built == TreeSets::default()
+            && let Some(first) = self.wholes.first()
+        {
+            built = TreeSets::only(first.set);
+        }
+        let mut members = vec![TreeSets::default(); inputs.len()];
+        let cap = config.max_set_input_bytes;
+        for whole in self.wholes.iter().filter(|w| built.has(w.set)) {
+            let (mut bytes, mut capped) = (0u64, false);
+            for (k, input) in inputs.iter().enumerate() {
+                if matches!(input.content, Content::Skipped(_))
+                    || !self.frontend.joins(&whole.name, input.name)
+                {
+                    continue;
+                }
+                if session.stale(input.name, input.print) && !capped {
+                    bytes = bytes.saturating_add(input.bytes);
+                    if cap > 0 && bytes > cap {
+                        capped = true;
+                        let cut = Stop::cut("set_bytes", input.name, bytes, cap);
+                        self.on(Event::Killed(&cut));
+                    }
+                }
+                if input.grammar.is_some() || !capped || !session.stale(input.name, input.print) {
+                    members[k] = TreeSets(members[k].0 | TreeSets::only(whole.set).0);
+                }
+            }
+        }
+        (inputs, members, built)
+    }
+
+    fn print(&self, input: &Input<'_>, active: &[Vec<u32>]) -> Fingerprint {
         let variant = input
             .grammar
             .map(|g| self.variant(g, active))
@@ -155,24 +240,43 @@ impl Engine {
         Fingerprint::of(&bytes)
     }
 
-    /// The guards the guard set's whole tree matches, which pick each grammar's rule variant.
-    fn guards(&self, inputs: &[Input<'_>], limits: &Meter) -> Result<Vec<u32>, Stop> {
+    /// Per route, the guards the tree of the guard set it reads matches, which pick its rule variant.
+    fn guards(
+        &self,
+        inputs: &[Input<'_>],
+        built: TreeSets,
+        limits: &Meter,
+    ) -> Result<Vec<Vec<u32>>, Stop> {
+        let mut active = vec![Vec::new(); self.routing.routes.len()];
         let Some((set, guards)) = &self.image.runtime.guards else {
-            return Ok(Vec::new());
+            return Ok(active);
         };
-        let name = self.sets[set.index()].expect("a whole tree set has a source");
-        let (TreeBuilder(mut tree), _) =
-            self.frontend
-                .build(name, inputs, self.vocab(), &self.image.config, limits)?;
-        tree.settle();
-        let (symbols, mut caps) = (&self.image.symbols, Vec::new());
-        let mut hits = |when: &[crate::program::Match]| {
-            (tree.root().subtree())
-                .any(|n| when.iter().any(|m| m.capture(symbols, n, &mut caps, &[])))
-        };
-        Ok((0..guards.len() as u32)
-            .filter(|&g| hits(&guards[g as usize]))
-            .collect())
+        let declared = &self.image.runtime.declared;
+        let of = |w: &Whole| declared.tree_sets[w.set.index()].of == Some(*set);
+        for whole in self.wholes.iter().filter(|w| of(w) && built.has(w.set)) {
+            let (TreeBuilder(mut tree), _) = self.frontend.build(
+                &whole.name,
+                inputs,
+                self.vocab(),
+                &self.image.config,
+                limits,
+            )?;
+            tree.settle();
+            let (symbols, mut caps) = (&self.image.symbols, Vec::new());
+            let mut hits = |when: &[crate::program::Match]| {
+                (tree.root().subtree())
+                    .any(|n| when.iter().any(|m| m.capture(symbols, n, &mut caps, &[])))
+            };
+            let hit: Vec<u32> = (0..guards.len() as u32)
+                .filter(|&g| hits(&guards[g as usize]))
+                .collect();
+            for (r, reads) in self.reads.iter().enumerate() {
+                if reads.contains(&whole.set) {
+                    active[r] = hit.clone();
+                }
+            }
+        }
+        Ok(active)
     }
 
     /// A stop's failure reason: its region's own when that meter ran out, else the pipeline's for its label.
@@ -195,23 +299,24 @@ impl<'a> Run<'a> {
         if let Some(stop) = &stop {
             self.engine.on(Event::Killed(stop));
         }
-        let bytes = self
-            .inputs
-            .iter()
-            .find(|i| i.name == name)
-            .map_or(0, |i| i.bytes);
+        let bytes = self.input(name).map_or(0, |i| i.bytes);
         let failure = Failure {
             name: name.into(),
             reason,
             bytes,
             stop,
         };
+        self.failed.insert(failure.name.clone());
         self.session.inputs.fail(failure.clone());
         self.failures.push(failure);
     }
 
+    fn input(&self, name: &str) -> Option<&Input<'a>> {
+        self.at.get(name).map(|&k| &self.inputs[k as usize])
+    }
+
     fn failed(&self, name: &str) -> bool {
-        self.failures.iter().any(|f| f.name == name)
+        self.failed.contains(name)
     }
 
     fn with_text<'s>(&'s self, input: &Input<'s>) -> Input<'s> {
@@ -224,22 +329,17 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// The fresh inputs this run parses: the first `max_inputs` that name a grammar and were not
-    /// skipped, less those that failed since.
+    /// The fresh inputs this run parses: those a route claimed and intake did not skip, less those
+    /// that failed since.
     fn parsed(&self) -> Vec<u32> {
-        let take = match self.engine.image.config.max_inputs {
-            0 => usize::MAX,
-            n => n,
-        };
         (0..self.inputs.len() as u32)
             .filter(|&i| {
                 let input = &self.inputs[i as usize];
                 self.session.inputs.fresh(input.name)
                     && input.grammar.is_some()
                     && !matches!(input.content, Content::Skipped(_))
+                    && !self.failed(input.name)
             })
-            .take(take)
-            .filter(|&i| !self.failed(self.inputs[i as usize].name))
             .collect()
     }
 

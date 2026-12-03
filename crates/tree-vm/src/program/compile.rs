@@ -161,7 +161,11 @@ fn name_of(n: Node<'_>) -> &str {
     get(n, "name").and_then(str).unwrap_or_default()
 }
 
-pub(crate) fn declare(symbols: &Symbols, modules: &Modules) -> R<Declared> {
+pub(crate) fn declare(
+    symbols: &Symbols,
+    modules: &Modules,
+    instances: &[(&str, &str)],
+) -> R<Declared> {
     let p = modules.pipeline;
     let attributes = dict(p, "edge_attributes");
     if attributes.len() > EDGE_ATTRIBUTES {
@@ -194,9 +198,28 @@ pub(crate) fn declare(symbols: &Symbols, modules: &Modules) -> R<Declared> {
                 name: name.to_owned(),
                 per_input: kind == 0,
                 failures: kind == 2,
+                of: None,
             })
         })
         .collect::<R<_>>()?;
+    let mut tree_sets = tree_sets;
+    for &(name, of) in instances {
+        let at = (tree_sets.iter())
+            .position(|s| s.name == of && s.whole())
+            .ok_or_else(|| {
+                fail(
+                    p,
+                    "not_whole_tree_set",
+                    format!("{name}: {of} is not a whole tree set"),
+                )
+            })?;
+        tree_sets.push(TreeSet {
+            name: name.to_owned(),
+            per_input: false,
+            failures: false,
+            of: Some(Id::new(at as u32)),
+        });
+    }
     if tree_sets.iter().filter(|s| s.per_input).count() != 1 {
         return Err(fail(
             p,
@@ -335,7 +358,7 @@ pub(crate) fn build(
         hooks,
         mount,
         guards,
-        setting: settings.into_iter().last().unwrap_or_default(),
+        settings,
         failures: reasons(get(p, "failures")),
         regexes: regexes.into_inner(),
         declared: owned,
@@ -1278,7 +1301,7 @@ impl<'a> Compiler<'a> {
             let list = get(n, key);
             (strs(list).into_iter()).try_fold(TreeSets::default(), |sets, set| {
                 match self.declared.tree_set(set) {
-                    Some(set) => Ok(TreeSets(sets.0 | TreeSets::only(set).0)),
+                    Some(set) => Ok(TreeSets(sets.0 | self.declared.with_instances(set).0)),
                     None => Err(fail(
                         list.unwrap_or(n),
                         "unknown_tree_set",

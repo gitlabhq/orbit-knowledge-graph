@@ -244,6 +244,7 @@ fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
     let (region, id) = (number(&a[1]), number(&a[2]));
     let mut out = Distinct::default();
     if let Some(set) = region.checked_sub(SETS) {
+        let set = cx.vm.bound(set);
         let Some(entries) = cx.vm.entries(Of::Set(set), id) else {
             return out.into_vals();
         };

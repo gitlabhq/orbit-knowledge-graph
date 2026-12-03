@@ -218,6 +218,11 @@ impl<'t> Vm<'t> {
 
     /// An index's entries over a slot or a set this view sees. The held slot's own entries, and its
     /// set's, which no other slot of the set is visible beside, live with the call.
+    /// The whole set a declared set name resolves to under the running rules.
+    pub(crate) fn bound(&self, set: u32) -> u32 {
+        self.view.engine.bind(self.rules, Id::new(set)).get()
+    }
+
     pub(crate) fn entries(&mut self, of: Of, ix: u32) -> Option<Got<Entries>> {
         let (index, epoch) = self.view.index?;
         if let Some((s, set)) = self.view.own

@@ -103,7 +103,6 @@ fn mount(
     let input = Input {
         name: &name,
         grammar: Some(key),
-        sets: &[],
         print: Default::default(),
         bytes: u64::from(point.end - point.start),
         content: Content::Text(&host.source[point.start as usize..point.end as usize]),
