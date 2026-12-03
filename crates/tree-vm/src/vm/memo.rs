@@ -238,6 +238,9 @@ impl Vm<'_> {
                 break (found, killed);
             }
             rounds += 1;
+            #[cfg(feature = "profile")]
+            memo(&key, MemoOp::Round(rounds as u32));
+            let cycle = &mut self.frame.cycle;
             cycle.open.insert(key.clone(), found);
             cycle.round += 1;
             self.count(callee, |c| c.cycles += 1);

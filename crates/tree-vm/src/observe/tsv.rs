@@ -43,6 +43,8 @@ struct Vm {
     open: Vec<(usize, Instant, u64)>,
     keys: FxHashMap<usize, FxHashSet<u64>>,
     edges: FxHashMap<(usize, usize), [u64; 2]>,
+    tree: (u64, u32),
+    trees: Vec<(String, String, u64, u32)>,
 }
 
 const COLUMNS: [&str; 14] = [
@@ -174,9 +176,14 @@ impl Tsv {
                     MemoOp::Hit => 1,
                     MemoOp::Miss => 2,
                     MemoOp::Busy => 3,
+                    MemoOp::Round(n) => {
+                        vm.tree.1 = vm.tree.1.max(n);
+                        return true;
+                    }
                 };
                 row(name, &|r| r[at] += 1);
                 if matches!(op, MemoOp::Miss) {
+                    vm.tree.0 += 1;
                     vm.keys
                         .entry(name.as_ptr() as usize)
                         .or_default()
@@ -202,7 +209,9 @@ impl Tsv {
                 self.live[0].fetch_add(1, Ordering::Relaxed);
                 self.live[1].fetch_add(total as i64, Ordering::Relaxed);
             }
-            Event::Tree { .. } => {
+            Event::Tree { node, tree } => {
+                let (misses, round) = std::mem::take(&mut vm.tree);
+                vm.trees.push((node.into(), tree.into(), misses, round));
                 for (at, n) in std::mem::take(&mut vm.live).into_iter().enumerate() {
                     self.live[at].fetch_sub(n, Ordering::Relaxed);
                 }
@@ -250,6 +259,16 @@ impl Tsv {
             for (name, (r, keys)) in rows {
                 let r: Vec<String> = r.iter().map(u64::to_string).collect();
                 let _ = writeln!(w, "{}\t{}\t{}", clean(&name), r.join("\t"), keys.len());
+            }
+        }
+        if let Ok(f) = File::create(self.dir.join("trees.tsv")) {
+            let mut w = BufWriter::new(f);
+            let _ = writeln!(w, "node\ttree\tmisses\tmax_round");
+            for vm in self.threads.iter() {
+                let vm = vm.lock().unwrap_or_else(|e| e.into_inner());
+                for (node, tree, misses, round) in &vm.trees {
+                    let _ = writeln!(w, "{}\t{}\t{misses}\t{round}", clean(node), clean(tree));
+                }
             }
         }
         if let Ok(f) = File::create(self.dir.join("calls.tsv")) {

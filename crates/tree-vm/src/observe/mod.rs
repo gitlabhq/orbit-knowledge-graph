@@ -144,6 +144,8 @@ pub enum MemoOp {
     Hit,
     Miss,
     Busy,
+    /// A cycle head's body ran again: the round it starts.
+    Round(u32),
 }
 
 #[derive(Clone, Copy, Default)]
