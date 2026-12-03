@@ -196,6 +196,19 @@ impl<'t> Vm<'t> {
         all.iter().copied().chain(keyed.iter().map(|&(_, to)| to))
     }
 
+    pub(crate) fn by_value(
+        &mut self,
+        slot: usize,
+        kind: EdgeKind,
+        from: Loc,
+        value: u32,
+    ) -> &'t [Loc] {
+        self.frame.out.reads.insert((kind, from.ti, from.node));
+        self.view
+            .graph
+            .map_or(&[], |g| g.by_value(slot, kind, from, value))
+    }
+
     pub(crate) fn edges_from(&mut self, kind: EdgeKind, from: Loc) -> Vec<Edge> {
         self.frame.out.reads.insert((kind, from.ti, from.node));
         self.view

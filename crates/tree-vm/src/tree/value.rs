@@ -50,8 +50,8 @@ pub enum Val {
     Kind(u16),
     Bool(bool),
     List(u32),
-    /// A key to values map: an interned flat list of (key sym, value) pairs, sorted by key.
-    Map(u32),
+    /// A key and a node: a set of pairs is a map from keys to nodes.
+    Pair(u32, Loc),
     Opaque,
 }
 

@@ -112,7 +112,7 @@ impl Symbols {
         (saved.iter().enumerate()).all(|(i, list)| self.intern_list(list) == i as u32)
     }
 
-    pub(crate) fn list(&self, id: u32) -> Arc<[Val]> {
+    fn list(&self, id: u32) -> Arc<[Val]> {
         self.lists
             .lock()
             .expect("the list table is never poisoned")
