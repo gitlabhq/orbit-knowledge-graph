@@ -66,11 +66,28 @@ async fn request(
 }
 
 fn strip_html_comments(text: &str) -> String {
+    #[derive(PartialEq)]
+    enum Block {
+        Other,
+        Verbatim,
+    }
     let mut out = String::with_capacity(text.len());
     let (mut in_comment, mut fenced, mut blank) = (false, false, false);
-    let mut opened_at = 0;
+    let (mut block, mut opened_at) = (Block::Other, 0);
     for line in text.lines() {
         let indent = line.len() - line.trim_start().len();
+        let header = indent <= 2 && !line.trim().is_empty();
+        if header {
+            block = match line.trim_start() {
+                rest if rest.starts_with("changed_files[") => Block::Verbatim,
+                rest if rest.starts_with("failed_jobs[") => Block::Verbatim,
+                _ => Block::Other,
+            };
+        } else if block == Block::Verbatim {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
         let left_block = !line.trim().is_empty() && indent < opened_at;
         if left_block {
             (in_comment, fenced) = (false, false);
