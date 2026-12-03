@@ -15,39 +15,36 @@ use async_trait::async_trait;
 use serde::Serialize;
 use tokio::runtime::{Handle, RuntimeFlavor};
 
+use crate::backend::Backend;
 use crate::builder::{Engine, EngineBuilder, ErasedPlanner};
 use crate::config::{EngineConfig, LaneConfig, PoolConfig, TimerConfig};
 use crate::lane::{Lane, LaneId};
-use crate::lease::{HolderId, LeaseRules};
-use crate::ledger::JobSummary;
+use crate::lease::HolderId;
+use crate::ledger::{JobSummary, Ledger};
 use crate::payload::{Key, Tenant};
 use crate::planner::{Plan, PlanError, Planner};
-use crate::ports::Ports;
 use crate::reconciler::{ReconcileBackend, ReconcileContext, Reconciler};
-use crate::stream::{EventConsumer, StreamEvent};
+use crate::stream::{EventConsumer, EventStream, StreamEvent};
 use crate::trigger::{Fired, list_event_sources};
 use crate::worker::Worker;
 
 pub use ledger::{MemoryLedger, TaskSummary};
 pub use port_faults::fail_every_nth_progress_read;
 
-use memory::MemoryPorts;
+use memory::MemoryBackend;
 use timeline::Timeline;
 
 const UNCONFIGURED_LANE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
-const RULES: LeaseRules = LeaseRules {
-    ttl: Duration::from_secs(60),
-    renew_every: Duration::from_secs(20),
-    skew_margin: Duration::from_secs(5),
-};
 
-type WrapPorts = Arc<dyn Fn(Ports) -> Ports + Send + Sync>;
+type WrapBackend = Arc<dyn Fn(Backend) -> Backend + Send + Sync>;
+type WrapLedger = Arc<dyn Fn(Arc<dyn Ledger>) -> Arc<dyn Ledger> + Send + Sync>;
 
 #[derive(Default)]
 pub struct Testkit {
     builder: EngineBuilder,
     config: EngineConfig,
-    wrap_ports: Option<WrapPorts>,
+    wrap_backend: Option<WrapBackend>,
+    wrap_ledger: Option<WrapLedger>,
     pod: OnceLock<Arc<KitPod>>,
 }
 
@@ -57,9 +54,9 @@ pub struct PlannedTasks {
 
 struct KitPod {
     consumers: Vec<EventConsumer>,
-    engine: Arc<Engine>,
-    ports: Ports,
-    memory: MemoryPorts,
+    engine: Engine,
+    backend: Backend,
+    memory: MemoryBackend,
     timeline: Arc<Timeline>,
 }
 
@@ -88,8 +85,19 @@ impl Testkit {
         self
     }
 
-    pub fn wrap_ports(mut self, wrap: impl Fn(Ports) -> Ports + Send + Sync + 'static) -> Self {
-        self.wrap_ports = Some(Arc::new(wrap));
+    pub fn wrap_backend(
+        mut self,
+        wrap: impl Fn(Backend) -> Backend + Send + Sync + 'static,
+    ) -> Self {
+        self.wrap_backend = Some(Arc::new(wrap));
+        self
+    }
+
+    pub fn wrap_ledger(
+        mut self,
+        wrap: impl Fn(Arc<dyn Ledger>) -> Arc<dyn Ledger> + Send + Sync + 'static,
+    ) -> Self {
+        self.wrap_ledger = Some(Arc::new(wrap));
         self
     }
 
@@ -138,8 +146,8 @@ impl Testkit {
         self.get_or_start_pod().run_until_idle().await;
     }
 
-    pub fn ports(&self) -> Ports {
-        self.get_or_start_pod().ports.clone()
+    pub fn backend(&self) -> Backend {
+        self.get_or_start_pod().backend.clone()
     }
 
     pub fn count_progress_entries(&self) -> usize {
@@ -183,23 +191,28 @@ impl Testkit {
                 .module(|engine| {
                     engine.observer(observer);
                 });
+            let memory = MemoryBackend::default();
+            let backend = match &self.wrap_backend {
+                Some(wrap) => wrap(memory.backend()),
+                None => memory.backend(),
+            };
+            let ledger: Arc<dyn Ledger> = memory.ledger();
+            let ledger = match &self.wrap_ledger {
+                Some(wrap) => wrap(ledger),
+                None => ledger,
+            };
             let unconfigured = LaneConfig::new(NonZeroU32::MIN, UNCONFIGURED_LANE_TIMEOUT);
-            let built = builder.fill_worker_lanes(&unconfigured).build();
+            let built = builder
+                .fill_worker_lanes(&unconfigured)
+                .ledger(ledger)
+                .holder(HolderId::new("testkit"))
+                .build(backend.clone());
             let engine = match built {
-                Ok(engine) => Arc::new(engine),
+                Ok(engine) => engine,
                 Err(error) => panic!("the testkit engine failed to build: {error}"),
             };
-
-            let memory = MemoryPorts::default();
-            let ports = match &self.wrap_ports {
-                Some(wrap) => wrap(memory.ports()),
-                None => memory.ports(),
-            };
-            let serving = Arc::clone(&engine);
-            let served = ports.clone();
-            tokio::spawn(
-                async move { serving.serve(served, HolderId::new("testkit"), RULES).await },
-            );
+            let serving = engine.clone();
+            tokio::spawn(async move { serving.serve().await });
 
             Arc::new(KitPod {
                 consumers: list_event_sources(&engine.registry)
@@ -207,7 +220,7 @@ impl Testkit {
                     .map(|source| source.consumer)
                     .collect(),
                 engine,
-                ports,
+                backend,
                 memory,
                 timeline,
             })
@@ -225,9 +238,7 @@ impl KitPod {
 
     async fn fire(&self, planner: &str, fired: Fired) -> Result<Option<String>, PlanError> {
         let planner = self.find_planner(planner);
-        self.engine
-            .fire_planner(&self.ports, planner.as_ref(), fired)
-            .await
+        self.engine.fire_planner(planner.as_ref(), fired).await
     }
 
     async fn run_campaign(&self, planner: &str, tag: &str) -> Result<(), PlanError> {
@@ -275,7 +286,7 @@ impl KitPod {
                 payload,
                 lane: None,
             };
-            if let Err(error) = self.ports.events.publish(event).await {
+            if let Err(error) = self.memory.events().publish(event).await {
                 panic!("the event stream refused an event for {subject}: {error}");
             }
         }

@@ -1,5 +1,6 @@
 #![deny(clippy::allow_attributes, clippy::allow_attributes_without_reason)]
 
+mod backend;
 mod builder;
 pub mod clock;
 mod config;
@@ -12,7 +13,6 @@ mod next_step;
 mod payload;
 mod pending;
 mod planner;
-pub mod ports;
 pub mod prelude;
 mod reconciler;
 mod runner;
@@ -24,6 +24,7 @@ mod trigger;
 pub mod versioned;
 mod worker;
 
+pub use backend::Backend;
 pub use builder::{BuildError, Engine, EngineBuilder};
 pub use config::{
     ClusterPoolConfig, EngineConfig, InvalidDuration, LaneConfig, MAX_TASK_AGE, NonZeroDuration,

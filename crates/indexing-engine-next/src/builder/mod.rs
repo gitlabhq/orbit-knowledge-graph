@@ -3,9 +3,14 @@ mod validate;
 
 use std::sync::Arc;
 
+use uuid::Uuid;
+
+use crate::backend::{Backend, Ports};
 use crate::config::{EngineConfig, LaneConfig};
 use crate::event::{LogObserver, Observer, Observers};
 use crate::lane::{Lane, LaneId};
+use crate::lease::{HolderId, LeaseRules};
+use crate::ledger::{Ledger, LogLedger};
 use crate::planner::Planner;
 use crate::reconciler::Reconciler;
 use crate::worker::Worker;
@@ -16,10 +21,14 @@ pub(crate) use registry::{ErasedPlanner, ErasedWorker, RegisteredWorker, Registr
 
 use registry::{PlannerEntry, ReconcilerEntry, WorkerEntry};
 
+#[derive(Clone)]
 pub struct Engine {
     pub(crate) registry: Arc<Registry>,
     pub(crate) config: EngineConfig,
     pub(crate) observer: Arc<dyn Observer>,
+    pub(crate) ports: Ports,
+    pub(crate) holder: HolderId,
+    pub(crate) lease_rules: LeaseRules,
 }
 
 #[derive(Clone, Default)]
@@ -30,6 +39,8 @@ pub struct EngineBuilder {
     reconcilers: Vec<ReconcilerEntry>,
     pools: Vec<&'static str>,
     observers: Vec<Arc<dyn Observer>>,
+    ledger: Option<Arc<dyn Ledger>>,
+    holder: Option<HolderId>,
 }
 
 impl Engine {
@@ -41,6 +52,16 @@ impl Engine {
 impl EngineBuilder {
     pub fn config(mut self, config: EngineConfig) -> Self {
         self.config = config;
+        self
+    }
+
+    pub fn ledger(mut self, ledger: Arc<dyn Ledger>) -> Self {
+        self.ledger = Some(ledger);
+        self
+    }
+
+    pub fn holder(mut self, holder: HolderId) -> Self {
+        self.holder = Some(holder);
         self
     }
 
@@ -86,7 +107,7 @@ impl EngineBuilder {
         self
     }
 
-    pub fn build(self) -> Result<Engine, BuildError> {
+    pub fn build(self, backend: Backend) -> Result<Engine, BuildError> {
         validate::reject_invalid_or_duplicate_names(&self)?;
         validate::reject_unknown_lanes(&self)?;
         validate::reject_lanes_older_than_max_task_age(&self)?;
@@ -95,14 +116,23 @@ impl EngineBuilder {
         validate::reject_empty_trigger_batches(&self)?;
         validate::reject_unconfigured_timers(&self)?;
         validate::reject_tables_with_two_writers(&self)?;
+        validate::reject_event_triggers_without_event_stream(&self, &backend)?;
         let registry =
             Registry::from_entries(self.workers, self.planners, self.reconcilers, self.pools);
         let mut observers: Vec<Arc<dyn Observer>> = vec![Arc::new(LogObserver)];
         observers.extend(self.observers);
+        let lease_rules = backend.lease_rules;
+        let ledger = self.ledger.unwrap_or_else(|| Arc::new(LogLedger));
+        let holder = self
+            .holder
+            .unwrap_or_else(|| HolderId::new(Uuid::now_v7().to_string()));
         Ok(Engine {
             registry: Arc::new(registry),
             config: self.config,
             observer: Arc::new(Observers::new(observers)),
+            ports: Ports::new(backend, ledger),
+            holder,
+            lease_rules,
         })
     }
 }

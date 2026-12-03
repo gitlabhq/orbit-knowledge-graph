@@ -10,12 +10,12 @@ use parking_lot::Mutex;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinError, JoinSet};
 
+use crate::backend::Ports;
 use crate::builder::{Engine, Registry};
 use crate::config::LaneConfig;
 use crate::event::{EngineEvent, Failure, LaneEvent, LaneStep, Observer, TaskStep};
 use crate::lane::LaneId;
-use crate::lease::{HolderId, LeaseRules, Leases};
-use crate::ports::Ports;
+use crate::lease::Leases;
 use crate::task::TaskMessage;
 use crate::worker::Pools;
 
@@ -32,29 +32,19 @@ struct Runner {
 }
 
 impl Engine {
-    pub async fn serve(
-        &self,
-        ports: Ports,
-        holder: HolderId,
-        rules: LeaseRules,
-    ) -> anyhow::Result<()> {
-        let queue = Arc::clone(&ports.queue);
+    pub async fn serve(&self) -> anyhow::Result<()> {
+        let queue = Arc::clone(&self.ports.queue);
         tokio::select! {
-            never = self.serve_until_stopped(ports, holder, rules) => match never {},
+            never = self.serve_until_stopped() => match never {},
             closed = queue.wait_until_closed() => Err(closed),
         }
     }
 
-    async fn serve_until_stopped(
-        &self,
-        ports: Ports,
-        holder: HolderId,
-        rules: LeaseRules,
-    ) -> Infallible {
-        let lanes = serve_lanes(self, ports.clone(), holder, rules);
+    async fn serve_until_stopped(&self) -> Infallible {
+        let lanes = serve_lanes(self);
         let triggers = async {
             if self.config.planner {
-                self.serve_triggers(&ports).await;
+                self.serve_triggers().await;
             }
         };
         tokio::join!(lanes, triggers);
@@ -62,7 +52,7 @@ impl Engine {
     }
 }
 
-async fn serve_lanes(engine: &Engine, ports: Ports, holder: HolderId, rules: LeaseRules) {
+async fn serve_lanes(engine: &Engine) {
     let observer = Arc::clone(&engine.observer);
     let pools = Pools::new(
         engine.registry.list_registered_pools().clone(),
@@ -71,9 +61,14 @@ async fn serve_lanes(engine: &Engine, ports: Ports, holder: HolderId, rules: Lea
     let runner = Arc::new(Runner {
         registry: Arc::clone(&engine.registry),
         pools: Arc::new(pools),
-        leases: Leases::new(&ports, Arc::clone(&observer), holder, rules),
-        progress_ack_every: rules.renew_every,
-        ports,
+        leases: Leases::new(
+            &engine.ports,
+            Arc::clone(&observer),
+            engine.holder.clone(),
+            engine.lease_rules,
+        ),
+        progress_ack_every: engine.lease_rules.renew_every,
+        ports: engine.ports.clone(),
         observer,
         paused_lanes: Mutex::new(HashMap::new()),
     });

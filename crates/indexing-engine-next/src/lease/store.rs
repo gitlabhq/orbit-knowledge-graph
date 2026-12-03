@@ -2,9 +2,9 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use super::{Claim, Hold, HolderId, Lease, LeaseRules, Renewal};
+use crate::backend::Ports;
 use crate::clock::Clock;
 use crate::event::{Failure, Observer, TaskStep};
-use crate::ports::Ports;
 use crate::task::{InFlight, TaskMessage, WorkerKey};
 use crate::versioned::{VersionedStore, WriteOutcome};
 

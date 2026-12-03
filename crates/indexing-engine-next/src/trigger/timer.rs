@@ -4,7 +4,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::builder::{Engine, ErasedPlanner, Registry};
 use crate::config::EngineConfig;
 use crate::event::{Failure, TriggerStep};
-use crate::ports::Ports;
 use crate::versioned::WriteOutcome;
 
 use super::{Fired, TimerKey, Trigger};
@@ -43,24 +42,25 @@ pub(crate) fn list_timer_sources(registry: &Registry, config: &EngineConfig) -> 
 }
 
 impl Engine {
-    pub(super) async fn serve_timer(&self, ports: &Ports, source: &TimerSource) {
+    pub(super) async fn serve_timer(&self, source: &TimerSource) {
         loop {
-            let now = ports.clock.now().await;
+            let now = self.ports.clock.now().await;
             let (tick_at_millis, wait) = find_next_tick(now, source.every);
-            ports.clock.sleep(wait).await;
-            if self.claim_tick(ports, source, tick_at_millis).await {
-                self.fire_timer(ports, source).await;
+            self.ports.clock.sleep(wait).await;
+            if self.claim_tick(source, tick_at_millis).await {
+                self.fire_timer(source).await;
             }
         }
     }
 
-    async fn claim_tick(&self, ports: &Ports, source: &TimerSource, tick_at_millis: u64) -> bool {
+    async fn claim_tick(&self, source: &TimerSource, tick_at_millis: u64) -> bool {
         let claimed = async {
-            let stored = ports.timers.read(&source.key).await?;
+            let stored = self.ports.timers.read(&source.key).await?;
             if stored.value.is_some_and(|last| last >= tick_at_millis) {
                 return Ok(false);
             }
-            let written = ports
+            let written = self
+                .ports
                 .timers
                 .write(&source.key, stored.revision, &tick_at_millis)
                 .await?;
@@ -70,24 +70,22 @@ impl Engine {
             Ok(claimed) => claimed,
             Err(error) => {
                 let failed = TriggerStep::ClaimFailed(Failure::new("timer_claim_failed", error));
-                self.observe_trigger(ports, source.planner_name, failed)
-                    .await;
+                self.observe_trigger(source.planner_name, failed).await;
                 false
             }
         }
     }
 
-    async fn fire_timer(&self, ports: &Ports, source: &TimerSource) {
+    async fn fire_timer(&self, source: &TimerSource) {
         let fired = self
-            .fire_planner(ports, source.planner.as_ref(), Fired::Timer(source.timer))
+            .fire_planner(source.planner.as_ref(), Fired::Timer(source.timer))
             .await;
         if let Err(error) = fired {
             let failed = TriggerStep::PlanFailed {
                 failure: Failure::new("plan_failed", error),
                 retry_after: source.every,
             };
-            self.observe_trigger(ports, source.planner_name, failed)
-                .await;
+            self.observe_trigger(source.planner_name, failed).await;
         }
     }
 }

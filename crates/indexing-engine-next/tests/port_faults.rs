@@ -5,11 +5,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::anyhow;
 use async_trait::async_trait;
-use indexing_engine_next::ports::Ports;
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::task::{Delivery, TaskMessage, TaskQueue};
 use indexing_engine_next::testkit::{Testkit, fail_every_nth_progress_read};
-use indexing_engine_next::{LaneConfig, LaneId, Ledger, LedgerEntry, MAX_TASK_AGE};
+use indexing_engine_next::{Backend, LaneConfig, LaneId, Ledger, LedgerEntry, MAX_TASK_AGE};
 
 use support::{
     ExclusivePlanner, ExclusiveWorker, MINUTE, Run, TestPlanner, TestWorker, events, nonzero,
@@ -66,30 +65,27 @@ fn store_did_not_answer() -> Run {
 
 fn exclusive_flow_with_unreadable_progress(worker: ExclusiveWorker) -> Testkit {
     Testkit::new()
-        .wrap_ports(|ports| fail_every_nth_progress_read(ports, 1))
+        .wrap_backend(|backend| fail_every_nth_progress_read(backend, 1))
         .module(|engine| {
             engine.worker(worker).planner(ExclusivePlanner::default());
         })
 }
 
-fn fail_the_first_move(ports: Ports) -> Ports {
-    Ports {
+fn fail_the_first_move(backend: Backend) -> Backend {
+    Backend {
         queue: Arc::new(FailFirstMove {
-            queue: ports.queue.clone(),
+            queue: backend.queue.clone(),
             failed: AtomicBool::new(false),
         }),
-        ..ports
+        ..backend
     }
 }
 
-fn fail_the_first_submit_record(ports: Ports) -> Ports {
-    Ports {
-        ledger: Arc::new(FailFirstSubmitted {
-            ledger: ports.ledger.clone(),
-            failed: AtomicBool::new(false),
-        }),
-        ..ports
-    }
+fn fail_the_first_submit_record(ledger: Arc<dyn Ledger>) -> Arc<dyn Ledger> {
+    Arc::new(FailFirstSubmitted {
+        ledger,
+        failed: AtomicBool::new(false),
+    })
 }
 
 #[tokio::test(start_paused = true)]
@@ -101,7 +97,7 @@ async fn a_move_that_fails_to_publish_moves_on_the_next_delivery() {
     let kit = Testkit::new()
         .lane::<TestWorker>(Lane::DEFAULT, live)
         .lane::<TestWorker>(Lane::BACKFILL, LaneConfig::new(nonzero(1), 10 * MINUTE))
-        .wrap_ports(fail_the_first_move)
+        .wrap_backend(fail_the_first_move)
         .module(|engine| {
             engine.worker(worker).planner(TestPlanner::default());
         });
@@ -173,7 +169,7 @@ async fn a_failed_run_with_unreadable_progress_retries_and_its_entry_expires() {
 #[tokio::test(start_paused = true)]
 async fn a_submit_retried_after_a_failed_ledger_write_records_its_job() {
     let kit = Testkit::new()
-        .wrap_ports(fail_the_first_submit_record)
+        .wrap_ledger(fail_the_first_submit_record)
         .module(|engine| {
             engine
                 .worker(TestWorker::default())

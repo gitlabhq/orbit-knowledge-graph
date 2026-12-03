@@ -1,5 +1,6 @@
 use anyhow::bail;
 
+use crate::backend::Ports;
 use crate::builder::{Engine, ErasedPlanner};
 use crate::event::{Observer, TaskStep};
 use crate::lane::Lane;
@@ -7,7 +8,6 @@ use crate::ledger::JobId;
 use crate::payload::{TaskInput, Tenant};
 use crate::pending::PendingTask;
 use crate::planner::PlanError;
-use crate::ports::Ports;
 use crate::task::{TaskId, TaskMessage};
 use crate::trigger::Fired;
 use crate::worker::Worker;
@@ -15,7 +15,6 @@ use crate::worker::Worker;
 impl Engine {
     pub async fn submit<W: Worker>(
         &self,
-        ports: &Ports,
         tenant: Tenant,
         input: &W::Input,
         lane: Lane,
@@ -25,12 +24,11 @@ impl Engine {
         }
         let input = TaskInput::encode::<W>(input)?;
         let observer = self.observer.as_ref();
-        submit_task(ports, observer, JobId::open(), tenant, input, lane).await
+        submit_task(&self.ports, observer, JobId::open(), tenant, input, lane).await
     }
 
     pub(crate) async fn fire_planner(
         &self,
-        ports: &Ports,
         planner: &dyn ErasedPlanner,
         fired: Fired,
     ) -> Result<Option<String>, PlanError> {
@@ -38,7 +36,7 @@ impl Engine {
         for task in plan.tasks {
             let observer = self.observer.as_ref();
             submit_task(
-                ports,
+                &self.ports,
                 observer,
                 JobId::open(),
                 task.tenant,

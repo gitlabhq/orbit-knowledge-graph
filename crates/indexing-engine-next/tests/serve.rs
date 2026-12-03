@@ -5,18 +5,10 @@ use std::time::Duration;
 
 use anyhow::anyhow;
 use async_trait::async_trait;
-use indexing_engine_next::lease::{HolderId, LeaseRules};
-use indexing_engine_next::ports::Ports;
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::task::{Delivery, TaskMessage, TaskQueue};
-use indexing_engine_next::testkit::memory::MemoryPorts;
-use indexing_engine_next::{Engine, EngineConfig, LaneConfig, LaneId};
-
-const RULES: LeaseRules = LeaseRules {
-    ttl: Duration::from_secs(60),
-    renew_every: Duration::from_secs(20),
-    skew_margin: Duration::from_secs(20),
-};
+use indexing_engine_next::testkit::memory::MemoryBackend;
+use indexing_engine_next::{Backend, Engine, EngineConfig, LaneConfig, LaneId};
 
 struct NoopWorker;
 
@@ -87,42 +79,72 @@ impl TaskQueue for QuietQueue {
     }
 }
 
-fn build_noop_engine() -> Engine {
+fn build_noop_engine(memory: &MemoryBackend, backend: Backend) -> Engine {
     let lane = LaneId::new(NoopWorker::NAME, Lane::DEFAULT);
     let slots = NonZeroU32::new(4).unwrap_or(NonZeroU32::MIN);
     let config =
         EngineConfig::default().with_lane(lane, LaneConfig::new(slots, Duration::from_secs(60)));
     Engine::builder()
         .config(config)
+        .ledger(memory.ledger())
         .module(|module| {
             module.worker(NoopWorker);
         })
-        .build()
+        .build(backend)
         .expect("the engine builds")
 }
 
 async fn count_pulls_in_one_minute(pull_fails: bool) -> usize {
     let pulls = Arc::new(AtomicUsize::new(0));
-    let ports = Ports {
+    let memory = MemoryBackend::default();
+    let backend = Backend {
         queue: Arc::new(QuietQueue {
             pulls: Arc::clone(&pulls),
             pull_fails,
         }),
-        ..MemoryPorts::default().ports()
+        ..memory.backend()
     };
-    let engine = build_noop_engine();
+    let engine = build_noop_engine(&memory, backend);
 
-    let served = tokio::time::timeout(
-        Duration::from_secs(60),
-        engine.serve(ports, HolderId::new("p1"), RULES),
-    )
-    .await;
+    let served = tokio::time::timeout(Duration::from_secs(60), engine.serve()).await;
 
     assert!(
         served.is_err(),
         "serve keeps running while the queue is open"
     );
     pulls.load(Ordering::SeqCst)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_host_builds_the_engine_on_a_backend_then_submits_and_serves() {
+    let memory = MemoryBackend::default();
+    let engine = build_noop_engine(&memory, memory.backend());
+
+    let task = engine
+        .submit::<NoopWorker>(Tenant::new("serve"), &7, Lane::DEFAULT)
+        .await
+        .expect("the submit reaches the backend");
+    let serving = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.serve().await }
+    });
+    let ledger = memory.ledger();
+    let done = tokio::time::timeout(Duration::from_secs(60), async {
+        while !ledger
+            .read_last_job(
+                &Tenant::new("serve"),
+                NoopWorker::NAME,
+                &Key::new("serve", 7),
+            )
+            .is_some_and(|job| job.is_done())
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    serving.abort();
+
+    assert!(done.is_ok(), "the task {task:?} ends done");
 }
 
 #[tokio::test(start_paused = true)]
@@ -141,11 +163,13 @@ async fn a_lane_waits_after_a_failed_pull_before_it_pulls_again() {
 
 #[tokio::test(start_paused = true)]
 async fn a_submit_fails_for_a_worker_that_no_module_registered() {
-    let memory = MemoryPorts::default();
-    let engine = Engine::builder().build().expect("an empty engine builds");
+    let memory = MemoryBackend::default();
+    let engine = Engine::builder()
+        .build(memory.backend())
+        .expect("an empty engine builds");
 
     let submitted = engine
-        .submit::<NoopWorker>(&memory.ports(), Tenant::new("serve"), &1, Lane::DEFAULT)
+        .submit::<NoopWorker>(Tenant::new("serve"), &1, Lane::DEFAULT)
         .await;
 
     let error = submitted.expect_err("the submit names an unregistered worker");
@@ -154,17 +178,17 @@ async fn a_submit_fails_for_a_worker_that_no_module_registered() {
 
 #[tokio::test(start_paused = true)]
 async fn serve_returns_the_error_once_the_task_queue_closes() {
-    let memory = MemoryPorts::default();
-    let ports = memory.ports();
-    let closed = Ports {
+    let memory = MemoryBackend::default();
+    let backend = memory.backend();
+    let closed = Backend {
         queue: Arc::new(ClosedQueue {
-            inner: Arc::clone(&ports.queue),
+            inner: Arc::clone(&backend.queue),
         }),
-        ..ports
+        ..backend
     };
-    let engine = build_noop_engine();
+    let engine = build_noop_engine(&memory, closed);
 
-    let served = engine.serve(closed, HolderId::new("p1"), RULES).await;
+    let served = engine.serve().await;
 
     let error = served.expect_err("serve stops when the queue closes");
     assert_eq!(error.to_string(), "the task stream is gone");

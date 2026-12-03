@@ -19,7 +19,7 @@ use crate::builder::Engine;
 use crate::config::{EngineConfig, LaneConfig};
 use crate::event::Observer;
 use crate::lane::{Lane, LaneId};
-use crate::lease::{HolderId, LeaseRules};
+use crate::lease::HolderId;
 use crate::payload::Tenant;
 use crate::worker::Worker;
 
@@ -29,15 +29,10 @@ pub use key_value::{RevisionConflict, SimulatedKeyValue};
 pub use simulated_nats::SimulatedNats;
 pub use tick_clock::TickClock;
 
-use ports::{build_ports, build_world_observer};
+use ports::{build_backend, build_world_observer};
 use worker::{SimulatedWrite, WriteInput};
 use world::{Actor, SharedWorld, StepOrder, TICK};
 
-const RULES: LeaseRules = LeaseRules {
-    ttl: Duration::from_secs(60),
-    renew_every: Duration::from_secs(20),
-    skew_margin: Duration::from_secs(20),
-};
 const FAULT_TICKS: u32 = 16;
 const HEAL_TICKS: u32 = 30;
 const LANE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
@@ -169,6 +164,7 @@ impl Cluster {
             0,
             EngineConfig::default(),
             &observers,
+            HolderId::new("planner"),
         );
         let mut cluster = Self {
             world,
@@ -212,11 +208,10 @@ impl Cluster {
         if !drawn {
             return;
         }
-        let ports = build_ports(&self.world, Actor::Planner);
         let tenant = Tenant::new("simulation");
         let _recorded_by_the_world = self
             .planner
-            .submit::<SimulatedWrite>(&ports, tenant, &WriteInput, Lane::DEFAULT)
+            .submit::<SimulatedWrite>(tenant, &WriteInput, Lane::DEFAULT)
             .await;
     }
 
@@ -256,10 +251,9 @@ impl Cluster {
         let lane = LaneId::new(SimulatedWrite::NAME, Lane::DEFAULT);
         let config =
             EngineConfig::default().with_lane(lane, LaneConfig::new(NonZeroU32::MIN, LANE_TIMEOUT));
-        let engine = build_engine(&self.world, actor, process, config, &self.observers);
-        let ports = build_ports(&self.world, actor);
+        let engine = build_engine(&self.world, actor, process, config, &self.observers, holder);
         tokio::spawn(async move {
-            if let Err(error) = engine.serve(ports, holder, RULES).await {
+            if let Err(error) = engine.serve().await {
                 panic!("the simulated task queue never closes, yet it did: {error:#}");
             }
         })
@@ -272,11 +266,14 @@ fn build_engine(
     process: usize,
     config: EngineConfig,
     observers: &[Arc<dyn Observer>],
+    holder: HolderId,
 ) -> Engine {
     let worker = SimulatedWrite::new(world, actor, process);
     let world_observer = build_world_observer(world, actor);
     let built = Engine::builder()
         .config(config)
+        .ledger(world.ledger.clone())
+        .holder(holder)
         .module(|module| {
             module.worker(worker);
             module.observer(world_observer);
@@ -284,7 +281,7 @@ fn build_engine(
                 module.observer(Arc::clone(observer));
             }
         })
-        .build();
+        .build(build_backend(world, actor));
     match built {
         Ok(engine) => engine,
         Err(error) => panic!("the simulated engine failed to build: {error}"),
