@@ -493,7 +493,11 @@ pinned-version-check:
     - apk add --no-cache git bash
     - |
       . scripts/checks/mr-base.sh
-      BASE=$(mr_base_sha)
+      BASE=$(mr_base_sha) || {
+        [ "$?" -eq 1 ] || exit 1
+        echo "No merge request diff base for this commit, so nothing to compare."
+        exit 0
+      }
       echo "Comparing against $BASE"
       bash ./scripts/checks/check-pinned-version.sh "$BASE"
 
@@ -509,7 +513,11 @@ skill-version-bump-check:
     - apk add --no-cache git
     - |
       . scripts/checks/mr-base.sh
-      BASE=$(mr_base_sha)
+      BASE=$(mr_base_sha) || {
+        [ "$?" -eq 1 ] || exit 1
+        echo "No merge request diff base for this commit, so nothing to compare."
+        exit 0
+      }
       python3 scripts/checks/check-skill-version-bump.py --ci --no-worktree --base-ref "$BASE"
       sh scripts/checks/mr-base_test.sh
 
@@ -525,7 +533,11 @@ prompt-version-bump-check:
     - apk add --no-cache git
     - |
       . scripts/checks/mr-base.sh
-      BASE=$(mr_base_sha)
+      BASE=$(mr_base_sha) || {
+        [ "$?" -eq 1 ] || exit 1
+        echo "No merge request diff base for this commit, so nothing to compare."
+        exit 0
+      }
       sh scripts/checks/check-prompt-version-bump.sh "$BASE"
 
 iglu-schema-check:

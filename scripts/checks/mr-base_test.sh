@@ -57,4 +57,18 @@ else
     echo "FAIL local"; failures=$((failures + 1))
 fi
 
+status_of() (
+    unset CI_MERGE_REQUEST_DIFF_BASE_SHA CI_MERGE_REQUEST_TARGET_BRANCH_SHA
+    export "$@"
+    . "$HELPER"
+    cd "$WORK/clone-detached-short"
+    mr_base_sha >/dev/null 2>&1
+    echo $?
+)
+if [ "$(status_of CI_MERGE_REQUEST_DIFF_BASE_SHA=)" = 1 ] && [ "$(status_of CI_MERGE_REQUEST_DIFF_BASE_SHA=$(printf 'a%.0s' $(seq 40)))" = 2 ]; then
+    echo "ok   missing and unfetchable base"
+else
+    echo "FAIL missing and unfetchable base"; failures=$((failures + 1))
+fi
+
 exit "$failures"
