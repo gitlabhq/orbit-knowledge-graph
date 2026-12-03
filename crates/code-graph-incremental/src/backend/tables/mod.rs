@@ -519,7 +519,7 @@ pub fn export_directories(
         })
         .collect();
     export_unparsed(tables, envelope, &scope, |engine| {
-        Ok(engine.run(Session::default(), &inputs, &Meter::none())?)
+        Ok(engine.run(Session::default(), &inputs, &|_: &str| None, &Meter::none())?)
     })
 }
 

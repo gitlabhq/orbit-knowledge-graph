@@ -1,5 +1,5 @@
 pub use crate::exec::session::Attr;
-pub use crate::exec::{Content, Failure, Frontend, Input, Scope};
+pub use crate::exec::{Content, Failure, Frontend, Input, Scope, Source};
 pub use crate::function;
 pub use crate::program::out::Row;
 pub use crate::sentinel::config::{Keep, Position};

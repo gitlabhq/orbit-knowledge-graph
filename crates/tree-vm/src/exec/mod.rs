@@ -25,7 +25,7 @@ use crate::tree::symbols::{Symbols, Vocab};
 use crate::tree::{Tree, TreeBuilder};
 use crate::vm::cx::{Hooks, Module, register};
 
-/// One input as the client hands it over: an opaque name, the grammar it parses with, and the whole sets it joins.
+/// One input as the client hands it over: an opaque name, the grammar it parses with, and the whole sets that read its content.
 #[derive(Clone, Copy)]
 pub struct Input<'a> {
     pub name: &'a str,
@@ -39,8 +39,7 @@ pub struct Input<'a> {
 #[derive(Clone, Copy)]
 pub enum Content<'a> {
     Text(&'a str),
-    /// Unchanged since the session; the client need not read it unless a whole set it joins reads it.
-    Kept,
+    /// Not passed: a READ node fetches it through the source when a node needs it.
     Unread,
     /// The client chose not to build it, for this YAML-declared reason.
     Skipped(&'a str),
@@ -52,6 +51,17 @@ impl<'a> Content<'a> {
             Content::Text(text) => Some(text),
             _ => None,
         }
+    }
+}
+
+/// Where READ fetches an input's content by name.
+pub trait Source: Sync {
+    fn read(&self, name: &str) -> Option<Vec<u8>>;
+}
+
+impl<F: Fn(&str) -> Option<Vec<u8>> + Sync> Source for F {
+    fn read(&self, name: &str) -> Option<Vec<u8>> {
+        self(name)
     }
 }
 

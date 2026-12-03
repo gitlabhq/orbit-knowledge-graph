@@ -2,7 +2,7 @@ use rustc_hash::FxHashSet;
 
 use crate::exec::run::Exec;
 use crate::exec::session::{Fingerprint, Prints, Session};
-use crate::exec::{Content, Engine, Failure, Input, Report};
+use crate::exec::{Content, Engine, Failure, Input, Report, Source};
 use crate::observe::Event;
 use crate::plan::Region;
 use crate::sentinel::{Meter, Stop};
@@ -14,6 +14,7 @@ impl Engine {
         &self,
         mut session: Session,
         inputs: &[Input<'_>],
+        source: &dyn Source,
         limits: &Meter,
     ) -> Result<(Session, Report), Stop> {
         let active = self.guards(inputs, limits)?;
@@ -36,6 +37,7 @@ impl Engine {
             self,
             limits,
             inputs,
+            source,
             active,
             session,
             Report {
@@ -50,19 +52,13 @@ impl Engine {
         };
         let mut built = 0;
         for input in inputs.iter().filter(|i| fresh.contains(i.name)) {
-            let reasons = &self.image.pipeline.failures;
             match (input.grammar, input.content) {
                 (_, Content::Skipped(reason)) => exec.fail(input.name, reason.into(), None),
-                (None, Content::Unread) => exec.fail(input.name, reasons.unread.clone(), None),
                 (None, _) => exec.fail(input.name, String::new(), None),
                 _ if built == take => {}
-                (Some(_), Content::Text(_)) => {
+                (Some(_), _) => {
                     built += 1;
                     exec.parse.push(*input);
-                }
-                (Some(_), Content::Kept | Content::Unread) => {
-                    built += 1;
-                    exec.fail(input.name, reasons.unread.clone(), None);
                 }
             }
         }
@@ -104,20 +100,6 @@ impl Engine {
             .collect())
     }
 
-    /// A whole set's one tree, built from its members as the client handed them over.
-    pub(crate) fn whole_set(
-        &self,
-        name: &str,
-        inputs: &[Input<'_>],
-        limits: &Meter,
-    ) -> Option<Tree> {
-        let members: Vec<Input<'_>> = (inputs.iter())
-            .filter(|i| i.sets.contains(&name))
-            .copied()
-            .collect();
-        self.set_tree(name, &members, limits)
-    }
-
     /// One tree per failed input, built from its reason.
     pub(crate) fn failure_tree(
         &self,
@@ -136,7 +118,12 @@ impl Engine {
         self.set_tree(set, &[input], limits)
     }
 
-    fn set_tree(&self, name: &str, inputs: &[Input<'_>], limits: &Meter) -> Option<Tree> {
+    pub(crate) fn set_tree(
+        &self,
+        name: &str,
+        inputs: &[Input<'_>],
+        limits: &Meter,
+    ) -> Option<Tree> {
         match self
             .frontend
             .build(name, inputs, self.vocab(), &self.image.config, limits)

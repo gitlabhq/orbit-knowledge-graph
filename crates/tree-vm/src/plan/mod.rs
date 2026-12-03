@@ -146,10 +146,17 @@ pub(crate) enum Op {
 #[derive(Debug)]
 pub(crate) enum Body {
     Seq,
+    /// Fetches content through the source: the parse inputs', or the whole sets' members'.
+    Read {
+        sets: bool,
+    },
     Parse,
     Barrier,
     Scan(Box<Scan>),
-    Rules { rules: usize, mounted: bool },
+    Rules {
+        rules: usize,
+        mounted: bool,
+    },
     Walk(Box<Walk>),
     Op(Op),
     Def(Box<Def>),
@@ -182,6 +189,7 @@ impl Node {
     pub(crate) fn kind(&self) -> &'static str {
         match self.body {
             Body::Seq => "seq",
+            Body::Read { .. } => "read",
             Body::Parse => "parse",
             Body::Barrier => "barrier",
             Body::Scan(_) => "scan",

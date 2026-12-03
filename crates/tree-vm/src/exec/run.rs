@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use rayon::prelude::*;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::id::Id;
 use crate::exec::cases::run_cases;
@@ -9,7 +9,7 @@ use crate::exec::edit;
 use crate::exec::session::Session;
 use crate::exec::step::Step;
 use crate::exec::store::{Local, SetStore};
-use crate::exec::{Engine, Failure, Input, Report};
+use crate::exec::{Content, Engine, Failure, Input, Report, Source};
 use crate::observe::Event;
 use crate::plan::{Again, At, Body, Op, ROUNDS};
 use crate::program::TreeSets;
@@ -26,6 +26,9 @@ pub(crate) struct Exec<'a> {
     engine: &'a Engine,
     limits: &'a Meter,
     inputs: &'a [Input<'a>],
+    source: &'a dyn Source,
+    /// Content READ fetched, by input name, held until the node that needs it ran.
+    texts: FxHashMap<String, String>,
     active: Vec<u32>,
     pub(crate) parse: Vec<Input<'a>>,
     /// Slots from here on are this run's fresh inputs, the only ones scans before the barrier walk.
@@ -72,6 +75,7 @@ impl<'a> Exec<'a> {
         engine: &'a Engine,
         limits: &'a Meter,
         inputs: &'a [Input<'a>],
+        source: &'a dyn Source,
         active: Vec<u32>,
         mut session: Session,
         report: Report,
@@ -82,6 +86,8 @@ impl<'a> Exec<'a> {
             engine,
             limits,
             inputs,
+            source,
+            texts: FxHashMap::default(),
             active,
             parse: Vec::new(),
             fresh: session.slots.len(),
@@ -132,6 +138,7 @@ impl<'a> Exec<'a> {
                         }
                     }
                 }
+                Body::Read { sets } => self.read_content(*sets),
                 Body::Parse => self.parse_inputs(at)?,
                 Body::Barrier => self.barrier(),
                 Body::Scan(_) => ended = self.scan(at)?,
@@ -165,6 +172,43 @@ impl<'a> Exec<'a> {
         Ok(ended)
     }
 
+    /// READ: fetches the content the parse inputs or the whole sets' members were passed without.
+    fn read_content(&mut self, sets: bool) {
+        let wanted: Vec<&str> = match sets {
+            false => self.parse.iter(),
+            true => self.inputs.iter(),
+        }
+        .filter(|i| matches!(i.content, Content::Unread) && (!sets || !i.sets.is_empty()))
+        .map(|i| i.name)
+        .collect();
+        let source = self.source;
+        let read: Vec<Option<String>> = (wanted.par_iter())
+            .map(|name| String::from_utf8(source.read(name)?).ok())
+            .collect();
+        for (name, text) in wanted.into_iter().zip(read) {
+            match text {
+                Some(text) => drop(self.texts.insert(name.into(), text)),
+                None if !sets => {
+                    self.parse.retain(|i| i.name != name);
+                    let reason = self.engine.image.pipeline.failures.unread.clone();
+                    self.fail(name, reason, None);
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// An input with the content READ fetched for it.
+    fn with_text<'s>(&'s self, input: &Input<'s>) -> Input<'s> {
+        match (input.content, self.texts.get(input.name)) {
+            (Content::Unread, Some(text)) => Input {
+                content: Content::Text(text),
+                ..*input
+            },
+            _ => *input,
+        }
+    }
+
     fn parse_inputs(&mut self, at: At) -> Result<(), Stop> {
         let engine = self.engine;
         let region = engine.image.plan.region(at);
@@ -173,7 +217,8 @@ impl<'a> Exec<'a> {
             region.and_then(|r| r.tree.as_deref()),
         );
         let parse = std::mem::take(&mut self.parse);
-        let built: Vec<_> = (parse.par_iter())
+        let texts: Vec<Input<'_>> = parse.iter().map(|i| self.with_text(i)).collect();
+        let built: Vec<_> = (texts.par_iter())
             .map(|input| {
                 let grammar = input.grammar.expect("a parsed input names its grammar");
                 let meter =
@@ -196,6 +241,7 @@ impl<'a> Exec<'a> {
                 Err(stop) => self.fail(parsed.name, engine.reason(region, &stop), Some(stop)),
             }
         }
+        self.texts.clear();
         Ok(())
     }
 
@@ -219,8 +265,19 @@ impl<'a> Exec<'a> {
             let built = match (set.whole(), set.failures) {
                 (true, _) => {
                     let name = engine.sets[k].expect("a whole tree set has a source");
-                    let whole = engine.whole_set(name, self.inputs, self.limits);
-                    whole.into_iter().collect()
+                    let inputs: Vec<Input<'_>> = (self.inputs.iter())
+                        .map(|i| match i.sets.contains(&name) {
+                            true => self.with_text(i),
+                            false => Input {
+                                content: Content::Unread,
+                                ..*i
+                            },
+                        })
+                        .collect();
+                    engine
+                        .set_tree(name, &inputs, self.limits)
+                        .into_iter()
+                        .collect()
                 }
                 (_, true) => (self.session.failures().iter())
                     .filter_map(|f| engine.failure_tree(&set.name, f, self.limits))
@@ -236,6 +293,7 @@ impl<'a> Exec<'a> {
             .collect();
         self.open = !TreeSets::only(input).0;
         self.known = self.session.edges().copied().collect();
+        self.texts = FxHashMap::default();
         self.barrier = true;
     }
 

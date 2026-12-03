@@ -74,8 +74,9 @@ pub fn index(
     let held = intake(engine, family, repository, &entries, &stale)?;
     let inputs: Vec<Input<'_>> = held.iter().map(Held::input).collect();
     let fresh = session.is_empty();
+    let source = |name: &str| repository.read(name).ok().map(|bytes| bytes.to_vec());
     engine
-        .run(session, &inputs, run)
+        .run(session, &inputs, &source, run)
         .map_err(|killed| match fresh {
             true => Error::Killed(killed),
             false => Error::Reindex {
@@ -89,14 +90,8 @@ struct Held<'a> {
     grammar: Option<&'static str>,
     print: Fingerprint,
     bytes: u64,
-    content: Owned,
-}
-
-enum Owned {
-    Text(String),
-    Kept,
-    Unread,
-    Skipped(String),
+    manifest: bool,
+    skipped: Option<String>,
 }
 
 impl Held<'_> {
@@ -104,21 +99,19 @@ impl Held<'_> {
         Input {
             name: self.name,
             grammar: self.grammar,
-            sets: PROJECT,
+            sets: if self.manifest { PROJECT } else { &[] },
             print: self.print,
             bytes: self.bytes,
-            content: match &self.content {
-                Owned::Text(text) => Content::Text(text),
-                Owned::Kept => Content::Kept,
-                Owned::Unread => Content::Unread,
-                Owned::Skipped(reason) => Content::Skipped(reason),
+            content: match &self.skipped {
+                Some(reason) => Content::Skipped(reason),
+                None => Content::Unread,
             },
         }
     }
 }
 
-/// Picks each entry's grammar and content: unchanged entries stay kept, the first
-/// `max_inputs` code files parse, and manifests read until their bytes pass the cap.
+/// Picks each entry's grammar and whether it is skipped: the first `max_inputs` code
+/// files parse, and manifests join the project set until their bytes pass the cap.
 fn intake<'a>(
     engine: &Engine,
     family: &str,
@@ -144,17 +137,16 @@ fn intake<'a>(
         let grammar = grammar(family, name);
         let within = language.is_some() && file.is_none_or(File::keeps) && room > 0;
         room -= usize::from(within);
-        let content = match (stale.contains(name.as_str()), file) {
-            (false, Some(_)) if manifests.accepts(name) => read(repository, name),
-            (false, _) => Owned::Kept,
+        let manifest = file.is_some() && manifests.accepts(name);
+        let (manifest, skipped) = match (stale.contains(name.as_str()), file) {
+            (false, _) => (manifest, None),
             (true, None) => continue,
             (true, Some(file)) => match file.decision() {
-                Decision::List(reason) => Owned::Skipped(format!("skip_{reason}")),
+                Decision::List(reason) => (false, Some(format!("skip_{reason}"))),
                 _ if !file.keeps() || (grammar.is_some() && !within) => {
-                    Owned::Skipped(String::new())
+                    (false, Some(String::new()))
                 }
                 _ => {
-                    let manifest = manifests.accepts(name);
                     if manifest && !capped {
                         bytes = bytes.saturating_add(file.size);
                         if cap > 0 && bytes > cap {
@@ -162,9 +154,10 @@ fn intake<'a>(
                             engine.on(Event::Killed(&Stop::cut("manifests", name, bytes, cap)));
                         }
                     }
-                    match grammar.is_some() || (manifest && !capped) {
-                        true => read(repository, name),
-                        false => Owned::Skipped(String::new()),
+                    let member = manifest && (grammar.is_some() || !capped);
+                    match grammar.is_some() || member {
+                        true => (member, None),
+                        false => (false, Some(String::new())),
                     }
                 }
             },
@@ -174,14 +167,9 @@ fn intake<'a>(
             grammar,
             print: *print,
             bytes: file.map_or(0, |f| f.size),
-            content,
+            manifest,
+            skipped,
         });
     }
     Ok(held)
-}
-
-fn read(repository: &Vfs<()>, name: &str) -> Owned {
-    let text =
-        (repository.read(name).ok()).and_then(|bytes| String::from_utf8(bytes.to_vec()).ok());
-    text.map_or(Owned::Unread, Owned::Text)
 }

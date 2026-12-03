@@ -366,7 +366,8 @@ impl Plan {
         parse: BudgetSpec,
     ) {
         let root = self.root;
-        let parse_at = self.add(Some(root), Body::Parse, "parse".into());
+        let read_at = self.add(Some(root), Body::Read { sets: false }, "read inputs".into());
+        let parse_at = self.add(None, Body::Parse, "parse".into());
         self.regions.push(Region {
             nodes: vec![parse_at],
             label: Box::leak(parse.label.as_deref().unwrap_or("parse").into()),
@@ -378,8 +379,9 @@ impl Plan {
         let split = (0..scans.len())
             .position(|k| grouped(k) || !self.scan(scans[k]).per_tree(input))
             .unwrap_or(scans.len());
-        let mut order = vec![parse_at];
+        let mut order = vec![read_at, parse_at];
         order.extend(&scans[..split]);
+        order.push(self.add(None, Body::Read { sets: true }, "read sets".into()));
         order.push(self.add(None, Body::Barrier, "barrier".into()));
         let mut k = split;
         while k < scans.len() {
