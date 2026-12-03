@@ -10,8 +10,6 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::anyhow;
-use async_trait::async_trait;
 use serde::Serialize;
 use tokio::runtime::{Handle, RuntimeFlavor};
 
@@ -23,7 +21,7 @@ use crate::lease::HolderId;
 use crate::ledger::{JobSummary, Ledger};
 use crate::payload::{Key, Tenant};
 use crate::planner::{Plan, PlanError, Planner};
-use crate::reconciler::{ReconcileBackend, ReconcileContext, Reconciler};
+use crate::reconciler::ReconcileHost;
 use crate::serve::list_event_sources;
 use crate::stream::{EventConsumer, EventStream, StreamEvent};
 use crate::trigger::Fired;
@@ -111,19 +109,8 @@ impl Testkit {
     }
 
     pub async fn campaign<P: Planner>(&self, tag: &str) {
-        if let Err(error) = self.pod.run_campaign(P::NAME, tag).await {
+        if let Err(error) = self.pod.engine.campaign(P::NAME, tag).await {
             panic!("the campaign {tag} of {} failed: {error}", P::NAME);
-        }
-    }
-
-    pub async fn reconcile<R: Reconciler>(&self) {
-        let pod = Arc::clone(&self.pod);
-        let Some(reconciler) = pod.engine.registry.find_reconciler(R::NAME).cloned() else {
-            panic!("no module registered the reconciler {}", R::NAME);
-        };
-        let ctx = ReconcileContext::new(pod);
-        if let Err(error) = reconciler.reconcile(&ctx).await {
-            panic!("the reconciler {} failed: {error}", R::NAME);
         }
     }
 
@@ -179,20 +166,6 @@ impl KitPod {
         self.engine.fire_planner(planner.as_ref(), fired).await
     }
 
-    async fn run_campaign(&self, planner: &str, tag: &str) -> Result<(), PlanError> {
-        let mut cursor = None;
-        loop {
-            let sweep = Fired::Sweep {
-                cursor,
-                tag: tag.to_owned(),
-            };
-            cursor = self.fire(planner, sweep).await?;
-            if cursor.is_none() {
-                return Ok(());
-            }
-        }
-    }
-
     async fn run_until_idle(&self) {
         loop {
             let timeline_changed = self.timeline.changed.notified();
@@ -228,40 +201,6 @@ impl KitPod {
                 panic!("the event stream refused an event for {subject}: {error}");
             }
         }
-    }
-}
-
-#[async_trait]
-impl ReconcileBackend for KitPod {
-    async fn last_job(
-        &self,
-        tenant: &Tenant,
-        worker: &'static str,
-        key: &Key,
-    ) -> anyhow::Result<Option<JobSummary>> {
-        Ok(self.memory.ledger().read_last_job(tenant, worker, key))
-    }
-
-    async fn replan(
-        &self,
-        planner: &'static str,
-        tenant: &Tenant,
-        keys: Vec<Key>,
-    ) -> anyhow::Result<()> {
-        let manual = Fired::Manual {
-            tenant: tenant.clone(),
-            keys,
-        };
-        self.fire(planner, manual)
-            .await
-            .map_err(|error| anyhow!("{error}"))?;
-        Ok(())
-    }
-
-    async fn campaign(&self, planner: &'static str, tag: &str) -> anyhow::Result<()> {
-        self.run_campaign(planner, tag)
-            .await
-            .map_err(|error| anyhow!("{error}"))
     }
 }
 

@@ -66,6 +66,15 @@ impl MemoryLedger {
 
 #[async_trait]
 impl Ledger for MemoryLedger {
+    async fn last_job(
+        &self,
+        tenant: &Tenant,
+        worker: &str,
+        key: &Key,
+    ) -> anyhow::Result<Option<JobSummary>> {
+        Ok(self.read_last_job(tenant, worker, key))
+    }
+
     async fn record(&self, entry: LedgerEntry) -> anyhow::Result<()> {
         let mut state = self.state.lock();
         match entry {

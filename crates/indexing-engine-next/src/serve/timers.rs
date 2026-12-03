@@ -30,7 +30,7 @@ pub(crate) fn list_timer_sources(registry: &Registry, config: &EngineConfig) -> 
                 planner_name: entry.name,
                 planner: Arc::clone(&entry.planner),
                 timer,
-                key: TimerKey {
+                key: TimerKey::Planner {
                     planner: entry.name.to_owned(),
                     timer: (*timer).to_owned(),
                 },
@@ -47,33 +47,33 @@ impl Engine {
             let now = self.backend.clock.now().await;
             let (tick_at_millis, wait) = find_next_tick(now, source.every);
             self.backend.clock.sleep(wait).await;
-            if self.claim_tick(source, tick_at_millis).await {
-                self.fire_timer(source).await;
+            match self.claim_tick(&source.key, tick_at_millis).await {
+                Ok(true) => self.fire_timer(source).await,
+                Ok(false) => {}
+                Err(error) => {
+                    let failure = Failure::new("timer_claim_failed", error);
+                    let failed = TriggerStep::ClaimFailed(failure);
+                    self.observe_trigger(source.planner_name, failed).await;
+                }
             }
         }
     }
 
-    async fn claim_tick(&self, source: &TimerSource, tick_at_millis: u64) -> bool {
-        let claimed = async {
-            let stored = self.backend.timers.read(&source.key).await?;
-            if stored.value.is_some_and(|last| last >= tick_at_millis) {
-                return Ok(false);
-            }
-            let written = self
-                .backend
-                .timers
-                .write(&source.key, stored.revision, &tick_at_millis)
-                .await?;
-            anyhow::Ok(matches!(written, WriteOutcome::Written(_)))
-        };
-        match claimed.await {
-            Ok(claimed) => claimed,
-            Err(error) => {
-                let failed = TriggerStep::ClaimFailed(Failure::new("timer_claim_failed", error));
-                self.observe_trigger(source.planner_name, failed).await;
-                false
-            }
+    pub(super) async fn claim_tick(
+        &self,
+        key: &TimerKey,
+        tick_at_millis: u64,
+    ) -> anyhow::Result<bool> {
+        let stored = self.backend.timers.read(key).await?;
+        if stored.value.is_some_and(|last| last >= tick_at_millis) {
+            return Ok(false);
         }
+        let written = self
+            .backend
+            .timers
+            .write(key, stored.revision, &tick_at_millis)
+            .await?;
+        Ok(matches!(written, WriteOutcome::Written(_)))
     }
 
     async fn fire_timer(&self, source: &TimerSource) {
@@ -90,7 +90,14 @@ impl Engine {
     }
 }
 
-fn find_next_tick(now: SystemTime, every: Duration) -> (u64, Duration) {
+pub(super) fn find_current_tick(now: SystemTime, every: Duration) -> u64 {
+    let since_epoch = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let every_millis = every.as_millis().max(1);
+    let tick_at_millis = since_epoch.as_millis() / every_millis * every_millis;
+    u64::try_from(tick_at_millis).unwrap_or(u64::MAX)
+}
+
+pub(super) fn find_next_tick(now: SystemTime, every: Duration) -> (u64, Duration) {
     let since_epoch = now.duration_since(UNIX_EPOCH).unwrap_or_default();
     let every_millis = every.as_millis().max(1);
     let tick_at_millis = (since_epoch.as_millis() / every_millis + 1) * every_millis;

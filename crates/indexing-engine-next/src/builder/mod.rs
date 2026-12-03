@@ -17,9 +17,11 @@ use crate::worker::Worker;
 
 pub use validate::BuildError;
 
-pub(crate) use registry::{ErasedPlanner, ErasedWorker, RegisteredWorker, Registry};
+pub(crate) use registry::{
+    ErasedPlanner, ErasedWorker, ReconcilerEntry, RegisteredWorker, Registry,
+};
 
-use registry::{PlannerEntry, ReconcilerEntry, WorkerEntry};
+use registry::{PlannerEntry, WorkerEntry};
 
 #[derive(Clone)]
 pub struct Engine {

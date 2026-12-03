@@ -1,5 +1,6 @@
 use super::{
-    EngineEvent, LaneEvent, LaneStep, Observer, TaskEvent, TaskStep, TriggerEvent, TriggerStep,
+    EngineEvent, LaneEvent, LaneStep, Observer, ReconcileEvent, ReconcileStep, TaskEvent, TaskStep,
+    TriggerEvent, TriggerStep,
 };
 
 pub(crate) struct LogObserver;
@@ -10,6 +11,7 @@ impl Observer for LogObserver {
             EngineEvent::Task(event) => log_task_event(event),
             EngineEvent::Lane(event) => log_lane_event(event),
             EngineEvent::Trigger(event) => log_trigger_event(event),
+            EngineEvent::Reconcile(event) => log_reconcile_event(event),
         }
     }
 }
@@ -69,4 +71,22 @@ fn log_trigger_event(event: &TriggerEvent) {
         expanded(ERROR_MESSAGE) = failure.message.as_str(),
         "a trigger of the engine failed"
     );
+}
+
+fn log_reconcile_event(event: &ReconcileEvent) {
+    match &event.step {
+        ReconcileStep::Failed(failure) | ReconcileStep::ClaimFailed(failure) => {
+            orbit_log_fields::warn!(
+                safe(TASK) = event.reconciler,
+                safe(ERROR_TYPE) = failure.kind,
+                expanded(ERROR_MESSAGE) = failure.message.as_str(),
+                "a reconcile tick of the engine failed"
+            );
+        }
+        ReconcileStep::TimedOut { limit } => orbit_log_fields::warn!(
+            safe(TASK) = event.reconciler,
+            safe(DURATION_S) = limit.as_secs_f64(),
+            "a reconcile tick of the engine ran past its limit"
+        ),
+    }
 }
