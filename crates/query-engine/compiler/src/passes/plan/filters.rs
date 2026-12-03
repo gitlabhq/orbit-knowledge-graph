@@ -52,8 +52,28 @@ impl BoundFilter {
                 Narrowing::Point
             }
             Some(FilterOp::IsNull) if high => Narrowing::Point,
-            Some(op) if op.is_ordering() && high => Narrowing::Range,
+            Some(op) if op.is_ordering() && high && !self.keeps_every_non_negative_number(op) => {
+                Narrowing::Range
+            }
             _ => Narrowing::None,
+        }
+    }
+
+    fn keeps_every_non_negative_number(&self, op: FilterOp) -> bool {
+        if !matches!(
+            self.data_type,
+            Some(ontology::DataType::Int | ontology::DataType::Float)
+        ) {
+            return false;
+        }
+        let Some(bound) = self.filter.value.as_ref().and_then(|value| value.as_f64()) else {
+            return false;
+        };
+        match op {
+            FilterOp::Gte => bound <= 0.0,
+            FilterOp::Gt => bound < 0.0,
+            FilterOp::Lte | FilterOp::Lt => bound >= i64::MAX as f64,
+            _ => false,
         }
     }
 
