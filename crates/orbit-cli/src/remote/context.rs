@@ -86,7 +86,7 @@ fn strip_html_comments(text: &str) -> String {
                 _ => Block::Other,
             };
         } else if block == Block::Verbatim {
-            out.push_str(line);
+            out.push_str(line.trim_end());
             out.push('\n');
             continue;
         }
