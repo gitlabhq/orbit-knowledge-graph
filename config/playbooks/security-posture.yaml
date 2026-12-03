@@ -1,0 +1,38 @@
+name: security-posture
+version: 0.1.0
+description: What are the open vulnerabilities, active fixes, and scan health for this project?
+triggers: [on_demand, schedule]
+inputs:
+  project_id: { type: int(1..), example: 1 }
+  severity: { type: 'enum(critical, high, medium, low, info, unknown) = "high"', example: high }
+  limit: 50
+queries:
+  - id: open_by_severity
+    gql: |
+      MATCH (v:Vulnerability)-[:IN_PROJECT]->(p:Project)
+      WHERE p.id = $project_id AND v.state = "detected"
+      RETURN v.severity, v.report_type, count(v) AS vuln_count
+      ORDER BY vuln_count DESC
+      LIMIT $limit
+  - id: detected_vulnerabilities
+    gql: |
+      MATCH (v:Vulnerability)-[:IN_PROJECT]->(p:Project)
+      WHERE p.id = $project_id AND v.state = "detected" AND v.severity = $severity
+      RETURN v.id, v.title, v.severity, v.report_type, v.present_on_default_branch, v.detected_at
+      ORDER BY v.id DESC
+      LIMIT $limit
+  - id: fixes_in_flight
+    gql: |
+      MATCH (mr:MergeRequest)-[:FIXES]->(v:Vulnerability)-[:IN_PROJECT]->(p:Project)
+      WHERE p.id = $project_id AND v.state = "detected"
+      RETURN mr.id, mr.iid, mr.title, mr.state, v.id, v.title, v.severity
+      LIMIT $limit
+  - id: latest_scans
+    gql: |
+      MATCH (s:SecurityScan)-[:IN_PROJECT]->(p:Project)
+      WHERE p.id = $project_id AND s.latest = true
+      RETURN s.id, s.scan_type, s.status, s.created_at
+      ORDER BY s.id DESC
+      LIMIT $limit
+prompt: |
+  Summarize security posture for project $project_id: break down open vulnerabilities by severity and scanner, highlight $severity findings on the default branch, note fix MRs in flight, and flag failed scans.
