@@ -145,6 +145,7 @@ fn intake<'a>(
         let within = language.is_some() && file.is_none_or(File::keeps) && room > 0;
         room -= usize::from(within);
         let content = match (stale.contains(name.as_str()), file) {
+            (false, Some(_)) if manifests.accepts(name) => read(repository, name),
             (false, _) => Owned::Kept,
             (true, None) => continue,
             (true, Some(file)) => match file.decision() {

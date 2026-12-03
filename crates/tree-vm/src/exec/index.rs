@@ -32,14 +32,6 @@ impl Engine {
             .collect();
         let (changed, removed) = session.diff(&prints);
         let fresh: FxHashSet<String> = changed.iter().cloned().collect();
-        for input in inputs
-            .iter()
-            .filter(|i| !i.sets.is_empty() && fresh.contains(i.name))
-        {
-            if let Content::Text(text) = input.content {
-                session.texts.push((input.name.into(), text.into()));
-            }
-        }
         let mut exec = Exec::new(
             self,
             limits,
@@ -112,23 +104,16 @@ impl Engine {
             .collect())
     }
 
-    /// A whole set's one tree, built from its members' texts, this run's or the session's.
+    /// A whole set's one tree, built from its members as the client handed them over.
     pub(crate) fn whole_set(
         &self,
         name: &str,
         inputs: &[Input<'_>],
-        session: &Session,
         limits: &Meter,
     ) -> Option<Tree> {
-        let texts: Vec<(&Input<'_>, Option<&str>)> = (inputs.iter())
+        let members: Vec<Input<'_>> = (inputs.iter())
             .filter(|i| i.sets.contains(&name))
-            .map(|i| (i, i.content.text().or_else(|| session.text(i.name))))
-            .collect();
-        let members: Vec<Input<'_>> = (texts.iter())
-            .map(|&(i, text)| Input {
-                content: text.map_or(Content::Unread, Content::Text),
-                ..*i
-            })
+            .copied()
             .collect();
         self.set_tree(name, &members, limits)
     }

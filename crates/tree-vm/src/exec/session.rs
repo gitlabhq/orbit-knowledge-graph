@@ -31,7 +31,6 @@ pub struct Session {
     pub(crate) slots: Vec<Option<Slot>>,
     pub(crate) group: Vec<Edge>,
     pub(crate) fingerprints: FxHashMap<String, Prints>,
-    pub(crate) texts: Vec<(String, String)>,
     pub(crate) input: Id<TreeSet>,
     pub(crate) failures: Vec<Failure>,
     pending: FxHashMap<String, Prints>,
@@ -124,13 +123,6 @@ impl Session {
         &self.failures
     }
 
-    pub(crate) fn text(&self, name: &str) -> Option<&str> {
-        self.texts
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, text)| text.as_str())
-    }
-
     pub(crate) fn fail(&mut self, failure: Failure) {
         if let Some(print) = self.pending.get(&failure.name).copied() {
             self.fingerprints.insert(failure.name.clone(), print);
@@ -167,7 +159,6 @@ impl Session {
             }
         }
         self.group.clear();
-        self.texts.retain(|(name, _)| !gone.contains(name.as_str()));
         self.failures.retain(|f| !gone.contains(f.name.as_str()));
         (changed, removed)
     }

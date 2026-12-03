@@ -219,7 +219,7 @@ impl<'a> Exec<'a> {
             let built = match (set.whole(), set.failures) {
                 (true, _) => {
                     let name = engine.sets[k].expect("a whole tree set has a source");
-                    let whole = engine.whole_set(name, self.inputs, &self.session, self.limits);
+                    let whole = engine.whole_set(name, self.inputs, self.limits);
                     whole.into_iter().collect()
                 }
                 (_, true) => (self.session.failures().iter())

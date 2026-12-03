@@ -39,7 +39,7 @@ pub struct Input<'a> {
 #[derive(Clone, Copy)]
 pub enum Content<'a> {
     Text(&'a str),
-    /// Unchanged since the session; the client need not read it.
+    /// Unchanged since the session; the client need not read it unless a whole set it joins reads it.
     Kept,
     Unread,
     /// The client chose not to build it, for this YAML-declared reason.
