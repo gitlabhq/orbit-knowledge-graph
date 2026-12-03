@@ -72,7 +72,9 @@ the state and matches it with the fixture value. A map matches on the keys it
 lists, a list matches by length and position, and other values compare
 exactly. An empty map is rejected, because it matches anything. To assert the exact
 keys of a map, wrap it as `{$exact: {...}}`. The map then fails on any key it
-does not list, and `{$exact: {}}` asserts an empty map. A failure names
+does not list, and `{$exact: {}}` asserts an empty map. A list that ends with
+`...` is open: each listed item must match a different actual item, in any
+order, and other items are allowed. A failure names
 the JSON path that differs. Collections of keyed records serialize as maps:
 static templates by `node_alias`, dynamic entries by `entity_type`, and
 `virtual_filters` by property. A plan serializes as `none`, `{static: {...}}`,

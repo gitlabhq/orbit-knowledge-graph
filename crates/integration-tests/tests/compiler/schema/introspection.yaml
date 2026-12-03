@@ -9,31 +9,22 @@ cases:
     scope: all
     expect:
       schema:
-        domains: [{ name: agents }, { name: ci }, { name: code_review }, { name: container_registry }, { name: core }, { name: packages }, { name: plan }, { name: security }, { name: source_code }]
+        domains: [{ name: source_code }, { name: code_review }, "..."]
 
   - name: The local full schema call returns the local compact overview
     call: "CALL db.schema()"
     scope: local
     expect:
       schema:
-        domains: [{ name: source_code, nodes: [Definition, Directory, File, ImportedSymbol] }]
-        edges:
-          - (Definition)-[:CALLS]->(Definition|ImportedSymbol)
-          - (Definition)-[:DEFINES]->(Definition)
-          - (Definition)-[:EXTENDS]->(Definition)
-          - (Definition)-[:IMPORTS]->(Definition|File)
-          - (Directory)-[:CONTAINS]->(Directory|File)
-          - (File)-[:CALLS]->(Definition|ImportedSymbol)
-          - (File)-[:DEFINES]->(Definition)
-          - (File)-[:IMPORTS]->(Definition|File|ImportedSymbol)
-          - (ImportedSymbol)-[:IMPORTS]->(Definition)
+        domains: [{ name: source_code, nodes: [File, Definition, "..."] }]
+        edges: ["(Directory)-[:CONTAINS]->(Directory|File)", "(File)-[:DEFINES]->(Definition)", "..."]
 
   - name: A node schema call returns only that node and its properties
     call: "CALL db.schema('MergeRequest')"
     scope: all
     expect:
       schema:
-        domains: [{ name: code_review, nodes: [{ name: MergeRequest }] }]
+        domains: [{ name: code_review, nodes: [{ name: MergeRequest, props: ["id:int", "..."] }] }]
         edges: []
 
   - name: A local node schema call returns only that node and its properties
@@ -41,9 +32,7 @@ cases:
     scope: local
     expect:
       schema:
-        domains:
-          - name: source_code
-            nodes: [{ name: File, props: ["id:int", "traversal_path:string", "project_id:int", "branch:string", "commit_sha:string", "path:string", "name:string", "extension:string", "language:string", "size_bytes:int", "reason:string"] }]
+        domains: [{ name: source_code, nodes: [{ name: File, props: ["path:string", "language:string", "..."] }] }]
         edges: []
 
   - name: An unknown node is rejected

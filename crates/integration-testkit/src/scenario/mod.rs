@@ -260,6 +260,7 @@ impl std::fmt::Display for Backend {
 }
 
 pub(crate) const EXACT_KEYS: &str = "$exact";
+const OPEN_ARRAY: &str = "...";
 
 pub(crate) fn subset_mismatch(
     path: &str,
@@ -291,6 +292,23 @@ pub(crate) fn subset_mismatch(
             })
         }
         (serde_json::Value::Array(expected), serde_json::Value::Array(actual))
+            if expected.last() == Some(&serde_json::json!(OPEN_ARRAY)) =>
+        {
+            let mut unused: Vec<&serde_json::Value> = actual.iter().collect();
+            expected[..expected.len() - 1].iter().find_map(|value| {
+                match unused
+                    .iter()
+                    .position(|found| subset_mismatch(path, value, found).is_none())
+                {
+                    Some(index) => {
+                        unused.remove(index);
+                        None
+                    }
+                    None => Some(format!("{path} has no unmatched item like {value}")),
+                }
+            })
+        }
+        (serde_json::Value::Array(expected), serde_json::Value::Array(actual))
             if expected.len() == actual.len() =>
         {
             expected
@@ -313,4 +331,41 @@ pub(crate) fn subset_mismatch(
 
 pub(crate) fn repeat_text(text: &str, count: usize, suffix: &str) -> String {
     format!("{}{suffix}", text.repeat(count))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::subset_mismatch;
+    use serde_json::json;
+
+    #[test]
+    fn open_array_matches_listed_items_in_any_order() {
+        let actual = json!([{ "name": "a", "x": 1 }, { "name": "b" }, { "name": "c" }]);
+        assert_eq!(
+            subset_mismatch(
+                "$",
+                &json!([{ "name": "c" }, { "name": "a" }, "..."]),
+                &actual
+            ),
+            None
+        );
+        assert_eq!(subset_mismatch("$", &json!(["..."]), &actual), None);
+        assert!(subset_mismatch("$", &json!([{ "name": "d" }, "..."]), &actual).is_some());
+        assert!(
+            subset_mismatch(
+                "$",
+                &json!([{ "name": "a" }, { "name": "a" }, "..."]),
+                &actual
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn closed_array_matches_by_length_and_position() {
+        let actual = json!([1, 2]);
+        assert_eq!(subset_mismatch("$", &json!([1, 2]), &actual), None);
+        assert!(subset_mismatch("$", &json!([2, 1]), &actual).is_some());
+        assert!(subset_mismatch("$", &json!([1]), &actual).is_some());
+    }
 }
