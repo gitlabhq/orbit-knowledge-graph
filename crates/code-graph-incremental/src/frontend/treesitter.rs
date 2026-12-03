@@ -22,7 +22,7 @@ impl Grammar {
         sentinel: &tree_vm::Meter,
         max_depth: usize,
     ) -> Result<(TreeBuilder, Option<Stop>), Stop> {
-        sentinel.spend(0)?;
+        sentinel.spend()?;
         CACHE.with(|cache| {
             let mut c = cache.borrow_mut();
             c.ensure(self, lang);
@@ -30,7 +30,7 @@ impl Grammar {
             let mut stopped = None;
             let mut guard = parse_guard();
             let mut progress = |state: &tree_sitter::ParseState| {
-                let stop = match sentinel.spend(1) {
+                let stop = match sentinel.spend() {
                     Ok(()) => match guard(state.current_byte_offset()) {
                         ControlFlow::Continue(()) => return ControlFlow::Continue(()),
                         ControlFlow::Break((reason, axis, spent, limit)) => {
@@ -52,11 +52,11 @@ impl Grammar {
                 .ok_or_else(|| {
                     stopped.unwrap_or_else(|| Stop::new("parse", label, Axis::Fail, 0, 0))
                 })?;
-            sentinel.spend(0)?;
+            sentinel.spend()?;
             let (tree, depth) = from_tree_sitter(
                 source, &ts_tree, lang, &c.kinds, &c.fields, label, max_depth,
             );
-            sentinel.spend(0)?;
+            sentinel.spend()?;
             let cut = depth.map(|depth| Stop::cut("depth", label, depth as u64, max_depth as u64));
             Ok((tree, cut))
         })
@@ -307,7 +307,7 @@ mod tests {
             .parse(&source, lang.vocab(), "large.py", &sentinel, 0)
             .err()
             .unwrap();
-        assert_eq!(error.axis, Axis::Cancel);
+        assert_eq!(error.label, "cancelled");
         assert!(checks.load(Ordering::Relaxed) >= 2);
         assert!(parse("def valid(): pass\n", "python", "valid.py").is_ok());
     }

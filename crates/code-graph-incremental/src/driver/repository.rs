@@ -32,8 +32,8 @@ pub fn repository<E: std::fmt::Display>(
     emit: impl Fn(Vec<(String, RecordBatch)>) -> Result<(), E> + Sync,
 ) -> Result<Report, Error> {
     let limits = options.limits;
-    let run = Meter::of(&limits).cancel(options.cancelled.clone());
-    run.spend(0)?;
+    let run = Meter::none().cancel(options.cancelled.clone());
+    run.spend()?;
     let emit = |batches| -> Result<(), Error> {
         emit(batches).map_err(|error| {
             Error::Export(arrow::error::ArrowError::ExternalError(
@@ -50,6 +50,8 @@ pub fn repository<E: std::fmt::Display>(
             *families.entry(language.group()).or_insert(0usize) += 1;
         }
     }
+    // No session outlives this run, so no print is ever compared.
+    let unkept = |_: &orbit_utils::vfs::Vfs<()>, _: &str| tree_vm::Fingerprint::default();
     let mut result = Report::default();
     if families.is_empty() {
         let single = tree_vm::Groups {
@@ -69,13 +71,16 @@ pub fn repository<E: std::fmt::Display>(
                     Ok(tables)
                 };
                 let scope = crate::backend::tables::Scope::all();
-                crate::backend::tables::export_unparsed(
-                    tables,
-                    envelope,
-                    &scope,
-                    &[],
-                    super::Files::new(&*repository),
-                )
+                crate::backend::tables::export_unparsed(tables, envelope, &scope, |engine| {
+                    super::index(
+                        engine,
+                        "",
+                        tree_vm::Session::default(),
+                        &repository,
+                        &unkept,
+                        &Meter::none(),
+                    )
+                })
             },
             |_, batches| emit(batches),
         )?;
@@ -100,9 +105,18 @@ pub fn repository<E: std::fmt::Display>(
                 .observer(options.observer.clone())
                 .build()?;
             (options.phase_started)(family, "index", file_count);
-            let (graph, mut report) = super::index(&engine, &repository, run)?;
-            report.unread.retain(|path| owns(family, path));
-            run.spend(0)?;
+            let (graph, mut report) = super::index(
+                &engine,
+                family,
+                tree_vm::Session::default(),
+                &repository,
+                &unkept,
+                run,
+            )?;
+            report
+                .failures
+                .retain(|failure| owns(family, &failure.name));
+            run.spend()?;
             let mut tables =
                 crate::backend::tables::Tables::load(&engine, ontology, export_config)?;
             tables.batch_bytes = options.batch_bytes;
@@ -125,10 +139,7 @@ pub fn repository<E: std::fmt::Display>(
         },
     )?;
     for report in reports {
-        result.kills.extend(report.kills);
-        result.cuts.extend(report.cuts);
-        result.unread.extend(report.unread);
-        result.inputs.extend(report.inputs);
+        result.failures.extend(report.failures);
     }
     Ok(result)
 }

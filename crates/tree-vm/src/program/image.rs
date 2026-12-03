@@ -1,12 +1,31 @@
-use crate::program::Pipeline;
+use std::collections::BTreeMap;
+
+use crate::base::id::Id;
+use crate::plan::Plan;
+use crate::program::host::{Entry, Registry};
+use crate::program::{DataSpec, Match, Reasons, Roles, RowShape};
 use crate::sentinel::config::Config;
-use crate::tree::symbols::{Declared, Symbols};
+use crate::tree::symbols::{Declared, Symbols, TreeSet};
+use crate::tree::value::Vals;
 
 pub struct Image {
     pub(crate) symbols: Symbols,
-    pub(crate) declared: Declared,
     pub config: Config,
-    pub(crate) pipeline: Pipeline,
-    pub(crate) whole_rules: usize,
-    pub program_hash: u64,
+    pub(crate) plan: Plan,
+    pub(crate) runtime: Runtime,
+}
+
+/// What the rules bind outside the plan graph: natives, data per rule set, roles, row shapes, guards.
+pub(crate) struct Runtime {
+    pub(crate) registry: Registry,
+    pub(crate) data: Vec<Vec<Vals>>,
+    pub(crate) enclosing: Vec<u16>,
+    pub(crate) roles: Vec<Roles>,
+    pub(crate) rows: Vec<RowShape>,
+    pub(crate) hooks: Vec<Vec<Id<Entry>>>,
+    pub(crate) mount: u16,
+    pub(crate) guards: Option<(Id<TreeSet>, Vec<Vec<Match>>)>,
+    pub(crate) declared: Declared,
+    pub(crate) setting: BTreeMap<String, DataSpec>,
+    pub(crate) failures: Reasons,
 }

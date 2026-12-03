@@ -97,13 +97,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
     let (counts, _) = written.into_inner().map_err(|error| error.to_string())?;
+    let mut unread: Vec<&str> = (report.failures.iter())
+        .filter(|f| f.reason == "fault_file_read")
+        .map(|f| f.name.as_str())
+        .collect();
+    unread.sort_unstable();
+    unread.dedup();
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
             "repository": root, "output": output, "elapsed_seconds": started.elapsed().as_secs_f64(),
             "selected_files": selected_files, "rows": counts,
-            "skipped": report.kills.iter().map(ToString::to_string).collect::<Vec<_>>(),
-            "unread_files": report.unread,
+            "skipped": report.failures.iter().filter_map(|f| f.stop.as_ref()).map(ToString::to_string).collect::<Vec<_>>(),
+            "unread_files": unread,
         }))?
     );
     Ok(())

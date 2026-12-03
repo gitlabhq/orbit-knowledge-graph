@@ -13,10 +13,12 @@ impl Module for Rows {
     }
 }
 
-static FUNCTIONS: &[Function<Rows>] = &[function!(Effect, "row", [shape, set, rest], |cx, a| {
-    write(cx, a);
-    Vals::new()
-})];
+static FUNCTIONS: &[Function<Rows>] = &[
+    function!(reads [tree], writes [out], cache off, "row", [shape, set, rest], |cx, a| {
+        write(cx, a);
+        Vals::new()
+    }),
+];
 
 fn write(cx: &mut Cx<'_, '_, Rows>, a: &[Vals]) {
     let (Some(at), Some(&Val::Sym(shape))) = (a[1].first().and_then(|v| v.loc()), a[0].first())

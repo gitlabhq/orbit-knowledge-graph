@@ -1,23 +1,19 @@
-#[cfg(feature = "profile")]
-mod profile;
-#[cfg(feature = "profile")]
-mod tsv;
-
-#[cfg(feature = "profile")]
-pub(crate) use tsv::SET_MAP_BYTES;
-#[cfg(feature = "profile")]
-pub use tsv::Tsv;
-
 use std::sync::Arc;
 
-use crate::program::Labels;
+use crate::base::id::Id;
+use crate::program::counters::Counts;
 use crate::sentinel::Stop;
+use crate::tree::NodeSpec;
+
+#[cfg(feature = "profile")]
+mod tsv;
 #[cfg(feature = "profile")]
 use crate::{
-    base::id::Id,
     program::{Key, expr::IndexSpec, host::Entry, host::Kind},
-    tree::{Edge, NodeSpec, value::Vals},
+    tree::{Edge, value::Vals},
 };
+#[cfg(feature = "profile")]
+pub use tsv::Tsv;
 
 pub trait Observer: Send + Sync {
     fn on(&self, group: &str, e: Event<'_>) {
@@ -36,35 +32,10 @@ impl Observed {
     pub(crate) fn on(&self, e: Event<'_>) {
         self.observer.on(&self.group, e);
     }
-
-    pub(crate) fn span<T>(&self, what: impl std::fmt::Display, f: impl FnOnce() -> T) -> T {
-        #[cfg(feature = "profile")]
-        let what = what.to_string();
-        #[cfg(feature = "profile")]
-        self.on(Event::Engine {
-            what: &what,
-            begin: true,
-        });
-        #[cfg(not(feature = "profile"))]
-        let _ = what;
-        let out = f();
-        #[cfg(feature = "profile")]
-        self.on(Event::Engine {
-            what: &what,
-            begin: false,
-        });
-        out
-    }
 }
 
 #[derive(Clone, Copy)]
 pub enum Event<'a> {
-    Run {
-        labels: &'a Arc<Labels>,
-        phase: &'a str,
-        tree: &'a str,
-        begin: bool,
-    },
     #[cfg(feature = "profile")]
     Firing {
         tree: &'a str,
@@ -95,7 +66,7 @@ pub enum Event<'a> {
         vals: &'a Vals,
         deps: u64,
         stamp: u64,
-        within: &'a Option<(u64, crate::program::Reads)>,
+        within: &'a Option<(u64, Vec<Key>)>,
         capped: bool,
         size: usize,
     },
@@ -135,6 +106,27 @@ pub enum Event<'a> {
     },
     #[cfg(feature = "profile")]
     Emit(&'a Edge),
+    #[cfg(feature = "profile")]
+    Plan {
+        at: u32,
+        parent: Option<u32>,
+        kind: &'static str,
+        name: &'a str,
+    },
+    Node {
+        at: u32,
+        tree: &'a str,
+        elapsed: std::time::Duration,
+    },
+    Fired {
+        at: u32,
+        tree: &'a str,
+        node: Id<NodeSpec>,
+    },
+    Dirty {
+        resource: u32,
+        cause: u32,
+    },
     Transition(&'a Transition),
     Checkpoint {
         machine: &'static str,
@@ -153,6 +145,13 @@ pub enum Event<'a> {
         counts: VmCounts,
     },
     Killed(&'a Stop),
+    /// A walk node's calls of one function on one tree.
+    Counted {
+        node: &'a str,
+        tree: &'a str,
+        function: &'a str,
+        counts: Counts,
+    },
     Unmounted {
         tree: &'a str,
         frontend: &'a str,

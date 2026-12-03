@@ -26,13 +26,13 @@ impl Module for Text {
 
 macro_rules! on_text {
     ($name:literal, [$($arg:ident),*], $f:ident) => {
-        function!(Pure, $name, [$($arg),*], |c, a| edit(c, a, $f))
+        function!(reads [tree], writes [], cache on, $name, [$($arg),*], |c, a| edit(c, a, $f))
     };
 }
 
 macro_rules! on_node {
     ($name:literal, [$($arg:ident),*], $f:expr) => {
-        function!(Pure, $name, [$($arg),*], |c, a| at(c, a, $f))
+        function!(reads [tree], writes [], cache on, $name, [$($arg),*], |c, a| at(c, a, $f))
     };
 }
 
@@ -46,7 +46,7 @@ static FUNCTIONS: &[Function<Text>] = &[
     on_text!("lowercase", [one], lowercase),
     on_text!("regex_replace", [one, one, one], regex_replace),
     on_text!("regex_loop", [one, one, one], regex_loop),
-    function!(Pure, "regex_match", [one, one], |cx, a| {
+    function!(reads [tree], writes [], cache on, "regex_match", [one, one], |cx, a| {
         let o = opts(cx, a);
         match text(cx, a[0][0]) {
             Some(s) => Val::yes(regex_match(s, &o)),
@@ -54,7 +54,7 @@ static FUNCTIONS: &[Function<Text>] = &[
         }
     }),
     on_text!("map", [one, set], map),
-    function!(Pure, "map_prefix", [one, one, one], |cx, a| {
+    function!(reads [tree], writes [], cache on, "map_prefix", [one, one, one], |cx, a| {
         let texts: Vec<String> = (0..3)
             .map(|i| {
                 a[i].first()
@@ -74,14 +74,14 @@ static FUNCTIONS: &[Function<Text>] = &[
                 .map(|rest| format!("{to}{rest}")),
         };
         mapped.map_or_else(Vals::new, |m| {
-            Val::one(Val::Sym(cx.symbols().syms.intern(&m)))
+            Val::one(Val::Sym(cx.vm.symbols().syms.intern(&m)))
         })
     }),
-    function!(Pure, "prefix_patterns", [one], |cx, a| {
+    function!(reads [tree], writes [], cache on, "prefix_patterns", [one], |cx, a| {
         let Some(path) = a[0].first().and_then(|&v| text(cx, v)).map(str::to_owned) else {
             return Vals::new();
         };
-        let syms = &cx.symbols().syms;
+        let syms = &cx.vm.symbols().syms;
         let exact = std::iter::once(0)
             .chain(path.match_indices('/').map(|(at, _)| at))
             .chain(std::iter::once(path.len()))
@@ -94,7 +94,7 @@ static FUNCTIONS: &[Function<Text>] = &[
         let keys: FxHashSet<u32> = exact.chain(star).collect();
         keys.into_iter().map(Val::Sym).collect()
     }),
-    function!(Pure, "longest_first", [set], |cx, a| {
+    function!(reads [tree], writes [], cache on, "longest_first", [set], |cx, a| {
         let mut vals: Vec<(usize, Val)> = cx
             .each(&a[0])
             .map(|&v| (text(cx, v).map_or(0, str::len), v))
@@ -102,15 +102,15 @@ static FUNCTIONS: &[Function<Text>] = &[
         vals.sort_by_key(|&(len, _)| std::cmp::Reverse(len));
         vals.into_iter().map(|(_, v)| v).collect()
     }),
-    function!(Pure, "in", [set, set], |cx, a| {
-        let texts: FxHashSet<u32> = cx.each(&a[1]).filter_map(|&v| cx.text(v)).collect();
+    function!(reads [tree], writes [], cache on, "in", [set, set], |cx, a| {
+        let texts: FxHashSet<u32> = cx.each(&a[1]).filter_map(|&v| cx.vm.text(v)).collect();
         Val::yes(
             cx.each(&a[0])
-                .filter_map(|&v| cx.text(v))
+                .filter_map(|&v| cx.vm.text(v))
                 .any(|t| texts.contains(&t)),
         )
     }),
-    function!(Pure, "concat", [set, one, set], |cx, a| {
+    function!(reads [tree], writes [], cache on, "concat", [set, one, set], |cx, a| {
         let o = opts(cx, a);
         let first = |at: usize| {
             cx.each(&a[at])
@@ -118,7 +118,7 @@ static FUNCTIONS: &[Function<Text>] = &[
         };
         sym(o.symbols, &concat(first(0), o.lit(1), first(2)))
     }),
-    function!(Pure, "ne", [set, set], |cx, a| {
+    function!(reads [tree], writes [], cache on, "ne", [set, set], |cx, a| {
         Val::yes(a[0].first().and_then(|&v| text(cx, v)) != a[1].first().and_then(|&v| text(cx, v)))
     }),
     on_node!("field", [one, one], field),
@@ -183,7 +183,7 @@ fn params<'a, M: Module>(cx: &Cx<'_, '_, M>, a: &'a [Vals]) -> Cow<'a, [Vals]> {
         return Cow::Borrowed(a);
     }
     let text = |v: Val| match node(&v) {
-        true => cx.text(v).map_or(v, Val::Sym),
+        true => cx.vm.text(v).map_or(v, Val::Sym),
         false => v,
     };
     let rest = a[1..]
@@ -194,15 +194,15 @@ fn params<'a, M: Module>(cx: &Cx<'_, '_, M>, a: &'a [Vals]) -> Cow<'a, [Vals]> {
 
 fn opts<'t: 's, 's>(cx: &Cx<'_, 't, Text>, args: &'s [Vals]) -> Opts<'s> {
     Opts {
-        symbols: cx.symbols(),
+        symbols: cx.vm.symbols(),
         args,
     }
 }
 
 fn text<'t, M: Module>(cx: &Cx<'_, 't, M>, v: Val) -> Option<&'t str> {
-    let symbols = cx.symbols();
+    let symbols = cx.vm.symbols();
     match v {
-        Val::Node(_) | Val::Type(_) => Some(cx.text(v).map_or("", |s| symbols.syms.name(s))),
+        Val::Node(_) | Val::Type(_) => Some(cx.vm.text(v).map_or("", |s| symbols.syms.name(s))),
         Val::Opaque => None,
         v => Some(lit(symbols, v)),
     }
@@ -218,7 +218,7 @@ fn sym(symbols: &Symbols, s: &str) -> Vals {
 pub type Edit = for<'s> fn(&'s str, &Opts<'s>) -> Cow<'s, str>;
 
 pub fn edit<M: Module>(cx: &Cx<'_, '_, M>, a: &[Vals], f: Edit) -> Vals {
-    let symbols = cx.symbols();
+    let symbols = cx.vm.symbols();
     let args = params(cx, a);
     let o = Opts {
         symbols,
@@ -240,7 +240,7 @@ fn at<'t>(
     };
     let args = params(cx, a);
     let o = Opts {
-        symbols: cx.symbols(),
+        symbols: cx.vm.symbols(),
         args: &args,
     };
     match f(cx.jump(loc), &o) {

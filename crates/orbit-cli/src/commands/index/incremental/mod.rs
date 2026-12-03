@@ -45,6 +45,8 @@ pub(crate) struct IndexOutput {
     database_path: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     detailed: Vec<FamilyOutput>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    slowest_files: Vec<output::SlowFile>,
 }
 
 #[derive(serde::Serialize)]
@@ -68,6 +70,7 @@ fn summary(
     db_path: &std::path::Path,
     started: std::time::Instant,
     families: Vec<FamilyOutput>,
+    timings: &output::Timings,
     stats: bool,
 ) -> Result<IndexOutput> {
     let rows = |table: &str| writer.count(&format!("SELECT count(*) FROM {table}"));
@@ -93,6 +96,10 @@ fn summary(
         },
         database_path: db_path.display().to_string(),
         detailed: if stats { families } else { Vec::new() },
+        slowest_files: match stats {
+            true => timings.slowest(20),
+            false => Vec::new(),
+        },
     })
 }
 
@@ -106,9 +113,9 @@ impl IndexOutput {
     }
 
     pub(crate) fn slowest_files(&self) -> Vec<String> {
-        self.detailed
+        self.slowest_files
             .iter()
-            .flat_map(FamilyOutput::slowest_lines)
+            .map(output::SlowFile::line)
             .collect()
     }
 }
@@ -270,6 +277,7 @@ pub(crate) fn index(path: PathBuf, options: Options) -> Result<Vec<IndexOutput>>
         if let Some(ready) = &ready {
             ready.signal()?;
         }
+        let timings = Arc::new(output::Timings::default());
         let project = Project {
             git: &git,
             writer: &writer,
@@ -279,7 +287,7 @@ pub(crate) fn index(path: PathBuf, options: Options) -> Result<Vec<IndexOutput>>
             budget_ms: options
                 .budget_seconds
                 .map_or(u64::MAX, |seconds| seconds.saturating_mul(1000)),
-            stats: options.stats,
+            timings: &timings,
             cancel: &options.cancel,
             progress: progress.as_ref(),
             working: workspace::git_working_changes(&git.repo_path)?,
@@ -312,7 +320,15 @@ pub(crate) fn index(path: PathBuf, options: Options) -> Result<Vec<IndexOutput>>
             None,
             &db_path,
         )?;
-        let output = summary(&git, &writer, &db_path, started, output, options.stats)?;
+        let output = summary(
+            &git,
+            &writer,
+            &db_path,
+            started,
+            output,
+            &timings,
+            options.stats,
+        )?;
         if let Some(bars) = &progress {
             bars.close(&output);
         }
@@ -454,7 +470,9 @@ pub(crate) fn refresh_now(repo: PathBuf, db: Option<PathBuf>, files: Vec<String>
         .filter_map(|name| Language::from_group(name))
         .collect();
     let working = workspace::git_working_changes(&git.repo_path)?;
-    let saved_files = state::saved_files(&state_dir, &families);
+    let timings = Arc::default();
+    let sessions = state::Saved::open(&state_dir, &families, &timings)?;
+    let saved_files = sessions.files();
     let (changed, removed) =
         state::refresh_changes(&git.repo_path, &state_dir, &saved_files, working, files);
     if changed.is_empty() && removed.is_empty() {
@@ -470,17 +488,15 @@ pub(crate) fn refresh_now(repo: PathBuf, db: Option<PathBuf>, files: Vec<String>
         owner,
         families: &families,
         saved_files: &saved_files,
-        stats: false,
-        indexing: &|engine, paths| {
-            Ok(state::Indexing {
-                root: git.repo_path.clone(),
-                paths,
-                run: tree_vm::Meter::of(&engine.config()),
-                bars: None,
-            })
+        timings: &timings,
+        indexing: &|paths| state::Indexing {
+            root: git.repo_path.clone(),
+            paths,
+            run: tree_vm::Meter::none(),
+            bars: None,
         },
     };
-    let refresh = reader.read(reader.work(changed, removed)?, u64::MAX, &|| false)?;
+    let refresh = reader.read(sessions, reader.work(changed, removed)?, &|| false)?;
     // Snapshots go in place only after the rows land, so a failed write keeps the files stale.
     let written = workspace::resolve_db_path(db, &git)
         .and_then(|path| GraphWriter::open_waiting(&path, &git, crate::database::BRIEF_WAIT))

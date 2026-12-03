@@ -1,19 +1,13 @@
-use std::any::Any;
 use std::marker::PhantomData;
 
 use crate::base::id::Id;
-#[cfg(feature = "profile")]
-use crate::observe::Event;
-use crate::program::host::{Arg, Entry, Kind, Registration};
+use crate::program::host::{Access, Arg, Entry, Registration};
 use crate::program::out::Row;
 use crate::sentinel::{Axis, Stop};
-use crate::tree::Edge;
-use crate::tree::Node;
 use crate::tree::edit::Edit;
-use crate::tree::value::Loc;
-use crate::tree::value::Val;
-use crate::tree::value::Vals;
-use crate::vm::run::Run;
+use crate::tree::value::{Loc, Vals};
+use crate::tree::{Edge, GroupIds, Node, Vocab};
+use crate::vm::Vm;
 
 pub trait Module: Sized + 'static {
     const NAME: &'static str;
@@ -31,242 +25,174 @@ pub type Call<M> = for<'r, 't> fn(&mut Cx<'r, 't, M>, &[Vals]) -> Vals;
 pub struct Function<M: Module> {
     pub name: &'static str,
     pub sig: &'static [Arg],
-    pub kind: Kind,
+    pub reads: &'static [Access],
+    pub writes: &'static [Access],
+    pub cache: bool,
     pub call: Call<M>,
 }
 
+/// A module's entry points, monomorphized once at registration.
 pub(crate) struct Hooks {
-    pub(crate) state: fn() -> Box<dyn Any>,
-    pub(crate) invoke: fn(&mut Run<'_>, u8, u16, &[Vals]) -> Vals,
-    pub(crate) start: fn(&mut Run<'_>, u8, Id<crate::tree::NodeSpec>),
-    pub(crate) finish: fn(&mut Run<'_>, u8),
+    pub(crate) invoke: fn(&mut Vm<'_>, u8, u16, &[Vals]) -> Vals,
+    pub(crate) finish: fn(&mut Vm<'_>, u8),
 }
 
 pub(crate) fn register<M: Module>() -> (Registration, Hooks) {
-    let functions = M::functions()
-        .iter()
-        .enumerate()
+    let functions = (M::functions().iter().enumerate())
         .map(|(index, f)| Entry {
             slot: 0,
             index: index as u16,
             name: f.name,
             sig: f.sig,
-            kind: f.kind,
+            reads: f.reads,
+            writes: f.writes,
+            cache: f.cache,
         })
         .collect();
-    (
-        Registration {
-            name: M::NAME,
-            functions,
-            kinds: M::KINDS,
-            tags: M::TAGS,
-            defs: M::DEFS,
+    let registration = Registration {
+        name: M::NAME,
+        functions,
+        kinds: M::KINDS,
+        tags: M::TAGS,
+        defs: M::DEFS,
+    };
+    let hooks = Hooks {
+        invoke: |vm, slot, index, args| {
+            (M::functions()[usize::from(index)].call)(&mut Cx::new(vm, slot), args)
         },
-        Hooks {
-            state: new_state::<M>,
-            invoke: invoke::<M>,
-            start: start::<M>,
-            finish: finish::<M>,
-        },
-    )
+        finish: |vm, slot| M::finish(&mut Cx::new(vm, slot)),
+    };
+    (registration, hooks)
 }
 
-fn new_state<M: Module>() -> Box<dyn Any> {
-    Box::new(M::State::default())
-}
-
-fn invoke<M: Module>(run: &mut Run<'_>, slot: u8, index: u16, args: &[Vals]) -> Vals {
-    (M::functions()[usize::from(index)].call)(&mut Cx::new(run, slot), args)
-}
-
-fn start<M: Module>(run: &mut Run<'_>, slot: u8, root: Id<crate::tree::NodeSpec>) {
-    let mut cx = Cx::new(run, slot);
-    let root = cx.at(root).host_root();
-    M::start(&mut cx, root);
-}
-
-fn finish<M: Module>(run: &mut Run<'_>, slot: u8) {
-    M::finish(&mut Cx::new(run, slot));
-}
-
+/// A native's only door to the tree and its state: the VM context and the module's slot.
 pub struct Cx<'r, 't, M: Module> {
-    pub(crate) run: &'r mut Run<'t>,
-    pub(crate) slot: u8,
-    pub(crate) module: PhantomData<fn() -> M>,
+    pub(crate) vm: &'r mut Vm<'t>,
+    slot: u8,
+    module: PhantomData<fn() -> M>,
 }
 
 impl<'r, 't, M: Module> Cx<'r, 't, M> {
-    pub(crate) fn new(run: &'r mut Run<'t>, slot: u8) -> Self {
+    fn new(vm: &'r mut Vm<'t>, slot: u8) -> Self {
         Self {
-            run,
+            vm,
             slot,
             module: PhantomData,
         }
     }
 
-    pub(crate) fn tree(&self) -> &'t crate::tree::TreeData {
-        self.run.input.trees.get(self.run.input.ti)
-    }
-
-    pub(crate) fn at(&self, node: Id<crate::tree::NodeSpec>) -> Node<'t> {
-        self.run.cursor(self.loc(node))
-    }
-
     pub fn jump(&self, loc: Loc) -> Node<'t> {
-        self.run.cursor(loc)
+        self.vm.cursor(loc)
     }
 
     pub fn root(&self) -> Node<'t> {
-        self.at(Id::new(0))
+        self.jump(Loc {
+            ti: self.vm.ti,
+            node: Id::new(0),
+        })
     }
 
-    pub fn groups(&self) -> crate::tree::GroupIds {
-        self.run.group_ids()
+    pub fn groups(&self) -> GroupIds {
+        let (ti, shape) = (self.vm.ti.get(), self.vm.inst.shape);
+        let mut groups = self.vm.inst.groups.borrow_mut();
+        if let Some(found) = groups.get(&ti, shape) {
+            return found.clone();
+        }
+        let built = GroupIds::new(self.vm.ti, self.root().host_root());
+        groups.set(ti, shape, built.clone());
+        built
     }
 
     pub(crate) fn each<I: IntoIterator>(
         &self,
         items: I,
     ) -> impl Iterator<Item = I::Item> + use<'t, M, I> {
-        self.run.input.meter.each(items)
+        self.vm.view.meter.each(items)
     }
 
     pub(crate) fn nodes<'v>(&self, vals: &'v Vals) -> impl Iterator<Item = Loc> + use<'v, 't, M> {
         self.each(vals).filter_map(|v| v.loc())
     }
 
-    pub fn span<T>(&mut self, what: &str, f: impl FnOnce(&mut Self) -> T) -> T {
-        let o = self.run.observer;
-        o.span(what, || f(self))
+    pub fn span<T>(&mut self, _what: &str, f: impl FnOnce(&mut Self) -> T) -> T {
+        f(self)
     }
 
     pub fn tick(&self) -> bool {
-        self.run.input.meter.tick()
+        self.vm.view.meter.tick()
     }
 
-    pub(crate) fn loc(&self, node: Id<crate::tree::NodeSpec>) -> Loc {
-        Loc {
-            ti: self.run.input.ti,
-            node,
-        }
-    }
-
-    pub(crate) fn symbols(&self) -> &'t crate::tree::symbols::Symbols {
-        self.run.symbols()
-    }
-
-    pub fn vocab(&self) -> crate::tree::Vocab<'t> {
-        crate::tree::Vocab {
-            symbols: &self.run.image.symbols,
-            declared: &self.run.image.declared,
-        }
+    pub fn vocab(&self) -> Vocab<'t> {
+        self.vm.view.engine.vocab()
     }
 
     pub fn declared(&self) -> (&'t [u16], &'t [u32]) {
-        (self.kinds(), self.tags())
+        let roles = (self.vm.view.engine.image.runtime.roles).get(usize::from(self.slot));
+        roles.map_or((&[], &[]), |r| (&r.kinds, &r.tags))
     }
 
-    pub(crate) fn kinds(&self) -> &'t [u16] {
-        self.run
-            .image
-            .pipeline
-            .roles
-            .get(usize::from(self.slot))
-            .map_or(&[], |r| &r.kinds)
-    }
-
-    pub(crate) fn tags(&self) -> &'t [u32] {
-        self.run
-            .image
-            .pipeline
-            .roles
-            .get(usize::from(self.slot))
-            .map_or(&[], |r| &r.tags)
-    }
-
-    pub(crate) fn text(&self, val: Val) -> Option<u32> {
-        self.run.text_of(val)
-    }
-
-    pub fn state(&mut self) -> &mut M::State {
-        self.run.used |= 1u64 << self.slot;
-        self.slot_state()
-    }
-
-    pub fn settled(&mut self) -> &M::State {
-        self.slot_state()
-    }
-
-    pub fn write(&mut self) -> &mut M::State {
-        self.run.used |= 1u64 << self.slot;
-        self.run.epochs[usize::from(self.slot)] += 1;
-        self.run.written += 1;
-        self.slot_state()
-    }
-
-    pub(crate) fn slot_state(&mut self) -> &mut M::State {
-        self.run.states[usize::from(self.slot)]
+    /// The module's state on this tree; the first read since a structural write starts it. A read
+    /// or a write is a dependency of the open call, and a write moves the state's version.
+    fn module(&mut self, read: bool, write: bool) -> &mut M::State {
+        let (slot, shape) = (self.slot, self.vm.inst.shape);
+        if self.vm.inst.state.get(&slot, shape).is_none() {
+            let version = self.vm.inst.version();
+            let state = Box::new(M::State::default());
+            self.vm.inst.state.set(slot, shape, (version, state));
+            let root = self.root().host_root();
+            M::start(self, root);
+        }
+        let version = self.vm.inst.version();
+        let (vm, written) = (&mut *self.vm, write as u64);
+        let (at, state) = (vm.inst.state.get_mut(&slot, shape)).expect("a started state");
+        *at = if write { version } else { *at };
+        vm.frame.written += written;
+        if read || write {
+            vm.frame.uses(&[(slot, *at)]);
+        }
+        state
             .downcast_mut()
             .expect("each slot holds its module's state")
     }
 
+    pub fn state(&mut self) -> &mut M::State {
+        self.module(true, false)
+    }
+
+    pub fn settled(&mut self) -> &M::State {
+        self.module(false, false)
+    }
+
+    pub fn write(&mut self) -> &mut M::State {
+        self.module(true, true)
+    }
+
     pub fn call(&mut self, name: &str, args: &[Vals]) -> Vals {
-        let at = M::DEFS
-            .iter()
-            .position(|d| *d == name)
+        let at = (M::DEFS.iter().position(|d| *d == name))
             .unwrap_or_else(|| panic!("{} declares no definition {name}", M::NAME));
-        let id = self.run.image.pipeline.hooks[usize::from(self.slot)][at];
-        self.run.call(id, args)
+        let id: Id<Entry> = self.vm.view.engine.image.runtime.hooks[usize::from(self.slot)][at];
+        self.vm.call(id, args)
     }
 
     pub(crate) fn emit_edge(&mut self, edge: Edge) {
-        #[cfg(feature = "profile")]
-        self.run.on(Event::Emit(&edge));
-        self.run.out.edges.push(edge);
-        let (count, cap) = (
-            self.run.out.edges.len(),
-            self.run.image.config.max_tree_edges,
-        );
+        let edges = &mut self.vm.frame.out.edges;
+        edges.push(edge);
+        let (count, cap) = (edges.len(), self.vm.view.engine.image.config.max_tree_edges);
         if cap != 0 && count > cap {
-            let path = &self.tree().label;
-            self.run.input.meter.kill(Stop::new(
-                "edges",
-                path,
-                Axis::Count,
-                count as u64,
-                cap as u64,
-            ));
+            let tree = &self.vm.view.trees.get(self.vm.ti).name;
+            let stop = Stop::new("edges", tree, Axis::Count, count as u64, cap as u64);
+            self.vm.view.meter.kill(stop);
         }
     }
 
     pub fn emit(&mut self, row: Row) {
-        self.run.written += 1;
-        self.run.out.rows.push(row);
+        self.vm.frame.written += 1;
+        self.vm.frame.out.rows.push(row);
     }
 
     pub(crate) fn edit(&mut self, edit: Edit) {
-        self.run.out.writes.push(edit);
-    }
-
-    pub(crate) fn scope_above(&mut self, at: Loc) -> Option<Loc> {
-        self.run.scope_above(at)
-    }
-
-    #[cfg_attr(
-        not(feature = "profile"),
-        expect(unused_variables, reason = "only the profile feature reads selects")
-    )]
-    pub(crate) fn observe_select(
-        &mut self,
-        index: Id<crate::program::expr::IndexSpec>,
-        scanned: u32,
-        matched: u32,
-    ) {
-        #[cfg(feature = "profile")]
-        self.run.on(Event::Select {
-            index,
-            scanned,
-            matched,
-        });
+        if let Some(case) = self.vm.frame.firing.clone() {
+            self.vm.frame.out.edits.push((case, edit));
+        }
     }
 }

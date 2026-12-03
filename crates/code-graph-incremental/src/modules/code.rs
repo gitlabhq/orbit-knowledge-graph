@@ -16,11 +16,18 @@ impl Module for Code {
 }
 
 static FUNCTIONS: &[Function<Code>] = &[
-    function!(Pure, "keep_last", [one, one, one, one], |c, a| edit(
+    function!(reads [tree], writes [], cache on, "keep_last", [one, one, one, one], |c, a| edit(
         c, a, keep_last
     )),
-    function!(Pure, "stem", [one], |c, a| edit(c, a, stem)),
-    function!(Pure, "collapse_index", [one, set], |c, a| edit(
+    function!(reads [tree], writes [], cache on, "stem", [one], |c, a| edit(c, a, stem)),
+    function!(reads [tree], writes [], cache on, "grammar", [set], |c, a| {
+        (a[0].iter().filter_map(|v| v.loc()))
+            .map(|at| c.jump(at).grammar())
+            .filter(|grammar| !grammar.is_empty())
+            .map(|grammar| tree_vm::Val::Sym(c.vocab().sym(grammar)))
+            .collect()
+    }),
+    function!(reads [tree], writes [], cache on, "collapse_index", [one, set], |c, a| edit(
         c,
         a,
         collapse_index

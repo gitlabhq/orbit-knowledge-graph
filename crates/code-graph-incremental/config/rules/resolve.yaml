@@ -11,14 +11,18 @@ define:
     cache: off
     body:
       '_ when path | regex_match("(^|/)[*]$")': >-
-        select(files, '(__source_file)' by $ROOT | regex_replace("[^/]*$", "."), path | regex_replace("(^|/)[*]$", "$1."))
+        union(select(files, '(__source_file)' by $ROOT | regex_replace("[^/]*$", "."), path | regex_replace("(^|/)[*]$", "$1.")),
+        select(failures, '(__source_file)' by $ROOT | regex_replace("[^/]*$", "."), path | regex_replace("(^|/)[*]$", "$1.")))
         or select(files, '(__source_file $P:__package)' by package_path($P), path | regex_replace("/?[*]$", ""))
-      '_': >-
-        select(files, '(__source_file)' by $ROOT | stem, path)
-        or select(files, '(__source_file)' by $ROOT, path)
-        or select(files, '(__source_file)' by $ROOT | collapse_index(%index_files), path)
-        or file(select(files, '(__source_file $P:__package (__def $ROOT:__defname))' by package_path($P) | concat("/", $ROOT), path))
-        or file(select(files, '(__source_file (__def $ROOT:__defname))' by package_path($ROOT), path))
+      '_': 'indexed(path)'
+  indexed(path):
+    cache: off
+    body: >-
+      union(select(files, '(__source_file)' by $ROOT | stem, path), select(failures, '(__source_file)' by $ROOT | stem, path))
+      or union(select(files, '(__source_file)' by $ROOT, path), select(failures, '(__source_file)' by $ROOT, path))
+      or union(select(files, '(__source_file)' by $ROOT | collapse_index(%index_files), path), select(failures, '(__source_file)' by $ROOT | collapse_index(%index_files), path))
+      or file(select(files, '(__source_file $P:__package (__def $ROOT:__defname))' by package_path($P) | concat("/", $ROOT), path))
+      or file(select(files, '(__source_file (__def $ROOT:__defname))' by package_path($ROOT), path))
   called(ROOT):
     '(__def $K:__callable)': 'members(nodes($ROOT), $K, "callable")'
     '(__def (__class))': none
@@ -39,13 +43,7 @@ define:
       '_ when in(place, "roots")': 'file_at(path) or first(rooted(roots(path), path), r => file_at(r | concat("/", path)))'
   rooted(ROOT, path):
     '_ when path | regex_match("(^|/)[*]$")': '$ROOT'
-    '_ when in($ROOT, file_leads(path))': '$ROOT'
-  file_leads(path): >-
-    union(leads(files, '(__source_file)' by $ROOT | stem, path),
-    leads(files, '(__source_file)' by $ROOT, path),
-    leads(files, '(__source_file)' by $ROOT | collapse_index(%index_files), path),
-    leads(files, '(__source_file $P:__package (__def $ROOT:__defname))' by package_path($P) | concat("/", $ROOT), path),
-    leads(files, '(__source_file (__def $ROOT:__defname))' by package_path($ROOT), path))
+    '_ when indexed($ROOT | concat("/", path))': '$ROOT'
   outside(path, names):
     cache: off
     body:
@@ -140,7 +138,7 @@ define:
   contract_impls(ROOT, contract): '$ROOT | other_parts | implements(contract)'
   implements(ROOT, contract):
     '_ when same(supertypes($ROOT), contract)': '$ROOT'
-  linked_file(ROOT): "select(files, '(__source_file)' by $ROOT, @ROOT)"
+  linked_file(ROOT): "union(select(files, '(__source_file)' by $ROOT, @ROOT), select(failures, '(__source_file)' by $ROOT, @ROOT))"
   linked_section(ROOT, anchor): "select(under(linked_file($ROOT)), '(__def $N:__anchor)', @anchor)"
   unwrapped_return(ROOT):
     '(__def (__ssa_return_type $A:__type_arg))': '$A | type'

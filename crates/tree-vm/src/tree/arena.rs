@@ -1,6 +1,6 @@
 use rustc_hash::FxHashMap;
 
-use super::{Building, NodeSpec, Numbering, Tree, TreeData};
+use super::{NodeSpec, Numbering, Tree};
 use crate::base::id::Id;
 
 pub(crate) const NONE: Id<NodeSpec> = Id::new(u32::MAX);
@@ -39,18 +39,19 @@ fn held(id: Id<NodeSpec>) -> Option<Id<NodeSpec>> {
     (id != NONE).then_some(id)
 }
 
-impl Tree<Building> {
+impl Tree {
     pub fn with_capacity(capacity: usize, root_node: NodeSpec) -> Self {
         let kind = root_node.kind;
         let mut nodes = Vec::with_capacity(capacity);
         nodes.push(Entry::new(root_node));
-        let mut tree = Self::from_data(TreeData {
+        let mut tree = Tree {
             nodes,
             free: Vec::new(),
             retired: Vec::new(),
             numbering: Numbering::Open,
             root: Id::default(),
-            label: String::new(),
+            name: String::new(),
+            grammar: String::new(),
             tags: FxHashMap::default(),
             source: std::sync::Arc::from(""),
             origin: None,
@@ -58,7 +59,7 @@ impl Tree<Building> {
             mounts: FxHashMap::default(),
             kinds: Box::new([0]),
             guards: Vec::new(),
-        });
+        };
         tree.note_kind(kind);
         tree
     }
@@ -67,15 +68,15 @@ impl Tree<Building> {
         Self::with_capacity(1, root_node)
     }
 
-    pub fn for_source(capacity: usize, root_node: NodeSpec, label: &str, source: &str) -> Self {
+    pub fn for_source(capacity: usize, root_node: NodeSpec, name: &str, source: &str) -> Self {
         let mut tree = Self::with_capacity(capacity, root_node);
-        tree.label = label.to_string();
+        tree.name = name.to_string();
         tree.source = std::sync::Arc::from(source);
         tree
     }
 }
 
-impl TreeData {
+impl Tree {
     pub(crate) fn node(&self, id: Id<NodeSpec>) -> &NodeSpec {
         &self.nodes[id.index()].node
     }
@@ -105,7 +106,7 @@ impl TreeData {
     }
 }
 
-impl Tree<Building> {
+impl Tree {
     pub(crate) fn node_mut(&mut self, id: Id<NodeSpec>) -> &mut NodeSpec {
         &mut self.nodes[id.index()].node
     }
@@ -121,7 +122,7 @@ impl Tree<Building> {
     }
 
     pub(crate) fn recycle(&mut self) {
-        let data = &mut **self;
+        let data = self;
         match data.numbering {
             Numbering::Open => data.free.append(&mut data.retired),
             _ => data.retired.clear(),
@@ -137,15 +138,15 @@ impl Tree<Building> {
     pub(crate) fn graft(
         &mut self,
         parent: Id<NodeSpec>,
-        src: Option<&TreeData>,
+        src: Option<&Tree>,
         root: Id<NodeSpec>,
         mut place: impl FnMut(&mut Self, Id<NodeSpec>, Id<NodeSpec>, NodeSpec) -> Id<NodeSpec>,
     ) -> Id<NodeSpec> {
-        let node = *src.unwrap_or(&**self).node(root);
+        let node = *src.unwrap_or(self).node(root);
         let top = place(self, parent, root, node);
         let (mut pending, mut kids) = (vec![(root, top)], Vec::new());
         while let Some((from, into)) = pending.pop() {
-            let tree = src.unwrap_or(&**self);
+            let tree = src.unwrap_or(self);
             let mut child = tree.first_child(from);
             while let Some(c) = child {
                 child = tree.next_sibling(c);

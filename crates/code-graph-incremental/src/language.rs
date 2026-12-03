@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+use tree_vm::ext::{Axis, Content, Input, NodeSpec, Stop, TreeBuilder, Vocab};
+
 use crate::frontend::Grammar;
 
 #[derive(serde::Deserialize)]
@@ -233,24 +235,6 @@ impl tree_vm::ext::Frontend for CodeGraph {
         self.project.iter().map(|_| "project").collect()
     }
 
-    fn route(&self, label: &str) -> Option<usize> {
-        let language = Language::from_path(label)?;
-        (self.routes.iter()).position(|&(l, reads)| reads && l == language)
-    }
-
-    fn candidate(&self, label: &str) -> bool {
-        Language::from_path(label).is_some()
-    }
-
-    fn in_set(&self, label: &str) -> bool {
-        self.project.as_ref().is_some_and(|p| p.accepts(label))
-    }
-
-    fn named(&self, name: &str) -> Option<usize> {
-        let language = Language::from_alias(name)?;
-        self.routes.iter().position(|&(l, _)| l == language)
-    }
-
     fn load(
         &mut self,
         _: &str,
@@ -264,34 +248,54 @@ impl tree_vm::ext::Frontend for CodeGraph {
 
     fn build(
         &self,
-        route: tree_vm::ext::Route<'_>,
-        inputs: &[tree_vm::ext::Input<'_>],
-        vocab: tree_vm::ext::Vocab<'_>,
+        grammar: &str,
+        inputs: &[Input<'_>],
+        vocab: Vocab<'_>,
         config: &tree_vm::Config,
         limits: &tree_vm::Meter,
-    ) -> Result<(tree_vm::ext::TreeBuilder, Option<tree_vm::ext::Stop>), tree_vm::ext::Stop> {
-        match route {
-            tree_vm::ext::Route::Set(_) => {
-                let project = self
-                    .project
-                    .as_ref()
-                    .expect("a project set has a project frontend");
-                Ok((project.tree(inputs, vocab), None))
-            }
-            tree_vm::ext::Route::Input(at) => {
-                let [input] = inputs else {
-                    unreachable!("a per-input route builds one input")
-                };
-                let grammar = self.routes[at].0.grammar();
-                grammar.build(*input, vocab, config.max_tree_depth, limits)
-            }
+    ) -> Result<(TreeBuilder, Option<Stop>), Stop> {
+        if grammar == "project" {
+            let project = (self.project.as_ref()).expect("a project set has a project frontend");
+            return Ok((project.tree(inputs, vocab), None));
         }
+        let [input] = inputs else {
+            unreachable!("a per-input grammar builds one input")
+        };
+        if grammar == "failures" {
+            return Ok((self.failed(input, vocab), None));
+        }
+        let language = Language::named(grammar)
+            .or_else(|| Language::from_alias(grammar))
+            .filter(|language| self.routes.iter().any(|(l, _)| l == language))
+            .ok_or_else(|| Stop::new("unknown_frontend", input.name, Axis::Fail, 0, 0))?;
+        let (mut tree, cut) =
+            (language.grammar()).build(*input, vocab, config.max_tree_depth, limits)?;
+        tree.grammar(language.name());
+        Ok((tree, cut))
     }
+}
 
-    fn frozen(&self, label: &str, vocab: tree_vm::ext::Vocab<'_>) -> Vec<(u32, u32)> {
-        Language::from_path(label)
-            .map(|language| (vocab.sym("language"), vocab.sym(language.name())))
-            .into_iter()
-            .collect()
+impl CodeGraph {
+    fn failed(&self, input: &Input<'_>, vocab: Vocab<'_>) -> TreeBuilder {
+        let root = NodeSpec {
+            kind: vocab.kind("__failed"),
+            named: true,
+            sym: vocab.sym(input.name),
+            end: input.bytes as u32,
+            ..Default::default()
+        };
+        let mut tree = TreeBuilder::new(1, root, input.name, "");
+        let at = tree.root();
+        if let Content::Skipped(reason) = input.content
+            && !reason.is_empty()
+        {
+            tree.tag(at, vocab.sym("reason"), vocab.sym(reason));
+        }
+        if let Some(language) =
+            Language::from_path(input.name).filter(|l| self.routes.contains(&(*l, true)))
+        {
+            tree.tag(at, vocab.sym("language"), vocab.sym(language.name()));
+        }
+        tree
     }
 }

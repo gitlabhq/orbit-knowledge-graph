@@ -252,8 +252,7 @@ async fn a_deep_relative_import_stays_inside_the_rewrite_budget() {
         ".".repeat(60_000)
     );
     let files: &[(&str, &[u8])] = &[("root/main.py", deep.as_bytes())];
-    let limits =
-        tree_vm::Config::UNLIMITED.budget("file_rewrite_ms", tree_vm::ext::Axis::Millis, 2_000);
+    let limits = tree_vm::Config::UNLIMITED.budget("file_rewrite_ms", 2_000);
     let timings = timings_for(files, limits).await;
     assert_eq!(timings.skipped_paths, Vec::<String>::new());
     assert_eq!(timings.languages, [("python".to_owned(), 1)]);
@@ -286,8 +285,7 @@ async fn the_cross_file_budget_stops_package_reexports() {
         "namespace Big;",
         "public class NAME {}\n",
     );
-    let limits =
-        tree_vm::Config::UNLIMITED.budget("cross_file_resolve_ms", tree_vm::ext::Axis::Millis, 1);
+    let limits = tree_vm::Config::UNLIMITED.budget("cross_file_resolve_ms", 1);
     let timings = timings_for(&as_files(&files), limits.clone()).await;
     assert_eq!(timings.skipped_paths, [""]);
     assert_eq!(timings.skipped_reasons, ["timeout_cross_file"]);
@@ -315,11 +313,7 @@ async fn cross_file_resolution_stops_at_the_name_limit() {
 
 #[tokio::test]
 async fn a_package_shared_by_many_files_resolves_inside_the_cross_file_budget() {
-    let limits = tree_vm::Config::UNLIMITED.budget(
-        "cross_file_resolve_ms",
-        tree_vm::ext::Axis::Millis,
-        60_000,
-    );
+    let limits = tree_vm::Config::UNLIMITED.budget("cross_file_resolve_ms", 60_000);
     for (path, header, class) in [
         ("Big/F{}.cs", "namespace Big;", "public class NAME {}\n"),
         ("big/F{}.scala", "package big", "class NAME\n"),
@@ -340,8 +334,7 @@ async fn a_read_inside_deeply_nested_loops_links_inside_the_budget() {
         "}\n".repeat(2_000)
     );
     let files: &[(&str, &[u8])] = &[("root/loops.js", nested.as_bytes())];
-    let limits =
-        tree_vm::Config::UNLIMITED.budget("file_link_ms", tree_vm::ext::Axis::Millis, 5_000);
+    let limits = tree_vm::Config::UNLIMITED.budget("file_link_ms", 5_000);
     let timings = timings_for(files, limits).await;
     assert_eq!(timings.skipped_paths, Vec::<String>::new());
 }
@@ -391,27 +384,12 @@ async fn language_timings_exclude_files_killed_by_the_parse_budget() {
         ("root/a.js", b"function a() {}\n"),
         ("root/b.js", b"function b() {}\n"),
     ];
-    let limits = tree_vm::Config::UNLIMITED.budget("file_parse_ms", tree_vm::ext::Axis::Millis, 0);
+    let limits = tree_vm::Config::UNLIMITED.budget("file_parse_ms", 0);
     let timings = timings_for(files, limits).await;
     assert_eq!(timings.errors, 0);
     assert_eq!(timings.skipped_paths, ["a.js", "b.js"]);
     assert!(timings.languages.is_empty());
     assert!(timings.slowest_paths.is_empty());
-}
-
-#[tokio::test]
-async fn language_timings_keep_files_killed_by_the_resolve_budget() {
-    let files: &[(&str, &[u8])] = &[
-        ("root/a.js", b"function a() {}\n"),
-        ("root/b.js", b"function b() {}\n"),
-    ];
-    let limits =
-        tree_vm::Config::UNLIMITED.budget("file_resolve_ms", tree_vm::ext::Axis::Millis, 0);
-    let timings = timings_for(files, limits).await;
-    assert_eq!(timings.errors, 0);
-    assert_eq!(timings.skipped_paths, ["a.js", "b.js"]);
-    assert_eq!(timings.languages, [("javascript".to_owned(), 2)]);
-    assert_eq!(timings.slowest_paths, ["a.js", "b.js"]);
 }
 
 #[tokio::test]
@@ -737,29 +715,24 @@ fn engine_limits_come_from_the_server_config_and_zero_means_no_limit() {
             mapped
                 .budgets
                 .get("file_parse_ms")
-                .map(|&(_, ms)| format!("{ms}ms")),
+                .map(|ms| format!("{ms}ms")),
             mapped
                 .budgets
                 .get("file_rewrite_ms")
-                .map(|&(_, ms)| format!("{ms}ms")),
+                .map(|ms| format!("{ms}ms")),
             mapped
                 .budgets
                 .get("file_link_ms")
-                .map(|&(_, ms)| format!("{ms}ms")),
-            mapped
-                .budgets
-                .get("file_resolve_ms")
-                .map(|&(_, ms)| format!("{ms}ms")),
+                .map(|ms| format!("{ms}ms")),
             mapped
                 .budgets
                 .get("cross_file_resolve_ms")
-                .map(|&(_, ms)| format!("{ms}ms")),
+                .map(|ms| format!("{ms}ms")),
         ],
         [
             configured.per_file_parse_timeout_ms,
             configured.per_file_walk_timeout_ms,
             configured.per_file_ssa_timeout_ms,
-            configured.per_file_timeout_ms,
             configured.cross_file_resolve_timeout_ms,
         ]
         .map(|ms| Some(format!("{ms}ms")))
@@ -885,7 +858,7 @@ async fn excluded_files_past_the_file_limit_do_not_fail_the_repository() {
 }
 
 #[tokio::test]
-async fn each_engine_phase_of_a_family_reports_its_start() {
+async fn each_driver_phase_of_a_family_reports_its_start() {
     let started = Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = started.clone();
     let mut options = options();
@@ -901,17 +874,7 @@ async fn each_engine_phase_of_a_family_reports_its_start() {
     let sink = Arc::new(|_: &str, _: RecordBatch| Ok(()));
     IndexFixture::new().run(files, options, sink).await.unwrap();
     let started = started.lock().unwrap().clone();
-    assert_eq!(
-        started,
-        [
-            "js_ts prepare 2",
-            "js_ts parse+rewrite+canonicalize+link 2",
-            "js_ts insert 2",
-            "js_ts resolve 2",
-            "js_ts display 2",
-            "js_ts export 2",
-        ]
-    );
+    assert_eq!(started, ["js_ts index 2", "js_ts export 2",]);
 }
 
 #[tokio::test]

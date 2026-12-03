@@ -4,12 +4,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use crate::base::error::Error;
 use crate::base::id::Id;
 use crate::pattern::{self, Shapes, Slots, Tpl};
-use crate::program::expr::{Expr, IndexSpec, Scope, bare as unwrapped, word};
-use crate::program::host::{Entry, Kind, Registration, Registry};
-use crate::program::{
-    BudgetSpec, Budgeted, Cache, Cases, DataSpec, Def, Group, Indexer, Labels, Match, Pass, Phase,
-    Pipeline, Roles, StubSpec, Template, TreeSets,
+use crate::plan::{
+    Case, Cases, Def, Edge, IndexRule, Limit, Link, Node as PlanNode, OpId, Plan, Program, Region,
+    RegionKind, Res, Walk,
 };
+use crate::program::checks::{cancelled_tags, pattern_of, when_of};
+use crate::program::expr::{Expr, IndexSpec, Scope, word};
+use crate::program::host::{Entry, Registration, Registry};
+use crate::program::image::Runtime;
+use crate::program::{Cache, DataSpec, Match, Reasons, Roles, Template, TreeSets};
 use crate::syntax::Parsed;
 use crate::syntax::parse::{Rule, child, first, rule, text};
 use crate::syntax::read::{Modules, expression, line, signature, stage_name, stage_rules};
@@ -23,6 +26,33 @@ use crate::tree::{EDGE_ATTRIBUTES, EdgeAttribute, EdgeKind};
 
 type R<T> = Result<T, Error>;
 type Map = HashMap<Id<Entry>, Id<Entry>>;
+const ROUNDS: usize = 64;
+
+/// What validation and layout need to know of a phase; the plan keeps only its node and program.
+struct Phase {
+    name: String,
+    walks: TreeSets,
+    reads: TreeSets,
+    builds: bool,
+    writes: bool,
+    parses: bool,
+    until_stable: bool,
+    limit: Option<Limit>,
+    program: Program,
+    needs: Option<Vec<u16>>,
+}
+
+impl Phase {
+    fn per_tree(&self, input: Id<TreeSet>) -> bool {
+        self.walks == TreeSets::only(input) && self.reads == TreeSets::default()
+    }
+}
+
+struct Group {
+    name: String,
+    phases: std::ops::Range<usize>,
+    max_passes: usize,
+}
 type Arity = HashMap<String, (u16, usize)>;
 type Tables = HashMap<String, (u16, Vec<String>)>;
 type Body = Vec<(Option<Parsed>, Parsed)>;
@@ -66,37 +96,60 @@ fn field(n: Option<Node<'_>>, key: &str) -> Option<String> {
     n.and_then(|n| get(n, key)).and_then(str).map(str::to_owned)
 }
 
-fn budget(n: Option<Node<'_>>) -> BudgetSpec {
-    BudgetSpec {
-        label: field(n, "label"),
-        tree: field(n, "tree"),
-        scope: field(n, "scope"),
+/// The config's budgets, resolved once per region, and the keys the regions named.
+struct Budgets<'a> {
+    set: &'a BTreeMap<String, u64>,
+    named: RefCell<BTreeSet<String>>,
+}
+
+impl Budgets<'_> {
+    fn limit(&self, n: Option<Node<'_>>, default: &str) -> Option<Limit> {
+        let limit = |key: &str| {
+            let name = field(n, key)?;
+            let ms = self.set.get(&name).copied();
+            self.named.borrow_mut().insert(name);
+            ms
+        };
+        let (label, tree, scope) = (field(n, "label"), limit("tree"), limit("scope"));
+        let set = label.is_some() || tree.is_some() || scope.is_some() || !default.is_empty();
+        set.then(|| Limit {
+            label: Box::leak(label.unwrap_or_else(|| default.into()).into_boxed_str()),
+            tree,
+            scope,
+            reason: field(n.and_then(|n| get(n, "exhausted")), "fail_input"),
+        })
+    }
+
+    fn check(&self) -> R<()> {
+        match self.set.keys().find(|k| !self.named.borrow().contains(*k)) {
+            Some(key) => err(
+                "unknown_budget",
+                format!("budget {key}: no region names it"),
+            ),
+            None => Ok(()),
+        }
     }
 }
 
-fn stubs(n: Node<'_>) -> StubSpec {
-    let text = |key| field(Some(n), key).unwrap_or_default();
-    StubSpec {
-        kind: text("kind"),
-        tag: text("tag"),
-        unread: text("unread"),
-        killed: (dict(n, "killed").into_iter())
+fn reasons(n: Option<Node<'_>>) -> Reasons {
+    Reasons {
+        unread: field(n, "unread").unwrap_or_default(),
+        killed: (n.into_iter().flat_map(|n| dict(n, "killed")))
             .map(|(k, v)| (k.to_owned(), yaml::text(v).to_owned()))
             .collect(),
-        other: text("other"),
+        other: field(n, "other").unwrap_or_default(),
     }
 }
 
 fn function(n: Node<'_>) -> R<(Option<String>, String)> {
     let parsed = yaml::rule(Rule::function, "function", n, yaml::text(n))?;
-    let path = parsed.top();
-    let mut parts = path.children().map(|p| text(p).to_owned());
+    let mut parts = parsed.top().children().map(|p| text(p).to_owned());
     Ok(match parts.next() {
         Some(module) => (
             Some(module),
             parts.next().expect("a module path names a function"),
         ),
-        None => (None, text(path).to_owned()),
+        None => (None, text(parsed.top()).to_owned()),
     })
 }
 
@@ -108,242 +161,423 @@ fn name_of(n: Node<'_>) -> &str {
     get(n, "name").and_then(str).unwrap_or_default()
 }
 
-impl Pipeline {
-    pub(crate) fn declare(symbols: &Symbols, modules: &Modules) -> R<Declared> {
-        let p = modules.pipeline;
-        let attributes = dict(p, "edge_attributes");
-        if attributes.len() > EDGE_ATTRIBUTES {
-            return Err(fail(
-                p,
-                "too_many_edge_attributes",
-                format!("pipeline.yaml declares more than {EDGE_ATTRIBUTES} edge attributes"),
-            ));
-        }
-        let edge_attributes = (attributes.into_iter())
-            .map(|(name, kind)| {
-                let table = [("node", true), ("symbol", false)];
-                let what = format!("edge attribute {name}: type");
-                Ok(EdgeAttribute {
-                    name: name.to_owned(),
-                    node: pick(kind, "unknown_attribute_type", &table, what)?,
-                })
-            })
-            .collect::<R<_>>()?;
-        let tree_sets: Vec<TreeSet> = (dict(p, "tree_sets").into_iter())
-            .map(|(name, kind)| {
-                let table = [("per_input", true), ("whole", false)];
-                let what = format!("tree set {name}: kind");
-                Ok(TreeSet {
-                    name: name.to_owned(),
-                    per_input: pick(kind, "unknown_tree_set_kind", &table, what)?,
-                })
-            })
-            .collect::<R<_>>()?;
-        if tree_sets.iter().filter(|s| s.per_input).count() != 1 {
-            return Err(fail(
-                p,
-                "per_input_count",
-                "pipeline.yaml declares one per_input tree set",
-            ));
-        }
-        let declared = Declared {
-            edges: Default::default(),
-            edge_attributes,
-            tree_sets,
-            kinds: Vec::new(),
-        };
-        strs(get(p, "edges"))
-            .into_iter()
-            .for_each(|e| _ = declared.edges.intern(e));
-        let mut kinds = Vec::new();
-        for kind in strs(get(p, "kinds")) {
-            let kind = usize::from(symbols.kinds.intern(kind));
-            kinds.resize(kinds.len().max(kind + 1), false);
-            kinds[kind] = true;
-        }
-        Ok(Declared { kinds, ..declared })
+pub(crate) fn declare(symbols: &Symbols, modules: &Modules) -> R<Declared> {
+    let p = modules.pipeline;
+    let attributes = dict(p, "edge_attributes");
+    if attributes.len() > EDGE_ATTRIBUTES {
+        return Err(fail(
+            p,
+            "too_many_edge_attributes",
+            format!("pipeline.yaml declares more than {EDGE_ATTRIBUTES} edge attributes"),
+        ));
     }
-
-    pub(crate) fn build(
-        symbols: &Symbols,
-        declared: &Declared,
-        modules: &Modules,
-        registered: Vec<Registration>,
-    ) -> R<Self> {
-        let registry = Registry::new(registered);
-        let p = modules.pipeline;
-        let shared = modules.data(&modules.shared)?;
-        let settings = (modules.sets.iter())
-            .map(|(order, _)| modules.data(order))
-            .collect::<R<Vec<_>>>()?;
-        let names: BTreeSet<&String> = std::iter::once(&shared)
-            .chain(&settings)
-            .flat_map(|d| d.keys())
-            .collect();
-        let ids = (names.iter().enumerate())
-            .map(|(at, &n)| (n.clone(), at as u16))
-            .collect();
-        let data = (settings.iter())
-            .map(|values| {
-                (names.iter())
-                    .map(|&name| {
-                        let mut out = Vals::new();
-                        if let Some(spec) = values.get(name) {
-                            data_vals(spec, symbols, declared, &mut out);
-                        }
-                        out
-                    })
-                    .collect()
+    let edge_attributes = (attributes.into_iter())
+        .map(|(name, kind)| {
+            let table = [("node", true), ("symbol", false)];
+            Ok(EdgeAttribute {
+                name: name.to_owned(),
+                node: pick(
+                    kind,
+                    "unknown_attribute_type",
+                    &table,
+                    format!("edge attribute {name}: type"),
+                )?,
             })
-            .collect();
-        let enclosing = (strs(get(p, "scopes")).into_iter())
-            .map(|k| symbols.kinds.intern(k))
-            .collect();
-        let roles = (registry.modules.iter())
-            .map(|m| bind_roles(p, symbols, m.name, m.kinds, m.tags))
-            .collect::<R<Vec<_>>>()?;
-        let mount = (registry.modules.iter().zip(&roles))
-            .find(|(m, _)| m.name == "core")
-            .map_or(0, |(_, r)| r.kinds[0]);
-        let rows = modules.rows()?;
-        let tables: Tables = (rows.iter().enumerate())
-            .map(|(at, r)| (r.name.clone(), (at as u16, r.values.clone())))
-            .collect();
-        let indexes = RefCell::new(Vec::new());
-        let vocab = Vocab { symbols, declared };
-        let c = Compiler::new(
-            &registry, modules, &shared, &ids, &settings, &tables, vocab, &indexes,
-        )?;
-        let (defs, overrides) = c.defs()?;
-        let hooks = c.hooks()?;
-        let phases = phases(p)
-            .map(|n| c.phase(n, &defs, &overrides, &hooks))
-            .collect::<R<Vec<_>>>()?;
-        let indexers = c.indexers()?;
-        let guards = (modules.guards.iter())
-            .map(|when| when.iter().map(|&n| c.guard(n)).collect::<R<Vec<_>>>())
-            .collect::<R<Vec<_>>>()?;
-        drop(c);
-        let guard_set = match get(p, "guards").and_then(str) {
-            None if !guards.is_empty() => {
-                return err(
-                    "guards_need_set",
-                    "modules carry guards, so pipeline.yaml names the guards tree set",
-                );
-            }
-            None => None,
-            Some(name) => Some(declared.tree_set(name).ok_or_else(|| {
-                Error::new("unknown_tree_set", format!("guards: no tree set {name}"))
-            })?),
-        };
-        let groups = (get(p, "groups").into_iter().flat_map(|n| n.children()))
-            .map(|g| group(g, &phases))
-            .collect::<R<Vec<_>>>()?;
-        let parse = budget(get(p, "parse"));
-        Ok(Self {
-            labels: std::sync::Arc::new(Labels {
-                functions: Labels::functions(&registry, &defs),
-                #[cfg(feature = "profile")]
-                indexes: Labels::indexes(&indexers),
-            }),
-            registry,
-            phases,
-            groups,
-            data,
-            defs,
-            enclosing,
-            roles,
-            indexers,
-            index_count: indexes.into_inner().len(),
-            rows,
-            settings,
-            hooks,
-            mount,
-            parse: Budgeted {
-                label: Box::leak(parse.label.as_deref().unwrap_or("parse").into()),
-                key: parse.tree,
-            },
-            stubs: get(p, "stubs").map(stubs),
-            guards,
-            guard_set,
         })
+        .collect::<R<_>>()?;
+    let tree_sets: Vec<TreeSet> = (dict(p, "tree_sets").into_iter())
+        .map(|(name, kind)| {
+            let table = [("per_input", 0), ("whole", 1), ("failures", 2)];
+            let at = format!("tree set {name}: kind");
+            let kind = pick(kind, "unknown_tree_set_kind", &table, at)?;
+            Ok(TreeSet {
+                name: name.to_owned(),
+                per_input: kind == 0,
+                failures: kind == 2,
+            })
+        })
+        .collect::<R<_>>()?;
+    if tree_sets.iter().filter(|s| s.per_input).count() != 1 {
+        return Err(fail(
+            p,
+            "per_input_count",
+            "pipeline.yaml declares one per_input tree set",
+        ));
     }
+    let declared = Declared {
+        edges: Default::default(),
+        edge_attributes,
+        tree_sets,
+        kinds: Vec::new(),
+    };
+    for e in strs(get(p, "edges")) {
+        declared.edges.intern(e);
+    }
+    let mut kinds = Vec::new();
+    for kind in strs(get(p, "kinds")) {
+        let kind = usize::from(symbols.kinds.intern(kind));
+        kinds.resize(kinds.len().max(kind + 1), false);
+        kinds[kind] = true;
+    }
+    Ok(Declared { kinds, ..declared })
+}
 
-    pub(crate) fn validate(&self, declared: &Declared) -> R<()> {
-        for phase in &self.phases {
-            let fail = |code, why: &str| err(code, format!("phase {}: {why}", phase.name));
-            let writes = phase.builds() || phase.passes.iter().any(|p| !p.tag_keys.is_empty());
-            match (phase.walks.iter().count(), phase.shared(), writes) {
-                (0, _, _) => fail("walks_nothing", "walks no trees")?,
-                (_, true, true) => fail(
-                    "writes_shared_reads",
-                    "writes trees that its other walks read",
-                )?,
-                (2.., false, _) => {
-                    fail("writes_many_sets", "writes trees, so it walks one tree set")?
+pub(crate) fn build(
+    symbols: &Symbols,
+    owned: Declared,
+    modules: &Modules,
+    registered: Vec<Registration>,
+    budgets: &BTreeMap<String, u64>,
+) -> R<(Plan, Runtime)> {
+    let budgets = Budgets {
+        set: budgets,
+        named: RefCell::default(),
+    };
+    let declared = &owned;
+    let registry = Registry::new(registered);
+    let p = modules.pipeline;
+    let shared = modules.data(&modules.shared)?;
+    let settings = (modules.sets.iter())
+        .map(|(order, _)| modules.data(order))
+        .collect::<R<Vec<_>>>()?;
+    let names: BTreeSet<&String> = std::iter::once(&shared)
+        .chain(&settings)
+        .flat_map(|d| d.keys())
+        .collect();
+    let ids = (names.iter().enumerate())
+        .map(|(at, &n)| (n.clone(), at as u16))
+        .collect();
+    let data = (settings.iter())
+        .map(|values| {
+            (names.iter())
+                .map(|&name| {
+                    let mut out = Vals::new();
+                    if let Some(spec) = values.get(name) {
+                        data_vals(spec, symbols, declared, &mut out);
+                    }
+                    out
+                })
+                .collect()
+        })
+        .collect();
+    let enclosing = (strs(get(p, "scopes")).into_iter())
+        .map(|k| symbols.kinds.intern(k))
+        .collect();
+    let roles = (registry.modules.iter())
+        .map(|m| bind_roles(p, symbols, m.name, m.kinds, m.tags))
+        .collect::<R<Vec<_>>>()?;
+    let mount = (registry.modules.iter().zip(&roles))
+        .find(|(m, _)| m.name == "core")
+        .map_or(0, |(_, r)| r.kinds[0]);
+    let rows = modules.rows()?;
+    let tables: Tables = (rows.iter().enumerate())
+        .map(|(at, r)| (r.name.clone(), (at as u16, r.values.clone())))
+        .collect();
+    let indexes = RefCell::new(Vec::new());
+    let vocab = Vocab { symbols, declared };
+    let c = Compiler::new(
+        &registry, modules, &shared, &ids, &settings, &tables, vocab, &indexes, &budgets,
+    )?;
+    let mut defs = Vec::new();
+    let overrides = c.defs(&mut defs)?;
+    let hooks = c.hooks()?;
+    let calls = def_calls(&defs);
+    let mut phases_of = Vec::new();
+    for n in phases(p) {
+        phases_of.push(c.phase(n, &overrides, &hooks, &calls)?);
+    }
+    let rules = c.indexers()?;
+    let guards = (modules.guards.iter())
+        .map(|when| when.iter().map(|&n| c.guard(n)).collect::<R<Vec<_>>>())
+        .collect::<R<Vec<_>>>()?;
+    drop(c);
+    let guards = match get(p, "guards").and_then(str) {
+        None if !guards.is_empty() => {
+            return err(
+                "guards_need_set",
+                "modules carry guards, so pipeline.yaml names the guards tree set",
+            );
+        }
+        None => None,
+        Some(name) => Some((
+            declared.tree_set(name).ok_or_else(|| {
+                Error::new("unknown_tree_set", format!("guards: no tree set {name}"))
+            })?,
+            guards,
+        )),
+    };
+    let named: Vec<&str> = phases_of.iter().map(|ph| ph.name.as_str()).collect();
+    let groups = (get(p, "groups").into_iter().flat_map(|n| n.children()))
+        .map(|g| group(g, &named))
+        .collect::<R<Vec<_>>>()?;
+    validate(&phases_of, &groups, declared)?;
+    let mut indexes: Vec<Vec<IndexRule>> = (0..indexes.into_inner().len())
+        .map(|_| Vec::new())
+        .collect();
+    for (id, rule) in rules {
+        indexes[id as usize].push(rule);
+    }
+    let parse = budgets.limit(get(p, "parse"), "parse");
+    let mut plan = Plan {
+        defs,
+        indexes,
+        ..Plan::default()
+    };
+    lay_out(&mut plan, phases_of, &groups, declared, parse);
+    budgets.check()?;
+    let runtime = Runtime {
+        registry,
+        data,
+        enclosing,
+        roles,
+        rows,
+        hooks,
+        mount,
+        guards,
+        setting: settings.into_iter().last().unwrap_or_default(),
+        failures: reasons(get(p, "failures")),
+        declared: owned,
+    };
+    Ok((plan, runtime))
+}
+
+fn def_calls(defs: &[Def]) -> Vec<Vec<Id<Entry>>> {
+    (defs.iter())
+        .map(|d| {
+            let mut out = Vec::new();
+            let cases = d
+                .cases
+                .wildcard
+                .iter()
+                .chain(d.cases.by_kind.values().flat_map(|c| c.iter()));
+            for c in cases {
+                c.body.calls(&mut |f| out.push(f));
+                if let Some(g) = &c.guard {
+                    g.calls(&mut |f| out.push(f));
                 }
-                _ if phase.builds() && phase.reads != TreeSets::default() => fail(
-                    "build_reads_other_sets",
-                    "builds or parses trees, so it reads no other tree set",
-                )?,
-                _ => {}
             }
+            out
+        })
+        .collect()
+}
+
+/// Chains the phases: fetch and parse, the per-tree phases, fetch set members and settle, the rest.
+/// A group loops back over its phases, and a stable reading phase over itself, while edges change.
+fn lay_out(
+    plan: &mut Plan,
+    phases: Vec<Phase>,
+    groups: &[Group],
+    declared: &Declared,
+    parse: Option<Limit>,
+) {
+    let input = declared.input_set();
+    let split = (phases.iter().position(|ph| !ph.per_tree(input)))
+        .into_iter()
+        .chain(groups.iter().map(|g| g.phases.start))
+        .min()
+        .unwrap_or(phases.len());
+    let trees = |sets, shape| Res::Trees { sets, shape };
+    let inputs = TreeSets::only(input);
+    let derived = TreeSets((1u64 << declared.tree_sets.len()) - 1 & !inputs.0);
+    let node = |name: &str, op, reads, writes, fan_out| PlanNode {
+        name: name.into(),
+        op,
+        reads,
+        writes,
+        needs: None,
+        fan_out,
+    };
+    plan.add(node(
+        "read",
+        OpId::Read,
+        vec![Res::Inputs],
+        vec![Res::Texts, Res::Failures],
+        Some(Res::Parsed),
+    ));
+    let at = plan.add(node(
+        "parse",
+        OpId::Parse,
+        vec![Res::Texts, Res::Parsed],
+        vec![trees(inputs, true), Res::Failures],
+        Some(Res::Parsed),
+    ));
+    if let Some(limit) = parse {
+        plan.regions.push(Region {
+            nodes: at..at + 1,
+            kind: RegionKind::Limit(limit),
+        });
+    }
+    let mut placed = Vec::new();
+    for (k, ph) in phases.into_iter().enumerate() {
+        if k == split {
+            sets(plan, derived);
         }
-        for (at, g) in self.groups.iter().enumerate() {
-            let overlaps =
-                |o: &&Group| o.phases.start < g.phases.end && g.phases.start < o.phases.end;
-            if let Some(other) = self.groups[..at].iter().find(overlaps) {
-                return err(
-                    "groups_share_phase",
-                    format!("groups {} and {} share a phase", other.name, g.name),
-                );
-            }
-        }
-        let grouped = |p: &Phase| {
-            let at = self.phases.iter().position(|q| std::ptr::eq(q, p));
-            (self.groups.iter()).any(|g| at.is_some_and(|at| g.phases.contains(&at)))
+        let open = k < split;
+        let walks = if open { inputs } else { ph.walks };
+        let fan_out = if open {
+            Res::Parsed
+        } else {
+            trees(walks, false)
         };
-        let late = |p: &Phase, set| p.walks.has(set) && p.builds() && !grouped(p);
-        let (own, rest) = self.split();
-        for phases in [own, rest] {
-            for set in (0..declared.tree_sets.len()).map(|s| Id::new(s as u32)) {
-                let Some(at) = phases.iter().position(|p| p.walks.has(set) && !p.builds()) else {
-                    continue;
-                };
-                if let Some(late) = phases[at..].iter().find(|p| late(p, set)) {
-                    return err(
-                        "build_after_freeze",
-                        format!(
-                            "phase {} builds or parses trees after phase {} froze them",
-                            late.name, phases[at].name
-                        ),
-                    );
-                }
-            }
+        let reading = !open && !ph.writes;
+        let mut reads = vec![trees(walks, false)];
+        if !open && ph.reads != TreeSets::default() {
+            reads.push(trees(ph.reads, false));
         }
-        let parses = |p: &Phase| p.passes.iter().any(|pass| pass.parses);
-        for (at, phase) in self.phases.iter().enumerate().filter(|(_, p)| parses(p)) {
-            let shares = |p: &&Phase| p.walks.0 & phase.walks.0 != 0;
-            if let Some(first) = self.phases[..at].iter().find(shares) {
+        let mut writes = vec![Res::Edges, Res::Rows];
+        if open {
+            writes.push(Res::Parsed);
+        }
+        match (reading, ph.builds) {
+            (true, _) => reads.push(Res::Edges),
+            (false, shape) => writes.push(trees(walks, shape)),
+        }
+        let program = plan.programs.len() as u16;
+        plan.programs.push(ph.program);
+        let at = plan.add(PlanNode {
+            needs: ph.needs.map(|n| (trees(walks, false), n.into())),
+            ..node(&ph.name, OpId::Walk(program), reads, writes, Some(fan_out))
+        });
+        if let Some(limit) = ph.limit {
+            plan.regions.push(Region {
+                nodes: at..at + 1,
+                kind: RegionKind::Limit(limit),
+            });
+        }
+        if reading && ph.until_stable {
+            looped(plan, at, at, ph.name, ROUNDS);
+        }
+        placed.push(at);
+    }
+    if split == placed.len() {
+        sets(plan, derived);
+    }
+    for g in groups {
+        let (first, last) = (placed[g.phases.start], placed[g.phases.end - 1]);
+        looped(plan, first, last, g.name.clone(), g.max_passes);
+    }
+}
+
+fn sets(plan: &mut Plan, derived: TreeSets) {
+    let node = |name: &str, op, reads, writes, fan_out| PlanNode {
+        name: String::from(name),
+        op,
+        reads,
+        writes,
+        needs: None,
+        fan_out,
+    };
+    plan.add(node(
+        "read sets",
+        OpId::Read,
+        vec![Res::Inputs],
+        vec![Res::Texts, Res::Failures],
+        Some(Res::Inputs),
+    ));
+    let writes = vec![Res::Trees {
+        sets: derived,
+        shape: true,
+    }];
+    let reads = vec![
+        Res::Trees {
+            sets: TreeSets(!derived.0),
+            shape: false,
+        },
+        Res::Texts,
+        Res::Failures,
+    ];
+    plan.add(node("sets", OpId::Sets, reads, writes, None));
+}
+
+fn looped(plan: &mut Plan, first: u32, last: u32, name: String, cap: usize) {
+    let watch = Res::Edges;
+    plan.edges.push(Edge {
+        from: last,
+        kind: Link::LoopBack { watch, cap },
+        to: first,
+    });
+    plan.regions.push(Region {
+        nodes: first..last + 1,
+        kind: RegionKind::Loop(name),
+    });
+}
+
+fn validate(phases: &[Phase], groups: &[Group], declared: &Declared) -> R<()> {
+    let phase = |k: usize| &phases[k];
+    let input = declared.input_set();
+    for k in 0..phases.len() {
+        let phase = phase(k);
+        let fail = |code, why: &str| err(code, format!("phase {}: {why}", phase.name));
+        let shared = phase.reads.0 & phase.walks.0 != 0;
+        match (phase.walks.iter().count(), shared, phase.writes) {
+            (0, _, _) => fail("walks_nothing", "walks no trees")?,
+            (_, true, true) => fail(
+                "writes_shared_reads",
+                "writes trees that its other walks read",
+            )?,
+            (2.., false, _) => fail("writes_many_sets", "writes trees, so it walks one tree set")?,
+            _ => {}
+        }
+    }
+    for (at, g) in groups.iter().enumerate() {
+        let overlaps = |o: &&Group| o.phases.start < g.phases.end && g.phases.start < o.phases.end;
+        if let Some(other) = groups[..at].iter().find(overlaps) {
+            return err(
+                "groups_share_phase",
+                format!("groups {} and {} share a phase", other.name, g.name),
+            );
+        }
+    }
+    let grouped = |k: usize| groups.iter().any(|g| g.phases.contains(&k));
+    let late = |k: usize, set| phase(k).walks.has(set) && phase(k).builds && !grouped(k);
+    let split = (0..phases.len())
+        .position(|k| !phase(k).per_tree(input))
+        .into_iter()
+        .chain(groups.iter().map(|g| g.phases.start))
+        .min()
+        .unwrap_or(phases.len());
+    for range in [0..split, split..phases.len()] {
+        for set in (0..declared.tree_sets.len()).map(|s| Id::new(s as u32)) {
+            let Some(at) = range
+                .clone()
+                .find(|&k| phase(k).walks.has(set) && !phase(k).builds)
+            else {
+                continue;
+            };
+            if let Some(k) = (at..range.end).find(|&k| late(k, set)) {
                 return err(
-                    "parse_after_first_phase",
+                    "build_after_freeze",
                     format!(
-                        "phase {} parses trees, but its mounts would miss phase {}",
-                        phase.name, first.name
+                        "phase {} builds or parses trees after phase {} froze them",
+                        phase(k).name,
+                        phase(at).name
                     ),
                 );
             }
         }
-        match rest.iter().find(|p| late(p, declared.input_set())) {
-            Some(late) => err(
-                "build_after_shared_read",
+    }
+    for k in (0..phases.len()).filter(|&k| phase(k).parses) {
+        let walks = phase(k).walks.0;
+        if let Some(first) = (0..k).find(|&j| phase(j).walks.0 & walks != 0) {
+            return err(
+                "parse_after_first_phase",
                 format!(
-                    "phase {} builds trees after a phase that reads more than one tree",
-                    late.name
+                    "phase {} parses trees, but its mounts would miss phase {}",
+                    phase(k).name,
+                    phase(first).name
                 ),
-            ),
-            None => Ok(()),
+            );
         }
+    }
+    match (split..phases.len()).find(|&k| late(k, declared.input_set())) {
+        Some(k) => err(
+            "build_after_shared_read",
+            format!(
+                "phase {} builds trees after a phase that reads more than one tree",
+                phase(k).name
+            ),
+        ),
+        None => Ok(()),
     }
 }
 
@@ -361,7 +595,7 @@ fn data_vals(spec: &DataSpec, symbols: &Symbols, declared: &Declared, out: &mut 
     }
 }
 
-fn group(n: Node<'_>, phases: &[Phase]) -> R<Group> {
+fn group(n: Node<'_>, phases: &[&str]) -> R<Group> {
     let name = name_of(n);
     let fail = |code, why: String| fail(n, code, format!("group {name}: {why}"));
     let until = get(n, "until").and_then(str).unwrap_or_default();
@@ -369,7 +603,7 @@ fn group(n: Node<'_>, phases: &[Phase]) -> R<Group> {
         return Err(fail("unknown_until", format!("unknown until: {until}")));
     }
     let listed = strs(get(n, "phases"));
-    let at = |phase: &str| match phases.iter().position(|p| p.name == phase) {
+    let at = |phase: &str| match phases.iter().position(|p| *p == phase) {
         Some(at) => Ok(at),
         None => Err(fail("unknown_phase", format!("unknown phase: {phase}"))),
     };
@@ -377,8 +611,9 @@ fn group(n: Node<'_>, phases: &[Phase]) -> R<Group> {
         return Err(fail("group_loops_nothing", "loops no phases".into()));
     };
     let (start, end) = (at(first)?, at(last)? + 1);
-    if !(phases[start..end.max(start)].iter())
-        .map(|p| p.name.as_str())
+    if !phases[start..end.max(start)]
+        .iter()
+        .copied()
         .eq(listed.iter().copied())
     {
         return Err(fail(
@@ -390,7 +625,7 @@ fn group(n: Node<'_>, phases: &[Phase]) -> R<Group> {
     Ok(Group {
         name: name.to_owned(),
         phases: start..end,
-        max_passes: max_passes.unwrap_or(crate::vm::fixpoint::Fixpoint::ROUNDS as usize),
+        max_passes: max_passes.unwrap_or(ROUNDS),
     })
 }
 
@@ -507,11 +742,91 @@ fn calls_super(cases: &Body) -> bool {
     (cases.iter()).any(|(rule, value)| calls(value) || rule.as_ref().is_some_and(calls))
 }
 
-struct Written<'p> {
-    entry: Node<'p>,
-    rule: Parsed,
-    rewrite: Option<Parsed>,
-    origin: String,
+fn expressions(scope: &Scope, value: Node<'_>, out: &mut Vec<Expr>) -> R<()> {
+    match value.kind() {
+        STR => out.push(expr(scope, &expression(value)?)?),
+        SEQ => value
+            .children()
+            .try_for_each(|item| expressions(scope, item, out))?,
+        _ => {
+            return Err(fail(
+                value,
+                "bad_value",
+                "a value is an expression or a list of them",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn expr(scope: &Scope, value: &Parsed) -> R<Expr> {
+    scope.expr(value.top()).map_err(within(value.src()))
+}
+
+fn shadows(binds: &Map, overrides: &[Map]) -> Vec<Map> {
+    let none = Map::new();
+    (overrides.iter().chain([&none]))
+        .map(|own| {
+            let mut shadow = own.clone();
+            shadow.extend(
+                binds
+                    .iter()
+                    .map(|(&of, &to)| (of, own.get(&to).copied().unwrap_or(to))),
+            );
+            shadow
+        })
+        .collect()
+}
+
+/// For each function and def, the module slots whose flow state it can reach, and which
+/// functions the phase's rules reach at all.
+fn reach(
+    registry: &Registry,
+    defs: &[Vec<Id<Entry>>],
+    shadows: &[Map],
+    hooks: &[Vec<Id<Entry>>],
+    rules: &[Id<Entry>],
+) -> (Vec<u64>, Vec<bool>) {
+    let base = registry.table.len();
+    let count = base + defs.len();
+    let mut calls: Vec<Vec<Id<Entry>>> = vec![Vec::new(); count];
+    for (at, def) in defs.iter().enumerate() {
+        calls[base + at].extend(def);
+    }
+    for (at, f) in registry.table.iter().enumerate() {
+        calls[at].extend(&hooks[usize::from(f.slot)]);
+    }
+    for (&of, &to) in shadows.iter().flatten() {
+        calls[of.index()].push(to);
+    }
+    let mut flow: Vec<u64> = (0..count)
+        .map(|at| match registry.table.get(at) {
+            Some(f) if f.reads_state() => 1 << f.slot,
+            _ => 0,
+        })
+        .collect();
+    let mut changed = true;
+    while std::mem::take(&mut changed) {
+        for at in 0..count {
+            let found = calls[at].iter().fold(flow[at], |f, c| f | flow[c.index()]);
+            changed |= found != flow[at];
+            flow[at] = found;
+        }
+    }
+    let (mut reached, mut todo) = (vec![false; count], rules.to_vec());
+    while let Some(c) = todo.pop() {
+        if !std::mem::replace(&mut reached[c.index()], true) {
+            todo.extend(&calls[c.index()]);
+        }
+    }
+    (flow, reached)
+}
+
+pub(crate) struct Written<'p> {
+    pub(crate) entry: Node<'p>,
+    pub(crate) rule: Parsed,
+    pub(crate) rewrite: Option<Parsed>,
+    pub(crate) origin: String,
     repeat: bool,
     owner: Option<u8>,
     shapes: &'p Shapes,
@@ -521,6 +836,14 @@ impl Written<'_> {
     fn fail(&self) -> impl Fn(Error) -> Error + '_ {
         move |e| locate(self.entry)(within(self.rule.src())(e).context(&self.origin))
     }
+}
+
+/// One pass's compiled cases, before the scan node holds them.
+struct Rules {
+    cases: Vec<Case>,
+    repeat: bool,
+    tags: bool,
+    parses: bool,
 }
 
 struct Compiler<'a> {
@@ -537,6 +860,7 @@ struct Compiler<'a> {
     declared: &'a Declared,
     indexes: &'a RefCell<Vec<IndexSpec>>,
     tables: &'a Tables,
+    budgets: &'a Budgets<'a>,
 }
 
 impl<'a> Compiler<'a> {
@@ -553,6 +877,7 @@ impl<'a> Compiler<'a> {
         tables: &'a Tables,
         vocab: Vocab<'a>,
         indexes: &'a RefCell<Vec<IndexSpec>>,
+        budgets: &'a Budgets<'a>,
     ) -> R<Self> {
         let mut defs: Arity = HashMap::new();
         let mut next = 0u16;
@@ -575,11 +900,13 @@ impl<'a> Compiler<'a> {
                     None => defs.get(&target).map(|&(_, arity)| arity),
                 };
                 let Some(arity) = arity else {
-                    let phase = name_of(phase);
                     return Err(fail(
                         to,
                         "unknown_function",
-                        format!("phase {phase}: define {name}: no function {target}"),
+                        format!(
+                            "phase {}: define {name}: no function {target}",
+                            name_of(phase)
+                        ),
                     ));
                 };
                 defs.insert(name.to_owned(), (next, arity));
@@ -616,6 +943,7 @@ impl<'a> Compiler<'a> {
             declared: vocab.declared,
             indexes,
             tables,
+            budgets,
         })
     }
 
@@ -646,9 +974,8 @@ impl<'a> Compiler<'a> {
 
     fn core(&self, name: &str, args: Vec<Expr>) -> Expr {
         let f = self.registry.lookup("core", name);
-        let f = f.expect("the core module declares the rule writes");
         Expr::Call {
-            f,
+            f: f.expect("the core module declares the rule writes"),
             direct: false,
             args: args.into(),
         }
@@ -721,39 +1048,30 @@ impl<'a> Compiler<'a> {
             .collect()
     }
 
-    fn defs(&self) -> R<(Vec<Def>, Vec<Map>)> {
-        let (mut defs, mut latest) = (Vec::new(), Arity::new());
+    fn defs(&self, defs: &mut Vec<Def>) -> R<Vec<Map>> {
+        let mut latest = Arity::new();
         self.walk(
             &self.m.shared,
             &[],
             None,
             &mut latest,
-            &mut defs,
+            defs,
             &mut Map::new(),
         )?;
         for (name, arity) in &self.phased {
-            defs.push(Def {
-                name: name.as_str().into(),
-                cases: Cases::new(Vec::new(), Vec::new()),
-                slots: (*arity).max(1),
-                cache: Cache::Off,
-            });
-            latest.insert(name.clone(), ((defs.len() - 1) as u16, *arity));
+            let slots = (*arity).max(1);
+            let _ = slots;
+            let at = define(defs, name.clone(), Cache::Off, Vec::new());
+            latest.insert(name.clone(), (at, *arity));
         }
         let mut overrides = Vec::new();
         for (at, (order, _)) in self.m.sets.iter().enumerate() {
             let (mut own, mut chain) = (Map::new(), latest.clone());
-            self.walk(
-                order,
-                &self.m.shared,
-                Some(at as u8),
-                &mut chain,
-                &mut defs,
-                &mut own,
-            )?;
+            let owner = Some(at as u8);
+            self.walk(order, &self.m.shared, owner, &mut chain, defs, &mut own)?;
             overrides.push(own);
         }
-        Ok((defs, overrides))
+        Ok(overrides)
     }
 
     fn walk(
@@ -807,8 +1125,13 @@ impl<'a> Compiler<'a> {
                 }
                 found => found.copied(),
             };
-            defs.push(self.def(&name, &params, &cases, cache, &origin, e, owner, shared)?);
-            let id = (defs.len() - 1) as u16;
+            let at = |err: Error| locate(e)(err.context(format_args!("{origin}: define {name}")));
+            let compiled = self.def(&params, &cases, owner, shared, &at)?;
+            let label = match owner {
+                Some(_) => format!("{name} ({origin})"),
+                None => name.clone(),
+            };
+            let id = define(defs, label, cache, compiled);
             if let Some(&(base, _)) = self.defs.get(&name) {
                 own.insert(self.registry.def_id(base), self.registry.def_id(id));
             }
@@ -817,23 +1140,15 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "a definition lowers from its parsed head and body"
-    )]
     fn def(
         &self,
-        name: &str,
         params: &[String],
         cases: &Body,
-        cache: Cache,
-        origin: &str,
-        e: Node<'_>,
         owner: Option<u8>,
         shared: Option<(u16, usize)>,
-    ) -> R<Def> {
-        let at = |err: Error| locate(e)(err.context(format_args!("{origin}: define {name}")));
-        let (mut compiled, mut slots) = (Vec::new(), params.len().max(1));
+        at: &dyn Fn(Error) -> Error,
+    ) -> R<Vec<Case>> {
+        let mut compiled = Vec::new();
         for (rule, value) in cases {
             let rule = rule.as_ref();
             let in_rule = |e: Error| match rule {
@@ -859,32 +1174,29 @@ impl<'a> Compiler<'a> {
                 let scope = self.scope(&cell, false, shared, owner);
                 let guard = rule.and_then(when_of).map(|w| scope.expr(w));
                 let guard = guard.transpose().map_err(in_rule)?;
-                let body = scope
+                let value = scope
                     .expr(value.top())
                     .map_err(|e| in_rule(within(value.src())(e)))?;
-                slots = slots.max(cell.borrow().len());
-                compiled.push((0, (m, guard, body)));
+                compiled.push(Case {
+                    group: 0,
+                    pattern: m.map(std::sync::Arc::new),
+                    guard,
+                    body: value,
+                    slots: cell.borrow().len().max(params.len()).max(1),
+                    stop: false,
+                    templates: Box::new([]),
+                });
             }
         }
-        let stops = vec![false; compiled.len()];
-        let name = match owner {
-            Some(_) => format!("{name} ({origin})").into(),
-            None => name.into(),
-        };
-        Ok(Def {
-            name,
-            cases: Cases::new(compiled, stops),
-            slots,
-            cache,
-        })
+        Ok(compiled)
     }
 
     fn phase(
         &self,
         n: Node<'_>,
-        defs: &[Def],
         overrides: &[Map],
         hooks: &[Vec<Id<Entry>>],
+        def_calls: &[Vec<Id<Entry>>],
     ) -> R<Phase> {
         let name = name_of(n);
         let named = |what: &str, word: &str| match get(n, what) {
@@ -915,35 +1227,35 @@ impl<'a> Compiler<'a> {
                 format!("phase {name}: a phase's sections are all groups or all passes"),
             ));
         }
-        let (mut passes, mut by_lang, mut mounted_by_lang) = (Vec::new(), Vec::new(), Vec::new());
+        let mut passes: Vec<(usize, bool, Rules)> = Vec::new();
         if grouped {
-            let mut cases = Vec::new();
+            let mut stages = Vec::new();
             for (at, own) in sets.iter().enumerate() {
                 let own = own.iter().filter(|(m, _)| !self.m.shared.contains(m));
-                cases.extend(own.map(|&(m, s)| (m, s, Some(at as u8))));
+                stages.extend(own.map(|&(m, s)| (m, s, Some(at as u8))));
             }
-            cases.extend(shared.iter().map(|&(m, s)| (m, s, None)));
-            passes.push(self.pass(name, &cases, post)?);
-            by_lang = vec![vec![0]; sets.len()];
-            mounted_by_lang = vec![Vec::new(); sets.len()];
+            stages.extend(shared.iter().map(|&(m, s)| (m, s, None)));
+            let rules = self.pass(name, &stages)?;
+            passes.push((usize::MAX, false, rules));
         } else {
             for (at, stages) in sets.iter().enumerate() {
-                let (mut mine, mut inside) = (Vec::new(), Vec::new());
                 for &(m, s) in stages {
-                    let list = if flag(s, "mounted") {
-                        &mut inside
-                    } else {
-                        &mut mine
-                    };
-                    list.push(passes.len() as u16);
-                    passes.push(self.pass(name, &[(m, s, Some(at as u8))], post)?);
+                    let rules = self.pass(name, &[(m, s, Some(at as u8))])?;
+                    passes.push((at, flag(s, "mounted"), rules));
                 }
-                by_lang.push(mine);
-                mounted_by_lang.push(inside);
             }
         }
         let shadows = shadows(&defines, overrides);
-        let (deps, modules, reached) = reach(self.registry, defs, &shadows, hooks, &passes);
+        let mut called = Vec::new();
+        for (_, _, rules) in &passes {
+            for c in &rules.cases {
+                c.body.calls(&mut |id| called.push(id));
+                if let Some(g) = &c.guard {
+                    g.calls(&mut |id| called.push(id));
+                }
+            }
+        }
+        let (_, reached) = reach(self.registry, def_calls, &shadows, hooks, &called);
         for (called, _) in &self.phased {
             let id = self.registry.def_id(self.defs[called].0);
             if reached[id.index()] && !defines.contains_key(&id) {
@@ -969,23 +1281,49 @@ impl<'a> Compiler<'a> {
                 }
             })
         };
-        let budget = budget(get(n, "budget"));
-        let label = budget.label.as_deref().unwrap_or(name);
+        let parses = passes.iter().any(|(_, _, r)| r.parses);
+        let built = |r: &Rules| r.cases.iter().any(|c| !c.templates.is_empty());
+        let builds = flag(n, "builds") || parses || passes.iter().any(|(_, _, r)| built(r));
+        let writes = builds || passes.iter().any(|(_, _, r)| r.tags);
+        let mut program = Program {
+            cap: ROUNDS,
+            shadows,
+            ..Program::default()
+        };
+        let mut needs = Some(Vec::new());
+        for (set, mounted, rules) in passes {
+            let cases = Cases::new(rules.cases);
+            needs = needs.zip(cases.needs()).map(|(mut n, k)| {
+                n.extend(k);
+                n
+            });
+            let at = program.walks.len();
+            program.walks.push(Walk {
+                post,
+                repeat: rules.repeat,
+                cases,
+            });
+            match set {
+                usize::MAX => (0..sets.len())
+                    .for_each(|r| program.by_rules.entry((r, false)).or_default().push(at)),
+                set => program.by_rules.entry((set, mounted)).or_default().push(at),
+            }
+        }
+        if let Some(n) = &mut needs {
+            n.sort_unstable();
+            n.dedup();
+        }
         Ok(Phase {
             name: name.to_owned(),
-            label: Box::leak(label.into()),
             walks: tree_sets("walks")?,
             reads: tree_sets("reads")?,
-            budget,
-            input: self.declared.input_set(),
+            builds,
+            writes,
+            parses,
             until_stable,
-            declared_builds: flag(n, "builds"),
-            modules,
-            deps,
-            shadows,
-            passes,
-            by_lang,
-            mounted_by_lang,
+            limit: self.budgets.limit(get(n, "budget"), ""),
+            program,
+            needs,
         })
     }
 
@@ -1007,7 +1345,7 @@ impl<'a> Compiler<'a> {
                     None => {
                         return fail("unknown_function", format!("no function {module}.{target}"));
                     }
-                    Some(id) if registry.function(id).kind == Kind::Effect => {
+                    Some(id) if !registry.function(id).writes.is_empty() => {
                         return fail(
                             "function_has_effects",
                             format!("{module}.{target} has effects"),
@@ -1083,7 +1421,7 @@ impl<'a> Compiler<'a> {
         Ok(out)
     }
 
-    fn pass(&self, phase: &str, stages: &[(usize, Node<'a>, Option<u8>)], post: bool) -> R<Pass> {
+    fn pass(&self, phase: &str, stages: &[(usize, Node<'a>, Option<u8>)]) -> R<Rules> {
         let mut groups: Vec<(Option<&str>, Vec<Written>)> = Vec::new();
         for &(m, stage, owner) in stages {
             let written = self.written(phase, m, stage, owner)?;
@@ -1102,18 +1440,12 @@ impl<'a> Compiler<'a> {
                 }
             }
         }
-        let mut pass = Pass {
-            cases: Cases::new(Vec::new(), Vec::new()),
-            slots: 1,
-            templates: Vec::new(),
-            post,
-            repeat: stages
-                .iter()
-                .any(|(_, s, _)| s.is(MAP) && flag(*s, "repeat")),
-            tag_keys: Vec::new(),
+        let mut rules = Rules {
+            cases: Vec::new(),
+            repeat: (stages.iter()).any(|(_, s, _)| s.is(MAP) && flag(*s, "repeat")),
+            tags: false,
             parses: false,
         };
-        let (mut cases, mut stops) = (Vec::new(), Vec::new());
         for (group, (_, written)) in groups.into_iter().enumerate() {
             for w in &written {
                 let Some(pattern) = pattern_of(&w.rule) else {
@@ -1129,15 +1461,12 @@ impl<'a> Compiler<'a> {
                     )));
                 }
                 for owner in self.owners(pattern, w.owner) {
-                    let (m, guard, value, stop) =
-                        self.case(w, pattern, owner, cases.len(), &mut pass)?;
-                    stops.push(stop);
-                    cases.push((group as u16, (Some(m), guard, value)));
+                    let case = self.case(w, pattern, owner, group as u16, &mut rules)?;
+                    rules.cases.push(case);
                 }
             }
         }
-        pass.cases = Cases::new(cases, stops);
-        Ok(pass)
+        Ok(rules)
     }
 
     fn case(
@@ -1145,23 +1474,22 @@ impl<'a> Compiler<'a> {
         w: &Written,
         pattern: Node<'_>,
         owner: Option<u8>,
-        case: usize,
-        pass: &mut Pass,
-    ) -> R<(Match, Option<Expr>, Expr, bool)> {
+        group: u16,
+        rules: &mut Rules,
+    ) -> R<Case> {
         let in_rule = w.fail();
         let mut m = (self.matcher(pattern, w.rule.src(), owner, &[])).map_err(&in_rule)?;
         let guard_slots = RefCell::new(m.slots.clone());
         let guard = when_of(&w.rule).map(|e| self.scope(&guard_slots, true, None, owner).expr(e));
         let guard = guard.transpose().map_err(&in_rule)?;
         let cell = RefCell::new(m.slots.clone());
+        let mut made = Vec::new();
         let (value, stop) = match &w.rewrite {
             Some(value) => {
                 let in_value = |e: Error| in_rule(within(value.src())(e));
-                let built = pass.templates.len();
                 let value = self
-                    .rewrite(value, &m, case as u16, &cell, w.shapes, pass)
+                    .rewrite(value, &m, &cell, w.shapes, &mut made, &mut rules.tags)
                     .map_err(in_value)?;
-                let made = &pass.templates[built..];
                 if w.repeat && made.iter().any(|t| !t.replace) {
                     return Err(in_value(Error::new(
                         "repeat_appends",
@@ -1180,9 +1508,7 @@ impl<'a> Compiler<'a> {
                     })
                     .transpose()
                     .map_err(&in_rule)?;
-                let value = self
-                    .values_of(first(w.entry), &cell, owner)
-                    .map_err(&in_rule)?;
+                let value = (self.values_of(first(w.entry), &cell, owner)).map_err(&in_rule)?;
                 let value = match step {
                     Some(((kind, lacking), target)) => {
                         m.edge = Some((kind, lacking));
@@ -1198,19 +1524,27 @@ impl<'a> Compiler<'a> {
             }
         };
         let parse = self.registry.lookup("core", "parse");
-        value.calls(&mut |f| pass.parses |= Some(f) == parse);
-        pass.slots = pass.slots.max(cell.borrow().len());
-        Ok((m, guard, value, stop))
+        value.calls(&mut |f| rules.parses |= Some(f) == parse);
+        let slots = cell.borrow().len().max(guard_slots.borrow().len());
+        Ok(Case {
+            group,
+            pattern: Some(std::sync::Arc::new(m)),
+            guard,
+            body: value,
+            slots,
+            stop,
+            templates: made.into_iter().map(std::sync::Arc::new).collect(),
+        })
     }
 
     fn rewrite(
         &self,
         value: &Parsed,
         m: &Match,
-        case: u16,
         slots: &RefCell<Slots>,
         shapes: &Shapes,
-        pass: &mut Pass,
+        templates: &mut Vec<Template>,
+        tagged: &mut bool,
     ) -> R<Expr> {
         let top = value.top();
         if rule(top) == Rule::expr {
@@ -1254,9 +1588,8 @@ impl<'a> Compiler<'a> {
                         self.symbols.syms.intern(text(part).trim_matches('\'')),
                     )),
                 };
-                let key = self.symbols.syms.intern(key);
-                pass.tag_keys.push(key);
-                tags.push((key, val));
+                *tagged = true;
+                tags.push((self.symbols.syms.intern(key), val));
             }
         }
         let mut unique = (unique.map(|p| {
@@ -1276,12 +1609,11 @@ impl<'a> Compiler<'a> {
             }
         }
         for tpl in tpls {
-            let mut args = vec![number(pass.templates.len() as u32), Expr::Var(0)];
+            let mut args = vec![number(templates.len() as u32), Expr::Var(0)];
             args.extend(tags.iter().map(|(_, val)| val.clone()));
             args.extend(tpl.texts().into_iter().cloned());
             writes.push(self.core("build", args));
-            pass.templates.push(Template {
-                case,
+            templates.push(Template {
                 tpl,
                 replace,
                 unique: unique.take(),
@@ -1408,7 +1740,7 @@ impl<'a> Compiler<'a> {
         ))
     }
 
-    fn indexers(&self) -> R<Vec<Indexer>> {
+    fn indexers(&self) -> R<Vec<(u32, IndexRule)>> {
         let indexes = self.indexes.borrow().clone();
         let mut out = Vec::new();
         for (id, index) in indexes.iter().enumerate() {
@@ -1416,7 +1748,7 @@ impl<'a> Compiler<'a> {
             let fail = |e: Error| e.context(format_args!("index {pattern}"));
             for owner in self.owners(index.pattern.top(), None) {
                 let at = (self.matcher(index.pattern.top(), pattern, owner, &[])).map_err(fail)?;
-                let key_expr = match (&index.key, key) {
+                let key = match (&index.key, key) {
                     (Some(e), Some(src)) => {
                         (self.scope(&RefCell::new(at.slots.clone()), false, None, index.owner))
                             .expr(e.top())
@@ -1425,222 +1757,18 @@ impl<'a> Compiler<'a> {
                     _ if at.slots.len() > 1 => Expr::Var(1),
                     _ => Expr::Var(0),
                 };
-                let label = format!("{pattern} by {}", key.as_deref().unwrap_or("$1")).into();
-                out.push(Indexer {
-                    at,
-                    id: Id::new(id as u32),
-                    key: key_expr,
-                    label,
-                });
+                out.push((id as u32, IndexRule { pattern: at, key }));
             }
         }
         Ok(out)
     }
 }
 
-fn expressions(scope: &Scope, value: Node<'_>, out: &mut Vec<Expr>) -> R<()> {
-    match value.kind() {
-        STR => out.push(expr(scope, &expression(value)?)?),
-        SEQ => value
-            .children()
-            .try_for_each(|item| expressions(scope, item, out))?,
-        _ => {
-            return Err(fail(
-                value,
-                "bad_value",
-                "a value is an expression or a list of them",
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn expr(scope: &Scope, value: &Parsed) -> R<Expr> {
-    scope.expr(value.top()).map_err(within(value.src()))
-}
-
-fn shadows(binds: &Map, overrides: &[Map]) -> Vec<Map> {
-    let none = Map::new();
-    (overrides.iter().chain([&none]))
-        .map(|own| {
-            let mut shadow = own.clone();
-            shadow.extend(
-                binds
-                    .iter()
-                    .map(|(&of, &to)| (of, own.get(&to).copied().unwrap_or(to))),
-            );
-            shadow
-        })
-        .collect()
-}
-
-fn reach(
-    registry: &Registry,
-    defs: &[Def],
-    shadows: &[Map],
-    hooks: &[Vec<Id<Entry>>],
-    passes: &[Pass],
-) -> (Vec<u64>, Vec<u8>, Vec<bool>) {
-    let base = registry.table.len();
-    let count = base + defs.len();
-    let mut calls: Vec<Vec<Id<Entry>>> = vec![Vec::new(); count];
-    for (at, def) in defs.iter().enumerate() {
-        def.calls(&mut |c| calls[base + at].push(c));
-    }
-    for (at, f) in registry.table.iter().enumerate() {
-        calls[at].extend(&hooks[usize::from(f.slot)]);
-    }
-    for (&of, &to) in shadows.iter().flatten() {
-        calls[of.index()].push(to);
-    }
-    let mut reach: Vec<(u64, u64)> = (0..count)
-        .map(|at| match registry.table.get(at) {
-            Some(f) => (
-                1 << f.slot,
-                if f.kind == Kind::Flow { 1 << f.slot } else { 0 },
-            ),
-            None => (0, 0),
-        })
-        .collect();
-    let mut changed = true;
-    while std::mem::take(&mut changed) {
-        for at in 0..count {
-            let found = calls[at].iter().fold(reach[at], |(any, flow), c| {
-                let (a, f) = reach[c.index()];
-                (any | a, flow | f)
-            });
-            changed |= found != reach[at];
-            reach[at] = found;
-        }
-    }
-    let (mut used, mut reached, mut todo) = (0u64, vec![false; count], Vec::new());
-    for pass in passes {
-        pass.cases.calls(&mut |c| {
-            used |= reach[c.index()].0;
-            todo.push(c);
-        });
-    }
-    while let Some(c) = todo.pop() {
-        if !std::mem::replace(&mut reached[c.index()], true) {
-            todo.extend(&calls[c.index()]);
-        }
-    }
-    let modules = (0..registry.modules.len() as u8)
-        .filter(|&s| used & (1 << s) != 0)
-        .collect();
-    (
-        reach.into_iter().map(|(_, flow)| flow).collect(),
-        modules,
-        reached,
-    )
-}
-
-fn cancelled_tags(stage: &str, pairs: &[Written]) -> R<()> {
-    for (later, general) in pairs.iter().enumerate() {
-        let Some(kind) = pattern_of(&general.rule).and_then(bare) else {
-            continue;
-        };
-        if when_of(&general.rule).is_some() {
-            continue;
-        }
-        let overwrites: Vec<_> = notes(general).into_iter().map(note_parts).collect();
-        let specifics =
-            (pairs[..later].iter()).filter(|s| pattern_of(&s.rule).and_then(anchor) == Some(kind));
-        for specific in specifics {
-            for (key, on, value) in notes(specific).into_iter().map(note_parts) {
-                if overwrites
-                    .iter()
-                    .any(|&(k, o, v)| k == key && o == on && !same(v, value))
-                {
-                    return Err(fail(
-                        general.entry,
-                        "rule_order_clash",
-                        format!(
-                            "{}: stage {stage}: {:?} sets #{key} on every node {:?} matches, so the earlier \
-                         rule's value never stays; put the general rule first",
-                            general.origin,
-                            general.rule.src(),
-                            specific.rule.src()
-                        ),
-                    ));
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn notes<'p>(w: &'p Written<'_>) -> Vec<Node<'p>> {
-    let Some(value) = &w.rewrite else {
-        return Vec::new();
-    };
-    let top = value.top();
-    match rule(top) {
-        Rule::build => top.children().filter(|n| rule(*n) == Rule::note).collect(),
-        _ => Vec::new(),
-    }
-}
-
-fn note_parts(note: Node<'_>) -> (&str, Option<&str>, Node<'_>) {
-    let value = note.children().last().expect("a note has a value");
-    (text(first(note)), child(note, Rule::kind).map(text), value)
-}
-
-fn same(a: Node<'_>, b: Node<'_>) -> bool {
-    let (a, b) = (unwrapped(a), unwrapped(b));
-    let name = |n| text(n).trim_start_matches(['@', '$']);
-    let key = |n: Node<'_>| n.children().nth(1).map(|k| text(k).trim().to_owned());
-    rule(a) == rule(b)
-        && match rule(a) {
-            Rule::note_text => text(a).trim_matches('\'') == text(b).trim_matches('\''),
-            Rule::capture => name(a) == name(b),
-            Rule::index => text(first(a)) == text(first(b)) && key(a) == key(b),
-            _ if a.children().next().is_none() => text(a) == text(b),
-            _ => {
-                a.children().count() == b.children().count()
-                    && a.children().zip(b.children()).all(|(x, y)| same(x, y))
-            }
-        }
-}
-
-fn pattern_of(line: &Parsed) -> Option<Node<'_>> {
-    Some(line.top()).filter(|n| rule(*n) != Rule::wildcard)
-}
-
-fn when_of(line: &Parsed) -> Option<Node<'_>> {
-    child(line.root(), Rule::expr)
-}
-
-fn anchor(p: Node<'_>) -> Option<&str> {
-    fn kind(n: Node<'_>) -> Option<&str> {
-        (rule(n) == Rule::kind).then(|| text(n))
-    }
-    match rule(p) {
-        Rule::p_node => kind(first(p)),
-        Rule::p_cap | Rule::p_var => match child(p, Rule::p_node) {
-            Some(guard) => kind(first(guard)),
-            None => {
-                let mut kinds = child(p, Rule::test)?.children();
-                match (kinds.next(), kinds.next()) {
-                    (Some(k), None) => kind(k),
-                    _ => None,
-                }
-            }
-        },
-        _ => None,
-    }
-}
-
-fn bare(p: Node<'_>) -> Option<&str> {
-    let items = |n: Node<'_>| {
-        n.children()
-            .skip(1)
-            .filter(|c| rule(*c) != Rule::optional)
-            .count()
-    };
-    match rule(p) {
-        Rule::p_node if items(p) > 0 => None,
-        Rule::p_cap if child(p, Rule::p_node).is_some_and(|g| items(g) > 0) => None,
-        _ => anchor(p),
-    }
+fn define(defs: &mut Vec<Def>, name: String, cache: Cache, cases: Vec<Case>) -> u16 {
+    defs.push(Def {
+        name,
+        cache,
+        cases: Cases::new(cases),
+    });
+    defs.len() as u16 - 1
 }

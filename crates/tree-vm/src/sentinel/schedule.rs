@@ -1,7 +1,5 @@
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
-use rayon::prelude::*;
-
 use crate::base::error::Error;
 use crate::sentinel::{Meter, Stop};
 
@@ -35,10 +33,6 @@ pub struct Panicked {
 }
 
 impl Scheduler {
-    pub(crate) fn ambient() -> Self {
-        Self { pool: None }
-    }
-
     fn threads(threads: usize, stack_bytes: usize) -> Result<Self, Error> {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
@@ -53,22 +47,6 @@ impl Scheduler {
             Some(pool) => pool.install(work),
             None => work(),
         }
-    }
-
-    pub(crate) fn each<T: Send>(
-        &self,
-        n: usize,
-        work: impl Fn(usize) -> T + Sync + Send,
-    ) -> Vec<T> {
-        self.install(|| (0..n).into_par_iter().map(work).collect())
-    }
-
-    pub(crate) fn map<T: Send, U: Send>(
-        &self,
-        items: Vec<T>,
-        work: impl Fn(T) -> U + Sync + Send,
-    ) -> Vec<U> {
-        self.install(|| items.into_par_iter().map(work).collect())
     }
 
     pub fn groups<T, R, E>(
@@ -88,7 +66,7 @@ impl Scheduler {
         let run = limits
             .clone()
             .cancel(Arc::new(move || *failure.lock() == Turn::Failed));
-        run.spend(0)?;
+        run.spend()?;
         let threads = match options.threads {
             0 => std::thread::available_parallelism().map_or(1, usize::from),
             n => n,
@@ -116,13 +94,13 @@ impl Scheduler {
                     };
                     scope.spawn(move || {
                         let mut turn = order.turn();
-                        let outcome = run.spend(0).map_err(E::from).and_then(|()| {
+                        let outcome = run.spend().map_err(E::from).and_then(|()| {
                             on_pool(name, pool_threads, options.stack_bytes, || {
                                 let value = work(index, run)?;
                                 order.wait(index);
-                                run.spend(0)?;
+                                run.spend()?;
                                 let out = emit(index, value)?;
-                                run.spend(0)?;
+                                run.spend()?;
                                 Ok(out)
                             })
                         });

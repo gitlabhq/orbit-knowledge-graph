@@ -126,7 +126,7 @@ impl Module for Ssa {
 }
 
 static FUNCTIONS: &[Function<Ssa>] = &[
-    function!(Flow, "flow", [one], |cx, a| {
+    function!(reads [tree, state], writes [], cache on, "flow", [one], |cx, a| {
         let c = node(cx, a, 0);
         if c.sym_opt().is_none() {
             return Vals::new();
@@ -143,7 +143,7 @@ static FUNCTIONS: &[Function<Ssa>] = &[
             }
         }
     }),
-    function!(Flow, "slot", [one], |cx, a| {
+    function!(reads [tree, state], writes [], cache on, "slot", [one], |cx, a| {
         cx.walked();
         let c = node(cx, a, 0);
         let k = cx.state().k;
@@ -153,7 +153,7 @@ static FUNCTIONS: &[Function<Ssa>] = &[
         };
         slot.map_or_else(Vals::new, |slot| Val::Sym(slot).one())
     }),
-    function!(Flow, "pending", [one], |cx, a| {
+    function!(reads [tree, state], writes [], cache on, "pending", [one], |cx, a| {
         cx.walked();
         let call = cx.groups().id(node(cx, a, 0));
         Val::yes(matches!(
@@ -161,12 +161,12 @@ static FUNCTIONS: &[Function<Ssa>] = &[
             Some(Pending::Callee(..))
         ))
     }),
-    function!(Flow, "deferred", [one], |cx, a| {
+    function!(reads [tree, state], writes [], cache on, "deferred", [one], |cx, a| {
         cx.walked();
         let call = cx.groups().id(node(cx, a, 0));
         cx.state().late.get(&call).cloned().unwrap_or_default()
     }),
-    function!(Flow, "wildcards", [one], |cx, a| {
+    function!(reads [tree, state], writes [], cache on, "wildcards", [one], |cx, a| {
         cx.walked();
         let call = cx.groups().id(node(cx, a, 0));
         let found = cx.state().wild_at.get(&call).cloned().unwrap_or_default();

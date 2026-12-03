@@ -5,7 +5,7 @@ use serde_saphyr::granit_parser::{Event, Marker, Parser, ScalarStyle};
 use crate::base::error::{Error, Origin};
 use crate::base::id::Id;
 use crate::syntax::parse::{self, Parsed, Rule};
-use crate::tree::{Building, Node, NodeSpec, Tree};
+use crate::tree::{Node, NodeSpec, Tree};
 
 type R<T> = Result<T, Error>;
 
@@ -30,8 +30,8 @@ fn at(m: &Marker) -> u32 {
     m.byte_offset().unwrap_or(m.index()) as u32
 }
 
-pub(crate) fn load(label: &str, file: &str) -> R<Tree<Building>> {
-    let mut tree: Option<Tree<Building>> = None;
+pub(crate) fn load(label: &str, file: &str) -> R<Tree> {
+    let mut tree: Option<Tree> = None;
     let (mut text, mut stack) = (String::new(), Vec::<(Id<NodeSpec>, bool)>::new());
     for event in Parser::new_from_str(file) {
         let (event, span) = event.map_err(|e| {
@@ -235,7 +235,7 @@ const SCHEMA: &[(&str, &[Key])] = &[
             ("phases", Of::Seq("phase"), MISSING, BAD),
             ("groups", Of::Seq("group"), None, BAD),
             ("parse", Of::Map("budget"), None, BAD),
-            ("stubs", Of::Map("stubs"), None, BAD),
+            ("failures", Of::Map("failures"), None, BAD),
             ("guards", Of::Str, None, BAD),
         ],
     ),
@@ -265,16 +265,16 @@ const SCHEMA: &[(&str, &[Key])] = &[
             ("label", Of::Str, None, BAD),
             ("tree", Of::Str, None, BAD),
             ("scope", Of::Str, None, BAD),
+            ("exhausted", Of::Map("exhausted"), None, BAD),
         ],
     ),
+    ("exhausted", &[("fail_input", Of::Str, MISSING, BAD)]),
     (
-        "stubs",
+        "failures",
         &[
-            ("kind", Of::Str, MISSING, BAD),
-            ("tag", Of::Str, MISSING, BAD),
-            ("unread", Of::Str, MISSING, BAD),
-            ("killed", Of::Dict(&Of::Str), MISSING, BAD),
-            ("other", Of::Str, MISSING, BAD),
+            ("unread", Of::Str, None, BAD),
+            ("killed", Of::Dict(&Of::Str), None, BAD),
+            ("other", Of::Str, None, BAD),
         ],
     ),
     (

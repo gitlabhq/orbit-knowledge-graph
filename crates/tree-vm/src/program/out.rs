@@ -1,31 +1,13 @@
 use crate::base::id::Id;
-use crate::tree::Edge;
-use crate::tree::value::Loc;
-use crate::tree::value::Val;
+use crate::tree::value::{Loc, Val};
 
 pub const WHOLE: u32 = u32::MAX;
 
-#[derive(Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[derive(Clone)]
 pub struct Row {
     pub(crate) shape: Id<crate::program::RowShape>,
     pub at: Loc,
     pub values: Box<[Option<Val>]>,
-}
-
-#[derive(Default)]
-pub struct Out {
-    pub edges: Vec<Edge>,
-    pub rows: Vec<Row>,
-    pub counters: crate::program::counters::Counters,
-    pub(crate) writes: Vec<crate::tree::edit::Edit>,
-}
-
-impl Out {
-    pub fn extend(&mut self, from: Out) {
-        self.edges.extend(from.edges);
-        self.rows.extend(from.rows);
-        self.counters.add(&from.counters);
-    }
 }
 
 impl Row {

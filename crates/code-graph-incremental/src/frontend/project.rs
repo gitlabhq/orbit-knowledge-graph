@@ -70,11 +70,11 @@ impl ProjectTree {
     pub fn tree(&self, inputs: &[Input<'_>], lang: Vocab<'_>) -> TreeBuilder {
         let contents: FxHashMap<&str, &str> = inputs
             .iter()
-            .filter_map(|input| Some((input.label, input.text?)))
+            .filter_map(|input| Some((input.name, input.content.text()?)))
             .collect();
         let mut kids: Vec<FxHashSet<(&str, bool)>> = vec![FxHashSet::default()];
         let mut dirs: FxHashMap<(usize, &str), usize> = FxHashMap::default();
-        for path in inputs.iter().map(|input| input.label) {
+        for path in inputs.iter().map(|input| input.name) {
             let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
             let mut dir = 0;
             for (i, &part) in parts.iter().enumerate() {
@@ -298,8 +298,12 @@ mod tests {
             .spawn(move || {
                 let lang = tree_vm::Vocabulary::default();
                 let input = Input {
-                    label: &path,
-                    text: None,
+                    name: &path,
+                    grammar: None,
+                    sets: &["project"],
+                    print: tree_vm::Fingerprint::default(),
+                    bytes: 0,
+                    content: tree_vm::ext::Content::Unread,
                 };
                 ProjectTree::default()
                     .tree(&[input], lang.vocab())

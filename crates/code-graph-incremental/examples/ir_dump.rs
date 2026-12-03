@@ -8,7 +8,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let groups: BTreeSet<&str> = Language::all().map(Language::group).collect();
     for group in groups {
         let engine = CodeGraph::engine(group).build()?;
-        std::fs::write(out.join(format!("{group}.txt")), engine.ir_dump())?;
+        std::fs::write(out.join(format!("{group}.txt")), engine.plan())?;
     }
     Ok(())
 }

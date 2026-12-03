@@ -4,7 +4,11 @@ module:
   applies: all
 
 stages:
+  placeholders:
+    - stage: placeholder
+      rewrite:
+        - '(__failed)': '(__source_file @$ROOT) #reason=$ROOT | tag("reason") #language=$ROOT | tag("language") or @$ROOT | split_last(".")'
   display:
     - stage: language
       rewrite:
-        - '$M:__source_file': '#language=$M | tag("language") or @$M | split_last(".")'
+        - '$M:__source_file': '#language=$M | tag("language") or $M | grammar or @$M | split_last(".")'

@@ -52,13 +52,16 @@ fn reaches_the_root(depth: usize) -> bool {
             .unwrap();
         let repo = tempfile::tempdir().unwrap();
         std::fs::write(repo.path().join("deep.js"), source).unwrap();
-        let (state, report) =
-            driver::index(&engine, &common::walk(repo.path()), &Meter::none()).unwrap();
-        assert!(
-            report.kills.is_empty(),
-            "{:?}",
-            report.kills.first().map(|k| k.to_string())
-        );
+        let (state, report) = driver::index(
+            &engine,
+            "js_ts",
+            tree_vm::Session::default(),
+            &common::walk(repo.path()),
+            &driver::content_print,
+            &Meter::none(),
+        )
+        .unwrap();
+        assert!(report.failures.is_empty(), "{:?}", report.failures.first());
         let name = engine.vocab().known_kind("__name");
         state
             .nodes()

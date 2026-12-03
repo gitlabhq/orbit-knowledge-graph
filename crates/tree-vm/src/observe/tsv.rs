@@ -1,126 +1,101 @@
 use std::fs::File;
 use std::io::{BufWriter, Write as _};
 use std::path::Path;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use rustc_hash::FxHashMap;
 
-pub(crate) static SET_MAP_BYTES: AtomicI64 = AtomicI64::new(0);
+use super::{Event, Observer};
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum Stream {
-    Transitions,
-    Counters,
-    Calls,
-    Stacks,
-    Selects,
-    Kills,
-    Memory,
-    Checkpoints,
-    Vm,
-    Trace,
-}
-
-pub(crate) const STREAMS: [(&str, &str, usize); 10] = [
-    (
-        "transitions",
-        "ts_ms\tgroup\tphase\tround\ttree\tevent\tfrom\tto",
-        0,
-    ),
-    (
-        "counters",
-        "tree\tphase\tdefinition\tcalls\thits\tmisses\tcycles\tstored\tnever_reused\tbytes\tself_ms\tdist_64\tdist_1k\tdist_16k\tdist_more",
-        3,
-    ),
-    (
-        "calls",
-        "tree\tphase\tcaller\tcallee\tcalls\tincl_ms\tself_ms\tcycle_hits",
-        4,
-    ),
-    ("stacks", "tree\tstack\tself_ms", 2),
-    ("selects", "tree\tpattern\tcalls\tscanned\tmatched", 2),
-    ("kills", "tree\tphase\tcause\tspent\tbudget", 0),
-    (
-        "memory",
-        "ts_ms\trss_bytes\tfootprint_bytes\tmemo_entries\tmemo_bytes\tset_map_bytes",
-        0,
-    ),
-    ("checkpoints", "group\tmachine\tphase\tat\tdirty\tedges", 0),
-    (
-        "vm",
-        "group\tphase\tround\ttree\toutcome\tsteps\tcalls\thits\tmisses\tmemo_entries",
-        0,
-    ),
-    ("trace", "", 0),
+const STREAMS: [(&str, &str); 5] = [
+    ("plan", "group\tat\tparent\tkind\tname"),
+    ("nodes", "ts_ms\tgroup\tat\tname\telapsed_us"),
+    ("tasks", "ts_ms\tgroup\tat\tname\ttree\telapsed_us"),
+    ("kills", "ts_ms\tgroup\tstop"),
+    ("memory", "ts_ms\trss_bytes\tfootprint_bytes"),
 ];
 
+/// Writes plan node timings, per-task timings, kills and memory samples as TSV streams, flushed every sample.
 pub struct Tsv {
     start: Instant,
-    files: Mutex<Vec<BufWriter<File>>>,
-    pub(crate) memo: [AtomicI64; 2],
-    pub(crate) trace: Vec<Selector>,
-    pub(crate) firings: Mutex<FxHashMap<String, u32>>,
-    pub(crate) profile: super::profile::Profile,
+    state: Mutex<State>,
+}
+
+struct State {
+    files: Vec<BufWriter<File>>,
+    names: FxHashMap<(Box<str>, u32), Box<str>>,
 }
 
 impl Tsv {
-    pub fn new(dir: &Path, sample: Duration, trace: &str) -> std::io::Result<Arc<Self>> {
-        let trace = trace
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(Selector::parse)
-            .collect::<std::io::Result<_>>()?;
+    pub fn new(dir: &Path, sample: Duration) -> std::io::Result<Arc<Self>> {
         std::fs::create_dir_all(dir)?;
         let mut files = Vec::new();
-        for (name, header, _) in STREAMS {
-            let mut w =
-                BufWriter::with_capacity(1 << 16, File::create(dir.join(format!("{name}.tsv")))?);
-            if !header.is_empty() {
-                writeln!(w, "{header}")?;
-            }
+        for (name, header) in STREAMS {
+            let mut w = BufWriter::new(File::create(dir.join(format!("{name}.tsv")))?);
+            writeln!(w, "{header}")?;
             files.push(w);
         }
         let tsv = Arc::new(Self {
             start: Instant::now(),
-            files: Mutex::new(files),
-            memo: Default::default(),
-            trace,
-            firings: Mutex::default(),
-            profile: Default::default(),
+            state: Mutex::new(State {
+                files,
+                names: FxHashMap::default(),
+            }),
         });
         let weak = Arc::downgrade(&tsv);
         std::thread::spawn(move || sample_every(&weak, sample));
         Ok(tsv)
     }
 
-    pub fn flush(&self) {
-        self.write(&[], true);
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub(crate) fn ms(&self) -> f64 {
+    fn ms(&self) -> f64 {
         self.start.elapsed().as_secs_f64() * 1e3
     }
 
-    pub(crate) fn write(&self, rows: &[(Stream, &str)], flush: bool) {
-        let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
-        for &(stream, text) in rows {
-            files[stream as usize]
-                .write_all(text.as_bytes())
-                .expect("write a stream");
+    pub fn flush(&self) {
+        for w in &mut self.state().files {
+            let _ = w.flush();
         }
-        if flush {
-            for w in files.iter_mut() {
-                w.flush().expect("flush a stream");
+    }
+}
+
+impl Observer for Tsv {
+    fn on(&self, group: &str, e: Event<'_>) {
+        let ts = self.ms();
+        let mut state = self.state();
+        let State { files, names } = &mut *state;
+        let _ = match e {
+            Event::Plan {
+                at,
+                parent,
+                kind,
+                name,
+            } => {
+                names.insert((group.into(), at), name.into());
+                let parent = parent.map_or(String::new(), |p| p.to_string());
+                writeln!(files[0], "{group}\t{at}\t{parent}\t{kind}\t{name}")
             }
-        }
+            Event::Node { at, tree, elapsed } => {
+                let name = names.get(&(group.into(), at)).map_or("", |n| n);
+                let us = elapsed.as_micros();
+                match tree {
+                    "" => writeln!(files[1], "{ts:.3}\t{group}\t{at}\t{name}\t{us}"),
+                    tree => writeln!(files[2], "{ts:.3}\t{group}\t{at}\t{name}\t{tree}\t{us}"),
+                }
+            }
+            Event::Killed(stop) => writeln!(files[3], "{ts:.3}\t{group}\t{stop}"),
+            _ => Ok(()),
+        };
     }
 }
 
 impl Drop for Tsv {
     fn drop(&mut self) {
+        self.sample();
         self.flush();
     }
 }
@@ -129,51 +104,16 @@ fn sample_every(tsv: &Weak<Tsv>, every: Duration) {
     loop {
         std::thread::sleep(every);
         let Some(tsv) = tsv.upgrade() else { return };
+        tsv.sample();
+        tsv.flush();
+    }
+}
+
+impl Tsv {
+    fn sample(&self) {
         let (rss, footprint) = usage();
-        let row = format!(
-            "{:.3}\t{rss}\t{footprint}\t{}\t{}\t{}\n",
-            tsv.ms(),
-            tsv.memo[0].load(Ordering::Relaxed),
-            tsv.memo[1].load(Ordering::Relaxed),
-            SET_MAP_BYTES.load(Ordering::Relaxed)
-        );
-        tsv.write(&[(Stream::Memory, &row)], true);
-    }
-}
-
-pub(crate) struct Selector {
-    phase: Option<String>,
-    tree: Option<String>,
-    node: Option<u32>,
-}
-
-impl Selector {
-    fn parse(text: &str) -> std::io::Result<Self> {
-        let parsed = text.split_once(':').and_then(|(phase, rest)| {
-            let (tree, node) = rest.rsplit_once(':')?;
-            let any = |part: &str| (part != "*").then(|| part.to_string());
-            let node = match node {
-                "*" => None,
-                n => Some(n.parse().ok()?),
-            };
-            Some(Self {
-                phase: any(phase),
-                tree: any(tree),
-                node,
-            })
-        });
-        parsed.ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("trace selector {text:?} is not <phase>:<tree label>:<node>"),
-            )
-        })
-    }
-
-    pub(crate) fn selects(&self, phase: &str, tree: &str, node: u32) -> bool {
-        self.phase.as_deref().is_none_or(|p| p == phase)
-            && self.tree.as_deref().is_none_or(|t| t == tree)
-            && self.node.is_none_or(|n| n == node)
+        let ts = self.ms();
+        let _ = writeln!(self.state().files[4], "{ts:.3}\t{rss}\t{footprint}");
     }
 }
 

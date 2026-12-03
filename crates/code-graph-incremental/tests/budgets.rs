@@ -43,17 +43,24 @@ fn per_file_budgets_count_thread_cpu_time_not_time_asleep() {
     let engine = code_graph_incremental::CodeGraph::engine("python")
         .config(
             Config::UNLIMITED
-                .budget("file_parse_ms", Axis::Millis, BUDGET_MS)
-                .budget("file_rewrite_ms", Axis::Millis, BUDGET_MS)
-                .budget("file_link_ms", Axis::Millis, BUDGET_MS),
+                .budget("file_parse_ms", BUDGET_MS)
+                .budget("file_rewrite_ms", BUDGET_MS)
+                .budget("file_link_ms", BUDGET_MS),
         )
         .build()
         .unwrap();
 
-    let (_, report) =
-        driver::index(&engine, &common::walk(repo.path()), &sleeps_past_budget()).unwrap();
+    let (_, report) = driver::index(
+        &engine,
+        "python",
+        tree_vm::Session::default(),
+        &common::walk(repo.path()),
+        &driver::content_print,
+        &sleeps_past_budget(),
+    )
+    .unwrap();
 
-    assert_eq!(skipped(&report.kills), Vec::<(&str, &str)>::new());
+    assert_eq!(skipped(&kills(report)), Vec::<(&str, &str)>::new());
 }
 
 fn repeat(n: usize, text: &str) -> String {
@@ -70,19 +77,25 @@ fn a_time_budget_kills_with_its_label() {
         repeat(200, "    'k{i}': {i},\n")
     );
     write_all(repo.path(), &[("table.py", &table)]);
-    let limits = Config::UNLIMITED.budget("file_rewrite_ms", Axis::Millis, 0);
+    let limits = Config::UNLIMITED.budget("file_rewrite_ms", 0);
     let engine = code_graph_incremental::CodeGraph::engine("python")
         .config(limits)
         .build()
         .unwrap();
 
-    let (_, report) = driver::index(&engine, &common::walk(repo.path()), &Meter::none()).unwrap();
+    let (_, report) = driver::index(
+        &engine,
+        "python",
+        tree_vm::Session::default(),
+        &common::walk(repo.path()),
+        &driver::content_print,
+        &Meter::none(),
+    )
+    .unwrap();
+    let kills = kills(report);
 
-    assert_eq!(skipped(&report.kills), [("rewrite", "table.py")]);
-    assert_eq!(
-        (report.kills[0].axis, report.kills[0].limit),
-        (Axis::Millis, 0)
-    );
+    assert_eq!(skipped(&kills), [("rewrite", "table.py")]);
+    assert_eq!((kills[0].axis, kills[0].limit), (Axis::Millis, 0));
 }
 
 fn write_all(root: &Path, files: &[(&str, &str)]) {
@@ -91,10 +104,14 @@ fn write_all(root: &Path, files: &[(&str, &str)]) {
     }
 }
 
+fn kills(report: code_graph_incremental::Report) -> Vec<Stop> {
+    report.failures.into_iter().filter_map(|f| f.stop).collect()
+}
+
 fn skipped(killed: &[Stop]) -> Vec<(&str, &str)> {
     let mut found: Vec<_> = killed
         .iter()
-        .map(|k| (k.label.as_ref(), k.path.as_str()))
+        .map(|k| (k.label.as_ref(), k.name.as_str()))
         .collect();
     found.sort();
     found

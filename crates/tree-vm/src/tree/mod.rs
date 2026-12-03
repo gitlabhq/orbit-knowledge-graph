@@ -12,6 +12,7 @@ mod cursor;
 pub(crate) mod edit;
 pub(crate) mod group;
 mod node;
+pub(crate) mod view;
 
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -20,18 +21,21 @@ use crate::base::id::Id;
 pub use crate::tree::edge::{EDGE_ATTRIBUTES, Edge, EdgeAttribute, EdgeKind};
 use arena::Entry;
 pub use build::{NodeRef, TreeBuilder};
-pub use cursor::{Node, Part, Trees};
+pub use cursor::Node;
 pub use group::GroupIds;
 pub use node::{NodeSpec, Tag};
+pub use view::{Slot, Trees};
+pub(crate) use view::{split, tree_id};
 
 #[derive(Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
-pub struct TreeData {
+pub struct Tree {
     pub(crate) nodes: Vec<Entry>,
     free: Vec<Id<NodeSpec>>,
     retired: Vec<Id<NodeSpec>>,
     numbering: Numbering,
     pub root: Id<NodeSpec>,
-    pub label: String,
+    pub name: String,
+    pub grammar: String,
     #[rkyv(with = rkyv::with::AsVec)]
     pub tags: FxHashMap<Id<NodeSpec>, SmallVec<[Tag; 2]>>,
     #[rkyv(with = rkyv::with::Skip)]
@@ -56,147 +60,39 @@ pub(crate) enum Numbering {
     Kept,
 }
 
-pub struct Tree<S = Frozen> {
-    data: TreeData,
-    stage: std::marker::PhantomData<S>,
-}
-
-impl<S> Clone for Tree<S> {
-    fn clone(&self) -> Self {
-        Self::from_data(self.data.clone())
-    }
-}
-
-pub struct Building;
-
-pub struct Frozen;
-
-impl<S> std::ops::Deref for Tree<S> {
-    type Target = TreeData;
-
-    fn deref(&self) -> &TreeData {
-        &self.data
-    }
-}
-
-impl std::ops::DerefMut for Tree<Building> {
-    fn deref_mut(&mut self) -> &mut TreeData {
-        &mut self.data
-    }
-}
-
-impl<S> Tree<S> {
-    pub(crate) fn from_data(data: TreeData) -> Self {
-        Self {
-            data,
-            stage: std::marker::PhantomData,
-        }
-    }
-}
-
-impl Tree<Building> {
-    pub fn freeze(mut self) -> Tree<Frozen> {
+impl Tree {
+    /// Numbers an open tree in preorder once; later writes keep the numbers.
+    pub(crate) fn settle(&mut self) {
         if self.numbering == Numbering::Open {
             self.compact();
             self.numbering = Numbering::Preorder;
         }
         self.kinds = self.kind_set();
-        Tree::from_data(self.data)
-    }
-}
-
-impl Tree<Frozen> {
-    pub fn thaw(self) -> Tree<Building> {
-        let mut tree = Tree::from_data(self.data);
-        tree.numbering = Numbering::Kept;
-        tree
-    }
-}
-
-pub enum Set {
-    Building(Vec<Tree<Building>>),
-    Frozen {
-        trees: Vec<Tree>,
-        caches: Vec<IndexCache>,
-        group: Vec<u32>,
-    },
-}
-
-impl Set {
-    pub fn frozen(trees: Vec<Tree>) -> Set {
-        let group = groups_of(&trees);
-        let caches = (0..group.last().map_or(0, |&g| g as usize + 1))
-            .map(|_| IndexCache::default())
-            .collect();
-        Set::Frozen {
-            trees,
-            caches,
-            group,
-        }
     }
 
-    pub fn part(&self) -> Part<'_> {
-        match self {
-            Set::Building(trees) => Part::Building(trees),
-            Set::Frozen {
-                trees,
-                caches,
-                group,
-            } => Part::Frozen {
-                trees,
-                caches,
-                group,
-            },
-        }
+    /// Rebuilds what a saved tree skips.
+    pub(crate) fn loaded(&mut self) {
+        self.kinds = self.kind_set();
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.part().len()
-    }
-
-    pub fn thaw(self) -> Set {
-        match self {
-            Set::Frozen { trees, .. } => Set::Building(trees.into_iter().map(Tree::thaw).collect()),
-            building => building,
-        }
-    }
-
-    pub fn into_frozen(self) -> Vec<Tree> {
-        match self {
-            Set::Building(trees) => trees.into_iter().map(Tree::freeze).collect(),
-            Set::Frozen { trees, .. } => trees,
+    pub(crate) fn reopen(&mut self) {
+        if self.numbering == Numbering::Preorder {
+            self.numbering = Numbering::Kept;
         }
     }
 }
 
-pub(crate) fn groups_of<S>(trees: &[Tree<S>]) -> Vec<u32> {
-    let mut at = 0u32;
-    trees
-        .iter()
-        .enumerate()
-        .map(|(k, tree)| {
-            if k > 0 && tree.mount.is_none() {
-                at += 1;
-            }
-            at
-        })
-        .collect()
-}
-
-pub fn tag(tree: &mut Tree<Frozen>, node: Id<NodeSpec>, key: u32, val: u32) {
-    tree.data.set_tag(node, key, val);
-}
-
-pub fn freeze_group(mut group: Vec<Tree<Building>>, vocab: Vocab) -> Vec<Tree> {
+pub(crate) fn settle_group(slot: &mut Slot, vocab: Vocab) {
+    if slot.trees[0].numbering == Numbering::Open {
+        order_mounted(slot);
+    }
+    let group = &mut slot.trees;
     group.iter_mut().for_each(|t| t.keep_vocabulary(vocab));
-    seat_mounted_roots(&mut group);
-    if group[0].numbering == Numbering::Open {
-        order_mounted(&mut group);
-    }
-    group.into_iter().map(Tree::freeze).collect()
+    seat_mounted_roots(group);
+    group.iter_mut().for_each(Tree::settle);
 }
 
-fn seat_mounted_roots(group: &mut [Tree<Building>]) {
+fn seat_mounted_roots(group: &mut [Tree]) {
     for k in 0..group.len() {
         for (at, pos) in group[k].mounts.clone() {
             if group[k].is_removed(at) {
@@ -219,31 +115,23 @@ pub struct Mount {
     pub frontend: u32,
 }
 
-pub type Piece = FxHashMap<((u32, Id<NodeSpec>), u32), Vec<(u32, Id<NodeSpec>)>>;
-
-#[derive(Clone, Default)]
-pub struct IndexCache(std::sync::OnceLock<Box<[std::sync::OnceLock<Piece>]>>);
-
-impl IndexCache {
-    pub fn piece(&self, count: usize, id: usize, build: impl FnOnce() -> Piece) -> &Piece {
-        self.0
-            .get_or_init(|| (0..count).map(|_| std::sync::OnceLock::new()).collect())[id]
-            .get_or_init(build)
-    }
-}
-
-fn order_mounted(group: &mut Vec<Tree<Building>>) {
-    if group.len() < 3 {
+fn order_mounted(slot: &mut Slot) {
+    if slot.trees.len() < 3 {
         return;
     }
     let order: Vec<u32> = {
-        let parts = [Part::from(&group[..])];
-        Node::new(Trees::Sets(&parts, 1), Id::default(), group[0].root)
+        let trees = Trees::Store {
+            slots: &[],
+            own: Some((0, slot)),
+            read: 0,
+        };
+        Node::new(trees, Id::default(), slot.trees[0].root)
             .subtree()
             .filter(|c| c.ti().get() != 0 && c.index() == c.tree().root)
             .map(|c| c.ti().get())
             .collect()
     };
+    let group = &mut slot.trees;
     let mut to = vec![0u32; group.len()];
     for (new, &old) in order.iter().enumerate() {
         to[old as usize] = new as u32 + 1;
@@ -255,8 +143,7 @@ fn order_mounted(group: &mut Vec<Tree<Building>>) {
         }
         tree.mounts.values_mut().for_each(|p| *p = to[*p as usize]);
     }
-    let mut old: Vec<Option<Tree<Building>>> =
-        std::mem::take(group).into_iter().map(Some).collect();
+    let mut old: Vec<Option<Tree>> = std::mem::take(group).into_iter().map(Some).collect();
     group.push(old[0].take().expect("the group's own tree"));
     group.extend(
         order
@@ -265,7 +152,7 @@ fn order_mounted(group: &mut Vec<Tree<Building>>) {
     );
 }
 
-impl TreeData {
+impl Tree {
     /// A superset of the kinds in the tree; an empty set means unknown.
     pub(crate) fn lacks(&self, kind: u16) -> bool {
         self.mounts.is_empty()
@@ -295,10 +182,9 @@ impl TreeData {
 
     pub fn set_tag(&mut self, node: Id<NodeSpec>, key: u32, val: u32) {
         let tags = self.tags.entry(node).or_default();
-        if let Some(tag) = tags.iter_mut().find(|tag| tag.key == key) {
-            tag.val = val;
-        } else {
-            tags.push(Tag { key, val });
+        match tags.iter_mut().find(|tag| tag.key == key) {
+            Some(tag) => tag.val = val,
+            None => tags.push(Tag { key, val }),
         }
     }
 

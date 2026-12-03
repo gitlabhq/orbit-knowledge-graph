@@ -1,18 +1,18 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result};
 use arrow::record_batch::RecordBatch;
-use code_graph_incremental::driver::Report;
+use code_graph_incremental::driver::{self, Report};
 use code_graph_incremental::language::Language;
 use rustc_hash::FxHashSet;
-use tree_vm::{Config, Engine, Meter};
-use tree_vm::{DirStore, Pending, Session};
+use tree_vm::{Engine, Meter, Session};
 
 use super::input;
-use super::output::{self, Exporter, FamilyOutput, Replacement};
+use super::output::{self, Exporter, FamilyOutput, Replacement, Timings};
 use super::{FamilyBars, RepositoryBars};
 use crate::database::{GraphWriter, manifest};
 use crate::tui;
@@ -22,10 +22,10 @@ pub(super) struct Project<'a> {
     pub git: &'a GitInfo,
     pub writer: &'a GraphWriter,
     pub ontology: &'a ontology::Ontology,
-    pub manifest_path: &'a std::path::Path,
+    pub manifest_path: &'a Path,
     pub state_dir: PathBuf,
     pub budget_ms: u64,
-    pub stats: bool,
+    pub timings: &'a Arc<Timings>,
     pub cancel: &'a Arc<AtomicBool>,
     pub progress: Option<&'a Arc<RepositoryBars>>,
     pub working: workspace::GitChanges,
@@ -75,18 +75,18 @@ impl Project<'_> {
                 if self.cancelled() {
                     return Err(tui::cancelled("Indexing cancelled."));
                 }
-                let read_at = std::time::SystemTime::now();
-                let engine = code_graph_incremental::CodeGraph::engine(family.group())
-                    .config(Config::UNLIMITED.budget(
-                        "total_ms",
-                        tree_vm::ext::Axis::Millis,
-                        self.budget_ms,
-                    ))
-                    .build()?;
-                let (state, report) = self.indexing(&engine, paths)?.index(&engine)?;
-                let snapshot = self.snapshot_path(family);
-                staged.push(stage(&engine, &state, &snapshot, read_at)?);
-                outputs.push(exporter.write(family, &engine, &state, &report, self.stats)?);
+                let read_at = SystemTime::now();
+                let engine = engine(family, self.timings)?;
+                let (session, report) =
+                    self.indexing(paths)
+                        .reindex(&engine, family, Session::default())?;
+                outputs.push(exporter.write(family, &engine, &session, &report)?);
+                staged.push(Staged {
+                    path: self.snapshot_path(family),
+                    engine,
+                    session,
+                    read_at,
+                });
             }
             Ok(outputs)
         });
@@ -109,7 +109,8 @@ impl Project<'_> {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let saved_files = saved_files(&self.state_dir, &families);
+        let sessions = Saved::open(&self.state_dir, &families, self.timings)?;
+        let saved_files = sessions.files();
         let changes = self.changes(&saved, owner, &families, &saved_files)?;
         let reader = Reader {
             git: self.git,
@@ -118,8 +119,8 @@ impl Project<'_> {
             owner,
             families: &families,
             saved_files: &saved_files,
-            stats: self.stats,
-            indexing: &|engine, paths| self.indexing(engine, paths),
+            timings: self.timings,
+            indexing: &|paths| self.indexing(paths),
         };
         let work = reader.work(changes.changed, changes.removed)?;
         let mut names: Vec<&'static str> = families
@@ -133,7 +134,7 @@ impl Project<'_> {
             let files = work.get(name).map(|(_, paths, _)| paths.len());
             (*name, files)
         }));
-        let refresh = reader.read(work, self.budget_ms, &|| self.cancelled())?;
+        let refresh = reader.read(sessions, work, &|| self.cancelled())?;
         let written = self
             .writer
             .in_transaction(|| output::apply_refresh(self.writer, self.ontology, &refresh));
@@ -145,7 +146,7 @@ impl Project<'_> {
                     Some(family) => Some(family.output.clone()),
                     None => families.iter().find(|f| f.group() == *name).map(|family| {
                         let files = saved_files.get(name).map_or(0, Vec::len);
-                        output::family_output(*family, files, &Report::default(), false)
+                        output::family_output(*family, files, &Report::default())
                     }),
                 }
             })
@@ -208,11 +209,6 @@ impl Project<'_> {
         owner: Option<Language>,
         families: &[Language],
     ) -> bool {
-        let modified = |path: &std::path::Path| {
-            std::fs::metadata(path)
-                .and_then(|meta| meta.modified())
-                .ok()
-        };
         let Some(edited) = modified(&self.git.repo_path.join(path)) else {
             return true;
         };
@@ -223,16 +219,18 @@ impl Project<'_> {
             })
     }
 
-    fn indexing(&self, engine: &Engine, paths: Vec<String>) -> Result<Indexing> {
+    fn indexing(&self, paths: Vec<String>) -> Indexing {
         let files = paths.len();
         let cancel = self.cancel.clone();
-        Ok(Indexing {
+        let (started, budget) = (Instant::now(), Duration::from_millis(self.budget_ms));
+        Indexing {
             root: self.git.repo_path.clone(),
             paths,
-            run: Meter::of(&engine.config())
-                .cancel(Arc::new(move || cancel.load(Ordering::Relaxed))),
+            run: Meter::none().cancel(Arc::new(move || {
+                cancel.load(Ordering::Relaxed) || started.elapsed() > budget
+            })),
             bars: self.progress.map(|bars| bars.family(files)),
-        })
+        }
     }
 
     fn cancelled(&self) -> bool {
@@ -269,29 +267,23 @@ impl Project<'_> {
     }
 }
 
-fn snapshot_file(state_dir: &std::path::Path, family: Language) -> PathBuf {
+fn engine(family: Language, timings: &Arc<Timings>) -> Result<Engine> {
+    Ok(code_graph_incremental::CodeGraph::engine(family.group())
+        .observer(timings.clone())
+        .build()?)
+}
+
+fn snapshot_file(state_dir: &Path, family: Language) -> PathBuf {
     state_dir.join(format!("graph.{}.bin", family.group()))
 }
 
-/// Freshness compares a file's mtime with the time its family last read it.
-fn set_read_time(snapshot: &std::path::Path, read_at: std::time::SystemTime) -> Result<()> {
-    std::fs::File::options()
-        .write(true)
-        .open(snapshot)?
-        .set_modified(read_at)?;
-    Ok(())
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
 }
 
-pub(super) fn changed_since_snapshot(
-    repo: &std::path::Path,
-    state_dir: &std::path::Path,
-    files: &[&str],
-) -> Vec<String> {
-    let modified = |path: &std::path::Path| {
-        std::fs::metadata(path)
-            .and_then(|meta| meta.modified())
-            .ok()
-    };
+pub(super) fn changed_since_snapshot(repo: &Path, state_dir: &Path, files: &[&str]) -> Vec<String> {
     files
         .iter()
         .filter(|file| {
@@ -306,7 +298,14 @@ pub(super) fn changed_since_snapshot(
         .collect()
 }
 
-pub(super) type Staged = (Pending<DirStore>, std::time::SystemTime);
+/// A family's session waiting to be saved until its rows are applied, with the
+/// time its files were read, which freshness compares against.
+pub(super) struct Staged {
+    path: PathBuf,
+    engine: Engine,
+    session: Session,
+    read_at: SystemTime,
+}
 
 /// A family's new rows, and its snapshot staged until the rows are applied.
 pub(super) struct Refreshed {
@@ -323,24 +322,18 @@ pub(super) struct Refresh {
     pub directories: Option<Vec<(String, RecordBatch)>>,
 }
 
-/// Stages the snapshot of `state` for the live one at `snapshot`.
-fn stage(
-    engine: &Engine,
-    state: &Session,
-    snapshot: &std::path::Path,
-    read_at: std::time::SystemTime,
-) -> Result<Staged> {
-    Ok((state.save(engine, DirStore::at(snapshot))?, read_at))
-}
-
-/// Puts each staged snapshot in place with the read time that freshness compares against.
+/// Saves each staged session in place with the read time that freshness compares against.
 pub(super) fn commit(staged: impl IntoIterator<Item = Staged>) -> Result<()> {
-    for (staged, read_at) in staged {
-        let path = staged.store().path().to_path_buf();
+    for staged in staged {
+        let path = &staged.path;
         staged
-            .commit()
+            .session
+            .save(path, &staged.engine)
             .with_context(|| format!("failed to save the snapshot at {}", path.display()))?;
-        set_read_time(&path, read_at)?;
+        std::fs::File::options()
+            .write(true)
+            .open(path)?
+            .set_modified(staged.read_at)?;
     }
     Ok(())
 }
@@ -349,8 +342,8 @@ pub(super) fn commit(staged: impl IntoIterator<Item = Staged>) -> Result<()> {
 /// their family read them, or not in any snapshot yet, as after a
 /// `git mv`; and gone, though a snapshot still holds them.
 pub(super) fn refresh_changes(
-    repo: &std::path::Path,
-    state_dir: &std::path::Path,
+    repo: &Path,
+    state_dir: &Path,
     saved_files: &SavedFiles,
     working: workspace::GitChanges,
     files: Vec<String>,
@@ -378,21 +371,43 @@ pub(super) fn refresh_changes(
     (changed, removed)
 }
 
-/// Each family's files, as its saved snapshot lists them.
+/// Each family's files, as its saved session lists them.
 pub(super) type SavedFiles = BTreeMap<&'static str, Vec<String>>;
 
-pub(super) fn saved_files(state_dir: &std::path::Path, families: &[Language]) -> SavedFiles {
-    families
-        .iter()
-        .map(|family| {
-            let labels = Session::labels(&DirStore::at(&snapshot_file(state_dir, *family)))
-                .unwrap_or_default();
-            (family.group(), labels)
-        })
-        .collect()
+/// Each family's engine and its saved session; a family with no snapshot yet starts empty.
+pub(super) struct Saved(BTreeMap<&'static str, (Engine, Session)>);
+
+impl Saved {
+    pub(super) fn open(
+        state_dir: &Path,
+        families: &[Language],
+        timings: &Arc<Timings>,
+    ) -> Result<Self> {
+        let open = |family: &Language| -> Result<_> {
+            let engine = engine(*family, timings)?;
+            let path = snapshot_file(state_dir, *family);
+            let session = match Session::open(&path, &engine) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Session::default(),
+                opened => opened.with_context(|| format!("failed to load {}", path.display()))?,
+            };
+            Ok((family.group(), (engine, session)))
+        };
+        families.iter().map(open).collect::<Result<_>>().map(Self)
+    }
+
+    pub(super) fn files(&self) -> SavedFiles {
+        (self.0.iter())
+            .map(|(family, (_, session))| {
+                (
+                    *family,
+                    driver::names(session).map(str::to_string).collect(),
+                )
+            })
+            .collect()
+    }
 }
 
-/// One family's files to read for indexing, the run's deadline, and its progress.
+/// One family's files to read for indexing, the run's meter, and its progress.
 pub(super) struct Indexing {
     pub root: PathBuf,
     pub paths: Vec<String>,
@@ -401,70 +416,50 @@ pub(super) struct Indexing {
 }
 
 impl Indexing {
-    fn index(self, engine: &Engine) -> Result<(Session, Report)> {
-        let (state, report, _) = self.reindex(engine, Session::default())?;
-        Ok((state, report))
-    }
-
-    /// Reindexes `state` over its files that still exist and the paths to
-    /// read; the files that left it come back too.
-    fn reindex(self, engine: &Engine, state: Session) -> Result<(Session, Report, Vec<String>)> {
-        let mut current: Vec<String> = state
-            .tree_labels()
+    /// Reindexes `session` over its files that still exist and the paths to read.
+    fn reindex(
+        self,
+        engine: &Engine,
+        family: Language,
+        session: Session,
+    ) -> Result<(Session, Report)> {
+        let mut current: Vec<String> = driver::names(&session)
             .map(str::to_string)
             .chain(self.paths)
             .collect();
         current.sort_unstable();
         current.dedup();
-        let entries = input::fingerprints(&self.root, &current)?;
-        let root = &self.root;
-        let (state, report) = code_graph_incremental::driver::reindex_with(
+        let repository = input::paths(&self.root, current)?;
+        let print = input::print(&self.root)?;
+        let indexed = driver::index(
             engine,
-            state,
-            &entries,
-            |changed| {
-                input::paths(root, changed.to_vec())
-                    .map(code_graph_incremental::driver::Files::new)
-                    .map_err(Indexed::Open)
-            },
+            family.group(),
+            session,
+            &repository,
+            &print,
             &self.run,
         )
         .map_err(|error| match error {
-            Indexed::Open(error) => error,
-            Indexed::Engine(error @ code_graph_incremental::Error::Reindex { .. }) => {
-                anyhow::Error::new(error)
-                    .context("the saved index is unchanged; run `orbit index` to reindex")
-            }
-            Indexed::Engine(error) => error.into(),
+            error @ code_graph_incremental::Error::Reindex { .. } => anyhow::Error::new(error)
+                .context("the saved index is unchanged; run `orbit index` to reindex"),
+            error => error.into(),
         })?;
-        let removed = report.removed.clone();
         self.bars.inspect(FamilyBars::done);
-        Ok((state, report, removed))
+        Ok(indexed)
     }
 }
 
-enum Indexed {
-    Open(anyhow::Error),
-    Engine(code_graph_incremental::Error),
-}
-
-impl From<code_graph_incremental::Error> for Indexed {
-    fn from(error: code_graph_incremental::Error) -> Self {
-        Self::Engine(error)
-    }
-}
-
-type IndexingFor<'a> = dyn Fn(&Engine, Vec<String>) -> Result<Indexing> + 'a;
+type IndexingFor<'a> = dyn Fn(Vec<String>) -> Indexing + 'a;
 
 /// How `orbit index` and a refresh read changed files into the saved graph.
 pub(super) struct Reader<'a> {
     pub git: &'a GitInfo,
     pub ontology: &'a ontology::Ontology,
-    pub state_dir: &'a std::path::Path,
+    pub state_dir: &'a Path,
     pub owner: Option<Language>,
     pub families: &'a [Language],
     pub saved_files: &'a SavedFiles,
-    pub stats: bool,
+    pub timings: &'a Arc<Timings>,
     pub indexing: &'a IndexingFor<'a>,
 }
 
@@ -494,32 +489,33 @@ impl Reader<'_> {
         Ok(work)
     }
 
-    /// Reads each family's files, builds their new rows, and stages each
-    /// snapshot beside the live one. Nothing is in place until the rows are
-    /// written and [`commit`] runs.
+    /// Reads each family's files into its saved session, builds their new rows,
+    /// and stages each session. Nothing is saved until the rows are written and
+    /// [`commit`] runs.
     pub(super) fn read(
         &self,
+        mut saved: Saved,
         work: BTreeMap<&'static str, FamilyWork>,
-        budget_ms: u64,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Refresh> {
-        let read_at = std::time::SystemTime::now();
+        let read_at = SystemTime::now();
         let mut refreshed: Vec<Refreshed> = Vec::new();
-        let mut labels: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
-        let mut labels_changed = false;
+        let mut files: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
+        let mut files_changed = false;
         for (family, paths, _) in work.into_values() {
-            let read = match cancelled() {
-                true => Err(tui::cancelled("Indexing cancelled.")),
-                false => self.read_family(family, paths, budget_ms, read_at),
-            };
-            let (family_refreshed, family_labels, changed) = read?;
-            labels_changed |= changed;
-            labels.insert(family.group(), family_labels);
+            if cancelled() {
+                return Err(tui::cancelled("Indexing cancelled."));
+            }
+            let opened = saved.0.remove(family.group());
+            let (family_refreshed, family_files, changed) =
+                self.read_family(family, opened, paths, read_at)?;
+            files_changed |= changed;
+            files.insert(family.group(), family_files);
             refreshed.push(family_refreshed);
         }
-        let directories = match labels_changed {
+        let directories = match files_changed {
             false => None,
-            true => Some(self.directories(labels)?),
+            true => Some(self.directories(files)?),
         };
         Ok(Refresh {
             families: refreshed,
@@ -527,46 +523,40 @@ impl Reader<'_> {
         })
     }
 
-    /// Reads `paths` into one family and drops its files that are gone. A family the
-    /// snapshots do not have yet is indexed whole. Returns the family's files
-    /// now, and whether the set of them changed.
+    /// Reads `paths` into one family and drops its files that are gone. A family
+    /// with no saved session is indexed whole. Returns the family's files now,
+    /// and whether the set of them changed.
     fn read_family(
         &self,
         family: Language,
+        opened: Option<(Engine, Session)>,
         paths: Vec<String>,
-        budget_ms: u64,
-        read_at: std::time::SystemTime,
+        read_at: SystemTime,
     ) -> Result<(Refreshed, Vec<String>, bool)> {
-        let snapshot = snapshot_file(self.state_dir, family);
-        let config = Config::UNLIMITED.budget("total_ms", tree_vm::ext::Axis::Millis, budget_ms);
-        let (engine, state) = match self.families.contains(&family) {
-            true => code_graph_incremental::driver::open(&snapshot, family, config)
-                .with_context(|| format!("failed to load {}", snapshot.display()))?,
-            false => {
-                let engine = code_graph_incremental::CodeGraph::engine(family.group())
-                    .config(config)
-                    .build()?;
-                let state = Session::default();
-                (engine, state)
-            }
+        let (engine, session) = match opened {
+            Some(opened) => opened,
+            None => (engine(family, self.timings)?, Session::default()),
         };
-        let before = state.len();
-        let known: FxHashSet<&str> = state.tree_labels().collect();
-        let added = paths.iter().any(|path| !known.contains(path.as_str()));
-        drop(known);
-        let (state, report, removed) = (self.indexing)(&engine, paths)?.reindex(&engine, state)?;
-        let labels: Vec<String> = state.tree_labels().map(str::to_string).collect();
+        let before: FxHashSet<String> = driver::names(&session).map(str::to_string).collect();
+        let (session, report) = (self.indexing)(paths).reindex(&engine, family, session)?;
+        let now: Vec<String> = driver::names(&session).map(str::to_string).collect();
+        let changed = now.len() != before.len() || now.iter().any(|f| !before.contains(f));
         // Every phase after the per-file ones runs on every tree, so any file's rows can change.
-        let files: FxHashSet<String> = labels.iter().cloned().chain(removed).collect();
+        let files: FxHashSet<String> = now.iter().cloned().chain(report.removed.clone()).collect();
         let replacement =
-            output::replacement(self.git, self.ontology, &engine, &state, &report, &files)?;
+            output::replacement(self.git, self.ontology, &engine, &session, &report, &files)?;
         let refreshed = Refreshed {
             family,
             replacement,
-            output: output::family_output(family, state.len(), &report, self.stats),
-            snapshot: stage(&engine, &state, &snapshot, read_at)?,
+            output: output::family_output(family, now.len(), &report),
+            snapshot: Staged {
+                path: snapshot_file(self.state_dir, family),
+                engine,
+                session,
+                read_at,
+            },
         };
-        Ok((refreshed, labels, added || state.len() != before))
+        Ok((refreshed, now, changed))
     }
 
     /// The directory rows of every family's files: those just read, and the
@@ -627,7 +617,7 @@ mod tests {
             manifest_path: &manifest_path,
             state_dir: state_dir.clone(),
             budget_ms: u64::MAX,
-            stats: false,
+            timings: &Arc::default(),
             cancel: &Arc::new(AtomicBool::new(false)),
             progress: None,
             working: workspace::GitChanges::default(),

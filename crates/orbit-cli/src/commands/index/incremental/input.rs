@@ -3,6 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
+use code_graph_incremental::frontend::project::ProjectTree;
 use code_graph_incremental::language::Language;
 use orbit_utils::vfs::{
     Limits, Loading, Options, Source, SourceError, Tag, Vfs,
@@ -53,26 +54,20 @@ impl Source for WorkingTree<'_> {
     }
 }
 
-/// Each of `paths` that is a file under `root`, with its fingerprint: the
-/// blob id git's index holds while the file matches it, the fingerprint of
-/// its bytes when it is modified or untracked.
-pub(super) fn fingerprints(root: &Path, paths: &[String]) -> Result<Vec<(String, Fingerprint)>> {
+/// Prints each file by the blob id git's index holds while the file matches it,
+/// and by its bytes only when it is modified or untracked.
+pub(super) fn print(root: &Path) -> Result<impl Fn(&Vfs<()>, &str) -> Fingerprint> {
     let blobs = workspace::git_index_blobs(root)?;
     let dirty: std::collections::HashSet<String> = workspace::git_working_changes(root)?
         .changed
         .into_iter()
         .collect();
-    Ok(paths
-        .iter()
-        .filter(|path| root.join(path).is_file())
-        .map(|path| {
-            let print = match blobs.get(path) {
-                Some(blob) if !dirty.contains(path) => Fingerprint(*blob),
-                _ => Fingerprint::of(&std::fs::read(root.join(path)).unwrap_or_default()),
-            };
-            (path.clone(), print)
-        })
-        .collect())
+    Ok(
+        move |repository: &Vfs<()>, path: &str| match blobs.get(path) {
+            Some(blob) if !dirty.contains(path) => Fingerprint(*blob),
+            _ => code_graph_incremental::driver::content_print(repository, path),
+        },
+    )
 }
 
 pub(super) fn paths(root: &Path, paths: Vec<String>) -> Result<Repository> {
@@ -132,10 +127,11 @@ pub(super) fn split(
 
 /// Whether a family's project frontend reads the file at a path.
 fn manifest_reader(family: Language) -> impl Fn(&str) -> bool {
-    let engine = code_graph_incremental::CodeGraph::engine(family.group())
+    let mut project = ProjectTree::default();
+    let loaded = code_graph_incremental::CodeGraph::engine(family.group())
         .build()
-        .ok();
-    move |path| engine.as_ref().is_some_and(|engine| engine.set_reads(path))
+        .is_ok_and(|engine| project.load(&|name| engine.setting(name)).is_ok());
+    move |path| loaded && project.accepts(path)
 }
 
 pub(super) fn readers(path: &str, owner: Option<Language>, families: &[Language]) -> Vec<Language> {

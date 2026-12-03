@@ -2,12 +2,16 @@ use anyhow::Result;
 use arrow::array::{BooleanArray, Int64Array, StringArray};
 use arrow::record_batch::RecordBatch;
 use code_graph_incremental::backend::tables::{Scope, Tables};
-use code_graph_incremental::driver::Report;
+use code_graph_incremental::driver::{self, Report};
 use code_graph_incremental::language::Language;
 use code_graph_incremental::{Envelope, Scalar};
 use orbit_arrow::ArrowUtils;
 use rustc_hash::FxHashSet;
-use tree_vm::{Engine, Session};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use rustc_hash::FxHashMap;
+use tree_vm::{Engine, Event, Observer, Session};
 
 use crate::database::GraphWriter;
 use crate::workspace::GitInfo;
@@ -17,23 +21,52 @@ pub(crate) struct FamilyOutput {
     family: String,
     files: usize,
     pub(super) skipped_files: usize,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    slowest_files: Vec<SlowFile>,
-}
-
-impl FamilyOutput {
-    pub(super) fn slowest_lines(&self) -> impl Iterator<Item = String> + '_ {
-        self.slowest_files
-            .iter()
-            .map(|file| format!("{:<10} {:>6.0} ms  {}", file.language, file.ms, file.path))
-    }
 }
 
 #[derive(Clone, serde::Serialize)]
-struct SlowFile {
+pub(super) struct SlowFile {
     path: String,
     language: String,
     ms: f64,
+}
+
+impl SlowFile {
+    pub(super) fn line(&self) -> String {
+        format!("{:<10} {:>6.0} ms  {}", self.language, self.ms, self.path)
+    }
+}
+
+/// Each input's time summed over the scans that walked it.
+#[derive(Default)]
+pub(super) struct Timings(Mutex<FxHashMap<String, Duration>>);
+
+impl Observer for Timings {
+    fn on(&self, _: &str, e: Event<'_>) {
+        if let Event::Node { tree, elapsed, .. } = e
+            && !tree.is_empty()
+        {
+            let mut spent = self.0.lock().expect("timings are never poisoned");
+            *spent.entry(tree.to_string()).or_default() += elapsed;
+        }
+    }
+}
+
+impl Timings {
+    pub(super) fn slowest(&self, count: usize) -> Vec<SlowFile> {
+        let spent = self.0.lock().expect("timings are never poisoned");
+        let mut files: Vec<(&String, &Duration)> = spent.iter().collect();
+        files.sort_by_key(|(_, elapsed)| std::cmp::Reverse(**elapsed));
+        (files.into_iter())
+            .filter_map(|(path, elapsed)| {
+                Some(SlowFile {
+                    path: path.clone(),
+                    language: Language::from_path(path)?.name().to_owned(),
+                    ms: elapsed.as_secs_f64() * 1000.0,
+                })
+            })
+            .take(count)
+            .collect()
+    }
 }
 
 pub(super) struct Exporter<'a> {
@@ -67,7 +100,6 @@ impl<'a> Exporter<'a> {
         engine: &Engine,
         state: &Session,
         report: &Report,
-        stats: bool,
     ) -> Result<FamilyOutput> {
         let tables = code_graph_incremental::backend::tables::export(
             engine,
@@ -78,7 +110,7 @@ impl<'a> Exporter<'a> {
             &Scope::all(),
         )?;
         self.insert(tables)?;
-        Ok(family_output(family, state.len(), report, stats))
+        Ok(family_output(family, driver::names(state).count(), report))
     }
 
     fn insert(&mut self, tables: Vec<(String, RecordBatch)>) -> Result<()> {
@@ -128,37 +160,12 @@ impl<'a> Exporter<'a> {
     }
 }
 
-pub(super) fn family_output(
-    family: Language,
-    files: usize,
-    report: &Report,
-    stats: bool,
-) -> FamilyOutput {
+pub(super) fn family_output(family: Language, files: usize, report: &Report) -> FamilyOutput {
     FamilyOutput {
         family: family.group().to_string(),
         files,
-        skipped_files: report.kills.len(),
-        slowest_files: match stats {
-            true => slowest_files(report, 20),
-            false => Vec::new(),
-        },
+        skipped_files: report.failures.iter().filter(|f| f.stop.is_some()).count(),
     }
-}
-
-fn slowest_files(report: &Report, count: usize) -> Vec<SlowFile> {
-    let mut files: Vec<&tree_vm::ext::Parsed> = report.inputs.iter().collect();
-    files.sort_by_key(|input| std::cmp::Reverse(input.elapsed));
-    files
-        .into_iter()
-        .take(count)
-        .filter_map(|input| {
-            Some(SlowFile {
-                path: input.label.clone(),
-                language: Language::from_path(&input.label)?.name().to_owned(),
-                ms: input.elapsed.as_secs_f64() * 1000.0,
-            })
-        })
-        .collect()
 }
 
 fn int_column<'a>(batch: &'a RecordBatch, name: &str) -> Result<&'a Int64Array> {
@@ -196,8 +203,7 @@ pub(super) fn replacement(
         .map(|node| node.destination_table.as_str());
     let mut rows = Vec::new();
     let mut edges = Vec::new();
-    let only: FxHashSet<String> = state
-        .tree_labels()
+    let only: FxHashSet<String> = driver::names(state)
         .filter(|label| files.contains(*label))
         .map(str::to_string)
         .collect();

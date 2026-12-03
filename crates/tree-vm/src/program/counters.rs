@@ -27,7 +27,6 @@ impl Counts {
 )]
 pub struct Counters {
     pub entries: BTreeMap<(String, String, String), Counts>,
-    pub fires: BTreeMap<String, u64>,
 }
 
 impl Counters {
@@ -41,13 +40,10 @@ impl Counters {
         sum
     }
 
-    pub fn add(&mut self, other: &Counters) {
-        for (key, counts) in &other.entries {
-            self.entries.entry(key.clone()).or_default().add(counts);
-        }
-        for (label, fires) in &other.fires {
-            *self.fires.entry(label.clone()).or_default() += fires;
-        }
+    /// Adds one function's counts on one tree under a node.
+    pub fn add(&mut self, tree: &str, node: &str, function: &str, counts: &Counts) {
+        let key = (tree.to_string(), node.to_string(), function.to_string());
+        self.entries.entry(key).or_default().add(counts);
     }
 }
 

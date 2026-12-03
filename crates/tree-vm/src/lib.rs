@@ -1,12 +1,12 @@
 mod api;
 mod base;
+mod exec;
 mod modules;
 mod observe;
 mod pattern;
+mod plan;
 mod program;
-mod run;
 mod sentinel;
-mod session;
 mod syntax;
 mod tree;
 mod vm;

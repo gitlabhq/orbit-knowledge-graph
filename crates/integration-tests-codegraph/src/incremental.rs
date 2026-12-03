@@ -5,7 +5,39 @@ use code_graph_incremental::driver::{self, Report};
 use code_graph_incremental::language::Language;
 use code_graph_incremental::{Envelope, Error, Scalar};
 use ontology::Ontology;
-use tree_vm::{Config, Engine, Meter, Session};
+use tree_vm::ext::Stop;
+use tree_vm::{Config, Counters, Engine, Event, Meter, Observer, Session};
+
+/// Collects every stop and call count the engine reports, and forwards each event to `inner`.
+#[derive(Default)]
+struct Stops {
+    seen: std::sync::Mutex<(Vec<Stop>, Counters)>,
+    inner: Option<Arc<dyn Observer>>,
+}
+
+impl Stops {
+    fn take(&self) -> (Vec<Stop>, Counters) {
+        std::mem::take(&mut self.seen.lock().expect("stops"))
+    }
+}
+
+impl Observer for Stops {
+    fn on(&self, group: &str, e: Event<'_>) {
+        match e {
+            Event::Killed(stop) => self.seen.lock().expect("stops").0.push(stop.clone()),
+            Event::Counted {
+                node,
+                tree,
+                function,
+                counts,
+            } => (self.seen.lock().expect("stops").1).add(tree, node, function, &counts),
+            _ => {}
+        }
+        if let Some(inner) = &self.inner {
+            inner.on(group, e);
+        }
+    }
+}
 
 struct FixturePolicy;
 
@@ -72,9 +104,10 @@ fn suite_limits(suite: &TestSuite) -> Config {
         max_tree_depth: suite.max_tree_depth.unwrap_or(limits.max_tree_depth),
         ..limits
     };
-    suite.budgets.iter().fold(limits, |limits, (name, &ms)| {
-        limits.budget(name, tree_vm::ext::Axis::Millis, ms)
-    })
+    suite
+        .budgets
+        .iter()
+        .fold(limits, |limits, (name, &ms)| limits.budget(name, ms))
 }
 
 fn default_limits() -> Config {
@@ -94,14 +127,13 @@ fn default_limits() -> Config {
         ("file_parse_ms", pipeline.per_file_parse_timeout_ms),
         ("file_rewrite_ms", pipeline.per_file_walk_timeout_ms),
         ("file_link_ms", pipeline.per_file_ssa_timeout_ms),
-        ("file_resolve_ms", pipeline.per_file_timeout_ms),
         (
             "cross_file_resolve_ms",
             pipeline.cross_file_resolve_timeout_ms,
         ),
     ] {
         if ms != 0 {
-            limits = limits.budget(name, tree_vm::ext::Axis::Millis, ms);
+            limits = limits.budget(name, ms);
         }
     }
     limits
@@ -112,15 +144,15 @@ pub fn run_incremental_suite(yaml: &str) {
         .stack_size(driver::WORKER_STACK_BYTES)
         .build()
         .expect("worker pool")
-        .install(|| index_and_check(yaml, None))
+        .install(|| index_and_check(yaml, &Meter::none()))
         .expect("suite exceeded the total budget");
 }
 
 pub fn check_incremental_suite(yaml: &str, run: &Meter) -> Result<(), Error> {
-    index_and_check(yaml, Some(run))
+    index_and_check(yaml, run)
 }
 
-fn index_and_check(yaml: &str, budget: Option<&Meter>) -> Result<(), Error> {
+fn index_and_check(yaml: &str, run: &Meter) -> Result<(), Error> {
     let Some(suite) = load_suite(yaml) else {
         return Ok(());
     };
@@ -131,20 +163,29 @@ fn index_and_check(yaml: &str, budget: Option<&Meter>) -> Result<(), Error> {
         .collect();
     let lang_id = detect_lang(&suite, &paths);
     let ontology = Arc::new(Ontology::load_embedded().expect("embedded ontology"));
-    let engine =
-        code_graph_incremental::CodeGraph::engine(lang_id.group()).config(suite_limits(&suite));
     #[cfg(feature = "profile")]
-    let engine = match std::env::var_os("CGI_OBSERVE_DIR") {
-        Some(dir) => {
-            let name = suite
-                .name
-                .replace(|c: char| !c.is_ascii_alphanumeric(), "_");
-            let dir = std::path::Path::new(&dir).join(name);
-            engine.observer(driver::observe(&dir).expect("observer"))
-        }
-        None => engine,
+    let inner = std::env::var_os("CGI_OBSERVE_DIR").map(|dir| {
+        let name = suite
+            .name
+            .replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+        let dir = std::path::Path::new(&dir).join(name);
+        driver::observe(&dir).expect("observer")
+    });
+    #[cfg(not(feature = "profile"))]
+    let inner = None;
+    let stops = Arc::new(Stops {
+        inner,
+        ..Stops::default()
+    });
+    let build = || {
+        code_graph_incremental::CodeGraph::engine(lang_id.group())
+            .config(suite_limits(&suite))
+            .observer(stops.clone())
+            .build()
+            .expect("rules compile")
     };
-    let engine = engine.build().expect("rules compile");
+    let mut engine = build();
+    let family = lang_id.group();
 
     let repository = Arc::new(
         orbit_utils::vfs::Vfs::load(
@@ -155,14 +196,18 @@ fn index_and_check(yaml: &str, budget: Option<&Meter>) -> Result<(), Error> {
         )
         .expect("load fixtures"),
     );
-    let run = |engine: &Engine| match budget {
-        Some(run) => run.clone(),
-        None => Meter::of(&engine.config()),
-    };
-    let graph = driver::index(&engine, &repository, &run(&engine))?;
+    let graph = driver::index(
+        &engine,
+        family,
+        Session::default(),
+        &repository,
+        &driver::content_print,
+        run,
+    )?;
     let (mut state, mut failures) = check(
         &engine,
         graph,
+        stops.take(),
         &ontology,
         &suite.tests,
         &suite.rows,
@@ -170,18 +215,13 @@ fn index_and_check(yaml: &str, budget: Option<&Meter>) -> Result<(), Error> {
         &suite.skipped,
         &suite.limited,
     );
-    let mut engine = engine;
-    let snapshots = tempfile::tempdir().expect("snapshot directory");
-    let snapshot = snapshots.path().join("graph.bin");
-
+    let dir = tempfile::tempdir().expect("session directory");
+    let saved = dir.path().join("session");
     for step in &suite.steps {
         if step.snapshot {
-            state
-                .save(&engine, tree_vm::DirStore::at(&snapshot))
-                .and_then(|pending| pending.commit())
-                .expect("save snapshot");
-            (engine, state) =
-                driver::open(&snapshot, lang_id, Config::UNLIMITED).expect("load snapshot");
+            state.save(&saved, &engine).expect("save session");
+            engine = build();
+            state = Session::open(&saved, &engine).expect("open session");
         }
         for removed in &step.remove {
             std::fs::remove_file(repo.path().join(removed)).ok();
@@ -197,10 +237,18 @@ fn index_and_check(yaml: &str, budget: Option<&Meter>) -> Result<(), Error> {
             )
             .expect("load changed fixtures"),
         );
-        let graph = driver::reindex(&engine, &changes, state, &run(&engine))?;
+        let graph = driver::index(
+            &engine,
+            family,
+            state,
+            &changes,
+            &driver::content_print,
+            run,
+        )?;
         let (next, step_failures) = check(
             &engine,
             graph,
+            stops.take(),
             &ontology,
             &step.tests,
             &step.rows,
@@ -218,6 +266,7 @@ fn index_and_check(yaml: &str, budget: Option<&Meter>) -> Result<(), Error> {
 fn check(
     engine: &Engine,
     (state, report): (Session, Report),
+    (stops, counters): (Vec<Stop>, Counters),
     ontology: &Arc<Ontology>,
     tests: &[TestCase],
     rows: &BTreeMap<String, Vec<RowsCheck>>,
@@ -225,24 +274,13 @@ fn check(
     skipped: &[SkippedFile],
     limited: &[SkippedFile],
 ) -> (Session, Vec<Failure>) {
-    assert_files(
-        "skipped",
-        report
-            .kills
-            .iter()
-            .map(|k| (k.path.as_str(), k.label.as_ref()))
-            .collect(),
-        skipped,
-    );
-    assert_files(
-        "limited",
-        report
-            .cuts
-            .iter()
-            .map(|c| (c.path.as_str(), c.label.as_ref()))
-            .collect(),
-        limited,
-    );
+    let files = |fatal: bool| {
+        (stops.iter().filter(|s| s.fatal == fatal))
+            .map(|s| (s.name.as_str(), s.label.as_ref()))
+            .collect()
+    };
+    assert_files("skipped", files(true), skipped);
+    assert_files("limited", files(false), limited);
     let envelope = Envelope::new([
         ("project_id", Scalar::Int(1)),
         ("branch", Scalar::Str("main")),
@@ -253,7 +291,7 @@ fn check(
     let tables =
         tables::export(engine, &state, &report, &plan, &envelope, &Scope::all()).expect("export");
     let mut failures = check_rows(&tables, rows);
-    failures.extend(check_graph(engine, &state, &report, graph));
+    failures.extend(check_graph(engine, &state, &counters, graph));
     for (table, batch) in tables {
         db.insert_batch(&table, &batch).expect("insert into DuckDB");
     }
@@ -288,7 +326,7 @@ fn failure(test: String, message: String) -> Failure {
 fn check_graph(
     engine: &Engine,
     state: &Session,
-    report: &Report,
+    counters: &Counters,
     graph: &GraphCheck,
 ) -> Vec<Failure> {
     let vocab = engine.vocab();
@@ -348,9 +386,7 @@ fn check_graph(
         }
     }
     for check in &graph.counters {
-        let total = report
-            .counters
-            .get(check.tree.as_deref(), &check.phase, &check.sum);
+        let total = counters.get(check.tree.as_deref(), &check.phase, &check.sum);
         for (key, bound, n) in [
             ("calls", &check.calls, total.calls),
             ("hits", &check.hits, total.hits),

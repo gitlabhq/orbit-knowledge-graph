@@ -19,8 +19,17 @@ def run():
 ";
 
 fn rewrite_repo(engine: &Engine, root: &Path) -> (Session, Vec<Stop>) {
-    let (state, report) = driver::index(engine, &common::walk(root), &Meter::none()).unwrap();
-    (state, report.kills)
+    let (state, report) = driver::index(
+        engine,
+        "python",
+        Session::default(),
+        &common::walk(root),
+        &driver::content_print,
+        &Meter::none(),
+    )
+    .unwrap();
+    let kills = report.failures.into_iter().filter_map(|f| f.stop).collect();
+    (state, kills)
 }
 
 fn python_env(limits: Config) -> Engine {
@@ -40,7 +49,7 @@ fn a_python_file_rewrites_into_only_canonical_nodes() {
 
     assert!(skipped.is_empty());
     let tree = state.nodes().next().unwrap();
-    assert_eq!(tree.label(), "main.py");
+    assert_eq!(tree.name(), "main.py");
     assert!(
         tree.source().is_empty(),
         "source text is dropped after rewriting"
