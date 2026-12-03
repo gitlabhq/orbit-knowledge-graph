@@ -90,10 +90,10 @@ define:
         single(star_sources(module) | star_exported))
   named_entries(module):
     cache: off
-    body: "select(owned(module), '(__def $N:__defname)') | named_entry"
+    body: "merge(select(owned(module), '(__def $N:__defname)') | named_entry)"
   nested_entries(module):
     cache: off
-    body: "select(under(module), '(__def $N:__defname)') | named_entry"
+    body: "merge(select(under(module), '(__def $N:__defname)') | named_entry)"
   named_entry(ROOT):
     '(__def $N:__defname)': 'entry($N, $ROOT)'
   default_entry(ROOT):
@@ -110,9 +110,10 @@ define:
     '_': 'entry(local_name($ROOT), $ROOT | reexported(local_name($ROOT)) | is_def)'
   star_sources(module): "select(owned(module), '(%import_kinds $ROOT:__name)' by $ROOT | written, \"*\")"
   star_defined(ROOT):
-    '$I:(%import_kinds $ROOT:__name)': 'prefer(defs_only(named_entries($I | modules)), defs_only(nested_entries($I | modules)))'
+    '$I:(%import_kinds $ROOT:__name)': 'defined($I | modules)'
   star_exported(ROOT):
-    '$I:(%import_kinds $ROOT:__name)': 'defs_only(exports($I | modules))'
+    '$I:(%import_kinds $ROOT:__name)': 'defs_only(merge(exports($I | modules)))'
+  defined(module): 'prefer(defs_only(named_entries(module)), defs_only(nested_entries(module)))'
   defs_only(map):
     cache: off
     body: 'restrict(map, values(map) | is_def)'

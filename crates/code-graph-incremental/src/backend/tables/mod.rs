@@ -561,7 +561,7 @@ impl Sink<'_> {
             Some(Val::Kind(k)) => lang.kind_name(k),
             Some(Val::Bool(true)) => "true",
             Some(Val::Bool(false)) => "false",
-            Some(Val::Opaque | Val::List(_)) | None => "",
+            Some(Val::Opaque | Val::List(_) | Val::Map(_)) | None => "",
         })
     }
 
