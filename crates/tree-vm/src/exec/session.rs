@@ -192,6 +192,10 @@ impl Session {
             .collect()
     }
 
+    pub(crate) fn fresh(&self, label: &str) -> bool {
+        self.pending.contains_key(label)
+    }
+
     /// Records a fresh input's print once its slot holds a tree.
     pub(crate) fn seen(&mut self, label: &str) {
         if let Some(print) = self.pending.get(label).copied() {

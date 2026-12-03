@@ -185,16 +185,31 @@ impl<'a> Exec<'a> {
         let read: Vec<Option<String>> = (wanted.par_iter())
             .map(|name| String::from_utf8(source.read(name)?).ok())
             .collect();
+        let unread = &self.engine.image.plan.failures.unread;
         for (name, text) in wanted.into_iter().zip(read) {
-            match text {
-                Some(text) => drop(self.texts.insert(name.into(), text)),
+            // A set member with no grammar has no tree either way; its failure waits for this read to name the reason.
+            let member = sets
+                && self.session.fresh(name)
+                && self
+                    .inputs
+                    .iter()
+                    .any(|i| i.name == name && i.grammar.is_none());
+            let reason = match text {
+                Some(text) => {
+                    self.texts.insert(name.into(), text);
+                    if !member {
+                        continue;
+                    }
+                    String::new()
+                }
                 None if !sets => {
                     self.parse.retain(|i| i.name != name);
-                    let reason = self.engine.image.plan.failures.unread.clone();
-                    self.fail(name, reason, None);
+                    unread.clone()
                 }
-                None => {}
-            }
+                None if member => unread.clone(),
+                None => continue,
+            };
+            self.fail(name, reason, None);
         }
     }
 
