@@ -26,7 +26,7 @@ cases:
             - (Filter b.id = 2, ... (NodeScan Definition AS b))
         emitted:
           ctes:
-            exact_order: [_orbit_nf_a, _orbit_nf_b, _orbit_path_scope, _orbit_forward, _orbit_backward]
+            defined: [_orbit_nf_a, _orbit_nf_b, _orbit_path_scope, _orbit_forward, _orbit_backward]
           expect:
             - (CTE _orbit_path_scope (Union ALL (_) (_)))
             - (Filter _orbit_e1.traversal_path IN _orbit_path_scope.traversal_path, _orbit_e1.source_id IN _orbit_nf_a.id, ... (_))

@@ -211,7 +211,7 @@ mirrors the scenario tree: `scenarios/search/filter_starts_with.yaml` checks the
 query in `server/data_correctness/scenarios/search/filter_starts_with.yaml`.
 Production route cases stay in `edge_scans/production_variant_routes.yaml`.
 
-CTE assertions refer to top-level named query definitions, not execution order.
+CTE assertions refer to top-level named query definitions.
 Use one of these forms in a pattern block:
 
 ```yaml
@@ -221,11 +221,13 @@ ctes:
 
 ```yaml
 ctes:
-  exact_order: [_candidate_p, _candidate_mr]
+  defined: [_candidate_p, _candidate_mr]
 ```
 
-The exact order must list every top-level CTE and can use bound captures.
-Omitting `ctes` leaves definitions unchecked. Empty blocks, empty orders,
+The `defined` list names every top-level CTE in any order, or ends with `...`
+to allow others. It can use bound captures. Every `node` check fails when a CTE
+reads a CTE defined after it.
+Omitting `ctes` leaves definitions unchecked. Empty blocks, empty lists,
 `absent: false`, and combining both forms are rejected.
 
 ## Schema calls
