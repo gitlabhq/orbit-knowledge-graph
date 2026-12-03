@@ -582,11 +582,11 @@ async fn check_every_event_contract(harness: &Harness) {
 }
 
 async fn a_consumer_reads_only_its_subjects_in_order(events: &dyn EventStream) {
-    publish_events(events, "orbit.external.order.a", &[1, 2]).await;
-    publish_events(events, "orbit.external.order.b", &[3]).await;
-    publish_events(events, "orbit.done.order", &[4]).await;
+    publish_events(events, "orbit.done.order.a", &[1, 2]).await;
+    publish_events(events, "orbit.done.order.b", &[3]).await;
+    publish_events(events, "orbit.done.order.c", &[4]).await;
 
-    let reader = consumer("order", &["orbit.external.order.a", "orbit.done.order"], 3);
+    let reader = consumer("order", &["orbit.done.order.a", "orbit.done.order.c"], 3);
     let delivery = pull_events_within(events, &reader, Duration::from_secs(2)).await;
 
     let delivery = delivery.expect("the consumer reads its subjects");
@@ -603,8 +603,8 @@ async fn a_full_batch_comes_at_once_and_holds_back_the_next_one(
     harness: &Harness,
     events: &dyn EventStream,
 ) {
-    publish_events(events, "orbit.external.batch", &[1, 2, 3]).await;
-    let reader = consumer("batch", &["orbit.external.batch"], 2);
+    publish_events(events, "orbit.done.batch", &[1, 2, 3]).await;
+    let reader = consumer("batch", &["orbit.done.batch"], 2);
 
     let first = pull_events_within(events, &reader, LINGER / 2).await;
     let first = first.expect("a full batch does not wait for its linger");
@@ -631,8 +631,8 @@ async fn a_full_batch_comes_at_once_and_holds_back_the_next_one(
 }
 
 async fn a_short_batch_comes_after_its_linger(harness: &Harness, events: &dyn EventStream) {
-    publish_events(events, "orbit.external.linger", &[1]).await;
-    let reader = consumer("linger", &["orbit.external.linger"], 10);
+    publish_events(events, "orbit.done.linger", &[1]).await;
+    let reader = consumer("linger", &["orbit.done.linger"], 10);
 
     let early = pull_events_within(events, &reader, LINGER / 3).await;
     assert!(early.is_none(), "a short batch waits for its linger");
@@ -651,8 +651,8 @@ async fn a_negative_ack_brings_the_batch_back_after_its_delay_with_its_count(
     harness: &Harness,
     events: &dyn EventStream,
 ) {
-    publish_events(events, "orbit.external.nack", &[1, 2]).await;
-    let reader = consumer("nack", &["orbit.external.nack"], 2);
+    publish_events(events, "orbit.done.nack", &[1, 2]).await;
+    let reader = consumer("nack", &["orbit.done.nack"], 2);
     let first = pull_events_within(events, &reader, Duration::from_secs(2)).await;
     let first = first.expect("the consumer reads the batch");
 
@@ -677,10 +677,10 @@ async fn a_negative_ack_brings_the_batch_back_after_its_delay_with_its_count(
 }
 
 async fn two_consumers_of_one_subject_each_read_every_event(events: &dyn EventStream) {
-    publish_events(events, "orbit.external.fanout", &[1, 2]).await;
+    publish_events(events, "orbit.done.fanout", &[1, 2]).await;
 
     for name in ["fanout-a", "fanout-b"] {
-        let reader = consumer(name, &["orbit.external.fanout"], 2);
+        let reader = consumer(name, &["orbit.done.fanout"], 2);
         let delivery = pull_events_within(events, &reader, Duration::from_secs(2)).await;
         let delivery = delivery.expect("each consumer reads the subject");
         assert_eq!(payloads_of(&delivery), [b"1", b"2"]);
@@ -694,11 +694,10 @@ async fn two_consumers_of_one_subject_each_read_every_event(events: &dyn EventSt
 
 async fn publish_events(events: &dyn EventStream, subject: &str, payloads: &[u8]) {
     for payload in payloads {
-        let lane = subject.starts_with("orbit.done.").then_some(Lane::BACKFILL);
         let event = StreamEvent {
             subject: subject.to_owned(),
             payload: payload.to_string().into_bytes(),
-            lane,
+            lane: Some(Lane::BACKFILL),
         };
         events
             .publish(event)

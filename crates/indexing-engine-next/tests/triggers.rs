@@ -71,7 +71,7 @@ impl Planner for WildcardPlanner {
 
     fn triggers() -> Vec<Trigger> {
         vec![Trigger::Stream {
-            subjects: &["orbit.external.changed.>", "orbit.*.renamed"],
+            subjects: &["siphon.changed.>", "orbit.*.renamed"],
             batch: 10,
             linger: SECOND,
         }]
@@ -200,7 +200,7 @@ async fn a_stream_trigger_matches_wildcard_subjects() {
             .planner(WildcardPlanner);
     }));
 
-    kit.publish_events("orbit.external.changed.project.7", &[1u64])
+    kit.publish_events("siphon.changed.project.7", &[1u64])
         .await;
     kit.publish_events("orbit.group.renamed", &[2u64]).await;
     kit.publish_events("orbit.group.moved", &[3u64]).await;

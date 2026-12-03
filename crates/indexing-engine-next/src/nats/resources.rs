@@ -13,7 +13,7 @@ use crate::lane::LaneId;
 const TASK_STREAM: &str = "ORBIT_ENGINE_TASKS";
 const TASK_SUBJECTS: &str = "orbit.engine.task.>";
 const EVENT_STREAM: &str = "ORBIT_ENGINE_EVENTS";
-const EVENT_SUBJECTS: [&str; 2] = ["orbit.done.>", "orbit.external.>"];
+const EVENT_SUBJECT: &str = "orbit.done.>";
 const EVENT_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 const STATE_BUCKET: &str = "orbit_engine_state";
 pub(super) const DELETED_ENTRY_TTL: Duration = Duration::from_secs(1);
@@ -53,7 +53,7 @@ pub(super) async fn open_resources(
     let events = jetstream
         .create_or_update_stream(stream::Config {
             name: EVENT_STREAM.to_owned(),
-            subjects: EVENT_SUBJECTS.map(str::to_owned).to_vec(),
+            subjects: vec![EVENT_SUBJECT.to_owned()],
             max_age: EVENT_RETENTION,
             num_replicas: settings.replicas,
             ..Default::default()
