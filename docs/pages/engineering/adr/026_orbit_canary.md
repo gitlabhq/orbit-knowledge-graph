@@ -113,7 +113,7 @@ The canary runs a protected `canary` branch that CI rebuilds automatically:
 
 The canary uses production's billing and quota configuration.
 
-Each canary build sets its own release name (`GKG_VERSION`), for example `canary-<commit>`.
+Each canary build sets its own release name (`ORBIT_VERSION`), for example `canary-<commit>`.
 NATS streams and consumers are named by release, and two images with the same release would share them and split the work.
 
 A change reaches the canary without merging to `main` first, and still passes review.
