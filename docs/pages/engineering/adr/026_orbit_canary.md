@@ -99,14 +99,14 @@ Billing and quota checks run for canary requests as they do in production.
 ### What the canary runs
 
 The canary runs only images built from protected branches.
-The canary web servers hold the production token key.
+The canary web servers hold production secrets: the token key, the GitLab internal API signing key, and on GitLab.com the CustomersDot admin token for the quota check.
 The token is signed with a shared key (HS256), so code that can check a token can also sign one.
-An unreviewed image with that key could sign a token for any user.
+An unreviewed image with that key could sign a token for any user, and with the other two could call the Rails internal API as Orbit and query CustomersDot as an admin.
 
 The canary runs a protected `canary` branch that CI rebuilds automatically:
 
 1. Start from the current `main`.
-2. Merge each merge request that carries the canary label and has maintainer approval, at its approved commit.
+2. Merge each merge request that carries the canary label and is approved, at its approved commit.
    Leave out a merge request that conflicts, and comment on it.
 3. Push the result to the `canary` branch.
    Only the CI bot can push to it.
@@ -114,13 +114,15 @@ The canary runs a protected `canary` branch that CI rebuilds automatically:
 The label is only a request: anyone who can label a merge request can add it.
 The rebuild checks the review itself:
 
-- The approval must come from a maintainer who is neither the author nor a committer.
+- The merge request must meet every approval rule it needs to merge to `main`, as GitLab reports it.
+  That includes the SOX code-owner rule from [ADR 020](020_billing_sox_scope.md), because the canary sends billable events to the production collector.
   The project's approval settings already block author and committer approvals.
 - The approved commit is the head of the last merge request version created before that approval.
   The rebuild merges that commit and never reads the branch head, because the project does not reset approvals when commits are added.
 - The rebuild and deploy jobs run only in pipelines for protected branches, never in merge request or fork pipelines.
 
-The canary uses production's billing and quota configuration.
+The canary uses production's billing and quota configuration, and its images are built with billing enforcement on (`ORBIT_BILLING_ENFORCED=true`), like release images.
+The rebuild job, and the Gateway routing values that decide which stage serves a request, join the SOX section of the code owners file and the ADR 020 hook-point table.
 
 Each canary build sets its own release name (`ORBIT_VERSION`), for example `canary-<commit>`.
 NATS streams and consumers are named by release, and two images with the same release would share them and split the work.
@@ -131,7 +133,7 @@ Removing the label drops an experiment.
 
 Rules for the rebuild:
 
-- Commits added after approval reach the canary only once a maintainer approves them.
+- Commits added after approval reach the canary only once the merge request is approved again.
 - At most one merge request that changes the schema is on the canary at a time.
 - When a schema-changing merge request gets new commits, the canary graph database and NATS state are reset, and the canary rebuilds from the datalake.
   The schema version number alone does not show that the tables changed.
@@ -139,8 +141,7 @@ Rules for the rebuild:
 - A reset takes routing to the canary off until the rebuild completes, as in the first production build.
   After a reset the dispatcher takes the fresh-install path and marks the new version active at once, so the web servers would otherwise serve empty or partial tables.
 
-When the web servers check tokens with a public key instead of a shared key ([#181](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/issues/181)), the web server part of this restriction can be relaxed.
-The indexer keeps a shared secret for its own service token.
+Checking tokens with a public key instead of a shared key ([#181](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/issues/181)) takes the token key off the web servers, but not the other secrets, so the canary still runs only reviewed images.
 
 ### What the canary indexes
 
@@ -160,7 +161,7 @@ Team members routed to the canary get complete answers inside the allowlist, and
 | Object storage for code indexing | A separate prefix |
 | Datalake | Shared and read-only; the canary's indexing concurrency is capped |
 | Gitaly | Shared; limited by the namespace allowlist |
-| Rails internal API | Shared, with the same service token; limited by the namespace allowlist |
+| Rails internal API | Shared, with the same signing key on the indexers and web servers; limited by the namespace allowlist |
 | Alerts | Kept, at a severity that does not page |
 | Product analytics | Off |
 | Billing events | Shared collector, one event per request, so nothing is counted twice |
@@ -212,7 +213,7 @@ Each is a separate code change, made before the canary runs on the production NA
   A team member who needs those results must be taken off the canary.
 - Team members go back to production for the hours each canary reset takes.
 - The canary branch rebuild is new CI to own.
-- The canary web servers hold the production token key until the web servers check tokens with a public key.
+- The canary web servers hold production secrets, so the canary can only ever run reviewed code.
 
 ## Why not the alternatives
 
@@ -234,7 +235,7 @@ A preview of the migrating version before promotion is still a useful later addi
 
 ### Run merge request images
 
-Merge request images are built from unreviewed code, and the canary holds the production token key.
+Merge request images are built from unreviewed code, and the canary holds production secrets.
 
 ### Route through the GitLab.com canary stage
 
@@ -257,13 +258,14 @@ It becomes possible when authorization moves to a service-neutral internal API (
 
 | Issue | Relation |
 | ----- | -------- |
-| [#181](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/issues/181) | Check tokens with a public key, which lets the canary web servers run without the shared key |
+| [#181](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/issues/181) | Check tokens with a public key, which takes the shared token key off the web servers |
 | [#1495](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/issues/1495) | A service-neutral internal authorization API, which takes redaction out of the query stream and makes mirroring possible |
 | [#1498](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/issues/1498) | Direct client access through the Gateway |
 
 ## References
 
 - [ADR 017: Clone-based non-blocking schema migrations](017_clone_based_non_blocking_migrations.md)
+- [ADR 020: SOX scoping for billing event emission](020_billing_sox_scope.md)
 - [ADR 022: Run Orbit queries in Rails instead of Workhorse](022_queries_in_rails.md)
 - [ADR 025: The Orbit Gateway](025_orbit_gateway.md)
 - [Rebuild and reindex runbook](../runbooks/manual_rebuild.md)
