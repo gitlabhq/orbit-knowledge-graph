@@ -152,23 +152,9 @@ pub fn parse(text: &str) -> Result<Expression, String> {
                 return Err("(_) is a subtree hole; it cannot have text or children".into());
             }
             let result = Expression::node(label, head.join("\n"), children);
-            if let Some(prefix) = result.head.strip_suffix("...") {
-                terms::expression(&result.head).or_else(|_| terms::expression(prefix))?;
-            }
-            let head = result.head.strip_suffix("...").unwrap_or(&result.head);
-            terms::variables(head)?;
-            for text in std::iter::once(head)
-                .filter(|_| !result.head.ends_with("..."))
-                .chain(
-                    result
-                        .items
-                        .iter()
-                        .map(String::as_str)
-                        .filter(|item| *item != "..."),
-                )
-            {
-                terms::variables(text)?;
-                terms::expression(text)?;
+            terms::scan(&result.head, true)?;
+            for item in &result.items {
+                terms::scan(item, false)?;
             }
             if result.items.iter().filter(|item| *item == "...").count() > 1 {
                 return Err("only one item-list '...' is allowed".into());
@@ -249,10 +235,7 @@ fn matches_then(
     if pattern.head.is_empty() || pattern.head == "_" {
         return rest(captures.clone());
     }
-    terms::match_text_then(&pattern.head, &actual.head, captures, &mut rest).or_else(|| {
-        let prefix = pattern.head.strip_suffix("...")?;
-        terms::match_prefix(prefix.trim_end(), &actual.head, captures, &mut rest)
-    })
+    terms::match_text(&pattern.head, &actual.head, captures, &mut rest)
 }
 
 fn children(
@@ -279,7 +262,7 @@ fn children(
 pub fn equivalent(expected: &Expression, actual: &Expression) -> bool {
     let none = Captures::new();
     expected.label == actual.label
-        && terms::match_text(&expected.head, &actual.head, &none).is_some()
+        && terms::match_text(&expected.head, &actual.head, &none, &mut Some).is_some()
         && same_items(expected, actual)
         && expected.children.len() == actual.children.len()
         && expected
@@ -298,7 +281,7 @@ fn same_items(expected: &Expression, actual: &Expression) -> bool {
         node.items
             .iter()
             .cloned()
-            .partition(|item| item.starts_with("group "))
+            .partition(|item| item.starts_with("group ") && !item.contains(" AS "))
     };
     let ((expected_groups, expected_outputs), (actual_groups, actual_outputs)) =
         (split(expected), split(actual));
@@ -307,7 +290,9 @@ fn same_items(expected: &Expression, actual: &Expression) -> bool {
         && expected_outputs
             .iter()
             .zip(&actual_outputs)
-            .all(|(expected, actual)| terms::match_text(expected, actual, &none).is_some())
+            .all(|(expected, actual)| {
+                terms::match_text(expected, actual, &none, &mut Some).is_some()
+            })
 }
 
 pub fn find(actual: &Expression, pattern: &Expression, captures: &Captures) -> Vec<Captures> {
@@ -323,9 +308,9 @@ pub fn find(actual: &Expression, pattern: &Expression, captures: &Captures) -> V
 }
 
 pub fn variables(pattern: &Expression) -> Result<Vec<String>, String> {
-    let mut names = terms::variables(&pattern.head)?;
+    let mut names = terms::scan(&pattern.head, true)?.names;
     for item in &pattern.items {
-        names.extend(terms::variables(item)?);
+        names.extend(terms::scan(item, false)?.names);
     }
     for child in &pattern.children {
         names.extend(variables(child)?);
@@ -341,18 +326,10 @@ pub fn childless(pattern: &Expression) -> Option<Operator> {
 }
 
 pub fn has_holes(pattern: &Expression) -> bool {
-    fn holes(terms: &[terms::Term]) -> bool {
-        terms.iter().any(|term| match term {
-            terms::Term::Atom(value) => {
-                matches!(value.as_str(), "?" | "_" | "...") || value.starts_with('$')
-            }
-            terms::Term::Group(_, children) => holes(children),
-        })
-    }
     matches!(pattern.label, Operator::Hole | Operator::Sequence)
         || std::iter::once(&pattern.head)
             .chain(&pattern.items)
-            .any(|text| holes(&terms::parse(text).unwrap()))
+            .any(|text| terms::scan(text, true).is_ok_and(|scan| scan.holes))
         || pattern.children.iter().any(has_holes)
 }
 

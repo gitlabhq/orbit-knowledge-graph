@@ -8,6 +8,19 @@ pub enum Term {
     Group(char, Vec<Self>),
 }
 
+const OPEN: &str = "...";
+const SET: char = '{';
+const PAIRS: [&str; 6] = ["<=", ">=", "!=", "<>", "->", "<-"];
+const COMPARISONS: [&str; 7] = ["=", "<", "<=", ">", ">=", "!=", "<>"];
+const SET_HEADS: [&str; 6] = [
+    "outgoing",
+    "incoming",
+    "relationships",
+    "tables",
+    "incoming_scoped",
+    "incoming_cross_scope",
+];
+
 pub fn parse(text: &str) -> Result<Vec<Term>, String> {
     fn sequence(
         chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
@@ -23,10 +36,21 @@ pub fn parse(text: &str) -> Result<Vec<Term>, String> {
                     }
                     return Ok(terms);
                 }
-                '(' | '[' => terms.push(Term::Group(
-                    c,
-                    sequence(chars, Some(if c == '(' { ')' } else { ']' }))?,
-                )),
+                '(' | '[' => {
+                    let mut inner = sequence(chars, Some(if c == '(' { ')' } else { ']' }))?;
+                    if c == '('
+                        && atom(terms.last()) == Some("hasAny")
+                        && let [.., Term::Group(open @ '[', _)] = inner.as_mut_slice()
+                    {
+                        *open = SET;
+                    }
+                    let open = if c == '[' && in_set_position(&terms) {
+                        SET
+                    } else {
+                        c
+                    };
+                    terms.push(Term::Group(open, inner));
+                }
                 '\'' | '"' => {
                     let mut value = String::from(c);
                     let mut escaped = false;
@@ -52,14 +76,22 @@ pub fn parse(text: &str) -> Result<Vec<Term>, String> {
                 }
                 '.' if chars.peek() == Some(&'.') => {
                     chars.next();
-                    if chars.peek() == Some(&'.') {
-                        chars.next();
-                        terms.push(Term::Atom("...".into()));
+                    let dots = if chars.next_if_eq(&'.').is_some() {
+                        OPEN
                     } else {
-                        terms.push(Term::Atom("..".into()));
-                    }
+                        ".."
+                    };
+                    terms.push(Term::Atom(dots.into()));
                 }
-                c => terms.push(Term::Atom(c.to_string())),
+                c => {
+                    let mut value = String::from(c);
+                    if let Some(&next) = chars.peek()
+                        && PAIRS.contains(&format!("{c}{next}").as_str())
+                    {
+                        value.push(chars.next().unwrap());
+                    }
+                    terms.push(Term::Atom(value));
+                }
             }
         }
         if end.is_some() {
@@ -70,32 +102,25 @@ pub fn parse(text: &str) -> Result<Vec<Term>, String> {
     sequence(&mut text.chars().peekable(), None)
 }
 
+fn in_set_position(before: &[Term]) -> bool {
+    let [second, first] =
+        [2, 1].map(|back| atom(before.len().checked_sub(back).and_then(|at| before.get(at))));
+    match (second, first) {
+        (_, Some("IN")) | (Some("HAS"), Some("ANY")) | (Some("PREFIX"), Some("UNION" | "SET")) => {
+            true
+        }
+        (Some(head), Some("=")) => SET_HEADS.contains(&head),
+        _ => false,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expr {
     Atom(String),
-    Seq(Vec<Self>),
-    List {
-        open: char,
-        set: bool,
-        items: Vec<Self>,
-    },
-    Bag(&'static str, Vec<Self>),
+    List(char, Vec<Self>),
+    Set(&'static str, Vec<Self>),
     Compare(&'static str, Box<Self>, Box<Self>),
     Not(Box<Self>),
-}
-
-const OPEN: &str = "...";
-const SET_HEADS: [&str; 6] = [
-    "outgoing",
-    "incoming",
-    "relationships",
-    "tables",
-    "incoming_scoped",
-    "incoming_cross_scope",
-];
-
-pub fn expression(text: &str) -> Result<Expr, String> {
-    build(&parse(text)?)
 }
 
 fn atom(term: Option<&Term>) -> Option<&str> {
@@ -103,6 +128,20 @@ fn atom(term: Option<&Term>) -> Option<&str> {
         Some(Term::Atom(value)) => Some(value),
         _ => None,
     }
+}
+
+fn is(term: &Term, value: &str) -> bool {
+    atom(Some(term)) == Some(value)
+}
+
+fn set(tag: &'static str, items: Vec<Expr>) -> Expr {
+    let mut unique: Vec<Expr> = Vec::with_capacity(items.len());
+    for item in items {
+        if item == Expr::Atom("?".into()) || !unique.contains(&item) {
+            unique.push(item);
+        }
+    }
+    Expr::Set(tag, unique)
 }
 
 fn operand(terms: &[Term]) -> Result<Expr, String> {
@@ -113,159 +152,97 @@ fn operand(terms: &[Term]) -> Result<Expr, String> {
     }
 }
 
-fn split<'a>(terms: &'a [Term], separator: &str) -> Vec<&'a [Term]> {
-    terms
-        .split(|term| atom(Some(term)) == Some(separator))
+fn list(inner: &[Term], set: bool) -> Result<Vec<Expr>, String> {
+    if inner.is_empty() {
+        return Ok(vec![]);
+    }
+    inner
+        .split(|term| is(term, ","))
+        .map(|part| if set { operand(part) } else { build(part) })
         .collect()
 }
 
 fn build(mut terms: &[Term]) -> Result<Expr, String> {
-    while let [Term::Group('(', inner)] = terms {
-        if inner.iter().any(|term| atom(Some(term)) == Some(",")) {
-            break;
-        }
+    while let [Term::Group('(', inner)] = terms
+        && !inner.iter().any(|term| is(term, ","))
+    {
         terms = inner;
     }
-    if let Some(on) = terms.iter().position(|term| atom(Some(term)) == Some("ON")) {
+    if let Some(on) = terms.iter().position(|term| is(term, "ON")) {
         let mut items = sequence(&terms[..=on])?;
         items.push(build(&terms[on + 1..])?);
-        return Ok(Expr::Seq(items));
+        return Ok(Expr::List(' ', items));
     }
-    if atom(terms.first()) == Some("LimitBy") {
-        let keys = terms
-            .iter()
-            .rposition(|term| atom(Some(term)) == Some("BY"))
-            .unwrap_or(0)
-            + 1;
+    if terms.first().is_some_and(|term| is(term, "LimitBy")) {
+        let keys = terms.iter().rposition(|term| is(term, "BY")).unwrap_or(0) + 1;
         let mut items = sequence(&terms[..keys])?;
-        items.push(Expr::List {
-            open: ' ',
-            set: true,
-            items: list(&terms[keys..], true)?,
-        });
-        return Ok(Expr::Seq(items));
+        items.push(set("BY", list(&terms[keys..], true)?));
+        return Ok(Expr::List(' ', items));
     }
     for connective in ["OR", "AND"] {
-        let parts = split(terms, connective);
+        let parts: Vec<_> = terms.split(|term| is(term, connective)).collect();
         if parts.len() > 1 {
             let mut operands = Vec::new();
             for part in parts {
                 match operand(part)? {
-                    Expr::Bag(inner, nested) if inner == connective => operands.extend(nested),
+                    Expr::Set(inner, nested) if inner == connective => operands.extend(nested),
                     value => operands.push(value),
                 }
             }
-            return Ok(Expr::Bag(connective, operands));
+            return Ok(set(connective, operands));
         }
     }
-    if atom(terms.first()) == Some("NOT") && terms.len() > 1 {
+    if terms.len() > 1 && is(&terms[0], "NOT") {
         return Ok(Expr::Not(Box::new(build(&terms[1..])?)));
     }
-    if let Some((start, length, operator)) = comparison(terms) {
-        let (left, right) = (build(&terms[..start])?, build(&terms[start + length..])?);
+    let mut found = terms.iter().enumerate().filter_map(|(at, term)| {
+        COMPARISONS
+            .into_iter()
+            .find(|operator| is(term, operator))
+            .map(|operator| (at, operator))
+    });
+    if let (Some((at, operator)), None) = (found.next(), found.next())
+        && at > 0
+        && at + 1 < terms.len()
+    {
+        let (left, right) = (
+            Box::new(build(&terms[..at])?),
+            Box::new(build(&terms[at + 1..])?),
+        );
         return Ok(match operator {
-            ">" => Expr::Compare("<", Box::new(right), Box::new(left)),
-            ">=" => Expr::Compare("<=", Box::new(right), Box::new(left)),
-            "<>" => Expr::Compare("!=", Box::new(left), Box::new(right)),
-            operator => Expr::Compare(operator, Box::new(left), Box::new(right)),
+            ">" => Expr::Compare("<", right, left),
+            ">=" => Expr::Compare("<=", right, left),
+            "<>" => Expr::Compare("!=", left, right),
+            operator => Expr::Compare(operator, left, right),
         });
     }
     let mut items = sequence(terms)?;
     Ok(if items.len() == 1 {
         items.pop().unwrap()
     } else {
-        Expr::Seq(items)
+        Expr::List(' ', items)
     })
-}
-
-fn comparison(terms: &[Term]) -> Option<(usize, usize, &'static str)> {
-    let mut found = None;
-    let mut index = 0;
-    while index < terms.len() {
-        let next = atom(terms.get(index + 1));
-        let operator = match (atom(terms.get(index)), next) {
-            (Some("<" | ">" | "!"), Some("=")) | (Some("<"), Some(">")) => {
-                let operator = match atom(terms.get(index)) {
-                    Some("<") if next == Some(">") => "<>",
-                    Some("<") => "<=",
-                    Some(">") => ">=",
-                    _ => "!=",
-                };
-                Some((operator, 2))
-            }
-            (Some(">"), _) if index > 0 && atom(terms.get(index - 1)) == Some("-") => None,
-            (Some("<"), Some("-")) => None,
-            (Some("="), _) => Some(("=", 1)),
-            (Some("<"), _) => Some(("<", 1)),
-            (Some(">"), _) => Some((">", 1)),
-            _ => None,
-        };
-        if let Some((operator, length)) = operator {
-            if found.is_some() {
-                return None;
-            }
-            found = Some((index, length, operator));
-            index += length;
-        } else {
-            index += 1;
-        }
-    }
-    found.filter(|(start, length, _)| *start > 0 && start + length < terms.len())
 }
 
 fn sequence(terms: &[Term]) -> Result<Vec<Expr>, String> {
     terms
         .iter()
-        .enumerate()
-        .map(|(index, term)| match term {
+        .map(|term| match term {
             Term::Atom(value) if value == OPEN => Err(
                 "use '...' as a whole list item, AND/OR operand, set element, or at the end of an operator head"
                     .into(),
             ),
             Term::Atom(value) => Ok(Expr::Atom(value.clone())),
-            Term::Group(open, inner) => {
-                let before = |back: usize| index.checked_sub(back).and_then(|at| atom(terms.get(at)));
-                let set = *open == '['
-                    && (before(1) == Some("IN")
-                        || (before(2) == Some("HAS") && before(1) == Some("ANY"))
-                        || (before(2) == Some("PREFIX")
-                            && matches!(before(1), Some("UNION" | "SET")))
-                        || (before(1) == Some("=")
-                            && before(2).is_some_and(|name| SET_HEADS.contains(&name))));
-                let mut items = list(inner, set)?;
-                if before(1) == Some("hasAny")
-                    && let [_, Expr::List { open: '[', set, .. }] = items.as_mut_slice()
-                {
-                    *set = true;
-                }
-                Ok(Expr::List {
-                    open: *open,
-                    set,
-                    items,
-                })
-            }
+            Term::Group(SET, inner) => Ok(set("[", list(inner, true)?)),
+            Term::Group(open, inner) => Ok(Expr::List(*open, list(inner, false)?)),
         })
-        .collect()
-}
-
-fn list(inner: &[Term], set: bool) -> Result<Vec<Expr>, String> {
-    if inner.is_empty() {
-        return Ok(vec![]);
-    }
-    split(inner, ",")
-        .into_iter()
-        .map(|part| if set { operand(part) } else { build(part) })
         .collect()
 }
 
 fn one_term(value: &Expr) -> bool {
     matches!(
         value,
-        Expr::Atom(_)
-            | Expr::List {
-                open: '(' | '[',
-                ..
-            }
+        Expr::Atom(_) | Expr::List('(' | '[', _) | Expr::Set("[", _)
     )
 }
 
@@ -291,27 +268,11 @@ fn matches(
             }
             _ => None,
         },
-        (Expr::Seq(pattern), Expr::Seq(actual)) => positional(pattern, actual, captures, next),
-        (
-            Expr::List {
-                open,
-                set,
-                items: pattern,
-            },
-            Expr::List {
-                open: other,
-                set: other_set,
-                items: actual,
-            },
-        ) if open == other && set == other_set => {
-            if *set {
-                bag(&distinct(pattern), &distinct(actual), captures, true, next)
-            } else {
-                positional(pattern, actual, captures, next)
-            }
+        (Expr::List(open, pattern), Expr::List(other, actual)) if open == other => {
+            positional(pattern, actual, captures, next)
         }
-        (Expr::Bag(connective, pattern), Expr::Bag(other, actual)) if connective == other => {
-            bag(pattern, actual, captures, true, next)
+        (Expr::Set(tag, pattern), Expr::Set(other, actual)) if tag == other => {
+            bag(pattern, actual, captures, next)
         }
         (Expr::Compare(operator, left, right), Expr::Compare(other, actual_left, actual_right))
             if operator == other =>
@@ -352,63 +313,51 @@ fn positional(
     })
 }
 
-fn distinct(values: &[Expr]) -> Vec<Expr> {
-    let mut unique: Vec<Expr> = Vec::with_capacity(values.len());
-    for value in values {
-        if !unique.contains(value) {
-            unique.push(value.clone());
-        }
-    }
-    unique
-}
-
-fn bag(
-    pattern: &[Expr],
-    actual: &[Expr],
-    captures: &Captures,
-    whole: bool,
-    next: Next,
-) -> Option<Captures> {
-    let open = pattern
-        .iter()
-        .any(|value| *value == Expr::Atom(OPEN.into()));
-    let pattern: Vec<_> = pattern
-        .iter()
-        .filter(|value| **value != Expr::Atom(OPEN.into()))
-        .collect();
-    if pattern.len() > actual.len() || (!open && pattern.len() != actual.len()) {
-        return None;
-    }
+fn bag(pattern: &[Expr], actual: &[Expr], captures: &Captures, next: Next) -> Option<Captures> {
+    let open = Expr::Atom(OPEN.into());
     let mut candidates: Vec<(&Expr, Vec<usize>)> = pattern
-        .into_iter()
+        .iter()
+        .filter(|value| **value != open)
         .map(|value| {
             let fits = (0..actual.len())
                 .filter(|&index| {
-                    matches(value, &actual[index], captures, whole, &mut Some).is_some()
+                    matches(value, &actual[index], captures, true, &mut Some).is_some()
                 })
                 .collect();
             (value, fits)
         })
         .collect();
-    candidates.sort_by_key(|(_, fits)| fits.len());
+    if candidates.len() > actual.len()
+        || (!pattern.contains(&open) && candidates.len() != actual.len())
+    {
+        return None;
+    }
+    candidates.sort_by_key(|(value, fits)| {
+        (fits.len(), pattern.iter().position(|other| other == *value))
+    });
     fn assign(
         candidates: &[(&Expr, Vec<usize>)],
         actual: &[Expr],
         used: &mut [bool],
+        floor: usize,
         captures: &Captures,
-        whole: bool,
         next: Next,
     ) -> Option<Captures> {
         let Some(((value, fits), rest)) = candidates.split_first() else {
             return next(captures.clone());
         };
         for &index in fits {
-            if used[index] {
+            if index < floor || used[index] {
                 continue;
             }
+            let floor = if rest.first().is_some_and(|(other, _)| other == value) {
+                index + 1
+            } else {
+                0
+            };
             used[index] = true;
-            let result = matches(value, &actual[index], captures, whole, &mut |captures| {
-                assign(rest, actual, used, &captures, whole, next)
+            let result = matches(value, &actual[index], captures, true, &mut |captures| {
+                assign(rest, actual, used, floor, &captures, next)
             });
             used[index] = false;
             if result.is_some() {
@@ -422,8 +371,8 @@ fn bag(
         &candidates,
         actual,
         &mut vec![false; actual.len()],
+        0,
         captures,
-        whole,
         &mut |captures| {
             if tried.contains(&captures) {
                 return None;
@@ -446,62 +395,67 @@ pub fn match_items(
             .map(|text| operand(&parse(text).ok()?).ok())
             .collect()
     };
-    bag(&parse(pattern)?, &parse(actual)?, captures, false, next)
+    bag(&parse(pattern)?, &parse(actual)?, captures, next)
 }
 
-pub fn match_text(pattern: &str, actual: &str, captures: &Captures) -> Option<Captures> {
-    match_text_then(pattern, actual, captures, &mut Some)
-}
-
-pub fn match_text_then(
+pub fn match_text(
     pattern: &str,
     actual: &str,
     captures: &Captures,
     next: Next,
 ) -> Option<Captures> {
+    let (pattern, actual) = (parse(pattern).ok()?, parse(actual).ok()?);
+    if let (Ok(whole), Ok(target)) = (build(&pattern), build(&actual))
+        && let Some(found) = matches(&whole, &target, captures, false, &mut *next)
+    {
+        return Some(found);
+    }
+    let (last, prefix) = pattern.split_last()?;
+    if !is(last, OPEN) {
+        return None;
+    }
     matches(
-        &expression(pattern).ok()?,
-        &expression(actual).ok()?,
+        &build(prefix).ok()?,
+        &build(actual.get(..prefix.len())?).ok()?,
         captures,
         false,
         next,
     )
 }
 
-pub fn match_prefix(
-    pattern: &str,
-    actual: &str,
-    captures: &Captures,
-    next: Next,
-) -> Option<Captures> {
-    let pattern = parse(pattern).ok()?;
-    let actual = parse(actual).ok()?;
-    matches(
-        &build(&pattern).ok()?,
-        &build(actual.get(..pattern.len())?).ok()?,
-        captures,
-        false,
-        next,
-    )
+pub struct Scan {
+    pub names: Vec<String>,
+    pub holes: bool,
 }
 
-pub fn variables(text: &str) -> Result<Vec<String>, String> {
-    fn collect(terms: &[Term], names: &mut Vec<String>) -> Result<(), String> {
+pub fn scan(text: &str, allow_prefix: bool) -> Result<Scan, String> {
+    fn walk(terms: &[Term], scan: &mut Scan) -> Result<(), String> {
         for term in terms {
             match term {
-                Term::Atom(name) if name.starts_with('$') => {
-                    if name.len() == 1 {
-                        return Err("capture needs a name after '$'".into());
-                    }
-                    names.push(name.clone());
+                Term::Atom(name) if name == "$" => {
+                    return Err("capture needs a name after '$'".into());
                 }
-                Term::Group(_, children) => collect(children, names)?,
-                _ => {}
+                Term::Atom(name) if name.starts_with('$') => {
+                    scan.names.push(name.clone());
+                    scan.holes = true;
+                }
+                Term::Atom(name) => scan.holes |= matches!(name.as_str(), "?" | "_" | OPEN),
+                Term::Group(_, children) => walk(children, scan)?,
             }
         }
         Ok(())
     }
-    let mut names = Vec::new();
-    collect(&parse(text)?, &mut names)?;
-    Ok(names)
+    let terms = parse(text)?;
+    match terms.split_last() {
+        Some((last, prefix)) if is(last, OPEN) && (allow_prefix || prefix.is_empty()) => {
+            build(&terms).or_else(|_| build(prefix))
+        }
+        _ => build(&terms),
+    }?;
+    let mut scan = Scan {
+        names: vec![],
+        holes: false,
+    };
+    walk(&terms, &mut scan)?;
+    Ok(scan)
 }
