@@ -77,6 +77,8 @@ The canary is a full Orbit deployment in the existing Orbit clusters, staging an
 - Its own graph database, on its own ClickHouse service, so rebuilds and canary queries cannot take ClickHouse CPU or memory from production.
   On first start, the dispatcher finds no schema version and builds the graph from the production datalake, like a fresh install.
 - Its own node pool, so a slow or runaway canary cannot take CPU or memory from production pods.
+- Its own Argo CD application and Helm release, with its own chart version, values, and image tag.
+  A failed canary sync or a canary configuration change touches only canary resources, and the canary can run a chart version whose workloads differ from production's.
 
 It reads the same production datalake and the same Siphon change stream as production.
 It writes only to its own graph database, its own NATS state, and its own object storage prefix.
