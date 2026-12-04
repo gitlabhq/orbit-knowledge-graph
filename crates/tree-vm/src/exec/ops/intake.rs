@@ -2,7 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::exec::ops::{Context, State};
 use crate::exec::res::{Index, Prints};
-use crate::exec::store::Store;
+use crate::exec::store::{Read, SLOT, Store};
 use crate::exec::work;
 use crate::exec::{Content, Engine, Fingerprint, Input, Report, Session, Source, Whole};
 use crate::observe::Event;
@@ -46,8 +46,9 @@ impl Engine {
         session.edges.drop_where(|i| {
             !(self.image.plan.nodes[i.at as usize].reads)
                 .contains(&crate::exec::store::Read::own(crate::exec::store::PARSED))
-                || left.contains(&i.part)
         });
+        let slots: Vec<Read> = left.iter().map(|&s| Read::part(SLOT, s)).collect();
+        session.edges.drop(&slots);
         session.trees.input = input;
         let Session {
             trees,
@@ -90,11 +91,7 @@ impl Engine {
                 _ => {}
             }
         }
-        std::thread::scope(|t| {
-            t.spawn(|| work::run(&self.image.plan, &mut cx, &mut state))
-                .join()
-        })
-        .expect("the scheduler returns")?;
+        work::run(&self.image.plan, &mut cx, &mut state)?;
         let all = cx.trees.live().map(|(s, _)| s).collect();
         cx.trees.ready(all, self.vocab());
         let session = Session {

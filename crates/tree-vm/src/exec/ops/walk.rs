@@ -4,7 +4,7 @@ use crate::base::id::Id;
 use crate::exec::edit;
 use crate::exec::ops::{Context, Output, State, wrote};
 use crate::exec::res::settle;
-use crate::exec::store::{EDGES, Read, Reads, SHAPE, SHAPES, TAG};
+use crate::exec::store::{EDGES, Read, Reads, SHAPE, SHAPES, TAG, merge};
 use crate::plan::{At, Item};
 use crate::sentinel::Stop;
 use crate::tree::value::{Loc, Val};
@@ -229,6 +229,7 @@ pub(super) fn apply(
         return Ok(Reads::new());
     }
     state.rows.set(Item { at, part }, out.rows);
-    state.edges.set(Item { at, part }, out.edges);
-    Ok(out.reads)
+    let mut reads = out.reads;
+    merge(&mut reads, &state.edges.set(Item { at, part }, out.edges));
+    Ok(reads)
 }

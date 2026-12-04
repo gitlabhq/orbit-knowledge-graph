@@ -12,7 +12,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::id::Id;
 use crate::exec::res::{Edges, Index, Of, Rows, Trees as Slots};
-use crate::exec::store::{EDGES, ENDS, PARSED, Pos, Read, Reads, SET, Store, TAG};
+use crate::exec::store::{EDGES, ENDS, PARSED, Pos, Read, Reads, SET, SLOT, Store, TAG};
 use crate::exec::{Content, Engine, Failure, Input, Source};
 use crate::observe::Event;
 use crate::plan::{At, Item, Node, OpId};
@@ -328,6 +328,7 @@ impl<'a> Context<'a> {
         for s in state.drops.drain(..) {
             if let Some(slot) = self.trees.drop(s) {
                 delta.extend(wrote(s, slot.set));
+                delta.push(Read::part(SLOT, s));
             }
         }
         if let Some(built) = state.sets.take() {
@@ -337,6 +338,7 @@ impl<'a> Context<'a> {
             for s in old {
                 let set = self.trees.drop(s).expect("a live slot").set;
                 delta.extend(wrote(s, set));
+                delta.push(Read::part(SLOT, s));
             }
             for (set, trees) in built {
                 for t in trees {
@@ -348,6 +350,7 @@ impl<'a> Context<'a> {
         for (_, (name, reason, stop)) in std::mem::take(&mut state.failures) {
             self.fail(&name, reason, stop);
         }
+        state.edges.drop(&delta);
         let attributes = &self.engine.image.runtime.declared.edge_attributes;
         delta.extend(state.edges.changed(attributes).into_iter().map(Read::end));
         self.index.merge(&delta);

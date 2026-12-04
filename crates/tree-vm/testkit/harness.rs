@@ -8,7 +8,7 @@ use tree_vm::stock::{Core, Text};
 use tree_vm::{Config, Engine, Event, Fingerprint, Meter, Node, Observer, Report, Session};
 use tree_vm::{Pattern, PipelineSource, Route, Routing, Rule, WholeSet};
 
-use crate::inline::Inline;
+use crate::inline::{Generate, Inline};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,24 +38,12 @@ struct InputSpec {
     copies: Option<usize>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Generate {
-    root: String,
-    kind: String,
-    #[serde(default)]
-    depth: usize,
-    #[serde(default)]
-    width: usize,
-}
-
 impl InputSpec {
     fn trees(&self) -> Vec<(String, String)> {
-        let tree = match (&self.tree, &self.generate) {
-            (Some(tree), None) => tree.to_string(),
-            (None, Some(g)) => generated(g).to_string(),
-            _ => panic!("{}: give either tree or generate", self.label),
-        };
+        if self.tree.is_some() == self.generate.is_some() {
+            panic!("{}: give either tree or generate", self.label);
+        }
+        let tree = serde_json::to_string(&(&self.tree, &self.generate)).unwrap();
         match self.copies {
             Some(n) => (0..n)
                 .map(|k| (format!("{}{k}", self.label), tree.clone()))
@@ -63,19 +51,6 @@ impl InputSpec {
             None => vec![(self.label.clone(), tree)],
         }
     }
-}
-
-fn generated(g: &Generate) -> Value {
-    let node = |kids: Vec<Value>| json!({ g.kind.clone(): kids });
-    let mut kids: Vec<Value> = (0..g.width).map(|_| node(Vec::new())).collect();
-    if g.depth > 0 {
-        let mut chain = node(Vec::new());
-        for _ in 1..g.depth {
-            chain = node(vec![chain]);
-        }
-        kids.push(chain);
-    }
-    json!({ g.root.clone(): kids })
 }
 
 #[derive(Default, Deserialize)]

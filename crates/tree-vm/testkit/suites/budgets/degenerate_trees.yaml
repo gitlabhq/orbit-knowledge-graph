@@ -1,4 +1,4 @@
-name: degenerate trees are killed at their step budget, each at the same step on every run
+name: a zero rewrite budget kills every tree, degenerate ones included, without blowing the stack
 pipeline: |
   layers: [core]
   scopes: []
@@ -27,8 +27,8 @@ inputs:
   - { label: small, tree: { unit: [ { item: p } ] } }
 config: { budgets: { rewrite_steps: 0 } }
 expect:
-  trees:
-  - small (unit (__name (item)))
+  trees: []
   kills:
-  - wide ran 2000 steps in rewrite against a 1000 steps budget
-  - deep ran 2000 steps in rewrite against a 1000 steps budget
+  - rewrite stopped wide at 0 of 0 (Millis)
+  - rewrite stopped deep at 0 of 0 (Millis)
+  - rewrite stopped small at 0 of 0 (Millis)

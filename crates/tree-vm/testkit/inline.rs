@@ -1,8 +1,33 @@
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value as Spec;
 use tree_vm::ext::{Frontend, Input, NodeSpec, Stop, TreeBuilder, Vocab};
 use tree_vm::{Config, Meter};
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Generate {
+    root: String,
+    kind: String,
+    #[serde(default)]
+    depth: usize,
+    #[serde(default)]
+    width: usize,
+}
+
+fn generated(g: &Generate) -> Spec {
+    let node = |kids: Vec<Spec>| serde_json::json!({ g.kind.clone(): kids });
+    let mut kids: Vec<Spec> = (0..g.width).map(|_| node(Vec::new())).collect();
+    if g.depth > 0 {
+        let mut chain = node(Vec::new());
+        for _ in 1..g.depth {
+            chain = node(vec![chain]);
+        }
+        kids.push(chain);
+    }
+    serde_json::json!({ g.root.clone(): kids })
+}
 
 pub struct Inline {
     pub whole: BTreeMap<String, Spec>,
@@ -25,7 +50,9 @@ impl Frontend for Inline {
             .content
             .text()
             .expect("inline inputs carry their tree");
-        let tree: Spec = serde_json::from_str(text).expect("an inline tree is JSON");
+        let (tree, generate): (Option<Spec>, Option<Generate>) =
+            serde_json::from_str(text).expect("an inline input is JSON");
+        let tree = tree.unwrap_or_else(|| generated(&generate.expect("a tree or a generator")));
         Ok((build(&tree, input.name, vocab), None))
     }
 }

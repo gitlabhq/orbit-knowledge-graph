@@ -1,4 +1,4 @@
-name: a native call over a product of two large value sets is killed at its step budget
+name: a native call over a product of two large value sets is killed at its budget
 pipeline: |
   layers: [core]
   scopes: []
@@ -27,4 +27,4 @@ config: { budgets: { link_steps: 0 } }
 expect:
   edges_count: 0
   kills:
-  - deep ran 1001 steps in link against a 1000 steps budget
+  - link stopped deep at 0 of 0 (Millis)

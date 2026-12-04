@@ -23,7 +23,8 @@ pub(crate) enum Pos {
 }
 
 /// The kit's resources: a slot's trees as tagged and as shaped, the edge ends, the inputs, their
-/// texts, the inputs parsed, failures, rows, memo rounds, then per tree set its trees and its shape,
+/// texts, the inputs parsed, failures, rows, memo rounds, a slot's presence, then per tree set its
+/// trees and its shape,
 /// per edge kind its edges, and per module its state.
 pub(crate) const TAG: u16 = 0;
 pub(crate) const SHAPE: u16 = 1;
@@ -34,6 +35,7 @@ pub(crate) const PARSED: u16 = 5;
 pub(crate) const FAILURES: u16 = 6;
 pub(crate) const ROWS: u16 = 7;
 pub(crate) const ROUND: u16 = 8;
+pub(crate) const SLOT: u16 = 9;
 pub(crate) const SET: u16 = 16;
 pub(crate) const SHAPES: u16 = SET + 64;
 pub(crate) const EDGES: u16 = SHAPES + 64;

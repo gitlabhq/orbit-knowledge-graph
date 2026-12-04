@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::panic::AssertUnwindSafe;
 use std::sync::mpsc;
 use std::time::Instant;
 
@@ -89,7 +90,9 @@ pub(crate) fn run(plan: &Plan, cx: &mut Context<'_>, state: &mut State) -> Resul
                             running += 1;
                             s.spawn(move |_| {
                                 let start = Instant::now();
-                                let output = shared.call(at, part, slot);
+                                let output = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                                    shared.call(at, part, slot)
+                                }));
                                 let ns = start.elapsed().as_nanos() as u64;
                                 shared.on(Event::Ran {
                                     node: at,
@@ -103,8 +106,9 @@ pub(crate) fn run(plan: &Plan, cx: &mut Context<'_>, state: &mut State) -> Resul
                         if running == 0 {
                             break;
                         }
-                        let (at, part, output) =
-                            rx.recv().expect("a running item sends its output");
+                        let (at, part, output) = receive(&rx);
+                        let output =
+                            output.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
                         running -= 1;
                         match shared.apply(state, at, part, output) {
                             Ok(reads) if scc.cyclic => readers.put(&reads, Item { at, part }, ()),
@@ -155,4 +159,18 @@ pub(crate) fn run(plan: &Plan, cx: &mut Context<'_>, state: &mut State) -> Resul
         }
     }
     Ok(())
+}
+
+fn receive<T>(rx: &mpsc::Receiver<T>) -> T {
+    loop {
+        match rx.try_recv() {
+            Ok(got) => return got,
+            Err(mpsc::TryRecvError::Empty) => {
+                if rayon::yield_now() != Some(rayon::Yield::Executed) {
+                    std::thread::yield_now();
+                }
+            }
+            Err(mpsc::TryRecvError::Disconnected) => panic!("a running item sends its output"),
+        }
+    }
 }

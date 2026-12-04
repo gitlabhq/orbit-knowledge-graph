@@ -1,4 +1,4 @@
-name: a walk that emits more edges than max_tree_edges is killed and its edges dropped
+name: a walk that emits more edges than max_tree_edges is killed, and its tree leaves with every edge that ends in it
 pipeline: |
   layers: [core]
   scopes: []
@@ -37,11 +37,8 @@ inputs:
   - { label: d, tree: { item: s } }
 expect:
   edges:
-  - a next -> b
-  - a reach -> b
-  - b next -> c
-  - b reach -> c
   - c next -> d
   - c reach -> d
   kills:
-  - a reached 2 in edges against a limit of 1
+  - edges stopped a at 2 of 1 (Count)
+  - edges stopped b at 2 of 1 (Count)
