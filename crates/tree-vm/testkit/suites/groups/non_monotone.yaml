@@ -1,4 +1,4 @@
-name: a looping group keeps an edge whose rule stops firing, since edges never retract
+name: a looping phase replaces an item's edges on each rerun, so a rule that stops firing at the fixpoint leaves no edge
 pipeline: |
   layers: [core]
   scopes: []
@@ -43,10 +43,8 @@ expect:
   - a reach -> b
   - a reach -> c
   - a reach -> d
-  - a skip -> c
   - b next -> c
   - b reach -> c
   - b reach -> d
-  - b skip -> d
   - c next -> d
   - c reach -> d
