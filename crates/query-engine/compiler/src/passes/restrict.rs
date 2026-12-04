@@ -98,13 +98,13 @@ fn enforce_entity_access_levels(
 }
 
 fn check_field(
-    input: &Input,
     model: &(impl query_data_model::OrbitQueryModel + ?Sized),
     alias: &str,
+    entity: Option<&str>,
     property: &str,
     usage: &str,
 ) -> Result<()> {
-    let Some(entity) = input.entity_of(alias) else {
+    let Some(entity) = entity else {
         return Err(QueryError::Restrict(format!(
             "{usage} on node \"{alias}\": the node has no entity, so administrator access cannot be checked"
         )));
@@ -135,17 +135,17 @@ pub fn restrict(
     for node in &input.nodes {
         for (prop, filters) in &node.filters {
             check_field(
-                input,
                 model,
                 &node.id,
+                node.entity.as_deref(),
                 prop,
                 &format!("filter on \"{prop}\""),
             )?;
             for (rhs_node, rhs_prop) in filters.iter().filter_map(|f| f.rhs_column.as_ref()) {
                 check_field(
-                    input,
                     model,
                     rhs_node,
+                    input.entity_of(rhs_node),
                     rhs_prop,
                     &format!("filter on \"{rhs_prop}\""),
                 )?;
@@ -160,9 +160,9 @@ pub fn restrict(
             Some(ColumnSelection::List(columns)) => {
                 for column in columns {
                     check_field(
-                        input,
                         model,
                         &node.id,
+                        node.entity.as_deref(),
                         column,
                         &format!("column \"{column}\""),
                     )?;
@@ -174,21 +174,28 @@ pub fn restrict(
 
     if let Some(ob) = &input.order_by {
         let usage = format!("order_by on \"{}\"", ob.property);
-        check_field(input, model, &ob.node, &ob.property, &usage)?;
+        check_field(
+            model,
+            &ob.node,
+            input.entity_of(&ob.node),
+            &ob.property,
+            &usage,
+        )?;
     }
 
     for agg in &input.aggregation.metrics {
         if let Some(prop) = agg.expr.property() {
             let usage = format!("aggregation on \"{prop}\"");
-            check_field(input, model, agg.expr.node(), prop, &usage)?;
+            let node = agg.expr.node();
+            check_field(model, node, input.entity_of(node), prop, &usage)?;
         }
     }
 
     for (node, property) in crate::input::property_groups(&input.aggregation.group_by) {
         check_field(
-            input,
             model,
             node,
+            input.entity_of(node),
             property,
             &format!("group_by on \"{property}\""),
         )?;
@@ -197,9 +204,9 @@ pub fn restrict(
     for predicate in input.conditions() {
         for (node_id, prop) in predicate.node_properties() {
             check_field(
-                input,
                 model,
                 node_id,
+                input.entity_of(node_id),
                 prop,
                 &format!("filter on \"{prop}\""),
             )?;
@@ -243,7 +250,7 @@ mod tests {
     use crate::testkit::non_admin_ctx;
 
     #[test]
-    // unit-test: fail-closed on an unexpanded wildcard; normalize always expands it so no query reaches it
+    // unit-test: normalize always expands * before restrict runs, so the PipelineInvariant error for an unexpanded wildcard is reachable only from a hand-built Input
     fn unexpanded_wildcard_fails_closed() {
         let input = Input {
             query_type: QueryType::Traversal,
