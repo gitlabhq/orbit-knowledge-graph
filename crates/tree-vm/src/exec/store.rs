@@ -20,6 +20,7 @@ pub(crate) const SHAPE: u8 = 1;
 pub(crate) const ENDS: u8 = 2;
 const SET: u8 = 3;
 const STATE: u8 = 128;
+pub(crate) const ROUND: u8 = 127;
 
 impl Read {
     pub(crate) fn part(res: u8, at: u32) -> Read {
@@ -57,6 +58,11 @@ impl Read {
     /// The slot a read of a slot's trees or state names.
     pub(crate) fn part_of(self) -> Option<u32> {
         self.at.filter(|_| self.res != ENDS).map(|at| at as u32)
+    }
+
+    /// The memo round a read names.
+    pub(crate) fn round(self) -> Option<u32> {
+        self.at.filter(|_| self.res == ROUND).map(|at| at as u32)
     }
 
     fn meets(self, other: Read) -> bool {

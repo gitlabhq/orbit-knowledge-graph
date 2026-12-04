@@ -1,10 +1,8 @@
-use std::rc::Rc;
-
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::base::id::Id;
-use crate::exec::store::{Shared, merge};
+use crate::exec::store::{ROUND, Read, Shared, add, merge};
 #[cfg(feature = "profile")]
 use crate::observe::{Event, MemoOp};
 use crate::program::host::{Arg, Entry};
@@ -12,48 +10,12 @@ use crate::program::{Cache, Key};
 use crate::tree::value::Vals;
 use crate::vm::{Name, Value, Vm};
 
-/// Cycle rounds a call read, shared copy-on-write: a hit inside a large cycle replays its whole set.
-#[derive(Clone, Default)]
-struct Rounds(Rc<FxHashSet<u32>>);
-
-impl Rounds {
-    fn insert(&mut self, round: u32) {
-        if !self.0.contains(&round) {
-            Rc::make_mut(&mut self.0).insert(round);
-        }
-    }
-
-    fn merge(&mut self, other: &Rounds) {
-        match (
-            self.0.is_empty(),
-            other.0.is_empty() || Rc::ptr_eq(&self.0, &other.0),
-        ) {
-            (_, true) => {}
-            (true, false) => *self = other.clone(),
-            (false, false) => other.0.iter().for_each(|&r| self.insert(r)),
-        }
-    }
-
-    fn remove(&mut self, round: u32) -> bool {
-        self.0.contains(&round) && Rc::make_mut(&mut self.0).remove(&round)
-    }
-}
-
-/// A call's result, and the cycle rounds it read while they were open.
-pub(crate) struct Kept {
-    vals: Vals,
-    within: Option<Rounds>,
-}
-
-/// The calls open on a call stack, each with its partial result and its current round. A round is
-/// live while its call is open, settled once its head converged, and dead otherwise; an entry that
-/// read a dead round is not replayed.
+/// The calls open on a call stack, each with its partial result and its round. A value computed
+/// while a round is open reads it; a head that does not converge changes its round, which drops
+/// those values.
 #[derive(Default)]
 pub(crate) struct Cycle {
     open: FxHashMap<Key, (Vals, u32)>,
-    reads: Rounds,
-    live: FxHashSet<u32>,
-    settled: FxHashSet<u32>,
     reinvoking: FxHashSet<Key>,
     next: u32,
 }
@@ -61,21 +23,15 @@ pub(crate) struct Cycle {
 impl Cycle {
     fn round(&mut self) -> u32 {
         self.next += 1;
-        self.live.insert(self.next);
         self.next
     }
 
-    /// The live rounds an entry read, or None when one of them is dead.
-    fn pending(&self, within: &Rounds) -> Option<Rounds> {
-        let mut live = Rounds::default();
-        for &r in within.0.iter() {
-            match (self.live.contains(&r), self.settled.contains(&r)) {
-                (true, _) => live.insert(r),
-                (false, true) => {}
-                (false, false) => return None,
-            }
-        }
-        Some(live)
+    /// Whether a read is of a round still open other than `own`.
+    fn reads_open(&self, reads: &[Read], own: u32) -> bool {
+        reads
+            .iter()
+            .filter_map(|r| r.round())
+            .any(|r| r != own && self.open.values().any(|o| o.1 == r))
     }
 }
 
@@ -143,29 +99,13 @@ impl Vm<'_> {
             #[cfg(feature = "profile")]
             memo(&key, MemoOp::Busy);
             let (found, round) = (partial.clone(), *round);
-            self.frame.cycle.reads.insert(round);
+            add(self.frame.reads.get_mut(), Read::part(ROUND, round));
             return found;
         }
-        let cycle = &self.frame.cycle;
         let name = Name::Memo(key);
-        let hit = (self.values.get(&name)).and_then(|(reads, kept)| {
-            let Value::Memo(kept) = kept else { return None };
-            let live = match &kept.within {
-                None => None,
-                Some(w) => Some(cycle.pending(w)?),
-            };
-            Some((kept.vals.clone(), reads.clone(), live))
-        });
-        if let Some((found, reads, live)) = hit {
-            merge(self.frame.reads.get_mut(), &reads);
-            if let Some(live) = live {
-                if live.0.is_empty()
-                    && let Some(Value::Memo(kept)) = self.values.get_mut(&name)
-                {
-                    kept.within = None;
-                }
-                self.frame.cycle.reads.merge(&live);
-            }
+        if let Some((reads, Value::Memo(found))) = self.values.get(&name) {
+            let found = found.clone();
+            merge(self.frame.reads.get_mut(), &reads.clone());
             self.count(callee, |c| c.hits += 1);
             #[cfg(feature = "profile")]
             if let Name::Memo(key) = &name {
@@ -200,7 +140,6 @@ impl Vm<'_> {
             .cycle
             .open
             .insert(key.clone(), (Vals::new(), round));
-        let outer = std::mem::take(&mut self.frame.cycle.reads);
         let reads_before = std::mem::take(self.frame.reads.get_mut());
         self.frame.last.set(u32::MAX);
         let written = self.frame.written;
@@ -211,9 +150,11 @@ impl Vm<'_> {
                 None => self.invoke(callee, &args),
             });
             let killed = self.view.meter.killed();
+            let own = Read::part(ROUND, round);
+            let reads = self.frame.reads.get_mut();
+            let head = reads.binary_search(&own).map(|at| reads.remove(at)).is_ok();
             let cycle = &mut self.frame.cycle;
-            let head = cycle.reads.remove(round);
-            let alone = head && cycle.reads.0.is_empty();
+            let alone = head && !cycle.reads_open(reads, round);
             let grew = !killed
                 && alone
                 && (cycle.open.get(&key)).is_some_and(|(p, _)| {
@@ -225,33 +166,30 @@ impl Vm<'_> {
             rounds += 1;
             #[cfg(feature = "profile")]
             memo(&key, MemoOp::Round(rounds as u32));
-            cycle.live.remove(&round);
+            self.values.drop(&[own]);
+            let cycle = &mut self.frame.cycle;
             round = cycle.round();
             cycle.open.insert(key.clone(), (found, round));
             self.count(callee, |c| c.cycles += 1);
         };
         #[cfg(feature = "profile")]
         call(false);
-        let cycle = &mut self.frame.cycle;
-        cycle.open.remove(&key);
-        cycle.live.remove(&round);
-        if settled {
-            cycle.settled.insert(round);
+        self.frame.cycle.open.remove(&key);
+        if !settled {
+            self.values.drop(&[Read::part(ROUND, round)]);
         }
-        let within = cycle.reads.clone();
-        cycle.reads.merge(&outer);
         let reads = std::mem::replace(self.frame.reads.get_mut(), reads_before);
         self.frame.last.set(u32::MAX);
         if killed {
             return Vals::new();
         }
         let own = self.slot();
-        let shared = within.0.is_empty() && reads.iter().all(|r| r.part_of() != Some(own));
+        let shared = !self.frame.cycle.reads_open(&reads, 0)
+            && reads.iter().all(|r| r.part_of() != Some(own));
         let keep = written == self.frame.written && cache == Cache::On;
         if let (true, true, Some((w, name))) = (keep, shared, run_memo) {
             w.put(&reads, name, found.clone());
         } else if keep {
-            let within = (!within.0.is_empty()).then_some(within);
             #[cfg(feature = "profile")]
             engine.on(Event::Stored {
                 name: label,
@@ -262,14 +200,8 @@ impl Vm<'_> {
                 bytes: [0; 5],
                 deps: reads.len(),
             });
-            self.values.put(
-                &reads,
-                Name::Memo(key),
-                Value::Memo(Kept {
-                    vals: found.clone(),
-                    within,
-                }),
-            );
+            self.values
+                .put(&reads, Name::Memo(key), Value::Memo(found.clone()));
         }
         merge(self.frame.reads.get_mut(), &reads);
         found

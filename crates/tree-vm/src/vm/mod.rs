@@ -26,7 +26,7 @@ use crate::tree::graph::Graph;
 use crate::tree::symbols::{Symbols, TreeSet};
 use crate::tree::value::{Distinct, Loc, Val, Vals};
 use crate::tree::{Edge, EdgeKind, GroupIds, Node, NodeSpec, Trees, split, tree_id};
-pub(crate) use memo::{Cycle, Kept, RunMemo};
+pub(crate) use memo::{Cycle, RunMemo};
 
 type Args = SmallVec<[Vals; 3]>;
 
@@ -111,7 +111,7 @@ pub(crate) enum Name {
 }
 
 pub(crate) enum Value {
-    Memo(Kept),
+    Memo(Vals),
     State(Box<dyn Any>),
     Order(Rc<[Id<NodeSpec>]>),
     Scope(Option<Loc>),
