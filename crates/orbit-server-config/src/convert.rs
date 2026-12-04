@@ -656,7 +656,6 @@ fn observability(value: proto::Observability) -> ObservabilityConfig {
         host_map_retry_after_seconds: present(value.host_map_retry_after_seconds),
         request_timeout_seconds: present(value.request_timeout_seconds),
         query_timeout_seconds: present(value.query_timeout_seconds),
-        max_result_rows: present(value.max_result_rows),
     }
 }
 

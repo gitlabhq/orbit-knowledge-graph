@@ -1,12 +1,20 @@
 # yaml-language-server: $schema=schemas/schema-migrations.schema.json
 migrations:
-- version: 136
+- version: 138
   scope: none
   note: >-
     Observability virtual properties on Pipeline and Job. The fingerprint hashes the
     node YAML, so declaring them reads as drift, but every one is disabled and
     resolved at query time: no stored column, no DDL, no extract SQL, and every
     indexed row is byte-identical.
+- version: 137
+  scope: code
+  note: "CI images from image:, services: and image variables in .gitlab-ci.yml become ImportedSymbol rows; re-index code to backfill them."
+- version: 136
+  scope: code
+  note: >-
+    Dockerfile FROM lines record the image tag and digest on ImportedSymbol;
+    re-index code to backfill them.
 - version: 135
   scope: code
   note: >-

@@ -19,7 +19,7 @@ impl Coverage {
 
     pub fn problems(&self, compiler_fixtures: &std::path::Path) -> Vec<String> {
         let mut fixtures = Coverage::default();
-        crate::compiler::record_duckdb_fixtures(compiler_fixtures, &mut fixtures);
+        crate::compiler::record_fixtures(compiler_fixtures, &mut fixtures);
         let renderable = renderable();
         let excluded = |construct: &str| EXCLUDED.iter().any(|(name, _)| *name == construct);
         let unreached = renderable
@@ -92,27 +92,6 @@ fn constructs(expression: &Expr) -> Vec<String> {
 }
 
 const EXCLUDED: &[(&str, &str)] = &[
-    ("function ToJson", "hydration-only"),
-    ("function Object", "hydration-only"),
-    ("function ArrayExists", "hydration-only"),
-    ("function ByteLength", "response-policy-only"),
-    ("function Substring", "response-policy-only"),
-    ("function Concat", "response-policy-only"),
-    ("function Coalesce", "tp_bounds-only"),
-    ("function ArgMaxOrNull", "tp_bounds-only"),
-    (
-        "function If",
-        "tp_bounds and response policy; neighbor paths need a variant scope, which DuckDB has none of",
-    ),
-    ("function ArrayMap", "security-check-only"),
-    ("function ArrayContains", "empty denormalized catalog"),
-    ("function ArrayContainsAny", "empty denormalized catalog"),
-    ("function NullIf", "epoch-null off"),
-    ("aggregate collect", "validator-rejected"),
-    ("function CountSubstrings", "no lowering emits"),
-    ("function ArrayResize", "no lowering emits"),
-    ("function ArrayContainsAll", "no lowering emits"),
-    ("function ArgMax", "no lowering emits"),
     ("DISTINCT", "no lowering emits"),
     ("scalar subquery", "tp_bounds and security check only"),
 ];

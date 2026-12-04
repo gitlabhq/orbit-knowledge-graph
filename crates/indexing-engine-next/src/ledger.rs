@@ -1,15 +1,12 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use anyhow::bail;
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::lane::Lane;
 use crate::payload::{Key, Tenant};
-use crate::task::TaskId;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct JobId(Uuid);
+use crate::task::{JobId, TaskId, TaskMessage};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LedgerEntry {
@@ -21,6 +18,18 @@ pub enum LedgerEntry {
         key: Key,
     },
     TaskEnded(TaskEnd),
+}
+
+impl LedgerEntry {
+    pub(crate) fn submitted(message: &TaskMessage) -> Self {
+        Self::TaskSubmitted {
+            job: message.job,
+            task: message.task,
+            tenant: message.tenant.clone(),
+            worker: message.worker.clone(),
+            key: message.key.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,9 +54,32 @@ pub enum TaskResult {
 #[async_trait]
 pub trait Ledger: Send + Sync {
     async fn record(&self, entry: LedgerEntry) -> anyhow::Result<()>;
+
+    async fn last_job(
+        &self,
+        tenant: &Tenant,
+        worker: &str,
+        key: &Key,
+    ) -> anyhow::Result<Option<JobSummary>>;
 }
 
 pub struct LogLedger;
+
+#[async_trait]
+impl<L: Ledger + ?Sized> Ledger for Arc<L> {
+    async fn record(&self, entry: LedgerEntry) -> anyhow::Result<()> {
+        L::record(self, entry).await
+    }
+
+    async fn last_job(
+        &self,
+        tenant: &Tenant,
+        worker: &str,
+        key: &Key,
+    ) -> anyhow::Result<Option<JobSummary>> {
+        L::last_job(self, tenant, worker, key).await
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobSummary {
@@ -61,16 +93,6 @@ pub(crate) enum JobStatus {
     Running,
     Done,
     Failed,
-}
-
-impl JobId {
-    pub fn new(id: Uuid) -> Self {
-        Self(id)
-    }
-
-    pub(crate) fn open() -> Self {
-        Self(Uuid::now_v7())
-    }
 }
 
 impl JobSummary {
@@ -111,6 +133,10 @@ impl Ledger for LogLedger {
             LedgerEntry::TaskEnded(end) => log_task_end(&end),
         }
         Ok(())
+    }
+
+    async fn last_job(&self, _: &Tenant, _: &str, _: &Key) -> anyhow::Result<Option<JobSummary>> {
+        bail!("the log ledger keeps no jobs")
     }
 }
 

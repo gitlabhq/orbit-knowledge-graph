@@ -13,7 +13,6 @@ pub struct ObservabilityConfig {
     /// max_execution_time in the reader's settings profile, which the
     /// provisioner pins.
     pub query_timeout_seconds: u64,
-    pub max_result_rows: u64,
 }
 
 /// The host map carries every tenant's ClickHouse password, so plain HTTP is
@@ -90,7 +89,6 @@ impl ObservabilityConfig {
                 "request_timeout_seconds",
             )?,
             query_timeout_seconds: positive(self.query_timeout_seconds, "query_timeout_seconds")?,
-            max_result_rows: positive(self.max_result_rows, "max_result_rows")?,
         }))
     }
 }
@@ -115,7 +113,6 @@ pub struct ObservabilityResolverSettings {
     pub host_map_retry_after_seconds: u64,
     pub request_timeout_seconds: u64,
     pub query_timeout_seconds: u64,
-    pub max_result_rows: u64,
 }
 
 #[cfg(test)]
@@ -130,7 +127,6 @@ mod tests {
             host_map_retry_after_seconds: 30,
             request_timeout_seconds: 10,
             query_timeout_seconds: 15,
-            max_result_rows: 10_000,
         }
     }
 
@@ -273,10 +269,6 @@ mod tests {
             (
                 |c: &mut ObservabilityConfig| c.query_timeout_seconds = 0,
                 "query_timeout_seconds",
-            ),
-            (
-                |c: &mut ObservabilityConfig| c.max_result_rows = 0,
-                "max_result_rows",
             ),
         ] {
             let mut config = complete();

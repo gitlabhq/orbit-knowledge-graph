@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use anyhow::anyhow;
 
+use super::encode_input;
 use crate::payload::{Payload, TaskInput};
 use crate::worker::{TaskError, Worker};
 
@@ -34,9 +35,7 @@ impl<O: Payload> Outcome<O> {
     }
 
     pub fn spawn<W: Worker>(mut self, inputs: impl IntoIterator<Item = W::Input>) -> Self {
-        let encoded = inputs
-            .into_iter()
-            .map(|input| TaskInput::encode::<W>(&input));
+        let encoded = inputs.into_iter().map(|input| encode_input::<W>(&input));
         self.children.extend(encoded);
         self
     }
