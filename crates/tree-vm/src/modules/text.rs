@@ -224,9 +224,11 @@ fn sym(symbols: &Symbols, s: &str) -> Vals {
     }
 }
 
-pub type Edit = for<'s> fn(&'s str, &Opts<'s>) -> Cow<'s, str>;
-
-pub fn edit<M: Module>(cx: &Cx<'_, '_, M>, a: &[Vals], f: Edit) -> Vals {
+pub fn edit<M: Module>(
+    cx: &Cx<'_, '_, M>,
+    a: &[Vals],
+    f: impl for<'s> Fn(&'s str, &Opts<'s>) -> Cow<'s, str>,
+) -> Vals {
     let symbols = cx.vm.symbols();
     let args = params(cx, a);
     let o = Opts {
