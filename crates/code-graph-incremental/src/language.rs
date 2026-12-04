@@ -16,6 +16,9 @@ struct Files {
     /// The project tree this language's files read, when several languages share one.
     #[serde(default)]
     shares: Option<String>,
+    /// The languages whose blocks this language's files mount.
+    #[serde(default)]
+    embeds: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -153,6 +156,7 @@ pub fn routing(enabled: &[&str]) -> tree_vm::Routing {
         .map(|l| Route {
             name: l.name().into(),
             reads: vec![project(l)],
+            embeds: l.0.files.embeds.clone(),
         })
         .collect();
     let by_extension = Language::all().map(|l| Rule {

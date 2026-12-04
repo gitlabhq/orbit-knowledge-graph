@@ -10,11 +10,13 @@ pub struct Routing {
     pub enabled: Vec<String>,
 }
 
-/// A frontend name, and the whole set each declared set name resolves to in its partitions.
+/// A frontend name, the whole set each declared set name resolves to in its partitions, and the
+/// routes whose trees its trees may mount.
 #[derive(Clone, Debug)]
 pub struct Route {
     pub name: String,
     pub reads: Vec<String>,
+    pub embeds: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -57,6 +59,11 @@ impl Pattern {
 impl Routing {
     pub fn enabled(&self, route: &str) -> bool {
         self.enabled.is_empty() || self.enabled.iter().any(|r| r == route)
+    }
+
+    /// Whether a tree of route `host` may mount a tree of route `route`.
+    pub(crate) fn embeds(&self, host: &str, route: &str) -> bool {
+        (self.routes.iter()).any(|r| r.name == host && r.embeds.iter().any(|e| e == route))
     }
 
     /// The enabled route that claims `name`, if any.

@@ -110,7 +110,13 @@ fn mount(
     let built = match (depth < MAX_MOUNT_DEPTH, group.len() < 1 << SLOT_SHIFT) {
         (true, true) => engine
             .build(key, input, meter)
-            .map_err(|stop| stop.label.to_string()),
+            .map_err(|stop| stop.label.to_string())
+            .and_then(
+                |built| match engine.routing.embeds(&host.grammar, &built.0.grammar) {
+                    true => Ok(built),
+                    false => Err("not_embedded".to_string()),
+                },
+            ),
         (false, _) => Err("too_deep".to_string()),
         (_, false) => Err("too_many".to_string()),
     };
