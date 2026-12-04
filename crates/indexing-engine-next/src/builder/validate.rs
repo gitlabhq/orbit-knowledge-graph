@@ -6,6 +6,7 @@ use crate::backend::Backend;
 use crate::builder::EngineBuilder;
 use crate::config::{MAX_TASK_AGE, format_duration};
 use crate::lane::{LaneId, is_valid_name};
+use crate::reconciler::TICK_LIMIT;
 use crate::trigger::Trigger;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -46,6 +47,15 @@ pub enum BuildError {
     },
     #[error("the planner {planner} fires on events, but the backend has no event stream")]
     NoEventStream { planner: &'static str },
+    #[error(
+        "the reconciler {reconciler} runs every {}, but one tick may last {}",
+        format_duration(*every),
+        format_duration(TICK_LIMIT)
+    )]
+    ReconcilerTooFrequent {
+        reconciler: &'static str,
+        every: Duration,
+    },
     #[error("the reconcilers {first} and {second} both write {table}")]
     SharedWrite {
         table: &'static str,
@@ -227,6 +237,20 @@ pub(super) fn reject_event_triggers_without_event_stream(
                     });
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn reject_reconcilers_more_frequent_than_a_tick(
+    builder: &EngineBuilder,
+) -> Result<(), BuildError> {
+    for reconciler in &builder.module.reconcilers {
+        if reconciler.every < TICK_LIMIT {
+            return Err(BuildError::ReconcilerTooFrequent {
+                reconciler: reconciler.name,
+                every: reconciler.every,
+            });
         }
     }
     Ok(())

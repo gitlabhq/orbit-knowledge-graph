@@ -236,7 +236,7 @@ impl Observer for SimulatedPorts {
                     world.apply_task_event(self.actor, event);
                 }
             }
-            EngineEvent::Lane(_) | EngineEvent::Trigger(_) => {}
+            EngineEvent::Lane(_) | EngineEvent::Trigger(_) | EngineEvent::Reconcile(_) => {}
         }
     }
 }

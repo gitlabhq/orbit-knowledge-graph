@@ -18,6 +18,7 @@ pub enum EngineEvent {
     Task(TaskEvent),
     Lane(LaneEvent),
     Trigger(TriggerEvent),
+    Reconcile(ReconcileEvent),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,6 +99,20 @@ pub enum TriggerStep {
         failure: Failure,
     },
     SettleFailed(Failure),
+    ClaimFailed(Failure),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReconcileEvent {
+    pub at: SystemTime,
+    pub reconciler: &'static str,
+    pub step: ReconcileStep,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReconcileStep {
+    Failed(Failure),
+    TimedOut { limit: Duration },
     ClaimFailed(Failure),
 }
 
