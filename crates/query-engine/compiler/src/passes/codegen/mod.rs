@@ -97,7 +97,7 @@ mod tests {
     use crate::ast::{Expr, Node, Query, SelectExpr, TableRef};
 
     #[test]
-    // unit-test: invalid hand-built aggregate ASTs across all three emitters, unreachable from queries
+    // unit-test: GQL and the JSON schema reject sum/avg/min/max without an argument before codegen, so the emitters' fail-closed error for an argument-less aggregate is reachable only from a hand-built AST
     fn aggregate_codegen_rejects_missing_arguments_except_row_count() {
         use crate::input::AggFunction;
 
@@ -146,7 +146,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: exhaustive function x distinct x filter matrix across ClickHouse and DuckDB
+    // unit-test: renders every aggregate function x DISTINCT x conditional combination in both dialects and compares the exact text; many combinations, such as DISTINCT conditional avg, have no query form in either frontend
     fn semantic_aggregates_render_arguments_distinctness_and_conditions() {
         use crate::input::AggFunction;
 

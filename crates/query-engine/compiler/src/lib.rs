@@ -224,7 +224,7 @@ mod tests {
         LazyLock::new(|| Arc::new(Ontology::load_embedded().expect("ontology must load")));
 
     #[test]
-    // unit-test: public compile_model contract: missing security context on ClickHouse model is Security error, dialect chosen by model
+    // unit-test: the fixture harness always supplies a security context, so compile_model with None on a ClickHouse model returning Error::Security is unreachable from YAML
     fn compile_targets_select_the_pipeline_by_data_model() {
         let query = r#"{"query_type":"traversal","nodes":[{"id":"d","entity":"Definition","node_ids":[1],"columns":["name"]}]}"#;
         let clickhouse = data_model::clickhouse(Arc::clone(&ONTOLOGY)).unwrap();

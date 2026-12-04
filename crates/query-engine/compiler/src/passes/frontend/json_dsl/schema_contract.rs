@@ -25,13 +25,13 @@ mod tests {
     use strum::VariantNames;
 
     #[test]
-    // unit-test: drift guard between schema constants and enum variants
+    // unit-test: compares the JSON schema filter-operator constants with FilterOp::VARIANTS at build time; a missing operator makes no fixture fail unless a fixture happens to use it
     fn expected_filter_ops_match_enum() {
         assert_eq!(EXPECTED_FILTER_OPS, FilterOp::VARIANTS);
     }
 
     #[test]
-    // unit-test: drift guard between schema constants and enum variants
+    // unit-test: compares the JSON schema path types with the PathType variants; a missing path type makes no fixture fail unless a fixture happens to use it
     fn expected_path_types_match_enum() {
         assert_eq!(EXPECTED_PATH_TYPES, PathType::VARIANTS);
     }

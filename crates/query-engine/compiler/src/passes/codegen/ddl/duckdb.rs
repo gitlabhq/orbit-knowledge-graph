@@ -85,7 +85,7 @@ mod tests {
     use crate::ast::ddl::*;
 
     #[test]
-    // unit-test: exact DuckDB DDL output from ClickHouse table layouts, not a query
+    // unit-test: pins the DuckDB CREATE TABLE text for a hand-built layout; DuckDB fixtures only execute the generated DDL, which proves it parses but not which column types it chose
     fn emit_simple_table() {
         let table = CreateTable {
             name: "gl_file".into(),
@@ -118,7 +118,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: exact DuckDB DDL output from ClickHouse table layouts, not a query
+    // unit-test: pins that Nullable columns drop NOT NULL in the DuckDB DDL; an empty-database run accepts the DDL either way
     fn nullable_columns_omit_not_null() {
         let table = CreateTable {
             name: "test".into(),
@@ -146,7 +146,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: exact DuckDB DDL output from ClickHouse table layouts, not a query
+    // unit-test: pins that LowCardinality(String) becomes VARCHAR; the empty-database DDL run cannot tell VARCHAR from another accepted type
     fn lowcardinality_unwrapped() {
         let table = CreateTable {
             name: "test".into(),
@@ -175,7 +175,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: exact DuckDB DDL output from ClickHouse table layouts, not a query
+    // unit-test: pins LowCardinality(Nullable(String)) as a nullable VARCHAR; no fixture reads the generated column definitions
     fn lowcardinality_nullable_is_nullable() {
         let table = CreateTable {
             name: "test".into(),
@@ -210,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: exact DuckDB DDL output from ClickHouse table layouts, not a query
+    // unit-test: pins that ClickHouse DEFAULT expressions are dropped from DuckDB DDL; the shipped local tables have none, so no fixture DDL carries one
     fn clickhouse_defaults_stripped() {
         let table = CreateTable {
             name: "test".into(),
@@ -248,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: exact DuckDB DDL output from ClickHouse table layouts, not a query
+    // unit-test: pins that CODEC clauses and skip indexes are dropped; DuckDB would reject them, but the shipped local layout has neither, so no fixture DDL carries them
     fn codecs_and_indexes_ignored() {
         let table = CreateTable {
             name: "test".into(),
@@ -296,7 +296,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: exact DuckDB DDL output from ClickHouse table layouts, not a query
+    // unit-test: pins Enum8 as VARCHAR; no shipped local table uses Enum8, so no fixture DDL contains one
     fn enum8_maps_to_varchar() {
         let table = CreateTable {
             name: "test".into(),

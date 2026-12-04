@@ -443,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: exact emitter SQL and param binding for a hand-built AST baseline
+    // unit-test: pins the complete SELECT statement and its single bound parameter; YAML sql checks only substrings of statements that always carry dedup subqueries and SETTINGS
     fn simple_select() {
         let q = Query {
             select: vec![
@@ -479,7 +479,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: exact ClickHouse SQL text for this AST shape; fixtures only check substrings of whole compiled queries
+    // unit-test: pins the complete INNER JOIN ... ON statement text; compiled joins always nest dedup subqueries, so YAML can only check fragments
     fn with_join() {
         let q = Query {
             select: vec![
@@ -514,7 +514,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: exact ClickHouse SQL text for this AST shape; fixtures only check substrings of whole compiled queries
+    // unit-test: pins the complete GROUP BY and ORDER BY statement for a bare aggregate; compiled aggregations wrap these clauses in dedup and security subqueries
     fn aggregation() {
         let q = Query {
             select: vec![
@@ -552,7 +552,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: exact ClickHouse SQL text for this AST shape; fixtures only check substrings of whole compiled queries
+    // unit-test: pins an IN list rendered as one Array placeholder in a complete statement; YAML params show the binding but not the absence of other text around it
     fn in_operator() {
         let q = Query {
             select: vec![SelectExpr {
@@ -585,7 +585,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: exact ClickHouse SQL text for this AST shape; fixtures only check substrings of whole compiled queries
+    // unit-test: pins the parenthesization of nested AND inside OR in the full WHERE clause; compiled WHERE clauses mix in security and dedup predicates that move with unrelated passes
     fn and_or_conditions() {
         let q = Query {
             select: vec![SelectExpr {
@@ -620,7 +620,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: param dedup and numbering invariant of Context
+    // unit-test: pins that equal values share one placeholder and that numbering follows first use; param_count shows the total but no YAML assertion exposes placeholder numbering order
     fn param_interning() {
         let mut ctx = Context::new();
         let array = Value::Array(vec![Value::from("1/2/"), Value::from("1/3/")]);
@@ -645,7 +645,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: exact ClickHouse SQL text for this AST shape; fixtures only check substrings of whole compiled queries
+    // unit-test: pins (x IS NULL) and (NOT x) parenthesization in a complete statement; compiled queries always add _deleted and security predicates around them
     fn unary_ops() {
         let mut ctx = Context::new();
 

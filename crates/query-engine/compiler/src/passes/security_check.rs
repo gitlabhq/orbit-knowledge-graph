@@ -162,7 +162,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
+    // unit-test: the check must reject an unfiltered scan in each of 12 AST positions (lambda, IN operand, nested CTE, table union); lowering never leaves one unfiltered, so the rejection side is unreachable from queries
     fn security_injection_and_check_cover_nested_query_positions() {
         use crate::ast::{Cte, JoinType, OrderExpr};
 
@@ -272,7 +272,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
+    // unit-test: a correct injector never emits OR true, NOT, = false, a parent prefix, or swapped StartsWith arguments, so these bypass shapes exist only as hand-built predicates
     fn rejects_path_filters_that_do_not_restrict_every_result() {
         let context = SecurityContext::new(42, vec!["42/43/".into()]).unwrap();
         let column = Expr::col("p", TRAVERSAL_PATH_COLUMN);
@@ -303,7 +303,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
+    // unit-test: restrict rejects an entity whose role floor no path meets, so a compiled query never carries the false path filter that injection emits for an empty path set
     fn accepts_bool_false_as_dead_alias_filter() {
         use crate::ast::Op;
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
@@ -313,7 +313,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
+    // unit-test: needs a scan whose filter uses a Reporter path on a SecurityManager table; the injector never emits that, so only a hand-built AST on a synthetic ontology reaches it
     fn rejects_reporter_path_for_security_manager_table() {
         let context = SecurityContext::new(1, vec!["1/100/".into()]).unwrap();
         let model = derive_model(
@@ -339,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
+    // unit-test: checks the t2_traversal_path floor of a denormalized join against a wrong-role path; no shipped edge table has a role floor above the default, and the injector never emits a wrong path
     fn validates_role_floor_for_denormalized_join() {
         let context = SecurityContext::new(1, vec!["1/100/".into()]).unwrap();
         let model = derive_model(
@@ -372,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
+    // unit-test: col = false is not a dead-alias filter; the injector never emits it, so this bypass attempt exists only as a hand-built predicate
     fn rejects_bool_false_nested_inside_comparison() {
         use crate::ast::Op;
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
@@ -391,7 +391,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
+    // unit-test: false OR true must not pass as a dead-alias filter; the injector never emits it, so this bypass attempt exists only as a hand-built predicate
     fn rejects_bool_false_ored_with_true() {
         use crate::ast::Op;
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
@@ -410,7 +410,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
+    // unit-test: an AND chain with col = false and no StartsWith must be rejected; the injector always adds StartsWith, so the shape exists only as a hand-built predicate
     fn rejects_and_chain_with_col_eq_false_and_no_starts_with() {
         use crate::ast::Op;
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
@@ -433,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
+    // unit-test: an unknown gl_* or versioned table name must fail closed; lowering only emits tables from the data model, so no query scans an unknown one
     fn rejects_unknown_graph_tables() {
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
         for table in ["gl_unknown", "v42_gl_unknown"] {

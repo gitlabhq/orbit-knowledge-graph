@@ -177,7 +177,7 @@ mod tests {
     use super::*;
 
     #[test]
-    // unit-test: ClickHouse error text to limit classification parses real server messages
+    // unit-test: classifies real ClickHouse limit error texts (memory, rows, timeout); scenario queries stay within limits, so the server never returns these errors
     fn clickhouse_limit_reads_real_error_messages() {
         let prefix = "Query execution failed: query error: bad response: ";
         let cases = [

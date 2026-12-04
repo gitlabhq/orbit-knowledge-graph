@@ -102,7 +102,7 @@ mod tests {
     use super::*;
 
     #[test]
-    // unit-test: exhaustive QueryError::is_client_safe table, no query path hits every variant
+    // unit-test: Lowering, Codegen, Security, PipelineInvariant, and Ontology errors cannot be provoked by any query, so only a direct call can pin that they stay out of the client-safe allowlist
     fn is_client_safe_covers_all_variants() {
         let cases: Vec<(QueryError, bool)> = vec![
             (

@@ -524,7 +524,7 @@ mod tests {
     use super::*;
 
     #[test]
-    // unit-test: Expr builder invariant: leaf order and log depth of boolean trees, no query-visible effect
+    // unit-test: conjoin/and_all/or_all build balanced trees so ClickHouse parse depth stays logarithmic; the explain view flattens associative AND/OR and sql text does not expose nesting depth
     fn boolean_builders_preserve_leaf_order_with_logarithmic_depth() {
         for count in [0_usize, 1, 3, 16, 1025] {
             let leaves: Vec<_> = (0..count).map(|index| Expr::int(index as i64)).collect();

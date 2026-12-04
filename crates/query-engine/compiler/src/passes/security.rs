@@ -122,7 +122,7 @@ mod tests {
     use serde_json::Value;
 
     #[test]
-    // unit-test: SecurityContext constructor validation and role floors
+    // unit-test: SecurityContext constructors validate JWT claims (malformed paths, overflowing ids, empty role lists); fixtures and scenarios only build valid contexts, and a bad one fails the harness, not the compiler
     fn security_context_validates_paths_and_roles() {
         assert!(SecurityContext::new(1, vec!["1/".into()]).is_ok());
         assert!(SecurityContext::new(1, vec!["1/2/3/".into()]).is_ok());
@@ -159,7 +159,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: exact build_path_filter AST for empty/single/multiple/large path sets (empty set must be false)
+    // unit-test: pins that 1000 paths build an OR tree of depth 11 and that an empty set is literal false; the explain view flattens OR, and restrict rejects a query before an empty set can reach injection
     fn path_filters_cover_empty_single_multiple_and_large_sets() {
         assert!(matches!(
             build_path_filter("v", &[]),
