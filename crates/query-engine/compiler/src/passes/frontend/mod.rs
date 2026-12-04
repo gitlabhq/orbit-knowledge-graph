@@ -9,7 +9,6 @@ pub enum Frontend {
 }
 
 impl Frontend {
-    /// Query-language names, as written in request selectors and test fixtures.
     pub fn names() -> &'static [&'static str] {
         <Self as strum::VariantNames>::VARIANTS
     }
