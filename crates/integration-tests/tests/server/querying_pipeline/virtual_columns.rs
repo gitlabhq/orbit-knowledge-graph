@@ -108,7 +108,7 @@ async fn skips_unmatched_entity_type() {
 }
 
 #[tokio::test]
-async fn errors_when_batch_size_exceeded() {
+async fn errors_when_batch_exceeds_the_limit_and_lookahead_row() {
     let registry = test_registry_with_batch_size(1);
     let rctx = ResolverContext::default();
     let vcrs = [VirtualColumnRequest {
@@ -118,6 +118,8 @@ async fn errors_when_batch_size_exceeded() {
     }];
     let specs: Vec<(&str, &[VirtualColumnRequest])> = vec![("File", &vcrs)];
     let mut map = file_property_map();
+    let extra_row = map.values().next().unwrap().clone();
+    map.insert(("File".into(), 3), extra_row);
 
     let err = resolve_virtual_columns(&registry, &rctx, &specs, &mut map, 1)
         .await

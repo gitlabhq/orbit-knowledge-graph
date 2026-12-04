@@ -205,18 +205,16 @@ async fn content_with_a_large_limit_but_few_rows_succeeds() {
 }
 
 #[tokio::test]
-async fn content_batch_over_the_cap_with_limit_at_the_cap_is_a_server_error() {
+async fn content_with_limit_at_the_cap_resolves_the_lookahead_row() {
     let mut server = Server::start().await;
 
-    let error = server
+    let response = server
         .run(file_content_query(&ALL_FILES, RESOLVER_CAP))
         .await
-        .unwrap_err();
+        .unwrap();
 
-    assert_eq!(error.code, "content_resolution_error");
-    server
-        .assert_recorded("content_resolution_error", "server_error")
-        .await;
+    assert_eq!(response["pagination"]["has_more"], true, "{response}");
+    server.assert_recorded("ok", "success").await;
 }
 
 #[tokio::test]
