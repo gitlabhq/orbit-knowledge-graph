@@ -1,4 +1,5 @@
 mod leases;
+mod reconcilers;
 mod run_task;
 mod submit;
 mod timers;
@@ -54,7 +55,7 @@ impl Engine {
         let lanes = serve_lanes(self);
         let triggers = async {
             if self.config.planner {
-                self.serve_triggers().await;
+                tokio::join!(self.serve_triggers(), self.serve_reconcilers());
             }
         };
         tokio::join!(lanes, triggers);

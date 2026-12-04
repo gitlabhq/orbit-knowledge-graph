@@ -187,7 +187,7 @@ async fn check_every_contract(mut harness: Harness) {
         progress_of(2),
     )
     .await;
-    let timer = TimerKey {
+    let timer = TimerKey::Planner {
         planner: "contract.planner".to_owned(),
         timer: "refresh".to_owned(),
     };
