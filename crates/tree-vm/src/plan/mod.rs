@@ -108,12 +108,20 @@ pub(crate) struct Case {
     pub(crate) templates: Box<[Arc<Template>]>,
 }
 
+impl Case {
+    pub(crate) fn runs(&self, rules: usize, root: bool) -> bool {
+        self.pattern.as_deref().is_none_or(|m| {
+            m.owner.is_none_or(|o| usize::from(o) == rules)
+                && (root || m.depth != 0 || !m.pat.rooted())
+        })
+    }
+}
+
 /// Case dispatch: by node kind, the cases that can fire there in rule order, wildcards included.
 #[derive(Debug, Default)]
 pub(crate) struct Cases {
     pub(crate) by_kind: FxHashMap<u16, Box<[Arc<Case>]>>,
     pub(crate) wildcard: Box<[Arc<Case>]>,
-    inner: Option<Box<Cases>>,
     keyed: FxHashMap<u16, Keyed>,
 }
 
@@ -145,32 +153,18 @@ impl Cases {
             });
         }
         let wildcard = cases.iter().filter(|c| wild(c)).cloned().collect();
-        let rooted = |c: &Arc<Case>| {
-            c.pattern
-                .as_ref()
-                .is_some_and(|m| m.depth == 0 && m.pat.rooted())
-        };
-        let inner = (cases.iter().any(rooted)).then(|| {
-            Box::new(Self::table(
-                cases.iter().filter(|c| !rooted(c)).cloned().collect(),
-            ))
-        });
         let keyed = (by_kind.iter())
             .filter_map(|(&kind, list)| Some((kind, Keyed::new(list)?)))
             .collect();
         Cases {
             by_kind,
             wildcard,
-            inner,
             keyed,
         }
     }
 
     pub(crate) fn at(&self, c: crate::tree::Node<'_>, symbols: &Symbols) -> &[Arc<Case>] {
-        if let (false, Some(inner)) = (c.index() == c.tree().root, &self.inner) {
-            return inner.at(c, symbols);
-        }
-        let full = self.of(Some(c.kind()), true);
+        let full = self.of(Some(c.kind()));
         let Some(keyed) = self.keyed.get(&c.kind()) else {
             return full;
         };
@@ -190,10 +184,7 @@ impl Cases {
             .unwrap_or(&keyed.rest)
     }
 
-    pub(crate) fn of(&self, kind: Option<u16>, root: bool) -> &[Arc<Case>] {
-        if let (false, Some(inner)) = (root, &self.inner) {
-            return inner.of(kind, root);
-        }
+    pub(crate) fn of(&self, kind: Option<u16>) -> &[Arc<Case>] {
         kind.and_then(|k| self.by_kind.get(&k))
             .unwrap_or(&self.wildcard)
     }

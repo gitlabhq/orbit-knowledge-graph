@@ -324,9 +324,11 @@ impl<'t> Vm<'t> {
     /// a stopping case ends the node. Results union.
     pub(crate) fn run_cases(&mut self, cases: &'t Cases, args: &[Vals]) -> Vals {
         let node = args.first().and_then(|a| a.first()).and_then(|v| v.loc());
-        let table = match node {
-            Some(h) => cases.at(self.cursor(h), self.symbols()),
-            None => cases.of(None, false),
+        let at = node.map(|h| self.cursor(h));
+        let root = at.is_some_and(|c| c.index() == c.tree().root);
+        let table = match at {
+            Some(c) => cases.at(c, self.symbols()),
+            None => cases.of(None),
         };
         let slots = table.iter().map(|c| c.slots).max().unwrap_or(0);
         let mut w = self.frame.scratch.pop().unwrap_or_else(|| Scratch::new(0));
@@ -338,10 +340,7 @@ impl<'t> Vm<'t> {
             if !self.view.meter.tick() {
                 break;
             }
-            if fired.contains(&case.group)
-                || (case.pattern.as_ref().and_then(|m| m.owner))
-                    .is_some_and(|l| usize::from(l) != self.rules)
-            {
+            if fired.contains(&case.group) || !case.runs(self.rules, root) {
                 continue;
             }
             #[cfg(feature = "profile")]
