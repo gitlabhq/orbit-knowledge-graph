@@ -286,8 +286,8 @@ cases:
                 - { id: 5002, title: "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt[31m", merged_at: null }
                 - { id: 5003, title: "ab\tc", merged_at: "2024-03-15T12:00:00Z" }
 
-  - name: edge_tables_fill_depth_for_single_hop_edges
-    description: A traversal that mixes a single hop and a variable-length hop fills the depth column with null for the single-hop edge
+  - name: edge_tables_list_only_columns_an_edge_carries
+    description: A traversal edge table lists only the columns its edges carry, so a one-hop variable-length edge adds no depth column
     config:
       redaction:
         allow:
@@ -310,9 +310,9 @@ cases:
       format:
         toon:
           contains:
-            - "edges[2]{from,from_id,type,to,to_id,depth}:\n"
-            - "User,501,MEMBER_OF,Group,500,null\n"
-            - "Group,500,CONTAINS,Project,5500,1\n"
+            - "edges[2]{from,from_id,type,to,to_id}:\n"
+            - "User,501,MEMBER_OF,Group,500\n"
+            - "Group,500,CONTAINS,Project,5500\n"
 
   - name: aggregation_rows_keep_long_text_whole
     description: A 250-character group key stays whole in TOON aggregation rows
@@ -331,6 +331,8 @@ cases:
          "aggregations": [{"count": "mr", "as": "n"}],
          "limit": 10}
     expect:
+      row_values:
+        - { mr_title: "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt", n: 1 }
       format:
         toon:
           value:

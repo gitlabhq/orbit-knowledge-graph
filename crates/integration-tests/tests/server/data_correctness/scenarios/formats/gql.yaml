@@ -66,7 +66,7 @@ cases:
       format:
         gql:
           ends_with: "\n1 row\n"
-          contains: ['| (:Group {id: 100, name: "Public Group"']
+          contains: ['| (:Group {id: 100, full_path: "public-group", name: "Public Group", visibility_level: "public"}) | 3          |']
           value:
             header: [g, user_count]
             columns:
