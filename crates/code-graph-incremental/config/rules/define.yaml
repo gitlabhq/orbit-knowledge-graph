@@ -198,9 +198,13 @@ define:
   targets(ROOT, implicit):
     cache: lru(64)
     body:
-      '(__call $K:(__callee "/./")) when read_member($K)': 'read_member($K) | member_for($ROOT)'
-      '(__call $K:(__callee "/./")) when read($K)': 'site_members($ROOT, read($K) | read_target(implicit))'
+      '(__call $K:(__callee "/./")) when read($K)': 'read_targets($ROOT, $K, implicit)'
       '(__call $K:(__callee "/./")) when implicit': 'members(scope($ROOT) | class, $K, cursor_role($ROOT))'
+  read_targets(ROOT, K, implicit):
+    cache: off
+    body:
+      '_ when read_member(K)': 'read_member(K) | member_for($ROOT)'
+      '_': 'site_members($ROOT, read(K) | read_target(implicit))'
   read_member(ROOT):
     cache: off
     body:
