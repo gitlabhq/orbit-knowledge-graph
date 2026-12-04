@@ -224,7 +224,7 @@ properties:
       disabled: true
       depends_on: [id, traversal_path, created_at, finished_at]
       allowed_ops: [is_null, is_not_null]
-    description: "Trace ID for this pipeline run in GitLab Observability, resolved at query time. Null when the group has no Observability instance, the pipeline predates it, or the trace has aged out."
+    description: "Trace ID for this pipeline run in GitLab Observability, resolved at query time. A child pipeline shares its root pipeline's trace. Null when the group has no Observability instance, the pipeline did not export a trace, it has not finished exporting, or the trace has aged out."
 
   observability_trace_duration_nano:
     type: int64
@@ -235,7 +235,7 @@ properties:
       disabled: true
       depends_on: [id, traversal_path, created_at, finished_at]
       allowed_ops: [is_null, is_not_null]
-    description: "Wall-clock duration of the pipeline trace in nanoseconds, resolved from GitLab Observability at query time. Measures the exported trace, which may differ from duration."
+    description: "Wall-clock duration of the pipeline trace in nanoseconds (duration is in seconds, so this is 10^9 times larger for the same span of time), resolved from GitLab Observability at query time. Measures the exported trace, which may differ from duration. Null whenever observability_trace_id is null."
 
   observability_trace_error_count:
     type: int64
@@ -246,7 +246,7 @@ properties:
       disabled: true
       depends_on: [id, traversal_path, created_at, finished_at]
       allowed_ops: [is_null, is_not_null]
-    description: "Number of spans with an error status in this pipeline's trace, resolved from GitLab Observability at query time."
+    description: "Number of spans with an error status in the root pipeline's trace, counting only spans within the time window of the queried pipelines, resolved from GitLab Observability at query time. A child pipeline reports the count for the whole trace it shares with its root. Null whenever observability_trace_id is null."
 
   traversal_path:
     type: string

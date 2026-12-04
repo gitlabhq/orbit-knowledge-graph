@@ -25,6 +25,7 @@ arrow = { workspace = true }
 base64 = { workspace = true }
 async-trait = { workspace = true }
 clap = { workspace = true }
+circuit-breaker = { workspace = true }
 clickhouse-client = { workspace = true }
 orbit-analytics = { workspace = true }
 orbit-billing = { workspace = true }

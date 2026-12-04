@@ -3,38 +3,143 @@ pub mod host_map;
 pub mod rows;
 pub mod traces;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use circuit_breaker::{CircuitBreaker, CircuitBreakerError, CircuitConfig, NoopObserver};
+use clickhouse_client::ClickHouseError;
 use orbit_arrow::ColumnValue;
 use orbit_log_fields::warn;
 use orbit_server_config::ObservabilityResolverSettings;
 use query_engine::pipeline::PipelineError;
 use query_engine::shared::content::{ColumnResolver, PropertyRow, ResolverContext};
 
-use client_pool::TenantClientPool;
 use host_map::{TenantHostMap, TenantRoute};
-use traces::{TraceKey, TraceLookup};
+use traces::{TenantTraces, TraceKey, TraceLookup};
 
 pub const SERVICE_NAME: &str = "observability";
 
-async fn bounded<T, E>(
+#[derive(Debug, thiserror::Error)]
+pub enum LookupError {
+    #[error("tenant query timed out")]
+    TimedOut,
+    #[error(transparent)]
+    ClickHouse(#[from] ClickHouseError),
+}
+
+impl LookupError {
+    fn trips_the_breaker(&self) -> bool {
+        match self {
+            Self::TimedOut => true,
+            Self::ClickHouse(e) => e.is_unavailable(),
+        }
+    }
+}
+
+async fn bounded<T>(
     timeout: Duration,
-    fetch: impl Future<Output = Result<T, E>>,
-) -> Result<Option<T>, E> {
+    fetch: impl Future<Output = Result<T, ClickHouseError>>,
+) -> Result<T, LookupError> {
     match tokio::time::timeout(timeout, fetch).await {
-        Ok(Ok(value)) => Ok(Some(value)),
-        Ok(Err(e)) => Err(e),
-        Err(_) => Ok(None),
+        Ok(result) => result.map_err(LookupError::from),
+        Err(_) => Err(LookupError::TimedOut),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RouteIdentity {
+    url: String,
+    database: String,
+    username: String,
+}
+
+impl RouteIdentity {
+    fn of(route: &TenantRoute) -> Self {
+        Self {
+            url: route.url(),
+            database: route.traces_db.clone(),
+            username: route.username.clone(),
+        }
+    }
+}
+
+pub type TenantBatch = (TenantRoute, Vec<TraceKey>);
+pub type RowKey = Option<(RouteIdentity, String)>;
+
+pub fn batch_by_route(
+    rows: Vec<Option<(TenantRoute, TraceKey)>>,
+) -> (Vec<RowKey>, HashMap<RouteIdentity, TenantBatch>) {
+    let mut row_keys = Vec::with_capacity(rows.len());
+    let mut batches: HashMap<RouteIdentity, TenantBatch> = HashMap::new();
+
+    for row in rows {
+        let Some((route, key)) = row else {
+            row_keys.push(None);
+            continue;
+        };
+        let identity = RouteIdentity::of(&route);
+        let batch = batches
+            .entry(identity.clone())
+            .or_insert_with(|| (route, Vec::new()));
+        if !batch
+            .1
+            .iter()
+            .any(|existing| existing.entity_id == key.entity_id)
+        {
+            batch.1.push(key.clone());
+        }
+        row_keys.push(Some((identity, key.entity_id)));
+    }
+
+    (row_keys, batches)
+}
+
+#[derive(Default)]
+struct TenantBreakers {
+    by_route: RwLock<HashMap<RouteIdentity, CircuitBreaker>>,
+}
+
+impl TenantBreakers {
+    fn for_route(&self, identity: &RouteIdentity) -> CircuitBreaker {
+        if let Some(breaker) = self
+            .by_route
+            .read()
+            .expect("tenant breakers poisoned")
+            .get(identity)
+        {
+            return breaker.clone();
+        }
+
+        self.by_route
+            .write()
+            .expect("tenant breakers poisoned")
+            .entry(identity.clone())
+            .or_insert_with(|| {
+                CircuitBreaker::new(
+                    SERVICE_NAME,
+                    CircuitConfig::default(),
+                    Arc::new(NoopObserver),
+                )
+            })
+            .clone()
+    }
+
+    fn retain(&self, live: &[TenantRoute]) {
+        let identities: HashSet<RouteIdentity> = live.iter().map(RouteIdentity::of).collect();
+        self.by_route
+            .write()
+            .expect("tenant breakers poisoned")
+            .retain(|identity, _| identities.contains(identity));
     }
 }
 
 pub struct ObservabilityService {
     host_map: TenantHostMap,
-    pool: TenantClientPool,
+    traces: TenantTraces,
+    breakers: TenantBreakers,
     query_timeout: Duration,
 }
 
@@ -55,7 +160,8 @@ impl ObservabilityService {
                 Duration::from_secs(settings.host_map_refresh_seconds),
                 Duration::from_secs(settings.host_map_retry_after_seconds),
             ),
-            pool: TenantClientPool::new(),
+            traces: TenantTraces::new(),
+            breakers: TenantBreakers::default(),
             query_timeout: Duration::from_secs(settings.query_timeout_seconds),
         })
     }
@@ -73,11 +179,27 @@ impl ObservabilityService {
     }
 
     async fn evict_departed_tenants(&self) {
-        self.pool.retain_routes(&self.host_map.live_routes().await);
+        let live = self.host_map.live_routes().await;
+        self.traces.retain_routes(&live);
+        self.breakers.retain(&live);
+    }
+
+    async fn resolve_tenant(
+        &self,
+        identity: &RouteIdentity,
+        route: &TenantRoute,
+        lookup: TraceLookup,
+        keys: &[TraceKey],
+    ) -> Result<HashMap<String, String>, CircuitBreakerError<LookupError>> {
+        self.breakers
+            .for_route(identity)
+            .call_with_filter(
+                || bounded(self.query_timeout, self.traces.fetch(route, lookup, keys)),
+                LookupError::trips_the_breaker,
+            )
+            .await
     }
 }
-
-type TenantBatch = (TenantRoute, Vec<TraceKey>);
 
 #[async_trait]
 impl ColumnResolver for ObservabilityService {
@@ -95,38 +217,19 @@ impl ColumnResolver for ObservabilityService {
             return Ok(vec![None; rows.len()]);
         };
 
-        let mut row_keys: Vec<Option<(String, TraceKey)>> = Vec::with_capacity(rows.len());
-        let mut batches: HashMap<String, TenantBatch> = HashMap::new();
-
+        let mut routed = Vec::with_capacity(rows.len());
         for props in rows {
-            let Some(route) = self.route_for(props).await else {
-                row_keys.push(None);
-                continue;
-            };
-            let Some(key) = traces::trace_key(props) else {
-                row_keys.push(None);
-                continue;
-            };
-
-            let batch = batches
-                .entry(route.traces_db.clone())
-                .or_insert_with(|| (route.clone(), Vec::new()));
-            if !batch
-                .1
-                .iter()
-                .any(|existing| existing.entity_id == key.entity_id)
-            {
-                batch.1.push(key.clone());
-            }
-
-            row_keys.push(Some((route.traces_db.clone(), key)));
+            let route = self.route_for(props).await;
+            routed.push(route.zip(traces::trace_key(props)));
         }
+        let (row_keys, batches) = batch_by_route(routed);
 
-        let futures = batches.iter().map(|(database, (route, keys))| async move {
-            let fetch = traces::fetch(&self.pool, route, trace_lookup, keys);
-
-            let values = match bounded(self.query_timeout, fetch).await {
-                Ok(Some(values)) => values,
+        let futures = batches.iter().map(|(identity, (route, keys))| async move {
+            let values = match self
+                .resolve_tenant(identity, route, trace_lookup, keys)
+                .await
+            {
+                Ok(values) => values,
                 Err(e) => {
                     warn!(
                         safe(ERROR_TYPE) = "observability_lookup",
@@ -136,30 +239,23 @@ impl ColumnResolver for ObservabilityService {
                     );
                     HashMap::new()
                 }
-                Ok(None) => {
-                    warn!(
-                        safe(ERROR_TYPE) = "observability_timeout",
-                        safe(QUERY_NAME) = lookup,
-                        "observability lookup timed out, resolving to null for this tenant"
-                    );
-                    HashMap::new()
-                }
             };
-            (database.clone(), values)
+            (identity.clone(), values)
         });
 
-        let resolved: HashMap<String, HashMap<String, String>> = futures::future::join_all(futures)
-            .await
-            .into_iter()
-            .collect();
+        let resolved: HashMap<RouteIdentity, HashMap<String, String>> =
+            futures::future::join_all(futures)
+                .await
+                .into_iter()
+                .collect();
 
         self.evict_departed_tenants().await;
 
         Ok(row_keys
             .iter()
             .map(|row_key| {
-                let (database, key) = row_key.as_ref()?;
-                let raw = resolved.get(database)?.get(&key.entity_id)?;
+                let (identity, entity_id) = row_key.as_ref()?;
+                let raw = resolved.get(identity)?.get(entity_id)?;
                 trace_lookup.column_value(raw.clone())
             })
             .collect())
@@ -182,38 +278,126 @@ pub fn build(settings: &ObservabilityResolverSettings) -> Option<Arc<Observabili
 
 #[cfg(test)]
 mod tests {
-    use super::bounded;
-    use std::time::Duration;
+    use super::*;
+
+    fn route(host: &str, database: &str) -> TenantRoute {
+        TenantRoute {
+            group_id: database.to_string(),
+            scheme: "https".to_string(),
+            host: host.to_string(),
+            port: "8443".to_string(),
+            username: "orbit_reader".to_string(),
+            password: "secret".to_string(),
+            traces_db: database.to_string(),
+        }
+    }
+
+    fn key(entity_id: &str) -> TraceKey {
+        TraceKey {
+            entity_id: entity_id.to_string(),
+            started_unix: 1_000_000,
+            finished_unix: 1_000_600,
+        }
+    }
 
     #[tokio::test(start_paused = true)]
-    async fn a_stalled_tenant_resolves_to_nothing_rather_than_holding_the_batch() {
+    async fn a_stalled_tenant_times_out_rather_than_holding_the_batch() {
         let never_answers = async {
             tokio::time::sleep(Duration::from_secs(600)).await;
-            Ok::<&str, ()>("a trace id")
+            Ok::<&str, ClickHouseError>("a trace id")
         };
 
         let resolved = bounded(Duration::from_secs(15), never_answers).await;
 
-        assert_eq!(resolved, Ok(None));
+        assert!(matches!(resolved, Err(LookupError::TimedOut)));
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_tenant_that_answers_in_time_resolves_normally() {
-        let answers = async { Ok::<&str, ()>("a trace id") };
+        let answers = async { Ok::<&str, ClickHouseError>("a trace id") };
 
         assert_eq!(
-            bounded(Duration::from_secs(15), answers).await,
-            Ok(Some("a trace id"))
+            bounded(Duration::from_secs(15), answers).await.ok(),
+            Some("a trace id")
+        );
+    }
+
+    #[test]
+    fn timeouts_and_unavailable_tenants_trip_the_breaker() {
+        assert!(LookupError::TimedOut.trips_the_breaker());
+        assert!(
+            LookupError::ClickHouse(ClickHouseError::CircuitOpen { service: "x" })
+                .trips_the_breaker()
+        );
+        assert!(
+            !LookupError::ClickHouse(ClickHouseError::BadResponse {
+                status: 400,
+                body: "Code: 62. DB::Exception: Syntax error. (SYNTAX_ERROR)".to_string(),
+            })
+            .trips_the_breaker(),
+            "a bad query is not a sign the tenant is down"
         );
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_tenant_error_is_not_swallowed_by_the_bound() {
-        let fails = async { Err::<&str, &str>("connection refused") };
+    async fn repeated_timeouts_open_the_tenant_breaker() {
+        let breakers = TenantBreakers::default();
+        let identity = RouteIdentity::of(&route("a", "db"));
 
+        for _ in 0..CircuitConfig::default().failure_threshold {
+            let _ = breakers
+                .for_route(&identity)
+                .call_with_filter(
+                    || async { Err::<(), _>(LookupError::TimedOut) },
+                    LookupError::trips_the_breaker,
+                )
+                .await;
+        }
+
+        let next = breakers
+            .for_route(&identity)
+            .call_with_filter(
+                || async { Ok::<(), LookupError>(()) },
+                LookupError::trips_the_breaker,
+            )
+            .await;
+        assert!(matches!(next, Err(e) if e.is_open()));
+    }
+
+    #[test]
+    fn rows_for_the_same_database_on_different_hosts_stay_in_separate_batches() {
+        let east = route("ch-east.o11y.example", "shared_signoz_traces");
+        let west = route("ch-west.o11y.example", "shared_signoz_traces");
+
+        let (row_keys, batches) = batch_by_route(vec![
+            Some((east.clone(), key("1"))),
+            Some((west.clone(), key("2"))),
+            None,
+        ]);
+
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[&RouteIdentity::of(&east)].1, vec![key("1")]);
+        assert_eq!(batches[&RouteIdentity::of(&west)].1, vec![key("2")]);
         assert_eq!(
-            bounded(Duration::from_secs(15), fails).await,
-            Err("connection refused")
+            row_keys,
+            vec![
+                Some((RouteIdentity::of(&east), "1".to_string())),
+                Some((RouteIdentity::of(&west), "2".to_string())),
+                None,
+            ]
         );
+    }
+
+    #[test]
+    fn a_repeated_entity_is_queried_once_per_tenant() {
+        let tenant = route("ch.o11y.example", "db");
+
+        let (row_keys, batches) = batch_by_route(vec![
+            Some((tenant.clone(), key("1"))),
+            Some((tenant, key("1"))),
+        ]);
+
+        assert_eq!(batches.values().next().unwrap().1.len(), 1);
+        assert_eq!(row_keys.len(), 2, "both rows still get a value");
     }
 }

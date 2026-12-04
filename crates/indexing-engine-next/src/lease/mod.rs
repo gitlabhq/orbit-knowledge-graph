@@ -1,13 +1,10 @@
 mod rules;
-mod store;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 pub use rules::{Claim, Hold, LeaseRules, Renewal};
-
-pub(crate) use store::{Acquisition, Leases};
 
 use crate::versioned::{Revision, Versioned};
 

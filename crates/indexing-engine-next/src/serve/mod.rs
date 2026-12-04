@@ -1,4 +1,13 @@
+mod leases;
+mod reconcilers;
 mod run_task;
+mod submit;
+mod timers;
+mod triggers;
+
+pub use submit::SubmitTask;
+
+pub(crate) use triggers::list_event_sources;
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -10,21 +19,23 @@ use parking_lot::Mutex;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinError, JoinSet};
 
+use crate::backend::Backend;
 use crate::builder::{Engine, Registry};
 use crate::config::LaneConfig;
 use crate::event::{EngineEvent, Failure, LaneEvent, LaneStep, Observer, TaskStep};
 use crate::lane::LaneId;
-use crate::lease::{HolderId, LeaseRules, Leases};
-use crate::ports::Ports;
+use crate::ledger::Ledger;
 use crate::task::TaskMessage;
 use crate::worker::Pools;
+use leases::Leases;
 
 const PULL_RETRY: Duration = Duration::from_secs(1);
 
 struct Runner {
     registry: Arc<Registry>,
     pools: Arc<Pools>,
-    ports: Ports,
+    backend: Backend,
+    ledger: Arc<dyn Ledger>,
     observer: Arc<dyn Observer>,
     leases: Leases,
     progress_ack_every: Duration,
@@ -32,29 +43,19 @@ struct Runner {
 }
 
 impl Engine {
-    pub async fn serve(
-        &self,
-        ports: Ports,
-        holder: HolderId,
-        rules: LeaseRules,
-    ) -> anyhow::Result<()> {
-        let queue = Arc::clone(&ports.queue);
+    pub async fn serve(&self) -> anyhow::Result<()> {
+        let queue = Arc::clone(&self.backend.queue);
         tokio::select! {
-            never = self.serve_until_stopped(ports, holder, rules) => match never {},
+            never = self.serve_until_stopped() => match never {},
             closed = queue.wait_until_closed() => Err(closed),
         }
     }
 
-    async fn serve_until_stopped(
-        &self,
-        ports: Ports,
-        holder: HolderId,
-        rules: LeaseRules,
-    ) -> Infallible {
-        let lanes = serve_lanes(self, ports.clone(), holder, rules);
+    async fn serve_until_stopped(&self) -> Infallible {
+        let lanes = serve_lanes(self);
         let triggers = async {
             if self.config.planner {
-                self.serve_triggers(&ports).await;
+                tokio::join!(self.serve_triggers(), self.serve_reconcilers());
             }
         };
         tokio::join!(lanes, triggers);
@@ -62,7 +63,7 @@ impl Engine {
     }
 }
 
-async fn serve_lanes(engine: &Engine, ports: Ports, holder: HolderId, rules: LeaseRules) {
+async fn serve_lanes(engine: &Engine) {
     let observer = Arc::clone(&engine.observer);
     let pools = Pools::new(
         engine.registry.list_registered_pools().clone(),
@@ -71,9 +72,15 @@ async fn serve_lanes(engine: &Engine, ports: Ports, holder: HolderId, rules: Lea
     let runner = Arc::new(Runner {
         registry: Arc::clone(&engine.registry),
         pools: Arc::new(pools),
-        leases: Leases::new(&ports, Arc::clone(&observer), holder, rules),
-        progress_ack_every: rules.renew_every,
-        ports,
+        leases: Leases::new(
+            &engine.backend,
+            Arc::clone(&observer),
+            engine.holder.clone(),
+            engine.backend.lease_rules,
+        ),
+        progress_ack_every: engine.backend.lease_rules.renew_every,
+        backend: engine.backend.clone(),
+        ledger: Arc::clone(&engine.ledger),
         observer,
         paused_lanes: Mutex::new(HashMap::new()),
     });
@@ -106,13 +113,13 @@ async fn serve_lane(runner: Arc<Runner>, lane: LaneId, config: Arc<LaneConfig>) 
             continue;
         }
 
-        let now = runner.ports.clock.now().await;
+        let now = runner.backend.clock.now().await;
         if let Some(paused) = runner.find_pause(&lane, now) {
-            runner.ports.clock.sleep(paused).await;
+            runner.backend.clock.sleep(paused).await;
             continue;
         }
 
-        let deliveries = match runner.ports.queue.pull(&lane, free.len()).await {
+        let deliveries = match runner.backend.queue.pull(&lane, free.len()).await {
             Ok(deliveries) => deliveries,
             Err(error) => {
                 let pull_failed = LaneEvent {
@@ -121,7 +128,7 @@ async fn serve_lane(runner: Arc<Runner>, lane: LaneId, config: Arc<LaneConfig>) 
                     step: LaneStep::PullFailed(Failure::new("pull_failed", error)),
                 };
                 runner.observer.observe(&EngineEvent::Lane(pull_failed));
-                runner.ports.clock.sleep(PULL_RETRY).await;
+                runner.backend.clock.sleep(PULL_RETRY).await;
                 continue;
             }
         };
@@ -130,13 +137,13 @@ async fn serve_lane(runner: Arc<Runner>, lane: LaneId, config: Arc<LaneConfig>) 
             tokio::select! {
                 biased;
                 Some(joined) = runs.join_next() => resume_if_panicked(joined),
-                () = runner.ports.queue.wait_for_ready(&lane) => {}
+                () = runner.backend.queue.wait_for_ready(&lane) => {}
             }
             continue;
         }
 
         for (delivery, slot) in deliveries.into_iter().zip(free) {
-            let delivered = delivery.message.build_event(now, TaskStep::Delivered);
+            let delivered = EngineEvent::of_task(&delivery.message, now, TaskStep::Delivered);
             runner.observer.observe(&delivered);
             let run = Arc::clone(&runner).run_delivered_task(delivery, Arc::clone(&config), slot);
             runs.spawn(run);

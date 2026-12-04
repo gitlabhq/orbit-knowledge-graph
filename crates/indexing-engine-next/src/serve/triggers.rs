@@ -6,11 +6,10 @@ use crate::event::{EngineEvent, Failure, TriggerEvent, TriggerStep};
 use crate::lane::Lane;
 use crate::next_step::RETRY_BACKOFF;
 use crate::planner::PlanError;
-use crate::ports::Ports;
-use crate::stream::{EventConsumer, EventDelivery, StreamEvent};
+use crate::stream::{EventConsumer, EventDelivery, EventStream, StreamEvent};
 
-use super::timer::list_timer_sources;
-use super::{EventBatch, Fired};
+use super::timers::list_timer_sources;
+use crate::trigger::{EventBatch, Fired};
 
 const PULL_RETRY: Duration = Duration::from_secs(1);
 
@@ -38,38 +37,39 @@ pub(crate) fn list_event_sources(registry: &Registry) -> Vec<EventSource> {
 }
 
 impl Engine {
-    pub(crate) async fn serve_triggers(&self, ports: &Ports) {
+    pub(crate) async fn serve_triggers(&self) {
         let events = list_event_sources(&self.registry);
         let timers = list_timer_sources(&self.registry, &self.config);
-        let event_loops = events
-            .iter()
-            .map(|source| self.serve_event_source(ports, source));
-        let timer_loops = timers.iter().map(|source| self.serve_timer(ports, source));
+        let event_loops = match &self.backend.events {
+            Some(stream) => events
+                .iter()
+                .map(|source| self.serve_event_source(stream.as_ref(), source))
+                .collect(),
+            None => Vec::new(),
+        };
+        let timer_loops = timers.iter().map(|source| self.serve_timer(source));
         tokio::join!(
             futures::future::join_all(event_loops),
             futures::future::join_all(timer_loops)
         );
     }
 
-    async fn serve_event_source(&self, ports: &Ports, source: &EventSource) {
+    async fn serve_event_source(&self, stream: &dyn EventStream, source: &EventSource) {
         loop {
-            match ports.events.pull(&source.consumer).await {
-                Ok(delivery) => self.plan_and_settle(ports, source, delivery).await,
+            match stream.pull(&source.consumer).await {
+                Ok(delivery) => self.plan_and_settle(source, delivery).await,
                 Err(error) => {
                     let failed = TriggerStep::PullFailed(Failure::new("pull_failed", error));
-                    self.observe_trigger(ports, source.planner_name, failed)
-                        .await;
-                    ports.clock.sleep(PULL_RETRY).await;
+                    self.observe_trigger(source.planner_name, failed).await;
+                    self.backend.clock.sleep(PULL_RETRY).await;
                 }
             }
         }
     }
 
-    async fn plan_and_settle(&self, ports: &Ports, source: &EventSource, delivery: EventDelivery) {
+    async fn plan_and_settle(&self, source: &EventSource, delivery: EventDelivery) {
         let count = delivery.events.len();
-        let planned = self
-            .plan_by_source_lane(ports, source, delivery.events)
-            .await;
+        let planned = self.plan_by_source_lane(source, delivery.events).await;
 
         let attempt =
             usize::try_from(delivery.delivery_count.saturating_sub(1)).unwrap_or(usize::MAX);
@@ -81,8 +81,7 @@ impl Engine {
                     failure,
                     retry_after: *retry_after,
                 };
-                self.observe_trigger(ports, source.planner_name, failed)
-                    .await;
+                self.observe_trigger(source.planner_name, failed).await;
                 delivery.in_flight.nack(*retry_after).await
             }
             (Err(error), None) => {
@@ -91,41 +90,32 @@ impl Engine {
                     events: count,
                     failure,
                 };
-                self.observe_trigger(ports, source.planner_name, dropped)
-                    .await;
+                self.observe_trigger(source.planner_name, dropped).await;
                 delivery.in_flight.ack().await
             }
         };
 
         if let Err(error) = settled {
             let failed = TriggerStep::SettleFailed(Failure::new("settle_failed", error));
-            self.observe_trigger(ports, source.planner_name, failed)
-                .await;
+            self.observe_trigger(source.planner_name, failed).await;
         }
     }
 
     async fn plan_by_source_lane(
         &self,
-        ports: &Ports,
         source: &EventSource,
         events: Vec<StreamEvent>,
     ) -> Result<(), PlanError> {
         for (lane, events) in group_by_source_lane(events) {
             let fired = Fired::Events(EventBatch::from_lane(events, lane));
-            self.fire_planner(ports, source.planner.as_ref(), fired)
-                .await?;
+            self.fire_planner(source.planner.as_ref(), fired).await?;
         }
         Ok(())
     }
 
-    pub(super) async fn observe_trigger(
-        &self,
-        ports: &Ports,
-        planner: &'static str,
-        step: TriggerStep,
-    ) {
+    pub(super) async fn observe_trigger(&self, planner: &'static str, step: TriggerStep) {
         let event = TriggerEvent {
-            at: ports.clock.now().await,
+            at: self.backend.clock.now().await,
             planner,
             step,
         };

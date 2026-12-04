@@ -10,10 +10,9 @@ use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 
 use crate::server::{connect_to_empty_nats, delete_every_stream};
+use indexing_engine_next::backend::Backend;
 use indexing_engine_next::lease::{HolderId, LeaseRules};
-use indexing_engine_next::nats::{NatsSettings, NatsTransport};
-use indexing_engine_next::ports::Ports;
-use indexing_engine_next::testkit::events::MemoryEventStream;
+use indexing_engine_next::nats::{NatsSettings, open_backend};
 use indexing_engine_next::testkit::{MemoryLedger, fail_every_nth_progress_read};
 use indexing_engine_next::{Engine, EngineConfig, Exclusive, LaneConfig, Outcome};
 use indexing_engine_next::{Key, Lane, LaneId, NonZeroDuration, Tenant};
@@ -48,12 +47,12 @@ struct Cluster {
     client: async_nats::Client,
     worker: SlowWrite,
     ledger: Arc<MemoryLedger>,
-    faults: fn(Ports) -> Ports,
+    faults: fn(Backend) -> Backend,
 }
 
 struct Pod {
     serving: JoinHandle<anyhow::Result<()>>,
-    ports: Ports,
+    engine: Engine,
 }
 
 #[async_trait]
@@ -81,7 +80,7 @@ impl Worker for SlowWrite {
 }
 
 impl Cluster {
-    fn new(client: async_nats::Client, worker: SlowWrite, faults: fn(Ports) -> Ports) -> Self {
+    fn new(client: async_nats::Client, worker: SlowWrite, faults: fn(Backend) -> Backend) -> Self {
         Self {
             client,
             worker,
@@ -91,24 +90,25 @@ impl Cluster {
     }
 
     async fn start_pod(&self, name: &str) -> Pod {
-        let transport = NatsTransport::open(self.client.clone(), SETTINGS)
+        let backend = open_backend(self.client.clone(), SETTINGS)
             .await
             .expect("the pod creates or joins the NATS resources");
-        let events = Arc::new(MemoryEventStream::default());
-        let ports = (self.faults)(transport.ports(self.ledger.clone(), events));
-        let engine = build_engine(&self.worker);
-        let served = ports.clone();
-        let holder = HolderId::new(name);
-        let serving = tokio::spawn(async move { engine.serve(served, holder, RULES).await });
-        Pod { serving, ports }
+        let backend = (self.faults)(Backend {
+            lease_rules: RULES,
+            ..backend
+        });
+        let engine = build_engine(&self.worker, &self.ledger, HolderId::new(name), backend);
+        let serving = tokio::spawn({
+            let engine = engine.clone();
+            async move { engine.serve().await }
+        });
+        Pod { serving, engine }
     }
 
     async fn submit_every_key(&self, pod: &Pod) {
-        let planner = build_engine(&self.worker);
         for key in 0..KEYS {
             let input = WriteInput { key };
-            let submitted =
-                planner.submit::<SlowWrite>(&pod.ports, tenant(), &input, Lane::DEFAULT);
+            let submitted = pod.engine.submit::<SlowWrite>(tenant(), input);
             submitted.await.expect("the submit reaches NATS");
         }
     }
@@ -147,7 +147,7 @@ impl Pod {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_job_ends_done_after_a_pod_crash_and_after_a_nats_wipe() {
     let (client, _container) = connect_to_empty_nats().await;
-    let cluster = Cluster::new(client.clone(), SlowWrite::default(), |ports| ports);
+    let cluster = Cluster::new(client.clone(), SlowWrite::default(), |backend| backend);
 
     let first = cluster.start_pod("p1").await;
     let second = cluster.start_pod("p2").await;
@@ -175,8 +175,8 @@ async fn every_job_ends_done_after_failed_runs_a_pod_crash_and_unreadable_progre
         fail_first_attempt: true,
         ..SlowWrite::default()
     };
-    let cluster = Cluster::new(client, worker, |ports| {
-        fail_every_nth_progress_read(ports, 3)
+    let cluster = Cluster::new(client, worker, |backend| {
+        fail_every_nth_progress_read(backend, 3)
     });
 
     let first = cluster.start_pod("p1").await;
@@ -194,7 +194,12 @@ fn tenant() -> Tenant {
     Tenant::new("scenario")
 }
 
-fn build_engine(worker: &SlowWrite) -> Engine {
+fn build_engine(
+    worker: &SlowWrite,
+    ledger: &Arc<MemoryLedger>,
+    holder: HolderId,
+    backend: Backend,
+) -> Engine {
     let lane = LaneId::new(SlowWrite::NAME, Lane::DEFAULT);
     let slots = NonZeroU32::new(4).unwrap_or(NonZeroU32::MIN);
     let config =
@@ -202,9 +207,11 @@ fn build_engine(worker: &SlowWrite) -> Engine {
     let worker = worker.clone();
     Engine::builder()
         .config(config)
+        .ledger(ledger.clone())
+        .holder(holder)
         .module(|module| {
             module.worker(worker);
         })
-        .build()
+        .build(backend)
         .expect("the scenario engine builds")
 }
