@@ -1,5 +1,8 @@
 # yaml-language-server: $schema=schemas/schema-migrations.schema.json
 migrations:
+- version: 137
+  scope: code
+  note: "CI images from image:, services: and image variables in .gitlab-ci.yml become ImportedSymbol rows; re-index code to backfill them."
 - version: 136
   scope: code
   note: >-
