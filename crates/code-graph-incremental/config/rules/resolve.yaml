@@ -41,11 +41,13 @@ define:
     cache: off
     body:
       '_ when path | regex_match("(^|/)[*]$")': >-
-        source_of(select(project, '(__file)' by rooted_paths(parent($ROOT), $ROOT) | regex_replace("[^/]*$", "."), path | regex_replace("(^|/)[*]$", "$1.")))
+        source_of(select(project, '(__file)' by rooted_keys($ROOT), path | regex_replace("(^|/)[*]$", "$1.") | regex_replace("^", "w:")))
       '_': >-
-        source_of(earliest(select(project, '(__file)' by rooted_paths(parent($ROOT), $ROOT) | stem, path)))
-        or source_of(earliest(select(project, '(__file)' by rooted_paths(parent($ROOT), $ROOT), path)))
-        or source_of(earliest(select(project, '(__file)' by rooted_paths(parent($ROOT), $ROOT) | collapse_index(%index_files), path)))
+        source_of(earliest(select(project, '(__file)' by rooted_keys($ROOT), path | regex_replace("^", "s:"))))
+        or source_of(earliest(select(project, '(__file)' by rooted_keys($ROOT), path | regex_replace("^", "e:"))))
+        or source_of(earliest(select(project, '(__file)' by rooted_keys($ROOT), path | regex_replace("^", "c:"))))
+  rooted_keys(ROOT): 'tier_keys(rooted_paths(parent($ROOT), $ROOT))'
+  tier_keys(rel): 'union(rel | stem | regex_replace("^", "s:"), rel | regex_replace("^", "e:"), rel | collapse_index(%index_files) | regex_replace("^", "c:"), rel | regex_replace("[^/]*$", ".") | regex_replace("^", "w:"))'
   rooted_paths(ROOT, rel):
     cache: off
     body:
