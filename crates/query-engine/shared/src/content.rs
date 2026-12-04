@@ -104,8 +104,9 @@ pub async fn resolve_virtual_columns(
 
         if valid_keys.len() > max_batch + PAGINATION_LOOKAHEAD_ROWS {
             return Err(PipelineError::ContentResolution(format!(
-                "column resolver batch size {} exceeds limit {max_batch}",
+                "column resolver batch size {} exceeds limit {}",
                 valid_keys.len(),
+                max_batch + PAGINATION_LOOKAHEAD_ROWS,
             )));
         }
 
