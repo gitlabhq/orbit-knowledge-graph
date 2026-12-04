@@ -159,7 +159,8 @@ impl Engine {
     }
 
     /// Gives each input its route, caps the inputs routes parse at `max_inputs`, and picks the whole
-    /// sets each joins until a set's changed members pass `max_set_input_bytes`.
+    /// sets each joins until a set's changed members pass `max_set_input_bytes`. The wholes failures
+    /// read always build, so every input has a whole to sit in.
     fn intake<'a>(
         &'a self,
         session: &Session,
@@ -190,17 +191,14 @@ impl Engine {
                 input
             })
             .collect();
-        let mut built = (claimed.iter().zip(&self.reads))
+        let failures = self.binds[self.failures].iter().map(|(_, to)| to);
+        let built = (claimed.iter().zip(&self.reads))
             .filter(|(c, _)| **c)
             .flat_map(|(_, sets)| sets)
+            .chain(failures)
             .fold(TreeSets::default(), |m, &s| {
                 TreeSets(m.0 | TreeSets::only(s).0)
             });
-        if built == TreeSets::default()
-            && let Some(first) = self.wholes.first()
-        {
-            built = TreeSets::only(first.set);
-        }
         let mut members = vec![TreeSets::default(); inputs.len()];
         let cap = config.max_set_input_bytes;
         for whole in self.wholes.iter().filter(|w| built.has(w.set)) {
