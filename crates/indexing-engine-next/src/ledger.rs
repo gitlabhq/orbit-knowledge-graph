@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use anyhow::bail;
 use async_trait::async_trait;
 
 use crate::lane::Lane;
@@ -53,6 +54,13 @@ pub enum TaskResult {
 #[async_trait]
 pub trait Ledger: Send + Sync {
     async fn record(&self, entry: LedgerEntry) -> anyhow::Result<()>;
+
+    async fn last_job(
+        &self,
+        tenant: &Tenant,
+        worker: &str,
+        key: &Key,
+    ) -> anyhow::Result<Option<JobSummary>>;
 }
 
 pub struct LogLedger;
@@ -61,6 +69,15 @@ pub struct LogLedger;
 impl<L: Ledger + ?Sized> Ledger for Arc<L> {
     async fn record(&self, entry: LedgerEntry) -> anyhow::Result<()> {
         L::record(self, entry).await
+    }
+
+    async fn last_job(
+        &self,
+        tenant: &Tenant,
+        worker: &str,
+        key: &Key,
+    ) -> anyhow::Result<Option<JobSummary>> {
+        L::last_job(self, tenant, worker, key).await
     }
 }
 
@@ -116,6 +133,10 @@ impl Ledger for LogLedger {
             LedgerEntry::TaskEnded(end) => log_task_end(&end),
         }
         Ok(())
+    }
+
+    async fn last_job(&self, _: &Tenant, _: &str, _: &Key) -> anyhow::Result<Option<JobSummary>> {
+        bail!("the log ledger keeps no jobs")
     }
 }
 

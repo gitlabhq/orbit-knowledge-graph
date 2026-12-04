@@ -7,7 +7,7 @@ use anyhow::anyhow;
 use async_trait::async_trait;
 use indexing_engine_next::backend::Backend;
 use indexing_engine_next::backend::{Delivery, TaskMessage, TaskQueue};
-use indexing_engine_next::ledger::{Ledger, LedgerEntry};
+use indexing_engine_next::ledger::{JobSummary, Ledger, LedgerEntry};
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::memory::MemoryBackend;
 use indexing_engine_next::testkit::{Testkit, fail_every_nth_progress_read};
@@ -60,6 +60,15 @@ impl Ledger for FailFirstSubmitted {
             return Err(anyhow!("the ledger is unreachable"));
         }
         self.ledger.record(entry).await
+    }
+
+    async fn last_job(
+        &self,
+        tenant: &Tenant,
+        worker: &str,
+        key: &Key,
+    ) -> anyhow::Result<Option<JobSummary>> {
+        self.ledger.last_job(tenant, worker, key).await
     }
 }
 
