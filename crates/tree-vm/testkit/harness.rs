@@ -33,13 +33,60 @@ struct Case {
 #[serde(deny_unknown_fields)]
 struct InputSpec {
     label: String,
-    tree: Value,
+    tree: Option<Value>,
+    generate: Option<Generate>,
+    copies: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Generate {
+    root: String,
+    kind: String,
+    #[serde(default)]
+    depth: usize,
+    #[serde(default)]
+    width: usize,
+}
+
+impl InputSpec {
+    fn trees(&self) -> Vec<(String, String)> {
+        let tree = match (&self.tree, &self.generate) {
+            (Some(tree), None) => tree.to_string(),
+            (None, Some(g)) => generated(g).to_string(),
+            _ => panic!("{}: give either tree or generate", self.label),
+        };
+        match self.copies {
+            Some(n) => (0..n)
+                .map(|k| (format!("{}{k}", self.label), tree.clone()))
+                .collect(),
+            None => vec![(self.label.clone(), tree)],
+        }
+    }
+}
+
+fn generated(g: &Generate) -> Value {
+    let node = |kids: Vec<Value>| json!({ g.kind.clone(): kids });
+    let mut kids: Vec<Value> = (0..g.width).map(|_| node(Vec::new())).collect();
+    if g.depth > 0 {
+        let mut chain = node(Vec::new());
+        for _ in 1..g.depth {
+            chain = node(vec![chain]);
+        }
+        kids.push(chain);
+    }
+    json!({ g.root.clone(): kids })
 }
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Limits {
+    #[serde(default)]
     max_tree_edges: usize,
+    #[serde(default)]
+    max_tree_depth: usize,
+    #[serde(default)]
+    budgets: BTreeMap<String, u64>,
 }
 
 #[derive(Deserialize)]
@@ -131,7 +178,11 @@ fn engine(case: &Case, stops: &Arc<Stops>) -> Result<Engine, tree_vm::Error> {
     let modules: Vec<(&'static str, &'static str)> = (case.modules.iter())
         .map(|(path, text)| (leak(path), leak(text)))
         .collect();
-    let reads: Vec<String> = case.whole.keys().cloned().collect();
+    let reads: Vec<String> = case
+        .whole
+        .keys()
+        .map(|set| format!("{set}.inline"))
+        .collect();
     let route = |name: &str| Route {
         name: name.into(),
         reads: reads.clone(),
@@ -150,9 +201,9 @@ fn engine(case: &Case, stops: &Arc<Stops>) -> Result<Engine, tree_vm::Error> {
             any: vec![Pattern::Starts(String::new())],
             except: Vec::new(),
         }],
-        sets: (reads.iter())
-            .map(|set| WholeSet {
-                name: set.clone(),
+        sets: (case.whole.keys().zip(&reads))
+            .map(|(set, name)| WholeSet {
+                name: name.clone(),
                 of: set.clone(),
                 scopes: case.scopes.clone(),
             })
@@ -166,12 +217,16 @@ fn engine(case: &Case, stops: &Arc<Stops>) -> Result<Engine, tree_vm::Error> {
             routing,
         })
         .frontend(Inline {
-            whole: case.whole.clone(),
+            whole: (reads.iter().cloned())
+                .zip(case.whole.values().cloned())
+                .collect(),
         })
         .module::<Core>()
         .module::<Text>()
         .config(Config {
             max_tree_edges: case.config.max_tree_edges,
+            max_tree_depth: case.config.max_tree_depth,
+            budgets: case.config.budgets.clone(),
             ..Config::UNLIMITED
         })
         .observer(stops.clone())
@@ -206,11 +261,10 @@ fn drive(case: &Case) -> Vec<Value> {
             session = Session::open(&saved, &engine).unwrap();
             std::fs::remove_file(&saved).unwrap();
         }
-        for input in change {
-            let tree = input.tree.to_string();
-            match trees.iter_mut().find(|(name, _)| *name == input.label) {
+        for (label, tree) in change.iter().flat_map(InputSpec::trees) {
+            match trees.iter_mut().find(|(name, _)| *name == label) {
                 Some(held) => held.1 = tree,
-                None => trees.push((input.label.clone(), tree)),
+                None => trees.push((label, tree)),
             }
         }
         trees.retain(|(name, _)| !remove.contains(name));

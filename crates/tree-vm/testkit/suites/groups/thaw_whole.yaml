@@ -1,0 +1,40 @@
+name: a group may loop a phase that builds a whole set's tree
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: [next]
+  tree_sets: { each: per_input, all: whole }
+  kinds: [unit, item, ref, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: link, walks: [each], reads: [each] }
+    - { name: grow, walks: [all] }
+modules:
+  chain.yaml: |
+    module:
+      name: chain
+      layer: core
+      applies: all
+    stages:
+      link:
+        next:
+          - '(item $R:ref)':
+              next: { from: $ROOT, to: "select(each, '(item)' by @$ROOT, @$R)" }
+      grow:
+        - stage: grow
+          rewrite:
+            - '(unit !(item))': '+ (item)'
+whole:
+  all: { unit: [] }
+inputs:
+  - { label: a, tree: { item: { sym: p, children: [ { ref: q } ] } } }
+  - { label: b, tree: { item: q } }
+expect:
+  edges:
+  - a next -> b
+  trees:
+  - a (item "p" (ref "q"))
+  - b (item "q")
+  - all.inline (unit (item))

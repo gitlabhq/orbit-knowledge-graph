@@ -1,0 +1,34 @@
+name: degenerate trees are killed at their step budget, each at the same step on every run
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [unit, item, __name, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: shape, walks: [each], order: children_first, budget: { label: rewrite, tree: rewrite_steps } }
+modules:
+  shape.yaml: |
+    module:
+      name: shape
+      layer: core
+      applies: all
+    stages:
+      shape:
+        - stage: wrap
+          rewrite:
+            - '(item)': '(__name (item))'
+inputs:
+  - { label: wide, generate: { root: unit, kind: item, width: 2000 } }
+  - { label: deep, generate: { root: unit, kind: item, depth: 2000 } }
+  - { label: small, tree: { unit: [ { item: p } ] } }
+config: { budgets: { rewrite_steps: 0 } }
+expect:
+  trees:
+  - small (unit (__name (item)))
+  kills:
+  - wide ran 2000 steps in rewrite against a 1000 steps budget
+  - deep ran 2000 steps in rewrite against a 1000 steps budget
