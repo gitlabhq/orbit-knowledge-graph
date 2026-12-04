@@ -45,7 +45,6 @@ define:
   override single_role(ROOT):
     '(__def (__property))': '$ROOT'
   written(ROOT):
-    cache: off
     body:
       '(__name "default" #cjs_require)': '"%require"'
       '_': 'super(ROOT)'
@@ -67,7 +66,6 @@ define:
     '_ when select(under($ROOT), ''(__module_export)'' by "x", "x") or select(under($ROOT), ''(__def #esm)'' by "x", "x")': '$ROOT'
 
   override declared_in(name, at):
-    cache: off
     body: >-
       first(enclose(at), s => select(owned(s), '(__def $N:__defname)', name)
         or select(owned(s), '(__binding (__declaration))' by $ROOT, name))

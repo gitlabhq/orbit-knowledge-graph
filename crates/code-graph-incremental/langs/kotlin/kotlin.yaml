@@ -46,7 +46,6 @@ data:
 
 define:
   file_at(path):
-    cache: off
     body: >-
       super(path)
       or file(select(files, '(__source_file $P:__package (__def (__impl) (__def $ROOT:__defname)))' by package_path($P) | concat("/", $ROOT), path))

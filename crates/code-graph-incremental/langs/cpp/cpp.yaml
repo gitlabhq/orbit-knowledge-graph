@@ -50,7 +50,6 @@ define:
   reopened(ROOT):
     '(__def) when in($ROOT | tag("flavor"), "namespace")': 'other_parts($ROOT)'
   seen_from(ROOT, at):
-    cache: off
     body:
       '_ when same(file($ROOT), translation_unit(file(at)))': '$ROOT'
   translation_unit(source): >-
@@ -58,7 +57,6 @@ define:
   included(source): >-
     select(under(source), '(__import $ROOT:__name)' by $ROOT | written, "*") | follow(imports, from)
   impl_pair(ROOT, owner):
-    cache: off
     body:
       '_ when in($owner | tag("flavor"), "namespace")': '$ROOT'
       '_': 'super(ROOT, owner)'

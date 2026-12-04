@@ -17,7 +17,6 @@ module:
 
 define:
   override locate(place, path):
-    cache: off
     body: none
 
 stages:

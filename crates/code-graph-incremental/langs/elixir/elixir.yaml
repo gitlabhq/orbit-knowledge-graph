@@ -25,7 +25,6 @@ data:
 
 define:
   override imported_name(name, at):
-    cache: off
     body: >-
       select(under(file(at)), '(__import $ROOT:__name)' by local_name($ROOT), name) | target_of
       or parent(at) | follow(imports, site) | follow(imports, from) | exported(name)
