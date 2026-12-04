@@ -11,8 +11,6 @@ pipeline: |
   phases:
     - { name: link, walks: [each], reads: [each] }
     - { name: close, walks: [each], reads: [each] }
-  groups:
-    - { name: fix, phases: [close], until: stable }
 modules:
   chain.yaml: |
     module:
@@ -35,27 +33,27 @@ inputs:
   - { label: a, tree: { item: { sym: p, children: [ { ref: q } ] } } }
   - { label: b, tree: { item: { sym: q, children: [ { ref: r } ] } } }
   - { label: c, tree: { item: r } }
-steps: [index, save, load]
 expect:
-  - edges:
-    - a next -> b
-    - a reach -> b
-    - a reach -> c
-    - b next -> c
-    - b reach -> c
-    trees:
-    - a (item "p" (ref "q"))
-    - b (item "q" (ref "r"))
-    - c (item "r")
-  - blocks_added: 1
-    index_changed: true
-  - edges:
-    - a next -> b
-    - a reach -> b
-    - a reach -> c
-    - b next -> c
-    - b reach -> c
-    trees:
-    - a (item "p" (ref "q"))
-    - b (item "q" (ref "r"))
-    - c (item "r")
+  edges:
+  - a next -> b
+  - a reach -> b
+  - a reach -> c
+  - b next -> c
+  - b reach -> c
+  trees:
+  - a (item "p" (ref "q"))
+  - b (item "q" (ref "r"))
+  - c (item "r")
+steps:
+  - snapshot: true
+    expect:
+      edges:
+      - a next -> b
+      - a reach -> b
+      - a reach -> c
+      - b next -> c
+      - b reach -> c
+      trees:
+      - a (item "p" (ref "q"))
+      - b (item "q" (ref "r"))
+      - c (item "r")

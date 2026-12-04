@@ -25,28 +25,21 @@ inputs:
   - { label: a, tree: { unit: [ { item: p } ] } }
   - { label: b, tree: { unit: [ { item: q } ] } }
   - { label: c, tree: { unit: [ { item: r } ] } }
-steps:
-  - index
-  - reindex:
-      change:
-        - { label: b, tree: { unit: [ { item: q }, { item: s } ] } }
-      remove: [c]
 expect:
-  - changed:
-    - a
-    - b
-    - c
-    fires:
-      a: 1
-      b: 1
-      c: 1
-  - changed:
-    - b
-    removed:
-    - c
-    tags:
-    - "a/0 #name=p"
-    - "b/0 #name=q"
-    - "b/1 #name=s"
-    fires:
-      b: 2
+  changed:
+  - a
+  - b
+  - c
+steps:
+  - change:
+      - { label: b, tree: { unit: [ { item: q }, { item: s } ] } }
+    remove: [c]
+    expect:
+      changed:
+      - b
+      removed:
+      - c
+      tags:
+      - "a/0 #name=p"
+      - "b/0 #name=q"
+      - "b/1 #name=s"

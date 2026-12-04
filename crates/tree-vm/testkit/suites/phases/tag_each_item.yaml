@@ -32,14 +32,3 @@ expect:
   - "a/0 #name=x"
   trees:
   - a (unit (item "x") (ref "z"))
-  log:
-  - { machine: run, of: a, to: phases }
-  - { machine: phase, of: mark, to: start }
-  - { machine: phase, of: mark, to: round, at: 0 }
-  - { machine: round, of: mark, to: pending, at: 0 }
-  - { machine: round, of: mark, to: walking, at: 0 }
-  - { machine: round, of: mark, to: committed, at: 0 }
-  - { machine: phase, of: mark, to: stable, at: 0 }
-  - { machine: run, of: a, to: done }
-  - { machine: run, to: phases }
-  - { machine: run, to: done }

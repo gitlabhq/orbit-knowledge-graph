@@ -11,8 +11,6 @@ pipeline: |
   phases:
     - { name: link, walks: [each], reads: [each] }
     - { name: close, walks: [each], reads: [each] }
-  groups:
-    - { name: fix, phases: [close], until: stable }
 modules:
   chain.yaml: |
     module:

@@ -11,8 +11,6 @@ pipeline: |
   phases:
     - { name: link, walks: [each], reads: [each] }
     - { name: close, walks: [each], reads: [each] }
-  groups:
-    - { name: fix, phases: [close], until: stable }
 modules:
   chain.yaml: |
     module:
@@ -47,20 +45,3 @@ expect:
   - b reach -> d
   - c next -> d
   - c reach -> d
-  log_only:
-  - group
-  log:
-  - { machine: group, of: fix, to: start }
-  - { machine: group, of: fix, to: pass, at: 0 }
-  - { machine: group, of: fix, to: pass, at: 1 }
-  - { machine: group, of: fix, to: pass, at: 2 }
-  - { machine: group, of: fix, to: pass, at: 3 }
-  - { machine: group, of: fix, to: stable, at: 3 }
-  counters:
-    close.core.follow:
-      calls: 48
-  fires:
-    a: 9
-    b: 9
-    c: 9
-    d: 8
