@@ -8,13 +8,12 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
 use crate::base::id::Id;
 use crate::exec::Engine;
 use crate::exec::res::{Entries, Index, Of, WHOLE};
-use crate::exec::store::{ENDS, Grain, Read, Reads, SHAPE, Store, TAG, add, merge};
+use crate::exec::store::{ENDS, Read, Reads, SHAPE, Store, TAG, add, merge};
 use crate::plan::{Case, Cases, Program};
 use crate::program::counters::Counts;
 use crate::program::expr::Expr;
@@ -23,7 +22,7 @@ use crate::program::out::Row;
 use crate::program::{Key, Match, Scratch};
 use crate::sentinel::Meter;
 use crate::tree::edit::Edit;
-use crate::tree::graph::{End, Graph};
+use crate::tree::graph::Graph;
 use crate::tree::symbols::{Symbols, TreeSet};
 use crate::tree::value::{Distinct, Loc, Val, Vals};
 use crate::tree::{Edge, EdgeKind, GroupIds, Node, NodeSpec, Trees, split, tree_id};
@@ -92,7 +91,7 @@ pub(crate) struct Staged {
     pub(crate) edits: Vec<(Arc<Case>, Edit)>,
     pub(crate) edges: Vec<Edge>,
     pub(crate) rows: Vec<Row>,
-    pub(crate) reads: FxHashSet<End>,
+    pub(crate) reads: Reads,
     pub(crate) counts: Vec<Counts>,
     pub(crate) name: Option<String>,
 }
@@ -185,8 +184,11 @@ impl<'t> Vm<'t> {
 
     /// The published graph, recording the end the caller reads so a change at it requeues the item.
     fn ends(&mut self, kind: EdgeKind, from: Loc) -> Option<&'t Graph> {
-        self.frame.out.reads.insert((kind, from.ti, from.node));
-        add(self.frame.reads.get_mut(), Read::new(ENDS, Grain::Whole, 0));
+        add(
+            &mut self.frame.out.reads,
+            Read::end((kind, from.ti, from.node)),
+        );
+        add(self.frame.reads.get_mut(), Read::whole(ENDS));
         self.view.graph
     }
 
@@ -267,24 +269,17 @@ impl<'t> Vm<'t> {
 
     /// The running tree's group ids, built on first use into the cell its visit put in the store.
     pub(crate) fn groups(&self) -> GroupIds {
-        let Some((_, Value::Groups(cell))) = self.values.get(&Name::Groups(self.ti.get())) else {
-            return GroupIds::new(
-                self.ti,
-                self.cursor(Loc {
-                    ti: self.ti,
-                    node: Id::new(0),
-                })
-                .host_root(),
-            );
-        };
-        let root = || {
-            self.cursor(Loc {
+        let build = || {
+            let root = Loc {
                 ti: self.ti,
                 node: Id::new(0),
-            })
-            .host_root()
+            };
+            GroupIds::new(self.ti, self.cursor(root).host_root())
         };
-        cell.get_or_init(|| GroupIds::new(self.ti, root())).clone()
+        match self.values.get(&Name::Groups(self.ti.get())) {
+            Some((_, Value::Groups(cell))) => cell.get_or_init(build).clone(),
+            _ => build(),
+        }
     }
 
     /// Puts an empty group-ids cell for the running tree when its shape dropped the last one.

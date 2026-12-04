@@ -68,6 +68,8 @@ pub(crate) struct Node {
     /// The earlier nodes that write what it reads, and whether it waits only for the same
     /// partition's item of each.
     pub(crate) waits: Box<[(At, bool)]>,
+    /// What it reads that no later node reads, let go when it closes.
+    pub(crate) last: Box<[Res]>,
 }
 
 /// A meter a node runs under, named by the budget that set it.
@@ -413,10 +415,17 @@ impl Plan {
                     .collect()
             })
             .collect();
-        self.nodes
-            .iter_mut()
-            .zip(waits)
-            .for_each(|(node, waits)| node.waits = waits);
+        let last: Vec<Box<[Res]>> = (0..self.nodes.len())
+            .map(|n| {
+                let later = || self.nodes[n + 1..].iter().flat_map(|m| m.reads.iter());
+                (self.nodes[n].reads.iter().copied())
+                    .filter(|&r| !later().any(|&o| o.overlaps(r)))
+                    .collect()
+            })
+            .collect();
+        for ((node, waits), last) in self.nodes.iter_mut().zip(waits).zip(last) {
+            (node.waits, node.last) = (waits, last);
+        }
     }
 
     /// Whether a later node reads only trees of the partitions an earlier one writes, both walking

@@ -484,6 +484,7 @@ fn lay_out(plan: &mut Plan, phases: Vec<Phase>, declared: &Declared, parse: Opti
         limit,
         selects: Box::default(),
         waits: Box::default(),
+        last: Box::default(),
     };
     plan.nodes.push(node(
         "read",
@@ -532,6 +533,7 @@ fn lay_out(plan: &mut Plan, phases: Vec<Phase>, declared: &Declared, parse: Opti
             needs: ph.needs.map(Into::into),
             selects: ph.used.selects.into_iter().collect(),
             waits: Box::default(),
+            last: Box::default(),
             ..node(
                 &ph.name,
                 OpId::Walk(program),
@@ -559,6 +561,7 @@ fn sets(plan: &mut Plan, derived: TreeSets) {
         limit: None,
         selects: Box::default(),
         waits: Box::default(),
+        last: Box::default(),
     };
     plan.nodes.push(node(
         "read sets",
