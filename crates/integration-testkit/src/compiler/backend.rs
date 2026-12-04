@@ -85,11 +85,10 @@ impl Backend {
             scenario.hydration.as_ref(),
         ) {
             (Self::ClickHouse, Ok(Frontend::Gql), Some(setup)) => {
-                let (input, options) =
-                    match hydration_input(setup, raw, models.remote.as_ref()) {
-                        Ok(prepared) => prepared,
-                        Err(error) => return (vec![format!("{label}: {error}")], None),
-                    };
+                let (input, options) = match hydration_input(setup, raw, models.remote.as_ref()) {
+                    Ok(prepared) => prepared,
+                    Err(error) => return (vec![format!("{label}: {error}")], None),
+                };
                 observe(expectations, config::ChHydrationCtx::PHASES, |observer| {
                     let mut ctx =
                         config::ChHydrationCtx::new(security(scenario), Arc::clone(&models.remote));

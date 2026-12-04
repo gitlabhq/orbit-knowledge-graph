@@ -63,7 +63,6 @@ struct NamedQueryYaml {
     query: QueryTexts,
 }
 
-/// One spelling per query language; adding a language adds a field.
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct QueryTexts {
