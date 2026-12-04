@@ -100,7 +100,6 @@ fn collected_rows(
 
 struct Timings {
     languages: Vec<(String, u64)>,
-    slowest_paths: Vec<String>,
     errors: usize,
     skipped_paths: Vec<String>,
     skipped_reasons: Vec<&'static str>,
@@ -120,13 +119,6 @@ async fn timings_for(files: &[(&str, &[u8])], limits: tree_vm::Config) -> Timing
         .map(|timing| (timing.language.clone(), timing.file_count as u64))
         .collect();
     languages.sort();
-    let mut slowest_paths: Vec<_> = report
-        .stats
-        .slowest_files
-        .iter()
-        .map(|file| file.path.clone())
-        .collect();
-    slowest_paths.sort();
     let mut skipped_paths: Vec<_> = report
         .skipped
         .iter()
@@ -147,7 +139,6 @@ async fn timings_for(files: &[(&str, &[u8])], limits: tree_vm::Config) -> Timing
     limited_reasons.sort();
     Timings {
         languages,
-        slowest_paths,
         errors: report.errors.len(),
         skipped_paths,
         skipped_reasons,
@@ -169,7 +160,6 @@ async fn language_timings_skip_excluded_and_binary_files() {
     ];
     let timings = timings_for(files, tree_vm::Config::UNLIMITED).await;
     assert_eq!(timings.languages, [("javascript".to_owned(), 1)]);
-    assert_eq!(timings.slowest_paths, ["a.ts"]);
 }
 
 #[tokio::test]
@@ -185,8 +175,6 @@ async fn language_timings_exclude_files_beyond_max_files() {
     };
     let timings = timings_for(files, limits).await;
     assert_eq!(timings.languages, [("javascript".to_owned(), 1)]);
-    assert_eq!(timings.slowest_paths.len(), 1);
-    assert!(["a.js", "b.js", "c.js"].contains(&timings.slowest_paths[0].as_str()));
 }
 
 #[tokio::test]
@@ -389,7 +377,6 @@ async fn language_timings_exclude_files_killed_by_the_parse_budget() {
     assert_eq!(timings.errors, 0);
     assert_eq!(timings.skipped_paths, ["a.js", "b.js"]);
     assert!(timings.languages.is_empty());
-    assert!(timings.slowest_paths.is_empty());
 }
 
 #[tokio::test]
@@ -692,12 +679,7 @@ fn config() -> CodeIndexingPipelineConfig {
 fn options() -> Options {
     Options {
         limits: tree_vm::Config::UNLIMITED,
-        groups: tree_vm::Groups {
-            threads: config().worker_threads,
-            concurrent: code_graph::v2::PipelineConfig::default().concurrent_languages(),
-            small_inputs: config().small_repo_max_files,
-            ..tree_vm::Groups::default()
-        },
+        threads: config().worker_threads,
         batch_bytes: orbit_arrow::BATCH_BYTES,
         cancelled: Arc::new(|| false),
         family_finished: Arc::new(|| {}),
