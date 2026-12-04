@@ -5,12 +5,15 @@ HELPER="$(cd "$(dirname "$0")" && pwd)/mr-base.sh"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=maintenance.auto GIT_CONFIG_VALUE_0=false
 failures=0
 
 git init -q "$WORK/origin"
 cd "$WORK/origin"
 git checkout -q -b main
-commit() { echo "$2" >"$1"; git add "$1"; git commit -q -m "$3"; }
+distinct_date_clock=1700000000
+next_distinct_date() { distinct_date_clock=$((distinct_date_clock + 60)); export GIT_AUTHOR_DATE="$distinct_date_clock +0000" GIT_COMMITTER_DATE="$distinct_date_clock +0000"; }
+commit() { next_distinct_date; echo "$2" >"$1"; git add "$1"; git commit -q -m "$3"; }
 commit f 0 base
 for i in $(seq 1 5); do commit f "$i" "main $i"; done
 OLD_BASE=$(git rev-parse HEAD)
@@ -44,8 +47,10 @@ run_case() {
     if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name: wanted '$want', got '$got'"; failures=$((failures + 1)); fi
 }
 
-run_case merged-results-long "$(merge_commit "$MAIN_TIP" "$LONG")" "$MAIN_TIP" mr.txt
-run_case merge-train-squashed "$(merge_commit "$MAIN_TIP" "$SQUASHED")" "$MAIN_TIP" mr.txt
+next_distinct_date; LONG_MERGE=$(merge_commit "$MAIN_TIP" "$LONG")
+next_distinct_date; SQUASHED_MERGE=$(merge_commit "$MAIN_TIP" "$SQUASHED")
+run_case merged-results-long "$LONG_MERGE" "$MAIN_TIP" mr.txt
+run_case merge-train-squashed "$SQUASHED_MERGE" "$MAIN_TIP" mr.txt
 run_case detached-long "$LONG" "" mr.txt
 run_case detached-short "$SHORT" "" mr.txt
 

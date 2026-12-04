@@ -8,7 +8,7 @@ components:
     inputs:
       - from: >-
           SKILLS_REPO=gitlab-org/orbit/team/skills;
-          SKILLS_REF=6e1dce5dd4c421188841f6b4272c8b6945726eb6;
+          SKILLS_REF=ef5727a3692ea444e4020df850df4c799e45b03b;
           MODE=full;
           DOCS_REVIEWERS=23501095;
           FLOW_USER=44621578;
