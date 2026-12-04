@@ -1,8 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
-use clickhouse_client::{ArrowClickHouseClient, ClickHouseConfigurationExt};
-use orbit_server_config::{ClickHouseConfiguration, ProfilingConfig};
+use clickhouse_client::ArrowClickHouseClient;
 
 use super::host_map::TenantRoute;
 
@@ -72,28 +71,13 @@ impl TenantClientPool {
     }
 
     fn build_client(&self, route: &TenantRoute, database: &str) -> ArrowClickHouseClient {
-        self.configuration_for(route, database)
-            .build_client("observability")
-    }
-
-    fn configuration_for(&self, route: &TenantRoute, database: &str) -> ClickHouseConfiguration {
-        ClickHouseConfiguration {
-            database: database.to_string(),
-            url: route.url(),
-            username: route.username.clone(),
-            password: Some(route.password.clone()),
-            session_settings: HashMap::new(),
-            replicated: false,
-            compatibility: String::new(),
-            insert_settings: HashMap::new(),
-            profiling: ProfilingConfig {
-                enabled: false,
-                explain: false,
-                query_log: false,
-                processors: false,
-                instance_health: false,
-            },
-        }
+        ArrowClickHouseClient::new_external_reader(
+            &route.url(),
+            database,
+            &route.username,
+            Some(&route.password),
+            "observability",
+        )
     }
 }
 
@@ -110,7 +94,6 @@ mod tests {
             username: "orbit_reader".to_string(),
             password: "secret".to_string(),
             traces_db: format!("{group_id}_signoz_traces"),
-            logs_db: format!("{group_id}_signoz_logs"),
         }
     }
 
@@ -185,7 +168,7 @@ mod tests {
 
         let client = pool.build_client(&route("12345", "10.0.1.5"), "12345_signoz_traces");
 
-        for fixed_by_profile in [
+        for left_to_the_server in [
             "readonly",
             "max_execution_time",
             "max_result_rows",
@@ -193,13 +176,31 @@ mod tests {
             "max_memory_usage",
             "max_concurrent_queries_for_user",
             "log_queries",
+            "compatibility",
         ] {
             assert_eq!(
-                client.inner().get_setting(fixed_by_profile),
+                client.inner().get_setting(left_to_the_server),
                 None,
-                "{fixed_by_profile}"
+                "{left_to_the_server}"
             );
         }
-        assert_eq!(client.inner().get_setting("compatibility"), Some(""));
+    }
+
+    #[test]
+    fn tenant_clients_omit_settings_older_clickhouse_releases_reject() {
+        let pool = TenantClientPool::new();
+
+        let client = pool.build_client(&route("12345", "10.0.1.5"), "12345_signoz_traces");
+
+        for unknown_on_25_12 in [
+            "use_statistics",
+            "use_text_index_like_evaluation_by_dictionary_scan",
+        ] {
+            assert_eq!(
+                client.inner().get_setting(unknown_on_25_12),
+                None,
+                "{unknown_on_25_12}"
+            );
+        }
     }
 }

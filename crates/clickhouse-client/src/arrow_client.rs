@@ -105,32 +105,77 @@ impl ArrowClickHouseClient {
         insert_settings: &std::collections::HashMap<String, String>,
         service: &'static str,
     ) -> Self {
-        let mut client = Client::default()
-            .with_url(url)
-            .with_database(database)
-            .with_user(username)
-            .with_setting("output_format_arrow_string_as_string", "1")
-            .with_setting("output_format_arrow_fixed_string_as_fixed_byte_array", "1")
+        let mut client = Self::output_only_client(url, database, username, password)
             .with_setting("join_use_nulls", "0")
             .with_setting("optimize_aggregation_in_order", "1")
             .with_setting("use_statistics", "0")
-            .with_setting("use_text_index_like_evaluation_by_dictionary_scan", "0")
-            .with_setting("cancel_http_readonly_queries_on_client_close", "1");
-
-        if let Some(password) = password {
-            client = client.with_password(password);
-        }
+            .with_setting("use_text_index_like_evaluation_by_dictionary_scan", "0");
 
         for (k, v) in session_settings {
             client = client.with_setting(k, v);
         }
 
+        Self::from_parts(
+            client,
+            url,
+            database,
+            insert_settings.clone(),
+            has_quorum_insert_setting(session_settings, insert_settings),
+            service,
+        )
+    }
+
+    pub fn new_external_reader(
+        url: &str,
+        database: &str,
+        username: &str,
+        password: Option<&str>,
+        service: &'static str,
+    ) -> Self {
+        Self::from_parts(
+            Self::output_only_client(url, database, username, password),
+            url,
+            database,
+            std::collections::HashMap::new(),
+            false,
+            service,
+        )
+    }
+
+    fn output_only_client(
+        url: &str,
+        database: &str,
+        username: &str,
+        password: Option<&str>,
+    ) -> Client {
+        let client = Client::default()
+            .with_url(url)
+            .with_database(database)
+            .with_user(username)
+            .with_setting("output_format_arrow_string_as_string", "1")
+            .with_setting("output_format_arrow_fixed_string_as_fixed_byte_array", "1")
+            .with_setting("cancel_http_readonly_queries_on_client_close", "1");
+
+        match password {
+            Some(password) => client.with_password(password),
+            None => client,
+        }
+    }
+
+    fn from_parts(
+        client: Client,
+        url: &str,
+        database: &str,
+        insert_settings: std::collections::HashMap<String, String>,
+        quorum_writes: bool,
+        service: &'static str,
+    ) -> Self {
         Self {
             client,
             base_url: url.to_string(),
             database: database.to_string(),
-            insert_settings: insert_settings.clone(),
-            quorum_writes: has_quorum_insert_setting(session_settings, insert_settings),
+            insert_settings,
+            quorum_writes,
             replicated: false,
             parallel_replica_cluster: Arc::default(),
             circuit_breaker: CircuitBreaker::new(
@@ -738,6 +783,43 @@ mod tests {
     use circuit_breaker::CircuitBreakableError;
     use futures::future::BoxFuture;
     use std::collections::HashMap;
+
+    #[test]
+    fn an_external_reader_sends_only_output_format_and_cancel_settings() {
+        let reader = ArrowClickHouseClient::new_external_reader(
+            "http://localhost:8123",
+            "tenant",
+            "reader",
+            Some("secret"),
+            "external",
+        );
+
+        for graph_tuned in [
+            "join_use_nulls",
+            "optimize_aggregation_in_order",
+            "use_statistics",
+            "use_text_index_like_evaluation_by_dictionary_scan",
+            "compatibility",
+        ] {
+            assert_eq!(
+                reader.inner().get_setting(graph_tuned),
+                None,
+                "{graph_tuned}"
+            );
+        }
+        assert_eq!(
+            reader
+                .inner()
+                .get_setting("cancel_http_readonly_queries_on_client_close"),
+            Some("1")
+        );
+        assert_eq!(
+            reader
+                .inner()
+                .get_setting("output_format_arrow_string_as_string"),
+            Some("1")
+        );
+    }
 
     fn client_with_insert_settings(
         insert_settings: HashMap<String, String>,
