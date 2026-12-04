@@ -95,7 +95,8 @@ impl Engine {
                 .join()
         })
         .expect("the scheduler returns")?;
-        cx.trees.ready(TreeSets(u64::MAX), self.vocab());
+        let all = cx.trees.live().map(|(s, _)| s).collect();
+        cx.trees.ready(all, self.vocab());
         let session = Session {
             trees: cx.trees,
             edges: state.edges,

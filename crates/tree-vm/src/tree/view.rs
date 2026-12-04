@@ -1,5 +1,6 @@
 use super::Tree;
 use crate::base::id::Id;
+use crate::exec::store::Read;
 use crate::tree::symbols::TreeSet;
 
 /// A tree id is its slot's permanent id over its position in the slot.
@@ -32,11 +33,12 @@ impl Slot {
 #[derive(Clone, Copy)]
 pub enum Trees<'a> {
     One(&'a Tree),
-    /// The store, with the slot a writing task holds apart; `read` masks the sets visible beyond that slot.
+    /// The store, with the slot a writing task holds apart; `reads` are the sets visible beyond
+    /// that slot, every set when none.
     Store {
         slots: &'a [Option<Slot>],
         own: Option<(u32, &'a Slot)>,
-        read: u64,
+        reads: Option<&'a [Read]>,
     },
 }
 
@@ -69,10 +71,14 @@ impl<'a> Trees<'a> {
                 own: Some((at, slot)),
                 ..
             } if slot.set == set => vec![at],
-            Trees::Store { slots, read, .. } if read & (1 << set.get()) != 0 => (0..slots.len())
-                .filter(|&s| slots[s].as_ref().is_some_and(|slot| slot.set == set))
-                .map(|s| s as u32)
-                .collect(),
+            Trees::Store { slots, reads, .. }
+                if reads.is_none_or(|rs| rs.iter().any(|r| r.meets(Read::set(set.get())))) =>
+            {
+                (0..slots.len())
+                    .filter(|&s| slots[s].as_ref().is_some_and(|slot| slot.set == set))
+                    .map(|s| s as u32)
+                    .collect()
+            }
             _ => Vec::new(),
         }
     }

@@ -5,10 +5,9 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::id::Id;
-use crate::exec::store::Shared;
+use crate::exec::store::{Read, Shared};
 use crate::exec::{Failure, Fingerprint};
 use crate::plan::Item;
-use crate::program::TreeSets;
 use crate::program::out::Row;
 use crate::tree::graph::{End, ends};
 use crate::tree::symbols::{TreeSet, Vocab};
@@ -31,12 +30,11 @@ impl Trees {
         (self.slots.iter().enumerate()).filter_map(|(s, slot)| Some((s as u32, slot.as_ref()?)))
     }
 
-    /// The live slots of the sets.
-    pub(crate) fn of(&self, sets: TreeSets) -> Vec<u32> {
+    /// The live slots a read of a tree set covers.
+    pub(crate) fn members(&self, read: Read) -> impl Iterator<Item = u32> {
         (self.live())
-            .filter(|(_, slot)| sets.has(slot.set))
+            .filter(move |(_, slot)| read.tree_set() == Some(slot.set.get()))
             .map(|(s, _)| s)
-            .collect()
     }
 
     /// Puts a slot back after a write, so readers number it again.
@@ -65,8 +63,7 @@ impl Trees {
 
     /// Numbers the unsettled slots of the read sets for readers; an input's group first orders its
     /// mounted trees.
-    pub(crate) fn ready(&mut self, read: TreeSets, vocab: Vocab<'_>) {
-        let mut todo = self.of(read);
+    pub(crate) fn ready(&mut self, mut todo: Vec<u32>, vocab: Vocab<'_>) {
         todo.retain(|s| !self.settled.contains(s));
         let input = self.input;
         let mut held: Vec<(u32, Slot)> = (todo.iter())

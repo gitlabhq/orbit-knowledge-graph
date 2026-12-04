@@ -37,13 +37,16 @@ pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> 
     }
     let engine = cx.engine;
     let program = (engine.image.plan.program(at)).expect("a walk node runs a program");
-    let read = super::read_sets(node).0;
+    let reads: Vec<Read> = (node.reads.iter())
+        .filter(|&&r| !super::written_own(node, r))
+        .copied()
+        .collect();
     macro_rules! trees {
         () => {
             Trees::Store {
                 slots: &cx.trees.slots,
                 own: held.as_ref().map(|slot| (s, slot)),
-                read,
+                reads: Some(&reads),
             }
         };
     }

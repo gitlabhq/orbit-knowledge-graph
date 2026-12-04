@@ -77,14 +77,9 @@ pub(crate) struct Context<'a> {
     failures: Vec<Failure>,
 }
 
-/// The tree sets a node reads that no write at its own partition meets.
-fn read_sets(node: &Node) -> TreeSets {
-    (node.reads.iter())
-        .filter(|r| !node.writes.iter().any(|w| w.at == Pos::Own && w.meets(**r)))
-        .filter_map(|r| r.tree_set())
-        .fold(TreeSets::default(), |m, s| {
-            TreeSets(m.0 | TreeSets::only(Id::new(s)).0)
-        })
+/// Whether a node's read is of what its items write at their own partition.
+fn written_own(node: &Node, read: Read) -> bool {
+    (node.writes.iter()).any(|w| w.at == Pos::Own && w.meets(read))
 }
 
 /// A slot's writes as reads they change: its trees and its set's.
@@ -178,16 +173,14 @@ impl<'a> Context<'a> {
     /// builds with its first reader.
     fn wanted(&mut self, at: At) -> Vec<(Of, u32)> {
         let node = self.node(at);
-        let read = read_sets(node);
+        let read = |b: Id<TreeSet>| {
+            (node.reads.iter()).any(|&r| !written_own(node, r) && r.meets(Read::set(b.get())))
+        };
         let mut out = Vec::new();
         for &(region, ix) in node.selects.iter() {
             if let Some(set) = region.checked_sub(crate::program::host::SETS) {
                 let bound = (0..self.engine.binds.len()).map(|r| self.engine.bind(r, Id::new(set)));
-                out.extend(
-                    bound
-                        .filter(|&b| read.has(b))
-                        .map(|b| (Of::Set(b.get()), ix)),
-                );
+                out.extend(bound.filter(|&b| read(b)).map(|b| (Of::Set(b.get()), ix)));
             }
         }
         out.sort_unstable();
@@ -205,7 +198,11 @@ impl<'a> Context<'a> {
         only: Option<&std::collections::BTreeSet<u32>>,
     ) -> Result<Vec<u32>, Stop> {
         let node = self.node(at);
-        self.trees.ready(read_sets(node), self.engine.vocab());
+        let read: Vec<u32> = (node.reads.iter())
+            .filter(|&&r| !written_own(node, r))
+            .flat_map(|&r| self.trees.members(r))
+            .collect();
+        self.trees.ready(read, self.engine.vocab());
         let follows = node
             .reads
             .iter()
@@ -252,7 +249,7 @@ impl<'a> Context<'a> {
         let trees = Trees::Store {
             slots: &self.trees.slots,
             own: None,
-            read: u64::MAX,
+            reads: None,
         };
         let view = View::new(self.engine, program, self.limits, trees, at);
         let built: Vec<_> = wanted
@@ -334,11 +331,10 @@ impl<'a> Context<'a> {
             }
         }
         if let Some(built) = state.sets.take() {
-            let sets = (self.node(at).writes.iter()).filter_map(|w| w.tree_set());
-            let old = sets.fold(TreeSets::default(), |m, s| {
-                TreeSets(m.0 | TreeSets::only(Id::new(s)).0)
-            });
-            for s in self.trees.of(old) {
+            let old: std::collections::BTreeSet<u32> = (self.node(at).writes.iter())
+                .flat_map(|&w| self.trees.members(w))
+                .collect();
+            for s in old {
                 let set = self.trees.drop(s).expect("a live slot").set;
                 delta.extend(wrote(s, set));
             }
