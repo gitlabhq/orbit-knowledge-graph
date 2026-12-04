@@ -3,6 +3,7 @@ mod macros;
 mod memo;
 
 use std::any::Any;
+use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -341,7 +342,8 @@ impl<'t> Vm<'t> {
     /// a stopping case ends the node. Results union.
     pub(crate) fn run_cases(&mut self, cases: &'t Cases, args: &[Vals]) -> Vals {
         let node = args.first().and_then(|a| a.first()).and_then(|v| v.loc());
-        let picks = cases.at(self.rules, node.map(|h| self.cursor(h)), self.symbols());
+        let picks: Cow<'t, [u32]> =
+            cases.at(self.rules, node.map(|h| self.cursor(h)), self.symbols());
         if picks.is_empty() {
             return Vals::new();
         }

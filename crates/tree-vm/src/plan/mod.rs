@@ -1,10 +1,12 @@
 mod dump;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 
 use crate::base::id::Id;
 use crate::pattern::{Pat, Text};
@@ -111,76 +113,132 @@ impl Case {
 
 type Picks = Box<[u32]>;
 
-/// Case dispatch: per rule set and root or not, one table of the cases that run there.
+/// Case dispatch: per rule set, root or not, node kind and the symbol at the kind's pinned field, the
+/// cases that can fire in rule order. Symbol 0 holds the cases no symbol pins; kind 0 the wildcards.
 #[derive(Debug, Default)]
 pub(crate) struct Cases {
     pub(crate) list: Box<[Arc<Case>]>,
-    tables: Box<[Table]>,
+    pinned: FxHashMap<u16, u16>,
+    table: FxHashMap<(u8, bool, u16, u32), Picks>,
     kinds: Option<Box<[u16]>>,
-}
-
-/// Per node kind the cases that can fire there in rule order, wildcards included; a kind whose cases
-/// pin a field to literal symbols narrows them by the symbol there.
-#[derive(Debug, Default)]
-struct Table {
-    by_kind: FxHashMap<u16, Picks>,
-    wildcard: Picks,
-    keyed: FxHashMap<u16, (u16, FxHashMap<u32, Picks>, Picks)>,
 }
 
 impl Cases {
     pub(crate) fn new(cases: Vec<Case>, sets: usize) -> Self {
         let list: Box<[Arc<Case>]> = cases.into_iter().map(Arc::new).collect();
-        let kinds =
-            |i: u32| (list[i as usize].pattern.as_ref()).map_or(vec![0], |m| m.kinds.to_vec());
-        let tables = (0..sets.max(1) * 2)
-            .map(|t| {
-                let all: Vec<u32> = (0..list.len() as u32)
-                    .filter(|&i| list[i as usize].runs(t / 2, t % 2 == 1))
-                    .collect();
-                Table::new(&list, &all, &kinds)
+        let kinds = |c: &Case| {
+            c.pattern
+                .as_ref()
+                .map_or(&[0][..], |m| &m.kinds[..])
+                .to_vec()
+        };
+        let wild = |c: &Case| kinds(c).contains(&0);
+        let mut all: Vec<u16> = list
+            .iter()
+            .flat_map(|c| kinds(c))
+            .filter(|&k| k != 0)
+            .collect();
+        all.sort_unstable();
+        all.dedup();
+        let pinned: FxHashMap<u16, u16> = (all.iter())
+            .filter_map(|&kind| {
+                let fits = list.iter().filter(|c| !wild(c) && kinds(c).contains(&kind));
+                let mut counts: BTreeMap<u16, usize> = BTreeMap::new();
+                for (field, _) in fits.flat_map(|c| literals(c)) {
+                    *counts.entry(field).or_default() += 1;
+                }
+                let field = counts
+                    .into_iter()
+                    .max_by_key(|&(f, n)| (n, std::cmp::Reverse(f)))?
+                    .0;
+                Some((kind, field))
             })
             .collect();
-        let all: Vec<u32> = (0..list.len() as u32).collect();
-        let whole = Table::new(&list, &all, &kinds);
-        let kinds = (whole.wildcard.is_empty()).then(|| whole.by_kind.keys().copied().collect());
+        let mut table = FxHashMap::default();
+        for rules in 0..sets.max(1) as u8 {
+            for root in [false, true] {
+                let runs = |c: &Case| c.runs(usize::from(rules), root);
+                let pick = |keep: &dyn Fn(&Case) -> bool| -> Picks {
+                    (0..list.len() as u32)
+                        .filter(|&i| runs(&list[i as usize]) && keep(&list[i as usize]))
+                        .collect()
+                };
+                table.insert((rules, root, 0, 0), pick(&|c| wild(c)));
+                for &kind in &all {
+                    let fits = |c: &Case| wild(c) || kinds(c).contains(&kind);
+                    let Some(&field) = pinned.get(&kind) else {
+                        table.insert((rules, root, kind, 0), pick(&fits));
+                        continue;
+                    };
+                    table.insert(
+                        (rules, root, kind, 0),
+                        pick(&|c| fits(c) && pin(c, kind, field).is_none()),
+                    );
+                    let syms: Vec<u32> = list
+                        .iter()
+                        .filter_map(|c| pin(c, kind, field))
+                        .flatten()
+                        .copied()
+                        .collect();
+                    for sym in syms {
+                        let has = |c: &Case| {
+                            fits(c) && pin(c, kind, field).is_none_or(|s| s.contains(&sym))
+                        };
+                        table
+                            .entry((rules, root, kind, sym))
+                            .or_insert_with(|| pick(&has));
+                    }
+                }
+            }
+        }
+        let kinds = (!list.iter().any(|c| wild(c))).then(|| all.into_boxed_slice());
         Cases {
             list,
-            tables,
+            pinned,
+            table,
             kinds,
         }
     }
 
-    /// The cases that can fire at a node under a rule set, in rule order: by its kind, and by the
-    /// symbol at the kind's pinned field when every child there has the same one.
+    /// The cases that can fire at a node under a rule set, in rule order; several children at the
+    /// pinned field union their cases.
     pub(crate) fn at(
         &self,
         rules: usize,
         at: Option<crate::tree::Node<'_>>,
         symbols: &Symbols,
-    ) -> &[u32] {
-        let root = at.is_some_and(|c| c.index() == c.tree().root);
-        let table = &self.tables[rules * 2 + usize::from(root)];
+    ) -> Cow<'_, [u32]> {
+        let rules = rules as u8;
         let Some(c) = at else {
-            return &table.wildcard;
+            return Cow::Borrowed(self.get(rules, false, 0, 0));
         };
-        let full = table.by_kind.get(&c.kind()).unwrap_or(&table.wildcard);
-        let Some((field, by_sym, rest)) = table.keyed.get(&c.kind()) else {
-            return full;
+        let (kind, root) = (c.kind(), c.index() == c.tree().root);
+        let Some(&field) = self.pinned.get(&kind) else {
+            let found = self.table.get(&(rules, root, kind, 0));
+            return Cow::Borrowed(found.map_or_else(|| self.get(rules, root, 0, 0), |p| &p[..]));
         };
-        let mut sym = None;
+        let mut picks: Option<Cow<'_, [u32]>> = None;
         let kids = std::iter::successors(c.first_child(), |k| k.next_sibling());
-        for kid in kids.filter(|k| k.field() == *field) {
-            let s = match kid.node().sym {
+        for kid in kids.filter(|k| k.field() == field) {
+            let sym = match kid.node().sym {
                 0 => symbols.syms.get(kid.tree().text(kid.index(), symbols)),
                 s => s,
             };
-            if sym.is_some_and(|had| had != s) {
-                return full;
-            }
-            sym = Some(s);
+            let found = (self.table.get(&(rules, root, kind, sym)))
+                .unwrap_or_else(|| &self.table[&(rules, root, kind, 0)]);
+            picks = Some(match picks {
+                None => Cow::Borrowed(&found[..]),
+                Some(had) if had[..] == found[..] => had,
+                Some(had) => Cow::Owned(union(&had, found)),
+            });
         }
-        sym.and_then(|s| by_sym.get(&s)).unwrap_or(rest)
+        picks.unwrap_or_else(|| Cow::Borrowed(self.get(rules, root, kind, 0)))
+    }
+
+    fn get(&self, rules: u8, root: bool, kind: u16, sym: u32) -> &[u32] {
+        self.table
+            .get(&(rules, root, kind, sym))
+            .map_or(&[], |p| &p[..])
     }
 
     /// The kinds a node must have for any case to fire; none when a wildcard fires anywhere.
@@ -189,54 +247,18 @@ impl Cases {
     }
 }
 
-impl Table {
-    fn new(list: &[Arc<Case>], all: &[u32], kinds: &dyn Fn(u32) -> Vec<u16>) -> Self {
-        let wild = |i: &u32| kinds(*i).contains(&0);
-        let mut by_kind: FxHashMap<u16, Picks> = FxHashMap::default();
-        for kind in all.iter().flat_map(|&i| kinds(i)).filter(|&k| k != 0) {
-            by_kind.entry(kind).or_insert_with(|| {
-                let fits = |i: &u32| wild(i) || kinds(*i).contains(&kind);
-                all.iter().copied().filter(fits).collect()
-            });
-        }
-        let pin = |i: u32, field: u16| {
-            literals(&list[i as usize])
-                .find(|&(f, _)| f == field)
-                .map(|(_, syms)| syms)
-        };
-        let mut keyed = FxHashMap::default();
-        for (&kind, picks) in &by_kind {
-            let mut counts: BTreeMap<u16, usize> = BTreeMap::new();
-            for (field, _) in picks.iter().flat_map(|&i| literals(&list[i as usize])) {
-                *counts.entry(field).or_default() += 1;
-            }
-            let Some((field, _)) = counts
-                .into_iter()
-                .max_by_key(|&(f, n)| (n, std::cmp::Reverse(f)))
-            else {
-                continue;
-            };
-            let rest = picks
-                .iter()
-                .copied()
-                .filter(|&i| pin(i, field).is_none())
-                .collect();
-            let mut by_sym = FxHashMap::default();
-            for &sym in picks.iter().filter_map(|&i| pin(i, field)).flatten() {
-                by_sym.entry(sym).or_insert_with(|| {
-                    let fits = |i: &u32| pin(*i, field).is_none_or(|syms| syms.contains(&sym));
-                    picks.iter().copied().filter(fits).collect()
-                });
-            }
-            keyed.insert(kind, (field, by_sym, rest));
-        }
-        let wildcard = all.iter().copied().filter(wild).collect();
-        Table {
-            by_kind,
-            wildcard,
-            keyed,
-        }
-    }
+fn union(a: &[u32], b: &[u32]) -> Vec<u32> {
+    let mut out: SmallVec<[u32; 32]> = a.iter().chain(b).copied().collect();
+    out.sort_unstable();
+    out.dedup();
+    out.into_vec()
+}
+
+fn pin(c: &Case, kind: u16, field: u16) -> Option<&[u32]> {
+    let kinds = c.pattern.as_deref().map_or(&[][..], |m| &m.kinds[..]);
+    (kinds.contains(&kind))
+        .then(|| literals(c).find(|&(f, _)| f == field).map(|(_, syms)| syms))
+        .flatten()
 }
 
 /// The fields a case's top pattern pins to literal symbols.
