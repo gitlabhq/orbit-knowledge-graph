@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 use std::fmt;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use orbit_log_fields::warn;
 use orbit_utils::traversal_path::TraversalPath;
 use serde::Deserialize;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, OwnedMutexGuard, RwLock};
 use tokio::time::Instant;
 
 #[derive(Clone, Deserialize, PartialEq, Eq)]
@@ -18,7 +19,6 @@ pub struct TenantRoute {
     pub username: String,
     pub password: String,
     pub traces_db: String,
-    pub logs_db: String,
 }
 
 impl fmt::Debug for TenantRoute {
@@ -31,7 +31,6 @@ impl fmt::Debug for TenantRoute {
             .field("username", &self.username)
             .field("password", &"[redacted]")
             .field("traces_db", &self.traces_db)
-            .field("logs_db", &self.logs_db)
             .finish()
     }
 }
@@ -40,11 +39,25 @@ impl TenantRoute {
     pub fn url(&self) -> String {
         format!("{}://{}:{}", self.scheme, self.host, self.port)
     }
+
+    fn transport_is_allowed(&self, allow_plain_http: bool) -> bool {
+        match self.scheme.as_str() {
+            "https" => true,
+            "http" => allow_plain_http || self.host_is_loopback(),
+            _ => false,
+        }
+    }
+
+    fn host_is_loopback(&self) -> bool {
+        let host = self.host.trim_start_matches('[').trim_end_matches(']');
+        host.eq_ignore_ascii_case("localhost")
+            || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    }
 }
 
 #[derive(Debug, Deserialize)]
 struct HostMapResponse {
-    clickhouse_hosts: Vec<TenantRoute>,
+    clickhouse_hosts: Vec<serde_json::Value>,
 }
 
 pub type TenantRoutes = Arc<HashMap<String, TenantRoute>>;
@@ -59,14 +72,49 @@ pub fn namespace_ids_nearest_first(traversal_path: &TraversalPath) -> Vec<String
     ids
 }
 
+fn usable_routes(
+    entries: Vec<serde_json::Value>,
+    allow_plain_http: bool,
+) -> HashMap<String, TenantRoute> {
+    entries
+        .into_iter()
+        .filter_map(|entry| match serde_json::from_value::<TenantRoute>(entry) {
+            Ok(route) if route.transport_is_allowed(allow_plain_http) => {
+                Some((route.group_id.clone(), route))
+            }
+            Ok(route) => {
+                warn!(
+                    safe(ERROR_TYPE) = "host_map_insecure_route",
+                    safe(GL_NAMESPACE_ID) = route.group_id.as_str(),
+                    "skipping an observability tenant route that is not https to a remote host"
+                );
+                None
+            }
+            Err(e) => {
+                warn!(
+                    safe(ERROR_TYPE) = "host_map_malformed_route",
+                    expanded(ERROR_MESSAGE) = %e,
+                    "skipping a malformed observability tenant route"
+                );
+                None
+            }
+        })
+        .collect()
+}
+
 pub struct TenantHostMap {
+    shared: Arc<SharedHostMap>,
+}
+
+struct SharedHostMap {
     client: reqwest::Client,
     provisioner_url: String,
     api_key: String,
     refresh_after: Duration,
     retry_after: Duration,
+    allow_plain_http: bool,
     cache: RwLock<Option<CachedRoutes>>,
-    single_flight: Mutex<()>,
+    single_flight: Arc<Mutex<()>>,
 }
 
 struct CachedRoutes {
@@ -85,6 +133,12 @@ impl CachedRoutes {
     }
 }
 
+enum CacheState {
+    Cold,
+    Usable(TenantRoutes),
+    Stale(TenantRoutes),
+}
+
 impl TenantHostMap {
     pub fn new(
         client: reqwest::Client,
@@ -92,15 +146,19 @@ impl TenantHostMap {
         api_key: String,
         refresh_after: Duration,
         retry_after: Duration,
+        allow_plain_http: bool,
     ) -> Self {
         Self {
-            client,
-            provisioner_url: provisioner_url.trim_end_matches('/').to_string(),
-            api_key,
-            refresh_after,
-            retry_after,
-            cache: RwLock::new(None),
-            single_flight: Mutex::new(()),
+            shared: Arc::new(SharedHostMap {
+                client,
+                provisioner_url: provisioner_url.trim_end_matches('/').to_string(),
+                api_key,
+                refresh_after,
+                retry_after,
+                allow_plain_http,
+                cache: RwLock::new(None),
+                single_flight: Arc::new(Mutex::new(())),
+            }),
         }
     }
 
@@ -111,15 +169,56 @@ impl TenantHostMap {
             .find_map(|id| routes.get(&id).cloned())
     }
 
+    pub async fn live_routes(&self) -> Vec<TenantRoute> {
+        let cache = self.shared.cache.read().await;
+        let Some(cached) = cache.as_ref() else {
+            return Vec::new();
+        };
+
+        cached.routes.values().cloned().collect()
+    }
+
     async fn routes(&self) -> Option<TenantRoutes> {
-        if let Some(cached) = self.usable_cached().await {
-            return Some(cached);
+        match self.shared.state().await {
+            CacheState::Usable(routes) => Some(routes),
+            CacheState::Stale(routes) => {
+                self.refresh_in_background();
+                Some(routes)
+            }
+            CacheState::Cold => {
+                let in_flight = Arc::clone(&self.shared.single_flight).lock_owned().await;
+                self.shared.refresh(in_flight).await
+            }
         }
+    }
 
-        let _single_refresh_in_flight = self.single_flight.lock().await;
+    fn refresh_in_background(&self) {
+        let Ok(in_flight) = Arc::clone(&self.shared.single_flight).try_lock_owned() else {
+            return;
+        };
+        let shared = Arc::clone(&self.shared);
+        tokio::spawn(async move {
+            shared.refresh(in_flight).await;
+        });
+    }
+}
 
-        if let Some(cached) = self.usable_cached().await {
-            return Some(cached);
+impl SharedHostMap {
+    async fn state(&self) -> CacheState {
+        let now = Instant::now();
+        let cache = self.cache.read().await;
+        match cache.as_ref() {
+            None => CacheState::Cold,
+            Some(cached) if cached.is_fresh(now) || !cached.may_retry(now) => {
+                CacheState::Usable(Arc::clone(&cached.routes))
+            }
+            Some(cached) => CacheState::Stale(Arc::clone(&cached.routes)),
+        }
+    }
+
+    async fn refresh(&self, _in_flight: OwnedMutexGuard<()>) -> Option<TenantRoutes> {
+        if let CacheState::Usable(routes) = self.state().await {
+            return Some(routes);
         }
 
         match self.fetch().await {
@@ -139,14 +238,6 @@ impl TenantHostMap {
         }
     }
 
-    async fn usable_cached(&self) -> Option<TenantRoutes> {
-        let now = Instant::now();
-        let cache = self.cache.read().await;
-        let cached = cache.as_ref()?;
-
-        (cached.is_fresh(now) || !cached.may_retry(now)).then(|| Arc::clone(&cached.routes))
-    }
-
     async fn defer_retry(&self) -> Option<TenantRoutes> {
         let now = Instant::now();
         let mut cache = self.cache.write().await;
@@ -159,15 +250,6 @@ impl TenantHostMap {
         cached.retry_fetch_at = now + self.retry_after;
 
         Some(Arc::clone(&cached.routes))
-    }
-
-    pub async fn live_routes(&self) -> Vec<TenantRoute> {
-        let cache = self.cache.read().await;
-        let Some(cached) = cache.as_ref() else {
-            return Vec::new();
-        };
-
-        cached.routes.values().cloned().collect()
     }
 
     async fn store(&self, routes: TenantRoutes, refresh_after: Duration) {
@@ -193,11 +275,10 @@ impl TenantHostMap {
             .json()
             .await?;
 
-        Ok(response
-            .clickhouse_hosts
-            .into_iter()
-            .map(|route| (route.group_id.clone(), route))
-            .collect())
+        Ok(usable_routes(
+            response.clickhouse_hosts,
+            self.allow_plain_http,
+        ))
     }
 }
 
@@ -214,19 +295,50 @@ mod tests {
             username: "orbit_reader".to_string(),
             password: "secret".to_string(),
             traces_db: format!("{group_id}_signoz_traces"),
-            logs_db: format!("{group_id}_signoz_logs"),
         }
     }
 
     fn host_map() -> TenantHostMap {
+        host_map_at("https://provisioner.internal")
+    }
+
+    fn host_map_at(provisioner_url: &str) -> TenantHostMap {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         TenantHostMap::new(
-            reqwest::Client::new(),
-            "https://provisioner.internal".to_string(),
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(10))
+                .build()
+                .unwrap(),
+            provisioner_url.to_string(),
             "key".to_string(),
             Duration::from_secs(300),
             Duration::from_secs(30),
+            false,
         )
+    }
+
+    fn entry(group_id: &str, scheme: &str, host: &str) -> serde_json::Value {
+        serde_json::json!({
+            "group_id": group_id,
+            "scheme": scheme,
+            "host": host,
+            "port": "8123",
+            "username": "orbit_reader",
+            "password": "secret",
+            "traces_db": format!("{group_id}_signoz_traces"),
+        })
+    }
+
+    async fn a_provisioner_that_never_answers() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+        format!("http://{address}")
     }
 
     fn path(raw: &str) -> TraversalPath {
@@ -286,25 +398,27 @@ mod tests {
     #[tokio::test]
     async fn a_fresh_map_is_served_without_refetching() {
         let map = host_map();
-        map.store(
-            Arc::new(HashMap::from([("12345".to_string(), route("12345"))])),
-            Duration::from_secs(300),
-        )
-        .await;
+        map.shared
+            .store(
+                Arc::new(HashMap::from([("12345".to_string(), route("12345"))])),
+                Duration::from_secs(300),
+            )
+            .await;
 
-        assert!(map.usable_cached().await.is_some());
+        assert!(matches!(map.shared.state().await, CacheState::Usable(_)));
     }
 
     #[tokio::test]
     async fn an_expired_map_is_not_served_as_fresh() {
         let map = host_map();
-        map.store(
-            Arc::new(HashMap::from([("12345".to_string(), route("12345"))])),
-            Duration::ZERO,
-        )
-        .await;
+        map.shared
+            .store(
+                Arc::new(HashMap::from([("12345".to_string(), route("12345"))])),
+                Duration::ZERO,
+            )
+            .await;
 
-        assert!(map.usable_cached().await.is_none());
+        assert!(!matches!(map.shared.state().await, CacheState::Usable(_)));
     }
 
     #[tokio::test]
@@ -312,11 +426,11 @@ mod tests {
         let map = host_map();
 
         assert!(
-            map.defer_retry().await.is_some(),
+            map.shared.defer_retry().await.is_some(),
             "an empty map is still a map"
         );
         assert!(
-            map.usable_cached().await.is_some(),
+            matches!(map.shared.state().await, CacheState::Usable(_)),
             "without a recorded retry every query would wait out the request timeout"
         );
     }
@@ -324,14 +438,15 @@ mod tests {
     #[tokio::test]
     async fn live_routes_lists_every_tenant_in_the_map() {
         let map = host_map();
-        map.store(
-            Arc::new(HashMap::from([
-                ("9970".to_string(), route("9970")),
-                ("12345".to_string(), route("12345")),
-            ])),
-            Duration::from_secs(300),
-        )
-        .await;
+        map.shared
+            .store(
+                Arc::new(HashMap::from([
+                    ("9970".to_string(), route("9970")),
+                    ("12345".to_string(), route("12345")),
+                ])),
+                Duration::from_secs(300),
+            )
+            .await;
 
         let mut group_ids: Vec<String> = map
             .live_routes()
@@ -347,15 +462,16 @@ mod tests {
     #[tokio::test]
     async fn a_failed_refresh_serves_the_stale_map_and_defers_the_next_attempt() {
         let map = host_map();
-        map.store(
-            Arc::new(HashMap::from([("12345".to_string(), route("12345"))])),
-            Duration::ZERO,
-        )
-        .await;
+        map.shared
+            .store(
+                Arc::new(HashMap::from([("12345".to_string(), route("12345"))])),
+                Duration::ZERO,
+            )
+            .await;
 
-        assert!(map.defer_retry().await.is_some());
+        assert!(map.shared.defer_retry().await.is_some());
         assert!(
-            map.usable_cached().await.is_some(),
+            matches!(map.shared.state().await, CacheState::Usable(_)),
             "a deferred retry should keep serving the stale map rather than refetching"
         );
     }
@@ -363,11 +479,12 @@ mod tests {
     #[tokio::test]
     async fn an_organization_id_matching_a_provisioned_group_does_not_resolve() {
         let map = host_map();
-        map.store(
-            Arc::new(HashMap::from([("12345".to_string(), route("12345"))])),
-            Duration::from_secs(300),
-        )
-        .await;
+        map.shared
+            .store(
+                Arc::new(HashMap::from([("12345".to_string(), route("12345"))])),
+                Duration::from_secs(300),
+            )
+            .await;
 
         assert!(
             map.route_for(&path("12345/88888/")).await.is_none(),
@@ -378,14 +495,15 @@ mod tests {
     #[tokio::test]
     async fn the_nearest_provisioned_ancestor_wins() {
         let map = host_map();
-        map.store(
-            Arc::new(HashMap::from([
-                ("9970".to_string(), route("9970")),
-                ("12345".to_string(), route("12345")),
-            ])),
-            Duration::from_secs(300),
-        )
-        .await;
+        map.shared
+            .store(
+                Arc::new(HashMap::from([
+                    ("9970".to_string(), route("9970")),
+                    ("12345".to_string(), route("12345")),
+                ])),
+                Duration::from_secs(300),
+            )
+            .await;
 
         let resolved = map
             .route_for(&path("1/9970/12345/67890/"))
@@ -398,12 +516,95 @@ mod tests {
     #[tokio::test]
     async fn a_path_with_no_provisioned_ancestor_resolves_to_nothing() {
         let map = host_map();
-        map.store(
-            Arc::new(HashMap::from([("9970".to_string(), route("9970"))])),
-            Duration::from_secs(300),
-        )
-        .await;
+        map.shared
+            .store(
+                Arc::new(HashMap::from([("9970".to_string(), route("9970"))])),
+                Duration::from_secs(300),
+            )
+            .await;
 
         assert!(map.route_for(&path("1/8888/7777/")).await.is_none());
+    }
+
+    #[test]
+    fn https_routes_and_loopback_http_routes_are_kept() {
+        let routes = usable_routes(
+            vec![
+                entry("1", "https", "ch.o11y.example"),
+                entry("2", "http", "127.0.0.1"),
+                entry("3", "http", "localhost"),
+                entry("4", "http", "[::1]"),
+            ],
+            false,
+        );
+
+        let mut kept: Vec<&str> = routes.keys().map(String::as_str).collect();
+        kept.sort();
+        assert_eq!(kept, vec!["1", "2", "3", "4"]);
+    }
+
+    #[test]
+    fn plain_http_to_a_remote_host_is_refused() {
+        let routes = usable_routes(
+            vec![
+                entry("1", "http", "10.0.1.5"),
+                entry("2", "http", "ch.o11y.internal"),
+                entry("3", "ftp", "localhost"),
+            ],
+            false,
+        );
+
+        assert!(routes.is_empty(), "{routes:?}");
+    }
+
+    #[test]
+    fn plain_http_to_a_remote_host_is_kept_only_when_explicitly_allowed() {
+        let routes = usable_routes(
+            vec![
+                entry("1", "http", "10.0.1.5"),
+                entry("2", "ftp", "10.0.1.5"),
+            ],
+            true,
+        );
+
+        assert_eq!(routes.keys().collect::<Vec<_>>(), vec!["1"]);
+    }
+
+    #[test]
+    fn a_malformed_entry_is_skipped_without_dropping_the_others() {
+        let mut broken = entry("1", "https", "ch.o11y.example");
+        broken.as_object_mut().unwrap().remove("traces_db");
+
+        let routes = usable_routes(vec![broken, entry("2", "https", "ch.o11y.example")], false);
+
+        assert_eq!(routes.keys().collect::<Vec<_>>(), vec!["2"]);
+    }
+
+    #[test]
+    fn a_route_without_a_logs_database_still_parses() {
+        let routes = usable_routes(vec![entry("1", "https", "ch.o11y.example")], false);
+
+        assert!(routes.contains_key("1"));
+    }
+
+    #[tokio::test]
+    async fn an_expired_map_is_served_while_the_refresh_runs_in_the_background() {
+        let map = host_map_at(&a_provisioner_that_never_answers().await);
+        map.shared
+            .store(
+                Arc::new(HashMap::from([("12345".to_string(), route("12345"))])),
+                Duration::ZERO,
+            )
+            .await;
+
+        let served = tokio::time::timeout(Duration::from_secs(1), map.route_for(&path("1/12345/")))
+            .await
+            .expect("a stale map must not wait for the provisioner");
+
+        assert_eq!(served.expect("route").group_id, "12345");
+        assert!(
+            map.shared.single_flight.try_lock().is_err(),
+            "the refresh should still be in flight"
+        );
     }
 }

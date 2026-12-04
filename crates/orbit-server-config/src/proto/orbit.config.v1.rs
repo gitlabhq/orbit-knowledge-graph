@@ -1147,8 +1147,8 @@ pub struct Observability {
     pub request_timeout_seconds: ::core::option::Option<u64>,
     #[prost(uint64, optional, tag = "6")]
     pub query_timeout_seconds: ::core::option::Option<u64>,
-    #[prost(uint64, optional, tag = "7")]
-    pub max_result_rows: ::core::option::Option<u64>,
+    #[prost(bool, optional, tag = "7")]
+    pub allow_plain_http_tenant_routes: ::core::option::Option<bool>,
 }
 impl ::prost::Name for Observability {
     const NAME: &'static str = "Observability";

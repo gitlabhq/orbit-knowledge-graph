@@ -1,12 +1,19 @@
+use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::Instant;
 
+use compiler::{CompileSource, CompileTarget};
 use pipeline::{PipelineError, PipelineObserver, PipelineStage, QueryPipelineContext};
 
-#[derive(Clone)]
-pub struct CompilationStage;
+pub struct CompilationStage<M>(PhantomData<M>);
 
-impl PipelineStage for CompilationStage {
+impl<M> Default for CompilationStage<M> {
+    fn default() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<M: CompileTarget + Send + Sync + 'static> PipelineStage for CompilationStage<M> {
     type Input = ();
     type Output = ();
 
@@ -16,35 +23,18 @@ impl PipelineStage for CompilationStage {
         obs: &mut dyn PipelineObserver,
     ) -> Result<Self::Output, PipelineError> {
         let t = Instant::now();
-        let ontology = &ctx.ontology;
-        let security_context = ctx
-            .security_context()
-            .inspect_err(|e| obs.record_error(e))?;
-
         let data_model = ctx
             .server_extensions
-            .get::<Arc<query_data_model::ClickHouseDataModel>>();
-        let compiled = match ctx.phases.get::<compiler::gql::ParsedQuery>() {
-            Some(query) => match data_model {
-                Some(data_model) => {
-                    compiler::gql::compile_query_model(query.clone(), data_model, security_context)
-                }
-                None => compiler::gql::compile_query(query.clone(), ontology, security_context),
-            },
-            None => match data_model {
-                Some(data_model) => compiler::compile_model(
-                    &ctx.query_json,
-                    ctx.frontend,
-                    data_model,
-                    security_context,
-                ),
-                None => {
-                    compiler::compile(&ctx.query_json, ctx.frontend, ontology, security_context)
-                }
-            },
-        }
-        .map_err(PipelineError::from)
-        .inspect_err(|e| obs.record_error(e))?;
+            .get::<Arc<M>>()
+            .ok_or_else(|| PipelineError::custom("query data model missing"))
+            .inspect_err(|e| obs.record_error(e))?;
+        let source = match ctx.phases.get::<compiler::gql::ParsedQuery>() {
+            Some(query) => CompileSource::Parsed(Box::new(query.clone())),
+            None => CompileSource::Raw(&ctx.query_json, ctx.frontend),
+        };
+        let compiled = M::compile(source, data_model, ctx.security_context.as_ref())
+            .map_err(PipelineError::from)
+            .inspect_err(|e| obs.record_error(e))?;
 
         let query_type: &str = compiled.query_type.into();
         obs.set_query_type(query_type);
@@ -53,5 +43,34 @@ impl PipelineStage for CompilationStage {
 
         ctx.compiled = Some(Arc::new(compiled));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use compiler::Frontend;
+    use ontology::Ontology;
+    use pipeline::NoOpObserver;
+    use query_data_model::ClickHouseDataModel;
+
+    #[tokio::test]
+    async fn a_stage_without_its_data_model_fails() {
+        let mut ctx = QueryPipelineContext {
+            frontend: Frontend::JsonDsl,
+            query_json: r#"{"query_type":"traversal","nodes":[{"id":"d","entity":"Definition","node_ids":[1],"columns":["name"]}]}"#.to_string(),
+            compiled: None,
+            ontology: Arc::new(Ontology::load_embedded().unwrap()),
+            security_context: None,
+            server_extensions: Default::default(),
+            phases: Default::default(),
+        };
+
+        let error = CompilationStage::<ClickHouseDataModel>::default()
+            .execute(&mut ctx, &mut NoOpObserver)
+            .await
+            .unwrap_err();
+
+        assert!(error.to_string().contains("query data model missing"));
     }
 }

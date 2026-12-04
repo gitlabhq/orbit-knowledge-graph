@@ -1,5 +1,6 @@
 mod support;
 
+use indexing_engine_next::Engine;
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::Testkit;
 use support::{
@@ -8,9 +9,9 @@ use support::{
 };
 
 fn test_flow(worker: TestWorker) -> Testkit {
-    Testkit::new().module(|engine| {
+    Testkit::start(Engine::builder().module(|engine| {
         engine.worker(worker).planner(TestPlanner::default());
-    })
+    }))
 }
 
 #[tokio::test(start_paused = true)]
@@ -84,13 +85,13 @@ async fn an_outcome_that_spawns_more_than_10_000_children_dead_letters_as_perman
 
 #[tokio::test(start_paused = true)]
 async fn a_task_with_no_change_writes_no_task_row_and_wakes_no_planner() {
-    let kit = Testkit::new().module(|engine| {
+    let kit = Testkit::start(Engine::builder().module(|engine| {
         engine
             .worker(TestWorker::default().runs(1, [Run::NoChange]))
             .planner(TestPlanner::default())
             .worker(DownstreamWorker)
             .planner(DownstreamPlanner::default());
-    });
+    }));
 
     kit.fire::<TestPlanner>(events([1])).await;
     kit.run_until_idle().await;

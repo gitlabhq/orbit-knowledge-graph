@@ -4,8 +4,9 @@ use async_trait::async_trait;
 use parking_lot::Mutex;
 
 use crate::lane::Lane;
-use crate::ledger::{JobId, JobStatus, JobSummary, Ledger, LedgerEntry, TaskEnd, TaskResult};
+use crate::ledger::{JobStatus, JobSummary, Ledger, LedgerEntry, TaskEnd, TaskResult};
 use crate::payload::{Key, Tenant};
+use crate::task::JobId;
 use crate::task::TaskId;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +66,15 @@ impl MemoryLedger {
 
 #[async_trait]
 impl Ledger for MemoryLedger {
+    async fn last_job(
+        &self,
+        tenant: &Tenant,
+        worker: &str,
+        key: &Key,
+    ) -> anyhow::Result<Option<JobSummary>> {
+        Ok(self.read_last_job(tenant, worker, key))
+    }
+
     async fn record(&self, entry: LedgerEntry) -> anyhow::Result<()> {
         let mut state = self.state.lock();
         match entry {

@@ -1,4 +1,5 @@
 mod assertions;
+mod bipartite;
 pub mod cli;
 pub mod compiler;
 mod context;

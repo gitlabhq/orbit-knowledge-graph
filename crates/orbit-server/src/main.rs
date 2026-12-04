@@ -185,25 +185,41 @@ async fn run_webserver(
     );
     info!("Content resolution enabled (GitlabClient configured)");
 
-    if orbit_server_config::features::enabled(orbit_server_config::Feature::ObservabilityColumns) {
+    let observability = if orbit_server_config::features::enabled(
+        orbit_server_config::Feature::ObservabilityColumns,
+    ) {
         match config.observability.resolver_settings() {
-            Ok(Some(settings)) => match content::observability::build(&settings) {
-                Some(service) => {
-                    resolver_registry.register(content::observability::SERVICE_NAME, service);
-                    info!("Observability column resolution enabled");
+            Ok(Some(settings)) => {
+                let service = content::observability::build(&settings);
+                match service {
+                    Some(_) => info!("Observability column resolution enabled"),
+                    None => {
+                        info!("Observability column resolution disabled (client unavailable)")
+                    }
                 }
-                None => info!("Observability column resolution disabled (client unavailable)"),
-            },
-            Ok(None) => info!("Observability column resolution disabled (not configured)"),
-            Err(e) => warn!(
-                safe(ERROR_TYPE) = "observability_config",
-                expanded(ERROR_MESSAGE) = %e,
-                "Observability column resolution disabled (misconfigured)"
-            ),
+                service
+            }
+            Ok(None) => {
+                info!("Observability column resolution disabled (not configured)");
+                None
+            }
+            Err(e) => {
+                warn!(
+                    safe(ERROR_TYPE) = "observability_config",
+                    expanded(ERROR_MESSAGE) = %e,
+                    "Observability column resolution disabled (misconfigured)"
+                );
+                None
+            }
         }
     } else {
         info!("Observability column resolution disabled (feature off)");
-    }
+        None
+    };
+    resolver_registry.register(
+        content::observability::SERVICE_NAME,
+        content::observability::resolver_or_nulls(observability),
+    );
 
     info!("initializing NATS connection");
     let nats = Arc::new(

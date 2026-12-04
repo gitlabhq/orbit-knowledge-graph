@@ -1,38 +1,112 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use arrow::record_batch::RecordBatch;
 use duckdb_client::DuckDbClient;
-use orbit_server::redaction::QueryResult;
-use query_engine::compiler::{CompiledQueryContext, Frontend, compile_local, generate_local_ddl};
-use query_engine::formatters::{GraphFormatter, ResultFormatter};
-use query_engine::pipeline::PipelineError;
-use query_engine::shared::PipelineOutput;
-
-use super::format::Backend;
-use super::pagination::{PageCollection, assert_page_bounds, page_query, unpaginated};
-use super::{
-    QueryStep, assert_compilation, assert_output, assert_pagination, assert_repeated_response,
-    pipeline_output, read_scenarios, repeat_count, seed_preset, step_label, validate_response,
+use query_data_model::DuckDbDataModel;
+use query_engine::compiler::{Frontend, ParameterizedQuery, generate_local_ddl};
+use query_engine::pipeline::{
+    NoOpObserver, PipelineError, PipelineObserver, QueryPipelineContext, TypeMap,
 };
-use crate::scenario::seed::{group_by_columns, values_insert};
-use crate::scenario::{Seed, discover};
+use query_engine::shared::{PipelineOutput, QueryExecutor, run_local};
 
-pub fn run_duckdb_dir(root: &str, presets: &str, seed: &str) -> super::coverage::Coverage {
-    let root = Path::new(root);
-    let ontology = Arc::new(crate::load_unprefixed_ontology());
-    let base = seed_preset(Path::new(presets), seed);
-    let mut files = Vec::new();
-    discover(root, &mut files);
-    files.sort();
-    let mut ran = 0;
-    let mut coverage = super::coverage::Coverage::default();
-    for (name, scenario) in files.iter().flat_map(|file| read_scenarios(root, file)) {
-        if !scenario.config.backends.contains(&Backend::Duckdb) {
-            continue;
-        }
-        let ontology = scenario.config.ontology_overlay.as_deref().map_or_else(
-            || Arc::clone(&ontology),
+use super::coverage::Coverage;
+use super::engine::{Engine, Plan, plans, run_all, run_steps};
+use super::seed_preset;
+use super::stages::RecordingExecutor;
+use crate::scenario::seed::{group_by_columns, values_insert};
+use crate::scenario::{Backend, Seed};
+
+pub fn run_duckdb_dir(root: &str, presets: &str, seed: &str) -> Coverage {
+    let presets = Path::new(presets);
+    let env = Arc::new(DuckdbEnv {
+        ontology: Arc::new(crate::load_unprefixed_ontology()),
+        base: seed_preset(presets, seed),
+        coverage: Mutex::default(),
+    });
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("DuckDB scenario runtime")
+        .block_on(run_all::<DuckdbEngine>(
+            plans::<DuckdbEngine>(Path::new(root)),
+            Arc::clone(&env),
+            presets,
+        ));
+    std::mem::take(&mut env.coverage.lock().unwrap())
+}
+
+struct DuckdbEnv {
+    ontology: Arc<ontology::Ontology>,
+    base: Seed,
+    coverage: Mutex<Coverage>,
+}
+
+struct DuckDbExecutor(Mutex<DuckDbClient>);
+
+impl DuckDbExecutor {
+    fn client(&self) -> MutexGuard<'_, DuckDbClient> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl QueryExecutor for DuckDbExecutor {
+    async fn run(
+        &self,
+        query: &ParameterizedQuery,
+        _ctx: &mut QueryPipelineContext,
+        _obs: &mut dyn PipelineObserver,
+    ) -> Result<Vec<RecordBatch>, PipelineError> {
+        let sql = query.render();
+        self.client()
+            .query_arrow(&sql)
+            .map_err(|error| PipelineError::Execution(format!("{error}\n{sql}")))
+    }
+}
+
+struct DuckdbEngine<'a> {
+    executor: DuckDbExecutor,
+    ontology: Arc<ontology::Ontology>,
+    data_model: Arc<DuckDbDataModel>,
+    coverage: &'a Mutex<Coverage>,
+}
+
+impl Engine for DuckdbEngine<'_> {
+    const BACKEND: Backend = Backend::DuckDb;
+
+    type Env = DuckdbEnv;
+
+    async fn seed(&self, seed: &Seed, name: &str) {
+        seed_local(&self.executor.client(), seed, name);
+    }
+
+    async fn run(&self, query: &str, frontend: Frontend) -> Result<PipelineOutput, PipelineError> {
+        let mut server_extensions = TypeMap::default();
+        server_extensions.insert(Arc::clone(&self.data_model));
+        let mut ctx = QueryPipelineContext {
+            frontend,
+            query_json: query.to_owned(),
+            compiled: None,
+            ontology: Arc::clone(&self.ontology),
+            security_context: None,
+            server_extensions,
+            phases: TypeMap::default(),
+        };
+        let mut obs = NoOpObserver;
+        run_local(
+            &mut ctx,
+            &mut obs,
+            RecordingExecutor {
+                inner: &self.executor,
+                coverage: self.coverage,
+            },
+        )
+        .await
+    }
+
+    async fn run_scenario(env: &DuckdbEnv, (name, config, steps): Plan, presets: &Path) {
+        let ontology = config.ontology_overlay.as_deref().map_or_else(
+            || Arc::clone(&env.ontology),
             |name| Arc::new(crate::load_ontology_overlay(name)),
         );
         let directory = tempfile::tempdir().expect("temporary DuckDB directory");
@@ -41,119 +115,26 @@ pub fn run_duckdb_dir(root: &str, presets: &str, seed: &str) -> super::coverage:
         database
             .initialize_schema(&generate_local_ddl(&ontology, ""))
             .unwrap_or_else(|e| panic!("{name}: local DDL: {e}"));
-        let (config, steps) = scenario.into_steps(&name);
         let preset = config
             .seed
             .as_ref()
-            .map(|preset| seed_preset(Path::new(presets), preset));
-        seed_local(
-            &database,
-            [preset.as_ref().unwrap_or(&base), &config.extra_seed],
-            &name,
-        );
-        for (index, step) in steps.iter().enumerate() {
-            seed_local(&database, [&step.seed], &name);
-            run_step(
-                &database,
-                &ontology,
-                step,
-                &step_label(&name, index, steps.len()),
-                &mut coverage,
-            );
-        }
-        ran += 1;
-    }
-    assert!(ran > 0, "no duckdb scenarios under {}", root.display());
-    coverage
-}
-
-fn run_step(
-    database: &DuckDbClient,
-    ontology: &Arc<ontology::Ontology>,
-    step: &QueryStep,
-    name: &str,
-    coverage: &mut super::coverage::Coverage,
-) {
-    for (key, query) in &step.query {
-        let frontend: Frontend = key
-            .parse()
-            .unwrap_or_else(|_| panic!("{name}: unknown query language '{key}'"));
-        let label = format!("{name} [{key} on duckdb]");
-        let expect = &step.expect;
-        expect.validate_pages_exclusive(&label);
-        let compiled = compile_local(query, frontend, ontology)
-            .map(Arc::new)
-            .map_err(PipelineError::from);
-        let Some(compiled) = assert_compilation(compiled, expect, ("duckdb", key), &label) else {
-            continue;
+            .map(|preset| seed_preset(presets, preset));
+        let engine = DuckdbEngine {
+            executor: DuckDbExecutor(Mutex::new(database)),
+            data_model: query_engine::compiler::local_data_model(&ontology)
+                .unwrap_or_else(|e| panic!("{name}: local data model: {e}")),
+            ontology,
+            coverage: &env.coverage,
         };
-        if expect.pages.is_empty() {
-            let output = execute(database, &compiled, &label, coverage);
-            let baseline = assert_output(&output, expect, &label);
-            for run in 2..=repeat_count(expect, &label) {
-                let compiled = compile_local(query, frontend, ontology)
-                    .map(Arc::new)
-                    .map_err(PipelineError::from);
-                let compiled = assert_compilation(compiled, expect, ("duckdb", key), &label)
-                    .expect("repeated query should compile");
-                let output = execute(database, &compiled, &label, coverage);
-                let response = assert_output(&output, expect, &label);
-                assert_repeated_response(&baseline, &response, run, &label);
-            }
-            continue;
-        }
-        let mut collected = PageCollection::default();
-        for (index, page_expect) in expect.pages.iter().enumerate() {
-            let page_label = format!("{label} page {}", index + 1);
-            let compiled = Arc::new(
-                compile_local(&page_query(frontend, query, index), frontend, ontology)
-                    .unwrap_or_else(|error| panic!("{page_label}: compile failed: {error}")),
-            );
-            let output = execute(database, &compiled, &page_label, coverage);
-            let response = assert_output(&output, page_expect, &page_label);
-            let response = serde_json::from_value(response).expect("response should deserialize");
-            collected.push(&response);
-            assert_page_bounds(&response, index, expect.pages.len(), &page_label);
-        }
-        if let Some(all_pages) = &expect.all_pages {
-            collected.assert_expect(all_pages, &label);
-            if all_pages.matches_unpaginated {
-                let query = unpaginated(frontend, query);
-                let compiled = Arc::new(compile_local(&query, frontend, ontology).unwrap_or_else(
-                    |error| panic!("{label}: unpaginated compile failed: {error}"),
-                ));
-                let output = execute(database, &compiled, &label, coverage);
-                assert_pagination(&output, &label);
-                let response =
-                    validate_response(&compiled.input, GraphFormatter.format(&output), &label);
-                collected.assert_matches(&response, &label);
-            }
-        }
+        engine
+            .seed(preset.as_ref().unwrap_or(&env.base), &name)
+            .await;
+        engine.seed(&config.extra_seed, &name).await;
+        run_steps(&engine, &steps, &name).await;
     }
 }
 
-fn execute(
-    database: &DuckDbClient,
-    compiled: &Arc<CompiledQueryContext>,
-    label: &str,
-    coverage: &mut super::coverage::Coverage,
-) -> PipelineOutput {
-    coverage.record(&compiled.ast);
-    let sql = compiled.base.render();
-    let batches = database
-        .query_arrow(&sql)
-        .unwrap_or_else(|error| panic!("{label}: {error}\n{sql}"));
-    let query_result = QueryResult::from_batches(&batches, &compiled.base.result_context).unwrap();
-    pipeline_output(
-        compiled,
-        query_result,
-        0,
-        compiled.base.result_context.clone(),
-        sql,
-    )
-}
-
-fn seed_local<'a>(database: &DuckDbClient, seeds: impl IntoIterator<Item = &'a Seed>, name: &str) {
+fn seed_local(database: &DuckDbClient, seed: &Seed, name: &str) {
     let batches = database
         .query_arrow("SELECT table_name, column_name FROM information_schema.columns")
         .unwrap_or_else(|e| panic!("{name}: local columns: {e}"));
@@ -164,7 +145,7 @@ fn seed_local<'a>(database: &DuckDbClient, seeds: impl IntoIterator<Item = &'a S
     {
         columns.entry(table).or_default().insert(column);
     }
-    for (table, rows) in seeds.into_iter().flatten() {
+    for (table, rows) in seed {
         let Some(local) = columns.get(table) else {
             continue;
         };

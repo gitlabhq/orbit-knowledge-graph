@@ -102,11 +102,11 @@ async fn resolves_several_pipeline_columns_in_one_pass() {
     );
     assert_eq!(
         column(&map, "Pipeline", 3000, "observability_trace_duration_nano"),
-        Some(&ColumnValue::String("412000000".into()))
+        Some(&ColumnValue::Int64(412_000_000))
     );
     assert_eq!(
         column(&map, "Pipeline", 3000, "observability_trace_error_count"),
-        Some(&ColumnValue::String("2".into()))
+        Some(&ColumnValue::Int64(2))
     );
 }
 
@@ -210,7 +210,7 @@ async fn resolves_a_job_span_duration() {
 
     assert_eq!(
         column(&map, "Job", 4000, "observability_span_duration_nano"),
-        Some(&ColumnValue::String("118000000".into()))
+        Some(&ColumnValue::Int64(118_000_000))
     );
 }
 
@@ -224,4 +224,41 @@ async fn an_unknown_lookup_resolves_to_null() {
     .await;
 
     assert!(column(&map, "Pipeline", 3000, "observability_trace_id").is_none());
+}
+
+#[tokio::test]
+async fn an_unavailable_observability_service_resolves_columns_to_null_not_an_error() {
+    let mut registry = ColumnResolverRegistry::new();
+    registry.register(
+        SERVICE,
+        orbit_server::content::observability::resolver_or_nulls(None),
+    );
+    let requests = [
+        request("observability_trace_id", "pipeline_trace_id"),
+        request(
+            "observability_trace_error_count",
+            "pipeline_trace_error_count",
+        ),
+    ];
+    let mut map = property_map("Pipeline", &[3000]);
+    let specs: Vec<(&str, &[VirtualColumnRequest])> = vec![("Pipeline", &requests)];
+
+    resolve_virtual_columns(
+        &registry,
+        &ResolverContext::default(),
+        &specs,
+        &mut map,
+        100,
+    )
+    .await
+    .expect("a missing observability backend must not fail the query");
+
+    let row = map.get(&("Pipeline".to_string(), 3000)).expect("row");
+    for name in ["observability_trace_id", "observability_trace_error_count"] {
+        assert!(
+            matches!(row.get(name), None | Some(ColumnValue::Null)),
+            "{name}: {:?}",
+            row.get(name)
+        );
+    }
 }

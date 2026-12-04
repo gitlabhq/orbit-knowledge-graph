@@ -4,7 +4,10 @@ use parking_lot::Mutex;
 use tokio::sync::Notify;
 
 use crate::config::format_duration;
-use crate::event::{EngineEvent, Observer, TaskEvent, TaskStep, TriggerEvent, TriggerStep};
+use crate::event::{
+    EngineEvent, Observer, ReconcileEvent, ReconcileStep, TaskEvent, TaskStep, TriggerEvent,
+    TriggerStep,
+};
 use crate::lane::LaneId;
 
 #[derive(Default)]
@@ -55,11 +58,30 @@ impl Timeline {
     }
 }
 
+impl Timeline {
+    fn add_reconcile_line(&self, event: &ReconcileEvent) {
+        let text = match &event.step {
+            ReconcileStep::Failed(failure) => format!("reconcile failed: {}", failure.message),
+            ReconcileStep::TimedOut { limit } => {
+                format!("reconcile timed out after {}", format_duration(*limit))
+            }
+            ReconcileStep::ClaimFailed(failure) => format!("claim failed: {}", failure.message),
+        };
+        let at = format_duration(event.at.duration_since(UNIX_EPOCH).unwrap_or_default());
+        self.state
+            .lock()
+            .lines
+            .push(format!("{at} {} {text}", event.reconciler));
+        self.changed.notify_waiters();
+    }
+}
+
 impl Observer for Timeline {
     fn observe(&self, event: &EngineEvent) {
         let event = match event {
             EngineEvent::Task(event) => event,
             EngineEvent::Trigger(event) => return self.add_trigger_line(event),
+            EngineEvent::Reconcile(event) => return self.add_reconcile_line(event),
             EngineEvent::Lane(_) => return,
         };
 

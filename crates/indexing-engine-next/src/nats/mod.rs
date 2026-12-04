@@ -5,15 +5,12 @@ mod store;
 use async_nats::jetstream;
 use serde::Deserialize;
 use std::sync::Arc;
+use std::time::Duration;
 
+use crate::backend::Backend;
 use crate::clock::SystemClock;
 use crate::config::NonZeroDuration;
-use crate::lease::Lease;
-use crate::ledger::Ledger;
-use crate::ports::Ports;
-use crate::stream::EventStream;
-use crate::task::{TaskId, TaskMessage, TaskProgress, WorkerKey};
-use crate::trigger::TimerKey;
+use crate::lease::LeaseRules;
 use queue::NatsTaskQueue;
 use resources::{OpenResources, open_resources};
 use store::NatsVersionedStore;
@@ -28,13 +25,7 @@ pub struct NatsSettings {
     pub stream_check: NonZeroDuration,
 }
 
-pub struct NatsTransport {
-    queue: Arc<NatsTaskQueue>,
-    leases: Arc<NatsVersionedStore<WorkerKey, Lease>>,
-    timers: Arc<NatsVersionedStore<TimerKey, u64>>,
-    pending: Arc<NatsVersionedStore<WorkerKey, TaskMessage>>,
-    progress: Arc<NatsVersionedStore<TaskId, TaskProgress>>,
-}
+const SKEW_MARGIN: Duration = Duration::from_secs(5);
 
 impl Default for NatsSettings {
     fn default() -> Self {
@@ -48,34 +39,34 @@ impl Default for NatsSettings {
     }
 }
 
-impl NatsTransport {
-    pub async fn open(client: async_nats::Client, settings: NatsSettings) -> anyhow::Result<Self> {
-        let jetstream = jetstream::new(client);
-        let OpenResources {
-            stream,
-            bucket,
-            progress_bucket,
-            opened,
-        } = open_resources(&jetstream, &settings).await?;
-        Ok(Self {
-            queue: Arc::new(NatsTaskQueue::new(jetstream, stream, opened, &settings)),
-            leases: Arc::new(NatsVersionedStore::new(bucket.clone(), "lease")),
-            timers: Arc::new(NatsVersionedStore::new(bucket.clone(), "timer")),
-            pending: Arc::new(NatsVersionedStore::new(bucket, "pending")),
-            progress: Arc::new(NatsVersionedStore::new(progress_bucket, "progress")),
-        })
-    }
+pub async fn open_backend(
+    client: async_nats::Client,
+    settings: NatsSettings,
+) -> anyhow::Result<Backend> {
+    let jetstream = jetstream::new(client);
+    let OpenResources {
+        stream,
+        bucket,
+        progress_bucket,
+        opened,
+    } = open_resources(&jetstream, &settings).await?;
+    Ok(Backend {
+        clock: Arc::new(SystemClock),
+        queue: Arc::new(NatsTaskQueue::new(jetstream, stream, opened, &settings)),
+        leases: Arc::new(NatsVersionedStore::new(bucket.clone(), "lease")),
+        timers: Arc::new(NatsVersionedStore::new(bucket.clone(), "timer")),
+        pending: Arc::new(NatsVersionedStore::new(bucket, "pending")),
+        progress: Arc::new(NatsVersionedStore::new(progress_bucket, "progress")),
+        events: None,
+        lease_rules: renew_before_ack_wait(&settings),
+    })
+}
 
-    pub fn ports(&self, ledger: Arc<dyn Ledger>, events: Arc<dyn EventStream>) -> Ports {
-        Ports {
-            clock: Arc::new(SystemClock),
-            queue: self.queue.clone(),
-            leases: self.leases.clone(),
-            timers: self.timers.clone(),
-            pending: self.pending.clone(),
-            progress: self.progress.clone(),
-            ledger,
-            events,
-        }
+fn renew_before_ack_wait(settings: &NatsSettings) -> LeaseRules {
+    let ack_wait = settings.ack_wait.get();
+    LeaseRules {
+        ttl: ack_wait,
+        renew_every: ack_wait / 3,
+        skew_margin: SKEW_MARGIN,
     }
 }

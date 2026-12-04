@@ -18,14 +18,16 @@ pub trait Reconciler: Send + Sync + 'static {
     async fn reconcile(&self, ctx: &ReconcileContext) -> Result<(), ReconcileError>;
 }
 
+pub(crate) const TICK_LIMIT: Duration = Duration::from_secs(30);
+
 pub struct ReconcileContext {
-    backend: Arc<dyn ReconcileBackend>,
+    host: Arc<dyn ReconcileHost>,
 }
 
 pub struct ReconcileError(anyhow::Error);
 
 #[async_trait]
-pub(crate) trait ReconcileBackend: Send + Sync {
+pub(crate) trait ReconcileHost: Send + Sync {
     async fn last_job(
         &self,
         tenant: &Tenant,
@@ -42,8 +44,8 @@ pub(crate) trait ReconcileBackend: Send + Sync {
 }
 
 impl ReconcileContext {
-    pub(crate) fn new(backend: Arc<dyn ReconcileBackend>) -> Self {
-        Self { backend }
+    pub(crate) fn new(host: Arc<dyn ReconcileHost>) -> Self {
+        Self { host }
     }
 
     pub async fn last_job<W: Worker>(
@@ -51,7 +53,7 @@ impl ReconcileContext {
         tenant: &Tenant,
         key: &Key,
     ) -> Result<Option<JobSummary>, ReconcileError> {
-        Ok(self.backend.last_job(tenant, W::NAME, key).await?)
+        Ok(self.host.last_job(tenant, W::NAME, key).await?)
     }
 
     pub async fn replan<P: Planner>(
@@ -59,11 +61,11 @@ impl ReconcileContext {
         tenant: &Tenant,
         keys: Vec<Key>,
     ) -> Result<(), ReconcileError> {
-        Ok(self.backend.replan(P::NAME, tenant, keys).await?)
+        Ok(self.host.replan(P::NAME, tenant, keys).await?)
     }
 
     pub async fn campaign<P: Planner>(&self, tag: &str) -> Result<(), ReconcileError> {
-        Ok(self.backend.campaign(P::NAME, tag).await?)
+        Ok(self.host.campaign(P::NAME, tag).await?)
     }
 }
 

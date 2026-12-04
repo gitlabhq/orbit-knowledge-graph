@@ -296,7 +296,7 @@ properties:
       disabled: true
       depends_on: [id, traversal_path, created_at, started_at, finished_at]
       allowed_ops: [is_null, is_not_null]
-    description: "Span ID for this job in GitLab Observability, resolved at query time. Null when the group has no Observability instance, the job predates it, or the trace has aged out."
+    description: "Span ID for this job in GitLab Observability, resolved at query time. Null when the group has no Observability instance, the pipeline did not export a trace, the job never started, was retried, or has not finished exporting, or the trace has aged out."
 
   observability_span_duration_nano:
     type: int64
@@ -307,7 +307,7 @@ properties:
       disabled: true
       depends_on: [id, traversal_path, created_at, started_at, finished_at]
       allowed_ops: [is_null, is_not_null]
-    description: "Wall-clock duration of this job's span in nanoseconds, resolved from GitLab Observability at query time. Measures the exported span, which may differ from duration."
+    description: "Wall-clock duration of this job's span in nanoseconds (duration is in seconds, so this is 10^9 times larger for the same span of time), resolved from GitLab Observability at query time. Measures the exported span, which may differ from duration. Null whenever observability_span_id is null."
 
   traversal_path:
     type: string
