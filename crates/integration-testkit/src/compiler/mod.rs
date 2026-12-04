@@ -566,9 +566,7 @@ fn defined_ctes(tree: &pattern::Expression) -> Vec<String> {
 }
 
 fn check_ctes_defined_before_use(ast: &compiler::Node, label: &str) -> Result<(), String> {
-    let compiler::Node::Query(query) = ast else {
-        return Ok(());
-    };
+    let compiler::Node::Query(query) = ast;
     for (index, cte) in query.ctes.iter().enumerate() {
         let mut reads = Vec::new();
         clickhouse::query_cte_reads(&cte.query, &mut reads);

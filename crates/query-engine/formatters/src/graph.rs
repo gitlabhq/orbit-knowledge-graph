@@ -423,27 +423,9 @@ impl GraphFormatter {
         node_map: &mut IndexMap<(String, i64), GraphNode>,
         edges: &mut Vec<GraphEdge>,
     ) {
-        // Dedupe paths by canonical (node_seq, edge_kinds) tuple. ReplacingMergeTree
-        // edge rows can leak multiple `_version` copies between background merges,
-        // which inflates path_finding into N identical logical paths. Collapse here
-        // so callers see one path_id per logical path.
-        type PathKey = (Vec<(String, i64)>, Vec<String>);
-        let mut seen_paths: HashSet<PathKey> = HashSet::new();
-        let mut path_id_counter: usize = 0;
-
-        for row in result.authorized_rows() {
+        for (path_id, row) in result.authorized_rows().enumerate() {
             let dynamic_nodes = row.dynamic_nodes();
             let edge_kinds = row.edge_kinds();
-
-            let path_signature: Vec<(String, i64)> = dynamic_nodes
-                .iter()
-                .map(|n| (n.entity_type.clone(), n.id))
-                .collect();
-            if !seen_paths.insert((path_signature, edge_kinds.to_vec())) {
-                continue;
-            }
-            let path_id = path_id_counter;
-            path_id_counter += 1;
 
             for node_ref in dynamic_nodes {
                 let key = (node_ref.entity_type.clone(), node_ref.id);

@@ -3,9 +3,7 @@ use crate::input::Input;
 use crate::passes::lower::LoweredMetadata;
 
 pub fn apply(node: &mut Node, input: &Input, metadata: &LoweredMetadata) {
-    let Node::Query(q) = node else {
-        return;
-    };
+    let Node::Query(q) = node;
     q.limit = Some(input.fetch_limit());
     let Some(skip) = input.skip else {
         return;
