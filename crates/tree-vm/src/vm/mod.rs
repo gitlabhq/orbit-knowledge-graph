@@ -325,7 +325,7 @@ impl<'t> Vm<'t> {
     pub(crate) fn run_cases(&mut self, cases: &'t Cases, args: &[Vals]) -> Vals {
         let node = args.first().and_then(|a| a.first()).and_then(|v| v.loc());
         let table = match node {
-            Some(h) => cases.at(self.cursor(h), self.symbols()),
+            Some(h) => cases.at(self.cursor(h), self.symbols(), self.rules),
             None => cases.of(None, false),
         };
         let slots = table.iter().map(|c| c.slots).max().unwrap_or(0);
