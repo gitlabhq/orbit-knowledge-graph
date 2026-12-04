@@ -3,15 +3,17 @@ title: Docs-write flow
 description: How the docs-write and docs-review flows draft, review, and hand off a docs MR, and how they were tested.
 ---
 
-The docs-write flow is a GitLab Duo custom flow. When someone mentions its service account
-on a feature MR in this project, it decides whether users need a docs change. If they do,
+The docs-write flow is a GitLab Duo custom flow. It runs when a feature MR in this project is
+created or marked ready, or when someone mentions its service account on one. It decides
+whether users need a docs change. If they do,
 it writes the change and gets CI green. A separate flow, docs-review, reviews each docs MR
 head in its own session and posts inline threads, and docs-write fixes them. Then
 docs-write marks the docs MR ready, assigns the feature MR author, and requests their review.
-It also adds the docs reviewer. It never merges or approves anything. During rollout its only trigger is
-**Mention**. Triggers for created, ready, and drifted feature MRs come later.
+It also adds the docs reviewer. It never merges or approves anything. A trigger for drifted
+feature MRs comes later.
 
-Status: design v2, live in this project. docs-write runs on **Mention** only, and docs-review on **Mention** and **Assign reviewer**. The first live run
+Status: design v2, live in this project. docs-write runs on **Mention** and **Merge request**
+created and marked ready, and docs-review on **Mention** and **Assign reviewer**. The first live run
 was on December 1, 2026 ([results](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/work_items/1494#note_4366973883)).
 Open bugs and untested changes are in [Known limits](#known-limits). Plan, decisions, and every result are in
 [#1494](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/work_items/1494).
@@ -21,9 +23,9 @@ Open bugs and untested changes are in [Known limits](#known-limits). Plan, decis
 ```mermaid
 flowchart TD
     accTitle: The docs-write and docs-review flows
-    accDescr: A mention on a feature MR starts docs-write. A script gate and a related-MR check decide whether to write. A writer agent writes the change with a check loop, and a publish script checks it again, pushes, mentions docs-review, and ends the run. The mention starts the separate docs-review flow, which waits up to 840 seconds for the head's pipeline. On failed docs jobs, docs-review mentions docs-write to fix CI. On green, it posts one inline thread per finding at importance 4 or more and a summary note that mentions docs-write. Each mention starts a new docs-write run that reads the MR, fixes and pushes, or hands off. After three fix cycles the MR stays in draft.
+    accDescr: A created or ready feature MR, or a mention on one, starts docs-write. A script gate and a related-MR check decide whether to write. A writer agent writes the change with a check loop, and a publish script checks it again, pushes, mentions docs-review, and ends the run. The mention starts the separate docs-review flow, which waits up to 840 seconds for the head's pipeline. On failed docs jobs, docs-review mentions docs-write to fix CI. On green, it posts one inline thread per finding at importance 4 or more and a summary note that mentions docs-write. Each mention starts a new docs-write run that reads the MR, fixes and pushes, or hands off. After three fix cycles the MR stays in draft.
 
-    A([A mention on a feature MR]) --> G{Setup: gate and related MRs}
+    A([A feature MR created, marked ready, or mentioned]) --> G{Setup: gate and related MRs}
     G -->|no docs, a person's docs MR, or shadow mode| E1([End, no model call])
     G -->|docs needed| W[Writer agent: docs-write skill, check.py loop]
     W --> P[Publish: check.py gate, docs-only push, draft MR, mention docs-review]
@@ -129,7 +131,7 @@ Other rules:
 - The docs change gets its own MR, as this project's `AGENTS.md` requires.
 - A run acts as the flow's service account together with the person who triggered it. When
   that person cannot read the private skills project, the run ends with no docs MR.
-- Once **Merge request** triggers are on, the docs MRs it opens start the flow again, and the
+- The docs MRs it opens start the flow again through the **Merge request** triggers, and the
   gate ends those runs before any model call.
 
 ## Where things live

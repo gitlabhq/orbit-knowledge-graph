@@ -69,10 +69,13 @@ the defaults.
 
 `hydration_plan` and `result_ctx` are compared as JSON. The runner serializes
 the state and matches it with the fixture value. A map matches on the keys it
-lists, a list matches by length and position, and other values compare
-exactly. An empty map is rejected, because it matches anything. To assert the exact
-keys of a map, wrap it as `{$exact: {...}}`. The map then fails on any key it
-does not list, and `{$exact: {}}` asserts an empty map. A failure names
+lists, and other values compare exactly. A list matches in any order: each
+listed item must match a different actual item, and the lengths must be equal.
+A list that ends with `...` allows other items. Query output values in server
+scenarios match lists by position instead, because their order is part of the
+result. There a trailing `...` allows more items after the listed prefix. An empty map is rejected, because it matches anything. To assert
+the exact keys of a map, wrap it as `{$exact: {...}}`. The map then fails on
+any key it does not list, and `{$exact: {}}` asserts an empty map. A failure names
 the JSON path that differs. Collections of keyed records serialize as maps:
 static templates by `node_alias`, dynamic entries by `entity_type`, and
 `virtual_filters` by property. A plan serializes as `none`, `{static: {...}}`,
@@ -235,9 +238,11 @@ Omitting `ctes` leaves definitions unchecked. Empty blocks, empty lists,
 `schema/` holds the checks for `CALL db.schema()`, which `gql::prepare` answers
 with a schema response instead of compiling a query. Each case names the
 `call`, the introspection `scope` (`all` or `local`), and one of `expect` or
-`rejected`. `expect` takes `query` for a statement that prepares as a query,
-`overview` for the compact overview of the scope, or `{node: Name}` for one
-domain with that node, its properties, and no edges. `rejected` takes
+`rejected`. `expect` is matched against the JSON of the prepared statement like a state
+field: `query` for a statement that prepares as a query, or `{schema: {...}}`
+for the schema response, with `domains` and `edges` as in the response. An
+empty map is rejected, and `edges: []` asserts that the response has no edges.
+`rejected` takes
 `contains`, and every rejection must be safe to show a client.
 
 ```yaml

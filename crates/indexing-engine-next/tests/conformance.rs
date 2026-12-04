@@ -1,6 +1,7 @@
 mod support;
 
 use async_trait::async_trait;
+use indexing_engine_next::Engine;
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::Testkit;
 use std::collections::HashMap;
@@ -122,11 +123,11 @@ impl Planner for PlannedAtPlanner {
 
 #[tokio::test(start_paused = true)]
 async fn a_flow_that_keeps_every_rule_passes() {
-    let kit = Testkit::new().module(|engine| {
+    let kit = Testkit::start(Engine::builder().module(|engine| {
         engine
             .worker(TestWorker::default())
             .planner(TestPlanner::default().with_keys([1, 2]));
-    });
+    }));
 
     kit.check_conformance::<TestPlanner, TestWorker>(events([1, 2]))
         .await;
@@ -135,9 +136,9 @@ async fn a_flow_that_keeps_every_rule_passes() {
 #[tokio::test(start_paused = true)]
 #[should_panic(expected = "the key of conformance.path changes when its input round-trips")]
 async fn a_key_from_a_field_that_is_not_sent_fails() {
-    let kit = Testkit::new().module(|engine| {
+    let kit = Testkit::start(Engine::builder().module(|engine| {
         engine.worker(KeyedByPath).planner(RepositoryPlanner);
-    });
+    }));
 
     kit.check_conformance::<RepositoryPlanner, KeyedByPath>(Fired::Timer("sample"))
         .await;
@@ -146,9 +147,9 @@ async fn a_key_from_a_field_that_is_not_sent_fails() {
 #[tokio::test(start_paused = true)]
 #[should_panic(expected = "an input of conformance.planned_at changes when it round-trips")]
 async fn an_input_that_loses_a_field_fails() {
-    let kit = Testkit::new().module(|engine| {
+    let kit = Testkit::start(Engine::builder().module(|engine| {
         engine.worker(ForgetsPlannedAt).planner(PlannedAtPlanner);
-    });
+    }));
 
     kit.check_conformance::<PlannedAtPlanner, ForgetsPlannedAt>(Fired::Timer("sample"))
         .await;
@@ -157,11 +158,11 @@ async fn an_input_that_loses_a_field_fails() {
 #[tokio::test(start_paused = true)]
 #[should_panic(expected = "the planner test.planner does not resubmit task:1 for a manual request")]
 async fn a_planner_that_ignores_manual_requests_fails() {
-    let kit = Testkit::new().module(|engine| {
+    let kit = Testkit::start(Engine::builder().module(|engine| {
         engine
             .worker(TestWorker::default())
             .planner(TestPlanner::default());
-    });
+    }));
 
     kit.check_conformance::<TestPlanner, TestWorker>(events([1]))
         .await;
@@ -171,11 +172,11 @@ async fn a_planner_that_ignores_manual_requests_fails() {
 #[should_panic(expected = "a rerun of test.worker for task:1 gives other rows")]
 async fn a_rerun_that_writes_other_rows_fails() {
     let drifts = [Run::DoneWithRows("nodes", 3), Run::DoneWithRows("nodes", 6)];
-    let kit = Testkit::new().module(|engine| {
+    let kit = Testkit::start(Engine::builder().module(|engine| {
         engine
             .worker(TestWorker::default().runs(1, drifts))
             .planner(TestPlanner::default().with_keys([1]));
-    });
+    }));
 
     kit.check_conformance::<TestPlanner, TestWorker>(events([1]))
         .await;
@@ -218,11 +219,11 @@ impl Planner for LabelsPlanner {
 #[tokio::test(start_paused = true)]
 async fn a_fan_out_worker_whose_rerun_changes_nothing_passes() {
     let fans_out = [Run::Spawn(vec![2]), Run::NoChange];
-    let kit = Testkit::new().module(|engine| {
+    let kit = Testkit::start(Engine::builder().module(|engine| {
         engine
             .worker(TestWorker::default().runs(1, fans_out))
             .planner(TestPlanner::default().with_keys([1]));
-    });
+    }));
 
     kit.check_conformance::<TestPlanner, TestWorker>(events([1]))
         .await;
@@ -232,11 +233,11 @@ async fn a_fan_out_worker_whose_rerun_changes_nothing_passes() {
 #[should_panic(expected = "the run of test.worker for task:1 did not finish")]
 async fn a_worker_that_always_dead_letters_fails() {
     let corrupt = || Run::Error(TaskError::permanent(anyhow!("the input is corrupt")));
-    let kit = Testkit::new().module(|engine| {
+    let kit = Testkit::start(Engine::builder().module(|engine| {
         engine
             .worker(TestWorker::default().runs(1, [corrupt(), corrupt()]))
             .planner(TestPlanner::default().with_keys([1]));
-    });
+    }));
 
     kit.check_conformance::<TestPlanner, TestWorker>(events([1]))
         .await;
@@ -244,9 +245,9 @@ async fn a_worker_that_always_dead_letters_fails() {
 
 #[tokio::test(start_paused = true)]
 async fn an_input_with_a_map_passes() {
-    let kit = Testkit::new().module(|engine| {
+    let kit = Testkit::start(Engine::builder().module(|engine| {
         engine.worker(CountsLabels).planner(LabelsPlanner);
-    });
+    }));
 
     kit.check_conformance::<LabelsPlanner, CountsLabels>(Fired::Timer("sample"))
         .await;
