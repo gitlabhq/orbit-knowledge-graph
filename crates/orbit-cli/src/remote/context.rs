@@ -284,6 +284,16 @@ mod tests {
     }
 
     #[test]
+    fn strip_html_comments_ignores_backticks_before_a_multiline_comment_closes() {
+        assert_eq!(
+            strip_html_comments(
+                "  description:\n    <!--\n    ` --> `<!--` and <!-- after --> this\n"
+            ),
+            "  description:\n `<!--` and  this\n"
+        );
+    }
+
+    #[test]
     fn tidy_keeps_a_comment_line_inside_a_fence_indented_past_the_description() {
         let text = "  description:\n    Example:\n      ```html\n    <!-- code sample -->\n      ```\n    \
                     <!-- real comment -->\n    Done.\n";
