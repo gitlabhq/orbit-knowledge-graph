@@ -111,6 +111,13 @@ fn strip_html_comments(text: &str) -> String {
                         None => break,
                     },
                     false => match rest.find("<!--") {
+                        Some(at)
+                            if line[..line.len() - rest.len() + at].matches('`').count() % 2
+                                == 1 =>
+                        {
+                            kept.push_str(&rest[..at + 4]);
+                            rest = &rest[at + 4..];
+                        }
                         Some(at) => {
                             kept.push_str(&rest[..at]);
                             (rest, in_comment, touched) = (&rest[at + 4..], true, true);
@@ -253,9 +260,18 @@ mod tests {
                     @c 2026-10-03 [unresolved] b.rs:7:\n      fix <!-- this --> too\n";
         assert_eq!(
             tidy(text, false),
-            "  description:\n  discussions[3]:\n    @a 2026-10-01:\n      `\n    \
+            "  description:\n  discussions[3]:\n    @a 2026-10-01:\n      `<!--` opens a comment\n    \
              @b 2026-10-02 [unresolved] a.rs:5:\n      ```rust\n      fn cut() {\n    \
              @c 2026-10-03 [unresolved] b.rs:7:\n      fix  too\n"
+        );
+    }
+
+    #[test]
+    fn tidy_keeps_inline_code_comment_openers_and_drops_real_comments() {
+        let text = "  discussions[1]:\n    @a 2026-10-01:\n      keep `<!--` and <!-- x --> this\n";
+        assert_eq!(
+            tidy(text, false),
+            "  discussions[1]:\n    @a 2026-10-01:\n      keep `<!--` and  this\n"
         );
     }
 
