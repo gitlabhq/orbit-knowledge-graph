@@ -159,6 +159,7 @@ impl ObservabilityService {
                 settings.provisioner_api_key.clone(),
                 Duration::from_secs(settings.host_map_refresh_seconds),
                 Duration::from_secs(settings.host_map_retry_after_seconds),
+                settings.allow_plain_http_tenant_routes,
             ),
             traces: TenantTraces::new(),
             breakers: TenantBreakers::default(),
