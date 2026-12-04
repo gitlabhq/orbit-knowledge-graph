@@ -1,8 +1,6 @@
 use orbit_server_config::QueryConfig;
 
-use crate::ast::{
-    Cte, Expr, Function, Insert, JoinType, Node, Op, Query, SqlType, TableRef, TextMatch,
-};
+use crate::ast::{Cte, Expr, Function, Node, Op, Query, SqlType, TableRef, TextMatch};
 use crate::error::{QueryError, Result};
 use crate::passes::result_contract::ResultContext;
 use serde_json::Value;
@@ -40,10 +38,8 @@ pub(super) fn render_literal(parameter: &ParamValue) -> String {
 
 pub fn codegen(ast: &Node, result_context: ResultContext) -> Result<ParameterizedQuery> {
     let mut ctx = Context::new();
-    let sql = match ast {
-        Node::Query(q) => ctx.emit_query(q)?,
-        Node::Insert(ins) => ctx.emit_insert(ins),
-    };
+    let Node::Query(q) = ast;
+    let sql = ctx.emit_query(q)?;
     if let Some(error) = ctx.error {
         return Err(QueryError::Codegen(error));
     }
@@ -71,60 +67,31 @@ impl Context {
         }
     }
 
-    fn emit_insert(&mut self, ins: &Insert) -> String {
-        let cols = ins.columns().join(", ");
-        let rows: Vec<String> = ins
-            .values()
-            .iter()
-            .map(|row| {
-                let exprs: Vec<String> = row.iter().map(|e| self.emit_expr(e)).collect();
-                format!("({})", exprs.join(", "))
-            })
-            .collect();
-        format!(
-            "INSERT INTO {} ({}) VALUES {}",
-            ins.table(),
-            cols,
-            rows.join(", ")
-        )
-    }
-
     fn emit_query(&mut self, q: &Query) -> Result<String> {
-        self.emit_query_with_limit(q, true)
-    }
-
-    fn emit_query_with_limit(&mut self, q: &Query, include_limit: bool) -> Result<String> {
         let mut parts = Vec::new();
 
         if !q.ctes.is_empty() {
             parts.push(self.emit_ctes(&q.ctes)?);
         }
 
-        parts.push(self.emit_query_body_inner(q, include_limit)?);
+        parts.push(self.emit_query_body(q)?);
 
         Ok(parts.join(" "))
     }
 
     fn emit_ctes(&mut self, ctes: &[Cte]) -> Result<String> {
-        let has_recursive = ctes.iter().any(|c| c.recursive);
-        let keyword = if has_recursive {
-            "WITH RECURSIVE"
-        } else {
-            "WITH"
-        };
-
         let cte_parts: Vec<String> = ctes
             .iter()
             .map(|cte| {
-                let inner = self.emit_query_with_limit(&cte.query, !cte.recursive)?;
+                let inner = self.emit_query(&cte.query)?;
                 Ok(format!("{} AS ({})", cte.name, inner))
             })
             .collect::<Result<Vec<_>>>()?;
 
-        Ok(format!("{} {}", keyword, cte_parts.join(", ")))
+        Ok(format!("WITH {}", cte_parts.join(", ")))
     }
 
-    fn emit_query_body_inner(&mut self, q: &Query, include_limit: bool) -> Result<String> {
+    fn emit_query_body(&mut self, q: &Query) -> Result<String> {
         let mut parts = Vec::new();
 
         let select_items: Vec<_> = q
@@ -161,10 +128,6 @@ impl Context {
             parts.push(format!("GROUP BY {}", groups.join(", ")));
         }
 
-        if let Some(h) = &q.having {
-            parts.push(format!("HAVING {}", self.emit_expr(h)));
-        }
-
         for union_q in &q.union_all {
             let arm = self.emit_query(union_q)?;
             parts.push(format!("UNION ALL {arm}"));
@@ -183,11 +146,11 @@ impl Context {
             parts.push(format!("ORDER BY {}", orders.join(", ")));
         }
 
-        if include_limit && let Some(limit) = q.limit {
+        if let Some(limit) = q.limit {
             parts.push(format!("LIMIT {limit}"));
         }
 
-        if include_limit && let Some(offset) = q.offset {
+        if let Some(offset) = q.offset {
             parts.push(format!("OFFSET {offset}"));
         }
 
@@ -456,14 +419,10 @@ impl Context {
             } => {
                 let left_sql = self.emit_table_ref(left)?;
                 let right_sql = self.emit_table_ref(right)?;
-                if *join_type == JoinType::Cross {
-                    Ok(format!("{left_sql} CROSS JOIN {right_sql}"))
-                } else {
-                    let on_expr = self.emit_expr(on);
-                    Ok(format!(
-                        "{left_sql} {join_type} JOIN {right_sql} ON {on_expr}"
-                    ))
-                }
+                let on_expr = self.emit_expr(on);
+                Ok(format!(
+                    "{left_sql} {join_type} JOIN {right_sql} ON {on_expr}"
+                ))
             }
             TableRef::Union { queries, alias } => {
                 let union_parts: Vec<String> = queries
@@ -517,33 +476,10 @@ fn strip_deleted_predicates(expr: &Expr) -> Option<Expr> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::{Cte, JoinType, SelectExpr};
+    use crate::ast::SelectExpr;
 
     fn empty_ctx() -> ResultContext {
         ResultContext::new()
-    }
-
-    #[test]
-    fn positional_param_placeholders() {
-        let q = Query {
-            select: vec![SelectExpr::new(Expr::col("n", "id"), "id")],
-            from: TableRef::scan("nodes", "n"),
-            where_clause: Some(Expr::eq(Expr::col("n", "label"), Expr::lit("User"))),
-            limit: Some(10),
-            ..Default::default()
-        };
-
-        let result = codegen(&Node::Query(Box::new(q)), empty_ctx()).unwrap();
-        assert!(
-            result.sql.contains("$1"),
-            "expected $1 placeholder: {}",
-            result.sql
-        );
-        assert!(
-            !result.sql.contains("{p"),
-            "should not contain CH-style params: {}",
-            result.sql
-        );
     }
 
     #[test]
@@ -568,123 +504,6 @@ mod tests {
             !result.sql.contains("startsWith("),
             "should not contain CH function: {}",
             result.sql
-        );
-    }
-
-    #[test]
-    fn array_in_expanded() {
-        let type_filter = Expr::col_in(
-            "e",
-            "kind",
-            SqlType::String,
-            vec![Value::from("A"), Value::from("B"), Value::from("C")],
-        )
-        .unwrap();
-
-        let q = Query {
-            select: vec![SelectExpr::new(Expr::col("e", "id"), "id")],
-            from: TableRef::scan("edges", "e"),
-            where_clause: Some(type_filter),
-            ..Default::default()
-        };
-
-        let result = codegen(&Node::Query(Box::new(q)), empty_ctx()).unwrap();
-        assert!(
-            result.sql.contains("IN ($1, $2, $3)"),
-            "expected expanded positional params: {}",
-            result.sql
-        );
-        assert!(
-            !result.sql.contains("Array("),
-            "should not contain Array() type: {}",
-            result.sql
-        );
-    }
-
-    #[test]
-    fn recursive_cte_strips_limit() {
-        let q = Query {
-            ctes: vec![Cte {
-                name: "path_cte".into(),
-                query: Box::new(Query {
-                    select: vec![SelectExpr::new(Expr::col("p", "id"), "node_id")],
-                    from: TableRef::scan("gl_project", "p"),
-                    union_all: vec![Query {
-                        select: vec![SelectExpr::new(Expr::col("c", "node_id"), "node_id")],
-                        from: TableRef::cte("path_cte", "c"),
-                        ..Default::default()
-                    }],
-                    limit: Some(1000),
-                    ..Default::default()
-                }),
-                recursive: true,
-                materialized: false,
-            }],
-            select: vec![SelectExpr::new(Expr::col("r", "node_id"), "id")],
-            from: TableRef::cte("path_cte", "r"),
-            limit: Some(10),
-            ..Default::default()
-        };
-
-        let result = codegen(&Node::Query(Box::new(q)), empty_ctx()).unwrap();
-        assert!(result.sql.contains("LIMIT 10"), "{}", result.sql);
-        let cte_body_end = result.sql.find(") SELECT").unwrap();
-        let cte_body = &result.sql[..cte_body_end];
-        assert!(
-            !cte_body.contains("LIMIT 1000"),
-            "recursive CTE body should not have LIMIT: {}",
-            cte_body
-        );
-    }
-
-    #[test]
-    fn cross_join_emits_cross_join() {
-        let q = Query {
-            select: vec![SelectExpr::new(Expr::col("a", "id"), "id")],
-            from: TableRef::join(
-                JoinType::Cross,
-                TableRef::scan("t1", "a"),
-                TableRef::scan("t2", "b"),
-                Expr::lit(true),
-            ),
-            ..Default::default()
-        };
-
-        let result = codegen(&Node::Query(Box::new(q)), empty_ctx()).unwrap();
-        assert!(
-            result.sql.contains("CROSS JOIN"),
-            "expected CROSS JOIN: {}",
-            result.sql
-        );
-        assert!(
-            !result.sql.contains("ON 1"),
-            "DuckDB should not use ON 1 hack: {}",
-            result.sql
-        );
-    }
-
-    #[test]
-    fn render_inlines_positional_params() {
-        let q = Query {
-            select: vec![SelectExpr::new(Expr::col("n", "id"), "id")],
-            from: TableRef::scan("nodes", "n"),
-            where_clause: Some(Expr::eq(Expr::col("n", "name"), Expr::lit("alice"))),
-            ..Default::default()
-        };
-
-        let result = codegen(&Node::Query(Box::new(q)), empty_ctx()).unwrap();
-        assert!(result.sql.contains("$1"), "{}", result.sql);
-
-        let rendered = result.render();
-        assert!(
-            rendered.contains("'alice'"),
-            "expected inlined value: {}",
-            rendered
-        );
-        assert!(
-            !rendered.contains('$'),
-            "should not contain $N after render: {}",
-            rendered
         );
     }
 }

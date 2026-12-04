@@ -1,6 +1,5 @@
 mod gql;
 mod graph;
-mod raw_row;
 mod text;
 mod toon;
 
@@ -17,7 +16,6 @@ pub use graph::{
     ColumnDescriptor, GraphEdge, GraphFormatter, GraphNode, GraphResponse, GroupColumnDescriptor,
     PaginationResponse,
 };
-pub use raw_row::row_to_json;
 pub use toon::{TOON_OUTPUT_FORMAT_VERSION, ToonFormatter};
 
 pub static RAW_OUTPUT_FORMAT_VERSION: LazyLock<Version> = LazyLock::new(|| {
