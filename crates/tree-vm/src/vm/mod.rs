@@ -196,6 +196,20 @@ impl<'t> Vm<'t> {
         all.iter().copied().chain(keyed.iter().map(|&(_, to)| to))
     }
 
+    /// Whether a lookup from the running tree reaches `at`: within its own input, anywhere its
+    /// route sees, and elsewhere only an input's root.
+    pub(crate) fn sees(&self, at: Loc) -> bool {
+        let (trees, s) = (self.view.trees, split(at.ti).0);
+        let grammar = |ti| trees.get(ti).grammar.as_str();
+        s == split(self.ti).0
+            || (at.ti == tree_id(s, 0) && at.node == Id::new(0))
+            || self
+                .view
+                .engine
+                .routing
+                .sees(grammar(self.ti), grammar(at.ti))
+    }
+
     pub(crate) fn by_value(
         &mut self,
         slot: usize,

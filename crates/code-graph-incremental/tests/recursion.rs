@@ -49,6 +49,7 @@ fn reaches_the_root(depth: usize) -> bool {
                         name: "javascript".into(),
                         reads: Vec::new(),
                         embeds: Vec::new(),
+                        sees: Vec::new(),
                     }],
                     rules: vec![tree_vm::Rule {
                         route: "javascript".into(),

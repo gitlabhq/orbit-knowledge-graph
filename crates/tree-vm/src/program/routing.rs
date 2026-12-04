@@ -10,13 +10,14 @@ pub struct Routing {
     pub enabled: Vec<String>,
 }
 
-/// A frontend name, the whole set each declared set name resolves to in its partitions, and the
-/// routes whose trees its trees may mount.
+/// A frontend name, the whole set each declared set name resolves to in its partitions, the
+/// routes whose trees its trees may mount, and the other routes whose trees its lookups reach.
 #[derive(Clone, Debug)]
 pub struct Route {
     pub name: String,
     pub reads: Vec<String>,
     pub embeds: Vec<String>,
+    pub sees: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -71,6 +72,16 @@ impl Routing {
     /// Whether a tree of route `host` may mount a tree of route `route`.
     pub(crate) fn embeds(&self, host: &str, route: &str) -> bool {
         (self.routes.iter()).any(|r| r.name == host && r.embeds.iter().any(|e| e == route))
+    }
+
+    /// Whether a lookup from a tree of `from` reaches a tree of `to`; trees off every route reach
+    /// and are reached by all.
+    pub(crate) fn sees(&self, from: &str, to: &str) -> bool {
+        let routed = |name| self.routes.iter().find(|r| r.name == name);
+        match (routed(from), routed(to)) {
+            (Some(r), Some(_)) => r.name == to || r.sees.iter().any(|s| s == to),
+            _ => true,
+        }
     }
 
     /// The enabled route that claims `name`, if any.

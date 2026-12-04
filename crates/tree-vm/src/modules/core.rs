@@ -181,7 +181,9 @@ static FUNCTIONS: &[Function<Core>] = &[
         let mut out = Distinct::default();
         for at in cx.nodes(&a[0]).collect::<Vec<_>>() {
             for e in cx.vm.edges_from(kind, at) {
-                if let Some(key) = e.attr(slot) {
+                if let Some(key) = e.attr(slot)
+                    && cx.vm.sees(e.to_loc())
+                {
                     out.push(Val::Pair(key, e.to_loc()));
                 }
             }
@@ -197,7 +199,8 @@ static FUNCTIONS: &[Function<Core>] = &[
         let mut out = Distinct::default();
         for at in cx.nodes(&a[0]).collect::<Vec<_>>() {
             for &k in &keys {
-                out.extend(cx.vm.by_value(slot, kind, at, k).iter().map(|&l| Val::Node(l)));
+                let found = cx.vm.by_value(slot, kind, at, k).iter();
+                out.extend(found.filter(|&&l| cx.vm.sees(l)).map(|&l| Val::Node(l)));
             }
         }
         out.into_vals()
@@ -252,7 +255,9 @@ fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
         for &k in cx.each(&a[3]) {
             let Some(key) = cx.vm.text(k) else { continue };
             for &found in cx.each(entries.get(&(WHOLE, key)).into_iter().flatten()) {
-                out.push(Val::Node(found));
+                if cx.vm.sees(found) {
+                    out.push(Val::Node(found));
+                }
             }
         }
         return out.into_vals();
