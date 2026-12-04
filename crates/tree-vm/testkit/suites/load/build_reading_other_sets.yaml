@@ -39,4 +39,4 @@ whole:
   all: { unit: [] }
 expect:
   load_error:
-    code: build_reads_other_sets
+    code: build_after_shared_read

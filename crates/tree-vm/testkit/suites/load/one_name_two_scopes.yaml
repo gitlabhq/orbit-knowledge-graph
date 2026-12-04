@@ -3,7 +3,7 @@ pipeline: |
   layers: [core, shared, scoped]
   scopes: []
   edges: []
-  tree_sets: { each: per_input }
+  tree_sets: { each: per_input, all: whole }
   kinds: [unit, item, __name, __mount]
   modules:
     core:
@@ -39,6 +39,8 @@ modules:
     define:
       shout(ROOT): '$ROOT | root'
 scopes: [one, two]
+whole:
+  all: { unit: [] }
 expect:
   load_error:
     code: define_needs_override
