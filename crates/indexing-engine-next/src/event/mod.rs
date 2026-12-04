@@ -3,11 +3,13 @@ mod log;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+pub use crate::failure::Failure;
+pub use crate::next_step::NextStep;
+
 use crate::lane::{Lane, LaneId};
 use crate::lease::Hold;
-use crate::next_step::NextStep;
 use crate::payload::{Key, Tenant};
-use crate::task::TaskId;
+use crate::task::{TaskId, TaskMessage};
 
 pub(crate) use log::LogObserver;
 
@@ -16,6 +18,7 @@ pub enum EngineEvent {
     Task(TaskEvent),
     Lane(LaneEvent),
     Trigger(TriggerEvent),
+    Reconcile(ReconcileEvent),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,9 +103,17 @@ pub enum TriggerStep {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Failure {
-    pub kind: &'static str,
-    pub message: String,
+pub struct ReconcileEvent {
+    pub at: SystemTime,
+    pub reconciler: &'static str,
+    pub step: ReconcileStep,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReconcileStep {
+    Failed(Failure),
+    TimedOut { limit: Duration },
+    ClaimFailed(Failure),
 }
 
 pub trait Observer: Send + Sync + 'static {
@@ -110,6 +121,22 @@ pub trait Observer: Send + Sync + 'static {
 }
 
 pub(crate) struct Observers(Vec<Arc<dyn Observer>>);
+
+impl EngineEvent {
+    pub(crate) fn of_task(message: &TaskMessage, at: SystemTime, step: TaskStep) -> Self {
+        Self::Task(TaskEvent {
+            at,
+            task: TaskIdentity {
+                id: message.task,
+                tenant: message.tenant.clone(),
+                worker: message.worker.clone(),
+                key: message.key.clone(),
+                lane: message.lane.clone(),
+            },
+            step,
+        })
+    }
+}
 
 impl TaskStep {
     pub fn name(&self) -> &'static str {
@@ -145,15 +172,6 @@ impl TaskStep {
             | TaskStep::Renewed(_)
             | TaskStep::RenewalLost
             | TaskStep::Finished { .. } => None,
-        }
-    }
-}
-
-impl Failure {
-    pub(crate) fn new(kind: &'static str, error: impl std::fmt::Display) -> Self {
-        Self {
-            kind,
-            message: format!("{error:#}"),
         }
     }
 }

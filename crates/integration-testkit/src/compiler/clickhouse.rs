@@ -6,6 +6,18 @@ use serde_json::Value;
 
 use super::{IndexAssertion, Scenario, hydration_input, read_fixtures};
 use crate::context::TestContext;
+use crate::scenario::Backend;
+
+fn indexes(scenario: &Scenario) -> Vec<&IndexAssertion> {
+    scenario
+        .physical
+        .get(&Backend::ClickHouse)
+        .into_iter()
+        .flat_map(|phases| phases.values())
+        .filter_map(|fields| fields.output.as_ref())
+        .flat_map(|output| &output.indexes)
+        .collect()
+}
 
 pub async fn run_index_explains(ctx: &TestContext, directory: &Path) {
     let model = crate::derive_clickhouse_data_model(&crate::load_ontology());
@@ -63,17 +75,6 @@ pub async fn run_index_explains(ctx: &TestContext, directory: &Path) {
     );
 }
 
-fn indexes(scenario: &Scenario) -> Vec<&IndexAssertion> {
-    scenario
-        .physical
-        .get("clickhouse")
-        .into_iter()
-        .flat_map(|phases| phases.values())
-        .filter_map(|fields| fields.output.as_ref())
-        .flat_map(|output| &output.indexes)
-        .collect()
-}
-
 fn compile(
     scenario: &Scenario,
     model: &std::sync::Arc<query_data_model::ClickHouseDataModel>,
@@ -90,7 +91,7 @@ fn compile(
             let frontend = language
                 .parse::<Frontend>()
                 .map_err(|error| compiler::QueryError::PipelineInvariant(error.to_string()))?;
-            compiler::compile_model(raw, frontend, model, &security)
+            compiler::compile_model(raw, frontend, model, Some(&security))
         }
     }
 }
