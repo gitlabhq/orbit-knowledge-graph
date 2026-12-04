@@ -20,6 +20,7 @@ pub struct OutputExpect {
     #[serde(default)]
     pub contains: Vec<String>,
     pub ends_with: Option<String>,
+    pub equals: Option<String>,
     #[serde(default)]
     pub absent: Vec<String>,
     pub value: Option<Value>,
@@ -67,6 +68,9 @@ fn assert_encoded<E: Encoding>(
             text.contains(fragment),
             "{label}: {format} output lacks {fragment:?}:\n{text}"
         );
+    }
+    if let Some(whole) = &expect.equals {
+        assert_eq!(&text, whole, "{label}: {format} output");
     }
     if let Some(suffix) = &expect.ends_with {
         assert!(
