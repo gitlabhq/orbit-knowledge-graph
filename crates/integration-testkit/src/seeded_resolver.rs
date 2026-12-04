@@ -12,7 +12,7 @@ const SEED_DIR: &str = env!("SEEDS_DIR");
 pub struct SeedEntry {
     #[serde(rename = "match")]
     pub match_fields: HashMap<String, serde_json::Value>,
-    pub value: Option<String>,
+    pub value: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -42,7 +42,7 @@ impl SeededColumnResolver {
     fn resolve_row(&self, lookup: &str, row: &PropertyRow) -> Option<ColumnValue> {
         let entries = self.content.lookups.get(lookup)?;
         let entry = entries.iter().find(|e| row_matches(e, row))?;
-        entry.value.clone().map(ColumnValue::String)
+        entry.value.as_ref().and_then(seeded_value)
     }
 }
 
@@ -58,6 +58,18 @@ impl ColumnResolver for SeededColumnResolver {
             .iter()
             .map(|row| self.resolve_row(lookup, row))
             .collect())
+    }
+}
+
+fn seeded_value(value: &serde_json::Value) -> Option<ColumnValue> {
+    match value {
+        serde_json::Value::Number(n) => n
+            .as_i64()
+            .map(ColumnValue::Int64)
+            .or_else(|| n.as_f64().map(ColumnValue::Float64)),
+        serde_json::Value::String(s) => Some(ColumnValue::String(s.clone())),
+        serde_json::Value::Bool(b) => Some(ColumnValue::Bool(*b)),
+        _ => None,
     }
 }
 

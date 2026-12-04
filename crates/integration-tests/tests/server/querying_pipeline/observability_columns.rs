@@ -102,11 +102,11 @@ async fn resolves_several_pipeline_columns_in_one_pass() {
     );
     assert_eq!(
         column(&map, "Pipeline", 3000, "observability_trace_duration_nano"),
-        Some(&ColumnValue::String("412000000".into()))
+        Some(&ColumnValue::Int64(412_000_000))
     );
     assert_eq!(
         column(&map, "Pipeline", 3000, "observability_trace_error_count"),
-        Some(&ColumnValue::String("2".into()))
+        Some(&ColumnValue::Int64(2))
     );
 }
 
@@ -210,7 +210,7 @@ async fn resolves_a_job_span_duration() {
 
     assert_eq!(
         column(&map, "Job", 4000, "observability_span_duration_nano"),
-        Some(&ColumnValue::String("118000000".into()))
+        Some(&ColumnValue::Int64(118_000_000))
     );
 }
 

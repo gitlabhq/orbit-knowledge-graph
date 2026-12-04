@@ -1063,6 +1063,12 @@ integration-test:
         test(=server::performance::performance_queries)
       )
 
+integration-test-observability-clickhouse-25-12:
+  extends: .integration-test-template
+  variables:
+    CLICKHOUSE_VERSION: "25.12.11"
+    NEXTEST_FILTER: test(/observability_resolver/)
+
 .clickhouse-service:
   services:
     - name: clickhouse/clickhouse-server:${CLICKHOUSE_VERSION}

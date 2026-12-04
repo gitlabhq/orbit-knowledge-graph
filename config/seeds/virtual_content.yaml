@@ -69,13 +69,13 @@ pipeline_trace_id:
     value: null
 pipeline_trace_duration:
   - match: {id: 3000}
-    value: "412000000"
+    value: 412000000
 pipeline_trace_error_count:
   - match: {id: 3000}
-    value: "2"
+    value: 2
 job_span_id:
   - match: {id: 4000}
     value: 00f067aa0ba902b7
 job_span_duration:
   - match: {id: 4000}
-    value: "118000000"
+    value: 118000000

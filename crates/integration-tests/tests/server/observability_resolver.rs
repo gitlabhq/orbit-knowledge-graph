@@ -1,10 +1,12 @@
 use std::collections::HashMap;
 
-use integration_testkit::TestContext;
+use clickhouse_client::ArrowClickHouseClient;
 use orbit_arrow::ColumnValue;
-use orbit_server::content::observability::client_pool::TenantClientPool;
+use orbit_server::content::observability::ObservabilityService;
 use orbit_server::content::observability::host_map::TenantRoute;
-use orbit_server::content::observability::traces::{self, TraceLookup};
+use orbit_server::content::observability::traces::{self, TenantTraces, TraceLookup};
+use orbit_server_config::ObservabilityResolverSettings;
+use query_engine::shared::content::{ColumnResolver, PropertyRow, ResolverContext};
 
 const SIGNOZ_INDEX_DDL: &str = "
 CREATE TABLE IF NOT EXISTS signoz_index_v3 (
@@ -19,6 +21,70 @@ CREATE TABLE IF NOT EXISTS signoz_index_v3 (
 ) ENGINE = MergeTree()
 ORDER BY (ts_bucket_start, timestamp)
 ";
+
+const SIGNOZ_INDEX_WITH_PROMOTED_CI_IDS_DDL: &str = "
+CREATE TABLE IF NOT EXISTS signoz_index_v3 (
+    ts_bucket_start UInt64,
+    timestamp DateTime64(9),
+    trace_id FixedString(32),
+    span_id String,
+    name LowCardinality(String),
+    duration_nano UInt64,
+    has_error Bool,
+    attributes_string Map(LowCardinality(String), String),
+    `attribute_string_cicd$$pipeline$$run$$id` String DEFAULT attributes_string['cicd.pipeline.run.id'],
+    `attribute_string_cicd$$pipeline$$task$$run$$id` String DEFAULT attributes_string['cicd.pipeline.task.run.id'],
+    INDEX idx_cicd_pipeline_run_id `attribute_string_cicd$$pipeline$$run$$id` TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX idx_cicd_task_run_id `attribute_string_cicd$$pipeline$$task$$run$$id` TYPE bloom_filter(0.01) GRANULARITY 1
+) ENGINE = MergeTree()
+ORDER BY (ts_bucket_start, timestamp)
+";
+
+const ADMIN_USER: &str = "default";
+const ADMIN_PASSWORD: &str = "testpass";
+
+struct TenantDatabase {
+    url: String,
+    database: String,
+}
+
+impl TenantDatabase {
+    async fn new(ddl: &str) -> Self {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let url = std::env::var("GKG_TEST_CLICKHOUSE_URL")
+            .unwrap_or_else(|_| panic!("run integration tests through mise"));
+        let database = format!(
+            "{}gkg_observability_{}",
+            std::env::var("GKG_TEST_DATABASE_PREFIX").unwrap_or_default(),
+            uuid::Uuid::new_v4().simple()
+        );
+        admin(&url, "default")
+            .execute(&format!("CREATE DATABASE `{database}`"))
+            .await
+            .expect("create tenant database");
+
+        let tenant = Self { url, database };
+        tenant.execute(ddl).await;
+        tenant
+    }
+
+    async fn execute(&self, sql: &str) {
+        admin(&self.url, &self.database)
+            .execute(sql)
+            .await
+            .unwrap_or_else(|e| panic!("tenant statement failed: {e}\n{sql}"));
+    }
+}
+
+fn admin(url: &str, database: &str) -> ArrowClickHouseClient {
+    ArrowClickHouseClient::new_external_reader(
+        url,
+        database,
+        ADMIN_USER,
+        Some(ADMIN_PASSWORD),
+        "observability-test",
+    )
+}
 
 fn pipeline_started() -> i64 {
     now_unix() - 3_600
@@ -37,15 +103,15 @@ fn bucket(unix: i64) -> u64 {
 
 const ORBIT_READER_PASSWORD: &str = "orbit-test-secret";
 
-fn reader_user(ctx: &TestContext) -> String {
-    format!("orbit_reader_{}", ctx.config.database)
+fn reader_user(ctx: &TenantDatabase) -> String {
+    format!("orbit_reader_{}", ctx.database)
 }
 
-fn reader_profile(ctx: &TestContext) -> String {
-    format!("orbit_reader_profile_{}", ctx.config.database)
+fn reader_profile(ctx: &TenantDatabase) -> String {
+    format!("orbit_reader_profile_{}", ctx.database)
 }
 
-async fn create_orbit_reader(ctx: &TestContext) {
+async fn create_orbit_reader(ctx: &TenantDatabase) {
     let user = reader_user(ctx);
     let profile = reader_profile(ctx);
     ctx.execute(&format!(
@@ -62,16 +128,16 @@ async fn create_orbit_reader(ctx: &TestContext) {
          SETTINGS PROFILE {profile}"
     ))
     .await;
-    ctx.execute(&format!(
-        "GRANT SELECT ON {}.* TO {user}",
-        ctx.config.database
-    ))
-    .await;
+    ctx.execute(&format!("GRANT SELECT ON {}.* TO {user}", ctx.database))
+        .await;
 }
 
-fn route(ctx: &TestContext) -> TenantRoute {
+fn route(ctx: &TenantDatabase) -> TenantRoute {
+    route_for_group(ctx, "12345")
+}
+
+fn route_for_group(ctx: &TenantDatabase, group_id: &str) -> TenantRoute {
     let (scheme, authority) = ctx
-        .config
         .url
         .split_once("://")
         .expect("clickhouse url carries a scheme");
@@ -81,27 +147,26 @@ fn route(ctx: &TestContext) -> TenantRoute {
         .expect("clickhouse url carries a port");
 
     TenantRoute {
-        group_id: "12345".to_string(),
+        group_id: group_id.to_string(),
         scheme: scheme.to_string(),
         host: host.to_string(),
         port: port.to_string(),
         username: reader_user(ctx),
         password: ORBIT_READER_PASSWORD.to_string(),
-        traces_db: ctx.config.database.clone(),
-        logs_db: ctx.config.database.clone(),
+        traces_db: ctx.database.clone(),
     }
 }
 
 fn key(entity_id: &str) -> traces::TraceKey {
     traces::TraceKey {
         entity_id: entity_id.to_string(),
-        from_unix: pipeline_started() - 3_600,
-        to_unix: pipeline_started() + 86_400,
+        started_unix: pipeline_started(),
+        finished_unix: pipeline_started() + 600,
     }
 }
 
 async fn seed_span(
-    ctx: &TestContext,
+    ctx: &TenantDatabase,
     unix: i64,
     trace_id: &str,
     span_id: &str,
@@ -125,14 +190,18 @@ async fn seed_span(
     .await;
 }
 
-async fn seeded_pipeline() -> TestContext {
-    let ctx = TestContext::new(&[SIGNOZ_INDEX_DDL]).await;
+async fn seeded_pipeline() -> TenantDatabase {
+    seeded_pipeline_on(SIGNOZ_INDEX_DDL, "4bf92f3577b34da6a3ce929d0e0e4736").await
+}
+
+async fn seeded_pipeline_on(ddl: &str, trace_id: &str) -> TenantDatabase {
+    let ctx = TenantDatabase::new(ddl).await;
     create_orbit_reader(&ctx).await;
 
     seed_span(
         &ctx,
         pipeline_started(),
-        "4bf92f3577b34da6a3ce929d0e0e4736",
+        trace_id,
         "00f067aa0ba902b7",
         412_000_000,
         false,
@@ -142,7 +211,7 @@ async fn seeded_pipeline() -> TestContext {
     seed_span(
         &ctx,
         pipeline_started() + 10,
-        "4bf92f3577b34da6a3ce929d0e0e4736",
+        trace_id,
         "00f067aa0ba902b8",
         118_000_000,
         true,
@@ -154,11 +223,12 @@ async fn seeded_pipeline() -> TestContext {
 }
 
 async fn fetch(
-    ctx: &TestContext,
+    ctx: &TenantDatabase,
     lookup: TraceLookup,
     keys: &[traces::TraceKey],
 ) -> HashMap<String, String> {
-    traces::fetch(&TenantClientPool::new(), &route(ctx), lookup, keys)
+    TenantTraces::new()
+        .fetch(&route(ctx), lookup, keys)
         .await
         .expect("lookup should succeed against a real ClickHouse")
 }
@@ -244,8 +314,8 @@ async fn a_span_outside_the_time_window_is_not_returned() {
     let ctx = seeded_pipeline().await;
     let stale = traces::TraceKey {
         entity_id: "3000".to_string(),
-        from_unix: pipeline_started() - 86_400 * 10,
-        to_unix: pipeline_started() - 86_400 * 9,
+        started_unix: pipeline_started() - 86_400 * 10,
+        finished_unix: pipeline_started() - 86_400 * 9,
     };
 
     let rows = fetch(&ctx, TraceLookup::PipelineTraceId, &[stale]).await;
@@ -257,14 +327,10 @@ async fn a_span_outside_the_time_window_is_not_returned() {
 async fn a_lookup_succeeds_as_the_provisioned_reader() {
     let ctx = seeded_pipeline().await;
 
-    let rows = traces::fetch(
-        &TenantClientPool::new(),
-        &route(&ctx),
-        TraceLookup::PipelineTraceId,
-        &[key("3000")],
-    )
-    .await
-    .expect("a query as the provisioned reader must not be rejected by its own profile");
+    let rows = TenantTraces::new()
+        .fetch(&route(&ctx), TraceLookup::PipelineTraceId, &[key("3000")])
+        .await
+        .expect("a query as the provisioned reader must not be rejected by its own profile");
 
     assert!(!rows.is_empty(), "the profile rejected the query");
 }
@@ -280,4 +346,191 @@ async fn values_resolve_to_their_declared_column_types() {
         TraceLookup::PipelineTraceDuration.column_value(raw),
         Some(ColumnValue::Int64(412_000_000))
     );
+}
+
+#[tokio::test]
+async fn a_table_without_the_promoted_columns_falls_back_to_the_attribute_map() {
+    let ctx = seeded_pipeline().await;
+    let traces = TenantTraces::new();
+
+    let first = traces
+        .fetch(&route(&ctx), TraceLookup::PipelineTraceId, &[key("3000")])
+        .await
+        .expect("the missing column must not surface as an error");
+    let second = traces
+        .fetch(&route(&ctx), TraceLookup::JobSpanId, &[key("4000")])
+        .await
+        .expect("the cached fallback must keep working");
+
+    assert_eq!(
+        first.get("3000").map(String::as_str),
+        Some("4bf92f3577b34da6a3ce929d0e0e4736")
+    );
+    assert_eq!(
+        second.get("4000").map(String::as_str),
+        Some("00f067aa0ba902b8")
+    );
+}
+
+#[tokio::test]
+async fn a_table_with_the_promoted_columns_is_filtered_on_them() {
+    let ctx = TenantDatabase::new(SIGNOZ_INDEX_WITH_PROMOTED_CI_IDS_DDL).await;
+    create_orbit_reader(&ctx).await;
+    ctx.execute(&format!(
+        "INSERT INTO signoz_index_v3 \
+         (ts_bucket_start, timestamp, trace_id, span_id, name, duration_nano, has_error, \
+          attributes_string, `attribute_string_cicd$$pipeline$$run$$id`) \
+         VALUES ({}, toDateTime64({}, 9), '4bf92f3577b34da6a3ce929d0e0e4736', \
+                 '00f067aa0ba902b7', 'span', 1, 0, map(), '3000')",
+        bucket(pipeline_started()),
+        pipeline_started(),
+    ))
+    .await;
+
+    let rows = fetch(&ctx, TraceLookup::PipelineTraceId, &[key("3000")]).await;
+
+    assert_eq!(
+        rows.get("3000").map(String::as_str),
+        Some("4bf92f3577b34da6a3ce929d0e0e4736"),
+        "the id is only in the promoted column, so the attribute map cannot have matched"
+    );
+}
+
+#[tokio::test]
+async fn a_promoted_column_populated_from_the_map_resolves_every_lookup() {
+    let ctx = seeded_pipeline_on(
+        SIGNOZ_INDEX_WITH_PROMOTED_CI_IDS_DDL,
+        "4bf92f3577b34da6a3ce929d0e0e4736",
+    )
+    .await;
+
+    let trace = fetch(&ctx, TraceLookup::PipelineTraceId, &[key("3000")]).await;
+    let errors = fetch(&ctx, TraceLookup::PipelineTraceErrorCount, &[key("3000")]).await;
+    let job = fetch(&ctx, TraceLookup::JobSpanDuration, &[key("4000")]).await;
+
+    assert_eq!(
+        trace.get("3000").map(String::as_str),
+        Some("4bf92f3577b34da6a3ce929d0e0e4736")
+    );
+    assert_eq!(errors.get("3000").map(String::as_str), Some("1"));
+    assert_eq!(job.get("4000").map(String::as_str), Some("118000000"));
+}
+
+async fn stub_provisioner(routes: Vec<TenantRoute>) -> String {
+    let body = serde_json::json!({
+        "clickhouse_hosts": routes
+            .iter()
+            .map(|route| serde_json::json!({
+                "group_id": route.group_id,
+                "scheme": route.scheme,
+                "host": route.host,
+                "port": route.port,
+                "username": route.username,
+                "password": route.password,
+                "traces_db": route.traces_db,
+            }))
+            .collect::<Vec<_>>(),
+    });
+    let app = axum::Router::new().route(
+        "/api/v1/orbit/clickhouse_hosts",
+        axum::routing::get(move || {
+            let body = body.clone();
+            async move { axum::Json(body) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind stub provisioner");
+    let address = listener.local_addr().expect("stub provisioner address");
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("stub provisioner");
+    });
+    format!("http://{address}")
+}
+
+fn service(provisioner_url: String) -> ObservabilityService {
+    ObservabilityService::new(&ObservabilityResolverSettings {
+        provisioner_url,
+        provisioner_api_key: "key".to_string(),
+        host_map_refresh_seconds: 300,
+        host_map_retry_after_seconds: 30,
+        request_timeout_seconds: 5,
+        query_timeout_seconds: 15,
+        allow_plain_http_tenant_routes: true,
+    })
+    .expect("service")
+}
+
+fn pipeline_row(traversal_path: &str, id: i64) -> PropertyRow {
+    let mut row = PropertyRow::new();
+    row.insert("id".into(), ColumnValue::Int64(id));
+    row.insert(
+        "traversal_path".into(),
+        ColumnValue::String(traversal_path.into()),
+    );
+    row.insert("created_at".into(), ColumnValue::Int64(pipeline_started()));
+    row.insert(
+        "finished_at".into(),
+        ColumnValue::Int64(pipeline_started() + 600),
+    );
+    row
+}
+
+#[tokio::test]
+async fn resolve_batch_routes_each_row_to_its_own_tenant() {
+    let east = seeded_pipeline_on(SIGNOZ_INDEX_DDL, "4bf92f3577b34da6a3ce929d0e0e4736").await;
+    let west = seeded_pipeline_on(SIGNOZ_INDEX_DDL, "9f8e7d6c5b4a39281706f5e4d3c2b1a0").await;
+    let provisioner = stub_provisioner(vec![
+        route_for_group(&east, "12345"),
+        route_for_group(&west, "67890"),
+    ])
+    .await;
+
+    let rows = [
+        pipeline_row("1/9970/12345/", 3000),
+        pipeline_row("1/9970/67890/55555/", 3000),
+        pipeline_row("1/8888/", 3000),
+    ];
+    let row_refs: Vec<&PropertyRow> = rows.iter().collect();
+
+    let resolved = service(provisioner)
+        .resolve_batch(
+            traces::PIPELINE_TRACE_ID,
+            &row_refs,
+            &ResolverContext::default(),
+        )
+        .await
+        .expect("resolution never fails the page");
+
+    assert_eq!(
+        resolved,
+        vec![
+            Some(ColumnValue::String(
+                "4bf92f3577b34da6a3ce929d0e0e4736".into()
+            )),
+            Some(ColumnValue::String(
+                "9f8e7d6c5b4a39281706f5e4d3c2b1a0".into()
+            )),
+            None,
+        ],
+        "the same pipeline id on two tenants must resolve against each tenant's own table"
+    );
+}
+
+#[tokio::test]
+async fn resolve_batch_returns_typed_values_end_to_end() {
+    let ctx = seeded_pipeline().await;
+    let provisioner = stub_provisioner(vec![route(&ctx)]).await;
+    let row = pipeline_row("1/9970/12345/", 3000);
+
+    let resolved = service(provisioner)
+        .resolve_batch(
+            traces::PIPELINE_TRACE_DURATION,
+            &[&row],
+            &ResolverContext::default(),
+        )
+        .await
+        .expect("resolution never fails the page");
+
+    assert_eq!(resolved, vec![Some(ColumnValue::Int64(412_000_000))]);
 }
