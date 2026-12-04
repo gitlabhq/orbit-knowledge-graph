@@ -149,6 +149,8 @@ pub(crate) struct Edges {
     count: FxHashMap<Edge, u32>,
     #[rkyv(with = rkyv::with::Skip)]
     reads: FxHashMap<Owner, FxHashSet<End>>,
+    #[rkyv(with = rkyv::with::Skip)]
+    readers: FxHashMap<End, FxHashSet<Owner>>,
     /// The ends the open batch changed: its partitions all read the edges from before the batch.
     #[rkyv(with = rkyv::with::Skip)]
     batch: FxHashSet<End>,
@@ -208,15 +210,26 @@ impl Edges {
         }
         self.batch.extend(changed.iter().copied());
         let stale = owner.0 && reads.iter().any(|end| self.batch.contains(end));
+        for end in self.reads.remove(&owner).unwrap_or_default() {
+            if let Some(owners) = self.readers.get_mut(&end) {
+                owners.remove(&owner);
+            }
+        }
+        for &end in &reads {
+            self.readers.entry(end).or_default().insert(owner);
+        }
         self.reads.insert(owner, reads);
         if changed.is_empty() && !stale {
             return None;
         }
         let stale = stale.then_some((owner.1, owner.2));
-        let readers = (self.reads.iter())
-            .filter(|(_, r)| r.iter().any(|end| changed.contains(end)))
-            .filter(|((after, ..), _)| *after)
-            .map(|(&(_, node, part), _)| (node, part))
+        let readers = (changed.iter())
+            .filter_map(|end| self.readers.get(end))
+            .flatten()
+            .filter(|(after, ..)| *after)
+            .map(|&(_, node, part)| (node, part))
+            .collect::<FxHashSet<_>>()
+            .into_iter()
             .chain(stale)
             .collect();
         Some(Delta {
@@ -229,6 +242,7 @@ impl Edges {
     pub(crate) fn drop_where(&mut self, gone: impl Fn(Owner) -> bool) {
         self.by_owner.retain(|&owner, _| !gone(owner));
         self.reads.clear();
+        self.readers.clear();
         self.recount();
     }
 }
