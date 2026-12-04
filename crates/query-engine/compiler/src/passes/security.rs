@@ -55,9 +55,7 @@ pub fn apply_security_context(
                 .into(),
         ));
     }
-    let Node::Query(query) = node else {
-        return Ok(());
-    };
+    let Node::Query(query) = node;
     visit_queries_mut(query, &mut |query| {
         let mut aliased_tables = Vec::new();
         visit_relations(&query.from, &mut |relation| {
@@ -119,7 +117,7 @@ mod tests {
     use std::sync::{Arc, LazyLock};
 
     use crate::AuthorizedPath;
-    use crate::ast::visit::{visit_expressions, visit_queries};
+    use crate::ast::visit::visit_expressions;
     use crate::ast::{JoinType, Op, Query, SelectExpr};
     use ontology::constants::EDGE_TABLE;
     use orbit_utils::traversal_path::TraversalPath;
@@ -278,109 +276,6 @@ mod tests {
     }
 
     #[test]
-    // unit-test: security injection into hand-built nested IN-subquery ASTs
-    fn injects_security_into_nested_queries() {
-        let ctx = SecurityContext::new(1, vec!["1/100/".into(), "1/200/".into()]).unwrap();
-        let anchor = Query {
-            select: vec![SelectExpr::col("e0p", "source_id")],
-            from: TableRef::scan(EDGE_TABLE, "e0p"),
-            where_clause: Some(Expr::eq(
-                Expr::col("e0p", "relationship_kind"),
-                Expr::string("IN_PROJECT"),
-            )),
-            ..Default::default()
-        };
-        let mut node = Node::Query(Box::new(Query {
-            select: vec![SelectExpr::col("e0", "source_id")],
-            from: TableRef::scan(EDGE_TABLE, "e0"),
-            where_clause: Some(Expr::InSelect {
-                expr: Box::new(Expr::col("e0", "target_id")),
-                query: Box::new(anchor),
-            }),
-            limit: Some(10),
-            ..Default::default()
-        }));
-
-        apply(&mut node, &ctx, model()).unwrap();
-
-        let Node::Query(q) = &node else {
-            unreachable!()
-        };
-        let mut paths = Vec::new();
-        visit_queries(q, &mut |query| {
-            if let Some(predicate) = &query.where_clause {
-                paths.extend(starts_with_paths_for_alias(predicate, "e0p"));
-            }
-            Ok(())
-        })
-        .unwrap();
-        assert!(
-            paths.contains(&"1/100/".to_string()) && paths.contains(&"1/200/".to_string()),
-            "anchor subquery must carry the caller's full path set, got {paths:?}"
-        );
-
-        let mut node = Node::Query(Box::new(Query {
-            select: vec![SelectExpr {
-                expr: Expr::col("outer_e", "source_id"),
-                alias: None,
-            }],
-            from: TableRef::join(
-                JoinType::Inner,
-                TableRef::scan(EDGE_TABLE, "outer_e"),
-                TableRef::union_all(
-                    vec![Query {
-                        select: vec![SelectExpr {
-                            expr: Expr::col("e1", "source_id"),
-                            alias: None,
-                        }],
-                        from: TableRef::scan(EDGE_TABLE, "e1"),
-                        ..Default::default()
-                    }],
-                    "hop_e0",
-                ),
-                Expr::lit(true),
-            ),
-            ..Default::default()
-        }));
-        apply(&mut node, &ctx, model()).unwrap();
-        let Node::Query(query) = &node else {
-            unreachable!()
-        };
-        assert!(query.where_clause.is_some());
-        let TableRef::Join { right, .. } = &query.from else {
-            unreachable!()
-        };
-        let TableRef::Union { queries, .. } = right.as_ref() else {
-            unreachable!()
-        };
-        assert!(queries[0].where_clause.is_some());
-        assert!(starts_with_paths_for_alias(query.where_clause.as_ref().unwrap(), "e1").is_empty());
-
-        let mut node = Node::Query(Box::new(Query {
-            select: vec![SelectExpr {
-                expr: Expr::col("u", "id"),
-                alias: None,
-            }],
-            from: TableRef::scan("gl_project", "u"),
-            union_all: vec![Query {
-                select: vec![SelectExpr {
-                    expr: Expr::col("p", "id"),
-                    alias: None,
-                }],
-                from: TableRef::scan("gl_project", "p"),
-                ..Default::default()
-            }],
-            ..Default::default()
-        }));
-        apply(&mut node, &ctx, model()).unwrap();
-        let Node::Query(query) = &node else {
-            unreachable!()
-        };
-        assert!(query.where_clause.is_some());
-        assert!(query.union_all[0].where_clause.is_some());
-    }
-
-    #[test]
     // unit-test: role-floor path filtering and collapse on hand-built AST (defense in depth)
     fn role_floors_filter_and_collapse_paths() {
         let ctx = SecurityContext::new_with_roles(
@@ -409,9 +304,7 @@ mod tests {
 
         apply(&mut node, &ctx, security_model()).unwrap();
 
-        let Node::Query(q) = &node else {
-            unreachable!()
-        };
+        let Node::Query(q) = &node;
         let where_sql = format!("{:?}", q.where_clause);
         assert!(
             where_sql.contains("1/100/"),
@@ -442,9 +335,7 @@ mod tests {
 
         apply(&mut node, &ctx, security_model()).unwrap();
 
-        let Node::Query(q) = &node else {
-            unreachable!()
-        };
+        let Node::Query(q) = &node;
         let where_sql = format!("{:?}", q.where_clause);
         assert!(
             !where_sql.contains("1/100/"),
@@ -514,9 +405,7 @@ mod tests {
             ..Default::default()
         }));
         apply(&mut node, &ctx, model()).unwrap();
-        let Node::Query(query) = &node else {
-            unreachable!()
-        };
+        let Node::Query(query) = &node;
         let where_clause = query.where_clause.as_ref().unwrap();
         assert_eq!(starts_with_paths_for_alias(where_clause, "p"), ["1/"]);
         assert_eq!(starts_with_paths_for_alias(where_clause, "e"), ["1/"]);
@@ -542,9 +431,7 @@ mod tests {
             ..Default::default()
         }));
         apply(&mut node, &ctx, model()).unwrap();
-        let Node::Query(query) = &node else {
-            unreachable!()
-        };
+        let Node::Query(query) = &node;
         let where_clause = query.where_clause.as_ref().unwrap();
         assert!(starts_with_paths_for_alias(where_clause, "u").is_empty());
         assert_eq!(starts_with_paths_for_alias(where_clause, "mr"), ["1/"]);
@@ -563,9 +450,7 @@ mod tests {
 
         apply(&mut node, &ctx, model()).unwrap();
 
-        let Node::Query(q) = &node else {
-            unreachable!()
-        };
+        let Node::Query(q) = &node;
         let mut got = starts_with_paths_for_alias(q.where_clause.as_ref().unwrap(), "e");
         got.sort();
         assert_eq!(

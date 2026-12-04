@@ -610,17 +610,6 @@ impl<'a, M: query_data_model::OrbitQueryModel> Validator<'a, M> {
             )));
         }
         for rel in &input.relationships {
-            // "both" generates OR joins that defeat CH index usage; schema also rejects it,
-            // but this guard covers code paths that bypass schema validation.
-            if rel.direction == crate::input::Direction::Both
-                && input.query_type == QueryType::Aggregation
-            {
-                return Err(QueryError::Validation(
-                    "aggregation does not support direction: \"both\" on relationships; \
-                     use separate queries for outgoing and incoming directions"
-                        .into(),
-                ));
-            }
             if rel.hops.max > MAX_HOPS_CAP {
                 return Err(QueryError::Validation(format!(
                     "hops upper bound ({}) must not exceed {MAX_HOPS_CAP}",
@@ -1220,11 +1209,6 @@ impl<'a, M: query_data_model::OrbitQueryModel> Validator<'a, M> {
 
     fn check_aggregations(&self, input: &Input) -> Result<()> {
         if input.query_type != QueryType::Aggregation {
-            if !input.aggregation.group_by.is_empty() {
-                return Err(QueryError::Validation(
-                    "group_by is only supported for aggregation queries".into(),
-                ));
-            }
             return Ok(());
         }
 
@@ -1235,16 +1219,6 @@ impl<'a, M: query_data_model::OrbitQueryModel> Validator<'a, M> {
         }
 
         let node_ids: Vec<&str> = input.nodes.iter().map(|n| n.id.as_str()).collect();
-
-        if input.aggregation.group_by.is_empty()
-            && input.nodes.len() > 1
-            && input.relationships.is_empty()
-        {
-            return Err(QueryError::Validation(
-                "multi-node aggregation without group_by requires relationships to constrain node joins"
-                    .into(),
-            ));
-        }
 
         let group_output_names = group_by_output_names(&input.aggregation.group_by);
         let mut seen_group_output_names = HashSet::new();
