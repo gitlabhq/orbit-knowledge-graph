@@ -14,6 +14,7 @@ pub type PropertyMap = HashMap<(String, i64), PropertyRow>;
 pub type EntityVirtualColumns<'a> = (&'a str, &'a [VirtualColumnRequest]);
 
 const DEFAULT_MAX_BATCH_SIZE: usize = 100;
+const PAGINATION_LOOKAHEAD_ROWS: usize = 1;
 
 #[derive(Debug, Clone, Default)]
 pub struct ResolverContext {
@@ -101,7 +102,7 @@ pub async fn resolve_virtual_columns(
             .into());
         }
 
-        if valid_keys.len() > max_batch {
+        if valid_keys.len() > max_batch + PAGINATION_LOOKAHEAD_ROWS {
             return Err(PipelineError::ContentResolution(format!(
                 "column resolver batch size {} exceeds limit {max_batch}",
                 valid_keys.len(),
@@ -121,37 +122,50 @@ pub async fn resolve_virtual_columns(
             })
             .collect::<Result<Vec<_>, PipelineError>>()?;
 
-        let prop_refs: Vec<&PropertyRow> = valid_keys
-            .iter()
-            .map(|k| property_map.get(k).expect("key validated above"))
-            .collect();
+        for chunk in valid_keys.chunks(max_batch) {
+            resolve_chunk(&service_lookups, chunk, resolver_ctx, property_map).await?;
+        }
+    }
 
-        let futures = service_lookups.iter().map(|(vcr, service)| {
-            let prop_refs = &prop_refs;
-            async move {
-                let results = service
-                    .resolve_batch(&vcr.lookup, prop_refs, resolver_ctx)
-                    .await?;
-                if results.len() != prop_refs.len() {
-                    return Err(PipelineError::ContentResolution(format!(
-                        "service '{}' returned {} results for {} rows",
-                        vcr.service,
-                        results.len(),
-                        prop_refs.len(),
-                    )));
-                }
-                Ok(results)
+    Ok(())
+}
+
+async fn resolve_chunk(
+    service_lookups: &[(&VirtualColumnRequest, Arc<dyn ColumnResolver>)],
+    keys: &[(String, i64)],
+    resolver_ctx: &ResolverContext,
+    property_map: &mut PropertyMap,
+) -> Result<(), PipelineError> {
+    let prop_refs: Vec<&PropertyRow> = keys
+        .iter()
+        .map(|k| property_map.get(k).expect("key validated above"))
+        .collect();
+
+    let futures = service_lookups.iter().map(|(vcr, service)| {
+        let prop_refs = &prop_refs;
+        async move {
+            let results = service
+                .resolve_batch(&vcr.lookup, prop_refs, resolver_ctx)
+                .await?;
+            if results.len() != prop_refs.len() {
+                return Err(PipelineError::ContentResolution(format!(
+                    "service '{}' returned {} results for {} rows",
+                    vcr.service,
+                    results.len(),
+                    prop_refs.len(),
+                )));
             }
-        });
-        let all_results = futures::future::try_join_all(futures).await?;
+            Ok(results)
+        }
+    });
+    let all_results = futures::future::try_join_all(futures).await?;
 
-        for ((vcr, _), results) in service_lookups.iter().zip(all_results) {
-            for (i, value) in results.into_iter().enumerate() {
-                if let Some(value) = value
-                    && let Some(props) = property_map.get_mut(&valid_keys[i])
-                {
-                    props.insert(vcr.column_name.clone(), value);
-                }
+    for ((vcr, _), results) in service_lookups.iter().zip(all_results) {
+        for (i, value) in results.into_iter().enumerate() {
+            if let Some(value) = value
+                && let Some(props) = property_map.get_mut(&keys[i])
+            {
+                props.insert(vcr.column_name.clone(), value);
             }
         }
     }
@@ -179,5 +193,114 @@ mod tests {
     fn registry_custom_batch_size() {
         let reg = ColumnResolverRegistry::new().with_max_batch_size(50);
         assert_eq!(reg.max_batch_size(), 50);
+    }
+
+    struct CountingResolver {
+        largest_batch: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl ColumnResolver for CountingResolver {
+        async fn resolve_batch(
+            &self,
+            _lookup: &str,
+            rows: &[&PropertyRow],
+            _ctx: &ResolverContext,
+        ) -> Result<Vec<Option<ColumnValue>>, PipelineError> {
+            self.largest_batch
+                .fetch_max(rows.len(), std::sync::atomic::Ordering::SeqCst);
+            Ok(vec![Some(ColumnValue::Int64(1)); rows.len()])
+        }
+    }
+
+    fn rows(count: i64) -> PropertyMap {
+        (0..count)
+            .map(|id| (("Pipeline".to_string(), id), PropertyRow::new()))
+            .collect()
+    }
+
+    fn request() -> VirtualColumnRequest {
+        VirtualColumnRequest {
+            column_name: "virtual".to_string(),
+            service: "counting".to_string(),
+            lookup: "lookup".to_string(),
+        }
+    }
+
+    async fn resolve(
+        resolver: Arc<CountingResolver>,
+        map: &mut PropertyMap,
+        requested_rows: usize,
+    ) -> Result<(), PipelineError> {
+        let mut registry = ColumnResolverRegistry::new();
+        registry.register("counting", resolver);
+        let requests = [request()];
+        resolve_virtual_columns(
+            &registry,
+            &ResolverContext::default(),
+            &[("Pipeline", &requests)],
+            map,
+            requested_rows,
+        )
+        .await
+    }
+
+    fn counting() -> Arc<CountingResolver> {
+        Arc::new(CountingResolver {
+            largest_batch: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_full_page_resolves_including_the_lookahead_row() {
+        let resolver = counting();
+        let mut map = rows(DEFAULT_MAX_BATCH_SIZE as i64 + 1);
+
+        resolve(Arc::clone(&resolver), &mut map, DEFAULT_MAX_BATCH_SIZE)
+            .await
+            .expect("a limit equal to the cap must resolve");
+
+        assert!(map.values().all(|row| row.contains_key("virtual")));
+        assert!(
+            resolver
+                .largest_batch
+                .load(std::sync::atomic::Ordering::SeqCst)
+                <= DEFAULT_MAX_BATCH_SIZE,
+            "no single resolver call may exceed the cap"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_limit_above_the_cap_is_a_client_error() {
+        let mut map = rows(DEFAULT_MAX_BATCH_SIZE as i64 + 2);
+
+        let error = resolve(counting(), &mut map, DEFAULT_MAX_BATCH_SIZE + 1)
+            .await
+            .expect_err("a limit above the cap must be rejected");
+
+        assert!(
+            matches!(
+                error,
+                PipelineError::Compile {
+                    client_safe: true,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn more_rows_than_the_limit_and_lookahead_is_an_internal_error() {
+        let mut map = rows(DEFAULT_MAX_BATCH_SIZE as i64 + 2);
+
+        let error = resolve(counting(), &mut map, DEFAULT_MAX_BATCH_SIZE)
+            .await
+            .expect_err("the pipeline never hands over more than limit plus one");
+
+        assert!(
+            matches!(error, PipelineError::ContentResolution(_)),
+            "{error:?}"
+        );
     }
 }
