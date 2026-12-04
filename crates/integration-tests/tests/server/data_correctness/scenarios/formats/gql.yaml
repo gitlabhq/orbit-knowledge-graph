@@ -82,6 +82,9 @@ cases:
       gql: |
         MATCH (wi:WorkItem) WHERE wi.id IN [4000, 4001, 4002] RETURN wi.title, wi.weight, wi.confidential ORDER BY wi.id
     expect:
+      nodes:
+        WorkItem:
+          order: [4000, 4001, 4002]
       format:
         gql:
           equals: "+---------------------------------------------------------------------------------------+\n| wi                                                                                    |\n+---------------------------------------------------------------------------------------+\n| (:WorkItem {id: 4000, confidential: FALSE, weight: 3, title: \"Implement login page\"}) |\n| (:WorkItem {id: 4001, confidential: TRUE, weight: 8, title: \"Fix auth bug\"})          |\n| (:WorkItem {id: 4002, confidential: FALSE, title: \"Write unit tests\"})                |\n+---------------------------------------------------------------------------------------+\n\n3 rows\n"
@@ -129,6 +132,8 @@ cases:
       gql: |
         MATCH (wi:WorkItem) WHERE wi.id IN [4000, 4001] RETURN avg(wi.weight) AS mean
     expect:
+      row_values:
+        - { mean: 5.5 }
       format:
         gql:
           equals: "+------+\n| mean |\n+------+\n| 5.5  |\n+------+\n\n1 row\n"
@@ -147,6 +152,9 @@ cases:
       gql: |
         MATCH (wi:WorkItem) WHERE wi.id IN [9201, 9202] RETURN wi{.id, .description} ORDER BY wi.id
     expect:
+      nodes:
+        WorkItem:
+          order: [9201, 9202]
       format:
         gql:
           equals: "+--------------------------------------------------------------------------------------------------------------------------+\n| wi                                                                                                                       |\n+--------------------------------------------------------------------------------------------------------------------------+\n| (:WorkItem {id: 9201, description: \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx...\", description_len: 250}) |\n| (:WorkItem {id: 9202, description: \"short\"})                                                                             |\n+--------------------------------------------------------------------------------------------------------------------------+\n\n2 rows\n"
@@ -157,6 +165,9 @@ cases:
       gql: |
         MATCH (wi:WorkItem) WHERE wi.id IN [4000, 4002] RETURN wi.weight AS weight, count(wi) AS n ORDER BY weight
     expect:
+      row_values:
+        - { weight: 3, n: 1 }
+        - { weight: null, n: 1 }
       format:
         gql:
           equals: "+------------+\n| weight | n |\n+------------+\n| 3      | 1 |\n| NULL   | 1 |\n+------------+\n\n2 rows\n"
