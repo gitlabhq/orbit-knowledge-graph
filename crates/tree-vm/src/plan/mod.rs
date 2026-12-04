@@ -60,7 +60,7 @@ pub(crate) struct Node {
     pub(crate) reads: Vec<Res>,
     pub(crate) writes: Vec<Res>,
     /// The kinds one of which a partition of the resource holds for the node to do anything.
-    pub(crate) needs: Option<(Res, Box<[u16]>)>,
+    pub(crate) needs: Option<Box<[u16]>>,
     pub(crate) fan_out: Option<Res>,
     pub(crate) limit: Option<Limit>,
     /// The indexes its rules select, by tree region: a set's, or each slot's.

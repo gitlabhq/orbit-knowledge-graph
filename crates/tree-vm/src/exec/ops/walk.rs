@@ -92,37 +92,65 @@ pub(super) fn apply(
     Ok(out.reads.into_iter().map(end).collect())
 }
 
-/// One walk item: the slot it walks, held when the node writes it, and the slot's one store of
-/// values. A write to the slot drops what read its trees; the end of a tree's visit releases them.
-struct Item<'r, 'a> {
-    run: &'r Context<'a>,
+/// What a walk item reads: its node, its slot, the tree sets it reads that are not its own, its
+/// program and its meter.
+struct Env<'r, 'a> {
+    cx: &'r Context<'a>,
     at: At,
     s: u32,
-    held: Option<&'r mut Slot>,
     read: u64,
     program: &'r Program,
     meter: Meter,
+}
+
+impl<'r> Env<'r, '_> {
+    fn trees<'v>(&'v self, held: Option<&'v Slot>) -> Trees<'v> {
+        Trees::Store {
+            slots: &self.cx.trees.slots,
+            own: held.map(|slot| (self.s, slot)),
+            read: self.read,
+        }
+    }
+
+    fn view<'v>(&'v self, held: Option<&'v Slot>) -> View<'v> {
+        let cx = self.cx;
+        View {
+            graph: cx.graph.get(&()).map(|(_, g)| &**g),
+            index: Some(&cx.index),
+            own: held.map(|slot| (self.s, slot.set)),
+            memo: Some(&cx.memo),
+            ..View::new(
+                cx.engine,
+                self.program,
+                &self.meter,
+                self.trees(held),
+                self.at,
+            )
+        }
+    }
+}
+
+/// One walk item: the slot it walks, held when the node writes it, and the slot's one store of
+/// values. A write to the slot drops what read its trees; the end of a tree's visit releases them.
+struct Item<'r, 'a> {
+    env: Env<'r, 'a>,
+    held: Option<&'r mut Slot>,
     values: Values,
     frame: Frame,
     wrote: bool,
 }
 
 impl<'r, 'a> Item<'r, 'a> {
-    fn new(run: &'r Context<'a>, at: At, s: u32, held: Option<&'r mut Slot>) -> Self {
-        let node = run.node(at);
+    fn new(cx: &'r Context<'a>, at: At, s: u32, held: Option<&'r mut Slot>) -> Self {
+        let node = cx.node(at);
         let own = held.as_ref().map_or(0, |slot| TreeSets::only(slot.set).0);
-        let read = crate::plan::sets(&node.reads).0 & !own;
-        let name = match &held {
-            Some(slot) => slot.trees[0].name.clone(),
-            None => run.trees.slots[s as usize]
-                .as_ref()
-                .expect("a live slot")
-                .trees[0]
-                .name
-                .clone(),
-        };
+        let slot = held
+            .as_deref()
+            .or_else(|| cx.trees.slots[s as usize].as_ref())
+            .expect("a live slot");
+        let name = slot.trees[0].name.clone();
         let limit = node.limit.as_ref();
-        let scope = run.scopes.get(&at).unwrap_or(run.limits);
+        let scope = cx.scopes.get(&at).unwrap_or(cx.limits);
         let meter = scope.enter(
             limit.map_or("", |l| l.label),
             limit.and_then(|l| l.tree),
@@ -131,20 +159,24 @@ impl<'r, 'a> Item<'r, 'a> {
         );
         let mut frame = Frame::default();
         frame.out.name = Some(name);
-        let program = run
+        let program = cx
             .engine
             .image
             .plan
             .program(at)
             .expect("a walk node runs a program");
-        Item {
-            run,
+        let read = crate::plan::sets(&node.reads).0 & !own;
+        let env = Env {
+            cx,
             at,
             s,
-            held,
             read,
             program,
             meter,
+        };
+        Item {
+            env,
+            held,
             values: Values::default(),
             frame,
             wrote: false,
@@ -152,19 +184,19 @@ impl<'r, 'a> Item<'r, 'a> {
     }
 
     fn trees(&self) -> Trees<'_> {
-        trees(self.run, &self.held, self.s, self.read)
+        self.env.trees(self.held.as_deref())
     }
 
     fn run(&mut self) -> Result<(), Stop> {
         let mut k = 0;
-        while k < self.trees().slot(self.s).trees.len() {
+        while k < self.trees().slot(self.env.s).trees.len() {
             self.visit(k);
-            let reads = [Read::part(TAG, self.s), Read::part(SHAPE, self.s)];
+            let reads = [Read::part(TAG, self.env.s), Read::part(SHAPE, self.env.s)];
             self.values.drop(&reads);
             if let Some(slot) = self.held.as_deref_mut() {
                 slot.trees[k].recycle();
             }
-            if let Some(stop) = self.meter.take() {
+            if let Some(stop) = self.env.meter.take() {
                 return Err(stop);
             }
             k += 1;
@@ -174,27 +206,19 @@ impl<'r, 'a> Item<'r, 'a> {
 
     /// One tree: the passes of its host's rules when mounted, then its own, then the started modules.
     fn visit(&mut self, k: usize) {
-        let (engine, ti) = (self.run.engine, tree_id(self.s, k));
+        let (engine, ti) = (self.env.cx.engine, tree_id(self.env.s, k));
         let rules = |trees: Trees<'_>, ti| engine.rules_of(trees.get(ti));
         let mount = self.trees().get(ti).mount;
         let host = mount.map(|m| (rules(self.trees(), Id::new(ti.get() - m.pos)), true));
         let own = (rules(self.trees(), ti), false);
         for (set, mounted) in host.into_iter().chain([own]) {
-            for pass in self.program.walks(set, mounted) {
+            for pass in self.env.program.walks(set, mounted) {
                 if !self.pass(k, set, pass) {
                     break;
                 }
             }
         }
-        let view = view(
-            self.run,
-            self.at,
-            self.program,
-            &self.meter,
-            &self.held,
-            self.s,
-            self.read,
-        );
+        let view = self.env.view(self.held.as_deref());
         let mut vm = Vm {
             view: &view,
             ti,
@@ -210,7 +234,7 @@ impl<'r, 'a> Item<'r, 'a> {
         self.counted(&self.trees().get(ti).name.clone());
         #[cfg(feature = "profile")]
         engine.on(crate::observe::Event::Tree {
-            node: &self.run.node(self.at).name,
+            node: &self.env.cx.node(self.env.at).name,
             tree: &self.trees().get(ti).name,
         });
     }
@@ -218,33 +242,25 @@ impl<'r, 'a> Item<'r, 'a> {
     /// A pass over a tree's preorder, again while a repeating pass replaced nodes; false when the
     /// meter ran out.
     fn pass(&mut self, k: usize, rules: usize, pass: &crate::plan::Walk) -> bool {
-        let ti = tree_id(self.s, k);
+        let ti = tree_id(self.env.s, k);
         if let Some(needs) = pass.cases.needs()
             && needs.iter().all(|&kind| self.trees().get(ti).lacks(kind))
         {
             return true;
         }
-        for _ in 0..self.program.cap {
+        for _ in 0..self.env.program.cap {
             let nodes = self.order(ti);
             let mut replaced = false;
             for i in 0..nodes.len() {
                 let n = nodes[if pass.post { nodes.len() - 1 - i } else { i }];
-                if !self.meter.flush() {
+                if !self.env.meter.flush() {
                     return false;
                 }
                 if self.trees().get(ti).is_removed(n) {
                     continue;
                 }
                 {
-                    let view = view(
-                        self.run,
-                        self.at,
-                        self.program,
-                        &self.meter,
-                        &self.held,
-                        self.s,
-                        self.read,
-                    );
+                    let view = self.env.view(self.held.as_deref());
                     let mut vm = Vm {
                         view: &view,
                         ti,
@@ -260,13 +276,13 @@ impl<'r, 'a> Item<'r, 'a> {
                     let (shape, moved) = edit::apply(
                         &mut slot.trees,
                         k,
-                        self.run.engine,
+                        self.env.cx.engine,
                         rules,
-                        &self.meter,
+                        &self.env.meter,
                         edits,
                     );
-                    let tag = Read::part(TAG, self.s);
-                    let reads = [tag, Read::part(SHAPE, self.s)];
+                    let tag = Read::part(TAG, self.env.s);
+                    let reads = [tag, Read::part(SHAPE, self.env.s)];
                     self.values.drop(&reads[..1 + usize::from(shape)]);
                     self.wrote = true;
                     replaced |= moved;
@@ -285,11 +301,11 @@ impl<'r, 'a> Item<'r, 'a> {
             return order.clone();
         }
         let tree = self.trees().get(ti);
-        let order: Rc<[_]> = (tree.root().metered(&self.meter).subtree())
+        let order: Rc<[_]> = (tree.root().metered(&self.env.meter).subtree())
             .map(|c| c.index())
             .filter(|n| !tree.mounts.contains_key(n))
             .collect();
-        let reads = Reads::from_slice(&[Read::part(SHAPE, self.s)]);
+        let reads = Reads::from_slice(&[Read::part(SHAPE, self.env.s)]);
         self.values
             .put(&reads, Name::Order(ti.get()), Value::Order(order.clone()));
         order
@@ -297,7 +313,7 @@ impl<'r, 'a> Item<'r, 'a> {
 
     /// Sends a tree's call counts to the observer.
     fn counted(&mut self, tree: &str) {
-        let engine = self.run.engine;
+        let engine = self.env.cx.engine;
         let registry = &engine.image.runtime.registry;
         for (id, counts) in self.frame.out.counts.drain(..).enumerate() {
             if counts == Default::default() {
@@ -308,7 +324,7 @@ impl<'r, 'a> Item<'r, 'a> {
                 Some(d) => engine.image.plan.defs[d].name.clone(),
                 None => format!("{}.{}", registry.module_of(id), registry.function(id).name),
             };
-            let node = &self.run.node(self.at).name;
+            let node = &self.env.cx.node(self.env.at).name;
             engine.on(crate::observe::Event::Counted {
                 node,
                 tree,
@@ -316,35 +332,5 @@ impl<'r, 'a> Item<'r, 'a> {
                 counts,
             });
         }
-    }
-}
-
-fn trees<'v>(run: &'v Context<'_>, held: &'v Option<&mut Slot>, s: u32, read: u64) -> Trees<'v> {
-    Trees::Store {
-        slots: &run.trees.slots,
-        own: held.as_deref().map(|slot| (s, slot)),
-        read,
-    }
-}
-
-fn view<'v>(
-    run: &'v Context<'_>,
-    at: At,
-    program: &'v Program,
-    meter: &'v Meter,
-    held: &'v Option<&mut Slot>,
-    s: u32,
-    read: u64,
-) -> View<'v> {
-    View {
-        engine: run.engine,
-        program,
-        meter,
-        trees: trees(run, held, s, read),
-        graph: run.graph.get(&()).map(|(_, g)| &**g),
-        index: Some(&run.index),
-        own: held.as_deref().map(|slot| (s, slot.set)),
-        at,
-        memo: Some(&run.memo),
     }
 }

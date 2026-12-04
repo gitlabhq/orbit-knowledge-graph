@@ -107,19 +107,26 @@ pub fn word(n: Node<'_>) -> Option<&str> {
 }
 
 impl Expr {
-    pub fn calls(&self, f: &mut dyn FnMut(Id<Entry>)) {
+    /// Visits the expression and every expression inside it, outer first.
+    pub fn visit(&self, f: &mut dyn FnMut(&Expr)) {
+        f(self);
         match self {
-            Expr::Call { f: id, args, .. } => {
-                f(*id);
-                args.iter().for_each(|p| p.calls(f));
-            }
-            Expr::Union(parts) => parts.iter().for_each(|p| p.calls(f)),
+            Expr::Call { args, .. } => args.iter().for_each(|a| a.visit(f)),
+            Expr::Union(parts) => parts.iter().for_each(|p| p.visit(f)),
             Expr::Or(a, b) | Expr::First(a, _, b) | Expr::Every(a, _, b) => {
-                a.calls(f);
-                b.calls(f);
+                a.visit(f);
+                b.visit(f);
             }
             _ => {}
         }
+    }
+
+    pub fn calls(&self, f: &mut dyn FnMut(Id<Entry>)) {
+        self.visit(&mut |e| {
+            if let Expr::Call { f: id, .. } = e {
+                f(*id);
+            }
+        });
     }
 }
 

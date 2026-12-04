@@ -370,9 +370,8 @@ impl<'a> Context<'a> {
 
     /// Whether a slot holds a kind the node needs.
     fn holds(&self, at: At, slot: &Slot) -> bool {
-        (self.node(at).needs.as_ref()).is_none_or(|(_, kinds)| {
-            (slot.trees.iter()).any(|t| kinds.iter().any(|&k| !t.lacks(k)))
-        })
+        (self.node(at).needs.as_ref())
+            .is_none_or(|kinds| (slot.trees.iter()).any(|t| kinds.iter().any(|&k| !t.lacks(k))))
     }
 
     /// Whether a stop on a walk item fails its tree's input rather than ending the node.

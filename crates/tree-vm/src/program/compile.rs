@@ -422,44 +422,36 @@ fn uses<'c>(registry: &Registry, cases: impl Iterator<Item = &'c Case>) -> Uses 
     }
     use crate::program::host::Arg;
     fn walk(registry: &Registry, e: &Expr, out: &mut Uses) {
-        match e {
+        e.visit(&mut |e| match e {
             Expr::Edges(kind, _) => out.follows |= 1 << kind.0,
-            Expr::Call { f, args, .. } => {
-                if registry.def_of(*f).is_none() {
-                    let entry = registry.function(*f);
-                    let (mut at, mut region) = (0, None);
-                    for arg in entry.sig {
-                        match arg {
-                            Arg::Edge => {
-                                let bits = lit(args.get(at)).map_or(u64::MAX, |k| 1 << k);
-                                match entry.writes.is_empty() {
-                                    true => out.follows |= bits,
-                                    false => out.emits |= bits,
-                                }
+            Expr::Call { f, args, .. } if registry.def_of(*f).is_none() => {
+                let entry = registry.function(*f);
+                let (mut at, mut region) = (0, None);
+                for arg in entry.sig {
+                    match arg {
+                        Arg::Edge => {
+                            let bits = lit(args.get(at)).map_or(u64::MAX, |k| 1 << k);
+                            match entry.writes.is_empty() {
+                                true => out.follows |= bits,
+                                false => out.emits |= bits,
                             }
-                            Arg::Region => {
-                                region = lit(args.get(at + 1));
-                                at += 1;
-                            }
-                            Arg::Pattern => {
-                                if let (Some(region), Some(ix)) = (region, lit(args.get(at))) {
-                                    out.selects.insert((region, ix));
-                                }
-                            }
-                            _ => {}
                         }
-                        at += 1;
+                        Arg::Region => {
+                            region = lit(args.get(at + 1));
+                            at += 1;
+                        }
+                        Arg::Pattern => {
+                            if let (Some(region), Some(ix)) = (region, lit(args.get(at))) {
+                                out.selects.insert((region, ix));
+                            }
+                        }
+                        _ => {}
                     }
+                    at += 1;
                 }
-                args.iter().for_each(|a| walk(registry, a, out));
-            }
-            Expr::Union(parts) => parts.iter().for_each(|p| walk(registry, p, out)),
-            Expr::Or(a, b) | Expr::First(a, _, b) | Expr::Every(a, _, b) => {
-                walk(registry, a, out);
-                walk(registry, b, out);
             }
             _ => {}
-        }
+        });
     }
     let mut out = Uses::default();
     for c in cases {
@@ -537,7 +529,7 @@ fn lay_out(plan: &mut Plan, phases: Vec<Phase>, declared: &Declared, parse: Opti
         let program = plan.programs.len() as u16;
         plan.programs.push(ph.program);
         plan.nodes.push(PlanNode {
-            needs: ph.needs.map(|n| (trees(walks, false), n.into())),
+            needs: ph.needs.map(Into::into),
             selects: ph.used.selects.into_iter().collect(),
             waits: Box::default(),
             ..node(
