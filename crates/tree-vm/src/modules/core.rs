@@ -182,9 +182,9 @@ static FUNCTIONS: &[Function<Core>] = &[
         for at in cx.nodes(&a[0]).collect::<Vec<_>>() {
             for e in cx.vm.edges_from(kind, at) {
                 if let Some(key) = e.attr(slot)
-                    && cx.vm.sees(e.to_loc())
+                    && cx.vm.sees(e.target())
                 {
-                    out.push(Val::Pair(key, e.to_loc()));
+                    out.push(Val::Pair(key, e.target()));
                 }
             }
         }

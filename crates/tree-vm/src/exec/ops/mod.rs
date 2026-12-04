@@ -84,7 +84,7 @@ fn written_own(node: &Node, read: Read) -> bool {
 
 /// A slot's writes as reads they change: its trees and its set's.
 pub(crate) fn wrote(s: u32, set: Id<TreeSet>) -> [Read; 2] {
-    [Read::part(TAG, s), Read::set(set.get() as u32)]
+    [Read::part(TAG, s), Read::set(set.get())]
 }
 
 impl<'a> Context<'a> {

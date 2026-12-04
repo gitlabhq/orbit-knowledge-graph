@@ -64,7 +64,7 @@ fn test(n: Node<'_>, symbols: &Symbols, data: Option<Data>) -> R<Test> {
                 let data = data
                     .ok_or_else(|| Error::new("data_unavailable", "data is not available here"))?;
                 let (id, values) = data_values(data, text(first(kind)))?;
-                values.iter().for_each(|k| drop(symbols.kinds.intern(k)));
+                values.iter().for_each(|k| _ = symbols.kinds.intern(k));
                 ids.push(id);
             }
             Rule::quoted => kinds.push(symbols.kinds.intern(quoted(kind))),
@@ -148,7 +148,7 @@ impl Patterns<'_> {
             (Rule::quoted, _) => KindFilter::one(symbols.kinds.intern(quoted(kind))),
             (Rule::data, _) => {
                 let (id, values) = data_values(self.data, text(first(kind)))?;
-                values.iter().for_each(|k| drop(symbols.kinds.intern(k)));
+                values.iter().for_each(|k| _ = symbols.kinds.intern(k));
                 KindFilter {
                     kinds: Vec::new(),
                     data: vec![id],

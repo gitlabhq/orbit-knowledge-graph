@@ -1,5 +1,3 @@
-use u32;
-
 use super::{Nodes, Tpl, TplText};
 use crate::base::id::Id;
 use crate::tree::symbols::Symbols;

@@ -97,8 +97,8 @@ impl Session {
     pub fn links(&self) -> impl Iterator<Item = Link<'_>> {
         self.edges.iter().map(|e| Link {
             kind: e.kind,
-            from: self.resolve(e.from_loc()),
-            to: self.resolve(e.to_loc()),
+            from: self.resolve(e.source()),
+            to: self.resolve(e.target()),
             attrs: e.attrs,
         })
     }

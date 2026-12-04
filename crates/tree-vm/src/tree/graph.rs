@@ -12,14 +12,17 @@ pub type End = (
     crate::base::id::Id<crate::tree::NodeSpec>,
 );
 
+type ByValue = FxHashMap<(End, u32), SmallVec<[Loc; 1]>>;
+type ByAttribute = FxHashMap<End, SmallVec<[(Loc, Loc); 1]>>;
+
 #[derive(Default)]
 pub struct Graph {
     edges: Vec<Edge>,
     attributes: Vec<EdgeAttribute>,
     outgoing: OnceLock<FxHashMap<End, SmallVec<[Loc; 2]>>>,
     edges_from: OnceLock<FxHashMap<End, SmallVec<[u32; 2]>>>,
-    by_value: Vec<OnceLock<FxHashMap<(End, u32), SmallVec<[Loc; 1]>>>>,
-    by_attribute: Vec<OnceLock<FxHashMap<End, SmallVec<[(Loc, Loc); 1]>>>>,
+    by_value: Vec<OnceLock<ByValue>>,
+    by_attribute: Vec<OnceLock<ByAttribute>>,
 }
 
 pub fn ends<'a>(attributes: &'a [EdgeAttribute], e: &'a Edge) -> impl Iterator<Item = End> + 'a {
@@ -61,7 +64,7 @@ impl Graph {
         let outgoing = self.outgoing.get_or_init(|| {
             let mut index: FxHashMap<End, SmallVec<[Loc; 2]>> = FxHashMap::default();
             for e in &self.edges {
-                index.entry(from(e)).or_default().push(e.to_loc());
+                index.entry(from(e)).or_default().push(e.target());
             }
             index
         });
@@ -95,7 +98,7 @@ impl Graph {
             let mut index: FxHashMap<(End, u32), SmallVec<[Loc; 1]>> = FxHashMap::default();
             for e in &self.edges {
                 if let Some(v) = e.attr(slot) {
-                    index.entry((from(e), v)).or_default().push(e.to_loc());
+                    index.entry((from(e), v)).or_default().push(e.target());
                 }
             }
             index
@@ -118,10 +121,7 @@ impl Graph {
                     (false, None) => from(e),
                     _ => continue,
                 };
-                index
-                    .entry(key)
-                    .or_default()
-                    .push((e.from_loc(), e.to_loc()));
+                index.entry(key).or_default().push((e.source(), e.target()));
             }
             index
         });

@@ -134,7 +134,10 @@ impl Vm<'_> {
             c.calls += 1;
         });
         #[cfg(feature = "profile")]
-        (memo(&key, MemoOp::Miss), call(true));
+        {
+            memo(&key, MemoOp::Miss);
+            call(true);
+        }
         let mut round = self.frame.cycle.round();
         self.frame
             .cycle

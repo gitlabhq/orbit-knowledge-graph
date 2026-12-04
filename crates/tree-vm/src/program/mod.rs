@@ -58,6 +58,7 @@ pub(crate) type Key = (Id<Entry>, SmallVec<[Val; 4]>);
 
 #[derive(Debug)]
 pub(crate) struct Match {
+    #[cfg_attr(not(feature = "profile"), expect(dead_code))]
     pub(crate) src: Box<str>,
     pub(crate) pat: Pat,
     pub(crate) depth: u8,

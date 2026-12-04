@@ -136,7 +136,6 @@ tracing = "0.1.44"
 uuid = { version = "1.19.0", features = ["v4", "serde"] }
 bolero = "0.13.4"
 crossbeam-channel = "0.5"
-itertools = "0.14"
 zstd = "0.14.3"
 # Drop transitive crypto providers; hint aws-lc usage so orbit-server's `fips` feature
 # resolves it implicitly. Do not add `fips` here: it would leak into build scripts,

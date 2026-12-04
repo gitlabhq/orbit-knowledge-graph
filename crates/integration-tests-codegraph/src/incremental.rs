@@ -212,11 +212,13 @@ fn index_and_check(yaml: &str, run: &Meter) -> Result<(), Error> {
         graph,
         stops.take(),
         &ontology,
-        &suite.tests,
-        &suite.rows,
-        &suite.graph,
-        &suite.skipped,
-        &suite.limited,
+        Expected {
+            tests: &suite.tests,
+            rows: &suite.rows,
+            graph: &suite.graph,
+            skipped: &suite.skipped,
+            limited: &suite.limited,
+        },
     );
     let dir = tempfile::tempdir().expect("session directory");
     let saved = dir.path().join("session");
@@ -246,11 +248,13 @@ fn index_and_check(yaml: &str, run: &Meter) -> Result<(), Error> {
             graph,
             stops.take(),
             &ontology,
-            &step.tests,
-            &step.rows,
-            &step.graph,
-            &[],
-            &[],
+            Expected {
+                tests: &step.tests,
+                rows: &step.rows,
+                graph: &step.graph,
+                skipped: &[],
+                limited: &[],
+            },
         );
         state = next;
         failures.extend(step_failures);
@@ -259,17 +263,28 @@ fn index_and_check(yaml: &str, run: &Meter) -> Result<(), Error> {
     Ok(())
 }
 
+struct Expected<'a> {
+    tests: &'a [TestCase],
+    rows: &'a BTreeMap<String, Vec<RowsCheck>>,
+    graph: &'a GraphCheck,
+    skipped: &'a [SkippedFile],
+    limited: &'a [SkippedFile],
+}
+
 fn check(
     engine: &Engine,
     (state, report): (Session, Report),
     (stops, counters): (Vec<Stop>, Counters),
     ontology: &Arc<Ontology>,
-    tests: &[TestCase],
-    rows: &BTreeMap<String, Vec<RowsCheck>>,
-    graph: &GraphCheck,
-    skipped: &[SkippedFile],
-    limited: &[SkippedFile],
+    expected: Expected<'_>,
 ) -> (Session, Vec<Failure>) {
+    let Expected {
+        tests,
+        rows,
+        graph,
+        skipped,
+        limited,
+    } = expected;
     let files = |fatal: bool| {
         (stops.iter().filter(|s| s.fatal == fatal))
             .map(|s| (s.name.as_str(), s.label.as_ref()))

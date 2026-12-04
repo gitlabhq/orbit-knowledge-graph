@@ -65,16 +65,18 @@ fn section<'a>(top: Node<'a>, key: &str) -> impl Iterator<Item = (&'a str, Node<
     get(top, key).into_iter().flat_map(entries)
 }
 
+type Loaded<'a> = (
+    Modules<'a>,
+    Vec<(Vec<u32>, Vec<(Vec<u32>, usize)>)>,
+    Vec<usize>,
+);
+
 pub(crate) fn load<'a>(
     pipeline: Node<'a>,
     docs: &[(&'a str, Node<'a>)],
     scopes: &[Option<&str>],
     wholes: &[Vec<&str>],
-) -> R<(
-    Modules<'a>,
-    Vec<(Vec<u32>, Vec<(Vec<u32>, usize)>)>,
-    Vec<usize>,
-)> {
+) -> R<Loaded<'a>> {
     check(pipeline, "pipeline")?;
     let layers = strs(get(pipeline, "layers"));
     let phases: Vec<Node<'a>> = get(pipeline, "phases")
@@ -442,17 +444,18 @@ impl<'a> Modules<'a> {
             let module = &self.modules[m];
             for (k, raw) in section(module.top, "data") {
                 let extend = datum(raw)?.1;
-                if let Some(prior) = from.get(k).map(|&o| &self.modules[o]) {
-                    if prior.rank == module.rank && !extend {
-                        return Err(fail(
-                            raw.parent().unwrap_or(raw),
-                            "data_set_twice",
-                            format!(
-                                "data {k}: {} and {} set it in one layer",
-                                prior.name, module.name
-                            ),
-                        ));
-                    }
+                if let Some(prior) = from.get(k).map(|&o| &self.modules[o])
+                    && prior.rank == module.rank
+                    && !extend
+                {
+                    return Err(fail(
+                        raw.parent().unwrap_or(raw),
+                        "data_set_twice",
+                        format!(
+                            "data {k}: {} and {} set it in one layer",
+                            prior.name, module.name
+                        ),
+                    ));
                 }
                 from.insert(k, m);
                 match (extend, data.get_mut(k), self.scopes[&m].data[k].clone()) {

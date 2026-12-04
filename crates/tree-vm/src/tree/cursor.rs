@@ -197,10 +197,10 @@ impl<'a> Node<'a> {
         let mut walk = self.walk();
         std::iter::from_fn(move || {
             let node = walk.next()?;
-            if prune(node) {
-                if let Some(node) = walk.last.take() {
-                    walk.next = walk.after(node);
-                }
+            if prune(node)
+                && let Some(node) = walk.last.take()
+            {
+                walk.next = walk.after(node);
             }
             Some(node)
         })

@@ -195,10 +195,10 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
         if c.is(k.call) && !c.has_tag(t.implicit_self) && self.deferrable(c) {
             self.defer(c);
         }
-        if c.is(k.binding) {
-            if let Some(steer) = self.binding_order(c, &mut exits) {
-                children = Some(steer);
-            }
+        if c.is(k.binding)
+            && let Some(steer) = self.binding_order(c, &mut exits)
+        {
+            children = Some(steer);
         }
         if c.is(k.scope) {
             self.scope(c, c.tag(t.scoped), c.has_tag(t.hoisted), None);
@@ -337,9 +337,7 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
                 return skip;
             }
         }
-        if self.target(c).is_none() {
-            return None;
-        }
+        self.target(c)?;
         if !c.has(k.rhs) && c.child_sym(k.declaration).is_some() {
             return skip;
         }

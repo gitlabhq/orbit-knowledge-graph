@@ -122,7 +122,7 @@ impl Language {
     pub fn from_alias(s: &str) -> Option<Self> {
         let lower = s.to_ascii_lowercase();
         Self::all()
-            .find(|l| l.0.files.aliases.iter().any(|a| *a == lower))
+            .find(|l| l.0.files.aliases.contains(&lower))
             .or_else(|| Self::all().find(|l| l.extensions().contains(&lower)))
     }
 

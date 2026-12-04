@@ -49,13 +49,13 @@ impl Edge {
         self.attrs[slot] = value + 1;
         self
     }
-    pub fn from_loc(&self) -> crate::tree::value::Loc {
+    pub fn source(self) -> crate::tree::value::Loc {
         crate::tree::value::Loc {
             ti: self.from_tree,
             node: self.from_node,
         }
     }
-    pub fn to_loc(&self) -> crate::tree::value::Loc {
+    pub fn target(self) -> crate::tree::value::Loc {
         crate::tree::value::Loc {
             ti: self.to_tree,
             node: self.to_node,
