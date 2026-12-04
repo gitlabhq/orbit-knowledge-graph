@@ -4,9 +4,9 @@ migrations:
   scope: none
   note: >-
     Observability virtual properties on Pipeline and Job. The fingerprint hashes the
-    node YAML, so declaring them reads as drift, but every one is disabled and
-    resolved at query time: no stored column, no DDL, no extract SQL, and every
-    indexed row is byte-identical.
+    node YAML, so declaring them reads as drift, but every one is resolved at query
+    time: no stored column, no DDL, no extract SQL, and every indexed row is
+    byte-identical.
 - version: 137
   scope: code
   note: "CI images from image:, services: and image variables in .gitlab-ci.yml become ImportedSymbol rows; re-index code to backfill them."

@@ -1884,7 +1884,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_filter_on_a_disabled_virtual_field_as_unknown() {
+    fn rejects_an_equality_filter_on_an_observability_column() {
         let ontology = std::sync::Arc::new(Ontology::load_embedded().unwrap());
         let queries = [
             (
@@ -1903,7 +1903,7 @@ mod tests {
 
             let message = error.to_string();
             assert!(message.contains("observability_trace_id"), "{message}");
-            assert!(!message.contains("virtual column"), "{message}");
+            assert!(message.contains("is not supported"), "{message}");
         }
     }
 }

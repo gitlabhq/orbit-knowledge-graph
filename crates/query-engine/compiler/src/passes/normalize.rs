@@ -267,7 +267,7 @@ mod tests {
     }
 
     #[test]
-    fn star_expansion_omits_disabled_virtual_columns() {
+    fn star_expansion_includes_enabled_virtual_columns() {
         let input = parse_input(
             r#"{"query_type": "traversal", "nodes": [{"id": "p", "entity": "Pipeline", "node_ids": [1], "columns": "*"}]}"#,
         )
@@ -278,10 +278,10 @@ mod tests {
             panic!("expected the star to expand into a list");
         };
         assert!(
-            !columns
+            columns
                 .iter()
-                .any(|column| column.starts_with("observability_")),
-            "star expanded to a column the resolver cannot fill: {columns:?}"
+                .any(|column| column == "observability_trace_id"),
+            "star did not expand to the enabled virtual column: {columns:?}"
         );
     }
 }
