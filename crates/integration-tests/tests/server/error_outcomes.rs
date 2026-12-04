@@ -236,6 +236,29 @@ async fn invalid_query_is_a_caller_error() {
         .await;
 }
 
+#[tokio::test]
+async fn compiler_rejections_are_counted_with_their_own_reason() {
+    let mut server = Server::start().await;
+    let unknown_entity = json!({
+        "query_type": "traversal",
+        "nodes": [{"id": "x", "entity": "NotARealEntity", "columns": ["id"]}],
+        "limit": 1
+    });
+    let malformed = ExecuteQueryRequest {
+        query: "not a query".into(),
+        ..Default::default()
+    };
+
+    for (request, reason) in [(malformed, "parse"), (request(unknown_entity), "ontology")] {
+        let before = server.rejections(reason);
+        let error = server.run(request).await.unwrap_err();
+
+        assert_eq!(error.code, "compile_error");
+        assert_eq!(server.rejections(reason), before + 1, "{reason}");
+        assert_eq!(server.rejections("pipeline"), 0);
+    }
+}
+
 struct Server {
     client: OrbitServiceClient<Channel>,
     analytics: Arc<InMemoryAnalyticsTracker>,
@@ -287,6 +310,28 @@ impl Server {
 
     async fn run(&mut self, request: ExecuteQueryRequest) -> Result<Value, ExecuteQueryError> {
         self.open(request).await.finish().await
+    }
+
+    fn rejections(&self, reason: &str) -> u64 {
+        self.meter_provider.force_flush().unwrap();
+        let metrics = self.metrics.get_finished_metrics().unwrap();
+        let latest = metrics
+            .iter()
+            .rev()
+            .flat_map(|rm| rm.scope_metrics())
+            .flat_map(|sm| sm.metrics())
+            .find(|metric| metric.name() == "gkg.query.engine.compiler.rejected");
+        let Some(AggregatedMetrics::U64(MetricData::Sum(sum))) = latest.map(|m| m.data()) else {
+            return 0;
+        };
+        sum.data_points()
+            .filter(|point| {
+                point
+                    .attributes()
+                    .any(|kv| kv.key.as_str() == "failure_reason" && kv.value.as_str() == reason)
+            })
+            .map(|point| point.value())
+            .sum()
     }
 
     async fn assert_recorded(&self, status: &str, outcome: &str) {

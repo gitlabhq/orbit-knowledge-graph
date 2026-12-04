@@ -1,0 +1,18 @@
+name: Relationship-filtered measures render conditional aggregates on both dialects
+
+query:
+  json: |
+    {"query_type":"aggregation","nodes":[{"id":"a","entity":"Definition","node_ids":[12000,12001]},{"id":"b","entity":"Definition"}],"relationships":[{"type":"CALLS","from":"a","to":"b"}],"group_by":["a.name"],"aggregations":[{"sum":"b.start_line","as":"total"},{"avg":"b.start_line","as":"mean"},{"min":"b.start_line","as":"low"},{"max":"b.start_line","as":"high"},{"count":"b.name","distinct":true,"as":"names"}],"aggregation_sort":"a_name"}
+  gql: |
+    MATCH (a:Definition)-[:CALLS]->(b:Definition) WHERE a.id IN [12000, 12001] RETURN a.name, sum(b.start_line) AS total, avg(b.start_line) AS mean, min(b.start_line) AS low, max(b.start_line) AS high, count(DISTINCT b.name) AS names ORDER BY a.name
+
+physical:
+  clickhouse:
+    sql:
+      contains: ["sumIf(", "avgIf(", "minIf(", "maxIf(", "countDistinctIf("]
+  duckdb:
+    duckdb_codegen:
+      output:
+        sql:
+          contains: ["SUM(", "AVG(", "MIN(", "MAX(", "COUNT(DISTINCT ", "FILTER (WHERE "]
+          not_contains: ["sumIf(", "countDistinctIf("]
