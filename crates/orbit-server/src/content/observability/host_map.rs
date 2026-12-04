@@ -40,10 +40,10 @@ impl TenantRoute {
         format!("{}://{}:{}", self.scheme, self.host, self.port)
     }
 
-    fn transport_is_protected(&self) -> bool {
+    fn transport_is_allowed(&self, allow_plain_http: bool) -> bool {
         match self.scheme.as_str() {
             "https" => true,
-            "http" => self.host_is_loopback(),
+            "http" => allow_plain_http || self.host_is_loopback(),
             _ => false,
         }
     }
@@ -72,11 +72,16 @@ pub fn namespace_ids_nearest_first(traversal_path: &TraversalPath) -> Vec<String
     ids
 }
 
-fn usable_routes(entries: Vec<serde_json::Value>) -> HashMap<String, TenantRoute> {
+fn usable_routes(
+    entries: Vec<serde_json::Value>,
+    allow_plain_http: bool,
+) -> HashMap<String, TenantRoute> {
     entries
         .into_iter()
         .filter_map(|entry| match serde_json::from_value::<TenantRoute>(entry) {
-            Ok(route) if route.transport_is_protected() => Some((route.group_id.clone(), route)),
+            Ok(route) if route.transport_is_allowed(allow_plain_http) => {
+                Some((route.group_id.clone(), route))
+            }
             Ok(route) => {
                 warn!(
                     safe(ERROR_TYPE) = "host_map_insecure_route",
@@ -107,6 +112,7 @@ struct SharedHostMap {
     api_key: String,
     refresh_after: Duration,
     retry_after: Duration,
+    allow_plain_http: bool,
     cache: RwLock<Option<CachedRoutes>>,
     single_flight: Arc<Mutex<()>>,
 }
@@ -140,6 +146,7 @@ impl TenantHostMap {
         api_key: String,
         refresh_after: Duration,
         retry_after: Duration,
+        allow_plain_http: bool,
     ) -> Self {
         Self {
             shared: Arc::new(SharedHostMap {
@@ -148,6 +155,7 @@ impl TenantHostMap {
                 api_key,
                 refresh_after,
                 retry_after,
+                allow_plain_http,
                 cache: RwLock::new(None),
                 single_flight: Arc::new(Mutex::new(())),
             }),
@@ -267,7 +275,10 @@ impl SharedHostMap {
             .json()
             .await?;
 
-        Ok(usable_routes(response.clickhouse_hosts))
+        Ok(usable_routes(
+            response.clickhouse_hosts,
+            self.allow_plain_http,
+        ))
     }
 }
 
@@ -302,6 +313,7 @@ mod tests {
             "key".to_string(),
             Duration::from_secs(300),
             Duration::from_secs(30),
+            false,
         )
     }
 
@@ -516,12 +528,15 @@ mod tests {
 
     #[test]
     fn https_routes_and_loopback_http_routes_are_kept() {
-        let routes = usable_routes(vec![
-            entry("1", "https", "ch.o11y.example"),
-            entry("2", "http", "127.0.0.1"),
-            entry("3", "http", "localhost"),
-            entry("4", "http", "[::1]"),
-        ]);
+        let routes = usable_routes(
+            vec![
+                entry("1", "https", "ch.o11y.example"),
+                entry("2", "http", "127.0.0.1"),
+                entry("3", "http", "localhost"),
+                entry("4", "http", "[::1]"),
+            ],
+            false,
+        );
 
         let mut kept: Vec<&str> = routes.keys().map(String::as_str).collect();
         kept.sort();
@@ -530,13 +545,29 @@ mod tests {
 
     #[test]
     fn plain_http_to_a_remote_host_is_refused() {
-        let routes = usable_routes(vec![
-            entry("1", "http", "10.0.1.5"),
-            entry("2", "http", "ch.o11y.internal"),
-            entry("3", "ftp", "localhost"),
-        ]);
+        let routes = usable_routes(
+            vec![
+                entry("1", "http", "10.0.1.5"),
+                entry("2", "http", "ch.o11y.internal"),
+                entry("3", "ftp", "localhost"),
+            ],
+            false,
+        );
 
         assert!(routes.is_empty(), "{routes:?}");
+    }
+
+    #[test]
+    fn plain_http_to_a_remote_host_is_kept_only_when_explicitly_allowed() {
+        let routes = usable_routes(
+            vec![
+                entry("1", "http", "10.0.1.5"),
+                entry("2", "ftp", "10.0.1.5"),
+            ],
+            true,
+        );
+
+        assert_eq!(routes.keys().collect::<Vec<_>>(), vec!["1"]);
     }
 
     #[test]
@@ -544,14 +575,14 @@ mod tests {
         let mut broken = entry("1", "https", "ch.o11y.example");
         broken.as_object_mut().unwrap().remove("traces_db");
 
-        let routes = usable_routes(vec![broken, entry("2", "https", "ch.o11y.example")]);
+        let routes = usable_routes(vec![broken, entry("2", "https", "ch.o11y.example")], false);
 
         assert_eq!(routes.keys().collect::<Vec<_>>(), vec!["2"]);
     }
 
     #[test]
     fn a_route_without_a_logs_database_still_parses() {
-        let routes = usable_routes(vec![entry("1", "https", "ch.o11y.example")]);
+        let routes = usable_routes(vec![entry("1", "https", "ch.o11y.example")], false);
 
         assert!(routes.contains_key("1"));
     }
