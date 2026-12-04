@@ -55,6 +55,7 @@ mod tests {
     use query_data_model::ClickHouseDataModel;
 
     #[tokio::test]
+    // unit-test: a compilation stage wired without its data model is a server wiring error; every scenario wires the stage correctly, so the error path has no query form
     async fn a_stage_without_its_data_model_fails() {
         let mut ctx = QueryPipelineContext {
             frontend: Frontend::JsonDsl,

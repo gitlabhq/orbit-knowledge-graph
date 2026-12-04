@@ -558,6 +558,7 @@ mod tests {
         use super::*;
 
         #[test]
+        // unit-test: scenario results are far below the ClickHouse block size, so every scenario decodes exactly one Arrow batch
         fn from_batches_multiple_batches() {
             let batch1 = make_batch(vec![
                 ("_orbit_u_id", Arc::new(Int64Array::from(vec![1, 2]))),
@@ -590,6 +591,7 @@ mod tests {
         use super::*;
 
         #[test]
+        // unit-test: the mock authorization service answers every resource type it is asked about, so an authorization response missing a type, which a faulty service can send, never reaches redaction
         fn fail_closed_unknown_entity_type() {
             let mut ctx = ResultContext::new();
             ctx.add_node("u", "User");
@@ -601,6 +603,7 @@ mod tests {
         }
 
         #[test]
+        // unit-test: redaction id and type columns are non-nullable and always projected, so seeded data cannot produce a null or absent one
         fn fail_closed_null_or_missing_id_or_type_denies_row() {
             let batch = make_batch(vec![
                 (
@@ -686,6 +689,7 @@ mod tests {
         }
 
         #[test]
+        // unit-test: seeds keep a File or Definition in the same project as its sibling nodes, so a dynamic node whose own owner is denied while a sibling's owner is allowed needs inconsistent data
         fn dynamic_node_denied_by_own_owner_despite_authorized_sibling() {
             let mut result = project_row_with_definition();
             result.set_owner_ids(&HashMap::from([(("Definition".to_string(), 5000), 1001)]));
@@ -695,6 +699,7 @@ mod tests {
         }
 
         #[test]
+        // unit-test: a dynamic node whose owner lookup returns nothing needs an owner row missing from consistent seeds, so only a hand-built result reaches this deny
         fn dynamic_node_does_not_borrow_sibling_owner() {
             let mut result = project_row_with_definition();
 

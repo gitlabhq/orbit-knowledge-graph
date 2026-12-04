@@ -366,6 +366,7 @@ mod tests {
     use super::*;
 
     #[test]
+    // unit-test: compares our TOON quoting with toon_format over every 4-character string from a 4-symbol alphabet; seeded values cover only a handful of those strings
     fn quoting_matches_the_toon_crate() {
         let alphabet = [
             'a', 't', 'n', 'f', '0', '7', '.', 'e', '-', ' ', ',', ':', '[', '{', '"', '\\', '\n',
