@@ -8,6 +8,9 @@ fixtures:
       - { repeat: 70, text: "}\n" }
       - "function target() {}\n"
 
+limited:
+  - { path: deep.js, label: fqn }
+
 tests:
   - name: "the innermost definition keeps the last 64 segments of its qualified name"
     query: |

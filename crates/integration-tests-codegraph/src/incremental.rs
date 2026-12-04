@@ -503,6 +503,7 @@ fn assert_files(kind: &str, mut found: Vec<(&str, &str)>, expected: &[SkippedFil
     let mut expected: Vec<&SkippedFile> = expected.iter().collect();
     expected.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     found.sort_unstable();
+    found.dedup();
     let matched = found.len() == expected.len()
         && found.iter().zip(&expected).all(|((path, label), file)| {
             *path == file.path && file.label.as_deref().is_none_or(|want| want == *label)

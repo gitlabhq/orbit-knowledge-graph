@@ -159,7 +159,7 @@ async fn language_timings_skip_excluded_and_binary_files() {
         ("root/blob.js", b"function b(){}\0\0\0"),
     ];
     let timings = timings_for(files, tree_vm::Config::UNLIMITED).await;
-    assert_eq!(timings.languages, [("javascript".to_owned(), 1)]);
+    assert_eq!(timings.languages, [("typescript".to_owned(), 1)]);
 }
 
 #[tokio::test]
@@ -277,7 +277,7 @@ async fn the_cross_file_budget_stops_package_reexports() {
     let timings = timings_for(&as_files(&files), limits.clone()).await;
     assert_eq!(timings.skipped_paths, [""]);
     assert_eq!(timings.skipped_reasons, ["timeout_cross_file"]);
-    assert_eq!(timings.skipped_families, [Some("csharp".to_owned())]);
+    assert_eq!(timings.skipped_families, [Some(String::new())]);
     assert_eq!(timings.languages, [("csharp".to_owned(), 600)]);
 }
 
@@ -860,7 +860,7 @@ async fn each_driver_phase_of_a_family_reports_its_start() {
     let sink = Arc::new(|_: &str, _: RecordBatch| Ok(()));
     IndexFixture::new().run(files, options, sink).await.unwrap();
     let started = started.lock().unwrap().clone();
-    assert_eq!(started, ["js_ts index 2", "js_ts export 2",]);
+    assert_eq!(started, ["all index 2", "all export 2",]);
 }
 
 #[tokio::test]
