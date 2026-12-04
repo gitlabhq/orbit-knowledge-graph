@@ -66,8 +66,9 @@ shebang on line 1, a PEP 723 `# /// script` block at the top of a Python file,
 and a tool directive pass. A directive passes only in its exact form, for
 example `# shellcheck disable=SC2086`. A suppression may end with a reason:
 `// ast-grep-ignore: <rule-id> -- <reason>`, because the log-safety lint asks
-for one. A Rust test opt-in, `// unit-test: <reason>`, also passes. The list
-is `DIRECTIVES` in `check.py`.
+for one. The list is `DIRECTIVES` in `check.py`. A Rust test opt-in,
+`// unit-test: <reason>`, passes only in the files that the unit-test gate
+includes, and that gate rejects an opt-in that is not above a test.
 
 Not covered, because the check has no rule for the language: TOML, SQL,
 protobuf, Jsonnet, Jinja templates, HCL, Dockerfiles, Robot Framework files,
@@ -143,10 +144,11 @@ data-correctness scenarios check query results, and indexer scenarios check
 indexing. A Rust unit test is opt-in, for logic that YAML cannot reach.
 
 `check.py` flags every Rust test without an opt-in: a `#[test]`,
-`#[tokio::test]`, or `#[rstest]` function, and each subtest name in a
-`run_subtests!` call. With no arguments it checks every file that
-`config.toml` includes. Lefthook passes the staged files, which it reads from
-the git index. It uses only the Python standard library.
+`#[tokio::test]`, or `#[rstest]` function. It also rejects an opt-in that is
+not in the attribute and comment block above a test. With no arguments it
+checks every file that `config.toml` includes. Lefthook passes the staged
+files, which it reads from the git index. It uses only the Python standard
+library.
 
 `config.toml` holds the regexes, the minimum reason length, and the `include`
 globs, which scope the gate to the query engine. Change a pattern or a path there, not in the script.

@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import yaml
@@ -48,7 +49,6 @@ DIRECTIVES = [
         r"/\*\s*istanbul ignore (next|if|else|file)\s*\*/",
         r"(#|//)\s*ast-grep-ignore: [a-z0-9-]+(, ?[a-z0-9-]+)*( -- \S.*)?",
         r"#\s*gitleaks:allow",
-        r"//\s*unit-test:.*",
         r"/\*\*\s*@jsxImportSource \S+\s*\*/",
     )
 ]
@@ -139,8 +139,12 @@ def area_file(path: str) -> str:
     return f"{parts[0]}.yaml" if len(parts) > 1 else "root.yaml"
 
 
-def is_directive(text: str, line: int) -> bool:
-    return (line == 1 and SHEBANG.fullmatch(text) is not None) or any(d.fullmatch(text) for d in DIRECTIVES)
+def is_directive(path: str, text: str, line: int) -> bool:
+    return (
+        (line == 1 and SHEBANG.fullmatch(text) is not None)
+        or any(d.fullmatch(text) for d in DIRECTIVES)
+        or (UNIT_TEST_OPT_IN.fullmatch(text) is not None and any(g.fullmatch(path) for g in UNIT_TEST_FILES))
+    )
 
 
 def hint(text: str) -> str:
@@ -151,6 +155,13 @@ def glob_to_regex(glob: str) -> re.Pattern:
     parts = re.split(r"(\*\*/|\*\*|\*|\?)", glob)
     tokens = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
     return re.compile("".join(tokens.get(part, re.escape(part)) for part in parts))
+
+
+UNIT_TEST_OPT_IN = re.compile(r"//\s*unit-test:.*")
+UNIT_TEST_FILES = [
+    glob_to_regex(glob)
+    for glob in tomllib.loads((HERE.parent / "unit-tests" / "config.toml").read_text())["include"]
+]
 
 
 class UniqueKeyLoader(yaml.SafeLoader):
@@ -197,7 +208,7 @@ def scan() -> list[Finding]:
         match = json.loads(line)
         start = match["range"]["start"]["line"] + 1
         text = match["text"].strip()
-        if match["ruleId"].startswith("comments-") and not is_directive(text, start):
+        if match["ruleId"].startswith("comments-") and not is_directive(match["file"], text, start):
             findings.append(Finding(match["file"], start, text, match["ruleId"]))
     return sorted(findings)
 

@@ -18,30 +18,28 @@ fn opted_in() {}
 // unit-test: crypto
 fn short_reason() {}
 
+// unit-test: production code cannot carry an opt-in
 async fn seed(ctx: &TestContext) {}
-
-run_subtests!(
-    &ctx,
-    retained::plain_subtest,
-    // unit-test: reads raw path rows before redaction
-    retained::opted_in_subtest,
-);
 """.splitlines()
 
 
 class CheckTest(unittest.TestCase):
     def test_every_test_without_an_opt_in_is_rejected(self):
-        rejected, _ = check("p.rs", SOURCE)
-        self.assertEqual(rejected, ["p.rs/plain_test/2", "p.rs/async_test/6", "p.rs/plain_subtest/20"])
+        rejected, _, _ = check("p.rs", SOURCE)
+        self.assertEqual(rejected, ["p.rs/plain_test/2", "p.rs/async_test/6"])
 
     def test_short_reasons_are_reported_separately(self):
-        _, short = check("p.rs", SOURCE)
+        _, short, _ = check("p.rs", SOURCE)
         self.assertEqual(short, ["p.rs/short_reason/14"])
 
-    def test_helpers_and_opted_in_tests_pass(self):
-        rejected, short = check("p.rs", SOURCE)
+    def test_opt_ins_outside_a_test_are_rejected(self):
+        _, _, stray = check("p.rs", SOURCE)
+        self.assertEqual(stray, ["p.rs:16"])
+
+    def test_opted_in_tests_pass(self):
+        rejected, short, _ = check("p.rs", SOURCE)
         names = {entry.split("/")[1] for entry in rejected + short}
-        self.assertFalse(names & {"seed", "opted_in", "opted_in_subtest"})
+        self.assertNotIn("opted_in", names)
 
 
 if __name__ == "__main__":

@@ -16,7 +16,8 @@ GUIDANCE = f"""\
 Behavior tests belong in YAML: plan-shape fixtures for compiler output,
 data-correctness scenarios for query results, and indexer scenarios for indexing.
 
-A Rust unit test is opt-in. Put this on the line above `fn`, with a reason:
+A Rust unit test is opt-in. Put this on the line above `fn`, with a reason.
+An opt-in anywhere else is rejected:
 
     // unit-test: <why only a Rust test can check this>
 
@@ -60,25 +61,6 @@ def tests(lines: list[str]) -> list[tuple[str, int, int]]:
     return found
 
 
-def subtests(lines: list[str]) -> list[tuple[str, int, int]]:
-    found = []
-    for index, text in enumerate(lines):
-        if not PATTERNS["subtest_macro"].search(text):
-            continue
-        depth = text.count("(") - text.count(")")
-        line = index + 1
-        while depth > 0 and line < len(lines):
-            depth += lines[line].count("(") - lines[line].count(")")
-            name = PATTERNS["subtest_name"].match(lines[line])
-            if name and name.group(1) != "ctx":
-                top = line
-                while top and lines[top - 1].strip().startswith("//"):
-                    top -= 1
-                found.append((name.group(1), top + 1, line + 1))
-            line += 1
-    return found
-
-
 def reason(lines: list[str], top: int, end: int) -> str | None:
     for text in lines[top - 1 : end]:
         if match := PATTERNS["opt_in"].search(text):
@@ -86,32 +68,40 @@ def reason(lines: list[str], top: int, end: int) -> str | None:
     return None
 
 
-def check(path: str, lines: list[str]) -> tuple[list[str], list[str]]:
-    rejected, short = [], []
-    for name, top, end in tests(lines) + subtests(lines):
+def check(path: str, lines: list[str]) -> tuple[list[str], list[str], list[str]]:
+    rejected, short, stray = [], [], []
+    claimed = set()
+    for name, top, end in tests(lines):
+        claimed.update(range(top, end + 1))
         given = reason(lines, top, end)
         if given is None:
             rejected.append(f"{path}/{name}/{end}")
         elif len(given) < MIN_REASON:
             short.append(f"{path}/{name}/{end}")
-    return rejected, short
+    for number, text in enumerate(lines, 1):
+        if number not in claimed and PATTERNS["opt_in"].search(text):
+            stray.append(f"{path}:{number}")
+    return rejected, short, stray
 
 
 def main(files: list[str]) -> int:
-    rejected, short = [], []
+    rejected, short, stray = [], [], []
     for path in checked_files(files):
         source = git("show", f":{path}") if files else Path(path).read_text()
         found = check(path, source.splitlines())
         rejected += found[0]
         short += found[1]
-    if not rejected and not short:
+        stray += found[2]
+    if not rejected and not short and not stray:
         return 0
     if rejected:
         print("tests rejected:", *rejected, sep="\n")
     if short:
         print(f"\nopt-ins with a reason under {MIN_REASON} characters:", *short, sep="\n")
-    count = len(rejected) + len(short)
-    print(f"\n{count} {'test needs' if count == 1 else 'tests need'} a YAML fixture or an opt-in.")
+    if stray:
+        print("\nopt-ins that are not above a test function:", *stray, sep="\n")
+    count = len(rejected) + len(short) + len(stray)
+    print(f"\n{count} {'finding needs' if count == 1 else 'findings need'} a YAML fixture or a fixed opt-in.")
     print(f"\n{GUIDANCE}")
     return 1
 
