@@ -773,6 +773,7 @@ check_docs_i18n_markdown:
       changes:
         - docs-locale/${LOCALE_CODE}/**/*
   script:
+    - vale --config=".vale.ini" --minAlertLevel error docs-locale/${LOCALE_CODE}/docs-gitlab-com/
     - vale --config="docs-locale/${LOCALE_CODE}/.vale.ini" --minAlertLevel error docs-locale/${LOCALE_CODE}/docs-gitlab-com/
     - markdownlint-cli2 "docs-locale/${LOCALE_CODE}/docs-gitlab-com/**/*.md"
     - lychee --offline --include-fragments docs-locale/${LOCALE_CODE}/docs-gitlab-com/**/*.md
