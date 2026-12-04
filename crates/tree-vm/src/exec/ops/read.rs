@@ -1,71 +1,45 @@
 use crate::exec::Content;
-use crate::exec::ops::{Op, Shared, Sink, Writes};
-use crate::exec::store::Reads;
+use crate::exec::ops::{Context, State};
 use crate::plan::{At, Res};
 use crate::program::TreeSets;
-use crate::sentinel::Stop;
 
-/// Fetches the content of the inputs passed without it: those this run parses, or a whole set's members.
-pub(crate) struct Read;
-
-fn name<'a>(run: &Shared<'a>, part: u32) -> &'a str {
-    run.inputs[part as usize].name
+/// The inputs passed without content that a read fetches: those this run parses, or a whole set's
+/// members.
+pub(super) fn partitions(cx: &Context<'_>, fan_out: Option<Res>) -> Vec<u32> {
+    let unread = |i: u32| {
+        let input = &cx.inputs[i as usize];
+        matches!(input.content, Content::Unread) && !cx.texts.contains_key(input.name)
+    };
+    match fan_out {
+        Some(Res::Parsed) => cx.parsed().into_iter().filter(|&i| unread(i)).collect(),
+        _ => (0..cx.inputs.len() as u32)
+            .filter(|&i| unread(i) && cx.members[i as usize] != TreeSets::default())
+            .collect(),
+    }
 }
 
-impl Op for Read {
-    fn partitions(&self, run: &Shared<'_>, at: At) -> Vec<u32> {
-        let unread = |i: u32| {
-            let input = &run.inputs[i as usize];
-            matches!(input.content, Content::Unread) && !run.texts.contains_key(input.name)
-        };
-        match run.node(at).fan_out {
-            Some(Res::Parsed) => run.parsed().into_iter().filter(|&i| unread(i)).collect(),
-            _ => (0..run.inputs.len() as u32)
-                .filter(|&i| unread(i) && run.members[i as usize] != TreeSets::default())
-                .collect(),
-        }
-    }
+pub(super) fn call(cx: &Context<'_>, part: u32) -> Option<String> {
+    let name = cx.inputs[part as usize].name;
+    cx.source.read(name).and_then(|b| String::from_utf8(b).ok())
+}
 
-    fn call(&self, run: &Shared<'_>, _: At, part: u32) -> Writes {
-        Writes::Text(
-            run.source
-                .read(name(run, part))
-                .and_then(|b| String::from_utf8(b).ok()),
-        )
-    }
-
-    /// A parse input without content fails as unread; a fresh set member with no grammar has no tree
-    /// either way, and its failure waits for this read to name the reason.
-    fn set(
-        &self,
-        run: &Shared<'_>,
-        sink: &mut Sink,
-        at: At,
-        part: u32,
-        writes: Writes,
-    ) -> Result<Reads, Stop> {
-        let Writes::Text(text) = writes else {
-            unreachable!("a read writes text")
-        };
-        let input = run.inputs[part as usize];
-        let parsing = run.node(at).fan_out == Some(Res::Parsed);
-        let member = !parsing && run.seen.fresh(input.name) && input.grammar.is_none();
-        let unread = run.engine.image.runtime.failures.unread.clone();
-        match text {
-            Some(text) => {
-                sink.texts.push((input.name.into(), Some(text)));
-                if member {
-                    sink.fails
-                        .insert((at, part), (input.name.into(), String::new(), None));
-                }
-            }
-            None if parsing || member => {
-                _ = sink
-                    .fails
-                    .insert((at, part), (input.name.into(), unread, None))
-            }
-            None => {}
+/// A parse input without content fails as unread; a fresh set member with no grammar has no tree
+/// either way, and its failure waits for this read to name the reason.
+pub(super) fn apply(cx: &Context<'_>, state: &mut State, at: At, part: u32, text: Option<String>) {
+    let input = cx.inputs[part as usize];
+    let parsing = cx.node(at).fan_out == Some(Res::Parsed);
+    let member = !parsing && cx.seen.fresh(input.name) && input.grammar.is_none();
+    let reason = match text {
+        Some(text) => {
+            state.texts.insert(input.name.into(), Some(text));
+            member.then(String::new)
         }
-        Ok(Reads::new())
+        None if parsing || member => Some(cx.engine.image.runtime.failures.unread.clone()),
+        None => None,
+    };
+    if let Some(reason) = reason {
+        state
+            .failures
+            .insert((at, part), (input.name.into(), reason, None));
     }
 }

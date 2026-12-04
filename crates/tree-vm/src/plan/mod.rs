@@ -426,24 +426,35 @@ impl Plan {
         let Some(Res::Trees { sets: own, .. }) = node.fan_out else {
             return false;
         };
-        let owns = |x: &Node| {
-            x.writes.iter().any(|w| {
-                w.overlaps(Res::Trees {
-                    sets: own,
-                    shape: false,
-                })
-            })
-        };
-        let walks = |x: &Node| matches!(x.op, OpId::Walk(_));
-        walks(earlier)
-            && walks(node)
-            && earlier.fan_out == node.fan_out
-            && owns(earlier)
-            && owns(node)
+        earlier.fan_out == node.fan_out
+            && earlier.owns()
+            && node.owns()
             && node.selects.is_empty()
-            && node
-                .reads
-                .iter()
+            && (node.reads.iter())
                 .all(|r| matches!(r, Res::Trees { sets, .. } if sets.0 & !own.0 == 0))
     }
+}
+
+impl Node {
+    /// Whether it writes the slots it fans out over.
+    pub(crate) fn owns(&self) -> bool {
+        (self.fan_out).is_some_and(|f| self.writes.iter().any(|w| w.overlaps(f)))
+    }
+
+    pub(crate) fn reshapes(&self) -> bool {
+        (self.writes.iter()).any(|w| matches!(w, Res::Trees { shape: true, .. }))
+    }
+
+    /// The tree sets it reads that are not its own to write.
+    pub(crate) fn foreign(&self) -> TreeSets {
+        let own = if self.owns() { sets(&self.writes).0 } else { 0 };
+        TreeSets(sets(&self.reads).0 & !own)
+    }
+}
+
+pub(crate) fn sets(res: &[Res]) -> TreeSets {
+    TreeSets(res.iter().fold(0, |m, r| match r {
+        Res::Trees { sets, .. } => m | sets.0,
+        _ => m,
+    }))
 }

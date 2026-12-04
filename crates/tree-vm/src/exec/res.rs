@@ -5,7 +5,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::id::Id;
-use crate::exec::store::{Read, Reads, Store};
+use crate::exec::store::Store;
 use crate::exec::{Failure, Fingerprint};
 use crate::plan::At;
 use crate::program::TreeSets;
@@ -24,9 +24,18 @@ pub(crate) struct Trees {
     /// The slots numbered for readers, a layout each slot's own writes drop.
     #[rkyv(with = rkyv::with::Skip)]
     settled: FxHashSet<u32>,
-    /// Slots out with the writer items that own them, until the last of them applies.
+    /// Slots reserved for the writer items that own them, until the last of them is done.
     #[rkyv(with = rkyv::with::Skip)]
-    pub(crate) lent: std::sync::Mutex<BTreeMap<u32, Slot>>,
+    taken: std::sync::Mutex<BTreeMap<u32, TakenSlot>>,
+}
+
+/// A reserved slot: present between items, the set it belongs to, the items still to take it, and
+/// whether one wrote it.
+struct TakenSlot {
+    slot: Option<Slot>,
+    set: Id<TreeSet>,
+    pending: u32,
+    wrote: bool,
 }
 
 impl Trees {
@@ -34,24 +43,78 @@ impl Trees {
         (self.slots.iter().enumerate()).filter_map(|(s, slot)| Some((s as u32, slot.as_ref()?)))
     }
 
-    pub(crate) fn of(&self, sets: TreeSets) -> Vec<u32> {
-        let lent = self.lent.lock().expect("lent slots");
-        let mut of: Vec<u32> = (self.live().chain(lent.iter().map(|(&s, slot)| (s, slot))))
+    /// The slots of the sets, reserved ones included, with each slot in hand.
+    pub(crate) fn of(&mut self, sets: TreeSets) -> Vec<(u32, &Slot)> {
+        let taken = self.taken.get_mut().expect("taken slots");
+        let taken = taken
+            .iter()
+            .filter_map(|(&s, l)| Some((s, l.slot.as_ref()?)));
+        let mut of: Vec<(u32, &Slot)> = (self.slots.iter().enumerate())
+            .filter_map(|(s, slot)| Some((s as u32, slot.as_ref()?)))
+            .chain(taken)
             .filter(|(_, slot)| sets.has(slot.set))
-            .map(|(s, _)| s)
             .collect();
-        of.sort_unstable();
+        of.sort_unstable_by_key(|&(s, _)| s);
         of
     }
 
-    /// Lends slots to the items that write them.
-    pub(crate) fn lend(&mut self, slots: &[u32]) {
-        let lent = self.lent.get_mut().expect("lent slots");
+    /// Reserves slots for the items that write them, once per writer.
+    pub(crate) fn reserve(&mut self, slots: &[u32]) {
+        let taken = self.taken.get_mut().expect("taken slots");
         for &s in slots {
-            if let Some(slot) = self.slots[s as usize].take() {
-                lent.insert(s, slot);
+            let fresh = self.slots[s as usize].take().map(|slot| TakenSlot {
+                set: slot.set,
+                slot: Some(slot),
+                pending: 0,
+                wrote: false,
+            });
+            if !taken.contains_key(&s)
+                && let Some(f) = fresh
+            {
+                taken.insert(s, f);
+            }
+            if let Some(l) = taken.get_mut(&s) {
+                l.pending += 1;
             }
         }
+    }
+
+    /// Takes a reserved slot for one writer item.
+    pub(crate) fn take_slot(&self, s: u32) -> Option<Slot> {
+        self.taken
+            .lock()
+            .expect("taken slots")
+            .get_mut(&s)?
+            .slot
+            .take()
+    }
+
+    /// Puts a reserved slot back from a writer item; none drops it.
+    pub(crate) fn put_slot(&self, s: u32, slot: Option<Slot>, wrote: bool) {
+        let mut taken = self.taken.lock().expect("taken slots");
+        let l = taken.get_mut(&s).expect("a taken slot");
+        (l.slot, l.pending, l.wrote) = (slot, l.pending - 1, l.wrote || wrote);
+    }
+
+    /// Puts back the slots no writer still owes, and names those written.
+    pub(crate) fn return_slots(&mut self) -> Vec<(u32, Id<TreeSet>)> {
+        let done: Vec<(u32, TakenSlot)> = self
+            .taken
+            .get_mut()
+            .expect("taken slots")
+            .extract_if(.., |_, l| l.pending == 0)
+            .collect();
+        let mut wrote = Vec::new();
+        for (s, l) in done {
+            if l.wrote {
+                wrote.push((s, l.set));
+            }
+            match l.slot {
+                Some(slot) => self.wrote(s, slot),
+                None => _ = self.settled.remove(&s),
+            }
+        }
+        wrote
     }
 
     /// Puts a slot back after a write, so readers number it again.
@@ -78,19 +141,11 @@ impl Trees {
         self.slots.get_mut(s as usize)?.take()
     }
 
-    /// Opens slots' trees to structural writes, then numbers the other slots of the read sets for
-    /// readers; an input's group first orders its mounted trees. A settled tree keeps its numbers.
-    pub(crate) fn ready(&mut self, open: &[u32], read: TreeSets, vocab: Vocab<'_>) {
-        for &s in open {
-            let settled = self.settled.contains(&s);
-            self.settled.remove(&s);
-            if settled && let Some(slot) = &mut self.slots[s as usize] {
-                slot.trees.iter_mut().for_each(Tree::reopen);
-            }
-        }
-        let todo: Vec<u32> = (self.of(read).into_iter())
-            .filter(|s| !open.contains(s) && !self.settled.contains(s))
-            .collect();
+    /// Numbers the unsettled slots of the read sets for readers; an input's group first orders its
+    /// mounted trees.
+    pub(crate) fn ready(&mut self, read: TreeSets, vocab: Vocab<'_>) {
+        let mut todo: Vec<u32> = self.of(read).into_iter().map(|(s, _)| s).collect();
+        todo.retain(|s| !self.settled.contains(s));
         let input = self.input;
         let mut held: Vec<(u32, Slot)> = (todo.iter())
             .filter_map(|&s| Some((s, self.slots[s as usize].take()?)))
@@ -204,10 +259,18 @@ impl Rows {
 }
 
 /// What an index's entries cover: one slot's trees, or every slot of a set.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Of {
-    Slot(u32),
     Set(u32),
+    Slot(u32),
+}
+
+impl Of {
+    pub(crate) fn id(self) -> u32 {
+        match self {
+            Of::Slot(s) | Of::Set(s) => s,
+        }
+    }
 }
 
 /// An index's entries: per anchor and key, the nodes its rules matched. A slot's anchors are each
@@ -279,19 +342,4 @@ impl Inputs {
 pub(crate) type IndexKey = (Of, u32);
 
 /// Index entries, built at the barrier before their readers and published read-only.
-#[derive(Default)]
-pub(crate) struct Index(Store<IndexKey, Arc<Entries>>);
-
-impl Index {
-    pub(crate) fn get(&self, key: &IndexKey) -> Option<(Reads, Arc<Entries>)> {
-        self.0.get(key).map(|(r, e)| (r.clone(), e.clone()))
-    }
-
-    pub(crate) fn put(&mut self, reads: &Reads, key: IndexKey, entries: Entries) {
-        self.0.put(reads, key, Arc::new(entries));
-    }
-
-    pub(crate) fn drop(&mut self, delta: &[Read]) {
-        self.0.drop(delta);
-    }
-}
+pub(crate) type Index = Store<IndexKey, Arc<Entries>>;

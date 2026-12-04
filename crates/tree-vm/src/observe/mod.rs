@@ -84,11 +84,10 @@ pub enum Event<'a> {
         part: u32,
         pass: u32,
     },
-    /// A derived value built: `why` is the input whose write dropped the last one, none on the first build.
+    /// A derived value built.
     Built {
         res: Res,
         part: u32,
-        why: Option<Res>,
     },
     Fired {
         at: u32,

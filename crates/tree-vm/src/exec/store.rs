@@ -154,7 +154,7 @@ impl<K: Hash + Eq + Clone, V> Store<K, V> {
     }
 
     /// Moves every value into another store under the reads it was built from.
-    pub(crate) fn fold(&mut self, into: &mut Store<K, V>) {
+    pub(crate) fn move_into(&mut self, into: &mut Store<K, V>) {
         for (k, (b, v)) in self.entries.drain() {
             into.put(&self.buckets[b as usize].0, k, v);
         }

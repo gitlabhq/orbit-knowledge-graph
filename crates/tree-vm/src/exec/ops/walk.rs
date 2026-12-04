@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use crate::base::id::Id;
 use crate::exec::edit;
-use crate::exec::ops::{Op, Shared, Sink, Writes, end};
+use crate::exec::ops::{Context, Output, State, end};
 use crate::exec::res::settle;
 use crate::exec::store::{Read, Reads, SHAPE, TAG};
 use crate::plan::{At, Program, Res};
@@ -12,94 +12,90 @@ use crate::tree::value::{Loc, Val};
 use crate::tree::{Slot, Tree, Trees, tree_id};
 use crate::vm::{Frame, Name, Staged, Value, Values, View, Vm};
 
-/// The walk op: over one slot, each tree, its own first and then those mounted into it, runs the
-/// passes its rule sets pick, and then its started modules finish.
-pub(crate) struct Walk;
-
-impl Op for Walk {
-    fn partitions(&self, run: &Shared<'_>, at: At) -> Vec<u32> {
-        run.slots(run.node(at).fan_out)
-    }
-
-    /// Runs over the slot, taking it from the lent slots when the node writes it: numbered for
-    /// readers unless the node reshapes it. A slot without a kind the node needs is skipped.
-    fn call(&self, run: &Shared<'_>, at: At, part: u32) -> Writes {
-        let skip = |slot| Writes::Walk {
+/// Walks one slot: each tree, its own first and then those mounted into it, runs the passes its
+/// rule sets pick, and then its started modules finish. A node that writes the slot takes it for
+/// the walk, numbered for readers unless the node reshapes it; a slot without a kind the node needs
+/// is skipped.
+pub(super) fn call(cx: &Context<'_>, at: At, part: u32) -> Output {
+    let node = cx.node(at);
+    let mut slot = match node.owns() {
+        true => cx.trees.take_slot(part),
+        false => None,
+    };
+    let held = match &slot {
+        Some(slot) => cx.holds(at, slot),
+        None => (cx.trees.slots.get(part as usize).and_then(Option::as_ref))
+            .is_none_or(|slot| cx.holds(at, slot)),
+    };
+    if !held {
+        if node.owns() {
+            cx.trees.put_slot(part, slot, false);
+        }
+        return Output::Walk {
             done: Ok(()),
             out: Staged::default(),
-            wrote: false,
-            slot,
         };
-        let mut slot = match run.owns(at) {
-            true => run.trees.lent.lock().expect("lent slots").remove(&part),
-            false => None,
-        };
-        let held = match &slot {
-            Some(slot) => run.holds(at, slot),
-            None => run
-                .trees
-                .slots
-                .get(part as usize)
-                .and_then(Option::as_ref)
-                .is_none_or(|slot| run.holds(at, slot)),
-        };
-        if !held {
-            return skip(slot);
-        }
-        if let Some(slot) = &mut slot {
-            match run
-                .node(at)
-                .writes
-                .iter()
-                .any(|w| matches!(w, Res::Trees { shape: true, .. }))
-            {
-                true => slot.trees.iter_mut().for_each(Tree::reopen),
-                false => settle(slot, run.trees.input, run.engine.vocab()),
-            }
-        }
-        let mut item = Item::new(run, at, part, slot.as_mut());
-        let done = item.run();
-        let Item { frame, wrote, .. } = item;
-        Writes::Walk {
-            done,
-            out: frame.out,
-            wrote,
-            slot,
+    }
+    if let Some(slot) = &mut slot {
+        match node.reshapes() {
+            true => slot.trees.iter_mut().for_each(Tree::reopen),
+            false => settle(slot, cx.trees.input, cx.engine.vocab()),
         }
     }
+    let mut item = Item::new(cx, at, part, slot.as_mut());
+    let done = item.run();
+    let Item { frame, wrote, .. } = item;
+    if node.owns() {
+        let lost = matches!(&done, Err(stop) if cx.fails(at, part, stop) && !cx.limits.cancelled());
+        cx.trees.put_slot(part, slot.filter(|_| !lost), wrote);
+    }
+    Output::Walk {
+        done,
+        out: frame.out,
+    }
+}
 
-    fn set(
-        &self,
-        run: &Shared<'_>,
-        sink: &mut Sink,
-        at: At,
-        part: u32,
-        writes: Writes,
-    ) -> Result<Reads, Stop> {
-        let Writes::Walk { done, out, .. } = writes else {
-            unreachable!("a walk writes walk output")
-        };
-        if let Err(stop) = done {
-            if run.limits.cancelled() {
-                return Err(stop);
-            }
-            run.stopped(sink, at, part, out.name, stop);
-            return Ok(Reads::new());
+/// Records the item's rows and edges; a tree's stop fails its input, a scope's stop over settled
+/// sets ends the node.
+pub(super) fn apply(
+    cx: &Context<'_>,
+    state: &mut State,
+    at: At,
+    part: u32,
+    done: Result<(), Stop>,
+    out: Staged,
+) -> Result<Reads, Stop> {
+    if let Err(stop) = done {
+        if cx.limits.cancelled() {
+            return Err(stop);
         }
-        sink.rows.set((at, part), out.rows);
-        let owner = match run.node(at).fan_out {
-            Some(Res::Parsed) => (false, part, at),
-            _ => (true, at, part),
-        };
-        sink.edges.set(owner, out.edges);
-        Ok(out.reads.into_iter().map(end).collect())
+        match (cx.fails(at, part, &stop), out.name) {
+            (true, Some(name)) => {
+                let reason = cx.engine.reason(cx.engine.image.plan.limit(at), &stop);
+                state
+                    .failures
+                    .insert((at, part), (name, reason, Some(stop)));
+                if !cx.node(at).owns() {
+                    state.drops.push(part);
+                }
+            }
+            _ => _ = state.stops.entry(at).or_insert(stop),
+        }
+        return Ok(Reads::new());
     }
+    state.rows.set((at, part), out.rows);
+    let owner = match cx.node(at).fan_out {
+        Some(Res::Parsed) => (false, part, at),
+        _ => (true, at, part),
+    };
+    state.edges.set(owner, out.edges);
+    Ok(out.reads.into_iter().map(end).collect())
 }
 
 /// One walk item: the slot it walks, held when the node writes it, and the slot's one store of
 /// values. A write to the slot drops what read its trees; the end of a tree's visit releases them.
 struct Item<'r, 'a> {
-    run: &'r Shared<'a>,
+    run: &'r Context<'a>,
     at: At,
     s: u32,
     held: Option<&'r mut Slot>,
@@ -112,10 +108,10 @@ struct Item<'r, 'a> {
 }
 
 impl<'r, 'a> Item<'r, 'a> {
-    fn new(run: &'r Shared<'a>, at: At, s: u32, held: Option<&'r mut Slot>) -> Self {
+    fn new(run: &'r Context<'a>, at: At, s: u32, held: Option<&'r mut Slot>) -> Self {
         let node = run.node(at);
         let own = held.as_ref().map_or(0, |slot| TreeSets::only(slot.set).0);
-        let read = Shared::sets(&node.reads).0 & !own;
+        let read = crate::plan::sets(&node.reads).0 & !own;
         let name = match &held {
             Some(slot) => slot.trees[0].name.clone(),
             None => run.trees.slots[s as usize]
@@ -323,7 +319,7 @@ impl<'r, 'a> Item<'r, 'a> {
     }
 }
 
-fn trees<'v>(run: &'v Shared<'_>, held: &'v Option<&mut Slot>, s: u32, read: u64) -> Trees<'v> {
+fn trees<'v>(run: &'v Context<'_>, held: &'v Option<&mut Slot>, s: u32, read: u64) -> Trees<'v> {
     Trees::Store {
         slots: &run.trees.slots,
         own: held.as_deref().map(|slot| (s, slot)),
@@ -332,7 +328,7 @@ fn trees<'v>(run: &'v Shared<'_>, held: &'v Option<&mut Slot>, s: u32, read: u64
 }
 
 fn view<'v>(
-    run: &'v Shared<'_>,
+    run: &'v Context<'_>,
     at: At,
     program: &'v Program,
     meter: &'v Meter,
@@ -349,6 +345,6 @@ fn view<'v>(
         index: Some(&run.index),
         own: held.as_deref().map(|slot| (s, slot.set)),
         at,
-        wide: Some(&run.wide),
+        memo: Some(&run.memo),
     }
 }

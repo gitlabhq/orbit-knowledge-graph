@@ -27,7 +27,7 @@ use crate::tree::graph::{End, Graph};
 use crate::tree::symbols::{Symbols, TreeSet};
 use crate::tree::value::{Distinct, Loc, Val, Vals};
 use crate::tree::{Edge, EdgeKind, GroupIds, Node, NodeSpec, Trees, split, tree_id};
-pub(crate) use memo::{Cycle, Kept, Wide};
+pub(crate) use memo::{Cycle, Kept, RunMemo};
 
 type Args = SmallVec<[Vals; 3]>;
 
@@ -44,9 +44,32 @@ pub(crate) struct View<'t> {
     pub(crate) index: Option<&'t Index>,
     /// The slot this call writes, and its set.
     pub(crate) own: Option<(u32, Id<TreeSet>)>,
-    /// The node the call runs under, and the run-wide memo entries it shares.
+    /// The node the call runs under, and the memo entries it shares with the run.
     pub(crate) at: u32,
-    pub(crate) wide: Option<&'t Wide>,
+    pub(crate) memo: Option<&'t RunMemo>,
+}
+
+impl<'t> View<'t> {
+    /// A view with no graph, index, held slot or shared memo.
+    pub(crate) fn new(
+        engine: &'t Engine,
+        program: &'t Program,
+        meter: &'t Meter,
+        trees: Trees<'t>,
+        at: u32,
+    ) -> Self {
+        View {
+            engine,
+            program,
+            meter,
+            trees,
+            graph: None,
+            index: None,
+            own: None,
+            at,
+            memo: None,
+        }
+    }
 }
 
 /// One item's call scratch: memo cycles, the reads of the open call, and the writes staged until
@@ -79,8 +102,8 @@ pub(crate) struct Staged {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Name {
     Memo(Key),
-    /// A memo entry that read none of the running slot, shared run-wide under its node and rules.
-    Wide(u32, u8, Key),
+    /// A memo entry that read none of the running slot, shared run-memo under its node and rules.
+    RunMemo(u32, u8, Key),
     State(u8),
     Order(u32),
     Scope(Loc),
@@ -302,7 +325,7 @@ impl<'t> Vm<'t> {
         let (reads, found) = index.get(&(of, ix))?;
         let mut mine = self.frame.reads.borrow_mut();
         reads.iter().for_each(|&r| add(&mut mine, r));
-        Some(found)
+        Some(found.clone())
     }
 
     /// Runs a case table at a node: per case in rule order, match, guard, fire; a group fires once,

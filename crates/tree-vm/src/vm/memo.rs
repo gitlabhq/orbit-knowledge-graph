@@ -80,27 +80,27 @@ impl Cycle {
     }
 }
 
-/// Run-wide memo entries: those published at the last barrier, and one segment per worker that only
-/// that worker writes, so no write contends. A barrier drops what its writes met and folds the
+/// Memo entries shared across the run: those published at the last barrier, and one segment per worker that only
+/// that worker writes, so no write contends. A barrier drops what its writes met and moves the
 /// segments into the published part.
-pub(crate) struct Wide {
+pub(crate) struct RunMemo {
     published: Store<Name, Vals>,
     segments: Box<[Mutex<Store<Name, Vals>>]>,
 }
 
-impl Default for Wide {
+impl Default for RunMemo {
     fn default() -> Self {
         let segments = (0..=rayon::current_num_threads())
             .map(|_| Mutex::default())
             .collect();
-        Wide {
+        RunMemo {
             published: Store::default(),
             segments,
         }
     }
 }
 
-impl Wide {
+impl RunMemo {
     fn segment(&self) -> &Mutex<Store<Name, Vals>> {
         let last = self.segments.len() - 1;
         &self.segments[rayon::current_thread_index().map_or(last, |i| i.min(last))]
@@ -124,12 +124,12 @@ impl Wide {
             .put(reads, name, vals);
     }
 
-    pub(crate) fn fold(&mut self, delta: &[Read]) {
+    pub(crate) fn merge(&mut self, delta: &[Read]) {
         self.published.drop(delta);
         for segment in self.segments.iter_mut() {
             let segment = segment.get_mut().expect("unpoisoned");
             segment.drop(delta);
-            segment.fold(&mut self.published);
+            segment.move_into(&mut self.published);
         }
     }
 }
@@ -229,9 +229,13 @@ impl Vm<'_> {
         let Name::Memo(key) = name else {
             unreachable!("a memo name")
         };
-        let wide =
-            (self.view.wide).map(|w| (w, Name::Wide(self.view.at, self.rules as u8, key.clone())));
-        if let Some((w, name)) = &wide
+        let run_memo = (self.view.memo).map(|w| {
+            (
+                w,
+                Name::RunMemo(self.view.at, self.rules as u8, key.clone()),
+            )
+        });
+        if let Some((w, name)) = &run_memo
             && let Some((reads, found)) = w.get(name)
         {
             merge(self.frame.reads.get_mut(), &reads);
@@ -296,13 +300,10 @@ impl Vm<'_> {
         }
         let own = self.slot();
         let shared = within.0.is_empty() && reads.iter().all(|r| r.part_of() != Some(own));
-        if let (true, true, Some((w, name))) = (
-            written == self.frame.written && cache == Cache::On,
-            shared,
-            wide,
-        ) {
+        let keep = written == self.frame.written && cache == Cache::On;
+        if let (true, true, Some((w, name))) = (keep, shared, run_memo) {
             w.put(&reads, name, found.clone());
-        } else if written == self.frame.written && cache == Cache::On {
+        } else if keep {
             let within = (!within.0.is_empty()).then_some(within);
             #[cfg(feature = "profile")]
             engine.on(Event::Stored {

@@ -15,7 +15,7 @@ const STREAMS: [(&str, &str); 7] = [
     ("plan", "group\tat\tname"),
     ("ran", "ts_ms\tgroup\tat\tpart\tpass\tns"),
     ("requeued", "ts_ms\tgroup\tat\tpart\tpass\tby"),
-    ("built", "ts_ms\tgroup\tres\tpart\twhy"),
+    ("built", "ts_ms\tgroup\tres\tpart"),
     ("released", "ts_ms\tgroup\tres\tpart\tbytes"),
     ("kills", "ts_ms\tgroup\tstop"),
     (
@@ -114,8 +114,8 @@ impl Observer for Tsv {
             Event::Requeued { node, part, pass } => {
                 writeln!(files[2], "{ts:.3}\t{group}\t{node}\t{part}\t{pass}")
             }
-            Event::Built { res, part, why } => {
-                writeln!(files[3], "{ts:.3}\t{group}\t{res:?}\t{part}\t{why:?}")
+            Event::Built { res, part } => {
+                writeln!(files[3], "{ts:.3}\t{group}\t{res:?}\t{part}")
             }
             Event::Killed(stop) => writeln!(files[5], "{ts:.3}\t{group}\t{stop}"),
             _ => Ok(()),
