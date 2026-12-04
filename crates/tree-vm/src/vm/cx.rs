@@ -1,7 +1,7 @@
 use std::marker::PhantomData;
 
 use crate::base::id::Id;
-use crate::exec::store::{Read, STATE, add};
+use crate::exec::store::{Read, add};
 use crate::program::host::{Access, Arg, Entry, Registration};
 use crate::program::out::Row;
 use crate::sentinel::{Axis, Stop};
@@ -137,7 +137,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
             M::start(self, root);
         }
         let vm = &mut *self.vm;
-        let used = Read::part(STATE + self.slot, vm.slot());
+        let used = Read::state(self.slot, vm.slot());
         if read || write {
             add(vm.frame.reads.get_mut(), used);
         }

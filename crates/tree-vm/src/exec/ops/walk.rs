@@ -270,10 +270,8 @@ impl<'r, 'a> Item<'r, 'a> {
                         edits,
                     );
                     let tag = Read::part(TAG, self.s);
-                    match shape {
-                        true => self.values.drop(&[tag, Read::part(SHAPE, self.s)]),
-                        false => self.values.drop(&[tag]),
-                    }
+                    let reads = [tag, Read::part(SHAPE, self.s)];
+                    self.values.drop(&reads[..1 + usize::from(shape)]);
                     self.wrote = true;
                     replaced |= moved;
                 }

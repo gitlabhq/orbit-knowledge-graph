@@ -11,7 +11,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::id::Id;
 use crate::exec::res::{Edges, Index, Of, Prints, Rows, Trees as Store};
-use crate::exec::store::{ENDS, Grain, Read, Reads, SET, TAG};
+use crate::exec::store::{ENDS, Grain, Read, Reads, TAG};
 use crate::exec::work::{self, World};
 use crate::exec::{Content, Engine, Failure, Fingerprint, Input, Report, Session, Source, Whole};
 use crate::observe::Event;
@@ -340,10 +340,7 @@ impl Engine {
 
 /// A slot's writes as reads they change: its trees and its set's.
 fn wrote(s: u32, set: Id<TreeSet>) -> [Read; 2] {
-    [
-        Read::part(TAG, s),
-        Read::new(SET + set.get() as u8, Grain::Whole, 0),
-    ]
+    [Read::part(TAG, s), Read::set(set.get() as u32)]
 }
 
 /// Every edge end.
@@ -484,12 +481,10 @@ impl Run<'_> {
     fn release(&mut self, last: &[Res]) {
         for &res in last {
             match res {
-                Res::Edges(_) => self.shared.graph.drop(&[edges()]),
+                Res::Edges(_) => _ = self.shared.graph.drop(&[edges()]),
                 Res::Trees { sets, .. } => {
-                    let gone: Vec<Read> = sets
-                        .iter()
-                        .map(|set| Read::new(SET + set.get() as u8, Grain::Whole, 0))
-                        .collect();
+                    let gone: Vec<Read> =
+                        sets.iter().map(|set| Read::set(set.get() as u32)).collect();
                     self.shared.index.drop(&gone);
                 }
                 _ => {}

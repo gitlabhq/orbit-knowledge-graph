@@ -3,9 +3,9 @@ use std::ops::Range;
 use std::sync::mpsc;
 use std::time::Instant;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
-use crate::exec::store::{Read, Reads};
+use crate::exec::store::{Read, Reads, Store};
 use crate::observe::Event;
 use crate::plan::{At, Plan, Res};
 use crate::sentinel::Stop;
@@ -45,7 +45,7 @@ pub(crate) fn run<W: World>(plan: &Plan, w: &mut W) -> Result<(), Stop> {
             },
         );
     }
-    let mut readers: FxHashMap<Read, BTreeSet<Item>> = FxHashMap::default();
+    let mut readers: Store<Item, ()> = Store::default();
     let mut sccs = plan.sccs.iter().peekable();
     while let Some(scc) = sccs.next() {
         if !scc.cyclic {
@@ -73,15 +73,12 @@ pub(crate) fn run<W: World>(plan: &Plan, w: &mut W) -> Result<(), Stop> {
             while let Some((at, only)) = todo.pop_first() {
                 let (done, delta, stopped) = items(plan, w, at..at + 1, only, pass as u32)?;
                 for (item, reads) in done {
-                    readers.values_mut().for_each(|r| _ = r.remove(&item));
-                    reads
-                        .iter()
-                        .for_each(|&r| _ = readers.entry(r).or_default().insert(item));
+                    readers.put(&reads, item, ());
                 }
                 if stopped {
                     break 'passes;
                 }
-                for &(node, part) in delta.iter().filter_map(|d| readers.get(d)).flatten() {
+                for (node, part) in readers.drop(&delta) {
                     let (queue, pass) = match node > at {
                         true if pass == 0 => continue,
                         true => (&mut todo, pass),

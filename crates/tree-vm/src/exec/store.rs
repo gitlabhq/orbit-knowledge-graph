@@ -25,6 +25,22 @@ impl Read {
         Read::new(res, Grain::Part, u64::from(at))
     }
 
+    /// A whole tree set; sets fit in 64 ids, so set ids stay below the module states.
+    pub(crate) fn set(set: u32) -> Read {
+        assert!(set < 64, "a tree set id fits TreeSets");
+        Read::new(SET + set as u8, Grain::Whole, 0)
+    }
+
+    /// A module's state on one slot.
+    pub(crate) fn state(module: u8, slot: u32) -> Read {
+        Read::part(
+            STATE
+                .checked_add(module)
+                .expect("at most 128 module states"),
+            slot,
+        )
+    }
+
     /// The partition a Part read names.
     pub(crate) fn part_of(self) -> Option<u32> {
         ((self.0 >> 54) & 3 == Grain::Part as u64).then_some((self.0 & AT) as u32)
@@ -34,13 +50,13 @@ impl Read {
         self.0 >> 56
     }
 
-    fn whole(self) -> bool {
-        (self.0 >> 54) & 3 == Grain::Whole as u64
+    /// Stands for every read of the resource, at any grain.
+    fn any(self) -> Read {
+        Read(self.res() << 56 | 3 << 54)
     }
 
-    /// Whether a write `self` changed what `other` read.
-    pub(crate) fn meets(self, other: Read) -> bool {
-        self.res() == other.res() && (self.whole() || other.whole() || self.0 & AT == other.0 & AT)
+    fn whole(self) -> bool {
+        (self.0 >> 54) & 3 == Grain::Whole as u64
     }
 }
 
@@ -49,8 +65,8 @@ impl Read {
 pub(crate) const TAG: u8 = 0;
 pub(crate) const SHAPE: u8 = 1;
 pub(crate) const ENDS: u8 = 2;
-pub(crate) const SET: u8 = 3;
-pub(crate) const STATE: u8 = 128;
+const SET: u8 = 3;
+const STATE: u8 = 128;
 
 /// A sorted set of reads.
 pub(crate) type Reads = SmallVec<[Read; 4]>;
@@ -66,11 +82,13 @@ pub(crate) fn merge(reads: &mut Reads, more: &[Read]) {
 }
 
 /// Values bucketed by the reads they were built from; a write drops every bucket it meets, so a
-/// present value is a valid one.
+/// present value is a valid one. Buckets are found by each read they hold, and by resource for a
+/// whole write.
 pub(crate) struct Store<K, V> {
     entries: FxHashMap<K, (u32, V)>,
     buckets: Vec<(Reads, Vec<K>)>,
     by: FxHashMap<Reads, u32>,
+    readers: FxHashMap<Read, Vec<u32>>,
 }
 
 impl<K, V> Default for Store<K, V> {
@@ -79,6 +97,7 @@ impl<K, V> Default for Store<K, V> {
             entries: FxHashMap::default(),
             buckets: Vec::new(),
             by: FxHashMap::default(),
+            readers: FxHashMap::default(),
         }
     }
 }
@@ -97,9 +116,13 @@ impl<K: Hash + Eq + Clone, V> Store<K, V> {
         let b = match self.by.get(reads) {
             Some(&b) => b,
             None => {
+                let b = self.buckets.len() as u32;
                 self.buckets.push((reads.clone(), Vec::new()));
-                let b = self.buckets.len() as u32 - 1;
                 self.by.insert(reads.clone(), b);
+                for &r in reads {
+                    self.readers.entry(r).or_default().push(b);
+                    self.readers.entry(r.any()).or_default().push(b);
+                }
                 b
             }
         };
@@ -107,18 +130,27 @@ impl<K: Hash + Eq + Clone, V> Store<K, V> {
         self.entries.insert(k, (b, v));
     }
 
-    /// Drops the values whose reads meet a write.
-    pub(crate) fn drop(&mut self, delta: &[Read]) {
-        for (b, (reads, keys)) in self.buckets.iter_mut().enumerate() {
-            if keys.is_empty() || !reads.iter().any(|&r| delta.iter().any(|&d| d.meets(r))) {
-                continue;
-            }
-            for k in keys.drain(..) {
-                if self.entries.get(&k).is_some_and(|e| e.0 == b as u32) {
-                    self.entries.remove(&k);
+    /// Drops the values whose reads meet a write, and returns their keys.
+    pub(crate) fn drop(&mut self, delta: &[Read]) -> Vec<K> {
+        let mut gone = Vec::new();
+        for &d in delta {
+            let whole = Read::new(d.res() as u8, Grain::Whole, 0);
+            let keys = match d.whole() {
+                true => vec![d.any()],
+                false => vec![d, whole],
+            };
+            for key in keys {
+                for &b in self.readers.get(&key).into_iter().flatten() {
+                    for k in self.buckets[b as usize].1.drain(..) {
+                        if self.entries.get(&k).is_some_and(|e| e.0 == b) {
+                            self.entries.remove(&k);
+                            gone.push(k);
+                        }
+                    }
                 }
             }
         }
+        gone
     }
 
     /// Moves every value into another store under the reads it was built from.
@@ -128,5 +160,6 @@ impl<K: Hash + Eq + Clone, V> Store<K, V> {
         }
         self.buckets.clear();
         self.by.clear();
+        self.readers.clear();
     }
 }

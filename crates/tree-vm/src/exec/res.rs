@@ -5,7 +5,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::id::Id;
-use crate::exec::store::{Read, Reads, Store, TAG};
+use crate::exec::store::{Read, Reads, Store};
 use crate::exec::{Failure, Fingerprint};
 use crate::plan::At;
 use crate::program::TreeSets;
@@ -23,7 +23,7 @@ pub(crate) struct Trees {
     pub(crate) input: Id<TreeSet>,
     /// The slots numbered for readers, a layout each slot's own writes drop.
     #[rkyv(with = rkyv::with::Skip)]
-    settled: Store<u32, ()>,
+    settled: FxHashSet<u32>,
     /// Slots out with the writer items that own them, until the last of them applies.
     #[rkyv(with = rkyv::with::Skip)]
     pub(crate) lent: std::sync::Mutex<BTreeMap<u32, Slot>>,
@@ -56,7 +56,7 @@ impl Trees {
 
     /// Puts a slot back after a write, so readers number it again.
     pub(crate) fn wrote(&mut self, s: u32, slot: Slot) {
-        self.settled.drop(&[Read::part(TAG, s)]);
+        self.settled.remove(&s);
         self.slots[s as usize] = Some(slot);
     }
 
@@ -74,7 +74,7 @@ impl Trees {
     }
 
     pub(crate) fn drop(&mut self, s: u32) -> Option<Slot> {
-        self.settled.drop(&[Read::part(TAG, s)]);
+        self.settled.remove(&s);
         self.slots.get_mut(s as usize)?.take()
     }
 
@@ -82,14 +82,14 @@ impl Trees {
     /// readers; an input's group first orders its mounted trees. A settled tree keeps its numbers.
     pub(crate) fn ready(&mut self, open: &[u32], read: TreeSets, vocab: Vocab<'_>) {
         for &s in open {
-            let settled = self.settled.get(&s).is_some();
-            self.settled.drop(&[Read::part(TAG, s)]);
+            let settled = self.settled.contains(&s);
+            self.settled.remove(&s);
             if settled && let Some(slot) = &mut self.slots[s as usize] {
                 slot.trees.iter_mut().for_each(Tree::reopen);
             }
         }
         let todo: Vec<u32> = (self.of(read).into_iter())
-            .filter(|s| !open.contains(s) && self.settled.get(s).is_none())
+            .filter(|s| !open.contains(s) && !self.settled.contains(s))
             .collect();
         let input = self.input;
         let mut held: Vec<(u32, Slot)> = (todo.iter())
@@ -99,8 +99,7 @@ impl Trees {
             .for_each(|(_, slot)| settle(slot, input, vocab));
         for (s, slot) in held {
             self.slots[s as usize] = Some(slot);
-            self.settled
-                .put(&Reads::from_slice(&[Read::part(TAG, s)]), s, ());
+            self.settled.insert(s);
         }
     }
 }
