@@ -324,8 +324,9 @@ impl<'t> Vm<'t> {
     /// a stopping case ends the node. Results union.
     pub(crate) fn run_cases(&mut self, cases: &'t Cases, args: &[Vals]) -> Vals {
         let node = args.first().and_then(|a| a.first()).and_then(|v| v.loc());
-        let kind = node.map(|h| self.cursor(h).kind());
-        let table = cases.of(kind);
+        let at = node.map(|h| self.cursor(h));
+        let root = at.is_some_and(|c| c.index() == c.tree().root);
+        let table = cases.of(at.map(|c| c.kind()), root);
         let slots = table.iter().map(|c| c.slots).max().unwrap_or(0);
         let mut w = self.frame.scratch.pop().unwrap_or_else(|| Scratch::new(0));
         w.reset(slots.max(args.len()));

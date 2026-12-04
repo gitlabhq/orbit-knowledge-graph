@@ -110,11 +110,15 @@ pub(crate) struct Case {
 pub(crate) struct Cases {
     pub(crate) by_kind: FxHashMap<u16, Box<[Arc<Case>]>>,
     pub(crate) wildcard: Box<[Arc<Case>]>,
+    inner: Option<Box<Cases>>,
 }
 
 impl Cases {
     pub(crate) fn new(cases: Vec<Case>) -> Self {
-        let cases: Vec<Arc<Case>> = cases.into_iter().map(Arc::new).collect();
+        Self::table(cases.into_iter().map(Arc::new).collect())
+    }
+
+    fn table(cases: Vec<Arc<Case>>) -> Self {
         let kinds = |c: &Case| {
             c.pattern
                 .as_ref()
@@ -130,10 +134,27 @@ impl Cases {
             });
         }
         let wildcard = cases.iter().filter(|c| wild(c)).cloned().collect();
-        Cases { by_kind, wildcard }
+        let rooted = |c: &Arc<Case>| {
+            c.pattern
+                .as_ref()
+                .is_some_and(|m| m.depth == 0 && m.pat.rooted())
+        };
+        let inner = (cases.iter().any(rooted)).then(|| {
+            Box::new(Self::table(
+                cases.iter().filter(|c| !rooted(c)).cloned().collect(),
+            ))
+        });
+        Cases {
+            by_kind,
+            wildcard,
+            inner,
+        }
     }
 
-    pub(crate) fn of(&self, kind: Option<u16>) -> &[Arc<Case>] {
+    pub(crate) fn of(&self, kind: Option<u16>, root: bool) -> &[Arc<Case>] {
+        if let (false, Some(inner)) = (root, &self.inner) {
+            return inner.of(kind, root);
+        }
         kind.and_then(|k| self.by_kind.get(&k))
             .unwrap_or(&self.wildcard)
     }

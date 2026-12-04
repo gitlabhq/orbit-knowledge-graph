@@ -164,6 +164,12 @@ pub enum Pat {
     Desc(Box<Pat>, KindFilter),
 }
 
+impl Pat {
+    pub fn rooted(&self) -> bool {
+        matches!(self, Pat::NodeSpec { flags, .. } if flags >> 4 != 0)
+    }
+}
+
 #[derive(Debug)]
 pub enum TplText<T> {
     None,
