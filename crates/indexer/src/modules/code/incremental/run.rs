@@ -186,10 +186,8 @@ pub(in crate::modules::code) fn run(
         (report.changed.iter()).filter(|name| !failures.contains(name.as_str())),
         &sizes,
     );
-    let mut seen = FxHashSet::default();
     let (scope_kills, cuts): (Vec<_>, Vec<_>) = (stops.into_iter())
         .filter(|(_, stop)| !stop.fatal || !failed.contains(stop.name.as_str()))
-        .filter(|(_, stop)| stop.fatal || seen.insert((stop.label.clone(), stop.name.clone())))
         .partition(|(_, stop)| stop.fatal);
     let unread = |failure: &tree_vm::ext::Failure| failure.reason == "fault_file_read";
     let to_skip =
