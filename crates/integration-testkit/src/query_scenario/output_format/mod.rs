@@ -28,6 +28,7 @@ pub struct OutputExpect {
 trait Encoding {
     type Formatter: ResultFormatter;
     const FORMATTER: Self::Formatter;
+    fn version() -> String;
     fn decode(text: &str, output: &PipelineOutput) -> Value;
     fn check(_value: &Value, _graph: &Value, _label: &str) {}
 }
@@ -55,10 +56,7 @@ fn assert_encoded<E: Encoding>(
 ) {
     let (formatted, version, name) = E::FORMATTER.format_stamped(output);
     assert_eq!(name.as_ref(), format, "{label}: {format} format name");
-    assert!(
-        !version.is_empty(),
-        "{label}: {format} output has no format version"
-    );
+    assert_eq!(version, E::version(), "{label}: {format} format version");
     let Value::String(text) = formatted else {
         panic!("{label}: {format} output must be a string, got {formatted}");
     };
