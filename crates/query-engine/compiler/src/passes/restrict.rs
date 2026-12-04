@@ -97,12 +97,24 @@ fn enforce_entity_access_levels(
     Ok(())
 }
 
-fn admin_only(
+fn check_field(
     model: &(impl query_data_model::OrbitQueryModel + ?Sized),
-    entity: &str,
+    alias: &str,
+    entity: Option<&str>,
     property: &str,
-) -> bool {
-    model.admin_only(entity, property)
+    usage: &str,
+) -> Result<()> {
+    let Some(entity) = entity else {
+        return Err(QueryError::Restrict(format!(
+            "{usage} on node \"{alias}\": the node has no entity, so administrator access cannot be checked"
+        )));
+    };
+    if model.admin_only(entity, property) {
+        return Err(QueryError::Restrict(format!(
+            "{usage} for {entity}: field requires administrator access"
+        )));
+    }
+    Ok(())
 }
 
 pub fn restrict(
@@ -121,98 +133,83 @@ pub fn restrict(
     }
 
     for node in &input.nodes {
-        let Some(entity) = node.entity.as_deref() else {
-            continue;
-        };
-
-        for prop in node.filters.keys() {
-            if admin_only(model, entity, prop) {
-                return Err(QueryError::Restrict(format!(
-                    "filter on \"{prop}\" for {entity}: field requires administrator access"
-                )));
+        for (prop, filters) in &node.filters {
+            check_field(
+                model,
+                &node.id,
+                node.entity.as_deref(),
+                prop,
+                &format!("filter on \"{prop}\""),
+            )?;
+            for (rhs_node, rhs_prop) in filters.iter().filter_map(|f| f.rhs_column.as_ref()) {
+                check_field(
+                    model,
+                    rhs_node,
+                    input.entity_of(rhs_node),
+                    rhs_prop,
+                    &format!("filter on \"{rhs_prop}\""),
+                )?;
             }
         }
-
-        if let Some(ColumnSelection::All) = &node.columns {
-            return Err(QueryError::PipelineInvariant(
-                "restrict requires expanded columns; normalization must run first".into(),
-            ));
-        }
-
-        if let Some(ColumnSelection::List(columns)) = &node.columns
-            && let Some(column) = columns
-                .iter()
-                .find(|column| admin_only(model, entity, column))
-        {
-            return Err(QueryError::Restrict(format!(
-                "column \"{column}\" for {entity}: field requires administrator access"
-            )));
+        match &node.columns {
+            Some(ColumnSelection::All) => {
+                return Err(QueryError::PipelineInvariant(
+                    "restrict requires expanded columns; normalization must run first".into(),
+                ));
+            }
+            Some(ColumnSelection::List(columns)) => {
+                for column in columns {
+                    check_field(
+                        model,
+                        &node.id,
+                        node.entity.as_deref(),
+                        column,
+                        &format!("column \"{column}\""),
+                    )?;
+                }
+            }
+            None => {}
         }
     }
 
-    if let Some(ob) = &input.order_by
-        && let Some(entity) = input.entity_of(&ob.node)
-        && admin_only(model, entity, &ob.property)
-    {
-        return Err(QueryError::Restrict(format!(
-            "order_by on \"{}\" for {entity}: field requires administrator access",
-            ob.property
-        )));
+    if let Some(ob) = &input.order_by {
+        let usage = format!("order_by on \"{}\"", ob.property);
+        check_field(
+            model,
+            &ob.node,
+            input.entity_of(&ob.node),
+            &ob.property,
+            &usage,
+        )?;
     }
 
     for agg in &input.aggregation.metrics {
-        let Some(prop) = agg.expr.property() else {
-            continue;
-        };
-        let Some(entity) = input.entity_of(agg.expr.node()) else {
-            continue;
-        };
-        if admin_only(model, entity, prop) {
-            return Err(QueryError::Restrict(format!(
-                "aggregation on \"{prop}\" for {entity}: field requires administrator access"
-            )));
+        if let Some(prop) = agg.expr.property() {
+            let usage = format!("aggregation on \"{prop}\"");
+            let node = agg.expr.node();
+            check_field(model, node, input.entity_of(node), prop, &usage)?;
         }
     }
 
     for (node, property) in crate::input::property_groups(&input.aggregation.group_by) {
-        let Some(entity) = input.entity_of(node) else {
-            continue;
-        };
-        if admin_only(model, entity, property) {
-            return Err(QueryError::Restrict(format!(
-                "group_by on \"{}\" for {entity}: field requires administrator access",
-                property
-            )));
-        }
-    }
-
-    for node in &input.nodes {
-        if node.entity.is_none() {
-            continue;
-        }
-        for filters in node.filters.values() {
-            for filter in filters {
-                if let Some((rhs_node, rhs_prop)) = &filter.rhs_column
-                    && let Some(rhs_entity) = input.entity_of(rhs_node)
-                    && admin_only(model, rhs_entity, rhs_prop)
-                {
-                    return Err(QueryError::Restrict(format!(
-                        "filter on \"{rhs_prop}\" for {rhs_entity}: field requires administrator access"
-                    )));
-                }
-            }
-        }
+        check_field(
+            model,
+            node,
+            input.entity_of(node),
+            property,
+            &format!("group_by on \"{property}\""),
+        )?;
     }
 
     for predicate in input.conditions() {
         for (node_id, prop) in predicate.node_properties() {
-            if let Some(entity) = input.entity_of(node_id)
-                && admin_only(model, entity, prop)
-            {
-                return Err(QueryError::Restrict(format!(
-                    "filter on \"{prop}\" for {entity}: field requires administrator access"
-                )));
-            }
+            check_field(
+                model,
+                node_id,
+                input.entity_of(node_id),
+                prop,
+                &format!("filter on \"{prop}\""),
+            )?;
         }
     }
 
@@ -381,9 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn non_admin_node_without_entity_is_skipped() {
-        let ont = ontology();
-        let ctx = non_admin_ctx();
+    fn non_admin_fields_on_entityless_node_fail_closed() {
         let input = Input {
             query_type: QueryType::Traversal,
             nodes: vec![InputNode {
@@ -394,7 +389,8 @@ mod tests {
             }],
             ..Input::default()
         };
-        assert!(apply(&input, &ont, &ctx).is_ok());
+        let error = apply(&input, &ontology(), &non_admin_ctx()).unwrap_err();
+        assert!(matches!(error, QueryError::Restrict(_)), "{error}");
     }
 
     fn input_with_order_by(property: &str) -> Input {
