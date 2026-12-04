@@ -478,7 +478,6 @@ message Observability {
   optional uint64 host_map_retry_after_seconds = 4 [(buf.validate.field).required = true, (buf.validate.field).uint64.gte = 1];
   optional uint64 request_timeout_seconds = 5 [(buf.validate.field).required = true, (buf.validate.field).uint64.gte = 1];
   optional uint64 query_timeout_seconds = 6 [(buf.validate.field).required = true, (buf.validate.field).uint64.gte = 1];
-  optional uint64 max_result_rows = 7 [(buf.validate.field).required = true, (buf.validate.field).uint64.gte = 1];
 }
 
 message ObjectStorage {
