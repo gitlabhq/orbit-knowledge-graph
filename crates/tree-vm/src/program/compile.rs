@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::base::error::Error;
@@ -300,7 +300,7 @@ pub(crate) fn build(
     let regexes = RefCell::new(Vec::new());
     let vocab = Vocab { symbols, declared };
     let c = Compiler::new(
-        &registry, modules, &shared, &ids, &settings, &tables, vocab, &indexes, &regexes, &budgets,
+        &registry, modules, &ids, &settings, &tables, vocab, &indexes, &regexes, &budgets,
     )?;
     let mut defs = Vec::new();
     let overrides = c.defs(&mut defs)?;
@@ -349,9 +349,28 @@ pub(crate) fn build(
     };
     lay_out(&mut plan, phases_of, &groups, declared, parse);
     budgets.check()?;
+    let sets = (settings.iter())
+        .map(|values| {
+            (names.iter())
+                .map(|&name| {
+                    let texts = values.get(name).map(DataSpec::texts).unwrap_or_default();
+                    let found = |k: u32| k != 0;
+                    crate::pattern::DataSet {
+                        kinds: (texts.iter().map(|t| symbols.kinds.get(t)))
+                            .filter(|&k| found(k.into()))
+                            .collect(),
+                        syms: (texts.iter().map(|t| symbols.syms.get(t)))
+                            .filter(|&s| found(s))
+                            .collect(),
+                    }
+                })
+                .collect()
+        })
+        .collect();
     let runtime = Runtime {
         registry,
         data,
+        sets,
         enclosing,
         roles,
         rows,
@@ -877,7 +896,6 @@ struct Rules {
 struct Compiler<'a> {
     registry: &'a Registry,
     m: &'a Modules<'a>,
-    shared: &'a BTreeMap<String, DataSpec>,
     modules: Vec<String>,
     data: &'a HashMap<String, u16>,
     values: &'a [BTreeMap<String, DataSpec>],
@@ -900,7 +918,6 @@ impl<'a> Compiler<'a> {
     fn new(
         registry: &'a Registry,
         m: &'a Modules<'a>,
-        shared: &'a BTreeMap<String, DataSpec>,
         data: &'a HashMap<String, u16>,
         values: &'a [BTreeMap<String, DataSpec>],
         tables: &'a Tables,
@@ -963,7 +980,6 @@ impl<'a> Compiler<'a> {
             modules: registry.modules.iter().map(|m| m.name.to_owned()).collect(),
             registry,
             m,
-            shared,
             data,
             values,
             defs,
@@ -1013,21 +1029,6 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    fn owners(&self, pattern: Node<'_>, owner: Option<u8>) -> Vec<Option<u8>> {
-        let read = Cell::new(false);
-        if owner.is_none() {
-            let probe = |_: &str| {
-                read.set(true);
-                Some(Vec::new())
-            };
-            let _ = pattern::pattern(pattern, &mut Slots::new(), self.symbols, &probe);
-        }
-        match read.get() {
-            true => (0..self.values.len()).map(|at| Some(at as u8)).collect(),
-            false => vec![owner],
-        }
-    }
-
     fn matcher(
         &self,
         pattern: Node<'_>,
@@ -1035,20 +1036,31 @@ impl<'a> Compiler<'a> {
         owner: Option<u8>,
         params: &[String],
     ) -> R<Match> {
-        let values = owner.map_or(self.shared, |at| &self.values[usize::from(at)]);
-        let data = |name: &str| match values.get(name) {
-            None if !self.data.contains_key(name) => None,
-            spec => Some(spec.map(DataSpec::texts).unwrap_or_default()),
+        let owners = match owner {
+            Some(at) => &self.values[usize::from(at)..=usize::from(at)],
+            None => self.values,
         };
+        let texts = |name: &str| -> Vec<String> {
+            (owners.iter().filter_map(|v| v.get(name)))
+                .flat_map(DataSpec::texts)
+                .collect()
+        };
+        let data = |name: &str| Some((*self.data.get(name)?, texts(name)));
         let mut slots = Slots::params(params);
         let pat = pattern::pattern(pattern, &mut slots, self.symbols, &data)?;
         let Some((depth, filter)) = pattern::anchor_kinds(&pat) else {
             return err("bad_anchor", "must match a node kind or capture $ROOT");
         };
-        let kinds = match filter.kinds.is_empty() || filter.negate {
-            true => vec![0],
-            false => filter.kinds.clone(),
-        };
+        let named = |d: &u16| self.data.iter().find(|&(_, at)| at == d).map(|(n, _)| n);
+        let bound = (filter.data.iter().filter_map(named))
+            .flat_map(|n| texts(n))
+            .map(|t| self.symbols.kinds.get(&t));
+        let mut kinds: Vec<u16> = filter.kinds.iter().copied().chain(bound).collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        if kinds.is_empty() || filter.negate {
+            kinds = vec![0];
+        }
         Ok(Match {
             src: src.into(),
             pat,
@@ -1194,31 +1206,28 @@ impl<'a> Compiler<'a> {
                 )));
             }
             let pattern = rule.and_then(pattern_of).zip(rule);
-            let owners = pattern.map_or(vec![owner], |(p, _)| self.owners(p, owner));
-            for at in owners {
-                let m = (pattern.map(|(p, r)| self.matcher(p, r.src(), at, params)))
-                    .transpose()
-                    .map_err(in_rule)?;
-                let own = m
-                    .as_ref()
-                    .map_or_else(|| Slots::params(params), |m| m.slots.clone());
-                let cell = RefCell::new(own);
-                let scope = self.scope(&cell, false, shared, owner);
-                let guard = rule.and_then(when_of).map(|w| scope.expr(w));
-                let guard = guard.transpose().map_err(in_rule)?;
-                let value = scope
-                    .expr(value.top())
-                    .map_err(|e| in_rule(within(value.src())(e)))?;
-                compiled.push(Case {
-                    group: 0,
-                    pattern: m.map(std::sync::Arc::new),
-                    guard,
-                    body: value,
-                    slots: cell.borrow().len().max(params.len()).max(1),
-                    stop: false,
-                    templates: Box::new([]),
-                });
-            }
+            let m = (pattern.map(|(p, r)| self.matcher(p, r.src(), owner, params)))
+                .transpose()
+                .map_err(in_rule)?;
+            let own = m
+                .as_ref()
+                .map_or_else(|| Slots::params(params), |m| m.slots.clone());
+            let cell = RefCell::new(own);
+            let scope = self.scope(&cell, false, shared, owner);
+            let guard = rule.and_then(when_of).map(|w| scope.expr(w));
+            let guard = guard.transpose().map_err(in_rule)?;
+            let value = scope
+                .expr(value.top())
+                .map_err(|e| in_rule(within(value.src())(e)))?;
+            compiled.push(Case {
+                group: 0,
+                pattern: m.map(std::sync::Arc::new),
+                guard,
+                body: value,
+                slots: cell.borrow().len().max(params.len()).max(1),
+                stop: false,
+                templates: Box::new([]),
+            });
         }
         Ok(compiled)
     }
@@ -1492,23 +1501,15 @@ impl<'a> Compiler<'a> {
                         "only a group rule follows edges",
                     )));
                 }
-                for owner in self.owners(pattern, w.owner) {
-                    let case = self.case(w, pattern, owner, group as u16, &mut rules)?;
-                    rules.cases.push(case);
-                }
+                let case = self.case(w, pattern, group as u16, &mut rules)?;
+                rules.cases.push(case);
             }
         }
         Ok(rules)
     }
 
-    fn case(
-        &self,
-        w: &Written,
-        pattern: Node<'_>,
-        owner: Option<u8>,
-        group: u16,
-        rules: &mut Rules,
-    ) -> R<Case> {
+    fn case(&self, w: &Written, pattern: Node<'_>, group: u16, rules: &mut Rules) -> R<Case> {
+        let owner = w.owner;
         let in_rule = w.fail();
         let mut m = (self.matcher(pattern, w.rule.src(), owner, &[])).map_err(&in_rule)?;
         let guard_slots = RefCell::new(m.slots.clone());
@@ -1778,19 +1779,17 @@ impl<'a> Compiler<'a> {
         for (id, index) in indexes.iter().enumerate() {
             let (pattern, key) = &index.label;
             let fail = |e: Error| e.context(format_args!("index {pattern}"));
-            for owner in self.owners(index.pattern.top(), None) {
-                let at = (self.matcher(index.pattern.top(), pattern, owner, &[])).map_err(fail)?;
-                let key = match (&index.key, key) {
-                    (Some(e), Some(src)) => {
-                        (self.scope(&RefCell::new(at.slots.clone()), false, None, index.owner))
-                            .expr(e.top())
-                            .map_err(|e| fail(within(src)(e)))?
-                    }
-                    _ if at.slots.len() > 1 => Expr::Var(1),
-                    _ => Expr::Var(0),
-                };
-                out.push((id as u32, IndexRule { pattern: at, key }));
-            }
+            let at = (self.matcher(index.pattern.top(), pattern, None, &[])).map_err(fail)?;
+            let key = match (&index.key, key) {
+                (Some(e), Some(src)) => {
+                    (self.scope(&RefCell::new(at.slots.clone()), false, None, index.owner))
+                        .expr(e.top())
+                        .map_err(|e| fail(within(src)(e)))?
+                }
+                _ if at.slots.len() > 1 => Expr::Var(1),
+                _ => Expr::Var(0),
+            };
+            out.push((id as u32, IndexRule { pattern: at, key }));
         }
         Ok(out)
     }

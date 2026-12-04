@@ -19,6 +19,7 @@ pub struct Image {
 pub(crate) struct Runtime {
     pub(crate) registry: Registry,
     pub(crate) data: Vec<Vec<Vals>>,
+    pub(crate) sets: Vec<Vec<crate::pattern::DataSet>>,
     pub(crate) enclosing: Vec<u16>,
     pub(crate) roles: Vec<Roles>,
     pub(crate) rows: Vec<RowShape>,

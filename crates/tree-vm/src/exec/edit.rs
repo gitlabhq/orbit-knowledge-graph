@@ -21,6 +21,7 @@ pub(crate) fn apply(
     group: &mut Vec<Tree>,
     k: usize,
     engine: &Engine,
+    rules: usize,
     meter: &Meter,
     edits: Vec<(Arc<Case>, Edit)>,
 ) -> (bool, bool) {
@@ -31,7 +32,13 @@ pub(crate) fn apply(
         if let Edit::Build { at, .. } = edit {
             let mut found: Vec<Cap> = Vec::new();
             if let Some(m) = &case.pattern {
-                m.capture(symbols, group[k].cursor(*at), &mut found, &[]);
+                m.capture(
+                    symbols,
+                    &engine.image.runtime.sets[rules],
+                    group[k].cursor(*at),
+                    &mut found,
+                    &[],
+                );
             }
             let mut nodes: Vec<Nodes> = found
                 .iter()
@@ -245,7 +252,7 @@ fn held_by_sibling(
     siblings.any(|c| {
         keys(c.index()).into_iter().any(|key| {
             wanted.contains(&key.sym_opt())
-                && pattern::matches(c, symbols, Some(key), pat, &mut caps, &[])
+                && pattern::matches(c, symbols, &[], Some(key), pat, &mut caps, &[])
         })
     })
 }

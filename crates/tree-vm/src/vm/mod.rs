@@ -325,7 +325,7 @@ impl<'t> Vm<'t> {
     pub(crate) fn run_cases(&mut self, cases: &'t Cases, args: &[Vals]) -> Vals {
         let node = args.first().and_then(|a| a.first()).and_then(|v| v.loc());
         let table = match node {
-            Some(h) => cases.at(self.cursor(h), self.symbols(), self.rules),
+            Some(h) => cases.at(self.cursor(h), self.symbols()),
             None => cases.of(None, false),
         };
         let slots = table.iter().map(|c| c.slots).max().unwrap_or(0);
@@ -338,7 +338,10 @@ impl<'t> Vm<'t> {
             if !self.view.meter.tick() {
                 break;
             }
-            if fired.contains(&case.group) {
+            if fired.contains(&case.group)
+                || (case.pattern.as_ref().and_then(|m| m.owner))
+                    .is_some_and(|l| usize::from(l) != self.rules)
+            {
                 continue;
             }
             #[cfg(feature = "profile")]
@@ -420,8 +423,9 @@ impl<'t> Vm<'t> {
         c: Node<'_>,
         bound: &[(u16, u16)],
     ) -> bool {
+        let data = &self.view.engine.image.runtime.sets[self.rules];
         if at.owner.is_some_and(|l| usize::from(l) != self.rules)
-            || !at.capture(self.symbols(), c, &mut w.caps, bound)
+            || !at.capture(self.symbols(), data, c, &mut w.caps, bound)
         {
             return false;
         }
@@ -433,7 +437,7 @@ impl<'t> Vm<'t> {
         for slot in 1..n {
             let filter = at.slots.filter(slot as u16);
             w.vals[slot] = (w.caps[slot].iter().copied())
-                .filter(|l| filter.admits(c.jump(l.ti, l.node).kind()))
+                .filter(|l| filter.admits(c.jump(l.ti, l.node).kind(), data))
                 .map(Val::Node)
                 .collect();
         }

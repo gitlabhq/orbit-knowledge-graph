@@ -115,7 +115,6 @@ pub(crate) struct Cases {
     pub(crate) wildcard: Box<[Arc<Case>]>,
     inner: Option<Box<Cases>>,
     keyed: FxHashMap<u16, Keyed>,
-    by_owner: Option<Box<(FxHashMap<u8, Cases>, Cases)>>,
 }
 
 #[derive(Debug, Default)]
@@ -127,23 +126,7 @@ struct Keyed {
 
 impl Cases {
     pub(crate) fn new(cases: Vec<Case>) -> Self {
-        let cases: Vec<Arc<Case>> = cases.into_iter().map(Arc::new).collect();
-        let owner = |c: &Arc<Case>| c.pattern.as_ref().and_then(|m| m.owner);
-        let mut owners: Vec<u8> = cases.iter().filter_map(owner).collect();
-        owners.sort_unstable();
-        owners.dedup();
-        let only = |o: Option<u8>| {
-            let fits = |c: &&Arc<Case>| owner(c).is_none_or(|had| Some(had) == o);
-            Self::table(cases.iter().filter(fits).cloned().collect())
-        };
-        let by_owner = (!owners.is_empty()).then(|| {
-            let each = owners.iter().map(|&o| (o, only(Some(o)))).collect();
-            Box::new((each, only(None)))
-        });
-        Cases {
-            by_owner,
-            ..Self::table(cases)
-        }
+        Self::table(cases.into_iter().map(Arc::new).collect())
     }
 
     fn table(cases: Vec<Arc<Case>>) -> Self {
@@ -180,23 +163,12 @@ impl Cases {
             wildcard,
             inner,
             keyed,
-            by_owner: None,
         }
     }
 
-    pub(crate) fn at(
-        &self,
-        c: crate::tree::Node<'_>,
-        symbols: &Symbols,
-        rules: usize,
-    ) -> &[Arc<Case>] {
-        if let Some(by_owner) = &self.by_owner {
-            let (each, rest) = &**by_owner;
-            let table = u8::try_from(rules).ok().and_then(|r| each.get(&r));
-            return table.unwrap_or(rest).at(c, symbols, rules);
-        }
+    pub(crate) fn at(&self, c: crate::tree::Node<'_>, symbols: &Symbols) -> &[Arc<Case>] {
         if let (false, Some(inner)) = (c.index() == c.tree().root, &self.inner) {
-            return inner.at(c, symbols, rules);
+            return inner.at(c, symbols);
         }
         let full = self.of(Some(c.kind()), true);
         let Some(keyed) = self.keyed.get(&c.kind()) else {
@@ -278,7 +250,7 @@ fn literals(c: &Case) -> impl Iterator<Item = (u16, &[u32])> {
     kids.iter().filter_map(|kid| match kid {
         Pat::NodeSpec {
             field,
-            text: Text::Syms(syms),
+            text: Text::Syms(syms) | Text::Data(_, syms),
             optional: false,
             ..
         } if *field != 0 => Some((*field, &syms[..])),

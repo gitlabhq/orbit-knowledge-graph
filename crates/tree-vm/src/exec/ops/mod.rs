@@ -261,9 +261,12 @@ impl Engine {
             )?;
             tree.settle();
             let (symbols, mut caps) = (&self.image.symbols, Vec::new());
+            let data = &self.image.runtime.sets[self.rules_of(&tree)];
             let mut hits = |when: &[crate::program::Match]| {
-                (tree.root().subtree())
-                    .any(|n| when.iter().any(|m| m.capture(symbols, n, &mut caps, &[])))
+                (tree.root().subtree()).any(|n| {
+                    when.iter()
+                        .any(|m| m.capture(symbols, data, n, &mut caps, &[]))
+                })
             };
             let hit: Vec<u32> = (0..guards.len() as u32)
                 .filter(|&g| hits(&guards[g as usize]))

@@ -155,7 +155,7 @@ fn task(run: &Run<'_>, at: At, s: u32, mut held: Option<&mut Slot>) -> Writes {
                         let edits = std::mem::take(&mut frame.out.edits);
                         if let (false, Some(slot)) = (edits.is_empty(), held.as_deref_mut()) {
                             let (shape, moved) =
-                                edit::apply(&mut slot.trees, k, engine, &meter, edits);
+                                edit::apply(&mut slot.trees, k, engine, rules, &meter, edits);
                             inst.wrote(shape);
                             wrote = true;
                             replaced |= moved;

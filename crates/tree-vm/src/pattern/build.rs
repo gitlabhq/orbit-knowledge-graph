@@ -5,7 +5,7 @@ use crate::tree::Node;
 use crate::tree::symbols::Symbols;
 
 type R<T> = Result<T, Error>;
-pub type Data<'s> = &'s dyn Fn(&str) -> Option<Vec<String>>;
+pub type Data<'s> = &'s dyn Fn(&str) -> Option<(u16, Vec<String>)>;
 pub type Renames<'s> = [(&'s str, &'s str)];
 
 pub fn pattern(spec: Node<'_>, slots: &mut Slots, symbols: &Symbols, data: Data) -> R<Pat> {
@@ -51,32 +51,34 @@ pub fn template<'s, T>(
     Ok(out.pop())
 }
 
-fn data_values(data: Data, name: &str) -> R<Vec<String>> {
+fn data_values(data: Data, name: &str) -> R<(u16, Vec<String>)> {
     data(name).ok_or_else(|| Error::new("unknown_data", format!("unknown data %{name}")))
 }
 
 fn test(n: Node<'_>, symbols: &Symbols, data: Option<Data>) -> R<Test> {
-    let (mut kinds, mut named, mut negate) = (Vec::new(), false, false);
+    let (mut kinds, mut ids, mut named, mut negate) = (Vec::new(), Vec::new(), false, false);
     for kind in n.children() {
         match rule(kind) {
             Rule::negated => negate = true,
             Rule::data => {
                 let data = data
                     .ok_or_else(|| Error::new("data_unavailable", "data is not available here"))?;
-                kinds.extend(
-                    data_values(data, text(first(kind)))?
-                        .iter()
-                        .map(|k| symbols.kinds.intern(k)),
-                );
+                let (id, values) = data_values(data, text(first(kind)))?;
+                values.iter().for_each(|k| drop(symbols.kinds.intern(k)));
+                ids.push(id);
             }
             Rule::quoted => kinds.push(symbols.kinds.intern(quoted(kind))),
             _ if text(kind) == "_*_named" => named = true,
             _ => kinds.push(symbols.kinds.intern(text(kind))),
         }
     }
-    let kinds = match kinds.is_empty() && !negate {
+    let kinds = match kinds.is_empty() && ids.is_empty() && !negate {
         true => KindFilter::any(),
-        false => KindFilter { kinds, negate },
+        false => KindFilter {
+            kinds,
+            data: ids,
+            negate,
+        },
     };
     Ok(Test { kinds, named })
 }
@@ -97,6 +99,7 @@ impl Patterns<'_> {
                     Some(stop) => test(stop, self.symbols, Some(self.data))?.kinds,
                     None => KindFilter {
                         kinds: Vec::new(),
+                        data: Vec::new(),
                         negate: false,
                     },
                 };
@@ -143,13 +146,15 @@ impl Patterns<'_> {
         let mut param = None;
         let kind = match (rule(kind), text(kind)) {
             (Rule::quoted, _) => KindFilter::one(symbols.kinds.intern(quoted(kind))),
-            (Rule::data, _) => KindFilter {
-                kinds: data_values(self.data, text(first(kind)))?
-                    .iter()
-                    .map(|k| symbols.kinds.intern(k))
-                    .collect(),
-                negate: false,
-            },
+            (Rule::data, _) => {
+                let (id, values) = data_values(self.data, text(first(kind)))?;
+                values.iter().for_each(|k| drop(symbols.kinds.intern(k)));
+                KindFilter {
+                    kinds: Vec::new(),
+                    data: vec![id],
+                    negate: false,
+                }
+            }
             (_, "_") => KindFilter::any(),
             (_, name)
                 if name
@@ -179,8 +184,9 @@ impl Patterns<'_> {
                 Rule::text_prefix => text_test = Text::Prefix(quoted(item).into()),
                 Rule::text_regex => text_test = Text::Regex(regex::Regex::new(quoted(item))?),
                 Rule::data => {
-                    let syms = data_values(self.data, text(first(item)))?;
-                    text_test = Text::Syms(syms.iter().map(|s| symbols.syms.intern(s)).collect());
+                    let (id, values) = data_values(self.data, text(first(item)))?;
+                    let any = values.iter().map(|s| symbols.syms.intern(s)).collect();
+                    text_test = Text::Data(id, any);
                 }
                 Rule::p_field => {
                     let mut parts = item.children().peekable();

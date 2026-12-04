@@ -75,7 +75,7 @@ impl<T> Builder<'_, T> {
             } => {
                 for &src in &caps[*slot as usize] {
                     let n = *self.tree.node(src);
-                    if !test.admits(&n) {
+                    if !test.admits(&n, &[]) {
                         continue;
                     }
                     if *leaf {
@@ -224,7 +224,7 @@ fn uses<T>(tree: &Tree, tpl: &Tpl<T>, caps: &[Nodes], out: &mut Vec<Id<NodeSpec>
         } => out.extend(
             caps[*slot as usize]
                 .iter()
-                .filter(|&&id| test.admits(tree.node(id))),
+                .filter(|&&id| test.admits(tree.node(id), &[])),
         ),
         Tpl::Var { .. } => {}
         Tpl::Spread { slot, kids } => {
