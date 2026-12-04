@@ -63,6 +63,10 @@ cases:
       gql: |
         MATCH (g:Group {id: 100})<-[:MEMBER_OF]-(u:User) RETURN g, count(u) AS user_count
     expect:
+      groups:
+        g:
+          rows:
+            - { entity: Group, id: 100, values: { user_count: 3 } }
       format:
         gql:
           ends_with: "\n1 row\n"
