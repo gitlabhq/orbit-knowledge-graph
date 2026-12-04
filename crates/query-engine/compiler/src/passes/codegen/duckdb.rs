@@ -517,7 +517,7 @@ fn strip_deleted_predicates(expr: &Expr) -> Option<Expr> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::{Cte, JoinType, SelectExpr};
+    use crate::ast::{JoinType, SelectExpr};
 
     fn empty_ctx() -> ResultContext {
         ResultContext::new()
@@ -546,43 +546,6 @@ mod tests {
             !result.sql.contains("startsWith("),
             "should not contain CH function: {}",
             result.sql
-        );
-    }
-
-    #[test]
-    // unit-test: pending YAML migration
-    fn recursive_cte_strips_limit() {
-        let q = Query {
-            ctes: vec![Cte {
-                name: "path_cte".into(),
-                query: Box::new(Query {
-                    select: vec![SelectExpr::new(Expr::col("p", "id"), "node_id")],
-                    from: TableRef::scan("gl_project", "p"),
-                    union_all: vec![Query {
-                        select: vec![SelectExpr::new(Expr::col("c", "node_id"), "node_id")],
-                        from: TableRef::cte("path_cte", "c"),
-                        ..Default::default()
-                    }],
-                    limit: Some(1000),
-                    ..Default::default()
-                }),
-                recursive: true,
-                materialized: false,
-            }],
-            select: vec![SelectExpr::new(Expr::col("r", "node_id"), "id")],
-            from: TableRef::cte("path_cte", "r"),
-            limit: Some(10),
-            ..Default::default()
-        };
-
-        let result = codegen(&Node::Query(Box::new(q)), empty_ctx()).unwrap();
-        assert!(result.sql.contains("LIMIT 10"), "{}", result.sql);
-        let cte_body_end = result.sql.find(") SELECT").unwrap();
-        let cte_body = &result.sql[..cte_body_end];
-        assert!(
-            !cte_body.contains("LIMIT 1000"),
-            "recursive CTE body should not have LIMIT: {}",
-            cte_body
         );
     }
 

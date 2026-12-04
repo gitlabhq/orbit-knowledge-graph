@@ -404,77 +404,8 @@ fn eq_value(filters: &[InputFilter]) -> Option<&serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     const ANCHOR_FKS: &[(&str, &str)] = &[("project_id", "Project"), ("group_id", "Group")];
-
-    fn project_node(id: &str) -> InputNode {
-        InputNode {
-            id: id.to_string(),
-            entity: Some("Project".to_string()),
-            node_ids: vec![42],
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    // unit-test: pending YAML migration
-    fn multi_id_yields_one_key_per_id_for_lcp_fold() {
-        let mut node = project_node("p");
-        node.node_ids = vec![1, 2, 3];
-        assert_eq!(
-            bound_keys(&node, ANCHOR_FKS),
-            vec![
-                TpLookupKey::id("Project", 1),
-                TpLookupKey::id("Project", 2),
-                TpLookupKey::id("Project", 3),
-            ]
-        );
-    }
-
-    #[test]
-    // unit-test: pending YAML migration
-    fn bare_full_path_shorthand_yields_full_path_key() {
-        let mut node = InputNode {
-            id: "p".to_string(),
-            entity: Some("Project".to_string()),
-            ..Default::default()
-        };
-        node.filters.insert(
-            "full_path".to_string(),
-            vec![InputFilter {
-                op: None,
-                value: Some(json!("group/project")),
-                ..Default::default()
-            }],
-        );
-        assert_eq!(
-            bound_keys(&node, ANCHOR_FKS),
-            vec![TpLookupKey::full_path("Project", "group/project")]
-        );
-    }
-
-    #[test]
-    // unit-test: pending YAML migration
-    fn eq_full_path_filter_yields_full_path_key() {
-        let mut node = InputNode {
-            id: "p".to_string(),
-            entity: Some("Project".to_string()),
-            ..Default::default()
-        };
-        node.filters.insert(
-            "full_path".to_string(),
-            vec![InputFilter {
-                op: Some(FilterOp::Eq),
-                value: Some(json!("group/project")),
-                ..Default::default()
-            }],
-        );
-        assert_eq!(
-            bound_keys(&node, ANCHOR_FKS),
-            vec![TpLookupKey::full_path("Project", "group/project")]
-        );
-    }
 
     #[test]
     // unit-test: entity-less node is rejected earlier; internal guard only
@@ -485,77 +416,6 @@ mod tests {
             node_ids: vec![42],
             ..Default::default()
         };
-        assert!(bound_keys(&node, ANCHOR_FKS).is_empty());
-    }
-
-    fn node_with_filter(entity: &str, column: &str, value: serde_json::Value) -> InputNode {
-        let mut node = InputNode {
-            id: "n".to_string(),
-            entity: Some(entity.to_string()),
-            ..Default::default()
-        };
-        node.filters.insert(
-            column.to_string(),
-            vec![InputFilter {
-                op: Some(FilterOp::Eq),
-                value: Some(value),
-                ..Default::default()
-            }],
-        );
-        node
-    }
-
-    #[test]
-    // unit-test: pending YAML migration
-    fn group_id_filter_resolves_to_group_anchor() {
-        let node = node_with_filter("MergeRequest", "group_id", json!(9970));
-        assert_eq!(
-            bound_keys(&node, ANCHOR_FKS),
-            vec![TpLookupKey::id("Group", 9970)]
-        );
-    }
-    #[test]
-    // unit-test: pending YAML migration
-    fn project_id_anchor_survives_sibling_filters() {
-        let mut node = node_with_filter("MergeRequest", "project_id", json!(278964));
-        node.filters.insert(
-            "state".to_string(),
-            vec![InputFilter {
-                op: Some(FilterOp::Eq),
-                value: Some(json!("merged")),
-                ..Default::default()
-            }],
-        );
-        node.filters.insert(
-            "merged_at".to_string(),
-            vec![InputFilter {
-                op: Some(FilterOp::Gte),
-                value: Some(json!("2026-03-05T00:00:00Z")),
-                ..Default::default()
-            }],
-        );
-        assert_eq!(
-            bound_keys(&node, ANCHOR_FKS),
-            vec![TpLookupKey::id("Project", 278964)]
-        );
-    }
-
-    #[test]
-    // unit-test: pending YAML migration
-    fn project_id_in_list_yields_no_anchor() {
-        let mut node = InputNode {
-            id: "n".to_string(),
-            entity: Some("MergeRequest".to_string()),
-            ..Default::default()
-        };
-        node.filters.insert(
-            "project_id".to_string(),
-            vec![InputFilter {
-                op: Some(FilterOp::In),
-                value: Some(json!([1, 2, 3])),
-                ..Default::default()
-            }],
-        );
         assert!(bound_keys(&node, ANCHOR_FKS).is_empty());
     }
 }

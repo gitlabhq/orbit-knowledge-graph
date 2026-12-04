@@ -111,3 +111,26 @@ cases:
         }
     expect:
       node_count: 0
+
+  - name: path_finding_prints_each_path_once
+    description: A duplicate edge row yields one path per destination in the raw and gql formats
+    config:
+      unmerged_seed: true
+      extra_seed:
+        gl_edge:
+          - { traversal_path: "1/600/100/", source_id: 1, source_kind: User, relationship_kind: MEMBER_OF, target_id: 100, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:public"] }
+    query:
+      gql: |
+        MATCH p = ANY SHORTEST (u:User {id: 1})-[:CONTAINS|MEMBER_OF*1..3]->(pr:Project)
+        WHERE pr.id IN [1000, 1001]
+        RETURN p
+    expect:
+      path_count: 2
+      path_destinations:
+        Project: [1000, 1001]
+      format:
+        gql:
+          contains:
+            - '-[:MEMBER_OF]->(:Group {id: 100, name: "Public Group", visibility_level: "public"})-[:CONTAINS]->(:Project {id: 1000, '
+            - '-[:MEMBER_OF]->(:Group {id: 101, name: "Private Group", visibility_level: "private"})-[:CONTAINS]->(:Project {id: 1001, '
+          ends_with: "\n2 rows\n"

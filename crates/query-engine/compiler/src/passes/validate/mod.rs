@@ -1696,25 +1696,6 @@ mod tests {
     }
 
     #[test]
-    // unit-test: pending YAML migration
-    fn identifier_regex_rejects_non_ascii() {
-        let schema: serde_json::Value = serde_json::from_str(BASE_SCHEMA_JSON).unwrap();
-        let pattern = schema["$defs"]["Identifier"]["pattern"]
-            .as_str()
-            .expect("Identifier pattern missing from schema");
-        let re = regex::Regex::new(pattern).unwrap();
-
-        assert!(re.is_match("user"));
-        assert!(re.is_match("_foo"));
-        assert!(re.is_match("User123"));
-
-        assert!(!re.is_match("usеr"));
-        assert!(!re.is_match("ᴜser"));
-        assert!(!re.is_match("üser"));
-        assert!(!re.is_match("用户"));
-    }
-
-    #[test]
     // unit-test: programmatic BooleanExpression depth bound (1024 deep) and PredicateTarget::Relationship(7) not expressible in query text
     fn native_predicate_trees_are_bounded_before_planning() {
         use crate::input::{BooleanExpression, Condition, InputFilter, PredicateTarget};

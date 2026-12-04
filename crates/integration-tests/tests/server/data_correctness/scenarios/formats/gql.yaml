@@ -1,0 +1,58 @@
+cases:
+  - name: traversal_keeps_repeated_rows_and_reports_more_pages
+    description: A traversal prints one table row per result row, even when a node repeats, and the footer reports more pages
+    query:
+      gql: |
+        MATCH (u:User {id: 1})-[:AUTHORED|APPROVED]->(mr:MergeRequest)
+        RETURN u, mr ORDER BY mr.id LIMIT 2
+    expect:
+      has_more: true
+      nodes:
+        MergeRequest: { order: [2000, 2001] }
+      edges:
+        AUTHORED: [[1, 2000], [1, 2001]]
+      format:
+        gql:
+          ends_with: "\n2 rows, more available\n"
+          value:
+            columns:
+              u:
+                - '(:User {id: 1, name: "Alice Admin", username: "alice", state: "active"})'
+                - '(:User {id: 1, name: "Alice Admin", username: "alice", state: "active"})'
+
+  - name: returned_relationships_follow_return_order
+    description: RETURN type(r) AS kind, mr, r prints the kind and relationship columns in RETURN order, then the other nodes
+    query:
+      gql: |
+        MATCH (u:User {id: 1})-[r:AUTHORED|APPROVED]->(mr:MergeRequest)
+        RETURN type(r) AS kind, mr, r ORDER BY mr.id LIMIT 10
+    expect:
+      nodes:
+        MergeRequest: { order: [2000, 2001, 2002] }
+      edges:
+        AUTHORED: [[1, 2000], [1, 2001]]
+        APPROVED: [[1, 2002]]
+      format:
+        gql:
+          value:
+            header: [kind, mr, r, u]
+            columns:
+              kind: ['"AUTHORED"', '"AUTHORED"', '"APPROVED"']
+              r: ["[:AUTHORED]", "[:AUTHORED]", "[:APPROVED]"]
+
+  - name: neighbors_follow_the_stored_edge_direction
+    description: Neighbors in both directions print incoming edges with <- and outgoing edges with ->
+    query:
+      gql: |
+        MATCH (g:Group {id: 100})-[r]-(n) RETURN g, n LIMIT 50
+    expect:
+      edges:
+        MEMBER_OF: [[1, 100], [2, 100], [6, 100]]
+        CONTAINS: [[100, 1000], [100, 1002], [100, 200]]
+        IN_GROUP: [[4000, 100], [4001, 100]]
+      format:
+        gql:
+          contains:
+            - '| (:Group {id: 100})<-[:MEMBER_OF]-(:User {id: 1, name: "Alice Admin", username: "alice", state: "active"}) '
+            - "| (:Group {id: 100})-[:CONTAINS]->(:Project {id: 1000, "
+          ends_with: "\n8 rows\n"

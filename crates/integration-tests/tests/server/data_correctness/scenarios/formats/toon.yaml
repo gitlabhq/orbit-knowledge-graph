@@ -222,3 +222,30 @@ cases:
           value:
             rows:
               - { total: 3 }
+
+  - name: neighbors_list_relationships_by_label
+    description: Neighbors list each relationship group under the center with the neighbors' labels, quoting labels that look like numbers or hold commas
+    config:
+      redaction:
+        allow:
+          user: [504, 505]
+          group: [500]
+      extra_seed:
+        gl_group:
+          - { id: 500, name: Public Group, visibility_level: public, traversal_path: "1/500/" }
+        gl_user:
+          - { id: 504, username: "1234", name: Numeric Name, state: active, user_type: human }
+          - { id: 505, username: "front, end", name: Comma Name, state: active, user_type: human }
+        gl_edge:
+          - { traversal_path: "1/500/", source_id: 504, source_kind: User, relationship_kind: MEMBER_OF, target_id: 500, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:public"] }
+          - { traversal_path: "1/500/", source_id: 505, source_kind: User, relationship_kind: MEMBER_OF, target_id: 500, target_kind: Group, source_tags: ["state:active", "user_type:human"], target_tags: ["visibility_level:public"] }
+    query:
+      gql: |
+        MATCH (g:Group {id: 500})-[r]-(n) RETURN g, n LIMIT 10
+    expect:
+      edges:
+        MEMBER_OF: [[504, 500], [505, 500]]
+      format:
+        toon:
+          contains:
+            - "query_type: neighbors\nrelationships:\n  \"MEMBER_OF <- User\"[2]: \"1234\",\"front, end\"\n"

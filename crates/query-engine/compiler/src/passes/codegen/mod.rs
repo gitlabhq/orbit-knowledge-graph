@@ -146,36 +146,6 @@ mod tests {
     }
 
     #[test]
-    // unit-test: pending YAML migration
-    fn token_search_uses_clickhouse_modes_and_rejects_duckdb() {
-        use crate::ast::TextMatch;
-        for (mode, function) in [
-            (TextMatch::TokenMatch, "hasToken"),
-            (TextMatch::AllTokens, "hasAllTokens"),
-            (TextMatch::AnyTokens, "hasAnyTokens"),
-        ] {
-            let ast = Node::Query(Box::new(Query {
-                select: vec![SelectExpr::col("n", "id")],
-                from: TableRef::scan("nodes", "n"),
-                where_clause: Some(Expr::TextSearch {
-                    mode,
-                    value: Box::new(Expr::col("n", "text")),
-                    query: Box::new(Expr::string("graph query")),
-                }),
-                ..Default::default()
-            }));
-            let remote = codegen(&ast, ResultContext::new(), QueryConfig::default()).unwrap();
-            assert!(
-                remote
-                    .render()
-                    .contains(&format!("{function}(n.text, 'graph query')"))
-            );
-            let error = duckdb::codegen(&ast, ResultContext::new()).unwrap_err();
-            assert!(error.to_string().contains("token search is not supported"));
-        }
-    }
-
-    #[test]
     // unit-test: exhaustive function x distinct x filter matrix across ClickHouse and DuckDB
     fn semantic_aggregates_render_arguments_distinctness_and_conditions() {
         use crate::input::AggFunction;

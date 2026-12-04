@@ -389,19 +389,6 @@ mod tests {
         }
     }
 
-    fn link(from: &str, from_id: i64, edge_type: &str, to: &str, to_id: i64) -> GraphEdge {
-        GraphEdge {
-            from: from.into(),
-            from_id,
-            to: to.into(),
-            to_id,
-            edge_type: edge_type.into(),
-            depth: None,
-            path_id: None,
-            step: None,
-        }
-    }
-
     fn response(query_type: &str, nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) -> GraphResponse {
         GraphResponse {
             format_version: String::new(),
@@ -488,7 +475,7 @@ mod tests {
     }
 
     #[test]
-    // unit-test: pending YAML migration
+    // unit-test: edge null-fill for optional edge columns; no query returns edges with and without depth together
     fn edge_tables_null_fill_optional_columns() {
         let text = encode_response(&response(
             "traversal",
@@ -502,46 +489,6 @@ mod tests {
             "{text}"
         );
         assert_eq!(decoded(&text)["edges"][1]["depth"], Value::Null);
-    }
-
-    #[test]
-    // unit-test: pending YAML migration
-    fn neighbors_list_relationships_by_label_first() {
-        let graph = response(
-            "neighbors",
-            vec![
-                node("MergeRequest", 5, json!({"title": "Fix"})),
-                node("User", 1, json!({"username": "ann"})),
-                node("User", 2, json!({"username": "1234"})),
-                node("Label", 3, json!({"title": "front, end"})),
-            ],
-            vec![
-                link("User", 1, "APPROVED", "MergeRequest", 5),
-                link("User", 2, "APPROVED", "MergeRequest", 5),
-                link("MergeRequest", 5, "HAS_LABEL", "Label", 3),
-                link("MergeRequest", 5, "HAS_LABEL", "Label", 4),
-            ],
-        );
-        let labels = HashMap::from([("User", "username"), ("Label", "title")]);
-        let mut text = encode_response(&graph);
-        let at = text.find('\n').unwrap() + 1;
-        text.insert_str(
-            at,
-            &relationships(&graph, ("MergeRequest", 5), |entity| {
-                labels.get(entity).copied()
-            }),
-        );
-        assert!(
-            text.starts_with(
-                "query_type: neighbors\nrelationships:\n  \"APPROVED <- User\"[2]: ann,\"1234\"\n  \
-                 \"HAS_LABEL -> Label\"[2]: \"front, end\",4\nnodes:\n"
-            ),
-            "{text}"
-        );
-        assert_eq!(
-            decoded(&text)["relationships"]["APPROVED <- User"],
-            json!(["ann", "1234"])
-        );
     }
 
     #[test]
