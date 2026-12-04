@@ -501,7 +501,9 @@ define:
     cache: off
     body: >-
       select(under(file(at)), '(__import $ROOT:(__name #!type_only))' by local_name($ROOT), name) | target_of
-      or select(under(file(at)), '(__import $ROOT:__name)' by $ROOT | written, "*") | follow(imports, from) | exported(name)
+      or get(star_visible(file(at)), name)
+  star_visible(file): >-
+    table(select(under(file), '(__import $ROOT:__name)' by $ROOT | written, "*") | follow(imports, from), offers, "name")
   local_name(ROOT):
     cache: off
     body: '$ROOT | child("__alias") or $ROOT | child("__ssa_hint") or $ROOT'
