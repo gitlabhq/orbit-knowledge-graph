@@ -268,10 +268,10 @@ mod tests {
 
     #[test]
     fn tidy_keeps_inline_code_comment_openers_and_drops_real_comments() {
-        let text = "  discussions[1]:\n    @a 2026-10-01:\n      keep `<!--` and <!-- x --> this\n";
+        let text = "  discussions[1]:\n    @a 2026-10-01:\n      keep <!-- before --> `<!--` and <!-- after --> this\n";
         assert_eq!(
             tidy(text, false),
-            "  discussions[1]:\n    @a 2026-10-01:\n      keep `<!--` and  this\n"
+            "  discussions[1]:\n    @a 2026-10-01:\n      keep  `<!--` and  this\n"
         );
     }
 
