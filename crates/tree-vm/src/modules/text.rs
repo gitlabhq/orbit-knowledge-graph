@@ -101,6 +101,9 @@ static FUNCTIONS: &[Function<Text>] = &[
         vals.sort_by_key(|&(len, _)| std::cmp::Reverse(len));
         vals.into_iter().map(|(_, v)| v).collect()
     }),
+    function!(reads [tree], writes [], cache on, "earliest", [set], |cx, a| {
+        cx.each(&a[0]).filter(|v| v.loc().is_some()).min_by_key(|v| v.loc()).map_or_else(Vals::new, |&v| v.one())
+    }),
     function!(reads [tree], writes [], cache on, "in", [set, set], |cx, a| {
         let texts: FxHashSet<u32> = cx.each(&a[1]).filter_map(|&v| cx.vm.text(v)).collect();
         Val::yes(
