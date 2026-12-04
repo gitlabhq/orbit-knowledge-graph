@@ -92,27 +92,6 @@ fn constructs(expression: &Expr) -> Vec<String> {
 }
 
 const EXCLUDED: &[(&str, &str)] = &[
-    ("function ToJson", "hydration-only"),
-    ("function Object", "hydration-only"),
-    ("function ArrayExists", "hydration-only"),
-    ("function ByteLength", "response-policy-only"),
-    ("function Substring", "response-policy-only"),
-    ("function Concat", "response-policy-only"),
-    ("function Coalesce", "tp_bounds-only"),
-    ("function ArgMaxOrNull", "tp_bounds-only"),
-    (
-        "function If",
-        "tp_bounds and response policy; neighbor paths need a variant scope, which DuckDB has none of",
-    ),
-    ("function ArrayMap", "security-check-only"),
-    ("function ArrayContains", "empty denormalized catalog"),
-    ("function ArrayContainsAny", "empty denormalized catalog"),
-    ("function NullIf", "epoch-null off"),
-    ("aggregate collect", "validator-rejected"),
-    ("function CountSubstrings", "no lowering emits"),
-    ("function ArrayResize", "no lowering emits"),
-    ("function ArrayContainsAll", "no lowering emits"),
-    ("function ArgMax", "no lowering emits"),
     ("DISTINCT", "no lowering emits"),
     ("scalar subquery", "tp_bounds and security check only"),
 ];
