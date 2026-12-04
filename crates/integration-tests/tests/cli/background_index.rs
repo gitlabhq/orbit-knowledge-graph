@@ -277,13 +277,13 @@ fn async_index_of_a_directory_returns_before_the_child_finishes() {
     std::fs::rename(big_repo(&workspace, 3000), workspace.join("big")).unwrap();
     init_repo_at(&workspace.join("small"), ONE_FILE);
 
-    let began = Instant::now();
     let started = start_async(&workspace, data.path(), &["."]);
 
-    assert!(
-        began.elapsed() < Duration::from_secs(2),
-        "returned after {:?}",
-        began.elapsed()
+    assert_eq!(started["status"], "indexing");
+    assert_eq!(
+        manifest_status(&workspace, data.path()),
+        "indexing",
+        "the command returned after the child finished"
     );
     kill(&started);
 }
