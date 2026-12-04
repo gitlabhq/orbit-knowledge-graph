@@ -1,6 +1,6 @@
 use crate::exec::Content;
 use crate::exec::ops::{Context, State};
-use crate::plan::{At, Res};
+use crate::plan::{At, Item, Res};
 use crate::program::TreeSets;
 
 /// The inputs passed without content that a read fetches: those this run parses, or a whole set's
@@ -40,6 +40,6 @@ pub(super) fn apply(cx: &Context<'_>, state: &mut State, at: At, part: u32, text
     if let Some(reason) = reason {
         state
             .failures
-            .insert((at, part), (input.name.into(), reason, None));
+            .insert(Item { at, part }, (input.name.into(), reason, None));
     }
 }

@@ -7,7 +7,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::base::id::Id;
 use crate::exec::store::Shared;
 use crate::exec::{Failure, Fingerprint};
-use crate::plan::At;
+use crate::plan::Item;
 use crate::program::TreeSets;
 use crate::program::out::Row;
 use crate::tree::graph::{End, ends};
@@ -89,14 +89,10 @@ pub(crate) fn settle(slot: &mut Slot, input: Id<TreeSet>, vocab: Vocab<'_>) {
     }
 }
 
-/// Who contributed an edge: `(false, slot, node)` before the sets settle, kept across runs, or
-/// `(true, node, slot)` after, which each run recomputes.
-pub(crate) type Owner = (bool, u32, u32);
-
 /// Edges as each owner's contribution plus a count per edge; set semantics live here only.
 #[derive(Default, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub(crate) struct Edges {
-    by_owner: BTreeMap<Owner, Vec<Edge>>,
+    by_owner: BTreeMap<Item, Vec<Edge>>,
     #[rkyv(with = rkyv::with::Skip)]
     count: FxHashMap<Edge, u32>,
     /// The edges whose count crossed zero since the last `changed`, and whether they were present then.
@@ -122,7 +118,7 @@ impl Edges {
     }
 
     /// Replaces an owner's contribution.
-    pub(crate) fn set(&mut self, owner: Owner, mut edges: Vec<Edge>) {
+    pub(crate) fn set(&mut self, owner: Item, mut edges: Vec<Edge>) {
         let mut seen = FxHashSet::default();
         edges.retain(|e| seen.insert(*e));
         let old = self.by_owner.remove(&owner).unwrap_or_default();
@@ -159,7 +155,7 @@ impl Edges {
     }
 
     /// Drops the contributions this run recomputes and those of slots that left.
-    pub(crate) fn drop_where(&mut self, gone: impl Fn(Owner) -> bool) {
+    pub(crate) fn drop_where(&mut self, gone: impl Fn(Item) -> bool) {
         self.by_owner.retain(|&owner, _| !gone(owner));
         self.touched.clear();
         self.recount();
@@ -168,10 +164,10 @@ impl Edges {
 
 /// Rows as each partition's contribution, so a re-run replaces what it wrote.
 #[derive(Default)]
-pub(crate) struct Rows(BTreeMap<(At, u32), Vec<Row>>);
+pub(crate) struct Rows(BTreeMap<Item, Vec<Row>>);
 
 impl Rows {
-    pub(crate) fn set(&mut self, owner: (At, u32), rows: Vec<Row>) {
+    pub(crate) fn set(&mut self, owner: Item, rows: Vec<Row>) {
         self.0.insert(owner, rows);
     }
 

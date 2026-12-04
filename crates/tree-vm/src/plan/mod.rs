@@ -17,6 +17,26 @@ use crate::tree::symbols::Symbols;
 
 pub(crate) type At = u32;
 
+/// One node run on one partition: the unit of work and the owner of what it writes.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
+#[rkyv(derive(PartialEq, Eq, PartialOrd, Ord))]
+pub(crate) struct Item {
+    pub(crate) at: At,
+    pub(crate) part: u32,
+}
+
 /// A resource: the scheduler keys deltas and fan-out by it, and never looks inside.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Res {
@@ -427,6 +447,11 @@ impl Plan {
 }
 
 impl Node {
+    /// Whether its edges are kept across runs: written per parsed input, before the sets settle.
+    pub(crate) fn keeps(&self) -> bool {
+        self.fan_out == Some(Res::Parsed)
+    }
+
     /// Whether it writes the slots it fans out over.
     pub(crate) fn owns(&self) -> bool {
         (self.fan_out).is_some_and(|f| self.writes.iter().any(|w| w.overlaps(f)))

@@ -15,7 +15,7 @@ use crate::exec::res::{Edges, Index, Of, Rows, Trees as Slots};
 use crate::exec::store::{ENDS, Read, Reads, Store, TAG};
 use crate::exec::{Content, Engine, Failure, Input, Source};
 use crate::observe::Event;
-use crate::plan::{At, Node, OpId, Res};
+use crate::plan::{At, Item, Node, OpId, Res};
 use crate::program::TreeSets;
 use crate::sentinel::{Meter, Stop};
 use crate::tree::graph::Graph;
@@ -48,7 +48,7 @@ pub(crate) struct State {
     placed: BTreeMap<u32, Slot>,
     drops: Vec<u32>,
     sets: Option<Vec<(Id<TreeSet>, Vec<Tree>)>>,
-    failures: BTreeMap<(At, u32), (String, String, Option<Stop>)>,
+    failures: BTreeMap<Item, (String, String, Option<Stop>)>,
     held: BTreeMap<u32, Slot>,
     delta: Vec<Read>,
 }

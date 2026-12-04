@@ -5,7 +5,7 @@ use crate::exec::edit;
 use crate::exec::ops::{Context, Output, State, wrote};
 use crate::exec::res::settle;
 use crate::exec::store::{Read, Reads, SHAPE, TAG};
-use crate::plan::{At, Res};
+use crate::plan::{At, Item};
 use crate::sentinel::Stop;
 use crate::tree::value::{Loc, Val};
 use crate::tree::{NodeSpec, Slot, Tree, Trees, tree_id};
@@ -218,18 +218,14 @@ pub(super) fn apply(
                 let reason = cx.engine.reason(cx.engine.image.plan.limit(at), &stop);
                 state
                     .failures
-                    .insert((at, part), (name, reason, Some(stop)));
+                    .insert(Item { at, part }, (name, reason, Some(stop)));
                 state.drops.push(part);
             }
             _ => _ = state.stops.entry(at).or_insert(stop),
         }
         return Ok(Reads::new());
     }
-    state.rows.set((at, part), out.rows);
-    let owner = match cx.node(at).fan_out {
-        Some(Res::Parsed) => (false, part, at),
-        _ => (true, at, part),
-    };
-    state.edges.set(owner, out.edges);
+    state.rows.set(Item { at, part }, out.rows);
+    state.edges.set(Item { at, part }, out.edges);
     Ok(out.reads)
 }

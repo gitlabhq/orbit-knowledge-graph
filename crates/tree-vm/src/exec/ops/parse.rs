@@ -1,6 +1,6 @@
 use crate::exec::ops::{Context, State};
 use crate::observe::Event;
-use crate::plan::At;
+use crate::plan::{At, Item};
 use crate::program::TreeSets;
 use crate::sentinel::Stop;
 use crate::tree::{Slot, Tree};
@@ -49,7 +49,7 @@ pub(super) fn apply(
             let reason = engine.reason(engine.image.plan.limit(at), &stop);
             state
                 .failures
-                .insert((at, part), (name.into(), reason, Some(stop)));
+                .insert(Item { at, part }, (name.into(), reason, Some(stop)));
         }
     }
     Ok(())

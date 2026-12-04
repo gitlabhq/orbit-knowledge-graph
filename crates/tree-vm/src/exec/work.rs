@@ -7,10 +7,8 @@ use rustc_hash::FxHashSet;
 use crate::exec::ops::{Context, State};
 use crate::exec::store::Store;
 use crate::observe::Event;
-use crate::plan::{At, Plan};
+use crate::plan::{At, Item, Plan};
 use crate::sentinel::Stop;
-
-type Item = (At, u32);
 
 /// Runs the plan's SCCs in order, a run of acyclic ones as one: each pass runs the pending items,
 /// a node once those it waits on are done, and a write requeues the items whose reads it meets, in
@@ -63,12 +61,18 @@ pub(crate) fn run(plan: &Plan, cx: &mut Context<'_>, state: &mut State) -> Resul
                         && waits(n).all(|(w, part)| closed(w) || *part && parts.contains_key(w))
                     {
                         let opened = cx.open(state, n, only.as_ref())?;
-                        left.extend(opened.iter().map(|&p| (n, p)));
+                        left.extend(opened.iter().map(|&part| Item { at: n, part }));
                         parts.insert(n, opened);
                     }
                 }
-                let ready = |(n, p): Item, left: &FxHashSet<Item>| {
-                    left.contains(&(n, p)) && waits(n).all(|&(w, _)| !left.contains(&(w, p)))
+                let ready = |i: Item, left: &FxHashSet<Item>| {
+                    left.contains(&i)
+                        && waits(i.at).all(|&(w, _)| {
+                            !left.contains(&Item {
+                                at: w,
+                                part: i.part,
+                            })
+                        })
                 };
                 let mut todo: Vec<Item> =
                     left.iter().copied().filter(|&i| ready(i, &left)).collect();
@@ -80,7 +84,7 @@ pub(crate) fn run(plan: &Plan, cx: &mut Context<'_>, state: &mut State) -> Resul
                 rayon::in_place_scope(|s| {
                     let mut running = 0;
                     loop {
-                        for (at, part) in todo.drain(..) {
+                        for Item { at, part } in todo.drain(..) {
                             let (tx, slot) = (tx.clone(), shared.owned(state, at, part));
                             running += 1;
                             s.spawn(move |_| {
@@ -103,14 +107,14 @@ pub(crate) fn run(plan: &Plan, cx: &mut Context<'_>, state: &mut State) -> Resul
                             rx.recv().expect("a running item sends its output");
                         running -= 1;
                         match shared.apply(state, at, part, output) {
-                            Ok(reads) if scc.cyclic => readers.put(&reads, (at, part), ()),
+                            Ok(reads) if scc.cyclic => readers.put(&reads, Item { at, part }, ()),
                             Ok(_) => {}
                             Err(stop) => result = Err(stop),
                         }
-                        left.remove(&(at, part));
+                        left.remove(&Item { at, part });
                         let next = (parts.iter())
                             .filter(|&(&n, ps)| n > at && ps.contains(&part))
-                            .map(|(&n, _)| (n, part));
+                            .map(|(&n, _)| Item { at: n, part });
                         todo.extend(
                             next.filter(|&i| {
                                 result.is_ok() && ready(i, &left) && started.insert(i)
@@ -120,13 +124,13 @@ pub(crate) fn run(plan: &Plan, cx: &mut Context<'_>, state: &mut State) -> Resul
                 });
                 result?;
                 let finished: Vec<At> = (parts.keys().copied())
-                    .filter(|n| !done.contains(n) && !left.iter().any(|i| i.0 == *n))
+                    .filter(|n| !done.contains(n) && !left.iter().any(|i| i.at == *n))
                     .collect();
                 for at in finished {
                     done.insert(at);
                     let (delta, s) = cx.close(state, at);
                     stopped |= s;
-                    for (node, part) in readers.drop(&delta) {
+                    for Item { at: node, part } in readers.drop(&delta) {
                         let later = node > at && !parts.contains_key(&node);
                         let (queue, pass) = match later {
                             true if pass == 0 => continue,
