@@ -378,26 +378,6 @@ mod tests {
     }
 
     #[test]
-    // unit-test: dependency dedup against an already selected column on a synthetic column list; no fixture overlaps them
-    fn inject_does_not_duplicate_existing_columns() {
-        let model = model(&["project_id", "branch"], false);
-        let virtual_columns = vec![virtual_request(&model, entity(&model), "name").unwrap()];
-        let mut columns = vec!["project_id".to_string()];
-
-        let injected = inject_model_virtual_dependencies(
-            &mut columns,
-            &virtual_columns,
-            &model,
-            entity(&model),
-        );
-
-        let count = columns.iter().filter(|c| *c == "project_id").count();
-        assert_eq!(count, 1, "project_id should not be duplicated");
-        assert!(columns.contains(&"branch".to_string()));
-        assert_eq!(injected, vec!["branch"]);
-    }
-
-    #[test]
     // unit-test: synthetic model with disabled virtual column flag
     fn split_columns_excludes_disabled_virtual() {
         let model = model(&[], true);

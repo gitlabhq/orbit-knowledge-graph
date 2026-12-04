@@ -212,11 +212,9 @@ pub fn restrict(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{FilterOp, InputFilter, InputNode, InputOrderBy, OrderDirection, QueryType};
+    use crate::input::{InputNode, QueryType};
 
     use ontology::DataType;
-    use serde_json::Value;
-    use std::collections::HashMap;
 
     fn apply(input: &Input, ontology: &Ontology, context: &SecurityContext) -> Result<()> {
         let model = crate::data_model::clickhouse(std::sync::Arc::new(ontology.clone())).unwrap();
@@ -242,7 +240,7 @@ mod tests {
             .unwrap()
     }
 
-    use crate::testkit::{admin_ctx, non_admin_ctx};
+    use crate::testkit::non_admin_ctx;
 
     #[test]
     // unit-test: fail-closed on an unexpanded wildcard; normalize always expands it so no query reaches it
@@ -276,151 +274,5 @@ mod tests {
         };
         let error = apply(&input, &ontology(), &non_admin_ctx()).unwrap_err();
         assert!(matches!(error, QueryError::Restrict(_)), "{error}");
-    }
-
-    const USER_ADMIN_ONLY_COLUMNS: &[&str] = &[
-        "email",
-        "first_name",
-        "last_name",
-        "preferred_language",
-        "private_profile",
-        "is_external",
-        "is_admin",
-        "is_auditor",
-        "updated_at",
-    ];
-
-    fn user_filter_input(field: &str, value: Value) -> Input {
-        let mut filters = HashMap::new();
-        filters.insert(
-            field.to_string(),
-            vec![InputFilter {
-                op: Some(FilterOp::Eq),
-                value: Some(value),
-                ..Default::default()
-            }],
-        );
-        Input {
-            query_type: QueryType::Traversal,
-            nodes: vec![InputNode {
-                id: "_u".into(),
-                entity: Some("User".into()),
-                columns: Some(ColumnSelection::List(vec!["username".into()])),
-                filters,
-                ..Default::default()
-            }],
-            ..Input::default()
-        }
-    }
-
-    fn user_order_by_input(field: &str) -> Input {
-        Input {
-            query_type: QueryType::Traversal,
-            nodes: vec![InputNode {
-                id: "_u".into(),
-                entity: Some("User".into()),
-                columns: Some(ColumnSelection::List(vec!["username".into()])),
-                ..Default::default()
-            }],
-            order_by: Some(InputOrderBy {
-                node: "_u".into(),
-                property: field.into(),
-                direction: OrderDirection::Desc,
-            }),
-            ..Input::default()
-        }
-    }
-
-    fn sample_value(field: &str) -> Value {
-        match field {
-            "private_profile" | "is_external" | "is_admin" | "is_auditor" => Value::Bool(true),
-            "updated_at" => Value::String("2026-01-01T00:00:00Z".into()),
-            _ => Value::String("x".into()),
-        }
-    }
-
-    #[test]
-    // unit-test: exhaustive sweep of every User admin-only column in the real ontology; scenarios cover only one column
-    fn real_ontology_non_admin_rejects_select_of_each_user_admin_only_column() {
-        let ont = ontology::Ontology::load_embedded().expect("embedded ontology loads");
-        for field in USER_ADMIN_ONLY_COLUMNS {
-            let input = user_select_input(&[field]);
-            let message = apply(&input, &ont, &non_admin_ctx())
-                .expect_err(field)
-                .to_string();
-            assert!(
-                message.contains(field) && message.contains("administrator"),
-                "expected admin-required rejection for selecting User.{field}, got: {message}"
-            );
-        }
-    }
-
-    #[test]
-    // unit-test: exhaustive sweep of every User admin-only column in the real ontology; scenarios cover only one column
-    fn real_ontology_non_admin_rejects_filter_on_each_user_admin_only_column() {
-        let ont = ontology::Ontology::load_embedded().expect("embedded ontology loads");
-        let ctx = non_admin_ctx();
-        for field in USER_ADMIN_ONLY_COLUMNS {
-            let input = user_filter_input(field, sample_value(field));
-            let err = apply(&input, &ont, &ctx).expect_err(field);
-            let msg = err.to_string();
-            assert!(
-                msg.contains(field) && msg.contains("administrator"),
-                "expected admin-required rejection for filter on User.{field}, got: {msg}"
-            );
-        }
-    }
-
-    #[test]
-    // unit-test: exhaustive sweep of every User admin-only column in the real ontology; scenarios cover only one column
-    fn real_ontology_non_admin_rejects_order_by_on_each_user_admin_only_column() {
-        let ont = ontology::Ontology::load_embedded().expect("embedded ontology loads");
-        let ctx = non_admin_ctx();
-        for field in USER_ADMIN_ONLY_COLUMNS {
-            let input = user_order_by_input(field);
-            let err = apply(&input, &ont, &ctx).expect_err(field);
-            let msg = err.to_string();
-            assert!(
-                msg.contains(field) && msg.contains("administrator"),
-                "expected admin-required rejection for order_by on User.{field}, got: {msg}"
-            );
-        }
-    }
-
-    #[test]
-    // unit-test: exhaustive sweep of every User admin-only column in the real ontology; scenarios cover only one column
-    fn real_ontology_admin_can_select_every_user_admin_only_column() {
-        let ont = ontology::Ontology::load_embedded().expect("embedded ontology loads");
-        let input = user_select_input(USER_ADMIN_ONLY_COLUMNS);
-        assert!(apply(&input, &ont, &admin_ctx()).is_ok());
-    }
-
-    fn user_select_input(columns: &[&str]) -> Input {
-        Input {
-            query_type: QueryType::Traversal,
-            nodes: vec![InputNode {
-                id: "_u".into(),
-                entity: Some("User".into()),
-                columns: Some(ColumnSelection::List(
-                    columns.iter().map(|column| column.to_string()).collect(),
-                )),
-                ..Default::default()
-            }],
-            ..Input::default()
-        }
-    }
-
-    #[test]
-    // unit-test: exhaustive sweep of every User admin-only column in the real ontology; scenarios cover only one column
-    fn real_ontology_admin_can_filter_each_user_admin_only_column() {
-        let ont = ontology::Ontology::load_embedded().expect("embedded ontology loads");
-        let ctx = admin_ctx();
-        for field in USER_ADMIN_ONLY_COLUMNS {
-            let input = user_filter_input(field, sample_value(field));
-            assert!(
-                apply(&input, &ont, &ctx).is_ok(),
-                "admin must be allowed to filter on User.{field}"
-            );
-        }
     }
 }

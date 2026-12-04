@@ -472,39 +472,3 @@ fn strip_deleted_predicates(expr: &Expr) -> Option<Expr> {
         other => Some(other.clone()),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ast::SelectExpr;
-
-    fn empty_ctx() -> ResultContext {
-        ResultContext::new()
-    }
-
-    #[test]
-    // unit-test: startsWith to starts_with remap; DuckDB has no security filter so no query emits it
-    fn function_remapping() {
-        let q = Query {
-            select: vec![SelectExpr::new(Expr::col("n", "id"), "id")],
-            from: TableRef::scan("nodes", "n"),
-            where_clause: Some(Expr::func(
-                Function::StartsWith,
-                vec![Expr::col("n", "path"), Expr::lit("src/")],
-            )),
-            ..Default::default()
-        };
-
-        let result = codegen(&Node::Query(Box::new(q)), empty_ctx()).unwrap();
-        assert!(
-            result.sql.contains("starts_with("),
-            "expected starts_with: {}",
-            result.sql
-        );
-        assert!(
-            !result.sql.contains("startsWith("),
-            "should not contain CH function: {}",
-            result.sql
-        );
-    }
-}

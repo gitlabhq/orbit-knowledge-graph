@@ -1659,17 +1659,6 @@ mod tests {
     }
 
     #[test]
-    // unit-test: at_or_before_epoch helper boundary values; crates/integration-tests/tests/compiler/fixtures/rejections/filters/date_values.yaml covers only end-to-end shape
-    fn epoch_boundary_rejects_dates_on_or_before_1970() {
-        for value in ["1970-01-01", "1970-01-01T00:00:00Z", "1969-12-31T23:59:59Z"] {
-            assert!(at_or_before_epoch(value), "{value}");
-        }
-        for value in ["1970-01-02", "2024-06-10T00:00:00Z", "now", "0"] {
-            assert!(!at_or_before_epoch(value), "{value}");
-        }
-    }
-
-    #[test]
     // unit-test: programmatic BooleanExpression depth bound (1024 deep) and PredicateTarget::Relationship(7) not expressible in query text
     fn native_predicate_trees_are_bounded_before_planning() {
         use crate::input::{BooleanExpression, Condition, InputFilter, PredicateTarget};

@@ -22,11 +22,6 @@
   preview: "/// # Trust boundary"
   hash: f2efc43fdce60052
   lines: 6
-- category: upstream
-  reason: "ClickHouse binds trailing ORDER BY/LIMIT to the last UNION ALL branch, so removing the wrap silently changes results."
-  preview: "// ClickHouse binds a trailing ORDER BY / LIMIT to the last branch of an"
-  hash: 41440c62a2975aae
-  lines: 3
 "crates/query-engine/compiler/src/passes/errors.rs":
 - category: upstream
   reason: "Jsonschema Display truncates enum candidates and hides oneOf choices, so reverting to it hides valid values from agents."
