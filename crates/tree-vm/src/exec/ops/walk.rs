@@ -139,7 +139,9 @@ fn task(run: &Run<'_>, at: At, s: u32, mut held: Option<&mut Slot>) -> Writes {
                             ..base
                         };
                         let tree = view.trees.get(ti);
-                        if tree.is_removed(n) || cases.of(Some(tree.node(n).kind)).is_empty() {
+                        if tree.is_removed(n)
+                            || cases.of(Some(tree.node(n).kind), n == tree.root).is_empty()
+                        {
                             continue;
                         }
                         let mut vm = Vm {

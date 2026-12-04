@@ -137,10 +137,7 @@ impl<'t> Matcher<'_, 't> {
         match text {
             Text::Any => true,
             Text::Syms(set) if n.sym != 0 => set.contains(&n.sym),
-            Text::Syms(set) => {
-                let text = own();
-                set.iter().any(|&s| syms.name(s) == text)
-            }
+            Text::Syms(set) => set.contains(&syms.get(own())),
             Text::Prefix(prefix) => own().starts_with(&**prefix),
             Text::Regex(re) => re.is_match(own()),
         }

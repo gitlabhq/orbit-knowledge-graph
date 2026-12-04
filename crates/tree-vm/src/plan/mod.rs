@@ -7,9 +7,12 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 
 use crate::base::id::Id;
+use crate::pattern::{Pat, Text};
 use crate::program::expr::Expr;
 use crate::program::host::Entry;
 use crate::program::{Cache, Match, Template, TreeSets};
+
+use crate::tree::symbols::Symbols;
 
 pub(crate) type At = u32;
 
@@ -110,11 +113,40 @@ pub(crate) struct Case {
 pub(crate) struct Cases {
     pub(crate) by_kind: FxHashMap<u16, Box<[Arc<Case>]>>,
     pub(crate) wildcard: Box<[Arc<Case>]>,
+    inner: Option<Box<Cases>>,
+    keyed: FxHashMap<u16, Keyed>,
+    by_owner: Option<Box<(FxHashMap<u8, Cases>, Cases)>>,
+}
+
+#[derive(Debug, Default)]
+struct Keyed {
+    field: u16,
+    by_sym: FxHashMap<u32, Box<[Arc<Case>]>>,
+    rest: Box<[Arc<Case>]>,
 }
 
 impl Cases {
     pub(crate) fn new(cases: Vec<Case>) -> Self {
         let cases: Vec<Arc<Case>> = cases.into_iter().map(Arc::new).collect();
+        let owner = |c: &Arc<Case>| c.pattern.as_ref().and_then(|m| m.owner);
+        let mut owners: Vec<u8> = cases.iter().filter_map(owner).collect();
+        owners.sort_unstable();
+        owners.dedup();
+        let only = |o: Option<u8>| {
+            let fits = |c: &&Arc<Case>| owner(c).is_none_or(|had| Some(had) == o);
+            Self::table(cases.iter().filter(fits).cloned().collect())
+        };
+        let by_owner = (!owners.is_empty()).then(|| {
+            let each = owners.iter().map(|&o| (o, only(Some(o)))).collect();
+            Box::new((each, only(None)))
+        });
+        Cases {
+            by_owner,
+            ..Self::table(cases)
+        }
+    }
+
+    fn table(cases: Vec<Arc<Case>>) -> Self {
         let kinds = |c: &Case| {
             c.pattern
                 .as_ref()
@@ -130,10 +162,66 @@ impl Cases {
             });
         }
         let wildcard = cases.iter().filter(|c| wild(c)).cloned().collect();
-        Cases { by_kind, wildcard }
+        let rooted = |c: &Arc<Case>| {
+            c.pattern
+                .as_ref()
+                .is_some_and(|m| m.depth == 0 && m.pat.rooted())
+        };
+        let inner = (cases.iter().any(rooted)).then(|| {
+            Box::new(Self::table(
+                cases.iter().filter(|c| !rooted(c)).cloned().collect(),
+            ))
+        });
+        let keyed = (by_kind.iter())
+            .filter_map(|(&kind, list)| Some((kind, Keyed::new(list)?)))
+            .collect();
+        Cases {
+            by_kind,
+            wildcard,
+            inner,
+            keyed,
+            by_owner: None,
+        }
     }
 
-    pub(crate) fn of(&self, kind: Option<u16>) -> &[Arc<Case>] {
+    pub(crate) fn at(
+        &self,
+        c: crate::tree::Node<'_>,
+        symbols: &Symbols,
+        rules: usize,
+    ) -> &[Arc<Case>] {
+        if let Some(by_owner) = &self.by_owner {
+            let (each, rest) = &**by_owner;
+            let table = u8::try_from(rules).ok().and_then(|r| each.get(&r));
+            return table.unwrap_or(rest).at(c, symbols, rules);
+        }
+        if let (false, Some(inner)) = (c.index() == c.tree().root, &self.inner) {
+            return inner.at(c, symbols, rules);
+        }
+        let full = self.of(Some(c.kind()), true);
+        let Some(keyed) = self.keyed.get(&c.kind()) else {
+            return full;
+        };
+        let mut sym = None;
+        let kids = std::iter::successors(c.first_child(), |k| k.next_sibling());
+        for kid in kids.filter(|k| k.field() == keyed.field) {
+            let s = match kid.node().sym {
+                0 => symbols.syms.get(kid.tree().text(kid.index(), symbols)),
+                s => s,
+            };
+            if sym.is_some_and(|had| had != s) {
+                return full;
+            }
+            sym = Some(s);
+        }
+        sym.and_then(|s| keyed.by_sym.get(&s))
+            .unwrap_or(&keyed.rest)
+    }
+
+    pub(crate) fn of(&self, kind: Option<u16>, root: bool) -> &[Arc<Case>] {
+        if let (false, Some(inner)) = (root, &self.inner) {
+            return inner.of(kind, root);
+        }
         kind.and_then(|k| self.by_kind.get(&k))
             .unwrap_or(&self.wildcard)
     }
@@ -144,6 +232,58 @@ impl Cases {
             .is_empty()
             .then(|| self.by_kind.keys().copied())
     }
+}
+
+impl Keyed {
+    fn new(list: &[Arc<Case>]) -> Option<Self> {
+        let mut counts: FxHashMap<u16, usize> = FxHashMap::default();
+        for (field, _) in list.iter().flat_map(|c| literals(c)) {
+            *counts.entry(field).or_default() += 1;
+        }
+        let field = (counts.into_iter())
+            .max_by_key(|&(f, n)| (n, std::cmp::Reverse(f)))?
+            .0;
+        fn pinned(c: &Case, field: u16) -> Option<&[u32]> {
+            literals(c).find(|&(f, _)| f == field).map(|(_, syms)| syms)
+        }
+        let rest = list
+            .iter()
+            .filter(|c| pinned(c, field).is_none())
+            .cloned()
+            .collect();
+        let mut by_sym = FxHashMap::default();
+        for &sym in list.iter().filter_map(|c| pinned(c, field)).flatten() {
+            by_sym.entry(sym).or_insert_with(|| {
+                let fits = |c: &&Arc<Case>| pinned(c, field).is_none_or(|syms| syms.contains(&sym));
+                list.iter().filter(fits).cloned().collect()
+            });
+        }
+        Some(Keyed {
+            field,
+            by_sym,
+            rest,
+        })
+    }
+}
+
+fn literals(c: &Case) -> impl Iterator<Item = (u16, &[u32])> {
+    let kids = match c.pattern.as_deref() {
+        Some(Match {
+            depth: 0,
+            pat: Pat::NodeSpec { kids, .. },
+            ..
+        }) => &kids[..],
+        _ => &[],
+    };
+    kids.iter().filter_map(|kid| match kid {
+        Pat::NodeSpec {
+            field,
+            text: Text::Syms(syms),
+            optional: false,
+            ..
+        } if *field != 0 => Some((*field, &syms[..])),
+        _ => None,
+    })
 }
 
 #[derive(Debug)]

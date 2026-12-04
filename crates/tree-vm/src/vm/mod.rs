@@ -324,8 +324,10 @@ impl<'t> Vm<'t> {
     /// a stopping case ends the node. Results union.
     pub(crate) fn run_cases(&mut self, cases: &'t Cases, args: &[Vals]) -> Vals {
         let node = args.first().and_then(|a| a.first()).and_then(|v| v.loc());
-        let kind = node.map(|h| self.cursor(h).kind());
-        let table = cases.of(kind);
+        let table = match node {
+            Some(h) => cases.at(self.cursor(h), self.symbols(), self.rules),
+            None => cases.of(None, false),
+        };
         let slots = table.iter().map(|c| c.slots).max().unwrap_or(0);
         let mut w = self.frame.scratch.pop().unwrap_or_else(|| Scratch::new(0));
         w.reset(slots.max(args.len()));
@@ -347,17 +349,22 @@ impl<'t> Vm<'t> {
                 .on(crate::observe::Event::Rule { src, fired: None });
             let fires = self.matched(&mut w, case.pattern.as_deref(), node, args, &bound)
                 && (case.guard.as_ref()).is_none_or(|g| Val::truthy(&self.value(g, &mut w.vals)));
-            #[cfg(feature = "profile")]
-            self.view.engine.on(crate::observe::Event::Rule {
-                src,
-                fired: Some(fires),
-            });
             if !fires {
+                #[cfg(feature = "profile")]
+                self.view.engine.on(crate::observe::Event::Rule {
+                    src,
+                    fired: Some(false),
+                });
                 continue;
             }
             let outer = self.frame.firing.replace(case.clone());
             let found = self.value(&case.body, &mut w.vals);
             self.frame.firing = outer;
+            #[cfg(feature = "profile")]
+            self.view.engine.on(crate::observe::Event::Rule {
+                src,
+                fired: Some(true),
+            });
             out = match out.is_empty() {
                 true => found,
                 false => {
