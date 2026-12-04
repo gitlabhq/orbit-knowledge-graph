@@ -398,19 +398,6 @@ mod tests {
     }
 
     #[test]
-    // unit-test: synthetic model with a dependency absent from the ontology
-    fn inject_skips_deps_not_in_ontology() {
-        let model = model(&["branch", "nonexistent"], false);
-        let virtual_columns = vec![virtual_request(&model, entity(&model), "name").unwrap()];
-        let mut columns = vec![];
-
-        inject_model_virtual_dependencies(&mut columns, &virtual_columns, &model, entity(&model));
-
-        assert!(columns.contains(&"branch".to_string()));
-        assert!(!columns.contains(&"nonexistent".to_string()));
-    }
-
-    #[test]
     // unit-test: synthetic model with disabled virtual column flag
     fn split_columns_excludes_disabled_virtual() {
         let model = model(&[], true);

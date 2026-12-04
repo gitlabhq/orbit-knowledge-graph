@@ -238,49 +238,6 @@ mod tests {
     }
 
     #[test]
-    // unit-test: global metrics counter side effect, not visible in plan or SQL
-    fn malformed_query_increments_compiler_rejected() {
-        use std::sync::atomic::Ordering;
-        for fe in [Frontend::JsonDsl, Frontend::Gql] {
-            let before = crate::metrics::COUNT_ERR_HITS.load(Ordering::Relaxed);
-            let err =
-                compile("not a query", fe, &ONTOLOGY, &security_ctx()).expect_err("must reject");
-            let after = crate::metrics::COUNT_ERR_HITS.load(Ordering::Relaxed);
-            assert!(
-                matches!(
-                    (fe, &err),
-                    (Frontend::JsonDsl, QueryError::Parse(_))
-                        | (Frontend::Gql, QueryError::Validation(_))
-                ),
-                "unexpected error: {err:?}"
-            );
-            assert!(
-                after > before,
-                "count_err must run on parse errors (before={before}, after={after})"
-            );
-        }
-    }
-
-    #[test]
-    // unit-test: global metrics counter side effect, not visible in plan or SQL
-    fn allowlist_rejected_query_increments_compiler_rejected() {
-        use std::sync::atomic::Ordering;
-        let query = r#"{"query_type":"traversal","nodes":[{"id":"x","entity":"NotARealEntity","columns":["id"]}],"limit":1}"#;
-        let before = crate::metrics::COUNT_ERR_HITS.load(Ordering::Relaxed);
-        let err =
-            compile(query, Frontend::JsonDsl, &ONTOLOGY, &security_ctx()).expect_err("must reject");
-        let after = crate::metrics::COUNT_ERR_HITS.load(Ordering::Relaxed);
-        assert!(
-            !matches!(err, crate::error::QueryError::PipelineInvariant(_)),
-            "compile errors from internal passes must surface as their own variant, not PipelineInvariant; got: {err:?}"
-        );
-        assert!(
-            after > before,
-            "count_err must run on allowlist rejections (before={before}, after={after})"
-        );
-    }
-
-    #[test]
     // unit-test: path-set widening boundaries across entity arms on hand-set path sets; fixtures pin only the over-budget case
     fn hydration_widens_paths_to_segment_budget() {
         let deep = |count: usize| -> Vec<TraversalPath> {

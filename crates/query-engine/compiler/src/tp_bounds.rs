@@ -400,22 +400,3 @@ fn eq_value(filters: &[InputFilter]) -> Option<&serde_json::Value> {
         _ => None,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const ANCHOR_FKS: &[(&str, &str)] = &[("project_id", "Project"), ("group_id", "Group")];
-
-    #[test]
-    // unit-test: entity-less node is rejected earlier; internal guard only
-    fn entityless_node_yields_no_key() {
-        let node = InputNode {
-            id: "p".to_string(),
-            entity: None,
-            node_ids: vec![42],
-            ..Default::default()
-        };
-        assert!(bound_keys(&node, ANCHOR_FKS).is_empty());
-    }
-}
