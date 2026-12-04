@@ -7,6 +7,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::id::Id;
 use crate::exec::{Failure, Fingerprint};
+use crate::observe::Event;
 use crate::plan::{At, Res};
 use crate::program::TreeSets;
 use crate::program::out::Row;
@@ -50,20 +51,26 @@ impl Epochs {
     pub(crate) fn bump(&mut self, res: Res) {
         Self::keys(res).for_each(|k| *self.0.entry(k).or_default() += 1);
     }
+
+    pub(crate) fn slot(&self, s: u32) -> u64 {
+        self.0.get(&(SLOT | u64::from(s))).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn wrote(&mut self, s: u32) {
+        *self.0.entry(SLOT | u64::from(s)).or_default() += 1;
+    }
 }
 
+const SLOT: u64 = 1 << 40;
+
 /// The trees of every set at their permanent slot ids. A slot is settled, numbered for readers, or
-/// open to structural writes; each slot's epoch moves when it is written, placed or dropped.
+/// open to structural writes.
 #[derive(Default, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub(crate) struct Trees {
     pub(crate) slots: Vec<Option<Slot>>,
     pub(crate) input: Id<TreeSet>,
     #[rkyv(with = rkyv::with::Skip)]
     settled: FxHashSet<u32>,
-    #[rkyv(with = rkyv::with::Skip)]
-    epochs: FxHashMap<u32, u64>,
-    #[rkyv(with = rkyv::with::Skip)]
-    clock: u64,
 }
 
 impl Trees {
@@ -77,18 +84,13 @@ impl Trees {
             .map(|(s, _)| s)
     }
 
-    pub(crate) fn epoch(&self, s: u32) -> u64 {
-        self.epochs.get(&s).copied().unwrap_or(0)
-    }
-
-    pub(crate) fn wrote(&mut self, s: u32) {
-        self.clock += 1;
-        self.epochs.insert(s, self.clock);
+    pub(crate) fn wrote(&mut self, s: u32, epochs: &mut Epochs) {
+        epochs.wrote(s);
         self.settled.remove(&s);
     }
 
     /// Puts a slot at the lowest free id, then past the end.
-    pub(crate) fn place(&mut self, slot: Slot) -> u32 {
+    pub(crate) fn place(&mut self, slot: Slot, epochs: &mut Epochs) -> u32 {
         let s = match self.slots.iter().position(Option::is_none) {
             Some(s) => s,
             None => {
@@ -97,12 +99,12 @@ impl Trees {
             }
         };
         self.slots[s] = Some(slot);
-        self.wrote(s as u32);
+        self.wrote(s as u32, epochs);
         s as u32
     }
 
-    pub(crate) fn drop(&mut self, s: u32) -> Option<Slot> {
-        self.wrote(s);
+    pub(crate) fn drop(&mut self, s: u32, epochs: &mut Epochs) -> Option<Slot> {
+        self.wrote(s, epochs);
         self.slots.get_mut(s as usize)?.take()
     }
 
@@ -147,6 +149,11 @@ pub(crate) struct Edges {
     count: FxHashMap<Edge, u32>,
     #[rkyv(with = rkyv::with::Skip)]
     reads: FxHashMap<Owner, FxHashSet<End>>,
+    #[rkyv(with = rkyv::with::Skip)]
+    readers: FxHashMap<End, FxHashSet<Owner>>,
+    /// The ends the open batch changed: its partitions all read the edges from before the batch.
+    #[rkyv(with = rkyv::with::Skip)]
+    batch: FxHashSet<End>,
 }
 
 impl Edges {
@@ -164,6 +171,10 @@ impl Edges {
         for e in self.by_owner.values().flatten() {
             *self.count.entry(*e).or_default() += 1;
         }
+    }
+
+    pub(crate) fn begin_batch(&mut self) {
+        self.batch.clear();
     }
 
     /// Replaces an owner's contribution; the delta is the ends of edges whose count crossed zero.
@@ -197,14 +208,29 @@ impl Edges {
         if !edges.is_empty() {
             self.by_owner.insert(owner, edges);
         }
+        self.batch.extend(changed.iter().copied());
+        let stale = owner.0 && reads.iter().any(|end| self.batch.contains(end));
+        for end in self.reads.remove(&owner).unwrap_or_default() {
+            if let Some(owners) = self.readers.get_mut(&end) {
+                owners.remove(&owner);
+            }
+        }
+        for &end in &reads {
+            self.readers.entry(end).or_default().insert(owner);
+        }
         self.reads.insert(owner, reads);
-        if changed.is_empty() {
+        if changed.is_empty() && !stale {
             return None;
         }
-        let readers = (self.reads.iter())
-            .filter(|(_, r)| r.iter().any(|end| changed.contains(end)))
-            .filter(|((after, ..), _)| *after)
-            .map(|(&(_, node, part), _)| (node, part))
+        let stale = stale.then_some((owner.1, owner.2));
+        let readers = (changed.iter())
+            .filter_map(|end| self.readers.get(end))
+            .flatten()
+            .filter(|(after, ..)| *after)
+            .map(|&(_, node, part)| (node, part))
+            .collect::<FxHashSet<_>>()
+            .into_iter()
+            .chain(stale)
             .collect();
         Some(Delta {
             res: Res::Edges,
@@ -216,6 +242,7 @@ impl Edges {
     pub(crate) fn drop_where(&mut self, gone: impl Fn(Owner) -> bool) {
         self.by_owner.retain(|&owner, _| !gone(owner));
         self.reads.clear();
+        self.readers.clear();
         self.recount();
     }
 }
@@ -263,7 +290,7 @@ impl<K: Hash + Eq, T> Keyed<K, T> {
 }
 
 /// Shared instances derived from a source by partition: each is built once per source epoch, by its
-/// first reader.
+/// first reader, and lives until its last reader releases it.
 pub(crate) struct Derived<K, T>(RwLock<FxHashMap<K, (u64, Got<T>)>>);
 
 pub(crate) type Got<T> = Arc<OnceLock<T>>;
@@ -275,19 +302,45 @@ impl<K, T> Default for Derived<K, T> {
 }
 
 impl<K: Hash + Eq + Copy, T> Derived<K, T> {
-    pub(crate) fn get(&self, part: K, epoch: u64, build: impl FnOnce() -> T) -> Got<T> {
+    /// `of` names the source and the partition for the observer.
+    pub(crate) fn get(
+        &self,
+        part: K,
+        epoch: u64,
+        (res, id): (Res, u32),
+        on: &dyn Fn(Event<'_>),
+        build: impl FnOnce() -> T,
+    ) -> Got<T> {
         let fresh = |e: &(u64, Got<T>)| (e.0 == epoch).then(|| e.1.clone());
         let found = (self.0.read().expect("unpoisoned").get(&part)).and_then(fresh);
         let cell = found.unwrap_or_else(|| {
             let mut map = self.0.write().expect("unpoisoned");
-            let at = map.entry(part).or_insert_with(|| (epoch, Got::default()));
-            if at.0 != epoch {
-                *at = (epoch, Got::default());
+            let old = map.get(&part).map(|e| e.0);
+            if old != Some(epoch) {
+                let why = old.map(|_| res);
+                on(Event::Built { res, part: id, why });
+                map.insert(part, (epoch, Got::default()));
             }
-            at.1.clone()
+            map[&part].1.clone()
         });
         cell.get_or_init(build);
         cell
+    }
+
+    /// Drops the entries `gone` names a partition for.
+    pub(crate) fn release(
+        &mut self,
+        res: Res,
+        gone: impl Fn(&K) -> Option<u32>,
+        bytes: impl Fn(&T) -> usize,
+        on: &dyn Fn(Event<'_>),
+    ) {
+        self.0.get_mut().expect("unpoisoned").retain(|k, (_, v)| {
+            let Some(part) = gone(k) else { return true };
+            let bytes = v.get().map_or(0, &bytes);
+            on(Event::Released { res, part, bytes });
+            false
+        });
     }
 }
 

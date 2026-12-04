@@ -68,8 +68,13 @@ fn section<'a>(top: Node<'a>, key: &str) -> impl Iterator<Item = (&'a str, Node<
 pub(crate) fn load<'a>(
     pipeline: Node<'a>,
     docs: &[(&'a str, Node<'a>)],
-    scopes: &[(Option<&str>, bool)],
-) -> R<(Modules<'a>, Vec<(Vec<u32>, Vec<(Vec<u32>, usize)>)>)> {
+    scopes: &[Option<&str>],
+    wholes: &[Vec<&str>],
+) -> R<(
+    Modules<'a>,
+    Vec<(Vec<u32>, Vec<(Vec<u32>, usize)>)>,
+    Vec<usize>,
+)> {
     check(pipeline, "pipeline")?;
     let layers = strs(get(pipeline, "layers"));
     let phases: Vec<Node<'a>> = get(pipeline, "phases")
@@ -137,9 +142,9 @@ pub(crate) fn load<'a>(
         .map(|&m| out.modules[m].when.clone())
         .collect();
     let mut routes = Vec::new();
-    for (scope, _) in scopes {
+    for &scope in scopes {
         let uses: Vec<u32> = (0..guarded.len() as u32)
-            .filter(|&g| out.modules[guarded[g as usize]].applies.selects(*scope))
+            .filter(|&g| out.modules[guarded[g as usize]].applies.selects(scope))
             .collect();
         let mut picks = vec![Vec::new()];
         for &g in &uses {
@@ -152,7 +157,7 @@ pub(crate) fn load<'a>(
                 (guarded.iter().position(|&g| g == m))
                     .is_some_and(|g| !active.contains(&(g as u32)))
             };
-            let roots: Vec<usize> = (out.roots(|a| a.selects(*scope)).into_iter())
+            let roots: Vec<usize> = (out.roots(|a| a.selects(scope)).into_iter())
                 .filter(|&m| !off(m))
                 .collect();
             let order = out.linearize(&roots)?;
@@ -168,15 +173,18 @@ pub(crate) fn load<'a>(
         }
         routes.push((uses, variants));
     }
-    let read: Vec<Option<&str>> = (scopes.iter())
-        .filter(|(_, r)| *r)
-        .map(|(s, _)| *s)
-        .collect();
-    let order = out.linearize(&out.roots(|a| read.iter().any(|l| a.selects(*l))))?;
-    out.scope_all(&order)?;
-    out.sets.push((order, whole));
+    let mut whole_sets = Vec::new();
+    for members in wholes.iter().map(|m| m.as_slice()).chain([&[][..]]) {
+        let order = match members {
+            [] => out.shared.clone(),
+            _ => out.linearize(&out.roots(|a| members.iter().any(|&l| a.selects(Some(l)))))?,
+        };
+        out.scope_all(&order)?;
+        out.sets.push((order, whole.clone()));
+        whole_sets.push(out.sets.len() - 1);
+    }
     out.compose();
-    Ok((out, routes))
+    Ok((out, routes, whole_sets))
 }
 
 fn module<'a>(layers: &[&str], path: &'a str, top: Node<'a>) -> R<Module<'a>> {

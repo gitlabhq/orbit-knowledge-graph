@@ -59,7 +59,7 @@ struct IndexArgs {
     #[arg(value_name = "PATH", default_value = ".")]
     path: PathBuf,
 
-    /// Include detailed statistics, with the slowest files per phase
+    /// Include detailed statistics per language family
     #[arg(short, long)]
     stats: bool,
 

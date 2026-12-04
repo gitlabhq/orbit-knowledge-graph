@@ -3,7 +3,7 @@ module:
   layer: languages
   applies: { scope: graphql }
   imports: [shapes]
-  files: { extensions: [graphql, gql], grammar: graphql, aliases: [graphql, gql] }
+  files: { extensions: [graphql, gql], grammar: graphql, aliases: [graphql, gql], shares: js_ts }
 
 stages:
   canonicalize:

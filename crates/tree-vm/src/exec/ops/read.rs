@@ -2,6 +2,7 @@ use crate::exec::Content;
 use crate::exec::ops::{Held, Op, Run, Writes};
 use crate::exec::res::Delta;
 use crate::plan::{At, Res};
+use crate::program::TreeSets;
 use crate::sentinel::Stop;
 
 /// Fetches the content of the inputs passed without it: those this run parses, or a whole set's members.
@@ -20,7 +21,7 @@ impl Op for Read {
         match run.node(at).fan_out {
             Some(Res::Parsed) => run.parsed().into_iter().filter(|&i| unread(i)).collect(),
             _ => (0..run.inputs.len() as u32)
-                .filter(|&i| unread(i) && !run.inputs[i as usize].sets.is_empty())
+                .filter(|&i| unread(i) && run.members[i as usize] != TreeSets::default())
                 .collect(),
         }
     }

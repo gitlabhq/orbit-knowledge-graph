@@ -1,13 +1,11 @@
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 
 use lasso::{Key, Spur, ThreadedRodeo};
-use rustc_hash::FxHashMap;
 
 use crate::base::id::Id;
+use crate::program::TreeSets;
 use crate::tree::edge::{EdgeAttribute, EdgeKind};
-use crate::tree::value::Val;
 
 pub(crate) struct Interner<K> {
     rodeo: ThreadedRodeo,
@@ -62,14 +60,11 @@ impl<K: Copy + Default + TryFrom<u32> + Into<u32>> Interner<K> {
     }
 }
 
-type Lists = (FxHashMap<Arc<[Val]>, u32>, Vec<Arc<[Val]>>);
-
 pub(crate) struct Symbols {
     pub(crate) id: u64,
     pub(crate) kinds: Interner<u16>,
     pub(crate) fields: Interner<u16>,
     pub(crate) syms: Interner<u32>,
-    pub(crate) lists: Mutex<Lists>,
 }
 
 static NEXT_SYMBOLS: AtomicU64 = AtomicU64::new(1);
@@ -85,39 +80,7 @@ impl Default for Symbols {
             kinds,
             fields: Interner::default(),
             syms: Interner::default(),
-            lists: Mutex::default(),
         }
-    }
-}
-
-impl Symbols {
-    pub(crate) fn intern_list(&self, vals: &[Val]) -> u32 {
-        let mut lists = self.lists.lock().expect("the list table is never poisoned");
-        if let Some(&id) = lists.0.get(vals) {
-            return id;
-        }
-        let list: Arc<[Val]> = vals.into();
-        let id = lists.1.len() as u32;
-        lists.1.push(list.clone());
-        lists.0.insert(list, id);
-        id
-    }
-
-    pub(crate) fn lists(&self) -> Vec<Vec<Val>> {
-        let lists = self.lists.lock().expect("the list table is never poisoned");
-        lists.1.iter().map(|l| l.to_vec()).collect()
-    }
-
-    pub(crate) fn extend_lists(&self, saved: &[Vec<Val>]) -> bool {
-        (saved.iter().enumerate()).all(|(i, list)| self.intern_list(list) == i as u32)
-    }
-
-    fn list(&self, id: u32) -> Arc<[Val]> {
-        self.lists
-            .lock()
-            .expect("the list table is never poisoned")
-            .1[id as usize]
-            .clone()
     }
 }
 
@@ -127,6 +90,8 @@ pub struct TreeSet {
     pub per_input: bool,
     /// Built by the kit from the failures resource, one tree per input that ended without one.
     pub failures: bool,
+    /// The declared whole set this one is a tree of, which a route's partitions read it as.
+    pub of: Option<Id<TreeSet>>,
 }
 
 impl TreeSet {
@@ -156,6 +121,15 @@ impl Declared {
 
     pub(crate) fn edge_attribute(&self, name: &str) -> Option<usize> {
         self.edge_attributes.iter().position(|a| a.name == name)
+    }
+
+    /// A set and the whole sets that are its trees.
+    pub(crate) fn with_instances(&self, set: Id<TreeSet>) -> TreeSets {
+        (self.tree_sets.iter().enumerate())
+            .filter(|(at, s)| *at == set.index() || s.of == Some(set))
+            .fold(TreeSets::default(), |m, (at, _)| {
+                TreeSets(m.0 | TreeSets::only(Id::new(at as u32)).0)
+            })
     }
 
     pub(crate) fn tree_set(&self, name: &str) -> Option<Id<TreeSet>> {
@@ -218,10 +192,6 @@ impl<'a> Vocab<'a> {
 
     pub fn edge_kind(self, name: &str) -> Option<EdgeKind> {
         self.declared.edge_kind(name)
-    }
-
-    pub fn list(self, id: u32) -> Arc<[Val]> {
-        self.symbols.list(id)
     }
 
     #[cfg(feature = "testkit")]

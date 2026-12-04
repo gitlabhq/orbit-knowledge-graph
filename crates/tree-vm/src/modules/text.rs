@@ -1,8 +1,7 @@
 use std::borrow::Cow;
-use std::cell::RefCell;
 
 use regex::Regex;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
 use crate::function;
 use crate::tree::Node;
@@ -44,9 +43,9 @@ static FUNCTIONS: &[Function<Text>] = &[
     on_text!("replace", [one, one, one], replace),
     on_text!("prepend", [one, one], prepend),
     on_text!("lowercase", [one], lowercase),
-    on_text!("regex_replace", [one, one, one], regex_replace),
-    on_text!("regex_loop", [one, one, one], regex_loop),
-    function!(reads [tree], writes [], cache on, "regex_match", [one, one], |cx, a| {
+    on_text!("regex_replace", [one, regex, one], regex_replace),
+    on_text!("regex_loop", [one, regex, one], regex_loop),
+    function!(reads [tree], writes [], cache on, "regex_match", [one, regex], |cx, a| {
         let o = opts(cx, a);
         match text(cx, a[0][0]) {
             Some(s) => Val::yes(regex_match(s, &o)),
@@ -102,6 +101,9 @@ static FUNCTIONS: &[Function<Text>] = &[
         vals.sort_by_key(|&(len, _)| std::cmp::Reverse(len));
         vals.into_iter().map(|(_, v)| v).collect()
     }),
+    function!(reads [tree], writes [], cache on, "earliest", [set], |cx, a| {
+        cx.each(&a[0]).filter(|v| v.loc().is_some()).min_by_key(|v| v.loc()).map_or_else(Vals::new, |&v| v.one())
+    }),
     function!(reads [tree], writes [], cache on, "in", [set, set], |cx, a| {
         let texts: FxHashSet<u32> = cx.each(&a[1]).filter_map(|&v| cx.vm.text(v)).collect();
         Val::yes(
@@ -131,6 +133,7 @@ const MAX_REGEX_LOOP_PASSES: usize = 64;
 
 pub struct Opts<'s> {
     pub(crate) symbols: &'s Symbols,
+    regexes: &'s [Regex],
     pub args: &'s [Vals],
 }
 
@@ -138,6 +141,7 @@ impl<'s> Opts<'s> {
     pub fn new(vocab: crate::tree::symbols::Vocab<'s>, args: &'s [Vals]) -> Self {
         Opts {
             symbols: vocab.symbols,
+            regexes: &[],
             args,
         }
     }
@@ -151,6 +155,10 @@ impl<'s> Opts<'s> {
             Some(&Val::Sym(n)) => n as usize,
             _ => 0,
         }
+    }
+
+    fn regex(&self, at: usize) -> &'s Regex {
+        &self.regexes[self.num(at)]
     }
 
     fn field(&self, at: usize) -> u16 {
@@ -195,6 +203,7 @@ fn params<'a, M: Module>(cx: &Cx<'_, '_, M>, a: &'a [Vals]) -> Cow<'a, [Vals]> {
 fn opts<'t: 's, 's>(cx: &Cx<'_, 't, Text>, args: &'s [Vals]) -> Opts<'s> {
     Opts {
         symbols: cx.vm.symbols(),
+        regexes: &cx.vm.view.engine.image.runtime.regexes,
         args,
     }
 }
@@ -222,6 +231,7 @@ pub fn edit<M: Module>(cx: &Cx<'_, '_, M>, a: &[Vals], f: Edit) -> Vals {
     let args = params(cx, a);
     let o = Opts {
         symbols,
+        regexes: &cx.vm.view.engine.image.runtime.regexes,
         args: &args,
     };
     match text(cx, a[0][0]) {
@@ -241,26 +251,13 @@ fn at<'t>(
     let args = params(cx, a);
     let o = Opts {
         symbols: cx.vm.symbols(),
+        regexes: &cx.vm.view.engine.image.runtime.regexes,
         args: &args,
     };
     match f(cx.jump(loc), &o) {
         Some(Val::Sym(0)) | None => Vals::new(),
         Some(v) => v.one(),
     }
-}
-
-fn regex(src: &str) -> Option<std::rc::Rc<Regex>> {
-    thread_local! {
-        static CACHE: RefCell<FxHashMap<Box<str>, Option<std::rc::Rc<Regex>>>> = RefCell::default();
-    }
-    CACHE.with_borrow_mut(|cache| {
-        if let Some(re) = cache.get(src) {
-            return re.clone();
-        }
-        let re = Regex::new(src).ok().map(std::rc::Rc::new);
-        cache.insert(src.into(), re.clone());
-        re
-    })
 }
 
 fn strip<'s>(s: &'s str, o: &Opts<'s>) -> Cow<'s, str> {
@@ -295,15 +292,11 @@ fn lowercase<'s>(s: &'s str, _: &Opts<'s>) -> Cow<'s, str> {
 }
 
 fn regex_replace<'s>(s: &'s str, o: &Opts<'s>) -> Cow<'s, str> {
-    regex(o.lit(1)).map_or(s.into(), |re| {
-        re.replace_all(s, o.lit(2)).into_owned().into()
-    })
+    o.regex(1).replace_all(s, o.lit(2)).into_owned().into()
 }
 
 fn regex_loop<'s>(s: &'s str, o: &Opts<'s>) -> Cow<'s, str> {
-    let Some(re) = regex(o.lit(1)) else {
-        return s.into();
-    };
+    let re = o.regex(1);
     let mut cur = Cow::Borrowed(s);
     for _ in 0..MAX_REGEX_LOOP_PASSES {
         let next = match re.replace_all(&cur, o.lit(2)) {
@@ -316,7 +309,7 @@ fn regex_loop<'s>(s: &'s str, o: &Opts<'s>) -> Cow<'s, str> {
 }
 
 fn regex_match(s: &str, o: &Opts) -> bool {
-    regex(o.lit(1)).is_some_and(|re| re.is_match(s))
+    o.regex(1).is_match(s)
 }
 
 fn map<'s>(s: &'s str, o: &Opts<'s>) -> Cow<'s, str> {

@@ -21,6 +21,7 @@ pub enum Arg {
     Region,
     Pattern,
     Shape,
+    Regex,
     Rest,
 }
 

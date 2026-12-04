@@ -13,12 +13,13 @@ use smallvec::SmallVec;
 use crate::base::id::Id;
 use crate::exec::Engine;
 use crate::exec::res::{Entries, Got, Index, Keyed, Of, WHOLE};
-use crate::plan::{Case, Cases, Program};
+use crate::observe::Event;
+use crate::plan::{Case, Cases, Program, Res};
 use crate::program::counters::Counts;
 use crate::program::expr::Expr;
 use crate::program::host::{Arg, Entry};
 use crate::program::out::Row;
-use crate::program::{Match, Scratch};
+use crate::program::{Match, Scratch, TreeSets};
 use crate::sentinel::Meter;
 use crate::tree::edit::Edit;
 use crate::tree::graph::{End, Graph};
@@ -195,8 +196,47 @@ impl<'t> Vm<'t> {
         all.iter().copied().chain(keyed.iter().map(|&(_, to)| to))
     }
 
+    /// Whether a lookup from the running tree reaches `at`: within its own input, anywhere its
+    /// route sees, and elsewhere only an input's root.
+    pub(crate) fn sees(&self, at: Loc) -> bool {
+        let (trees, s) = (self.view.trees, split(at.ti).0);
+        let grammar = |ti| trees.get(ti).grammar.as_str();
+        s == split(self.ti).0
+            || (at.ti == tree_id(s, 0) && at.node == Id::new(0))
+            || self
+                .view
+                .engine
+                .routing
+                .sees(grammar(self.ti), grammar(at.ti))
+    }
+
+    pub(crate) fn by_value(
+        &mut self,
+        slot: usize,
+        kind: EdgeKind,
+        from: Loc,
+        value: u32,
+    ) -> &'t [Loc] {
+        self.frame.out.reads.insert((kind, from.ti, from.node));
+        self.view
+            .graph
+            .map_or(&[], |g| g.by_value(slot, kind, from, value))
+    }
+
+    pub(crate) fn edges_from(&mut self, kind: EdgeKind, from: Loc) -> Vec<Edge> {
+        self.frame.out.reads.insert((kind, from.ti, from.node));
+        self.view
+            .graph
+            .map_or_else(Vec::new, |g| g.edges_from(kind, from).copied().collect())
+    }
+
     /// An index's entries over a slot or a set this view sees. The held slot's own entries, and its
     /// set's, which no other slot of the set is visible beside, live with the call.
+    /// The whole set a declared set name resolves to under the running rules.
+    pub(crate) fn bound(&self, set: u32) -> u32 {
+        self.view.engine.bind(self.rules, Id::new(set)).get()
+    }
+
     pub(crate) fn entries(&mut self, of: Of, ix: u32) -> Option<Got<Entries>> {
         let (index, epoch) = self.view.index?;
         if let Some((s, set)) = self.view.own
@@ -209,13 +249,18 @@ impl<'t> Vm<'t> {
             }
             return self.inst.index.get(&ix, tag).cloned();
         }
-        let seen = match of {
-            Of::Set(set) => self.view.trees.reads(Id::new(set)),
-            Of::Slot(s) => {
-                s == split(self.ti).0 || self.view.trees.reads(self.view.trees.slot(s).set)
-            }
+        let (set, id) = match of {
+            Of::Set(set) => (Id::new(set), set),
+            Of::Slot(s) => (self.view.trees.slot(s).set, s),
         };
-        seen.then(|| index.get((of, ix), epoch(of), || self.build(of, ix)))
+        let seen = of == Of::Slot(split(self.ti).0) || self.view.trees.reads(set);
+        let engine = self.view.engine;
+        let res = Res::Trees {
+            sets: TreeSets::only(set),
+            shape: false,
+        };
+        let on = |e: Event<'_>| engine.on(e);
+        seen.then(|| index.get((of, ix), epoch(of), (res, id), &on, || self.build(of, ix)))
     }
 
     fn build(&self, of: Of, ix: u32) -> Entries {
@@ -291,14 +336,23 @@ impl<'t> Vm<'t> {
             if !self.view.meter.tick() {
                 break;
             }
-            if fired.contains(&case.group)
-                || !self.matched(&mut w, case.pattern.as_deref(), node, args, &bound)
-            {
+            if fired.contains(&case.group) {
                 continue;
             }
-            if let Some(guard) = &case.guard
-                && !Val::truthy(&self.value(guard, &mut w.vals))
-            {
+            #[cfg(feature = "profile")]
+            let src = case.pattern.as_deref().map_or("", |m| &m.src);
+            #[cfg(feature = "profile")]
+            self.view
+                .engine
+                .on(crate::observe::Event::Rule { src, fired: None });
+            let fires = self.matched(&mut w, case.pattern.as_deref(), node, args, &bound)
+                && (case.guard.as_ref()).is_none_or(|g| Val::truthy(&self.value(g, &mut w.vals)));
+            #[cfg(feature = "profile")]
+            self.view.engine.on(crate::observe::Event::Rule {
+                src,
+                fired: Some(fires),
+            });
+            if !fires {
                 continue;
             }
             let outer = self.frame.firing.replace(case.clone());

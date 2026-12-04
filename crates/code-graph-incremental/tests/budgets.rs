@@ -40,19 +40,19 @@ fn sleeps_past_budget() -> Meter {
 fn per_file_budgets_count_thread_cpu_time_not_time_asleep() {
     let repo = tempfile::tempdir().unwrap();
     write_all(repo.path(), &[("main.py", MAIN), ("utils.py", UTILS)]);
-    let engine = code_graph_incremental::CodeGraph::engine("python")
-        .config(
-            Config::UNLIMITED
-                .budget("file_parse_ms", BUDGET_MS)
-                .budget("file_rewrite_ms", BUDGET_MS)
-                .budget("file_link_ms", BUDGET_MS),
-        )
-        .build()
-        .unwrap();
+    let engine =
+        code_graph_incremental::engine(&code_graph_incremental::language::members("python"))
+            .config(
+                Config::UNLIMITED
+                    .budget("file_parse_ms", BUDGET_MS)
+                    .budget("file_rewrite_ms", BUDGET_MS)
+                    .budget("file_link_ms", BUDGET_MS),
+            )
+            .build()
+            .unwrap();
 
     let (_, report) = driver::index(
         &engine,
-        "python",
         tree_vm::Session::default(),
         &common::walk(repo.path()),
         &driver::content_print,
@@ -78,14 +78,14 @@ fn a_time_budget_kills_with_its_label() {
     );
     write_all(repo.path(), &[("table.py", &table)]);
     let limits = Config::UNLIMITED.budget("file_rewrite_ms", 0);
-    let engine = code_graph_incremental::CodeGraph::engine("python")
-        .config(limits)
-        .build()
-        .unwrap();
+    let engine =
+        code_graph_incremental::engine(&code_graph_incremental::language::members("python"))
+            .config(limits)
+            .build()
+            .unwrap();
 
     let (_, report) = driver::index(
         &engine,
-        "python",
         tree_vm::Session::default(),
         &common::walk(repo.path()),
         &driver::content_print,

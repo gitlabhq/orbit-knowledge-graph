@@ -7,6 +7,7 @@ mod work;
 use std::sync::Arc;
 
 use crate::base::error::Error;
+use crate::base::id::Id;
 pub use crate::exec::session::{Attr, Fingerprint, Link, Session};
 use crate::observe::{Event, Observed, Observer};
 use crate::program::DataSpec;
@@ -14,18 +15,20 @@ use crate::program::host::Registration;
 use crate::program::image::Image;
 use crate::program::load::{PipelineSource, Routes};
 use crate::program::out::Row;
+use crate::program::routing::Routing;
 use crate::sentinel::config::Config;
 use crate::sentinel::{Meter, Stop};
+use crate::tree::symbols::TreeSet;
 use crate::tree::symbols::{Symbols, Vocab};
 use crate::tree::{Tree, TreeBuilder};
 use crate::vm::cx::{Hooks, Module, register};
 
-/// One input as the client hands it over: an opaque name, the grammar it parses with, and the whole sets that read its content.
+/// One input as the client hands it over: an opaque name, its print and size, and its content.
+/// The engine fills `grammar` with the route that claims it.
 #[derive(Clone, Copy)]
 pub struct Input<'a> {
     pub name: &'a str,
     pub grammar: Option<&'a str>,
-    pub sets: &'a [&'a str],
     pub print: Fingerprint,
     pub bytes: u64,
     pub content: Content<'a>,
@@ -60,18 +63,8 @@ impl<F: Fn(&str) -> Option<Vec<u8>> + Sync> Source for F {
     }
 }
 
-pub struct Scope {
-    pub name: Option<&'static str>,
-    pub reads: bool,
-}
-
 pub trait Frontend: Send + Sync {
-    fn scopes(&self) -> Vec<Scope>;
-
-    fn sets(&self) -> Vec<&'static str> {
-        Vec::new()
-    }
-
+    /// Takes a whole set's settings from the rules that walk it.
     fn load(
         &mut self,
         _set: &str,
@@ -80,7 +73,13 @@ pub trait Frontend: Send + Sync {
         Ok(())
     }
 
-    /// Builds one tree: an input's or a mount's grammar from one input, or a whole set's from its members.
+    /// Whether a whole set's tree reads this input's content.
+    fn joins(&self, _set: &str, _name: &str) -> bool {
+        false
+    }
+
+    /// Builds one tree: an input's or a mount's grammar from one input, a whole set's from every
+    /// input, or a failure's placeholder from its input.
     fn build(
         &self,
         grammar: &str,
@@ -91,15 +90,27 @@ pub trait Frontend: Send + Sync {
     ) -> Result<(TreeBuilder, Option<Stop>), Stop>;
 }
 
+/// A whole set's tree: its set, and the rule set that walks it.
+pub(crate) struct Whole {
+    pub(crate) name: String,
+    pub(crate) set: Id<TreeSet>,
+    pub(crate) rules: usize,
+}
+
 pub struct Engine {
+    pub(crate) routing: Routing,
     pub(crate) routes: Routes,
-    pub(crate) scopes: Vec<Option<&'static str>>,
-    pub(crate) sets: Vec<Option<&'static str>>,
+    /// Per route, the whole sets its partitions read.
+    pub(crate) reads: Vec<Vec<Id<TreeSet>>>,
+    pub(crate) wholes: Vec<Whole>,
+    pub(crate) failures: usize,
+    /// Per rule set, the whole set each declared set name resolves to.
+    pub(crate) binds: Vec<Vec<(Id<TreeSet>, Id<TreeSet>)>>,
     pub(crate) image: Image,
     pub(crate) hooks: Vec<Hooks>,
     pub(crate) observer: Observed,
     pub(crate) frontend: Box<dyn Frontend>,
-    /// Keys a saved session to the rules and scopes that built it.
+    /// Keys a saved session to the rules and routing that built it.
     pub(crate) program: u64,
 }
 
@@ -117,12 +128,8 @@ impl EngineBuilder {
         self
     }
 
-    pub fn rules(
-        mut self,
-        pipeline: &'static str,
-        modules: &'static [(&'static str, &'static str)],
-    ) -> Self {
-        self.rules = Some(PipelineSource { pipeline, modules });
+    pub fn rules(mut self, source: PipelineSource) -> Self {
+        self.rules = Some(source);
         self
     }
 
@@ -148,52 +155,77 @@ impl EngineBuilder {
         let mut frontend = self
             .frontend
             .ok_or_else(|| Error::new("needs_frontend", "an engine needs a frontend"))?;
-        let scopes: Vec<(Option<&'static str>, bool)> = frontend
-            .scopes()
-            .iter()
-            .map(|s| (s.name, s.reads))
-            .collect();
-        if scopes.is_empty() {
-            return Err(Error::new(
-                "needs_per_input_source",
-                "an engine needs a per-input source",
-            ));
-        }
-        let group = scopes.iter().find_map(|(scope, _)| *scope).unwrap_or("");
-        let program = program_hash(&source, &scopes);
+        let program = program_hash(&source);
         let (modules, hooks): (Vec<_>, Vec<_>) = self.modules.into_iter().unzip();
-        let (image, routes) =
-            crate::program::load::load(Symbols::default(), &source, &scopes, modules, self.config)?;
+        let (image, routes, rules) =
+            crate::program::load::load(Symbols::default(), &source, modules, self.config)?;
+        let routing = source.routing;
         let declared = &image.runtime.declared;
-        let mut sets: Vec<Option<&'static str>> = vec![None; declared.tree_sets.len()];
-        let setting = |name: &str| setting(&image, name);
-        for name in frontend.sets() {
-            let set = (declared.tree_set(name))
-                .filter(|&set| declared.tree_sets[set.index()].whole())
-                .ok_or_else(|| {
-                    Error::new(
-                        "not_whole_tree_set",
-                        format!("{name} is not a whole tree set"),
-                    )
-                })?;
-            frontend.load(name, &setting)?;
-            sets[set.index()] = Some(name);
+        let (&failures, rules) = rules.split_last().expect("failures have a rule set");
+        let wholes: Vec<Whole> = (routing.live_sets().zip(rules))
+            .map(|(set, &rules)| Whole {
+                name: set.name.clone(),
+                set: declared.tree_set(&set.name).expect("a declared whole set"),
+                rules,
+            })
+            .collect();
+        for whole in &wholes {
+            frontend.load(&whole.name, &|name| setting(&image, whole.rules, name))?;
         }
-        let unsourced =
-            (declared.tree_sets.iter().zip(&sets)).find(|(s, f)| s.whole() && f.is_none());
-        if let Some((set, _)) = unsourced {
+        let sourced =
+            |at: usize| (declared.tree_sets.iter()).any(|s| s.of == Some(Id::new(at as u32)));
+        let unsourced = (declared.tree_sets.iter().enumerate())
+            .find(|&(at, s)| s.whole() && s.of.is_none() && !sourced(at));
+        if let Some((_, set)) = unsourced {
             return Err(Error::new(
                 "tree_set_without_source",
                 format!("tree set {} has no source", set.name),
             ));
         }
+        let of = |set: Id<TreeSet>| declared.tree_sets[set.index()].of.expect("a whole set");
+        let reads: Vec<Vec<Id<TreeSet>>> = (routing.routes.iter())
+            .map(|r| {
+                (wholes.iter())
+                    .filter(|w| r.reads.contains(&w.name))
+                    .map(|w| w.set)
+                    .collect()
+            })
+            .collect();
+        let mut binds: Vec<Option<Vec<_>>> = vec![None; image.runtime.data.len()];
+        let mut bind = |rules: usize, sets: Vec<(Id<TreeSet>, Id<TreeSet>)>| match binds[rules]
+            .replace(sets.clone())
+        {
+            Some(prior) if prior != sets => Err(Error::new(
+                "rules_bind_twice",
+                "two routes with the same rules read different whole sets",
+            )),
+            _ => Ok(()),
+        };
+        for (r, (_, variants)) in routes.iter().enumerate() {
+            for &(_, at) in variants {
+                bind(at, reads[r].iter().map(|&s| (of(s), s)).collect())?;
+            }
+        }
+        for whole in &wholes {
+            bind(whole.rules, vec![(of(whole.set), whole.set)])?;
+        }
+        let mut first: Vec<(Id<TreeSet>, Id<TreeSet>)> = Vec::new();
+        for whole in &wholes {
+            if !first.iter().any(|&(o, _)| o == of(whole.set)) {
+                first.push((of(whole.set), whole.set));
+            }
+        }
+        bind(failures, first)?;
         let engine = Engine {
+            routing,
             routes,
-            scopes: scopes.iter().map(|(name, _)| *name).collect(),
-            sets,
+            reads,
+            wholes,
+            failures,
+            binds: binds.into_iter().map(Option::unwrap_or_default).collect(),
             hooks,
             observer: Observed {
-                group: group.into(),
+                group: "".into(),
                 observer: self.observer,
             },
             image,
@@ -234,37 +266,53 @@ impl Engine {
         }
     }
 
-    /// A whole-rules list setting, as the frontend's load sees it.
-    pub fn setting(&self, name: &str) -> Vec<Vec<String>> {
-        setting(&self.image, name)
+    pub fn routing(&self) -> &Routing {
+        &self.routing
+    }
+
+    /// A whole set's list setting, as the frontend's load sees it.
+    pub fn setting(&self, set: &str, name: &str) -> Vec<Vec<String>> {
+        (self.wholes.iter().find(|w| w.name == set))
+            .map_or_else(Vec::new, |w| setting(&self.image, w.rules, name))
     }
 
     pub fn on(&self, e: Event<'_>) {
         self.observer.on(e);
     }
 
-    fn route(&self, grammar: &str) -> usize {
-        self.scopes
-            .iter()
-            .position(|s| *s == Some(grammar))
-            .unwrap_or(0)
+    fn route(&self, grammar: &str) -> Option<usize> {
+        self.routing.routes.iter().position(|r| r.name == grammar)
     }
 
-    /// The rules a tree runs: its grammar's, in the variant its active guards pick; a whole-set tree runs the whole rules.
+    /// The rules a tree runs: its route's, in the variant its active guards pick; a whole set's
+    /// tree runs its set's rules, and a failure's the failures rules.
     pub(crate) fn rules_of(&self, tree: &Tree) -> usize {
-        if tree.grammar.is_empty() {
-            return self.image.runtime.data.len() - 1;
-        }
-        let variants = &self.routes[self.route(&tree.grammar)].1;
+        let Some(route) = self.route(&tree.grammar) else {
+            return (self.wholes.iter())
+                .find(|w| w.name == tree.grammar)
+                .map_or(self.failures, |w| w.rules);
+        };
+        let variants = &self.routes[route].1;
         (variants.iter())
             .find(|(active, _)| *active == tree.guards)
             .map_or(variants[0].1, |&(_, at)| at)
     }
 
-    pub(crate) fn variant(&self, grammar: &str, active: &[u32]) -> Vec<u32> {
-        (self.routes[self.route(grammar)].0.iter().copied())
-            .filter(|g| active.contains(g))
+    /// The guards of a route's rule variant among those its whole sets matched.
+    pub(crate) fn variant(&self, grammar: &str, active: &[Vec<u32>]) -> Vec<u32> {
+        let Some(route) = self.route(grammar) else {
+            return Vec::new();
+        };
+        (self.routes[route].0.iter().copied())
+            .filter(|g| active[route].contains(g))
             .collect()
+    }
+
+    /// The whole set a declared set name resolves to under a rule set.
+    pub(crate) fn bind(&self, rules: usize, set: Id<TreeSet>) -> Id<TreeSet> {
+        (self.binds[rules].iter())
+            .find(|&&(of, _)| of == set)
+            .map_or(set, |&(_, to)| to)
     }
 
     pub(crate) fn build(
@@ -283,11 +331,12 @@ impl Engine {
     }
 }
 
-fn program_hash(source: &PipelineSource, scopes: &[(Option<&str>, bool)]) -> u64 {
+fn program_hash(source: &PipelineSource) -> u64 {
+    let routing = format!("{:?}", source.routing);
     let texts = [source.pipeline]
         .into_iter()
         .chain(source.modules.iter().flat_map(|(n, y)| [*n, *y]))
-        .chain(scopes.iter().map(|(s, _)| s.unwrap_or("")));
+        .chain([routing.as_str()]);
     let mut bytes = Vec::new();
     for text in texts {
         bytes.extend_from_slice(text.as_bytes());
@@ -296,8 +345,8 @@ fn program_hash(source: &PipelineSource, scopes: &[(Option<&str>, bool)]) -> u64
     twox_hash::XxHash3_64::oneshot(&bytes)
 }
 
-fn setting(image: &Image, name: &str) -> Vec<Vec<String>> {
-    match image.runtime.setting.get(name) {
+fn setting(image: &Image, rules: usize, name: &str) -> Vec<Vec<String>> {
+    match image.runtime.settings[rules].get(name) {
         Some(DataSpec::List(entries)) => entries.iter().map(DataSpec::texts).collect(),
         _ => Vec::new(),
     }

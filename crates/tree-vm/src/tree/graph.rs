@@ -17,6 +17,8 @@ pub struct Graph {
     edges: Vec<Edge>,
     attributes: Vec<EdgeAttribute>,
     outgoing: OnceLock<FxHashMap<End, SmallVec<[Loc; 2]>>>,
+    edges_from: OnceLock<FxHashMap<End, SmallVec<[u32; 2]>>>,
+    by_value: Vec<OnceLock<FxHashMap<(End, u32), SmallVec<[Loc; 1]>>>>,
     by_attribute: Vec<OnceLock<FxHashMap<End, SmallVec<[(Loc, Loc); 1]>>>>,
 }
 
@@ -49,9 +51,14 @@ impl Graph {
         Self {
             edges: edges.into_iter().copied().collect(),
             by_attribute: attributes.iter().map(|_| OnceLock::new()).collect(),
+            by_value: attributes.iter().map(|_| OnceLock::new()).collect(),
             attributes,
             ..Self::default()
         }
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.edges.len() * size_of::<Edge>()
     }
 
     pub fn targets(&self, kind: EdgeKind, at: Loc) -> &[Loc] {
@@ -64,6 +71,41 @@ impl Graph {
         });
         outgoing
             .get(&(kind, at.ti, at.node))
+            .map_or(&[], |t| t.as_slice())
+    }
+
+    /// The edges of `kind` from `at`, with their attributes.
+    pub fn edges_from(&self, kind: EdgeKind, at: Loc) -> impl Iterator<Item = &Edge> {
+        let index = self.edges_from.get_or_init(|| {
+            let mut index: FxHashMap<End, SmallVec<[u32; 2]>> = FxHashMap::default();
+            for (i, e) in self.edges.iter().enumerate() {
+                index.entry(from(e)).or_default().push(i as u32);
+            }
+            index
+        });
+        let found = index.get(&(kind, at.ti, at.node));
+        found
+            .into_iter()
+            .flatten()
+            .map(|&i| &self.edges[i as usize])
+    }
+
+    /// The targets of the edges of `kind` from `at` whose attribute `slot` holds `value`.
+    pub fn by_value(&self, slot: usize, kind: EdgeKind, at: Loc, value: u32) -> &[Loc] {
+        let Some(lock) = self.by_value.get(slot) else {
+            return &[];
+        };
+        let index = lock.get_or_init(|| {
+            let mut index: FxHashMap<(End, u32), SmallVec<[Loc; 1]>> = FxHashMap::default();
+            for e in &self.edges {
+                if let Some(v) = e.attr(slot) {
+                    index.entry((from(e), v)).or_default().push(e.to_loc());
+                }
+            }
+            index
+        });
+        index
+            .get(&((kind, at.ti, at.node), value))
             .map_or(&[], |t| t.as_slice())
     }
 

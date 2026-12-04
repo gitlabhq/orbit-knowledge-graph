@@ -2,6 +2,7 @@ use crate::exec::ops::{Held, Op, Run, Writes};
 use crate::exec::res::Delta;
 use crate::observe::Event;
 use crate::plan::{At, Res};
+use crate::program::TreeSets;
 use crate::sentinel::Stop;
 use crate::tree::Slot;
 
@@ -41,13 +42,18 @@ impl Op for Parse {
             unreachable!("a parse writes a tree")
         };
         let (engine, name) = (run.engine, run.inputs[part as usize].name);
+        if run.members[part as usize] == TreeSets::default() {
+            run.texts.remove(name);
+        }
         match built {
             Ok((tree, cut)) => {
                 if let Some(cut) = cut {
                     engine.on(Event::Killed(&cut));
                 }
                 let set = run.session.trees.input;
-                run.session.trees.place(Slot::new(set, vec![tree]));
+                run.session
+                    .trees
+                    .place(Slot::new(set, vec![tree]), &mut run.epochs);
                 run.session.inputs.seen(name);
                 run.epochs.bump(Res::Parsed);
             }

@@ -74,12 +74,13 @@ fn task(run: &Run<'_>, at: At, s: u32, mut held: Option<&mut Slot>) -> Writes {
     let graph = node.reads.contains(&Res::Edges).then(|| {
         let attributes = &engine.image.runtime.declared.edge_attributes;
         let edges = &run.session.edges;
-        (run.graph).get((), run.epochs.get(Res::Edges), || {
+        let on = |e: Event<'_>| engine.on(e);
+        (run.graph).get((), run.epochs.get(Res::Edges), (Res::Edges, 0), &on, || {
             Graph::new(attributes, edges.iter())
         })
     });
     let epoch = |of: Of| match of {
-        Of::Slot(s) => run.session.trees.epoch(s),
+        Of::Slot(s) => run.epochs.slot(s),
         Of::Set(set) => run.epochs.get(Res::Trees {
             sets: TreeSets::only(Id::new(set)),
             shape: false,
@@ -181,6 +182,11 @@ fn task(run: &Run<'_>, at: At, s: u32, mut held: Option<&mut Slot>) -> Writes {
             }
         }
         counted(run, at, &view.trees.get(ti).name, &mut frame);
+        #[cfg(feature = "profile")]
+        engine.on(Event::Tree {
+            node: &node.name,
+            tree: &view.trees.get(ti).name,
+        });
         (inst.memo, inst.state) = Default::default();
         inst.order.drop(&ti.get());
         if let Some(slot) = held.as_deref_mut() {

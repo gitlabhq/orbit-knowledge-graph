@@ -26,6 +26,8 @@ pub(crate) struct Runtime {
     pub(crate) mount: u16,
     pub(crate) guards: Option<(Id<TreeSet>, Vec<Vec<Match>>)>,
     pub(crate) declared: Declared,
-    pub(crate) setting: BTreeMap<String, DataSpec>,
+    /// Each rule set's data, which a whole set's frontend loads its settings from.
+    pub(crate) settings: Vec<BTreeMap<String, DataSpec>>,
     pub(crate) failures: Reasons,
+    pub(crate) regexes: Vec<regex::Regex>,
 }

@@ -3,7 +3,7 @@ module:
   layer: languages
   applies: { scope: kotlin }
   imports: [canonical, display_fragments, shapes, statements]
-  files: { extensions: [kt, kts], grammar: kotlin }
+  files: { extensions: [kt, kts], grammar: kotlin, shares: jvm }
 
 data:
   source_roots:

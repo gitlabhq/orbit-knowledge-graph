@@ -161,7 +161,11 @@ fn name_of(n: Node<'_>) -> &str {
     get(n, "name").and_then(str).unwrap_or_default()
 }
 
-pub(crate) fn declare(symbols: &Symbols, modules: &Modules) -> R<Declared> {
+pub(crate) fn declare(
+    symbols: &Symbols,
+    modules: &Modules,
+    instances: &[(&str, &str)],
+) -> R<Declared> {
     let p = modules.pipeline;
     let attributes = dict(p, "edge_attributes");
     if attributes.len() > EDGE_ATTRIBUTES {
@@ -194,9 +198,28 @@ pub(crate) fn declare(symbols: &Symbols, modules: &Modules) -> R<Declared> {
                 name: name.to_owned(),
                 per_input: kind == 0,
                 failures: kind == 2,
+                of: None,
             })
         })
         .collect::<R<_>>()?;
+    let mut tree_sets = tree_sets;
+    for &(name, of) in instances {
+        let at = (tree_sets.iter())
+            .position(|s| s.name == of && s.whole())
+            .ok_or_else(|| {
+                fail(
+                    p,
+                    "not_whole_tree_set",
+                    format!("{name}: {of} is not a whole tree set"),
+                )
+            })?;
+        tree_sets.push(TreeSet {
+            name: name.to_owned(),
+            per_input: false,
+            failures: false,
+            of: Some(Id::new(at as u32)),
+        });
+    }
     if tree_sets.iter().filter(|s| s.per_input).count() != 1 {
         return Err(fail(
             p,
@@ -274,9 +297,10 @@ pub(crate) fn build(
         .map(|(at, r)| (r.name.clone(), (at as u16, r.values.clone())))
         .collect();
     let indexes = RefCell::new(Vec::new());
+    let regexes = RefCell::new(Vec::new());
     let vocab = Vocab { symbols, declared };
     let c = Compiler::new(
-        &registry, modules, &shared, &ids, &settings, &tables, vocab, &indexes, &budgets,
+        &registry, modules, &shared, &ids, &settings, &tables, vocab, &indexes, &regexes, &budgets,
     )?;
     let mut defs = Vec::new();
     let overrides = c.defs(&mut defs)?;
@@ -334,8 +358,9 @@ pub(crate) fn build(
         hooks,
         mount,
         guards,
-        setting: settings.into_iter().last().unwrap_or_default(),
+        settings,
         failures: reasons(get(p, "failures")),
+        regexes: regexes.into_inner(),
         declared: owned,
     };
     Ok((plan, runtime))
@@ -509,7 +534,10 @@ fn validate(phases: &[Phase], groups: &[Group], declared: &Declared) -> R<()> {
         let phase = phase(k);
         let fail = |code, why: &str| err(code, format!("phase {}: {why}", phase.name));
         let shared = phase.reads.0 & phase.walks.0 != 0;
-        match (phase.walks.iter().count(), shared, phase.writes) {
+        let declared_sets: BTreeSet<Id<TreeSet>> = (phase.walks.iter())
+            .map(|s| declared.tree_sets[s.index()].of.unwrap_or(s))
+            .collect();
+        match (declared_sets.len(), shared, phase.writes) {
             (0, _, _) => fail("walks_nothing", "walks no trees")?,
             (_, true, true) => fail(
                 "writes_shared_reads",
@@ -859,6 +887,7 @@ struct Compiler<'a> {
     symbols: &'a Symbols,
     declared: &'a Declared,
     indexes: &'a RefCell<Vec<IndexSpec>>,
+    regexes: &'a RefCell<Vec<regex::Regex>>,
     tables: &'a Tables,
     budgets: &'a Budgets<'a>,
 }
@@ -877,6 +906,7 @@ impl<'a> Compiler<'a> {
         tables: &'a Tables,
         vocab: Vocab<'a>,
         indexes: &'a RefCell<Vec<IndexSpec>>,
+        regexes: &'a RefCell<Vec<regex::Regex>>,
         budgets: &'a Budgets<'a>,
     ) -> R<Self> {
         let mut defs: Arity = HashMap::new();
@@ -942,6 +972,7 @@ impl<'a> Compiler<'a> {
             symbols: vocab.symbols,
             declared: vocab.declared,
             indexes,
+            regexes,
             tables,
             budgets,
         })
@@ -965,6 +996,7 @@ impl<'a> Compiler<'a> {
             locals: &self.locals,
             owner,
             indexes: self.indexes,
+            regexes: self.regexes,
             tables: self.tables,
             effects,
             shared,
@@ -1272,7 +1304,7 @@ impl<'a> Compiler<'a> {
             let list = get(n, key);
             (strs(list).into_iter()).try_fold(TreeSets::default(), |sets, set| {
                 match self.declared.tree_set(set) {
-                    Some(set) => Ok(TreeSets(sets.0 | TreeSets::only(set).0)),
+                    Some(set) => Ok(TreeSets(sets.0 | self.declared.with_instances(set).0)),
                     None => Err(fail(
                         list.unwrap_or(n),
                         "unknown_tree_set",

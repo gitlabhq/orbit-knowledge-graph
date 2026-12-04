@@ -704,15 +704,8 @@ fn value(engine: &Engine, session: &Session, v: Option<Val>) -> String {
         }
         Some(Val::Bool(b)) => b.to_string(),
         Some(Val::Kind(k)) => format!("kind {}", vocab.kind_name(k)),
-        Some(Val::List(id)) => {
-            let items: Vec<String> = vocab
-                .list(id)
-                .iter()
-                .map(|&v| value(engine, session, Some(v)))
-                .collect();
-            format!("[{}]", items.join(", "))
-        }
         Some(Val::Opaque) => "opaque".into(),
+        Some(Val::Pair(k, at)) => format!("{:?} -> {at:?}", vocab.text(k)),
     }
 }
 

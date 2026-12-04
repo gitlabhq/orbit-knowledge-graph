@@ -198,9 +198,13 @@ define:
   targets(ROOT, implicit):
     cache: lru(64)
     body:
-      '(__call $K:(__callee "/./")) when read_member($K)': 'read_member($K) | member_for($ROOT)'
-      '(__call $K:(__callee "/./")) when read($K)': 'site_members($ROOT, read($K) | read_target(implicit))'
+      '(__call $K:(__callee "/./")) when read($K)': 'read_targets($ROOT, $K, implicit)'
       '(__call $K:(__callee "/./")) when implicit': 'members(scope($ROOT) | class, $K, cursor_role($ROOT))'
+  read_targets(ROOT, K, implicit):
+    cache: off
+    body:
+      '_ when read_member(K)': 'read_member(K) | member_for($ROOT)'
+      '_': 'site_members($ROOT, read(K) | read_target(implicit))'
   read_member(ROOT):
     cache: off
     body:
@@ -501,7 +505,9 @@ define:
     cache: off
     body: >-
       select(under(file(at)), '(__import $ROOT:(__name #!type_only))' by local_name($ROOT), name) | target_of
-      or select(under(file(at)), '(__import $ROOT:__name)' by $ROOT | written, "*") | follow(imports, from) | exported(name)
+      or get(star_visible(file(at)), name)
+  star_visible(file): >-
+    table(select(under(file), '(__import $ROOT:__name)' by $ROOT | written, "*") | follow(imports, from), offers, "name")
   local_name(ROOT):
     cache: off
     body: '$ROOT | child("__alias") or $ROOT | child("__ssa_hint") or $ROOT'

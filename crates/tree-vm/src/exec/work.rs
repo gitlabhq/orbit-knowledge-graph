@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 use crate::exec::res::Delta;
+use crate::observe::Event;
 use crate::plan::{At, Plan, Res};
 use crate::sentinel::Stop;
 
@@ -27,6 +29,9 @@ pub(crate) trait World: Sync {
     /// Ends a node's batch; true when a stop ended it.
     fn close(&mut self, at: At) -> bool;
     fn capped(&self, name: &str, passes: usize);
+    /// Lets go of what a node's partitions kept, and of what derives from the resources it read last.
+    fn release(&mut self, at: At, last: &[Res]);
+    fn on(&self, e: Event<'_>);
 }
 
 pub(crate) struct Work<'p, W> {
@@ -41,18 +46,35 @@ pub(crate) fn run<W: World>(plan: &Plan, w: &mut W) -> Result<(), Stop> {
         w,
         ran: FxHashMap::default(),
     };
+    for (at, node) in plan.nodes.iter().enumerate() {
+        let name = &node.name;
+        work.w.on(Event::Plan {
+            at: at as u32,
+            name,
+        });
+    }
+    let last: Vec<Vec<Res>> = (plan.nodes.iter().enumerate())
+        .map(|(at, node)| {
+            let later = &plan.nodes[at + 1..];
+            (node.reads.iter().copied())
+                .filter(|&r| !later.iter().any(|n| n.reads.iter().any(|&o| o.overlaps(r))))
+                .collect()
+        })
+        .collect();
     let mut at = (!plan.nodes.is_empty()).then_some(0);
     while let Some(node) = at {
-        at = match plan.loop_at(node) {
+        let end = match plan.loop_at(node) {
             Some((last, watch, cap, name)) => {
                 work.looped(node, last, watch, cap, name)?;
-                plan.then(last)
+                last
             }
             None => {
-                work.node(node, None, &mut Vec::new())?;
-                plan.then(node)
+                work.node(node, None, 0, &mut Vec::new())?;
+                node
             }
         };
+        (node..=end).for_each(|n| work.w.release(n, &last[n as usize]));
+        at = plan.then(end);
     }
     Ok(())
 }
@@ -80,17 +102,26 @@ impl<W: World> Work<'_, W> {
                     },
                 };
                 let mut deltas = Vec::new();
-                let ended = self.node(at, parts, &mut deltas)?;
+                let ended = self.node(at, parts, pass as u32, &mut deltas)?;
                 for (node, part) in deltas
                     .into_iter()
                     .filter(|d| d.res == watch)
                     .flat_map(|d| d.readers)
                 {
                     if (first..=last).contains(&node) {
-                        match node > at {
-                            true => pending.entry(node).or_default().insert(part),
-                            false => next.entry(node).or_default().insert(part),
+                        let (queue, pass) = match node > at {
+                            true => (&mut pending, pass as u32),
+                            false => (&mut next, pass as u32 + 1),
                         };
+                        if queue.entry(node).or_default().insert(part) {
+                            let by = watch;
+                            self.w.on(Event::Requeued {
+                                node,
+                                part,
+                                pass,
+                                by,
+                            });
+                        }
                     }
                 }
                 if ended {
@@ -114,6 +145,7 @@ impl<W: World> Work<'_, W> {
         &mut self,
         at: At,
         only: Option<BTreeSet<u32>>,
+        pass: u32,
         deltas: &mut Vec<Delta>,
     ) -> Result<bool, Stop> {
         let node = &self.plan.nodes[at as usize];
@@ -130,7 +162,18 @@ impl<W: World> Work<'_, W> {
         let mut held: Vec<Option<W::Held>> = parts.iter().map(|&p| self.w.take(at, p)).collect();
         let w = &*self.w;
         let writes: Vec<W::Writes> = (held.par_iter_mut().zip(&parts))
-            .map(|(h, &p)| w.call(at, p, h.as_mut()))
+            .map(|(h, &p)| {
+                let start = Instant::now();
+                let writes = w.call(at, p, h.as_mut());
+                let ns = start.elapsed().as_nanos() as u64;
+                w.on(Event::Ran {
+                    node: at,
+                    part: p,
+                    pass,
+                    ns,
+                });
+                writes
+            })
             .collect();
         let done = held.into_iter().zip(writes);
         for (&p, (held, writes)) in parts.iter().zip(done) {

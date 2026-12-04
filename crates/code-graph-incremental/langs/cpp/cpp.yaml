@@ -3,7 +3,7 @@ module:
   layer: languages
   applies: { scope: cpp }
   imports: [c_family, canonical, display_fragments, shapes, statements]
-  files: { extensions: [cpp, cc, cxx, hpp, hh, hxx], grammar: cpp, aliases: [cpp, c++] }
+  files: { extensions: [cpp, cc, cxx, hpp, hh, hxx], grammar: cpp, aliases: [cpp, c++], shares: c_family }
 
 data:
   late_wildcards: true

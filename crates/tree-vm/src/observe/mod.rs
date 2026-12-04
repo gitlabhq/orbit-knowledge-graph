@@ -1,17 +1,13 @@
 use std::sync::Arc;
 
 use crate::base::id::Id;
+use crate::plan::Res;
 use crate::program::counters::Counts;
 use crate::sentinel::Stop;
 use crate::tree::NodeSpec;
 
 #[cfg(feature = "profile")]
 mod tsv;
-#[cfg(feature = "profile")]
-use crate::{
-    program::{Key, expr::IndexSpec, host::Entry, host::Kind},
-    tree::{Edge, value::Vals},
-};
 #[cfg(feature = "profile")]
 pub use tsv::Tsv;
 
@@ -36,87 +32,70 @@ impl Observed {
 
 #[derive(Clone, Copy)]
 pub enum Event<'a> {
-    #[cfg(feature = "profile")]
-    Firing {
-        tree: &'a str,
-        node: Id<NodeSpec>,
-        begin: bool,
-    },
+    /// A function call through the VM, opening or closing; `module` is empty for a definition.
     #[cfg(feature = "profile")]
     Call {
-        id: Id<Entry>,
+        module: &'a str,
+        name: &'a str,
         begin: bool,
     },
-    #[cfg(feature = "profile")]
-    Native {
-        id: Id<Entry>,
-        kind: Kind,
-        args: &'a [Vals],
-        found: &'a Vals,
-    },
+    /// A memo lookup by key hash: a hit, a miss, or a call already open on the stack.
     #[cfg(feature = "profile")]
     Memo {
+        name: &'a str,
+        key: u64,
         op: MemoOp,
-        key: &'a Key,
-        vals: &'a Vals,
     },
+    /// A stored memo entry's bytes: the table slot, and the heap of its key, value, deps and cycle reads.
     #[cfg(feature = "profile")]
     Stored {
-        key: &'a Key,
-        vals: &'a Vals,
-        deps: u64,
-        stamp: u64,
-        within: &'a Option<(u64, Vec<Key>)>,
-        capped: bool,
-        size: usize,
+        name: &'a str,
+        key: u64,
+        bytes: [usize; 5],
+        deps: usize,
     },
+    /// A case tried at a node: opening, then whether it fired.
     #[cfg(feature = "profile")]
     Rule {
         src: &'a str,
         fired: Option<bool>,
     },
+    /// A walk finished one tree.
     #[cfg(feature = "profile")]
-    Case {
-        src: Option<&'a str>,
-        group: u16,
-        at: usize,
-        matched: bool,
+    Tree {
+        node: &'a str,
+        tree: &'a str,
     },
-    #[cfg(feature = "profile")]
-    Guard {
-        at: usize,
-        holds: &'a Vals,
-    },
-    #[cfg(feature = "profile")]
-    Value {
-        group: u16,
-        at: usize,
-        found: &'a Vals,
-    },
-    #[cfg(feature = "profile")]
-    Select {
-        index: Id<IndexSpec>,
-        scanned: u32,
-        matched: u32,
-    },
-    #[cfg(feature = "profile")]
-    Engine {
-        what: &'a str,
-        begin: bool,
-    },
-    #[cfg(feature = "profile")]
-    Emit(&'a Edge),
-    #[cfg(feature = "profile")]
+    /// A plan node, once per run.
     Plan {
         at: u32,
-        parent: Option<u32>,
-        kind: &'static str,
         name: &'a str,
     },
-    Node {
-        at: u32,
-        tree: &'a str,
-        elapsed: std::time::Duration,
+    /// One partition call of a node in a loop pass.
+    Ran {
+        node: u32,
+        part: u32,
+        pass: u32,
+        ns: u64,
+    },
+    /// A partition queued again because a resource it read moved.
+    Requeued {
+        node: u32,
+        part: u32,
+        pass: u32,
+        by: Res,
+    },
+    /// A derived value built: `why` is the input whose epoch moved, none on the first build.
+    Built {
+        res: Res,
+        part: u32,
+        why: Option<Res>,
+    },
+    /// A derived value its last reader let go of.
+    Released {
+        res: Res,
+        part: u32,
+        bytes: usize,
     },
     Fired {
         at: u32,
@@ -160,14 +139,13 @@ pub enum Event<'a> {
 }
 
 #[cfg(feature = "profile")]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MemoOp {
-    Busy,
-    Hit { deps: u64, stamp: u64 },
+    Hit,
     Miss,
-    Rerun,
-    Capped,
-    Discarded,
+    Busy,
+    /// A cycle head's body ran again: the round it starts.
+    Round(u32),
 }
 
 #[derive(Clone, Copy, Default)]

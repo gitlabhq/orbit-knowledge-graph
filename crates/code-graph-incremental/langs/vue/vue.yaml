@@ -3,7 +3,7 @@ module:
   layer: languages
   applies: { scope: vue }
   imports: [shapes]
-  files: { extensions: [vue], grammar: vue, aliases: [vue] }
+  files: { extensions: [vue], grammar: vue, aliases: [vue], shares: js_ts, embeds: [typescript, tsx, javascript] }
 
 data:
   lifecycle_hooks: [beforeCreate, created, beforeMount, mounted, beforeUpdate, updated, beforeDestroy, destroyed,

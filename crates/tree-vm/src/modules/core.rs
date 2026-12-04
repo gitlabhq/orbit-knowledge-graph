@@ -47,9 +47,39 @@ static FUNCTIONS: &[Function<Core>] = &[
     function!(reads [tree], writes [], cache off, "nodes", [set], |cx, a| set(cx
         .nodes(&a[0])
         .map(Val::Node))),
-    function!(reads [tree], writes [], cache off, "list", [set], |cx, a| Val::one(Val::List(
-        cx.vm.symbols().intern_list(&a[0])
-    ))),
+    function!(reads [tree], writes [], cache off, "entry", [set, set], |cx, a| {
+        let keys: Vec<u32> = cx.each(&a[0]).filter_map(|&k| cx.vm.text(k)).collect();
+        let to: Vec<Loc> = cx.nodes(&a[1]).collect();
+        set(keys.iter().flat_map(|&k| to.iter().map(move |&l| Val::Pair(k, l))))
+    }),
+    function!(reads [tree], writes [], cache off, "get", [set, set], |cx, a| {
+        let keys: Vec<u32> = cx.each(&a[1]).filter_map(|&k| cx.vm.text(k)).collect();
+        set(pairs(cx, &a[0]).filter(|(k, _)| keys.contains(k)).map(|(_, l)| Val::Node(l)))
+    }),
+    function!(reads [tree], writes [], cache off, "values", [set], |cx, a| set(
+        pairs(cx, &a[0]).map(|(_, l)| Val::Node(l))
+    )),
+    function!(reads [tree], writes [], cache off, "keys", [set], |cx, a| set(
+        pairs(cx, &a[0]).map(|(k, _)| Val::Sym(k))
+    )),
+    function!(reads [tree], writes [], cache off, "restrict", [set, set], |cx, a| {
+        let keep: Distinct = cx.each(&a[1]).copied().collect();
+        set(pairs(cx, &a[0])
+            .filter(|&(_, l)| keep.contains(&Val::Node(l)))
+            .map(|(k, l)| Val::Pair(k, l)))
+    }),
+    function!(reads [tree], writes [], cache off, "prefer", [set, set], |cx, a| {
+        let taken: rustc_hash::FxHashSet<u32> = pairs(cx, &a[0]).map(|(k, _)| k).collect();
+        let rest = pairs(cx, &a[1]).filter(|(k, _)| !taken.contains(k));
+        set(pairs(cx, &a[0]).chain(rest).map(|(k, l)| Val::Pair(k, l)))
+    }),
+    function!(reads [tree], writes [], cache off, "single", [set], |cx, a| {
+        let mut count = rustc_hash::FxHashMap::<u32, usize>::default();
+        pairs(cx, &a[0]).for_each(|(k, _)| *count.entry(k).or_default() += 1);
+        set(pairs(cx, &a[0])
+            .filter(|(k, _)| count[k] == 1)
+            .map(|(k, l)| Val::Pair(k, l)))
+    }),
     function!(reads [tree], writes [], cache off, "last", [set], |_, a| {
         a[0].last().map_or_else(Vals::new, |&v| v.one())
     }),
@@ -113,33 +143,67 @@ static FUNCTIONS: &[Function<Core>] = &[
     )),
     function!(reads [tree], writes [out], cache off, "edge", [edge, set, set, rest], |cx, a| {
         let kind = edge_kind(&a[0]);
-        let attrs: Vec<(usize, u32)> = cx
-            .vocab()
-            .declared
-            .edge_attributes
-            .iter()
+        let mut attrs: Vec<(usize, Vec<u32>)> = Vec::new();
+        for (slot, (attribute, vals)) in (cx.vocab().declared.edge_attributes.iter())
             .zip(&a[3..])
             .enumerate()
-            .filter_map(|(slot, (attribute, vals))| {
-                let value = match (attribute.node, vals.first()) {
-                    (true, Some(v)) => v.loc()?.node.get(),
-                    (false, Some(&Val::Sym(sym))) => sym,
-                    _ => return None,
-                };
-                Some((slot, value))
-            })
-            .collect();
+        {
+            let values: Vec<u32> = match attribute.node {
+                true => vals.first().and_then(|v| v.loc()).map(|l| l.node.get()).into_iter().collect(),
+                false => vals.iter().filter_map(|&v| match v {
+                    Val::Sym(sym) => Some(sym),
+                    _ => None,
+                }).collect(),
+            };
+            if !values.is_empty() {
+                attrs.push((slot, values));
+            }
+        }
         for from in cx.nodes(&a[1]) {
             for to in cx.nodes(&a[2]) {
-                let edge = Edge::new(from.ti, from.node, to.ti, to.node, kind);
-                cx.emit_edge(
-                    attrs
+                let mut edges = vec![Edge::new(from.ti, from.node, to.ti, to.node, kind)];
+                for (slot, values) in &attrs {
+                    edges = edges
                         .iter()
-                        .fold(edge, |edge, &(slot, value)| edge.with_attr(slot, value)),
-                );
+                        .flat_map(|e| values.iter().map(|&v| e.with_attr(*slot, v)))
+                        .collect();
+                }
+                edges.into_iter().for_each(|e| cx.emit_edge(e));
             }
         }
         Vals::new()
+    }),
+    function!(reads [tree], writes [], cache off, "table", [set, edge, set], |cx, a| {
+        let kind = edge_kind(&a[1]);
+        let Some(slot) = attribute_slot(cx, &a[2]) else {
+            return Vals::new();
+        };
+        let mut out = Distinct::default();
+        for at in cx.nodes(&a[0]).collect::<Vec<_>>() {
+            for e in cx.vm.edges_from(kind, at) {
+                if let Some(key) = e.attr(slot)
+                    && cx.vm.sees(e.to_loc())
+                {
+                    out.push(Val::Pair(key, e.to_loc()));
+                }
+            }
+        }
+        out.into_vals()
+    }),
+    function!(reads [tree], writes [], cache off, "follow_by", [set, edge, set, set], |cx, a| {
+        let kind = edge_kind(&a[1]);
+        let Some(slot) = attribute_slot(cx, &a[2]) else {
+            return Vals::new();
+        };
+        let keys: Vec<u32> = cx.each(&a[3]).filter_map(|&k| cx.vm.text(k)).collect();
+        let mut out = Distinct::default();
+        for at in cx.nodes(&a[0]).collect::<Vec<_>>() {
+            for &k in &keys {
+                let found = cx.vm.by_value(slot, kind, at, k).iter();
+                out.extend(found.filter(|&&l| cx.vm.sees(l)).map(|&l| Val::Node(l)));
+            }
+        }
+        out.into_vals()
     }),
     function!(reads [tree], writes [out], cache off, "set_tag", [one, one, set, set], |cx, a| {
         let (key, on) = (number(&a[0]), number(&a[1]) as u16);
@@ -183,6 +247,7 @@ fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
     let (region, id) = (number(&a[1]), number(&a[2]));
     let mut out = Distinct::default();
     if let Some(set) = region.checked_sub(SETS) {
+        let set = cx.vm.bound(set);
         let Some(entries) = cx.vm.entries(Of::Set(set), id) else {
             return out.into_vals();
         };
@@ -190,7 +255,9 @@ fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
         for &k in cx.each(&a[3]) {
             let Some(key) = cx.vm.text(k) else { continue };
             for &found in cx.each(entries.get(&(WHOLE, key)).into_iter().flatten()) {
-                out.push(Val::Node(found));
+                if cx.vm.sees(found) {
+                    out.push(Val::Node(found));
+                }
             }
         }
         return out.into_vals();
@@ -214,6 +281,18 @@ fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
         }
     }
     out.into_vals()
+}
+
+fn pairs<'a>(cx: &'a Cx<'_, '_, Core>, vals: &'a Vals) -> impl Iterator<Item = (u32, Loc)> + 'a {
+    cx.each(vals).filter_map(|&v| match v {
+        Val::Pair(k, l) => Some((k, l)),
+        _ => None,
+    })
+}
+
+fn attribute_slot(cx: &Cx<'_, '_, Core>, name: &Vals) -> Option<usize> {
+    let sym = name.first().and_then(|&v| cx.vm.text(v))?;
+    cx.vocab().declared.edge_attribute(cx.vocab().text(sym))
 }
 
 fn scope_of(cx: &mut Cx<'_, '_, Core>, at: Loc) -> Option<Loc> {

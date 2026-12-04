@@ -1,5 +1,4 @@
 use code_graph_incremental::driver;
-use code_graph_incremental::language::Language;
 use tree_vm::stock::Core;
 use tree_vm::{Config, Engine, Meter};
 mod common;
@@ -42,10 +41,25 @@ fn reaches_the_root(depth: usize) -> bool {
         .unwrap();
     pool.install(|| {
         let engine = Engine::builder()
-            .rules(PIPELINE, &[("javascript.yaml", RULES)])
-            .frontend(code_graph_incremental::CodeGraph::languages(&[
-                Language::named("javascript").unwrap(),
-            ]))
+            .rules(tree_vm::PipelineSource {
+                pipeline: PIPELINE,
+                modules: &[("javascript.yaml", RULES)],
+                routing: tree_vm::Routing {
+                    routes: vec![tree_vm::Route {
+                        name: "javascript".into(),
+                        reads: Vec::new(),
+                        embeds: Vec::new(),
+                        sees: Vec::new(),
+                    }],
+                    rules: vec![tree_vm::Rule {
+                        route: "javascript".into(),
+                        any: vec![tree_vm::Pattern::Tail("js".into())],
+                        except: Vec::new(),
+                    }],
+                    ..Default::default()
+                },
+            })
+            .frontend(code_graph_incremental::CodeGraph::default())
             .module::<Core>()
             .config(Config::UNLIMITED)
             .build()
@@ -54,7 +68,6 @@ fn reaches_the_root(depth: usize) -> bool {
         std::fs::write(repo.path().join("deep.js"), source).unwrap();
         let (state, report) = driver::index(
             &engine,
-            "js_ts",
             tree_vm::Session::default(),
             &common::walk(repo.path()),
             &driver::content_print,

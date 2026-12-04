@@ -12,7 +12,7 @@ use rustc_hash::FxHashSet;
 use tree_vm::{Engine, Meter, Session};
 
 use super::input;
-use super::output::{self, Exporter, FamilyOutput, Replacement, Timings};
+use super::output::{self, Exporter, FamilyOutput, Replacement};
 use super::{FamilyBars, RepositoryBars};
 use crate::database::{GraphWriter, manifest};
 use crate::tui;
@@ -25,7 +25,6 @@ pub(super) struct Project<'a> {
     pub manifest_path: &'a Path,
     pub state_dir: PathBuf,
     pub budget_ms: u64,
-    pub timings: &'a Arc<Timings>,
     pub cancel: &'a Arc<AtomicBool>,
     pub progress: Option<&'a Arc<RepositoryBars>>,
     pub working: workspace::GitChanges,
@@ -76,7 +75,7 @@ impl Project<'_> {
                     return Err(tui::cancelled("Indexing cancelled."));
                 }
                 let read_at = SystemTime::now();
-                let engine = engine(family, self.timings)?;
+                let engine = engine(family)?;
                 let (session, report) =
                     self.indexing(paths)
                         .reindex(&engine, family, Session::default())?;
@@ -109,7 +108,7 @@ impl Project<'_> {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let sessions = Saved::open(&self.state_dir, &families, self.timings)?;
+        let sessions = Saved::open(&self.state_dir, &families)?;
         let saved_files = sessions.files();
         let changes = self.changes(&saved, owner, &families, &saved_files)?;
         let reader = Reader {
@@ -119,7 +118,6 @@ impl Project<'_> {
             owner,
             families: &families,
             saved_files: &saved_files,
-            timings: self.timings,
             indexing: &|paths| self.indexing(paths),
         };
         let work = reader.work(changes.changed, changes.removed)?;
@@ -267,10 +265,11 @@ impl Project<'_> {
     }
 }
 
-fn engine(family: Language, timings: &Arc<Timings>) -> Result<Engine> {
-    Ok(code_graph_incremental::CodeGraph::engine(family.group())
-        .observer(timings.clone())
-        .build()?)
+fn engine(family: Language) -> Result<Engine> {
+    Ok(
+        code_graph_incremental::engine(&code_graph_incremental::language::members(family.group()))
+            .build()?,
+    )
 }
 
 fn snapshot_file(state_dir: &Path, family: Language) -> PathBuf {
@@ -378,13 +377,9 @@ pub(super) type SavedFiles = BTreeMap<&'static str, Vec<String>>;
 pub(super) struct Saved(BTreeMap<&'static str, (Engine, Session)>);
 
 impl Saved {
-    pub(super) fn open(
-        state_dir: &Path,
-        families: &[Language],
-        timings: &Arc<Timings>,
-    ) -> Result<Self> {
+    pub(super) fn open(state_dir: &Path, families: &[Language]) -> Result<Self> {
         let open = |family: &Language| -> Result<_> {
-            let engine = engine(*family, timings)?;
+            let engine = engine(*family)?;
             let path = snapshot_file(state_dir, *family);
             let session = match Session::open(&path, &engine) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Session::default(),
@@ -420,7 +415,7 @@ impl Indexing {
     fn reindex(
         self,
         engine: &Engine,
-        family: Language,
+        _family: Language,
         session: Session,
     ) -> Result<(Session, Report)> {
         let mut current: Vec<String> = driver::names(&session)
@@ -431,19 +426,16 @@ impl Indexing {
         current.dedup();
         let repository = input::paths(&self.root, current)?;
         let print = input::print(&self.root)?;
-        let indexed = driver::index(
-            engine,
-            family.group(),
-            session,
-            &repository,
-            &print,
-            &self.run,
-        )
-        .map_err(|error| match error {
-            error @ code_graph_incremental::Error::Reindex { .. } => anyhow::Error::new(error)
-                .context("the saved index is unchanged; run `orbit index` to reindex"),
-            error => error.into(),
-        })?;
+        let indexed =
+            driver::index(engine, session, &repository, &print, &self.run).map_err(|error| {
+                match error {
+                    error @ code_graph_incremental::Error::Reindex { .. } => {
+                        anyhow::Error::new(error)
+                            .context("the saved index is unchanged; run `orbit index` to reindex")
+                    }
+                    error => error.into(),
+                }
+            })?;
         self.bars.inspect(FamilyBars::done);
         Ok(indexed)
     }
@@ -459,7 +451,6 @@ pub(super) struct Reader<'a> {
     pub owner: Option<Language>,
     pub families: &'a [Language],
     pub saved_files: &'a SavedFiles,
-    pub timings: &'a Arc<Timings>,
     pub indexing: &'a IndexingFor<'a>,
 }
 
@@ -535,7 +526,7 @@ impl Reader<'_> {
     ) -> Result<(Refreshed, Vec<String>, bool)> {
         let (engine, session) = match opened {
             Some(opened) => opened,
-            None => (engine(family, self.timings)?, Session::default()),
+            None => (engine(family)?, Session::default()),
         };
         let before: FxHashSet<String> = driver::names(&session).map(str::to_string).collect();
         let (session, report) = (self.indexing)(paths).reindex(&engine, family, session)?;
@@ -617,7 +608,6 @@ mod tests {
             manifest_path: &manifest_path,
             state_dir: state_dir.clone(),
             budget_ms: u64::MAX,
-            timings: &Arc::default(),
             cancel: &Arc::new(AtomicBool::new(false)),
             progress: None,
             working: workspace::GitChanges::default(),

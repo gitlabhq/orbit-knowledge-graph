@@ -15,7 +15,7 @@ pub(crate) type At = u32;
 
 /// A resource: the scheduler keys epochs, deltas and fan-out by it, and never looks inside.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Res {
+pub enum Res {
     /// The trees of these sets; `shape` when a write may move nodes, not only tag them.
     Trees {
         sets: TreeSets,

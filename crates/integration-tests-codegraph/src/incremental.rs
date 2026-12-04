@@ -177,15 +177,19 @@ fn index_and_check(yaml: &str, run: &Meter) -> Result<(), Error> {
         inner,
         ..Stops::default()
     });
+    let members: Vec<&str> = lang_id
+        .group_members()
+        .into_iter()
+        .map(Language::name)
+        .collect();
     let build = || {
-        code_graph_incremental::CodeGraph::engine(lang_id.group())
+        code_graph_incremental::engine(&members)
             .config(suite_limits(&suite))
             .observer(stops.clone())
             .build()
             .expect("rules compile")
     };
     let mut engine = build();
-    let family = lang_id.group();
 
     let repository = Arc::new(
         orbit_utils::vfs::Vfs::load(
@@ -198,7 +202,6 @@ fn index_and_check(yaml: &str, run: &Meter) -> Result<(), Error> {
     );
     let graph = driver::index(
         &engine,
-        family,
         Session::default(),
         &repository,
         &driver::content_print,
@@ -237,14 +240,7 @@ fn index_and_check(yaml: &str, run: &Meter) -> Result<(), Error> {
             )
             .expect("load changed fixtures"),
         );
-        let graph = driver::index(
-            &engine,
-            family,
-            state,
-            &changes,
-            &driver::content_print,
-            run,
-        )?;
+        let graph = driver::index(&engine, state, &changes, &driver::content_print, run)?;
         let (next, step_failures) = check(
             &engine,
             graph,
