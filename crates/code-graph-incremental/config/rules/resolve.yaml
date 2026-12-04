@@ -21,7 +21,11 @@ define:
       union(select(files, '(__source_file)' by $ROOT | stem, path), select(failures, '(__source_file)' by $ROOT | stem, path))
       or union(select(files, '(__source_file)' by $ROOT, path), select(failures, '(__source_file)' by $ROOT, path))
       or union(select(files, '(__source_file)' by $ROOT | collapse_index(%index_files), path), select(failures, '(__source_file)' by $ROOT | collapse_index(%index_files), path))
-      or file(select(files, '(__source_file $P:__package (__def $ROOT:__defname))' by package_path($P) | concat("/", $ROOT), path))
+      or packaged(path)
+  packaged(path):
+    cache: off
+    body: >-
+      file(select(files, '(__source_file $P:__package (__def $ROOT:__defname))' by package_path($P) | concat("/", $ROOT), path))
       or file(select(files, '(__source_file (__def $ROOT:__defname))' by package_path($ROOT), path))
   called(ROOT):
     '(__def $K:__callable)': 'members(nodes($ROOT), $K, "callable")'
@@ -43,7 +47,12 @@ define:
       '_ when in(place, "roots")': 'file_at(path) or first(rooted(roots(path), path), r => file_at(r | concat("/", path)))'
   rooted(ROOT, path):
     '_ when path | regex_match("(^|/)[*]$")': '$ROOT'
-    '_ when indexed($ROOT | concat("/", path))': '$ROOT'
+    '_ when indexed_under($ROOT | concat("/", path))': '$ROOT'
+  indexed_under(path):
+    cache: off
+    body:
+      '_ when union(select(files, ''(__source_file)'' by $ROOT | regex_replace("/[^/]*$", ""), union(path | regex_replace("/[^/]*$", ""), path)), select(failures, ''(__source_file)'' by $ROOT | regex_replace("/[^/]*$", ""), union(path | regex_replace("/[^/]*$", ""), path)))': 'indexed(path)'
+      '_': 'packaged(path)'
   outside(path, names):
     cache: off
     body:
