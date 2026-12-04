@@ -112,8 +112,10 @@ fn strip_html_comments(text: &str) -> String {
                     },
                     false => match rest.find("<!--") {
                         Some(at)
-                            if line[..line.len() - rest.len() + at].matches('`').count() % 2
-                                == 1 =>
+                            if (kept.matches('`').count() + rest[..at].matches('`').count())
+                                % 2
+                                == 1
+                                && rest[at + 4..].contains('`') =>
                         {
                             kept.push_str(&rest[..at + 4]);
                             rest = &rest[at + 4..];
@@ -255,12 +257,12 @@ mod tests {
 
     #[test]
     fn tidy_keeps_later_notes_after_an_unclosed_comment_or_fence() {
-        let text = "  description:\n    <!-- unclosed\n    hidden\n  discussions[3]:\n    @a 2026-10-01:\n      `<!--` opens a comment\n    \
+        let text = "  description:\n    <!-- unclosed\n    hidden\n  discussions[3]:\n    @a 2026-10-01:\n      `<!--` opens <!-- a comment\n    \
                     @b 2026-10-02 [unresolved] a.rs:5:\n      ```rust\n      fn cut() {\n    \
                     @c 2026-10-03 [unresolved] b.rs:7:\n      fix <!-- this --> too\n";
         assert_eq!(
             tidy(text, false),
-            "  description:\n  discussions[3]:\n    @a 2026-10-01:\n      `<!--` opens a comment\n    \
+            "  description:\n  discussions[3]:\n    @a 2026-10-01:\n      `<!--` opens\n    \
              @b 2026-10-02 [unresolved] a.rs:5:\n      ```rust\n      fn cut() {\n    \
              @c 2026-10-03 [unresolved] b.rs:7:\n      fix  too\n"
         );
@@ -268,11 +270,17 @@ mod tests {
 
     #[test]
     fn tidy_keeps_inline_code_comment_openers_and_drops_real_comments() {
-        let text = "  discussions[1]:\n    @a 2026-10-01:\n      keep <!-- before --> `<!--` and <!-- after --> this\n";
+        let text = "  discussions[1]:\n    @a 2026-10-01:\n      keep <!-- before ` --> `<!--` and <!-- after --> this\n";
         assert_eq!(
             tidy(text, false),
             "  discussions[1]:\n    @a 2026-10-01:\n      keep  `<!--` and  this\n"
         );
+    }
+
+    #[test]
+    fn tidy_drops_an_unclosed_comment_after_an_unmatched_backtick() {
+        let text = "  description:\n    see ` <!--\n    hidden\n    -->\n    done\n";
+        assert_eq!(tidy(text, false), "  description:\n    see `\n    done\n");
     }
 
     #[test]
