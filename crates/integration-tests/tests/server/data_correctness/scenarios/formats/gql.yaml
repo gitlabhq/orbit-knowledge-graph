@@ -56,3 +56,18 @@ cases:
             - '| (:Group {id: 100})<-[:MEMBER_OF]-(:User {id: 1, name: "Alice Admin", username: "alice", state: "active"}) '
             - "| (:Group {id: 100})-[:CONTAINS]->(:Project {id: 1000, "
           ends_with: "\n8 rows\n"
+
+  - name: aggregation_prints_group_nodes_as_node_literals
+    description: An aggregation grouped by a node prints the group node as a node literal next to its count
+    query:
+      gql: |
+        MATCH (g:Group {id: 100})<-[:MEMBER_OF]-(u:User) RETURN g, count(u) AS user_count
+    expect:
+      format:
+        gql:
+          ends_with: "\n1 row\n"
+          contains: ['| (:Group {id: 100, name: "Public Group"']
+          value:
+            header: [g, user_count]
+            columns:
+              user_count: ["3"]

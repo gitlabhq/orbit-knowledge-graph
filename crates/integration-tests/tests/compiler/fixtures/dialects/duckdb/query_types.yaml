@@ -161,6 +161,7 @@ cases:
           output:
             parameterized_sql: { contains: ["d.name = $"], not_contains: [main] }
             params: [{ value: main, data_type: String }]
+            sql: { contains: ["d.name = 'main'"], not_contains: ["$"] }
 
   - name: DuckDB rejects token search
     query:
