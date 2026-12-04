@@ -43,7 +43,10 @@ impl EntryName for TaskId {
 
 impl EntryName for TimerKey {
     fn entry_name(&self) -> String {
-        format!("{}.{}", self.planner, self.timer)
+        match self {
+            TimerKey::Planner { planner, timer } => format!("planner.{planner}.{timer}"),
+            TimerKey::Reconciler { reconciler } => format!("reconciler.{reconciler}"),
+        }
     }
 }
 

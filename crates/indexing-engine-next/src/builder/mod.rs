@@ -17,9 +17,11 @@ use crate::worker::Worker;
 
 pub use validate::BuildError;
 
-pub(crate) use registry::{ErasedPlanner, ErasedWorker, RegisteredWorker, Registry};
+pub(crate) use registry::{
+    ErasedPlanner, ErasedWorker, ReconcilerEntry, RegisteredWorker, Registry,
+};
 
-use registry::{PlannerEntry, ReconcilerEntry, WorkerEntry};
+use registry::{PlannerEntry, WorkerEntry};
 
 #[derive(Clone)]
 pub struct Engine {
@@ -111,6 +113,7 @@ impl EngineBuilder {
         validate::reject_empty_trigger_batches(&self)?;
         validate::reject_unconfigured_timers(&self)?;
         validate::reject_tables_with_two_writers(&self)?;
+        validate::reject_reconcilers_more_frequent_than_a_tick(&self)?;
         validate::reject_event_triggers_without_event_stream(&self, &backend)?;
         let registry = Registry::from_entries(
             self.module.workers,

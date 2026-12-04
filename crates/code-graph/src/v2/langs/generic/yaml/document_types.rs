@@ -1,4 +1,4 @@
-use super::config::{DOCUMENT_TYPES, DefinitionRule, DocumentType, KeyRule, Shape};
+use super::config::{DOCUMENT_TYPES, DefinitionRule, DocumentType, ImageRule, KeyRule, Shape};
 use super::{
     N, child_mapping, child_sequence, find_pair, is_pair, item_scalar, pair_key, pairs, scalar_text,
 };
@@ -45,6 +45,7 @@ fn push_import(
         range,
         is_type_only: false,
         wildcard: false,
+        ..Default::default()
     });
 }
 
@@ -295,6 +296,183 @@ fn extract_with_rule(
     true
 }
 
+fn split_image_reference(reference: &str) -> (String, Option<String>, Option<String>) {
+    let (rest, digest) = match reference.split_once('@') {
+        Some((rest, digest)) => (rest, Some(digest.to_string())),
+        None => (reference, None),
+    };
+    let mut depth = 0usize;
+    let mut tag_start = None;
+    for (index, ch) in rest.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            '/' if depth == 0 => tag_start = None,
+            ':' if depth == 0 => tag_start = Some(index),
+            _ => {}
+        }
+    }
+    match tag_start {
+        Some(index) => (
+            rest[..index].to_string(),
+            Some(rest[index + 1..].to_string()),
+            digest,
+        ),
+        None => (rest.to_string(), None, digest),
+    }
+}
+
+fn push_image(
+    imports: &mut Vec<CanonicalImport>,
+    rule: &'static ImageRule,
+    reference: &str,
+    range: Range,
+) {
+    let (image, tag, digest) = split_image_reference(reference);
+    if image.is_empty() {
+        return;
+    }
+    imports.push(CanonicalImport {
+        import_type: &rule.import_type,
+        binding_kind: ImportBindingKind::SideEffect,
+        mode: ImportMode::Declarative,
+        path: image.clone(),
+        name: Some(image),
+        tag,
+        digest,
+        range,
+        ..Default::default()
+    });
+}
+
+fn push_image_value(
+    imports: &mut Vec<CanonicalImport>,
+    rule: &'static ImageRule,
+    value: &N<'_>,
+    mapping_key: &str,
+    depth: usize,
+) {
+    if depth > MAX_KEY_DEPTH
+        || stacker::remaining_stack().unwrap_or(usize::MAX) < crate::utils::MINIMUM_STACK_REMAINING
+    {
+        return;
+    }
+    if is_tagged(value) {
+        return;
+    }
+    if let Some(reference) = item_scalar(value) {
+        if !is_unquoted_non_string(value) {
+            push_image(imports, rule, &reference, node_range(value));
+        }
+    } else if let Some(mapping) = child_mapping(value) {
+        if let Some(entry) = find_pair(&mapping, mapping_key).and_then(|pair| pair.field("value"))
+            && let Some(reference) = scalar_text(&entry)
+            && !is_unquoted_non_string(&entry)
+        {
+            push_image(imports, rule, &reference, node_range(&entry));
+        }
+    } else if let Some(sequence) = child_sequence(value) {
+        for item in sequence.children() {
+            push_image_value(imports, rule, &item, mapping_key, depth + 1);
+        }
+    }
+}
+
+fn is_tagged(node: &N<'_>) -> bool {
+    let has_tag = |n: &N<'_>| n.find(Child, Kind("tag")).is_some();
+    has_tag(node)
+        || node
+            .find(Child, AnyKind(&["flow_node", "block_node"]))
+            .is_some_and(|inner| has_tag(&inner))
+}
+
+fn is_unquoted_non_string(node: &N<'_>) -> bool {
+    let scalar = if node.kind().as_ref() == "flow_node" {
+        Some(node.clone())
+    } else {
+        node.find(Child, Kind("flow_node"))
+    };
+    let Some(scalar) = scalar else {
+        return false;
+    };
+    let text = scalar.text();
+    let text = text.trim();
+    text.parse::<f64>().is_ok()
+        || matches!(
+            text,
+            "true"
+                | "false"
+                | "True"
+                | "False"
+                | "TRUE"
+                | "FALSE"
+                | "yes"
+                | "no"
+                | "on"
+                | "off"
+                | "null"
+                | "Null"
+                | "NULL"
+                | "~"
+        )
+}
+
+fn enclosing_keys(node: &N<'_>) -> Option<Vec<String>> {
+    let mut keys = Vec::new();
+    let mut current = enclosing_pair(node);
+    for _ in 0..MAX_KEY_DEPTH {
+        let Some(pair) = current else {
+            keys.reverse();
+            return Some(keys);
+        };
+        keys.extend(pair_key(&pair));
+        current = enclosing_pair(&pair);
+    }
+    None
+}
+
+fn extract_images(
+    doc_type: &DocumentType,
+    rule: &'static ImageRule,
+    node: &N<'_>,
+    key: &str,
+    imports: &mut Vec<CanonicalImport>,
+) -> bool {
+    if !rule.keys.iter().any(|k| k == key) && !rule.is_image_variable(key) {
+        return false;
+    }
+    let is_job = |name: &String| !doc_type.keywords.contains(name);
+    let Some(parents) = enclosing_keys(node) else {
+        return false;
+    };
+    let Some(value) = node.field("value") else {
+        return false;
+    };
+    let in_variables = match parents.as_slice() {
+        [variables] | [_, variables] if variables == "variables" => {
+            parents.len() == 1 || is_job(&parents[0])
+        }
+        _ => false,
+    };
+    if in_variables {
+        if !rule.is_image_variable(key) {
+            return false;
+        }
+        push_image_value(imports, rule, &value, "value", 0);
+        return true;
+    }
+    let at_image_level = match parents.as_slice() {
+        [] => true,
+        [parent] => rule.also_under.contains(parent) || is_job(parent),
+        _ => false,
+    };
+    if !at_image_level || !rule.keys.iter().any(|k| k == key) {
+        return false;
+    }
+    push_image_value(imports, rule, &value, "name", 0);
+    true
+}
+
 pub(super) fn extract_imports(
     node: &N<'_>,
     file_path: &str,
@@ -308,6 +486,12 @@ pub(super) fn extract_imports(
     };
     let document_types: &'static [DocumentType] = &DOCUMENT_TYPES;
     document_types.iter().any(|doc_type| {
+        if let Some(rule) = &doc_type.images
+            && doc_type.matcher.matches(node, file_path)
+            && extract_images(doc_type, rule, node, &key, imports)
+        {
+            return true;
+        }
         doc_type
             .imports
             .iter()
@@ -316,4 +500,63 @@ pub(super) fn extract_imports(
                 doc_type.matcher.matches(node, file_path) && extract_with_rule(rule, node, imports)
             })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::v2::config::Language;
+
+    fn innermost_pair<'a>(
+        ast: &'a treesitter_visit::Root<
+            treesitter_visit::tree_sitter::StrDoc<treesitter_visit::SupportLang>,
+        >,
+    ) -> N<'a> {
+        ast.root()
+            .dfs()
+            .filter(is_pair)
+            .last()
+            .expect("document has pairs")
+    }
+
+    #[test]
+    fn enclosing_keys_fail_closed_in_deeply_nested_scalar_key_documents() {
+        let depth = 200;
+        let source: String = (0..depth)
+            .map(|level| format!("{}k{level}:\n", " ".repeat(level)))
+            .collect::<String>()
+            + &format!("{}image: x\n", " ".repeat(depth));
+        let ast = Language::Yaml.parse_ast(&source, None).unwrap();
+        let innermost = innermost_pair(&ast);
+        assert_eq!(pair_key(&innermost).as_deref(), Some("image"));
+        assert_eq!(enclosing_keys(&innermost), None);
+    }
+
+    #[test]
+    fn enclosing_keys_fail_closed_in_deeply_nested_complex_key_documents() {
+        let depth = 200;
+        let source: String = (0..depth)
+            .map(|level| {
+                let indent = " ".repeat(level * 2);
+                format!("{indent}? [k{level}]\n{indent}:\n")
+            })
+            .collect::<String>()
+            + &format!("{}image: x\n", " ".repeat(depth * 2));
+        let ast = Language::Yaml.parse_ast(&source, None).unwrap();
+        let innermost = innermost_pair(&ast);
+        assert_eq!(pair_key(&innermost).as_deref(), Some("image"));
+        assert_eq!(enclosing_keys(&innermost), None);
+    }
+
+    #[test]
+    fn enclosing_keys_list_ancestors_outermost_first_within_the_bound() {
+        let ast = Language::Yaml
+            .parse_ast("job:\n  variables:\n    CS_IMAGE: x\n", None)
+            .unwrap();
+        let innermost = innermost_pair(&ast);
+        assert_eq!(
+            enclosing_keys(&innermost),
+            Some(vec!["job".to_string(), "variables".to_string()])
+        );
+    }
 }

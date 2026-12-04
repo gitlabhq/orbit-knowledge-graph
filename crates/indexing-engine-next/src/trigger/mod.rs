@@ -21,9 +21,9 @@ pub enum Trigger {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct TimerKey {
-    pub planner: String,
-    pub timer: String,
+pub enum TimerKey {
+    Planner { planner: String, timer: String },
+    Reconciler { reconciler: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
