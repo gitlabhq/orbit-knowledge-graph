@@ -44,11 +44,11 @@ impl Reads {
     }
 }
 
-/// A kept result, the epochs it read, and, while a cycle settles, the round and heads it read.
+/// A kept result, the epochs it read, and the cycle rounds it read while they were open.
 struct Kept {
     vals: Vals,
     read: SmallVec<[(u8, u64); 4]>,
-    within: Option<(u64, Reads)>,
+    within: Option<Reads>,
     hit: Cell<bool>,
 }
 
@@ -60,20 +60,37 @@ pub(crate) struct Memo {
     swept: usize,
 }
 
-/// The cycles open on a call stack: each open call's partial result, the heads read, the round.
+/// The calls open on a call stack, each with its partial result and the id of its current round.
+/// A round read inside a cycle is live while its call is open, settled once its head converged,
+/// and dead otherwise, so entries that read it go stale.
 #[derive(Default)]
 pub(crate) struct Cycle {
-    open: FxHashMap<Key, Vals>,
+    open: FxHashMap<Key, (Vals, u32)>,
     reads: Reads,
-    heads: FxHashMap<Key, u32>,
+    live: FxHashSet<u32>,
+    settled: FxHashSet<u32>,
     reinvoking: FxHashSet<Key>,
-    round: u64,
+    next: u32,
 }
 
 impl Cycle {
-    fn head(&mut self, key: &Key) -> u32 {
-        let next = self.heads.len() as u32;
-        *self.heads.entry(key.clone()).or_insert(next)
+    fn round(&mut self) -> u32 {
+        self.next += 1;
+        self.live.insert(self.next);
+        self.next
+    }
+
+    /// The live rounds an entry read, or None when one of them is dead.
+    fn pending(&self, within: &Reads) -> Option<Reads> {
+        let mut live = Reads::default();
+        for &r in within.0.iter() {
+            match (self.live.contains(&r), self.settled.contains(&r)) {
+                (true, _) => live.insert(r),
+                (false, true) => {}
+                (false, false) => return None,
+            }
+        }
+        Some(live)
     }
 }
 
@@ -82,7 +99,7 @@ impl Kept {
     fn bytes(&self, key: &Key) -> [usize; 5] {
         let heap = |spilled: bool, n: usize| usize::from(spilled) * n * size_of::<Val>();
         let deps = usize::from(self.read.spilled()) * self.read.capacity() * size_of::<(u8, u64)>();
-        let reads = (self.within.as_ref()).map_or(0, |(_, r)| r.0.capacity() * size_of::<u32>());
+        let reads = (self.within.as_ref()).map_or(0, |r| r.0.capacity() * size_of::<u32>());
         [
             size_of::<(Key, Kept)>() + 1,
             heap(key.1.spilled(), key.1.capacity()),
@@ -93,21 +110,21 @@ impl Kept {
     }
 }
 
-fn fresh(kept: &Kept, inst: &Instances, round: u64) -> bool {
+fn fresh(kept: &Kept, inst: &Instances, cycle: &Cycle) -> bool {
     kept.read.iter().all(|&(r, e)| inst.read(r) == Some(e))
-        && (kept.within.as_ref()).is_none_or(|(at, _)| *at == round)
+        && (kept.within.as_ref()).is_none_or(|w| cycle.pending(w).is_some())
 }
 
 impl Memo {
     /// Drops stale entries once the table doubles since the last sweep.
-    fn sweep(inst: &mut Instances, round: u64) {
+    fn sweep(inst: &mut Instances, cycle: &Cycle) {
         let len = inst.memo.entries.len();
         if len < 1024 || len < 2 * inst.memo.swept {
             return;
         }
         let entries = std::mem::take(&mut inst.memo.entries);
         inst.memo.entries = (entries.into_iter())
-            .filter(|(_, k)| fresh(k, inst, round))
+            .filter(|(_, k)| fresh(k, inst, cycle))
             .collect();
         inst.memo.swept = inst.memo.entries.len();
     }
@@ -179,7 +196,7 @@ impl Vm<'_> {
             &args,
             def.is_none().then(|| registry.function(callee)),
         );
-        if let Some(partial) = self.frame.cycle.open.get(&key) {
+        if let Some((partial, round)) = self.frame.cycle.open.get(&key) {
             if def.is_none() && self.frame.cycle.reinvoking.insert(key.clone()) {
                 let found = self.invoke(callee, &args);
                 self.frame.cycle.reinvoking.remove(&key);
@@ -187,22 +204,34 @@ impl Vm<'_> {
             }
             #[cfg(feature = "profile")]
             memo(&key, MemoOp::Busy);
-            let found = partial.clone();
-            let head = self.frame.cycle.head(&key);
-            self.frame.cycle.reads.insert(head);
+            let (found, round) = (partial.clone(), *round);
+            self.frame.cycle.reads.insert(round);
             return found;
         }
-        let round = self.frame.cycle.round;
-        let hit = (self.inst.memo.entries.get(&key))
-            .filter(|kept| fresh(kept, self.inst, round))
-            .map(|kept| {
-                kept.hit.set(true);
-                (kept.vals.clone(), kept.read.clone(), kept.within.clone())
-            });
-        if let Some((found, read, within)) = hit {
+        let cycle = &self.frame.cycle;
+        let inst = &mut *self.inst;
+        let hit = match inst.memo.entries.get(&key) {
+            Some(kept) if kept.read.iter().all(|&(r, e)| inst.read(r) == Some(e)) => {
+                match kept.within.as_ref().map(|w| cycle.pending(w)) {
+                    None => Some(None),
+                    Some(None) => None,
+                    Some(Some(live)) => Some(Some(live)),
+                }
+            }
+            _ => None,
+        };
+        let hit = hit.and_then(|live| {
+            let kept = inst.memo.entries.get_mut(&key)?;
+            kept.hit.set(true);
+            if live.as_ref().is_some_and(|l| l.0.is_empty()) {
+                kept.within = None;
+            }
+            Some((kept.vals.clone(), kept.read.clone(), live))
+        });
+        if let Some((found, read, live)) = hit {
             self.frame.uses(&read);
-            if let Some((_, read)) = within {
-                self.frame.cycle.reads.merge(&read);
+            if let Some(live) = live {
+                self.frame.cycle.reads.merge(&live);
             }
             self.count(callee, |c| c.hits += 1);
             #[cfg(feature = "profile")]
@@ -215,43 +244,51 @@ impl Vm<'_> {
         });
         #[cfg(feature = "profile")]
         (memo(&key, MemoOp::Miss), call(true));
-        Memo::sweep(self.inst, round);
-        self.frame.cycle.open.insert(key.clone(), Vals::new());
+        Memo::sweep(self.inst, &self.frame.cycle);
+        let mut round = self.frame.cycle.round();
+        self.frame
+            .cycle
+            .open
+            .insert(key.clone(), (Vals::new(), round));
         let outer = std::mem::take(&mut self.frame.cycle.reads);
         let (written, used) = (self.frame.written, std::mem::take(&mut self.frame.used));
         let mut rounds = 0;
-        let (found, killed) = loop {
+        let (found, killed, settled) = loop {
             let found = stacker::maybe_grow(128 * 1024, 4 * 1024 * 1024, || match def {
                 Some(d) => self.run_cases(&d.cases, &args),
                 None => self.invoke(callee, &args),
             });
             let killed = self.view.meter.killed();
             let cycle = &mut self.frame.cycle;
-            let heads = (cycle.heads.get(&key)).is_some_and(|&h| cycle.reads.remove(h));
+            let head = cycle.reads.remove(round);
+            let alone = head && cycle.reads.0.is_empty();
             let grew = !killed
-                && heads
-                && cycle.reads.0.is_empty()
-                && (cycle.open.get(&key)).is_some_and(|p| {
+                && alone
+                && (cycle.open.get(&key)).is_some_and(|(p, _)| {
                     !(found.len() == p.len() && found.iter().all(|v| p.contains(v)))
                 });
             if !grew || rounds == self.view.program.cap {
-                break (found, killed);
+                break (found, killed, alone && !grew && !killed);
             }
             rounds += 1;
             #[cfg(feature = "profile")]
             memo(&key, MemoOp::Round(rounds as u32));
             let cycle = &mut self.frame.cycle;
-            cycle.open.insert(key.clone(), found);
-            cycle.round += 1;
+            cycle.live.remove(&round);
+            round = cycle.round();
+            cycle.open.insert(key.clone(), (found, round));
             self.count(callee, |c| c.cycles += 1);
         };
         #[cfg(feature = "profile")]
         call(false);
         let cycle = &mut self.frame.cycle;
         cycle.open.remove(&key);
+        cycle.live.remove(&round);
+        if settled {
+            cycle.settled.insert(round);
+        }
         let read = cycle.reads.clone();
         cycle.reads.merge(&outer);
-        let round = cycle.round;
         let found = match killed {
             true => Vals::new(),
             false => found,
@@ -268,7 +305,7 @@ impl Vm<'_> {
                     let kept = Kept {
                         vals: found.clone(),
                         read: deps.clone(),
-                        within: provisional.then(|| (round, read)),
+                        within: provisional.then_some(read),
                         hit: Cell::new(false),
                     };
                     #[cfg(feature = "profile")]
