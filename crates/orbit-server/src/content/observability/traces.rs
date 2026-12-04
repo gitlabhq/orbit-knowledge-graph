@@ -1,7 +1,11 @@
 use std::collections::HashMap;
+use std::sync::RwLock;
+use std::time::Duration;
 
-use clickhouse_client::ArrowClickHouseClient;
+use clickhouse_client::{ArrowClickHouseClient, ClickHouseError};
+use futures::StreamExt;
 use orbit_arrow::ColumnValue;
+use tokio::time::Instant;
 
 use super::client_pool::TenantClientPool;
 use super::host_map::TenantRoute;
@@ -14,9 +18,19 @@ pub const JOB_SPAN_DURATION: &str = "job_span_duration";
 
 const PIPELINE_ID_ATTRIBUTE: &str = "cicd.pipeline.run.id";
 const JOB_ID_ATTRIBUTE: &str = "cicd.pipeline.task.run.id";
+const PIPELINE_ID_COLUMN: &str = "`attribute_string_cicd$$pipeline$$run$$id`";
+const JOB_ID_COLUMN: &str = "`attribute_string_cicd$$pipeline$$task$$run$$id`";
+const ATTRIBUTE_MAP_ID: &str = "attributes_string[{attribute:String}]";
 
 const WINDOW_LEAD: i64 = 3_600;
-const WINDOW_TRAIL: i64 = 86_400;
+const SPAN_WINDOW_TRAIL: i64 = 3_600;
+const SHARED_TRACE_WINDOW_TRAIL: i64 = 86_400;
+const WINDOW_MERGE_GAP: i64 = 3_600;
+const CONCURRENT_WINDOWS_PER_TENANT: usize = 4;
+const BUCKET_SECONDS: i64 = 1_800;
+const MAX_TRACE_RETENTION_CEILING_SECONDS: i64 = 366 * 86_400;
+const PROMOTED_COLUMN_RECHECK: Duration = Duration::from_secs(3_600);
+const UNKNOWN_IDENTIFIER: &str = "UNKNOWN_IDENTIFIER";
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum TraceLookup {
@@ -48,16 +62,29 @@ impl TraceLookup {
         }
     }
 
-    fn projection(self) -> &'static str {
+    fn promoted_id_column(self) -> &'static str {
         match self {
-            Self::PipelineTraceId => "toString(any(trace_id)) AS value",
-            Self::JobSpanId => "any(span_id) AS value",
-            Self::PipelineTraceDuration | Self::JobSpanDuration => {
-                "toString(max(duration_nano)) AS value"
+            Self::PipelineTraceId | Self::PipelineTraceDuration | Self::PipelineTraceErrorCount => {
+                PIPELINE_ID_COLUMN
             }
-            Self::PipelineTraceErrorCount => {
-                unreachable!("the error count has its own query, see build_error_count_sql")
-            }
+            Self::JobSpanId | Self::JobSpanDuration => JOB_ID_COLUMN,
+        }
+    }
+
+    fn window_trail(self) -> i64 {
+        match self {
+            Self::PipelineTraceErrorCount => SHARED_TRACE_WINDOW_TRAIL,
+            Self::PipelineTraceId
+            | Self::PipelineTraceDuration
+            | Self::JobSpanId
+            | Self::JobSpanDuration => SPAN_WINDOW_TRAIL,
+        }
+    }
+
+    pub fn window(self, key: &TraceKey) -> TimeWindow {
+        TimeWindow {
+            from_unix: key.started_unix - WINDOW_LEAD,
+            to_unix: key.finished_unix + self.window_trail(),
         }
     }
 
@@ -73,11 +100,38 @@ impl TraceLookup {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IdSource {
+    PromotedColumn,
+    AttributeMap,
+}
+
+impl IdSource {
+    fn expression(self, lookup: TraceLookup) -> &'static str {
+        match self {
+            Self::PromotedColumn => lookup.promoted_id_column(),
+            Self::AttributeMap => ATTRIBUTE_MAP_ID,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceKey {
     pub entity_id: String,
+    pub started_unix: i64,
+    pub finished_unix: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimeWindow {
     pub from_unix: i64,
     pub to_unix: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowBatch {
+    pub window: TimeWindow,
+    pub ids: Vec<String>,
 }
 
 pub fn trace_key(props: &HashMap<String, ColumnValue>) -> Option<TraceKey> {
@@ -91,8 +145,8 @@ pub fn trace_key(props: &HashMap<String, ColumnValue>) -> Option<TraceKey> {
 
     Some(TraceKey {
         entity_id,
-        from_unix: started - WINDOW_LEAD,
-        to_unix: finished + WINDOW_TRAIL,
+        started_unix: started,
+        finished_unix: finished,
     })
 }
 
@@ -127,46 +181,53 @@ fn parse_epoch_seconds(text: &str) -> Option<i64> {
     })
 }
 
-pub fn build_sql(lookup: TraceLookup) -> String {
-    if lookup == TraceLookup::PipelineTraceErrorCount {
-        return build_error_count_sql();
-    }
-
+fn time_bounds(alias: &str) -> String {
     format!(
-        "SELECT attributes_string[{{attribute:String}}] AS entity_id, {projection} \
-         FROM signoz_index_v3 \
-         WHERE ts_bucket_start BETWEEN {{from_bucket:UInt64}} AND {{to_bucket:UInt64}} \
-         AND timestamp BETWEEN fromUnixTimestamp({{from_unix:UInt64}}) \
-         AND fromUnixTimestamp({{to_unix:UInt64}}) \
-         AND attributes_string[{{attribute:String}}] IN {{ids:Array(String)}} \
-         GROUP BY entity_id",
-        projection = lookup.projection()
+        "{alias}ts_bucket_start BETWEEN {{from_bucket:UInt64}} AND {{to_bucket:UInt64}} \
+         AND {alias}timestamp BETWEEN fromUnixTimestamp({{from_unix:UInt64}}) \
+         AND fromUnixTimestamp({{to_unix:UInt64}})"
     )
 }
 
-fn build_error_count_sql() -> String {
-    "WITH traces AS ( \
-       SELECT attributes_string[{attribute:String}] AS entity_id, trace_id \
-       FROM signoz_index_v3 \
-       WHERE ts_bucket_start BETWEEN {from_bucket:UInt64} AND {to_bucket:UInt64} \
-       AND timestamp BETWEEN fromUnixTimestamp({from_unix:UInt64}) \
-       AND fromUnixTimestamp({to_unix:UInt64}) \
-       AND attributes_string[{attribute:String}] IN {ids:Array(String)} \
-       GROUP BY entity_id, trace_id \
-     ) \
-     SELECT t.entity_id AS entity_id, toString(uniqExactIf(s.span_id, s.has_error)) AS value \
-     FROM signoz_index_v3 AS s \
-     INNER JOIN traces AS t ON s.trace_id = t.trace_id \
-     WHERE s.ts_bucket_start BETWEEN {from_bucket:UInt64} AND {to_bucket:UInt64} \
-     AND s.timestamp BETWEEN fromUnixTimestamp({from_unix:UInt64}) \
-     AND fromUnixTimestamp({to_unix:UInt64}) \
-     GROUP BY entity_id"
-        .to_string()
+pub fn build_sql(lookup: TraceLookup, source: IdSource) -> String {
+    let id = source.expression(lookup);
+    let projection = match lookup {
+        TraceLookup::PipelineTraceId => "toString(any(trace_id))",
+        TraceLookup::JobSpanId => "any(span_id)",
+        TraceLookup::PipelineTraceDuration | TraceLookup::JobSpanDuration => {
+            "toString(max(duration_nano))"
+        }
+        TraceLookup::PipelineTraceErrorCount => return build_error_count_sql(id),
+    };
+
+    format!(
+        "SELECT {id} AS entity_id, {projection} AS value \
+         FROM signoz_index_v3 \
+         WHERE {bounds} \
+         AND {id} IN {{ids:Array(String)}} \
+         GROUP BY entity_id",
+        bounds = time_bounds("")
+    )
 }
 
-const BUCKET_SECONDS: i64 = 1_800;
-
-const DEFAULT_TRACE_RETENTION_SECONDS: i64 = 366 * 86_400;
+fn build_error_count_sql(id: &str) -> String {
+    format!(
+        "WITH traces AS ( \
+           SELECT {id} AS entity_id, trace_id \
+           FROM signoz_index_v3 \
+           WHERE {bounds} \
+           AND {id} IN {{ids:Array(String)}} \
+           GROUP BY entity_id, trace_id \
+         ) \
+         SELECT t.entity_id AS entity_id, toString(uniqExactIf(s.span_id, s.has_error)) AS value \
+         FROM signoz_index_v3 AS s \
+         INNER JOIN traces AS t ON s.trace_id = t.trace_id \
+         WHERE {span_bounds} \
+         GROUP BY entity_id",
+        bounds = time_bounds(""),
+        span_bounds = time_bounds("s.")
+    )
+}
 
 fn now_unix() -> i64 {
     std::time::SystemTime::now()
@@ -175,9 +236,29 @@ fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
-pub fn retained(keys: &[TraceKey], now: i64) -> Vec<&TraceKey> {
-    let oldest = now - DEFAULT_TRACE_RETENTION_SECONDS;
-    keys.iter().filter(|key| key.to_unix >= oldest).collect()
+pub fn window_batches(lookup: TraceLookup, keys: &[TraceKey], now: i64) -> Vec<WindowBatch> {
+    let oldest = now - MAX_TRACE_RETENTION_CEILING_SECONDS;
+    let mut windows: Vec<(TimeWindow, &str)> = keys
+        .iter()
+        .map(|key| (lookup.window(key), key.entity_id.as_str()))
+        .filter(|(window, _)| window.to_unix >= oldest)
+        .collect();
+    windows.sort_by_key(|(window, _)| window.from_unix);
+
+    let mut batches: Vec<WindowBatch> = Vec::new();
+    for (window, id) in windows {
+        match batches.last_mut() {
+            Some(batch) if window.from_unix <= batch.window.to_unix + WINDOW_MERGE_GAP => {
+                batch.window.to_unix = batch.window.to_unix.max(window.to_unix);
+                batch.ids.push(id.to_string());
+            }
+            _ => batches.push(WindowBatch {
+                window,
+                ids: vec![id.to_string()],
+            }),
+        }
+    }
+    batches
 }
 
 pub fn bucket_bounds(from_unix: i64, to_unix: i64) -> (u64, u64) {
@@ -186,42 +267,137 @@ pub fn bucket_bounds(from_unix: i64, to_unix: i64) -> (u64, u64) {
     (from.max(0) as u64, to.max(0) as u64)
 }
 
-pub async fn fetch(
-    pool: &TenantClientPool,
-    route: &TenantRoute,
+fn lacks_promoted_column(error: &ClickHouseError) -> bool {
+    error.to_string().contains(UNKNOWN_IDENTIFIER)
+}
+
+#[derive(Default)]
+struct IdSources {
+    by_table: RwLock<HashMap<(String, String), (IdSource, Instant)>>,
+}
+
+impl IdSources {
+    fn key(route: &TenantRoute) -> (String, String) {
+        (route.url(), route.traces_db.clone())
+    }
+
+    fn preferred(&self, route: &TenantRoute) -> IdSource {
+        let known = self
+            .by_table
+            .read()
+            .expect("id source cache poisoned")
+            .get(&Self::key(route))
+            .copied();
+
+        match known {
+            Some((IdSource::AttributeMap, checked))
+                if checked.elapsed() < PROMOTED_COLUMN_RECHECK =>
+            {
+                IdSource::AttributeMap
+            }
+            _ => IdSource::PromotedColumn,
+        }
+    }
+
+    fn record(&self, route: &TenantRoute, source: IdSource) {
+        self.by_table
+            .write()
+            .expect("id source cache poisoned")
+            .insert(Self::key(route), (source, Instant::now()));
+    }
+
+    fn retain(&self, live: &[TenantRoute]) {
+        let keys: std::collections::HashSet<(String, String)> =
+            live.iter().map(Self::key).collect();
+        self.by_table
+            .write()
+            .expect("id source cache poisoned")
+            .retain(|key, _| keys.contains(key));
+    }
+}
+
+#[derive(Default)]
+pub struct TenantTraces {
+    pool: TenantClientPool,
+    id_sources: IdSources,
+}
+
+impl TenantTraces {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn retain_routes(&self, live: &[TenantRoute]) {
+        self.pool.retain_routes(live);
+        self.id_sources.retain(live);
+    }
+
+    pub async fn fetch(
+        &self,
+        route: &TenantRoute,
+        lookup: TraceLookup,
+        keys: &[TraceKey],
+    ) -> Result<HashMap<String, String>, ClickHouseError> {
+        let batches = window_batches(lookup, keys, now_unix());
+        if batches.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let client = self.pool.traces_client(route);
+        let preferred = self.id_sources.preferred(route);
+
+        match fetch_windows(&client, lookup, preferred, &batches).await {
+            Err(e) if preferred == IdSource::PromotedColumn && lacks_promoted_column(&e) => {
+                self.id_sources.record(route, IdSource::AttributeMap);
+                fetch_windows(&client, lookup, IdSource::AttributeMap, &batches).await
+            }
+            result => result,
+        }
+    }
+}
+
+async fn fetch_windows(
+    client: &ArrowClickHouseClient,
     lookup: TraceLookup,
-    keys: &[TraceKey],
-) -> Result<HashMap<String, String>, clickhouse_client::ClickHouseError> {
-    let within_retention = retained(keys, now_unix());
-    let Some(from_unix) = within_retention.iter().map(|key| key.from_unix).min() else {
-        return Ok(HashMap::new());
-    };
-    let to_unix = within_retention
+    source: IdSource,
+    batches: &[WindowBatch],
+) -> Result<HashMap<String, String>, ClickHouseError> {
+    let sql = build_sql(lookup, source);
+    let queries: Vec<_> = batches
         .iter()
-        .map(|key| key.to_unix)
-        .max()
-        .unwrap_or(from_unix);
-    let ids: Vec<String> = within_retention
-        .iter()
-        .map(|key| key.entity_id.clone())
+        .map(|batch| fetch_window(client, &sql, lookup, source, batch))
         .collect();
-    let (from_bucket, to_bucket) = bucket_bounds(from_unix, to_unix);
+    let mut pending =
+        futures::stream::iter(queries).buffer_unordered(CONCURRENT_WINDOWS_PER_TENANT);
 
-    let client: ArrowClickHouseClient = pool.traces_client(route);
+    let mut resolved = HashMap::new();
+    while let Some(rows) = pending.next().await {
+        resolved.extend(rows?);
+    }
+    Ok(resolved)
+}
 
-    let batches = client
-        .query(&build_sql(lookup))
-        .param("attribute", lookup.id_attribute())
+async fn fetch_window(
+    client: &ArrowClickHouseClient,
+    sql: &str,
+    lookup: TraceLookup,
+    source: IdSource,
+    batch: &WindowBatch,
+) -> Result<HashMap<String, String>, ClickHouseError> {
+    let (from_bucket, to_bucket) = bucket_bounds(batch.window.from_unix, batch.window.to_unix);
+
+    let mut query = client
+        .query(sql)
         .param("from_bucket", from_bucket)
         .param("to_bucket", to_bucket)
-        .param("from_unix", from_unix.max(0) as u64)
-        .param("to_unix", to_unix.max(0) as u64)
-        .param("ids", &ids)
-        .with_setting("cancel_http_readonly_queries_on_client_close", "1")
-        .fetch_arrow()
-        .await?;
+        .param("from_unix", batch.window.from_unix.max(0) as u64)
+        .param("to_unix", batch.window.to_unix.max(0) as u64)
+        .param("ids", &batch.ids);
+    if source == IdSource::AttributeMap {
+        query = query.param("attribute", lookup.id_attribute());
+    }
 
-    Ok(super::rows::two_string_columns(&batches))
+    Ok(super::rows::two_string_columns(&query.fetch_arrow().await?))
 }
 
 #[cfg(test)]
@@ -238,6 +414,16 @@ mod tests {
         props
     }
 
+    fn key(entity_id: &str, started_unix: i64, finished_unix: i64) -> TraceKey {
+        TraceKey {
+            entity_id: entity_id.to_string(),
+            started_unix,
+            finished_unix,
+        }
+    }
+
+    const NOW: i64 = 1_800_000_000;
+
     #[test]
     fn pipeline_lookups_join_on_the_pipeline_run_attribute() {
         for lookup in [
@@ -246,6 +432,10 @@ mod tests {
             TraceLookup::PipelineTraceErrorCount,
         ] {
             assert_eq!(lookup.id_attribute(), "cicd.pipeline.run.id");
+            assert_eq!(
+                lookup.promoted_id_column(),
+                "`attribute_string_cicd$$pipeline$$run$$id`"
+            );
         }
     }
 
@@ -253,6 +443,10 @@ mod tests {
     fn job_lookups_join_on_the_task_run_attribute() {
         for lookup in [TraceLookup::JobSpanId, TraceLookup::JobSpanDuration] {
             assert_eq!(lookup.id_attribute(), "cicd.pipeline.task.run.id");
+            assert_eq!(
+                lookup.promoted_id_column(),
+                "`attribute_string_cicd$$pipeline$$task$$run$$id`"
+            );
         }
     }
 
@@ -307,17 +501,37 @@ mod tests {
     }
 
     #[test]
-    fn sql_parameterises_the_identifiers_rather_than_interpolating_them() {
-        let sql = build_sql(TraceLookup::PipelineTraceId);
+    fn the_attribute_map_query_parameterises_the_identifiers() {
+        let sql = build_sql(TraceLookup::PipelineTraceId, IdSource::AttributeMap);
 
         assert!(sql.contains("{ids:Array(String)}"));
-        assert!(sql.contains("{attribute:String}"));
+        assert!(sql.contains("attributes_string[{attribute:String}] IN"));
         assert!(!sql.contains("cicd.pipeline.run.id"));
     }
 
     #[test]
+    fn the_promoted_column_query_filters_on_the_indexed_column() {
+        for lookup in [
+            TraceLookup::PipelineTraceId,
+            TraceLookup::PipelineTraceErrorCount,
+            TraceLookup::JobSpanDuration,
+        ] {
+            let sql = build_sql(lookup, IdSource::PromotedColumn);
+
+            assert!(
+                sql.contains(&format!(
+                    "{} IN {{ids:Array(String)}}",
+                    lookup.promoted_id_column()
+                )),
+                "{sql}"
+            );
+            assert!(!sql.contains("attributes_string"), "{sql}");
+        }
+    }
+
+    #[test]
     fn the_error_count_spans_the_whole_trace_and_deduplicates() {
-        let sql = build_sql(TraceLookup::PipelineTraceErrorCount);
+        let sql = build_sql(TraceLookup::PipelineTraceErrorCount, IdSource::AttributeMap);
 
         assert!(
             sql.contains("s.trace_id = t.trace_id"),
@@ -332,7 +546,7 @@ mod tests {
 
     #[test]
     fn the_error_count_joins_the_small_side_on_the_right() {
-        let sql = build_sql(TraceLookup::PipelineTraceErrorCount);
+        let sql = build_sql(TraceLookup::PipelineTraceErrorCount, IdSource::AttributeMap);
         let span_table = sql.find("FROM signoz_index_v3 AS s").expect("span table");
         let joined = sql.find("INNER JOIN traces AS t").expect("trace cte");
 
@@ -341,26 +555,28 @@ mod tests {
 
     #[test]
     fn the_error_count_is_still_bounded_in_time_on_both_sides_of_the_join() {
-        let sql = build_sql(TraceLookup::PipelineTraceErrorCount);
+        let sql = build_sql(TraceLookup::PipelineTraceErrorCount, IdSource::AttributeMap);
 
         assert_eq!(
             sql.matches("ts_bucket_start BETWEEN").count(),
             2,
             "an unbounded join side scans the whole retention: {sql}"
         );
+        assert!(sql.contains("s.ts_bucket_start BETWEEN"), "{sql}");
     }
 
     #[test]
     fn the_trace_id_projection_is_rendered_as_text() {
         assert!(
-            build_sql(TraceLookup::PipelineTraceId).contains("toString(any(trace_id))"),
+            build_sql(TraceLookup::PipelineTraceId, IdSource::AttributeMap)
+                .contains("toString(any(trace_id))"),
             "trace_id is FixedString(32); projecting it raw relies on binary decoding"
         );
     }
 
     #[test]
     fn sql_bounds_the_scan_by_bucket_and_timestamp() {
-        let sql = build_sql(TraceLookup::PipelineTraceId);
+        let sql = build_sql(TraceLookup::PipelineTraceId, IdSource::AttributeMap);
 
         assert!(
             sql.contains("ts_bucket_start BETWEEN {from_bucket:UInt64} AND {to_bucket:UInt64}"),
@@ -370,19 +586,34 @@ mod tests {
     }
 
     #[test]
-    fn a_key_spans_from_before_the_row_started_to_after_it_finished() {
+    fn a_key_records_when_the_row_started_and_finished() {
         let key = trace_key(&props(42, 1_000_000, Some(1_000_600))).expect("key");
 
         assert_eq!(key.entity_id, "42");
-        assert_eq!(key.from_unix, 1_000_000 - WINDOW_LEAD);
-        assert_eq!(key.to_unix, 1_000_600 + WINDOW_TRAIL);
+        assert_eq!(key.started_unix, 1_000_000);
+        assert_eq!(key.finished_unix, 1_000_600);
     }
 
     #[test]
-    fn an_unfinished_row_still_yields_a_window() {
+    fn an_unfinished_row_is_treated_as_finishing_when_it_started() {
         let key = trace_key(&props(42, 1_000_000, None)).expect("key");
 
-        assert_eq!(key.to_unix, 1_000_000 + WINDOW_TRAIL);
+        assert_eq!(key.finished_unix, 1_000_000);
+    }
+
+    #[test]
+    fn span_lookups_trail_the_finish_by_an_hour() {
+        let window = TraceLookup::PipelineTraceId.window(&key("42", 1_000_000, 1_000_600));
+
+        assert_eq!(window.from_unix, 1_000_000 - 3_600);
+        assert_eq!(window.to_unix, 1_000_600 + 3_600);
+    }
+
+    #[test]
+    fn the_error_count_trails_by_a_day_because_child_pipelines_share_the_trace() {
+        let window = TraceLookup::PipelineTraceErrorCount.window(&key("42", 1_000_000, 1_000_600));
+
+        assert_eq!(window.to_unix, 1_000_600 + 86_400);
     }
 
     fn hydrated(seconds: i64) -> ColumnValue {
@@ -398,8 +629,8 @@ mod tests {
 
         let key = trace_key(&props).expect("hydrated timestamps must build a key");
 
-        assert_eq!(key.from_unix, 1_000_000 - WINDOW_LEAD);
-        assert_eq!(key.to_unix, 1_000_600 + WINDOW_TRAIL);
+        assert_eq!(key.started_unix, 1_000_000);
+        assert_eq!(key.finished_unix, 1_000_600);
     }
 
     #[test]
@@ -446,48 +677,77 @@ mod tests {
     }
 
     #[test]
-    fn a_key_past_retention_is_dropped_before_it_widens_the_window() {
-        let now = 1_800_000_000;
-        let recent = TraceKey {
-            entity_id: "recent".to_string(),
-            from_unix: now - 600,
-            to_unix: now,
-        };
-        let expired = TraceKey {
-            entity_id: "expired".to_string(),
-            from_unix: now - 400 * 86_400,
-            to_unix: now - 399 * 86_400,
-        };
+    fn a_key_past_the_retention_ceiling_is_dropped() {
+        let batches = window_batches(
+            TraceLookup::PipelineTraceId,
+            &[
+                key("recent", NOW - 600, NOW),
+                key("expired", NOW - 400 * 86_400, NOW - 399 * 86_400),
+            ],
+            NOW,
+        );
 
-        let keys = vec![recent.clone(), expired];
-        let kept = retained(&keys, now);
-
-        assert_eq!(kept.len(), 1, "an expired key can only resolve to null");
-        assert_eq!(kept[0].entity_id, "recent");
-    }
-
-    #[test]
-    fn a_key_inside_retention_is_kept() {
-        let now = 1_800_000_000;
-        let key = TraceKey {
-            entity_id: "recent".to_string(),
-            from_unix: now - 14 * 86_400,
-            to_unix: now - 13 * 86_400,
-        };
-
-        assert_eq!(retained(std::slice::from_ref(&key), now).len(), 1);
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].ids, vec!["recent"]);
     }
 
     #[test]
     fn a_key_older_than_the_signoz_default_is_kept_for_tenants_with_longer_retention() {
-        let now = 1_800_000_000;
-        let key = TraceKey {
-            entity_id: "three_weeks_old".to_string(),
-            from_unix: now - 21 * 86_400,
-            to_unix: now - 21 * 86_400 + 600,
-        };
+        let batches = window_batches(
+            TraceLookup::PipelineTraceId,
+            &[key(
+                "three_weeks_old",
+                NOW - 21 * 86_400,
+                NOW - 21 * 86_400 + 600,
+            )],
+            NOW,
+        );
 
-        assert_eq!(retained(std::slice::from_ref(&key), now).len(), 1);
+        assert_eq!(batches.len(), 1);
+    }
+
+    #[test]
+    fn overlapping_windows_share_one_query() {
+        let batches = window_batches(
+            TraceLookup::PipelineTraceId,
+            &[
+                key("1", NOW - 7_200, NOW - 6_000),
+                key("2", NOW - 6_500, NOW - 5_000),
+            ],
+            NOW,
+        );
+
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].ids, vec!["1", "2"]);
+        assert_eq!(batches[0].window.from_unix, NOW - 7_200 - 3_600);
+        assert_eq!(batches[0].window.to_unix, NOW - 5_000 + 3_600);
+    }
+
+    #[test]
+    fn one_old_key_does_not_widen_the_scan_for_the_rest_of_the_page() {
+        let batches = window_batches(
+            TraceLookup::PipelineTraceId,
+            &[
+                key("recent_a", NOW - 7_200, NOW - 6_000),
+                key("old", NOW - 30 * 86_400, NOW - 30 * 86_400 + 600),
+                key("recent_b", NOW - 6_500, NOW - 5_000),
+            ],
+            NOW,
+        );
+
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0].ids, vec!["old"]);
+        assert_eq!(batches[1].ids, vec!["recent_a", "recent_b"]);
+        assert!(
+            batches[1].window.from_unix > NOW - 86_400,
+            "the recent batch must not reach back to the old key: {:?}",
+            batches[1].window
+        );
+    }
+
+    #[test]
+    fn no_keys_yield_no_batches() {
+        assert!(window_batches(TraceLookup::JobSpanId, &[], NOW).is_empty());
     }
 
     #[test]
@@ -504,6 +764,68 @@ mod tests {
         let (from, _) = bucket_bounds(0, 100);
 
         assert_eq!(from, 0);
+    }
+
+    #[test]
+    fn an_unknown_identifier_error_means_the_promoted_column_is_missing() {
+        let missing = ClickHouseError::BadResponse {
+            status: 404,
+            body: "Code: 47. DB::Exception: Unknown expression identifier \
+                   `attribute_string_cicd$$pipeline$$run$$id`. (UNKNOWN_IDENTIFIER)"
+                .to_string(),
+        };
+        let other = ClickHouseError::BadResponse {
+            status: 500,
+            body: "Code: 307. DB::Exception: Limit for rows or bytes to read exceeded. \
+                   (TOO_MANY_BYTES)"
+                .to_string(),
+        };
+
+        assert!(lacks_promoted_column(&missing));
+        assert!(!lacks_promoted_column(&other));
+    }
+
+    fn route(host: &str) -> TenantRoute {
+        TenantRoute {
+            group_id: "12345".to_string(),
+            scheme: "https".to_string(),
+            host: host.to_string(),
+            port: "8443".to_string(),
+            username: "orbit_reader".to_string(),
+            password: "secret".to_string(),
+            traces_db: "12345_signoz_traces".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_tenant_is_tried_on_the_promoted_column_first() {
+        let sources = IdSources::default();
+
+        assert_eq!(sources.preferred(&route("a")), IdSource::PromotedColumn);
+    }
+
+    #[test]
+    fn a_tenant_without_the_promoted_column_uses_the_attribute_map_until_the_recheck() {
+        let sources = IdSources::default();
+        sources.record(&route("a"), IdSource::AttributeMap);
+
+        assert_eq!(sources.preferred(&route("a")), IdSource::AttributeMap);
+        assert_eq!(
+            sources.preferred(&route("b")),
+            IdSource::PromotedColumn,
+            "another server is checked on its own"
+        );
+    }
+
+    #[test]
+    fn id_sources_for_departed_tenants_are_forgotten() {
+        let sources = IdSources::default();
+        sources.record(&route("a"), IdSource::AttributeMap);
+        sources.record(&route("b"), IdSource::AttributeMap);
+
+        sources.retain(&[route("b")]);
+
+        assert_eq!(sources.by_table.read().unwrap().len(), 1);
     }
 
     #[test]
