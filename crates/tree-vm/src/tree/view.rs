@@ -62,18 +62,6 @@ impl<'a> Trees<'a> {
         }
     }
 
-    /// Whether this view sees a set's slots.
-    pub(crate) fn reads(self, set: Id<TreeSet>) -> bool {
-        match self {
-            Trees::Store {
-                own: Some((_, slot)),
-                ..
-            } if slot.set == set => true,
-            Trees::Store { read, .. } => read & (1 << set.get()) != 0,
-            Trees::One(_) => false,
-        }
-    }
-
     /// The slots of a set this view sees: a writer sees only its own slot of its own set.
     pub(crate) fn members(self, set: Id<TreeSet>) -> Vec<u32> {
         match self {

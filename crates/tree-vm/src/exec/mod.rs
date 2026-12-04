@@ -2,6 +2,7 @@ mod edit;
 mod ops;
 pub(crate) mod res;
 mod session;
+pub(crate) mod store;
 mod work;
 
 use std::sync::Arc;

@@ -5,8 +5,7 @@ use crate::base::error::Error;
 use crate::base::id::Id;
 use crate::pattern::{self, Shapes, Slots, Tpl};
 use crate::plan::{
-    Case, Cases, Def, Edge, IndexRule, Limit, Link, Node as PlanNode, OpId, Plan, Program, Region,
-    RegionKind, Res, Walk,
+    Case, Cases, Def, IndexRule, Limit, Node as PlanNode, OpId, Plan, Program, Res, Walk,
 };
 use crate::program::checks::{cancelled_tags, pattern_of, when_of};
 use crate::program::expr::{Expr, IndexSpec, Scope, word};
@@ -26,7 +25,7 @@ use crate::tree::{EDGE_ATTRIBUTES, EdgeAttribute, EdgeKind};
 
 type R<T> = Result<T, Error>;
 type Map = HashMap<Id<Entry>, Id<Entry>>;
-const ROUNDS: usize = 64;
+const MAX_PASSES: usize = 64;
 
 /// What validation and layout need to know of a phase; the plan keeps only its node and program.
 struct Phase {
@@ -36,10 +35,10 @@ struct Phase {
     builds: bool,
     writes: bool,
     parses: bool,
-    until_stable: bool,
     limit: Option<Limit>,
     program: Program,
     needs: Option<Vec<u16>>,
+    used: Uses,
 }
 
 impl Phase {
@@ -48,11 +47,6 @@ impl Phase {
     }
 }
 
-struct Group {
-    name: String,
-    phases: std::ops::Range<usize>,
-    max_passes: usize,
-}
 type Arity = HashMap<String, (u16, usize)>;
 type Tables = HashMap<String, (u16, Vec<String>)>;
 type Body = Vec<(Option<Parsed>, Parsed)>;
@@ -306,9 +300,12 @@ pub(crate) fn build(
     let overrides = c.defs(&mut defs)?;
     let hooks = c.hooks()?;
     let calls = def_calls(&defs);
+    let kinds: Vec<Uses> = (defs.iter())
+        .map(|d| uses(&registry, d.cases.list.iter().map(|c| &**c)))
+        .collect();
     let mut phases_of = Vec::new();
     for n in phases(p) {
-        phases_of.push(c.phase(n, &overrides, &hooks, &calls)?);
+        phases_of.push(c.phase(n, &overrides, &hooks, &calls, &kinds)?);
     }
     let rules = c.indexers()?;
     let guards = (modules.guards.iter())
@@ -330,11 +327,7 @@ pub(crate) fn build(
             guards,
         )),
     };
-    let named: Vec<&str> = phases_of.iter().map(|ph| ph.name.as_str()).collect();
-    let groups = (get(p, "groups").into_iter().flat_map(|n| n.children()))
-        .map(|g| group(g, &named))
-        .collect::<R<Vec<_>>>()?;
-    validate(&phases_of, &groups, declared)?;
+    validate(&phases_of, declared)?;
     let mut indexes: Vec<Vec<IndexRule>> = (0..indexes.into_inner().len())
         .map(|_| Vec::new())
         .collect();
@@ -342,12 +335,14 @@ pub(crate) fn build(
         indexes[id as usize].push(rule);
     }
     let parse = budgets.limit(get(p, "parse"), "parse");
+    let passes = get(p, "max_passes").and_then(|m| yaml::text(m).parse().ok());
     let mut plan = Plan {
         defs,
         indexes,
+        passes: passes.unwrap_or(MAX_PASSES),
         ..Plan::default()
     };
-    lay_out(&mut plan, phases_of, &groups, declared, parse);
+    lay_out(&mut plan, phases_of, declared, parse);
     budgets.check()?;
     let sets = (settings.iter())
         .map(|values| {
@@ -389,12 +384,7 @@ fn def_calls(defs: &[Def]) -> Vec<Vec<Id<Entry>>> {
     (defs.iter())
         .map(|d| {
             let mut out = Vec::new();
-            let cases = d
-                .cases
-                .wildcard
-                .iter()
-                .chain(d.cases.by_kind.values().flat_map(|c| c.iter()));
-            for c in cases {
+            for c in d.cases.list.iter() {
                 c.body.calls(&mut |f| out.push(f));
                 if let Some(g) = &c.guard {
                     g.calls(&mut |f| out.push(f));
@@ -405,53 +395,121 @@ fn def_calls(defs: &[Def]) -> Vec<Vec<Id<Entry>>> {
         .collect()
 }
 
-/// Chains the phases: fetch and parse, the per-tree phases, fetch set members and settle, the rest.
-/// A group loops back over its phases, and a stable reading phase over itself, while edges change.
-fn lay_out(
-    plan: &mut Plan,
-    phases: Vec<Phase>,
-    groups: &[Group],
-    declared: &Declared,
-    parse: Option<Limit>,
-) {
+/// What cases touch beyond their tree: the edge kinds a native that writes output emits and one
+/// that does not follows, an argument the compiler cannot see being every kind, and the indexes
+/// they select by tree region.
+#[derive(Clone, Default)]
+struct Uses {
+    emits: u64,
+    follows: u64,
+    selects: BTreeSet<(u32, u32)>,
+}
+
+impl Uses {
+    fn add(&mut self, o: &Uses) {
+        self.emits |= o.emits;
+        self.follows |= o.follows;
+        self.selects.extend(&o.selects);
+    }
+}
+
+fn uses<'c>(registry: &Registry, cases: impl Iterator<Item = &'c Case>) -> Uses {
+    fn lit(e: Option<&Expr>) -> Option<u32> {
+        match e {
+            Some(Expr::Lit(Val::Sym(k))) => Some(*k),
+            _ => None,
+        }
+    }
+    use crate::program::host::Arg;
+    fn walk(registry: &Registry, e: &Expr, out: &mut Uses) {
+        match e {
+            Expr::Edges(kind, _) => out.follows |= 1 << kind.0,
+            Expr::Call { f, args, .. } => {
+                if registry.def_of(*f).is_none() {
+                    let entry = registry.function(*f);
+                    let (mut at, mut region) = (0, None);
+                    for arg in entry.sig {
+                        match arg {
+                            Arg::Edge => {
+                                let bits = lit(args.get(at)).map_or(u64::MAX, |k| 1 << k);
+                                match entry.writes.is_empty() {
+                                    true => out.follows |= bits,
+                                    false => out.emits |= bits,
+                                }
+                            }
+                            Arg::Region => {
+                                region = lit(args.get(at + 1));
+                                at += 1;
+                            }
+                            Arg::Pattern => {
+                                if let (Some(region), Some(ix)) = (region, lit(args.get(at))) {
+                                    out.selects.insert((region, ix));
+                                }
+                            }
+                            _ => {}
+                        }
+                        at += 1;
+                    }
+                }
+                args.iter().for_each(|a| walk(registry, a, out));
+            }
+            Expr::Union(parts) => parts.iter().for_each(|p| walk(registry, p, out)),
+            Expr::Or(a, b) | Expr::First(a, _, b) | Expr::Every(a, _, b) => {
+                walk(registry, a, out);
+                walk(registry, b, out);
+            }
+            _ => {}
+        }
+    }
+    let mut out = Uses::default();
+    for c in cases {
+        walk(registry, &c.body, &mut out);
+        if let Some(g) = &c.guard {
+            walk(registry, g, &mut out);
+        }
+        if let Some((kind, _)) = c.pattern.as_ref().and_then(|m| m.edge) {
+            out.follows |= 1 << kind.0;
+        }
+    }
+    out
+}
+
+/// Chains the phases: fetch and parse, the per-tree phases, fetch set members and settle, the rest;
+/// then ranks the nodes into SCCs by the edge kinds they emit and follow.
+fn lay_out(plan: &mut Plan, phases: Vec<Phase>, declared: &Declared, parse: Option<Limit>) {
     let input = declared.input_set();
-    let split = (phases.iter().position(|ph| !ph.per_tree(input)))
-        .into_iter()
-        .chain(groups.iter().map(|g| g.phases.start))
-        .min()
-        .unwrap_or(phases.len());
+    let split = (phases.iter().position(|ph| !ph.per_tree(input))).unwrap_or(phases.len());
     let trees = |sets, shape| Res::Trees { sets, shape };
     let inputs = TreeSets::only(input);
-    let derived = TreeSets((1u64 << declared.tree_sets.len()) - 1 & !inputs.0);
-    let node = |name: &str, op, reads, writes, fan_out| PlanNode {
+    let derived = TreeSets(((1u64 << declared.tree_sets.len()) - 1) & !inputs.0);
+    let node = |name: &str, op, reads, writes, fan_out, limit| PlanNode {
         name: name.into(),
         op,
         reads,
         writes,
         needs: None,
         fan_out,
+        limit,
+        selects: Box::default(),
+        waits: Box::default(),
     };
-    plan.add(node(
+    plan.nodes.push(node(
         "read",
         OpId::Read,
         vec![Res::Inputs],
         vec![Res::Texts, Res::Failures],
         Some(Res::Parsed),
+        None,
     ));
-    let at = plan.add(node(
+    plan.nodes.push(node(
         "parse",
         OpId::Parse,
         vec![Res::Texts, Res::Parsed],
         vec![trees(inputs, true), Res::Failures],
         Some(Res::Parsed),
+        parse,
     ));
-    if let Some(limit) = parse {
-        plan.regions.push(Region {
-            nodes: at..at + 1,
-            kind: RegionKind::Limit(limit),
-        });
-    }
-    let mut placed = Vec::new();
+    let count = phases.len();
     for (k, ph) in phases.into_iter().enumerate() {
         if k == split {
             sets(plan, derived);
@@ -468,38 +526,34 @@ fn lay_out(
         if !open && ph.reads != TreeSets::default() {
             reads.push(trees(ph.reads, false));
         }
-        let mut writes = vec![Res::Edges, Res::Rows];
+        let mut writes = vec![Res::Edges(ph.used.emits), Res::Rows];
         if open {
             writes.push(Res::Parsed);
         }
         match (reading, ph.builds) {
-            (true, _) => reads.push(Res::Edges),
+            (true, _) => reads.push(Res::Edges(ph.used.follows)),
             (false, shape) => writes.push(trees(walks, shape)),
         }
         let program = plan.programs.len() as u16;
         plan.programs.push(ph.program);
-        let at = plan.add(PlanNode {
+        plan.nodes.push(PlanNode {
             needs: ph.needs.map(|n| (trees(walks, false), n.into())),
-            ..node(&ph.name, OpId::Walk(program), reads, writes, Some(fan_out))
+            selects: ph.used.selects.into_iter().collect(),
+            waits: Box::default(),
+            ..node(
+                &ph.name,
+                OpId::Walk(program),
+                reads,
+                writes,
+                Some(fan_out),
+                ph.limit,
+            )
         });
-        if let Some(limit) = ph.limit {
-            plan.regions.push(Region {
-                nodes: at..at + 1,
-                kind: RegionKind::Limit(limit),
-            });
-        }
-        if reading && ph.until_stable {
-            looped(plan, at, at, ph.name, ROUNDS);
-        }
-        placed.push(at);
     }
-    if split == placed.len() {
+    if split == count {
         sets(plan, derived);
     }
-    for g in groups {
-        let (first, last) = (placed[g.phases.start], placed[g.phases.end - 1]);
-        looped(plan, first, last, g.name.clone(), g.max_passes);
-    }
+    plan.rank();
 }
 
 fn sets(plan: &mut Plan, derived: TreeSets) {
@@ -510,8 +564,11 @@ fn sets(plan: &mut Plan, derived: TreeSets) {
         writes,
         needs: None,
         fan_out,
+        limit: None,
+        selects: Box::default(),
+        waits: Box::default(),
     };
-    plan.add(node(
+    plan.nodes.push(node(
         "read sets",
         OpId::Read,
         vec![Res::Inputs],
@@ -530,23 +587,11 @@ fn sets(plan: &mut Plan, derived: TreeSets) {
         Res::Texts,
         Res::Failures,
     ];
-    plan.add(node("sets", OpId::Sets, reads, writes, None));
+    plan.nodes
+        .push(node("sets", OpId::Sets, reads, writes, None));
 }
 
-fn looped(plan: &mut Plan, first: u32, last: u32, name: String, cap: usize) {
-    let watch = Res::Edges;
-    plan.edges.push(Edge {
-        from: last,
-        kind: Link::LoopBack { watch, cap },
-        to: first,
-    });
-    plan.regions.push(Region {
-        nodes: first..last + 1,
-        kind: RegionKind::Loop(name),
-    });
-}
-
-fn validate(phases: &[Phase], groups: &[Group], declared: &Declared) -> R<()> {
+fn validate(phases: &[Phase], declared: &Declared) -> R<()> {
     let phase = |k: usize| &phases[k];
     let input = declared.input_set();
     for k in 0..phases.len() {
@@ -566,22 +611,9 @@ fn validate(phases: &[Phase], groups: &[Group], declared: &Declared) -> R<()> {
             _ => {}
         }
     }
-    for (at, g) in groups.iter().enumerate() {
-        let overlaps = |o: &&Group| o.phases.start < g.phases.end && g.phases.start < o.phases.end;
-        if let Some(other) = groups[..at].iter().find(overlaps) {
-            return err(
-                "groups_share_phase",
-                format!("groups {} and {} share a phase", other.name, g.name),
-            );
-        }
-    }
-    let grouped = |k: usize| groups.iter().any(|g| g.phases.contains(&k));
-    let late = |k: usize, set| phase(k).walks.has(set) && phase(k).builds && !grouped(k);
+    let late = |k: usize, set| phase(k).walks.has(set) && phase(k).builds;
     let split = (0..phases.len())
         .position(|k| !phase(k).per_tree(input))
-        .into_iter()
-        .chain(groups.iter().map(|g| g.phases.start))
-        .min()
         .unwrap_or(phases.len());
     for range in [0..split, split..phases.len()] {
         for set in (0..declared.tree_sets.len()).map(|s| Id::new(s as u32)) {
@@ -642,40 +674,6 @@ fn data_vals(spec: &DataSpec, symbols: &Symbols, declared: &Declared, out: &mut 
     }
 }
 
-fn group(n: Node<'_>, phases: &[&str]) -> R<Group> {
-    let name = name_of(n);
-    let fail = |code, why: String| fail(n, code, format!("group {name}: {why}"));
-    let until = get(n, "until").and_then(str).unwrap_or_default();
-    if until != "stable" {
-        return Err(fail("unknown_until", format!("unknown until: {until}")));
-    }
-    let listed = strs(get(n, "phases"));
-    let at = |phase: &str| match phases.iter().position(|p| *p == phase) {
-        Some(at) => Ok(at),
-        None => Err(fail("unknown_phase", format!("unknown phase: {phase}"))),
-    };
-    let (Some(first), Some(last)) = (listed.first(), listed.last()) else {
-        return Err(fail("group_loops_nothing", "loops no phases".into()));
-    };
-    let (start, end) = (at(first)?, at(last)? + 1);
-    if !phases[start..end.max(start)]
-        .iter()
-        .copied()
-        .eq(listed.iter().copied())
-    {
-        return Err(fail(
-            "group_phases_apart",
-            "its phases run next to each other in pipeline order".into(),
-        ));
-    }
-    let max_passes = get(n, "max_passes").and_then(|m| yaml::text(m).parse().ok());
-    Ok(Group {
-        name: name.to_owned(),
-        phases: start..end,
-        max_passes: max_passes.unwrap_or(ROUNDS),
-    })
-}
-
 fn bind_roles(
     p: Node<'_>,
     symbols: &Symbols,
@@ -718,23 +716,10 @@ fn bind_roles(
 }
 
 fn cache(v: Node<'_>) -> R<Cache> {
-    let bound = |s: &str| {
-        s.strip_prefix("lru(")?
-            .strip_suffix(')')?
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|&n| n > 0)
-    };
     match (v.kind(), yaml::text(v)) {
         (STR, "off") | (BOOL, "false") => Ok(Cache::Off),
         (STR, "on") | (BOOL, "true") => Ok(Cache::On),
-        (STR, s) if bound(s).is_some() => Ok(Cache::Lru(bound(s).expect("checked"))),
-        (_, s) => Err(fail(
-            v,
-            "bad_cache",
-            format!("cache: {s} is not off, on or lru(n)"),
-        )),
+        (_, s) => Err(fail(v, "bad_cache", format!("cache: {s} is not off or on"))),
     }
 }
 
@@ -1067,7 +1052,6 @@ impl<'a> Compiler<'a> {
             depth,
             kinds,
             slots,
-            owner,
             edge: None,
         })
     }
@@ -1105,7 +1089,13 @@ impl<'a> Compiler<'a> {
         for (name, arity) in &self.phased {
             let slots = (*arity).max(1);
             let _ = slots;
-            let at = define(defs, name.clone(), Cache::Off, Vec::new());
+            let at = define(
+                defs,
+                self.m.sets.len(),
+                name.clone(),
+                Cache::Off,
+                Vec::new(),
+            );
             latest.insert(name.clone(), (at, *arity));
         }
         let mut overrides = Vec::new();
@@ -1175,7 +1165,7 @@ impl<'a> Compiler<'a> {
                 Some(_) => format!("{name} ({origin})"),
                 None => name.clone(),
             };
-            let id = define(defs, label, cache, compiled);
+            let id = define(defs, self.m.sets.len(), label, cache, compiled);
             if let Some(&(base, _)) = self.defs.get(&name) {
                 own.insert(self.registry.def_id(base), self.registry.def_id(id));
             }
@@ -1221,6 +1211,7 @@ impl<'a> Compiler<'a> {
                 .map_err(|e| in_rule(within(value.src())(e)))?;
             compiled.push(Case {
                 group: 0,
+                owner,
                 pattern: m.map(std::sync::Arc::new),
                 guard,
                 body: value,
@@ -1238,6 +1229,7 @@ impl<'a> Compiler<'a> {
         overrides: &[Map],
         hooks: &[Vec<Id<Entry>>],
         def_calls: &[Vec<Id<Entry>>],
+        def_uses: &[Uses],
     ) -> R<Phase> {
         let name = name_of(n);
         let named = |what: &str, word: &str| match get(n, what) {
@@ -1250,7 +1242,6 @@ impl<'a> Compiler<'a> {
             ),
         };
         let post = named("order", "children_first")?;
-        let until_stable = named("until", "stable")?;
         let defines = self.defines(n, name)?;
         let shared = self.m.stages(&self.m.shared, name)?;
         let sets = (self.m.sets.iter())
@@ -1297,6 +1288,13 @@ impl<'a> Compiler<'a> {
             }
         }
         let (_, reached) = reach(self.registry, def_calls, &shadows, hooks, &called);
+        let own = passes.iter().flat_map(|(_, _, r)| r.cases.iter());
+        let mut used = uses(self.registry, own);
+        for (d, u) in def_uses.iter().enumerate() {
+            if reached[self.registry.def_id(d as u16).index()] {
+                used.add(u);
+            }
+        }
         for (called, _) in &self.phased {
             let id = self.registry.def_id(self.defs[called].0);
             if reached[id.index()] && !defines.contains_key(&id) {
@@ -1327,15 +1325,15 @@ impl<'a> Compiler<'a> {
         let builds = flag(n, "builds") || parses || passes.iter().any(|(_, _, r)| built(r));
         let writes = builds || passes.iter().any(|(_, _, r)| r.tags);
         let mut program = Program {
-            cap: ROUNDS,
+            cap: MAX_PASSES,
             shadows,
             ..Program::default()
         };
         let mut needs = Some(Vec::new());
         for (set, mounted, rules) in passes {
-            let cases = Cases::new(rules.cases);
+            let cases = Cases::new(rules.cases, self.m.sets.len());
             needs = needs.zip(cases.needs()).map(|(mut n, k)| {
-                n.extend(k);
+                n.extend_from_slice(k);
                 n
             });
             let at = program.walks.len();
@@ -1361,10 +1359,10 @@ impl<'a> Compiler<'a> {
             builds,
             writes,
             parses,
-            until_stable,
             limit: self.budgets.limit(get(n, "budget"), ""),
             program,
             needs,
+            used,
         })
     }
 
@@ -1521,7 +1519,7 @@ impl<'a> Compiler<'a> {
             Some(value) => {
                 let in_value = |e: Error| in_rule(within(value.src())(e));
                 let value = self
-                    .rewrite(value, &m, &cell, w.shapes, &mut made, &mut rules.tags)
+                    .rewrite(value, owner, &cell, w.shapes, &mut made, &mut rules.tags)
                     .map_err(in_value)?;
                 if w.repeat && made.iter().any(|t| !t.replace) {
                     return Err(in_value(Error::new(
@@ -1561,6 +1559,7 @@ impl<'a> Compiler<'a> {
         let slots = cell.borrow().len().max(guard_slots.borrow().len());
         Ok(Case {
             group,
+            owner,
             pattern: Some(std::sync::Arc::new(m)),
             guard,
             body: value,
@@ -1573,7 +1572,7 @@ impl<'a> Compiler<'a> {
     fn rewrite(
         &self,
         value: &Parsed,
-        m: &Match,
+        owner: Option<u8>,
         slots: &RefCell<Slots>,
         shapes: &Shapes,
         templates: &mut Vec<Template>,
@@ -1581,7 +1580,7 @@ impl<'a> Compiler<'a> {
     ) -> R<Expr> {
         let top = value.top();
         if rule(top) == Rule::expr {
-            return self.scope(slots, true, None, m.owner).expr(top);
+            return self.scope(slots, true, None, owner).expr(top);
         }
         let (mut append, mut tpls, mut unique, mut notes) = (false, Vec::new(), None, Vec::new());
         for part in top.children() {
@@ -1596,11 +1595,11 @@ impl<'a> Compiler<'a> {
             }
         }
         let replace = !append && !tpls.is_empty();
-        let scope = self.scope(slots, false, None, m.owner);
+        let scope = self.scope(slots, false, None, owner);
         let mut text_of =
             |n: Node<'_>, renames: &[(&str, &str)]| Scope { renames, ..scope }.expr(n);
         let tpls: Vec<Tpl<Expr>> = (tpls.into_iter())
-            .map(|t| pattern::template(t, &m.slots, self.symbols, shapes, &mut text_of))
+            .map(|t| pattern::template(t, &slots.borrow(), self.symbols, shapes, &mut text_of))
             .filter_map(Result::transpose)
             .collect::<R<_>>()?;
         let (mut tag_on, mut tags) = (None, Vec::new());
@@ -1795,11 +1794,11 @@ impl<'a> Compiler<'a> {
     }
 }
 
-fn define(defs: &mut Vec<Def>, name: String, cache: Cache, cases: Vec<Case>) -> u16 {
+fn define(defs: &mut Vec<Def>, sets: usize, name: String, cache: Cache, cases: Vec<Case>) -> u16 {
     defs.push(Def {
         name,
         cache,
-        cases: Cases::new(cases),
+        cases: Cases::new(cases, sets),
     });
     defs.len() as u16 - 1
 }

@@ -1,13 +1,14 @@
 use std::marker::PhantomData;
 
 use crate::base::id::Id;
+use crate::exec::store::{Read, STATE, add};
 use crate::program::host::{Access, Arg, Entry, Registration};
 use crate::program::out::Row;
 use crate::sentinel::{Axis, Stop};
 use crate::tree::edit::Edit;
 use crate::tree::value::{Loc, Vals};
 use crate::tree::{Edge, GroupIds, Node, Vocab};
-use crate::vm::Vm;
+use crate::vm::{Name, Value, Vm};
 
 pub trait Module: Sized + 'static {
     const NAME: &'static str;
@@ -93,14 +94,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
     }
 
     pub fn groups(&self) -> GroupIds {
-        let (ti, shape) = (self.vm.ti.get(), self.vm.inst.shape);
-        let mut groups = self.vm.inst.groups.borrow_mut();
-        if let Some(found) = groups.get(&ti, shape) {
-            return found.clone();
-        }
-        let built = GroupIds::new(self.vm.ti, self.root().host_root());
-        groups.set(ti, shape, built.clone());
-        built
+        self.vm.groups()
     }
 
     pub(crate) fn each<I: IntoIterator>(
@@ -131,28 +125,32 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         roles.map_or((&[], &[]), |r| (&r.kinds, &r.tags))
     }
 
-    /// The module's state on this tree; the first read since a structural write starts it. A read
-    /// or a write is a dependency of the open call, and a write moves the state's version.
+    /// The module's state on this slot, started on the first use since its shape moved. A use is a
+    /// read of the open call, and a write drops the values that read the state.
     fn module(&mut self, read: bool, write: bool) -> &mut M::State {
-        let (slot, shape) = (self.slot, self.vm.inst.shape);
-        if self.vm.inst.state.get(&slot, shape).is_none() {
-            let version = self.vm.inst.version();
-            let state = Box::new(M::State::default());
-            self.vm.inst.state.set(slot, shape, (version, state));
+        let name = Name::State(self.slot);
+        if self.vm.values.get(&name).is_none() {
+            let shape = self.vm.shape();
+            let state = Value::State(Box::new(M::State::default()));
+            self.vm.values.put(&shape, name.clone(), state);
             let root = self.root().host_root();
             M::start(self, root);
         }
-        let version = self.vm.inst.version();
-        let (vm, written) = (&mut *self.vm, write as u64);
-        let (at, state) = (vm.inst.state.get_mut(&slot, shape)).expect("a started state");
-        *at = if write { version } else { *at };
-        vm.frame.written += written;
+        let vm = &mut *self.vm;
+        let used = Read::part(STATE + self.slot, vm.slot());
         if read || write {
-            vm.frame.uses(&[(slot, *at)]);
+            add(vm.frame.reads.get_mut(), used);
         }
-        state
-            .downcast_mut()
-            .expect("each slot holds its module's state")
+        if write {
+            vm.frame.written += 1;
+            vm.values.drop(&[used]);
+        }
+        match vm.values.get_mut(&name) {
+            Some(Value::State(state)) => state
+                .downcast_mut()
+                .expect("each slot holds its module's state"),
+            _ => unreachable!("a started state"),
+        }
     }
 
     pub fn state(&mut self) -> &mut M::State {

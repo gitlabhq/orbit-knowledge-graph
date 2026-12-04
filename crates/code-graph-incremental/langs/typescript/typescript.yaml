@@ -50,7 +50,7 @@ define:
       '_': 'super(ROOT)'
 
   exported(module, name):
-    cache: lru(16384)
+    cache: on
     body:
       '_ when in(name, "%require")': >-
         select(owned(module), '(__def $N:__default_export)', "default")

@@ -1,6 +1,6 @@
 use crate::exec::Content;
-use crate::exec::ops::{Held, Op, Run, Writes};
-use crate::exec::res::Delta;
+use crate::exec::ops::{Op, Shared, Sink, Writes};
+use crate::exec::store::Reads;
 use crate::plan::{At, Res};
 use crate::program::TreeSets;
 use crate::sentinel::Stop;
@@ -8,12 +8,12 @@ use crate::sentinel::Stop;
 /// Fetches the content of the inputs passed without it: those this run parses, or a whole set's members.
 pub(crate) struct Read;
 
-fn name<'a>(run: &Run<'a>, part: u32) -> &'a str {
+fn name<'a>(run: &Shared<'a>, part: u32) -> &'a str {
     run.inputs[part as usize].name
 }
 
 impl Op for Read {
-    fn partitions(&self, run: &Run<'_>, at: At) -> Vec<u32> {
+    fn partitions(&self, run: &Shared<'_>, at: At) -> Vec<u32> {
         let unread = |i: u32| {
             let input = &run.inputs[i as usize];
             matches!(input.content, Content::Unread) && !run.texts.contains_key(input.name)
@@ -26,7 +26,7 @@ impl Op for Read {
         }
     }
 
-    fn call(&self, run: &Run<'_>, _: At, part: u32, _: Option<&mut Held>) -> Writes {
+    fn call(&self, run: &Shared<'_>, _: At, part: u32) -> Writes {
         Writes::Text(
             run.source
                 .read(name(run, part))
@@ -38,29 +38,34 @@ impl Op for Read {
     /// either way, and its failure waits for this read to name the reason.
     fn set(
         &self,
-        run: &mut Run<'_>,
+        run: &Shared<'_>,
+        sink: &mut Sink,
         at: At,
         part: u32,
         writes: Writes,
-    ) -> Result<Vec<Delta>, Stop> {
+    ) -> Result<Reads, Stop> {
         let Writes::Text(text) = writes else {
             unreachable!("a read writes text")
         };
         let input = run.inputs[part as usize];
         let parsing = run.node(at).fan_out == Some(Res::Parsed);
-        let member = !parsing && run.session.inputs.fresh(input.name) && input.grammar.is_none();
+        let member = !parsing && run.seen.fresh(input.name) && input.grammar.is_none();
         let unread = run.engine.image.runtime.failures.unread.clone();
         match text {
             Some(text) => {
-                run.texts.insert(input.name.into(), text);
+                sink.texts.push((input.name.into(), Some(text)));
                 if member {
-                    run.fail(input.name, String::new(), None);
+                    sink.fails
+                        .insert((at, part), (input.name.into(), String::new(), None));
                 }
             }
-            None if parsing || member => run.fail(input.name, unread, None),
+            None if parsing || member => {
+                _ = sink
+                    .fails
+                    .insert((at, part), (input.name.into(), unread, None))
+            }
             None => {}
         }
-        run.epochs.bump(Res::Texts);
-        Ok(Vec::new())
+        Ok(Reads::new())
     }
 }

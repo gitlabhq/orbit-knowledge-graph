@@ -1,22 +1,23 @@
 mod dump;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 
 use crate::base::id::Id;
 use crate::pattern::{Pat, Text};
 use crate::program::expr::Expr;
 use crate::program::host::Entry;
 use crate::program::{Cache, Match, Template, TreeSets};
-
 use crate::tree::symbols::Symbols;
 
 pub(crate) type At = u32;
 
-/// A resource: the scheduler keys epochs, deltas and fan-out by it, and never looks inside.
+/// A resource: the scheduler keys deltas and fan-out by it, and never looks inside.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Res {
     /// The trees of these sets; `shape` when a write may move nodes, not only tag them.
@@ -24,7 +25,8 @@ pub enum Res {
         sets: TreeSets,
         shape: bool,
     },
-    Edges,
+    /// The edges of these kinds, one bit per kind.
+    Edges(u64),
     /// The client's inputs.
     Inputs,
     Texts,
@@ -37,6 +39,7 @@ impl Res {
     pub(crate) fn overlaps(self, other: Res) -> bool {
         match (self, other) {
             (Res::Trees { sets: a, .. }, Res::Trees { sets: b, .. }) => a.0 & b.0 != 0,
+            (Res::Edges(a), Res::Edges(b)) => a & b != 0,
             (a, b) => a == b,
         }
     }
@@ -59,22 +62,15 @@ pub(crate) struct Node {
     /// The kinds one of which a partition of the resource holds for the node to do anything.
     pub(crate) needs: Option<(Res, Box<[u16]>)>,
     pub(crate) fan_out: Option<Res>,
+    pub(crate) limit: Option<Limit>,
+    /// The indexes its rules select, by tree region: a set's, or each slot's.
+    pub(crate) selects: Box<[(u32, u32)]>,
+    /// The earlier nodes that write what it reads, and whether it waits only for the same
+    /// partition's item of each.
+    pub(crate) waits: Box<[(At, bool)]>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Link {
-    Then,
-    LoopBack { watch: Res, cap: usize },
-}
-
-#[derive(Debug)]
-pub(crate) struct Edge {
-    pub(crate) from: At,
-    pub(crate) kind: Link,
-    pub(crate) to: At,
-}
-
-/// A meter a region's nodes run under, named by the budget that set it.
+/// A meter a node runs under, named by the budget that set it.
 #[derive(Clone, Debug)]
 pub(crate) struct Limit {
     pub(crate) label: &'static str,
@@ -83,21 +79,18 @@ pub(crate) struct Limit {
     pub(crate) reason: Option<String>,
 }
 
+/// A strongly connected run of nodes: a later node writes edges an earlier one reads.
 #[derive(Debug)]
-pub(crate) enum RegionKind {
-    Limit(Limit),
-    Loop(String),
-}
-
-#[derive(Debug)]
-pub(crate) struct Region {
+pub(crate) struct Scc {
     pub(crate) nodes: Range<At>,
-    pub(crate) kind: RegionKind,
+    pub(crate) cyclic: bool,
 }
 
 #[derive(Debug)]
 pub(crate) struct Case {
     pub(crate) group: u16,
+    /// The rule set the case belongs to; none when every set runs it.
+    pub(crate) owner: Option<u8>,
     pub(crate) pattern: Option<Arc<Match>>,
     pub(crate) guard: Option<Expr>,
     pub(crate) body: Expr,
@@ -108,36 +101,21 @@ pub(crate) struct Case {
     pub(crate) templates: Box<[Arc<Template>]>,
 }
 
-impl Case {
-    pub(crate) fn runs(&self, rules: usize, root: bool) -> bool {
-        self.pattern.as_deref().is_none_or(|m| {
-            m.owner.is_none_or(|o| usize::from(o) == rules)
-                && (root || m.depth != 0 || !m.pat.rooted())
-        })
-    }
-}
+type Picks = Box<[u32]>;
 
-/// Case dispatch: by node kind, the cases that can fire there in rule order, wildcards included.
+/// Case dispatch: per rule set, root or not, node kind and the symbol at the kind's pinned field, the
+/// cases that can fire in rule order. Symbol 0 holds the cases no symbol pins; kind 0 the wildcards.
 #[derive(Debug, Default)]
 pub(crate) struct Cases {
-    pub(crate) by_kind: FxHashMap<u16, Box<[Arc<Case>]>>,
-    pub(crate) wildcard: Box<[Arc<Case>]>,
-    keyed: FxHashMap<u16, Keyed>,
-}
-
-#[derive(Debug, Default)]
-struct Keyed {
-    field: u16,
-    by_sym: FxHashMap<u32, Box<[Arc<Case>]>>,
-    rest: Box<[Arc<Case>]>,
+    pub(crate) list: Box<[Arc<Case>]>,
+    pinned: FxHashMap<u16, u16>,
+    table: FxHashMap<(u8, bool, u16, u32), Picks>,
+    kinds: Option<Box<[u16]>>,
 }
 
 impl Cases {
-    pub(crate) fn new(cases: Vec<Case>) -> Self {
-        Self::table(cases.into_iter().map(Arc::new).collect())
-    }
-
-    fn table(cases: Vec<Arc<Case>>) -> Self {
+    pub(crate) fn new(cases: Vec<Case>, sets: usize) -> Self {
+        let list: Box<[Arc<Case>]> = cases.into_iter().map(Arc::new).collect();
         let kinds = |c: &Case| {
             c.pattern
                 .as_ref()
@@ -145,90 +123,141 @@ impl Cases {
                 .to_vec()
         };
         let wild = |c: &Case| kinds(c).contains(&0);
-        let mut by_kind: FxHashMap<u16, Box<[Arc<Case>]>> = FxHashMap::default();
-        for kind in cases.iter().flat_map(|c| kinds(c)).filter(|&k| k != 0) {
-            by_kind.entry(kind).or_insert_with(|| {
-                let fits = |c: &&Arc<Case>| wild(c) || kinds(c).contains(&kind);
-                cases.iter().filter(fits).cloned().collect()
-            });
-        }
-        let wildcard = cases.iter().filter(|c| wild(c)).cloned().collect();
-        let keyed = (by_kind.iter())
-            .filter_map(|(&kind, list)| Some((kind, Keyed::new(list)?)))
+        let mut all: Vec<u16> = list
+            .iter()
+            .flat_map(|c| kinds(c))
+            .filter(|&k| k != 0)
             .collect();
+        all.sort_unstable();
+        all.dedup();
+        let pinned: FxHashMap<u16, u16> = (all.iter())
+            .filter_map(|&kind| {
+                let fits = list.iter().filter(|c| !wild(c) && kinds(c).contains(&kind));
+                let mut counts: BTreeMap<u16, usize> = BTreeMap::new();
+                for (field, _) in fits.flat_map(|c| literals(c)) {
+                    *counts.entry(field).or_default() += 1;
+                }
+                let field = counts
+                    .into_iter()
+                    .max_by_key(|&(f, n)| (n, std::cmp::Reverse(f)))?
+                    .0;
+                Some((kind, field))
+            })
+            .collect();
+        let mut table = FxHashMap::default();
+        for rules in 0..sets.max(1) as u8 {
+            for root in [false, true] {
+                let runs = |c: &Case| {
+                    c.owner.is_none_or(|o| o == rules)
+                        && c.pattern
+                            .as_deref()
+                            .is_none_or(|m| root || m.depth != 0 || !m.pat.rooted())
+                };
+                let pick = |keep: &dyn Fn(&Case) -> bool| -> Picks {
+                    (0..list.len() as u32)
+                        .filter(|&i| runs(&list[i as usize]) && keep(&list[i as usize]))
+                        .collect()
+                };
+                table.insert((rules, root, 0, 0), pick(&|c| wild(c)));
+                for &kind in &all {
+                    let fits = |c: &Case| wild(c) || kinds(c).contains(&kind);
+                    let Some(&field) = pinned.get(&kind) else {
+                        table.insert((rules, root, kind, 0), pick(&fits));
+                        continue;
+                    };
+                    table.insert(
+                        (rules, root, kind, 0),
+                        pick(&|c| fits(c) && pin(c, kind, field).is_none()),
+                    );
+                    let syms: Vec<u32> = list
+                        .iter()
+                        .filter_map(|c| pin(c, kind, field))
+                        .flatten()
+                        .copied()
+                        .collect();
+                    for sym in syms {
+                        let has = |c: &Case| {
+                            fits(c) && pin(c, kind, field).is_none_or(|s| s.contains(&sym))
+                        };
+                        table
+                            .entry((rules, root, kind, sym))
+                            .or_insert_with(|| pick(&has));
+                    }
+                }
+            }
+        }
+        let kinds = (!list.iter().any(|c| wild(c))).then(|| all.into_boxed_slice());
         Cases {
-            by_kind,
-            wildcard,
-            keyed,
+            list,
+            pinned,
+            table,
+            kinds,
         }
     }
 
-    pub(crate) fn at(&self, c: crate::tree::Node<'_>, symbols: &Symbols) -> &[Arc<Case>] {
-        let full = self.of(Some(c.kind()));
-        let Some(keyed) = self.keyed.get(&c.kind()) else {
-            return full;
+    /// The cases that can fire at a node under a rule set, in rule order; several children at the
+    /// pinned field union their cases.
+    pub(crate) fn at(
+        &self,
+        rules: usize,
+        at: Option<crate::tree::Node<'_>>,
+        symbols: &Symbols,
+    ) -> Cow<'_, [u32]> {
+        let rules = rules as u8;
+        let Some(c) = at else {
+            return Cow::Borrowed(self.get(rules, false, 0, 0));
         };
-        let mut sym = None;
+        let (kind, root) = (c.kind(), c.index() == c.tree().root);
+        let Some(&field) = self.pinned.get(&kind) else {
+            let found = self.table.get(&(rules, root, kind, 0));
+            return Cow::Borrowed(found.map_or_else(|| self.get(rules, root, 0, 0), |p| &p[..]));
+        };
+        let mut picks: Option<Cow<'_, [u32]>> = None;
         let kids = std::iter::successors(c.first_child(), |k| k.next_sibling());
-        for kid in kids.filter(|k| k.field() == keyed.field) {
-            let s = match kid.node().sym {
+        for kid in kids.filter(|k| k.field() == field) {
+            let sym = match kid.node().sym {
                 0 => symbols.syms.get(kid.tree().text(kid.index(), symbols)),
                 s => s,
             };
-            if sym.is_some_and(|had| had != s) {
-                return full;
-            }
-            sym = Some(s);
+            let found = (self.table.get(&(rules, root, kind, sym)))
+                .unwrap_or_else(|| &self.table[&(rules, root, kind, 0)]);
+            picks = Some(match picks {
+                None => Cow::Borrowed(&found[..]),
+                Some(had) if had[..] == found[..] => had,
+                Some(had) => Cow::Owned(union(&had, found)),
+            });
         }
-        sym.and_then(|s| keyed.by_sym.get(&s))
-            .unwrap_or(&keyed.rest)
+        picks.unwrap_or_else(|| Cow::Borrowed(self.get(rules, root, kind, 0)))
     }
 
-    pub(crate) fn of(&self, kind: Option<u16>) -> &[Arc<Case>] {
-        kind.and_then(|k| self.by_kind.get(&k))
-            .unwrap_or(&self.wildcard)
+    fn get(&self, rules: u8, root: bool, kind: u16, sym: u32) -> &[u32] {
+        self.table
+            .get(&(rules, root, kind, sym))
+            .map_or(&[], |p| &p[..])
     }
 
     /// The kinds a node must have for any case to fire; none when a wildcard fires anywhere.
-    pub(crate) fn needs(&self) -> Option<impl Iterator<Item = u16> + '_> {
-        self.wildcard
-            .is_empty()
-            .then(|| self.by_kind.keys().copied())
+    pub(crate) fn needs(&self) -> Option<&[u16]> {
+        self.kinds.as_deref()
     }
 }
 
-impl Keyed {
-    fn new(list: &[Arc<Case>]) -> Option<Self> {
-        let mut counts: FxHashMap<u16, usize> = FxHashMap::default();
-        for (field, _) in list.iter().flat_map(|c| literals(c)) {
-            *counts.entry(field).or_default() += 1;
-        }
-        let field = (counts.into_iter())
-            .max_by_key(|&(f, n)| (n, std::cmp::Reverse(f)))?
-            .0;
-        fn pinned(c: &Case, field: u16) -> Option<&[u32]> {
-            literals(c).find(|&(f, _)| f == field).map(|(_, syms)| syms)
-        }
-        let rest = list
-            .iter()
-            .filter(|c| pinned(c, field).is_none())
-            .cloned()
-            .collect();
-        let mut by_sym = FxHashMap::default();
-        for &sym in list.iter().filter_map(|c| pinned(c, field)).flatten() {
-            by_sym.entry(sym).or_insert_with(|| {
-                let fits = |c: &&Arc<Case>| pinned(c, field).is_none_or(|syms| syms.contains(&sym));
-                list.iter().filter(fits).cloned().collect()
-            });
-        }
-        Some(Keyed {
-            field,
-            by_sym,
-            rest,
-        })
-    }
+fn union(a: &[u32], b: &[u32]) -> Vec<u32> {
+    let mut out: SmallVec<[u32; 32]> = a.iter().chain(b).copied().collect();
+    out.sort_unstable();
+    out.dedup();
+    out.into_vec()
 }
 
+fn pin(c: &Case, kind: u16, field: u16) -> Option<&[u32]> {
+    let kinds = c.pattern.as_deref().map_or(&[][..], |m| &m.kinds[..]);
+    (kinds.contains(&kind))
+        .then(|| literals(c).find(|&(f, _)| f == field).map(|(_, syms)| syms))
+        .flatten()
+}
+
+/// The fields a case's top pattern pins to literal symbols: a required child, or a required capture
+/// whose guard tests the text.
 fn literals(c: &Case) -> impl Iterator<Item = (u16, &[u32])> {
     let kids = match c.pattern.as_deref() {
         Some(Match {
@@ -238,14 +267,34 @@ fn literals(c: &Case) -> impl Iterator<Item = (u16, &[u32])> {
         }) => &kids[..],
         _ => &[],
     };
-    kids.iter().filter_map(|kid| match kid {
-        Pat::NodeSpec {
-            field,
-            text: Text::Syms(syms) | Text::Data(_, syms),
-            optional: false,
-            ..
-        } if *field != 0 => Some((*field, &syms[..])),
-        _ => None,
+    fn syms(text: &Text) -> Option<&[u32]> {
+        match text {
+            Text::Syms(syms) | Text::Data(_, syms) => Some(syms),
+            _ => None,
+        }
+    }
+    kids.iter().filter_map(move |kid| {
+        let (field, text) = match kid {
+            Pat::NodeSpec {
+                field,
+                text,
+                optional: false,
+                ..
+            } => (*field, text),
+            Pat::Cap {
+                field,
+                guard: Some(g),
+                optional: false,
+                ..
+            } => match &**g {
+                Pat::NodeSpec {
+                    field: inner, text, ..
+                } => (if *field != 0 { *field } else { *inner }, text),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        (field != 0).then_some((field, syms(text)?))
     })
 }
 
@@ -300,43 +349,17 @@ pub(crate) struct IndexRule {
 #[derive(Default)]
 pub(crate) struct Plan {
     pub(crate) nodes: Vec<Node>,
-    pub(crate) edges: Vec<Edge>,
-    pub(crate) regions: Vec<Region>,
+    pub(crate) sccs: Vec<Scc>,
+    /// The passes an SCC may take before it stops with a cut.
+    pub(crate) passes: usize,
     pub(crate) programs: Vec<Program>,
     pub(crate) defs: Vec<Def>,
     pub(crate) indexes: Vec<Vec<IndexRule>>,
 }
 
 impl Plan {
-    pub(crate) fn then(&self, at: At) -> Option<At> {
-        (self.edges.iter())
-            .find(|e| e.from == at && e.kind == Link::Then)
-            .map(|e| e.to)
-    }
-
-    /// The loop that starts at `at`, outermost first: its last node and its back edge.
-    pub(crate) fn loop_at(&self, at: At) -> Option<(At, Res, usize, &str)> {
-        let back = (self.edges.iter())
-            .filter(|e| e.to == at)
-            .filter_map(|e| match e.kind {
-                Link::LoopBack { watch, cap } => Some((e.from, watch, cap)),
-                Link::Then => None,
-            })
-            .max_by_key(|&(last, ..)| last)?;
-        let name = (self.regions.iter())
-            .find_map(|r| match &r.kind {
-                RegionKind::Loop(name) if r.nodes == (at..back.0 + 1) => Some(name.as_str()),
-                _ => None,
-            })
-            .unwrap_or("");
-        Some((back.0, back.1, back.2, name))
-    }
-
     pub(crate) fn limit(&self, at: At) -> Option<&Limit> {
-        self.regions.iter().find_map(|r| match &r.kind {
-            RegionKind::Limit(limit) if r.nodes.contains(&at) => Some(limit),
-            _ => None,
-        })
+        self.nodes[at as usize].limit.as_ref()
     }
 
     pub(crate) fn program(&self, at: At) -> Option<&Program> {
@@ -346,16 +369,81 @@ impl Plan {
         }
     }
 
-    pub(crate) fn add(&mut self, node: Node) -> At {
-        let at = self.nodes.len() as At;
-        if let Some(prev) = at.checked_sub(1) {
-            self.edges.push(Edge {
-                from: prev,
-                kind: Link::Then,
-                to: at,
-            });
+    /// Ranks the nodes into SCCs: a node that writes edges a node at or before it reads closes a
+    /// cycle over the nodes between them.
+    pub(crate) fn rank(&mut self) {
+        let edges = |rs: &[Res]| {
+            rs.iter()
+                .fold(0, |m, r| m | if let Res::Edges(k) = r { *k } else { 0 })
+        };
+        let mut sccs: Vec<Scc> = Vec::new();
+        for (n, node) in self.nodes.iter().enumerate() {
+            let wrote = edges(&node.writes);
+            let back = (0..=n).find(|&m| edges(&self.nodes[m].reads) & wrote != 0);
+            let mut scc = Scc {
+                nodes: n as At..n as At + 1,
+                cyclic: back.is_some(),
+            };
+            while let Some(m) = back
+                && let Some(last) = sccs.last()
+                && last.nodes.end as usize > m
+            {
+                scc.nodes.start = last.nodes.start;
+                sccs.pop();
+            }
+            sccs.push(scc);
         }
-        self.nodes.push(node);
-        at
+        self.sccs = sccs;
+        let cyclic = |n: usize| {
+            self.sccs
+                .iter()
+                .any(|s| s.cyclic && s.nodes.contains(&(n as At)))
+        };
+        let waits: Vec<Box<[(At, bool)]>> = (0..self.nodes.len())
+            .map(|n| {
+                let node = &self.nodes[n];
+                (0..n)
+                    .filter(|&m| {
+                        self.nodes[m]
+                            .writes
+                            .iter()
+                            .any(|&w| node.reads.iter().any(|&r| r.overlaps(w)))
+                    })
+                    .map(|m| (m as At, !cyclic(n) && !cyclic(m) && self.parted(m, n)))
+                    .collect()
+            })
+            .collect();
+        self.nodes
+            .iter_mut()
+            .zip(waits)
+            .for_each(|(node, waits)| node.waits = waits);
+    }
+
+    /// Whether a later node reads only trees of the partitions an earlier one writes, both walking
+    /// and writing the same slots, so each of its items waits only for its own partition's.
+    fn parted(&self, m: usize, n: usize) -> bool {
+        let (earlier, node) = (&self.nodes[m], &self.nodes[n]);
+        let Some(Res::Trees { sets: own, .. }) = node.fan_out else {
+            return false;
+        };
+        let owns = |x: &Node| {
+            x.writes.iter().any(|w| {
+                w.overlaps(Res::Trees {
+                    sets: own,
+                    shape: false,
+                })
+            })
+        };
+        let walks = |x: &Node| matches!(x.op, OpId::Walk(_));
+        walks(earlier)
+            && walks(node)
+            && earlier.fan_out == node.fan_out
+            && owns(earlier)
+            && owns(node)
+            && node.selects.is_empty()
+            && node
+                .reads
+                .iter()
+                .all(|r| matches!(r, Res::Trees { sets, .. } if sets.0 & !own.0 == 0))
     }
 }

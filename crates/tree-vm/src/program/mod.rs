@@ -28,17 +28,11 @@ pub(crate) struct Reasons {
     pub(crate) other: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Cache {
     Off,
+    #[default]
     On,
-    Lru(u32),
-}
-
-impl Default for Cache {
-    fn default() -> Self {
-        Cache::Lru(4096)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,7 +63,6 @@ pub(crate) struct Match {
     pub(crate) depth: u8,
     pub(crate) kinds: Vec<u16>,
     pub(crate) slots: Slots,
-    pub(crate) owner: Option<u8>,
     pub(crate) edge: Option<(crate::tree::EdgeKind, Option<u8>)>,
 }
 

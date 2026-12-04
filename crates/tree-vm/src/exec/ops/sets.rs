@@ -1,22 +1,21 @@
 use crate::base::id::Id;
-use crate::exec::ops::{Held, Op, Run, Writes};
-use crate::exec::res::Delta;
+use crate::exec::ops::{Op, Shared, Sink, Writes};
+use crate::exec::store::Reads;
 use crate::exec::{Content, Fingerprint, Input};
 use crate::observe::Event;
-use crate::plan::{At, Res};
-use crate::program::TreeSets;
+use crate::plan::At;
 use crate::sentinel::Stop;
-use crate::tree::{Slot, Tree, TreeBuilder};
+use crate::tree::{Tree, TreeBuilder};
 
 /// Builds the derived tree sets: a whole set's one tree from its members, a failures set's tree per failure.
 pub(crate) struct Sets;
 
 impl Op for Sets {
-    fn partitions(&self, _: &Run<'_>, _: At) -> Vec<u32> {
+    fn partitions(&self, _: &Shared<'_>, _: At) -> Vec<u32> {
         vec![0]
     }
 
-    fn call(&self, run: &Run<'_>, _: At, _: u32, _: Option<&mut Held>) -> Writes {
+    fn call(&self, run: &Shared<'_>, _: At, _: u32) -> Writes {
         let engine = run.engine;
         let build = |name: &str, inputs: &[Input<'_>]| -> Option<Tree> {
             match engine.frontend.build(
@@ -56,7 +55,7 @@ impl Op for Sets {
             if !set.failures {
                 continue;
             }
-            let built = (run.session.failures().iter())
+            let built = (run.seen.failures.iter())
                 .filter_map(|f| {
                     let input = Input {
                         name: &f.name,
@@ -73,23 +72,18 @@ impl Op for Sets {
         Writes::Sets(out)
     }
 
-    fn set(&self, run: &mut Run<'_>, at: At, _: u32, writes: Writes) -> Result<Vec<Delta>, Stop> {
+    fn set(
+        &self,
+        _: &Shared<'_>,
+        sink: &mut Sink,
+        _: At,
+        _: u32,
+        writes: Writes,
+    ) -> Result<Reads, Stop> {
         let Writes::Sets(built) = writes else {
             unreachable!("a sets node writes sets")
         };
-        let derived = Run::sets(&run.node(at).writes);
-        let old: Vec<u32> = run.session.trees.of(derived).collect();
-        let (trees, epochs) = (&mut run.session.trees, &mut run.epochs);
-        old.into_iter().for_each(|s| _ = trees.drop(s, epochs));
-        for (set, built) in built {
-            built
-                .into_iter()
-                .for_each(|t| _ = trees.place(Slot::new(set, vec![t]), epochs));
-        }
-        run.epochs.bump(Res::Trees {
-            sets: TreeSets(derived.0),
-            shape: true,
-        });
-        Ok(Vec::new())
+        sink.sets = Some(built);
+        Ok(Reads::new())
     }
 }

@@ -57,10 +57,6 @@ impl Graph {
         }
     }
 
-    pub(crate) fn bytes(&self) -> usize {
-        self.edges.len() * size_of::<Edge>()
-    }
-
     pub fn targets(&self, kind: EdgeKind, at: Loc) -> &[Loc] {
         let outgoing = self.outgoing.get_or_init(|| {
             let mut index: FxHashMap<End, SmallVec<[Loc; 2]>> = FxHashMap::default();

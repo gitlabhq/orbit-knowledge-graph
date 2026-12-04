@@ -19,18 +19,18 @@ define:
     '$P:(_ $ROOT)': 'source_root($P)'
   source_root_rel(ROOT): '$ROOT | file | strip(tree_path(source_root(file_dir($ROOT))) or "") | strip("/")'
   child(ROOT, KIND):
-    cache: lru(64)
+    cache: on
     body:
       '(_ $C:(KIND "/(?s)./"))': '$C'
   up_child(ROOT, KIND):
-    cache: lru(1024)
+    cache: on
     body:
       '(_ $C:(KIND "/(?s)./"))': '$C'
       '$P:(_ $ROOT)': 'up_child($P, KIND)'
   parent(ROOT):
     '$P:(_ $ROOT)': '$P'
   tag_up(ROOT, key):
-    cache: lru(1024)
+    cache: on
     body:
       '$P:(_ $ROOT)': '$P | tag(key) or tag_up($P, key)'
   tree_path(ROOT):
@@ -189,7 +189,7 @@ define:
   labelled(ROOT):
     '(_ #labelled)': '$ROOT'
   targets(ROOT, implicit):
-    cache: lru(64)
+    cache: on
     body:
       '(__call $K:(__callee "/./")) when read($K)': 'read_targets($ROOT, $K, implicit)'
       '(__call $K:(__callee "/./")) when implicit': 'members(scope($ROOT) | class, $K, cursor_role($ROOT))'
@@ -290,10 +290,10 @@ define:
     '(__call (__property))': '"value"'
     '_': '"callable"'
   lookup(name, site, values):
-    cache: lru(64)
+    cache: on
     body: 'values | member_in(name, site_role(site))'
   member_in(ROOT, name, role):
-    cache: lru(1024)
+    cache: on
     body:
       '(__def)': 'members(nodes($ROOT), name, role)'
       '(__name)': 'plain($ROOT)'

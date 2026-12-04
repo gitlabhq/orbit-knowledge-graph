@@ -111,19 +111,11 @@ impl Observer for Tsv {
             } => {
                 writeln!(files[1], "{ts:.3}\t{group}\t{node}\t{part}\t{pass}\t{ns}")
             }
-            Event::Requeued {
-                node,
-                part,
-                pass,
-                by,
-            } => {
-                writeln!(files[2], "{ts:.3}\t{group}\t{node}\t{part}\t{pass}\t{by:?}")
+            Event::Requeued { node, part, pass } => {
+                writeln!(files[2], "{ts:.3}\t{group}\t{node}\t{part}\t{pass}")
             }
             Event::Built { res, part, why } => {
                 writeln!(files[3], "{ts:.3}\t{group}\t{res:?}\t{part}\t{why:?}")
-            }
-            Event::Released { res, part, bytes } => {
-                writeln!(files[4], "{ts:.3}\t{group}\t{res:?}\t{part}\t{bytes}")
             }
             Event::Killed(stop) => writeln!(files[5], "{ts:.3}\t{group}\t{stop}"),
             _ => Ok(()),
