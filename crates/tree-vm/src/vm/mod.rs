@@ -347,17 +347,22 @@ impl<'t> Vm<'t> {
                 .on(crate::observe::Event::Rule { src, fired: None });
             let fires = self.matched(&mut w, case.pattern.as_deref(), node, args, &bound)
                 && (case.guard.as_ref()).is_none_or(|g| Val::truthy(&self.value(g, &mut w.vals)));
-            #[cfg(feature = "profile")]
-            self.view.engine.on(crate::observe::Event::Rule {
-                src,
-                fired: Some(fires),
-            });
             if !fires {
+                #[cfg(feature = "profile")]
+                self.view.engine.on(crate::observe::Event::Rule {
+                    src,
+                    fired: Some(false),
+                });
                 continue;
             }
             let outer = self.frame.firing.replace(case.clone());
             let found = self.value(&case.body, &mut w.vals);
             self.frame.firing = outer;
+            #[cfg(feature = "profile")]
+            self.view.engine.on(crate::observe::Event::Rule {
+                src,
+                fired: Some(true),
+            });
             out = match out.is_empty() {
                 true => found,
                 false => {

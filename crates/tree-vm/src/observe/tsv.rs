@@ -43,6 +43,7 @@ struct Vm {
     open: Vec<(usize, Instant, u64)>,
     keys: FxHashMap<usize, FxHashSet<u64>>,
     edges: FxHashMap<(usize, usize), [u64; 2]>,
+    phases: FxHashMap<(u32, usize), [u64; COLUMNS.len()]>,
     tree: (u64, u32),
     trees: Vec<(String, String, u64, u32)>,
 }
@@ -156,7 +157,14 @@ impl Tsv {
             }
             Event::Call {
                 name, begin: false, ..
+            }
+            | Event::Rule {
+                src: name,
+                fired: Some(_),
             } => {
+                if let Event::Rule { fired: Some(f), .. } = e {
+                    row(name, &|r| r[1] += u64::from(f));
+                }
                 if let Some((at, start, child)) = vm.open.pop() {
                     let ns = start.elapsed().as_nanos() as u64;
                     row(name, &|r| {
@@ -190,10 +198,21 @@ impl Tsv {
                         .insert(key);
                 }
             }
-            Event::Rule { src, fired } => match fired {
-                None => row(src, &|r| r[0] += 1),
-                Some(f) => row(src, &|r| r[1] += u64::from(f)),
-            },
+            Event::Rule { src, fired: None } => {
+                row(src, &|r| r[0] += 1);
+                vm.open.push((src.as_ptr() as usize, Instant::now(), 0));
+            }
+            Event::Ran { node, .. } => {
+                for (&at, (_, r)) in rows
+                    .iter_mut()
+                    .filter(|(_, (_, r))| r.iter().any(|&n| n > 0))
+                {
+                    let sum = vm.phases.entry((node, at)).or_insert([0; COLUMNS.len()]);
+                    sum.iter_mut().zip(r.iter()).for_each(|(s, n)| *s += n);
+                    *r = [0; COLUMNS.len()];
+                }
+                return false;
+            }
             Event::Stored {
                 name, bytes, deps, ..
             } => {
@@ -234,14 +253,16 @@ impl Tsv {
     /// Rewrites counters.tsv and calls.tsv from every thread's counts so far, so a killed run keeps
     /// the last sample's counts.
     fn counters(&self) {
-        let mut rows: FxHashMap<String, ([u64; COLUMNS.len()], FxHashSet<u64>)> =
+        let mut rows: FxHashMap<(String, String), ([u64; COLUMNS.len()], FxHashSet<u64>)> =
             FxHashMap::default();
         let mut edges: FxHashMap<(String, String), [u64; 2]> = FxHashMap::default();
         for vm in self.threads.iter() {
             let vm = vm.lock().unwrap_or_else(|e| e.into_inner());
             let name = |at: &usize| vm.rows.get(at).map_or_else(String::new, |r| r.0.clone());
-            for (at, (n, r)) in &vm.rows {
-                let sum = rows.entry(n.clone()).or_default();
+            let pending = vm.rows.iter().map(|(at, (_, r))| ("-".to_string(), at, r));
+            let ran = (vm.phases.iter()).map(|((node, at), r)| (node.to_string(), at, r));
+            for (phase, at, r) in pending.chain(ran) {
+                let sum = rows.entry((phase, name(at))).or_default();
                 sum.0.iter_mut().zip(r).for_each(|(s, n)| *s += n);
                 if let Some(keys) = vm.keys.get(at) {
                     sum.1.extend(keys);
@@ -255,10 +276,19 @@ impl Tsv {
         let clean = |n: &str| n.replace(['\t', '\n'], " ");
         if let Ok(f) = File::create(self.dir.join("counters.tsv")) {
             let mut w = BufWriter::new(f);
-            let _ = writeln!(w, "definition\t{}\tkeys", COLUMNS.join("\t"));
-            for (name, (r, keys)) in rows {
+            let _ = writeln!(w, "at\tdefinition\t{}\tkeys", COLUMNS.join("\t"));
+            for ((at, name), (r, keys)) in rows {
+                if r.iter().all(|&n| n == 0) {
+                    continue;
+                }
                 let r: Vec<String> = r.iter().map(u64::to_string).collect();
-                let _ = writeln!(w, "{}\t{}\t{}", clean(&name), r.join("\t"), keys.len());
+                let _ = writeln!(
+                    w,
+                    "{at}\t{}\t{}\t{}",
+                    clean(&name),
+                    r.join("\t"),
+                    keys.len()
+                );
             }
         }
         if let Ok(f) = File::create(self.dir.join("trees.tsv")) {
