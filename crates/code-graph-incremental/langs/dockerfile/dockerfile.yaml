@@ -16,7 +16,7 @@ module:
     aliases: [docker, containerfile]
 
 define:
-  override file_at(path):
+  override locate(place, path):
     cache: off
     body: none
 
