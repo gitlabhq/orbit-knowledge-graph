@@ -14,7 +14,7 @@ use smallvec::SmallVec;
 use crate::base::id::Id;
 use crate::exec::Engine;
 use crate::exec::res::{Entries, Index, Of, WHOLE};
-use crate::exec::store::{ENDS, Grain, Read, Reads, SHAPE, Store, TAG, add};
+use crate::exec::store::{ENDS, Grain, Read, Reads, SHAPE, Store, TAG, add, merge};
 use crate::plan::{Case, Cases, Program};
 use crate::program::counters::Counts;
 use crate::program::expr::Expr;
@@ -322,10 +322,25 @@ impl<'t> Vm<'t> {
             );
             return Some(built);
         }
-        let (reads, found) = index.get(&(of, ix))?;
-        let mut mine = self.frame.reads.borrow_mut();
-        reads.iter().for_each(|&r| add(&mut mine, r));
-        Some(found.clone())
+        let (reads, found) = match (index.get(&(of, ix)), of, self.view.own) {
+            (Some(found), ..) => found,
+            (None, Of::Slot(s), None) => {
+                let view = View {
+                    index: None,
+                    graph: None,
+                    ..*self.view
+                };
+                let built = Arc::new(index_entries(&view, of, ix));
+                let reads = Reads::from_slice(&[Read::part(TAG, s)]);
+                if !self.view.meter.killed() {
+                    index.put(&reads, (of, ix), built.clone());
+                }
+                (reads, built)
+            }
+            _ => return None,
+        };
+        merge(self.frame.reads.get_mut(), &reads);
+        Some(found)
     }
 
     /// Runs a case table at a node: per case in rule order, match, guard, fire; a group fires once,

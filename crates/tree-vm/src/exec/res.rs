@@ -5,7 +5,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::id::Id;
-use crate::exec::store::Store;
+use crate::exec::store::Shared;
 use crate::exec::{Failure, Fingerprint};
 use crate::plan::At;
 use crate::program::TreeSets;
@@ -341,5 +341,5 @@ impl Inputs {
 
 pub(crate) type IndexKey = (Of, u32);
 
-/// Index entries, built at the barrier before their readers and published read-only.
-pub(crate) type Index = Store<IndexKey, Arc<Entries>>;
+/// Index entries: a set's built at the barrier before its readers, a slot's by its first reader.
+pub(crate) type Index = Shared<IndexKey, Arc<Entries>>;

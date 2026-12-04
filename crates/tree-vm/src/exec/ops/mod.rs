@@ -395,8 +395,8 @@ impl<'a> Context<'a> {
         self.failures.push(failure);
     }
 
-    /// The indexes a node selects that its open builds: a set's under each rule set's binding, and
-    /// each read slot's.
+    /// The set indexes a node selects that its open builds, under each rule set's binding; a slot's
+    /// builds with its first reader.
     fn wanted(&mut self, at: At) -> Vec<(Of, u32)> {
         let node = self.node(at);
         if node.owns() {
@@ -405,22 +405,13 @@ impl<'a> Context<'a> {
         let read = crate::plan::sets(&node.reads);
         let mut out = Vec::new();
         for &(region, ix) in node.selects.iter() {
-            match region.checked_sub(crate::program::host::SETS) {
-                Some(set) => {
-                    let bound =
-                        (0..self.engine.binds.len()).map(|r| self.engine.bind(r, Id::new(set)));
-                    out.extend(
-                        bound
-                            .filter(|&b| read.has(b))
-                            .map(|b| (Of::Set(b.get()), ix)),
-                    );
-                }
-                None => out.extend(
-                    self.trees
-                        .of(read)
-                        .into_iter()
-                        .map(|(s, _)| (Of::Slot(s), ix)),
-                ),
+            if let Some(set) = region.checked_sub(crate::program::host::SETS) {
+                let bound = (0..self.engine.binds.len()).map(|r| self.engine.bind(r, Id::new(set)));
+                out.extend(
+                    bound
+                        .filter(|&b| read.has(b))
+                        .map(|b| (Of::Set(b.get()), ix)),
+                );
             }
         }
         out.sort_unstable();
@@ -492,22 +483,13 @@ impl<'a> Context<'a> {
             .map(|&(of, ix)| index_entries(&view, of, ix))
             .collect();
         for (&(of, ix), entries) in wanted.iter().zip(built) {
-            let (set, reads) = match of {
-                Of::Set(set) => (Id::new(set), Reads::from_slice(&[Read::set(set)])),
-                Of::Slot(s) => {
-                    let set = self.trees.slots[s as usize]
-                        .as_ref()
-                        .expect("a live slot")
-                        .set;
-                    (set, Reads::from_slice(&wrote(s, set)))
-                }
-            };
             let res = Res::Trees {
-                sets: TreeSets::only(set),
+                sets: TreeSets::only(Id::new(of.id())),
                 shape: false,
             };
             self.engine.on(Event::Built { res, part: of.id() });
-            self.index.put(&reads, (of, ix), Arc::new(entries));
+            let reads = Reads::from_slice(&[Read::set(of.id())]);
+            self.index.publish(&reads, (of, ix), Arc::new(entries));
         }
     }
 
@@ -587,7 +569,7 @@ impl<'a> Context<'a> {
         }
         let attributes = &self.engine.image.runtime.declared.edge_attributes;
         delta.extend(state.edges.changed(attributes).into_iter().map(end));
-        self.index.drop(&delta);
+        self.index.merge(&delta);
         self.graph.drop(&delta);
         self.memo.merge(&delta);
         for &res in last {
@@ -596,7 +578,7 @@ impl<'a> Context<'a> {
                 Res::Trees { sets, .. } => {
                     let gone: Vec<Read> =
                         sets.iter().map(|set| Read::set(set.get() as u32)).collect();
-                    self.index.drop(&gone);
+                    self.index.merge(&gone);
                 }
                 _ => {}
             }

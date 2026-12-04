@@ -1,4 +1,5 @@
 use std::hash::Hash;
+use std::sync::Mutex;
 
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -161,5 +162,55 @@ impl<K: Hash + Eq + Clone, V> Store<K, V> {
         self.buckets.clear();
         self.by.clear();
         self.readers.clear();
+    }
+}
+
+/// Values shared across a run: those published at the last barrier, and one segment per worker that
+/// only that worker writes, so no write contends. A barrier drops what its writes met and moves the
+/// segments into the published part.
+pub(crate) struct Shared<K, V> {
+    published: Store<K, V>,
+    segments: Box<[Mutex<Store<K, V>>]>,
+}
+
+impl<K, V> Default for Shared<K, V> {
+    fn default() -> Self {
+        let segments = (0..=rayon::current_num_threads())
+            .map(|_| Mutex::new(Store::default()))
+            .collect();
+        Shared {
+            published: Store::default(),
+            segments,
+        }
+    }
+}
+
+impl<K: Hash + Eq + Clone, V: Clone> Shared<K, V> {
+    fn segment(&self) -> &Mutex<Store<K, V>> {
+        let last = self.segments.len() - 1;
+        &self.segments[rayon::current_thread_index().map_or(last, |i| i.min(last))]
+    }
+
+    pub(crate) fn get(&self, k: &K) -> Option<(Reads, V)> {
+        let found = |(r, v): (&Reads, &V)| (r.clone(), v.clone());
+        (self.published.get(k).map(found))
+            .or_else(|| self.segment().lock().expect("unpoisoned").get(k).map(found))
+    }
+
+    pub(crate) fn put(&self, reads: &Reads, k: K, v: V) {
+        self.segment().lock().expect("unpoisoned").put(reads, k, v);
+    }
+
+    pub(crate) fn publish(&mut self, reads: &Reads, k: K, v: V) {
+        self.published.put(reads, k, v);
+    }
+
+    pub(crate) fn merge(&mut self, delta: &[Read]) {
+        self.published.drop(delta);
+        for segment in self.segments.iter_mut() {
+            let segment = segment.get_mut().expect("unpoisoned");
+            segment.drop(delta);
+            segment.move_into(&mut self.published);
+        }
     }
 }
