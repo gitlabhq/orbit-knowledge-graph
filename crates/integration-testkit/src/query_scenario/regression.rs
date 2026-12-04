@@ -214,12 +214,12 @@ fn edge_prop_absent_checks_every_edge() {
         json!({"gql": "MATCH (a:Definition {id: 1})-[:CALLS]->(b:Definition) RETURN a, b"});
     run_suite(
         traversal.clone(),
-        "edges: {CALLS: [[1, 2]]}\nedge_prop_absent: [path_id, step, depth]",
+        "edges: {CALLS: [[1, 2]]}\nedge_prop_absent: [path_id, step]",
     );
     rejects(
         traversal,
         "edges: {CALLS: [[1, 2]]}\nedge_prop_absent: [weight]",
-        "edge_prop_absent takes depth, path_id, or step, got weight",
+        "edge_prop_absent takes path_id or step, got weight",
     );
     rejects(
         json!({"json": r#"{"query_type": "path_finding",

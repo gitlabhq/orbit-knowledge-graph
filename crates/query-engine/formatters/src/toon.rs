@@ -201,13 +201,9 @@ fn write_node_table(out: &mut String, entity: &str, entries: &IndexMap<i64, &Pro
 
 fn write_edge_table(out: &mut String, edges: &[GraphEdge]) {
     let has_path = edges.iter().any(|edge| edge.path_id.is_some());
-    let has_depth = edges.iter().any(|edge| edge.depth.is_some());
     let mut columns = vec!["from", "from_id", "type", "to", "to_id"];
     if has_path {
         columns.extend(["path_id", "step"]);
-    }
-    if has_depth {
-        columns.push("depth");
     }
     write_header(out, 0, "edges", edges.len(), &columns);
     for edge in edges {
@@ -223,10 +219,6 @@ fn write_edge_table(out: &mut String, edges: &[GraphEdge]) {
             write_optional(out, edge.path_id);
             out.push(',');
             write_optional(out, edge.step);
-        }
-        if has_depth {
-            out.push(',');
-            write_optional(out, edge.depth);
         }
         out.push('\n');
     }
@@ -376,19 +368,6 @@ mod tests {
         }
     }
 
-    fn edge(from_id: i64, to_id: i64, depth: Option<i64>) -> GraphEdge {
-        GraphEdge {
-            from: "User".into(),
-            from_id,
-            to: "Group".into(),
-            to_id,
-            edge_type: "MEMBER_OF".into(),
-            depth,
-            path_id: None,
-            step: None,
-        }
-    }
-
     fn link(from: &str, from_id: i64, edge_type: &str, to: &str, to_id: i64) -> GraphEdge {
         GraphEdge {
             from: from.into(),
@@ -396,7 +375,6 @@ mod tests {
             to: to.into(),
             to_id,
             edge_type: edge_type.into(),
-            depth: None,
             path_id: None,
             step: None,
         }
@@ -483,22 +461,6 @@ mod tests {
         assert_eq!(rows[0]["state"], Value::Null);
         assert_eq!(rows[0]["title"], format!("[31m{}", "t".repeat(250)));
         assert_eq!(rows[1]["title"], "ab\tc");
-    }
-
-    #[test]
-    fn edge_tables_null_fill_optional_columns() {
-        let text = encode_response(&response(
-            "traversal",
-            vec![],
-            vec![edge(1, 22, Some(2)), edge(6, 22, None)],
-        ));
-        assert!(
-            text.starts_with(
-                "query_type: traversal\nedges[2]{from,from_id,type,to,to_id,depth}:\n"
-            ),
-            "{text}"
-        );
-        assert_eq!(decoded(&text)["edges"][1]["depth"], Value::Null);
     }
 
     #[test]

@@ -977,7 +977,6 @@ pub(crate) mod tests {
             to: to.to_string(),
             to_id,
             edge_type: edge_type.to_string(),
-            depth: None,
             path_id: None,
             step: None,
         }
