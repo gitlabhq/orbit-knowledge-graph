@@ -226,4 +226,3 @@ observability:
   host_map_retry_after_seconds: 30
   request_timeout_seconds: 10
   query_timeout_seconds: 15
-  max_result_rows: 10000

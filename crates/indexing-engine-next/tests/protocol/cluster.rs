@@ -3,12 +3,12 @@ mod tlc;
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::time::{Duration, SystemTime};
 
+use indexing_engine_next::TaskId;
+use indexing_engine_next::backend::Versioned;
 use indexing_engine_next::lease::{Claim, Hold, HolderId, Lease, LeaseRules, Renewal};
-use indexing_engine_next::task::TaskId;
 use indexing_engine_next::testkit::simulation::{
     FaultBudget, MessageState, SimulatedBroker, SimulatedKeyValue, TickClock,
 };
-use indexing_engine_next::versioned::Versioned;
 use uuid::Uuid;
 
 pub use tlc::{StateGraph, StateId, read_spec_graph};

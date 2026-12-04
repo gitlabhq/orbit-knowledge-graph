@@ -4,13 +4,14 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::event::{EngineEvent, TaskEvent, TaskIdentity, TaskStep};
 use crate::lane::{Lane, LaneId};
-use crate::ledger::{JobId, LedgerEntry};
 use crate::payload::{Key, TaskInput, Tenant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct TaskId(Uuid);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct JobId(Uuid);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskMessage {
@@ -59,6 +60,16 @@ pub trait InFlight: Send + Sync {
     async fn nack(&self, delay: Duration) -> anyhow::Result<()>;
 }
 
+impl JobId {
+    pub fn new(id: Uuid) -> Self {
+        Self(id)
+    }
+
+    pub(crate) fn open() -> Self {
+        Self(Uuid::now_v7())
+    }
+}
+
 impl TaskId {
     pub fn new(id: Uuid) -> Self {
         Self(id)
@@ -103,30 +114,6 @@ impl TaskMessage {
         started_at
             .duration_since(self.submitted_at)
             .unwrap_or_default()
-    }
-
-    pub(crate) fn build_event(&self, at: SystemTime, step: TaskStep) -> EngineEvent {
-        EngineEvent::Task(TaskEvent {
-            at,
-            task: TaskIdentity {
-                id: self.task,
-                tenant: self.tenant.clone(),
-                worker: self.worker.clone(),
-                key: self.key.clone(),
-                lane: self.lane.clone(),
-            },
-            step,
-        })
-    }
-
-    pub(crate) fn build_submitted_entry(&self) -> LedgerEntry {
-        LedgerEntry::TaskSubmitted {
-            job: self.job,
-            task: self.task,
-            tenant: self.tenant.clone(),
-            worker: self.worker.clone(),
-            key: self.key.clone(),
-        }
     }
 
     pub(crate) fn worker_key(&self) -> WorkerKey {

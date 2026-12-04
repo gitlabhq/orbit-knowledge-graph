@@ -10,7 +10,7 @@ use parking_lot::Mutex;
 use tokio::sync::OwnedSemaphorePermit;
 
 use crate::lease::Fence;
-use crate::payload::{Key, Payload};
+use crate::payload::{Key, Payload, TaskInput};
 
 pub use access::{Access, Exclusive, Shared};
 pub use error::TaskError;
@@ -65,4 +65,12 @@ impl TaskContext<Exclusive> {
     pub fn fence(&self) -> Fence {
         self.access.fence()
     }
+}
+
+pub(crate) fn encode_input<W: Worker>(input: &W::Input) -> Result<TaskInput, serde_json::Error> {
+    Ok(TaskInput {
+        worker: W::NAME,
+        key: W::key(input),
+        bytes: serde_json::to_vec(input)?,
+    })
 }
