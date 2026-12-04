@@ -147,8 +147,8 @@ stages:
     - stage: packages
       before: source_roots
       rewrite:
-        - '(__dir (__file "__init__.py") $$$REST)': '(__dir (__package) (__file "__init__.py") $$$REST)'
-        - '(__dir (__file "__init__.pyi") $$$REST)': '(__dir (__package) (__file "__init__.pyi") $$$REST)'
+        - '(__dir (__file "__init__.py") $$$REST)': '(__dir @$ROOT (__package) (__file "__init__.py") $$$REST)'
+        - '(__dir (__file "__init__.pyi") $$$REST)': '(__dir @$ROOT (__package) (__file "__init__.pyi") $$$REST)'
     - stage: roots
       rewrite:
         - '(%project_dirs !(__package) !(__source_root) (__dir (__package)))': '+ (__source_root)'
