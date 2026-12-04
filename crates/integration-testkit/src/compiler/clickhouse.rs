@@ -102,12 +102,7 @@ pub(super) struct CteReads {
 }
 
 pub(super) fn check_cte_reads(ast: &compiler::Node, main_sql: &str) -> Result<CteReads, String> {
-    let compiler::Node::Query(query) = ast else {
-        return Ok(CteReads {
-            failures: vec![],
-            reads_other: false,
-        });
-    };
+    let compiler::Node::Query(query) = ast;
     let statements = cte_statements(ast).map_err(|error| error.to_string())?;
     let bodies = query
         .ctes
