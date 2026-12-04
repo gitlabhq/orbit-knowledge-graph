@@ -183,7 +183,8 @@ impl Engine {
                 _ => {}
             }
         }
-        work::run(&self.image.plan, &mut run)?;
+        std::thread::scope(|t| t.spawn(|| work::run(&self.image.plan, &mut run)).join())
+            .expect("the coordinator returns")?;
         let Run {
             mut shared,
             sink,
@@ -479,6 +480,23 @@ fn of_id(of: Of) -> u32 {
 }
 
 impl Run<'_> {
+    /// Lets go of the graph and the indexes no later node reads.
+    fn release(&mut self, last: &[Res]) {
+        for &res in last {
+            match res {
+                Res::Edges(_) => self.shared.graph.drop(&[edges()]),
+                Res::Trees { sets, .. } => {
+                    let gone: Vec<Read> = sets
+                        .iter()
+                        .map(|set| Read::new(SET + set.get() as u8, Grain::Whole, 0))
+                        .collect();
+                    self.shared.index.drop(&gone);
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn fail(&mut self, name: &str, reason: String, stop: Option<Stop>) {
         let shared = &mut self.shared;
         if let Some(stop) = &stop {
@@ -652,7 +670,7 @@ impl<'a> World for Run<'a> {
 
     /// Moves the node's writes into the store: texts, placed and returned slots, dropped and rebuilt
     /// sets, failures in partition order, and the edge ends that came or went.
-    fn close(&mut self, at: At) -> (Vec<Read>, bool) {
+    fn close(&mut self, at: At, last: &[Res]) -> (Vec<Read>, bool) {
         let (sh, sink) = (&mut self.shared, &mut self.sink);
         sh.scopes.remove(&at);
         let mut delta: Vec<Read> = Vec::new();
@@ -729,28 +747,8 @@ impl<'a> World for Run<'a> {
         let stopped = stop
             .map(|stop| sh.engine.on(Event::Killed(&stop)))
             .is_some();
+        self.release(last);
         (delta, stopped)
-    }
-
-    fn capped(&self, name: &str, passes: usize) {
-        let cut = Stop::cut(name.to_owned(), "", passes as u64, passes as u64);
-        self.shared.engine.on(Event::Killed(&cut));
-    }
-
-    fn release(&mut self, last: &[Res]) {
-        for &res in last {
-            match res {
-                Res::Edges(_) => self.shared.graph.drop(&[edges()]),
-                Res::Trees { sets, .. } => {
-                    let gone: Vec<Read> = sets
-                        .iter()
-                        .map(|set| Read::new(SET + set.get() as u8, Grain::Whole, 0))
-                        .collect();
-                    self.shared.index.drop(&gone);
-                }
-                _ => {}
-            }
-        }
     }
 
     fn on(shared: &Shared<'_>, e: Event<'_>) {
