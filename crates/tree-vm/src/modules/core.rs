@@ -251,7 +251,6 @@ fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
         let Some(entries) = cx.vm.entries(Of::Set(set), id) else {
             return out.into_vals();
         };
-        let entries = entries.get().expect("built");
         for &k in cx.each(&a[3]) {
             let Some(key) = cx.vm.text(k) else { continue };
             for &found in cx.each(entries.get(&(WHOLE, key)).into_iter().flatten()) {
@@ -268,7 +267,6 @@ fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
         let Some(entries) = cx.vm.entries(Of::Slot(s), id) else {
             break;
         };
-        let entries = entries.get().expect("built");
         let anchor = if whole { WHOLE } else { at };
         let root = at.ti == tree_id(s, 0) && at.node == Id::new(0);
         for &k in cx.each(&a[3]) {
@@ -296,9 +294,7 @@ fn attribute_slot(cx: &Cx<'_, '_, Core>, name: &Vals) -> Option<usize> {
 }
 
 fn scope_of(cx: &mut Cx<'_, '_, Core>, at: Loc) -> Option<Loc> {
-    let (c, shape) = (cx.jump(at), cx.vm.inst.shape);
-    let enclosing = &cx.vm.view.engine.image.runtime.enclosing;
-    cx.vm.inst.scopes.above(c, enclosing, shape)
+    cx.vm.scope(at)
 }
 
 const UNDER: u32 = 1;

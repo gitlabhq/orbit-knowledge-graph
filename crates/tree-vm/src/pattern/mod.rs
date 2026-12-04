@@ -76,13 +76,22 @@ impl Slots {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KindFilter {
     pub kinds: Vec<u16>,
+    pub data: Vec<u16>,
     pub negate: bool,
+}
+
+/// One rule set's value of a data name, as the kinds and symbols a pattern tests.
+#[derive(Debug, Default)]
+pub struct DataSet {
+    pub kinds: Box<[u16]>,
+    pub syms: Box<[u32]>,
 }
 
 impl KindFilter {
     pub fn any() -> Self {
         Self {
             kinds: Vec::new(),
+            data: Vec::new(),
             negate: true,
         }
     }
@@ -90,17 +99,23 @@ impl KindFilter {
     pub fn one(kind: u16) -> Self {
         Self {
             kinds: vec![kind],
+            data: Vec::new(),
             negate: false,
         }
     }
 
-    pub fn admits(&self, kind: u16) -> bool {
-        self.kinds.contains(&kind) != self.negate
+    pub fn named<'a>(&'a self, data: &'a [DataSet]) -> impl Iterator<Item = u16> + 'a {
+        let bound = self.data.iter().flat_map(|&d| &data[usize::from(d)].kinds);
+        self.kinds.iter().chain(bound).copied()
+    }
+
+    pub fn admits(&self, kind: u16, data: &[DataSet]) -> bool {
+        self.named(data).any(|k| k == kind) != self.negate
     }
 
     fn single(&self) -> Option<u16> {
         match (self.negate, self.kinds.as_slice()) {
-            (false, &[kind]) => Some(kind),
+            (false, &[kind]) if self.data.is_empty() => Some(kind),
             _ => None,
         }
     }
@@ -120,8 +135,8 @@ impl Test {
         }
     }
 
-    fn admits(&self, n: &NodeSpec) -> bool {
-        self.kinds.admits(n.kind) && (n.named || !self.named)
+    fn admits(&self, n: &NodeSpec, data: &[DataSet]) -> bool {
+        self.kinds.admits(n.kind, data) && (n.named || !self.named)
     }
 }
 
@@ -129,6 +144,7 @@ impl Test {
 pub enum Text {
     Any,
     Syms(Box<[u32]>),
+    Data(u16, Box<[u32]>),
     Prefix(Box<str>),
     Regex(regex::Regex),
 }
@@ -162,6 +178,12 @@ pub enum Pat {
     },
     Not(Box<Pat>),
     Desc(Box<Pat>, KindFilter),
+}
+
+impl Pat {
+    pub fn rooted(&self) -> bool {
+        matches!(self, Pat::NodeSpec { flags, .. } if flags >> 4 != 0)
+    }
 }
 
 #[derive(Debug)]

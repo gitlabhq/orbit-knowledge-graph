@@ -233,7 +233,7 @@ const SCHEMA: &[(&str, &[Key])] = &[
             ("kinds", Of::Strs, MISSING, BAD),
             ("modules", Of::Dict(&Of::Map("roles")), None, BAD),
             ("phases", Of::Seq("phase"), MISSING, BAD),
-            ("groups", Of::Seq("group"), None, BAD),
+            ("max_passes", Of::Num, None, BAD),
             ("parse", Of::Map("budget"), None, BAD),
             ("failures", Of::Map("failures"), None, BAD),
             ("guards", Of::Str, None, BAD),
@@ -253,7 +253,6 @@ const SCHEMA: &[(&str, &[Key])] = &[
             ("walks", Of::Strs, MISSING, BAD),
             ("reads", Of::Strs, None, BAD),
             ("order", Of::Str, None, BAD),
-            ("until", Of::Str, None, BAD),
             ("builds", Of::Bool, None, BAD),
             ("define", Of::Dict(&Of::Str), None, BAD),
             ("budget", Of::Map("budget"), None, BAD),
@@ -275,15 +274,6 @@ const SCHEMA: &[(&str, &[Key])] = &[
             ("unread", Of::Str, None, BAD),
             ("killed", Of::Dict(&Of::Str), None, BAD),
             ("other", Of::Str, None, BAD),
-        ],
-    ),
-    (
-        "group",
-        &[
-            ("name", Of::Str, MISSING, BAD),
-            ("phases", Of::Strs, MISSING, BAD),
-            ("until", Of::Str, MISSING, BAD),
-            ("max_passes", Of::Num, None, BAD),
         ],
     ),
     (

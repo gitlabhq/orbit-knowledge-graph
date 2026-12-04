@@ -123,7 +123,7 @@ fn order_mounted(slot: &mut Slot) {
         let trees = Trees::Store {
             slots: &[],
             own: Some((0, slot)),
-            read: 0,
+            reads: Some(&[]),
         };
         Node::new(trees, Id::default(), slot.trees[0].root)
             .subtree()

@@ -2,160 +2,132 @@ use std::rc::Rc;
 
 use crate::base::id::Id;
 use crate::exec::edit;
-use crate::exec::ops::{Held, Op, Run, Writes};
-use crate::exec::res::{Delta, Of};
-use crate::observe::Event;
-use crate::plan::{At, Res};
-use crate::program::TreeSets;
-use crate::sentinel::{Meter, Stop};
-use crate::tree::graph::Graph;
+use crate::exec::ops::{Context, Output, State, wrote};
+use crate::exec::res::settle;
+use crate::exec::store::{EDGES, Read, Reads, SHAPE, SHAPES, TAG};
+use crate::plan::{At, Item};
+use crate::sentinel::Stop;
 use crate::tree::value::{Loc, Val};
 use crate::tree::{NodeSpec, Slot, Tree, Trees, tree_id};
-use crate::vm::{Frame, Instances, View, Vm};
+use crate::vm::{Frame, Name, Staged, Value, Values, View, Vm};
 
-/// The walk op: over one slot, each tree, its own first and then those mounted into it, runs the
-/// passes its rule sets pick, and then its started modules finish.
-pub(crate) struct Walk;
-
-impl Op for Walk {
-    fn partitions(&self, run: &Run<'_>, at: At) -> Vec<u32> {
-        run.slots(run.node(at).fan_out)
-    }
-
-    fn call(&self, run: &Run<'_>, at: At, part: u32, held: Option<&mut Held>) -> Writes {
-        task(run, at, part, held)
-    }
-
-    fn set(
-        &self,
-        run: &mut Run<'_>,
-        at: At,
-        part: u32,
-        writes: Writes,
-    ) -> Result<Vec<Delta>, Stop> {
-        let Writes::Walk { done, out, .. } = writes else {
-            unreachable!("a walk writes walk output")
+/// Walks one slot: each tree, its own first and then those mounted into it, runs the passes its
+/// rule sets pick, and then its started modules finish. A node that writes the slot holds it for
+/// the walk, numbered for readers unless the node reshapes it, and returns it; a slot without a
+/// kind the node needs is skipped. A write to the slot drops the values that read its trees; the
+/// end of a tree's visit releases them.
+pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> Output {
+    let node = cx.node(at);
+    let live = held
+        .as_ref()
+        .or_else(|| cx.trees.slots.get(s as usize).and_then(Option::as_ref));
+    if live.is_none_or(|slot| !cx.holds(at, slot)) {
+        return Output::Walk {
+            done: Ok(()),
+            out: Staged::default(),
+            slot: held,
+            wrote: false,
         };
-        if let Err(stop) = done {
-            if run.limits.cancelled() {
-                return Err(stop);
-            }
-            run.stopped(at, part, stop);
-            return Ok(Vec::new());
-        }
-        run.rows.set((at, part), out.rows);
-        let owner = match run.node(at).fan_out {
-            Some(Res::Parsed) => (false, part, at),
-            _ => (true, at, part),
-        };
-        let attributes = &run.engine.image.runtime.declared.edge_attributes;
-        let delta = (run.session.edges).set(owner, out.edges, out.reads, attributes);
-        if delta.is_some() {
-            run.epochs.bump(Res::Edges);
-        }
-        Ok(delta.into_iter().collect())
     }
-}
-
-fn task(run: &Run<'_>, at: At, s: u32, mut held: Option<&mut Slot>) -> Writes {
-    let (engine, node) = (run.engine, run.node(at));
+    if let Some(slot) = &mut held {
+        match (node.writes.iter()).any(|w| (SHAPES..EDGES).contains(&w.res)) {
+            true => slot.trees.iter_mut().for_each(Tree::reopen),
+            false => settle(slot, cx.trees.input, cx.engine.vocab()),
+        }
+    }
+    let engine = cx.engine;
     let program = (engine.image.plan.program(at)).expect("a walk node runs a program");
-    let limit = engine.image.plan.limit(at);
-    let own_set = held.as_ref().map(|slot| slot.set);
-    let read = Run::sets(&node.reads).0 & !own_set.map_or(0, |set| TreeSets::only(set).0);
-    let store = &run.session.trees.slots;
-    let name = seen(store, s, &held, read).slot(s).trees[0].name.clone();
-    let meter = (run.scope.as_ref().unwrap_or(run.limits)).enter(
+    let reads: Vec<Read> = (node.reads.iter())
+        .filter(|&&r| !super::written_own(node, r))
+        .copied()
+        .collect();
+    macro_rules! trees {
+        () => {
+            Trees::Store {
+                slots: &cx.trees.slots,
+                own: held.as_ref().map(|slot| (s, slot)),
+                reads: Some(&reads),
+            }
+        };
+    }
+    let name = trees!().slot(s).trees[0].name.clone();
+    let limit = node.limit.as_ref();
+    let meter = cx.scopes.get(&at).unwrap_or(cx.limits).enter(
         limit.map_or("", |l| l.label),
         limit.and_then(|l| l.tree),
         &name,
         Some(s),
     );
-    let graph = node.reads.contains(&Res::Edges).then(|| {
-        let attributes = &engine.image.runtime.declared.edge_attributes;
-        let edges = &run.session.edges;
-        let on = |e: Event<'_>| engine.on(e);
-        (run.graph).get((), run.epochs.get(Res::Edges), (Res::Edges, 0), &on, || {
-            Graph::new(attributes, edges.iter())
-        })
-    });
-    let epoch = |of: Of| match of {
-        Of::Slot(s) => run.epochs.slot(s),
-        Of::Set(set) => run.epochs.get(Res::Trees {
-            sets: TreeSets::only(Id::new(set)),
-            shape: false,
-        }),
-    };
-    let base = View {
-        engine,
-        program,
-        meter: &meter,
-        trees: seen(store, s, &None, read),
-        graph: graph.as_ref().and_then(|g| g.get()),
-        index: Some((&run.index, &epoch)),
-        own: own_set.map(|set| (s, set)),
-    };
-    let (mut inst, mut frame) = (Instances::default(), Frame::default());
-    let (mut wrote, mut done, mut k) = (false, Ok(()), 0);
-    while done.is_ok() && k < seen(store, s, &held, read).slot(s).trees.len() {
-        let ti = tree_id(s, k);
-        let picks: Vec<(usize, bool)> = {
-            let trees = seen(store, s, &held, read);
-            let tree = trees.get(ti);
-            let host =
-                (tree.mount).map(|m| (engine.rules_of(trees.get(Id::new(ti.get() - m.pos))), true));
-            host.into_iter()
-                .chain([(engine.rules_of(tree), false)])
-                .collect()
+    macro_rules! view {
+        () => {
+            View {
+                graph: cx.graph.get(&()).map(|(_, g)| &**g),
+                index: Some(&cx.index),
+                own: held.as_ref().map(|slot| (s, slot.set)),
+                memo: Some(&cx.memo),
+                ..View::new(engine, program, &meter, trees!(), at)
+            }
         };
-        'walks: for (rules, mounted) in picks {
-            for pass in program.walks(rules, mounted) {
-                let cases = &pass.cases;
-                if let Some(mut needs) = cases.needs()
-                    && needs.all(|kind| seen(store, s, &held, read).get(ti).lacks(kind))
+    }
+    let mut frame = Frame::default();
+    frame.out.name = Some(name);
+    let (mut values, mut changed, mut done) = (Values::default(), false, Ok(()));
+    let (tag, shape) = (Read::part(TAG, s), Read::part(SHAPE, s));
+    let mut k = 0;
+    while k < trees!().slot(s).trees.len() {
+        let ti = tree_id(s, k);
+        let tree = trees!().get(ti);
+        let own = engine.rules_of(tree);
+        let host = (tree.mount).map(|m| engine.rules_of(trees!().get(Id::new(ti.get() - m.pos))));
+        for (rules, mounted) in host.map(|h| (h, true)).into_iter().chain([(own, false)]) {
+            'passes: for pass in program.walks(rules, mounted) {
+                if let Some(needs) = pass.cases.needs()
+                    && needs.iter().all(|&kind| trees!().get(ti).lacks(kind))
                 {
                     continue;
                 }
                 for _ in 0..program.cap {
-                    let nodes = match inst.order.get(&ti.get(), inst.shape) {
-                        Some(order) => order.clone(),
-                        None => {
-                            let order = preorder(seen(store, s, &held, read).get(ti), &meter);
-                            inst.order.set(ti.get(), inst.shape, order.clone());
+                    let order = match values.get(&Name::Order(ti.get())) {
+                        Some((_, Value::Order(order))) => order.clone(),
+                        _ => {
+                            let tree = trees!().get(ti);
+                            let order: Rc<[Id<NodeSpec>]> = (tree.root().metered(&meter))
+                                .subtree()
+                                .map(|c| c.index())
+                                .filter(|n| !tree.mounts.contains_key(n))
+                                .collect();
+                            let value = Value::Order(order.clone());
+                            values.put(&Reads::from_slice(&[shape]), Name::Order(ti.get()), value);
                             order
                         }
                     };
                     let mut replaced = false;
-                    for i in 0..nodes.len() {
-                        let n = match pass.post {
-                            true => nodes[nodes.len() - 1 - i],
-                            false => nodes[i],
-                        };
+                    for i in 0..order.len() {
+                        let n = order[if pass.post { order.len() - 1 - i } else { i }];
                         if !meter.flush() {
-                            break 'walks;
+                            break 'passes;
                         }
-                        let view = View {
-                            trees: seen(store, s, &held, read),
-                            ..base
-                        };
-                        let tree = view.trees.get(ti);
-                        if tree.is_removed(n) || cases.of(Some(tree.node(n).kind)).is_empty() {
+                        if trees!().get(ti).is_removed(n) {
                             continue;
                         }
-                        let mut vm = Vm {
-                            view: &view,
-                            ti,
-                            rules,
-                            inst: &mut inst,
-                            frame: &mut frame,
-                        };
-                        vm.run_cases(cases, &[Val::Node(Loc { ti, node: n }).one()]);
+                        {
+                            let view = view!();
+                            let mut vm = Vm {
+                                view: &view,
+                                ti,
+                                rules,
+                                values: &mut values,
+                                frame: &mut frame,
+                            };
+                            vm.visit();
+                            vm.run_cases(&pass.cases, &[Val::Node(Loc { ti, node: n }).one()]);
+                        }
                         let edits = std::mem::take(&mut frame.out.edits);
-                        if let (false, Some(slot)) = (edits.is_empty(), held.as_deref_mut()) {
-                            let (shape, moved) =
-                                edit::apply(&mut slot.trees, k, engine, &meter, edits);
-                            inst.wrote(shape);
-                            wrote = true;
+                        if let (false, Some(slot)) = (edits.is_empty(), held.as_mut()) {
+                            let (reshaped, moved) =
+                                edit::apply(&mut slot.trees, k, engine, rules, &meter, edits);
+                            values.drop(&[tag, shape][..1 + usize::from(reshaped)]);
+                            changed = true;
                             replaced |= moved;
                         }
                     }
@@ -165,82 +137,98 @@ fn task(run: &Run<'_>, at: At, s: u32, mut held: Option<&mut Slot>) -> Writes {
                 }
             }
         }
-        let view = View {
-            trees: seen(store, s, &held, read),
-            ..base
-        };
-        let mut vm = Vm {
-            view: &view,
-            ti,
-            rules: engine.rules_of(view.trees.get(ti)),
-            inst: &mut inst,
-            frame: &mut frame,
-        };
-        for m in (0..engine.hooks.len() as u8).rev() {
-            if vm.inst.state.get(&m, vm.inst.shape).is_some() {
-                (engine.hooks[usize::from(m)].finish)(&mut vm, m);
+        {
+            let view = view!();
+            let mut vm = Vm {
+                view: &view,
+                ti,
+                rules: own,
+                values: &mut values,
+                frame: &mut frame,
+            };
+            for m in (0..engine.hooks.len() as u8).rev() {
+                if vm.values.get(&Name::State(m)).is_some() {
+                    (engine.hooks[usize::from(m)].finish)(&mut vm, m);
+                }
             }
         }
-        counted(run, at, &view.trees.get(ti).name, &mut frame);
+        let tree = trees!().get(ti).name.clone();
+        let registry = &engine.image.runtime.registry;
+        for (id, counts) in frame.out.counts.drain(..).enumerate() {
+            if counts == Default::default() {
+                continue;
+            }
+            let id = Id::new(id as u32);
+            let function = match registry.def_of(id) {
+                Some(d) => engine.image.plan.defs[d].name.clone(),
+                None => format!("{}.{}", registry.module_of(id), registry.function(id).name),
+            };
+            engine.on(crate::observe::Event::Counted {
+                node: &node.name,
+                tree: &tree,
+                function: &function,
+                counts,
+            });
+        }
         #[cfg(feature = "profile")]
-        engine.on(Event::Tree {
+        engine.on(crate::observe::Event::Tree {
             node: &node.name,
-            tree: &view.trees.get(ti).name,
+            tree: &tree,
         });
-        (inst.memo, inst.state) = Default::default();
-        inst.order.drop(&ti.get());
-        if let Some(slot) = held.as_deref_mut() {
+        values.drop(&[tag, shape]);
+        if let Some(slot) = held.as_mut() {
             slot.trees[k].recycle();
         }
-        done = meter.take().map_or(Ok(()), Err);
+        if let Some(stop) = meter.take() {
+            done = Err(stop);
+            break;
+        }
         k += 1;
     }
-    Writes::Walk {
+    Output::Walk {
         done,
         out: frame.out,
-        wrote,
+        slot: held,
+        wrote: changed,
     }
 }
 
-/// Sends a tree's call counts to the observer.
-fn counted(run: &Run<'_>, at: At, tree: &str, frame: &mut Frame) {
-    let engine = run.engine;
-    let registry = &engine.image.runtime.registry;
-    for (id, counts) in frame.out.counts.drain(..).enumerate() {
-        if counts == Default::default() {
-            continue;
+/// Returns the held slot and records the item's rows and edges; a tree's stop fails its input and
+/// drops its slot, a scope's stop over settled sets ends the node.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply(
+    cx: &Context<'_>,
+    state: &mut State,
+    at: At,
+    part: u32,
+    done: Result<(), Stop>,
+    out: Staged,
+    slot: Option<Slot>,
+    changed: bool,
+) -> Result<Reads, Stop> {
+    if let Some(slot) = slot {
+        if changed {
+            state.delta.extend(wrote(part, slot.set));
         }
-        let id = Id::new(id as u32);
-        let function = match registry.def_of(id) {
-            Some(d) => engine.image.plan.defs[d].name.clone(),
-            None => format!("{}.{}", registry.module_of(id), registry.function(id).name),
-        };
-        engine.on(Event::Counted {
-            node: &run.node(at).name,
-            tree,
-            function: &function,
-            counts,
-        });
+        state.held.insert(part, slot);
     }
-}
-
-/// The store as a partition sees it: the slot it holds apart, and the read sets beyond it.
-fn seen<'a>(
-    slots: &'a [Option<Slot>],
-    s: u32,
-    held: &'a Option<&mut Slot>,
-    read: u64,
-) -> Trees<'a> {
-    Trees::Store {
-        slots,
-        own: held.as_deref().map(|slot| (s, slot)),
-        read,
+    if let Err(stop) = done {
+        if cx.limits.cancelled() {
+            return Err(stop);
+        }
+        match (cx.fails(at, part, &stop), out.name) {
+            (true, Some(name)) => {
+                let reason = cx.engine.reason(cx.engine.image.plan.limit(at), &stop);
+                state
+                    .failures
+                    .insert(Item { at, part }, (name, reason, Some(stop)));
+                state.drops.push(part);
+            }
+            _ => _ = state.stops.entry(at).or_insert(stop),
+        }
+        return Ok(Reads::new());
     }
-}
-
-fn preorder(tree: &Tree, meter: &Meter) -> Rc<[Id<NodeSpec>]> {
-    (tree.root().metered(meter).subtree())
-        .map(|c| c.index())
-        .filter(|n| !tree.mounts.contains_key(n))
-        .collect()
+    state.rows.set(Item { at, part }, out.rows);
+    state.edges.set(Item { at, part }, out.edges);
+    Ok(out.reads)
 }

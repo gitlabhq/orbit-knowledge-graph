@@ -1,185 +1,158 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::mpsc;
 use std::time::Instant;
 
-use rayon::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::FxHashSet;
 
-use crate::exec::res::Delta;
+use crate::exec::ops::{Context, State};
+use crate::exec::store::Store;
 use crate::observe::Event;
-use crate::plan::{At, Plan, Res};
+use crate::plan::{At, Item, Plan};
 use crate::sentinel::Stop;
 
-/// What the scheduler drives: partitions, a summary per partition, epochs, and one op call shape.
-pub(crate) trait World: Sync {
-    type Held: Send;
-    type Writes: Send;
-    fn open(&mut self, at: At) -> Result<Vec<u32>, Stop>;
-    fn holds(&self, part: u32, kinds: &[u16]) -> bool;
-    fn epoch(&self, res: Res) -> u64;
-    /// Moves a partition out of the resource the node writes, when it owns it.
-    fn take(&mut self, at: At, part: u32) -> Option<Self::Held>;
-    fn call(&self, at: At, part: u32, held: Option<&mut Self::Held>) -> Self::Writes;
-    fn set(
-        &mut self,
-        at: At,
-        part: u32,
-        held: Option<Self::Held>,
-        w: Self::Writes,
-    ) -> Result<Vec<Delta>, Stop>;
-    /// Ends a node's batch; true when a stop ended it.
-    fn close(&mut self, at: At) -> bool;
-    fn capped(&self, name: &str, passes: usize);
-    /// Lets go of what a node's partitions kept, and of what derives from the resources it read last.
-    fn release(&mut self, at: At, last: &[Res]);
-    fn on(&self, e: Event<'_>);
-}
-
-pub(crate) struct Work<'p, W> {
-    plan: &'p Plan,
-    w: &'p mut W,
-    ran: FxHashMap<(At, u32), Vec<u64>>,
-}
-
-pub(crate) fn run<W: World>(plan: &Plan, w: &mut W) -> Result<(), Stop> {
-    let mut work = Work {
-        plan,
-        w,
-        ran: FxHashMap::default(),
-    };
+/// Runs the plan's SCCs in order, a run of acyclic ones as one: each pass runs the pending items,
+/// a node once those it waits on are done, and a write requeues the items whose reads it meets, in
+/// this pass when their node has not opened yet and in the next otherwise. Only a cycle records
+/// reads; it stops after the plan's pass cap.
+pub(crate) fn run(plan: &Plan, cx: &mut Context<'_>, state: &mut State) -> Result<(), Stop> {
     for (at, node) in plan.nodes.iter().enumerate() {
-        let name = &node.name;
-        work.w.on(Event::Plan {
+        cx.on(Event::Plan {
             at: at as u32,
-            name,
+            name: &node.name,
         });
     }
-    let last: Vec<Vec<Res>> = (plan.nodes.iter().enumerate())
-        .map(|(at, node)| {
-            let later = &plan.nodes[at + 1..];
-            (node.reads.iter().copied())
-                .filter(|&r| !later.iter().any(|n| n.reads.iter().any(|&o| o.overlaps(r))))
-                .collect()
-        })
-        .collect();
-    let mut at = (!plan.nodes.is_empty()).then_some(0);
-    while let Some(node) = at {
-        let end = match plan.loop_at(node) {
-            Some((last, watch, cap, name)) => {
-                work.looped(node, last, watch, cap, name)?;
-                last
-            }
-            None => {
-                work.node(node, None, 0, &mut Vec::new())?;
-                node
-            }
-        };
-        (node..=end).for_each(|n| work.w.release(n, &last[n as usize]));
-        at = plan.then(end);
-    }
-    Ok(())
-}
-
-impl<W: World> Work<'_, W> {
-    /// Runs a loop region: every partition first, then the readers of what `watch` changed, until none
-    /// or the cap; a reader after the writer runs in the same pass.
-    fn looped(
-        &mut self,
-        first: At,
-        last: At,
-        watch: Res,
-        cap: usize,
-        name: &str,
-    ) -> Result<(), Stop> {
-        let mut pending: BTreeMap<At, BTreeSet<u32>> = BTreeMap::new();
+    let mut sccs = plan.sccs.iter().peekable();
+    while let Some(scc) = sccs.next() {
+        let mut nodes = scc.nodes.clone();
+        while !scc.cyclic
+            && let Some(next) = sccs.next_if(|s| !s.cyclic)
+        {
+            nodes.end = next.nodes.end;
+        }
+        let mut readers: Store<Item, ()> = Store::default();
+        let mut pending: BTreeMap<At, Option<BTreeSet<u32>>> =
+            nodes.clone().map(|n| (n, None)).collect();
         for pass in 0.. {
-            let mut next: BTreeMap<At, BTreeSet<u32>> = BTreeMap::new();
-            for at in first..=last {
-                let parts = match pass {
-                    0 => None,
-                    _ => match pending.remove(&at) {
-                        Some(parts) => Some(parts),
-                        None => continue,
-                    },
+            if pass == plan.passes.max(1) {
+                let name = plan.nodes[nodes.start as usize].name.clone();
+                cx.on(Event::Killed(&Stop::cut(
+                    name,
+                    "",
+                    pass as u64,
+                    pass as u64,
+                )));
+                break;
+            }
+            let waits = |n: At| {
+                plan.nodes[n as usize]
+                    .waits
+                    .iter()
+                    .filter(|(w, _)| nodes.contains(w))
+            };
+            let mut next: BTreeMap<At, Option<BTreeSet<u32>>> = BTreeMap::new();
+            let mut parts = BTreeMap::<At, Vec<u32>>::new();
+            let mut left = FxHashSet::<Item>::default();
+            let mut done = BTreeSet::new();
+            let mut stopped = false;
+            while pending.keys().any(|n| !done.contains(n)) {
+                for (&n, only) in &pending {
+                    let closed = |w: &At| !pending.contains_key(w) || done.contains(w);
+                    if !parts.contains_key(&n)
+                        && waits(n).all(|(w, part)| closed(w) || *part && parts.contains_key(w))
+                    {
+                        let opened = cx.open(state, n, only.as_ref())?;
+                        left.extend(opened.iter().map(|&part| Item { at: n, part }));
+                        parts.insert(n, opened);
+                    }
+                }
+                let ready = |i: Item, left: &FxHashSet<Item>| {
+                    left.contains(&i)
+                        && waits(i.at).all(|&(w, _)| {
+                            !left.contains(&Item {
+                                at: w,
+                                part: i.part,
+                            })
+                        })
                 };
-                let mut deltas = Vec::new();
-                let ended = self.node(at, parts, pass as u32, &mut deltas)?;
-                for (node, part) in deltas
-                    .into_iter()
-                    .filter(|d| d.res == watch)
-                    .flat_map(|d| d.readers)
-                {
-                    if (first..=last).contains(&node) {
-                        let (queue, pass) = match node > at {
-                            true => (&mut pending, pass as u32),
-                            false => (&mut next, pass as u32 + 1),
+                let mut todo: Vec<Item> =
+                    left.iter().copied().filter(|&i| ready(i, &left)).collect();
+                todo.sort_unstable();
+                let mut started: FxHashSet<Item> = todo.iter().copied().collect();
+                let shared: &Context<'_> = cx;
+                let (tx, rx) = mpsc::channel();
+                let mut result = Ok(());
+                rayon::in_place_scope(|s| {
+                    let mut running = 0;
+                    loop {
+                        for Item { at, part } in todo.drain(..) {
+                            let (tx, slot) = (tx.clone(), shared.owned(state, at, part));
+                            running += 1;
+                            s.spawn(move |_| {
+                                let start = Instant::now();
+                                let output = shared.call(at, part, slot);
+                                let ns = start.elapsed().as_nanos() as u64;
+                                shared.on(Event::Ran {
+                                    node: at,
+                                    part,
+                                    pass: pass as u32,
+                                    ns,
+                                });
+                                _ = tx.send((at, part, output));
+                            });
+                        }
+                        if running == 0 {
+                            break;
+                        }
+                        let (at, part, output) =
+                            rx.recv().expect("a running item sends its output");
+                        running -= 1;
+                        match shared.apply(state, at, part, output) {
+                            Ok(reads) if scc.cyclic => readers.put(&reads, Item { at, part }, ()),
+                            Ok(_) => {}
+                            Err(stop) => result = Err(stop),
+                        }
+                        left.remove(&Item { at, part });
+                        let next = (parts.iter())
+                            .filter(|&(&n, ps)| n > at && ps.contains(&part))
+                            .map(|(&n, _)| Item { at: n, part });
+                        todo.extend(
+                            next.filter(|&i| {
+                                result.is_ok() && ready(i, &left) && started.insert(i)
+                            }),
+                        );
+                    }
+                });
+                result?;
+                let finished: Vec<At> = (parts.keys().copied())
+                    .filter(|n| !done.contains(n) && !left.iter().any(|i| i.at == *n))
+                    .collect();
+                for at in finished {
+                    done.insert(at);
+                    let (delta, s) = cx.close(state, at);
+                    stopped |= s;
+                    for Item { at: node, part } in readers.drop(&delta) {
+                        let later = node > at && !parts.contains_key(&node);
+                        let (queue, pass) = match later {
+                            true if pass == 0 => continue,
+                            true => (&mut pending, pass),
+                            false => (&mut next, pass + 1),
                         };
-                        if queue.entry(node).or_default().insert(part) {
-                            let by = watch;
-                            self.w.on(Event::Requeued {
+                        let parts = queue.entry(node).or_insert_with(|| Some(BTreeSet::new()));
+                        if parts.get_or_insert_default().insert(part) {
+                            cx.on(Event::Requeued {
                                 node,
                                 part,
-                                pass,
-                                by,
+                                pass: pass as u32,
                             });
                         }
                     }
                 }
-                if ended {
-                    return Ok(());
-                }
             }
             pending = next;
-            if pending.is_empty() {
-                return Ok(());
-            }
-            if pass + 1 == cap {
-                self.w.capped(name, cap);
-                return Ok(());
+            if stopped || pending.is_empty() {
+                break;
             }
         }
-        Ok(())
     }
-
-    /// Fans a node out over its partitions in one parallel batch, then applies each partition's writes.
-    fn node(
-        &mut self,
-        at: At,
-        only: Option<BTreeSet<u32>>,
-        pass: u32,
-        deltas: &mut Vec<Delta>,
-    ) -> Result<bool, Stop> {
-        let node = &self.plan.nodes[at as usize];
-        let reads: Vec<u64> = node.reads.iter().map(|&r| self.w.epoch(r)).collect();
-        let parts: Vec<u32> = (self.w.open(at)?.into_iter())
-            .filter(|p| only.as_ref().is_none_or(|o| o.contains(p)))
-            .filter(|&p| {
-                node.needs
-                    .as_ref()
-                    .is_none_or(|(_, kinds)| self.w.holds(p, kinds))
-            })
-            .filter(|&p| only.is_none() || self.ran.get(&(at, p)) != Some(&reads))
-            .collect();
-        let mut held: Vec<Option<W::Held>> = parts.iter().map(|&p| self.w.take(at, p)).collect();
-        let w = &*self.w;
-        let writes: Vec<W::Writes> = (held.par_iter_mut().zip(&parts))
-            .map(|(h, &p)| {
-                let start = Instant::now();
-                let writes = w.call(at, p, h.as_mut());
-                let ns = start.elapsed().as_nanos() as u64;
-                w.on(Event::Ran {
-                    node: at,
-                    part: p,
-                    pass,
-                    ns,
-                });
-                writes
-            })
-            .collect();
-        let done = held.into_iter().zip(writes);
-        for (&p, (held, writes)) in parts.iter().zip(done) {
-            deltas.extend(self.w.set(at, p, held, writes)?);
-            self.ran.insert((at, p), reads.clone());
-        }
-        Ok(self.w.close(at))
-    }
+    Ok(())
 }

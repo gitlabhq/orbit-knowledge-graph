@@ -76,5 +76,3 @@ phases:
     define: { read: resolved }
   - { name: display, walks: [files], reads: [project] }
   - { name: export, walks: [files, project, failures], reads: [files, project, failures] }
-groups:
-  - { name: resolve, phases: [offer, resolve], until: stable }

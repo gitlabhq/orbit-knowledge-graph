@@ -28,17 +28,11 @@ pub(crate) struct Reasons {
     pub(crate) other: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Cache {
     Off,
+    #[default]
     On,
-    Lru(u32),
-}
-
-impl Default for Cache {
-    fn default() -> Self {
-        Cache::Lru(4096)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,7 +63,6 @@ pub(crate) struct Match {
     pub(crate) depth: u8,
     pub(crate) kinds: Vec<u16>,
     pub(crate) slots: Slots,
-    pub(crate) owner: Option<u8>,
     pub(crate) edge: Option<(crate::tree::EdgeKind, Option<u8>)>,
 }
 
@@ -77,6 +70,7 @@ impl Match {
     pub(crate) fn capture(
         &self,
         symbols: &Symbols,
+        data: &[pattern::DataSet],
         c: Node<'_>,
         caps: &mut Vec<Cap>,
         bound: &[(u16, u16)],
@@ -87,10 +81,12 @@ impl Match {
         }
         caps[..n].iter_mut().for_each(|cap| cap.clear());
         match self.depth {
-            0 => pattern::matches(c, symbols, None, &self.pat, caps, bound),
+            0 => pattern::matches(c, symbols, data, None, &self.pat, caps, bound),
             depth => (0..depth)
                 .try_fold(c, |node, _| node.parent())
-                .is_some_and(|top| pattern::matches(top, symbols, Some(c), &self.pat, caps, bound)),
+                .is_some_and(|top| {
+                    pattern::matches(top, symbols, data, Some(c), &self.pat, caps, bound)
+                }),
         }
     }
 }

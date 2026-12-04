@@ -11,7 +11,6 @@ define:
     '_ when same(file($ROOT), here)': none
     '_ when file($ROOT)': '$ROOT'
   file_dir(ROOT):
-    cache: off
     body: >-
       select(project, '(__dir)' by tree_path($ROOT), $ROOT | file | regex_replace("/?[^/]*$", ""))
       or select(project, '(__root)')
@@ -20,18 +19,18 @@ define:
     '$P:(_ $ROOT)': 'source_root($P)'
   source_root_rel(ROOT): '$ROOT | file | strip(tree_path(source_root(file_dir($ROOT))) or "") | strip("/")'
   child(ROOT, KIND):
-    cache: lru(64)
+    cache: on
     body:
       '(_ $C:(KIND "/(?s)./"))': '$C'
   up_child(ROOT, KIND):
-    cache: lru(1024)
+    cache: on
     body:
       '(_ $C:(KIND "/(?s)./"))': '$C'
       '$P:(_ $ROOT)': 'up_child($P, KIND)'
   parent(ROOT):
     '$P:(_ $ROOT)': '$P'
   tag_up(ROOT, key):
-    cache: lru(1024)
+    cache: on
     body:
       '$P:(_ $ROOT)': '$P | tag(key) or tag_up($P, key)'
   tree_path(ROOT):
@@ -61,13 +60,11 @@ define:
     '_ when value_call($ROOT)': none
     '_': 'minus(read($ROOT), union(read($ROOT) | named_value, instances(read($ROOT))))'
   lub(ROOT, types):
-    cache: off
     body:
       '_ when minus(types, minus(types, opaque))': none
       '_ when minus(types, types | class_value)': none
       '_': 'least($ROOT, every(types, t => lineage(nodes(t))))'
   least(ROOT, common):
-    cache: off
     body: 'unique(minus(common, common | strictly_above))'
   class_value(ROOT):
     '_ when is_class(nodes($ROOT))': '$ROOT'
@@ -99,7 +96,6 @@ define:
     '(__binding)': 'opaque'
     '_': 'value($ROOT)'
   unread_member(ROOT):
-    cache: off
     body:
       '(__member) when read($ROOT)': none
       '(__member)': '$ROOT'
@@ -114,7 +110,6 @@ define:
     '(__ssa_branch !(__ssa_arm))': '$ROOT'
     '(__ssa_return)': '$ROOT'
   receiver_calls(ROOT):
-    cache: off
     body:
       '(__member (__dispatch $O:__object))': 'read($O) | produced'
   class(ROOT): 'is_class($ROOT) or first(ancestors($ROOT), a => is_class(a))'
@@ -143,14 +138,12 @@ define:
     '_ when in(import | child("__source_path"), list)': none
     '_': '$ROOT'
   meaning(ROOT, site):
-    cache: off
     body: 'member_for($ROOT, site) | stored_value'
   stored_value(ROOT):
     '_ when instances($ROOT)': '$ROOT'
     '(__def)': 'field_value($ROOT) or $ROOT'
     '_': '$ROOT'
   field_value(ROOT):
-    cache: off
     body:
       '(__def $B:__binding) when stored_typed($ROOT, $B)': 'producer($B)'
   stored_typed(ROOT, binding):
@@ -196,22 +189,19 @@ define:
   labelled(ROOT):
     '(_ #labelled)': '$ROOT'
   targets(ROOT, implicit):
-    cache: lru(64)
+    cache: on
     body:
       '(__call $K:(__callee "/./")) when read($K)': 'read_targets($ROOT, $K, implicit)'
       '(__call $K:(__callee "/./")) when implicit': 'members(scope($ROOT) | class, $K, cursor_role($ROOT))'
   read_targets(ROOT, K, implicit):
-    cache: off
     body:
       '_ when read_member(K)': 'read_member(K) | member_for($ROOT)'
       '_': 'site_members($ROOT, read(K) | read_target(implicit))'
   read_member(ROOT):
-    cache: off
     body:
       '_ when read($ROOT) | named_value': none
       '_ when read($ROOT)': 'declared_member($ROOT)'
   declared_member(ROOT):
-    cache: off
     body:
       '_ when declared_in(@$ROOT, $ROOT) | class_owned': 'unshadowed_member($ROOT)'
   unshadowed_member(ROOT):
@@ -224,7 +214,6 @@ define:
   impl_member(ROOT):
     '_ when boundary($ROOT) | is_impl': '$ROOT'
   impl_targets(ROOT):
-    cache: off
     body:
       '(__call $K:(__callee "/./")) when %impl_calls': 'members(scope($ROOT) | class | is_impl, $K, cursor_role($ROOT))'
   bound_as(ROOT): >-
@@ -233,7 +222,6 @@ define:
     '(__def (__positional $$$C:__def))': '$C'
   source_class(ROOT): '$ROOT | bound_as | annotated or $ROOT | bound_as | producing | type_node | type or $ROOT | bound_as | producing'
   unbound(ROOT):
-    cache: off
     body:
       '(_ "/./") when read($ROOT)': none
       '(_ "/./") when in(@$ROOT, %builtins)': none
@@ -247,11 +235,9 @@ define:
     '_ when implicit_targets($ROOT, implicit)': none
     '(__call (__callee "/^[^\s()\[\]{}<>*&,;\x27\x22=+/%^|~]+$/"))': '$ROOT'
   unbound_receiver(ROOT):
-    cache: off
     body:
       '_': none
   implicit_targets(ROOT, implicit):
-    cache: off
     body:
       '_ when implicit': 'targets($ROOT, true)'
   site_role(ROOT):
@@ -262,7 +248,6 @@ define:
     '(__call)': 'call_role($ROOT)'
     '_': '"value"'
   member_for(ROOT, site):
-    cache: off
     body:
       '_ when instances($ROOT)': '$ROOT'
       '(__def) when keeps($ROOT, cursor_role(site))': '$ROOT'
@@ -275,17 +260,14 @@ define:
     '_ when both_callable($ROOT, role)': none
     '_': 'fills($ROOT, role)'
   both_callable(ROOT, role):
-    cache: off
     body:
       '_ when in(role, "callable")': 'both_roles($ROOT)'
   both_roles(ROOT): 'fills(fills($ROOT, "value"), "callable")'
   class_member(ROOT, name, role, site):
-    cache: off
     body: >-
       first(ancestors($ROOT), a => is_class(a)) | belongs_or_declares($ROOT, name, site)
       | first_member(name, role) | distinct_from($ROOT)
   belongs_or_declares(ROOT, def, name, site):
-    cache: off
     body:
       '_ when belongs(def, $ROOT)': '$ROOT'
       '_ when implicit_member(def, site)': '$ROOT'
@@ -308,10 +290,10 @@ define:
     '(__call (__property))': '"value"'
     '_': '"callable"'
   lookup(name, site, values):
-    cache: lru(64)
+    cache: on
     body: 'values | member_in(name, site_role(site))'
   member_in(ROOT, name, role):
-    cache: lru(1024)
+    cache: on
     body:
       '(__def)': 'members(nodes($ROOT), name, role)'
       '(__name)': 'plain($ROOT)'
@@ -332,12 +314,10 @@ define:
     select(files, '(__def $N:__defname)', $ROOT | child("__defname"))), $ROOT)
     | impl_pair($ROOT) | same_arity($ROOT)
   impl_pair(ROOT, owner):
-    cache: off
     body:
       '(__def (__impl))': '$ROOT'
       '_ when owner | is_impl': '$ROOT'
   same_arity(ROOT, site):
-    cache: off
     body:
       '(__def) when ne($ROOT | tag("arity"), site | tag("arity"))': none
       '_': '$ROOT'
@@ -345,7 +325,6 @@ define:
     '(__def (__impl))': '$ROOT'
   supers(ROOT): 'union(supertypes($ROOT) | is_def, follow($ROOT, extends, from))'
   declared(owner, name, role):
-    cache: off
     body: >-
       first(member_defs(owner, name) | fills(role), d => single_role(d))
       or first(member_defs(owner, name) | fills(role), d => d)
@@ -393,28 +372,23 @@ define:
     '(_ $C:__call)': '$C'
     '_': '$ROOT | walk'
   walk(ROOT):
-    cache: off
     body:
       '(_ (__object))': '$ROOT | on_object($ROOT) or $ROOT | named'
       '(_ $M:__member)': '$M | on_object($ROOT) or $ROOT | named'
       '_': '$ROOT | named'
   on_object(ROOT, SITE):
-    cache: off
     body:
       '(_ $O:(__object !(__call) !(__object) !(__qualifier) !(__member) !(__ivar)))': 'on_named($ROOT, $SITE) or lookup($ROOT, $SITE, union($O | type, $O | type | type_node | type))'
       '(_ $O:__object)': 'lookup($ROOT, $SITE, union($O | type, $O | type | type_node | type))'
   on_named(ROOT, SITE):
-    cache: off
     body:
       '(_ $O:__object)': 'lookup($ROOT, $SITE, union($O | type, $O | type | type_node | type))'
   named(ROOT):
-    cache: off
     body:
       '(_ (__qualifier))': '$ROOT | name or named_value_of($ROOT)'
       '(_ $I:__ivar)': '$I | ivar | meaning($ROOT) or named_value_of($ROOT)'
       '_': 'named_value_of($ROOT)'
   named_value_of(ROOT):
-    cache: off
     body:
       '_ when $ROOT | read': 'named_meaning($ROOT, $ROOT | name) or $ROOT | ivar | meaning($ROOT)'
       '_': '$ROOT | ivar | meaning($ROOT)'
@@ -454,7 +428,6 @@ define:
     '$P:(_ $ROOT)': 'minus(unique($ROOT | type), $P) | named_value'
     '_': 'minus(unique($ROOT | type), $ROOT) | named_value'
   source(ROOT):
-    cache: off
     body:
       '_': '$ROOT | tail | record'
   record(ROOT):
@@ -463,7 +436,6 @@ define:
     '(_ $K:__callee $A:__args) when $K | type | is_class': '$A'
     '_': '$ROOT'
   chain_head(ROOT):
-    cache: off
     body:
       '(_ (__member $O:__object))': '$O | chain_root'
   chain_root(ROOT):
@@ -492,27 +464,21 @@ define:
     '_': 'opaque'
 
   visible(name, at):
-    cache: off
     body: 'declared_in(name, at) or alias_owner(name, at) or imported_name(name, at)'
   alias_owner(name, at):
-    cache: off
     body: 'first(enclose(at), a => aliased_as(a, name))'
   aliased_as(ROOT, name):
-    cache: off
     body:
       '(__def $A:__alias) when in($A, name)': '$ROOT'
   imported_name(name, at):
-    cache: off
     body: >-
       select(under(file(at)), '(__import $ROOT:(__name #!type_only))' by local_name($ROOT), name) | target_of
       or get(star_visible(file(at)), name)
   star_visible(file): >-
     table(select(under(file), '(__import $ROOT:__name)' by $ROOT | written, "*") | follow(imports, from), offers, "name")
   local_name(ROOT):
-    cache: off
     body: '$ROOT | child("__alias") or $ROOT | child("__ssa_hint") or $ROOT'
   declared_in(name, at):
-    cache: off
     body: >-
       first(enclose(at), s => select(owned(s), '(__def $N:__defname)', name))
   class_in(name, at): >-
@@ -527,6 +493,5 @@ define:
     '(__ssa_return_type)': 'class_in(@ROOT, ROOT) or visible(@ROOT, ROOT)'
     '_': 'visible(@ROOT, ROOT)'
   supertypes(ROOT):
-    cache: off
     body:
       '(__def $$$S:__supertype)': '$S | type | is_def'

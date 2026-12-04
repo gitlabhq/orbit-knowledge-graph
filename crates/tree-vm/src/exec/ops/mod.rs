@@ -1,56 +1,60 @@
+mod intake;
 mod parse;
 mod read;
 mod sets;
 mod walk;
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::id::Id;
-use crate::exec::res::{Delta, Derived, Entries, Epochs, Index, Of, Prints, Rows};
-use crate::exec::work::{self, World};
-use crate::exec::{Content, Engine, Failure, Fingerprint, Input, Report, Session, Source, Whole};
+use crate::exec::res::{Edges, Index, Of, Rows, Trees as Slots};
+use crate::exec::store::{EDGES, ENDS, PARSED, Pos, Read, Reads, SET, Store, TAG};
+use crate::exec::{Content, Engine, Failure, Input, Source};
 use crate::observe::Event;
-use crate::plan::{At, Limit, Node, OpId, Res};
+use crate::plan::{At, Item, Node, OpId};
 use crate::program::TreeSets;
 use crate::sentinel::{Meter, Stop};
 use crate::tree::graph::Graph;
 use crate::tree::symbols::TreeSet;
-use crate::tree::{Slot, Tree, TreeBuilder};
-use crate::vm::Staged;
+use crate::tree::{Slot, Tree, Trees};
+use crate::vm::{RunMemo, Staged, View, index_entries};
 
-pub(crate) type Held = Slot;
-
-/// What one partition of an op wrote, applied through the resources' `set`.
-pub(crate) enum Writes {
+/// What one item computed.
+pub(crate) enum Output {
     Text(Option<String>),
     Tree(Result<(Tree, Option<Stop>), Stop>),
     Sets(Vec<(Id<TreeSet>, Vec<Tree>)>),
     Walk {
         done: Result<(), Stop>,
         out: Staged,
+        slot: Option<Slot>,
         wrote: bool,
     },
 }
 
-/// One op: the partitions it fans out over, its body per partition, and how its writes land.
-pub(crate) trait Op: Sync {
-    fn partitions(&self, run: &Run<'_>, at: At) -> Vec<u32>;
-    fn call(&self, run: &Run<'_>, at: At, part: u32, held: Option<&mut Held>) -> Writes;
-    fn set(&self, run: &mut Run<'_>, at: At, part: u32, writes: Writes)
-    -> Result<Vec<Delta>, Stop>;
+/// What items' outputs write as they arrive. Edges, rows and stops are final here; texts, slots and
+/// failures change what items read, so they move into the context when their node closes, keyed so
+/// arrival order does not matter. A slot its node writes is held here between its items.
+#[derive(Default)]
+pub(crate) struct State {
+    edges: Edges,
+    rows: Rows,
+    stops: BTreeMap<At, Stop>,
+    texts: BTreeMap<String, Option<String>>,
+    placed: BTreeMap<u32, Slot>,
+    drops: Vec<u32>,
+    sets: Option<Vec<(Id<TreeSet>, Vec<Tree>)>>,
+    failures: BTreeMap<Item, (String, String, Option<Stop>)>,
+    held: BTreeMap<u32, Slot>,
+    delta: Vec<Read>,
 }
 
-fn op(id: OpId) -> &'static dyn Op {
-    match id {
-        OpId::Read => &read::Read,
-        OpId::Parse => &parse::Parse,
-        OpId::Sets => &sets::Sets,
-        OpId::Walk(_) => &walk::Walk,
-    }
-}
-
-/// One run's resources and the client's inputs the ops read.
-pub(crate) struct Run<'a> {
+/// What a run's items read. It changes only between items, when a node opens or closes.
+pub(crate) struct Context<'a> {
     engine: &'a Engine,
     limits: &'a Meter,
     inputs: &'a [Input<'a>],
@@ -63,258 +67,33 @@ pub(crate) struct Run<'a> {
     /// Per route, the guards its whole sets matched.
     active: Vec<Vec<u32>>,
     texts: FxHashMap<String, String>,
-    session: Session,
-    index: Index,
-    graph: Derived<(), Graph>,
-    rows: Rows,
-    epochs: Epochs,
-    scope: Option<Meter>,
-    stop: Option<Stop>,
-    failures: Vec<Failure>,
+    trees: Slots,
+    seen: crate::exec::res::Inputs,
     failed: FxHashSet<String>,
+    graph: Store<(), Arc<Graph>>,
+    index: Index,
+    memo: RunMemo,
+    scopes: FxHashMap<At, Meter>,
+    failures: Vec<Failure>,
 }
 
-impl Engine {
-    /// Routes the inputs, then runs the plan over those that changed since the session, and
-    /// returns the next session.
-    pub fn run(
-        &self,
-        mut session: Session,
-        given: &[Input<'_>],
-        source: &dyn Source,
-        limits: &Meter,
-    ) -> Result<(Session, Report), Stop> {
-        let (inputs, members, built) = self.intake(&session, given);
-        let active = self.guards(&inputs, built, limits)?;
-        let prints: Vec<(&str, Prints)> = (inputs.iter())
-            .map(|i| {
-                (
-                    i.name,
-                    Prints {
-                        built: self.print(i, &active),
-                        raw: i.print,
-                    },
-                )
-            })
-            .collect();
-        let (changed, removed) = session.inputs.diff(&prints);
-        let input = self.image.runtime.declared.input_set();
-        let gone: FxHashSet<&str> = changed.iter().chain(&removed).map(String::as_str).collect();
-        let left: FxHashSet<u32> = (session.trees.live())
-            .filter(|(_, slot)| slot.set == input && gone.contains(slot.trees[0].name.as_str()))
-            .map(|(s, _)| s)
-            .collect();
-        let mut epochs = Epochs::default();
-        left.iter()
-            .for_each(|&s| _ = session.trees.drop(s, &mut epochs));
-        session
-            .edges
-            .drop_where(|(after, slot, _)| after || left.contains(&slot));
-        session.trees.input = input;
-        let at = (inputs.iter().enumerate())
-            .map(|(k, i)| (i.name, k as u32))
-            .collect();
-        let mut run = Run {
-            engine: self,
-            limits,
-            inputs: &inputs,
-            members,
-            at,
-            built,
-            source,
-            active,
-            texts: FxHashMap::default(),
-            session,
-            index: Index::default(),
-            graph: Derived::default(),
-            rows: Rows::default(),
-            epochs,
-            scope: None,
-            stop: None,
-            failures: Vec::new(),
-            failed: FxHashSet::default(),
-        };
-        for k in 0..inputs.len() {
-            let input = &inputs[k];
-            if !run.session.inputs.fresh(input.name) {
-                continue;
-            }
-            match (input.grammar, input.content) {
-                (_, Content::Skipped(reason)) => run.fail(input.name, reason.into(), None),
-                (None, Content::Unread) if run.members[k] != TreeSets::default() => {}
-                (None, _) => run.fail(input.name, String::new(), None),
-                _ => {}
-            }
-        }
-        work::run(&self.image.plan, &mut run)?;
-        let mut session = run.session;
-        session.trees.ready(&[], TreeSets(u64::MAX), self.vocab());
-        let report = Report {
-            changed,
-            removed,
-            rows: run.rows.take(),
-            failures: run.failures,
-        };
-        Ok((session, report))
-    }
-
-    /// Gives each input its route, caps the inputs routes parse at `max_inputs`, and picks the whole
-    /// sets each joins until a set's changed members pass `max_set_input_bytes`. The wholes failures
-    /// read always build, so every input has a whole to sit in.
-    fn intake<'a>(
-        &'a self,
-        session: &Session,
-        given: &[Input<'a>],
-    ) -> (Vec<Input<'a>>, Vec<TreeSets>, TreeSets) {
-        let config = &self.image.config;
-        let mut room = match config.max_inputs {
-            0 => usize::MAX,
-            n => n,
-        };
-        let mut claimed = vec![false; self.routing.routes.len()];
-        let inputs: Vec<Input<'a>> = (given.iter())
-            .map(|i| {
-                let route = (self.routing.route(i.name)).and_then(|r| self.route(r));
-                let mut input = Input {
-                    grammar: route.map(|r| self.routing.routes[r].name.as_str()),
-                    ..*i
-                };
-                if let Some(r) = route {
-                    claimed[r] = true;
-                    if !matches!(input.content, Content::Skipped(_)) {
-                        if room == 0 && session.stale(i.name, i.print) {
-                            input.content = Content::Skipped("");
-                        }
-                        room = room.saturating_sub(1);
-                    }
-                }
-                input
-            })
-            .collect();
-        let failures = self.binds[self.failures].iter().map(|(_, to)| to);
-        let built = (claimed.iter().zip(&self.reads))
-            .filter(|(c, _)| **c)
-            .flat_map(|(_, sets)| sets)
-            .chain(failures)
-            .fold(TreeSets::default(), |m, &s| {
-                TreeSets(m.0 | TreeSets::only(s).0)
-            });
-        let mut members = vec![TreeSets::default(); inputs.len()];
-        let cap = config.max_set_input_bytes;
-        for whole in self.wholes.iter().filter(|w| built.has(w.set)) {
-            let (mut bytes, mut capped) = (0u64, false);
-            for (k, input) in inputs.iter().enumerate() {
-                if matches!(input.content, Content::Skipped(_))
-                    || !self.frontend.joins(&whole.name, input.name)
-                {
-                    continue;
-                }
-                if session.stale(input.name, input.print) && !capped {
-                    bytes = bytes.saturating_add(input.bytes);
-                    if cap > 0 && bytes > cap {
-                        capped = true;
-                        let cut = Stop::cut("set_bytes", input.name, bytes, cap);
-                        self.on(Event::Killed(&cut));
-                    }
-                }
-                if input.grammar.is_some() || !capped || !session.stale(input.name, input.print) {
-                    members[k] = TreeSets(members[k].0 | TreeSets::only(whole.set).0);
-                }
-            }
-        }
-        (inputs, members, built)
-    }
-
-    fn print(&self, input: &Input<'_>, active: &[Vec<u32>]) -> Fingerprint {
-        let variant = input
-            .grammar
-            .map(|g| self.variant(g, active))
-            .unwrap_or_default();
-        if variant.is_empty() {
-            return input.print;
-        }
-        let mut bytes = input.print.0.to_vec();
-        bytes.extend(variant.iter().flat_map(|g| g.to_le_bytes()));
-        Fingerprint::of(&bytes)
-    }
-
-    /// Per route, the guards the tree of the guard set it reads matches, which pick its rule variant.
-    fn guards(
-        &self,
-        inputs: &[Input<'_>],
-        built: TreeSets,
-        limits: &Meter,
-    ) -> Result<Vec<Vec<u32>>, Stop> {
-        let mut active = vec![Vec::new(); self.routing.routes.len()];
-        let Some((set, guards)) = &self.image.runtime.guards else {
-            return Ok(active);
-        };
-        let declared = &self.image.runtime.declared;
-        let of = |w: &Whole| declared.tree_sets[w.set.index()].of == Some(*set);
-        for whole in self.wholes.iter().filter(|w| of(w) && built.has(w.set)) {
-            let (TreeBuilder(mut tree), _) = self.frontend.build(
-                &whole.name,
-                inputs,
-                self.vocab(),
-                &self.image.config,
-                limits,
-            )?;
-            tree.settle();
-            let (symbols, mut caps) = (&self.image.symbols, Vec::new());
-            let mut hits = |when: &[crate::program::Match]| {
-                (tree.root().subtree())
-                    .any(|n| when.iter().any(|m| m.capture(symbols, n, &mut caps, &[])))
-            };
-            let hit: Vec<u32> = (0..guards.len() as u32)
-                .filter(|&g| hits(&guards[g as usize]))
-                .collect();
-            for (r, reads) in self.reads.iter().enumerate() {
-                if reads.contains(&whole.set) {
-                    active[r] = hit.clone();
-                }
-            }
-        }
-        Ok(active)
-    }
-
-    /// A stop's failure reason: its region's own when that meter ran out, else the pipeline's for its label.
-    fn reason(&self, limit: Option<&Limit>, stop: &Stop) -> String {
-        let reasons = &self.image.runtime.failures;
-        (limit
-            .filter(|l| l.label == stop.label)
-            .and_then(|l| l.reason.clone()))
-        .or_else(|| reasons.killed.get(&*stop.label).cloned())
-        .unwrap_or_else(|| reasons.other.clone())
-    }
+/// Whether a node's read is of what its items write at their own partition.
+fn written_own(node: &Node, read: Read) -> bool {
+    (node.writes.iter()).any(|w| w.at == Pos::Own && w.meets(read))
 }
 
-impl<'a> Run<'a> {
+/// A slot's writes as reads they change: its trees and its set's.
+pub(crate) fn wrote(s: u32, set: Id<TreeSet>) -> [Read; 2] {
+    [Read::part(TAG, s), Read::set(set.get() as u32)]
+}
+
+impl<'a> Context<'a> {
     fn node(&self, at: At) -> &'a Node {
         &self.engine.image.plan.nodes[at as usize]
     }
 
-    fn fail(&mut self, name: &str, reason: String, stop: Option<Stop>) {
-        if let Some(stop) = &stop {
-            self.engine.on(Event::Killed(stop));
-        }
-        let bytes = self.input(name).map_or(0, |i| i.bytes);
-        let failure = Failure {
-            name: name.into(),
-            reason,
-            bytes,
-            stop,
-        };
-        self.failed.insert(failure.name.clone());
-        self.session.inputs.fail(failure.clone());
-        self.failures.push(failure);
-    }
-
     fn input(&self, name: &str) -> Option<&Input<'a>> {
         self.at.get(name).map(|&k| &self.inputs[k as usize])
-    }
-
-    fn failed(&self, name: &str) -> bool {
-        self.failed.contains(name)
     }
 
     fn with_text<'s>(&'s self, input: &Input<'s>) -> Input<'s> {
@@ -333,76 +112,110 @@ impl<'a> Run<'a> {
         (0..self.inputs.len() as u32)
             .filter(|&i| {
                 let input = &self.inputs[i as usize];
-                self.session.inputs.fresh(input.name)
+                self.seen.fresh(input.name)
                     && input.grammar.is_some()
                     && !matches!(input.content, Content::Skipped(_))
-                    && !self.failed(input.name)
+                    && !self.failed.contains(input.name)
             })
             .collect()
     }
 
-    fn sets(res: &[Res]) -> TreeSets {
-        TreeSets(res.iter().fold(0, |m, r| match r {
-            Res::Trees { sets, .. } => m | sets.0,
-            _ => m,
-        }))
-    }
-
-    /// The slots a node's fan-out names: this run's parsed trees, or every slot of its sets.
-    fn slots(&self, fan_out: Option<Res>) -> Vec<u32> {
-        let trees = &self.session.trees;
-        match fan_out {
-            Some(Res::Parsed) => (trees.of(TreeSets::only(trees.input)))
-                .filter(|&s| {
-                    let slot = trees.slots[s as usize].as_ref().expect("a live slot");
-                    self.session.inputs.fresh(&slot.trees[0].name)
-                })
-                .collect(),
-            Some(Res::Trees { sets, .. }) => trees.of(sets).collect(),
-            _ => Vec::new(),
-        }
-    }
-
-    /// A tree's stop fails its input; a scope's stop over settled sets ends the node.
-    fn stopped(&mut self, at: At, s: u32, stop: Stop) {
-        let limit = self.engine.image.plan.limit(at);
-        let name = self.session.trees.slots[s as usize]
-            .as_ref()
-            .map(|slot| slot.trees[0].name.clone());
-        let fails = self.node(at).fan_out == Some(Res::Parsed) || stop.tree == Some(s);
-        match (fails, name) {
-            (true, Some(name)) => {
-                let reason = self.engine.reason(limit, &stop);
-                self.fail(&name, reason, Some(stop));
-                let set = (self.session.trees.drop(s, &mut self.epochs)).map(|slot| slot.set);
-                if let Some(set) = set {
-                    self.epochs.bump(Res::Trees {
-                        sets: TreeSets::only(set),
-                        shape: true,
-                    });
-                }
-            }
-            _ => self.stop = Some(stop),
-        }
-    }
-}
-
-impl World for Run<'_> {
-    type Held = Held;
-    type Writes = Writes;
-
-    /// Opens the trees a node reshapes and settles the others it reads, then names its partitions.
-    fn open(&mut self, at: At) -> Result<Vec<u32>, Stop> {
+    /// A node's items: inputs for reads and parses, one for sets, slots for walks.
+    fn partitions(&mut self, at: At) -> Vec<u32> {
         let node = self.node(at);
-        let reshapes = (node.writes.iter()).any(|w| matches!(w, Res::Trees { shape: true, .. }));
-        let open = match reshapes && node.fan_out.is_some() {
-            true => self.slots(node.fan_out),
-            false => Vec::new(),
+        let parsed = node.reads.contains(&Read::own(PARSED));
+        let own: Vec<Read> = (node.reads.iter())
+            .filter(|r| r.at == Pos::Own)
+            .copied()
+            .collect();
+        match node.op {
+            OpId::Read => read::partitions(self, parsed),
+            OpId::Parse => self.parsed(),
+            OpId::Sets => vec![0],
+            OpId::Walk(_) => (self.trees.live())
+                .filter(|(_, slot)| match parsed {
+                    true => slot.set == self.trees.input && self.seen.fresh(&slot.trees[0].name),
+                    false => own.contains(&Read::own(SET + slot.set.get() as u16)),
+                })
+                .map(|(s, _)| s)
+                .collect(),
+        }
+    }
+
+    /// Whether a slot holds a kind the node needs.
+    fn holds(&self, at: At, slot: &Slot) -> bool {
+        (self.node(at).needs.as_ref())
+            .is_none_or(|kinds| (slot.trees.iter()).any(|t| kinds.iter().any(|&k| !t.lacks(k))))
+    }
+
+    /// Whether a stop on a walk item fails its tree's input rather than ending the node.
+    fn fails(&self, at: At, s: u32, stop: &Stop) -> bool {
+        self.node(at).reads.contains(&Read::own(PARSED)) || stop.tree == Some(s)
+    }
+
+    fn fail(&mut self, name: &str, reason: String, stop: Option<Stop>) {
+        if let Some(stop) = &stop {
+            self.engine.on(Event::Killed(stop));
+        }
+        let bytes = self.input(name).map_or(0, |i| i.bytes);
+        let failure = Failure {
+            name: name.into(),
+            reason,
+            bytes,
+            stop,
         };
-        let vocab = self.engine.vocab();
-        (self.session.trees).ready(&open, Self::sets(&node.reads), vocab);
-        self.session.edges.begin_batch();
-        let limit = self.engine.image.plan.limit(at);
+        self.failed.insert(failure.name.clone());
+        self.seen.fail(failure.clone());
+        self.failures.push(failure);
+    }
+
+    /// The set indexes a node selects that its open builds, under each rule set's binding; a slot's
+    /// builds with its first reader.
+    fn wanted(&mut self, at: At) -> Vec<(Of, u32)> {
+        let node = self.node(at);
+        let read = |b: Id<TreeSet>| {
+            (node.reads.iter()).any(|&r| !written_own(node, r) && r.meets(Read::set(b.get())))
+        };
+        let mut out = Vec::new();
+        for &(region, ix) in node.selects.iter() {
+            if let Some(set) = region.checked_sub(crate::program::host::SETS) {
+                let bound = (0..self.engine.binds.len()).map(|r| self.engine.bind(r, Id::new(set)));
+                out.extend(bound.filter(|&b| read(b)).map(|b| (Of::Set(b.get()), ix)));
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out.retain(|k| self.index.get(k).is_none());
+        out
+    }
+
+    /// Settles the trees a node reads, builds the graph and the indexes it reads, enters its scope,
+    /// and returns its items, taking the slots it writes for them.
+    pub(crate) fn open(
+        &mut self,
+        state: &mut State,
+        at: At,
+        only: Option<&std::collections::BTreeSet<u32>>,
+    ) -> Result<Vec<u32>, Stop> {
+        let node = self.node(at);
+        let read: Vec<u32> = (node.reads.iter())
+            .filter(|&&r| !written_own(node, r))
+            .flat_map(|&r| self.trees.members(r))
+            .collect();
+        self.trees.ready(read, self.engine.vocab());
+        let follows = node
+            .reads
+            .iter()
+            .any(|r| (EDGES..EDGES + 64).contains(&r.res));
+        if follows && self.graph.get(&()).is_none() {
+            self.engine.on(Event::Built { res: ENDS, part: 0 });
+            let attributes = &self.engine.image.runtime.declared.edge_attributes;
+            let graph = Arc::new(Graph::new(attributes, state.edges.iter()));
+            self.graph
+                .put(&Reads::from_slice(&[Read::whole(ENDS)]), (), graph);
+        }
+        self.build_indexes(at);
+        let limit = node.limit.as_ref();
         let scope = self.limits.enter(
             limit.map_or("", |l| l.label),
             limit.and_then(|l| l.scope),
@@ -410,100 +223,154 @@ impl World for Run<'_> {
             None,
         );
         scope.spend()?;
-        self.scope = Some(scope);
-        Ok(op(node.op).partitions(self, at))
+        self.scopes.insert(at, scope);
+        let mut parts = self.partitions(at);
+        parts.retain(|p| only.is_none_or(|o| o.contains(p)));
+        if node.writes.iter().any(|w| w.at == Pos::Own) {
+            for &s in &parts {
+                let slot = self.trees.slots[s as usize].take().expect("a live slot");
+                state.held.insert(s, slot);
+            }
+        }
+        Ok(parts)
     }
 
-    fn holds(&self, part: u32, kinds: &[u16]) -> bool {
-        let slot = self.session.trees.slots[part as usize].as_ref();
-        slot.is_some_and(|slot| {
-            slot.trees
-                .iter()
-                .any(|t| kinds.iter().any(|&k| !t.lacks(k)))
-        })
+    fn build_indexes(&mut self, at: At) {
+        let wanted = self.wanted(at);
+        if wanted.is_empty() {
+            return;
+        }
+        let program = self
+            .engine
+            .image
+            .plan
+            .program(at)
+            .expect("a select runs in a walk");
+        let trees = Trees::Store {
+            slots: &self.trees.slots,
+            own: None,
+            reads: None,
+        };
+        let view = View::new(self.engine, program, self.limits, trees, at);
+        let built: Vec<_> = wanted
+            .par_iter()
+            .map(|&(of, ix)| index_entries(&view, of, ix))
+            .collect();
+        for (&(of, ix), entries) in wanted.iter().zip(built) {
+            let res = Read::set(of.id()).res;
+            self.engine.on(Event::Built { res, part: of.id() });
+            let reads = Reads::from_slice(&[Read::set(of.id())]);
+            self.index.publish(&reads, (of, ix), Arc::new(entries));
+        }
     }
 
-    fn epoch(&self, res: Res) -> u64 {
-        self.epochs.get(res)
+    /// The slot an item's node writes, moved out of the state for the item.
+    pub(crate) fn owned(&self, state: &mut State, at: At, part: u32) -> Option<Slot> {
+        (self.node(at).writes.iter())
+            .any(|w| w.at == Pos::Own)
+            .then(|| state.held.remove(&part))
+            .flatten()
     }
 
-    fn take(&mut self, at: At, part: u32) -> Option<Held> {
-        let node = self.node(at);
-        let owns = (node.fan_out).is_some_and(|f| node.writes.iter().any(|w| w.overlaps(f)));
-        owns.then(|| {
-            self.session.trees.slots[part as usize]
-                .take()
-                .expect("a live slot")
-        })
+    /// Runs one item: it reads the context and owns the slot it writes.
+    pub(crate) fn call(&self, at: At, part: u32, slot: Option<Slot>) -> Output {
+        match self.node(at).op {
+            OpId::Read => Output::Text(read::call(self, part)),
+            OpId::Parse => Output::Tree(parse::call(self, at, part)),
+            OpId::Sets => Output::Sets(sets::call(self)),
+            OpId::Walk(_) => walk::call(self, at, part, slot),
+        }
     }
 
-    fn call(&self, at: At, part: u32, held: Option<&mut Held>) -> Writes {
-        op(self.node(at).op).call(self, at, part, held)
-    }
-
-    fn set(
-        &mut self,
+    /// Writes one item's output into the state as it arrives; returns the reads its node may
+    /// requeue it by.
+    pub(crate) fn apply(
+        &self,
+        state: &mut State,
         at: At,
         part: u32,
-        held: Option<Held>,
-        writes: Writes,
-    ) -> Result<Vec<Delta>, Stop> {
-        if let Some(slot) = held {
-            if let Writes::Walk { wrote: true, .. } = writes {
-                self.session.trees.wrote(part, &mut self.epochs);
-                self.epochs.bump(Res::Trees {
-                    sets: TreeSets::only(slot.set),
-                    shape: true,
-                });
-            }
-            self.session.trees.slots[part as usize] = Some(slot);
+        output: Output,
+    ) -> Result<Reads, Stop> {
+        match output {
+            Output::Text(text) => read::apply(self, state, at, part, text),
+            Output::Tree(built) => parse::apply(self, state, at, part, built)?,
+            Output::Sets(built) => state.sets = Some(built),
+            Output::Walk {
+                done,
+                out,
+                slot,
+                wrote,
+            } => return walk::apply(self, state, at, part, done, out, slot, wrote),
         }
-        op(self.node(at).op).set(self, at, part, writes)
+        Ok(Reads::new())
     }
 
-    fn close(&mut self, _: At) -> bool {
-        self.scope = None;
-        let stop = self.stop.take();
-        stop.map(|stop| self.engine.on(Event::Killed(&stop)))
-            .is_some()
-    }
-
-    fn capped(&self, name: &str, passes: usize) {
-        self.engine.on(Event::Killed(&Stop::cut(
-            name.to_owned(),
-            "",
-            passes as u64,
-            passes as u64,
-        )));
-    }
-
-    fn release(&mut self, _: At, last: &[Res]) {
-        let engine = self.engine;
-        let on = |e: Event<'_>| engine.on(e);
-        for &res in last {
-            match res {
-                Res::Edges => self.graph.release(res, |_| Some(0), Graph::bytes, &on),
-                Res::Trees { sets, .. } => {
-                    let slots = &self.session.trees.slots;
-                    let gone = |&(of, _): &(Of, u32)| match of {
-                        Of::Set(set) => sets.has(Id::new(set)).then_some(set),
-                        Of::Slot(s) => (slots.get(s as usize).and_then(Option::as_ref))
-                            .is_none_or(|slot| sets.has(slot.set))
-                            .then_some(s),
-                    };
-                    let bytes = |e: &Entries| {
-                        e.values()
-                            .map(|v| v.len() * size_of::<crate::tree::value::Loc>())
-                            .sum()
-                    };
-                    self.index.release(res, gone, bytes, &on);
+    /// Puts back the held slots, makes a node's changes in partition order, and lets go of what no
+    /// later node reads. Returns the writes as reads, and whether a stop ended it.
+    pub(crate) fn close(&mut self, state: &mut State, at: At) -> (Vec<Read>, bool) {
+        self.scopes.remove(&at);
+        for (s, slot) in std::mem::take(&mut state.held) {
+            self.trees.wrote(s, slot);
+        }
+        let mut delta = std::mem::take(&mut state.delta);
+        for (name, text) in std::mem::take(&mut state.texts) {
+            match text {
+                Some(text) => _ = self.texts.insert(name, text),
+                None => _ = self.texts.remove(&name),
+            }
+        }
+        for (k, slot) in std::mem::take(&mut state.placed) {
+            let set = slot.set;
+            let s = self.trees.place(slot);
+            self.seen.seen(self.inputs[k as usize].name);
+            delta.extend(wrote(s, set));
+        }
+        for s in state.drops.drain(..) {
+            if let Some(slot) = self.trees.drop(s) {
+                delta.extend(wrote(s, slot.set));
+            }
+        }
+        if let Some(built) = state.sets.take() {
+            let old: std::collections::BTreeSet<u32> = (self.node(at).writes.iter())
+                .flat_map(|&w| self.trees.members(w))
+                .collect();
+            for s in old {
+                let set = self.trees.drop(s).expect("a live slot").set;
+                delta.extend(wrote(s, set));
+            }
+            for (set, trees) in built {
+                for t in trees {
+                    let s = self.trees.place(Slot::new(set, vec![t]));
+                    delta.extend(wrote(s, set));
                 }
-                _ => {}
             }
         }
+        for (_, (name, reason, stop)) in std::mem::take(&mut state.failures) {
+            self.fail(&name, reason, stop);
+        }
+        let attributes = &self.engine.image.runtime.declared.edge_attributes;
+        delta.extend(state.edges.changed(attributes).into_iter().map(Read::end));
+        self.index.merge(&delta);
+        self.graph.drop(&delta);
+        self.memo.merge(&delta);
+        let node = self.node(at);
+        let edges = |r: &&Read| (EDGES..EDGES + 64).contains(&r.res);
+        if node.last.iter().filter(edges).count() == node.reads.iter().filter(edges).count() {
+            self.graph.drop(&[Read::whole(ENDS)]);
+        }
+        let gone: Vec<Read> = (node.last.iter())
+            .filter_map(|r| Some(Read::set(r.tree_set()?)))
+            .collect();
+        self.index.merge(&gone);
+        let stopped = state
+            .stops
+            .remove(&at)
+            .map(|stop| self.engine.on(Event::Killed(&stop)))
+            .is_some();
+        (delta, stopped)
     }
 
-    fn on(&self, e: Event<'_>) {
+    pub(crate) fn on(&self, e: Event<'_>) {
         self.engine.on(e);
     }
 }

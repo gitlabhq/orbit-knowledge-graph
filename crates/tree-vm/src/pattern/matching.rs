@@ -1,4 +1,4 @@
-use super::{Cap, KindFilter, Pat, Text};
+use super::{Cap, DataSet, KindFilter, Pat, Text};
 use crate::tree::symbols::Symbols;
 use crate::tree::value::Loc;
 use crate::tree::{Node, NodeSpec};
@@ -6,6 +6,7 @@ use crate::tree::{Node, NodeSpec};
 pub fn matches(
     at: Node<'_>,
     symbols: &Symbols,
+    data: &[DataSet],
     anchor: Option<Node<'_>>,
     p: &Pat,
     caps: &mut [Cap],
@@ -23,6 +24,7 @@ pub fn matches(
     }
     let m = Matcher {
         symbols,
+        data,
         root: root.into(),
         path,
         bound,
@@ -66,6 +68,7 @@ pub fn anchor_kinds(p: &Pat) -> Option<(u8, &KindFilter)> {
 
 struct Matcher<'a, 't> {
     symbols: &'a Symbols,
+    data: &'a [DataSet],
     root: Loc,
     path: smallvec::SmallVec<[Node<'t>; 8]>,
     bound: &'a [(u16, u16)],
@@ -101,7 +104,7 @@ impl<'t> Matcher<'_, 't> {
                         && (*unflags & (1 << bit) == 0 || !set[bit])
                 });
                 flagged
-                    && kind.admits(n.kind)
+                    && kind.admits(n.kind, self.data)
                     && param.is_none_or(|slot| self.bound.contains(&(slot, n.kind)))
                     && (*field == 0 || *field == n.field)
                     && self.text(c, n, text)
@@ -117,7 +120,7 @@ impl<'t> Matcher<'_, 't> {
             } => {
                 if (*slot == 0 && Loc::from(c) != self.root)
                     || (*field != 0 && *field != n.field)
-                    || !test.admits(n)
+                    || !test.admits(n, self.data)
                     || guard.as_ref().is_some_and(|g| !self.at(c, g, caps))
                 {
                     return false;
@@ -137,10 +140,9 @@ impl<'t> Matcher<'_, 't> {
         match text {
             Text::Any => true,
             Text::Syms(set) if n.sym != 0 => set.contains(&n.sym),
-            Text::Syms(set) => {
-                let text = own();
-                set.iter().any(|&s| syms.name(s) == text)
-            }
+            Text::Syms(set) => set.contains(&syms.get(own())),
+            Text::Data(d, _) if n.sym != 0 => self.data[usize::from(*d)].syms.contains(&n.sym),
+            Text::Data(d, _) => self.data[usize::from(*d)].syms.contains(&syms.get(own())),
             Text::Prefix(prefix) => own().starts_with(&**prefix),
             Text::Regex(re) => re.is_match(own()),
         }
@@ -160,7 +162,7 @@ impl<'t> Matcher<'_, 't> {
                             break;
                         }
                         let n = child.node();
-                        if (*field == 0 || *field == n.field) && test.admits(n) {
+                        if (*field == 0 || *field == n.field) && test.admits(n, self.data) {
                             caps[*slot as usize].push(child.into());
                         }
                         next = child.next_sibling();
@@ -177,8 +179,10 @@ impl<'t> Matcher<'_, 't> {
                     clear(inner, caps);
                 }
                 Pat::Desc(inner, stop) => {
-                    let stop = stop.clone();
-                    let mut walk = c.descendants_pruned(move |d| stop.admits(d.kind()));
+                    let (kinds, negate): (Vec<u16>, _) =
+                        (stop.named(self.data).collect(), stop.negate);
+                    let mut walk =
+                        c.descendants_pruned(move |d| kinds.contains(&d.kind()) != negate);
                     if !walk.any(|d| self.at(d, inner, caps)) {
                         return false;
                     }
@@ -202,7 +206,7 @@ impl<'t> Matcher<'_, 't> {
                     let from = next;
                     let mut found = false;
                     if kinds_of(kid)
-                        .is_some_and(|f| !f.negate && f.kinds.iter().all(|&k| c.tree().lacks(k)))
+                        .is_some_and(|f| !f.negate && f.named(self.data).all(|k| c.tree().lacks(k)))
                     {
                         next = None;
                     }
