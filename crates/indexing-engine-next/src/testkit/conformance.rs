@@ -33,7 +33,7 @@ impl Testkit {
     }
 
     async fn plan_tasks_of<P: Planner, W: Worker>(&self, fired: Fired) -> Vec<PlannedTask> {
-        let planner = self.get_or_start_pod().find_planner(P::NAME);
+        let planner = self.pod.find_planner(P::NAME);
         let plan = match planner.plan(fired).await {
             Ok(plan) => plan,
             Err(error) => panic!("the planner {} failed: {error}", P::NAME),
@@ -98,7 +98,7 @@ impl Testkit {
     }
 
     async fn check_sweep<P: Planner>(&self) {
-        let planner = self.get_or_start_pod().find_planner(P::NAME);
+        let planner = self.pod.find_planner(P::NAME);
         let mut cursor = None;
         for _ in 0..MAX_SWEEP_PAGES {
             let sweep = Fired::Sweep {

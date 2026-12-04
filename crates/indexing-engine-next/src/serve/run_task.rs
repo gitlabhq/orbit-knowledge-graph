@@ -8,15 +8,16 @@ use anyhow::anyhow;
 use tokio::sync::OwnedSemaphorePermit;
 
 use super::Runner;
+use super::leases::Acquisition;
+use super::submit::submit_task;
 use crate::builder::{ErasedWorker, RegisteredWorker};
 use crate::config::LaneConfig;
-use crate::event::{Failure, TaskStep};
+use crate::event::{EngineEvent, Failure, TaskStep};
 use crate::lane::Lane;
-use crate::lease::{Acquisition, Hold};
+use crate::lease::Hold;
 use crate::ledger::{LedgerEntry, TaskEnd, TaskResult};
 use crate::next_step::{Attempt, FailedRun, NextStep};
 use crate::stream::StreamEvent;
-use crate::submit::submit_task;
 use crate::task::{Delivery, TaskMessage, TaskProgress};
 use crate::versioned::{Revision, Versioned, WriteOutcome};
 use crate::worker::{
@@ -72,9 +73,9 @@ impl Runner {
 
     async fn refuse_delivery(&self, delivery: &Delivery, refused: FailedRun, lane: &LaneConfig) {
         let message = &delivery.message;
-        let now = self.ports.clock.now().await;
+        let now = self.backend.clock.now().await;
 
-        if let Err(error) = self.ports.pending.clear_if_still_pending(message).await {
+        if let Err(error) = self.backend.pending.clear_if_still_pending(message).await {
             let failure = Failure::new("pending_clear_failed", error);
             self.observe_port_call_failure(message, now, failure);
         }
@@ -142,9 +143,9 @@ impl Runner {
 
     async fn keep_in_flight(&self, delivery: &Delivery) -> Infallible {
         loop {
-            self.ports.clock.sleep(self.progress_ack_every).await;
+            self.backend.clock.sleep(self.progress_ack_every).await;
             if let Err(error) = delivery.in_flight.ack_progress().await {
-                let now = self.ports.clock.now().await;
+                let now = self.backend.clock.now().await;
                 let failure = Failure::new("ack_progress_failed", error);
                 self.observe_port_call_failure(&delivery.message, now, failure);
             }
@@ -153,16 +154,17 @@ impl Runner {
 
     async fn start_task(&self, delivery: &Delivery) -> anyhow::Result<TrackedRun> {
         let message = &delivery.message;
-        let now = self.ports.clock.now().await;
+        let now = self.backend.clock.now().await;
         let run = self.track_run(delivery, now).await;
-        let cleared_pending = self.ports.pending.clear_if_still_pending(message).await?;
+        let cleared_pending = self.backend.pending.clear_if_still_pending(message).await?;
 
         let started = TaskStep::Started {
             cleared_pending,
             waited: message.waited_until(now),
             attempt: run.progress.attempts_used + 1,
         };
-        self.observer.observe(&message.build_event(now, started));
+        self.observer
+            .observe(&EngineEvent::of_task(message, now, started));
         Ok(run)
     }
 
@@ -205,7 +207,16 @@ impl Runner {
             let tenant = message.tenant.clone();
             let lane = message.lane.clone();
             let observer = self.observer.as_ref();
-            let submitted = submit_task(&self.ports, observer, message.job, tenant, child, lane);
+            let ledger = self.ledger.as_ref();
+            let submitted = submit_task(
+                &self.backend,
+                ledger,
+                observer,
+                message.job,
+                tenant,
+                child,
+                lane,
+            );
             if let Err(error) = submitted.await {
                 return self
                     .abandon_run(message, "child_submit_failed", error)
@@ -215,11 +226,13 @@ impl Runner {
 
         let result = match outcome.completion {
             Completion::Done(output) => {
-                let done = StreamEvent::done(&message.worker, output, message.lane.clone());
-                if let Err(error) = self.ports.events.publish(done).await {
-                    return self
-                        .abandon_run(message, "done_publish_failed", error)
-                        .await;
+                if let Some(events) = &self.backend.events {
+                    let done = StreamEvent::done(&message.worker, output, message.lane.clone());
+                    if let Err(error) = events.publish(done).await {
+                        return self
+                            .abandon_run(message, "done_publish_failed", error)
+                            .await;
+                    }
                 }
                 TaskResult::Done
             }
@@ -233,12 +246,13 @@ impl Runner {
         }
         let released_lease = self.close_task(delivery, hold, &run.stored).await;
 
-        let now = self.ports.clock.now().await;
+        let now = self.backend.clock.now().await;
         let finished = TaskStep::Finished {
             released_lease,
             changed,
         };
-        self.observer.observe(&message.build_event(now, finished));
+        self.observer
+            .observe(&EngineEvent::of_task(message, now, finished));
     }
 
     async fn fail_task(
@@ -254,7 +268,7 @@ impl Runner {
         let stored = &run.stored;
         let progress = run.progress;
 
-        let now = self.ports.clock.now().await;
+        let now = self.backend.clock.now().await;
         let next = NextStep::decide(failed, progress.attempts_used, progress.age_at(now), lane);
         match &next {
             NextStep::Retry { after } => {
@@ -293,7 +307,8 @@ impl Runner {
         }
 
         let failed = TaskStep::Failed { failure, next };
-        self.observer.observe(&message.build_event(now, failed));
+        self.observer
+            .observe(&EngineEvent::of_task(message, now, failed));
     }
 
     async fn redeliver(
@@ -305,7 +320,7 @@ impl Runner {
         after: Duration,
     ) {
         let message = &delivery.message;
-        let now = self.ports.clock.now().await;
+        let now = self.backend.clock.now().await;
 
         if stored.value != Some(progress) {
             self.record_progress(message, stored.revision, progress, now)
@@ -327,7 +342,7 @@ impl Runner {
         to: &Lane,
     ) -> anyhow::Result<()> {
         let moved = delivery.message.move_to(to.clone(), progress);
-        self.ports.queue.publish(moved).await?;
+        self.backend.queue.publish(moved).await?;
 
         self.close_task(delivery, hold, stored).await;
         Ok(())
@@ -340,11 +355,11 @@ impl Runner {
         stored: &Versioned<TaskProgress>,
     ) -> bool {
         let message = &delivery.message;
-        let now = self.ports.clock.now().await;
+        let now = self.backend.clock.now().await;
 
         if stored.value.is_some()
             && let Err(error) = self
-                .ports
+                .backend
                 .progress
                 .delete(&message.task, stored.revision)
                 .await
@@ -377,7 +392,7 @@ impl Runner {
             rows,
             result,
         };
-        self.ports.ledger.record(LedgerEntry::TaskEnded(end)).await
+        self.ledger.record(LedgerEntry::TaskEnded(end)).await
     }
 
     async fn record_progress(
@@ -388,7 +403,7 @@ impl Runner {
         now: SystemTime,
     ) {
         let written = self
-            .ports
+            .backend
             .progress
             .write(&message.task, expected, &progress)
             .await;
@@ -428,10 +443,10 @@ impl Runner {
         }
 
         let message = &delivery.message;
-        match self.ports.progress.read(&message.task).await {
+        match self.backend.progress.read(&message.task).await {
             Ok(stored) => stored,
             Err(error) => {
-                let now = self.ports.clock.now().await;
+                let now = self.backend.clock.now().await;
                 let failure = Failure::new("progress_read_failed", error);
                 self.observe_port_call_failure(message, now, failure);
                 Versioned::absent()
@@ -440,14 +455,16 @@ impl Runner {
     }
 
     async fn abandon_run(&self, message: &TaskMessage, kind: &'static str, error: impl Display) {
-        let now = self.ports.clock.now().await;
+        let now = self.backend.clock.now().await;
         let abandoned = TaskStep::Abandoned(Failure::new(kind, error));
-        self.observer.observe(&message.build_event(now, abandoned));
+        self.observer
+            .observe(&EngineEvent::of_task(message, now, abandoned));
     }
 
     fn observe_port_call_failure(&self, message: &TaskMessage, at: SystemTime, failure: Failure) {
         let failed = TaskStep::PortCallFailed(failure);
-        self.observer.observe(&message.build_event(at, failed));
+        self.observer
+            .observe(&EngineEvent::of_task(message, at, failed));
     }
 }
 

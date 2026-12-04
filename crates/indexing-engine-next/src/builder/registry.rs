@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 
@@ -41,7 +42,8 @@ pub(crate) struct PlannerEntry {
 pub(crate) struct ReconcilerEntry {
     pub(crate) name: &'static str,
     pub(crate) writes: &'static [&'static str],
-    reconciler: Arc<dyn ErasedReconciler>,
+    pub(crate) every: Duration,
+    pub(crate) reconciler: Arc<dyn ErasedReconciler>,
 }
 
 #[async_trait]
@@ -91,16 +93,16 @@ impl Registry {
         self.planners.get(name).map(|entry| &entry.planner)
     }
 
-    pub(crate) fn find_reconciler(&self, name: &str) -> Option<&Arc<dyn ErasedReconciler>> {
-        self.reconcilers.get(name).map(|entry| &entry.reconciler)
-    }
-
     pub(crate) fn list_registered_pools(&self) -> &BTreeSet<&'static str> {
         &self.pools
     }
 
     pub(crate) fn list_planners(&self) -> impl Iterator<Item = &PlannerEntry> {
         self.planners.values()
+    }
+
+    pub(crate) fn list_reconcilers(&self) -> impl Iterator<Item = &ReconcilerEntry> {
+        self.reconcilers.values()
     }
 }
 
@@ -142,6 +144,7 @@ impl ReconcilerEntry {
         Self {
             name: R::NAME,
             writes: R::WRITES,
+            every: R::EVERY,
             reconciler: Arc::new(reconciler),
         }
     }

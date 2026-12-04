@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use crate::config::{LaneConfig, format_duration};
-use crate::event::Failure;
+use crate::failure::Failure;
 use crate::lane::Lane;
 use crate::worker::{EncodedOutcome, TaskError, TaskErrorKind};
 
