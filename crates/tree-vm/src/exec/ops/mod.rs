@@ -12,10 +12,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::id::Id;
 use crate::exec::res::{Edges, Index, Of, Rows, Trees as Slots};
-use crate::exec::store::{ENDS, Read, Reads, Store, TAG};
+use crate::exec::store::{EDGES, ENDS, PARSED, Pos, Read, Reads, SET, Store, TAG};
 use crate::exec::{Content, Engine, Failure, Input, Source};
 use crate::observe::Event;
-use crate::plan::{At, Item, Node, OpId, Res};
+use crate::plan::{At, Item, Node, OpId};
 use crate::program::TreeSets;
 use crate::sentinel::{Meter, Stop};
 use crate::tree::graph::Graph;
@@ -77,6 +77,16 @@ pub(crate) struct Context<'a> {
     failures: Vec<Failure>,
 }
 
+/// The tree sets a node reads that no write at its own partition meets.
+fn read_sets(node: &Node) -> TreeSets {
+    (node.reads.iter())
+        .filter(|r| !node.writes.iter().any(|w| w.at == Pos::Own && w.meets(**r)))
+        .filter_map(|r| r.tree_set())
+        .fold(TreeSets::default(), |m, s| {
+            TreeSets(m.0 | TreeSets::only(Id::new(s)).0)
+        })
+}
+
 /// A slot's writes as reads they change: its trees and its set's.
 pub(crate) fn wrote(s: u32, set: Id<TreeSet>) -> [Read; 2] {
     [Read::part(TAG, s), Read::set(set.get() as u32)]
@@ -118,17 +128,22 @@ impl<'a> Context<'a> {
     /// A node's items: inputs for reads and parses, one for sets, slots for walks.
     fn partitions(&mut self, at: At) -> Vec<u32> {
         let node = self.node(at);
-        match (node.op, node.fan_out) {
-            (OpId::Read, fan_out) => read::partitions(self, fan_out),
-            (OpId::Parse, _) => self.parsed(),
-            (OpId::Sets, _) => vec![0],
-            (OpId::Walk(_), Some(Res::Parsed)) => (self.trees.live())
-                .filter(|(_, slot)| slot.set == self.trees.input)
-                .filter(|(_, slot)| self.seen.fresh(&slot.trees[0].name))
+        let parsed = node.reads.contains(&Read::own(PARSED));
+        let own: Vec<Read> = (node.reads.iter())
+            .filter(|r| r.at == Pos::Own)
+            .copied()
+            .collect();
+        match node.op {
+            OpId::Read => read::partitions(self, parsed),
+            OpId::Parse => self.parsed(),
+            OpId::Sets => vec![0],
+            OpId::Walk(_) => (self.trees.live())
+                .filter(|(_, slot)| match parsed {
+                    true => slot.set == self.trees.input && self.seen.fresh(&slot.trees[0].name),
+                    false => own.contains(&Read::own(SET + slot.set.get() as u16)),
+                })
                 .map(|(s, _)| s)
                 .collect(),
-            (OpId::Walk(_), Some(Res::Trees { sets, .. })) => self.trees.of(sets),
-            (OpId::Walk(_), _) => Vec::new(),
         }
     }
 
@@ -140,7 +155,7 @@ impl<'a> Context<'a> {
 
     /// Whether a stop on a walk item fails its tree's input rather than ending the node.
     fn fails(&self, at: At, s: u32, stop: &Stop) -> bool {
-        self.node(at).fan_out == Some(Res::Parsed) || stop.tree == Some(s)
+        self.node(at).reads.contains(&Read::own(PARSED)) || stop.tree == Some(s)
     }
 
     fn fail(&mut self, name: &str, reason: String, stop: Option<Stop>) {
@@ -163,7 +178,7 @@ impl<'a> Context<'a> {
     /// builds with its first reader.
     fn wanted(&mut self, at: At) -> Vec<(Of, u32)> {
         let node = self.node(at);
-        let read = node.foreign();
+        let read = read_sets(node);
         let mut out = Vec::new();
         for &(region, ix) in node.selects.iter() {
             if let Some(set) = region.checked_sub(crate::program::host::SETS) {
@@ -190,16 +205,13 @@ impl<'a> Context<'a> {
         only: Option<&std::collections::BTreeSet<u32>>,
     ) -> Result<Vec<u32>, Stop> {
         let node = self.node(at);
-        self.trees.ready(node.foreign(), self.engine.vocab());
+        self.trees.ready(read_sets(node), self.engine.vocab());
         let follows = node
             .reads
             .iter()
-            .any(|r| matches!(r, Res::Edges(k) if *k != 0));
+            .any(|r| (EDGES..EDGES + 64).contains(&r.res));
         if follows && self.graph.get(&()).is_none() {
-            self.engine.on(Event::Built {
-                res: Res::Edges(u64::MAX),
-                part: 0,
-            });
+            self.engine.on(Event::Built { res: ENDS, part: 0 });
             let attributes = &self.engine.image.runtime.declared.edge_attributes;
             let graph = Arc::new(Graph::new(attributes, state.edges.iter()));
             self.graph
@@ -217,7 +229,7 @@ impl<'a> Context<'a> {
         self.scopes.insert(at, scope);
         let mut parts = self.partitions(at);
         parts.retain(|p| only.is_none_or(|o| o.contains(p)));
-        if node.owns() {
+        if node.writes.iter().any(|w| w.at == Pos::Own) {
             for &s in &parts {
                 let slot = self.trees.slots[s as usize].take().expect("a live slot");
                 state.held.insert(s, slot);
@@ -248,10 +260,7 @@ impl<'a> Context<'a> {
             .map(|&(of, ix)| index_entries(&view, of, ix))
             .collect();
         for (&(of, ix), entries) in wanted.iter().zip(built) {
-            let res = Res::Trees {
-                sets: TreeSets::only(Id::new(of.id())),
-                shape: false,
-            };
+            let res = Read::set(of.id()).res;
             self.engine.on(Event::Built { res, part: of.id() });
             let reads = Reads::from_slice(&[Read::set(of.id())]);
             self.index.publish(&reads, (of, ix), Arc::new(entries));
@@ -260,7 +269,8 @@ impl<'a> Context<'a> {
 
     /// The slot an item's node writes, moved out of the state for the item.
     pub(crate) fn owned(&self, state: &mut State, at: At, part: u32) -> Option<Slot> {
-        (self.node(at).owns())
+        (self.node(at).writes.iter())
+            .any(|w| w.at == Pos::Own)
             .then(|| state.held.remove(&part))
             .flatten()
     }
@@ -324,7 +334,11 @@ impl<'a> Context<'a> {
             }
         }
         if let Some(built) = state.sets.take() {
-            for s in self.trees.of(crate::plan::sets(&self.node(at).writes)) {
+            let sets = (self.node(at).writes.iter()).filter_map(|w| w.tree_set());
+            let old = sets.fold(TreeSets::default(), |m, s| {
+                TreeSets(m.0 | TreeSets::only(Id::new(s)).0)
+            });
+            for s in self.trees.of(old) {
                 let set = self.trees.drop(s).expect("a live slot").set;
                 delta.extend(wrote(s, set));
             }
@@ -343,17 +357,15 @@ impl<'a> Context<'a> {
         self.index.merge(&delta);
         self.graph.drop(&delta);
         self.memo.merge(&delta);
-        for &res in self.node(at).last.iter() {
-            match res {
-                Res::Edges(_) => _ = self.graph.drop(&[Read::whole(ENDS)]),
-                Res::Trees { sets, .. } => {
-                    let gone: Vec<Read> =
-                        sets.iter().map(|set| Read::set(set.get() as u32)).collect();
-                    self.index.merge(&gone);
-                }
-                _ => {}
-            }
+        let node = self.node(at);
+        let edges = |r: &&Read| (EDGES..EDGES + 64).contains(&r.res);
+        if node.last.iter().filter(edges).count() == node.reads.iter().filter(edges).count() {
+            self.graph.drop(&[Read::whole(ENDS)]);
         }
+        let gone: Vec<Read> = (node.last.iter())
+            .filter_map(|r| Some(Read::set(r.tree_set()?)))
+            .collect();
+        self.index.merge(&gone);
         let stopped = state
             .stops
             .remove(&at)

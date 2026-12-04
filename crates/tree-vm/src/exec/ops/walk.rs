@@ -4,7 +4,7 @@ use crate::base::id::Id;
 use crate::exec::edit;
 use crate::exec::ops::{Context, Output, State, wrote};
 use crate::exec::res::settle;
-use crate::exec::store::{Read, Reads, SHAPE, TAG};
+use crate::exec::store::{EDGES, Read, Reads, SHAPE, SHAPES, TAG};
 use crate::plan::{At, Item};
 use crate::sentinel::Stop;
 use crate::tree::value::{Loc, Val};
@@ -30,14 +30,14 @@ pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> 
         };
     }
     if let Some(slot) = &mut held {
-        match node.reshapes() {
+        match (node.writes.iter()).any(|w| (SHAPES..EDGES).contains(&w.res)) {
             true => slot.trees.iter_mut().for_each(Tree::reopen),
             false => settle(slot, cx.trees.input, cx.engine.vocab()),
         }
     }
     let engine = cx.engine;
     let program = (engine.image.plan.program(at)).expect("a walk node runs a program");
-    let read = node.foreign().0;
+    let read = super::read_sets(node).0;
     macro_rules! trees {
         () => {
             Trees::Store {

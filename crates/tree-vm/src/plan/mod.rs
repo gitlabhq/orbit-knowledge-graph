@@ -9,10 +9,11 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use crate::base::id::Id;
+use crate::exec::store::{EDGES, Pos, Read};
 use crate::pattern::{Pat, Text};
 use crate::program::expr::Expr;
 use crate::program::host::Entry;
-use crate::program::{Cache, Match, Template, TreeSets};
+use crate::program::{Cache, Match, Template};
 use crate::tree::symbols::Symbols;
 
 pub(crate) type At = u32;
@@ -37,34 +38,6 @@ pub(crate) struct Item {
     pub(crate) part: u32,
 }
 
-/// A resource: the scheduler keys deltas and fan-out by it, and never looks inside.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Res {
-    /// The trees of these sets; `shape` when a write may move nodes, not only tag them.
-    Trees {
-        sets: TreeSets,
-        shape: bool,
-    },
-    /// The edges of these kinds, one bit per kind.
-    Edges(u64),
-    /// The client's inputs.
-    Inputs,
-    Texts,
-    Parsed,
-    Failures,
-    Rows,
-}
-
-impl Res {
-    pub(crate) fn overlaps(self, other: Res) -> bool {
-        match (self, other) {
-            (Res::Trees { sets: a, .. }, Res::Trees { sets: b, .. }) => a.0 & b.0 != 0,
-            (Res::Edges(a), Res::Edges(b)) => a & b != 0,
-            (a, b) => a == b,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OpId {
     Read,
@@ -77,11 +50,10 @@ pub(crate) enum OpId {
 pub(crate) struct Node {
     pub(crate) name: String,
     pub(crate) op: OpId,
-    pub(crate) reads: Vec<Res>,
-    pub(crate) writes: Vec<Res>,
+    pub(crate) reads: Vec<Read>,
+    pub(crate) writes: Vec<Read>,
     /// The kinds one of which a partition of the resource holds for the node to do anything.
     pub(crate) needs: Option<Box<[u16]>>,
-    pub(crate) fan_out: Option<Res>,
     pub(crate) limit: Option<Limit>,
     /// The indexes its rules select, by tree region: a set's, or each slot's.
     pub(crate) selects: Box<[(u32, u32)]>,
@@ -89,7 +61,7 @@ pub(crate) struct Node {
     /// partition's item of each.
     pub(crate) waits: Box<[(At, bool)]>,
     /// What it reads that no later node reads, let go when it closes.
-    pub(crate) last: Box<[Res]>,
+    pub(crate) last: Box<[Read]>,
 }
 
 /// A meter a node runs under, named by the budget that set it.
@@ -374,16 +346,26 @@ impl Plan {
     }
 
     /// Ranks the nodes into SCCs: a node that writes edges a node at or before it reads closes a
-    /// cycle over the nodes between them.
+    /// cycle over the nodes between them. A node waits for an earlier one that writes what it
+    /// reads, only for the same partition's item when both touch it at their own partition.
     pub(crate) fn rank(&mut self) {
-        let edges = |rs: &[Res]| {
-            rs.iter()
-                .fold(0, |m, r| m | if let Res::Edges(k) = r { *k } else { 0 })
+        let touch = |rs: &[Read], ws: &[Read]| -> Vec<(Read, Read)> {
+            (rs.iter())
+                .flat_map(|&r| {
+                    ws.iter()
+                        .filter(move |w| w.res == r.res)
+                        .map(move |&w| (r, w))
+                })
+                .collect()
+        };
+        let edges = |rs: &[Read], ws: &[Read]| {
+            touch(rs, ws)
+                .iter()
+                .any(|(r, _)| (EDGES..EDGES + 64).contains(&r.res))
         };
         let mut sccs: Vec<Scc> = Vec::new();
         for (n, node) in self.nodes.iter().enumerate() {
-            let wrote = edges(&node.writes);
-            let back = (0..=n).find(|&m| edges(&self.nodes[m].reads) & wrote != 0);
+            let back = (0..=n).find(|&m| edges(&self.nodes[m].reads, &node.writes));
             let mut scc = Scc {
                 nodes: n as At..n as At + 1,
                 cyclic: back.is_some(),
@@ -405,23 +387,22 @@ impl Plan {
         };
         let waits: Vec<Box<[(At, bool)]>> = (0..self.nodes.len())
             .map(|n| {
-                let node = &self.nodes[n];
                 (0..n)
-                    .filter(|&m| {
-                        self.nodes[m]
-                            .writes
+                    .filter_map(|m| {
+                        let met = touch(&self.nodes[n].reads, &self.nodes[m].writes);
+                        let own = met
                             .iter()
-                            .any(|&w| node.reads.iter().any(|&r| r.overlaps(w)))
+                            .all(|(r, w)| r.at == Pos::Own && w.at == Pos::Own);
+                        (!met.is_empty()).then_some((m as At, own && !cyclic(n) && !cyclic(m)))
                     })
-                    .map(|m| (m as At, !cyclic(n) && !cyclic(m) && self.parted(m, n)))
                     .collect()
             })
             .collect();
-        let last: Vec<Box<[Res]>> = (0..self.nodes.len())
+        let last: Vec<Box<[Read]>> = (0..self.nodes.len())
             .map(|n| {
                 let later = || self.nodes[n + 1..].iter().flat_map(|m| m.reads.iter());
                 (self.nodes[n].reads.iter().copied())
-                    .filter(|&r| !later().any(|&o| o.overlaps(r)))
+                    .filter(|r| !later().any(|o| o.res == r.res))
                     .collect()
             })
             .collect();
@@ -429,48 +410,4 @@ impl Plan {
             (node.waits, node.last) = (waits, last);
         }
     }
-
-    /// Whether a later node reads only trees of the partitions an earlier one writes, both walking
-    /// and writing the same slots, so each of its items waits only for its own partition's.
-    fn parted(&self, m: usize, n: usize) -> bool {
-        let (earlier, node) = (&self.nodes[m], &self.nodes[n]);
-        let Some(Res::Trees { sets: own, .. }) = node.fan_out else {
-            return false;
-        };
-        earlier.fan_out == node.fan_out
-            && earlier.owns()
-            && node.owns()
-            && node.selects.is_empty()
-            && (node.reads.iter())
-                .all(|r| matches!(r, Res::Trees { sets, .. } if sets.0 & !own.0 == 0))
-    }
-}
-
-impl Node {
-    /// Whether its edges are kept across runs: written per parsed input, before the sets settle.
-    pub(crate) fn keeps(&self) -> bool {
-        self.fan_out == Some(Res::Parsed)
-    }
-
-    /// Whether it writes the slots it fans out over.
-    pub(crate) fn owns(&self) -> bool {
-        (self.fan_out).is_some_and(|f| self.writes.iter().any(|w| w.overlaps(f)))
-    }
-
-    pub(crate) fn reshapes(&self) -> bool {
-        (self.writes.iter()).any(|w| matches!(w, Res::Trees { shape: true, .. }))
-    }
-
-    /// The tree sets it reads that are not its own to write.
-    pub(crate) fn foreign(&self) -> TreeSets {
-        let own = if self.owns() { sets(&self.writes).0 } else { 0 };
-        TreeSets(sets(&self.reads).0 & !own)
-    }
-}
-
-pub(crate) fn sets(res: &[Res]) -> TreeSets {
-    TreeSets(res.iter().fold(0, |m, r| match r {
-        Res::Trees { sets, .. } => m | sets.0,
-        _ => m,
-    }))
 }

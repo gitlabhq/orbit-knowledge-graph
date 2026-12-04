@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use crate::base::id::Id;
-use crate::plan::Res;
 use crate::program::counters::Counts;
 use crate::sentinel::Stop;
 use crate::tree::NodeSpec;
@@ -86,7 +85,7 @@ pub enum Event<'a> {
     },
     /// A derived value built.
     Built {
-        res: Res,
+        res: u16,
         part: u32,
     },
     Fired {

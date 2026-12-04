@@ -44,7 +44,9 @@ impl Engine {
             .collect();
         left.iter().for_each(|&s| _ = session.trees.drop(s));
         session.edges.drop_where(|i| {
-            !self.image.plan.nodes[i.at as usize].keeps() || left.contains(&i.part)
+            !(self.image.plan.nodes[i.at as usize].reads)
+                .contains(&crate::exec::store::Read::own(crate::exec::store::PARSED))
+                || left.contains(&i.part)
         });
         session.trees.input = input;
         let Session {

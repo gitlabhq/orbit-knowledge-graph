@@ -6,67 +6,99 @@ use smallvec::SmallVec;
 
 use crate::tree::graph::End;
 
-/// One read: a resource, and where in it (a partition, an edge end), or none for all of it.
+/// One read: a resource, and where in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Read {
-    res: u8,
-    at: Option<u64>,
+    pub(crate) res: u16,
+    pub(crate) at: Pos,
 }
 
-/// The kit's resource ids: a slot's trees as tagged and as shaped, the edge ends, a whole tree set,
-/// and a module's state on a slot.
-pub(crate) const TAG: u8 = 0;
-pub(crate) const SHAPE: u8 = 1;
-pub(crate) const ENDS: u8 = 2;
-const SET: u8 = 3;
-const STATE: u8 = 128;
-pub(crate) const ROUND: u8 = 127;
+/// All of a resource, the partition the reading item runs on, or one position (a slot, an edge end,
+/// a round).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum Pos {
+    All,
+    Own,
+    Is(u64),
+}
+
+/// The kit's resources: a slot's trees as tagged and as shaped, the edge ends, the inputs, their
+/// texts, the inputs parsed, failures, rows, memo rounds, then per tree set its trees and its shape,
+/// per edge kind its edges, and per module its state.
+pub(crate) const TAG: u16 = 0;
+pub(crate) const SHAPE: u16 = 1;
+pub(crate) const ENDS: u16 = 2;
+pub(crate) const INPUTS: u16 = 3;
+pub(crate) const TEXTS: u16 = 4;
+pub(crate) const PARSED: u16 = 5;
+pub(crate) const FAILURES: u16 = 6;
+pub(crate) const ROWS: u16 = 7;
+pub(crate) const ROUND: u16 = 8;
+pub(crate) const SET: u16 = 16;
+pub(crate) const SHAPES: u16 = SET + 64;
+pub(crate) const EDGES: u16 = SHAPES + 64;
+const STATE: u16 = EDGES + 64;
 
 impl Read {
-    pub(crate) fn part(res: u8, at: u32) -> Read {
+    pub(crate) fn part(res: u16, at: u32) -> Read {
         Read {
             res,
-            at: Some(u64::from(at)),
+            at: Pos::Is(u64::from(at)),
         }
     }
 
-    pub(crate) fn whole(res: u8) -> Read {
-        Read { res, at: None }
+    pub(crate) fn whole(res: u16) -> Read {
+        Read { res, at: Pos::All }
+    }
+
+    pub(crate) fn own(res: u16) -> Read {
+        Read { res, at: Pos::Own }
     }
 
     pub(crate) fn end(e: End) -> Read {
         Read {
             res: ENDS,
-            at: Some(FxBuildHasher.hash_one(e)),
+            at: Pos::Is(FxBuildHasher.hash_one(e)),
         }
     }
 
-    /// A whole tree set; sets fit in 64 ids, so set ids stay below the module states.
+    /// A whole tree set.
     pub(crate) fn set(set: u32) -> Read {
         assert!(set < 64, "a tree set id fits TreeSets");
-        Read::whole(SET + set as u8)
+        Read::whole(SET + set as u16)
     }
 
     /// A module's state on one slot.
     pub(crate) fn state(module: u8, slot: u32) -> Read {
-        let res = STATE
-            .checked_add(module)
-            .expect("at most 128 module states");
-        Read::part(res, slot)
+        Read::part(STATE + u16::from(module), slot)
     }
 
     /// The slot a read of a slot's trees or state names.
     pub(crate) fn part_of(self) -> Option<u32> {
-        self.at.filter(|_| self.res != ENDS).map(|at| at as u32)
+        match self.at {
+            Pos::Is(at) if self.res <= SHAPE || self.res >= STATE => Some(at as u32),
+            _ => None,
+        }
     }
 
     /// The memo round a read names.
     pub(crate) fn round(self) -> Option<u32> {
-        self.at.filter(|_| self.res == ROUND).map(|at| at as u32)
+        match self.at {
+            Pos::Is(at) if self.res == ROUND => Some(at as u32),
+            _ => None,
+        }
     }
 
-    fn meets(self, other: Read) -> bool {
-        self.res == other.res && (self.at.is_none() || other.at.is_none() || self.at == other.at)
+    /// The tree set whose trees or shape it reads.
+    pub(crate) fn tree_set(self) -> Option<u32> {
+        (SET..EDGES)
+            .contains(&self.res)
+            .then(|| u32::from((self.res - SET) % 64))
+    }
+
+    pub(crate) fn meets(self, other: Read) -> bool {
+        self.res == other.res
+            && (self.at == Pos::All || other.at == Pos::All || self.at == other.at)
     }
 }
 
@@ -123,8 +155,8 @@ impl<K: Hash + Eq + Clone, V> Store<K, V> {
         let mut met: Vec<Read> = Vec::new();
         for &d in &delta {
             match d.at {
-                Some(_) => met.extend([d, Read::whole(d.res)]),
-                None => met.extend(self.readers.keys().filter(|r| r.res == d.res)),
+                Pos::All => met.extend(self.readers.keys().filter(|r| r.res == d.res)),
+                _ => met.extend([d, Read::whole(d.res)]),
             }
         }
         let mut gone = Vec::new();

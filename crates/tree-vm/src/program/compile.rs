@@ -3,9 +3,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::base::error::Error;
 use crate::base::id::Id;
+use crate::exec::store::{EDGES, FAILURES, INPUTS, PARSED, Pos, ROWS, Read, SET, SHAPES, TEXTS};
 use crate::pattern::{self, Shapes, Slots, Tpl};
 use crate::plan::{
-    Case, Cases, Def, IndexRule, Limit, Node as PlanNode, OpId, Plan, Program, Res, Walk,
+    Case, Cases, Def, IndexRule, Limit, Node as PlanNode, OpId, Plan, Program, Walk,
 };
 use crate::program::checks::{cancelled_tags, pattern_of, when_of};
 use crate::program::expr::{Expr, IndexSpec, Scope, word};
@@ -471,93 +472,102 @@ fn uses<'c>(registry: &Registry, cases: impl Iterator<Item = &'c Case>) -> Uses 
 fn lay_out(plan: &mut Plan, phases: Vec<Phase>, declared: &Declared, parse: Option<Limit>) {
     let input = declared.input_set();
     let split = (phases.iter().position(|ph| !ph.per_tree(input))).unwrap_or(phases.len());
-    let trees = |sets, shape| Res::Trees { sets, shape };
+    let count = declared.tree_sets.len() as u32;
+    let trees = |sets: TreeSets, at: Pos, shape: bool| -> Vec<Read> {
+        let all = (0..count).filter(|&k| sets.has(Id::new(k)));
+        let bases: &[u16] = if shape { &[SET, SHAPES] } else { &[SET] };
+        all.flat_map(|k| {
+            bases.iter().map(move |b| Read {
+                res: b + k as u16,
+                at,
+            })
+        })
+        .collect()
+    };
+    let edges = |kinds: u64| -> Vec<Read> {
+        (0..64u16)
+            .filter(|k| kinds >> k & 1 == 1)
+            .map(|k| Read::whole(EDGES + k))
+            .collect()
+    };
     let inputs = TreeSets::only(input);
-    let derived = TreeSets(((1u64 << declared.tree_sets.len()) - 1) & !inputs.0);
-    let node = |name: &str, op, reads, writes, fan_out, limit| PlanNode {
+    let derived = TreeSets(((1u64 << count) - 1) & !inputs.0);
+    let node = |name: &str, op, reads, writes, limit| PlanNode {
         name: name.into(),
         op,
         reads,
         writes,
         needs: None,
-        fan_out,
         limit,
         selects: Box::default(),
         waits: Box::default(),
         last: Box::default(),
     };
+    let (all, own) = (Read::whole, Read::own);
     plan.nodes.push(node(
         "read",
         OpId::Read,
-        vec![Res::Inputs],
-        vec![Res::Texts, Res::Failures],
-        Some(Res::Parsed),
+        vec![all(INPUTS), own(PARSED)],
+        vec![all(TEXTS), all(FAILURES)],
         None,
     ));
+    let mut writes = trees(inputs, Pos::All, true);
+    writes.push(all(FAILURES));
     plan.nodes.push(node(
         "parse",
         OpId::Parse,
-        vec![Res::Texts, Res::Parsed],
-        vec![trees(inputs, true), Res::Failures],
-        Some(Res::Parsed),
+        vec![all(TEXTS), own(PARSED)],
+        writes,
         parse,
     ));
-    let count = phases.len();
+    let phases_count = phases.len();
     for (k, ph) in phases.into_iter().enumerate() {
         if k == split {
-            sets(plan, derived);
+            sets(plan, derived, &trees);
         }
         let open = k < split;
-        let walks = if open { inputs } else { ph.walks };
-        let fan_out = if open {
-            Res::Parsed
-        } else {
-            trees(walks, false)
-        };
         let reading = !open && !ph.writes;
-        let mut reads = vec![trees(walks, false)];
-        if !open && ph.reads != TreeSets::default() {
-            reads.push(trees(ph.reads, false));
+        let mut reads = match open {
+            true => [trees(inputs, Pos::All, false), vec![own(PARSED)]].concat(),
+            false => trees(ph.walks, Pos::Own, false),
+        };
+        if reading || !open && !ph.used.selects.is_empty() {
+            reads.extend(trees(ph.walks, Pos::All, false));
         }
-        let mut writes = vec![Res::Edges(ph.used.emits), Res::Rows];
-        if open {
-            writes.push(Res::Parsed);
+        if !open {
+            reads.extend(trees(ph.reads, Pos::All, false));
         }
-        match (reading, ph.builds) {
-            (true, _) => reads.push(Res::Edges(ph.used.follows)),
-            (false, shape) => writes.push(trees(walks, shape)),
+        let mut writes = edges(ph.used.emits);
+        writes.push(all(ROWS));
+        match reading {
+            true => reads.extend(edges(ph.used.follows)),
+            false => writes.extend(trees(
+                if open { inputs } else { ph.walks },
+                Pos::Own,
+                ph.builds,
+            )),
         }
         let program = plan.programs.len() as u16;
         plan.programs.push(ph.program);
         plan.nodes.push(PlanNode {
             needs: ph.needs.map(Into::into),
             selects: ph.used.selects.into_iter().collect(),
-            waits: Box::default(),
-            last: Box::default(),
-            ..node(
-                &ph.name,
-                OpId::Walk(program),
-                reads,
-                writes,
-                Some(fan_out),
-                ph.limit,
-            )
+            ..node(&ph.name, OpId::Walk(program), reads, writes, ph.limit)
         });
     }
-    if split == count {
-        sets(plan, derived);
+    if split == phases_count {
+        sets(plan, derived, &trees);
     }
     plan.rank();
 }
 
-fn sets(plan: &mut Plan, derived: TreeSets) {
-    let node = |name: &str, op, reads, writes, fan_out| PlanNode {
+fn sets(plan: &mut Plan, derived: TreeSets, trees: &dyn Fn(TreeSets, Pos, bool) -> Vec<Read>) {
+    let node = |name: &str, op, reads, writes| PlanNode {
         name: String::from(name),
         op,
         reads,
         writes,
         needs: None,
-        fan_out,
         limit: None,
         selects: Box::default(),
         waits: Box::default(),
@@ -566,24 +576,17 @@ fn sets(plan: &mut Plan, derived: TreeSets) {
     plan.nodes.push(node(
         "read sets",
         OpId::Read,
-        vec![Res::Inputs],
-        vec![Res::Texts, Res::Failures],
-        Some(Res::Inputs),
+        vec![Read::own(INPUTS)],
+        vec![Read::whole(TEXTS), Read::whole(FAILURES)],
     ));
-    let writes = vec![Res::Trees {
-        sets: derived,
-        shape: true,
-    }];
-    let reads = vec![
-        Res::Trees {
-            sets: TreeSets(!derived.0),
-            shape: false,
-        },
-        Res::Texts,
-        Res::Failures,
-    ];
-    plan.nodes
-        .push(node("sets", OpId::Sets, reads, writes, None));
+    let mut reads = trees(TreeSets(!derived.0), Pos::All, false);
+    reads.extend([Read::whole(TEXTS), Read::whole(FAILURES)]);
+    plan.nodes.push(node(
+        "sets",
+        OpId::Sets,
+        reads,
+        trees(derived, Pos::All, true),
+    ));
 }
 
 fn validate(phases: &[Phase], declared: &Declared) -> R<()> {
