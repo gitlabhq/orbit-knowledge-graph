@@ -161,6 +161,19 @@ impl Context {
             });
         }
 
+        // ClickHouse binds a trailing ORDER BY / LIMIT to the last branch of an
+        // unparenthesized UNION ALL, not the whole union. Wrap so they apply
+        // to the combined result.
+        if !q.union_all.is_empty()
+            && (q.limit.is_some()
+                || q.offset.is_some()
+                || q.limit_by.is_some()
+                || !q.order_by.is_empty())
+        {
+            let body = std::mem::take(&mut parts).join(" ");
+            parts.push(format!("SELECT * FROM ({body})"));
+        }
+
         if !q.order_by.is_empty() {
             let orders: Vec<_> = q
                 .order_by
