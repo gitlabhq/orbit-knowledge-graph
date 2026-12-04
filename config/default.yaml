@@ -226,3 +226,4 @@ observability:
   host_map_retry_after_seconds: 30
   request_timeout_seconds: 10
   query_timeout_seconds: 15
+  allow_plain_http_tenant_routes: false
