@@ -10,7 +10,14 @@ failures=0
 git init -q "$WORK/origin"
 cd "$WORK/origin"
 git checkout -q -b main
-commit() { echo "$2" >"$1"; git add "$1"; git commit -q -m "$3"; }
+commits=0
+commit() {
+    commits=$((commits + 1))
+    echo "$2" >"$1"
+    git add "$1"
+    date="@$((1700000000 + commits)) +0000"
+    GIT_AUTHOR_DATE=$date GIT_COMMITTER_DATE=$date git commit -q -m "$3"
+}
 commit f 0 base
 for i in $(seq 1 5); do commit f "$i" "main $i"; done
 OLD_BASE=$(git rev-parse HEAD)
