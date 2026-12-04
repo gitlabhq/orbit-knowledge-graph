@@ -61,6 +61,13 @@ impl Routing {
         self.enabled.is_empty() || self.enabled.iter().any(|r| r == route)
     }
 
+    /// Whether a route's rules compile: it is enabled, or an enabled route embeds it.
+    pub(crate) fn compiled(&self, route: &str) -> bool {
+        self.enabled(route)
+            || (self.routes.iter())
+                .any(|r| self.enabled(&r.name) && r.embeds.iter().any(|e| e == route))
+    }
+
     /// Whether a tree of route `host` may mount a tree of route `route`.
     pub(crate) fn embeds(&self, host: &str, route: &str) -> bool {
         (self.routes.iter()).any(|r| r.name == host && r.embeds.iter().any(|e| e == route))

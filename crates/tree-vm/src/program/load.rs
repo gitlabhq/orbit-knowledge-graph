@@ -32,7 +32,9 @@ pub(crate) fn load(
         .map(|(&(path, _), doc)| (path, doc.root()))
         .collect();
     let routing = &source.routing;
-    let scopes: Vec<&str> = routing.routes.iter().map(|r| r.name.as_str()).collect();
+    let scopes: Vec<Option<&str>> = (routing.routes.iter())
+        .map(|r| Some(r.name.as_str()).filter(|n| routing.compiled(n)))
+        .collect();
     let live: Vec<_> = routing.live_sets().collect();
     let wholes: Vec<Vec<&str>> = (live.iter())
         .map(|s| s.scopes.iter().map(String::as_str).collect())

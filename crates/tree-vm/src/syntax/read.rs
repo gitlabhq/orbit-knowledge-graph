@@ -68,7 +68,7 @@ fn section<'a>(top: Node<'a>, key: &str) -> impl Iterator<Item = (&'a str, Node<
 pub(crate) fn load<'a>(
     pipeline: Node<'a>,
     docs: &[(&'a str, Node<'a>)],
-    scopes: &[&str],
+    scopes: &[Option<&str>],
     wholes: &[Vec<&str>],
 ) -> R<(
     Modules<'a>,
@@ -143,7 +143,6 @@ pub(crate) fn load<'a>(
         .collect();
     let mut routes = Vec::new();
     for &scope in scopes {
-        let scope = Some(scope);
         let uses: Vec<u32> = (0..guarded.len() as u32)
             .filter(|&g| out.modules[guarded[g as usize]].applies.selects(scope))
             .collect();
