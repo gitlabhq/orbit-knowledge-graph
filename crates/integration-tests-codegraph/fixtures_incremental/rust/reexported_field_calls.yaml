@@ -1,0 +1,80 @@
+name: "Rust: a field typed by a re-exported struct resolves its calls"
+
+fixtures:
+  - path: Cargo.toml
+    content: |
+      [package]
+      name = "reexported_field_calls"
+      version = "0.1.0"
+      edition = "2021"
+
+  - path: src/scheduled/mod.rs
+    content: |
+      pub mod sweep;
+      pub mod task;
+
+      pub use sweep::Sweep;
+
+  - path: src/scheduled/sweep.rs
+    content: |
+      pub struct Sweep;
+
+      impl Sweep {
+          pub fn run(&self) {}
+      }
+
+  - path: src/scheduled/task.rs
+    content: |
+      use crate::scheduled::Sweep;
+
+      pub struct Task {
+          sweep: Sweep,
+      }
+
+      impl Task {
+          pub fn step(&self) {
+              self.sweep.run();
+          }
+
+          pub fn local(&self) {
+              let sweep = Sweep;
+              sweep.run();
+          }
+      }
+
+      #[some_attribute]
+      impl Clone for Task {
+          fn clone(&self) -> Self {
+              self.sweep.run();
+              todo!()
+          }
+      }
+
+  - path: src/lib.rs
+    content: |
+      pub mod scheduled;
+
+tests:
+  - name: "A typed local of a re-exported struct resolves"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'local' AND callee.name = 'run'
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+
+  - name: "A typed field of a re-exported struct resolves"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'step' AND callee.name = 'run'
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+
+  - name: "An attributed trait impl resolves a call through a typed field"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'clone' AND callee.name = 'run'
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }

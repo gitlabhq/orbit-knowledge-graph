@@ -4,18 +4,21 @@ use std::sync::Arc;
 
 use crate::trace_event;
 use crate::v2::config::Language;
+use crate::v2::error::FileReason;
 use crate::v2::types::{
-    CanonicalDefinition, CanonicalDirectory, CanonicalFile, CanonicalImport, EdgeKind, NodeKind,
-    Range, Relationship, containment_relationship,
+    CanonicalDefinition, CanonicalDirectory, CanonicalFile, CanonicalImport, EdgeKind, LinkTarget,
+    NodeKind, Range, Relationship, containment_relationship,
 };
 use orbit_arrow::{AsRecordBatch, BatchBuilder, ColumnSpec, ColumnType};
+use orbit_utils::fs_walk::FileInventory;
+use orbit_utils::markdown::FRONT_MATTER_FIELDS;
 
 fn common_prefix_len(a: &str, b: &str) -> usize {
     a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count()
 }
 use petgraph::graph::{DiGraph, NodeIndex};
 use petgraph::visit::{Bfs, EdgeFiltered, VisitMap, Visitable};
-use rustc_hash::{FxHashMap, FxHasher};
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use smallvec::SmallVec;
 use std::collections::VecDeque;
 
@@ -105,15 +108,10 @@ impl GraphOutput {
     }
 }
 
-/// Precomputed include-graph lookup tables for C/C++ resolution.
-/// Built once before Phase 2 resolve, shared across all file resolvers.
 #[derive(Default)]
 pub struct IncludeIndex {
-    /// file_path -> list of normalized include paths for that file
     pub include_map: rustc_hash::FxHashMap<String, Vec<String>>,
-    /// suffix -> list of file NodeIndex values whose path ends with that suffix
     pub suffix_map: rustc_hash::FxHashMap<String, Vec<NodeIndex>>,
-    /// file NodeIndex -> file path
     pub path_by_idx: rustc_hash::FxHashMap<NodeIndex, String>,
 }
 
@@ -155,9 +153,6 @@ impl IncludeIndex {
     }
 }
 
-/// Language-agnostic re-export lookup; a language hook decides what counts as a
-/// re-export. `named`: `module -> { bound_name -> (target_module, target_name) }`.
-/// `wildcard`: `module -> [starred source modules]`.
 #[derive(Default)]
 pub struct ReexportIndex {
     named: rustc_hash::FxHashMap<String, rustc_hash::FxHashMap<String, (String, String)>>,
@@ -194,6 +189,25 @@ impl ReexportIndex {
     }
 }
 
+#[derive(Default)]
+pub struct ImportDirectoryIndex {
+    by_import_path: rustc_hash::FxHashMap<String, String>,
+}
+
+impl ImportDirectoryIndex {
+    pub fn insert(&mut self, import_path: String, directory: String) {
+        self.by_import_path.insert(import_path, directory);
+    }
+
+    pub fn directory(&self, import_path: &str) -> Option<&str> {
+        self.by_import_path.get(import_path).map(String::as_str)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_import_path.is_empty()
+    }
+}
+
 pub struct CodeGraph {
     pub graph: DiGraph<GraphNode, GraphEdge>,
     pub defs: Vec<GraphDef>,
@@ -205,8 +219,6 @@ pub struct CodeGraph {
     pub rules: Option<std::sync::Arc<super::rules::ResolutionRules>>,
 }
 
-/// Distinct tag sets plus one index per node. The ontology declares a closed set
-/// of values, so a `Vec<String>` per node would repeat a few hundred sets.
 pub struct NodeTags {
     sets: Vec<Vec<String>>,
     by_node: Vec<u32>,
@@ -249,7 +261,6 @@ impl CodeGraph {
         self.output = GraphOutput::ParsedOnly;
     }
 
-    /// FQN separator for this language. Falls back to `"."`.
     #[inline]
     pub fn sep(&self) -> &str {
         self.rules.as_ref().map(|r| r.fqn_separator).unwrap_or(".")
@@ -260,8 +271,6 @@ impl CodeGraph {
         self.strings.get(id)
     }
 
-    /// Pre-size every growable container from counts the caller already knows,
-    /// so the construction loop never pays amortized doubling.
     pub fn reserve_for(&mut self, files: usize, definitions: usize, imports: usize) {
         self.graph.reserve_exact_nodes(
             (files + definitions + imports).saturating_sub(self.graph.node_count()),
@@ -270,8 +279,6 @@ impl CodeGraph {
         self.imports.reserve_exact(imports);
     }
 
-    /// Drop what only the resolver read, before the converter holds the graph
-    /// across the Arrow build. Sealing stops the pool deduping, so call it once.
     pub fn release_resolution_state(&mut self) {
         self.indexes.drop_resolution_indexes();
         self.strings.seal();
@@ -279,8 +286,6 @@ impl CodeGraph {
         self.graph.shrink_to_fit_edges();
     }
 
-    /// Drop what the edge build no longer reads. Only valid once the definition
-    /// and import batches and the tag cache exist.
     pub fn release_node_payloads(&mut self) {
         self.defs = Vec::new();
         self.imports = Vec::new();
@@ -307,9 +312,6 @@ impl CodeGraph {
         )
     }
 
-    /// Add a file that should be represented in the graph but is not parsed by
-    /// any language pipeline. `reason` is the file's skip/fault outcome (or
-    /// `FileReason::None` for files indexed successfully).
     pub fn add_unparsed_file(
         &mut self,
         path: &str,
@@ -389,9 +391,8 @@ impl CodeGraph {
             self.indexes.by_fqn.insert(gdef.fqn, def_node);
             self.indexes.by_name.insert(gdef.name, def_node);
 
-            let fqn_str = self.strings.get(gdef.fqn).to_string();
-            if let Some(sep_pos) = fqn_str.rfind(gdef.fqn_sep) {
-                let parent_id = self.strings.alloc(&fqn_str[..sep_pos]);
+            if let Some(parent_fqn) = definitions[i].fqn.parent() {
+                let parent_id = self.strings.alloc(parent_fqn);
                 self.indexes.nested.insert(parent_id, gdef.name, def_node);
             }
             definition_ranges.push((gdef.range, def_node));
@@ -408,16 +409,25 @@ impl CodeGraph {
             DefinitionRangeIndex::from_ranges(definition_ranges),
         );
 
-        for (i, gdef) in graph_defs.iter().enumerate() {
-            let fqn_str = self.strings.get(gdef.fqn);
-            let Some(sep_pos) = fqn_str.rfind(gdef.fqn_sep) else {
+        let mut defs_by_fqn: FxHashMap<&str, SmallVec<[usize; 1]>> = FxHashMap::default();
+        for (i, definition) in definitions.iter().enumerate() {
+            defs_by_fqn
+                .entry(definition.fqn.as_str())
+                .or_default()
+                .push(i);
+        }
+        for (i, definition) in definitions.iter().enumerate() {
+            let Some(parents) = definition
+                .fqn
+                .parent()
+                .and_then(|parent_fqn| defs_by_fqn.get(parent_fqn))
+            else {
                 continue;
             };
-            let parent_fqn = &fqn_str[..sep_pos];
-            for (j, parent_def) in graph_defs.iter().enumerate() {
+            for &j in parents {
                 if j != i
-                    && self.strings.get(parent_def.fqn) == parent_fqn
-                    && let Some(rel) = containment_relationship(parent_def.kind, gdef.kind)
+                    && let Some(rel) =
+                        containment_relationship(graph_defs[j].kind, graph_defs[i].kind)
                 {
                     self.graph.add_edge(
                         def_nodes[j],
@@ -460,18 +470,119 @@ impl CodeGraph {
         self.indexes.drop_construction_indexes();
     }
 
-    /// Build extends edges and ancestor chains. Must be called after all
-    /// files are added and before resolution.
-    ///
-    /// NOTE: `link_extends` resolves super types via `by_name` index which
-    /// can return multiple nodes for the same name. When files are added via
-    /// `par_iter`, insertion order is non-deterministic, so the `by_name`
-    /// iteration order varies across runs. This causes flaky resolution when
-    /// two classes share a name (e.g. `kotlin_v1_same_class_name`).
+    pub fn link_anchors(
+        &mut self,
+        sources: Vec<(NodeIndex, Vec<SectionLinkTarget>)>,
+        anchors: &FxHashMap<String, FxHashMap<String, NodeIndex>>,
+        inventory: Option<&InventoryFiles>,
+    ) -> Vec<PendingFileLink> {
+        let mut seen = FxHashSet::default();
+        let mut file_links = Vec::new();
+        let mut section_file_links = Vec::new();
+        for (file_node, targets) in sources {
+            for (section, target) in targets {
+                let definition = target.anchor.as_ref().and_then(|anchor| {
+                    anchors
+                        .get(&target.path)
+                        .and_then(|by_anchor| by_anchor.get(anchor))
+                });
+                let Some(&definition) = definition else {
+                    if let Some(section) = section
+                        && inventory.is_some_and(|files| files.entries.contains(&target.path))
+                    {
+                        section_file_links.push((section, target.path.clone()));
+                    }
+                    file_links.push(PendingFileLink {
+                        source: self.graph[file_node].path().to_string(),
+                        target: target.path,
+                    });
+                    continue;
+                };
+                let link_sources = std::iter::once((file_node, NodeKind::File))
+                    .chain(section.map(|section| (section, NodeKind::Definition)));
+                for (source, source_kind) in link_sources {
+                    if seen.insert((source, definition)) {
+                        self.graph.add_edge(
+                            source,
+                            definition,
+                            GraphEdge::structural(
+                                EdgeKind::Imports,
+                                source_kind,
+                                NodeKind::Definition,
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(inventory) = inventory {
+            self.link_sections_to_files(section_file_links, inventory);
+        }
+        file_links
+    }
+
+    fn link_sections_to_files(
+        &mut self,
+        mut links: Vec<(NodeIndex, String)>,
+        inventory: &InventoryFiles,
+    ) {
+        if links.is_empty() {
+            return;
+        }
+        debug_assert!(
+            !self.output.writes_repository_structure(),
+            "endpoint File nodes would duplicate the inventory graph's File rows"
+        );
+        links.sort_unstable();
+        links.dedup();
+        let mut file_nodes: FxHashMap<String, NodeIndex> = self
+            .files()
+            .map(|(index, file)| (file.path.clone(), index))
+            .collect();
+        for (section, path) in links {
+            let file = match file_nodes.get(&path) {
+                Some(&file) => file,
+                None => {
+                    let language = inventory.languages.get(&path).copied();
+                    let file = self.add_unparsed_file(&path, language, 0, FileReason::None);
+                    file_nodes.insert(path, file);
+                    file
+                }
+            };
+            self.graph.add_edge(
+                section,
+                file,
+                GraphEdge::structural(EdgeKind::Imports, NodeKind::Definition, NodeKind::File),
+            );
+        }
+    }
+
+    pub fn link_files(&mut self, mut links: Vec<PendingFileLink>) {
+        let Some(file_index) = self.indexes.file_index.as_ref() else {
+            return;
+        };
+        links.sort_unstable();
+        links.dedup();
+        let edges: Vec<(NodeIndex, NodeIndex)> = links
+            .iter()
+            .filter(|link| link.source != link.target)
+            .filter_map(|link| {
+                Some((
+                    *file_index.get(&link.source)?,
+                    *file_index.get(&link.target)?,
+                ))
+            })
+            .collect();
+        for (source, target) in edges {
+            self.graph.add_edge(
+                source,
+                target,
+                GraphEdge::structural(EdgeKind::Imports, NodeKind::File, NodeKind::File),
+            );
+        }
+    }
+
     pub fn finalize(&mut self, tracer: &crate::v2::trace::Tracer) {
-        // Stabilize index order so lookups are deterministic regardless
-        // of par_iter file processing order. Sort by FQN since NodeIndex
-        // assignment is also insertion-order-dependent.
         let defs = &self.defs;
         let strings = &self.strings;
         let graph = &self.graph;
@@ -596,7 +707,6 @@ impl CodeGraph {
             .to_string()
     }
 
-    /// Pre-resolve all imports for a file into a name → defs map.
     pub fn pre_resolve_file_imports(
         &self,
         file_node: NodeIndex,
@@ -841,7 +951,6 @@ impl CodeGraph {
         self.def(idx).kind
     }
 
-    /// Look up by FQN string. Returns empty if the string is not interned.
     pub fn lookup_fqn(&self, key: &str) -> &[NodeIndex] {
         match self.strings.find(key) {
             Some(id) => self.indexes.by_fqn.lookup(id),
@@ -849,12 +958,38 @@ impl CodeGraph {
         }
     }
 
-    /// Look up by bare name string. Returns empty if the string is not interned.
     pub fn lookup_name(&self, key: &str) -> &[NodeIndex] {
         match self.strings.find(key) {
             Some(id) => self.indexes.by_name.lookup(id),
             None => &[],
         }
+    }
+
+    pub fn lookup_top_level_in_directory(&self, directory: &str, name: &str) -> Vec<NodeIndex> {
+        let sep = self.sep();
+        self.lookup_name(name)
+            .iter()
+            .copied()
+            .filter(|&idx| {
+                let path = self.graph[idx].path();
+                let Some(def) = self.try_def(idx) else {
+                    return false;
+                };
+                if def.kind == crate::v2::types::DefKind::Method
+                    || super::imports::dir_of(path) != directory
+                {
+                    return false;
+                }
+                let parent = self
+                    .str(def.fqn)
+                    .rsplit_once(sep)
+                    .map_or("", |(parent, _)| parent);
+                !self
+                    .lookup_fqn(parent)
+                    .iter()
+                    .any(|&p| self.graph[p].path() == path)
+            })
+            .collect()
     }
 
     pub fn name_exists(&self, key: &str) -> bool {
@@ -880,9 +1015,6 @@ impl CodeGraph {
             .filter_map(|idx| self.graph[idx].as_file().map(|f| (idx, f)))
     }
 
-    /// Look up a named property on a graph node. Returns `None` when
-    /// the property is unknown or its value is empty (e.g. extension-less
-    /// files like Makefile).
     fn node_property(&self, idx: NodeIndex, property: &str) -> Option<std::borrow::Cow<'_, str>> {
         use std::borrow::Cow;
         let value = match &self.graph[idx] {
@@ -905,8 +1037,6 @@ impl CodeGraph {
         value.filter(|v| !v.is_empty())
     }
 
-    /// `tag_properties` maps node kind name (e.g. `"File"`) to
-    /// `(tag_key, property_name)` pairs, from `ontology.denormalized_properties()`.
     pub fn build_node_tags(
         &self,
         tag_properties: &std::collections::HashMap<String, Vec<(String, String)>>,
@@ -931,8 +1061,6 @@ impl CodeGraph {
             };
             let props = node_kind.and_then(|kind| tag_properties.get(kind));
 
-            // Keyed on the raw values, not the formatted tags: formatting first
-            // would allocate per node before discovering the set already exists.
             values.clear();
             if let Some(props) = props {
                 for (i, (_, prop_name)) in props.iter().enumerate() {
@@ -941,8 +1069,6 @@ impl CodeGraph {
                     }
                 }
             }
-            // The node kind is part of the key because the same property index
-            // means a different tag name for each kind.
             let key: TagKey<'_> = (node_kind.unwrap_or(""), values.clone());
 
             let id = match seen.get(&key) {
@@ -1015,9 +1141,6 @@ impl CodeGraph {
                     let super_name = self.strings.get(super_id);
                     let mut targets = self.resolve_scope_nodes(super_name);
                     targets.retain(|t| *t != idx);
-                    // Disambiguate: when multiple candidates share a name,
-                    // prefer the one closest to the child's scope (longest
-                    // common FQN prefix) that isn't nested under the child.
                     if targets.len() > 1 {
                         let child_prefix = format!("{}.", child_fqn);
                         targets.sort_by(|&a, &b| {
@@ -1130,8 +1253,6 @@ impl CodeGraph {
         SmallVec::new()
     }
 
-    /// Compute stable IDs for all nodes. Returns a dense Vec indexed by
-    /// `NodeIndex::index()` — O(1) lookup, more compact than FxHashMap.
     pub fn assign_ids(&self, project_id: i64, branch: &str) -> Vec<i64> {
         use std::fmt::Write as _;
         let pid = project_id.to_string();
@@ -1199,7 +1320,6 @@ fn dir_to_string(dir: &Path) -> String {
 fn compute_id(components: &[&str]) -> i64 {
     let mut hasher = FxHasher::default();
     components.hash(&mut hasher);
-    // Mask clears the sign bit so the result is always a positive i64.
     (hasher.finish() & 0x7FFF_FFFF_FFFF_FFFF) as i64
 }
 
@@ -1316,6 +1436,15 @@ impl<C: orbit_arrow::RowEnvelope> AsRecordBatch<C> for DefinitionRow<'_> {
         b.col("definition_type")?
             .push_str(self.def.definition_type)?;
         write_range(b, &self.def.range)?;
+        let front_matter = self
+            .def
+            .metadata
+            .as_ref()
+            .and_then(|m| m.front_matter.as_ref());
+        for (index, field) in FRONT_MATTER_FIELDS.iter().enumerate() {
+            let value = front_matter.map_or("", |values| values[index].as_str());
+            b.col(field.column)?.push_str(value)?;
+        }
         Ok(())
     }
 }
@@ -1340,6 +1469,19 @@ impl<C: orbit_arrow::RowEnvelope> AsRecordBatch<C> for ImportRow<'_> {
         write_range(b, &self.import.range)?;
         Ok(())
     }
+}
+
+pub type SectionLinkTarget = (Option<NodeIndex>, LinkTarget);
+
+pub struct InventoryFiles {
+    pub entries: Arc<FileInventory>,
+    pub languages: FxHashMap<String, Language>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PendingFileLink {
+    pub source: String,
+    pub target: String,
 }
 
 pub struct EdgeRow<'a> {
@@ -1393,6 +1535,39 @@ mod tests {
             is_top_level: fqn_parts.len() == 1,
             metadata: None,
         }
+    }
+
+    #[test]
+    fn a_name_ending_in_a_backslash_still_contains_its_children() {
+        let cg = build_graph(
+            "/repo/values.py",
+            vec![
+                make_def("root", &["root"], DefKind::Module),
+                make_def(r"win\", &["root", r"win\"], DefKind::Class),
+                make_def("child", &["root", r"win\", "child"], DefKind::Method),
+            ],
+        );
+
+        let fqn = |node: &GraphNode| match node {
+            GraphNode::Definition { id, .. } => cg.str(cg.defs[id.0 as usize].fqn).to_string(),
+            _ => String::new(),
+        };
+        let mut containment: Vec<(String, String)> = cg
+            .edges()
+            .filter(|(_, _, e)| {
+                e.relationship.source_node == NodeKind::Definition
+                    && e.relationship.target_node == NodeKind::Definition
+            })
+            .map(|(source, target, _)| (fqn(source), fqn(target)))
+            .collect();
+        containment.sort();
+        assert_eq!(
+            containment,
+            vec![
+                ("root".to_string(), r"root.win\".to_string()),
+                (r"root.win\".to_string(), r"root.win\.child".to_string()),
+            ]
+        );
     }
 
     #[test]
@@ -1532,11 +1707,6 @@ mod tests {
 
     #[test]
     fn assign_ids_distinguishes_definitions_sharing_fqn_in_same_file() {
-        // Regression: v2 Definition ids previously hashed only
-        // (project_id, branch, file_path, fqn). Two methods that share
-        // an fqn (e.g. Go methods on different receivers, or generated
-        // protobuf methods with the same synthesized fqn) collapsed to
-        // one id and dedup'd on insert.
         let cg = build_graph(
             "/repo/main.go",
             vec![
@@ -1557,8 +1727,6 @@ mod tests {
 
     #[test]
     fn compute_id_is_always_non_negative() {
-        // Inputs hand-picked because their unmasked FxHash output has
-        // the high bit set, which used to produce negative i64 ids.
         let cases: &[&[&str]] = &[
             &[
                 "1",
@@ -1587,10 +1755,6 @@ mod tests {
 
     #[test]
     fn assign_ids_distinguishes_imports_sharing_path_in_same_file() {
-        // Regression: v2 Import ids previously hashed only
-        // (project_id, branch, file_path, import_path, name|"*"),
-        // so repeated `use foo::bar` style imports in one file
-        // (common in tonic-generated Rust) collapsed to one id.
         let import_a = CanonicalImport {
             import_type: "Use",
             binding_kind: ImportBindingKind::Namespace,

@@ -1,5 +1,3 @@
-//! Pipeline identity derived from ETL declarations.
-
 use std::collections::BTreeSet;
 
 use crate::Ontology;
@@ -95,6 +93,7 @@ mod tests {
         let system_note = find(&descriptors(), "SystemNote");
         assert!(system_note.reindex_targets.contains("SystemNote"));
         assert!(system_note.reindex_targets.contains("MENTIONS"));
+        assert!(system_note.reindex_targets.contains("REQUESTED_CHANGES"));
     }
 
     #[test]
@@ -139,6 +138,7 @@ mod tests {
                 "APPROVED_siphon_approvals_MergeRequest",
                 "ASSIGNED_siphon_issue_assignees_WorkItem",
                 "ASSIGNED_siphon_merge_request_assignees_MergeRequest",
+                "BLOCKS_siphon_issue_links_WorkItem",
                 "BUILT_BY_siphon_packages_build_infos_Pipeline",
                 "BUILT_BY_siphon_packages_package_file_build_infos_Pipeline",
                 "CHILD_OF_siphon_ci_sources_pipelines_Pipeline",

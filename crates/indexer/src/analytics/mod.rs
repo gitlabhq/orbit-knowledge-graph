@@ -1,8 +1,5 @@
-//! Snowplow analytics for the indexer: per-dispatch `gkg_indexing_completed`
-//! events carrying the resource cost of each indexing run, for cost
-//! attribution and throughput baselines (see issue #750).
-
 mod context;
+mod graph_stats;
 mod observer;
 
 use std::sync::Arc;
@@ -14,10 +11,11 @@ use orbit_analytics::{
 };
 use orbit_log_fields::{info, warn};
 use orbit_server_config::{
-    AnalyticsConfig, DeploymentConfig, DeploymentEnvironment, DeploymentKind,
+    AnalyticsConfig, AnalyticsConsent, DeploymentConfig, DeploymentEnvironment, DeploymentKind,
 };
 
 use crate::observer::IndexingObserver;
+pub use graph_stats::{GraphStats, GraphStatsReporter, NamespaceGraphStats};
 pub use observer::SnowplowIndexingObserver;
 
 #[derive(Clone)]
@@ -43,7 +41,7 @@ impl IndexingAnalytics {
             tracker: None,
             local: None,
             config: Arc::new(AnalyticsConfig {
-                enabled: Some(false),
+                consent: AnalyticsConsent::Never,
                 collector_url: String::new(),
                 local_collector_url: String::new(),
                 deployment: DeploymentConfig {
@@ -60,6 +58,24 @@ impl IndexingAnalytics {
     }
 
     pub fn observer(&self) -> Option<Box<dyn IndexingObserver>> {
+        let tracker = self.composed_tracker()?;
+        Some(Box::new(SnowplowIndexingObserver::new(
+            tracker,
+            Arc::clone(&self.config),
+            self.instance.clone(),
+        )))
+    }
+
+    pub fn graph_stats_reporter(&self) -> Option<GraphStatsReporter> {
+        let tracker = self.composed_tracker()?;
+        Some(GraphStatsReporter::new(
+            tracker,
+            Arc::clone(&self.config),
+            self.instance.clone(),
+        ))
+    }
+
+    fn composed_tracker(&self) -> Option<Arc<dyn AnalyticsTracker>> {
         if !self.is_enabled() {
             return None;
         }
@@ -74,12 +90,7 @@ impl IndexingAnalytics {
         if let Some(local) = &self.local {
             trackers.push(Arc::new(local.clone()));
         }
-        let tracker = ComposedAnalyticsTracker::new(trackers);
-        Some(Box::new(SnowplowIndexingObserver::new(
-            Arc::new(tracker),
-            Arc::clone(&self.config),
-            self.instance.clone(),
-        )))
+        Some(Arc::new(ComposedAnalyticsTracker::new(trackers)))
     }
 
     pub fn watch_gitlab_instance(&self, client: Arc<GitlabClient>) {
@@ -105,14 +116,14 @@ fn build_tracker(
         return Ok(None);
     }
     if config.collector_url.trim().is_empty() {
-        if config.enabled == Some(true) {
+        if config.consent == AnalyticsConsent::Always {
             if config.local_collector().is_some() {
                 warn!(
-                    "analytics.enabled=true but analytics.collector_url is empty; indexing analytics go to analytics.local_collector_url only"
+                    "analytics.consent=always but analytics.collector_url is empty; indexing analytics go to analytics.local_collector_url only"
                 );
             } else {
                 warn!(
-                    "analytics.enabled=true but analytics.collector_url is empty; indexing analytics disabled"
+                    "analytics.consent=always but analytics.collector_url is empty; indexing analytics disabled"
                 );
             }
         }
@@ -131,7 +142,7 @@ mod tests {
 
     fn config(kind: DeploymentKind) -> AnalyticsConfig {
         AnalyticsConfig {
-            enabled: Some(false),
+            consent: AnalyticsConsent::Never,
             collector_url: String::new(),
             local_collector_url: "http://dip.example".into(),
             deployment: DeploymentConfig {

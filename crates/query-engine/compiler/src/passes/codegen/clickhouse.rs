@@ -1,5 +1,3 @@
-//! Emits parameterized SQL using ClickHouse's `{name:Type}` bind syntax.
-
 use orbit_server_config::QueryConfig;
 
 use crate::ast::{
@@ -27,9 +25,6 @@ pub fn codegen(
         return Err(crate::error::QueryError::Codegen(error));
     }
 
-    // SETTINGS — only on SELECT queries, not INSERT or subqueries/UNION arms.
-    // Values are pre-formatted as SQL-safe literals by to_clickhouse_settings()
-    // (bare integers, 0/1 bools, escaped quoted strings).
     if matches!(ast, Node::Query(_)) {
         let settings = query_config
             .to_clickhouse_settings()
@@ -50,10 +45,8 @@ pub fn codegen(
     })
 }
 
-/// A CTE's name, its body as a statement of its own with the other CTEs attached, and its parameters.
 pub type CteStatement = (String, String, HashMap<String, ParamValue>);
 
-/// Each CTE body as a statement tests can EXPLAIN.
 pub fn cte_statements(ast: &Node) -> Result<Vec<CteStatement>> {
     let Node::Query(query) = ast else {
         return Ok(Vec::new());
@@ -482,21 +475,17 @@ pub(crate) fn function_name(function: Function) -> &'static str {
         Function::ByteLength => "length",
         Function::Substring => "substringUTF8",
         Function::Concat => "concat",
-        Function::CountSubstrings => "countSubstrings",
         Function::Array => "array",
         Function::Tuple => "tuple",
         Function::ArrayConcat => "arrayConcat",
         Function::ArrayReverse => "arrayReverse",
-        Function::ArrayResize => "arrayResize",
         Function::ArrayContains => "has",
         Function::ArrayContainsAny => "hasAny",
-        Function::ArrayContainsAll => "hasAll",
         Function::ArrayFilter => "arrayFilter",
         Function::ArrayMap => "arrayMap",
         Function::ArrayExists => "arrayExists",
         Function::Unnest => "arrayJoin",
         Function::TupleElement => "tupleElement",
-        Function::ArgMax => "argMax",
         Function::ArgMaxOrNull => "argMaxOrNull",
     }
 }
@@ -511,6 +500,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact emitter SQL and param binding for a hand-built AST baseline
     fn simple_select() {
         let q = Query {
             select: vec![
@@ -546,6 +536,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact ClickHouse SQL text for this AST shape; fixtures only check substrings of whole compiled queries
     fn with_join() {
         let q = Query {
             select: vec![
@@ -580,6 +571,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact ClickHouse SQL text for this AST shape; fixtures only check substrings of whole compiled queries
     fn aggregation() {
         let q = Query {
             select: vec![
@@ -617,6 +609,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact ClickHouse SQL text for this AST shape; fixtures only check substrings of whole compiled queries
     fn in_operator() {
         let q = Query {
             select: vec![SelectExpr {
@@ -649,6 +642,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact ClickHouse SQL text for this AST shape; fixtures only check substrings of whole compiled queries
     fn and_or_conditions() {
         let q = Query {
             select: vec![SelectExpr {
@@ -683,6 +677,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: Context::emit_literal placeholder typing, not a query-reachable API
     fn literals() {
         let mut ctx = Context::new();
 
@@ -697,6 +692,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: param dedup and numbering invariant of Context
     fn param_interning() {
         let mut ctx = Context::new();
         let array = Value::Array(vec![Value::from("1/2/"), Value::from("1/3/")]);
@@ -721,6 +717,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact ClickHouse SQL text for this AST shape; fixtures only check substrings of whole compiled queries
     fn unary_ops() {
         let mut ctx = Context::new();
 
@@ -735,6 +732,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: col_in binds one Array(String) param vs scalar eq; param type invariant of the emitter
     fn edge_type_filter() {
         let q = Query {
             select: vec![SelectExpr::new(Expr::col("u", "id"), "id")],
@@ -806,6 +804,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact ClickHouse SQL text for this AST shape; fixtures only check substrings of whole compiled queries
     fn result_context_preserved() {
         let mut ctx = ResultContext::new();
         ctx.add_node("u", "User");
@@ -822,6 +821,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact ClickHouse SQL text for this AST shape; fixtures only check substrings of whole compiled queries
     fn having_clause() {
         let q = Query {
             select: vec![
@@ -854,6 +854,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact ClickHouse SQL text for this AST shape; fixtures only check substrings of whole compiled queries
     fn having_without_group_by() {
         let q = Query {
             select: vec![SelectExpr::new(
@@ -880,6 +881,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact ClickHouse SQL text for this AST shape; fixtures only check substrings of whole compiled queries
     fn subquery_in_from() {
         let inner = Query {
             select: vec![
@@ -909,6 +911,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact ClickHouse SQL text for this AST shape; fixtures only check substrings of whole compiled queries
     fn subquery_in_join() {
         let inner = Query {
             select: vec![SelectExpr::new(Expr::col("e", "source_id"), "source_id")],
@@ -916,7 +919,7 @@ mod tests {
             group_by: vec![Expr::col("e", "source_id")],
             having: Some(Expr::eq(
                 Expr::func(
-                    Function::ArgMax,
+                    Function::ArgMaxOrNull,
                     vec![Expr::col("e", "_deleted"), Expr::col("e", "_version")],
                 ),
                 Expr::lit(false),
@@ -947,6 +950,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact ClickHouse SQL text for this AST shape; fixtures only check substrings of whole compiled queries
     fn union_all_in_cte_body() {
         use crate::ast::Cte;
 
@@ -983,6 +987,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact ClickHouse SQL text for this AST shape; fixtures only check substrings of whole compiled queries
     fn union_all_in_top_level_query() {
         let q = Query {
             select: vec![SelectExpr::new(Expr::col("u", "id"), "id")],
@@ -1002,9 +1007,6 @@ mod tests {
             QueryConfig::default(),
         )
         .unwrap();
-        // Outer LIMIT must apply to the whole union, not just the last branch.
-        // ClickHouse binds a trailing LIMIT after a bare UNION ALL to the last
-        // SELECT only, so the union is wrapped in a subquery.
         assert_eq!(
             result.sql,
             "SELECT * FROM (SELECT u.id AS id FROM gl_user AS u UNION ALL \
@@ -1013,6 +1015,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact ClickHouse SQL text for this AST shape; fixtures only check substrings of whole compiled queries
     fn table_ref_union_emits_derived_table() {
         let q = Query {
             select: vec![SelectExpr::new(Expr::col("all_edges", "id"), "id")],
@@ -1045,6 +1048,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: INSERT is not a query type; no YAML reaches it
     fn insert_values() {
         let ins = Insert::new(
             "gl_schema_versions",
@@ -1076,6 +1080,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: INSERT is not a query type; no YAML reaches it
     fn insert_skips_settings() {
         let ins = Insert::new("t", vec!["a".into()], vec![vec![Expr::int(1)]]);
 
@@ -1094,6 +1099,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact ClickHouse SQL text for this AST shape; fixtures only check substrings of whole compiled queries
     fn scan_final() {
         let q = Query {
             select: vec![SelectExpr::new(Expr::col("t", "id"), "id")],
@@ -1114,6 +1120,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: emit_simple_query helper used by schema-version code, not a query path
     fn emit_simple_query_with_final_and_params() {
         let q = Query {
             select: vec![
@@ -1138,6 +1145,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: ParameterizedQuery::render substitution edge cases on hand-built SQL
     fn render_replaces_scalar_params() {
         let mut params = HashMap::new();
         params.insert(
@@ -1170,6 +1178,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: ParameterizedQuery::render substitution edge cases on hand-built SQL
     fn render_replaces_array_params() {
         let mut params = HashMap::new();
         params.insert(
@@ -1202,6 +1211,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: SETTINGS clause placement with use_query_cache/ttl, which no fixture can configure
     fn query_settings_emitted_after_limit() {
         let q = Query {
             select: vec![SelectExpr {
@@ -1233,6 +1243,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact ClickHouse SQL text for this AST shape; fixtures only check substrings of whole compiled queries
     fn compiler_derived_settings_reach_the_settings_clause() {
         let q = Query {
             select: vec![SelectExpr {
@@ -1266,6 +1277,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: default QueryConfig emits no SETTINGS clause
     fn no_query_settings_when_empty() {
         let q = Query {
             select: vec![SelectExpr {
@@ -1290,6 +1302,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: ParameterizedQuery::render substitution edge cases on hand-built SQL
     fn render_leaves_unknown_params() {
         let pq = ParameterizedQuery {
             sql: "SELECT {p0:String} AND {p1:Int64}".into(),

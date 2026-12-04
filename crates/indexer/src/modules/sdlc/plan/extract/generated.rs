@@ -1,5 +1,3 @@
-//! Generated-extract SQL rendering; all `DataType` → ClickHouse dialect rendering lives here.
-
 use ontology::sql_template;
 use ontology::{DataType, EtlScope, constants::TRAVERSAL_PATH_COLUMN};
 
@@ -67,7 +65,6 @@ impl SelectColumn {
             DataType::Date => format!(
                 "if({name} >= toDate('1900-01-01') AND {name} <= toDate('2299-12-31'), {name}, NULL) AS {name}"
             ),
-            // Postgres `bytea` can hold non-UTF8 bytes; one bad row poisons the Arrow batch, so hex-encode invalid values.
             _ if column.binary => format!("if(isValidUTF8({name}), {name}, hex({name})) AS {name}"),
             _ => name.clone(),
         };
@@ -108,12 +105,22 @@ fn render_single_table_sql(
         where_clause = format!("{where_clause} AND ({filter})");
     }
 
+    keyset_page(
+        &select_columns.join(", "),
+        &declaration.table,
+        &where_clause,
+        &declaration.order_by,
+    )
+}
+
+fn keyset_page(select: &str, table: &str, where_clause: &str, order_by: &[String]) -> String {
+    let keys = order_by.join(", ");
+    let page_filter = format!("{where_clause} {{{{filters}}}}");
     format!(
-        "SELECT {} FROM {} WHERE {} {{{{filters}}}} ORDER BY {} LIMIT {{{{batch_size}}}}",
-        select_columns.join(", "),
-        declaration.table,
-        where_clause,
-        declaration.order_by.join(", ")
+        "SELECT {select} FROM {table} WHERE {page_filter} \
+         AND ({keys}) IN (SELECT {keys} FROM {table} WHERE {page_filter} \
+         ORDER BY {keys} LIMIT {{{{batch_size}}}} WITH TIES) \
+         ORDER BY {keys} LIMIT {{{{batch_size}}}} WITH TIES"
     )
 }
 
@@ -140,9 +147,13 @@ fn render_with_lookups(
     batch_select.push(format!("{deleted} AS _deleted"));
 
     let mut ctes = vec![format!(
-        "_batch AS (SELECT\n    {}\n  FROM {source}\n  WHERE {where_clause} {{{{filters}}}}\n  ORDER BY {}\n  LIMIT {{{{batch_size}}}})",
-        batch_select.join(",\n    "),
-        declaration.order_by.join(", "),
+        "_batch AS ({})",
+        keyset_page(
+            &batch_select.join(", "),
+            source,
+            &where_clause,
+            &declaration.order_by,
+        ),
     )];
 
     let mut final_cols: Vec<String> = batch_columns

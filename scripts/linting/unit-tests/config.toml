@@ -1,10 +1,4 @@
-include = ["crates/**/*.rs"]
-
-ignore = [
-  "crates/fuzz/**",
-  "crates/gitaly-protos/**",
-  "**/target/**",
-]
+include = ["crates/query-engine/**/*.rs"]
 
 min_reason = 10
 

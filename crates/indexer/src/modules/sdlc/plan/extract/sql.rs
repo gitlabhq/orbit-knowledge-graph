@@ -1,5 +1,5 @@
 use super::super::build::PlanError;
-use ontology::constants::{DELETED_COLUMN, VERSION_COLUMN};
+use ontology::constants::VERSION_COLUMN;
 use ontology::sql_template;
 
 use super::{
@@ -16,7 +16,6 @@ pub(in crate::modules::sdlc) fn compile_authored_extract(
             version_column => declaration.version,
             watermark_column => declaration.watermark,
             deleted_column => declaration.deleted,
-            // Re-emit the per-page markers unchanged so `PreparedQuery::to_sql` renders them at extraction time.
             filters => FILTERS_MARKER,
             batch_size => BATCH_SIZE_MARKER,
         },
@@ -39,17 +38,13 @@ pub(in crate::modules::sdlc) fn compile_authored_extract(
                     declaration.entity, declaration.version
                 ))
             })?;
-    let deleted = aliased_expression(&rendered, DELETED_COLUMN)
-        .unwrap_or_else(|| declaration.deleted.clone());
 
     Ok(ExtractSpec {
         template: ExtractTemplate::new(rendered)?,
         watermark,
-        deleted,
     })
 }
 
-/// The SELECT-list expression written `AS {alias}`, so filters/cursors target the source expression.
 fn aliased_expression(sql: &str, alias: &str) -> Option<String> {
     let marker = format!(" AS {alias}");
     let end = sql.find(&marker)?;
@@ -104,10 +99,6 @@ mod tests {
                 .contains("namespace._siphon_replicated_at AS _version")
         );
         assert_eq!(spec.watermark, "namespace._siphon_watermark");
-        assert_eq!(
-            spec.deleted,
-            "(namespace._siphon_deleted OR namespace.type != 'Group')"
-        );
     }
 
     #[test]

@@ -9,9 +9,6 @@ pub enum PipelineError {
     #[error("Query compilation failed: {message}")]
     Compile {
         message: String,
-        /// When true the message only describes user-input problems
-        /// (parse/schema/reference/pagination/limit errors) and is safe
-        /// to return to clients verbatim.
         client_safe: bool,
         reason: RejectionReason,
     },
@@ -180,6 +177,7 @@ mod tests {
     use super::*;
 
     #[test]
+    // unit-test: ClickHouse error text to limit classification parses real server messages
     fn clickhouse_limit_reads_real_error_messages() {
         let prefix = "Query execution failed: query error: bad response: ";
         let cases = [

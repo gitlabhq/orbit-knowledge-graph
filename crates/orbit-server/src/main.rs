@@ -17,16 +17,14 @@ use orbit_server::analytics::{
     SnowplowAnalyticsTracker,
 };
 use orbit_server::auth::JwtValidator;
-use orbit_server::cli::{Args, Mode};
+use orbit_server::cli::{Args, Command, Mode};
 use orbit_server::cluster_health::ClusterHealthChecker;
 use orbit_server::content;
 use orbit_server::grpc::GrpcServer;
 use orbit_server::health_check as health_check_mode;
 use orbit_server::probes;
 use orbit_server::shutdown;
-use orbit_server_config::AppConfig;
-use query_engine::compiler::input::QueryType;
-use strum::VariantNames;
+use orbit_server_config::{AnalyticsConsent, AppConfig};
 use tokio_util::sync::CancellationToken;
 
 #[tokio::main]
@@ -34,19 +32,15 @@ async fn main() -> anyhow::Result<()> {
     let aws_lc_version = orbit_server::fips::install_crypto_provider()?;
 
     let args = Args::parse();
+    if let Some(Command::CheckConfig) = args.command {
+        return orbit_server::config_check::run(args.config.as_deref());
+    }
     let config = AppConfig::load(args.config.as_deref())?;
 
-    // Force-parse schema/format versions at boot so malformed version files
-    // fail fast instead of per-request.
     let _ = orbit_server::tools::ToolService::build_query_dsl_version();
     std::sync::LazyLock::force(&query_engine::formatters::RAW_OUTPUT_FORMAT_VERSION);
 
-    let invalid_keys = config.query.validate_keys(QueryType::VARIANTS);
-    anyhow::ensure!(
-        invalid_keys.is_empty(),
-        "unknown query type(s) in config: {invalid_keys:?} (valid: {:?})",
-        QueryType::VARIANTS,
-    );
+    orbit_server::config_check::query_keys(&config.query)?;
     orbit_server_config::query::init(config.query.clone());
     orbit_server_config::features::init(config.features.clone());
 
@@ -96,7 +90,6 @@ async fn main() -> anyhow::Result<()> {
         match args.mode {
             Mode::ClickhouseSetup => orbit_server::clickhouse_setup::run(&config).await,
             Mode::DispatchIndexing => {
-                config.schema.validate()?;
                 let archive = ontology::archive::OntologyArchive::from_bytes(
                     *schema::version::SCHEMA_VERSION,
                     include_bytes!(env!("ONTOLOGY_ARCHIVE_PATH")),
@@ -127,8 +120,6 @@ async fn main() -> anyhow::Result<()> {
                 .map_err(Into::into)
             }
             Mode::Webserver => {
-                config.schema.validate()?;
-                config.grpc.validate()?;
                 run_webserver(&config, active_schema, serving, shutdown.clone()).await
             }
         }
@@ -179,7 +170,7 @@ async fn run_webserver(
             .map_err(|e| anyhow::anyhow!("failed to create GitlabClient: {e}"))?,
     );
 
-    let graph = config.graph.build_client("graph");
+    let graph = config.graph.build_client("graph").read_only();
     let cluster_health = ClusterHealthChecker::new(
         config.health_check_url.clone(),
         Some(graph.clone()),
@@ -232,7 +223,8 @@ async fn run_webserver(
         config.grpc.clone(),
         Arc::new(config.analytics.clone()),
     )
-    .with_resolver_registry(Arc::new(resolver_registry));
+    .with_resolver_registry(Arc::new(resolver_registry))
+    .with_shutdown(shutdown);
 
     orbit_billing::register_metrics();
     orbit_billing::register_quota_metrics();
@@ -275,14 +267,14 @@ async fn run_webserver(
 
     let mut analytics_tracker = None;
     let collector_url_missing = config.analytics.collector_url.trim().is_empty();
-    if config.analytics.enabled == Some(true) && collector_url_missing {
+    if config.analytics.consent == AnalyticsConsent::Always && collector_url_missing {
         if config.analytics.local_collector().is_none() {
             return Err(anyhow::anyhow!(
-                "analytics.enabled=true but analytics.collector_url is empty"
+                "analytics.consent=always but analytics.collector_url is empty"
             ));
         }
         warn!(
-            "analytics.enabled=true but analytics.collector_url is empty; analytics go to analytics.local_collector_url only"
+            "analytics.consent=always but analytics.collector_url is empty; analytics go to analytics.local_collector_url only"
         );
     }
     if config.analytics.may_send_events() && !collector_url_missing {
@@ -324,10 +316,7 @@ async fn run_webserver(
     );
     serving.store(true, Ordering::Relaxed);
 
-    let result = tokio::select! {
-        res = grpc_server.run(grpc_listener) => res.map_err(Into::into),
-        _ = shutdown.cancelled() => Ok(()),
-    };
+    let result = grpc_server.run(grpc_listener).await.map_err(Into::into);
 
     tokio::join!(
         async {

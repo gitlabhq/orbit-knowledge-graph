@@ -1,10 +1,3 @@
-//! Post-compilation safety checks.
-//!
-//! Runs after security filter injection to verify invariants that must hold
-//! before the AST is handed to codegen. Checks that every namespaced graph
-//! table alias has a role-eligible traversal path predicate or a fail-closed
-//! false predicate.
-
 use query_data_model::GitLabPolicy;
 use serde_json::Value;
 
@@ -171,14 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn passes_after_security_injection() {
-        let ctx = SecurityContext::new(42, vec!["42/43/".into()]).unwrap();
-        let mut node = project_query(None);
-        apply_security(&mut node, &ctx, model());
-        assert!(check(&node, &ctx, model()).is_ok());
-    }
-
-    #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn security_injection_and_check_cover_nested_query_positions() {
         use crate::ast::{Cte, JoinType, OrderExpr};
 
@@ -292,6 +278,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn fails_without_any_filter() {
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
         let node = project_query(Some(Expr::lit(true)));
@@ -303,6 +290,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn rejects_path_filters_that_do_not_restrict_every_result() {
         let context = SecurityContext::new(42, vec!["42/43/".into()]).unwrap();
         let column = Expr::col("p", TRAVERSAL_PATH_COLUMN);
@@ -333,6 +321,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn fails_with_wrong_path_literal() {
         let ctx = SecurityContext::new(42, vec!["42/43/".into()]).unwrap();
         let wrong_filter = Expr::func(
@@ -348,6 +337,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn accepts_lowest_common_prefix() {
         let ctx = SecurityContext::new(42, vec!["42/10/".into(), "42/20/".into()]).unwrap();
         let mut node = project_query(None);
@@ -355,12 +345,8 @@ mod tests {
         assert!(check(&node, &ctx, model()).is_ok());
     }
 
-    /// An AND-chain containing `Bool(false)` short-circuits to zero rows, so
-    /// the post-check must accept the query even when no per-alias
-    /// `startsWith` filter is present. The security pass emits this shape
-    /// when an alias has no eligible traversal paths (e.g. a Reporter-only
-    /// user hitting an entity that requires Security Manager).
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn accepts_bool_false_as_dead_alias_filter() {
         use crate::ast::Op;
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
@@ -370,6 +356,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn rejects_reporter_path_for_security_manager_table() {
         let context = SecurityContext::new(1, vec!["1/100/".into()]).unwrap();
         let model = derive_model(
@@ -395,6 +382,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn validates_role_floor_for_denormalized_join() {
         let context = SecurityContext::new(1, vec!["1/100/".into()]).unwrap();
         let model = derive_model(
@@ -426,16 +414,8 @@ mod tests {
         assert!(error.to_string().contains("access level 25"));
     }
 
-    /// A `col = false` comparison (or any other non-AND operator whose
-    /// operand happens to be a boolean false literal) must NOT be treated
-    /// as a proof that the alias is scoped. Bool(false) short-circuits the
-    /// clause only when AND-chained into the top level. OR-ing or
-    /// equality-ing against it leaves other rows reachable.
-    ///
-    /// Without this guard a user filter like `Project.archived = false`
-    /// would bypass CheckPass defense-in-depth for any alias whose
-    /// `startsWith` is missing — defeating the purpose of the post-check.
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn rejects_bool_false_nested_inside_comparison() {
         use crate::ast::Op;
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
@@ -453,10 +433,8 @@ mod tests {
         );
     }
 
-    /// `Bool(false)` OR-ed with anything is not a dead clause: the OR
-    /// arms can still produce rows. Treating it as proof of scoping would
-    /// leak data if the security pass forgot to emit a `startsWith`.
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn rejects_bool_false_ored_with_true() {
         use crate::ast::Op;
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
@@ -474,10 +452,8 @@ mod tests {
         );
     }
 
-    /// A `Bool(false)` buried in a deeply nested AND chain (the shape
-    /// `Expr::and_all` typically emits for multi-alias queries) still
-    /// short-circuits the clause and counts as a valid path filter.
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn accepts_bool_false_in_nested_and_chain() {
         use crate::ast::Op;
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
@@ -498,11 +474,8 @@ mod tests {
         assert!(check(&node, &ctx, model()).is_ok());
     }
 
-    /// Inverse of the previous test: if the AND chain has no Bool(false)
-    /// and no matching startsWith for the alias, the check must fail even
-    /// when the clause contains `col = false` (which is NOT a dead
-    /// conjunct).
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn rejects_and_chain_with_col_eq_false_and_no_starts_with() {
         use crate::ast::Op;
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
@@ -525,6 +498,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn skips_declared_ctes() {
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
         let node = Node::Query(Box::new(Query {
@@ -541,6 +515,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn rejects_unknown_graph_tables() {
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
         for table in ["gl_unknown", "v42_gl_unknown"] {
@@ -554,6 +529,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn reports_first_invalid_scan() {
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
         let node = Node::Query(Box::new(Query {
@@ -594,6 +570,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn rejects_subquery_without_inner_security_filter() {
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
         let node = wrap_in_subquery(inner_project_query(None));
@@ -605,6 +582,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn accepts_subquery_with_inner_security_filter() {
         let ctx = SecurityContext::new(42, vec!["42/43/".into()]).unwrap();
         let mut inner = inner_project_query(None);
@@ -623,6 +601,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn rejects_aggregate_subquery_without_inner_security_filter() {
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
         let inner = Query {
@@ -648,6 +627,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn accepts_aggregate_subquery_with_inner_security_filter() {
         let ctx = SecurityContext::new(42, vec!["42/43/".into()]).unwrap();
         let filter = Expr::func(
@@ -677,6 +657,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn accepts_subquery_wrapping_cte() {
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
         let inner = Query {
@@ -689,6 +670,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn rejects_union_all_arm_without_security_filter() {
         let ctx = SecurityContext::new(1, vec!["1/".into()]).unwrap();
         let filter = Expr::func(
@@ -721,6 +703,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn accepts_union_all_arms_with_security_filters() {
         let ctx = SecurityContext::new(42, vec!["42/43/".into()]).unwrap();
         let mut node = Node::Query(Box::new(Query {
@@ -746,6 +729,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn rejects_cte_with_sensitive_table_missing_filter() {
         use crate::ast::Cte;
 
@@ -781,6 +765,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn accepts_cte_with_security_filter() {
         use crate::ast::Cte;
 
@@ -817,6 +802,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn rejects_union_arm_missing_security_filter() {
         use ontology::constants::EDGE_TABLE;
 
@@ -859,6 +845,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: fail-closed security validator on hand-built ASTs a correct pipeline never produces
     fn accepts_union_arm_with_security_filter() {
         use ontology::constants::EDGE_TABLE;
 

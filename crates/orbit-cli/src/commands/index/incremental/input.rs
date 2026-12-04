@@ -4,11 +4,10 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use code_graph_incremental::treesitter::SupportLang;
-use orbit_utils::vfs::{
-    Limits, Options, Vfs,
-    sources::{Diff, Directory},
-};
+use orbit_utils::vfs::{Limits, Options, Vfs, sources::Diff};
 use orbit_utils::vfs_policies::CodePolicy;
+
+use crate::workspace;
 
 const MAX_FILE_BYTES: u64 = 5_000_000;
 const MEMORY_BUDGET_BYTES: u64 = 64 * 1024 * 1024;
@@ -16,7 +15,17 @@ const MEMORY_BUDGET_BYTES: u64 = 64 * 1024 * 1024;
 pub(super) type Repository = Arc<Vfs<()>>;
 
 pub(super) fn directory(root: &Path) -> Result<Repository> {
-    load(Directory(root))
+    let mut paths = workspace::git_index_files(root)?;
+    paths.retain(|path| under_real_directories(root, path));
+    load(Diff { root, paths })
+}
+
+fn under_real_directories(root: &Path, path: &str) -> bool {
+    Path::new(path)
+        .ancestors()
+        .skip(1)
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .all(|parent| std::fs::symlink_metadata(root.join(parent)).is_ok_and(|meta| meta.is_dir()))
 }
 
 pub(super) fn paths(root: &Path, paths: Vec<String>) -> Result<Repository> {

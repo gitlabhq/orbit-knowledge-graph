@@ -7,8 +7,8 @@ license = "LicenseRef-EE"
 [dependencies]
 circuit-breaker = { workspace = true }
 orbit-observability = { workspace = true }
-orbit-server-config = { path = "../orbit-server-config" }
-orbit-utils = { path = "../utils" }
+orbit-server-config = { workspace = true }
+orbit-utils = { workspace = true }
 rand = { workspace = true }
 arrow = { workspace = true }
 arrow-ipc = { workspace = true, features = ["lz4"] }
@@ -21,10 +21,12 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-stream = { workspace = true }
-tokio-util = { workspace = true }
 orbit-log-fields = { workspace = true }
 tracing = { workspace = true }
 strum = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+
+[lints]
+workspace = true

@@ -60,13 +60,6 @@ impl PipelineStage for OutputStage {
     }
 }
 
-/// Debug SQL is gated by the JWT `is_gitlab_team_member` claim and realm:
-///
-/// - **SaaS** (`realm == "SaaS"`): requires `is_gitlab_team_member == true`.
-///   Rails sets this via `Gitlab::Com.gitlab_com_group_member?(user)`.
-/// - **Self-managed / Dedicated**: instance admins only.
-///   `is_gitlab_team_member` is always false off `.com`.
-/// - **Unknown realm or missing context**: denied.
 fn can_see_debug_sql(ctx: &QueryPipelineContext) -> bool {
     ctx.security_context
         .as_ref()
@@ -115,41 +108,49 @@ mod tests {
     }
 
     #[test]
+    // unit-test: security policy matrix for debug SQL visibility (realm, admin, team member); not reachable from YAML
     fn no_security_context_denies() {
         assert!(!can_see_debug_sql(&make_ctx(None)));
     }
 
     #[test]
+    // unit-test: security policy matrix for debug SQL visibility (realm, admin, team member); not reachable from YAML
     fn saas_team_member_allowed() {
         assert!(can_see_debug_sql(&saas_ctx(true, false)));
     }
 
     #[test]
+    // unit-test: security policy matrix for debug SQL visibility (realm, admin, team member); not reachable from YAML
     fn saas_non_team_member_denied() {
         assert!(!can_see_debug_sql(&saas_ctx(false, false)));
     }
 
     #[test]
+    // unit-test: security policy matrix for debug SQL visibility (realm, admin, team member); not reachable from YAML
     fn saas_admin_non_team_member_denied() {
         assert!(!can_see_debug_sql(&saas_ctx(false, true)));
     }
 
     #[test]
+    // unit-test: security policy matrix for debug SQL visibility (realm, admin, team member); not reachable from YAML
     fn saas_admin_team_member_allowed() {
         assert!(can_see_debug_sql(&saas_ctx(true, true)));
     }
 
     #[test]
+    // unit-test: security policy matrix for debug SQL visibility (realm, admin, team member); not reachable from YAML
     fn self_managed_admin_allowed() {
         assert!(can_see_debug_sql(&self_managed_ctx(true)));
     }
 
     #[test]
+    // unit-test: security policy matrix for debug SQL visibility (realm, admin, team member); not reachable from YAML
     fn self_managed_non_admin_denied() {
         assert!(!can_see_debug_sql(&self_managed_ctx(false)));
     }
 
     #[test]
+    // unit-test: security policy matrix for debug SQL visibility (realm, admin, team member); not reachable from YAML
     fn dedicated_admin_allowed() {
         let sc = SecurityContext::new(1, vec!["1/".into()])
             .unwrap()
@@ -159,6 +160,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: security policy matrix for debug SQL visibility (realm, admin, team member); not reachable from YAML
     fn dedicated_non_admin_denied() {
         let sc = SecurityContext::new(1, vec!["1/".into()])
             .unwrap()
@@ -167,6 +169,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: security policy matrix for debug SQL visibility (realm, admin, team member); not reachable from YAML
     fn missing_realm_denied() {
         let sc = SecurityContext::new(1, vec!["1/".into()])
             .unwrap()

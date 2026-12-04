@@ -48,6 +48,10 @@ pub(crate) async fn run(args: crate::ContextArgs) -> Result<()> {
     let nodes: Vec<&str> = ontology.node_names().collect();
     let (mut local, mut remote) = (Vec::new(), Vec::new());
     let dir = args.repo.clone().unwrap_or_else(|| ".".into());
+    if let Some(out) = read_outside(&dir, &args.target)? {
+        print!("{out}");
+        return Ok(());
+    }
     let mut client = None;
     let mut origin = None;
     let mut repo: Option<String> = None;
@@ -218,7 +222,10 @@ pub(crate) async fn run(args: crate::ContextArgs) -> Result<()> {
         {
             println!("repo: {}", repo.display());
         }
-        print!("{}", run_local(repo, args.db.clone(), &targets)?);
+        print!(
+            "{}",
+            run_local(repo, args.db.clone(), &targets, args.no_index)?
+        );
     }
     if !sdlc_notes.is_empty() {
         if printed {
@@ -314,7 +321,6 @@ enum Qualified {
     Code(crate::remote::code::Code, String),
 }
 
-/// Turns shorthand into context tokens. `!42`, `#7`, and `@ref` are relative to the `origin` project.
 fn qualify(target: &str) -> Option<Qualified> {
     let (name, value) = target.split_once(':')?;
     if value.is_empty() || value.starts_with(':') {
@@ -525,17 +531,24 @@ fn run_local(
     repo: Option<std::path::PathBuf>,
     db: Option<std::path::PathBuf>,
     targets: &[String],
+    no_index: bool,
 ) -> Result<String> {
     use crate::commands::index::incremental::{Freshness, refresh};
-    let (out, git, shown) = render_local(repo.clone(), db.clone(), targets)?;
+    let (out, git, shown) = render_local(repo.clone(), db.clone(), targets, no_index)?;
     let mut files: Vec<&str> = shown.iter().map(String::as_str).collect();
     files.sort_unstable();
     files.dedup();
-    let edited = match refresh(&git.repo_path, db.clone(), &files) {
-        Ok(Freshness::Fresh) => Default::default(),
-        Ok(Freshness::Refreshed) => return Ok(render_local(repo, db, targets)?.0),
-        Ok(Freshness::Stale(changed)) => changed.into_iter().collect(),
-        _ => workspace::edited_since_index(&git.repo_path, &files),
+    let refreshed = match no_index {
+        true => None,
+        false => refresh(&git, db.clone(), &files).ok(),
+    };
+    let edited = match refreshed {
+        Some(Freshness::Fresh) => Default::default(),
+        Some(Freshness::Refreshed) => return Ok(render_local(repo, db, targets, no_index)?.0),
+        Some(Freshness::Stale(changed)) => changed.into_iter().collect(),
+        Some(Freshness::NotIncremental) | None => {
+            workspace::edited_since_index(&git.repo_path, &files)
+        }
     };
     Ok(format!("{}{out}", edited_note(&git, edited)))
 }
@@ -544,23 +557,26 @@ fn render_local(
     repo: Option<std::path::PathBuf>,
     db: Option<std::path::PathBuf>,
     targets: &[String],
+    no_index: bool,
 ) -> Result<(String, workspace::GitInfo, Vec<String>)> {
-    let workspace::IndexedRepo { git, client } = workspace::open_indexed(repo, db)?;
+    let workspace::IndexedRepo { git, client } = match no_index {
+        true => workspace::open_indexed_without_indexing(repo, db)?,
+        false => workspace::open_indexed(repo, db)?,
+    };
     let hydrator = NodeHydrator::embedded("Definition")?;
     let targets = resolve_targets(&client, &git, &hydrator, targets)?;
     let mut out = missing_note(&targets.missing);
     for dir in &targets.dirs {
         render_dir(&mut out, &client, &git, dir)?;
     }
-    for (path, start, requested) in &targets.ranges {
-        let (start, snapped) = snap_to_definitions(&client, &git, path, *start, *requested)?;
+    for &(ref path, start, requested) in &targets.ranges {
         let whole = targets.whole.contains(path);
         let end = match whole {
-            true => snapped.min(start + WHOLE_FILE_LINES - 1),
-            false => snapped,
+            true => requested.min(start + WHOLE_FILE_LINES - 1),
+            false => requested,
         };
         render_range(&mut out, &git, path, start, end)?;
-        if whole && end < *requested {
+        if whole && end < requested {
             let launcher = crate::commands::setup::spec::launcher();
             writeln!(
                 out,
@@ -621,7 +637,6 @@ fn render_local(
     Ok((out, git, shown))
 }
 
-/// Warns that the graph describes the indexed commit when a shown file has changed since.
 fn edited_note(git: &workspace::GitInfo, edited: std::collections::BTreeSet<String>) -> String {
     match edited.is_empty() {
         true => String::new(),
@@ -633,8 +648,6 @@ fn edited_note(git: &workspace::GitInfo, edited: std::collections::BTreeSet<Stri
     }
 }
 
-/// A file read without a range stops here, saying how to read the rest, so a long file
-/// does not crowd out the other targets of the same call.
 const WHOLE_FILE_LINES: usize = 200;
 
 #[derive(Default)]
@@ -646,6 +659,56 @@ struct Targets {
     ranges: Vec<(String, usize, usize)>,
     dirs: Vec<String>,
     missing: Vec<anyhow::Error>,
+}
+
+fn read_outside(dir: &std::path::Path, targets: &[String]) -> Result<Option<String>> {
+    let mut files = Vec::new();
+    for target in targets {
+        let (path, range) = match split_line_range(target) {
+            Some((path, start, end)) => (path, Some((start, end))),
+            None => (target.as_str(), None),
+        };
+        match dunce::canonicalize(path) {
+            Ok(full) if full.is_file() => files.push((path, full, range)),
+            _ => return Ok(None),
+        }
+    }
+
+    let root = workspace::git_toplevel(dir)
+        .ok()
+        .and_then(|root| dunce::canonicalize(root).ok());
+    let inside = |full: &std::path::Path| root.as_ref().is_some_and(|root| full.starts_with(root));
+    if files.is_empty() || files.iter().all(|(_, full, _)| inside(full)) {
+        return Ok(None);
+    }
+
+    let launcher = crate::commands::setup::spec::launcher();
+    let mut out = String::new();
+    for (path, full, range) in files {
+        let content =
+            std::fs::read_to_string(&full).with_context(|| format!("failed to read {path}"))?;
+        let lines: Vec<&str> = content.lines().collect();
+        let (start, end) = range.unwrap_or((1, lines.len().min(WHOLE_FILE_LINES)));
+        let end = end.min(lines.len());
+
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        writeln!(out, "{path}:{start}-{end}")?;
+        write_lines(&mut out, &lines, start, end)?;
+
+        if range.is_none() && lines.len() > end {
+            writeln!(
+                out,
+                "» {path} has {} lines; `{launcher} context {path}:{}-{}` reads the rest",
+                lines.len(),
+                end + 1,
+                lines.len()
+            )?;
+        }
+    }
+
+    Ok(Some(out))
 }
 
 pub(crate) fn split_line_range(target: &str) -> Option<(&str, usize, usize)> {
@@ -770,9 +833,6 @@ fn missing_note(missing: &[anyhow::Error]) -> String {
 
 const NAMED_MAX: usize = 5;
 
-/// Definitions whose FQN ends with `target`, so a bare name or `Class.method` finds
-/// `pkg.Class.method` and `Class::method` alike. With `file`, only definitions in that file,
-/// so `path:Name` reads `Name` where the path says it is.
 fn named(
     client: &duckdb_client::DuckDbClient,
     git: &workspace::GitInfo,
@@ -922,39 +982,6 @@ fn range_params(
         (start as i64).into(),
         (end as i64).into(),
     ]
-}
-
-fn snap_to_definitions(
-    client: &duckdb_client::DuckDbClient,
-    git: &workspace::GitInfo,
-    path: &str,
-    start: usize,
-    end: usize,
-) -> Result<(usize, usize)> {
-    let batches = client.query_arrow_json(
-        "SELECT start_line, end_line FROM gl_definition
-         WHERE project_id = ?1 AND commit_sha = ?2 AND file_path = ?3
-         AND start_line <= ?5 AND end_line >= ?4",
-        &range_params(git, path, start, end),
-    )?;
-    let spans: Vec<(usize, usize)> = i64_column(&batches, "start_line")
-        .into_iter()
-        .zip(i64_column(&batches, "end_line"))
-        .map(|(from, to)| (from as usize, to as usize))
-        .collect();
-    let snapped_start = spans
-        .iter()
-        .filter(|&&(from, to)| from < start && start <= to && to < end)
-        .map(|&(from, _)| from)
-        .max()
-        .unwrap_or(start);
-    let snapped_end = spans
-        .iter()
-        .filter(|&&(from, to)| start < from && from <= end && end < to)
-        .map(|&(_, to)| to)
-        .min()
-        .unwrap_or(end);
-    Ok((snapped_start, snapped_end))
 }
 
 fn render_range(

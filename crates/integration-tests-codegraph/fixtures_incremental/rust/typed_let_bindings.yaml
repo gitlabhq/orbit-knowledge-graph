@@ -1,0 +1,77 @@
+name: "Rust: a let with a type annotation takes the annotated type"
+
+fixtures:
+  - path: Cargo.toml
+    content: |
+      [package]
+      name = "typed_let_bindings"
+      version = "0.1.0"
+      edition = "2021"
+
+  - path: src/lib.rs
+    content: |
+      #[derive(Default)]
+      pub struct Client;
+
+      impl Client {
+          pub fn new() -> Client {
+              Client
+          }
+
+          pub fn get(&self) {}
+
+          pub fn again(&self) {
+              let c: Self = Self::new();
+              c.get();
+          }
+      }
+
+      pub fn from_default() {
+          let c: Client = Default::default();
+          c.get();
+      }
+
+      pub fn from_mut_default() {
+          let mut c: Client = Default::default();
+          c.get();
+      }
+
+      pub fn from_new() {
+          let c: Client = Client::new();
+          c.get();
+      }
+
+      pub fn untyped_default() {
+          let c = Default::default();
+          let _: &Client = &c;
+          c.get();
+      }
+
+tests:
+  - name: "A typed let is typed from its annotation"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ['from_default', 'from_mut_default', 'from_new'] AND callee.name = 'get'
+      RETURN caller.name AS caller, callee.fqn AS target
+    assert:
+      - { row_count: 3 }
+      - { row: { caller: from_default, target: Client::get } }
+      - { row: { caller: from_mut_default, target: Client::get } }
+      - { row: { caller: from_new, target: Client::get } }
+
+  - name: "A let annotated with Self keeps the type of its value"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'again' AND callee.name = 'get'
+      RETURN callee.fqn AS target
+    assert:
+      - { row_count: 1 }
+      - { row: { target: Client::get } }
+
+  - name: "Control: a let with no annotation is not typed from Default::default()"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'untyped_default' AND callee.name = 'get'
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }

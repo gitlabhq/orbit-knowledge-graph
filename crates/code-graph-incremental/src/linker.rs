@@ -65,6 +65,9 @@ enum WorkItem {
         lhs: Option<u32>,
         first_exit: usize,
     },
+    CaptureBinding(u32),
+    HideBinding(u32),
+    RestoreBinding(u32),
     ExitLoop(BlockId),
     EnterLoop(u32, usize),
     ExitLambda(BlockId),
@@ -84,7 +87,6 @@ enum BindingKey {
     Field(u32, u32),
 }
 
-/// Which wildcard imports an unresolved bare name may fall back to.
 #[derive(Clone, Copy)]
 enum Wildcards {
     All,
@@ -99,7 +101,6 @@ struct Fold<'t> {
     registered: FxHashSet<u32>,
     defs: Vec<u32>,
     defs_by_name: FxHashMap<u32, Vec<u32>>,
-    /// Per class: member name to its defs, and ivar name to its typed binding.
     members: RefCell<FxHashMap<u32, FxHashMap<u32, Vec<u32>>>>,
     ivars: RefCell<FxHashMap<u32, FxHashMap<u32, u32>>>,
     supertypes: FxHashMap<u32, Vec<u32>>,
@@ -125,6 +126,7 @@ struct Fold<'t> {
     wildcard: u32,
     edges: Vec<Edge>,
     value_sink: FxHashMap<u32, u32>,
+    hidden: Vec<Value>,
     pending_calls: Vec<(Value, u32, u32, Deferred)>,
     shadowed_calls: FxHashSet<u32>,
     fields: FxHashMap<u32, FxHashMap<u32, u32>>,
@@ -184,7 +186,6 @@ impl<'t> Fold<'t> {
         self.def_stack.last().copied().unwrap_or(0)
     }
 
-    /// Stops at the first failed check; `link` reports it after the walk.
     fn run(&mut self, mut stack: Vec<WorkItem>) {
         while let Some(item) = stack.pop() {
             if self.killed.is_some() {
@@ -225,6 +226,22 @@ impl<'t> Fold<'t> {
                     let exits = exits.chain(lhs.is_none().then_some(pre));
                     self.cur = self.ssa.add_sealed_join(exits);
                 }
+                WorkItem::CaptureBinding(lhs) => {
+                    let old = self.read_value(lhs);
+                    self.hidden.push(old);
+                }
+                WorkItem::HideBinding(lhs) => {
+                    let assigned = self.read_value(lhs);
+                    if let Some(old) = self.hidden.pop() {
+                        self.hidden.push(assigned);
+                        self.ssa.write_variable(lhs, self.cur, old);
+                    }
+                }
+                WorkItem::RestoreBinding(lhs) => {
+                    if let Some(assigned) = self.hidden.pop() {
+                        self.ssa.write_variable(lhs, self.cur, assigned);
+                    }
+                }
                 WorkItem::ExitLoop(header) => {
                     self.loops.pop();
                     self.cur = self.ssa.finish_loop(header, self.cur);
@@ -259,9 +276,6 @@ impl<'t> Fold<'t> {
         stack.extend(c.children_rev().map(|ch| WorkItem::Visit(ch.index())));
     }
 
-    /// Imports spelled inline in a call or a supertype path (`crate::a::f()`,
-    /// `impl zoo::T for X`) bind in the enclosing scope before the node itself;
-    /// the walk into the node then skips them.
     fn handle_inline_imports(&mut self, c: Cursor<'t>) {
         for import in c.children().filter(|i| i.is(C::Import)) {
             self.handle_import(import);
@@ -479,9 +493,6 @@ impl<'t> Fold<'t> {
         }
     }
 
-    /// The def an import path names when every segment is a def in this file
-    /// (`use crate::dep::Service` with `mod dep {}` above it); the file root
-    /// for an empty path (`use crate::dep as dep_mod`).
     fn inline_module(&mut self, import: Cursor<'t>) -> Option<Cursor<'t>> {
         if !self.config.inline_modules {
             return None;
@@ -504,8 +515,6 @@ impl<'t> Fold<'t> {
         Some(module)
     }
 
-    /// Binds an imported name to the def of that name inside `module`, or
-    /// every def in it for a wildcard. False when there is no such def.
     fn bind_from_def(&mut self, module: Cursor<'t>, name: Cursor<'t>, local: u32) -> bool {
         let targets: Vec<(u32, u32)> = match name.sym() == self.wildcard {
             true => module
@@ -793,7 +802,29 @@ impl<'t> Fold<'t> {
                 .map(|child| WorkItem::Visit(child.index())),
         );
         if let Some(branch) = branch {
+            let siblings: Vec<_> = rhs.into_iter().flat_map(Cursor::children_rev).collect();
+            let trailing = siblings
+                .iter()
+                .take_while(|child| child.index() != branch.index())
+                .count();
+            if trailing > 0 {
+                stack.push(WorkItem::RestoreBinding(lhs));
+                stack.extend(
+                    siblings[..trailing]
+                        .iter()
+                        .map(|child| WorkItem::Visit(child.index())),
+                );
+                stack.push(WorkItem::HideBinding(lhs));
+            }
             Self::handle_branch(branch, Some(lhs), stack);
+            if trailing > 0 {
+                stack.push(WorkItem::CaptureBinding(lhs));
+            }
+            stack.extend(
+                siblings[trailing + 1..]
+                    .iter()
+                    .map(|child| WorkItem::Visit(child.index())),
+            );
         } else if let Some(rhs) = rhs {
             Self::push_children(rhs, stack);
         }
@@ -1332,7 +1363,6 @@ impl<'t> Fold<'t> {
     }
 
     fn resolve_obj(&mut self, obj: Cursor, method: u32, from: u32, role: Role) {
-        // step = step() types the binding by a call whose receiver is the binding.
         if !self.obj_seen.insert(obj.index()) {
             return;
         }
@@ -1465,7 +1495,7 @@ impl<'t> Fold<'t> {
     }
 
     fn producer_of(binding: Cursor) -> u32 {
-        let call = binding.child(C::Rhs).and_then(|r| r.value_child(C::Call));
+        let call = binding.child(C::Rhs).and_then(Cursor::rhs_call);
         let member_call = call
             .filter(|_| !binding.has(C::SsaTyped))
             .filter(|c| c.child(C::Callee).is_some_and(|k| k.has(C::Member)));
@@ -1473,6 +1503,12 @@ impl<'t> Fold<'t> {
     }
 
     fn ivar_type(&self, class: u32, attr: u32) -> Option<Cursor<'t>> {
+        self.parts(class)
+            .into_iter()
+            .find_map(|part| self.own_ivar_type(part, attr))
+    }
+
+    fn own_ivar_type(&self, class: u32, attr: u32) -> Option<Cursor<'t>> {
         let mut ivars = self.ivars.borrow_mut();
         let index = ivars.entry(class).or_insert_with(|| {
             let mut m = FxHashMap::default();
@@ -1539,7 +1575,6 @@ impl<'t> Fold<'t> {
         self.any_class(&targets)
     }
 
-    // x = x.foo() roots x's type in itself: in-progress nodes yield nothing.
     fn lookup_chain(&mut self, c: Cursor) -> Vec<Value> {
         if let Some(done) = self.chain_memo.get(&c.index()) {
             return done.clone();
@@ -1717,6 +1752,7 @@ pub fn link(tree: &Tree, env: &Env, run: &Sentinel) -> Result<(Vec<Edge>, Option
         wildcard: lang.syms.intern(WILDCARD),
         edges: Vec::new(),
         value_sink: FxHashMap::default(),
+        hidden: Vec::new(),
         pending_calls: Vec::new(),
         shadowed_calls: FxHashSet::default(),
         fields: FxHashMap::default(),

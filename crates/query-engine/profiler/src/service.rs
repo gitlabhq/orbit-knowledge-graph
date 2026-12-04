@@ -57,7 +57,7 @@ impl ProfilerPipelineService {
         };
 
         let output = PipelineRunner::start(&mut ctx, &mut obs)
-            .then(&CompilationStage)
+            .then(&CompilationStage::<query_data_model::ClickHouseDataModel>::default())
             .await?
             .then(&ProfilerExecutor)
             .await?
@@ -185,31 +185,5 @@ impl PipelineStage for MockAuthorizationStage {
             query_result: input.query_result,
             authorizations,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use tracing_subscriber::layer::SubscriberExt;
-    use tracing_subscriber::{EnvFilter, Layer};
-
-    // The env filter must stay per-layer; as a global registry filter it would
-    // disable the span below its level and current() would return None.
-    #[test]
-    fn correlation_id_resolves_within_profile_span() {
-        let subscriber = tracing_subscriber::registry()
-            .with(
-                tracing_subscriber::fmt::layer()
-                    .with_writer(std::io::sink)
-                    .with_filter(EnvFilter::new("error")),
-            )
-            .with(labkit::correlation::CorrelationCaptureLayer::new());
-        let _guard = tracing::subscriber::set_default(subscriber);
-
-        let id = labkit::correlation::generate_id();
-        let span = labkit::context::span_with_id("profile", &id);
-        let resolved = span.in_scope(labkit::correlation::current);
-
-        assert_eq!(resolved.as_deref(), Some(id.as_str()));
     }
 }

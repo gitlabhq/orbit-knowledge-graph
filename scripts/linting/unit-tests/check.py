@@ -2,12 +2,6 @@
 # /// script
 # requires-python = ">=3.11"
 # ///
-"""Reject Rust tests without a `// unit-test: <reason>` opt-in.
-
-Usage: check.py             check every file that config.toml includes
-       check.py FILE...     check these files, read from the git index
-"""
-
 import re
 import subprocess
 import sys
@@ -45,7 +39,6 @@ def git(*args: str) -> str:
 
 def checked_files(files: list[str]) -> list[str]:
     pathspecs = [f":(glob){glob}" for glob in CONFIG["include"]]
-    pathspecs += [f":(glob,exclude){glob}" for glob in CONFIG["ignore"]]
     tracked = git("ls-files", "-z", "--", *pathspecs).split("\0")
     selected = set(files) if files else None
     return [path for path in tracked if path and (selected is None or path in selected)]

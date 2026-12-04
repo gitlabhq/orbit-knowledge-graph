@@ -14,6 +14,7 @@ use indexer::testkit::{
 use indexer::topic::{GlobalIndexingRequest, NamespaceIndexingRequest};
 use indexer::types::{Envelope, Event, Subscription};
 use integration_testkit::TestContext;
+use orbit_server_config::ClickHouseConfiguration;
 
 pub fn handler_context() -> HandlerContext {
     let mock_nats = Arc::new(MockNatsServices::new());
@@ -68,13 +69,15 @@ async fn build_fan_out(
         ctx.config.clone().build_client("graph"),
         Arc::new(EngineMetrics::default()),
     ));
-    let ontology = ontology::Ontology::load_embedded().expect("ontology must load");
+    static ONTOLOGY: std::sync::LazyLock<ontology::Ontology> = std::sync::LazyLock::new(|| {
+        ontology::Ontology::load_embedded().expect("ontology must load")
+    });
     let registry = HandlerRegistry::default();
     indexer::modules::sdlc::register_handlers(
         &registry,
         &config,
         &indexer::clickhouse::ClickHouseClients::new(&config.graph, &config.datalake),
-        &ontology,
+        &ONTOLOGY,
         writer,
         indexer::analytics::IndexingAnalytics::disabled(),
         indexer::modules::sdlc::PARTITION_MIN_ROWS,
@@ -110,10 +113,21 @@ pub async fn entity_handler_with_partitions(
     partitions: u32,
 ) -> Arc<dyn Handler> {
     let config: IndexerConfig = create_test_indexer_config(&ctx.config);
-    entity_handler_for_config(ctx, config, entity_name, partitions).await
+    entity_handler_for_config(config, &ctx.config, entity_name, partitions).await
 }
 
-/// Pages the entity extract at `batch_size` rows so small fixtures exercise keyset paging.
+pub async fn entity_handler_with_graph_stores(
+    ctx: &TestContext,
+    entity_name: &str,
+    partitions: u32,
+    checkpoint_graph: ClickHouseConfiguration,
+    writer_graph: ClickHouseConfiguration,
+) -> Arc<dyn Handler> {
+    let mut config: IndexerConfig = create_test_indexer_config(&ctx.config);
+    config.graph = checkpoint_graph;
+    entity_handler_for_config(config, &writer_graph, entity_name, partitions).await
+}
+
 pub async fn entity_handler_with_batch_size(
     ctx: &TestContext,
     entity_name: &str,
@@ -126,17 +140,17 @@ pub async fn entity_handler_with_batch_size(
         .entity_handler
         .batch_size_overrides
         .insert(entity_name.to_string(), batch_size);
-    entity_handler_for_config(ctx, config, entity_name, 1).await
+    entity_handler_for_config(config, &ctx.config, entity_name, 1).await
 }
 
 async fn entity_handler_for_config(
-    ctx: &TestContext,
     config: IndexerConfig,
+    writer_graph: &ClickHouseConfiguration,
     entity_name: &str,
     partitions: u32,
 ) -> Arc<dyn Handler> {
     let writer = Arc::new(ClickHouseWriter::new(
-        ctx.config.clone().build_client("graph"),
+        writer_graph.build_client("graph"),
         Arc::new(EngineMetrics::default()),
     ));
     let ontology = ontology::Ontology::load_embedded()

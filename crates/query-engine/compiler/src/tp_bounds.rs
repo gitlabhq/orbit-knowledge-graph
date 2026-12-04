@@ -418,14 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn node_ids_single_yields_id_key() {
-        assert_eq!(
-            bound_keys(&project_node("p"), ANCHOR_FKS),
-            vec![TpLookupKey::id("Project", 42)]
-        );
-    }
-
-    #[test]
+    // unit-test: pending YAML migration
     fn multi_id_yields_one_key_per_id_for_lcp_fold() {
         let mut node = project_node("p");
         node.node_ids = vec![1, 2, 3];
@@ -440,6 +433,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: pending YAML migration
     fn bare_full_path_shorthand_yields_full_path_key() {
         let mut node = InputNode {
             id: "p".to_string(),
@@ -461,6 +455,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: pending YAML migration
     fn eq_full_path_filter_yields_full_path_key() {
         let mut node = InputNode {
             id: "p".to_string(),
@@ -482,6 +477,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: entity-less node is rejected earlier; internal guard only
     fn entityless_node_yields_no_key() {
         let node = InputNode {
             id: "p".to_string(),
@@ -510,15 +506,7 @@ mod tests {
     }
 
     #[test]
-    fn project_id_filter_resolves_to_project_anchor() {
-        let node = node_with_filter("MergeRequest", "project_id", json!(278964));
-        assert_eq!(
-            bound_keys(&node, ANCHOR_FKS),
-            vec![TpLookupKey::id("Project", 278964)]
-        );
-    }
-
-    #[test]
+    // unit-test: pending YAML migration
     fn group_id_filter_resolves_to_group_anchor() {
         let node = node_with_filter("MergeRequest", "group_id", json!(9970));
         assert_eq!(
@@ -527,6 +515,7 @@ mod tests {
         );
     }
     #[test]
+    // unit-test: pending YAML migration
     fn project_id_anchor_survives_sibling_filters() {
         let mut node = node_with_filter("MergeRequest", "project_id", json!(278964));
         node.filters.insert(
@@ -552,6 +541,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: pending YAML migration
     fn project_id_in_list_yields_no_anchor() {
         let mut node = InputNode {
             id: "n".to_string(),
@@ -567,22 +557,5 @@ mod tests {
             }],
         );
         assert!(bound_keys(&node, ANCHOR_FKS).is_empty());
-    }
-
-    #[test]
-    fn bound_edges_resolve_scope_policy() {
-        let input = crate::parse_input(
-            r#"{"query_type":"traversal","nodes":[{"id":"mr","entity":"MergeRequest"},{"id":"diff","entity":"MergeRequestDiff"}],"relationships":[{"type":"HAS_DIFF","from":"mr","to":"diff"}],"limit":1}"#,
-        )
-        .unwrap();
-        let model = crate::data_model::clickhouse(std::sync::Arc::new(
-            ontology::Ontology::load_embedded().unwrap(),
-        ))
-        .unwrap();
-        let edges = bound_edges(&input, model.as_ref());
-        assert_eq!(edges.len(), 1);
-        assert_eq!(edges[0].from, "mr");
-        assert_eq!(edges[0].to, "diff");
-        assert!(edges[0].scope_preserving);
     }
 }

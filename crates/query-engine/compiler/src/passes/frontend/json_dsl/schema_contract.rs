@@ -25,11 +25,13 @@ mod tests {
     use strum::VariantNames;
 
     #[test]
+    // unit-test: drift guard between schema constants and enum variants
     fn expected_filter_ops_match_enum() {
         assert_eq!(EXPECTED_FILTER_OPS, FilterOp::VARIANTS);
     }
 
     #[test]
+    // unit-test: drift guard between schema constants and enum variants
     fn expected_path_types_match_enum() {
         assert_eq!(EXPECTED_PATH_TYPES, PathType::VARIANTS);
     }

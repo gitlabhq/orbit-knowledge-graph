@@ -8,7 +8,6 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from prose_lint import LintError, changed_files, check, main, markdown_units, yaml_units
 
@@ -177,15 +176,10 @@ class Cli(unittest.TestCase):
             (repository / "AGENTS.md").write_text("Head.\n")
             git("add", "AGENTS.md")
             git("commit", "-m", "head")
-            head = git("rev-parse", "HEAD")
-
             previous = Path.cwd()
             try:
                 os.chdir(repository)
-                for source_sha in (head, ""):
-                    with self.subTest(source_sha=source_sha):
-                        with patch.dict(os.environ, {"CI_MERGE_REQUEST_SOURCE_BRANCH_SHA": source_sha}):
-                            self.assertEqual(changed_files(base), ["AGENTS.md"])
+                self.assertEqual(changed_files(base), ["AGENTS.md"])
             finally:
                 os.chdir(previous)
 

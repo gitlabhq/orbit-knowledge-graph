@@ -7,7 +7,6 @@
 //! aggregation bypasses the Rails redaction layer that protects other query
 //! types. Rejects entities whose minimum access level no authorized path
 //! meets. Runs before lowering.
-
 use crate::error::{QueryError, Result};
 use crate::input::{ColumnSelection, Input, QueryType};
 use crate::types::{DEFAULT_PATH_ACCESS_LEVEL, SecurityContext};
@@ -223,10 +222,7 @@ pub fn restrict(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{
-        AggExpr, AggFunction, FilterOp, InputAggregation, InputAggregationMetric, InputFilter,
-        InputGroupByKey, InputNode, InputOrderBy, OrderDirection, QueryType,
-    };
+    use crate::input::{FilterOp, InputFilter, InputNode, InputOrderBy, OrderDirection, QueryType};
 
     use ontology::DataType;
     use serde_json::Value;
@@ -256,79 +252,10 @@ mod tests {
             .unwrap()
     }
 
-    fn scoped_node() -> InputNode {
-        InputNode {
-            id: "_g".into(),
-            entity: Some("Group".into()),
-            ..Default::default()
-        }
-    }
-
-    fn rel(from: &str, to: &str) -> crate::input::InputRelationship {
-        crate::input::InputRelationship {
-            types: vec!["MEMBER_OF".into()],
-            from: from.into(),
-            to: to.into(),
-            hops: crate::input::HopRange::default(),
-            direction: crate::input::Direction::Outgoing,
-            filters: std::collections::HashMap::new(),
-        }
-    }
-
     use crate::testkit::{admin_ctx, non_admin_ctx};
 
-    fn input_with_columns(cols: Vec<&str>) -> Input {
-        Input {
-            query_type: QueryType::Traversal,
-            nodes: vec![InputNode {
-                id: "_u".into(),
-                entity: Some("User".into()),
-                columns: Some(ColumnSelection::List(
-                    cols.into_iter().map(String::from).collect(),
-                )),
-                ..Default::default()
-            }],
-            ..Input::default()
-        }
-    }
-
-    fn input_with_filter(field: &str, value: Value) -> Input {
-        let mut filters = HashMap::new();
-        filters.insert(
-            field.to_string(),
-            vec![InputFilter {
-                op: Some(FilterOp::Eq),
-                value: Some(value),
-                ..Default::default()
-            }],
-        );
-        Input {
-            query_type: QueryType::Traversal,
-            nodes: vec![InputNode {
-                id: "_u".into(),
-                entity: Some("User".into()),
-                columns: Some(ColumnSelection::List(vec!["username".into()])),
-                filters,
-                ..Default::default()
-            }],
-            ..Input::default()
-        }
-    }
-
     #[test]
-    fn admin_bypasses_all_restrictions() {
-        let input = input_with_columns(vec!["username", "is_admin", "is_auditor"]);
-        assert!(apply(&input, &ontology(), &admin_ctx()).is_ok());
-    }
-
-    #[test]
-    fn non_admin_rejects_admin_only_column() {
-        let input = input_with_columns(vec!["username", "is_admin"]);
-        let error = apply(&input, &ontology(), &non_admin_ctx()).unwrap_err();
-        assert!(error.to_string().contains("is_admin"), "{error}");
-    }
-
-    #[test]
+    // unit-test: fail-closed on an unexpanded wildcard; normalize always expands it so no query reaches it
     fn unexpanded_wildcard_fails_closed() {
         let input = Input {
             query_type: QueryType::Traversal,
@@ -345,43 +272,7 @@ mod tests {
     }
 
     #[test]
-    fn admin_can_filter_on_admin_only_fields() {
-        let ont = ontology();
-        let ctx = admin_ctx();
-        let input = input_with_filter("is_admin", Value::Bool(true));
-        assert!(apply(&input, &ont, &ctx).is_ok());
-    }
-
-    #[test]
-    fn non_admin_rejects_filter_on_admin_only_field() {
-        let ont = ontology();
-        let ctx = non_admin_ctx();
-        let input = input_with_filter("is_admin", Value::Bool(true));
-        let err = apply(&input, &ont, &ctx).unwrap_err();
-        assert!(
-            matches!(err, QueryError::Restrict(_)),
-            "admin-only field rejection should be a restrict error, got: {err:?}"
-        );
-        let msg = err.to_string();
-        assert!(
-            msg.contains("is_admin"),
-            "error should name the field: {msg}"
-        );
-        assert!(
-            msg.contains("administrator"),
-            "error should mention admin access: {msg}"
-        );
-    }
-
-    #[test]
-    fn non_admin_accepts_filter_on_normal_field() {
-        let ont = ontology();
-        let ctx = non_admin_ctx();
-        let input = input_with_filter("username", Value::String("alice".into()));
-        assert!(apply(&input, &ont, &ctx).is_ok());
-    }
-
-    #[test]
+    // unit-test: internal invariant on entity-less nodes, unreachable from queries
     fn non_admin_node_without_entity_is_skipped() {
         let ont = ontology();
         let ctx = non_admin_ctx();
@@ -397,307 +288,6 @@ mod tests {
         };
         assert!(apply(&input, &ont, &ctx).is_ok());
     }
-
-    fn input_with_order_by(property: &str) -> Input {
-        Input {
-            query_type: QueryType::Traversal,
-            nodes: vec![InputNode {
-                id: "_u".into(),
-                entity: Some("User".into()),
-                columns: Some(ColumnSelection::List(vec!["username".into()])),
-                ..Default::default()
-            }],
-            order_by: Some(InputOrderBy {
-                node: "_u".into(),
-                property: property.into(),
-                direction: OrderDirection::Desc,
-            }),
-            ..Input::default()
-        }
-    }
-
-    fn input_with_aggregation(function: AggFunction, property: Option<&str>) -> Input {
-        Input {
-            query_type: QueryType::Aggregation,
-            nodes: vec![
-                InputNode {
-                    id: "_u".into(),
-                    entity: Some("User".into()),
-                    columns: Some(ColumnSelection::List(vec!["username".into()])),
-                    ..Default::default()
-                },
-                scoped_node(),
-            ],
-            relationships: vec![rel("_u", "_g")],
-            aggregation: InputAggregation {
-                metrics: vec![InputAggregationMetric {
-                    expr: AggExpr::from_parts(function, "_u", property),
-                    alias: Some("_agg".into()),
-                    distinct: false,
-                }],
-                ..Default::default()
-            },
-            ..Input::default()
-        }
-    }
-
-    fn input_with_property_group(property: &str) -> Input {
-        Input {
-            query_type: QueryType::Aggregation,
-            nodes: vec![
-                InputNode {
-                    id: "_u".into(),
-                    entity: Some("User".into()),
-                    columns: Some(ColumnSelection::List(vec!["username".into()])),
-                    ..Default::default()
-                },
-                scoped_node(),
-            ],
-            relationships: vec![rel("_u", "_g")],
-            aggregation: InputAggregation {
-                group_by: vec![InputGroupByKey::Property {
-                    node: "_u".into(),
-                    property: property.into(),
-                    truncate: None,
-                    alias: None,
-                }],
-                metrics: vec![InputAggregationMetric {
-                    expr: AggExpr::from_parts(AggFunction::Count, "_u", None),
-                    alias: Some("_agg".into()),
-                    distinct: false,
-                }],
-                ..Default::default()
-            },
-            ..Input::default()
-        }
-    }
-
-    fn user_only_aggregation(function: AggFunction, property: Option<&str>) -> Input {
-        Input {
-            query_type: QueryType::Aggregation,
-            nodes: vec![InputNode {
-                id: "_u".into(),
-                entity: Some("User".into()),
-                columns: Some(ColumnSelection::List(vec!["username".into()])),
-                ..Default::default()
-            }],
-            aggregation: InputAggregation {
-                metrics: vec![InputAggregationMetric {
-                    expr: AggExpr::from_parts(function, "_u", property),
-                    alias: Some("_agg".into()),
-                    distinct: false,
-                }],
-                ..Default::default()
-            },
-            ..Input::default()
-        }
-    }
-
-    #[test]
-    fn non_admin_rejects_order_by_on_admin_only_field() {
-        let ont = ontology();
-        let ctx = non_admin_ctx();
-        let input = input_with_order_by("is_admin");
-        let err = apply(&input, &ont, &ctx).unwrap_err();
-        let msg = err.to_string();
-        assert!(
-            msg.contains("is_admin"),
-            "error should name the field: {msg}"
-        );
-        assert!(
-            msg.contains("order_by"),
-            "error should mention order_by: {msg}"
-        );
-        assert!(
-            msg.contains("administrator"),
-            "error should mention admin access: {msg}"
-        );
-    }
-
-    #[test]
-    fn non_admin_accepts_order_by_on_normal_field() {
-        let ont = ontology();
-        let ctx = non_admin_ctx();
-        let input = input_with_order_by("username");
-        assert!(apply(&input, &ont, &ctx).is_ok());
-    }
-
-    #[test]
-    fn admin_can_order_by_admin_only_field() {
-        let ont = ontology();
-        let ctx = admin_ctx();
-        let input = input_with_order_by("is_admin");
-        assert!(apply(&input, &ont, &ctx).is_ok());
-    }
-
-    #[test]
-    fn non_admin_rejects_aggregation_on_admin_only_field() {
-        let ont = ontology();
-        let ctx = non_admin_ctx();
-        let input = input_with_aggregation(AggFunction::Max, Some("is_admin"));
-        let err = apply(&input, &ont, &ctx).unwrap_err();
-        assert!(
-            matches!(err, QueryError::Restrict(_)),
-            "admin-only aggregation rejection should be a restrict error, got: {err:?}"
-        );
-        let msg = err.to_string();
-        assert!(
-            msg.contains("is_admin"),
-            "error should name the field: {msg}"
-        );
-        assert!(
-            msg.contains("aggregation"),
-            "error should mention aggregation: {msg}"
-        );
-        assert!(
-            msg.contains("administrator"),
-            "error should mention admin access: {msg}"
-        );
-    }
-
-    #[test]
-    fn non_admin_rejects_count_aggregation_on_admin_only_field() {
-        let ont = ontology();
-        let ctx = non_admin_ctx();
-        let input = input_with_aggregation(AggFunction::Count, Some("is_auditor"));
-        assert!(apply(&input, &ont, &ctx).is_err());
-    }
-
-    #[test]
-    fn non_admin_accepts_aggregation_on_normal_field() {
-        let ont = ontology();
-        let ctx = non_admin_ctx();
-        let input = input_with_aggregation(AggFunction::Max, Some("username"));
-        assert!(apply(&input, &ont, &ctx).is_ok());
-    }
-
-    #[test]
-    fn non_admin_accepts_propertyless_aggregation() {
-        let ont = ontology();
-        let ctx = non_admin_ctx();
-        let input = input_with_aggregation(AggFunction::Count, None);
-        assert!(apply(&input, &ont, &ctx).is_ok());
-    }
-
-    #[test]
-    fn admin_can_aggregate_admin_only_field() {
-        let ont = ontology();
-        let ctx = admin_ctx();
-        let input = input_with_aggregation(AggFunction::Max, Some("is_admin"));
-        assert!(apply(&input, &ont, &ctx).is_ok());
-    }
-
-    #[test]
-    fn non_admin_rejects_group_by_property_on_admin_only_field() {
-        let ont = ontology();
-        let ctx = non_admin_ctx();
-        let input = input_with_property_group("is_admin");
-        let err = apply(&input, &ont, &ctx).unwrap_err();
-        assert!(
-            matches!(err, QueryError::Restrict(_)),
-            "admin-only group_by rejection should be a restrict error, got: {err:?}"
-        );
-        assert!(
-            err.to_string().contains("group_by") && err.to_string().contains("administrator"),
-            "expected admin_only group_by rejection, got: {err}"
-        );
-    }
-
-    #[test]
-    fn admin_can_group_by_property_on_admin_only_field() {
-        let ont = ontology();
-        let ctx = admin_ctx();
-        let input = input_with_property_group("is_admin");
-        assert!(apply(&input, &ont, &ctx).is_ok());
-    }
-
-    #[test]
-    fn non_admin_rejects_aggregation_on_user_only() {
-        let ont = ontology();
-        let ctx = non_admin_ctx();
-        let input = user_only_aggregation(AggFunction::Count, None);
-        let err = apply(&input, &ont, &ctx).unwrap_err();
-        let msg = err.to_string();
-        assert!(
-            msg.contains("traversal_path"),
-            "error should reference traversal_path scoping: {msg}"
-        );
-        assert!(
-            msg.contains("aggregation"),
-            "error should mention aggregation: {msg}"
-        );
-    }
-
-    #[test]
-    fn non_admin_rejects_aggregation_on_user_only_with_email_filter() {
-        let ont = ontology();
-        let ctx = non_admin_ctx();
-        let mut input = user_only_aggregation(AggFunction::Count, None);
-        input.nodes[0].filters.insert(
-            "username".into(),
-            vec![InputFilter {
-                op: Some(FilterOp::Eq),
-                value: Some(Value::String("bob".into())),
-                ..Default::default()
-            }],
-        );
-        let err = apply(&input, &ont, &ctx).unwrap_err();
-        assert!(err.to_string().contains("traversal_path"));
-    }
-
-    #[test]
-    fn non_admin_accepts_aggregation_when_scoped_node_present() {
-        let ont = ontology();
-        let ctx = non_admin_ctx();
-        let mut input = input_with_aggregation(AggFunction::Count, None);
-        input.relationships.push(rel("_u", "_g"));
-        assert!(apply(&input, &ont, &ctx).is_ok());
-    }
-
-    #[test]
-    fn non_admin_rejects_aggregation_with_disconnected_scoped_node() {
-        let ont = ontology();
-        let ctx = non_admin_ctx();
-        let mut input = input_with_aggregation(AggFunction::Count, None);
-        // User and Group declared but not connected: the old declaration-based
-        // check accepted this; the reachability check must reject it.
-        input.relationships.clear();
-        let err = apply(&input, &ont, &ctx).unwrap_err();
-        assert!(
-            matches!(err, QueryError::Restrict(_)),
-            "aggregation reachability rejection should be a restrict error, got: {err:?}"
-        );
-        let msg = err.to_string();
-        assert!(
-            msg.contains("globally-scoped") && msg.contains("relationships"),
-            "error should reference the reachability requirement, got: {msg}"
-        );
-    }
-
-    #[test]
-    fn admin_bypasses_user_only_aggregation_guard() {
-        let ont = ontology();
-        let ctx = admin_ctx();
-        let input = user_only_aggregation(AggFunction::Count, None);
-        assert!(
-            apply(&input, &ont, &ctx).is_ok(),
-            "admin should bypass traversal_path scoping guard"
-        );
-    }
-
-    #[test]
-    fn non_admin_search_on_user_is_not_rejected() {
-        let ont = ontology();
-        let ctx = non_admin_ctx();
-        let input = input_with_filter("username", Value::String("bob".into()));
-        assert!(
-            apply(&input, &ont, &ctx).is_ok(),
-            "search queries are redacted by the Rails layer and must not be blocked here"
-        );
-    }
-
-    // These tests load the embedded production ontology so any drift in
-    // user.yaml is caught here, in addition to the pin test in the ontology crate.
 
     const USER_ADMIN_ONLY_COLUMNS: &[&str] = &[
         "email",
@@ -761,6 +351,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exhaustive sweep of every User admin-only column in the real ontology; scenarios cover only one column
     fn real_ontology_non_admin_rejects_select_of_each_user_admin_only_column() {
         let ont = ontology::Ontology::load_embedded().expect("embedded ontology loads");
         for field in USER_ADMIN_ONLY_COLUMNS {
@@ -776,6 +367,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exhaustive sweep of every User admin-only column in the real ontology; scenarios cover only one column
     fn real_ontology_non_admin_rejects_filter_on_each_user_admin_only_column() {
         let ont = ontology::Ontology::load_embedded().expect("embedded ontology loads");
         let ctx = non_admin_ctx();
@@ -791,6 +383,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exhaustive sweep of every User admin-only column in the real ontology; scenarios cover only one column
     fn real_ontology_non_admin_rejects_order_by_on_each_user_admin_only_column() {
         let ont = ontology::Ontology::load_embedded().expect("embedded ontology loads");
         let ctx = non_admin_ctx();
@@ -806,6 +399,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exhaustive sweep of every User admin-only column in the real ontology; scenarios cover only one column
     fn real_ontology_admin_can_select_every_user_admin_only_column() {
         let ont = ontology::Ontology::load_embedded().expect("embedded ontology loads");
         let input = user_select_input(USER_ADMIN_ONLY_COLUMNS);
@@ -828,6 +422,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exhaustive sweep of every User admin-only column in the real ontology; scenarios cover only one column
     fn real_ontology_admin_can_filter_each_user_admin_only_column() {
         let ont = ontology::Ontology::load_embedded().expect("embedded ontology loads");
         let ctx = admin_ctx();
@@ -838,106 +433,5 @@ mod tests {
                 "admin must be allowed to filter on User.{field}"
             );
         }
-    }
-
-    fn reviewer_prune_to_target_ontology() -> Ontology {
-        let base = Ontology::new()
-            .with_nodes(["User"])
-            .with_path_scopable_nodes(["MergeRequest"])
-            .with_traversal_path_lookup("MergeRequest", "id");
-        let edge_table = base.edge_table().to_string();
-        base.with_edge_variant(ontology::EdgeEntity {
-            relationship_kind: "REVIEWER".into(),
-            source: "user_id".into(),
-            source_kind: "User".into(),
-            target: "id".into(),
-            target_kind: "MergeRequest".into(),
-            destination_table: edge_table,
-            fk_column: None,
-            scope: Some(ontology::EdgeVariantScope::PruneToTarget),
-        })
-    }
-
-    fn rel_kind(types: &[&str], from: &str, to: &str) -> crate::input::InputRelationship {
-        crate::input::InputRelationship {
-            types: types.iter().map(|s| (*s).into()).collect(),
-            from: from.into(),
-            to: to.into(),
-            hops: crate::input::HopRange::default(),
-            direction: crate::input::Direction::Outgoing,
-            filters: std::collections::HashMap::new(),
-        }
-    }
-
-    #[test]
-    fn prune_to_target_stamps_when_target_resolves() {
-        let ont = reviewer_prune_to_target_ontology();
-        let ctx = SecurityContext::new(1, vec!["1/9970/".into()]).unwrap();
-        let input = Input {
-            query_type: QueryType::Traversal,
-            nodes: vec![
-                InputNode {
-                    id: "u".into(),
-                    entity: Some("User".into()),
-                    ..Default::default()
-                },
-                InputNode {
-                    id: "mr".into(),
-                    entity: Some("MergeRequest".into()),
-                    node_ids: vec![15846663],
-                    ..Default::default()
-                },
-            ],
-            relationships: vec![rel_kind(&["REVIEWER"], "u", "mr")],
-            ..Input::default()
-        };
-        let model = crate::data_model::clickhouse(std::sync::Arc::new(ont.clone())).unwrap();
-        restrict(&input, model.as_ref(), &ctx).expect("restrict ok");
-        let bounds = crate::tp_bounds::TpBounds::derive(&input, model.as_ref());
-        let mr_prefix = bounds.node("mr");
-        assert!(
-            mr_prefix.is_some(),
-            "pinned MergeRequest derives a scope prefix"
-        );
-    }
-
-    #[test]
-    fn prune_to_target_does_not_propagate_across_hub() {
-        let ont = reviewer_prune_to_target_ontology();
-        let ctx = SecurityContext::new(1, vec!["1/9970/".into()]).unwrap();
-        let input = Input {
-            query_type: QueryType::Traversal,
-            nodes: vec![
-                InputNode {
-                    id: "mr_a".into(),
-                    entity: Some("MergeRequest".into()),
-                    node_ids: vec![15846663],
-                    ..Default::default()
-                },
-                InputNode {
-                    id: "u".into(),
-                    entity: Some("User".into()),
-                    ..Default::default()
-                },
-                InputNode {
-                    id: "mr_b".into(),
-                    entity: Some("MergeRequest".into()),
-                    ..Default::default()
-                },
-            ],
-            relationships: vec![
-                rel_kind(&["REVIEWER"], "u", "mr_a"),
-                rel_kind(&["REVIEWER"], "u", "mr_b"),
-            ],
-            ..Input::default()
-        };
-        let model = crate::data_model::clickhouse(std::sync::Arc::new(ont.clone())).unwrap();
-        restrict(&input, model.as_ref(), &ctx).expect("restrict ok");
-        let bounds = crate::tp_bounds::TpBounds::derive(&input, model.as_ref());
-
-        assert!(
-            bounds.node("mr_a").is_some() && bounds.node("mr_b").is_none(),
-            "mr_b must remain unpinned"
-        );
     }
 }

@@ -8,7 +8,7 @@ title: Version requirements for GitLab Orbit
 
 {{< details >}}
 
-- Tier: Premium, Ultimate
+- Tier: [Premium, Ultimate](https://docs.gitlab.com/subscriptions/gitlab_orbit_credit_usage/#trials-and-purchases)
 - Offering: GitLab Self-Managed
 
 {{< /details >}}
@@ -26,10 +26,11 @@ A range that ends with **and later** has no known upper limit.
 
 | GitLab Orbit version | GitLab version |
 |----------------------|----------------|
-| 1.0.0 | 19.6.0 and later |
+| 1.0.0 | 19.4.7 and later 19.4 patch releases, 19.5.5 and later 19.5 patch releases, or 19.6 and later |
 
 When you upgrade GitLab, confirm that your GitLab Orbit version supports the new GitLab version.
 If it does not, upgrade GitLab Orbit first.
+If you upgrade from GitLab 19.4 to 19.5, upgrade to 19.5.5 or later.
 
 ## Helm chart
 

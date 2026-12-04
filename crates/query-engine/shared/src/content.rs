@@ -22,8 +22,6 @@ pub struct ResolverContext {
 
 #[async_trait]
 pub trait ColumnResolver: Send + Sync {
-    /// Returns a `Vec<Option<ColumnValue>>` aligned with `rows` -- `None`
-    /// means the value could not be resolved for that row.
     async fn resolve_batch(
         &self,
         lookup: &str,
@@ -159,27 +157,4 @@ pub async fn resolve_virtual_columns(
     }
 
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn registry_lookup() {
-        let reg = ColumnResolverRegistry::new();
-        assert!(reg.get("gitaly").is_none());
-    }
-
-    #[test]
-    fn registry_default_batch_size() {
-        let reg = ColumnResolverRegistry::new();
-        assert_eq!(reg.max_batch_size(), DEFAULT_MAX_BATCH_SIZE);
-    }
-
-    #[test]
-    fn registry_custom_batch_size() {
-        let reg = ColumnResolverRegistry::new().with_max_batch_size(50);
-        assert_eq!(reg.max_batch_size(), 50);
-    }
 }

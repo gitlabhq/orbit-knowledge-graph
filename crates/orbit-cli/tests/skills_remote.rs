@@ -88,8 +88,6 @@ fn mock_server(replies: Vec<Reply>) -> (String, thread::JoinHandle<Vec<Request>>
     (base_url, handle)
 }
 
-/// A `PATH` with no `glab` on it, so no test reaches the developer's real glab
-/// login through the credential helper.
 const PATH_WITHOUT_GLAB: &str = "/nonexistent-orbit-test-path";
 
 #[cfg(unix)]
@@ -280,8 +278,13 @@ fn leftover_lock_file_does_not_block_a_cached_304() {
 #[test]
 fn unwritable_cache_does_not_discard_a_valid_download() {
     let cache = tempfile::tempdir().unwrap();
-    let cache_parent = cache.path().join("orbit");
-    std::fs::create_dir(&cache_parent).unwrap();
+    let platform_cache = if cfg!(target_os = "macos") {
+        cache.path().join("home/Library/Caches")
+    } else {
+        cache.path().to_path_buf()
+    };
+    let cache_parent = platform_cache.join("orbit");
+    std::fs::create_dir_all(&cache_parent).unwrap();
     // Use a file instead of chmod so this fails even when run as root.
     std::fs::write(cache_parent.join("skills"), b"blocked").unwrap();
     let (url, server) = mock_server(vec![tree_reply("1.0.0", "Remote without cache")]);
@@ -807,7 +810,6 @@ fn installed_manifest(skills: &std::path::Path) -> String {
 #[test]
 fn setup_installs_the_wrapper_without_contacting_the_instance() {
     let project = tempfile::tempdir().unwrap();
-    // No reply is queued: any request would fail the mock server's accept deadline.
     let (url, server) = mock_server(vec![]);
 
     let (output, skills) = setup_skill(Some(&url), &project, &[]);
@@ -1335,5 +1337,68 @@ fn misconfigured_url_reports_its_own_reason_for_another_skill() {
         stderr(&output).contains("ORBIT_API_BASE_URL"),
         "{}",
         stderr(&output)
+    );
+}
+
+#[test]
+fn grep_searches_any_server_entity_through_graph_queries() {
+    let schema = r#"{"data":{"orbit":{"schema":{
+        "nodes":{"nodes":[
+          {"name":"Pipeline","properties":{"nodes":[
+            {"name":"id","textSearchable":false,"defaultColumn":true},
+            {"name":"ref","textSearchable":true,"defaultColumn":true},
+            {"name":"sha","textSearchable":true,"defaultColumn":false}]}},
+          {"name":"Vulnerability","properties":{"nodes":[
+            {"name":"title","textSearchable":null,"defaultColumn":null}]}}]},
+        "edges":{"nodes":[{"name":"IN_PROJECT","endpoints":{"nodes":[
+          {"source":{"name":"Pipeline"},"target":{"name":"Project"}}]}}]}}}}}"#;
+    let project = r#"{"data":{"project":{"id":"gid://gitlab/Project/7"},"group":null}}"#;
+    let hit = r#"{"result":{"nodes":[{"type":"Pipeline","id":"42","ref":"main"}]}}"#;
+    let rejected = Reply {
+        status: 400,
+        reason: "Bad Request",
+        etag: None,
+        body: r#"{"code":"compile_error","message":"schema violation: search pattern must be at least 3 characters, got 2"}"#.to_string(),
+    };
+    let mut replies: Vec<Reply> = [schema, project, hit, hit, project, hit, hit, project]
+        .into_iter()
+        .map(ok_reply)
+        .collect();
+    replies.extend([rejected.clone(), rejected]);
+    let (url, server) = mock_server(replies);
+    let (cache, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let grep = |query: &str| {
+        hermetic_orbit(&cache, &["grep", query])
+            .current_dir(dir.path())
+            .env("ORBIT_DATA_DIR", cache.path())
+            .env("ORBIT_API_BASE_URL", &url)
+            .env("ORBIT_AUTH_HEADER_NAME", "Private-Token")
+            .env("ORBIT_AUTH_HEADER_VALUE", "glpat-test")
+            .output()
+            .unwrap()
+    };
+    let found = grep("gitlab:pipeline:main repo:g/p");
+    assert_eq!(
+        String::from_utf8_lossy(&found.stdout),
+        "GitLab Pipeline \"main\" in 127.0.0.1/g/p:\nPipeline[42] ref=main\n",
+        "{}",
+        stderr(&found)
+    );
+    let unknown = grep("gitlab:vulnerability:main repo:g/p");
+    assert!(
+        stderr(&unknown).contains("needs GitLab 19.6"),
+        "{}",
+        stderr(&unknown)
+    );
+    assert_eq!(grep("gitlab:pipeline:main repo:g/p").stdout, found.stdout);
+    let short = grep("gitlab:pipeline:ab repo:g/p");
+    assert_eq!(
+        stderr(&short),
+        "orbit: not searched: \"ab\" (search pattern must be at least 3 characters, got 2)\n"
+    );
+    let paths = request_paths(&server.join().unwrap());
+    assert_eq!(
+        paths.iter().filter(|path| *path == "/api/graphql").count(),
+        4
     );
 }

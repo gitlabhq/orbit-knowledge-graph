@@ -1,8 +1,6 @@
-//! Security validation (identifiers, SQL injection) is handled by JSON Schema in lib.rs.
-
 use ontology::constants::{DEFAULT_PRIMARY_KEY, SOURCE_ID_COLUMN, TARGET_ID_COLUMN};
 use orbit_utils::traversal_path::TraversalPath;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use strum::VariantNames;
@@ -10,8 +8,6 @@ use strum::VariantNames;
 mod predicates;
 pub use predicates::{BooleanExpression, Condition, PredicateTarget};
 
-/// Controls which columns are fetched for dynamically-discovered entities
-/// during hydration (PathFinding, Neighbors).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, strum::IntoStaticStr)]
 #[strum(serialize_all = "lowercase")]
 pub enum DynamicColumnMode {
@@ -22,14 +18,10 @@ pub enum DynamicColumnMode {
     Default,
 }
 
-/// Optional presentation hints that control response shape without affecting query
-/// semantics. Only `dynamic_columns` and `include_debug_sql` are recognized.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct QueryOptions {
     #[serde(default)]
     pub dynamic_columns: DynamicColumnMode,
-    /// On SaaS: honored for GitLab team members. On self-managed/Dedicated:
-    /// honored for instance admins only.
     #[serde(default)]
     pub include_debug_sql: bool,
 }
@@ -111,23 +103,16 @@ impl Input {
         node_group_ids(groups).chain(text_groups).collect()
     }
 
-    /// Whether this query has the "search shape": a single-node table scan
-    /// with no relationships (traversal with 1 node + 0 relationships).
     pub fn is_search(&self) -> bool {
         self.query_type == QueryType::Traversal
             && self.nodes.len() == 1
             && self.relationships.is_empty()
     }
 
-    /// Rows to fetch from ClickHouse: the page window plus one probe row that
-    /// proves `has_more` without being returned.
     pub fn fetch_limit(&self) -> u32 {
         self.limit + 1
     }
 
-    /// Rows the final sort materializes: the skipped prefix plus the fetched
-    /// window. Per-row text budgets divide by this rather than by the rows
-    /// returned.
     pub fn sorted_rows(&self) -> u32 {
         self.skip.unwrap_or(0) + self.fetch_limit()
     }
@@ -163,6 +148,7 @@ fn default_limit() -> u32 {
     PartialEq,
     Eq,
     Deserialize,
+    Serialize,
     strum::Display,
     strum::IntoStaticStr,
     strum::VariantNames,
@@ -177,13 +163,9 @@ pub enum QueryType {
     /// Internal-only: consolidated hydration for multiple entity types.
     /// Generates a UNION ALL of search-like arms, one per node. Skips
     /// security context injection (IDs are pre-authorized by the pipeline).
-    #[serde(skip)]
+    #[serde(skip_deserializing)]
     Hydration,
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Nodes
-// ─────────────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
@@ -191,7 +173,6 @@ pub struct InputNode {
     pub id: String,
     #[serde(default)]
     pub entity: Option<String>,
-    /// If not specified, only mandatory columns (id, type) are returned.
     #[serde(default, deserialize_with = "deserialize_columns")]
     pub columns: Option<ColumnSelection>,
     #[serde(default, deserialize_with = "deserialize_filters")]
@@ -202,9 +183,6 @@ pub struct InputNode {
     pub node_ids: Vec<i64>,
     pub id_range: Option<InputIdRange>,
     pub id_property: String,
-    /// Narrowed traversal paths extracted from base query results. Used by the
-    /// hydration pipeline to inject `startsWith(traversal_path, tp)` into hydration
-    /// queries, pruning granules through the primary key.
     #[serde(skip)]
     pub traversal_paths: Vec<TraversalPath>,
 }
@@ -264,9 +242,6 @@ pub struct InputIdRange {
     pub end: i64,
 }
 
-/// Accepts either a JSON integer or a JSON string of digits. Supports the
-/// server response convention (IDs serialized as strings to avoid JavaScript
-/// precision loss) so consumers can round-trip IDs without casting.
 fn deserialize_id<'de, D>(deserializer: D) -> Result<i64, D::Error>
 where
     D: Deserializer<'de>,
@@ -300,8 +275,6 @@ where
 pub struct InputFilter {
     pub op: Option<FilterOp>,
     pub value: Option<Value>,
-    /// When set, compare against another node's column instead of a literal.
-    /// Format: `(node_alias, property_name)`. Mutually exclusive with `value`.
     pub rhs_column: Option<(String, String)>,
     pub from_temporal_literal: bool,
 }
@@ -328,11 +301,8 @@ pub enum FilterOp {
     EndsWith,
     IsNull,
     IsNotNull,
-    /// Token-boundary match via `hasToken()`. Requires a text index on the column.
     TokenMatch,
-    /// All tokens present via `hasAllTokens()`. Requires a text index on the column.
     AllTokens,
-    /// Any token present via `hasAnyTokens()`. Requires a text index on the column.
     AnyTokens,
 }
 
@@ -350,9 +320,6 @@ where
         .collect()
 }
 
-/// Parse a filter entry: a bare value is an equality match, an operator
-/// object AND-combines its operator keys, and an array of operator objects
-/// AND-combines its entries (the form needed to repeat an operator).
 fn parse_filter_entry(value: Value) -> Result<Vec<InputFilter>, String> {
     match value {
         Value::Object(obj) => parse_operator_object(obj),
@@ -517,7 +484,6 @@ impl Direction {
         }
     }
 
-    /// Orders a relationship's from/to pair as the edge row stores it: source first, then target.
     pub fn stored_order<T>(self, from: T, to: T) -> (T, T) {
         match self {
             Direction::Outgoing | Direction::Both => (from, to),
@@ -565,7 +531,7 @@ impl InputAggregationMetric {
 #[strum_discriminants(
     name(AggFunction),
     vis(pub),
-    derive(strum::Display),
+    derive(strum::Display, strum::EnumIter),
     strum(serialize_all = "lowercase")
 )]
 pub enum AggExpr {
@@ -610,29 +576,6 @@ impl AggExpr {
         match self.property() {
             Some(property) => format!("{function}_{node}_{property}"),
             None => format!("{function}_{node}"),
-        }
-    }
-}
-
-#[cfg(test)]
-impl AggExpr {
-    pub(crate) fn from_parts(function: AggFunction, node: &str, property: Option<&str>) -> Self {
-        let prop_ref = |property: &str| PropertyRef {
-            node: node.to_owned(),
-            property: property.to_owned(),
-        };
-        match function {
-            AggFunction::Count => Self::Count(TargetRef {
-                node: node.to_owned(),
-                property: property.map(str::to_owned),
-            }),
-            AggFunction::Sum => Self::Sum(prop_ref(property.expect("sum needs a property"))),
-            AggFunction::Avg => Self::Avg(prop_ref(property.expect("avg needs a property"))),
-            AggFunction::Min => Self::Min(prop_ref(property.expect("min needs a property"))),
-            AggFunction::Max => Self::Max(prop_ref(property.expect("max needs a property"))),
-            AggFunction::Collect => {
-                Self::Collect(prop_ref(property.expect("collect needs a property")))
-            }
         }
     }
 }
@@ -825,8 +768,6 @@ impl TruncateUnit {
         }
     }
 
-    /// Granularities whose bucket cardinality is too high to allow without
-    /// the caller scoping the query to a bounded set.
     pub fn requires_selectivity_guard(self) -> bool {
         matches!(self, Self::Minute | Self::Hour)
     }
@@ -921,10 +862,6 @@ pub struct InputNeighbors {
     #[serde(default)]
     pub rel_types: Vec<String>,
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Ordering
-// ─────────────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InputOrderBy {
@@ -1021,18 +958,21 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact serde parser output and parse errors for hops/order_by/aggregation_sort/group_by forms
     fn hops_pair_means_inclusive_range() {
         assert_eq!(hops("[1, 3]").unwrap(), HopRange { min: 1, max: 3 });
         assert_eq!(hops("[2, 2]").unwrap(), HopRange { min: 2, max: 2 });
     }
 
     #[test]
+    // unit-test: exact serde parser output and parse errors for hops/order_by/aggregation_sort/group_by forms
     fn hops_bare_integer_rejects_with_pair_example() {
         let err = hops("2").unwrap_err();
         assert!(err.contains("[min, max] pair"), "{err}");
     }
 
     #[test]
+    // unit-test: exact serde parser output and parse errors for hops/order_by/aggregation_sort/group_by forms
     fn hops_omitted_defaults_to_single_hop() {
         let rel: InputRelationship =
             serde_json::from_str(r#"{"type": "CONTAINS", "from": "a", "to": "b"}"#).unwrap();
@@ -1040,23 +980,27 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact serde parser output and parse errors for hops/order_by/aggregation_sort/group_by forms
     fn hops_inverted_pair_rejects_with_ordering_error() {
         let err = hops("[3, 1]").unwrap_err();
         assert!(err.contains("inverted"), "{err}");
     }
 
     #[test]
+    // unit-test: exact serde parser output and parse errors for hops/order_by/aggregation_sort/group_by forms
     fn hops_zero_bound_rejects() {
         assert!(hops("[0, 2]").unwrap_err().contains("at least 1"));
     }
 
     #[test]
+    // unit-test: exact serde parser output and parse errors for hops/order_by/aggregation_sort/group_by forms
     fn hops_wrong_arity_rejects() {
         let err = hops("[1, 2, 3]").unwrap_err();
         assert!(err.contains("[min, max] pair"), "{err}");
     }
 
     #[test]
+    // unit-test: exact serde parser output and parse errors for hops/order_by/aggregation_sort/group_by forms
     fn order_by_descending_uses_leading_dash() {
         assert_eq!(
             order_by("-mr.merged_at"),
@@ -1069,11 +1013,13 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact serde parser output and parse errors for hops/order_by/aggregation_sort/group_by forms
     fn order_by_without_dash_is_ascending() {
         assert_eq!(order_by("u.username").direction, OrderDirection::Asc);
     }
 
     #[test]
+    // unit-test: exact serde parser output and parse errors for hops/order_by/aggregation_sort/group_by forms
     fn order_by_requires_node_and_property() {
         for malformed in [
             "merged_at",
@@ -1102,6 +1048,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact serde parser output and parse errors for hops/order_by/aggregation_sort/group_by forms
     fn aggregation_sort_descending_uses_leading_dash() {
         assert_eq!(
             agg_sort("-note_count"),
@@ -1113,11 +1060,13 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact serde parser output and parse errors for hops/order_by/aggregation_sort/group_by forms
     fn aggregation_sort_without_dash_is_ascending() {
         assert_eq!(agg_sort("note_count").direction, OrderDirection::Asc);
     }
 
     #[test]
+    // unit-test: exact serde parser output and parse errors for hops/order_by/aggregation_sort/group_by forms
     fn aggregation_sort_requires_bare_identifier() {
         for malformed in [
             "",
@@ -1141,359 +1090,10 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact serde parser output and parse errors for hops/order_by/aggregation_sort/group_by forms
     fn aggregation_sort_dotted_value_error_points_to_order_by() {
         let err = serde_json::from_str::<InputAggSort>("\"-mr.merged_at\"").unwrap_err();
         assert!(err.to_string().contains("order_by"), "{err}");
-    }
-
-    #[test]
-    fn simple_traversal() {
-        let input = parse_input(
-            r#"{
-            "query_type": "traversal",
-            "nodes": [
-                {"id": "n", "entity": "Note", "filters": {"system": false}},
-                {"id": "u", "entity": "User"}
-            ],
-            "relationships": [{"type": "AUTHORED", "from": "u", "to": "n"}],
-            "limit": 25
-        }"#,
-        )
-        .unwrap();
-
-        assert_eq!(input.query_type, QueryType::Traversal);
-        assert_eq!(input.nodes.len(), 2);
-        assert_eq!(input.nodes[0].entity, Some("Note".into()));
-        assert_eq!(input.relationships.len(), 1);
-        assert_eq!(input.limit, 25);
-    }
-
-    #[test]
-    fn operator_filter() {
-        let input = parse_input(
-            r#"{
-            "query_type": "traversal",
-            "nodes": [{
-                "id": "u", "entity": "User",
-                "filters": {
-                    "created_at": {"gte": "2024-01-01"},
-                    "state": {"in": ["active", "blocked"]}
-                }
-            }]
-        }"#,
-        )
-        .unwrap();
-
-        let filters = &input.nodes[0].filters;
-        assert_eq!(
-            filters.get("created_at").unwrap()[0].op,
-            Some(FilterOp::Gte)
-        );
-        assert_eq!(filters.get("state").unwrap()[0].op, Some(FilterOp::In));
-    }
-
-    #[test]
-    fn multi_filter_range() {
-        let input = parse_input(
-            r#"{
-            "query_type": "traversal",
-            "nodes": [{
-                "id": "mr", "entity": "MergeRequest",
-                "filters": {
-                    "created_at": [
-                        {"gte": "2026-04-01T00:00:00Z"},
-                        {"lt": "2026-05-01T00:00:00Z"}
-                    ],
-                    "state": "merged"
-                }
-            }]
-        }"#,
-        )
-        .unwrap();
-
-        let filters = &input.nodes[0].filters;
-        let created_at = filters.get("created_at").unwrap();
-        assert_eq!(created_at.len(), 2);
-        assert_eq!(created_at[0].op, Some(FilterOp::Gte));
-        assert_eq!(
-            created_at[0].value,
-            Some(serde_json::json!("2026-04-01T00:00:00Z"))
-        );
-        assert_eq!(created_at[1].op, Some(FilterOp::Lt));
-        assert_eq!(
-            created_at[1].value,
-            Some(serde_json::json!("2026-05-01T00:00:00Z"))
-        );
-
-        let state = filters.get("state").unwrap();
-        assert_eq!(state.len(), 1);
-        assert_eq!(state[0].op, None);
-        assert_eq!(state[0].value, Some(serde_json::json!("merged")));
-    }
-
-    #[test]
-    fn multi_filter_bare_array_is_equality() {
-        let input = parse_input(
-            r#"{
-            "query_type": "traversal",
-            "nodes": [{
-                "id": "u", "entity": "User",
-                "filters": {"state": [1, 2, 3]}
-            }]
-        }"#,
-        )
-        .unwrap();
-
-        let state = input.nodes[0].filters.get("state").unwrap();
-        assert_eq!(state.len(), 1);
-        assert_eq!(state[0].op, None);
-        assert_eq!(state[0].value, Some(serde_json::json!([1, 2, 3])));
-    }
-
-    #[test]
-    fn operator_object_keys_and_combine() {
-        let input = parse_input(
-            r#"{
-            "query_type": "traversal",
-            "nodes": [{
-                "id": "mr", "entity": "MergeRequest",
-                "filters": {"created_at": {"gte": "2026-04-01", "lt": "2026-05-01"}}
-            }]
-        }"#,
-        )
-        .unwrap();
-
-        let created_at = input.nodes[0].filters.get("created_at").unwrap();
-        assert_eq!(created_at.len(), 2);
-        assert_eq!(created_at[0].op, Some(FilterOp::Gte));
-        assert_eq!(created_at[0].value, Some(serde_json::json!("2026-04-01")));
-        assert_eq!(created_at[1].op, Some(FilterOp::Lt));
-        assert_eq!(created_at[1].value, Some(serde_json::json!("2026-05-01")));
-    }
-
-    #[test]
-    fn unknown_operator_lists_candidates() {
-        let err = parse_input(
-            r#"{
-            "query_type": "traversal",
-            "nodes": [{
-                "id": "u", "entity": "User",
-                "filters": {"state": {"op": "eq", "value": "active"}}
-            }]
-        }"#,
-        )
-        .unwrap_err()
-        .to_string();
-
-        assert!(err.contains("unknown operator \"op\""), "{err}");
-        assert!(err.contains("token_match"), "{err}");
-    }
-
-    #[test]
-    fn nullability_operators_take_booleans() {
-        let input = parse_input(
-            r#"{
-            "query_type": "traversal",
-            "nodes": [{
-                "id": "mr", "entity": "MergeRequest",
-                "filters": {
-                    "merged_at": {"is_null": true},
-                    "closed_at": {"is_null": false},
-                    "created_at": {"is_not_null": false}
-                }
-            }]
-        }"#,
-        )
-        .unwrap();
-
-        let filters = &input.nodes[0].filters;
-        let merged_at = &filters.get("merged_at").unwrap()[0];
-        assert_eq!(merged_at.op, Some(FilterOp::IsNull));
-        assert_eq!(merged_at.value, None);
-        assert_eq!(
-            filters.get("closed_at").unwrap()[0].op,
-            Some(FilterOp::IsNotNull)
-        );
-        assert_eq!(
-            filters.get("created_at").unwrap()[0].op,
-            Some(FilterOp::IsNull)
-        );
-    }
-
-    #[test]
-    fn nullability_operator_rejects_non_boolean() {
-        let err = parse_input(
-            r#"{
-            "query_type": "traversal",
-            "nodes": [{
-                "id": "mr", "entity": "MergeRequest",
-                "filters": {"merged_at": {"is_null": 1}}
-            }]
-        }"#,
-        )
-        .unwrap_err()
-        .to_string();
-
-        assert!(err.contains("takes a boolean"), "{err}");
-    }
-
-    #[test]
-    fn empty_operator_object_is_rejected() {
-        let err = parse_input(
-            r#"{
-            "query_type": "traversal",
-            "nodes": [{"id": "u", "entity": "User", "filters": {"state": {}}}]
-        }"#,
-        )
-        .unwrap_err()
-        .to_string();
-
-        assert!(err.contains("at least one operator"), "{err}");
-    }
-
-    #[test]
-    fn filter_array_rejects_mixed_values_and_objects() {
-        let err = parse_input(
-            r#"{
-            "query_type": "traversal",
-            "nodes": [{
-                "id": "u", "entity": "User",
-                "filters": {"state": [{"gte": 1}, 5]}
-            }]
-        }"#,
-        )
-        .unwrap_err()
-        .to_string();
-
-        assert!(err.contains("must not mix"), "{err}");
-    }
-
-    #[test]
-    fn filter_array_of_operator_objects_repeats_an_operator() {
-        let input = parse_input(
-            r#"{
-            "query_type": "traversal",
-            "nodes": [{
-                "id": "mr", "entity": "MergeRequest",
-                "filters": {"title": [{"contains": "foo"}, {"contains": "bar"}]}
-            }]
-        }"#,
-        )
-        .unwrap();
-
-        let title = input.nodes[0].filters.get("title").unwrap();
-        assert_eq!(title.len(), 2);
-        assert_eq!(title[0].op, Some(FilterOp::Contains));
-        assert_eq!(title[0].value, Some(serde_json::json!("foo")));
-        assert_eq!(title[1].op, Some(FilterOp::Contains));
-        assert_eq!(title[1].value, Some(serde_json::json!("bar")));
-    }
-
-    #[test]
-    fn multiple_rel_types() {
-        let input = parse_input(
-            r#"{
-            "query_type": "traversal",
-            "nodes": [{"id": "a"}, {"id": "b"}],
-            "relationships": [{"type": ["BLOCKS", "RELATES_TO"], "from": "a", "to": "b"}]
-        }"#,
-        )
-        .unwrap();
-
-        assert_eq!(input.relationships[0].types, vec!["BLOCKS", "RELATES_TO"]);
-    }
-
-    #[test]
-    fn aggregation() {
-        let input = parse_input(
-            r#"{
-            "query_type": "aggregation",
-            "nodes": [{"id": "n"}, {"id": "u"}],
-            "group_by": ["u"],
-            "aggregations": [{"count": "n", "as": "note_count"}],
-            "aggregation_sort": "-note_count"
-        }"#,
-        )
-        .unwrap();
-
-        assert_eq!(input.query_type, QueryType::Aggregation);
-        assert_eq!(
-            input.aggregation.metrics[0].expr,
-            AggExpr::Count(TargetRef {
-                node: "n".into(),
-                property: None
-            })
-        );
-        assert_eq!(input.aggregation.metrics[0].output_name(), "note_count");
-        assert!(input.aggregation.sort.is_some());
-    }
-
-    #[test]
-    fn aggregation_value_forms() {
-        let input = parse_input(
-            r#"{
-            "query_type": "aggregation",
-            "nodes": [{"id": "mr"}],
-            "aggregations": [
-                {"count": "mr.merged_at", "as": "merged"},
-                {"avg": "mr.merge_duration", "as": "avg_dur"}
-            ]
-        }"#,
-        )
-        .unwrap();
-
-        assert_eq!(
-            input.aggregation.metrics[0].expr,
-            AggExpr::Count(TargetRef {
-                node: "mr".into(),
-                property: Some("merged_at".into())
-            })
-        );
-        assert_eq!(
-            input.aggregation.metrics[1].expr,
-            AggExpr::Avg(PropertyRef {
-                node: "mr".into(),
-                property: "merge_duration".into()
-            })
-        );
-    }
-
-    #[test]
-    fn aggregation_rejects_bare_node_for_property_functions() {
-        let err = parse_input(
-            r#"{
-            "query_type": "aggregation",
-            "nodes": [{"id": "mr"}],
-            "aggregations": [{"sum": "mr", "as": "total"}]
-        }"#,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(err.contains("node.property"), "got: {err}");
-    }
-
-    #[test]
-    fn aggregation_derives_output_name_without_alias() {
-        let input = parse_input(
-            r#"{
-            "query_type": "aggregation",
-            "nodes": [{"id": "mr"}],
-            "aggregations": [
-                {"count": "mr"},
-                {"avg": "mr.merge_duration"},
-                {"max": "mr.additions", "as": "biggest"}
-            ]
-        }"#,
-        )
-        .unwrap();
-
-        let names: Vec<String> = input
-            .aggregation
-            .metrics
-            .iter()
-            .map(InputAggregationMetric::output_name)
-            .collect();
-        assert_eq!(names, ["count_mr", "avg_mr_merge_duration", "biggest"]);
     }
 
     fn group_by_key(json: &str) -> Result<InputGroupByKey, String> {
@@ -1501,6 +1101,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact serde parser output and parse errors for hops/order_by/aggregation_sort/group_by forms
     fn group_by_string_forms() {
         assert_eq!(
             group_by_key(r#""u""#).unwrap(),
@@ -1526,6 +1127,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact serde parser output and parse errors for hops/order_by/aggregation_sort/group_by forms
     fn group_by_truncate_object() {
         assert_eq!(
             group_by_key(r#"{"key": "mr.created_at", "truncate": "month"}"#).unwrap(),
@@ -1546,6 +1148,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact serde parser output and parse errors for hops/order_by/aggregation_sort/group_by forms
     fn group_by_alias_forms() {
         assert_eq!(
             group_by_key(r#"{"key": "u", "as": "author"}"#).unwrap(),
@@ -1576,6 +1179,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact serde parser output and parse errors for hops/order_by/aggregation_sort/group_by forms
     fn group_by_object_rejects_degenerate_forms() {
         let err = group_by_key(r#"{"key": "mr.state"}"#).unwrap_err();
         assert!(err.contains("use the string form"), "{err}");
@@ -1590,272 +1194,5 @@ mod tests {
         assert!(err.contains("requires \"key\""), "{err}");
         let err = group_by_key(r#"{"kind": "node", "node": "u"}"#).unwrap_err();
         assert!(err.contains("form was removed"), "{err}");
-    }
-
-    #[test]
-    fn group_by_output_names_derive_and_alias() {
-        let input = parse_input(
-            r#"{
-            "query_type": "aggregation",
-            "nodes": [{"id": "u"}, {"id": "mr"}],
-            "group_by": [
-                "u",
-                "mr.state",
-                {"key": "mr.created_at", "truncate": "month"},
-                {"key": "mr.target_branch", "as": "branch"}
-            ],
-            "aggregations": [{"count": "mr", "as": "count"}]
-        }"#,
-        )
-        .unwrap();
-        assert_eq!(
-            group_by_output_names(&input.aggregation.group_by),
-            vec!["u", "mr_state", "mr_created_at_month", "branch"]
-        );
-    }
-
-    #[test]
-    fn path_finding() {
-        let input = parse_input(
-            r#"{
-            "query_type": "path_finding",
-            "nodes": [
-                {"id": "start", "entity": "Project", "node_ids": [100]},
-                {"id": "end", "entity": "Project", "node_ids": [200]}
-            ],
-            "path": {"type": "shortest", "from": "start", "to": "end", "max_depth": 3}
-        }"#,
-        )
-        .unwrap();
-
-        assert_eq!(input.query_type, QueryType::PathFinding);
-        let path = input.path.unwrap();
-        assert_eq!(path.path_type, PathType::Shortest);
-        assert_eq!(path.max_depth, 3);
-    }
-
-    #[test]
-    fn default_values() {
-        let input = parse_input(r#"{"query_type": "traversal", "nodes": [{"id": "n"}]}"#).unwrap();
-        assert_eq!(input.limit, 30);
-        assert!(input.relationships.is_empty());
-        assert!(input.aggregation.metrics.is_empty());
-    }
-
-    #[test]
-    fn traversal_with_single_node() {
-        let input = parse_input(
-            r#"{
-            "query_type": "traversal",
-            "nodes": [{"id": "u", "entity": "User", "filters": {"username": "admin"}}]
-        }"#,
-        )
-        .unwrap();
-
-        assert_eq!(input.query_type, QueryType::Traversal);
-        assert_eq!(input.nodes.len(), 1);
-        assert_eq!(input.nodes[0].id, "u");
-        assert!(input.is_search());
-    }
-
-    #[test]
-    fn columns_wildcard() {
-        let input = parse_input(
-            r#"{
-            "query_type": "traversal",
-            "nodes": [{"id": "u", "entity": "User", "columns": "*"}]
-        }"#,
-        )
-        .unwrap();
-
-        assert_eq!(input.nodes[0].columns, Some(ColumnSelection::All));
-    }
-
-    #[test]
-    fn columns_list() {
-        let input = parse_input(
-            r#"{
-            "query_type": "traversal",
-            "nodes": [{"id": "u", "entity": "User", "columns": ["username", "email", "created_at"]}]
-        }"#,
-        )
-        .unwrap();
-
-        assert_eq!(
-            input.nodes[0].columns,
-            Some(ColumnSelection::List(vec![
-                "username".into(),
-                "email".into(),
-                "created_at".into()
-            ]))
-        );
-    }
-
-    #[test]
-    fn columns_not_specified() {
-        let input = parse_input(
-            r#"{
-            "query_type": "traversal",
-            "nodes": [{"id": "u", "entity": "User"}]
-        }"#,
-        )
-        .unwrap();
-
-        assert_eq!(input.nodes[0].columns, None);
-    }
-
-    #[test]
-    fn columns_in_traversal() {
-        let input = parse_input(
-            r#"{
-            "query_type": "traversal",
-            "nodes": [
-                {"id": "u", "entity": "User", "columns": ["username"]},
-                {"id": "p", "entity": "Project", "columns": "*"}
-            ],
-            "relationships": [{"type": "MEMBER_OF", "from": "u", "to": "p"}]
-        }"#,
-        )
-        .unwrap();
-
-        assert_eq!(
-            input.nodes[0].columns,
-            Some(ColumnSelection::List(vec!["username".into()]))
-        );
-        assert_eq!(input.nodes[1].columns, Some(ColumnSelection::All));
-    }
-
-    #[test]
-    fn neighbors_query() {
-        let input = parse_input(
-            r#"{
-            "query_type": "neighbors",
-            "nodes": [{"id": "u", "entity": "User", "node_ids": [100]}],
-            "neighbors": {"direction": "both"}
-        }"#,
-        )
-        .unwrap();
-
-        assert_eq!(input.query_type, QueryType::Neighbors);
-        let neighbors = input.neighbors.unwrap();
-        assert_eq!(neighbors.direction, Direction::Both);
-    }
-
-    #[test]
-    fn options_default_when_omitted() {
-        let input =
-            parse_input(r#"{"query_type": "traversal", "nodes": [{"id": "u", "entity": "User"}]}"#)
-                .unwrap();
-
-        assert_eq!(input.options.dynamic_columns, DynamicColumnMode::Default);
-    }
-
-    #[test]
-    fn options_dynamic_columns_all() {
-        let input = parse_input(
-            r#"{
-            "query_type": "neighbors",
-            "nodes": [{"id": "u", "entity": "User", "node_ids": [1]}],
-            "neighbors": {},
-            "options": {"dynamic_columns": "*"}
-        }"#,
-        )
-        .unwrap();
-
-        assert_eq!(input.options.dynamic_columns, DynamicColumnMode::All);
-    }
-
-    #[test]
-    fn options_dynamic_columns_default() {
-        let input = parse_input(
-            r#"{
-            "query_type": "neighbors",
-            "nodes": [{"id": "u", "entity": "User", "node_ids": [1]}],
-            "neighbors": {},
-            "options": {"dynamic_columns": "default"}
-        }"#,
-        )
-        .unwrap();
-
-        assert_eq!(input.options.dynamic_columns, DynamicColumnMode::Default);
-    }
-
-    #[test]
-    fn options_empty_object_uses_defaults() {
-        let input = parse_input(
-            r#"{
-            "query_type": "traversal",
-            "nodes": [{"id": "u", "entity": "User"}],
-            "options": {}
-        }"#,
-        )
-        .unwrap();
-
-        assert_eq!(input.options.dynamic_columns, DynamicColumnMode::Default);
-        assert!(!input.options.include_debug_sql);
-    }
-
-    #[test]
-    fn options_include_debug_sql_true() {
-        let input = parse_input(
-            r#"{
-            "query_type": "traversal",
-            "nodes": [{"id": "u", "entity": "User"}],
-            "options": {"include_debug_sql": true}
-        }"#,
-        )
-        .unwrap();
-
-        assert!(input.options.include_debug_sql);
-    }
-
-    #[test]
-    fn options_include_debug_sql_defaults_false() {
-        let input = parse_input(
-            r#"{
-            "query_type": "traversal",
-            "nodes": [{"id": "u", "entity": "User"}],
-            "options": {"dynamic_columns": "*"}
-        }"#,
-        )
-        .unwrap();
-
-        assert!(!input.options.include_debug_sql);
-    }
-
-    #[test]
-    fn node_ids_accepts_integers_and_strings() {
-        let input = parse_input(
-            r#"{
-            "query_type": "traversal",
-            "nodes": [{
-                "id": "u",
-                "entity": "User",
-                "node_ids": [1, "9007199254740993", -42]
-            }]
-        }"#,
-        )
-        .unwrap();
-
-        assert_eq!(input.nodes[0].node_ids, vec![1, 9_007_199_254_740_993, -42]);
-    }
-
-    #[test]
-    fn id_range_accepts_integers_and_strings() {
-        let input = parse_input(
-            r#"{
-            "query_type": "traversal",
-            "nodes": [{
-                "id": "u",
-                "entity": "User",
-                "id_range": {"start": 1, "end": "9007199254740993"}
-            }]
-        }"#,
-        )
-        .unwrap();
-
-        let range = input.nodes[0].id_range.as_ref().unwrap();
-        assert_eq!(range.start, 1);
-        assert_eq!(range.end, 9_007_199_254_740_993);
     }
 }

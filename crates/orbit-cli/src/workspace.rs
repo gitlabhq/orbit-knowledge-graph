@@ -1,10 +1,14 @@
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
-use crate::database::{GraphReader, IncompleteRevision, schema::graph_lacks_commit};
+use crate::database::{
+    GraphReader, IncompleteRevision,
+    schema::{graph_lacks_commit, lacks_commit},
+};
 use anyhow::{Context, Result};
-use gitalisk_core::repository::gitalisk_repository::CoreGitaliskRepository;
+use gitalisk_core::repository::gitalisk_repository::{
+    CoreGitaliskRepository, FileStatusInfo, GetStatusOptions, StatusCode,
+};
 use gitalisk_core::workspace_folder::gitalisk_workspace::CoreGitaliskWorkspaceFolder;
 
 pub struct Workspace {
@@ -65,10 +69,6 @@ impl Workspace {
         .collect()
     }
 
-    /// Discover git repos in a directory, including nested repos when
-    /// the path itself is a git repo. A folder inside a repository, with no
-    /// repositories below it, resolves to that repository's root. Returns
-    /// canonical paths.
     pub fn resolve_repos(&self, path: &Path) -> Result<Vec<PathBuf>> {
         let canonical = dunce::canonicalize(path)?;
 
@@ -81,8 +81,6 @@ impl Workspace {
         if is_git_repo(&canonical) {
             return Ok(vec![canonical]);
         }
-        // Climbing after repos were found but filtered out would index an
-        // enclosing repository the user did not point at.
         if found_any {
             return Ok(Vec::new());
         }
@@ -153,9 +151,7 @@ pub struct IndexedRepo {
 }
 
 pub fn open_indexed_if_present(repo: Option<PathBuf>, db: Option<PathBuf>) -> Option<IndexedRepo> {
-    let repo_path = repo.unwrap_or_else(|| PathBuf::from("."));
-    let git = git_info(&git_toplevel(&repo_path).ok()?).ok()?;
-    let db_path = resolve_db_path(db, &git).ok()?;
+    let (git, db_path) = locate_graph(repo, &db).ok()?;
     if graph_lacks_commit(&db_path, &git.commit_sha).unwrap_or(true) {
         return None;
     }
@@ -163,8 +159,6 @@ pub fn open_indexed_if_present(repo: Option<PathBuf>, db: Option<PathBuf>) -> Op
     Some(IndexedRepo { git, client })
 }
 
-/// Indexes the current repository first when it was never indexed (even if others are, like
-/// `grep`) or has no complete revision; a stale HEAD is left to refresh.
 pub fn open_graph_reader(db: Option<PathBuf>) -> Result<GraphReader> {
     let here = git_toplevel(Path::new("."))
         .ok()
@@ -195,12 +189,15 @@ fn already_indexed(db: &Option<PathBuf>, top_level: &Path) -> Result<bool> {
 }
 
 pub fn open_indexed(repo: Option<PathBuf>, db: Option<PathBuf>) -> Result<IndexedRepo> {
-    let repo_path = repo.unwrap_or_else(|| PathBuf::from("."));
-    let top_level = git_toplevel(&repo_path)
-        .with_context(|| format!("failed to find git top-level for {}", repo_path.display()))?;
-    let git = git_info(&top_level)
-        .with_context(|| format!("failed to read git info for {}", top_level.display()))?;
+    let (git, _) = locate_graph(repo, &db)?;
+    open_indexed_for(git, db)
+}
+
+pub fn open_indexed_for(git: GitInfo, db: Option<PathBuf>) -> Result<IndexedRepo> {
     let db_path = resolve_db_path(db.clone(), &git)?;
+    if let Some(client) = current_reader(&db_path, &git)? {
+        return Ok(IndexedRepo { git, client });
+    }
 
     if graph_lacks_commit(&db_path, &git.commit_sha)? {
         crate::commands::index::index_before_first_query(git.repo_path.clone(), db)
@@ -212,61 +209,72 @@ pub fn open_indexed(repo: Option<PathBuf>, db: Option<PathBuf>) -> Result<Indexe
             );
         }
     }
+
     let client = GraphReader::open(Some(db_path))?;
     Ok(IndexedRepo { git, client })
 }
 
-/// The repo-relative `files` whose working-tree contents differ from the indexed commit:
-/// modified, added, renamed, or untracked. The graph describes the commit, so its definitions
-/// and line spans do not fit these files. Empty when git cannot answer.
+pub fn open_indexed_without_indexing(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+) -> Result<IndexedRepo> {
+    let (git, _) = locate_graph(repo, &db)?;
+    open_indexed_without_indexing_for(git, db)
+}
+
+pub fn open_indexed_without_indexing_for(git: GitInfo, db: Option<PathBuf>) -> Result<IndexedRepo> {
+    let db_path = resolve_db_path(db, &git)?;
+
+    let Some(client) = current_reader(&db_path, &git)? else {
+        anyhow::bail!(
+            "commit {} has no complete index in {}; --no-index does not build one",
+            git.commit_sha,
+            db_path.display()
+        );
+    };
+    Ok(IndexedRepo { git, client })
+}
+
+fn current_reader(db_path: &Path, git: &GitInfo) -> Result<Option<GraphReader>> {
+    match GraphReader::open(Some(db_path.to_path_buf())) {
+        Ok(client) => Ok((!lacks_commit(&client, &git.commit_sha)?).then_some(client)),
+        Err(error) if error.is::<crate::database::WaitTimedOut>() => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+fn locate_graph(repo: Option<PathBuf>, db: &Option<PathBuf>) -> Result<(GitInfo, PathBuf)> {
+    let repo_path = repo.unwrap_or_else(|| PathBuf::from("."));
+    let top_level = git_toplevel(&repo_path)?;
+    let git = git_info(&top_level)
+        .with_context(|| format!("failed to read git info for {}", top_level.display()))?;
+    let db_path = resolve_db_path(db.clone(), &git)?;
+    Ok((git, db_path))
+}
+
 pub fn edited_since_index(repo: &Path, files: &[&str]) -> std::collections::BTreeSet<String> {
     let mut edited = std::collections::BTreeSet::new();
     if files.is_empty() {
         return edited;
     }
-    let git_list = |args: &[&str]| -> Option<Vec<String>> {
-        let output = Command::new("git")
-            .arg("--literal-pathspecs")
-            .arg("-C")
-            .arg(repo)
-            .args(args)
-            .arg("--")
-            .args(files)
-            .stderr(Stdio::null())
-            .output()
-            .ok()
-            .filter(|output| output.status.success())?;
-        Some(
-            String::from_utf8_lossy(&output.stdout)
-                .split('\0')
-                .filter(|field| !field.is_empty())
-                .map(str::to_string)
-                .collect(),
-        )
+    let repository = repository_at(repo);
+    let options = GetStatusOptions {
+        ignore_submodules: true,
+        pathspecs: files.iter().map(PathBuf::from).collect(),
+        ..Default::default()
     };
-    let Some(status) = git_list(&[
-        "status",
-        "--porcelain=v1",
-        "-z",
-        "--untracked-files=no",
-        "--ignore-submodules=all",
-    ]) else {
+    let Ok(status) = repository.get_status_with(&options) else {
         return edited;
     };
-    let mut changed = std::collections::HashSet::new();
-    let mut fields = status.into_iter();
-    while let Some(entry) = fields.next() {
-        let (Some(code), Some(path)) = (entry.get(..2), entry.get(3..)) else {
-            continue;
-        };
-        if code.contains(['R', 'C']) {
-            fields.next();
-        }
-        changed.insert(path.to_string());
-    }
-    let tracked: std::collections::HashSet<String> = git_list(&["ls-files", "-z"])
+    let changed: std::collections::HashSet<String> = status
+        .iter()
+        .filter_map(|info| repo_relative(repo, &info.path))
+        .collect();
+    let tracked: std::collections::HashSet<String> = repository
+        .tracked_files(files)
         .unwrap_or_default()
-        .into_iter()
+        .iter()
+        .filter_map(|path| repo_relative(repo, path))
         .collect();
     edited.extend(
         files
@@ -277,9 +285,6 @@ pub fn edited_since_index(repo: &Path, files: &[&str]) -> std::collections::BTre
     edited
 }
 
-/// Repo-relative forms of `paths` given relative to the current directory, the repo, or absolute.
-/// `a,b` lists are split; `path:120-180` ranges keep only the path; unresolvable entries are kept as
-/// written (trimmed) so globs still work.
 pub fn repo_relative_paths(repo: &Path, paths: &[String]) -> Vec<String> {
     let cwd = std::env::current_dir().unwrap_or_default();
     let root = dunce::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
@@ -328,12 +333,9 @@ fn absolutize(path: PathBuf) -> Result<PathBuf> {
 #[derive(Clone)]
 pub struct GitInfo {
     pub repo_path: PathBuf,
-    /// Deterministic project ID derived from `repo_path`.
     pub project_id: i64,
     pub branch: String,
     pub commit_sha: String,
-    /// For worktrees, the parent repo's canonical path. For regular
-    /// repos, same as `repo_path`.
     pub parent_repo_path: PathBuf,
 }
 
@@ -373,36 +375,20 @@ pub fn git_info(repo_path: &Path) -> Result<GitInfo> {
     })
 }
 
-/// Resolve the working-tree root of the repo containing `path`.
-///
-/// Indexing stores file paths relative to this root and keys the manifest by it, so
-/// `grep`, `context`, `sql`, and `setup` run from a subdirectory must resolve here
-/// too: the checkout lookup finds the indexed revision, and `grep` scopes and scans
-/// with paths that match what the graph stored. This is the git
-/// working-tree root (`git rev-parse --show-toplevel`), not
-/// [`GitInfo::parent_repo_path`], which for a worktree points at the origin
-/// repo instead of this checkout's own root.
 pub fn git_toplevel(path: &Path) -> Result<PathBuf> {
-    let output = Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .current_dir(path)
-        .output()
-        .with_context(|| format!("failed to run git in {}", path.display()))?;
+    let top = repository_at(path)
+        .toplevel()
+        .with_context(|| format!("failed to find git top-level for {}", path.display()))?;
+    dunce::canonicalize(&top).with_context(|| format!("failed to canonicalize {}", top.display()))
+}
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!(
-            "git rev-parse --show-toplevel failed in {}: {}",
-            path.display(),
-            stderr.trim()
-        );
-    }
+pub(crate) fn repository_at(path: &Path) -> CoreGitaliskRepository {
+    let path = path.to_string_lossy().to_string();
+    CoreGitaliskRepository::new(path.clone(), path)
+}
 
-    let top = String::from_utf8(output.stdout)
-        .context("git output is not valid UTF-8")?
-        .trim()
-        .to_string();
-    dunce::canonicalize(&top).with_context(|| format!("failed to canonicalize {top}"))
+fn repo_relative(root: &Path, path: &Path) -> Option<String> {
+    path.strip_prefix(root).ok()?.to_str().map(str::to_string)
 }
 
 #[derive(Default)]
@@ -416,6 +402,25 @@ impl GitChanges {
         self.changed.iter().chain(&self.removed)
     }
 
+    fn from_statuses(root: &Path, statuses: &[FileStatusInfo]) -> Self {
+        let mut changes = Self::default();
+        for info in statuses {
+            let path = repo_relative(root, &info.path);
+            let original = info
+                .original_path
+                .as_deref()
+                .and_then(|original| repo_relative(root, original));
+            let status = info.status;
+            let gone = [status.index, status.worktree].contains(&StatusCode::Deleted);
+            changes.removed.extend(original);
+            match gone {
+                true => changes.removed.extend(path),
+                false => changes.changed.extend(path),
+            }
+        }
+        changes.settled()
+    }
+
     pub fn settled(mut self) -> Self {
         for list in [&mut self.changed, &mut self.removed] {
             list.sort();
@@ -427,83 +432,41 @@ impl GitChanges {
 }
 
 pub fn git_committed_changes(repo_path: &Path, base_sha: &str) -> Result<GitChanges> {
-    let committed = git_stdout(
-        repo_path,
-        &["diff", "--name-status", "-z", base_sha, "HEAD"],
-    )?;
-    let mut changes = GitChanges::default();
-    parse_name_status(&committed, &mut changes);
-    Ok(changes.settled())
+    let committed = repository_at(repo_path)
+        .changes_since(base_sha)
+        .with_context(|| format!("failed to diff {base_sha} in {}", repo_path.display()))?;
+    Ok(GitChanges::from_statuses(repo_path, &committed))
 }
 
 pub fn git_working_changes(repo_path: &Path) -> Result<GitChanges> {
-    let mut changes = GitChanges::default();
-    parse_porcelain(&git_status(repo_path)?, &mut changes);
-    Ok(changes.settled())
+    let working = repository_at(repo_path)
+        .get_status()
+        .with_context(|| format!("failed to read git status in {}", repo_path.display()))?;
+    Ok(GitChanges::from_statuses(repo_path, &working))
 }
 
-fn git_status(repo_path: &Path) -> Result<String> {
-    git_stdout(
-        repo_path,
-        &["status", "--porcelain", "-z", "--untracked-files=all"],
-    )
-}
-
-fn parse_name_status(output: &str, changes: &mut GitChanges) {
-    let mut fields = output.split('\0').filter(|f| !f.is_empty());
-    while let Some(status) = fields.next() {
-        let Some(path) = fields.next() else { break };
-        match status.chars().next() {
-            Some('D') => changes.removed.push(path.to_string()),
-            Some('R' | 'C') => {
-                changes.removed.push(path.to_string());
-                if let Some(new_path) = fields.next() {
-                    changes.changed.push(new_path.to_string());
-                }
+pub fn git_index_files(repo_path: &Path) -> Result<Vec<String>> {
+    let listed = repository_at(repo_path)
+        .index_files()
+        .with_context(|| format!("failed to list files in {}", repo_path.display()))?;
+    let files = listed
+        .into_iter()
+        .filter(|file| !file.skip_worktree)
+        .filter_map(|file| match file.path.into_os_string().into_string() {
+            Ok(path) => Some(path),
+            Err(name) => {
+                orbit_log_fields::warn!(
+                    expanded(FILE_PATH) = ?name,
+                    safe(ERROR_TYPE) = "non_utf8_path",
+                    "skipping a file whose name is not UTF-8"
+                );
+                None
             }
-            _ => changes.changed.push(path.to_string()),
-        }
-    }
+        })
+        .collect();
+    Ok(files)
 }
 
-fn parse_porcelain(output: &str, changes: &mut GitChanges) {
-    let mut fields = output.split('\0').filter(|f| !f.is_empty());
-    while let Some(entry) = fields.next() {
-        let Some((status, path)) = entry.split_at_checked(3) else {
-            break;
-        };
-        let status = status.trim_end();
-        if status.contains('D') {
-            changes.removed.push(path.to_string());
-        } else {
-            changes.changed.push(path.to_string());
-        }
-        if (status.starts_with('R') || status.starts_with('C'))
-            && let Some(old_path) = fields.next()
-        {
-            changes.removed.push(old_path.to_string());
-        }
-    }
-}
-
-fn git_stdout(repo_path: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(repo_path)
-        .output()
-        .with_context(|| format!("failed to run git in {}", repo_path.display()))?;
-    if !output.status.success() {
-        anyhow::bail!(
-            "git {} failed in {}: {}",
-            args.join(" "),
-            repo_path.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    String::from_utf8(output.stdout).context("git output is not valid UTF-8")
-}
-
-/// Mask clears the sign bit so the result is always a positive i64.
 pub fn project_id_from_path(path: &str) -> i64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -520,13 +483,7 @@ fn is_ignored_by_enclosing_repo(repo: &Path) -> bool {
     let Some(enclosing) = repo.parent().and_then(|parent| git_toplevel(parent).ok()) else {
         return false;
     };
-    Command::new("git")
-        .args(["check-ignore", "--quiet"])
-        .arg(repo)
-        .current_dir(enclosing)
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    repository_at(&enclosing).is_ignored(repo)
 }
 
 fn discover_repos(workspace_path: &Path) -> Vec<PathBuf> {
@@ -552,6 +509,8 @@ fn discover_repos(workspace_path: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::git;
+    use std::process::Command;
 
     fn init_repo(path: &Path) {
         std::fs::create_dir_all(path).unwrap();
@@ -643,8 +602,6 @@ mod tests {
         let legacy = home.path().join(".orbit");
         std::fs::create_dir_all(&legacy).unwrap();
         std::fs::write(legacy.join("graph.duckdb"), b"data").unwrap();
-        // A file where the parent directory must go makes create_dir_all fail
-        // without relying on permissions, which root ignores in CI containers.
         std::fs::write(home.path().join(".gitlab"), b"").unwrap();
 
         let root = resolve_root(None, home.path()).unwrap();
@@ -723,5 +680,134 @@ mod tests {
 
         let top = git_toplevel(&subdir).unwrap();
         assert_eq!(top, dunce::canonicalize(&repo).unwrap());
+    }
+
+    fn commit_all(dir: &Path, message: &str) -> String {
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-m", message]);
+        git_info(dir).unwrap().commit_sha
+    }
+
+    fn committed_repo() -> (tempfile::TempDir, PathBuf, String) {
+        let temp = tempfile::TempDir::new().unwrap();
+        let repo = dunce::canonicalize(temp.path()).unwrap();
+        git(&repo, &["init"]);
+        std::fs::write(repo.join("keep.rs"), "fn keep() {}\n").unwrap();
+        std::fs::write(repo.join("edit.rs"), "fn edit() {}\n").unwrap();
+        std::fs::write(repo.join("drop.rs"), "fn drop_me() {}\n").unwrap();
+        std::fs::write(
+            repo.join("move_me.rs"),
+            "fn moved() { /* padding */ }\n".repeat(8),
+        )
+        .unwrap();
+        let base = commit_all(&repo, "base");
+        (temp, repo, base)
+    }
+
+    #[test]
+    fn git_committed_changes_reports_edits_removals_and_renames() {
+        let (_temp, repo, base) = committed_repo();
+        std::fs::write(repo.join("edit.rs"), "fn edit() { 1 }\n").unwrap();
+        std::fs::remove_file(repo.join("drop.rs")).unwrap();
+        std::fs::rename(repo.join("move_me.rs"), repo.join("moved.rs")).unwrap();
+        std::fs::write(repo.join("new.rs"), "fn new() {}\n").unwrap();
+        commit_all(&repo, "change");
+
+        let changes = git_committed_changes(&repo, &base).unwrap();
+
+        assert_eq!(changes.changed, ["edit.rs", "moved.rs", "new.rs"]);
+        assert_eq!(changes.removed, ["drop.rs", "move_me.rs"]);
+    }
+
+    #[test]
+    fn git_working_changes_reports_edits_removals_untracked_and_renames() {
+        let (_temp, repo, _base) = committed_repo();
+        std::fs::write(repo.join("edit.rs"), "fn edit() { 1 }\n").unwrap();
+        std::fs::remove_file(repo.join("drop.rs")).unwrap();
+        std::fs::write(repo.join("untracked.rs"), "fn u() {}\n").unwrap();
+        git(&repo, &["mv", "move_me.rs", "moved.rs"]);
+
+        let changes = git_working_changes(&repo).unwrap();
+
+        assert_eq!(changes.changed, ["edit.rs", "moved.rs", "untracked.rs"]);
+        assert_eq!(changes.removed, ["drop.rs", "move_me.rs"]);
+    }
+
+    #[test]
+    fn git_working_changes_treats_an_unstaged_move_as_removal_plus_change() {
+        let (_temp, repo, _base) = committed_repo();
+        std::fs::rename(repo.join("move_me.rs"), repo.join("moved.rs")).unwrap();
+
+        let changes = git_working_changes(&repo).unwrap();
+
+        assert_eq!(changes.changed, ["moved.rs"]);
+        assert_eq!(changes.removed, ["move_me.rs"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn git_working_changes_skips_names_that_are_not_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+        let (_temp, repo, _base) = committed_repo();
+        std::fs::write(repo.join(std::ffi::OsStr::from_bytes(b"bad\xff.rs")), "x").unwrap();
+        std::fs::write(repo.join("good.rs"), "x").unwrap();
+
+        let changes = git_working_changes(&repo).unwrap();
+
+        assert_eq!(changes.changed, ["good.rs"]);
+    }
+
+    #[test]
+    fn edited_since_index_flags_modified_and_untracked_files_only() {
+        let (_temp, repo, _base) = committed_repo();
+        std::fs::write(repo.join("edit.rs"), "fn edit() { 1 }\n").unwrap();
+        std::fs::write(repo.join("untracked.rs"), "x").unwrap();
+
+        let edited = edited_since_index(&repo, &["keep.rs", "edit.rs", "untracked.rs", "drop.rs"]);
+
+        assert_eq!(
+            edited.into_iter().collect::<Vec<_>>(),
+            ["edit.rs", "untracked.rs"]
+        );
+    }
+
+    #[test]
+    fn edited_since_index_is_empty_outside_a_repository() {
+        let temp = tempfile::TempDir::new().unwrap();
+        assert!(edited_since_index(temp.path(), &["a.rs"]).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn edited_since_index_treats_pathspecs_literally() {
+        let (_temp, repo, _base) = committed_repo();
+        std::fs::write(repo.join(":odd.rs"), "fn odd() {}\n").unwrap();
+        std::fs::write(repo.join("odd.rs"), "fn odd() {}\n").unwrap();
+        commit_all(&repo, "odd");
+        std::fs::write(repo.join("odd.rs"), "fn odd() { 1 }\n").unwrap();
+
+        let edited = edited_since_index(&repo, &[":odd.rs"]);
+
+        assert!(edited.is_empty(), "{edited:?}");
+    }
+
+    #[test]
+    fn git_toplevel_fails_outside_a_repository() {
+        let temp = tempfile::TempDir::new().unwrap();
+        assert!(git_toplevel(temp.path()).is_err());
+    }
+
+    #[test]
+    fn locate_graph_reports_a_missing_repository_once() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let Err(err) = locate_graph(Some(temp.path().to_path_buf()), &None) else {
+            panic!("locate_graph succeeded outside a repository");
+        };
+        let rendered = format!("{err:#}");
+        assert_eq!(
+            rendered.matches("failed to find git top-level").count(),
+            1,
+            "{rendered}"
+        );
     }
 }

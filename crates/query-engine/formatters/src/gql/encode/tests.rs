@@ -90,6 +90,7 @@ fn cells(values: &[&str]) -> Vec<String> {
 }
 
 #[test]
+// unit-test: exact GQL table encoder output (padding, header, row count)
 fn renders_a_padded_table_with_a_row_count() {
     let table = render(
         &cells(&["u", "g"]),
@@ -113,6 +114,7 @@ fn renders_a_padded_table_with_a_row_count() {
 }
 
 #[test]
+// unit-test: exact GQL table encoder output (padding, header, row count)
 fn empty_results_keep_the_header_and_report_more_pages() {
     let page = PaginationMeta {
         has_more: true,
@@ -126,6 +128,7 @@ fn empty_results_keep_the_header_and_report_more_pages() {
 }
 
 #[test]
+// unit-test: cypher-shell literal encoding is exact encoder output
 fn values_use_cypher_shell_literals() {
     let mut properties = Map::new();
     for (key, value) in [
@@ -147,6 +150,7 @@ fn values_use_cypher_shell_literals() {
 }
 
 #[test]
+// unit-test: pending YAML migration
 fn traversal_keeps_every_result_row_and_reports_the_next_page() {
     let page = PaginationMeta {
         has_more: true,
@@ -178,6 +182,7 @@ fn traversal_keeps_every_result_row_and_reports_the_next_page() {
 }
 
 #[test]
+// unit-test: pending YAML migration
 fn returned_relationships_add_columns_in_return_order() {
     let mut output = output(
         json!({"query_type": "traversal",
@@ -237,6 +242,7 @@ fn returned_relationships_add_columns_in_return_order() {
 }
 
 #[test]
+// unit-test: exact GQL table encoder output (padding, header, row count)
 fn node_groups_render_as_nodes() {
     let output = output(
         json!({"query_type": "aggregation",
@@ -264,6 +270,7 @@ fn node_groups_render_as_nodes() {
 }
 
 #[test]
+// unit-test: pending YAML migration
 fn neighbors_follow_the_stored_edge_direction() {
     let mut output = output(
         json!({"query_type": "neighbors", "nodes": [{"id": "c", "entity": "Group", "node_ids": [22]}],
@@ -296,6 +303,7 @@ fn neighbors_follow_the_stored_edge_direction() {
 }
 
 #[test]
+// unit-test: pending YAML migration
 fn path_finding_prints_each_distinct_path_once() {
     let ids = Int64Array::from(vec![1, 2, 3, 1, 2, 3, 1, 4, 3]);
     let labels = StringArray::from(vec![
@@ -350,6 +358,7 @@ fn path_finding_prints_each_distinct_path_once() {
 }
 
 #[test]
+// unit-test: exact GQL table encoder output (padding, header, row count)
 fn truncated_text_reports_its_length_and_long_cells_skip_padding() {
     let mut properties = Map::new();
     properties.insert("description".into(), json!("x".repeat(250)));

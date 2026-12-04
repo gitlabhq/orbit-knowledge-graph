@@ -1,0 +1,25 @@
+name: change-impact
+version: 0.1.0
+description: What calls or imports this code before I change it?
+triggers: [on_demand]
+inputs:
+  project_id: { type: int(1..), example: 1 }
+  file_path: { type: string(1..1024), example: app/models/user.rb }
+  definition_id: { type: int(1..)?, example: 1 }
+queries:
+  - id: definitions
+    named: file_definitions
+    parameters: { project_id: $project_id, file_path: $file_path }
+  - id: file_callers
+    named: file_definition_callers
+    parameters: { project_id: $project_id, file_path: $file_path }
+  - id: references
+    when: definition_id
+    named: definition_references
+    parameters: { node_id: $definition_id | string }
+  - id: callees
+    when: definition_id
+    named: definition_callees
+    parameters: { node_id: $definition_id | string }
+prompt: |
+  Summarize change impact for `$file_path` (project $project_id): list definitions, group external callers by file, and flag high-fan-in risks or tests to run.

@@ -303,6 +303,9 @@ impl TestContext {
             datalake: defaults.datalake,
             schedule: defaults.schedule,
             schema: defaults.schema,
+            gitlab: None,
+            analytics: defaults.analytics,
+            engine_next: None,
         };
         Self { server, config }
     }

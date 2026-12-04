@@ -1,0 +1,94 @@
+name: "PHP: ??= types the variable from its new value"
+
+fixtures:
+  - path: src/Probe.php
+    content: |
+      <?php
+      namespace App;
+
+      class Client
+      {
+          public function get() {}
+      }
+
+      class Other
+      {
+          public function get() {}
+      }
+
+      function makeOther(): Other
+      {
+          return new Other();
+      }
+
+      function fromNull()
+      {
+          $c = null;
+          $c ??= new Client();
+          $c->get();
+      }
+
+      function keepsPrior()
+      {
+          $c = makeOther();
+          $c ??= new Client();
+          $c->get();
+      }
+
+      class Service
+      {
+          private $client;
+
+          public function client()
+          {
+              $this->client ??= new Client();
+          }
+
+          public function run()
+          {
+              $this->client->get();
+          }
+      }
+
+      class Ledger
+      {
+          private $log;
+
+          public function add()
+          {
+              $this->log .= new Client();
+          }
+
+          public function replay()
+          {
+              $this->log->get();
+          }
+      }
+
+      function concatAssign()
+      {
+          $c = '';
+          $c .= new Client();
+          $c->get();
+      }
+
+tests:
+  - name: "a variable assigned with ??= is typed from both values"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["fromNull", "keepsPrior", "run"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: fromNull, owner: Client } }
+      - { row: { caller: keepsPrior, owner: Other } }
+      - { row: { caller: keepsPrior, owner: Client } }
+      - { row: { caller: run, owner: Client } }
+
+  - name: "Control: .= does not type the variable"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["concatAssign", "replay"] AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }

@@ -100,6 +100,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: row_to_json has no production caller, so no query or scenario reaches its output
     fn row_to_json_includes_node_ids_and_types() {
         let (result, ctx) = make_test_result();
         let row = &result.rows()[0];
@@ -112,6 +113,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: row_to_json has no production caller, so no query or scenario reaches its output
     fn row_to_json_path_finding_serializes_dynamic_nodes() {
         let ids = Int64Array::from(vec![10, 20]);
         let types = StringArray::from(vec!["Project", "MergeRequest"]);

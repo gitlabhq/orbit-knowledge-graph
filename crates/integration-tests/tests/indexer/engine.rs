@@ -1,5 +1,3 @@
-//! Require a Docker-compatible runtime (Docker, Colima, etc).
-
 use clickhouse_client::ClickHouseConfigurationExt;
 use integration_testkit::{CLICKHOUSE_IMAGE, CLICKHOUSE_TAG};
 use std::sync::Arc;
@@ -233,6 +231,9 @@ impl TestContext {
                 url: self.clickhouse_endpoint.clone(),
                 username: USERNAME.to_string(),
                 password: Some(PASSWORD.to_string()),
+                compatibility: orbit_server_config::AppConfig::embedded_defaults()
+                    .graph
+                    .compatibility,
                 session_settings: std::collections::HashMap::new(),
                 replicated: false,
                 insert_settings: std::collections::HashMap::new(),

@@ -1,13 +1,3 @@
-//! Hydration emit: fetch node properties for a set of IDs.
-//!
-//! Produces a UNION ALL of per-entity latest-row scans. Each arm dedups with
-//! `LIMIT 1 BY <sort_key>` over a plain scan (not `FINAL`), keeping column
-//! pruning and projections, then filters `_deleted = false`.
-//!
-//! When the base query provided traversal paths, each arm injects a
-//! `startsWith(traversal_path, tp)` predicate so ClickHouse can prune
-//! granules via the primary key (sort key starts with `traversal_path`).
-
 use ontology::constants::*;
 
 use crate::ast::*;
@@ -172,16 +162,6 @@ mod tests {
             .sql
     }
 
-    fn render_with_params(
-        node: &Node,
-    ) -> (
-        String,
-        std::collections::HashMap<String, crate::passes::codegen::ParamValue>,
-    ) {
-        let q = codegen(node, ResultContext::new(), QueryConfig::default()).unwrap();
-        (q.sql, q.params)
-    }
-
     fn plan(columns: Vec<&str>, node_ids: Vec<i64>, traversal_paths: Vec<&str>) -> InputNode {
         InputNode {
             id: "hydrate".into(),
@@ -196,10 +176,6 @@ mod tests {
                 .collect(),
             ..Default::default()
         }
-    }
-
-    fn emit_dynamic(plans: &[InputNode]) -> Node {
-        emit(plans, true)
     }
 
     fn emit_static(plans: &[InputNode]) -> Node {
@@ -229,43 +205,7 @@ mod tests {
     }
 
     #[test]
-    fn large_dynamic_tp_sets_emit_array_exists() {
-        let paths: Vec<TraversalPath> = (0..=256)
-            .map(|id| TraversalPath::new_unchecked(format!("1/9970/{id}/")))
-            .collect();
-        let plan = InputNode {
-            traversal_paths: paths.clone(),
-            ..plan(vec!["title"], vec![1], vec![])
-        };
-
-        let node = emit_dynamic(&[plan]);
-        let (sql, params) = render_with_params(&node);
-
-        assert!(
-            sql.contains("arrayExists"),
-            "large dynamic TP sets should use arrayExists: {sql}"
-        );
-        assert_eq!(
-            sql.matches("startsWith").count(),
-            1,
-            "arrayExists should keep one startsWith in the lambda: {sql}"
-        );
-        let array_params: Vec<_> = params
-            .values()
-            .filter_map(|p| match &p.value {
-                serde_json::Value::Array(items) => Some(items),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            array_params.len(),
-            1,
-            "expected one traversal-path array param"
-        );
-        assert_eq!(array_params[0].len(), paths.len());
-    }
-
-    #[test]
+    // unit-test: static path sets above the array threshold stay an OR of prefixes; fixtures carry only small sets
     fn large_static_tp_sets_emit_or() {
         let paths: Vec<TraversalPath> = (0..=256)
             .map(|id| TraversalPath::new_unchecked(format!("1/9970/{id}/")))
@@ -283,29 +223,5 @@ mod tests {
             "static TP sets should keep OR startsWith: {sql}"
         );
         assert_eq!(sql.matches("startsWith").count(), 257);
-    }
-
-    #[test]
-    fn dynamic_tp_filter_precedes_id_filter() {
-        let node = emit_dynamic(&[plan(vec!["title"], vec![1], vec!["1/9970/"])]);
-        let sql = render(&node);
-        let tp_pos = sql.find("startsWith").unwrap();
-        let in_pos = sql.find(" IN ").or_else(|| sql.find(" = ")).unwrap();
-        assert!(
-            tp_pos < in_pos,
-            "TP filter should precede ID filter for primary key pruning: {sql}"
-        );
-    }
-
-    #[test]
-    fn static_tp_filter_precedes_id_filter() {
-        let node = emit_static(&[plan(vec!["title"], vec![1], vec!["1/9970/"])]);
-        let sql = render(&node);
-        let tp_pos = sql.find("startsWith").unwrap();
-        let in_pos = sql.find(" IN ").or_else(|| sql.find(" = ")).unwrap();
-        assert!(
-            tp_pos < in_pos,
-            "TP filter should precede ID filter for primary key pruning: {sql}"
-        );
     }
 }

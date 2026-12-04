@@ -83,6 +83,7 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    // unit-test: exhaustive ontology sweep of generated schema (entities x properties), too wide for YAML
     fn accepts_only_visible_columns_and_filterable_fields() {
         let ontology = Arc::new(ontology::Ontology::load_embedded().unwrap());
         let model = query_data_model::ClickHouseDataModel::derive(ontology.clone()).unwrap();

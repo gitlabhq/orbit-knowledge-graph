@@ -1,0 +1,61 @@
+cases:
+  - name: A MATCH statement prepares as a query
+    call: "MATCH (n:User {id: 1}) RETURN n"
+    scope: all
+    expect: query
+
+  - name: The full schema call returns the compact overview
+    call: "CALL db.schema()"
+    scope: all
+    expect:
+      schema:
+        domains: [{ name: source_code, nodes: [File, "..."] }, { name: code_review, nodes: [{ name: MergeRequest }, "..."] }, "..."]
+
+  - name: The local full schema call returns the local compact overview
+    call: "CALL db.schema()"
+    scope: local
+    expect:
+      schema:
+        domains: [{ name: source_code, nodes: [File, Definition, "..."] }]
+        edges: ["(Directory)-[:CONTAINS]->(Directory|File)", "(File)-[:DEFINES]->(Definition)", "..."]
+
+  - name: A node schema call returns only that node and its properties
+    call: "CALL db.schema('MergeRequest')"
+    scope: all
+    expect:
+      schema:
+        domains: [{ name: code_review, nodes: [{ name: MergeRequest, props: ["id:int", "..."] }] }]
+        edges: []
+
+  - name: A local node schema call returns only that node and its properties
+    call: "CALL db.schema('File')"
+    scope: local
+    expect:
+      schema:
+        domains: [{ name: source_code, nodes: [{ name: File, props: ["path:string", "language:string", "..."] }] }]
+        edges: []
+
+  - name: An unknown node is rejected
+    call: "CALL db.schema('Missing')"
+    scope: all
+    rejected: { contains: ["schema node 'Missing' is unknown or unavailable in this scope"] }
+
+  - name: A wildcard node is rejected
+    call: "CALL db.schema('*')"
+    scope: all
+    rejected: { contains: ["schema node '*' is unknown or unavailable in this scope"] }
+
+  - name: Two nodes are rejected
+    call: "CALL db.schema('File', 'User')"
+    scope: all
+    rejected: { contains: ["Orbit query syntax at line 1, column 1: expected Statement"] }
+
+  - name: YIELD is rejected
+    call: "CALL db.schema() YIELD name"
+    scope: all
+    rejected: { contains: ["Orbit query syntax at line 1, column 18: expected end of query"] }
+
+  - name: A node outside the local scope is rejected
+    call: "CALL db.schema('MergeRequest')"
+    scope: local
+    rejected: { contains: ["schema node 'MergeRequest' is unknown or unavailable in this scope"] }

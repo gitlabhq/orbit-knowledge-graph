@@ -1,24 +1,3 @@
-//! YAML rule loader. Compiles declarative rewrite rules into `Rewrite` structs.
-//!
-//! Format:
-//! ```yaml
-//! stages:
-//!   - name: normalize
-//!     rules:
-//!       - match: '(aliased_import name: $N)'
-//!         set_text: '$N'
-//!       - match: '(aliased_import alias: $A)'
-//!         append: '(__alias @$A)'
-//!       - match: '(attribute object: (identifier "self") attribute: $A)'
-//!         replace: '(__ivar @$A)'
-//!   - name: retag
-//!     rules:
-//!       - match: '(attribute object: $O attribute: $M)'
-//!         retag:
-//!           kind: __member
-//!           fields: { O: object, M: member }
-//! ```
-
 use std::collections::HashMap;
 
 use crate::error::LoadError;
@@ -46,8 +25,6 @@ pub enum ParseFormat {
     Raw(regex::Regex),
 }
 
-/// Whole-language settings from the YAML `config:` section, grouped by the
-/// phase that reads them. Settings read by more than one phase go in `global`.
 #[derive(Default)]
 pub struct Config {
     pub link: LinkConfig,
@@ -55,15 +32,9 @@ pub struct Config {
 }
 
 pub struct LinkConfig {
-    /// Names the language defines everywhere without an import. An unresolved
-    /// call to one does not fall back to wildcard imports.
     pub builtins: rustc_hash::FxHashSet<u32>,
     pub providers: Vec<(u32, rustc_hash::FxHashSet<u32>)>,
-    /// Whether an import may rebind a name already defined in the same scope.
-    /// Ruby autoloads must not; a local class always wins.
     pub imports_shadow_locals: bool,
-    /// Whether an import path may name a def in the current file, as
-    /// `use crate::dep::Service` does for an inline `mod dep {}`.
     pub inline_modules: bool,
 }
 
@@ -80,16 +51,13 @@ impl Default for LinkConfig {
 
 #[derive(Default)]
 pub struct ResolveConfig {
-    /// Module roots that take precedence over repository lookup.
     pub external: Vec<String>,
     pub stdlib: Vec<String>,
-    /// Directory-tree marker kinds that import paths are looked up from.
     pub lookup_from: Vec<u16>,
-    /// Manifest files parsed into the directory tree before resolve stages run.
     pub parse_files: Vec<ParseFileSpec>,
-    /// Same-named class defs in one package are parts of one type, keyed by
-    /// generic arity. True for C#, where a non-partial duplicate cannot compile.
     pub merge_same_named_types: bool,
+    pub submodule_imports: bool,
+    pub root_include_fallback: bool,
 }
 
 impl ResolveConfig {
@@ -115,6 +83,8 @@ impl ResolveConfig {
             }
         }
         self.merge_same_named_types |= other.merge_same_named_types;
+        self.submodule_imports |= other.submodule_imports;
+        self.root_include_fallback |= other.root_include_fallback;
     }
 }
 
@@ -149,6 +119,10 @@ struct ResolveSettingsSection {
     parse_files: Vec<ParseFileEntry>,
     #[serde(default)]
     merge_same_named_types: bool,
+    #[serde(default)]
+    submodule_imports: bool,
+    #[serde(default)]
+    root_include_fallback: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -294,6 +268,8 @@ fn compile_config(section: Option<&ConfigSection>, lang: &Lang) -> Result<Config
             .map(parse_file)
             .collect::<Result<_, _>>()?,
         merge_same_named_types: r.merge_same_named_types,
+        submodule_imports: r.submodule_imports,
+        root_include_fallback: r.root_include_fallback,
     };
     Ok(Config { link, resolve })
 }
@@ -342,7 +318,14 @@ struct ClimbSpec {
 struct Stage {
     #[allow(dead_code)]
     name: Option<String>,
+    #[serde(default)]
+    repeat: bool,
     rules: Vec<Rule>,
+}
+
+pub struct RewriteStage {
+    pub rules: Vec<Rewrite>,
+    pub repeat: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -376,22 +359,20 @@ fn read(yaml: &str) -> Result<RuleFile, LoadError> {
     Ok(orbit_utils::yaml::from_str(yaml)?)
 }
 
-fn compile_stages(stages: &[Stage], lang: &Lang) -> Result<Vec<Vec<Rewrite>>, LoadError> {
+fn compile_stages(stages: &[Stage], lang: &Lang) -> Result<Vec<RewriteStage>, LoadError> {
     stages
         .iter()
         .map(|stage| compile_stage(stage, lang))
         .collect()
 }
 
-/// Compile a YAML rule file into stages of rewrites.
-pub fn load_rules(yaml: &str, lang: &Lang) -> Result<Vec<Vec<Rewrite>>, LoadError> {
+pub fn load_rules(yaml: &str, lang: &Lang) -> Result<Vec<RewriteStage>, LoadError> {
     compile_stages(&read(yaml)?.stages, lang)
 }
 
-/// Everything a language YAML compiles to.
 #[derive(Default)]
 pub struct LangConfig {
-    pub rewrite_stages: Vec<Vec<Rewrite>>,
+    pub rewrite_stages: Vec<RewriteStage>,
     pub resolve_stages: Vec<ResolveStage>,
     pub config: Config,
     pub display_rules: Vec<Rewrite>,
@@ -406,7 +387,7 @@ pub fn load_lang(yaml: &str, lang: &Lang) -> Result<LangConfig, LoadError> {
     };
     let display_rules = compile_stages(file.display.as_deref().unwrap_or_default(), lang)?
         .into_iter()
-        .flatten()
+        .flat_map(|stage| stage.rules)
         .collect();
     Ok(LangConfig {
         rewrite_stages,
@@ -442,12 +423,22 @@ fn compile_resolve(section: &ResolveSection, lang: &Lang) -> Result<Vec<ResolveS
         .collect()
 }
 
-fn compile_stage(stage: &Stage, lang: &Lang) -> Result<Vec<Rewrite>, LoadError> {
-    stage
+fn compile_stage(stage: &Stage, lang: &Lang) -> Result<RewriteStage, LoadError> {
+    if stage.repeat && stage.rules.iter().any(|rule| rule.append.is_some()) {
+        return Err(LoadError(format!(
+            "repeat stage {:?} cannot contain append rules",
+            stage.name
+        )));
+    }
+    let rules = stage
         .rules
         .iter()
         .map(|rule| compile_rule(rule, lang))
-        .collect()
+        .collect::<Result<_, _>>()?;
+    Ok(RewriteStage {
+        rules,
+        repeat: stage.repeat,
+    })
 }
 
 fn compile_tags(
@@ -578,7 +569,23 @@ stages:
         let lang = Lang::new();
         let stages = load_rules(yaml, &lang).unwrap();
         assert_eq!(stages.len(), 1);
-        assert_eq!(stages[0].len(), 1);
+        assert_eq!(stages[0].rules.len(), 1);
+    }
+
+    #[test]
+    fn repeat_stage_rejects_append_rules() {
+        let yaml = r#"
+stages:
+  - name: grow
+    repeat: true
+    rules:
+      - match: '(identifier $A)'
+        append: ['(identifier $A)']
+"#;
+        let err = load_rules(yaml, &Lang::new())
+            .err()
+            .expect("must be rejected");
+        assert!(err.to_string().contains("repeat stage"), "{err}");
     }
 
     #[test]
@@ -615,8 +622,6 @@ mod load_tests {
     use super::*;
     use crate::treesitter::SupportLang;
 
-    /// Every compiled-in rule file goes through the same path a user file
-    /// would, so a broken one fails here rather than at index time.
     #[test]
     fn every_embedded_rule_file_compiles() {
         for (lang_id, _) in crate::treesitter::all_languages() {
@@ -625,7 +630,9 @@ mod load_tests {
             };
             let lang = Lang::new();
             load_lang(yaml, &lang).unwrap_or_else(|e| panic!("{lang_id:?}: {e}"));
-            let _ = lang_id.ts_language();
+            if lang_id.uses_tree_sitter() {
+                let _ = lang_id.ts_language();
+            }
         }
         let _ = SupportLang::from_extension("py");
     }

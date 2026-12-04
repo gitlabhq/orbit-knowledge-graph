@@ -424,6 +424,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: TOON quoting must match the toon crate byte for byte
     fn quoting_matches_the_toon_crate() {
         let alphabet = [
             'a', 't', 'n', 'f', '0', '7', '.', 'e', '-', ' ', ',', ':', '[', '{', '"', '\\', '\n',
@@ -456,6 +457,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: control-character stripping and untruncated long text in TOON tables; no seeded value carries them
     fn node_tables_order_columns_fill_nulls_keep_full_text_and_drop_controls() {
         let text = encode_response(&response(
             "traversal",
@@ -486,6 +488,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: pending YAML migration
     fn edge_tables_null_fill_optional_columns() {
         let text = encode_response(&response(
             "traversal",
@@ -502,6 +505,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: pending YAML migration
     fn neighbors_list_relationships_by_label_first() {
         let graph = response(
             "neighbors",
@@ -541,6 +545,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: long row values stay untruncated in TOON aggregation rows; no seeded value is that long
     fn aggregation_rows_share_one_lifted_node() {
         let group = json!({"type": "Group", "id": "22", "properties": {"name": "Toolbox"}});
         let mut aggregation = response("aggregation", vec![], vec![]);

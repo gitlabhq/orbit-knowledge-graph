@@ -1,6 +1,3 @@
-//! Each backend lives in its own submodule and exposes a single `codegen()`
-//! entry point with the same signature.
-
 pub mod clickhouse;
 pub mod ddl;
 pub mod duckdb;
@@ -41,9 +38,6 @@ pub struct ParameterizedQuery {
     pub sql: String,
     pub params: HashMap<String, ParamValue>,
     pub result_context: ResultContext,
-    /// Resolved query settings. Baked into the SQL SETTINGS clause by codegen
-    /// and also applied as HTTP-level ClickHouse settings by the execution
-    /// stage (defense-in-depth).
     pub query_config: QueryConfig,
     pub dialect: SqlDialect,
 }
@@ -59,8 +53,6 @@ pub struct CompiledQueryContext {
 }
 
 impl ParameterizedQuery {
-    /// **Not for execution** — inlines params into SQL; use parameterized
-    /// queries to prevent injection.
     pub fn render(&self) -> String {
         match self.dialect {
             SqlDialect::ClickHouse => {
@@ -105,6 +97,7 @@ mod tests {
     use crate::ast::{Cte, Expr, Node, Query, SelectExpr, TableRef};
 
     #[test]
+    // unit-test: invalid hand-built aggregate ASTs across all three emitters, unreachable from queries
     fn aggregate_codegen_rejects_missing_arguments_except_row_count() {
         use crate::input::AggFunction;
 
@@ -153,6 +146,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: pending YAML migration
     fn token_search_uses_clickhouse_modes_and_rejects_duckdb() {
         use crate::ast::TextMatch;
         for (mode, function) in [
@@ -182,21 +176,17 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exhaustive function x distinct x filter matrix across ClickHouse and DuckDB
     fn semantic_aggregates_render_arguments_distinctness_and_conditions() {
         use crate::input::AggFunction;
 
         for (function, plain, conditional, local) in [
-            (AggFunction::Count, "COUNT", "countIf", "COUNT"),
-            (AggFunction::Sum, "SUM", "sumIf", "SUM"),
-            (AggFunction::Avg, "AVG", "avgIf", "AVG"),
-            (AggFunction::Min, "MIN", "minIf", "MIN"),
-            (AggFunction::Max, "MAX", "maxIf", "MAX"),
-            (
-                AggFunction::Collect,
-                "groupArray",
-                "groupArrayIf",
-                "array_agg",
-            ),
+            (AggFunction::Count, "COUNT", "countIf", Some("COUNT")),
+            (AggFunction::Sum, "SUM", "sumIf", Some("SUM")),
+            (AggFunction::Avg, "AVG", "avgIf", Some("AVG")),
+            (AggFunction::Min, "MIN", "minIf", Some("MIN")),
+            (AggFunction::Max, "MAX", "maxIf", Some("MAX")),
+            (AggFunction::Collect, "groupArray", "groupArrayIf", None),
         ] {
             for filtered in [false, true] {
                 for distinct in [false, true] {
@@ -215,7 +205,7 @@ mod tests {
                     }));
                     let remote =
                         codegen(&ast, ResultContext::new(), QueryConfig::default()).unwrap();
-                    let local_query = duckdb::codegen(&ast, ResultContext::new()).unwrap();
+                    let local_query = duckdb::codegen(&ast, ResultContext::new());
                     let name = if distinct {
                         format!(
                             "{}Distinct{}",
@@ -235,6 +225,15 @@ mod tests {
                         "{}",
                         remote.sql
                     );
+                    let Some(local) = local else {
+                        assert!(
+                            local_query
+                                .unwrap_err()
+                                .to_string()
+                                .contains("collect is not supported by the DuckDB backend")
+                        );
+                        continue;
+                    };
                     let aggregate = format!(
                         "SELECT {local}({}n.value){} AS result FROM nodes AS n",
                         if distinct { "DISTINCT " } else { "" },
@@ -244,24 +243,14 @@ mod tests {
                             ""
                         }
                     );
-                    if function == AggFunction::Collect {
-                        assert!(
-                            local_query.sql.contains("coalesce(array_agg("),
-                            "{}",
-                            local_query.sql
-                        );
-                        assert!(local_query.sql.contains("n.value IS NOT NULL"));
-                        assert_eq!(local_query.sql.contains("n.keep"), filtered);
-                        assert_eq!(local_query.sql.contains("DISTINCT"), distinct);
-                    } else {
-                        assert_eq!(local_query.sql, aggregate);
-                    }
+                    assert_eq!(local_query.unwrap().sql, aggregate);
                 }
             }
         }
     }
 
     #[test]
+    // unit-test: hand-built nested CTE AST rendering in both dialects
     fn nested_cte_definitions_survive_both_renderers() {
         for recursive in [false, true] {
             let seed = Query {

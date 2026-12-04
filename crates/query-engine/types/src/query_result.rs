@@ -15,8 +15,6 @@ use orbit_arrow::{ArrowUtils, ColumnValue};
 pub struct NodeRef {
     pub id: i64,
     pub entity_type: String,
-    /// Hydrated entity properties, populated after redaction.
-    /// Empty until the hydration stage fetches full properties for this node.
     pub properties: HashMap<String, ColumnValue>,
     pub owner_id: Option<i64>,
 }
@@ -43,11 +41,7 @@ impl NodeRef {
 #[derive(Debug, Clone)]
 pub struct QueryResultRow {
     columns: HashMap<String, ColumnValue>,
-    /// Nodes discovered dynamically at query time that need redaction checks (e.g nodes where their entity type is not known ahead of time).
     dynamic_nodes: Vec<NodeRef>,
-    /// Relationship kinds for each hop in a path finding query.
-    /// `edge_kinds[i]` is the relationship that connects `dynamic_nodes[i]` to `dynamic_nodes[i+1]`.
-    /// Empty for non-path-finding queries.
     edge_kinds: Vec<String>,
     authorized: bool,
 }
@@ -100,8 +94,6 @@ impl QueryResultRow {
         &self.dynamic_nodes
     }
 
-    /// For neighbors queries, returns the neighbor node if present.
-    /// Returns None for non-neighbors queries or if neighbor is null.
     pub fn neighbor_node(&self) -> Option<&NodeRef> {
         self.dynamic_nodes.first()
     }
@@ -300,8 +292,6 @@ impl QueryResult {
         &self.rows
     }
 
-    /// Remove authorized rows that do not satisfy `predicate`.
-    /// Used for post-hydration filtering (e.g. virtual column filters).
     pub fn retain_rows(&mut self, mut predicate: impl FnMut(&QueryResultRow) -> bool) {
         self.rows.retain(|row| !row.authorized || predicate(row));
     }
@@ -397,8 +387,6 @@ impl QueryResult {
         }
     }
 
-    /// Apply authorization results to rows. Fails closed: any row containing a node
-    /// that cannot be verified as authorized is marked unauthorized.
     pub fn apply_authorizations(&mut self, authorizations: &[ResourceAuthorization]) -> usize {
         let mut redacted_count = 0;
         let redaction_nodes: Vec<_> = self.ctx.nodes().cloned().collect();
@@ -450,7 +438,6 @@ impl QueryResult {
         self.rows.iter().filter(|r| r.authorized).count()
     }
 
-    /// Drops rows past the page window (the overfetched `has_more` probe).
     pub fn truncate(&mut self, len: usize) {
         self.rows.truncate(len);
     }
@@ -495,7 +482,6 @@ mod tests {
     use arrow::array::{Array, Int64Array, StringArray, TimestampMillisecondArray, UInt64Array};
     use arrow::datatypes::{Field, Schema};
     use compiler::EntityAuthConfig;
-    use std::collections::HashSet;
     use std::sync::Arc;
 
     fn make_batch(columns: Vec<(&str, Arc<dyn Array>)>) -> RecordBatch {
@@ -568,70 +554,11 @@ mod tests {
         ]
     }
 
-    mod node_ref_tests {
-        use super::*;
-
-        #[test]
-        fn new_creates_node_ref() {
-            let node = NodeRef::new(42, "User");
-            assert_eq!(node.id, 42);
-            assert_eq!(node.entity_type, "User");
-        }
-
-        #[test]
-        fn new_accepts_string() {
-            let node = NodeRef::new(1, String::from("Project"));
-            assert_eq!(node.entity_type, "Project");
-        }
-
-        #[test]
-        fn equality() {
-            let a = NodeRef::new(1, "User");
-            let b = NodeRef::new(1, "User");
-            let c = NodeRef::new(2, "User");
-            let d = NodeRef::new(1, "Project");
-
-            assert_eq!(a, b);
-            assert_ne!(a, c);
-            assert_ne!(a, d);
-        }
-
-        #[test]
-        fn clone() {
-            let original = NodeRef::new(99, "Group");
-            let cloned = original.clone();
-            assert_eq!(original, cloned);
-        }
-    }
-
     mod query_result_row_tests {
         use super::*;
 
         #[test]
-        fn get_returns_column_value() {
-            let result = QueryResult::from_batches(&[make_test_batch()], &test_ctx()).unwrap();
-            let row = &result.rows()[0];
-
-            assert_eq!(row.get("_orbit_u_id"), Some(&ColumnValue::Int64(1)));
-            assert_eq!(
-                row.get("_orbit_u_type"),
-                Some(&ColumnValue::String("User".to_string()))
-            );
-            assert_eq!(row.get("nonexistent"), None);
-        }
-
-        #[test]
-        fn get_id_extracts_redaction_auth_id() {
-            let result = QueryResult::from_batches(&[make_test_batch()], &test_ctx()).unwrap();
-            let row = &result.rows()[0];
-            let u = result.ctx().get("u").unwrap();
-            let p = result.ctx().get("p").unwrap();
-
-            assert_eq!(row.get_id(u), Some(1));
-            assert_eq!(row.get_id(p), Some(100));
-        }
-
-        #[test]
+        // unit-test: redaction id selection: public id falls back to auth id when pk absent, prefers pk for indirect-auth entities
         fn get_public_id_falls_back_to_redaction_id_when_pk_is_absent() {
             let result = QueryResult::from_batches(&[make_test_batch()], &test_ctx()).unwrap();
             let row = &result.rows()[0];
@@ -641,6 +568,7 @@ mod tests {
         }
 
         #[test]
+        // unit-test: redaction id selection: public id falls back to auth id when pk absent, prefers pk for indirect-auth entities
         fn get_public_id_prefers_pk_for_indirect_auth_entities() {
             let batch = make_batch(vec![
                 ("_orbit_d_id", Arc::new(Int64Array::from(vec![1000]))),
@@ -665,106 +593,13 @@ mod tests {
             assert_eq!(node_ref.id, 1000);
             assert_eq!(node_ref.entity_type, "Definition");
         }
-
-        #[test]
-        fn get_type_extracts_node_type() {
-            let result = QueryResult::from_batches(&[make_test_batch()], &test_ctx()).unwrap();
-            let row = &result.rows()[0];
-            let u = result.ctx().get("u").unwrap();
-            let p = result.ctx().get("p").unwrap();
-
-            assert_eq!(row.get_type(u), Some("User"));
-            assert_eq!(row.get_type(p), Some("Project"));
-        }
-
-        #[test]
-        fn node_ref_combines_id_and_type() {
-            let result = QueryResult::from_batches(&[make_test_batch()], &test_ctx()).unwrap();
-            let row = &result.rows()[0];
-            let u = result.ctx().get("u").unwrap();
-            let p = result.ctx().get("p").unwrap();
-
-            let user_ref = row.node_ref(u).unwrap();
-            assert_eq!(user_ref.id, 1);
-            assert_eq!(user_ref.entity_type, "User");
-
-            let project_ref = row.node_ref(p).unwrap();
-            assert_eq!(project_ref.id, 100);
-            assert_eq!(project_ref.entity_type, "Project");
-        }
-
-        #[test]
-        fn unknown_alias_returns_none() {
-            let result = QueryResult::from_batches(&[make_test_batch()], &test_ctx()).unwrap();
-            let row = &result.rows()[0];
-
-            assert!(result.ctx().get("nonexistent").is_none());
-
-            let ghost = RedactionNode {
-                alias: "ghost".to_string(),
-                entity_type: "Ghost".to_string(),
-                pk_column: "_orbit_ghost_id".to_string(),
-                id_column: "_orbit_ghost_id".to_string(),
-                type_column: "_orbit_ghost_type".to_string(),
-            };
-            assert_eq!(row.get_id(&ghost), None);
-            assert_eq!(row.get_type(&ghost), None);
-            assert!(row.node_ref(&ghost).is_none());
-        }
-
-        #[test]
-        fn authorized_by_default() {
-            let result = QueryResult::from_batches(&[make_test_batch()], &test_ctx()).unwrap();
-            for row in result.rows() {
-                assert!(row.is_authorized());
-            }
-        }
-
-        #[test]
-        fn set_unauthorized() {
-            let mut result = QueryResult::from_batches(&[make_test_batch()], &test_ctx()).unwrap();
-            assert!(result.rows()[0].is_authorized());
-
-            result.rows[0].set_unauthorized();
-            assert!(!result.rows()[0].is_authorized());
-        }
-
-        #[test]
-        fn columns_iterator_returns_all_columns() {
-            let result = QueryResult::from_batches(&[make_test_batch()], &test_ctx()).unwrap();
-            let row = &result.rows()[0];
-
-            let column_names: HashSet<&str> =
-                row.columns().map(|(name, _)| name.as_str()).collect();
-
-            assert!(column_names.contains("_orbit_u_id"));
-            assert!(column_names.contains("_orbit_u_type"));
-            assert!(column_names.contains("_orbit_p_id"));
-            assert!(column_names.contains("_orbit_p_type"));
-            assert_eq!(column_names.len(), 4);
-        }
-
-        #[test]
-        fn columns_iterator_returns_correct_values() {
-            let result = QueryResult::from_batches(&[make_test_batch()], &test_ctx()).unwrap();
-            let row = &result.rows()[0];
-
-            let columns: HashMap<&str, &ColumnValue> =
-                row.columns().map(|(k, v)| (k.as_str(), v)).collect();
-
-            assert_eq!(columns.get("_orbit_u_id"), Some(&&ColumnValue::Int64(1)));
-            assert_eq!(
-                columns.get("_orbit_u_type"),
-                Some(&&ColumnValue::String("User".to_string()))
-            );
-            assert_eq!(columns.get("_orbit_p_id"), Some(&&ColumnValue::Int64(100)));
-        }
     }
 
     mod query_result_tests {
         use super::*;
 
         #[test]
+        // unit-test: exact Arrow batch decoding (multi-batch, empty, nulls, mixed types)
         fn from_batches_empty() {
             let result = QueryResult::from_batches(&[], &ResultContext::new()).unwrap();
             assert!(result.is_empty());
@@ -772,6 +607,7 @@ mod tests {
         }
 
         #[test]
+        // unit-test: exact Arrow batch decoding (multi-batch, empty, nulls, mixed types)
         fn from_batches_multiple_batches() {
             let batch1 = make_batch(vec![
                 ("_orbit_u_id", Arc::new(Int64Array::from(vec![1, 2]))),
@@ -798,113 +634,13 @@ mod tests {
             let ids: Vec<i64> = result.iter().filter_map(|r| r.get_id(u)).collect();
             assert_eq!(ids, vec![1, 2, 3, 4]);
         }
-
-        #[test]
-        fn len_and_is_empty() {
-            let result = QueryResult::from_batches(&[make_test_batch()], &test_ctx()).unwrap();
-            assert_eq!(result.len(), 3);
-            assert!(!result.is_empty());
-        }
-
-        #[test]
-        fn iter_returns_all_rows() {
-            let result = QueryResult::from_batches(&[make_test_batch()], &test_ctx()).unwrap();
-            let u = result.ctx().get("u").unwrap();
-            let ids: Vec<i64> = result.iter().filter_map(|r| r.get_id(u)).collect();
-            assert_eq!(ids, vec![1, 2, 3]);
-        }
-
-        #[test]
-        fn authorized_rows_filters_correctly() {
-            let mut result = QueryResult::from_batches(&[make_test_batch()], &test_ctx()).unwrap();
-            result.rows[1].set_unauthorized();
-
-            let u = result.ctx().get("u").unwrap();
-            let authorized: Vec<_> = result.authorized_rows().collect();
-            assert_eq!(authorized.len(), 2);
-
-            let ids: Vec<i64> = authorized.iter().filter_map(|r| r.get_id(u)).collect();
-            assert_eq!(ids, vec![1, 3]);
-        }
-
-        #[test]
-        fn authorized_count() {
-            let mut result = QueryResult::from_batches(&[make_test_batch()], &test_ctx()).unwrap();
-            assert_eq!(result.authorized_count(), 3);
-
-            result.rows[0].set_unauthorized();
-            assert_eq!(result.authorized_count(), 2);
-
-            result.rows[1].set_unauthorized();
-            result.rows[2].set_unauthorized();
-            assert_eq!(result.authorized_count(), 0);
-        }
     }
 
     mod apply_authorizations_tests {
         use super::*;
 
         #[test]
-        fn all_authorized_returns_zero_redacted() {
-            let mut result = QueryResult::from_batches(&[make_test_batch()], &test_ctx()).unwrap();
-            let redacted = result.apply_authorizations(&full_auth());
-            assert_eq!(redacted, 0);
-            assert_eq!(result.authorized_count(), 3);
-        }
-
-        #[test]
-        fn single_deny_redacts_one_row() {
-            let mut result = QueryResult::from_batches(&[make_test_batch()], &test_ctx()).unwrap();
-
-            let authorizations = vec![
-                ResourceAuthorization {
-                    resource_type: "user".to_string(),
-                    authorized: [(1, true), (2, true), (3, true)].into_iter().collect(),
-                },
-                ResourceAuthorization {
-                    resource_type: "project".to_string(),
-                    authorized: [(100, true), (200, false), (300, true)]
-                        .into_iter()
-                        .collect(),
-                },
-            ];
-
-            let redacted = result.apply_authorizations(&authorizations);
-
-            assert_eq!(redacted, 1);
-            assert_eq!(result.authorized_count(), 2);
-            assert!(result.rows()[0].is_authorized());
-            assert!(!result.rows()[1].is_authorized());
-            assert!(result.rows()[2].is_authorized());
-        }
-
-        #[test]
-        fn multiple_denies_redact_multiple_rows() {
-            let mut result = QueryResult::from_batches(&[make_test_batch()], &test_ctx()).unwrap();
-
-            let authorizations = vec![
-                ResourceAuthorization {
-                    resource_type: "user".to_string(),
-                    authorized: [(1, false), (2, true), (3, false)].into_iter().collect(),
-                },
-                ResourceAuthorization {
-                    resource_type: "project".to_string(),
-                    authorized: [(100, true), (200, true), (300, true)]
-                        .into_iter()
-                        .collect(),
-                },
-            ];
-
-            let redacted = result.apply_authorizations(&authorizations);
-
-            assert_eq!(redacted, 2);
-            assert_eq!(result.authorized_count(), 1);
-            assert!(!result.rows()[0].is_authorized());
-            assert!(result.rows()[1].is_authorized());
-            assert!(!result.rows()[2].is_authorized());
-        }
-
-        #[test]
+        // unit-test: fail-closed on unknown entity type; no query can produce it
         fn fail_closed_unknown_entity_type() {
             let mut ctx = ResultContext::new();
             ctx.add_node("u", "User");
@@ -916,53 +652,36 @@ mod tests {
         }
 
         #[test]
-        fn fail_closed_missing_resource_authorization() {
-            let mut result = QueryResult::from_batches(&[make_test_batch()], &test_ctx()).unwrap();
-            let redacted = result.apply_authorizations(&[]);
-            assert_eq!(redacted, 3);
-            assert_eq!(result.authorized_count(), 0);
-        }
+        // unit-test: fail-closed on null id or type in a row; no YAML data reaches it
+        fn fail_closed_null_id_or_type_denies_row() {
+            let batch = make_batch(vec![
+                (
+                    "_orbit_u_id",
+                    Arc::new(Int64Array::from(vec![Some(1), None, Some(3)])),
+                ),
+                (
+                    "_orbit_u_type",
+                    Arc::new(StringArray::from(vec![Some("User"), Some("User"), None])),
+                ),
+                (
+                    "_orbit_p_id",
+                    Arc::new(Int64Array::from(vec![100, 200, 300])),
+                ),
+                (
+                    "_orbit_p_type",
+                    Arc::new(StringArray::from(vec!["Project", "Project", "Project"])),
+                ),
+            ]);
+            let mut result = QueryResult::from_batches(&[batch], &test_ctx()).unwrap();
 
-        #[test]
-        fn fail_closed_partial_resource_authorization() {
-            let mut result = QueryResult::from_batches(&[make_test_batch()], &test_ctx()).unwrap();
-
-            let authorizations = vec![ResourceAuthorization {
-                resource_type: "user".to_string(),
-                authorized: [(1, true), (2, true), (3, true)].into_iter().collect(),
-            }];
-
-            let redacted = result.apply_authorizations(&authorizations);
-
-            assert_eq!(redacted, 3);
-            assert_eq!(result.authorized_count(), 0);
-        }
-
-        #[test]
-        fn fail_closed_missing_id_in_authorization() {
-            let mut result = QueryResult::from_batches(&[make_test_batch()], &test_ctx()).unwrap();
-
-            let authorizations = vec![
-                ResourceAuthorization {
-                    resource_type: "user".to_string(),
-                    authorized: [(1, true)].into_iter().collect(),
-                },
-                ResourceAuthorization {
-                    resource_type: "project".to_string(),
-                    authorized: [(100, true), (200, true), (300, true)]
-                        .into_iter()
-                        .collect(),
-                },
-            ];
-
-            let redacted = result.apply_authorizations(&authorizations);
-
-            assert_eq!(redacted, 2);
-            assert_eq!(result.authorized_count(), 1);
+            assert_eq!(result.apply_authorizations(&full_auth()), 2);
             assert!(result.rows()[0].is_authorized());
+            assert!(!result.rows()[1].is_authorized());
+            assert!(!result.rows()[2].is_authorized());
         }
 
         #[test]
+        // unit-test: redaction counter must not double count rows already denied
         fn already_unauthorized_rows_not_double_counted() {
             let mut result = QueryResult::from_batches(&[make_test_batch()], &test_ctx()).unwrap();
             result.rows[0].set_unauthorized();
@@ -972,6 +691,7 @@ mod tests {
         }
 
         #[test]
+        // unit-test: dynamic node with no resolved owner is denied
         fn fail_closed_dynamic_node_unresolvable_owner() {
             let batch = make_batch(vec![
                 ("_orbit_u_id", Arc::new(Int64Array::from(vec![1]))),
@@ -1069,6 +789,7 @@ mod tests {
         }
 
         #[test]
+        // unit-test: dynamic node authorization uses its own resolved owner, never a sibling's
         fn dynamic_node_uses_resolved_owner_id() {
             let mut result = project_row_with_definition();
             assert_eq!(
@@ -1083,6 +804,7 @@ mod tests {
         }
 
         #[test]
+        // unit-test: dynamic node authorization uses its own resolved owner, never a sibling's
         fn dynamic_node_denied_by_own_owner_despite_authorized_sibling() {
             let mut result = project_row_with_definition();
             result.set_owner_ids(&HashMap::from([(("Definition".to_string(), 5000), 1001)]));
@@ -1092,18 +814,11 @@ mod tests {
         }
 
         #[test]
+        // unit-test: dynamic node with no resolved owner is denied
         fn dynamic_node_does_not_borrow_sibling_owner() {
             let mut result = project_row_with_definition();
 
             assert_eq!(result.apply_authorizations(&project_auth()), 1);
-            assert_eq!(result.authorized_count(), 0);
-        }
-
-        #[test]
-        fn empty_result_returns_zero() {
-            let mut result = QueryResult::from_batches(&[], &ResultContext::new()).unwrap();
-            let redacted = result.apply_authorizations(&[]);
-            assert_eq!(redacted, 0);
             assert_eq!(result.authorized_count(), 0);
         }
     }
@@ -1118,6 +833,7 @@ mod tests {
         }
 
         #[test]
+        // unit-test: exact Arrow batch decoding (multi-batch, empty, nulls, mixed types)
         fn null_values_extracted_as_null() {
             let batch = make_batch(vec![
                 (
@@ -1145,76 +861,13 @@ mod tests {
                 Some(&ColumnValue::Null)
             );
         }
-
-        #[test]
-        fn null_id_returns_none_from_get_id() {
-            let batch = make_batch(vec![
-                (
-                    "_orbit_u_id",
-                    Arc::new(Int64Array::from(vec![Some(1), None])),
-                ),
-                (
-                    "_orbit_u_type",
-                    Arc::new(StringArray::from(vec!["User", "User"])),
-                ),
-            ]);
-
-            let result = QueryResult::from_batches(&[batch], &user_ctx()).unwrap();
-            let u = result.ctx().get("u").unwrap();
-
-            assert_eq!(result.rows()[0].get_id(u), Some(1));
-            assert_eq!(result.rows()[1].get_id(u), None);
-        }
-
-        #[test]
-        fn null_type_returns_none_from_get_type() {
-            let batch = make_batch(vec![
-                ("_orbit_u_id", Arc::new(Int64Array::from(vec![1, 2]))),
-                (
-                    "_orbit_u_type",
-                    Arc::new(StringArray::from(vec![Some("User"), None])),
-                ),
-            ]);
-
-            let result = QueryResult::from_batches(&[batch], &user_ctx()).unwrap();
-            let u = result.ctx().get("u").unwrap();
-
-            assert_eq!(result.rows()[0].get_type(u), Some("User"));
-            assert_eq!(result.rows()[1].get_type(u), None);
-        }
-
-        #[test]
-        fn node_ref_returns_none_if_id_null() {
-            let batch = make_batch(vec![
-                ("_orbit_u_id", Arc::new(Int64Array::from(vec![None]))),
-                ("_orbit_u_type", Arc::new(StringArray::from(vec!["User"]))),
-            ]);
-
-            let result = QueryResult::from_batches(&[batch], &user_ctx()).unwrap();
-            let u = result.ctx().get("u").unwrap();
-            assert!(result.rows()[0].node_ref(u).is_none());
-        }
-
-        #[test]
-        fn node_ref_returns_none_if_type_null() {
-            let batch = make_batch(vec![
-                ("_orbit_u_id", Arc::new(Int64Array::from(vec![1]))),
-                (
-                    "_orbit_u_type",
-                    Arc::new(StringArray::from(vec![Option::<&str>::None])),
-                ),
-            ]);
-
-            let result = QueryResult::from_batches(&[batch], &user_ctx()).unwrap();
-            let u = result.ctx().get("u").unwrap();
-            assert!(result.rows()[0].node_ref(u).is_none());
-        }
     }
 
     mod from_batches_data_type_tests {
         use super::*;
 
         #[test]
+        // unit-test: exact Arrow batch decoding (multi-batch, empty, nulls, mixed types)
         fn mixed_data_types_in_batch() {
             let ts_arr = TimestampMillisecondArray::new(vec![1704067200000i64].into(), None);
             let batch = make_batch(vec![

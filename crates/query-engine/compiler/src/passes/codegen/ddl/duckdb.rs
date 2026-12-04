@@ -1,6 +1,5 @@
 use crate::ast::ddl::{ColumnType, CreateTable};
 
-/// Unwraps `LowCardinality(Nullable(_))` so the wrapper alone never reads as non-null.
 fn is_nullable(ct: &ColumnType) -> bool {
     match ct {
         ColumnType::Nullable(_) => true,
@@ -41,7 +40,6 @@ pub fn generate_local_ddl(ontology: &ontology::Ontology, external_ddl: &str) -> 
     ddl
 }
 
-/// Defaults are preserved only when they are plain literals, not ClickHouse function calls.
 pub fn emit_create_table(table: &CreateTable) -> String {
     let mut col_defs: Vec<String> = Vec::new();
 
@@ -70,7 +68,6 @@ pub fn emit_create_table(table: &CreateTable) -> String {
     )
 }
 
-/// True for string/numeric literals and `false`/`true`; false for ClickHouse calls like `now64(6)`.
 fn is_duckdb_compatible_default(default: &str) -> bool {
     let d = default.trim();
     if d.eq_ignore_ascii_case("false") || d.eq_ignore_ascii_case("true") {
@@ -88,6 +85,7 @@ mod tests {
     use crate::ast::ddl::*;
 
     #[test]
+    // unit-test: exact DuckDB DDL output from ClickHouse table layouts, not a query
     fn emit_simple_table() {
         let table = CreateTable {
             name: "gl_file".into(),
@@ -120,6 +118,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact DuckDB DDL output from ClickHouse table layouts, not a query
     fn nullable_columns_omit_not_null() {
         let table = CreateTable {
             name: "test".into(),
@@ -147,6 +146,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact DuckDB DDL output from ClickHouse table layouts, not a query
     fn lowcardinality_unwrapped() {
         let table = CreateTable {
             name: "test".into(),
@@ -175,6 +175,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact DuckDB DDL output from ClickHouse table layouts, not a query
     fn lowcardinality_nullable_is_nullable() {
         let table = CreateTable {
             name: "test".into(),
@@ -209,6 +210,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact DuckDB DDL output from ClickHouse table layouts, not a query
     fn clickhouse_defaults_stripped() {
         let table = CreateTable {
             name: "test".into(),
@@ -246,6 +248,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact DuckDB DDL output from ClickHouse table layouts, not a query
     fn codecs_and_indexes_ignored() {
         let table = CreateTable {
             name: "test".into(),
@@ -293,6 +296,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: exact DuckDB DDL output from ClickHouse table layouts, not a query
     fn enum8_maps_to_varchar() {
         let table = CreateTable {
             name: "test".into(),
