@@ -77,7 +77,7 @@ The canary is a full Orbit deployment in the existing Orbit clusters, staging an
 - Its own graph database, on its own ClickHouse service, so rebuilds and canary queries cannot take ClickHouse CPU or memory from production.
   On first start, the dispatcher finds no schema version and builds the graph from the production datalake, like a fresh install.
 - Its own node pool, so a slow or runaway canary cannot take CPU or memory from production pods.
-- Its own Argo CD application and Helm release, with its own chart version, values, and image tag.
+- Its own Argo CD application (`services/gkg-canary`) and Helm release, with its own chart version, values, and image tag.
   A failed canary sync or a canary configuration change touches only canary resources, and the canary can run a chart version whose workloads differ from production's.
 
 It reads the same production datalake and the same Siphon change stream as production.
@@ -112,45 +112,53 @@ The canary web servers hold production secrets: the token key, the GitLab intern
 The token is signed with a shared key (HS256), so code that can check a token can also sign one.
 An unreviewed image with that key could sign a token for any user, and with the other two could call the Rails internal API as Orbit and query CustomersDot as an admin.
 
-The canary runs a protected `canary` branch that CI rebuilds automatically:
-
-1. Start from the current `main`.
-2. Merge each merge request that carries the canary label and is approved, at its approved commit.
-   Leave out a merge request that conflicts, and comment on it.
-3. Push the result to the `canary` branch.
-   Only the CI bot can push to it.
-
-The label is only a request: anyone who can label a merge request can add it.
-The rebuild checks the review itself:
-
-- The merge request must meet every approval rule it needs to merge to `main`, as GitLab reports it.
-  That includes the SOX code-owner rule from [ADR 020](020_billing_sox_scope.md), because the canary sends billable events to the production collector.
-  The project's approval settings already block author and committer approvals.
-- The approved commit is the head of the last merge request version created before that approval.
-  The rebuild merges that commit and never reads the branch head, because the project does not reset approvals when commits are added.
-- The rebuild and deploy jobs run only in pipelines for protected branches, never in merge request or fork pipelines.
+Checking tokens with a public key instead of a shared key ([#181](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/issues/181)) takes the token key off the web servers, but not the other secrets, so the canary still runs only reviewed images.
 
 The canary uses production's billing and quota configuration, and its images are built with billing enforcement on (`ORBIT_BILLING_ENFORCED=true`), like release images.
 The rebuild job, and the Gateway routing values that decide which stage serves a request, join the SOX section of the code owners file and the ADR 020 hook-point table.
 
-Each canary build sets its own release name (`ORBIT_VERSION`), for example `canary-<commit>`.
+### How changes reach the canary
+
+A canary merge request, one that carries the canary label, runs on the canary before it merges to `main`.
+It must first have every approval that merging it to `main` would need: the required approvals, plus each code owner section it touches, SOX billing included.
+In GitLab terms, the merge request shows as approved; only the merge itself is left.
+The canary holds the production token key and uses production billing, so code on it gets the same review as code in production.
+Commits added after approval leave the merge request off the canary until it is approved again.
+The project does not reset approvals when commits are added, so the build merges the head of the last merge request version created before the approval, never the branch head.
+
+Each canary build runs in CI:
+
+1. Create the `canary` branch fresh from the current `main`, replacing the previous one; `main` is never merged into it.
+2. Merge each approved canary merge request into that branch, at its approved commit.
+   A merge request that conflicts is left out, and CI comments on it.
+3. Force-push the branch to `canary`, a protected branch that only the CI bot can push to.
+4. Build an image from `canary` and push it to the existing `gkg` image repository, tagged `canary-<commit>`.
+
+CI runs a build when the set of approved canary merge requests or their approved commits change, and at most every few hours for new commits on `main`.
+The build and deploy jobs run only in pipelines for protected branches, never in merge request or fork pipelines.
+
+The canary build job sets the release name to its image tag, `canary-<commit>`, through the same build argument the release images use (`GKG_VERSION` today; `ORBIT_VERSION` once the `GKG_` prefixes are renamed).
 NATS streams and consumers are named by release, and two images with the same release would share them and split the work.
 
-A change reaches the canary without merging to `main` first, and still passes review.
-Once proven, the merge request merges to `main` as usual and drops out of the next rebuild.
-Removing the label drops an experiment.
+When a change has proven itself on the canary, it merges to `main` like any other merge request.
+Nothing on the canary reaches `main` on its own.
 
-Rules for the rebuild:
+A merge request also leaves the canary when:
 
-- Commits added after approval reach the canary only once the merge request is approved again.
-- At most one merge request that changes the schema is on the canary at a time.
-- When a schema-changing merge request gets new commits, the canary graph database and NATS state are reset, and the canary rebuilds from the datalake.
-  The schema version number alone does not show that the tables changed.
-  A rebuild indexes the whole allowlist again, code included, and takes hours.
-- A reset takes routing to the canary off until the rebuild completes, as in the first production build.
-  After a reset the dispatcher takes the fresh-install path and marks the new version active at once, so the web servers would otherwise serve empty or partial tables.
+- it merges to `main`, so the next build already has it from `main`;
+- its label is removed or it is closed.
 
-Checking tokens with a public key instead of a shared key ([#181](https://gitlab.com/gitlab-org/orbit/knowledge-graph/-/issues/181)) takes the token key off the web servers, but not the other secrets, so the canary still runs only reviewed images.
+### Deploying the canary
+
+A build only produces an image.
+The canary runs as its own Argo CD application, `services/gkg-canary`, in the same environment and cluster as production.
+Its image tag is bumped by a merge request, as production's is, so the team chooses when the canary changes.
+
+When a deploy brings in a merge request whose schema changed, the canary graph database and NATS state are reset, and the canary rebuilds from the datalake.
+This indexes the whole allowlist again, code included, and takes hours.
+Routing to the canary is off until the rebuild completes, as in the first production build, because after a reset the dispatcher marks the new version active at once and the web servers would serve empty or partial tables.
+The bump merge request says when a deploy resets the canary.
+At most one canary merge request that changes the schema is on the canary at a time.
 
 ### What the canary indexes
 
@@ -215,13 +223,13 @@ Each is a separate code change, made before the canary runs on the production NA
 ## Consequences
 
 - The canary is a second production-sized workload for the allowlisted namespaces: ClickHouse storage, indexer compute, and a node pool.
-- Every canary rebuild reads the datalake and fetches code for the allowlist again.
+- Every canary deploy that resets the schema reads the datalake and fetches code for the allowlist again.
   Schema-changing merge requests should be close to final before they get the canary label.
 - Team members on the canary see a different Orbit from customers, including bugs from changes under test.
 - Team members get empty results for namespaces outside the allowlist, such as customer groups, while routing is on.
   A team member who needs those results must be taken off the canary.
 - Team members go back to production for the hours each canary reset takes.
-- The canary branch rebuild is new CI to own.
+- The canary branch rebuild is new CI to own, plus a cleanup policy for `canary-*` image tags.
 - The canary web servers hold production secrets, so the canary can only ever run reviewed code.
 
 ## Why not the alternatives
