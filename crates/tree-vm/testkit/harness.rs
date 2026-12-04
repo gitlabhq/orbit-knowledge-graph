@@ -61,7 +61,13 @@ struct Limits {
     #[serde(default)]
     max_tree_depth: usize,
     #[serde(default)]
-    budgets: BTreeMap<String, u64>,
+    budgets: BTreeMap<String, Steps>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Steps {
+    steps: u64,
 }
 
 #[derive(Deserialize)]
@@ -201,8 +207,9 @@ fn engine(case: &Case, stops: &Arc<Stops>) -> Result<Engine, tree_vm::Error> {
         .config(Config {
             max_tree_edges: case.config.max_tree_edges,
             max_tree_depth: case.config.max_tree_depth,
-            budgets: case.config.budgets.clone(),
-            ..Config::UNLIMITED
+            ..(case.config.budgets.iter()).fold(Config::UNLIMITED, |config, (name, b)| {
+                config.step_budget(name, b.steps)
+            })
         })
         .observer(stops.clone())
         .build()

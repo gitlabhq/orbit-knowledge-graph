@@ -55,7 +55,7 @@ pub(crate) struct State {
 
 /// What a run's items read. It changes only between items, when a node opens or closes.
 pub(crate) struct Context<'a> {
-    engine: &'a Engine,
+    pub(crate) engine: &'a Engine,
     limits: &'a Meter,
     inputs: &'a [Input<'a>],
     /// Per input, the whole sets whose trees read its content.

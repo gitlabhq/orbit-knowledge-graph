@@ -1,5 +1,7 @@
 pub(crate) mod config;
 
+use config::Budget;
+
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -120,6 +122,7 @@ pub struct Meter {
     tree: Option<u32>,
     clock: Clock,
     time: Option<Duration>,
+    step_limit: Option<u64>,
     cancel: Option<Cancel>,
     parent: Option<Box<Meter>>,
     steps: Option<Arc<Steps>>,
@@ -136,6 +139,7 @@ impl Clone for Meter {
             cancel: self.cancel.clone(),
             parent: self.parent.clone(),
             steps: self.steps.clone(),
+            step_limit: self.step_limit,
             ..Self::fresh(self.label, self.tree, self.clock, self.time)
         }
     }
@@ -149,6 +153,7 @@ impl Meter {
             tree,
             clock,
             time,
+            step_limit: None,
             cancel: None,
             parent: None,
             steps: None,
@@ -191,7 +196,7 @@ impl Meter {
     pub(crate) fn enter(
         &self,
         label: &'static str,
-        ms: Option<u64>,
+        budget: Option<Budget>,
         path: &str,
         tree: Option<u32>,
     ) -> Self {
@@ -203,7 +208,13 @@ impl Meter {
             path: path.to_string(),
             parent: Some(Box::new(self.clone())),
             steps: self.steps.clone(),
-            ..Self::fresh(label, tree, clock, ms.map(Duration::from_millis))
+            step_limit: budget.and_then(|b| b.steps),
+            ..Self::fresh(
+                label,
+                tree,
+                clock,
+                budget.and_then(|b| b.ms).map(Duration::from_millis),
+            )
         }
     }
 
@@ -254,6 +265,18 @@ impl Meter {
     pub(crate) fn tick(&self) -> bool {
         let ticks = self.ticks.load(Relaxed).wrapping_add(1);
         self.ticks.store(ticks, Relaxed);
+        if let Some(limit) = self.step_limit
+            && u64::from(ticks) > limit
+        {
+            self.kill(Stop::new(
+                self.label,
+                &self.path,
+                Axis::Steps,
+                u64::from(ticks),
+                limit,
+            ));
+            return false;
+        }
         match ticks % CHECK_EVERY {
             0 => self.flush(),
             _ => !self.killed(),
@@ -331,7 +354,15 @@ mod tests {
 
     #[test]
     fn a_scope_trips_after_its_budget() {
-        let s = Meter::none().enter("walk", Some(1), "", None);
+        let s = Meter::none().enter(
+            "walk",
+            Some(Budget {
+                ms: Some(1),
+                steps: None,
+            }),
+            "",
+            None,
+        );
         assert!(s.spend().is_ok());
         sleep(3);
         assert_eq!(s.spend().unwrap_err().label, "walk");
@@ -344,7 +375,15 @@ mod tests {
 
     #[test]
     fn a_tree_under_a_spent_scope_stops_with_the_scope() {
-        let scope = Meter::none().enter("run", Some(1), "", None);
+        let scope = Meter::none().enter(
+            "run",
+            Some(Budget {
+                ms: Some(1),
+                steps: None,
+            }),
+            "",
+            None,
+        );
         let tree = scope.enter("walk", None, "a.py", Some(3));
         sleep(3);
         let stop = tree.spend().unwrap_err();

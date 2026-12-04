@@ -1,5 +1,6 @@
 mod dump;
 
+use crate::sentinel::config::Budget;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -68,8 +69,8 @@ pub(crate) struct Node {
 #[derive(Clone, Debug)]
 pub(crate) struct Limit {
     pub(crate) label: &'static str,
-    pub(crate) tree: Option<u64>,
-    pub(crate) scope: Option<u64>,
+    pub(crate) tree: Option<Budget>,
+    pub(crate) scope: Option<Budget>,
     pub(crate) reason: Option<String>,
 }
 

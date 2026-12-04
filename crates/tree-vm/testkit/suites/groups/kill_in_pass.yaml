@@ -1,4 +1,4 @@
-name: a budget kill in a looping phase fails each tree it stops, and their edges leave with them
+name: a step budget kill in a looping phase fails only the tree it stops, and the others reach their fixpoint
 pipeline: |
   layers: [core]
   scopes: []
@@ -29,7 +29,7 @@ modules:
         extend:
           - '(item)':
               reach: { from: $ROOT, to: '$ROOT | follow(next, from) | follow(reach, from)' }
-config: { budgets: { walk: 0 } }
+config: { budgets: { walk: { steps: 40 } } }
 inputs:
   - { label: a, tree: { item: { sym: p, children: [ { ref: q } ] } } }
   - { label: b, tree: { item: { sym: q, children: [ { ref: r } ] } } }
@@ -37,10 +37,15 @@ inputs:
   - { label: d, tree: { item: s } }
   - { label: e, generate: { root: unit, kind: item, width: 300 } }
 expect:
-  edges: []
+  edges:
+  - a next -> b
+  - a reach -> b
+  - a reach -> c
+  - a reach -> d
+  - b next -> c
+  - b reach -> c
+  - b reach -> d
+  - c next -> d
+  - c reach -> d
   kills:
-  - " stopped a at 0 of 0 (Millis)"
-  - " stopped b at 0 of 0 (Millis)"
-  - " stopped c at 0 of 0 (Millis)"
-  - " stopped d at 0 of 0 (Millis)"
-  - " stopped e at 0 of 0 (Millis)"
+  - close stopped e at 41 of 40 (Steps)

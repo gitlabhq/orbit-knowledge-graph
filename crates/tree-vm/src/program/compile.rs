@@ -1,3 +1,4 @@
+use crate::sentinel::config::Budget;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -93,22 +94,22 @@ fn field(n: Option<Node<'_>>, key: &str) -> Option<String> {
 
 /// The config's budgets, resolved once per region, and the keys the regions named.
 struct Budgets<'a> {
-    set: &'a BTreeMap<String, u64>,
+    set: &'a BTreeMap<String, Budget>,
     named: RefCell<BTreeSet<String>>,
 }
 
 impl Budgets<'_> {
-    fn limit(&self, n: Option<Node<'_>>, default: &str) -> Option<Limit> {
+    fn limit(&self, n: Option<Node<'_>>, default: &str, region: &str) -> Option<Limit> {
         let limit = |key: &str| {
             let name = field(n, key)?;
-            let ms = self.set.get(&name).copied();
+            let budget = self.set.get(&name).copied();
             self.named.borrow_mut().insert(name);
-            ms
+            budget
         };
         let (label, tree, scope) = (field(n, "label"), limit("tree"), limit("scope"));
         let set = label.is_some() || tree.is_some() || scope.is_some() || !default.is_empty();
         set.then(|| Limit {
-            label: Box::leak(label.unwrap_or_else(|| default.into()).into_boxed_str()),
+            label: Box::leak(label.unwrap_or_else(|| region.into()).into_boxed_str()),
             tree,
             scope,
             reason: field(n.and_then(|n| get(n, "exhausted")), "fail_input"),
@@ -245,7 +246,7 @@ pub(crate) fn build(
     owned: Declared,
     modules: &Modules,
     registered: Vec<Registration>,
-    budgets: &BTreeMap<String, u64>,
+    budgets: &BTreeMap<String, Budget>,
 ) -> R<(Plan, Runtime)> {
     let budgets = Budgets {
         set: budgets,
@@ -335,7 +336,7 @@ pub(crate) fn build(
     for (id, rule) in rules {
         indexes[id as usize].push(rule);
     }
-    let parse = budgets.limit(get(p, "parse"), "parse");
+    let parse = budgets.limit(get(p, "parse"), "parse", "parse");
     let passes = get(p, "max_passes").and_then(|m| yaml::text(m).parse().ok());
     let mut plan = Plan {
         defs,
@@ -1357,7 +1358,7 @@ impl<'a> Compiler<'a> {
             builds,
             writes,
             parses,
-            limit: self.budgets.limit(get(n, "budget"), ""),
+            limit: self.budgets.limit(get(n, "budget"), "", name),
             program,
             needs,
             used,

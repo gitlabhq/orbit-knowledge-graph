@@ -697,18 +697,22 @@ fn engine_limits_come_from_the_server_config_and_zero_means_no_limit() {
             mapped
                 .budgets
                 .get("file_parse_ms")
+                .and_then(|b| b.ms)
                 .map(|ms| format!("{ms}ms")),
             mapped
                 .budgets
                 .get("file_rewrite_ms")
+                .and_then(|b| b.ms)
                 .map(|ms| format!("{ms}ms")),
             mapped
                 .budgets
                 .get("file_link_ms")
+                .and_then(|b| b.ms)
                 .map(|ms| format!("{ms}ms")),
             mapped
                 .budgets
                 .get("cross_file_resolve_ms")
+                .and_then(|b| b.ms)
                 .map(|ms| format!("{ms}ms")),
         ],
         [

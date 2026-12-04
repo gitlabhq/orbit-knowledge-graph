@@ -113,6 +113,7 @@ pub struct Engine {
     pub(crate) frontend: Box<dyn Frontend>,
     /// Keys a saved session to the rules and routing that built it.
     pub(crate) program: u64,
+    pub(crate) pool: rayon::ThreadPool,
 }
 
 pub struct EngineBuilder {
@@ -217,7 +218,13 @@ impl EngineBuilder {
             }
         }
         bind(failures, first)?;
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(image.config.threads)
+            .stack_size(image.config.stack_bytes)
+            .build()
+            .map_err(|e| Error::new("thread_pool", e.to_string()))?;
         let engine = Engine {
+            pool,
             routing,
             routes,
             reads,

@@ -82,7 +82,7 @@ pub(crate) fn run(plan: &Plan, cx: &mut Context<'_>, state: &mut State) -> Resul
                 let shared: &Context<'_> = cx;
                 let (tx, rx) = mpsc::channel();
                 let mut result = Ok(());
-                rayon::in_place_scope(|s| {
+                cx.engine.pool.in_place_scope(|s| {
                     let mut running = 0;
                     loop {
                         for Item { at, part } in todo.drain(..) {
@@ -106,7 +106,8 @@ pub(crate) fn run(plan: &Plan, cx: &mut Context<'_>, state: &mut State) -> Resul
                         if running == 0 {
                             break;
                         }
-                        let (at, part, output) = receive(&rx);
+                        let (at, part, output) =
+                            rx.recv().expect("a running item sends its output");
                         let output =
                             output.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
                         running -= 1;
@@ -159,18 +160,4 @@ pub(crate) fn run(plan: &Plan, cx: &mut Context<'_>, state: &mut State) -> Resul
         }
     }
     Ok(())
-}
-
-fn receive<T>(rx: &mpsc::Receiver<T>) -> T {
-    loop {
-        match rx.try_recv() {
-            Ok(got) => return got,
-            Err(mpsc::TryRecvError::Empty) => {
-                if rayon::yield_now() != Some(rayon::Yield::Executed) {
-                    std::thread::yield_now();
-                }
-            }
-            Err(mpsc::TryRecvError::Disconnected) => panic!("a running item sends its output"),
-        }
-    }
 }
