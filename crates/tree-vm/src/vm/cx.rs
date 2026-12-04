@@ -116,6 +116,12 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.vm.view.meter.tick()
     }
 
+    pub fn cut(&self, label: &'static str, spent: u64, limit: u64) {
+        let tree = &self.vm.view.trees.get(self.vm.ti).name;
+        let stop = Stop::cut(label, tree, spent, limit);
+        self.vm.view.engine.on(crate::observe::Event::Killed(&stop));
+    }
+
     pub fn vocab(&self) -> Vocab<'t> {
         self.vm.view.engine.vocab()
     }
