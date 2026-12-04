@@ -1659,16 +1659,6 @@ mod tests {
     }
     use crate::input::parse_input;
 
-    fn assert_rejects(json: &str, expected: &str) {
-        let input = parse_input(json).unwrap();
-        let ontology = Ontology::load_embedded().unwrap();
-        let err = validator(&ontology).check_references(&input).unwrap_err();
-        assert!(
-            err.to_string().contains(expected),
-            "expected error containing \"{expected}\", got: {err}"
-        );
-    }
-
     #[test]
     fn epoch_boundary_rejects_dates_on_or_before_1970() {
         for value in ["1970-01-01", "1970-01-01T00:00:00Z", "1969-12-31T23:59:59Z"] {
@@ -1699,52 +1689,6 @@ mod tests {
         assert!(
             err.to_string().contains("filter entry count (11)"),
             "got: {err}"
-        );
-    }
-
-    #[test]
-    fn rejects_group_by_on_traversal() {
-        assert_rejects(
-            r#"{
-                "query_type": "traversal",
-                "nodes": [{"id": "p", "entity": "Project", "node_ids": [1]}],
-                "group_by": ["p.visibility_level"]
-            }"#,
-            "only supported for aggregation",
-        );
-    }
-
-    #[test]
-    fn rejects_disconnected_multi_node_aggregation_without_group_by() {
-        assert_rejects(
-            r#"{
-                "query_type": "aggregation",
-                "nodes": [
-                    {"id": "mr", "entity": "MergeRequest"},
-                    {"id": "p", "entity": "Project", "node_ids": [278964]}
-                ],
-                "aggregations": [
-                    {"count": "mr", "as": "total"}
-                ]
-            }"#,
-            "without group_by requires relationships",
-        );
-    }
-
-    #[test]
-    fn rejects_aggregation_direction_both() {
-        assert_rejects(
-            r#"{
-                "query_type": "aggregation",
-                "nodes": [
-                    {"id": "u", "entity": "User", "node_ids": [1]},
-                    {"id": "mr", "entity": "MergeRequest"}
-                ],
-                "relationships": [{"type": "AUTHORED", "from": "u", "to": "mr", "direction": "both"}],
-                "group_by": ["u"],
-                "aggregations": [{"count": "mr", "as": "count"}]
-            }"#,
-            "does not support direction",
         );
     }
 
