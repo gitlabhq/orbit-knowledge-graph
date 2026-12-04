@@ -13,6 +13,8 @@ pub struct ObservabilityConfig {
     /// max_execution_time in the reader's settings profile, which the
     /// provisioner pins.
     pub query_timeout_seconds: u64,
+    #[serde(default)]
+    pub allow_plain_http_tenant_routes: bool,
 }
 
 /// The host map carries every tenant's ClickHouse password, so plain HTTP is
@@ -89,6 +91,7 @@ impl ObservabilityConfig {
                 "request_timeout_seconds",
             )?,
             query_timeout_seconds: positive(self.query_timeout_seconds, "query_timeout_seconds")?,
+            allow_plain_http_tenant_routes: self.allow_plain_http_tenant_routes,
         }))
     }
 }
@@ -113,6 +116,7 @@ pub struct ObservabilityResolverSettings {
     pub host_map_retry_after_seconds: u64,
     pub request_timeout_seconds: u64,
     pub query_timeout_seconds: u64,
+    pub allow_plain_http_tenant_routes: bool,
 }
 
 #[cfg(test)]
@@ -127,6 +131,7 @@ mod tests {
             host_map_retry_after_seconds: 30,
             request_timeout_seconds: 10,
             query_timeout_seconds: 15,
+            allow_plain_http_tenant_routes: false,
         }
     }
 
@@ -136,6 +141,17 @@ mod tests {
 
         assert_eq!(settings.provisioner_url, "https://provisioner.internal");
         assert_eq!(settings.query_timeout_seconds, 15);
+        assert!(!settings.allow_plain_http_tenant_routes);
+    }
+
+    #[test]
+    fn plain_http_tenant_routes_are_an_explicit_opt_in() {
+        let mut config = complete();
+        config.allow_plain_http_tenant_routes = true;
+
+        let settings = config.resolver_settings().unwrap().expect("settings");
+
+        assert!(settings.allow_plain_http_tenant_routes);
     }
 
     #[test]
