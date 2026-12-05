@@ -96,6 +96,7 @@ struct Expect {
     trees_count: Option<usize>,
     kills: Option<Vec<String>>,
     cuts: Option<Vec<String>>,
+    released: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -107,12 +108,22 @@ struct LoadError {
 }
 
 #[derive(Default)]
-struct Stops(Mutex<Vec<Stop>>);
+struct Seen {
+    stops: Mutex<Vec<Stop>>,
+    nodes: Mutex<Vec<String>>,
+    released: Mutex<Vec<String>>,
+}
 
-impl Observer for Stops {
+impl Observer for Seen {
     fn on(&self, _: &str, e: Event<'_>) {
-        if let Event::Killed(stop) = e {
-            self.0.lock().unwrap().push(stop.clone());
+        match e {
+            Event::Killed(stop) => self.stops.lock().unwrap().push(stop.clone()),
+            Event::Plan { name, .. } => self.nodes.lock().unwrap().push(name.into()),
+            Event::Released { node, rows } => {
+                let name = self.nodes.lock().unwrap()[node as usize].clone();
+                self.released.lock().unwrap().push(format!("{name} {rows}"));
+            }
+            _ => {}
         }
     }
 }
@@ -155,7 +166,7 @@ fn leak(s: &str) -> &'static str {
     Box::leak(s.to_owned().into_boxed_str())
 }
 
-fn engine(case: &Case, stops: &Arc<Stops>) -> Result<Engine, tree_vm::Error> {
+fn engine(case: &Case, stops: &Arc<Seen>) -> Result<Engine, tree_vm::Error> {
     let modules: Vec<(&'static str, &'static str)> = (case.modules.iter())
         .map(|(path, text)| (leak(path), leak(text)))
         .collect();
@@ -216,7 +227,7 @@ fn engine(case: &Case, stops: &Arc<Stops>) -> Result<Engine, tree_vm::Error> {
 }
 
 fn drive(case: &Case) -> Vec<Value> {
-    let stops = Arc::new(Stops::default());
+    let stops = Arc::new(Seen::default());
     let mut engine = match engine(case, &stops) {
         Ok(engine) => engine,
         Err(e) => {
@@ -263,13 +274,21 @@ fn drive(case: &Case) -> Vec<Value> {
             .run(session, &inputs, &|_: &str| None, &Meter::none())
             .unwrap_or_else(|stop| panic!("the run stopped: {stop}"));
         session = next;
-        let stops = std::mem::take(&mut *stops.0.lock().unwrap());
-        out.push(render(&engine, &session, &report, &stops));
+        stops.nodes.lock().unwrap().clear();
+        let released = std::mem::take(&mut *stops.released.lock().unwrap());
+        let stops = std::mem::take(&mut *stops.stops.lock().unwrap());
+        out.push(render(&engine, &session, &report, &stops, released));
     }
     out
 }
 
-fn render(engine: &Engine, session: &Session, report: &Report, stops: &[Stop]) -> Value {
+fn render(
+    engine: &Engine,
+    session: &Session,
+    report: &Report,
+    stops: &[Stop],
+    released: Vec<String>,
+) -> Value {
     let vocab = engine.vocab();
     let rows: Vec<String> = (report.rows.iter())
         .map(|row| {
@@ -322,6 +341,7 @@ fn render(engine: &Engine, session: &Session, report: &Report, stops: &[Stop]) -
         "trees": trees,
         "kills": stopped(true),
         "cuts": stopped(false),
+        "released": released,
     })
 }
 

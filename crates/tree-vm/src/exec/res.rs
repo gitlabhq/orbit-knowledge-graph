@@ -4,7 +4,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::id::Id;
-use crate::exec::store::{Read, Reads, SLOT, add};
+use crate::exec::store::Read;
 use crate::exec::{Failure, Fingerprint};
 use crate::plan::Item;
 use crate::program::out::Row;
@@ -107,10 +107,6 @@ impl Edges {
             .filter(move |e| seen.insert(**e))
     }
 
-    pub(crate) fn owners(&self) -> impl Iterator<Item = (Item, Reads)> {
-        (self.by_owner.iter()).map(|(&owner, edges)| (owner, slots(edges)))
-    }
-
     pub(crate) fn recount(&mut self) {
         self.count.clear();
         for edges in self.by_owner.values() {
@@ -120,8 +116,8 @@ impl Edges {
         }
     }
 
-    /// Replaces an owner's contribution; returns the slots its edges end in, as reads.
-    pub(crate) fn set(&mut self, owner: Item, mut edges: Vec<Edge>) -> Reads {
+    /// Replaces an owner's contribution.
+    pub(crate) fn set(&mut self, owner: Item, mut edges: Vec<Edge>) {
         let mut seen = FxHashSet::default();
         edges.retain(|e| seen.insert(*e));
         let old = self.by_owner.remove(&owner).unwrap_or_default();
@@ -141,11 +137,28 @@ impl Edges {
                 self.touched.entry(*e).or_insert(false);
             }
         }
-        let reads = slots(&edges);
         if !edges.is_empty() {
             self.by_owner.insert(owner, edges);
         }
-        reads
+    }
+
+    pub(crate) fn drop_slots(&mut self, gone: &FxHashSet<u32>) -> Vec<Item> {
+        if gone.is_empty() {
+            return Vec::new();
+        }
+        let ends = |e: &Edge| [e.from_tree, e.to_tree].map(|t| split(t).0);
+        let owners: Vec<Item> = (self.by_owner.iter())
+            .filter(|(_, edges)| {
+                edges
+                    .iter()
+                    .any(|e| ends(e).iter().any(|s| gone.contains(s)))
+            })
+            .map(|(&owner, _)| owner)
+            .collect();
+        for &owner in &owners {
+            self.set(owner, Vec::new());
+        }
+        owners
     }
 
     /// The ends of the edges that came or went since the last call, in order.
@@ -165,15 +178,6 @@ impl Edges {
         self.touched.clear();
         self.recount();
     }
-}
-
-fn slots(edges: &[Edge]) -> Reads {
-    let mut reads = Reads::new();
-    for e in edges {
-        add(&mut reads, Read::part(SLOT, split(e.from_tree).0));
-        add(&mut reads, Read::part(SLOT, split(e.to_tree).0));
-    }
-    reads
 }
 
 /// Rows as each partition's contribution, so a re-run replaces what it wrote.

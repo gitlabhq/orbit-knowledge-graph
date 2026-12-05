@@ -1,0 +1,52 @@
+name: a finished phase releases the rows only its items read
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [unit, item, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+    - { name: copy, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    define:
+      twice(ROOT, X):
+        cache: on
+        body: 'X | concat("::", X)'
+    stages:
+      mark:
+        - stage: mark
+          rewrite:
+            - '$I:item': '#twice=@$ROOT | twice("w")'
+      copy:
+        - stage: copy
+          rewrite:
+            - '$I:(item #twice)': '#copied=$I | tag("twice")'
+inputs:
+  - label: a
+    tree:
+      unit:
+        - item: x
+        - item: q
+  - label: b
+    tree:
+      unit:
+        - item: x
+expect:
+  tags:
+  - "a/0 #copied=w::w"
+  - "a/0 #twice=w::w"
+  - "a/1 #copied=w::w"
+  - "a/1 #twice=w::w"
+  - "b/0 #copied=w::w"
+  - "b/0 #twice=w::w"
+  released:
+  - "mark 1"

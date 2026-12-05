@@ -6,7 +6,7 @@ use std::time::Instant;
 use rustc_hash::FxHashSet;
 
 use crate::exec::ops::{Context, State};
-use crate::exec::store::{Effects, Key, Record, Value};
+use crate::exec::store::{Effects, Key, NODE, Read, Record, Value, add};
 use crate::observe::Event;
 use crate::plan::{At, Item, Plan};
 use crate::sentinel::Stop;
@@ -111,7 +111,8 @@ pub(crate) fn run(plan: &Plan, cx: &mut Context<'_>, state: &mut State) -> Resul
                             output.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
                         running -= 1;
                         match shared.apply(state, at, part, output) {
-                            Ok(reads) if scc.cyclic => {
+                            Ok(mut reads) if scc.cyclic => {
+                                add(&mut reads, Read::part(NODE, at));
                                 let row = Record::new(Value::None, reads, Effects::default());
                                 shared.store.put(Key::Reader(Item { at, part }), row);
                             }
@@ -160,6 +161,16 @@ pub(crate) fn run(plan: &Plan, cx: &mut Context<'_>, state: &mut State) -> Resul
             if stopped || pending.is_empty() {
                 break;
             }
+        }
+        let finished: Vec<Read> = nodes.map(|n| Read::part(NODE, n)).collect();
+        let mut released = BTreeMap::<At, usize>::new();
+        for k in cx.store.drop(&finished) {
+            if let Key::Call(node, ..) = k {
+                *released.entry(node).or_default() += 1;
+            }
+        }
+        for (node, rows) in released {
+            cx.on(Event::Released { node, rows });
         }
     }
     Ok(())

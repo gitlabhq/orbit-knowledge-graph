@@ -2,6 +2,8 @@ use std::any::Any;
 use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use std::collections::BTreeMap;
+
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use smallvec::SmallVec;
 
@@ -32,7 +34,7 @@ pub(crate) enum Pos {
 }
 
 /// The kit's resources: a slot's trees as tagged and as shaped, the edge ends, the inputs, their
-/// texts, the inputs parsed, failures, rows, memo rounds, a slot's presence, then per tree set its
+/// texts, the inputs parsed, failures, rows, memo rounds, a slot's presence, a node's calls, then per tree set its
 /// trees and its shape,
 /// per edge kind its edges, and per module its state.
 pub(crate) const TAG: u16 = 0;
@@ -45,6 +47,7 @@ pub(crate) const FAILURES: u16 = 6;
 pub(crate) const ROWS: u16 = 7;
 pub(crate) const ROUND: u16 = 8;
 pub(crate) const SLOT: u16 = 9;
+pub(crate) const NODE: u16 = 10;
 pub(crate) const SET: u16 = 16;
 pub(crate) const SHAPES: u16 = SET + 64;
 pub(crate) const EDGES: u16 = SHAPES + 64;
@@ -132,7 +135,6 @@ pub(crate) enum Key {
     Index(Of, u32),
     Graph,
     Reader(Item),
-    Edges(Item),
     State(u8),
     Order(u32),
     Scope(Loc),
@@ -204,7 +206,7 @@ impl Record {
 #[derive(Default)]
 pub(crate) struct Table {
     rows: FxHashMap<Key, Record>,
-    readers: FxHashMap<Read, Vec<Key>>,
+    readers: BTreeMap<Read, Vec<Key>>,
 }
 
 impl Table {
@@ -234,16 +236,20 @@ impl Table {
         let mut met: Vec<Read> = Vec::new();
         for &d in &delta {
             match d.at {
-                Pos::All => met.extend(self.readers.keys().filter(|r| r.res == d.res)),
+                Pos::All => met.extend(
+                    self.readers
+                        .range(d..)
+                        .map(|(r, _)| *r)
+                        .take_while(|r| r.res == d.res),
+                ),
                 _ => met.extend([d, Read::whole(d.res)]),
             }
         }
         let mut gone = Vec::new();
         for r in met {
             for k in self.readers.remove(&r).into_iter().flatten() {
-                let hit = (self.rows.get(&k)).is_some_and(|row| {
-                    row.reads.iter().any(|&r| delta.iter().any(|&d| d.meets(r)))
-                });
+                let hit =
+                    (self.rows.get(&k)).is_some_and(|row| row.reads.binary_search(&r).is_ok());
                 if hit {
                     self.rows.remove(&k);
                     gone.push(k);
@@ -251,22 +257,6 @@ impl Table {
             }
         }
         gone
-    }
-
-    fn release(&mut self, released: &[Read]) {
-        let gone: Vec<Key> = (released.iter())
-            .filter_map(|r| self.readers.get(r))
-            .flatten()
-            .filter(|k| {
-                (self.rows.get(k)).is_some_and(|row| {
-                    (row.reads.iter()).all(|r| released.iter().any(|&d| d.meets(*r)))
-                })
-            })
-            .cloned()
-            .collect();
-        for k in gone {
-            self.rows.remove(&k);
-        }
     }
 }
 
@@ -305,11 +295,6 @@ impl<'a> Store<'a> {
     pub(crate) fn drop(&mut self, delta: &[Read]) -> Vec<Key> {
         self.seal();
         self.sealed.drop(delta)
-    }
-
-    pub(crate) fn release(&mut self, released: &[Read]) {
-        self.seal();
-        self.sealed.release(released);
     }
 
     pub(crate) fn seal(&mut self) {
