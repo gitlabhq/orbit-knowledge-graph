@@ -32,6 +32,7 @@ pub struct HandlerInput<'a> {
     pub scope: Option<Scope>,
     pub targets: &'a [String],
     pub cdc: &'a [CdcEvent],
+    pub root_namespace_allowlist: &'a [i64],
 }
 
 #[async_trait]
@@ -112,6 +113,7 @@ async fn run_scenario(ctx: &TestContext, file: &Path, name: &str, handlers: &dyn
     let scenario: Scenario = orbit_utils::yaml::from_str(&raw)
         .unwrap_or_else(|e| panic!("{}: invalid scenario: {e}", file.display()));
     let scope = scenario.scope;
+    let root_namespace_allowlist = scenario.root_namespace_allowlist.clone();
     let steps = scenario.into_steps();
     let columns = seed::fetch_table_columns(ctx).await;
 
@@ -128,6 +130,7 @@ async fn run_scenario(ctx: &TestContext, file: &Path, name: &str, handlers: &dyn
             scope,
             targets: &step.targets,
             cdc: &step.cdc,
+            root_namespace_allowlist: &root_namespace_allowlist,
         };
         let mut dispatched = Vec::new();
         for handler in step.handlers() {

@@ -22,7 +22,7 @@ use crate::checkpoint::{
 };
 use crate::clickhouse::{ArrowClickHouseClient, TIMESTAMP_FORMAT};
 use crate::orchestrator::dispatch::enabled_namespaces::{
-    ENABLED_NAMESPACE_TABLE, resolved_enabled_namespaces_sql,
+    ENABLED_NAMESPACE_TABLE, ROOT_NAMESPACE_ALLOWLIST_PARAM, resolved_enabled_namespaces_sql,
 };
 use crate::orchestrator::scheduled::{ScheduledTask, ScheduledTaskMetrics, TaskError};
 
@@ -57,6 +57,7 @@ pub struct NamespaceFreshness {
     _oldest_sync_gauge: ObservableGauge<i64>,
     metrics: ScheduledTaskMetrics,
     config: NamespaceFreshnessConfig,
+    root_namespace_allowlist: Vec<i64>,
 }
 
 struct Root {
@@ -82,6 +83,7 @@ impl NamespaceFreshness {
         catalog: OntologyCatalog,
         config: NamespaceFreshnessConfig,
         sweep_interval_secs: u64,
+        root_namespace_allowlist: Vec<i64>,
     ) -> Self {
         let sweep_interval = TimeDelta::seconds(sweep_interval_secs.try_into().unwrap_or(i64::MAX));
         let meter = orbit_observability::meter();
@@ -106,6 +108,7 @@ impl NamespaceFreshness {
             _oldest_sync_gauge: oldest_sync_gauge,
             metrics: ScheduledTaskMetrics::new(),
             config,
+            root_namespace_allowlist,
         }
     }
 
@@ -113,6 +116,10 @@ impl NamespaceFreshness {
         let batches = self
             .datalake
             .query(&ENABLED_ROOTS_SQL)
+            .param(
+                ROOT_NAMESPACE_ALLOWLIST_PARAM,
+                &self.root_namespace_allowlist,
+            )
             .fetch_arrow()
             .await
             .map_err(TaskError::new)?;
@@ -170,6 +177,10 @@ impl NamespaceFreshness {
             .query(&render_change_query(FRESHNESS_QUERY_SQL, &sources))
             .param("lower", from.format(TIMESTAMP_FORMAT).to_string())
             .param("upper", to.format(TIMESTAMP_FORMAT).to_string())
+            .param(
+                ROOT_NAMESPACE_ALLOWLIST_PARAM,
+                &self.root_namespace_allowlist,
+            )
             .fetch_arrow()
             .await
             .map_err(TaskError::new)?;

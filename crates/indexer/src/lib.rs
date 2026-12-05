@@ -233,6 +233,14 @@ pub async fn run_dispatcher(
         );
     }
 
+    let allowlist = config.schedule.root_namespace_allowlist.clone();
+    if !allowlist.is_empty() {
+        info!(
+            expanded(ADDITIONAL_DETAILS) = ?allowlist,
+            "indexing only the allowlisted root namespaces"
+        );
+    }
+
     let datalake = clients.datalake.clone();
     let metrics = ScheduledTaskMetrics::new();
     let lock_service = services.lock_service.clone();
@@ -313,6 +321,7 @@ pub async fn run_dispatcher(
         metrics.clone(),
         campaign.clone(),
         config.schedule.tasks.code_backfill.publish_window,
+        allowlist.clone(),
     ));
 
     let analytics = analytics::IndexingAnalytics::from_config(&config.analytics)?;
@@ -328,6 +337,7 @@ pub async fn run_dispatcher(
             reporter,
             metrics.clone(),
             config.schedule.tasks.graph_stats.clone(),
+            allowlist.clone(),
         )
     });
 
@@ -348,6 +358,7 @@ pub async fn run_dispatcher(
             config.schedule.tasks.namespace.clone(),
             campaign.clone(),
             &ontology,
+            allowlist.clone(),
         )),
         Box::new(CodeBackfillSweep::new(
             backfill.clone(),
@@ -387,6 +398,7 @@ pub async fn run_dispatcher(
             catalog.clone(),
             config.schedule.tasks.namespace_freshness.clone(),
             config.schedule.tasks.namespace.sweep_interval_secs,
+            allowlist.clone(),
         )),
         Box::new(MigrationCompletionChecker::new(
             clients.graph.clone(),
@@ -399,6 +411,7 @@ pub async fn run_dispatcher(
             campaign.clone(),
             services.nats_connection.clone(),
             catalog,
+            allowlist.clone(),
         )),
     ];
     if let Some(task) = graph_stats {
@@ -410,11 +423,13 @@ pub async fn run_dispatcher(
         Arc::new(CodeIndexingTaskRoute::new(
             services.nats.clone(),
             metrics.clone(),
+            allowlist.clone(),
         )),
         Arc::new(EnabledNamespacesRoute::new(
             NamespaceIndexingDispatch::new(services.nats.clone()),
             backfill.clone(),
             clients.datalake.clone(),
+            allowlist,
         )),
     ];
 

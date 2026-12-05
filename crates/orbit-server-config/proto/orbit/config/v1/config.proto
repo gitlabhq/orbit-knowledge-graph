@@ -312,6 +312,8 @@ message ScheduledTasks {
 
 message Schedule {
   ScheduledTasks tasks = 1 [(buf.validate.field).required = true];
+  repeated int64 root_namespace_allowlist = 2;
+  optional bool require_root_namespace_allowlist = 3 [(buf.validate.field).required = true];
 }
 
 message NamespaceTarget {

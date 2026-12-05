@@ -12,7 +12,9 @@ use orbit_utils::traversal_path::{TOP_LEVEL_PREFIX_REGEX, TraversalPath};
 
 use crate::clickhouse::{ArrowClickHouseClient, ClickHouseError, TIMESTAMP_FORMAT};
 use crate::orchestrator::dispatch::NamespaceDispatchRequest;
-use crate::orchestrator::dispatch::enabled_namespaces::resolved_enabled_namespaces_sql;
+use crate::orchestrator::dispatch::enabled_namespaces::{
+    ROOT_NAMESPACE_ALLOWLIST_PARAM, resolved_enabled_namespaces_sql,
+};
 use crate::orchestrator::scheduled::{ScheduledTaskMetrics, TaskError};
 
 const BRANCH_FALLBACK_CONCURRENCY: usize = 4;
@@ -49,6 +51,7 @@ pub(super) struct DatalakeChangeDetector {
     datalake: Arc<dyn ChangeQueryClient>,
     query: NamespaceChangeQuery,
     metrics: ScheduledTaskMetrics,
+    root_namespace_allowlist: Vec<i64>,
 }
 
 impl DatalakeChangeDetector {
@@ -56,11 +59,13 @@ impl DatalakeChangeDetector {
         datalake: ArrowClickHouseClient,
         ontology: &ontology::Ontology,
         metrics: ScheduledTaskMetrics,
+        root_namespace_allowlist: Vec<i64>,
     ) -> Self {
         Self {
             datalake: Arc::new(datalake),
             query: NamespaceChangeQuery::from_ontology(ontology),
             metrics,
+            root_namespace_allowlist,
         }
     }
 }
@@ -77,7 +82,12 @@ impl NamespaceChangeDetector for DatalakeChangeDetector {
 
         let batches = match self
             .datalake
-            .fetch_change_batches(&self.query.combined_sql, &lower, &upper)
+            .fetch_change_batches(
+                &self.query.combined_sql,
+                &lower,
+                &upper,
+                &self.root_namespace_allowlist,
+            )
             .await
         {
             Ok(batches) => batches,
@@ -108,7 +118,7 @@ impl DatalakeChangeDetector {
                 let branch = &self.query.branches[index];
                 let batches = self
                     .datalake
-                    .fetch_change_batches(&branch.sql, lower, upper)
+                    .fetch_change_batches(&branch.sql, lower, upper, &self.root_namespace_allowlist)
                     .await;
                 (branch, batches)
             })
@@ -160,6 +170,7 @@ trait ChangeQueryClient: Send + Sync {
         sql: &str,
         lower: &str,
         upper: &str,
+        root_namespace_allowlist: &[i64],
     ) -> Result<Vec<RecordBatch>, ClickHouseError>;
 }
 
@@ -170,10 +181,12 @@ impl ChangeQueryClient for ArrowClickHouseClient {
         sql: &str,
         lower: &str,
         upper: &str,
+        root_namespace_allowlist: &[i64],
     ) -> Result<Vec<RecordBatch>, ClickHouseError> {
         self.query(sql)
             .param("lower", lower)
             .param("upper", upper)
+            .param(ROOT_NAMESPACE_ALLOWLIST_PARAM, root_namespace_allowlist)
             .fetch_arrow()
             .await
     }
@@ -299,11 +312,15 @@ pub(super) trait EnabledNamespaceReader: Send + Sync {
 
 pub(super) struct DatalakeEnabledNamespaceReader {
     datalake: ArrowClickHouseClient,
+    root_namespace_allowlist: Vec<i64>,
 }
 
 impl DatalakeEnabledNamespaceReader {
-    pub(super) fn new(datalake: ArrowClickHouseClient) -> Self {
-        Self { datalake }
+    pub(super) fn new(datalake: ArrowClickHouseClient, root_namespace_allowlist: Vec<i64>) -> Self {
+        Self {
+            datalake,
+            root_namespace_allowlist,
+        }
     }
 }
 
@@ -313,6 +330,10 @@ impl EnabledNamespaceReader for DatalakeEnabledNamespaceReader {
         let batches = self
             .datalake
             .query(resolved_enabled_namespaces_sql())
+            .param(
+                ROOT_NAMESPACE_ALLOWLIST_PARAM,
+                &self.root_namespace_allowlist,
+            )
             .fetch_arrow()
             .await
             .map_err(TaskError::new)?;
@@ -412,6 +433,7 @@ mod tests {
             sql: &str,
             _lower: &str,
             _upper: &str,
+            _root_namespace_allowlist: &[i64],
         ) -> Result<Vec<RecordBatch>, ClickHouseError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let result = if sql.contains("UNION ALL") {
@@ -435,6 +457,7 @@ mod tests {
             datalake: client,
             query: NamespaceChangeQuery::new(sources),
             metrics: ScheduledTaskMetrics::new(),
+            root_namespace_allowlist: Vec::new(),
         }
     }
 

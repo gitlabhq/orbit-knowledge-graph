@@ -305,6 +305,40 @@ graph:
         );
     }
 
+    #[test]
+    fn root_namespace_allowlist_is_empty_by_default() {
+        assert!(
+            AppConfig::embedded_defaults()
+                .schedule
+                .root_namespace_allowlist
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn root_namespace_allowlist_loads_its_ids() {
+        let config = AppConfig::with_overlay(
+            "schedule:\n  require_root_namespace_allowlist: true\n  root_namespace_allowlist: [9970, 6543]\n",
+        )
+        .unwrap();
+
+        assert_eq!(config.schedule.root_namespace_allowlist, vec![9970, 6543]);
+    }
+
+    #[test]
+    fn a_required_root_namespace_allowlist_cannot_be_empty() {
+        let err = AppConfig::with_overlay("schedule:\n  require_root_namespace_allowlist: true\n")
+            .unwrap_err();
+
+        assert!(
+            matches!(
+                err,
+                ConfigError::Convert(crate::convert::ConvertError::EmptyRootNamespaceAllowlist)
+            ),
+            "{err}"
+        );
+    }
+
     fn address(value: &str) -> SocketAddr {
         value.parse().unwrap()
     }

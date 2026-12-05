@@ -60,6 +60,10 @@ pub enum ConvertError {
         "analytics.consent and the deprecated analytics.enabled are both set; set analytics.consent alone"
     )]
     AnalyticsConsentConflict,
+    #[error(
+        "schedule.require_root_namespace_allowlist is true, so schedule.root_namespace_allowlist must list at least one root namespace ID"
+    )]
+    EmptyRootNamespaceAllowlist,
 }
 
 type Result<T> = std::result::Result<T, ConvertError>;
@@ -347,6 +351,10 @@ fn code_indexing_pipeline(value: proto::CodeIndexingPipeline) -> CodeIndexingPip
 }
 
 fn schedule_config(value: proto::Schedule) -> Result<ScheduleConfig> {
+    if present(value.require_root_namespace_allowlist) && value.root_namespace_allowlist.is_empty()
+    {
+        return Err(ConvertError::EmptyRootNamespaceAllowlist);
+    }
     let tasks = present(value.tasks);
     let global = present(tasks.global);
     let namespace = present(tasks.namespace);
@@ -433,6 +441,7 @@ fn schedule_config(value: proto::Schedule) -> Result<ScheduleConfig> {
                 )?,
             },
         },
+        root_namespace_allowlist: value.root_namespace_allowlist,
     })
 }
 

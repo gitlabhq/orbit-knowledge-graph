@@ -121,6 +121,7 @@ async fn snapshot_counts_the_instance_and_each_enabled_namespace() {
         reporter,
         ScheduledTaskMetrics::new(),
         defaults.schedule.tasks.graph_stats,
+        Vec::new(),
     );
     task.run().await.unwrap();
 

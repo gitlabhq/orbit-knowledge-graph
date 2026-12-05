@@ -48,6 +48,10 @@ pub struct NamespaceDispatcher {
 }
 
 impl NamespaceDispatcher {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the dispatcher constructor wires each collaborator explicitly"
+    )]
     pub fn new(
         nats: Arc<dyn NatsServices>,
         datalake: ArrowClickHouseClient,
@@ -56,14 +60,19 @@ impl NamespaceDispatcher {
         config: NamespaceDispatcherConfig,
         campaign: Arc<CampaignState>,
         ontology: &ontology::Ontology,
+        root_namespace_allowlist: Vec<i64>,
     ) -> Self {
         Self {
             detector: Arc::new(DatalakeChangeDetector::new(
                 datalake.clone(),
                 ontology,
                 metrics.clone(),
+                root_namespace_allowlist.clone(),
             )),
-            reader: Arc::new(DatalakeEnabledNamespaceReader::new(datalake)),
+            reader: Arc::new(DatalakeEnabledNamespaceReader::new(
+                datalake,
+                root_namespace_allowlist,
+            )),
             publisher: NamespaceIndexingDispatch::new(nats),
             campaign,
             checkpoint_store,

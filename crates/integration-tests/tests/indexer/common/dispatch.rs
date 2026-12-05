@@ -51,10 +51,18 @@ impl ScenarioHandlers for DispatchScenarioHandlers {
         let _serial = self.serial.lock().await;
         recreate_stream(&self.nats_url).await;
         match handler {
-            "dispatch_namespace" => run_namespace_dispatcher(ctx, &self.nats_url).await,
+            "dispatch_namespace" => {
+                run_namespace_dispatcher(ctx, &self.nats_url, input.root_namespace_allowlist).await
+            }
             "dispatch_global" => run_global_dispatcher(&self.nats_url).await,
             "dispatch_enabled_namespace_cdc" => {
-                dispatch_enabled_namespace_cdc(ctx, &self.nats_url, input.cdc).await
+                dispatch_enabled_namespace_cdc(
+                    ctx,
+                    &self.nats_url,
+                    input.cdc,
+                    input.root_namespace_allowlist,
+                )
+                .await
             }
             other => panic!("unknown dispatch scenario handler '{other}'"),
         }
@@ -65,7 +73,11 @@ pub fn serving_flag() -> Arc<std::sync::atomic::AtomicBool> {
     Arc::new(std::sync::atomic::AtomicBool::new(false))
 }
 
-async fn run_namespace_dispatcher(ctx: &TestContext, nats_url: &str) -> Vec<DispatchedMessage> {
+async fn run_namespace_dispatcher(
+    ctx: &TestContext,
+    nats_url: &str,
+    root_namespace_allowlist: &[i64],
+) -> Vec<DispatchedMessage> {
     let services = indexer::orchestrator::scheduled::connect(&nats_config(nats_url))
         .await
         .unwrap();
@@ -84,6 +96,7 @@ async fn run_namespace_dispatcher(ctx: &TestContext, nats_url: &str) -> Vec<Disp
             .namespace,
         Arc::new(indexer::campaign::CampaignState::new()),
         &ontology,
+        root_namespace_allowlist.to_vec(),
     );
 
     dispatcher.run().await.unwrap();
@@ -114,6 +127,7 @@ async fn dispatch_enabled_namespace_cdc(
     ctx: &TestContext,
     nats_url: &str,
     cdc: &[CdcEvent],
+    root_namespace_allowlist: &[i64],
 ) -> Vec<DispatchedMessage> {
     let services = indexer::orchestrator::scheduled::connect(&nats_config(nats_url))
         .await
@@ -129,11 +143,13 @@ async fn dispatch_enabled_namespace_cdc(
             .tasks
             .code_backfill
             .publish_window,
+        root_namespace_allowlist.to_vec(),
     ));
     let route = EnabledNamespacesRoute::new(
         NamespaceIndexingDispatch::new(services.nats),
         backfill,
         ctx.config.build_client("graph"),
+        root_namespace_allowlist.to_vec(),
     );
     let events: Vec<LogicalReplicationEvents> = cdc.iter().map(replication_event).collect();
 

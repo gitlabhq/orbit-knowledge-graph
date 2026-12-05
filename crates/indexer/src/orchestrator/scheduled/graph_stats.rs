@@ -14,7 +14,9 @@ use orbit_utils::traversal_path::TOP_LEVEL_PREFIX_REGEX;
 
 use crate::analytics::{GraphStats, GraphStatsReporter, NamespaceGraphStats};
 use crate::clickhouse::ArrowClickHouseClient;
-use crate::orchestrator::dispatch::enabled_namespaces::resolved_enabled_namespaces_sql;
+use crate::orchestrator::dispatch::enabled_namespaces::{
+    ROOT_NAMESPACE_ALLOWLIST_PARAM, resolved_enabled_namespaces_sql,
+};
 use crate::orchestrator::scheduled::{ScheduledTask, ScheduledTaskMetrics, TaskError};
 use crate::retry::{Backoff, LocalRetry, Step, drive};
 
@@ -77,6 +79,7 @@ pub struct GraphStatsSnapshot {
     reporter: GraphStatsReporter,
     metrics: ScheduledTaskMetrics,
     config: GraphStatsConfig,
+    root_namespace_allowlist: Vec<i64>,
 }
 
 impl GraphStatsSnapshot {
@@ -87,6 +90,7 @@ impl GraphStatsSnapshot {
         reporter: GraphStatsReporter,
         metrics: ScheduledTaskMetrics,
         config: GraphStatsConfig,
+        root_namespace_allowlist: Vec<i64>,
     ) -> Self {
         Self {
             graph,
@@ -95,6 +99,7 @@ impl GraphStatsSnapshot {
             reporter,
             metrics,
             config,
+            root_namespace_allowlist,
         }
     }
 
@@ -206,7 +211,10 @@ impl GraphStatsSnapshot {
     async fn projects_indexed_by_root(&self, version: u32) -> Result<HashMap<i64, u64>, TaskError> {
         let code_checkpoint = prefixed_table_name(CODE_INDEXING_CHECKPOINT_TABLE, version);
         let (eligible, indexed) = tokio::try_join!(
-            self.fetch(self.datalake.query(&ELIGIBLE_PROJECTS_SQL)),
+            self.fetch(self.datalake.query(&ELIGIBLE_PROJECTS_SQL).param(
+                ROOT_NAMESPACE_ALLOWLIST_PARAM,
+                &self.root_namespace_allowlist
+            )),
             self.fetch(
                 self.graph
                     .query(INDEXED_PROJECTS_SQL)
@@ -231,7 +239,12 @@ impl GraphStatsSnapshot {
     }
 
     async fn enabled_roots(&self) -> Result<Vec<i64>, TaskError> {
-        let batches = self.fetch(self.datalake.query(&ENABLED_ROOTS_SQL)).await?;
+        let batches = self
+            .fetch(self.datalake.query(&ENABLED_ROOTS_SQL).param(
+                ROOT_NAMESPACE_ALLOWLIST_PARAM,
+                &self.root_namespace_allowlist,
+            ))
+            .await?;
         i64::extract_column(&batches, 0).map_err(TaskError::new)
     }
 

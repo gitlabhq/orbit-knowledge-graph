@@ -11,7 +11,7 @@ use tracing::Instrument;
 use uuid::Uuid;
 
 use super::DispatchOutcome;
-use super::enabled_namespaces::resolved_enabled_namespaces_sql;
+use super::enabled_namespaces::{ROOT_NAMESPACE_ALLOWLIST_PARAM, resolved_enabled_namespaces_sql};
 use crate::campaign::CampaignState;
 use crate::clickhouse::ArrowClickHouseClient;
 use crate::orchestrator::scheduled::{ScheduledTaskMetrics, TaskError};
@@ -59,6 +59,7 @@ pub struct CodeBackfill {
     campaign: Arc<CampaignState>,
     publish_window: usize,
     namespaces_with_pending: AtomicUsize,
+    root_namespace_allowlist: Vec<i64>,
 }
 
 impl CodeBackfill {
@@ -69,6 +70,7 @@ impl CodeBackfill {
         metrics: ScheduledTaskMetrics,
         campaign: Arc<CampaignState>,
         publish_window: usize,
+        root_namespace_allowlist: Vec<i64>,
     ) -> Self {
         Self {
             nats,
@@ -78,6 +80,7 @@ impl CodeBackfill {
             campaign,
             publish_window,
             namespaces_with_pending: AtomicUsize::new(0),
+            root_namespace_allowlist,
         }
     }
 
@@ -187,6 +190,10 @@ impl CodeBackfill {
         let batches = self
             .datalake
             .query(resolved_enabled_namespaces_sql())
+            .param(
+                ROOT_NAMESPACE_ALLOWLIST_PARAM,
+                &self.root_namespace_allowlist,
+            )
             .fetch_arrow()
             .await
             .map_err(|error| {
@@ -380,6 +387,7 @@ mod tests {
             test_metrics(),
             Arc::new(CampaignState::new()),
             TEST_PUBLISH_WINDOW,
+            Vec::new(),
         )
     }
 

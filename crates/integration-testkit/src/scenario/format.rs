@@ -16,6 +16,8 @@ pub struct Scenario {
     #[serde(default)]
     pub scope: Option<Scope>,
     #[serde(default)]
+    pub root_namespace_allowlist: Vec<i64>,
+    #[serde(default)]
     pub seed: Option<Seed>,
     #[serde(default)]
     pub seed_settings: SeedSettings,

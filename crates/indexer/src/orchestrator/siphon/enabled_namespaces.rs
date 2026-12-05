@@ -9,7 +9,7 @@ use siphon_proto::replication_event::Operation;
 use crate::clickhouse::ArrowClickHouseClient;
 use crate::orchestrator::dispatch::{
     CodeBackfill, NamespaceDispatchRequest, NamespaceIndexingDispatch,
-    enabled_namespaces::resolved_paths_for_namespace_ids_sql,
+    enabled_namespaces::{allows_root_namespace, resolved_paths_for_namespace_ids_sql},
 };
 use crate::orchestrator::scheduled::TaskError;
 use crate::orchestrator::siphon::decoder::ColumnExtractor;
@@ -21,6 +21,7 @@ pub struct EnabledNamespacesRoute {
     namespace_indexing: NamespaceIndexingDispatch,
     code_backfill: Arc<CodeBackfill>,
     datalake: ArrowClickHouseClient,
+    root_namespace_allowlist: Vec<i64>,
 }
 
 impl EnabledNamespacesRoute {
@@ -28,11 +29,13 @@ impl EnabledNamespacesRoute {
         namespace_indexing: NamespaceIndexingDispatch,
         code_backfill: Arc<CodeBackfill>,
         datalake: ArrowClickHouseClient,
+        root_namespace_allowlist: Vec<i64>,
     ) -> Self {
         Self {
             namespace_indexing,
             code_backfill,
             datalake,
+            root_namespace_allowlist,
         }
     }
 }
@@ -48,7 +51,8 @@ impl Route for EnabledNamespacesRoute {
         ctx: &CdcContext,
         events: &[LogicalReplicationEvents],
     ) -> Result<RouteOutcome, TaskError> {
-        let ids = enabled_namespace_ids(events);
+        let mut ids = enabled_namespace_ids(events);
+        ids.retain(|id| allows_root_namespace(&self.root_namespace_allowlist, *id));
         let enabled = lookup_paths(&self.datalake, &ids).await?;
 
         let sdlc_requests: Vec<NamespaceDispatchRequest> = enabled

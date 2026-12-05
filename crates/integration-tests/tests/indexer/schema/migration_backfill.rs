@@ -84,6 +84,13 @@ impl TestContext {
     }
 
     fn completion_checker(&self) -> MigrationCompletionChecker {
+        self.completion_checker_with_allowlist(Vec::new())
+    }
+
+    fn completion_checker_with_allowlist(
+        &self,
+        root_namespace_allowlist: Vec<i64>,
+    ) -> MigrationCompletionChecker {
         MigrationCompletionChecker::new(
             self.clickhouse.create_client(),
             self.clickhouse.create_client(),
@@ -98,6 +105,7 @@ impl TestContext {
             self.campaign.clone(),
             self.scheduler_services.nats_connection.clone(),
             self.catalog.clone(),
+            root_namespace_allowlist,
         )
     }
 
@@ -358,6 +366,7 @@ async fn migration_triggers_backfill_for_all_enabled_namespaces() {
             .tasks
             .code_backfill
             .publish_window,
+        Vec::new(),
     );
 
     backfill
@@ -430,6 +439,7 @@ async fn backfill_dispatches_only_projects_that_are_due() {
             .tasks
             .code_backfill
             .publish_window,
+        Vec::new(),
     );
 
     backfill
@@ -474,6 +484,50 @@ async fn migration_completion_checker_promotes_rebuilt_rollback_version() {
             version_entry(*SCHEMA_VERSION, "active"),
         ],
         "the rebuilt version must be promoted once its checkpoint covers all enabled namespaces"
+    );
+}
+
+#[tokio::test]
+async fn migration_completion_checker_waits_only_for_allowlisted_namespaces() {
+    let context = TestContext::new().await;
+
+    common::create_namespace(&context.clickhouse, 100, None, 20, "1/100/").await;
+    common::create_namespace(&context.clickhouse, 200, None, 20, "1/200/").await;
+    context.given_enabled_namespaces([100, 200]).await;
+
+    let graph = context.clickhouse.create_client();
+    context
+        .given_migration(*SCHEMA_VERSION + 1, *SCHEMA_VERSION)
+        .await;
+    context.complete_required_pipelines(&[100]).await;
+    context
+        .catalog
+        .publish(&embedded_archive(*SCHEMA_VERSION))
+        .await
+        .unwrap();
+
+    context.completion_checker().run().await.unwrap();
+    assert_eq!(
+        read_all_versions(&graph).await.unwrap(),
+        vec![
+            version_entry(*SCHEMA_VERSION + 1, "active"),
+            version_entry(*SCHEMA_VERSION, "migrating"),
+        ],
+        "without an allowlist the gate waits for every enabled namespace"
+    );
+
+    context
+        .completion_checker_with_allowlist(vec![100])
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(
+        read_all_versions(&graph).await.unwrap(),
+        vec![
+            version_entry(*SCHEMA_VERSION + 1, "retired"),
+            version_entry(*SCHEMA_VERSION, "active"),
+        ],
+        "with an allowlist the gate waits only for the allowlisted namespaces"
     );
 }
 

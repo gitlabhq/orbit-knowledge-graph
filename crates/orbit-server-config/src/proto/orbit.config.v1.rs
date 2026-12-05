@@ -790,6 +790,10 @@ impl ::prost::Name for ScheduledTasks {
 pub struct Schedule {
     #[prost(message, optional, tag = "1")]
     pub tasks: ::core::option::Option<ScheduledTasks>,
+    #[prost(int64, repeated, tag = "2")]
+    pub root_namespace_allowlist: ::prost::alloc::vec::Vec<i64>,
+    #[prost(bool, optional, tag = "3")]
+    pub require_root_namespace_allowlist: ::core::option::Option<bool>,
 }
 impl ::prost::Name for Schedule {
     const NAME: &'static str = "Schedule";

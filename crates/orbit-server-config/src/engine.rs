@@ -536,6 +536,8 @@ impl EngineConfiguration {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ScheduleConfig {
     pub tasks: ScheduledTasksConfiguration,
+    /// Root namespace IDs to index. Empty indexes every enabled namespace.
+    pub root_namespace_allowlist: Vec<i64>,
 }
 
 #[cfg(test)]
