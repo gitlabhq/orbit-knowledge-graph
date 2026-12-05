@@ -22,8 +22,8 @@ data:
   loops: [for_statement, while_statement, do_statement]
 
 define:
-  arity(text): 'text | text(regex, "[^,<>]", "") | regex_loop("<(,*)<,*>", "<$1")'
-  qualifier(text): 'text | text(regex, "^global::", "") | text(regex, "<.*$", "") | text(regex, "[.][^.]*$", "") | text(regex, "\.", "/")'
+  arity(t): 't | text(regex, "[^,<>]", "") | regex_loop("<(,*)<,*>", "<$1")'
+  qualifier(t): 't | text(regex, "^global::", "") | text(regex, "<.*$", "") | text(regex, "[.][^.]*$", "") | text(regex, "\.", "/")'
   resolved_name(ROOT):
     '(_ #qualifier)': 'files($ROOT | reach(tag: qualifier) | union(@$ROOT) | text(join, "/")) | exported(@$ROOT) or super($ROOT)'
     '_': 'super($ROOT)'

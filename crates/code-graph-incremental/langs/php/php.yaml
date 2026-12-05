@@ -137,7 +137,7 @@ stages:
       before: language
       rewrite:
         - '$M:__source_file': '#entity=File #fqn=$M | child("__package") #file_path=@$M'
-        - '(__def)': '#entity=Definition #fqn=$ROOT | tag_up_fqn | union($ROOT | child("__defname")) | text(join, "\") | keep_last("\", 64, 4096) #file_path=$ROOT | tag_up_file_path'
+        - '(__def)': '#entity=Definition #fqn=$ROOT | up_fqn | union($ROOT | child("__defname")) | text(join, "\") | keep_last("\", 64, 4096) #file_path=$ROOT | up_file_path'
     - stage: member_fqn
       rewrite:
         - '(__def (__property))': '#fqn=$ROOT | class | reach(tag: fqn) | union($ROOT | child("__defname")) | text(join, "\") | keep_last("\", 64, 4096)'

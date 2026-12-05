@@ -28,7 +28,7 @@ define:
     difference(union(select(under(file($ROOT)), '(__def $N:__defname)', $ROOT | child("__defname")),
     select(files, '(__def $N:__defname)' by $ROOT | package_name, $ROOT | package_name)), $ROOT)
     | impl_pair($ROOT)
-  package_name(ROOT): '$ROOT | child("__defname") | union($ROOT | tag_up_file_dir or ".") | text(join, "@")'
+  package_name(ROOT): '$ROOT | child("__defname") | union($ROOT | up_file_dir or ".") | text(join, "@")'
 
 stages:
   canonicalize:
@@ -109,8 +109,8 @@ stages:
       before: language
       rewrite:
         - '$M:__source_file': '#entity=File #fqn=$M | child("__package") #file_path=@$M'
-        - '(__def (__impl))': '#entity=Definition #file_path=$ROOT | tag_up_file_path'
-        - '(__def !(__impl))': '#entity=Definition #fqn=$ROOT | tag_up_fqn | union($ROOT | child("__defname")) | text(join, ".") | keep_last(".", 64, 4096) #file_path=$ROOT | tag_up_file_path'
+        - '(__def (__impl))': '#entity=Definition #file_path=$ROOT | up_file_path'
+        - '(__def !(__impl))': '#entity=Definition #fqn=$ROOT | up_fqn | union($ROOT | child("__defname")) | text(join, ".") | keep_last(".", 64, 4096) #file_path=$ROOT | up_file_path'
     - use: def_types
     - stage: imports
       rewrite:

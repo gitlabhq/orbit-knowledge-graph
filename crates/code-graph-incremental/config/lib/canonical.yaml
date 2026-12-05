@@ -12,7 +12,7 @@ fragments:
     - stage: resolve-paths
       rewrite:
         - '(__import)': '#resolved_source=$ROOT | child("__source_path")'
-        - '(__import (__source_path "^."))': '#resolved_source=$ROOT | tag_up_file_dir | union($ROOT | child("__source_path")) | text(join, "/") | text(regex, "(^|/)\./", "$1") | regex_loop("[^/]+/\.\./", "") | text(regex, "/$", "") | text(regex, "^/", "")'
+        - '(__import (__source_path "^."))': '#resolved_source=$ROOT | up_file_dir | union($ROOT | child("__source_path")) | text(join, "/") | text(regex, "(^|/)\./", "$1") | regex_loop("[^/]+/\.\./", "") | text(regex, "/$", "") | text(regex, "^/", "")'
   ssa_cleanup:
     - stage: ssa-cleanup
       rewrite:

@@ -4,7 +4,20 @@ module:
   applies: all
 
 define:
-  file(ROOT): root($ROOT)
+  file(ROOT): >-
+    first(reach($ROOT, parent, a => is(a, '(_ #root)')), is($ROOT, '(_ #root)'))
+  field_name(ROOT): 'field(ROOT, "name")'
+  field_path(ROOT): 'field(ROOT, "path")'
+  scope_or_self(ROOT): 'first(reach(ROOT, scope, 1), ROOT)'
+  inherited_crate(ROOT): 'first(reach(ROOT, tag: crate), reach(ROOT, parent, ta => reach(ta, tag: crate)))'
+  inherited_ts_config(ROOT): 'first(reach(ROOT, tag: ts_config), reach(ROOT, parent, ta => reach(ta, tag: ts_config)))'
+  up_config_dir(ROOT): 'reach(ROOT, parent, ta => reach(ta, tag: config_dir))'
+  up_file_dir(ROOT): 'reach(ROOT, parent, ta => reach(ta, tag: file_dir))'
+  up_file_path(ROOT): 'reach(ROOT, parent, ta => reach(ta, tag: file_path))'
+  up_fqn(ROOT): 'reach(ROOT, parent, ta => reach(ta, tag: fqn))'
+  up_import_type(ROOT): 'reach(ROOT, parent, ta => reach(ta, tag: import_type))'
+  up_mod_self(ROOT): 'reach(ROOT, parent, ta => reach(ta, tag: mod_self))'
+  up_paths_base(ROOT): 'reach(ROOT, parent, ta => reach(ta, tag: paths_base))'
   is_file(ROOT):
     '_ when intersect($ROOT, file($ROOT))': '$ROOT'
   elsewhere(ROOT, here):
@@ -29,10 +42,6 @@ define:
       '$P:(_ $ROOT)': 'up_child($P, KIND)'
   parent(ROOT):
     '$P:(_ $ROOT)': '$P'
-  tag_up(ROOT, key):
-    cache: on
-    body:
-      '$P:(_ $ROOT)': '$P | tag(key) or tag_up($P, key)'
   tree_path(ROOT):
     '(__root $ROOT)': '$ROOT'
     '$P:(_ $ROOT)': 'text(union(tree_path($P), $ROOT), join, "/")'
@@ -43,7 +52,6 @@ define:
     '_ when join_path("", rel) | text(regex, "(?s)^.*(?:^\.\.(/|$)).*$", "<>") | intersect("<>")': none
     '_': 'join_path(base, rel)'
   tree_dir(ROOT): 'tree_path($ROOT) | text(regex, "^([^/]*)$", "./$1") | text(regex, "/[^/]*$", "")'
-  inherited_tag(ROOT, key): '$ROOT | tag(key) or $ROOT | tag_up(key)'
   name(ROOT): 'difference(read($ROOT), opaque)'
   ivar(ROOT): 'ivar_in($ROOT, scope_or_self(ROOT) | class) or ivar_in($ROOT, scope_or_self(ROOT) | class | supers | lineage)'
   ivar_in(ROOT, owner): "first(select(under(owner), '(__binding $I:__ivar)', $ROOT), b => typed_field(b)) | producer"
