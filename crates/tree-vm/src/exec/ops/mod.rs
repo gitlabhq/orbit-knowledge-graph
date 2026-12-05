@@ -255,12 +255,17 @@ impl<'a> Context<'a> {
     }
 
     pub(crate) fn drop(&mut self, state: &mut State, delta: &[Read]) -> Vec<Item> {
-        let mut met = Vec::new();
+        let gone: FxHashSet<u32> = (delta.iter())
+            .filter(|r| r.res == SLOT)
+            .filter_map(|r| match r.at {
+                Pos::Is(s) => Some(s as u32),
+                _ => None,
+            })
+            .collect();
+        let mut met = state.edges.drop_slots(&gone);
         for k in self.store.drop(delta) {
-            match k {
-                Key::Edges(owner) => _ = state.edges.set(owner, Vec::new()),
-                Key::Reader(item) => met.push(item),
-                _ => {}
+            if let Key::Reader(item) = k {
+                met.push(item);
             }
         }
         met

@@ -115,19 +115,13 @@ impl Read {
     }
 }
 
-/// A set of reads, sorted once `sort` runs.
+/// A sorted set of reads.
 pub(crate) type Reads = SmallVec<[Read; 4]>;
 
 pub(crate) fn add(reads: &mut Reads, read: Read) {
-    reads.push(read);
-    if reads.len() >= 16 && reads.len().is_power_of_two() {
-        sort(reads);
+    if let Err(at) = reads.binary_search(&read) {
+        reads.insert(at, read);
     }
-}
-
-pub(crate) fn sort(reads: &mut Reads) {
-    reads.sort_unstable();
-    reads.dedup();
 }
 
 pub(crate) fn merge(reads: &mut Reads, more: &[Read]) {
@@ -140,7 +134,6 @@ pub(crate) enum Key {
     Index(Of, u32),
     Graph,
     Reader(Item),
-    Edges(Item),
     State(u8),
     Order(u32),
     Scope(Loc),
@@ -199,8 +192,7 @@ pub(crate) struct Record {
 }
 
 impl Record {
-    pub(crate) fn new(value: Value, mut reads: Reads, effects: Effects) -> Record {
-        sort(&mut reads);
+    pub(crate) fn new(value: Value, reads: Reads, effects: Effects) -> Record {
         let empty = effects.len() == [0; 3];
         Record {
             value,

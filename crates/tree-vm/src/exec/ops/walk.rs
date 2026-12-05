@@ -5,7 +5,7 @@ use crate::exec::edit;
 use crate::exec::ops::{Context, Output, State, wrote};
 use crate::exec::res::settle;
 use crate::exec::store::{
-    EDGES, Effects, Key, Read, Reads, Record, SHAPE, SHAPES, TAG, Table, Value, merge,
+    EDGES, Effects, Key, Read, Reads, Record, SHAPE, SHAPES, TAG, Table, Value,
 };
 use crate::plan::{At, Item};
 use crate::sentinel::Stop;
@@ -242,13 +242,6 @@ pub(super) fn apply(
         return Ok(Reads::new());
     }
     state.rows.set(Item { at, part }, out.effects.rows);
-    let owner = Item { at, part };
-    let ends = state.edges.set(owner, out.effects.edges);
-    cx.store.put(
-        Key::Edges(owner),
-        Record::new(Value::None, ends.clone(), Effects::default()),
-    );
-    let mut reads = out.reads;
-    merge(&mut reads, &ends);
-    Ok(reads)
+    state.edges.set(Item { at, part }, out.effects.edges);
+    Ok(out.reads)
 }

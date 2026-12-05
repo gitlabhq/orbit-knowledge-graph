@@ -2,7 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::exec::ops::{Context, State};
 use crate::exec::res::Prints;
-use crate::exec::store::{Effects, Key, Read, Record, SLOT, Store, Value};
+use crate::exec::store::{Read, SLOT, Store};
 use crate::exec::work;
 use crate::exec::{Content, Engine, Fingerprint, Input, Report, Session, Source, Whole};
 use crate::observe::Event;
@@ -75,10 +75,6 @@ impl Engine {
             edges,
             ..State::default()
         };
-        for (owner, ends) in state.edges.owners() {
-            let row = Record::new(Value::None, ends, Effects::default());
-            cx.store.put(Key::Edges(owner), row);
-        }
         let slots: Vec<Read> = left.iter().map(|&s| Read::part(SLOT, s)).collect();
         cx.drop(&mut state, &slots);
         for (k, input) in inputs.iter().enumerate() {
