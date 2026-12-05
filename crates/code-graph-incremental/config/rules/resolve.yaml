@@ -72,61 +72,38 @@ define:
       '(_ $S:__scope) when intersect(text($S), text($imp | reach(tag: alias_scope)))': 'locate("roots", $imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str")))'
       '(_ !(__scope))': 'locate("roots", $imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str")))'
   submodule(ROOT, N): 'files($ROOT | reach(tag: resolved_source) | union(@$N) | text(join, "/"))'
-  exported(module, name):
+  exported(name, module):
     body: >-
-      follow_by(module, offers, "name", name)
-      or reach(module, '(__module_export (__default_export))' by $ROOT | child("__default_export"), 1, key: name) | reach(imports, 1)
-      or reach(module, '(__module_export $ROOT:__name)' by local_name($ROOT), 1, key: name) | reach(imports, 1)
-  exports(module):
-    body: 'table(module, offers, "name")'
-  offer_table(module): >-
-      prefer(prefer(prefer(prefer(prefer(prefer(prefer(prefer(prefer(
-        named_entries(module),
-        nested_entries(module)),
-        reach(module, '(__def $N:__default_export)', 1) | default_entry),
-        reach(module, '(__module_export (__default_export))', 1) | default_export_entry),
-        reach(module, '(__def #exports)') | tagged_entry),
-        reach(module, '(__module_export $ROOT:__name)', 1) | export_entry),
-        reach(module, '(%import_kinds $ROOT:(__name "*" $A:__alias))', 1) | namespace_entry),
-        reach(module, '(%import_kinds $ROOT:__name)', 1) | foreign_star(module) | reexport_entry),
-        single(star_sources(module) | star_defined)),
-        single(star_sources(module) | star_exported))
-  named_entries(module): 'reach(module, ''(__def $N:__defname)'', 1) | named_entry'
-  nested_entries(module): 'reach(module, ''(__def $N:__defname)'') | named_entry'
-  named_entry(ROOT):
-    '(__def $N:__defname)': 'entry($N, $ROOT)'
-  default_entry(ROOT):
-    '(__def $N:__default_export)': 'entry($N, $ROOT)'
-  default_export_entry(ROOT):
-    '_': 'entry($ROOT | child("__default_export"), $ROOT | local_target)'
-  tagged_entry(ROOT):
-    '_': 'entry($ROOT | reach(tag: exports), $ROOT)'
-  export_entry(ROOT):
-    '_': 'entry(local_name($ROOT), $ROOT | local_target)'
-  namespace_entry(ROOT):
-    '(_ $A:__alias)': 'entry($A, $ROOT | namespace_module)'
-  reexport_entry(ROOT):
-    '_': 'entry(local_name($ROOT), $ROOT | reexported(local_name($ROOT)) | is_def)'
+      first(starred(name, module),
+        map(module, m => reach(m, '(__module_export (__default_export))' by $ROOT | child("__default_export"), 1, key: name) | reach(imports, 1)),
+        map(module, m => reach(m, '(__module_export $ROOT:__name)' by local_name($ROOT), 1, key: name) | reach(imports, 1)))
+  starred(name, module): >-
+    map(module, m => first(own_export(name, m),
+      reach(m, stars, f => group(map(f, k => own_export(name, k) | is_def), sx => "k", sg => map(intersect(text(sg, count), "1"), sn => sg)))))
+  own_export(name, module):
+    cache: off
+    body: >-
+      first(reach(module, '(__def $N:__defname)', 1, key: name),
+        reach(module, '(__def $N:__defname)', key: name),
+        reach(module, '(__def $N:__default_export)', 1, key: name),
+        reach(module, '(__module_export (__default_export))' by $ROOT | child("__default_export"), 1, key: name) | local_target,
+        reach(module, '(__def #exports)' by $ROOT | reach(tag: exports), key: name),
+        reach(module, '(__module_export $ROOT:__name)' by local_name($ROOT), 1, key: name) | local_target,
+        reach(module, '(%import_kinds $ROOT:(__name "*" $A:__alias))' by $A, 1, key: name) | namespace_module,
+        reach(module, '(%import_kinds $ROOT:__name)' by local_name($ROOT), 1, key: name) | foreign_star(module) | reexported(name) | is_def)
   star_sources(module): 'reach(module, ''(%import_kinds $ROOT:__name)'' by $ROOT | written, 1, key: "*") | foreign_star(module)'
   foreign_star(ROOT, module):
     '$I:(%import_kinds $ROOT:__name) when intersect(text(module), text($I | modules))': none
     '_': '$ROOT'
-  star_defined(ROOT):
-    '$I:(%import_kinds $ROOT:__name)': 'defined($I | modules)'
-  star_exported(ROOT):
-    '$I:(%import_kinds $ROOT:__name)': 'restrict(exports($I | modules), values(exports($I | modules)) | is_def)'
-  defined(module): >-
-    prefer(restrict(named_entries(module), values(named_entries(module)) | is_def),
-      restrict(nested_entries(module), values(nested_entries(module)) | is_def))
   namespace_module(ROOT):
     '$I:(%import_kinds $ROOT)': '$I | modules'
   namespace_name(ROOT): >-
     reach(file($ROOT), '(%import_kinds $ROOT:(__name "*" (__alias)))' by local_name($ROOT), key: @$ROOT)
   namespace_miss(ROOT, M):
-    '_ when $ROOT | read | is_file | offered(M) | callable': none
+    '_ when offered(M, $ROOT | read | is_file) | callable': none
     '_': '$ROOT | namespace_name'
-  offered(module, name):
-    body: 'exported(module, name) or module'
+  offered(name, module):
+    body: 'exported(name, module) or module'
   wildcard_miss(ROOT, object):
     '_ when $ROOT | reach(calls.site, 1)': none
     '(__call (__callee (__member))) when object | unbound': '$ROOT | file_wildcards'
@@ -141,16 +118,15 @@ define:
     '(__object $M:__member)': '$M | namespace_member'
     '(__object)': '$ROOT | read | is_file'
   namespace_member(ROOT):
-    '(__member $O:__object)': '$O | namespace_of | exported($ROOT) | is_file'
+    '(__member $O:__object)': 'exported($ROOT, $O | namespace_of) | is_file'
   written(ROOT):
     body:
       '(_ (__ssa_hint "*"))': '"*"'
       '_': '$ROOT'
   reexported(ROOT, N):
     '$I:(%import_kinds $ROOT:(__name (__package)))': '$I | modules'
-    '$I:(%import_kinds $ROOT:(__name "*"))': '$I | modules | listed($N) or $I | modules | listed($ROOT)'
-    '$I:(%import_kinds $ROOT:__name)': '$I | modules | listed($ROOT)'
-  listed(module, name): 'follow_by(module, offers, "name", name) or module'
+    '$I:(%import_kinds $ROOT:(__name "*"))': 'offered($N, $I | modules) or offered($ROOT, $I | modules)'
+    '$I:(%import_kinds $ROOT:__name)': 'offered($ROOT, $I | modules)'
   producing(ROOT):
     '(__call #unwrapped)': '$ROOT | reach(calls.site, 1) | unwrapped_return'
     '(__call (__callee $M:__member))': '$ROOT | reach(calls.site, 1) | returned or chained($ROOT, $M) | returned or $ROOT | type'
@@ -180,7 +156,7 @@ stages:
   offer:
     table:
       - '(__source_file)':
-          offers: { from: $ROOT, to: 'values(offer_table($ROOT))', name: 'keys(restrict(offer_table($ROOT), TARGET))' }
+          stars: { from: $ROOT, to: 'star_sources($ROOT) | namespace_module' }
   resolve:
     destructure:
       - '(__destructure $S:__rhs $ROOT:__binding)':
@@ -195,17 +171,17 @@ stages:
       - '$I:(%import_kinds $ROOT:(__name (__package))) when $I | modules':
           imports: { from: $ROOT, to: '$I | modules | elsewhere(file($ROOT))' }
       - '$I:(%import_kinds $ROOT:__name) when $I | modules':
-          imports: { from: $ROOT, to: '$I | modules | offered(written($ROOT)) | elsewhere(file($ROOT))' }
+          imports: { from: $ROOT, to: 'offered(written($ROOT), $I | modules) | elsewhere(file($ROOT))' }
       - '$I:(%import_kinds $ROOT:__name)':
-          imports: { from: $ROOT, to: '$I | submodule($ROOT) | offered(written($ROOT)) | elsewhere(file($ROOT))' }
+          imports: { from: $ROOT, to: 'offered(written($ROOT), $I | submodule($ROOT)) | elsewhere(file($ROOT))' }
 
     call:
       - '(__call (__callee $M:(__member $O:__object))) when $O | read | is_file':
-          calls: { to: '$O | read | is_file | offered($M) | callable | elsewhere(file($ROOT))', site: $ROOT }
-          imports: { from: '$O | namespace_name', to: '$O | read | is_file | offered($M) | callable | elsewhere(file($ROOT))' }
+          calls: { to: 'offered($M, $O | read | is_file) | callable | elsewhere(file($ROOT))', site: $ROOT }
+          imports: { from: '$O | namespace_name', to: 'offered($M, $O | read | is_file) | callable | elsewhere(file($ROOT))' }
           fallbacks: { to: '$O | namespace_miss($M)', site: $ROOT }
       - '(__call (__callee $M:(__member $O:(__object (__member))))) when $O | namespace_of':
-          calls: { to: '$O | namespace_of | offered($M) | callable | elsewhere(file($ROOT))', site: $ROOT }
+          calls: { to: 'offered($M, $O | namespace_of) | callable | elsewhere(file($ROOT))', site: $ROOT }
       - '(__call (__callee $M:(__member $O:__object $D:(__dispatch !(__object)))))':
           calls: { to: '$O | type | dispatched($D | type, $M)', site: $ROOT }
       - '(__call (__callee $M:(__member $O:__object (__dispatch (__object))))) when $O | type | is_contract':

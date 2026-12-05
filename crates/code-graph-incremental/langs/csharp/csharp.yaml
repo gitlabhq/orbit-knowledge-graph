@@ -25,7 +25,7 @@ define:
   arity(t): 't | text(regex, "[^,<>]", "") | regex_loop("<(,*)<,*>", "<$1")'
   qualifier(t): 't | text(regex, "^global::", "") | text(regex, "<.*$", "") | text(regex, "[.][^.]*$", "") | text(regex, "\.", "/")'
   resolved_name(ROOT):
-    '(_ #qualifier)': 'files($ROOT | reach(tag: qualifier) | union(@$ROOT) | text(join, "/")) | exported(@$ROOT) or super($ROOT)'
+    '(_ #qualifier)': 'exported(@$ROOT, files($ROOT | reach(tag: qualifier) | union(@$ROOT) | text(join, "/"))) or super($ROOT)'
     '_': 'super($ROOT)'
 
 stages:

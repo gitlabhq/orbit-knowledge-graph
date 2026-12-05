@@ -1,6 +1,6 @@
 layers: [core, shared, languages]
 scopes: [__def]
-edges: [calls, defines, imports, extends, type_flow, links, fallbacks, offers]
+edges: [calls, defines, imports, extends, type_flow, links, fallbacks, stars]
 edge_attributes: { site: node, resolution: symbol, name: symbol }
 tree_sets: { files: per_input, project: whole, failures: failures }
 guards: project

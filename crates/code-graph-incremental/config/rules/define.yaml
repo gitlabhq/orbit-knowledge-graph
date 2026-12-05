@@ -474,9 +474,7 @@ define:
   imported_name(name, at):
     body: >-
       reach(file(at), '(__import $ROOT:(__name #!type_only))' by local_name($ROOT), key: name) | target_of
-      or get(star_visible(file(at)), name)
-  star_visible(file): >-
-    table(reach(file, '(__import $ROOT:__name)' by $ROOT | written, key: "*") | reach(imports, 1), offers, "name")
+      or starred(name, reach(file(at), '(__import $ROOT:__name)' by $ROOT | written, key: "*") | reach(imports, 1))
   local_name(ROOT):
     body: '$ROOT | child("__alias") or $ROOT | child("__ssa_hint") or $ROOT'
   declared_in(name, at):

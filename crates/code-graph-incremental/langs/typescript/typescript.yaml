@@ -49,19 +49,19 @@ define:
       '(__name "default" #cjs_require)': '"%require"'
       '_': 'super(ROOT)'
 
-  exported(module, name):
+  exported(name, module):
     cache: on
     body:
       '_ when intersect(text(name), text("%require"))': >-
         reach(module, '(__def $N:__default_export)', 1, key: "default")
         or reach(module, '(__module_export (__default_export))' by $ROOT | child("__default_export"), 1, key: "default") | target_of
-      '_': 'super(module, name)'
+      '_': 'super(name, module)'
 
   namespace_miss(ROOT, M):
     '_ when absent_from($ROOT | read | is_file, M)': none
     '_': 'super(ROOT, M)'
   absent_from(ROOT, name):
-    '_ when exported($ROOT, name)': none
+    '_ when exported(name, $ROOT)': none
     '_ when reach($ROOT, ''(__module_export (__import (__name "*")))'' by "x", key: "x")': none
     '_ when reach($ROOT, ''(__module_export)'' by "x", key: "x") or reach($ROOT, ''(__def #esm)'' by "x", key: "x")': '$ROOT'
 
