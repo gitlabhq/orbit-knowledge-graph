@@ -1,7 +1,7 @@
 use smallvec::SmallVec;
 
 use crate::base::id::Id;
-use crate::exec::store::{Key, ROUND, Read, Reads, Record, Value, merge};
+use crate::exec::store::{Key, ROUND, Read, Reads, Record, Value, merge, sort};
 #[cfg(feature = "profile")]
 use crate::observe::{Event, MemoOp};
 use crate::program::Cache;
@@ -156,6 +156,7 @@ impl Vm<'_> {
             let killed = self.view.meter.killed();
             let own = Read::part(ROUND, round);
             let reads = self.frame.reads.get_mut();
+            sort(reads);
             let head = reads.binary_search(&own).map(|at| reads.remove(at)).is_ok();
             let open = &self.frame.rounds;
             let alone = head

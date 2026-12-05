@@ -2,6 +2,8 @@ use std::any::Any;
 use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use std::collections::BTreeMap;
+
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use smallvec::SmallVec;
 
@@ -113,13 +115,19 @@ impl Read {
     }
 }
 
-/// A sorted set of reads.
+/// A set of reads, sorted once `sort` runs.
 pub(crate) type Reads = SmallVec<[Read; 4]>;
 
 pub(crate) fn add(reads: &mut Reads, read: Read) {
-    if let Err(at) = reads.binary_search(&read) {
-        reads.insert(at, read);
+    reads.push(read);
+    if reads.len() >= 16 && reads.len().is_power_of_two() {
+        sort(reads);
     }
+}
+
+pub(crate) fn sort(reads: &mut Reads) {
+    reads.sort_unstable();
+    reads.dedup();
 }
 
 pub(crate) fn merge(reads: &mut Reads, more: &[Read]) {
@@ -191,7 +199,8 @@ pub(crate) struct Record {
 }
 
 impl Record {
-    pub(crate) fn new(value: Value, reads: Reads, effects: Effects) -> Record {
+    pub(crate) fn new(value: Value, mut reads: Reads, effects: Effects) -> Record {
+        sort(&mut reads);
         let empty = effects.len() == [0; 3];
         Record {
             value,
@@ -204,7 +213,7 @@ impl Record {
 #[derive(Default)]
 pub(crate) struct Table {
     rows: FxHashMap<Key, Record>,
-    readers: FxHashMap<Read, Vec<Key>>,
+    readers: BTreeMap<Read, Vec<Key>>,
 }
 
 impl Table {
@@ -234,16 +243,20 @@ impl Table {
         let mut met: Vec<Read> = Vec::new();
         for &d in &delta {
             match d.at {
-                Pos::All => met.extend(self.readers.keys().filter(|r| r.res == d.res)),
+                Pos::All => met.extend(
+                    self.readers
+                        .range(d..)
+                        .map(|(r, _)| *r)
+                        .take_while(|r| r.res == d.res),
+                ),
                 _ => met.extend([d, Read::whole(d.res)]),
             }
         }
         let mut gone = Vec::new();
         for r in met {
             for k in self.readers.remove(&r).into_iter().flatten() {
-                let hit = (self.rows.get(&k)).is_some_and(|row| {
-                    row.reads.iter().any(|&r| delta.iter().any(|&d| d.meets(r)))
-                });
+                let hit =
+                    (self.rows.get(&k)).is_some_and(|row| row.reads.binary_search(&r).is_ok());
                 if hit {
                     self.rows.remove(&k);
                     gone.push(k);

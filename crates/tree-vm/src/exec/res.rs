@@ -4,7 +4,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::id::Id;
-use crate::exec::store::{Read, Reads, SLOT, add};
+use crate::exec::store::{Read, Reads, SLOT, add, sort};
 use crate::exec::{Failure, Fingerprint};
 use crate::plan::Item;
 use crate::program::out::Row;
@@ -173,6 +173,7 @@ fn slots(edges: &[Edge]) -> Reads {
         add(&mut reads, Read::part(SLOT, split(e.from_tree).0));
         add(&mut reads, Read::part(SLOT, split(e.to_tree).0));
     }
+    sort(&mut reads);
     reads
 }
 
