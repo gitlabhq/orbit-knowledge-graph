@@ -706,7 +706,7 @@ impl Scope<'_> {
             .map_or((spec, None), |(n, a)| (n, Some(a)));
         let step = match (virtual_name, name, attr) {
             (Some(("tag", Some(t))), ..) => Step::Tag(self.symbols.syms.intern(t)),
-            (Some(("field", Some(f))), ..) => Step::Field(self.symbols.fields.get(f)),
+            (Some(("field", Some(f))), ..) => Step::Field(self.symbols.fields.intern(f)),
             (Some(_), ..) => return Err(shape()),
             (None, name, attr) => match (name, attr) {
                 ("parent", None) => Step::Parent,
