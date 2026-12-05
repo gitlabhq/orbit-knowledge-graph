@@ -26,7 +26,7 @@ stages:
   canonicalize:
     - stage: imports
       rewrite:
-        - '(import_declaration $I:identifier)': '(__import (__source @$I $I) (__source_path @$I | replace(".", "/")) (__name @$I | split_last(".")))'
+        - '(import_declaration $I:identifier)': '(__import (__source @$I $I) (__source_path @$I | text(regex, "\.", "/")) (__name @$I | text(regex, "(?s)^.*\.", "")))'
     - stage: normalize
       rewrite:
         - '(__source_file #root)': '+ (__module_export (__import (__source "./*") (__source_path "./*") (__name "*")))'

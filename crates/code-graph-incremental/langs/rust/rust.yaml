@@ -26,7 +26,7 @@ data:
 
 define:
   producing(ROOT):
-    '(__call #awaited)': 'awaited_output($ROOT | follow(calls, site) | returned) or super(ROOT)'
+    '(__call #awaited)': 'awaited_output($ROOT | reach(calls.site, 1) | returned) or super(ROOT)'
     '_': 'super(ROOT)'
   awaited_output(ROOT):
     '(__def)': 'members($ROOT, "Output", "type") | aliased_type'
@@ -37,14 +37,14 @@ define:
     | import_source
   import_source(ROOT):
     '$I:(__import $ROOT:__name)': '$I | child("__source")'
-  impl_trait(ROOT): 'first(ancestors($ROOT), a => is_def(a)) | trait_of_impl'
+  impl_trait(ROOT): 'first(reach($ROOT, parent), a => is_def(a)) | trait_of_impl'
   trait_of_impl(ROOT):
     '(__def (__impl) $T:__supertype)': '$T'
   trait_clash(ROOT):
-    '_ when minus(fqn_twins($ROOT), fqn_twins($ROOT) | in_trait_impl)': none
+    '_ when difference(fqn_twins($ROOT), fqn_twins($ROOT) | in_trait_impl)': none
     '_ when impl_trait($ROOT)': 'fqn_twins($ROOT)'
-  fqn_twins(ROOT): "minus(select(under(file($ROOT)), '(__def)' by member_fqn($ROOT), member_fqn($ROOT)), $ROOT)"
-  member_fqn(ROOT): '$ROOT | tag_up("fqn") | concat("::", $ROOT | child("__defname"))'
+  fqn_twins(ROOT): 'difference(select(under(file($ROOT)), ''(__def)'' by member_fqn($ROOT), member_fqn($ROOT)), $ROOT)'
+  member_fqn(ROOT): '$ROOT | reach(parent, ta => reach(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, "::")'
   in_trait_impl(ROOT):
     '_ when impl_trait($ROOT)': '$ROOT'
 
@@ -64,8 +64,8 @@ stages:
         - '(visibility_modifier $$$V)': '(__visibility $$$V)'
     - stage: retag-refs
       rewrite:
-        - '(field_initializer field: $N value: $V)': '(__field @$N (__binding @$ROOT | position("id") | prepend("$value:") (__rhs @$V $V)))'
-        - '(shorthand_field_initializer $N)': '(__field @$N $N (__binding @$ROOT | position("id") | prepend("$value:") (__rhs @$N)))'
+        - '(field_initializer field: $N value: $V)': '(__field @$N (__binding @$ROOT | attr(id) | text(regex, "^", "$$value:") (__rhs @$V $V)))'
+        - '(shorthand_field_initializer $N)': '(__field @$N $N (__binding @$ROOT | attr(id) | text(regex, "^", "$$value:") (__rhs @$N)))'
         - '(field_initializer_list $$$F:__field)': '(__obj $$$F)'
         - '(field_expression value: $O:__ivar field: $F)': '%member($F, $O)'
         - '(field_expression value: $O field: $F)': '%member_text($F, $O)'
@@ -75,9 +75,9 @@ stages:
         - '(call_expression function: (parenthesized_expression $F:__member) arguments: $A)': '(__call (__property) (__callee $F) $A)'
         - '(call_expression function: (parenthesized_expression $F:__ivar) arguments: $A)': '(__call (__property) (__callee $F) $A)'
         - use: canonical_callee_calls
-        - '(binary_expression left: $L operator: $OP right: $R)': '(__call (__callee (__member @$OP | kind_name | map("+:add", "-:sub", "*:mul", "/:div", "%:rem", "&:bitand", "|:bitor", "^:bitxor", "<<:shl", ">>:shr", "==:eq", "!=:ne", "<:lt", "<=:le", ">:gt", ">=:ge") (__object @$L $L))) $R)'
-        - '(compound_assignment_expr left: $L operator: $OP right: $R)': '(__call (__callee (__member @$OP | kind_name | map("+=:add_assign", "-=:sub_assign", "*=:mul_assign", "/=:div_assign", "%=:rem_assign", "&=:bitand_assign", "|=:bitor_assign", "^=:bitxor_assign", "<<=:shl_assign", ">>=:shr_assign") (__object @$L $L))) $R)'
-        - '(unary_expression $OP $E)': '(__call (__callee (__member @$OP | kind_name | map("-:neg", "!:not", "*:deref") (__object @$E $E))))'
+        - '(binary_expression left: $L operator: $OP right: $R)': '(__call (__callee (__member @$OP | attr(kind) | text(regex, "^\+$", "add") | text(regex, "^\-$", "sub") | text(regex, "^\*$", "mul") | text(regex, "^/$", "div") | text(regex, "^%$", "rem") | text(regex, "^\&$", "bitand") | text(regex, "^\|$", "bitor") | text(regex, "^\^$", "bitxor") | text(regex, "^<<$", "shl") | text(regex, "^>>$", "shr") | text(regex, "^==$", "eq") | text(regex, "^!=$", "ne") | text(regex, "^<$", "lt") | text(regex, "^<=$", "le") | text(regex, "^>$", "gt") | text(regex, "^>=$", "ge") (__object @$L $L))) $R)'
+        - '(compound_assignment_expr left: $L operator: $OP right: $R)': '(__call (__callee (__member @$OP | attr(kind) | text(regex, "^\+=$", "add_assign") | text(regex, "^\-=$", "sub_assign") | text(regex, "^\*=$", "mul_assign") | text(regex, "^/=$", "div_assign") | text(regex, "^%=$", "rem_assign") | text(regex, "^\&=$", "bitand_assign") | text(regex, "^\|=$", "bitor_assign") | text(regex, "^\^=$", "bitxor_assign") | text(regex, "^<<=$", "shl_assign") | text(regex, "^>>=$", "shr_assign") (__object @$L $L))) $R)'
+        - '(unary_expression $OP $E)': '(__call (__callee (__member @$OP | attr(kind) | text(regex, "^\-$", "neg") | text(regex, "^!$", "not") | text(regex, "^\*$", "deref") (__object @$E $E))))'
         - '(index_expression $E:_*_named $I:_*_named)': '(__call (__callee (__member "index" (__object @$E $E))) $I)'
         - '(try_expression $E:__call)': '$E #unwrapped=true'
         - '(await_expression $E:__call)': '$E #awaited=true'
@@ -86,7 +86,7 @@ stages:
         - '(struct_expression name: $N body: $B)': '%call($N, $B)'
         - '(let_declaration pattern: $N value: (scoped_identifier path: $P name: $M:(identifier "/^[a-z]/")))': '(__binding @$N (__declaration) (__rhs (__member @$M (__object @$P $P (__qualifier)))))'
         - '(call_expression function: (scoped_identifier path: (self) name: $N) arguments: $A)': '%call($N, $A)'
-        - '(call_expression function: (scoped_identifier "/^(crate|super|std|core|alloc)::/" path: $P name: $N) arguments: $A)': '(__call (__import (__source @$P $P) (__source_path @$P | replace("::", "/") | regex_replace("^crate(/|$)", "")) (__name @$N)) (__callee @$N $N) $A)'
+        - '(call_expression function: (scoped_identifier "/^(crate|super|std|core|alloc)::/" path: $P name: $N) arguments: $A)': '(__call (__import (__source @$P $P) (__source_path @$P | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")) (__name @$N)) (__callee @$N $N) $A)'
         - '(call_expression function: (scoped_identifier path: (bracketed_type (qualified_type type: $T alias: $Q)) name: $N) arguments: $A)': '(__call (__callee (__member @$N (__object @$T $T) (__dispatch @$Q $Q))) $A)'
         - '(call_expression function: (scoped_identifier path: (generic_type type: $T) name: $N) arguments: $A)': '(__call (__callee (__member @$N (__object @$T $T (__qualifier)))) $A)'
         - '(call_expression function: (scoped_identifier path: $P name: $N) arguments: $A:(arguments (reference_expression value: $R:identifier)))': '(__call (__callee (__member @$N (__object @$P $P (__qualifier)) (__dispatch @$P (__object @$R)))) $A)'
@@ -100,37 +100,37 @@ stages:
         - '(type_parameter name: $T bounds: (trait_bounds **/$B:type_identifier))': '(__binding @$T (__qualifier) (__ssa_typed @$B))'
     - stage: imports
       rewrite:
-        - '(mod_item name: $N !(declaration_list))': '(__import (__source @$N) (__source_path @$N | prepend("self/")) (__name @$N)) #import_type=ModDeclaration'
+        - '(mod_item name: $N !(declaration_list))': '(__import (__source @$N) (__source_path @$N | text(regex, "^", "self/")) (__name @$N)) #import_type=ModDeclaration'
         - '(extern_crate_declaration name: $N alias: $A)': '(__import (__source @$N) (__source_path @$N) (__name @$N (__alias @$A))) #import_type=AliasedExternCrate'
         - '(extern_crate_declaration name: $N)': '(__import (__source @$N) (__source_path @$N) (__name @$N)) #import_type=ExternCrate'
-        - '(use_declaration (__visibility !(crate)) argument: (use_wildcard $P))': '(__import (__source @$P $P) (__source_path @$P | replace("::", "/") | regex_replace("^crate(/|$)", "")) (__name "*")) #import_type=ReExportGlob'
-        - '(use_declaration argument: (use_wildcard $P))': '(__import (__source @$P $P) (__source_path @$P | replace("::", "/") | regex_replace("^crate(/|$)", "")) (__name "*")) #import_type=GlobUse'
-        - '(use_declaration (__visibility !(crate)) argument: (use_as_clause path: $P alias: $A))': '(__import (__source @$P $P) (__source_path @$P | field("path") | replace("::", "/") | regex_replace("^crate(/|$)", "")) (__name @$P | field("name") (__alias @$A))) #import_type=ReExportAliased'
-        - '(use_declaration argument: (use_as_clause path: $P alias: $A))': '(__import (__source @$P $P) (__source_path @$P | field("path") | replace("::", "/") | regex_replace("^crate(/|$)", "")) (__name @$P | field("name") (__alias @$A))) #import_type=AliasedUse'
-        - '(use_declaration (__visibility !(crate)) argument: (scoped_use_list path: $P list: (use_list $$$E)))': '(use_group (__source @$P $P) (__source_path @$P | replace("::", "/") | regex_replace("^crate(/|$)", "")) $$$E:_*_named->pub_use_entry)'
-        - '(use_declaration argument: (scoped_use_list path: $P list: (use_list $$$E)))': '(use_group (__source @$P $P) (__source_path @$P | replace("::", "/") | regex_replace("^crate(/|$)", "")) $$$E:_*_named->use_entry)'
-        - '(use_declaration (__visibility !(crate)) argument: $A:scoped_identifier)': '(__import (__source @$A $A) (__source_path @$A | field("path") | replace("::", "/") | regex_replace("^crate(/|$)", "")) (__name @$A | field("name"))) #import_type=PubUse'
-        - '(use_declaration argument: $A:scoped_identifier)': '(__import (__source @$A $A) (__source_path @$A | field("path") | replace("::", "/") | regex_replace("^crate(/|$)", "")) (__name @$A | field("name"))) #import_type=Use'
+        - '(use_declaration (__visibility !(crate)) argument: (use_wildcard $P))': '(__import (__source @$P $P) (__source_path @$P | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")) (__name "*")) #import_type=ReExportGlob'
+        - '(use_declaration argument: (use_wildcard $P))': '(__import (__source @$P $P) (__source_path @$P | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")) (__name "*")) #import_type=GlobUse'
+        - '(use_declaration (__visibility !(crate)) argument: (use_as_clause path: $P alias: $A))': '(__import (__source @$P $P) (__source_path @$P | map(fx => first(reach(fx, field: path) | text, fx | text)) | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")) (__name @$P | map(fx => first(reach(fx, field: name) | text, fx | text)) (__alias @$A))) #import_type=ReExportAliased'
+        - '(use_declaration argument: (use_as_clause path: $P alias: $A))': '(__import (__source @$P $P) (__source_path @$P | map(fx => first(reach(fx, field: path) | text, fx | text)) | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")) (__name @$P | map(fx => first(reach(fx, field: name) | text, fx | text)) (__alias @$A))) #import_type=AliasedUse'
+        - '(use_declaration (__visibility !(crate)) argument: (scoped_use_list path: $P list: (use_list $$$E)))': '(use_group (__source @$P $P) (__source_path @$P | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")) $$$E:_*_named->pub_use_entry)'
+        - '(use_declaration argument: (scoped_use_list path: $P list: (use_list $$$E)))': '(use_group (__source @$P $P) (__source_path @$P | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")) $$$E:_*_named->use_entry)'
+        - '(use_declaration (__visibility !(crate)) argument: $A:scoped_identifier)': '(__import (__source @$A $A) (__source_path @$A | map(fx => first(reach(fx, field: path) | text, fx | text)) | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")) (__name @$A | map(fx => first(reach(fx, field: name) | text, fx | text)))) #import_type=PubUse'
+        - '(use_declaration argument: $A:scoped_identifier)': '(__import (__source @$A $A) (__source_path @$A | map(fx => first(reach(fx, field: path) | text, fx | text)) | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")) (__name @$A | map(fx => first(reach(fx, field: name) | text, fx | text)))) #import_type=Use'
         - '(use_declaration argument: $A:identifier)': '(__import (__source @$A) (__source_path "") (__name @$A)) #import_type=Use'
     - stage: import-entries
       rewrite:
-        - '(use_entry path: (self) alias: $A)': '(__import (__source @$ROOT | up_child("__source")) (__source_path @$ROOT | up_child("__source_path") | regex_replace("/?[^/]*$", "")) (__name @$ROOT | up_child("__source") | split_last("::") (__alias @$A))) #import_type=UseGroup'
-        - '(pub_use_entry path: (self) alias: $A)': '(__import (__source @$ROOT | up_child("__source")) (__source_path @$ROOT | up_child("__source_path") | regex_replace("/?[^/]*$", "")) (__name @$ROOT | up_child("__source") | split_last("::") (__alias @$A))) #import_type=PubUseGroup'
-        - '(use_entry "self")': '(__import (__source @$ROOT | up_child("__source")) (__source_path @$ROOT | up_child("__source_path") | regex_replace("/?[^/]*$", "")) (__name @$ROOT | up_child("__source") | split_last("::"))) #import_type=UseGroup'
-        - '(pub_use_entry "self")': '(__import (__source @$ROOT | up_child("__source")) (__source_path @$ROOT | up_child("__source_path") | regex_replace("/?[^/]*$", "")) (__name @$ROOT | up_child("__source") | split_last("::"))) #import_type=PubUseGroup'
-        - '(use_entry path: $N alias: $A)': '(__import (__source @$ROOT | up_child("__source") | concat("::", $ROOT | field("path"))) (__source_path @$ROOT | up_child("__source_path")) (__name @$N (__alias @$A))) #import_type=UseGroup'
-        - '(pub_use_entry path: $N alias: $A)': '(__import (__source @$ROOT | up_child("__source") | concat("::", $ROOT | field("path"))) (__source_path @$ROOT | up_child("__source_path")) (__name @$N (__alias @$A))) #import_type=PubUseGroup'
-        - '(use_entry)': '(__import (__source @$ROOT | up_child("__source") | concat("::", @$ROOT)) (__source_path @$ROOT | up_child("__source_path")) (__name @$ROOT)) #import_type=UseGroup'
-        - '(pub_use_entry)': '(__import (__source @$ROOT | up_child("__source") | concat("::", @$ROOT)) (__source_path @$ROOT | up_child("__source_path")) (__name @$ROOT)) #import_type=PubUseGroup'
+        - '(use_entry path: (self) alias: $A)': '(__import (__source @$ROOT | up_child("__source")) (__source_path @$ROOT | up_child("__source_path") | text(regex, "/?[^/]*$", "")) (__name @$ROOT | up_child("__source") | text(regex, "(?s)^.*::", "") (__alias @$A))) #import_type=UseGroup'
+        - '(pub_use_entry path: (self) alias: $A)': '(__import (__source @$ROOT | up_child("__source")) (__source_path @$ROOT | up_child("__source_path") | text(regex, "/?[^/]*$", "")) (__name @$ROOT | up_child("__source") | text(regex, "(?s)^.*::", "") (__alias @$A))) #import_type=PubUseGroup'
+        - '(use_entry "self")': '(__import (__source @$ROOT | up_child("__source")) (__source_path @$ROOT | up_child("__source_path") | text(regex, "/?[^/]*$", "")) (__name @$ROOT | up_child("__source") | text(regex, "(?s)^.*::", ""))) #import_type=UseGroup'
+        - '(pub_use_entry "self")': '(__import (__source @$ROOT | up_child("__source")) (__source_path @$ROOT | up_child("__source_path") | text(regex, "/?[^/]*$", "")) (__name @$ROOT | up_child("__source") | text(regex, "(?s)^.*::", ""))) #import_type=PubUseGroup'
+        - '(use_entry path: $N alias: $A)': '(__import (__source @$ROOT | up_child("__source") | union($ROOT | map(fx => first(reach(fx, field: path) | text, fx | text))) | text(join, "::")) (__source_path @$ROOT | up_child("__source_path")) (__name @$N (__alias @$A))) #import_type=UseGroup'
+        - '(pub_use_entry path: $N alias: $A)': '(__import (__source @$ROOT | up_child("__source") | union($ROOT | map(fx => first(reach(fx, field: path) | text, fx | text))) | text(join, "::")) (__source_path @$ROOT | up_child("__source_path")) (__name @$N (__alias @$A))) #import_type=PubUseGroup'
+        - '(use_entry)': '(__import (__source @$ROOT | up_child("__source") | union(@$ROOT) | text(join, "::")) (__source_path @$ROOT | up_child("__source_path")) (__name @$ROOT)) #import_type=UseGroup'
+        - '(pub_use_entry)': '(__import (__source @$ROOT | up_child("__source") | union(@$ROOT) | text(join, "::")) (__source_path @$ROOT | up_child("__source_path")) (__name @$ROOT)) #import_type=PubUseGroup'
         - '(use_group $$$I:__import)': '$$$I'
     - stage: patterns
       rewrite:
-        - '(tuple_struct_pattern type: $T !(remaining_field_pattern) $$$P:_*_named)': '(unpack_pattern (__object @$ROOT | position("id") | prepend("$binding:")) (unpack_positions $$$P:_*_named->unpack_position))'
-        - '(tuple_pattern !(remaining_field_pattern) $$$P:_*_named)': '(unpack_pattern (__object @$ROOT | position("id") | prepend("$binding:")) (unpack_positions $$$P:_*_named->unpack_position))'
+        - '(tuple_struct_pattern type: $T !(remaining_field_pattern) $$$P:_*_named)': '(unpack_pattern (__object @$ROOT | attr(id) | text(regex, "^", "$$binding:")) (unpack_positions $$$P:_*_named->unpack_position))'
+        - '(tuple_pattern !(remaining_field_pattern) $$$P:_*_named)': '(unpack_pattern (__object @$ROOT | attr(id) | text(regex, "^", "$$binding:")) (unpack_positions $$$P:_*_named->unpack_position))'
         - '(field_pattern name: $N pattern: $P:unpack_pattern)': '(unpack_field (__name @$N) $P)'
         - '(field_pattern name: $N pattern: $P)': '(unpack_field @$P $P (__name @$N))'
         - '(field_pattern name: $N)': '(unpack_field @$N (__name @$N))'
-        - '(struct_pattern $$$P:unpack_field)': '(unpack_pattern (__object @$ROOT | position("id") | prepend("$binding:")) $$$P)'
+        - '(struct_pattern $$$P:unpack_field)': '(unpack_pattern (__object @$ROOT | attr(id) | text(regex, "^", "$$binding:")) $$$P)'
     - stage: classify
       rewrite:
         - '(reference_expression value: $V:__call)': '$V'
@@ -185,7 +185,7 @@ stages:
         - '(enum_item name: $N body: $B)': '(__def (__defname @$N) (__enum) $B)'
         - '(trait_item name: $N bounds: (trait_bounds $$$SUPERS:type_identifier|scoped_type_identifier) body: $B)': '(__def (__defname @$N) (__trait) $$$SUPERS=>__supertype $B)'
         - '(trait_item name: $N body: $B)': '(__def (__defname @$N) (__trait) $B)'
-        - '(impl_item **/(type_parameter $TP) trait: $T type: $TY body: $B) when @$TY | in(@$TP)': '(__def (__impl) (__supertype @$T $T) $B)'
+        - '(impl_item **/(type_parameter $TP) trait: $T type: $TY body: $B) when @$TY | text | intersect(text(@$TP))': '(__def (__impl) (__supertype @$T $T) $B)'
         - '(impl_item trait: $T:(type_identifier "Deref") type: $TY body: $B **/(__def (__defname "Target") (__type_alias) $TG:__ssa_typed))': '(__def (__defname @$TY $TY) (__impl) (__alias "Self") (__supertype @$T) (__supertype @$TG) $B)'
         - '(impl_item trait: $T:(scoped_type_identifier name: (type_identifier "Deref")) type: $TY body: $B **/(__def (__defname "Target") (__type_alias) $TG:__ssa_typed))': '(__def (__defname @$TY $TY) (__impl) (__alias "Self") (__supertype @$T $T) (__supertype @$TG) $B)'
         - '(impl_item trait: $T type: (generic_type type: $TY) body: $B)': '(__def (__defname @$TY $TY) (__impl) (__alias "Self") (__supertype @$T $T) $B)'
@@ -197,14 +197,14 @@ stages:
         - '(__ssa_return_type $G:(generic_type type_arguments: (type_arguments $A:_*_named $$$REST)))': '(__ssa_return_type @$ROOT $G (__type_arg @$A $A))'
     - stage: scoped-supertypes
       rewrite:
-        - '(__object $T:scoped_type_identifier)': '(__object (__member @$T | field("name") $T (__object @$T | field("path"))))'
-        - '(__supertype "/::/")': '(__supertype @$ROOT | split_last("::") (__import (__source @$ROOT | regex_replace("::[^:]*$", "")) (__source_path @$ROOT | regex_replace("::[^:]*$", "") | replace("::", "/") | regex_replace("^crate(/|$)", "")) (__name @$ROOT | split_last("::"))))'
+        - '(__object $T:scoped_type_identifier)': '(__object (__member @$T | map(fx => first(reach(fx, field: name) | text, fx | text)) $T (__object @$T | map(fx => first(reach(fx, field: path) | text, fx | text)))))'
+        - '(__supertype "/::/")': '(__supertype @$ROOT | text(regex, "(?s)^.*::", "") (__import (__source @$ROOT | text(regex, "::[^:]*$", "")) (__source_path @$ROOT | text(regex, "::[^:]*$", "") | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")) (__name @$ROOT | text(regex, "(?s)^.*::", ""))))'
     - stage: tuple-fields
       rewrite:
-        - '(unpack_position $O:__object $$$P)': '(unpack_field (__name @$ROOT | position("sibling")) (unpack_pattern $O $$$P))'
-        - '(unpack_position $N:identifier)': '(unpack_field @$N (__name @$ROOT | position("sibling")))'
-        - '(unpack_position)': '(unpack_field @$ROOT (__name @$ROOT | position("sibling")))'
-        - '(tuple_field)': '(__def (__defname @$ROOT | position("sibling")) (__field_def))'
+        - '(unpack_position $O:__object $$$P)': '(unpack_field (__name @$ROOT | attr(sibling)) (unpack_pattern $O $$$P))'
+        - '(unpack_position $N:identifier)': '(unpack_field @$N (__name @$ROOT | attr(sibling)))'
+        - '(unpack_position)': '(unpack_field @$ROOT (__name @$ROOT | attr(sibling)))'
+        - '(tuple_field)': '(__def (__defname @$ROOT | attr(sibling)) (__field_def))'
     - stage: ssa-cleanup
       rewrite:
         - '(unpack_field $N:__name $P:unpack_pattern)': '(unpack (__binding @$P | child("__object") (__rhs (__member @$N $N (__object @$ROOT | up_child("__object"))))) $P)'
@@ -212,11 +212,11 @@ stages:
         - '(arguments $$$V:_*_named)': '(__args $$$V:_*_named->tuple_value)'
     - stage: positional-fields
       rewrite:
-        - '(tuple_value $F:__field $$$REST:__field)': '(__field @$ROOT | position("sibling") (__binding @$ROOT | position("id") | prepend("$value:") (__rhs (__obj $F $$$REST))))'
-        - '(tuple_value $I:__import $C:__callee $$$REST)': '(__field @$ROOT | position("sibling") (__binding @$ROOT | position("id") | prepend("$value:") (__rhs (__call $I $C $$$REST))))'
-        - '(tuple_value $C:__callee $$$REST)': '(__field @$ROOT | position("sibling") (__binding @$ROOT | position("id") | prepend("$value:") (__rhs (__call $C $$$REST))))'
-        - '(tuple_value $P:closure_parameters $$$REST)': '(__field @$ROOT | position("sibling") (__binding @$ROOT | position("id") | prepend("$value:") (__rhs (__lambda $P $$$REST))))'
-        - '(tuple_value)': '(__field @$ROOT | position("sibling") (__binding @$ROOT | position("id") | prepend("$value:") (__rhs @$ROOT $ROOT)))'
+        - '(tuple_value $F:__field $$$REST:__field)': '(__field @$ROOT | attr(sibling) (__binding @$ROOT | attr(id) | text(regex, "^", "$$value:") (__rhs (__obj $F $$$REST))))'
+        - '(tuple_value $I:__import $C:__callee $$$REST)': '(__field @$ROOT | attr(sibling) (__binding @$ROOT | attr(id) | text(regex, "^", "$$value:") (__rhs (__call $I $C $$$REST))))'
+        - '(tuple_value $C:__callee $$$REST)': '(__field @$ROOT | attr(sibling) (__binding @$ROOT | attr(id) | text(regex, "^", "$$value:") (__rhs (__call $C $$$REST))))'
+        - '(tuple_value $P:closure_parameters $$$REST)': '(__field @$ROOT | attr(sibling) (__binding @$ROOT | attr(id) | text(regex, "^", "$$value:") (__rhs (__lambda $P $$$REST))))'
+        - '(tuple_value)': '(__field @$ROOT | attr(sibling) (__binding @$ROOT | attr(id) | text(regex, "^", "$$value:") (__rhs @$ROOT $ROOT)))'
         - '(__ssa_return $V:identifier)': '%return_value($V)'
         - '(__ssa_arm $V:identifier)': '(__ssa_arm (__rhs @$V $V))'
         - '(__ssa_arm (block $V:identifier))': '(__ssa_arm (__rhs @$V $V))'
@@ -234,20 +234,20 @@ stages:
         - '(__def (__static_constant))': '#value=true'
     - stage: tag-module-path
       rewrite:
-        - '$M:__source_file': '#mod_self=@$M | regex_replace("\.rs$", "") | regex_replace("(^|/)(mod|lib|main)$", "")'
-        - '(__import (__source_path "/^(self|super)(/|$)/"))': '#source_rel=$ROOT | child("__source_path") | regex_replace("^self(/|$)", "./") | regex_loop("super(/|$)", "../")'
+        - '$M:__source_file': '#mod_self=@$M | text(regex, "\.rs$", "") | text(regex, "(^|/)(mod|lib|main)$", "")'
+        - '(__import (__source_path "/^(self|super)(/|$)/"))': '#source_rel=$ROOT | child("__source_path") | text(regex, "^self(/|$)", "./") | regex_loop("super(/|$)", "../")'
     - stage: resolve-paths
       rewrite:
         - '(__import)': '#resolved_source=$ROOT | child("__source_path")'
-        - '(__import (__source_path "/^(self|super)(/|$)/"))': '#resolved_source=$ROOT | tag_up("mod_self") | concat("/", $ROOT | tag("source_rel")) | regex_replace("(^|/)\./", "$1") | regex_loop("[^/]+/\.\./", "") | regex_replace("/$", "") | regex_replace("^/", "")'
+        - '(__import (__source_path "/^(self|super)(/|$)/"))': '#resolved_source=$ROOT | reach(parent, ta => reach(ta, tag: mod_self)) | union($ROOT | reach(tag: source_rel)) | text(join, "/") | text(regex, "(^|/)\./", "$1") | regex_loop("[^/]+/\.\./", "") | text(regex, "/$", "") | text(regex, "^/", "")'
 
   project:
     - stage: crate_roots
       before: source_roots
       rewrite:
         - '(__dir (__file "Cargo.toml"))': '+ (__crate_root)'
-        - '(__dir (__file "Cargo.toml" (__obj (__field "package" (__obj $$$B (__field "name" $N:__str))))))': '#crate=@$N | replace("-", "_")'
-        - '(__dir (__file "Cargo.toml" (__obj (__field "package" (__obj $$$B (__field "name" $N:__str))))))': '+ (__alias @$N | replace("-", "_") (__str @$ROOT | tree_path | regex_replace("$", "/src") | regex_replace("^/", "")))'
+        - '(__dir (__file "Cargo.toml" (__obj (__field "package" (__obj $$$B (__field "name" $N:__str))))))': '#crate=@$N | text(regex, "\-", "_")'
+        - '(__dir (__file "Cargo.toml" (__obj (__field "package" (__obj $$$B (__field "name" $N:__str))))))': '+ (__alias @$N | text(regex, "\-", "_") (__str @$ROOT | tree_path | text(regex, "$", "/src") | text(regex, "^/", "")))'
         - '(__dir (__file "lib.rs"))': '+ (__source_root)'
         - '(__dir (__file "main.rs"))': '+ (__source_root)'
 
@@ -255,22 +255,22 @@ stages:
     - stage: module
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #file_path=@$M #module_path=$M | source_root_rel | regex_replace("\.rs$", "") | regex_replace("(^|/)(mod|lib|main)$", "") | replace("/", "::")'
+        - '$M:__source_file': '#entity=File #file_path=@$M #module_path=$M | source_root_rel | text(regex, "\.rs$", "") | text(regex, "(^|/)(mod|lib|main)$", "") | text(regex, "/", "::")'
     - stage: fqn
       rewrite:
-        - '$M:__source_file': '#fqn=$M | file_dir | inherited_tag("crate") | concat(%fqn_separator, $M | tag("module_path")) | keep_last(%fqn_separator, 64, 4096)'
+        - '$M:__source_file': '#fqn=$M | file_dir | map(ix => first(reach(ix, tag: crate), reach(ix, parent, ta => reach(ta, tag: crate)))) | union($M | reach(tag: module_path)) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)'
         - use: def_fqn
-        - '(__def (__impl)) when impl_alias_source($ROOT)': '#fqn=$ROOT | impl_alias_source | regex_replace("^crate::", "")'
+        - '(__def (__impl)) when impl_alias_source($ROOT)': '#fqn=$ROOT | impl_alias_source | text(regex, "^crate::", "")'
     - stage: trait_collisions
       rewrite:
-        - '(__def) when trait_clash($ROOT)': '#fqn=$ROOT | tag_up("fqn") | concat("::<", impl_trait($ROOT)) | concat(">::", $ROOT | child("__defname"))'
+        - '(__def) when trait_clash($ROOT)': '#fqn=$ROOT | reach(parent, ta => reach(ta, tag: fqn)) | union(impl_trait($ROOT)) | text(join, "::<") | union($ROOT | child("__defname")) | text(join, ">::")'
     - use: def_types
     - stage: def_type_names
       rewrite:
         - '(__def (__impl) $ROOT:(__def (__function)))': '#def_type=AssociatedFunction'
         - '(__def (__trait) $ROOT:(__def (__function)))': '#def_type=AssociatedFunction'
-        - '(__def (__class))': '#def_type=$ROOT | tag("flavor") | map("module:Module") or "Class"'
-        - '(__def (__struct))': '#def_type=$ROOT | tag("flavor") | map("union:Union") or "Struct"'
+        - '(__def (__class))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^module$", "Module") or "Class"'
+        - '(__def (__struct))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^union$", "Union") or "Struct"'
         - '(__def (__enum_variant))': '#def_type=Variant'
         - '(__def (__macro))': '#def_type=Macro'
     - use: display_imports

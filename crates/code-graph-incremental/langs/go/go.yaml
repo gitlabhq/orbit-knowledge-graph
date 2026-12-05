@@ -25,10 +25,10 @@ data:
 
 define:
   override other_parts(ROOT): >-
-    minus(union(select(under(file($ROOT)), '(__def $N:__defname)', $ROOT | child("__defname")),
+    difference(union(select(under(file($ROOT)), '(__def $N:__defname)', $ROOT | child("__defname")),
     select(files, '(__def $N:__defname)' by $ROOT | package_name, $ROOT | package_name)), $ROOT)
     | impl_pair($ROOT)
-  package_name(ROOT): '$ROOT | child("__defname") | concat("@", $ROOT | tag_up("file_dir") or ".")'
+  package_name(ROOT): '$ROOT | child("__defname") | union($ROOT | reach(parent, ta => reach(ta, tag: file_dir)) or ".") | text(join, "@")'
 
 stages:
   canonicalize:
@@ -53,9 +53,9 @@ stages:
         - '(call_expression function: $F arguments: $A)': '%call($F, $A)'
     - stage: imports
       rewrite:
-        - '(import_spec name: $A:package_identifier path: (interpreted_string_literal $P:interpreted_string_literal_content))': '(__import (__source @$P) (__source_path @$P | regex_replace("$", "/*")) (__name @$P | split_last("/") (__package) (__alias @$A)))'
-        - '(import_spec name: (dot) path: (interpreted_string_literal $P:interpreted_string_literal_content))': '(__import (__source @$P) (__source_path @$P | regex_replace("$", "/*")) (__name @$P | split_last("/") (__ssa_hint "*")))'
-        - '(import_spec path: (interpreted_string_literal $P:interpreted_string_literal_content))': '(__import (__source @$P) (__source_path @$P | regex_replace("$", "/*")) (__name @$P | split_last("/") (__package)))'
+        - '(import_spec name: $A:package_identifier path: (interpreted_string_literal $P:interpreted_string_literal_content))': '(__import (__source @$P) (__source_path @$P | text(regex, "$", "/*")) (__name @$P | text(regex, "(?s)^.*/", "") (__package) (__alias @$A)))'
+        - '(import_spec name: (dot) path: (interpreted_string_literal $P:interpreted_string_literal_content))': '(__import (__source @$P) (__source_path @$P | text(regex, "$", "/*")) (__name @$P | text(regex, "(?s)^.*/", "") (__ssa_hint "*")))'
+        - '(import_spec path: (interpreted_string_literal $P:interpreted_string_literal_content))': '(__import (__source @$P) (__source_path @$P | text(regex, "$", "/*")) (__name @$P | text(regex, "(?s)^.*/", "") (__package)))'
     - stage: classify
       rewrite:
         - '(short_var_declaration left: (expression_list $N:identifier) right: (expression_list $R:__struct_lit))': '(__binding @$N (__declaration) (__ssa_typed @$R) $R)'
@@ -102,15 +102,15 @@ stages:
     - stage: modules
       before: source_roots
       rewrite:
-        - '(__file "go.mod" (__field "module" $V:__str))': '(__file "go.mod" (__alias @$V | regex_replace("$", "/*") (__str @$ROOT | tree_path | regex_replace("go\.mod$", "*"))))'
+        - '(__file "go.mod" (__field "module" $V:__str))': '(__file "go.mod" (__alias @$V | text(regex, "$", "/*") (__str @$ROOT | tree_path | text(regex, "go\.mod$", "*"))))'
 
   display:
     - stage: fqn
       before: language
       rewrite:
         - '$M:__source_file': '#entity=File #fqn=$M | child("__package") #file_path=@$M'
-        - '(__def (__impl))': '#entity=Definition #file_path=$ROOT | tag_up("file_path")'
-        - '(__def !(__impl))': '#entity=Definition #fqn=$ROOT | tag_up("fqn") | concat(".", $ROOT | child("__defname")) | keep_last(".", 64, 4096) #file_path=$ROOT | tag_up("file_path")'
+        - '(__def (__impl))': '#entity=Definition #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path))'
+        - '(__def !(__impl))': '#entity=Definition #fqn=$ROOT | reach(parent, ta => reach(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, ".") | keep_last(".", 64, 4096) #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path))'
     - use: def_types
     - stage: imports
       rewrite:

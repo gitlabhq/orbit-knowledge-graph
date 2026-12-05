@@ -18,4 +18,4 @@ stages:
         - '$M:__source_file': '#entity=File #file_path=@$M'
     - stage: fqn
       rewrite:
-        - '(__def)': '#entity=Definition #definition_span=true #def_type=Variable #fqn=$ROOT | tag_up("file_path") | concat("::", "default") #file_path=$ROOT | tag_up("file_path")'
+        - '(__def)': '#entity=Definition #definition_span=true #def_type=Variable #fqn=$ROOT | reach(parent, ta => reach(ta, tag: file_path)) | union("default") | text(join, "::") #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path))'

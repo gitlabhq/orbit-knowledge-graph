@@ -37,7 +37,7 @@ stages:
         - '(container_field name: $N:identifier)': '(__def (__defname @$N) (__field_def))'
     - stage: imports
       rewrite:
-        - '(variable_declaration $N:identifier (builtin_function (builtin_identifier "@import") (arguments (string $S:(string_content "/[.]zig$/")))))': '(__import (__source @$S) (__source_path @$S | regex_replace("[.]zig$", "") | prepend("./")) (__name "*" (__alias @$N)))'
+        - '(variable_declaration $N:identifier (builtin_function (builtin_identifier "@import") (arguments (string $S:(string_content "/[.]zig$/")))))': '(__import (__source @$S) (__source_path @$S | text(regex, "[.]zig$", "") | text(regex, "^", "./")) (__name "*" (__alias @$N)))'
         - '(variable_declaration $N:identifier (builtin_function (builtin_identifier "@import") (arguments (string $S:string_content))))': '(__import (__source @$S) (__source_path @$S) (__name @$S (__alias @$N)))'
     - stage: retag-refs
       rewrite:
@@ -63,7 +63,7 @@ stages:
         - '(function_declaration name: $N:identifier $P:parameters type:? $RT:identifier body: $B:block)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $P $B)'
         - '(function_declaration name: $N:identifier $P:parameters $$$R)': '(__def (__defname @$N) (__function) $P)'
         - '(test_declaration (string $S:string_content) $B:block)': '(__def (__defname @$S) (__function) $B) #flavor=test'
-        - '(test_declaration $B:block)': '(__def (__defname @$ROOT | position("start_line") | prepend("test@L")) (__function) $B) #flavor=test'
+        - '(test_declaration $B:block)': '(__def (__defname @$ROOT | attr(start_line) | text(regex, "^", "test@L")) (__function) $B) #flavor=test'
     - stage: ssa-cleanup
       rewrite:
         - '(block $$$B)': '(__scope $$$B)'
@@ -84,8 +84,8 @@ stages:
     - use: def_types
     - stage: def_type_names
       rewrite:
-        - '(__def (__struct))': '#def_type=$ROOT | tag("flavor") | map("union:Union") or "Struct"'
-        - '(__def (__function))': '#def_type=$ROOT | tag("flavor") | map("test:Test") or "Function"'
+        - '(__def (__struct))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^union$", "Union") or "Struct"'
+        - '(__def (__function))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^test$", "Test") or "Function"'
         - '(__def (__constant))': '#def_type=Const'
         - '(__def (__variable))': '#def_type=Var'
     - use: display_wildcard_imports

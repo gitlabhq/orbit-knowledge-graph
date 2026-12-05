@@ -27,18 +27,18 @@ define:
   override imported_name(name, at):
     body: >-
       select(under(file(at)), '(__import $ROOT:__name)' by local_name($ROOT), name) | target_of
-      or parent(at) | follow(imports, site) | follow(imports, from) | exported(name)
+      or parent(at) | reach(imports.site, 1) | reach(imports, 1) | exported(name)
 
 stages:
   canonicalize:
     - stage: imports
       rewrite:
-        - '(call target: (identifier "alias") (arguments (dot left: $L:alias right: (tuple $$$M:alias))))': '(__import (__source @$L) (__source_path @$L | replace(".", "/")) $$$M->__name) #import_type=Alias'
-        - '(call target: (identifier "alias") (arguments $A:alias (keywords (pair value: $T:alias))))': '(__import (__source @$A | regex_replace("(^|\.)[^.]+$", "")) (__source_path @$A | regex_replace("(^|\.)[^.]+$", "") | replace(".", "/")) (__name @$A | split_last(".") (__alias @$T))) #import_type=Alias'
-        - '(call target: (identifier "alias") (arguments $A:alias))': '(__import (__source @$A | regex_replace("(^|\.)[^.]+$", "")) (__source_path @$A | replace(".", "/")) (__name @$A | split_last("."))) #import_type=Alias'
-        - '(call target: (identifier "import") (arguments $A:alias $$$R))': '(__import (__source @$A) (__source_path @$A | replace(".", "/")) (__name @$A (__ssa_hint "*"))) #import_type=Import #callable=true'
-        - '(call target: (identifier "require") (arguments $A:alias $$$R))': '(__import (__source @$A | regex_replace("(^|\.)[^.]+$", "")) (__source_path @$A | replace(".", "/")) (__name @$A | split_last("."))) #import_type=Require'
-        - '(call target: (identifier "use") (arguments $A:alias $$$R))': '(__import (__source @$A | regex_replace("(^|\.)[^.]+$", "")) (__source_path @$A | replace(".", "/")) (__name @$A | split_last("."))) #import_type=Use'
+        - '(call target: (identifier "alias") (arguments (dot left: $L:alias right: (tuple $$$M:alias))))': '(__import (__source @$L) (__source_path @$L | text(regex, "\.", "/")) $$$M->__name) #import_type=Alias'
+        - '(call target: (identifier "alias") (arguments $A:alias (keywords (pair value: $T:alias))))': '(__import (__source @$A | text(regex, "(^|\.)[^.]+$", "")) (__source_path @$A | text(regex, "(^|\.)[^.]+$", "") | text(regex, "\.", "/")) (__name @$A | text(regex, "(?s)^.*\.", "") (__alias @$T))) #import_type=Alias'
+        - '(call target: (identifier "alias") (arguments $A:alias))': '(__import (__source @$A | text(regex, "(^|\.)[^.]+$", "")) (__source_path @$A | text(regex, "\.", "/")) (__name @$A | text(regex, "(?s)^.*\.", ""))) #import_type=Alias'
+        - '(call target: (identifier "import") (arguments $A:alias $$$R))': '(__import (__source @$A) (__source_path @$A | text(regex, "\.", "/")) (__name @$A (__ssa_hint "*"))) #import_type=Import #callable=true'
+        - '(call target: (identifier "require") (arguments $A:alias $$$R))': '(__import (__source @$A | text(regex, "(^|\.)[^.]+$", "")) (__source_path @$A | text(regex, "\.", "/")) (__name @$A | text(regex, "(?s)^.*\.", ""))) #import_type=Require'
+        - '(call target: (identifier "use") (arguments $A:alias $$$R))': '(__import (__source @$A | text(regex, "(^|\.)[^.]+$", "")) (__source_path @$A | text(regex, "\.", "/")) (__name @$A | text(regex, "(?s)^.*\.", ""))) #import_type=Use'
     - stage: defs
       rewrite:
         - '(call target: (identifier "defmodule") (arguments $A:alias) (do_block $$$B))': '(__def (__defname @$A) (__class) $$$B)'
@@ -63,7 +63,7 @@ stages:
         - '(call target: (identifier "for") $$$X)': '%loop($$$X)'
     - stage: retag-calls
       rewrite:
-        - '(call target: (dot left: $M:alias right: $F:identifier) $A:arguments)': '(ex_ref (__import (__source @$M) (__source_path @$M | replace(".", "/")) (__name @$M | split_last("."))) (__call (__callee (__member @$F (__object @$M | split_last(".") $M))) $A)) #import_type@__import=Module'
+        - '(call target: (dot left: $M:alias right: $F:identifier) $A:arguments)': '(ex_ref (__import (__source @$M) (__source_path @$M | text(regex, "\.", "/")) (__name @$M | text(regex, "(?s)^.*\.", ""))) (__call (__callee (__member @$F (__object @$M | text(regex, "(?s)^.*\.", "") $M))) $A)) #import_type@__import=Module'
         - '(call target: (dot left: $M:identifier right: $F:identifier) $A:arguments)': '(__call (__callee %member_text($F, $M)) $A)'
         - '(call target: $F:identifier $A:arguments $$$B)': '(__call (__callee @$F $F) $A $$$B) #implicit_self=true'
     - stage: lexical-scopes
@@ -71,7 +71,7 @@ stages:
         - '(do_block $$$B)': '(__scope $$$B) #hoisted=true'
     - stage: tag-defs
       rewrite:
-        - '(__def (__class))': '#declares_type=true #value=true #exports=$ROOT | child("__defname") | split_last(".")'
+        - '(__def (__class))': '#declares_type=true #value=true #exports=$ROOT | child("__defname") | text(regex, "(?s)^.*\.", "")'
         - use: function_def_tags
         - '(__def (__class))': '#value=true #declares_type=true #scoped=true #hoisted=true'
     - use: tag_file_dir

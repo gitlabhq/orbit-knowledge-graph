@@ -12,10 +12,10 @@ data:
 define:
   offer_table(module):
     body:
-      '_ when module | regex_match("[.](h|hh|hpp|hxx)$")': >-
+      '_ when module | text(regex, "(?s)^.*(?:[.](h|hh|hpp|hxx)$).*$", "<>") | intersect("<>")': >-
         prefer(prefer(super(module),
-        named_entries(minus(select(files, '(__source_file)' by $ROOT | stem, module | stem), module))),
-        named_entries(select(files, '(__source_file)' by $ROOT | regex_replace("^(.*/)?([^/]*)[.](c|cc|cpp|cxx|m)$", "$2"), module | stem | split_last("/"))))
+        named_entries(difference(select(files, '(__source_file)' by $ROOT | stem, module | stem), module))),
+        named_entries(select(files, '(__source_file)' by $ROOT | text(regex, "^(.*/)?([^/]*)[.](c|cc|cpp|cxx|m)$", "$2"), module | stem | text(regex, "(?s)^.*/", ""))))
       '_': 'super(module)'
 
 fragments:

@@ -47,8 +47,8 @@ stages:
   canonicalize:
     - stage: imports
       rewrite:
-        - '(preproc_include path: $S:string_literal)': '(__import (__source @$S $S) (__source_path @$S | regex_replace("^.", "") | regex_replace(".$", "") | prepend("./")) (__name "*"))'
-        - '(preproc_include path: $S:system_lib_string)': '(__import (__source @$S) (__source_path @$S | strip("<") | strip_suffix(">")) (__name "*"))'
+        - '(preproc_include path: $S:string_literal)': '(__import (__source @$S $S) (__source_path @$S | text(regex, "^.", "") | text(regex, ".$", "") | text(regex, "^", "./")) (__name "*"))'
+        - '(preproc_include path: $S:system_lib_string)': '(__import (__source @$S) (__source_path @$S | text(regex, "^<", "") | text(regex, ">$", "")) (__name "*"))'
     - stage: normalize
       rewrite:
         - '(return_statement $$$V)': '(__ssa_return $$$V)'
@@ -95,7 +95,7 @@ stages:
     - stage: fqn
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #fqn=@$M | stem | split_last("/") #file_path=@$M'
+        - '$M:__source_file': '#entity=File #fqn=@$M | stem | text(regex, "(?s)^.*/", "") #file_path=@$M'
         - use: def_fqn_except_impl
     - use: def_types
     - stage: def_type_names
