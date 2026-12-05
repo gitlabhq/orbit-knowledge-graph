@@ -157,12 +157,8 @@ A build only produces an image.
 Orbit-next runs as its own Argo CD application, `services/gkg-orbit-next`, in the same environment and cluster as production.
 Its image tag is bumped by a merge request, as production's is, so the team chooses when orbit-next changes.
 
-When a deploy brings in a merge request whose schema changed, orbit-next graph database and NATS state are reset, and orbit-next rebuilds from the datalake.
-This indexes the whole allowlist again, code included, and takes hours.
-Routing to orbit-next is off until the rebuild completes, as in the first production build, because after a reset the dispatcher marks the new version active at once and the web servers would serve empty or partial tables.
-Routing is turned off with a switch in the Gateway's routing values.
-The bump merge request says when a deploy resets orbit-next.
 At most one orbit-next merge request that changes the schema is on orbit-next at a time.
+A schema merge request that changes its tables after it is on orbit-next bumps its schema version.
 
 ### What orbit-next indexes
 
@@ -242,12 +238,11 @@ Each is a separate change, made before orbit-next runs:
 ## Consequences
 
 - Orbit-next is a second production-sized workload for the allowlisted namespaces: ClickHouse storage, indexer compute, and a node pool.
-- Every orbit-next deploy that resets the schema reads the datalake and fetches code for the allowlist again.
+- Every orbit-next deploy with a schema change reads the datalake and fetches code for the allowlist again.
   Schema-changing merge requests should be close to final before they get the orbit-next label.
 - Team members on orbit-next see a different Orbit from customers, including bugs from changes under test.
 - Team members get empty results for namespaces outside the allowlist, such as customer groups, while routing is on.
   A team member who needs those results must be taken off orbit-next.
-- Team members go back to production for the hours each orbit-next reset takes.
 - Orbit-next branch rebuild is new CI to own, plus a cleanup policy for `orbit-next-*` image tags.
 - Orbit-next web servers hold production secrets, so orbit-next can only ever run reviewed code.
 - Orbit-next's NATS is another cluster to run, and production's NATS keeps a second copy of Siphon's stream.
