@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use std::collections::BTreeMap;
 
-use rustc_hash::{FxBuildHasher, FxHashMap};
+use hashbrown::HashTable;
+use rustc_hash::FxBuildHasher;
 use smallvec::SmallVec;
 
 use crate::base::id::Id;
@@ -205,28 +206,60 @@ impl Record {
 
 #[derive(Default)]
 pub(crate) struct Table {
-    rows: FxHashMap<Key, Record>,
-    readers: BTreeMap<Read, Vec<Key>>,
+    ids: HashTable<u32>,
+    rows: Vec<Option<(Key, Record)>>,
+    free: Vec<u32>,
+    readers: BTreeMap<Read, Vec<u32>>,
 }
 
 impl Table {
+    fn id(&self, k: &Key) -> Option<u32> {
+        let rows = &self.rows;
+        let same = |&id: &u32| rows[id as usize].as_ref().is_some_and(|(key, _)| key == k);
+        self.ids.find(FxBuildHasher.hash_one(k), same).copied()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.ids.len()
+    }
+
     pub(crate) fn get(&self, k: &Key) -> Option<&Record> {
-        self.rows.get(k)
+        self.id(k)
+            .map(|id| &self.rows[id as usize].as_ref().expect("a live row").1)
     }
 
     pub(crate) fn get_mut(&mut self, k: &Key) -> Option<&mut Record> {
-        self.rows.get_mut(k)
+        let id = self.id(k)?;
+        self.rows[id as usize].as_mut().map(|(_, row)| row)
     }
 
     pub(crate) fn put(&mut self, k: Key, row: Record) {
+        let id = match self.id(&k) {
+            Some(id) => id,
+            None => {
+                let id = self.free.pop().unwrap_or(self.rows.len() as u32);
+                let rows = &self.rows;
+                let hash = |&id: &u32| {
+                    FxBuildHasher.hash_one(&rows[id as usize].as_ref().expect("a live row").0)
+                };
+                self.ids.insert_unique(FxBuildHasher.hash_one(&k), id, hash);
+                id
+            }
+        };
         for &r in &row.reads {
-            self.readers.entry(r).or_default().push(k.clone());
+            self.readers.entry(r).or_default().push(id);
         }
-        self.rows.insert(k, row);
+        match self.rows.get_mut(id as usize) {
+            Some(slot) => *slot = Some((k, row)),
+            None => self.rows.push(Some((k, row))),
+        }
     }
 
-    pub(crate) fn remove(&mut self, k: &Key) {
-        self.rows.remove(k);
+    pub(crate) fn remove(&mut self, k: &Key) -> Option<Key> {
+        let id = self.id(k)?;
+        _ = (self.ids.find_entry(FxBuildHasher.hash_one(k), |&i| i == id)).map(|e| e.remove());
+        self.free.push(id);
+        self.rows[id as usize].take().map(|(k, _)| k)
     }
 
     pub(crate) fn drop(&mut self, delta: &[Read]) -> Vec<Key> {
@@ -247,16 +280,20 @@ impl Table {
         }
         let mut gone = Vec::new();
         for r in met {
-            for k in self.readers.remove(&r).into_iter().flatten() {
-                let hit =
-                    (self.rows.get(&k)).is_some_and(|row| row.reads.binary_search(&r).is_ok());
-                if hit {
-                    self.rows.remove(&k);
-                    gone.push(k);
+            for id in self.readers.remove(&r).into_iter().flatten() {
+                let hit = (self.rows[id as usize].as_ref())
+                    .filter(|(_, row)| row.reads.binary_search(&r).is_ok())
+                    .map(|(k, _)| k.clone());
+                if let Some(k) = hit {
+                    gone.extend(self.remove(&k));
                 }
             }
         }
         gone
+    }
+
+    fn into_rows(self) -> impl Iterator<Item = (Key, Record)> {
+        self.rows.into_iter().flatten()
     }
 }
 
@@ -300,11 +337,11 @@ impl<'a> Store<'a> {
     pub(crate) fn seal(&mut self) {
         for open in self.open.iter_mut() {
             let mut open = std::mem::take(open.get_mut().expect("unpoisoned"));
-            if open.rows.len() > self.sealed.rows.len() {
+            if open.len() > self.sealed.len() {
                 std::mem::swap(&mut open, &mut self.sealed);
             }
-            for (k, row) in open.rows {
-                if !self.sealed.rows.contains_key(&k) {
+            for (k, row) in open.into_rows() {
+                if self.sealed.id(&k).is_none() {
                     self.sealed.put(k, row);
                 }
             }

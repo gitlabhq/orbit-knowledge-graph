@@ -25,6 +25,7 @@ pest_derive = { workspace = true }
 regex = { workspace = true }
 rayon = { workspace = true }
 rkyv = { workspace = true }
+hashbrown = { workspace = true }
 rustc-hash = { workspace = true }
 serde = { workspace = true }
 serde-saphyr = { workspace = true }

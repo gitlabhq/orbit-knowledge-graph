@@ -185,7 +185,7 @@ impl Vm<'_> {
         call(false);
         self.frame.rounds.pop();
         match settled {
-            true => self.item.remove(&key),
+            true => _ = self.item.remove(&key),
             false => _ = self.item.drop(&[Read::part(ROUND, round)]),
         }
         let reads = std::mem::replace(self.frame.reads.get_mut(), reads_before);
