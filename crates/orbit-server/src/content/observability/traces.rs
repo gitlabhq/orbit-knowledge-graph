@@ -9,6 +9,7 @@ use tokio::time::Instant;
 
 use super::client_pool::TenantClientPool;
 use super::host_map::TenantRoute;
+use super::{LookupError, bounded};
 
 pub const PIPELINE_TRACE_ID: &str = "pipeline_trace_id";
 pub const PIPELINE_TRACE_DURATION: &str = "pipeline_trace_duration";
@@ -388,7 +389,8 @@ impl TenantTraces {
         route: &TenantRoute,
         lookup: TraceLookup,
         keys: &[TraceKey],
-    ) -> Result<HashMap<String, String>, ClickHouseError> {
+        query_timeout: Duration,
+    ) -> Result<HashMap<String, String>, LookupError> {
         let batches = window_batches(lookup, keys, now_unix());
         if batches.is_empty() {
             return Ok(HashMap::new());
@@ -398,40 +400,68 @@ impl TenantTraces {
         let permits = self.permits.for_route(route);
         let preferred = self.id_sources.preferred(route);
 
-        match fetch_windows(&client, &permits, lookup, preferred, &batches).await {
-            Err(e) if preferred == IdSource::PromotedColumn && lacks_promoted_column(&e) => {
+        let tenant = TenantQueries {
+            client: &client,
+            permits: &permits,
+            query_timeout,
+        };
+        match tenant.fetch_windows(lookup, preferred, &batches).await {
+            Err(LookupError::ClickHouse(e))
+                if preferred == IdSource::PromotedColumn && lacks_promoted_column(&e) =>
+            {
                 self.id_sources.record(route, IdSource::AttributeMap);
-                fetch_windows(&client, &permits, lookup, IdSource::AttributeMap, &batches).await
+                tenant
+                    .fetch_windows(lookup, IdSource::AttributeMap, &batches)
+                    .await
             }
             result => result,
         }
     }
 }
 
-async fn fetch_windows(
-    client: &ArrowClickHouseClient,
-    permits: &Semaphore,
-    lookup: TraceLookup,
-    source: IdSource,
-    batches: &[WindowBatch],
-) -> Result<HashMap<String, String>, ClickHouseError> {
-    let sql = build_sql(lookup, source);
-    let queries: Vec<_> = batches
-        .iter()
-        .map(|batch| async {
-            let _permit = permits
-                .acquire()
-                .await
-                .expect("tenant permits are never closed");
-            fetch_window(client, &sql, lookup, source, batch).await
-        })
-        .collect();
+struct TenantQueries<'a> {
+    client: &'a ArrowClickHouseClient,
+    permits: &'a Semaphore,
+    query_timeout: Duration,
+}
 
-    let mut resolved = HashMap::new();
-    for rows in futures::future::try_join_all(queries).await? {
-        resolved.extend(rows);
+impl TenantQueries<'_> {
+    async fn fetch_windows(
+        &self,
+        lookup: TraceLookup,
+        source: IdSource,
+        batches: &[WindowBatch],
+    ) -> Result<HashMap<String, String>, LookupError> {
+        let sql = build_sql(lookup, source);
+        let queries: Vec<_> = batches
+            .iter()
+            .map(|batch| {
+                bounded_once_permitted(
+                    self.permits,
+                    self.query_timeout,
+                    fetch_window(self.client, &sql, lookup, source, batch),
+                )
+            })
+            .collect();
+
+        let mut resolved = HashMap::new();
+        for rows in futures::future::try_join_all(queries).await? {
+            resolved.extend(rows);
+        }
+        Ok(resolved)
     }
-    Ok(resolved)
+}
+
+async fn bounded_once_permitted<T>(
+    permits: &Semaphore,
+    query_timeout: Duration,
+    query: impl Future<Output = Result<T, ClickHouseError>>,
+) -> Result<T, LookupError> {
+    let _permit = permits
+        .acquire()
+        .await
+        .expect("tenant permits are never closed");
+    bounded(query_timeout, query).await
 }
 
 async fn fetch_window(
@@ -877,6 +907,38 @@ mod tests {
         permits.retain(&[route("b")]);
 
         assert_eq!(permits.by_table.read().unwrap().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_for_a_busy_tenant_does_not_count_against_the_query_timeout() {
+        let permits = Semaphore::new(1);
+        let held = permits.acquire().await.unwrap();
+        let release_later = async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            drop(held);
+        };
+        let answers_quickly = async { Ok::<&str, ClickHouseError>("a trace id") };
+
+        let (resolved, ()) = tokio::join!(
+            bounded_once_permitted(&permits, Duration::from_secs(15), answers_quickly),
+            release_later
+        );
+
+        assert_eq!(resolved.ok(), Some("a trace id"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_permitted_query_that_stalls_still_times_out() {
+        let permits = Semaphore::new(1);
+        let never_answers = async {
+            tokio::time::sleep(Duration::from_secs(600)).await;
+            Ok::<&str, ClickHouseError>("a trace id")
+        };
+
+        let resolved =
+            bounded_once_permitted(&permits, Duration::from_secs(15), never_answers).await;
+
+        assert!(matches!(resolved, Err(LookupError::TimedOut)));
     }
 
     #[test]
