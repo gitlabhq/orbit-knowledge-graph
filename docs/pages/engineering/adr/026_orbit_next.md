@@ -67,7 +67,7 @@ flowchart LR
     DL -->|capped| CI
     GIT[(Gitaly and Rails internal API)] --> SI
     GIT -->|allowlist only| CI
-    SKV -->|Siphon stream (mirror)| CKV
+    SKV -->|Siphon stream mirror| CKV
     SW --> B[Billing collector]
     CW --> B
 ```
