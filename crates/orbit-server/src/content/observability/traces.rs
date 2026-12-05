@@ -1,10 +1,10 @@
 use std::collections::HashMap;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use clickhouse_client::{ArrowClickHouseClient, ClickHouseError};
-use futures::StreamExt;
 use orbit_arrow::ColumnValue;
+use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
 use super::client_pool::TenantClientPool;
@@ -26,7 +26,8 @@ const WINDOW_LEAD: i64 = 3_600;
 const SPAN_WINDOW_TRAIL: i64 = 3_600;
 const SHARED_TRACE_WINDOW_TRAIL: i64 = 86_400;
 const WINDOW_MERGE_GAP: i64 = 3_600;
-const CONCURRENT_WINDOWS_PER_TENANT: usize = 4;
+const CONCURRENT_QUERIES_PER_TENANT: usize = 4;
+const MAX_WINDOWS_PER_LOOKUP: usize = 8;
 const BUCKET_SECONDS: i64 = 1_800;
 const MAX_TRACE_RETENTION_CEILING_SECONDS: i64 = 366 * 86_400;
 const PROMOTED_COLUMN_RECHECK: Duration = Duration::from_secs(3_600);
@@ -258,6 +259,19 @@ pub fn window_batches(lookup: TraceLookup, keys: &[TraceKey], now: i64) -> Vec<W
             }),
         }
     }
+    merge_closest_until_capped(batches)
+}
+
+fn merge_closest_until_capped(mut batches: Vec<WindowBatch>) -> Vec<WindowBatch> {
+    while batches.len() > MAX_WINDOWS_PER_LOOKUP {
+        let closest = (1..batches.len())
+            .min_by_key(|&i| batches[i].window.from_unix - batches[i - 1].window.to_unix)
+            .expect("more than one batch");
+        let later = batches.remove(closest);
+        let earlier = &mut batches[closest - 1];
+        earlier.window.to_unix = earlier.window.to_unix.max(later.window.to_unix);
+        earlier.ids.extend(later.ids);
+    }
     batches
 }
 
@@ -317,9 +331,45 @@ impl IdSources {
 }
 
 #[derive(Default)]
+struct TenantPermits {
+    by_table: RwLock<HashMap<(String, String), Arc<Semaphore>>>,
+}
+
+impl TenantPermits {
+    fn for_route(&self, route: &TenantRoute) -> Arc<Semaphore> {
+        let key = IdSources::key(route);
+        if let Some(permits) = self
+            .by_table
+            .read()
+            .expect("tenant permits poisoned")
+            .get(&key)
+        {
+            return Arc::clone(permits);
+        }
+        Arc::clone(
+            self.by_table
+                .write()
+                .expect("tenant permits poisoned")
+                .entry(key)
+                .or_insert_with(|| Arc::new(Semaphore::new(CONCURRENT_QUERIES_PER_TENANT))),
+        )
+    }
+
+    fn retain(&self, live: &[TenantRoute]) {
+        let keys: std::collections::HashSet<(String, String)> =
+            live.iter().map(IdSources::key).collect();
+        self.by_table
+            .write()
+            .expect("tenant permits poisoned")
+            .retain(|key, _| keys.contains(key));
+    }
+}
+
+#[derive(Default)]
 pub struct TenantTraces {
     pool: TenantClientPool,
     id_sources: IdSources,
+    permits: TenantPermits,
 }
 
 impl TenantTraces {
@@ -330,6 +380,7 @@ impl TenantTraces {
     pub fn retain_routes(&self, live: &[TenantRoute]) {
         self.pool.retain_routes(live);
         self.id_sources.retain(live);
+        self.permits.retain(live);
     }
 
     pub async fn fetch(
@@ -344,12 +395,13 @@ impl TenantTraces {
         }
 
         let client = self.pool.traces_client(route);
+        let permits = self.permits.for_route(route);
         let preferred = self.id_sources.preferred(route);
 
-        match fetch_windows(&client, lookup, preferred, &batches).await {
+        match fetch_windows(&client, &permits, lookup, preferred, &batches).await {
             Err(e) if preferred == IdSource::PromotedColumn && lacks_promoted_column(&e) => {
                 self.id_sources.record(route, IdSource::AttributeMap);
-                fetch_windows(&client, lookup, IdSource::AttributeMap, &batches).await
+                fetch_windows(&client, &permits, lookup, IdSource::AttributeMap, &batches).await
             }
             result => result,
         }
@@ -358,6 +410,7 @@ impl TenantTraces {
 
 async fn fetch_windows(
     client: &ArrowClickHouseClient,
+    permits: &Semaphore,
     lookup: TraceLookup,
     source: IdSource,
     batches: &[WindowBatch],
@@ -365,14 +418,18 @@ async fn fetch_windows(
     let sql = build_sql(lookup, source);
     let queries: Vec<_> = batches
         .iter()
-        .map(|batch| fetch_window(client, &sql, lookup, source, batch))
+        .map(|batch| async {
+            let _permit = permits
+                .acquire()
+                .await
+                .expect("tenant permits are never closed");
+            fetch_window(client, &sql, lookup, source, batch).await
+        })
         .collect();
-    let mut pending =
-        futures::stream::iter(queries).buffer_unordered(CONCURRENT_WINDOWS_PER_TENANT);
 
     let mut resolved = HashMap::new();
-    while let Some(rows) = pending.next().await {
-        resolved.extend(rows?);
+    for rows in futures::future::try_join_all(queries).await? {
+        resolved.extend(rows);
     }
     Ok(resolved)
 }
@@ -743,6 +800,83 @@ mod tests {
             "the recent batch must not reach back to the old key: {:?}",
             batches[1].window
         );
+    }
+
+    #[test]
+    fn a_page_of_scattered_pipelines_is_capped_at_a_few_queries() {
+        let keys: Vec<TraceKey> = (0..100)
+            .map(|day| {
+                let created = NOW - (day + 1) * 86_400 - (day % 7) * 3_000;
+                key(&day.to_string(), created, created + 600)
+            })
+            .collect();
+
+        let batches = window_batches(TraceLookup::PipelineTraceId, &keys, NOW);
+
+        assert_eq!(batches.len(), MAX_WINDOWS_PER_LOOKUP);
+        let mut ids: Vec<&str> = batches
+            .iter()
+            .flat_map(|batch| batch.ids.iter().map(String::as_str))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), keys.len(), "every pipeline stays in some batch");
+        for key in &keys {
+            let window = TraceLookup::PipelineTraceId.window(key);
+            assert!(
+                batches
+                    .iter()
+                    .any(|batch| batch.ids.contains(&key.entity_id)
+                        && batch.window.from_unix <= window.from_unix
+                        && batch.window.to_unix >= window.to_unix),
+                "pipeline {} lost its window",
+                key.entity_id
+            );
+        }
+    }
+
+    #[test]
+    fn capping_merges_the_closest_windows_first() {
+        let keys: Vec<TraceKey> = (0..MAX_WINDOWS_PER_LOOKUP as i64)
+            .map(|i| {
+                let created = NOW - 30 * 86_400 + i * 10 * 86_400 / 9;
+                key(&i.to_string(), created, created + 600)
+            })
+            .chain(std::iter::once(key(
+                "near_0",
+                NOW - 30 * 86_400 + 12_000,
+                NOW - 30 * 86_400 + 12_600,
+            )))
+            .collect();
+
+        let batches = window_batches(TraceLookup::PipelineTraceId, &keys, NOW);
+
+        assert_eq!(batches.len(), MAX_WINDOWS_PER_LOOKUP);
+        assert_eq!(batches[0].ids, vec!["0", "near_0"]);
+    }
+
+    #[test]
+    fn lookups_on_one_tenant_table_share_its_query_permits() {
+        let permits = TenantPermits::default();
+
+        let first = permits.for_route(&route("a"));
+        let again = permits.for_route(&route("a"));
+        let other = permits.for_route(&route("b"));
+
+        assert!(Arc::ptr_eq(&first, &again));
+        assert!(!Arc::ptr_eq(&first, &other));
+        assert_eq!(first.available_permits(), CONCURRENT_QUERIES_PER_TENANT);
+    }
+
+    #[test]
+    fn permits_for_departed_tenants_are_forgotten() {
+        let permits = TenantPermits::default();
+        permits.for_route(&route("a"));
+        permits.for_route(&route("b"));
+
+        permits.retain(&[route("b")]);
+
+        assert_eq!(permits.by_table.read().unwrap().len(), 1);
     }
 
     #[test]
