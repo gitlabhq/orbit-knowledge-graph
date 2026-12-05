@@ -345,38 +345,74 @@ fn tag(c: Node<'_>, o: &Opts) -> Option<Val> {
 }
 
 fn position(c: Node<'_>, o: &Opts) -> Option<Val> {
-    let n = match o.lit(1) {
-        "start_line" => c.start_row() + 1,
-        "end_line" => c.end_row() + 1,
-        "start_byte" => c.start(),
-        "end_byte" => c.end(),
-        "start_col" => c.start_col() + 1,
-        "end_col" => c.end_col() + 1,
-        "id" => c.index().get(),
-        "sibling" => {
-            let storage = c.tree();
-            std::iter::successors(storage.previous_sibling(c.index()), |&id| {
-                storage.previous_sibling(id)
-            })
-            .filter(|&id| storage.node(id).named)
-            .count() as u32
-        }
-        "span" => return text_val(o, &format!("{}:{}", c.start(), c.end())),
-        _ => return None,
-    };
-    number(o, n)
+    Attr::named(o.lit(1))
+        .filter(|a| !matches!(a, Attr::Kind | Attr::Text))?
+        .of(c, o.symbols)
 }
 
 fn kind_name(c: Node<'_>, o: &Opts) -> Option<Val> {
-    Some(Val::Sym(
-        o.symbols.syms.intern(o.symbols.kinds.name(c.node().kind)),
-    ))
+    Attr::Kind.of(c, o.symbols)
 }
 
-fn number(o: &Opts, n: u32) -> Option<Val> {
-    text_val(o, &n.to_string())
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attr {
+    Kind,
+    Text,
+    StartLine,
+    EndLine,
+    StartByte,
+    EndByte,
+    StartCol,
+    EndCol,
+    Id,
+    Sibling,
+    Span,
 }
 
-fn text_val(o: &Opts, s: &str) -> Option<Val> {
-    Some(Val::Sym(o.symbols.syms.intern(s)))
+impl Attr {
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "kind" => Attr::Kind,
+            "text" => Attr::Text,
+            "start_line" => Attr::StartLine,
+            "end_line" => Attr::EndLine,
+            "start_byte" => Attr::StartByte,
+            "end_byte" => Attr::EndByte,
+            "start_col" => Attr::StartCol,
+            "end_col" => Attr::EndCol,
+            "id" => Attr::Id,
+            "sibling" => Attr::Sibling,
+            "span" => Attr::Span,
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn of(self, c: Node<'_>, symbols: &Symbols) -> Option<Val> {
+        let sym = |s: &str| Some(Val::Sym(symbols.syms.intern(s)));
+        let n = match self {
+            Attr::Kind => return sym(symbols.kinds.name(c.node().kind)),
+            Attr::Text => {
+                return Some(c.tree().sym_of(c.index(), symbols))
+                    .filter(|&s| s != 0)
+                    .map(Val::Sym);
+            }
+            Attr::StartLine => c.start_row() + 1,
+            Attr::EndLine => c.end_row() + 1,
+            Attr::StartByte => c.start(),
+            Attr::EndByte => c.end(),
+            Attr::StartCol => c.start_col() + 1,
+            Attr::EndCol => c.end_col() + 1,
+            Attr::Id => c.index().get(),
+            Attr::Sibling => {
+                let storage = c.tree();
+                std::iter::successors(storage.previous_sibling(c.index()), |&id| {
+                    storage.previous_sibling(id)
+                })
+                .filter(|&id| storage.node(id).named)
+                .count() as u32
+            }
+            Attr::Span => return sym(&format!("{}:{}", c.start(), c.end())),
+        };
+        sym(&n.to_string())
+    }
 }

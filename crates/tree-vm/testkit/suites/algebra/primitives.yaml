@@ -1,0 +1,100 @@
+name: the algebra primitives over a small tree
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: [next]
+  tree_sets: { each: per_input }
+  kinds: [unit, item, leaf, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    define:
+      t_items(ROOT): >-
+        text(reach($ROOT, child), count)
+      t_leaves(ROOT): >-
+        reach($ROOT, child) | map(x => is(x, '(leaf)')) | text(join, ",")
+      t_union(ROOT): >-
+        text(union("a", "b", "a"), join, ",")
+      t_intersect(ROOT): >-
+        text(intersect(union("a", "b", "c"), union("c", "b", "z")), join, ",")
+      t_difference(ROOT): >-
+        text(difference(union("a", "b", "c"), "b"), join, ",")
+      t_first(ROOT): >-
+        first(intersect("a", "b"), "c", "d")
+      t_empty_first(ROOT): >-
+        text(first(intersect("a", "b")), count)
+      t_groups(ROOT): >-
+        text(group(reach($ROOT, child), x => attr(x, kind), g => text(g, count)), join, ",")
+      t_longest(ROOT): >-
+        group(reach($ROOT, child), x => "k", max_by(y => attr(y, start_byte))) | text
+      t_earliest(ROOT): >-
+        group(reach($ROOT, child), x => attr(x, kind), min_by(y => attr(y, start_byte))) | text | text(join, ",")
+      t_split(ROOT): >-
+        text(text("a/b//c", split, "/"), join, "+")
+      t_regex(ROOT): >-
+        text("Foo.Bar", regex, "[.]", "::") | text(lower)
+      t_ancestors(ROOT): >-
+        reach($ROOT, parent) | attr(kind) | text(join, ",")
+      t_nearest_item(ROOT): >-
+        reach($ROOT, parent, a => is(a, '(item)')) | text(count)
+      t_depth1(ROOT): >-
+        reach($ROOT, parent, 1) | attr(kind)
+      t_root_kind(ROOT): >-
+        reach($ROOT, parent, a => is(a, '(unit)')) | attr(kind)
+    stages:
+      mark:
+        - stage: mark
+          rewrite:
+            - '(unit)': >-
+                #items=@$ROOT | t_items
+                #leaves=@$ROOT | t_leaves
+                #union=@$ROOT | t_union
+                #intersect=@$ROOT | t_intersect
+                #difference=@$ROOT | t_difference
+                #first=@$ROOT | t_first
+                #empty_first=@$ROOT | t_empty_first
+                #groups=@$ROOT | t_groups
+                #longest=@$ROOT | t_longest
+                #earliest=@$ROOT | t_earliest
+                #split=@$ROOT | t_split
+                #regex=@$ROOT | t_regex
+            - '(leaf "deep")': >-
+                #ancestors=@$ROOT | t_ancestors
+                #nearest_item=@$ROOT | t_nearest_item
+                #depth1=@$ROOT | t_depth1
+                #root_kind=@$ROOT | t_root_kind
+inputs:
+  - label: a
+    tree:
+      unit:
+        - leaf: "x"
+        - item:
+          - item:
+            - leaf: "deep"
+        - leaf: "y"
+expect:
+  tags:
+  - "a #difference=a,c"
+  - "a #earliest=x"
+  - "a #empty_first=0"
+  - "a #first=c"
+  - "a #groups=3,2"
+  - "a #intersect=b,c"
+  - "a #items=5"
+  - "a #leaves=x,y,deep"
+  - "a #longest=deep"
+  - "a #regex=foo::bar"
+  - "a #split=a+b+c"
+  - "a #union=a,b"
+  - "a/1.0.0 #ancestors=item,unit"
+  - "a/1.0.0 #depth1=item"
+  - "a/1.0.0 #nearest_item=1"
+  - "a/1.0.0 #root_kind=unit"

@@ -27,9 +27,58 @@ pub enum Expr {
         args: Box<[Expr]>,
     },
     Or(Box<Expr>, Box<Expr>),
-    First(Box<Expr>, u16, Box<Expr>),
-    Every(Box<Expr>, u16, Box<Expr>),
+    Each(Each, Box<Expr>, u16, Box<Expr>),
     Edges(EdgeKind, Option<u8>),
+    Intersect(Box<[Expr]>),
+    Difference(Box<Expr>, Box<Expr>),
+    Group {
+        set: Box<Expr>,
+        key: (u16, Box<Expr>),
+        reduce: Reduce,
+    },
+    Reach {
+        start: Box<Expr>,
+        step: Step,
+        each: Option<(u16, Box<Expr>)>,
+        depth: Option<u32>,
+    },
+    Is(Box<Expr>, u32),
+    Text(Box<Expr>, TextOp),
+    Attr(Box<Expr>, crate::modules::text::Attr),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Each {
+    First,
+    Every,
+    Map,
+}
+
+#[derive(Debug, Clone)]
+pub enum Reduce {
+    Each(u16, Box<Expr>),
+    Min(u16, Box<Expr>),
+    Max(u16, Box<Expr>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Edge(EdgeKind, Option<u8>),
+    Parent,
+    Child,
+    Scope,
+    Tag(u32),
+    Field(u16),
+}
+
+#[derive(Debug, Clone)]
+pub enum TextOp {
+    Sym,
+    Lower,
+    Count,
+    Regex(u32, Box<Expr>),
+    Split(Box<Expr>),
+    Join(Box<Expr>),
 }
 
 #[derive(Clone)]
@@ -112,10 +161,29 @@ impl Expr {
         f(self);
         match self {
             Expr::Call { args, .. } => args.iter().for_each(|a| a.visit(f)),
-            Expr::Union(parts) => parts.iter().for_each(|p| p.visit(f)),
-            Expr::Or(a, b) | Expr::First(a, _, b) | Expr::Every(a, _, b) => {
+            Expr::Union(parts) | Expr::Intersect(parts) => parts.iter().for_each(|p| p.visit(f)),
+            Expr::Or(a, b) | Expr::Each(_, a, _, b) | Expr::Difference(a, b) => {
                 a.visit(f);
                 b.visit(f);
+            }
+            Expr::Group { set, key, reduce } => {
+                set.visit(f);
+                key.1.visit(f);
+                let (Reduce::Each(_, r) | Reduce::Min(_, r) | Reduce::Max(_, r)) = reduce;
+                r.visit(f);
+            }
+            Expr::Reach { start, each, .. } => {
+                start.visit(f);
+                if let Some((_, body)) = each {
+                    body.visit(f);
+                }
+            }
+            Expr::Is(a, _) | Expr::Attr(a, _) => a.visit(f),
+            Expr::Text(a, op) => {
+                a.visit(f);
+                if let TextOp::Regex(_, b) | TextOp::Split(b) | TextOp::Join(b) = op {
+                    b.visit(f);
+                }
             }
             _ => {}
         }
@@ -258,8 +326,26 @@ impl Scope<'_> {
                         )),
                     };
                 }
-                "first" | "every" => return self.each(call),
+                "first" | "every" if self.lambda_last(call) => return self.each(call),
+                "map" if self.lambda_last(call) => return self.each(call),
+                "first" => {
+                    let mut args = self.plain(call)?.into_iter();
+                    let head = args.next().unwrap_or(Expr::Empty);
+                    return Ok(args.fold(head, |a, b| Expr::Or(Box::new(a), Box::new(b))));
+                }
                 "union" => return Ok(Expr::Union(self.plain(call)?.into())),
+                "intersect" => return Ok(Expr::Intersect(self.plain(call)?.into())),
+                "difference" => {
+                    let args: [Expr; 2] = (self.plain(call)?.try_into())
+                        .map_err(|_| fail(at, "bad_call_shape", "difference(a, b)"))?;
+                    let [a, b] = args;
+                    return Ok(Expr::Difference(Box::new(a), Box::new(b)));
+                }
+                "group" => return self.group(call),
+                "reach" => return self.reach(call),
+                "is" => return self.is(call),
+                "attr" => return self.attr(call),
+                "text" if self.var("text").is_none() => return self.text_op(call),
                 _ => {}
             }
             let local = self.owner.map(|l| &self.locals[usize::from(l)]);
@@ -501,10 +587,215 @@ impl Scope<'_> {
         }
         let slot = self.slots.borrow_mut().slot(text(first(lambda)));
         let body = self.expr(lambda.children().nth(1).expect("a lambda body"))?;
-        Ok(match call.name {
-            "every" => Expr::Every(Box::new(list), slot, Box::new(body)),
-            _ => Expr::First(Box::new(list), slot, Box::new(body)),
+        let each = match call.name {
+            "every" => Each::Every,
+            "map" => Each::Map,
+            _ => Each::First,
+        };
+        Ok(Expr::Each(each, Box::new(list), slot, Box::new(body)))
+    }
+
+    fn lambda_last(&self, call: &Call<'_>) -> bool {
+        call.args.last().is_some_and(|&a| rule(a) == Rule::lambda)
+    }
+
+    fn lambda(&self, n: Node<'_>) -> Result<(u16, Box<Expr>), Error> {
+        let slot = self.slots.borrow_mut().slot(text(first(n)));
+        let body = self.expr(n.children().nth(1).expect("a lambda body"))?;
+        Ok((slot, Box::new(body)))
+    }
+
+    fn operands<'n>(&self, call: &Call<'n>) -> Result<(Expr, Vec<Node<'n>>), Error> {
+        match call.piped {
+            Some((n, len)) => Ok((self.pipe(n, len)?, call.args.clone())),
+            None => match call.args.split_first() {
+                Some((&set, rest)) if rule(set) == Rule::expr => {
+                    Ok((self.expr(set)?, rest.to_vec()))
+                }
+                _ => Err(fail(
+                    call.at,
+                    "bad_call_shape",
+                    format!("{} needs a set", call.name),
+                )),
+            },
+        }
+    }
+
+    fn group(&self, call: &Call<'_>) -> Result<Expr, Error> {
+        let shape = || {
+            fail(
+                call.at,
+                "bad_call_shape",
+                "group(set, x => key, g => body | min_by(x => f) | max_by(x => f))",
+            )
+        };
+        let (set, rest) = self.operands(call)?;
+        let &[key, reduce] = rest.as_slice() else {
+            return Err(shape());
+        };
+        if rule(key) != Rule::lambda {
+            return Err(shape());
+        }
+        let key = self.lambda(key)?;
+        let reduce = match rule(reduce) {
+            Rule::lambda => {
+                let (slot, body) = self.lambda(reduce)?;
+                Reduce::Each(slot, body)
+            }
+            _ => {
+                let b = bare(reduce);
+                let inner: Vec<Node<'_>> = b.children().skip(1).collect();
+                let by = match (rule(b), inner.as_slice()) {
+                    (Rule::call, &[l]) if rule(l) == Rule::lambda => self.lambda(l)?,
+                    _ => return Err(shape()),
+                };
+                match text(first(b)) {
+                    "min_by" => Reduce::Min(by.0, by.1),
+                    "max_by" => Reduce::Max(by.0, by.1),
+                    _ => return Err(shape()),
+                }
+            }
+        };
+        Ok(Expr::Group {
+            set: Box::new(set),
+            key,
+            reduce,
         })
+    }
+
+    fn reach(&self, call: &Call<'_>) -> Result<Expr, Error> {
+        let shape = || {
+            fail(
+                call.at,
+                "bad_call_shape",
+                "reach(set, edge, x => body?, depth?)",
+            )
+        };
+        let (start, rest) = self.operands(call)?;
+        let Some((&edge, rest)) = rest.split_first() else {
+            return Err(shape());
+        };
+        let virtual_name = (rule(edge) == Rule::named).then(|| {
+            (
+                text(first(edge)),
+                word(edge.children().nth(1).expect("a named value")),
+            )
+        });
+        let spec = text(bare(edge));
+        let (name, attr) = spec
+            .split_once('.')
+            .map_or((spec, None), |(n, a)| (n, Some(a)));
+        let step = match (virtual_name, name, attr) {
+            (Some(("tag", Some(t))), ..) => Step::Tag(self.symbols.syms.intern(t)),
+            (Some(("field", Some(f))), ..) => Step::Field(self.symbols.fields.get(f)),
+            (Some(_), ..) => return Err(shape()),
+            (None, name, attr) => match (name, attr) {
+                ("parent", None) => Step::Parent,
+                ("child", None) => Step::Child,
+                ("scope", None) => Step::Scope,
+                _ => {
+                    let kind = self.declared.edge_kind(name).ok_or_else(|| {
+                        fail(
+                            call.at,
+                            "unknown_edge_kind",
+                            format!(
+                                "{name} is not parent, child, scope or an edge in pipeline.yaml"
+                            ),
+                        )
+                    })?;
+                    let key = match attr {
+                        None => None,
+                        Some(a) => Some(
+                            (self.declared.edge_attribute(a))
+                                .filter(|&slot| self.declared.edge_attributes[slot].node)
+                                .ok_or_else(|| {
+                                    fail(
+                                        call.at,
+                                        "unknown_edge_attribute",
+                                        format!("{a} is not a node edge attribute"),
+                                    )
+                                })? as u8,
+                        ),
+                    };
+                    Step::Edge(kind, key)
+                }
+            },
+        };
+        let (mut each, mut depth) = (None, None);
+        for &arg in rest {
+            match rule(arg) {
+                Rule::lambda if each.is_none() => each = Some(self.lambda(arg)?),
+                _ => match text(bare(arg)).parse::<u32>() {
+                    Ok(d) if depth.is_none() && d > 0 => depth = Some(d),
+                    _ => return Err(shape()),
+                },
+            }
+        }
+        Ok(Expr::Reach {
+            start: Box::new(start),
+            step,
+            each,
+            depth,
+        })
+    }
+
+    fn attr(&self, call: &Call<'_>) -> Result<Expr, Error> {
+        let (set, rest) = self.operands(call)?;
+        let attr = match rest.as_slice() {
+            &[a] => word(a).and_then(crate::modules::text::Attr::named),
+            _ => None,
+        };
+        let attr = attr.ok_or_else(|| {
+            fail(call.at, "bad_call_shape", "attr(x, kind | text | start_line | end_line | start_byte | end_byte | start_col | end_col | id | sibling | span)")
+        })?;
+        Ok(Expr::Attr(Box::new(set), attr))
+    }
+
+    fn is(&self, call: &Call<'_>) -> Result<Expr, Error> {
+        let (set, rest) = self.operands(call)?;
+        match rest.as_slice() {
+            &[p] if rule(p) == Rule::index => Ok(Expr::Is(Box::new(set), self.index(p, true))),
+            _ => Err(fail(call.at, "bad_call_shape", "is(set, 'pattern')")),
+        }
+    }
+
+    fn text_op(&self, call: &Call<'_>) -> Result<Expr, Error> {
+        let shape = || {
+            fail(
+                call.at,
+                "bad_call_shape",
+                "text(x, lower | count | regex, \"re\", r | split, s | join, s)",
+            )
+        };
+        let (value, rest) = self.operands(call)?;
+        let Some((&op, rest)) = rest.split_first() else {
+            return Ok(Expr::Text(Box::new(value), TextOp::Sym));
+        };
+        let arg = |n: usize| -> Result<Box<Expr>, Error> {
+            match rest.get(n) {
+                Some(&a) if rule(a) == Rule::expr => Ok(Box::new(self.expr(a)?)),
+                _ => Err(shape()),
+            }
+        };
+        let op = match (word(op), rest.len()) {
+            (Some("lower"), 0) => TextOp::Lower,
+            (Some("count"), 0) => TextOp::Count,
+            (Some("split"), 1) => TextOp::Split(arg(0)?),
+            (Some("join"), 1) => TextOp::Join(arg(0)?),
+            (Some("regex"), 2) => {
+                let src = Some(bare(rest[0]))
+                    .filter(|b| rule(*b) == Rule::quoted)
+                    .map(quoted)
+                    .ok_or_else(|| fail(call.at, "regex_literal", "a regex is a quoted literal"))?;
+                let re = regex::Regex::new(src)
+                    .map_err(|e| fail(call.at, "bad_regex", format!("{src}: {e}")))?;
+                let mut regexes = self.regexes.borrow_mut();
+                regexes.push(re);
+                TextOp::Regex(regexes.len() as u32 - 1, arg(1)?)
+            }
+            _ => return Err(shape()),
+        };
+        Ok(Expr::Text(Box::new(value), op))
     }
 
     fn index(&self, n: Node<'_>, keyless: bool) -> u32 {

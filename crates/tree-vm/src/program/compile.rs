@@ -425,7 +425,11 @@ fn uses<'c>(registry: &Registry, cases: impl Iterator<Item = &'c Case>) -> Uses 
     use crate::program::host::Arg;
     fn walk(registry: &Registry, e: &Expr, out: &mut Uses) {
         e.visit(&mut |e| match e {
-            Expr::Edges(kind, _) => out.follows |= 1 << kind.0,
+            Expr::Edges(kind, _)
+            | Expr::Reach {
+                step: crate::program::expr::Step::Edge(kind, _),
+                ..
+            } => out.follows |= 1 << kind.0,
             Expr::Call { f, args, .. } if registry.def_of(*f).is_none() => {
                 let entry = registry.function(*f);
                 let (mut at, mut region) = (0, None);
@@ -1542,7 +1546,8 @@ impl<'a> Compiler<'a> {
                 let value = match step {
                     Some(((kind, lacking), target)) => {
                         m.edge = Some((kind, lacking));
-                        Expr::Every(
+                        Expr::Each(
+                            crate::program::expr::Each::Every,
                             Box::new(Expr::Edges(kind, lacking)),
                             target,
                             Box::new(value),
@@ -1764,7 +1769,8 @@ impl<'a> Compiler<'a> {
             .into_iter()
             .chain(values)
             .collect();
-        Ok(Expr::Every(
+        Ok(Expr::Each(
+            crate::program::expr::Each::Every,
             Box::new(to),
             slot,
             Box::new(self.core("edge", args)),
