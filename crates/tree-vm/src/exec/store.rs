@@ -2,7 +2,6 @@ use std::any::Any;
 use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use rayon::prelude::*;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use smallvec::SmallVec;
 
@@ -273,78 +272,57 @@ impl Table {
 
 pub(crate) struct Store<'a> {
     pool: &'a rayon::ThreadPool,
-    segments: Box<[Segment]>,
-}
-
-#[derive(Default)]
-struct Segment {
     sealed: Table,
-    open: Mutex<Table>,
+    open: Box<[Mutex<Table>]>,
 }
 
 impl<'a> Store<'a> {
     pub(crate) fn new(pool: &'a rayon::ThreadPool) -> Self {
-        let segments = (0..=pool.current_num_threads())
-            .map(|_| Segment::default())
+        let open = (0..=pool.current_num_threads())
+            .map(|_| Mutex::default())
             .collect();
-        Store { pool, segments }
-    }
-
-    fn own(&self) -> &Segment {
-        let last = self.segments.len() - 1;
-        &self.segments[self.pool.current_thread_index().unwrap_or(last)]
-    }
-
-    pub(crate) fn get<T>(&self, k: &Key, f: impl FnOnce(&Record) -> T) -> Option<T> {
-        let open = self.own().open.lock().expect("unpoisoned");
-        match open.get(k) {
-            Some(row) => Some(f(row)),
-            None => self.segments.iter().find_map(|s| s.sealed.get(k)).map(f),
+        Store {
+            pool,
+            sealed: Table::default(),
+            open,
         }
     }
 
+    fn own(&self) -> &Mutex<Table> {
+        let last = self.open.len() - 1;
+        &self.open[self.pool.current_thread_index().unwrap_or(last)]
+    }
+
+    pub(crate) fn get<T>(&self, k: &Key, f: impl FnOnce(&Record) -> T) -> Option<T> {
+        let open = self.own().lock().expect("unpoisoned");
+        open.get(k).or_else(|| self.sealed.get(k)).map(f)
+    }
+
     pub(crate) fn put(&self, k: Key, row: Record) {
-        (self.own().open.lock().expect("unpoisoned")).put(k, row);
+        self.own().lock().expect("unpoisoned").put(k, row);
     }
 
     pub(crate) fn drop(&mut self, delta: &[Read]) -> Vec<Key> {
-        let segments = &mut self.segments;
-        let gone = self.pool.install(|| {
-            (segments.par_iter_mut())
-                .flat_map_iter(|s| {
-                    let mut gone = s.sealed.drop(delta);
-                    gone.extend(s.open.get_mut().expect("unpoisoned").drop(delta));
-                    gone
-                })
-                .collect()
-        });
         self.seal();
-        gone
+        self.sealed.drop(delta)
     }
 
     pub(crate) fn release(&mut self, released: &[Read]) {
-        let segments = &mut self.segments;
-        self.pool.install(|| {
-            segments.par_iter_mut().for_each(|s| {
-                s.sealed.release(released);
-                s.open.get_mut().expect("unpoisoned").release(released);
-            })
-        });
+        self.seal();
+        self.sealed.release(released);
     }
 
     pub(crate) fn seal(&mut self) {
-        let segments = &mut self.segments;
-        self.pool.install(|| {
-            segments.par_iter_mut().for_each(|s| {
-                let open = std::mem::take(s.open.get_mut().expect("unpoisoned"));
-                match s.sealed.rows.is_empty() {
-                    true => s.sealed = open,
-                    false => open
-                        .rows
-                        .into_iter()
-                        .for_each(|(k, row)| s.sealed.put(k, row)),
+        for open in self.open.iter_mut() {
+            let mut open = std::mem::take(open.get_mut().expect("unpoisoned"));
+            if open.rows.len() > self.sealed.rows.len() {
+                std::mem::swap(&mut open, &mut self.sealed);
+            }
+            for (k, row) in open.rows {
+                if !self.sealed.rows.contains_key(&k) {
+                    self.sealed.put(k, row);
                 }
-            })
-        });
+            }
+        }
     }
 }
