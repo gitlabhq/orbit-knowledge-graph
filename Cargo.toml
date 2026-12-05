@@ -92,6 +92,7 @@ percent-encoding = "2.3.2"
 rust-lapper = "1.2.0"
 rkyv = { version = "0.8.18", features = ["alloc", "smallvec-1"] }
 rustc-hash = "2.1.1"
+hashbrown = { version = "0.16", default-features = false }
 rustix = { version = "1.1.4", features = ["termios"] }
 schemars = "1.2.1"
 serde = { version = "1.0.228", features = ["derive"] }

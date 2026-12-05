@@ -9761,6 +9761,7 @@ name = "tree-vm"
 version = "0.1.0"
 dependencies = [
  "cpu-time",
+ "hashbrown 0.16.1",
  "lasso",
  "libproc",
  "pest",
