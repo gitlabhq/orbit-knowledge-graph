@@ -2,8 +2,8 @@ name: reach follows graph edges by kind, transitively, and by symbol attribute v
 pipeline: |
   layers: [core]
   scopes: []
-  edges: [link, named, ends, missing]
-  edge_attributes: { name: symbol }
+  edges: [link, named, ends, missing, bysite]
+  edge_attributes: { name: symbol, site: node }
   tree_sets: { each: per_input }
   kinds: [unit, item, __mount]
   modules:
@@ -24,11 +24,12 @@ modules:
           - '(item "a")':
               link: { from: $ROOT, to: 'reach(reach($ROOT, parent, 1), child)', name: 'reach(reach($ROOT, parent, 1), child) | text' }
           - '(item "b")':
-              link: { from: $ROOT, to: 'reach(reach($ROOT, parent, 1), child) | map(x => is(x, ''(item "c")''))' }
+              link: { from: $ROOT, to: 'reach(reach($ROOT, parent, 1), child) | map(x => is(x, ''(item "c")''))', site: 'reach(reach($ROOT, parent, 1), child) | map(x => is(x, ''(item "a")''))' }
       mark:
         mark:
           - '(item "c")':
               named: { from: $ROOT, to: 'reach(reach(reach($ROOT, parent, 1), child), link, name: "b")' }
+              bysite: { from: $ROOT, to: 'reach(reach($ROOT, parent, 1), child) | reach(link.site, 1)' }
               ends: { from: $ROOT, to: 'reach(reach($ROOT, parent, 1), child) | reach(link, 1)' }
               missing: { from: $ROOT, to: 'reach($ROOT, parent, 1) | reach(child) | reach(link, name: "zz")' }
 inputs:
@@ -49,7 +50,8 @@ expect:
   - "t/0 link -> t/2 name=a"
   - "t/0 link -> t/2 name=b"
   - "t/0 link -> t/2 name=c"
-  - "t/1 link -> t/2"
+  - "t/1 link -> t/2 site=t/0"
+  - "t/2 bysite -> t/2"
   - "t/2 ends -> t/0"
   - "t/2 ends -> t/1"
   - "t/2 ends -> t/2"
