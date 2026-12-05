@@ -42,12 +42,12 @@ define:
         source_of(earliest(select(project, '(__file)' by rooted_keys($ROOT), path | regex_replace("^", "s:"))))
         or source_of(earliest(select(project, '(__file)' by rooted_keys($ROOT), path | regex_replace("^", "e:"))))
         or source_of(earliest(select(project, '(__file)' by rooted_keys($ROOT), path | regex_replace("^", "c:"))))
-  rooted_keys(ROOT): 'tier_keys(rooted_paths(parent($ROOT), $ROOT))'
+  rooted_keys(ROOT): 'tier_keys(parent($ROOT) | dir_prefixes | joined($ROOT))'
   tier_keys(rel): 'union(rel | stem | regex_replace("^", "s:"), rel | regex_replace("^", "e:"), rel | collapse_index(%index_files) | regex_replace("^", "c:"), rel | regex_replace("[^/]*$", ".") | regex_replace("^", "w:"))'
-  rooted_paths(ROOT, rel):
-    body:
-      '$P:(_ $ROOT:(_ (__source_root)))': 'union(rel, rooted_paths($P, concat($ROOT, "/", rel)))'
-      '$P:(_ $ROOT)': 'rooted_paths($P, concat($ROOT, "/", rel))'
+  dir_prefixes(ROOT):
+    '$P:(_ $ROOT:(_ (__source_root)))': 'union("", $P | dir_prefixes | joined($ROOT))'
+    '$P:(_ $ROOT)': '$P | dir_prefixes | joined($ROOT)'
+  joined(ROOT, name): 'concat($ROOT, "/", name)'
   source_of(ROOT): 'union(select(files, ''(__source_file)'' by $ROOT, $ROOT | tree_path), select(failures, ''(__source_file)'' by $ROOT, $ROOT | tree_path))'
   outside(path, names):
     body:
