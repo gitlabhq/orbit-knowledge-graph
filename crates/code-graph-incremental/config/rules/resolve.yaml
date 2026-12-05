@@ -37,13 +37,12 @@ define:
   rooted(path):
     body:
       '_ when path | text(regex, "(?s)^.*(?:(^|/)[*]$).*$", "<>") | intersect("<>")': >-
-        source_of(reach(project, '(__file)' by rooted_keys($ROOT), key: path | text(regex, "(^|/)[*]$", "$1.") | text(regex, "^", "w:")))
+        source_of(reach(project, '(__file)' by rooted_keys($ROOT) | text(regex, "[^/]*$", "."), key: path | text(regex, "(^|/)[*]$", "$1.")))
       '_': >-
-        source_of(group(reach(project, '(__file)' by rooted_keys($ROOT), key: path | text(regex, "^", "s:")), ex => "k", min_by(ey => attr(ey, start_byte))))
-        or source_of(group(reach(project, '(__file)' by rooted_keys($ROOT), key: path | text(regex, "^", "e:")), ex => "k", min_by(ey => attr(ey, start_byte))))
-        or source_of(group(reach(project, '(__file)' by rooted_keys($ROOT), key: path | text(regex, "^", "c:")), ex => "k", min_by(ey => attr(ey, start_byte))))
-  rooted_keys(ROOT): 'tier_keys(parent($ROOT) | dir_prefixes | joined($ROOT))'
-  tier_keys(rel): 'union(rel | stem | text(regex, "^", "s:"), rel | text(regex, "^", "e:"), rel | collapse_index(%index_files) | text(regex, "^", "c:"), rel | text(regex, "[^/]*$", ".") | text(regex, "^", "w:"))'
+        first(source_of(group(reach(project, '(__file)' by rooted_keys($ROOT) | stem, key: path), ex => "k", min_by(ey => attr(ey, start_byte)))),
+        source_of(group(reach(project, '(__file)' by rooted_keys($ROOT), key: path), ex => "k", min_by(ey => attr(ey, start_byte)))),
+        source_of(group(reach(project, '(__file)' by rooted_keys($ROOT) | collapse_index(%index_files), key: path), ex => "k", min_by(ey => attr(ey, start_byte)))))
+  rooted_keys(ROOT): 'parent($ROOT) | dir_prefixes | joined($ROOT)'
   dir_prefixes(ROOT):
     '$P:(_ $ROOT:(_ (__source_root)))': 'union("", $P | dir_prefixes | joined($ROOT))'
     '$P:(_ $ROOT)': '$P | dir_prefixes | joined($ROOT)'

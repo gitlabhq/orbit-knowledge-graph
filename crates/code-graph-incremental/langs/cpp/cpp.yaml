@@ -46,7 +46,7 @@ define:
   reopened_target(ROOT):
     '(__call $K:__callee) when read($K)': none
     '(__call $K:__callee)': >-
-      first(reach($ROOT, scope), s => reach(reopened(s) | seen_from($ROOT), '(__def $N:__defname)', 1, key: @$K))
+      reach($ROOT, scope, s => reach(reopened(s) | seen_from($ROOT), '(__def $N:__defname)', 1, key: @$K))
   reopened(ROOT):
     '(__def) when intersect(text($ROOT | reach(tag: flavor)), text("namespace"))': 'other_parts($ROOT)'
   seen_from(ROOT, at):

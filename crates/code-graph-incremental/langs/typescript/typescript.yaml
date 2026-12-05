@@ -67,7 +67,7 @@ define:
 
   override declared_in(name, at):
     body: >-
-      first(reach(at, scope), s => reach(s, '(__def $N:__defname)', 1, key: name)
+      reach(at, scope, s => reach(s, '(__def $N:__defname)', 1, key: name)
         or reach(s, '(__binding (__declaration))' by $ROOT, 1, key: name))
 
   object_field(ROOT, M):
