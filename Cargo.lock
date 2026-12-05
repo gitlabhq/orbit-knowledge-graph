@@ -1510,6 +1510,7 @@ dependencies = [
  "arrow",
  "cpu-time",
  "globset",
+ "heap-count",
  "ontology",
  "orbit-arrow",
  "orbit-utils",
@@ -3035,6 +3036,10 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
 ]
+
+[[package]]
+name = "heap-count"
+version = "0.1.0"
 
 [[package]]
 name = "heck"

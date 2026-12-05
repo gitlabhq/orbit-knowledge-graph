@@ -8,6 +8,7 @@ members = [
   "crates/code-graph",
   "crates/code-graph/treesitter-visit",
   "crates/code-graph-incremental",
+  "crates/code-graph-incremental/heap-count",
   "crates/tree-vm",
   "crates/clickhouse-client",
   "crates/indexer",

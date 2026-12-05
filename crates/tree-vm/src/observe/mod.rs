@@ -65,6 +65,12 @@ pub enum Event<'a> {
         node: &'a str,
         tree: &'a str,
     },
+    /// The current thread starts a step of a plan node: open, call, apply, close or drop.
+    #[cfg(feature = "profile")]
+    Started {
+        node: u32,
+        step: &'static str,
+    },
     /// A plan node, once per run.
     Plan {
         at: u32,

@@ -60,6 +60,11 @@ pub(crate) fn run(plan: &Plan, cx: &mut Context<'_>, state: &mut State) -> Resul
                     if !parts.contains_key(&n)
                         && waits(n).all(|(w, part)| closed(w) || *part && parts.contains_key(w))
                     {
+                        #[cfg(feature = "profile")]
+                        cx.on(Event::Started {
+                            node: n,
+                            step: "open",
+                        });
                         let opened = cx.open(state, n, only.as_ref())?;
                         left.extend(opened.iter().map(|&part| Item { at: n, part }));
                         parts.insert(n, opened);
@@ -88,6 +93,11 @@ pub(crate) fn run(plan: &Plan, cx: &mut Context<'_>, state: &mut State) -> Resul
                             let (tx, slot) = (tx.clone(), shared.owned(state, at, part));
                             running += 1;
                             s.spawn(move |_| {
+                                #[cfg(feature = "profile")]
+                                shared.on(Event::Started {
+                                    node: at,
+                                    step: "call",
+                                });
                                 let start = Instant::now();
                                 let output = std::panic::catch_unwind(AssertUnwindSafe(|| {
                                     shared.call(at, part, slot)
@@ -110,6 +120,11 @@ pub(crate) fn run(plan: &Plan, cx: &mut Context<'_>, state: &mut State) -> Resul
                         let output =
                             output.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
                         running -= 1;
+                        #[cfg(feature = "profile")]
+                        shared.on(Event::Started {
+                            node: at,
+                            step: "apply",
+                        });
                         match shared.apply(state, at, part, output) {
                             Ok(mut reads) if scc.cyclic => {
                                 add(&mut reads, Read::part(NODE, at));
@@ -136,6 +151,11 @@ pub(crate) fn run(plan: &Plan, cx: &mut Context<'_>, state: &mut State) -> Resul
                     .collect();
                 for at in finished {
                     done.insert(at);
+                    #[cfg(feature = "profile")]
+                    cx.on(Event::Started {
+                        node: at,
+                        step: "close",
+                    });
                     let (met, s) = cx.close(state, at);
                     stopped |= s;
                     let met = met.into_iter().filter(|i| nodes.contains(&i.at));
@@ -162,6 +182,11 @@ pub(crate) fn run(plan: &Plan, cx: &mut Context<'_>, state: &mut State) -> Resul
                 break;
             }
         }
+        #[cfg(feature = "profile")]
+        cx.on(Event::Started {
+            node: nodes.start,
+            step: "drop",
+        });
         let finished: Vec<Read> = nodes.map(|n| Read::part(NODE, n)).collect();
         let mut released = BTreeMap::<At, usize>::new();
         for k in cx.store.drop(&finished) {
