@@ -42,12 +42,12 @@ define:
         source_of(earliest(select(project, '(__file)' by rooted_keys($ROOT), path | regex_replace("^", "s:"))))
         or source_of(earliest(select(project, '(__file)' by rooted_keys($ROOT), path | regex_replace("^", "e:"))))
         or source_of(earliest(select(project, '(__file)' by rooted_keys($ROOT), path | regex_replace("^", "c:"))))
-  rooted_keys(ROOT): 'tier_keys(rooted_paths(parent($ROOT), $ROOT))'
+  rooted_keys(ROOT): 'tier_keys(parent($ROOT) | dir_prefixes | joined($ROOT))'
   tier_keys(rel): 'union(rel | stem | regex_replace("^", "s:"), rel | regex_replace("^", "e:"), rel | collapse_index(%index_files) | regex_replace("^", "c:"), rel | regex_replace("[^/]*$", ".") | regex_replace("^", "w:"))'
-  rooted_paths(ROOT, rel):
-    body:
-      '$P:(_ $ROOT:(_ (__source_root)))': 'union(rel, rooted_paths($P, concat($ROOT, "/", rel)))'
-      '$P:(_ $ROOT)': 'rooted_paths($P, concat($ROOT, "/", rel))'
+  dir_prefixes(ROOT):
+    '$P:(_ $ROOT:(_ (__source_root)))': 'union("", $P | dir_prefixes | joined($ROOT))'
+    '$P:(_ $ROOT)': '$P | dir_prefixes | joined($ROOT)'
+  joined(ROOT, name): 'concat($ROOT, "/", name)'
   source_of(ROOT): 'union(select(files, ''(__source_file)'' by $ROOT, $ROOT | tree_path), select(failures, ''(__source_file)'' by $ROOT, $ROOT | tree_path))'
   outside(path, names):
     body:
@@ -73,7 +73,10 @@ define:
       '(_ !(__scope))': 'locate("roots", $imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str")))'
   submodule(ROOT, N): 'files($ROOT | tag("resolved_source") | concat("/", @$N))'
   exported(module, name):
-    body: 'follow_by(module, offers, "name", name)'
+    body: >-
+      follow_by(module, offers, "name", name)
+      or select(owned(module), '(__module_export (__default_export))' by $ROOT | child("__default_export"), name) | follow(imports, from)
+      or select(owned(module), '(__module_export $ROOT:__name)' by local_name($ROOT), name) | follow(imports, from)
   exports(module):
     body: 'table(module, offers, "name")'
   offer_table(module): >-
@@ -95,11 +98,11 @@ define:
   default_entry(ROOT):
     '(__def $N:__default_export)': 'entry($N, $ROOT)'
   default_export_entry(ROOT):
-    '_': 'entry($ROOT | child("__default_export"), $ROOT | target_of)'
+    '_': 'entry($ROOT | child("__default_export"), $ROOT | local_target)'
   tagged_entry(ROOT):
     '_': 'entry($ROOT | tag("exports"), $ROOT)'
   export_entry(ROOT):
-    '_': 'entry(local_name($ROOT), $ROOT | target_of)'
+    '_': 'entry(local_name($ROOT), $ROOT | local_target)'
   namespace_entry(ROOT):
     '(_ $A:__alias)': 'entry($A, $ROOT | namespace_module)'
   reexport_entry(ROOT):
@@ -145,8 +148,9 @@ define:
       '_': '$ROOT'
   reexported(ROOT, N):
     '$I:(%import_kinds $ROOT:(__name (__package)))': '$I | modules'
-    '$I:(%import_kinds $ROOT:(__name "*"))': '$I | modules | offered($N) or $I | modules | offered($ROOT)'
-    '$I:(%import_kinds $ROOT:__name)': '$I | modules | offered($ROOT)'
+    '$I:(%import_kinds $ROOT:(__name "*"))': '$I | modules | listed($N) or $I | modules | listed($ROOT)'
+    '$I:(%import_kinds $ROOT:__name)': '$I | modules | listed($ROOT)'
+  listed(module, name): 'follow_by(module, offers, "name", name) or module'
   producing(ROOT):
     '(__call #unwrapped)': '$ROOT | follow(calls, site) | unwrapped_return'
     '(__call (__callee $M:__member))': '$ROOT | follow(calls, site) | returned or chained($ROOT, $M) | returned or $ROOT | type'

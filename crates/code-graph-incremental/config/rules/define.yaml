@@ -483,7 +483,8 @@ define:
       first(enclose(at), s => select(owned(s), '(__def $N:__defname)', name))
   class_in(name, at): >-
     first(enclose(at), s => select(owned(s), '(__def $N:__defname)', name) | is_class)
-  target_of(ROOT): 'declared_in(@ROOT, ROOT) or $ROOT | follow(imports, from)'
+  target_of(ROOT): 'local_target($ROOT) or $ROOT | follow(imports, from)'
+  local_target(ROOT): 'declared_in(@ROOT, ROOT)'
   resolved(ROOT): 'same_arity(resolved_name($ROOT), $ROOT) or resolved_name($ROOT)'
   resolved_name(ROOT):
     '$D:(__def $ROOT:__supertype)': 'class_in(@ROOT, $D) or visible(@ROOT, $D)'
