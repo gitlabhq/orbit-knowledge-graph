@@ -91,10 +91,14 @@ pub(crate) fn settle(slot: &mut Slot, input: Id<TreeSet>, vocab: Vocab<'_>) {
 pub(crate) struct Edges {
     by_owner: BTreeMap<Item, Vec<Edge>>,
     #[rkyv(with = rkyv::with::Skip)]
-    count: FxHashMap<Edge, u32>,
-    /// The edges whose count crossed zero since the last `changed`, and whether they were present then.
-    #[rkyv(with = rkyv::with::Skip)]
-    touched: FxHashMap<Edge, bool>,
+    count: FxHashMap<Edge, Count>,
+}
+
+/// An edge's owners, and whether it was present at the last `changed` when its count crossed zero since.
+#[derive(Default)]
+struct Count {
+    owners: u32,
+    was: Option<bool>,
 }
 
 impl Edges {
@@ -111,7 +115,7 @@ impl Edges {
         self.count.clear();
         for edges in self.by_owner.values() {
             for e in edges {
-                *self.count.entry(*e).or_default() += 1;
+                self.count.entry(*e).or_default().owners += 1;
             }
         }
     }
@@ -123,18 +127,17 @@ impl Edges {
         let old = self.by_owner.remove(&owner).unwrap_or_default();
         let kept: FxHashSet<Edge> = old.iter().copied().collect();
         for e in old.iter().filter(|e| !seen.contains(e)) {
-            let n = self.count.get_mut(e).expect("a counted edge");
-            *n -= 1;
-            if *n == 0 {
-                self.count.remove(e);
-                self.touched.entry(*e).or_insert(true);
+            let c = self.count.get_mut(e).expect("a counted edge");
+            c.owners -= 1;
+            if c.owners == 0 {
+                c.was.get_or_insert(true);
             }
         }
         for e in edges.iter().filter(|e| !kept.contains(e)) {
-            let n = self.count.entry(*e).or_default();
-            *n += 1;
-            if *n == 1 {
-                self.touched.entry(*e).or_insert(false);
+            let c = self.count.entry(*e).or_default();
+            c.owners += 1;
+            if c.owners == 1 {
+                c.was.get_or_insert(false);
             }
         }
         if !edges.is_empty() {
@@ -163,10 +166,13 @@ impl Edges {
 
     /// The ends of the edges that came or went since the last call, in order.
     pub(crate) fn changed(&mut self, attributes: &[EdgeAttribute]) -> Vec<End> {
-        let mut out: Vec<End> = (self.touched.drain())
-            .filter(|(e, was)| self.count.contains_key(e) != *was)
-            .flat_map(|(e, _)| ends(attributes, &e).collect::<Vec<_>>())
-            .collect();
+        let mut out: Vec<End> = Vec::new();
+        self.count.retain(|e, c| {
+            if c.was.take().is_some_and(|was| was != (c.owners > 0)) {
+                out.extend(ends(attributes, e));
+            }
+            c.owners > 0
+        });
         out.sort_unstable_by_key(|&(k, t, n)| (k.0, t, n));
         out.dedup();
         out
@@ -175,7 +181,6 @@ impl Edges {
     /// Drops the contributions this run recomputes and those of slots that left.
     pub(crate) fn drop_where(&mut self, gone: impl Fn(Item) -> bool) {
         self.by_owner.retain(|&owner, _| !gone(owner));
-        self.touched.clear();
         self.recount();
     }
 }

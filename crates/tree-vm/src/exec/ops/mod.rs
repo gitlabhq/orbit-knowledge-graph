@@ -241,7 +241,7 @@ impl<'a> Context<'a> {
             own: None,
             reads: None,
         };
-        let view = View::new(self.engine, program, self.limits, trees, at);
+        let view = View::new(self.engine, program, self.limits, trees, &self.store, at);
         let built: Vec<_> = (wanted.par_iter())
             .map(|&(of, ix)| index_entries(&view, of, ix))
             .collect();

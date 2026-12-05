@@ -1,0 +1,8 @@
+[package]
+name = "heap-count"
+version.workspace = true
+edition = "2024"
+license = "LicenseRef-EE"
+
+[lints.rust]
+unsafe_code = "deny"

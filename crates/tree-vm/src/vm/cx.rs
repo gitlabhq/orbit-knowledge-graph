@@ -1,7 +1,7 @@
 use std::marker::PhantomData;
 
 use crate::base::id::Id;
-use crate::exec::store::{Effects, Key, Read, Record, Value, add};
+use crate::exec::store::{Read, add};
 use crate::program::host::{Access, Arg, Entry, Registration};
 use crate::program::out;
 use crate::sentinel::{Axis, Stop};
@@ -134,11 +134,13 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
     /// The module's state on this slot, started on the first use since its shape moved. A use is a
     /// read of the open call, and a write drops the rows that read the state.
     fn module(&mut self, read: bool, write: bool) -> &mut M::State {
-        let key = Key::State(self.slot);
-        if self.vm.item.get(&key).is_none() {
-            let state = Value::State(Box::<M::State>::default());
-            let row = Record::new(state, self.vm.shape(), Effects::default());
-            self.vm.item.put(key.clone(), row);
+        let m = usize::from(self.slot);
+        let states = &mut self.vm.frame.states;
+        if states.len() <= m {
+            states.resize_with(m + 1, || None);
+        }
+        if states[m].is_none() {
+            states[m] = Some(Box::<M::State>::default());
             let root = self.root().host_root();
             M::start(self, root);
         }
@@ -149,17 +151,11 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         }
         if write {
             vm.frame.written += 1;
-            vm.item.drop(&[used]);
+            vm.view.store.open(|t| t.drop(&[used]));
         }
-        match vm.item.get_mut(&key) {
-            Some(Record {
-                value: Value::State(state),
-                ..
-            }) => state
-                .downcast_mut()
-                .expect("each slot holds its module's state"),
-            _ => unreachable!("a started state"),
-        }
+        (vm.frame.states[m].as_mut())
+            .and_then(|state| state.downcast_mut())
+            .expect("each module holds its started state")
     }
 
     pub fn state(&mut self) -> &mut M::State {

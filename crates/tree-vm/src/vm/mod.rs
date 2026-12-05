@@ -2,6 +2,7 @@ pub(crate) mod cx;
 mod macros;
 mod memo;
 
+use std::any::Any;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, OnceLock};
@@ -12,7 +13,7 @@ use crate::base::id::Id;
 use crate::exec::Engine;
 use crate::exec::res::{Entries, Of, WHOLE};
 use crate::exec::store::{
-    ENDS, Effects, Key, Read, Reads, Record, SHAPE, Store, TAG, Table, Value, add, merge,
+    ENDS, Effects, Key, Read, Reads, Record, SHAPE, Store, TAG, Value, add, merge,
 };
 use crate::plan::{Case, Cases, Program};
 use crate::program::counters::Counts;
@@ -37,20 +38,22 @@ pub(crate) struct View<'t> {
     pub(crate) meter: &'t Meter,
     pub(crate) trees: Trees<'t>,
     pub(crate) graph: Option<&'t Graph>,
-    /// None while an index builds, so its keys select nothing.
-    pub(crate) store: Option<&'t Store<'t>>,
+    pub(crate) store: &'t Store<'t>,
+    /// While an index builds, so its keys select no index.
+    pub(crate) indexing: bool,
     /// The slot this call writes, and its set.
     pub(crate) own: Option<(u32, Id<TreeSet>)>,
     pub(crate) at: u32,
 }
 
 impl<'t> View<'t> {
-    /// A view with no graph, store or held slot.
+    /// A view with no graph or held slot.
     pub(crate) fn new(
         engine: &'t Engine,
         program: &'t Program,
         meter: &'t Meter,
         trees: Trees<'t>,
+        store: &'t Store<'t>,
         at: u32,
     ) -> Self {
         View {
@@ -59,7 +62,8 @@ impl<'t> View<'t> {
             meter,
             trees,
             graph: None,
-            store: None,
+            store,
+            indexing: false,
             own: None,
             at,
         }
@@ -80,6 +84,8 @@ pub(crate) struct Frame {
     scratch: Vec<Scratch>,
     pub(crate) firing: Option<Arc<Case>>,
     pub(crate) out: Staged,
+    /// Per module, its state on the running slot since the slot's shape last moved.
+    pub(crate) states: Vec<Option<Box<dyn Any + Send + Sync>>>,
 }
 
 #[derive(Default)]
@@ -91,13 +97,11 @@ pub(crate) struct Staged {
     pub(crate) name: Option<String>,
 }
 
-/// The one VM context: a view, the tree it runs on with the rules it runs, the rows that stay with
-/// the item, and its call scratch.
+/// The one VM context: a view, the tree it runs on with the rules it runs, and its call scratch.
 pub(crate) struct Vm<'t> {
     pub(crate) view: &'t View<'t>,
     pub(crate) ti: Id<crate::tree::Tree>,
     pub(crate) rules: usize,
-    pub(crate) item: &'t mut Table,
     pub(crate) frame: &'t mut Frame,
 }
 
@@ -218,12 +222,16 @@ impl<'t> Vm<'t> {
         let kinds = &self.view.engine.image.runtime.enclosing;
         let (mut c, mut path) = (self.cursor(at), Vec::new());
         let found = loop {
-            if let Some(Record {
-                value: Value::Scope(known),
-                ..
-            }) = self.item.get(&Key::Scope(Loc::from(c)))
-            {
-                break *known;
+            let key = Key::Scope(Loc::from(c));
+            let known = self.view.store.open(|t| match t.get(&key) {
+                Some(Record {
+                    value: Value::Scope(known),
+                    ..
+                }) => Some(*known),
+                _ => None,
+            });
+            if let Some(known) = known {
+                break known;
             }
             path.push(Loc::from(c));
             match c.parent() {
@@ -236,7 +244,7 @@ impl<'t> Vm<'t> {
         };
         for n in path {
             let row = Record::new(Value::Scope(found), self.shape(), Effects::default());
-            self.item.put(Key::Scope(n), row);
+            self.view.store.put(Key::Scope(n), row);
         }
         found
     }
@@ -250,25 +258,27 @@ impl<'t> Vm<'t> {
             };
             GroupIds::new(self.ti, self.cursor(root).host_root())
         };
-        match self.item.get(&Key::Groups(self.ti.get())) {
-            Some(Record {
-                value: Value::Groups(cell),
-                ..
-            }) => cell.get_or_init(build).clone(),
-            _ => build(),
-        }
+        self.view
+            .store
+            .open(|t| match t.get(&Key::Groups(self.ti.get())) {
+                Some(Record {
+                    value: Value::Groups(cell),
+                    ..
+                }) => cell.get_or_init(build).clone(),
+                _ => build(),
+            })
     }
 
     /// Puts an empty group-ids cell for the running tree when its shape dropped the last one.
     pub(crate) fn visit(&mut self) {
         let key = Key::Groups(self.ti.get());
-        if self.item.get(&key).is_none() {
+        if self.view.store.open(|t| t.get(&key).is_none()) {
             let row = Record::new(
                 Value::Groups(OnceLock::new()),
                 self.shape(),
                 Effects::default(),
             );
-            self.item.put(key, row);
+            self.view.store.put(key, row);
         }
     }
 
@@ -276,7 +286,9 @@ impl<'t> Vm<'t> {
     /// slot of the set is visible beside, build over the slot; another slot's builds when no slot is
     /// held; a set's are built before its readers open.
     pub(crate) fn entries(&mut self, of: Of, ix: u32) -> Option<Arc<Entries>> {
-        self.view.store?;
+        if self.view.indexing {
+            return None;
+        }
         let of = match self.view.own {
             Some((s, set)) if of == Of::Slot(s) || of == Of::Set(set.get()) => Of::Slot(s),
             _ => of,
@@ -293,7 +305,6 @@ impl<'t> Vm<'t> {
             _ => return None,
         };
         let view = View {
-            store: None,
             graph: None,
             own: None,
             ..*self.view
@@ -575,17 +586,21 @@ pub(crate) fn index_entries(view: &View<'_>, of: Of, ix: u32) -> Entries {
             .max()
             .unwrap_or(1),
     );
+    let store = Store::new(&engine.pool);
+    let view = &View {
+        store: &store,
+        indexing: true,
+        ..*view
+    };
     let mut frame = Frame::default();
     let mut out = Entries::default();
     for s in slots {
-        let mut item = Table::default();
         let top = tree_id(s, 0);
         let rules_of = engine.rules_of(view.trees.get(top));
         let mut vm = Vm {
             view,
             ti: top,
             rules: rules_of,
-            item: &mut item,
             frame: &mut frame,
         };
         let nodes: Vec<Loc> = match rooted {
@@ -624,6 +639,7 @@ pub(crate) fn index_entries(view: &View<'_>, of: Of, ix: u32) -> Entries {
                 }
             }
         }
+        store.drop_slot(s, engine.hooks.len());
     }
     for stop in &frame.out.effects.cuts {
         engine.on(crate::observe::Event::Killed(stop));

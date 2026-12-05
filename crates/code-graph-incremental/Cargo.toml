@@ -57,6 +57,7 @@ name = "trace"
 required-features = ["profile"]
 
 [dev-dependencies]
+heap-count = { path = "heap-count" }
 tree-vm = { path = "../tree-vm", features = ["testkit"] }
 arrow = { workspace = true, features = ["ipc"] }
 termtree = { workspace = true }
