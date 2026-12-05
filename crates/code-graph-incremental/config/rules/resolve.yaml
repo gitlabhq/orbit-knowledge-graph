@@ -85,7 +85,7 @@ define:
         select(under(module), '(__def #exports)') | tagged_entry),
         select(owned(module), '(__module_export $ROOT:__name)') | export_entry),
         select(owned(module), '(%import_kinds $ROOT:(__name "*" $A:__alias))') | namespace_entry),
-        select(owned(module), '(%import_kinds $ROOT:__name)') | reexport_entry),
+        select(owned(module), '(%import_kinds $ROOT:__name)') | foreign_star(module) | reexport_entry),
         single(star_sources(module) | star_defined)),
         single(star_sources(module) | star_exported))
   named_entries(module): "select(owned(module), '(__def $N:__defname)') | named_entry"
@@ -104,7 +104,10 @@ define:
     '(_ $A:__alias)': 'entry($A, $ROOT | namespace_module)'
   reexport_entry(ROOT):
     '_': 'entry(local_name($ROOT), $ROOT | reexported(local_name($ROOT)) | is_def)'
-  star_sources(module): "select(owned(module), '(%import_kinds $ROOT:__name)' by $ROOT | written, \"*\")"
+  star_sources(module): "select(owned(module), '(%import_kinds $ROOT:__name)' by $ROOT | written, \"*\") | foreign_star(module)"
+  foreign_star(ROOT, module):
+    '$I:(%import_kinds $ROOT:__name) when in(module, $I | modules)': none
+    '_': '$ROOT'
   star_defined(ROOT):
     '$I:(%import_kinds $ROOT:__name)': 'defined($I | modules)'
   star_exported(ROOT):
