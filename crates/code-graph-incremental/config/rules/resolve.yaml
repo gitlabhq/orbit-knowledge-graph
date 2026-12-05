@@ -144,6 +144,7 @@ define:
       '(_ (__ssa_hint "*"))': '"*"'
       '_': '$ROOT'
   reexported(ROOT, N):
+    '$I:(%import_kinds $ROOT:(__name (__package)))': '$I | modules'
     '$I:(%import_kinds $ROOT:(__name "*"))': '$I | modules | offered($N) or $I | modules | offered($ROOT)'
     '$I:(%import_kinds $ROOT:__name)': '$I | modules | offered($ROOT)'
   producing(ROOT):
@@ -187,6 +188,8 @@ stages:
           links: { from: 'file($ROOT)', to: 'linked_file($ROOT)' }
 
     import:
+      - '$I:(%import_kinds $ROOT:(__name (__package))) when $I | modules':
+          imports: { from: $ROOT, to: '$I | modules | elsewhere(file($ROOT))' }
       - '$I:(%import_kinds $ROOT:__name) when $I | modules':
           imports: { from: $ROOT, to: '$I | modules | offered(written($ROOT)) | elsewhere(file($ROOT))' }
       - '$I:(%import_kinds $ROOT:__name)':
