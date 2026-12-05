@@ -209,7 +209,7 @@ impl ObservabilityService {
         self.breakers
             .for_route(identity)
             .call_with_filter(
-                || bounded(self.query_timeout, self.traces.fetch(route, lookup, keys)),
+                || self.traces.fetch(route, lookup, keys, self.query_timeout),
                 LookupError::trips_the_breaker,
             )
             .await
