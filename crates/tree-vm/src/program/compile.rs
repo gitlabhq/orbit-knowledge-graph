@@ -1609,8 +1609,9 @@ impl<'a> Compiler<'a> {
         let scope = self.scope(slots, false, None, owner);
         let mut text_of =
             |n: Node<'_>, renames: &[(&str, &str)]| Scope { renames, ..scope }.expr(n);
+        let names = slots.borrow().clone();
         let tpls: Vec<Tpl<Expr>> = (tpls.into_iter())
-            .map(|t| pattern::template(t, &slots.borrow(), self.symbols, shapes, &mut text_of))
+            .map(|t| pattern::template(t, &names, self.symbols, shapes, &mut text_of))
             .filter_map(Result::transpose)
             .collect::<R<_>>()?;
         let (mut tag_on, mut tags) = (None, Vec::new());

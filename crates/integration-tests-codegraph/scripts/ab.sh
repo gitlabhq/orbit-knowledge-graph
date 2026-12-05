@@ -8,7 +8,7 @@ for arm in a b; do
   (cd "$dir" && CGI_OBSERVE_DIR="$out/$arm" timeout -s KILL 600 cargo nextest run -p integration-tests-codegraph \
     --features profile --cargo-profile gate --no-fail-fast -E "$filter" >"$out/$arm.log" 2>&1) || true
 done
-duckdb -c "
+duckdb -no-agent -c "
 create macro side(arm) as table
   select split_part(filename, '/', -2) fixture, 'counters' phase,
          sum(calls) calls, sum(misses) misses, sum(cycles) cycles, sum(stored) stored, null::bigint ns
@@ -16,13 +16,16 @@ create macro side(arm) as table
   group by all
   union all
   select split_part(r.filename, '/', -2), coalesce(p.name, 'node ' || r.at), null, null, null, null, sum(r.ns)
-  from read_csv('$out/' || arm || '/*/ran.tsv', delim='\t', header=true, filename=true) r
-  left join read_csv('$out/' || arm || '/*/plan.tsv', delim='\t', header=true, filename=true) p
+  from read_csv('$out/' || arm || '/*/ran.tsv', delim='\t', header=true, filename=true, auto_detect=false, null_padding=true, quote='',
+    columns={'ts_ms':'DOUBLE','group':'VARCHAR','at':'VARCHAR','part':'VARCHAR','pass':'VARCHAR','ns':'BIGINT'}) r
+  left join read_csv('$out/' || arm || '/*/plan.tsv', delim='\t', header=true, filename=true, auto_detect=false, null_padding=true, quote='',
+    columns={'group':'VARCHAR','at':'VARCHAR','name':'VARCHAR'}) p
     on p.at = r.at and split_part(p.filename, '/', -2) = split_part(r.filename, '/', -2)
   group by all
   union all
   select split_part(filename, '/', -2), 'requeued', count(*), null, null, null, null
-  from read_csv('$out/' || arm || '/*/requeued.tsv', delim='\t', header=true, filename=true)
+  from read_csv('$out/' || arm || '/*/requeued.tsv', delim='\t', header=true, filename=true, auto_detect=false, null_padding=true, quote='',
+    columns={'ts_ms':'DOUBLE','group':'VARCHAR','at':'VARCHAR','part':'VARCHAR','pass':'VARCHAR','by':'VARCHAR'})
   group by all;
 with a as (from side('a')), b as (from side('b')),
 long as (
