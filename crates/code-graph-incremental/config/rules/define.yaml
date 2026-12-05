@@ -6,18 +6,11 @@ module:
 define:
   file(ROOT): >-
     first(reach($ROOT, parent, a => is(a, '(_ #root)')), is($ROOT, '(_ #root)'))
-  field_name(ROOT): 'field(ROOT, "name")'
-  field_path(ROOT): 'field(ROOT, "path")'
+  field_name(ROOT): 'first(reach(ROOT, field: name) | text, ROOT | text)'
+  field_path(ROOT): 'first(reach(ROOT, field: path) | text, ROOT | text)'
   scope_or_self(ROOT): 'first(reach(ROOT, scope, 1), ROOT)'
   inherited_crate(ROOT): 'first(reach(ROOT, tag: crate), reach(ROOT, parent, ta => reach(ta, tag: crate)))'
   inherited_ts_config(ROOT): 'first(reach(ROOT, tag: ts_config), reach(ROOT, parent, ta => reach(ta, tag: ts_config)))'
-  up_config_dir(ROOT): 'reach(ROOT, parent, ta => reach(ta, tag: config_dir))'
-  up_file_dir(ROOT): 'reach(ROOT, parent, ta => reach(ta, tag: file_dir))'
-  up_file_path(ROOT): 'reach(ROOT, parent, ta => reach(ta, tag: file_path))'
-  up_fqn(ROOT): 'reach(ROOT, parent, ta => reach(ta, tag: fqn))'
-  up_import_type(ROOT): 'reach(ROOT, parent, ta => reach(ta, tag: import_type))'
-  up_mod_self(ROOT): 'reach(ROOT, parent, ta => reach(ta, tag: mod_self))'
-  up_paths_base(ROOT): 'reach(ROOT, parent, ta => reach(ta, tag: paths_base))'
   is_file(ROOT):
     '_ when intersect($ROOT, file($ROOT))': '$ROOT'
   elsewhere(ROOT, here):

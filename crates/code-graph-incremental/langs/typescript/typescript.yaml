@@ -234,7 +234,7 @@ stages:
       rewrite:
         - '(%import_kinds (__source_path "/^[^./:][^:]*$/"))': '#alias_scope=bare_import'
         - '(%import_kinds)': '#resolved_source=$ROOT | child("__source_path")'
-        - '(%import_kinds (__source_path "^."))': '#resolved_source=$ROOT | up_file_dir | union($ROOT | child("__source_path")) | text(join, "/") | text(regex, "^/*", "/") | text(regex, "/*$", "/") | text(regex, "(^|/)\./", "$1") | regex_loop("(^|/)([^/]*[^/.][^/]*|\.{3,})/\.\./", "$1") | text(regex, "^/$", "/index") | text(regex, "/$", "") | text(regex, "^/", "")'
+        - '(%import_kinds (__source_path "^."))': '#resolved_source=$ROOT | reach(parent, ta => reach(ta, tag: file_dir)) | union($ROOT | child("__source_path")) | text(join, "/") | text(regex, "^/*", "/") | text(regex, "/*$", "/") | text(regex, "(^|/)\./", "$1") | regex_loop("(^|/)([^/]*[^/.][^/]*|\.{3,})/\.\./", "$1") | text(regex, "^/$", "/index") | text(regex, "/$", "") | text(regex, "^/", "")'
 
   project:
     - stage: manifests
@@ -253,13 +253,13 @@ stages:
     - stage: aliases
       rewrite:
         - '(path_alias (__arr $$$T:__str))': '(path_alias @$ROOT $$$T=>path_target)'
-        - '(config_reference (__field "path" $P:(__str "/\.json$/")))': '(__reference @$ROOT | up_config_dir | join_path(@$P))'
-        - '(config_reference (__field "path" $P:__str))': '(__reference @$ROOT | up_config_dir | join_path(@$P) | join_path("tsconfig.json"))'
+        - '(config_reference (__field "path" $P:(__str "/\.json$/")))': '(__reference @$ROOT | reach(parent, ta => reach(ta, tag: config_dir)) | join_path(@$P))'
+        - '(config_reference (__field "path" $P:__str))': '(__reference @$ROOT | reach(parent, ta => reach(ta, tag: config_dir)) | join_path(@$P) | join_path("tsconfig.json"))'
         - '(__file #paths_base (__obj (__field "compilerOptions" (__obj (__field "baseUrl")))))': '+ (__config_alias "*" (__str @$ROOT | reach(tag: paths_base) | join_path("*")) (__scope "bare_import"))'
         - '(__file #package (__obj (__field "main" $M:__str))) when join_inside(tree_dir($ROOT), @$M)': '+ (__alias @$ROOT | reach(tag: package) (__str @$ROOT | tree_dir | join_inside(@$M)))'
     - stage: targets
       rewrite:
-        - '(path_target)': '(__config_alias @$ROOT | parent (__str @$ROOT | up_paths_base | join_path(@$ROOT)))'
+        - '(path_target)': '(__config_alias @$ROOT | parent (__str @$ROOT | reach(parent, ta => reach(ta, tag: paths_base)) | join_path(@$ROOT)))'
         - '(__file #package)': '+ (__alias @$ROOT | reach(tag: package) (__str @$ROOT | tree_dir)) + (__alias @$ROOT | reach(tag: package) | union("*") | text(join, "/") (__str @$ROOT | tree_dir | join_path("*")))'
     - stage: index_dirs
       rewrite:
@@ -282,11 +282,11 @@ stages:
         - '(__def (__impl))': '#def_type=Namespace'
     - stage: module_exports
       rewrite:
-        - '(__module_export)': '#file_path=$ROOT | up_file_path'
-        - '(__def #module_default)': '#fqn=$ROOT | up_file_path | union("default") | text(join, "::")'
+        - '(__module_export)': '#file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path))'
+        - '(__def #module_default)': '#fqn=$ROOT | reach(parent, ta => reach(ta, tag: file_path)) | union("default") | text(join, "::")'
     - stage: imports
       rewrite:
-        - '(%import_kinds)': '#entity=ImportedSymbol #file_path=$ROOT | up_file_path #source_path=$ROOT | child("__source")'
+        - '(%import_kinds)': '#entity=ImportedSymbol #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path)) #source_path=$ROOT | child("__source")'
         - '(__name)': '#import_type=$ROOT | reach(tag: import_type) or "NamedImport"'
         - '(__name "default")': '#import_type=$ROOT | reach(tag: import_type) or "DefaultImport"'
         - '(__name "*")': '#import_type=$ROOT | reach(tag: import_type) or "WildcardImport"'

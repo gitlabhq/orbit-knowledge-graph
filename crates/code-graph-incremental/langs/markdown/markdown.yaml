@@ -24,7 +24,7 @@ stages:
       before: language
       rewrite:
         - '$M:__source_file': '#entity=File #fqn=@$M | stem | text(regex, "(?s)^.*/", "") | text(regex, "\\", "\\") | text(regex, "\#", "\#") #file_path=@$M'
-        - '(__def)': '#entity=Definition #fqn=$ROOT | up_fqn | union($ROOT | child("__fqn_segment")) | text(join, "#") #file_path=$ROOT | up_file_path'
+        - '(__def)': '#entity=Definition #fqn=$ROOT | reach(parent, ta => reach(ta, tag: fqn)) | union($ROOT | child("__fqn_segment")) | text(join, "#") #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path))'
     - stage: def_type
       rewrite:
         - '(__def (__section))': '#def_type=Section'

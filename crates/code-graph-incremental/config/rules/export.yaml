@@ -87,7 +87,7 @@ stages:
             traversal_path: "")
       - '(__def)': >-
           row(definition, $ROOT,
-            file_path: $ROOT | up_file_path,
+            file_path: $ROOT | reach(parent, ta => reach(ta, tag: file_path)),
             fqn: $ROOT | reach(tag: fqn),
             name: $ROOT | child("__defname"),
             definition_type: $ROOT | reach(tag: def_type),
@@ -115,8 +115,8 @@ stages:
       - '(__module_export $ROOT:%import_kinds)': none
       - '(%import_kinds $ROOT:(__name "/./"))': >-
           row(imported_symbol, $ROOT,
-            file_path: $ROOT | import_of | up_file_path,
-            import_type: $ROOT | reach(tag: import_type) or $ROOT | up_import_type or "NamedImport",
+            file_path: $ROOT | import_of | reach(parent, ta => reach(ta, tag: file_path)),
+            import_type: $ROOT | reach(tag: import_type) or $ROOT | reach(parent, ta => reach(ta, tag: import_type)) or "NamedImport",
             import_path: $ROOT | import_of | reach(tag: source_path),
             identifier_name: $ROOT,
             identifier_alias: $ROOT | up_child("__alias"),
@@ -130,8 +130,8 @@ stages:
             span: $ROOT | import_of | attr(span))
       - '(%import_kinds !(__name "/./"))': >-
           row(imported_symbol, $ROOT,
-            file_path: $ROOT | import_of | up_file_path,
-            import_type: $ROOT | reach(tag: import_type) or $ROOT | up_import_type or "NamedImport",
+            file_path: $ROOT | import_of | reach(parent, ta => reach(ta, tag: file_path)),
+            import_type: $ROOT | reach(tag: import_type) or $ROOT | reach(parent, ta => reach(ta, tag: import_type)) or "NamedImport",
             import_path: $ROOT | import_of | reach(tag: source_path),
             identifier_name: $ROOT,
             identifier_alias: $ROOT | up_child("__alias"),
