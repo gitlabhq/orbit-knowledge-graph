@@ -18,14 +18,14 @@ modules:
       layer: core
       applies: all
     define:
-      twice(X):
+      twice(ROOT, X):
         cache: on
         body: 'X | concat("::", X)'
     stages:
       mark:
         - stage: mark
           rewrite:
-            - '$I:item': '#twice=@$I | twice'
+            - '$I:item': '#twice=@$ROOT | twice("w")'
       copy:
         - stage: copy
           rewrite:
@@ -42,11 +42,11 @@ inputs:
         - item: x
 expect:
   tags:
-  - "a/0 #copied=x::x"
-  - "a/0 #twice=x::x"
-  - "a/1 #copied=q::q"
-  - "a/1 #twice=q::q"
-  - "b/0 #copied=x::x"
-  - "b/0 #twice=x::x"
+  - "a/0 #copied=w::w"
+  - "a/0 #twice=w::w"
+  - "a/1 #copied=w::w"
+  - "a/1 #twice=w::w"
+  - "b/0 #copied=w::w"
+  - "b/0 #twice=w::w"
   released:
-  - "mark 2"
+  - "mark 1"

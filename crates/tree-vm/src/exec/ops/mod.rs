@@ -371,7 +371,7 @@ impl<'a> Context<'a> {
         if node.last.iter().filter(edges).count() == node.reads.iter().filter(edges).count() {
             released.push(Read::whole(ENDS));
         }
-        self.store.release(&released);
+        self.store.drop(&released);
         let stopped = state
             .stops
             .remove(&at)

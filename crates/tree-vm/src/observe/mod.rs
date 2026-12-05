@@ -83,6 +83,11 @@ pub enum Event<'a> {
         part: u32,
         pass: u32,
     },
+    /// The rows only a finished node's items could read, dropped.
+    Released {
+        node: u32,
+        rows: usize,
+    },
     /// A derived value built.
     Built {
         res: u16,

@@ -16,7 +16,7 @@ const STREAMS: [(&str, &str); 7] = [
     ("ran", "ts_ms\tgroup\tat\tpart\tpass\tns"),
     ("requeued", "ts_ms\tgroup\tat\tpart\tpass\tby"),
     ("built", "ts_ms\tgroup\tres\tpart"),
-    ("released", "ts_ms\tgroup\tres\tpart\tbytes"),
+    ("released", "ts_ms\tgroup\tat\trows"),
     ("kills", "ts_ms\tgroup\tstop"),
     (
         "memory",
@@ -74,7 +74,9 @@ impl Tsv {
             threads: ThreadLocal::new(),
         });
         let weak = Arc::downgrade(&tsv);
-        std::thread::spawn(move || sample_every(&weak, sample));
+        std::thread::spawn(move || sample_every(&weak, sample, Tsv::sample));
+        let weak = Arc::downgrade(&tsv);
+        std::thread::spawn(move || sample_every(&weak, sample * 10, Tsv::counters));
         Ok(tsv)
     }
 
@@ -116,6 +118,9 @@ impl Observer for Tsv {
             }
             Event::Built { res, part } => {
                 writeln!(files[3], "{ts:.3}\t{group}\t{res:?}\t{part}")
+            }
+            Event::Released { node, rows } => {
+                writeln!(files[4], "{ts:.3}\t{group}\t{node}\t{rows}")
             }
             Event::Killed(stop) => writeln!(files[5], "{ts:.3}\t{group}\t{stop}"),
             _ => Ok(()),
@@ -303,12 +308,11 @@ impl Tsv {
     }
 }
 
-fn sample_every(tsv: &Weak<Tsv>, every: Duration) {
+fn sample_every(tsv: &Weak<Tsv>, every: Duration, f: fn(&Tsv)) {
     loop {
         std::thread::sleep(every);
         let Some(tsv) = tsv.upgrade() else { return };
-        tsv.sample();
-        tsv.counters();
+        f(&tsv);
         tsv.flush();
     }
 }

@@ -1,11 +1,15 @@
 use smallvec::SmallVec;
 
 use crate::base::id::Id;
-use crate::exec::store::{Key, ROUND, Read, Reads, Record, Value, merge};
+#[cfg(feature = "profile")]
+use crate::exec::store::Effects;
+use crate::exec::store::{Key, NODE, ROUND, Read, Reads, Record, Value, add, merge};
 #[cfg(feature = "profile")]
 use crate::observe::{Event, MemoOp};
 use crate::program::Cache;
 use crate::program::host::{Arg, Entry};
+#[cfg(feature = "profile")]
+use crate::tree::value::Val;
 use crate::tree::value::Vals;
 use crate::vm::Vm;
 
@@ -191,6 +195,9 @@ impl Vm<'_> {
         }
         merge(self.frame.reads.get_mut(), &reads);
         if written == self.frame.written && cache == Cache::On {
+            let effects = self.frame.out.effects.since(effects);
+            let mut reads = reads;
+            add(&mut reads, Read::part(NODE, self.view.at));
             #[cfg(feature = "profile")]
             engine.on(Event::Stored {
                 name: label,
@@ -198,10 +205,9 @@ impl Vm<'_> {
                     use std::hash::BuildHasher as _;
                     rustc_hash::FxBuildHasher.hash_one(&key)
                 },
-                bytes: [0; 5],
+                bytes: bytes(&key, &found, &reads, &effects),
                 deps: reads.len(),
             });
-            let effects = self.frame.out.effects.since(effects);
             self.put(key, Record::new(Value::Vals(found.clone()), reads, effects));
         }
         found
@@ -217,4 +223,24 @@ fn key(at: u32, rules: u8, id: Id<Entry>, args: &[Vals], native: Option<&Entry>)
         key.extend_from_slice(arg);
     }
     Key::Call(at, rules, id, key)
+}
+
+#[cfg(feature = "profile")]
+fn bytes(key: &Key, found: &Vals, reads: &Reads, effects: &Effects) -> [usize; 5] {
+    use std::mem::size_of;
+    let spilled = |n: usize, spilled: bool, each: usize| if spilled { n * each } else { 0 };
+    let args = match key {
+        Key::Call(.., args) => spilled(args.capacity(), args.spilled(), size_of::<Val>()),
+        _ => 0,
+    };
+    let [rows, edges, cuts] = effects.len();
+    [
+        size_of::<Record>(),
+        size_of::<Key>() + args,
+        spilled(found.capacity(), found.spilled(), size_of::<Val>()),
+        rows * size_of::<crate::program::out::Row>()
+            + edges * size_of::<crate::tree::Edge>()
+            + cuts * size_of::<crate::sentinel::Stop>(),
+        spilled(reads.capacity(), reads.spilled(), size_of::<Read>()),
+    ]
 }
