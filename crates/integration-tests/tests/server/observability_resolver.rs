@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::time::Duration;
 
 use clickhouse_client::ArrowClickHouseClient;
 use orbit_arrow::ColumnValue;
@@ -6,6 +7,8 @@ use orbit_server::content::observability::ObservabilityService;
 use orbit_server::content::observability::host_map::TenantRoute;
 use orbit_server::content::observability::traces::{self, TenantTraces, TraceLookup};
 use orbit_server_config::ObservabilityResolverSettings;
+
+const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 use query_engine::shared::content::{ColumnResolver, PropertyRow, ResolverContext};
 
 const SIGNOZ_INDEX_DDL: &str = "
@@ -228,7 +231,7 @@ async fn fetch(
     keys: &[traces::TraceKey],
 ) -> HashMap<String, String> {
     TenantTraces::new()
-        .fetch(&route(ctx), lookup, keys)
+        .fetch(&route(ctx), lookup, keys, QUERY_TIMEOUT)
         .await
         .expect("lookup should succeed against a real ClickHouse")
 }
@@ -328,7 +331,12 @@ async fn a_lookup_succeeds_as_the_provisioned_reader() {
     let ctx = seeded_pipeline().await;
 
     let rows = TenantTraces::new()
-        .fetch(&route(&ctx), TraceLookup::PipelineTraceId, &[key("3000")])
+        .fetch(
+            &route(&ctx),
+            TraceLookup::PipelineTraceId,
+            &[key("3000")],
+            QUERY_TIMEOUT,
+        )
         .await
         .expect("a query as the provisioned reader must not be rejected by its own profile");
 
@@ -354,11 +362,21 @@ async fn a_table_without_the_promoted_columns_falls_back_to_the_attribute_map() 
     let traces = TenantTraces::new();
 
     let first = traces
-        .fetch(&route(&ctx), TraceLookup::PipelineTraceId, &[key("3000")])
+        .fetch(
+            &route(&ctx),
+            TraceLookup::PipelineTraceId,
+            &[key("3000")],
+            QUERY_TIMEOUT,
+        )
         .await
         .expect("the missing column must not surface as an error");
     let second = traces
-        .fetch(&route(&ctx), TraceLookup::JobSpanId, &[key("4000")])
+        .fetch(
+            &route(&ctx),
+            TraceLookup::JobSpanId,
+            &[key("4000")],
+            QUERY_TIMEOUT,
+        )
         .await
         .expect("the cached fallback must keep working");
 
