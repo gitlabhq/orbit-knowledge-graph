@@ -1,0 +1,50 @@
+name: "Scaling: n Ruby specs that require one spec_helper with a closure of n support files"
+
+scaling:
+  n: 30
+  counters: [calls, misses, cycles, requeued]
+  max_ratio: 2.1
+  expect: fail
+  reason: "T79 lazy re-export"
+
+fixtures:
+  - path: spec/spec_helper.rb
+    content:
+      - { repeat: $n, text: "require_relative 'support/s{i}'\n" }
+
+  - path: spec/support/s{copy}.rb
+    copies: $n
+    content: |
+      module Support{copy}
+        def self.help{copy}; end
+      end
+
+  - path: spec/thing{copy}_spec.rb
+    copies: $n
+    content: |
+      require 'spec_helper'
+
+      class Thing{copy}Spec
+        def run
+          Support0.help0
+          Support{copy}.help{copy}
+        end
+      end
+
+tests:
+  - name: "every spec calls into support files through spec_helper"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'run' AND callee.name STARTS WITH 'help'
+      RETURN caller.file_path AS caller, callee.name AS callee
+      LIMIT 1000
+    assert:
+      - { row_count: 60 }
+
+  - name: "a spec reaches its own support file"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.file_path = 'spec/thing7_spec.rb' AND callee.name = 'help7'
+      RETURN callee.file_path AS file
+    assert:
+      - { row: { file: spec/support/s7.rb } }

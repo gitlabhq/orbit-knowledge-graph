@@ -8,6 +8,25 @@ use std::fmt;
 pub struct FixtureFile {
     pub path: String,
     pub content: Vec<u8>,
+    pub copies: Option<usize>,
+}
+
+impl FixtureFile {
+    pub fn files(&self) -> Vec<(String, Vec<u8>)> {
+        let Some(copies) = self.copies else {
+            return vec![(self.path.clone(), self.content.clone())];
+        };
+        let text = String::from_utf8_lossy(&self.content);
+        (0..copies)
+            .map(|k| {
+                let fill = |s: &str| {
+                    s.replace("{copy+1}", &(k + 1).to_string())
+                        .replace("{copy}", &k.to_string())
+                };
+                (fill(&self.path), fill(&text).into_bytes())
+            })
+            .collect()
+    }
 }
 
 #[derive(Deserialize)]
@@ -18,6 +37,7 @@ struct RawFixtureFile {
     #[serde(default, deserialize_with = "optional_joined_parts")]
     content: Option<String>,
     content_base64: Option<String>,
+    copies: Option<usize>,
 }
 
 impl TryFrom<RawFixtureFile> for FixtureFile {
@@ -42,6 +62,7 @@ impl TryFrom<RawFixtureFile> for FixtureFile {
         Ok(Self {
             path: raw.path,
             content,
+            copies: raw.copies,
         })
     }
 }
@@ -114,6 +135,22 @@ pub struct TestSuite {
     pub tests: Vec<TestCase>,
     #[serde(default)]
     pub steps: Vec<IncrementalStep>,
+    #[serde(default)]
+    pub scaling: Option<Scaling>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scaling {
+    pub n: usize,
+    #[serde(default)]
+    pub phase: Option<String>,
+    pub counters: Vec<String>,
+    pub max_ratio: f64,
+    #[serde(default)]
+    pub expect: Expect,
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

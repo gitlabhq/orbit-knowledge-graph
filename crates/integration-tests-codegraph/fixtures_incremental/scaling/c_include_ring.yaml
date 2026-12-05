@@ -1,0 +1,51 @@
+name: "Scaling: a ring of n C headers with every name looked up across it"
+
+scaling:
+  n: 10
+  counters: [calls, misses, cycles, requeued]
+  max_ratio: 2.1
+  expect: fail
+  reason: "T79 per-name cycle rounds and T75 memo cycles: every name looked up across the ring requeues the ring"
+
+fixtures:
+  - path: h{copy}.h
+    copies: $n
+    content: |
+      #include "h{copy+1}.h"
+      void f{copy}(void);
+
+  - path: h$n.h
+    content: |
+      #include "h0.h"
+      void f$n(void);
+
+  - path: h{copy}.c
+    copies: $n
+    content: |
+      #include "h{copy}.h"
+      void f{copy}(void) {}
+      void use{copy}(void) { f0(); f{copy+1}(); }
+
+  - path: h$n.c
+    content: |
+      #include "h$n.h"
+      void f$n(void) {}
+
+tests:
+  - name: "every caller reaches the first name around the ring"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name STARTS WITH 'use' AND callee.name = 'f0'
+      RETURN caller.name AS caller
+      LIMIT 1000
+    assert:
+      - { row_count: $n }
+
+  - name: "use0 reaches f1 in the next header's source"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = 'use0' AND callee.name = 'f1'
+      RETURN callee.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: h1.c } }

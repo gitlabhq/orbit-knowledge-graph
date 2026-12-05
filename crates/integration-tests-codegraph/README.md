@@ -52,6 +52,41 @@ Use parts for large inputs, such as deep nesting or long chains:
       - "}\n"
 ```
 
+A fixture file with `copies: N` writes N files. In its path and content,
+`{copy}` becomes the copy number from 0, and `{copy+1}` the next number:
+
+```yaml
+  - path: App/C{copy}.cs
+    copies: 40
+    content: |
+      namespace App;
+      public class C{copy} { public void Run() { new C{copy+1}().Run(); } }
+```
+
+### Scaling
+
+An incremental suite can declare `scaling`. Every whole word `$n` in the YAML becomes `n`,
+so the tests run at `n` and can assert sizes such as `row_count: $n`. The runner
+then indexes the suite again at `2n` and fails when a counter grows by more than
+`max_ratio`:
+
+```yaml
+scaling:
+  n: 40
+  counters: [calls, misses, cycles, requeued]
+  max_ratio: 2.1
+  phase: resolve        # optional: count one walk node only
+  expect: fail          # optional, needs reason
+  reason: "T79 lazy re-export"
+```
+
+`calls`, `hits`, `misses`, and `cycles` sum the engine's per-function counts
+over every tree. `requeued` counts partitions queued again. The output prints
+`[SCALING] calls a -> b (ratio)` for every counter. Linear shapes measure about
+1.8x to 2.0x. A suite with `expect: fail` fails once its ratios fall within
+`max_ratio`, so remove the mark with the fix. The suites in
+`fixtures_incremental/scaling/` reproduce measured blowups.
+
 Suites that share the same source tree set `fixture_tree` to a YAML file under
 `fixture_trees/`. Inline `fixtures` can add or replace files from that tree.
 
