@@ -39,6 +39,8 @@ modules:
         group(reach($ROOT, child), x => attr(x, kind), min_by(y => attr(y, start_byte))) | text | text(join, ",")
       t_split(ROOT): >-
         text(text("a/b//c", split, "/"), join, "+")
+      t_join_empty(ROOT): >-
+        text(union("", "x", "", "y"), join, "/")
       t_regex(ROOT): >-
         text("Foo.Bar", regex, "[.]", "::") | text(lower)
       t_ancestors(ROOT): >-
@@ -65,7 +67,7 @@ modules:
                 #longest=@$ROOT | t_longest
                 #earliest=@$ROOT | t_earliest
                 #split=@$ROOT | t_split
-                #regex=@$ROOT | t_regex
+                #regex=@$ROOT | t_regex #join_empty=@$ROOT | t_join_empty
             - '(leaf "deep")': >-
                 #ancestors=@$ROOT | t_ancestors
                 #nearest_item=@$ROOT | t_nearest_item
@@ -89,6 +91,7 @@ expect:
   - "a #groups=3,2"
   - "a #intersect=b,c"
   - "a #items=5"
+  - "a #join_empty=x/y"
   - "a #leaves=x,y,deep"
   - "a #longest=deep"
   - "a #regex=foo::bar"
