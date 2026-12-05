@@ -160,11 +160,17 @@ run false 0
 check "main moving after the interval succeeds" "0" "$status"
 check "main moving after the interval rebuilds from the new main" "$(git -C "$ORIGIN" rev-parse refs/heads/main)" "$(trailer Orbit-Next-Main)"
 
+KEPT5="${HEADS[5]}"
 push_mr 5 --schema 6 d && add_version 5 "${HEADS[5]}" 5 && approve 5 0 50 1
+BEFORE="$(branch)"
 run false
 check "a schema change without a version bump succeeds" "0" "$status"
-check "a schema change without a version bump is left out" "!1@${HEADS[1]} !7@$APPROVED7" "$(trailer Orbit-Next-Merge-Requests)"
+check "a schema change without a version bump keeps the commit already on orbit-next" "5@$KEPT5" "$(trailer Orbit-Next-Schema-MR)"
+check "keeping the commit already on orbit-next pushes nothing" "$BEFORE" "$(branch)"
 check "a schema change without a version bump gets a comment" "schema-version" "$(jq -r '.[].body' "$FIXTURES/api/notes-5.json" | sed -n 's#.*orbit-next-rebuild:\([a-z-]*\):.*#\1#p')"
+run false
+check "the next run also keeps the commit already on orbit-next" "5@$KEPT5" "$(git -C "$ORIGIN" log -1 --format='%(trailers:key=Orbit-Next-Schema-MR,valueonly)' refs/heads/orbit-next)"
+check "the next run pushes nothing" "$BEFORE" "$(branch)"
 
 push_mr 5 --schema 7 e && add_version 5 "${HEADS[5]}" 3 && approve 5 0 50 1
 run false
@@ -176,6 +182,11 @@ run false
 check "a merge request that leaves succeeds" "0" "$status"
 check "a merge request that leaves is dropped at once" "!1@${HEADS[1]}" "$(trailer Orbit-Next-Merge-Requests)"
 check "no schema merge request is recorded once it leaves" "none" "$(trailer Orbit-Next-Schema-MR)"
+
+write_mrs 1 6
+run false
+check "another schema merge request at a version orbit-next ran succeeds" "0" "$status"
+check "another schema merge request at a version orbit-next ran with other tables is left out" "!1@${HEADS[1]}" "$(trailer Orbit-Next-Merge-Requests)"
 
 if [ "$failures" -gt 0 ]; then
   printf '%d check(s) failed\n' "$failures"

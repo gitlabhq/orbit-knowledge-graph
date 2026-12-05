@@ -21,11 +21,14 @@ A scheduled job, `orbit-next-rebuild`, runs `rebuild.sh`:
    in `config/versions.yaml` or the generated `config/graph.sql` or
    `config/graph_persistent.sql`. The schema merge request already on the
    branch keeps its place.
-1. Leave out a schema merge request that changes the tables but keeps the
-   schema version that orbit-next already runs, and comment on it. Orbit-next
-   migrates forward only, so a table change needs a new version.
+1. Leave out a schema commit whose schema version orbit-next already ran with
+   other tables, and comment on it. Orbit-next migrates forward only, so a
+   table change needs a new version. The `Orbit-Next-Schemas` trailer records
+   each version orbit-next ran and its tables. When the schema merge request
+   already on the branch gets such a commit, it stays at the commit it had.
 1. Force-push the result to `orbit-next`, with trailers that record the `main`
-   commit, the merge requests, and the schema merge request.
+   commit, the merge requests, the schema merge request, and the schema
+   versions orbit-next ran.
 
 The job pushes when the merge requests or their approved commits change. When
 only `main` moved, it waits until the last build is

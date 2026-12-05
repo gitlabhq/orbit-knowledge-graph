@@ -30,10 +30,17 @@ changes_schema() {
     || ! git diff --quiet "$from" "$to" -- "${DDL_FILES[@]}"
 }
 
-tables_changed_without_version_bump() {
-  local previous="$1"
-  [ "$(schema_version "$previous")" = "$(schema_version HEAD)" ] \
-    && ! git diff --quiet "$previous" HEAD -- "${DDL_FILES[@]}"
+tables_id() {
+  local files=()
+  for file in "${DDL_FILES[@]}"; do files+=("$1:$file"); done
+  git rev-parse "${files[@]}" | git hash-object --stdin | cut -c1-12
+}
+
+ran_with_other_tables() {
+  local version known
+  version="$(schema_version "$1")"
+  known="$(tr " " "\n" <<< "$SCHEMAS" | sed -n "s/^$version=//p")"
+  [ -n "$known" ] && [ "$known" != "$(tables_id "$1")" ]
 }
 
 trailer() {
@@ -90,11 +97,13 @@ PREVIOUS_SHA="$(git ls-remote origin "refs/heads/$ORBIT_NEXT_BRANCH" | cut -f1)"
 PREVIOUS_MAIN=none
 PREVIOUS_MERGE_REQUESTS=none
 PREVIOUS_SCHEMA_MR=none
+SCHEMAS=""
 if [ -n "$PREVIOUS_SHA" ]; then
   git fetch --quiet origin "$ORBIT_NEXT_BRANCH"
   PREVIOUS_MAIN="$(trailer Orbit-Next-Main "$PREVIOUS_SHA")"
   PREVIOUS_MERGE_REQUESTS="$(trailer Orbit-Next-Merge-Requests "$PREVIOUS_SHA")"
   PREVIOUS_SCHEMA_MR="$(trailer Orbit-Next-Schema-MR "$PREVIOUS_SHA")"
+  SCHEMAS="$(git log -1 --format='%(trailers:key=Orbit-Next-Schemas,valueonly)' "$PREVIOUS_SHA")"
 fi
 log "orbit-next-rebuild: main=$MAIN_SHA previous=${PREVIOUS_SHA:-none} previous_schema_mr=$PREVIOUS_SCHEMA_MR dry_run=$DRY_RUN"
 
@@ -138,12 +147,19 @@ while IFS= read -r mr; do
     continue
   fi
 
-  if $is_schema && [ -n "$PREVIOUS_SHA" ] && tables_changed_without_version_bump "$PREVIOUS_SHA"; then
+  if $is_schema && ran_with_other_tables HEAD; then
     git reset --quiet --hard HEAD^
-    log "!$iid: left out, it changes the tables on $ORBIT_NEXT_BRANCH without a new schema version"
+    log "!$iid: commit $sha left out, orbit-next already ran its schema version with other tables"
     comment_once "$iid" "orbit-next-rebuild:schema-version:$sha" \
-      "This merge request is left out of the \`$ORBIT_NEXT_BRANCH\` branch: commit $sha changes the graph tables but keeps the schema version that orbit-next already runs. Bump the schema version to bring it back."
-    continue
+      "Commit $sha is left out of the \`$ORBIT_NEXT_BRANCH\` branch: orbit-next already ran schema version $(schema_version "$sha") with other graph tables, and it only migrates forward. Bump the schema version to bring it in."
+    kept="${PREVIOUS_SCHEMA_MR#*@}"
+    if [ "${PREVIOUS_SCHEMA_MR%@*}" != "$iid" ] || [ "$kept" = "$sha" ] \
+      || ! git merge --quiet --no-ff --no-edit -m "Merge !$iid at $kept into $ORBIT_NEXT_BRANCH" "$kept" >/dev/null 2>&1; then
+      git merge --abort 2>/dev/null || true
+      continue
+    fi
+    sha="$kept"
+    log "!$iid: kept at $sha, the commit already on $ORBIT_NEXT_BRANCH"
   fi
 
   if $is_schema; then
@@ -169,11 +185,17 @@ if [ -n "$PREVIOUS_SHA" ] && [ "$MERGE_REQUESTS" = "$PREVIOUS_MERGE_REQUESTS" ];
   fi
 fi
 
+HEAD_SCHEMA="$(schema_version HEAD)=$(tables_id HEAD)"
+if ! tr " " "\n" <<< "$SCHEMAS" | grep -qx "$HEAD_SCHEMA"; then
+  SCHEMAS="${SCHEMAS:+$SCHEMAS }$HEAD_SCHEMA"
+fi
+
 git commit --quiet --allow-empty \
   -m "chore(orbit-next): rebuild from $DEFAULT_BRANCH at ${MAIN_SHA:0:12} with ${#INCLUDED[@]} merge request(s)" \
   -m "Orbit-Next-Main: $MAIN_SHA
 Orbit-Next-Merge-Requests: $MERGE_REQUESTS
-Orbit-Next-Schema-MR: $SCHEMA_MR"
+Orbit-Next-Schema-MR: $SCHEMA_MR
+Orbit-Next-Schemas: $SCHEMAS"
 log "orbit-next-rebuild: merge_requests=$MERGE_REQUESTS schema_mr=$SCHEMA_MR"
 
 if [ "$DRY_RUN" = "true" ]; then
