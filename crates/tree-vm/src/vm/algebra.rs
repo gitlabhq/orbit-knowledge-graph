@@ -429,7 +429,9 @@ impl Vm<'_> {
             }
             TextOp::Join(sep) => {
                 let sep = arg(self, sep, env);
-                let parts: Vec<&str> = texts.iter().map(|&s| syms.name(s)).collect();
+                let parts: Vec<&str> = (texts.iter().map(|&s| syms.name(s)))
+                    .filter(|s| !s.is_empty())
+                    .collect();
                 intern(&parts.join(sep)).into_iter().collect()
             }
         };
