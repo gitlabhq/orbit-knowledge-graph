@@ -142,9 +142,10 @@ impl Edges {
         }
     }
 
-    /// Empties the contributions with an edge that ends in a slot that left, and returns their
-    /// owners.
     pub(crate) fn drop_slots(&mut self, gone: &FxHashSet<u32>) -> Vec<Item> {
+        if gone.is_empty() {
+            return Vec::new();
+        }
         let ends = |e: &Edge| [e.from_tree, e.to_tree].map(|t| split(t).0);
         let owners: Vec<Item> = (self.by_owner.iter())
             .filter(|(_, edges)| {

@@ -117,7 +117,11 @@ impl<'t> Vm<'t> {
     /// Records a read of a slot's trees when it is not the slot the call read last.
     pub(crate) fn touch(&self, slot: u32) {
         if self.frame.last.replace(slot) != slot {
-            add(&mut self.frame.reads.borrow_mut(), Read::part(TAG, slot));
+            let read = match slot == self.slot() {
+                true => Read::part(TAG, slot),
+                false => Read::set(self.view.trees.slot(slot).set.get()),
+            };
+            add(&mut self.frame.reads.borrow_mut(), read);
         }
     }
 

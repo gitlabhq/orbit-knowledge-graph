@@ -164,7 +164,7 @@ impl Vm<'_> {
             let grew = !killed
                 && alone
                 && matches!(self.item.get(&key), Some(Record { value: Value::Partial { vals: p, .. }, .. })
-                    if !(found.len() == p.len() && found.iter().all(|v| p.contains(v))));
+                    if found != *p);
             if !grew || rounds == self.view.program.cap {
                 break (found, killed, alone && !grew && !killed);
             }
