@@ -47,7 +47,7 @@ Orbit-next is not the GitLab.com canary stage, which serves Rails; see "Route th
 ```mermaid
 flowchart LR
     accTitle: The orbit-next stage
-    accDescr: Rails signs a token for each request. The Orbit Gateway reads the team-member claim without checking the signature and sends team members to orbit-next and everyone else to stable. Each stage checks the token and has its own graph database on its own ClickHouse service, its own NATS, and its own object storage prefix. Orbit-next's NATS mirrors Siphon's stream from stable's NATS. Both stages read the shared datalake, Gitaly, and the Rails internal API, and send billing events to the shared collector.
+    accDescr: Rails signs a token for each request. The Orbit Gateway reads the team-member claim without checking the signature and sends team members to orbit-next and everyone else to stable. Each stage checks the token and has its own graph database on its own ClickHouse service, and its own NATS. Orbit-next's NATS mirrors Siphon's stream from stable's NATS. Both stages read the shared datalake, Gitaly, and the Rails internal API, and send billing events to the shared collector.
     R[GitLab Rails] -->|token| G[Orbit Gateway]
     G -->|other users| SW
     G -->|team members| CW
@@ -55,13 +55,11 @@ flowchart LR
         SW[Web servers] --> SCH[(Graph database)]
         SI[Indexers and dispatcher] --> SCH
         SI --> SKV[(NATS)]
-        SI --> SOS[(Object storage prefix)]
     end
     subgraph Orbit-next
         CW[Web servers] --> CCH[(Graph database)]
         CI[Indexers and dispatcher] --> CCH
         CI --> CKV[(NATS)]
-        CI --> COS[(Object storage prefix)]
     end
     DL[(Datalake)] --> SI
     DL -->|capped| CI
@@ -84,7 +82,7 @@ Orbit-next is a full Orbit deployment in the existing Orbit clusters, staging an
   A failed orbit-next sync or an orbit-next configuration change touches only orbit-next resources, and orbit-next can run a chart version whose workloads differ from production's.
 
 It reads the same production datalake as production, and a copy of Siphon's change stream.
-It has its own NATS, and writes only to its own graph database, its own NATS and its own object storage prefix.
+It has its own NATS, and writes only to its own graph database and its own NATS.
 
 ### Routing
 
@@ -194,7 +192,7 @@ A proof of concept with production and orbit-next dispatchers checked all of thi
 | --------------- | --------- |
 | Graph database | A separate ClickHouse service |
 | NATS streams, consumers and key-value buckets | A separate NATS cluster; Siphon's stream reaches it through a mirror over a restricted leafnode |
-| Object storage for code indexing | A separate prefix |
+| Object storage | Not used today. When the next indexing engine uses it, orbit-next gets its own bucket |
 | Datalake | Shared and read-only; orbit-next's indexing concurrency is capped |
 | Gitaly | Shared; limited by the namespace allowlist |
 | Rails internal API | Shared, with the same signing key on the indexers and web servers; limited by the namespace allowlist |
@@ -231,7 +229,7 @@ Each is a separate change, made before orbit-next runs:
 
 - Schema, indexer, and query changes meet production data before they reach customers.
 - Only GitLab team members see an orbit-next problem, and turning it off is one configuration change.
-- A bad orbit-next change cannot corrupt production state: the graph database, NATS and object storage are separate, and orbit-next's only access to production's NATS is a mirror that cannot change it.
+- A bad orbit-next change cannot corrupt production state: the graph database and NATS are separate, and orbit-next's only access to production's NATS is a mirror that cannot change it.
 - No monolith change is needed.
 - One Gateway serves both stages, so orbit-next adds no new entry point.
 
