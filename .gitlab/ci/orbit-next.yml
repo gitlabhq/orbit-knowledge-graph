@@ -1,0 +1,59 @@
+orbit-next-rebuild:
+  extends: .automation-bot
+  stage: review
+  needs: []
+  resource_group: orbit-next-rebuild
+  variables:
+    GIT_DEPTH: "0"
+    DRY_RUN: "false"
+  rules:
+    - if: $CI_PROJECT_ID != $CANONICAL_PROJECT_ID
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_ONLY == "orbit-next-rebuild"
+  before_script:
+    - test -n "${AUTOMATION_BOT_TOKEN}" || (echo "Missing AUTOMATION_BOT_TOKEN from Vault" && exit 1)
+    - apk add --no-cache bash git jq coreutils
+    - export GITLAB_TOKEN="$AUTOMATION_BOT_TOKEN"
+  script:
+    - bash scripts/ci/orbit-next/rebuild.sh
+
+.orbit-next-build-rules:
+  rules:
+    - if: $ORBIT_NEXT_BUILD == "true" && $CI_COMMIT_BRANCH == $ORBIT_NEXT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"
+
+.orbit-next-docker-build:
+  extends: .docker-build
+  variables:
+    ORBIT_BILLING_ENFORCED: "true"
+  rules: !reference [.orbit-next-build-rules, rules]
+  script:
+    - export GKG_VERSION="orbit-next-${CI_COMMIT_SHORT_SHA}"
+    - ./scripts/release/docker-build.sh "${CI_REGISTRY_IMAGE}/${IMAGE_NAME}:${GKG_VERSION}-${ARCH}"
+
+orbit-next-build-amd64:
+  extends: .orbit-next-docker-build
+  tags:
+    - ${RUNNER_LARGE}
+  variables:
+    ARCH: amd64
+
+orbit-next-build-arm64:
+  extends: .orbit-next-docker-build
+  tags:
+    - ${RUNNER_LARGE_ARM}
+  variables:
+    ARCH: arm64
+
+orbit-next-manifest:
+  extends: docker-manifest
+  needs:
+    - orbit-next-build-amd64
+    - orbit-next-build-arm64
+  rules: !reference [.orbit-next-build-rules, rules]
+  script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - ./scripts/release/publish-manifest.sh
+        "${CI_REGISTRY_IMAGE}/${IMAGE_NAME}:orbit-next-${CI_COMMIT_SHORT_SHA}"
+        "--"
+        "${CI_REGISTRY_IMAGE}/${IMAGE_NAME}:orbit-next-${CI_COMMIT_SHORT_SHA}-amd64@$(cat image-digests/amd64)"
+        "${CI_REGISTRY_IMAGE}/${IMAGE_NAME}:orbit-next-${CI_COMMIT_SHORT_SHA}-arm64@$(cat image-digests/arm64)"

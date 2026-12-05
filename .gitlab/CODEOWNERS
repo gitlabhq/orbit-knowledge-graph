@@ -14,6 +14,8 @@
 /crates/gitlab-client/src/cc_token.rs
 /config/default.yaml
 /.gitlab/CODEOWNERS
+/.gitlab/ci/orbit-next.yml
+/scripts/ci/orbit-next/
 
 [Comment ban] @gitlab-org/orbit/team
 /scripts/linting/comments/
