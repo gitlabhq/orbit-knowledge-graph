@@ -32,6 +32,11 @@ pub fn run_yaml_suite(yaml: &str) {
         return;
     };
     assert!(
+        suite.scaling.is_none(),
+        "suite {:?} declares scaling; only the incremental runner measures it",
+        suite.name
+    );
+    assert!(
         suite.steps.is_empty(),
         "suite {:?} has incremental steps; only the incremental runner executes them",
         suite.name
@@ -111,7 +116,8 @@ pub fn run_yaml_suite(yaml: &str) {
             let files: Vec<String> = suite
                 .fixtures
                 .iter()
-                .map(|f| format!("{root}/{}", f.path))
+                .flat_map(|f| f.files())
+                .map(|(path, _)| format!("{root}/{path}"))
                 .collect();
             let ctx = Arc::new(PipelineContext {
                 config: PipelineConfig::default(),

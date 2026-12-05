@@ -640,8 +640,39 @@ fn fail(test: &str, severity: Severity, message: String) -> Failure {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct ScalingOnly {
+    scaling: Option<super::assertions::Scaling>,
+}
+
+pub fn scaling_n(yaml: &str) -> Option<usize> {
+    let head: ScalingOnly = orbit_utils::yaml::from_str(yaml).expect("Failed to parse YAML suite");
+    head.scaling.map(|s| s.n)
+}
+
+pub fn suite_at(yaml: &str, n: usize) -> TestSuite {
+    let sized = regex::Regex::new(r"\$n\b")
+        .unwrap()
+        .replace_all(yaml, n.to_string().as_str());
+    orbit_utils::yaml::from_str(&sized).expect("Failed to parse YAML suite")
+}
+
 pub fn load_suite(yaml: &str) -> Option<TestSuite> {
-    let suite: TestSuite = orbit_utils::yaml::from_str(yaml).expect("Failed to parse YAML suite");
+    let suite: TestSuite = match scaling_n(yaml) {
+        Some(n) => suite_at(yaml, n),
+        None => orbit_utils::yaml::from_str(yaml).expect("Failed to parse YAML suite"),
+    };
+    if let Some(scaling) = &suite.scaling {
+        assert!(
+            scaling.expect != Expect::Fail
+                || scaling
+                    .reason
+                    .as_deref()
+                    .is_some_and(|r| !r.trim().is_empty()),
+            "scaling of suite \"{}\" expects failure and needs a reason",
+            suite.name
+        );
+    }
     for test in &suite.tests {
         let needs_reason = test.skip || test.expect == Expect::Fail;
         assert!(
@@ -654,6 +685,7 @@ pub fn load_suite(yaml: &str) -> Option<TestSuite> {
         && suite.steps.is_empty()
         && suite.rows.is_empty()
         && suite.graph.is_empty()
+        && suite.scaling.is_none()
     {
         eprintln!(
             "[PASS] Suite: {} ({} tests, all skipped)",
@@ -692,15 +724,16 @@ pub fn write_suite_files(suite: &TestSuite, root: &std::path::Path) -> Vec<(Stri
 pub fn write_fixtures(fixtures: &[FixtureFile], root: &std::path::Path) -> Vec<(String, u64)> {
     fixtures
         .iter()
-        .map(|fixture| {
-            let path = root.join(&fixture.path);
+        .flat_map(FixtureFile::files)
+        .map(|(relative, content)| {
+            let path = root.join(&relative);
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)
                     .unwrap_or_else(|e| panic!("Failed to create dir {}: {e}", parent.display()));
             }
-            std::fs::write(&path, &fixture.content)
+            std::fs::write(&path, &content)
                 .unwrap_or_else(|e| panic!("Failed to write {}: {e}", path.display()));
-            (fixture.path.clone(), fixture.content.len() as u64)
+            (relative, content.len() as u64)
         })
         .collect()
 }

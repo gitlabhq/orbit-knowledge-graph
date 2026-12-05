@@ -1,0 +1,62 @@
+name: "Scaling: a Go package of n files whose local named like an imported package does not capture the import"
+
+scaling:
+  n: 40
+  counters: [calls, misses, cycles, requeued]
+  max_ratio: 2.1
+  expect: fail
+  reason: "T79 lazy re-export: each file of a package offers all n package names, n^2 offer entries"
+
+fixtures:
+  - path: go.mod
+    content: |
+      module example.com/m
+
+      go 1.22
+
+  - path: util/util.go
+    content: |
+      package util
+
+      func Help() {}
+
+  - path: app/f{copy}.go
+    copies: $n
+    content: |
+      package app
+
+      import "example.com/m/util"
+
+      func F{copy}() {
+      	util.Help()
+      	util := 1
+      	_ = util
+      	F{copy+1}()
+      }
+
+  - path: app/last.go
+    content: |
+      package app
+
+      func F$n() {}
+
+tests:
+  - name: "every function calls the imported package function"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.name = 'Help'
+      RETURN caller.name AS caller
+      LIMIT 1000
+    assert:
+      - { row_count: $n }
+      - { row: { caller: F0 } }
+
+  - name: "every function calls the next function in its package"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.file_path STARTS WITH 'app/'
+      RETURN caller.name AS caller, callee.name AS callee
+      LIMIT 1000
+    assert:
+      - { row_count: $n }
+      - { row: { caller: F0, callee: F1 } }

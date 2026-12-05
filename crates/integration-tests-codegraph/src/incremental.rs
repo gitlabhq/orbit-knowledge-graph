@@ -11,12 +11,12 @@ use tree_vm::{Config, Counters, Engine, Event, Meter, Observer, Session};
 /// Collects every stop and call count the engine reports, and forwards each event to `inner`.
 #[derive(Default)]
 struct Stops {
-    seen: std::sync::Mutex<(Vec<Stop>, Counters)>,
+    seen: std::sync::Mutex<(Vec<Stop>, Counters, u64)>,
     inner: Option<Arc<dyn Observer>>,
 }
 
 impl Stops {
-    fn take(&self) -> (Vec<Stop>, Counters) {
+    fn take(&self) -> (Vec<Stop>, Counters, u64) {
         std::mem::take(&mut self.seen.lock().expect("stops"))
     }
 }
@@ -31,6 +31,7 @@ impl Observer for Stops {
                 function,
                 counts,
             } => (self.seen.lock().expect("stops").1).add(tree, node, function, &counts),
+            Event::Requeued { .. } => self.seen.lock().expect("stops").2 += 1,
             _ => {}
         }
         if let Some(inner) = &self.inner {
@@ -65,9 +66,11 @@ use std::collections::BTreeMap;
 
 use arrow::record_batch::RecordBatch;
 
-use super::assertions::{GraphCheck, RowsCheck, SkippedFile, TestCase, TestSuite};
+use super::assertions::{Expect, GraphCheck, RowsCheck, Scaling, SkippedFile, TestCase, TestSuite};
 use super::validator::create_test_db;
-use super::validator::{Failure, load_suite, report, run_suite, write_fixtures, write_suite_files};
+use super::validator::{
+    Failure, load_suite, report, run_suite, suite_at, write_fixtures, write_suite_files,
+};
 
 fn detect_lang(suite: &TestSuite, paths: &[String]) -> Language {
     if let Some(pipeline) = suite.pipeline.as_deref().filter(|p| *p != "generic") {
@@ -156,12 +159,6 @@ fn index_and_check(yaml: &str, run: &Meter) -> Result<(), Error> {
     let Some(suite) = load_suite(yaml) else {
         return Ok(());
     };
-    let repo = tempfile::tempdir().expect("temp repository");
-    let paths: Vec<String> = write_suite_files(&suite, repo.path())
-        .into_iter()
-        .map(|(path, _)| path)
-        .collect();
-    let lang_id = detect_lang(&suite, &paths);
     let ontology = Arc::new(Ontology::load_embedded().expect("embedded ontology"));
     #[cfg(feature = "profile")]
     let inner = std::env::var_os("CGI_OBSERVE_DIR").map(|dir| {
@@ -177,40 +174,29 @@ fn index_and_check(yaml: &str, run: &Meter) -> Result<(), Error> {
         inner,
         ..Stops::default()
     });
-    let members: Vec<&str> = lang_id
-        .group_members()
-        .into_iter()
-        .map(Language::name)
-        .collect();
-    let build = || {
-        code_graph_incremental::engine(&members)
-            .config(suite_limits(&suite))
-            .observer(stops.clone())
-            .build()
-            .expect("rules compile")
-    };
-    let mut engine = build();
-
-    let repository = Arc::new(
-        orbit_utils::vfs::Vfs::load(
-            orbit_utils::vfs::sources::Directory(repo.path()),
-            FixturePolicy,
-            Default::default(),
-            Default::default(),
-        )
-        .expect("load fixtures"),
-    );
-    let graph = driver::index(
-        &engine,
-        Session::default(),
-        &repository,
-        &driver::content_print,
-        run,
-    )?;
+    let indexed = Indexed::new(&suite, &stops, run)?;
+    let Indexed {
+        repo,
+        mut engine,
+        graph,
+        build,
+    } = indexed;
+    let seen = stops.take();
+    let mut scaling_failures = Vec::new();
+    if let Some(scaling) = &suite.scaling {
+        assert!(
+            suite.steps.is_empty(),
+            "suite {:?}: scaling with steps",
+            suite.name
+        );
+        let doubled = suite_at(yaml, 2 * scaling.n);
+        Indexed::new(&doubled, &stops, run)?;
+        scaling_failures = check_scaling(scaling, &seen, &stops.take());
+    }
     let (mut state, mut failures) = check(
         &engine,
         graph,
-        stops.take(),
+        seen,
         &ontology,
         Expected {
             tests: &suite.tests,
@@ -220,6 +206,7 @@ fn index_and_check(yaml: &str, run: &Meter) -> Result<(), Error> {
             limited: &suite.limited,
         },
     );
+    failures.extend(scaling_failures);
     let dir = tempfile::tempdir().expect("session directory");
     let saved = dir.path().join("session");
     for step in &suite.steps {
@@ -263,6 +250,129 @@ fn index_and_check(yaml: &str, run: &Meter) -> Result<(), Error> {
     Ok(())
 }
 
+struct Indexed {
+    repo: tempfile::TempDir,
+    engine: Engine,
+    graph: (Session, Report),
+    build: Box<dyn Fn() -> Engine>,
+}
+
+impl Indexed {
+    fn new(suite: &TestSuite, stops: &Arc<Stops>, run: &Meter) -> Result<Self, Error> {
+        let repo = tempfile::tempdir().expect("temp repository");
+        let paths: Vec<String> = write_suite_files(suite, repo.path())
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        let lang_id = detect_lang(suite, &paths);
+        let members: Vec<&'static str> = lang_id
+            .group_members()
+            .into_iter()
+            .map(Language::name)
+            .collect();
+        let limits = suite_limits(suite);
+        let observer = stops.clone();
+        let build: Box<dyn Fn() -> Engine> = Box::new(move || {
+            code_graph_incremental::engine(&members)
+                .config(limits.clone())
+                .observer(observer.clone())
+                .build()
+                .expect("rules compile")
+        });
+        let engine = build();
+        let repository = Arc::new(
+            orbit_utils::vfs::Vfs::load(
+                orbit_utils::vfs::sources::Directory(repo.path()),
+                FixturePolicy,
+                Default::default(),
+                Default::default(),
+            )
+            .expect("load fixtures"),
+        );
+        let graph = driver::index(
+            &engine,
+            Session::default(),
+            &repository,
+            &driver::content_print,
+            run,
+        )?;
+        Ok(Self {
+            repo,
+            engine,
+            graph,
+            build,
+        })
+    }
+}
+
+fn scaling_totals(
+    scaling: &Scaling,
+    (_, counters, requeued): &(Vec<Stop>, Counters, u64),
+) -> Vec<u64> {
+    scaling
+        .counters
+        .iter()
+        .map(|name| {
+            let entries = counters
+                .entries
+                .iter()
+                .filter(|((_, phase, _), _)| scaling.phase.as_ref().is_none_or(|p| p == phase))
+                .map(|(_, counts)| counts);
+            match name.as_str() {
+                "calls" => entries.map(|c| c.calls).sum(),
+                "hits" => entries.map(|c| c.hits).sum(),
+                "misses" => entries.map(|c| c.misses).sum(),
+                "cycles" => entries.map(|c| c.cycles).sum(),
+                "requeued" => *requeued,
+                other => panic!("unknown scaling counter {other:?}"),
+            }
+        })
+        .collect()
+}
+
+fn check_scaling(
+    scaling: &Scaling,
+    at_n: &(Vec<Stop>, Counters, u64),
+    at_2n: &(Vec<Stop>, Counters, u64),
+) -> Vec<Failure> {
+    let measured: Vec<(&String, u64, u64, f64)> = scaling
+        .counters
+        .iter()
+        .zip(scaling_totals(scaling, at_n))
+        .zip(scaling_totals(scaling, at_2n))
+        .map(|((name, a), b)| (name, a, b, b as f64 / a.max(1) as f64))
+        .collect();
+    let report = measured
+        .iter()
+        .map(|(name, a, b, ratio)| format!("{name} {a} -> {b} ({ratio:.2}x)"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let over = measured.iter().any(|m| m.3 > scaling.max_ratio);
+    let test = format!("scaling n={} to {}", scaling.n, 2 * scaling.n);
+    eprintln!("  [SCALING] {report}, max {:.2}x", scaling.max_ratio);
+    match (scaling.expect == Expect::Fail, over) {
+        (false, true) => vec![failure(
+            test,
+            format!("{report}, expected at most {:.2}x", scaling.max_ratio),
+        )],
+        (true, false) => vec![failure(
+            test,
+            format!(
+                "{report}: now within {:.2}x, remove expect: fail",
+                scaling.max_ratio
+            ),
+        )],
+        (true, true) => {
+            eprintln!(
+                "  [XFAIL] {test}: {}",
+                scaling.reason.as_deref().unwrap_or_default()
+            );
+            Vec::new()
+        }
+        (false, false) => Vec::new(),
+    }
+}
+
 struct Expected<'a> {
     tests: &'a [TestCase],
     rows: &'a BTreeMap<String, Vec<RowsCheck>>,
@@ -274,7 +384,7 @@ struct Expected<'a> {
 fn check(
     engine: &Engine,
     (state, report): (Session, Report),
-    (stops, counters): (Vec<Stop>, Counters),
+    (stops, counters, _): (Vec<Stop>, Counters, u64),
     ontology: &Arc<Ontology>,
     expected: Expected<'_>,
 ) -> (Session, Vec<Failure>) {
@@ -321,6 +431,7 @@ fn check(
         limited: Vec::new(),
         tests: tests.to_vec(),
         steps: Vec::new(),
+        scaling: None,
     };
     failures.extend(run_suite(&suite, &db, ontology));
     (state, failures)
