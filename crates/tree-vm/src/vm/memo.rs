@@ -23,21 +23,11 @@ impl Vm<'_> {
             }
             f(&row.value)
         };
-        match self.item.get(k) {
-            Some(row) => Some(hit(row)),
-            None => self.view.store?.get(k, hit),
-        }
+        self.view.store.get(k, hit)
     }
 
     pub(crate) fn put(&mut self, k: Key, row: Record) {
-        let own = self.slot();
-        let stays = row.reads.iter().any(|r| {
-            r.part_of() == Some(own) || r.round().is_some_and(|r| self.frame.rounds.contains(&r))
-        });
-        match self.view.store {
-            Some(store) if !stays => store.put(k, row),
-            _ => self.item.put(k, row),
-        }
+        self.view.store.put(k, row);
     }
 
     fn open_round(&mut self, k: &Key, partial: Vals) -> u32 {
@@ -52,12 +42,12 @@ impl Vm<'_> {
             reads,
             Default::default(),
         );
-        self.item.put(k.clone(), row);
+        self.view.store.put(k.clone(), row);
         round
     }
 
     fn reenter(&mut self, k: &Key, entered: bool) -> bool {
-        match self.item.get_mut(k) {
+        self.view.store.open(|t| match t.get_mut(k) {
             Some(Record {
                 value:
                     Value::Partial {
@@ -70,7 +60,7 @@ impl Vm<'_> {
                 true
             }
             _ => false,
-        }
+        })
     }
 
     pub(crate) fn cached(&mut self, callee: Id<Entry>, args: SmallVec<[Vals; 3]>) -> Vals {
@@ -165,17 +155,18 @@ impl Vm<'_> {
             let alone = head
                 && !(reads.iter().filter_map(|r| r.round()))
                     .any(|r| r != round && open.contains(&r));
-            let grew = !killed
-                && alone
-                && matches!(self.item.get(&key), Some(Record { value: Value::Partial { vals: p, .. }, .. })
-                    if found != *p);
+            let grew =
+                !killed && alone && self.view.store.open(|t| {
+                    matches!(t.get(&key), Some(Record { value: Value::Partial { vals: p, .. }, .. })
+                    if found != *p)
+                });
             if !grew || rounds == self.view.program.cap {
                 break (found, killed, alone && !grew && !killed);
             }
             rounds += 1;
             #[cfg(feature = "profile")]
             memo(&key, MemoOp::Round(rounds as u32));
-            self.item.drop(&[own]);
+            self.view.store.open(|t| t.drop(&[own]));
             self.frame.out.effects.truncate(effects);
             round = self.open_round(&key, found);
             *self.frame.rounds.last_mut().expect("an open round") = round;
@@ -185,8 +176,13 @@ impl Vm<'_> {
         call(false);
         self.frame.rounds.pop();
         match settled {
-            true => _ = self.item.remove(&key),
-            false => _ = self.item.drop(&[Read::part(ROUND, round)]),
+            true => _ = self.view.store.open(|t| t.remove(&key)),
+            false => {
+                _ = self
+                    .view
+                    .store
+                    .open(|t| t.drop(&[Read::part(ROUND, round)]))
+            }
         }
         let reads = std::mem::replace(self.frame.reads.get_mut(), reads_before);
         self.frame.last.set(u32::MAX);

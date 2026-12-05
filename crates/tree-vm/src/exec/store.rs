@@ -1,4 +1,3 @@
-use std::any::Any;
 use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -88,14 +87,6 @@ impl Read {
         Read::part(STATE + u16::from(module), slot)
     }
 
-    /// The slot a read of a slot's trees or state names.
-    pub(crate) fn part_of(self) -> Option<u32> {
-        match self.at {
-            Pos::Is(at) if self.res <= SHAPE || self.res >= STATE => Some(at as u32),
-            _ => None,
-        }
-    }
-
     /// The memo round a read names.
     pub(crate) fn round(self) -> Option<u32> {
         match self.at {
@@ -136,7 +127,6 @@ pub(crate) enum Key {
     Index(Of, u32),
     Graph,
     Reader(Item),
-    State(u8),
     Order(u32),
     Scope(Loc),
     Groups(u32),
@@ -147,7 +137,6 @@ pub(crate) enum Value {
     Partial { vals: Vals, entered_again: bool },
     Index(Arc<Entries>),
     Graph(Arc<Graph>),
-    State(Box<dyn Any + Send + Sync>),
     Order(Arc<[Id<NodeSpec>]>),
     Scope(Option<Loc>),
     Groups(OnceLock<GroupIds>),
@@ -326,7 +315,19 @@ impl<'a> Store<'a> {
     }
 
     pub(crate) fn put(&self, k: Key, row: Record) {
-        self.own().lock().expect("unpoisoned").put(k, row);
+        self.open(|t| t.put(k, row));
+    }
+
+    /// Runs `f` on the calling thread's open table.
+    pub(crate) fn open<T>(&self, f: impl FnOnce(&mut Table) -> T) -> T {
+        f(&mut self.own().lock().expect("unpoisoned"))
+    }
+
+    /// Drops the calling thread's rows that read slot `s`: its trees, its shape, or a module's state on it.
+    pub(crate) fn drop_slot(&self, s: u32, modules: usize) {
+        let mut delta = vec![Read::part(TAG, s), Read::part(SHAPE, s)];
+        delta.extend((0..modules).map(|m| Read::state(m as u8, s)));
+        self.open(|t| t.drop(&delta));
     }
 
     pub(crate) fn drop(&mut self, delta: &[Read]) -> Vec<Key> {
