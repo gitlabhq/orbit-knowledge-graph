@@ -3,10 +3,14 @@ use std::cmp::Ordering;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
+use crate::base::id::Id;
+use crate::exec::res::{Of, WHOLE};
 use crate::modules::text::Attr;
 use crate::program::Scratch;
 use crate::program::expr::{Each, Expr, Reduce, Step, TextOp};
+use crate::program::host::{SETS, UNDER};
 use crate::tree::value::{Distinct, Loc, Val, Vals};
+use crate::tree::{split, tree_id};
 use crate::vm::Vm;
 
 impl Vm<'_> {
@@ -61,7 +65,17 @@ impl Vm<'_> {
                         .collect(),
                     None => Vec::new(),
                 };
-                self.reach(start, *step, &keys, each.as_ref(), *depth, env)
+                match *step {
+                    Step::Index(ix, region) => {
+                        let from: Vec<Loc> = self
+                            .value(start, env)
+                            .iter()
+                            .filter_map(|v| v.loc())
+                            .collect();
+                        self.lookup(region, ix, &from, &keys)
+                    }
+                    step => self.reach(start, step, &keys, each.as_ref(), *depth, env),
+                }
             }
             Expr::Is(set, ix) => {
                 let set = self.value(set, env);
@@ -260,6 +274,7 @@ impl Vm<'_> {
                 }
             }
             Step::Edge(kind, key) => self.follow(kind, key, at).map(node).for_each(out),
+            Step::Index(..) => unreachable!("an index step is a lookup"),
             Step::Parent => self
                 .cursor(at)
                 .parent()
@@ -293,6 +308,49 @@ impl Vm<'_> {
             .filter_map(|at| attr.of(self.cursor(at), symbols))
             .collect::<Distinct>()
             .into_vals()
+    }
+
+    pub(crate) fn lookup(&mut self, region: u32, ix: u32, from: &[Loc], keys: &[u32]) -> Vals {
+        let mut out = Distinct::default();
+        if let Some(set) = region.checked_sub(SETS) {
+            let set = self.bound(set);
+            let Some(entries) = self.entries(Of::Set(set), ix) else {
+                return Vals::new();
+            };
+            for &key in keys {
+                for &found in self
+                    .view
+                    .meter
+                    .each(entries.get(&(WHOLE, key)).into_iter().flatten())
+                {
+                    if self.sees(found) {
+                        out.push(Val::Node(found));
+                    }
+                }
+            }
+            return out.into_vals();
+        }
+        let whole = region == UNDER;
+        for &at in from {
+            let s = split(at.ti).0;
+            let Some(entries) = self.entries(Of::Slot(s), ix) else {
+                break;
+            };
+            let anchor = if whole { WHOLE } else { at };
+            let root = at.ti == tree_id(s, 0) && at.node == Id::new(0);
+            for &key in keys {
+                for &loc in self
+                    .view
+                    .meter
+                    .each(entries.get(&(anchor, key)).into_iter().flatten())
+                {
+                    if !whole || root || self.cursor(loc).ancestors().any(|a| Loc::from(a) == at) {
+                        out.push(Val::Node(loc));
+                    }
+                }
+            }
+        }
+        out.into_vals()
     }
 
     pub(super) fn is(&mut self, set: &Vals, ix: u32) -> Vals {
