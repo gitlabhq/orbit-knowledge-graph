@@ -180,7 +180,7 @@ define:
     '(__ssa_return)': '$ROOT'
     '_': 'last_named($ROOT) | stands_under($ROOT) | tail or $ROOT'
   last_named(ROOT):
-    '(_ $$$K)': 'group($K | named_kid, lx => "k", max_by(ly => attr(ly, start_byte)))'
+    '(_ $$$K)': 'group($K | named_kid, lx => "k", max_by(ly => attr(ly, sibling)))'
   named_kid(ROOT):
     '(__side_effect)': none
     '(_ #named)': '$ROOT'
@@ -320,7 +320,7 @@ define:
       '_ when owner | is_impl': '$ROOT'
   same_arity(ROOT, site):
     body:
-      '(__def) when difference(text($ROOT | reach(tag: arity)), text(site | reach(tag: arity)))': none
+      '(__def) when union(difference(text($ROOT | reach(tag: arity)), text(site | reach(tag: arity))), difference(text(site | reach(tag: arity)), text($ROOT | reach(tag: arity))))': none
       '_': '$ROOT'
   is_impl(ROOT):
     '(__def (__impl))': '$ROOT'
