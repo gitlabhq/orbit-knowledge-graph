@@ -73,7 +73,10 @@ define:
       '(_ !(__scope))': 'locate("roots", $imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str")))'
   submodule(ROOT, N): 'files($ROOT | tag("resolved_source") | concat("/", @$N))'
   exported(module, name):
-    body: 'follow_by(module, offers, "name", name)'
+    body: >-
+      follow_by(module, offers, "name", name)
+      or select(owned(module), '(__module_export (__default_export))' by $ROOT | child("__default_export"), name) | follow(imports, from)
+      or select(owned(module), '(__module_export $ROOT:__name)' by local_name($ROOT), name) | follow(imports, from)
   exports(module):
     body: 'table(module, offers, "name")'
   offer_table(module): >-
@@ -95,11 +98,11 @@ define:
   default_entry(ROOT):
     '(__def $N:__default_export)': 'entry($N, $ROOT)'
   default_export_entry(ROOT):
-    '_': 'entry($ROOT | child("__default_export"), $ROOT | target_of)'
+    '_': 'entry($ROOT | child("__default_export"), $ROOT | local_target)'
   tagged_entry(ROOT):
     '_': 'entry($ROOT | tag("exports"), $ROOT)'
   export_entry(ROOT):
-    '_': 'entry(local_name($ROOT), $ROOT | target_of)'
+    '_': 'entry(local_name($ROOT), $ROOT | local_target)'
   namespace_entry(ROOT):
     '(_ $A:__alias)': 'entry($A, $ROOT | namespace_module)'
   reexport_entry(ROOT):
@@ -145,8 +148,9 @@ define:
       '_': '$ROOT'
   reexported(ROOT, N):
     '$I:(%import_kinds $ROOT:(__name (__package)))': '$I | modules'
-    '$I:(%import_kinds $ROOT:(__name "*"))': '$I | modules | offered($N) or $I | modules | offered($ROOT)'
-    '$I:(%import_kinds $ROOT:__name)': '$I | modules | offered($ROOT)'
+    '$I:(%import_kinds $ROOT:(__name "*"))': '$I | modules | listed($N) or $I | modules | listed($ROOT)'
+    '$I:(%import_kinds $ROOT:__name)': '$I | modules | listed($ROOT)'
+  listed(module, name): 'follow_by(module, offers, "name", name) or module'
   producing(ROOT):
     '(__call #unwrapped)': '$ROOT | follow(calls, site) | unwrapped_return'
     '(__call (__callee $M:__member))': '$ROOT | follow(calls, site) | returned or chained($ROOT, $M) | returned or $ROOT | type'
