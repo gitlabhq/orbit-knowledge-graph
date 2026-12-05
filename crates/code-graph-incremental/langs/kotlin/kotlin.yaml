@@ -48,7 +48,7 @@ define:
   file_at(path):
     body: >-
       super(path)
-      or file(select(files, '(__source_file $P:__package (__def (__impl) (__def $ROOT:__defname)))' by package_path($P) | union($ROOT) | text(join, "/"), path))
+      or file(reach(files, '(__source_file $P:__package (__def (__impl) (__def $ROOT:__defname)))' by package_path($P) | union($ROOT) | text(join, "/"), key: path))
   exported(module, name):
     cache: on
     body: 'not_extension_owner(super(module, name)) or super(module, name)'
@@ -57,7 +57,7 @@ define:
     '_': '$ROOT'
   imported_extension(ROOT, M, O):
     '_ when $O | type | member($M)': none
-    '_': 'select(under(file($ROOT)), ''(__import $ROOT:__name)'' by local_name($ROOT), @$M) | reach(imports, 1) | extension_function'
+    '_': 'reach(file($ROOT), ''(__import $ROOT:__name)'' by local_name($ROOT), key: @$M) | reach(imports, 1) | extension_function'
   extension_function(ROOT):
     '$P:(__def (__impl) !(__class) $ROOT)': '$ROOT'
   callable(ROOT):

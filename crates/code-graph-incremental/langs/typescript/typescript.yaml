@@ -53,8 +53,8 @@ define:
     cache: on
     body:
       '_ when intersect(text(name), text("%require"))': >-
-        select(owned(module), '(__def $N:__default_export)', "default")
-        or select(owned(module), '(__module_export (__default_export))' by $ROOT | child("__default_export"), "default") | target_of
+        reach(module, '(__def $N:__default_export)', 1, key: "default")
+        or reach(module, '(__module_export (__default_export))' by $ROOT | child("__default_export"), 1, key: "default") | target_of
       '_': 'super(module, name)'
 
   namespace_miss(ROOT, M):
@@ -62,17 +62,17 @@ define:
     '_': 'super(ROOT, M)'
   absent_from(ROOT, name):
     '_ when exported($ROOT, name)': none
-    '_ when select(under($ROOT), ''(__module_export (__import (__name "*")))'' by "x", "x")': none
-    '_ when select(under($ROOT), ''(__module_export)'' by "x", "x") or select(under($ROOT), ''(__def #esm)'' by "x", "x")': '$ROOT'
+    '_ when reach($ROOT, ''(__module_export (__import (__name "*")))'' by "x", key: "x")': none
+    '_ when reach($ROOT, ''(__module_export)'' by "x", key: "x") or reach($ROOT, ''(__def #esm)'' by "x", key: "x")': '$ROOT'
 
   override declared_in(name, at):
     body: >-
-      first(reach(at, scope), s => select(owned(s), '(__def $N:__defname)', name)
-        or select(owned(s), '(__binding (__declaration))' by $ROOT, name))
+      first(reach(at, scope), s => reach(s, '(__def $N:__defname)', 1, key: name)
+        or reach(s, '(__binding (__declaration))' by $ROOT, 1, key: name))
 
   object_field(ROOT, M):
     '(__def (__variable) $B:__binding)': >-
-      select(under($B), '(__field)' by $ROOT, M) | child("__binding") | child("__rhs") | resolved
+      reach($B, '(__field)' by $ROOT, key: M) | child("__binding") | child("__rhs") | resolved
 
   non_callable_import(ROOT):
     '_ when $ROOT | reach(imports, 1) | reach(tag: non_callable)': '$ROOT'
@@ -81,7 +81,7 @@ define:
     '_ when ts_alias($ROOT)': 'first(ts_targets($ROOT), p => locate("roots", p))'
     '(_ (__source_path "^."))': 'file_at($ROOT | reach(tag: resolved_source))'
     '_': 'files($ROOT | reach(tag: resolved_source))'
-  ts_aliases(ROOT): "union(governing($ROOT) | config_aliases, select(project, '(__alias)')) | longest_first"
+  ts_aliases(ROOT): 'union(governing($ROOT) | config_aliases, reach(project, ''(__alias)'')) | longest_first'
   ts_alias(ROOT): 'first(ts_aliases($ROOT), a => ts_matched(a, $ROOT))'
   ts_targets(ROOT): 'ts_aliases($ROOT) | ts_same_key(ts_alias($ROOT)) | ts_target($ROOT)'
   ts_same_key(ROOT, other):

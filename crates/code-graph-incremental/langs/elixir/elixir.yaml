@@ -26,7 +26,7 @@ data:
 define:
   override imported_name(name, at):
     body: >-
-      select(under(file(at)), '(__import $ROOT:__name)' by local_name($ROOT), name) | target_of
+      reach(file(at), '(__import $ROOT:__name)' by local_name($ROOT), key: name) | target_of
       or parent(at) | reach(imports.site, 1) | reach(imports, 1) | exported(name)
 
 stages:

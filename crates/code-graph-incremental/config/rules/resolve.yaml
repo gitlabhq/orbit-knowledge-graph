@@ -10,17 +10,17 @@ define:
   file_at(path):
     body:
       '_ when path | text(regex, "(?s)^.*(?:(^|/)[*]$).*$", "<>") | intersect("<>")': >-
-        union(select(files, '(__source_file)' by $ROOT | text(regex, "[^/]*$", "."), path | text(regex, "(^|/)[*]$", "$1.")),
-        select(failures, '(__source_file)' by $ROOT | text(regex, "[^/]*$", "."), path | text(regex, "(^|/)[*]$", "$1.")))
-        or select(files, '(__source_file $P:__package)' by package_path($P), path | text(regex, "/?[*]$", ""))
+        union(reach(files, '(__source_file)' by $ROOT | text(regex, "[^/]*$", "."), key: path | text(regex, "(^|/)[*]$", "$1.")),
+        reach(failures, '(__source_file)' by $ROOT | text(regex, "[^/]*$", "."), key: path | text(regex, "(^|/)[*]$", "$1.")))
+        or reach(files, '(__source_file $P:__package)' by package_path($P), key: path | text(regex, "/?[*]$", ""))
       '_': 'indexed(path)'
   indexed(path):
     body: >-
-      union(select(files, '(__source_file)' by $ROOT | stem, path), select(failures, '(__source_file)' by $ROOT | stem, path))
-      or union(select(files, '(__source_file)' by $ROOT, path), select(failures, '(__source_file)' by $ROOT, path))
-      or union(select(files, '(__source_file)' by $ROOT | collapse_index(%index_files), path), select(failures, '(__source_file)' by $ROOT | collapse_index(%index_files), path))
-      or file(select(files, '(__source_file $P:__package (__def $ROOT:__defname))' by package_path($P) | union($ROOT) | text(join, "/"), path))
-      or file(select(files, '(__source_file (__def $ROOT:__defname))' by package_path($ROOT), path))
+      union(reach(files, '(__source_file)' by $ROOT | stem, key: path), reach(failures, '(__source_file)' by $ROOT | stem, key: path))
+      or union(reach(files, '(__source_file)' by $ROOT, key: path), reach(failures, '(__source_file)' by $ROOT, key: path))
+      or union(reach(files, '(__source_file)' by $ROOT | collapse_index(%index_files), key: path), reach(failures, '(__source_file)' by $ROOT | collapse_index(%index_files), key: path))
+      or file(reach(files, '(__source_file $P:__package (__def $ROOT:__defname))' by package_path($P) | union($ROOT) | text(join, "/"), key: path))
+      or file(reach(files, '(__source_file (__def $ROOT:__defname))' by package_path($ROOT), key: path))
   called(ROOT):
     '(__def $K:__callable)': 'members(nodes($ROOT), $K, "callable")'
     '(__def (__class))': none
@@ -37,18 +37,18 @@ define:
   rooted(path):
     body:
       '_ when path | text(regex, "(?s)^.*(?:(^|/)[*]$).*$", "<>") | intersect("<>")': >-
-        source_of(select(project, '(__file)' by rooted_keys($ROOT), path | text(regex, "(^|/)[*]$", "$1.") | text(regex, "^", "w:")))
+        source_of(reach(project, '(__file)' by rooted_keys($ROOT), key: path | text(regex, "(^|/)[*]$", "$1.") | text(regex, "^", "w:")))
       '_': >-
-        source_of(group(select(project, '(__file)' by rooted_keys($ROOT), path | text(regex, "^", "s:")), ex => "k", min_by(ey => attr(ey, start_byte))))
-        or source_of(group(select(project, '(__file)' by rooted_keys($ROOT), path | text(regex, "^", "e:")), ex => "k", min_by(ey => attr(ey, start_byte))))
-        or source_of(group(select(project, '(__file)' by rooted_keys($ROOT), path | text(regex, "^", "c:")), ex => "k", min_by(ey => attr(ey, start_byte))))
+        source_of(group(reach(project, '(__file)' by rooted_keys($ROOT), key: path | text(regex, "^", "s:")), ex => "k", min_by(ey => attr(ey, start_byte))))
+        or source_of(group(reach(project, '(__file)' by rooted_keys($ROOT), key: path | text(regex, "^", "e:")), ex => "k", min_by(ey => attr(ey, start_byte))))
+        or source_of(group(reach(project, '(__file)' by rooted_keys($ROOT), key: path | text(regex, "^", "c:")), ex => "k", min_by(ey => attr(ey, start_byte))))
   rooted_keys(ROOT): 'tier_keys(parent($ROOT) | dir_prefixes | joined($ROOT))'
   tier_keys(rel): 'union(rel | stem | text(regex, "^", "s:"), rel | text(regex, "^", "e:"), rel | collapse_index(%index_files) | text(regex, "^", "c:"), rel | text(regex, "[^/]*$", ".") | text(regex, "^", "w:"))'
   dir_prefixes(ROOT):
     '$P:(_ $ROOT:(_ (__source_root)))': 'union("", $P | dir_prefixes | joined($ROOT))'
     '$P:(_ $ROOT)': '$P | dir_prefixes | joined($ROOT)'
   joined(ROOT, name): 'text(union($ROOT, name), join, "/")'
-  source_of(ROOT): 'union(select(files, ''(__source_file)'' by $ROOT, $ROOT | tree_path), select(failures, ''(__source_file)'' by $ROOT, $ROOT | tree_path))'
+  source_of(ROOT): 'union(reach(files, ''(__source_file)'' by $ROOT, key: $ROOT | tree_path), reach(failures, ''(__source_file)'' by $ROOT, key: $ROOT | tree_path))'
   outside(path, names):
     body:
       '_ when intersect(text(path | text(regex, "(?s)/.*$", "")), text(names))': 'opaque'
@@ -58,15 +58,15 @@ define:
   aliased(ROOT):
     body: >-
       first(union(governing($ROOT) | config_aliases,
-        select(project, '(__alias)' by $ROOT, $ROOT | child("__source_path") | prefix_patterns)) | longest_first,
+        reach(project, '(__alias)' by $ROOT, key: $ROOT | child("__source_path") | prefix_patterns)) | longest_first,
         a => alias_files(a, $ROOT))
   governing(ROOT):
     body: 'config_file($ROOT | file_dir | inherited_ts_config)'
-  config_file(path): "select(project, '(__file)' by tree_path($ROOT), path)"
+  config_file(path): 'reach(project, ''(__file)'' by tree_path($ROOT), key: path)'
   config_aliases(ROOT): >-
-    select(under($ROOT), '(__config_alias)')
+    reach($ROOT, '(__config_alias)')
     or $ROOT | child("__extends") | config_file | config_aliases
-    or select(under($ROOT), '(__reference)') | config_file | config_aliases
+    or reach($ROOT, '(__reference)') | config_file | config_aliases
   alias_files(ROOT, imp):
     body:
       '(_ $S:__scope) when intersect(text($S), text($imp | reach(tag: alias_scope)))': 'locate("roots", $imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str")))'
@@ -75,24 +75,24 @@ define:
   exported(module, name):
     body: >-
       follow_by(module, offers, "name", name)
-      or select(owned(module), '(__module_export (__default_export))' by $ROOT | child("__default_export"), name) | reach(imports, 1)
-      or select(owned(module), '(__module_export $ROOT:__name)' by local_name($ROOT), name) | reach(imports, 1)
+      or reach(module, '(__module_export (__default_export))' by $ROOT | child("__default_export"), 1, key: name) | reach(imports, 1)
+      or reach(module, '(__module_export $ROOT:__name)' by local_name($ROOT), 1, key: name) | reach(imports, 1)
   exports(module):
     body: 'table(module, offers, "name")'
   offer_table(module): >-
       prefer(prefer(prefer(prefer(prefer(prefer(prefer(prefer(prefer(
         named_entries(module),
         nested_entries(module)),
-        select(owned(module), '(__def $N:__default_export)') | default_entry),
-        select(owned(module), '(__module_export (__default_export))') | default_export_entry),
-        select(under(module), '(__def #exports)') | tagged_entry),
-        select(owned(module), '(__module_export $ROOT:__name)') | export_entry),
-        select(owned(module), '(%import_kinds $ROOT:(__name "*" $A:__alias))') | namespace_entry),
-        select(owned(module), '(%import_kinds $ROOT:__name)') | foreign_star(module) | reexport_entry),
+        reach(module, '(__def $N:__default_export)', 1) | default_entry),
+        reach(module, '(__module_export (__default_export))', 1) | default_export_entry),
+        reach(module, '(__def #exports)') | tagged_entry),
+        reach(module, '(__module_export $ROOT:__name)', 1) | export_entry),
+        reach(module, '(%import_kinds $ROOT:(__name "*" $A:__alias))', 1) | namespace_entry),
+        reach(module, '(%import_kinds $ROOT:__name)', 1) | foreign_star(module) | reexport_entry),
         single(star_sources(module) | star_defined)),
         single(star_sources(module) | star_exported))
-  named_entries(module): "select(owned(module), '(__def $N:__defname)') | named_entry"
-  nested_entries(module): "select(under(module), '(__def $N:__defname)') | named_entry"
+  named_entries(module): 'reach(module, ''(__def $N:__defname)'', 1) | named_entry'
+  nested_entries(module): 'reach(module, ''(__def $N:__defname)'') | named_entry'
   named_entry(ROOT):
     '(__def $N:__defname)': 'entry($N, $ROOT)'
   default_entry(ROOT):
@@ -107,7 +107,7 @@ define:
     '(_ $A:__alias)': 'entry($A, $ROOT | namespace_module)'
   reexport_entry(ROOT):
     '_': 'entry(local_name($ROOT), $ROOT | reexported(local_name($ROOT)) | is_def)'
-  star_sources(module): "select(owned(module), '(%import_kinds $ROOT:__name)' by $ROOT | written, \"*\") | foreign_star(module)"
+  star_sources(module): 'reach(module, ''(%import_kinds $ROOT:__name)'' by $ROOT | written, 1, key: "*") | foreign_star(module)'
   foreign_star(ROOT, module):
     '$I:(%import_kinds $ROOT:__name) when intersect(text(module), text($I | modules))': none
     '_': '$ROOT'
@@ -121,7 +121,7 @@ define:
   namespace_module(ROOT):
     '$I:(%import_kinds $ROOT)': '$I | modules'
   namespace_name(ROOT): >-
-    select(under(file($ROOT)), '(%import_kinds $ROOT:(__name "*" (__alias)))' by local_name($ROOT), @$ROOT)
+    reach(file($ROOT), '(%import_kinds $ROOT:(__name "*" (__alias)))' by local_name($ROOT), key: @$ROOT)
   namespace_miss(ROOT, M):
     '_ when $ROOT | read | is_file | offered(M) | callable': none
     '_': '$ROOT | namespace_name'
@@ -133,7 +133,7 @@ define:
     '(__call #implicit_self) when unresolved($ROOT, true)': '$ROOT | file_wildcards | callable_import("callable")'
     '(__call (__callee "/./")) when unresolved($ROOT, false)': '$ROOT | file_wildcards'
   file_wildcards(ROOT): >-
-    select(under(file($ROOT)), '(__import $ROOT:__name)' by $ROOT | written, "*") | unlinked_wildcard
+    reach(file($ROOT), '(__import $ROOT:__name)' by $ROOT | written, key: "*") | unlinked_wildcard
   unlinked_wildcard(ROOT):
     '_ when $ROOT | reach(imports, 1) | is_def': none
     '_': '$ROOT'
@@ -168,8 +168,8 @@ define:
   contract_impls(ROOT, contract): '$ROOT | other_parts | implements(contract)'
   implements(ROOT, contract):
     '_ when intersect(supertypes($ROOT), contract)': '$ROOT'
-  linked_file(ROOT): "union(select(files, '(__source_file)' by $ROOT, @ROOT), select(failures, '(__source_file)' by $ROOT, @ROOT))"
-  linked_section(ROOT, anchor): "select(under(linked_file($ROOT)), '(__def $N:__anchor)', @anchor)"
+  linked_file(ROOT): 'union(reach(files, ''(__source_file)'' by $ROOT, key: @ROOT), reach(failures, ''(__source_file)'' by $ROOT, key: @ROOT))'
+  linked_section(ROOT, anchor): 'reach(linked_file($ROOT), ''(__def $N:__anchor)'', key: @anchor)'
   unwrapped_return(ROOT):
     '(__def (__ssa_return_type $A:__type_arg))': '$A | type'
   returned(ROOT):

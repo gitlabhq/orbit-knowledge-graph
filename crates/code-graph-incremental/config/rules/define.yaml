@@ -18,8 +18,8 @@ define:
     '_ when file($ROOT)': '$ROOT'
   file_dir(ROOT):
     body: >-
-      select(project, '(__dir)' by tree_path($ROOT), $ROOT | file | text(regex, "/?[^/]*$", ""))
-      or select(project, '(__root)')
+      reach(project, '(__dir)' by tree_path($ROOT), key: $ROOT | file | text(regex, "/?[^/]*$", ""))
+      or reach(project, '(__root)')
   source_root(ROOT):
     '(_ (__source_root))': '$ROOT'
     '$P:(_ $ROOT)': 'source_root($P)'
@@ -47,7 +47,7 @@ define:
   tree_dir(ROOT): 'tree_path($ROOT) | text(regex, "^([^/]*)$", "./$1") | text(regex, "/[^/]*$", "")'
   name(ROOT): 'difference(read($ROOT), opaque)'
   ivar(ROOT): 'ivar_in($ROOT, scope_or_self(ROOT) | class) or ivar_in($ROOT, scope_or_self(ROOT) | class | supers | lineage)'
-  ivar_in(ROOT, owner): "first(select(under(owner), '(__binding $I:__ivar)', $ROOT), b => typed_field(b)) | producer"
+  ivar_in(ROOT, owner): 'first(reach(owner, ''(__binding $I:__ivar)'', key: $ROOT), b => typed_field(b)) | producer'
   typed_field(ROOT):
     '_ when typed($ROOT)': '$ROOT'
   resolution(ROOT):
@@ -82,7 +82,7 @@ define:
   return_ref(ROOT, def):
     '(__call $C:(__callee "/./"))': '$C'
     '(__call)': none
-    '_': 'group(select(under(def), ''(__binding)'' by $ROOT, $ROOT) | rhs_callee, lx => "k", max_by(ly => attr(ly, start_byte))) or $ROOT'
+    '_': 'group(reach(def, ''(__binding)'' by $ROOT, key: $ROOT) | rhs_callee, lx => "k", max_by(ly => attr(ly, start_byte))) or $ROOT'
   value(ROOT):
     '(__ssa_branch $$$A:__ssa_arm) when $A': '$A | tail | arm_leaf'
     '(%opaque_nodes)': 'opaque'
@@ -218,7 +218,7 @@ define:
     body:
       '(__call $K:(__callee "/./")) when %impl_calls': 'members(scope_or_self($ROOT) | class | is_impl, $K, cursor_role($ROOT))'
   bound_as(ROOT): >-
-    first(reach($ROOT, parent), a => select(under(a), '(__binding)' by $ROOT, @$ROOT))
+    first(reach($ROOT, parent), a => reach(a, '(__binding)' by $ROOT, key: @$ROOT))
   components(ROOT):
     '(__def (__positional $$$C:__def))': '$C'
   source_class(ROOT): '$ROOT | bound_as | annotated or $ROOT | bound_as | producing | type_node | type or $ROOT | bound_as | producing'
@@ -311,8 +311,8 @@ define:
     or other_parts(owner) | declared(name, role)
     or union(owner, other_parts(owner)) | supers | members(name, role)
   other_parts(ROOT): >-
-    difference(union(select(under(file($ROOT)), '(__def $N:__defname)', $ROOT | child("__defname")),
-    select(files, '(__def $N:__defname)', $ROOT | child("__defname"))), $ROOT)
+    difference(union(reach(file($ROOT), '(__def $N:__defname)', key: $ROOT | child("__defname")),
+    reach(files, '(__def $N:__defname)', key: $ROOT | child("__defname"))), $ROOT)
     | impl_pair($ROOT) | same_arity($ROOT)
   impl_pair(ROOT, owner):
     body:
@@ -329,7 +329,7 @@ define:
     body: >-
       first(member_defs(owner, name) | fills(role), d => single_role(d))
       or first(member_defs(owner, name) | fills(role), d => d)
-  member_defs(owner, name): "select(under(owner), '(__def $N:__defname)', name) | belongs(owner)"
+  member_defs(owner, name): 'reach(owner, ''(__def $N:__defname)'', key: name) | belongs(owner)'
   belongs(ROOT, owner):
     '_ when reaches(boundary($ROOT), owner)': '$ROOT'
     '(__def (__binding (__ivar))) when hop(boundary($ROOT), owner)': '$ROOT'
@@ -473,17 +473,17 @@ define:
       '(__def $A:__alias) when intersect(text($A), text(name))': '$ROOT'
   imported_name(name, at):
     body: >-
-      select(under(file(at)), '(__import $ROOT:(__name #!type_only))' by local_name($ROOT), name) | target_of
+      reach(file(at), '(__import $ROOT:(__name #!type_only))' by local_name($ROOT), key: name) | target_of
       or get(star_visible(file(at)), name)
   star_visible(file): >-
-    table(select(under(file), '(__import $ROOT:__name)' by $ROOT | written, "*") | reach(imports, 1), offers, "name")
+    table(reach(file, '(__import $ROOT:__name)' by $ROOT | written, key: "*") | reach(imports, 1), offers, "name")
   local_name(ROOT):
     body: '$ROOT | child("__alias") or $ROOT | child("__ssa_hint") or $ROOT'
   declared_in(name, at):
     body: >-
-      first(reach(at, scope), s => select(owned(s), '(__def $N:__defname)', name))
+      first(reach(at, scope), s => reach(s, '(__def $N:__defname)', 1, key: name))
   class_in(name, at): >-
-    first(reach(at, scope), s => select(owned(s), '(__def $N:__defname)', name) | is_class)
+    first(reach(at, scope), s => reach(s, '(__def $N:__defname)', 1, key: name) | is_class)
   target_of(ROOT): 'local_target($ROOT) or $ROOT | reach(imports, 1)'
   local_target(ROOT): 'declared_in(@ROOT, ROOT)'
   resolved(ROOT): 'same_arity(resolved_name($ROOT), $ROOT) or resolved_name($ROOT)'

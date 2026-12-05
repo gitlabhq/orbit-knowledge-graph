@@ -46,16 +46,16 @@ define:
   reopened_target(ROOT):
     '(__call $K:__callee) when read($K)': none
     '(__call $K:__callee)': >-
-      first(reach($ROOT, scope), s => select(owned(reopened(s) | seen_from($ROOT)), '(__def $N:__defname)', @$K))
+      first(reach($ROOT, scope), s => reach(reopened(s) | seen_from($ROOT), '(__def $N:__defname)', 1, key: @$K))
   reopened(ROOT):
     '(__def) when intersect(text($ROOT | reach(tag: flavor)), text("namespace"))': 'other_parts($ROOT)'
   seen_from(ROOT, at):
     body:
       '_ when intersect(file($ROOT), translation_unit(file(at)))': '$ROOT'
   translation_unit(source): >-
-    union(source, included(source), select(files, '(__source_file)' by $ROOT | stem, included(source) | stem))
+    union(source, included(source), reach(files, '(__source_file)' by $ROOT | stem, key: included(source) | stem))
   included(source): >-
-    select(under(source), '(__import $ROOT:__name)' by $ROOT | written, "*") | reach(imports, 1)
+    reach(source, '(__import $ROOT:__name)' by $ROOT | written, key: "*") | reach(imports, 1)
   impl_pair(ROOT, owner):
     body:
       '_ when intersect(text($owner | reach(tag: flavor)), text("namespace"))': '$ROOT'

@@ -33,7 +33,7 @@ define:
   aliased_type(ROOT):
     '(__def (__type_alias) $T:__ssa_typed)': '$T | type'
   impl_alias_source(ROOT): >-
-    select(under(file($ROOT)), '(__import $ROOT:(__name (__alias)))' by $ROOT | child("__alias"), $ROOT | child("__defname"))
+    reach(file($ROOT), '(__import $ROOT:(__name (__alias)))' by $ROOT | child("__alias"), key: $ROOT | child("__defname"))
     | import_source
   import_source(ROOT):
     '$I:(__import $ROOT:__name)': '$I | child("__source")'
@@ -43,7 +43,7 @@ define:
   trait_clash(ROOT):
     '_ when difference(fqn_twins($ROOT), fqn_twins($ROOT) | in_trait_impl)': none
     '_ when impl_trait($ROOT)': 'fqn_twins($ROOT)'
-  fqn_twins(ROOT): 'difference(select(under(file($ROOT)), ''(__def)'' by member_fqn($ROOT), member_fqn($ROOT)), $ROOT)'
+  fqn_twins(ROOT): 'difference(reach(file($ROOT), ''(__def)'' by member_fqn($ROOT), key: member_fqn($ROOT)), $ROOT)'
   member_fqn(ROOT): '$ROOT | reach(parent, ta => reach(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, "::")'
   in_trait_impl(ROOT):
     '_ when impl_trait($ROOT)': '$ROOT'

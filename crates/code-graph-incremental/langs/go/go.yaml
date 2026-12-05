@@ -25,8 +25,8 @@ data:
 
 define:
   override other_parts(ROOT): >-
-    difference(union(select(under(file($ROOT)), '(__def $N:__defname)', $ROOT | child("__defname")),
-    select(files, '(__def $N:__defname)' by $ROOT | package_name, $ROOT | package_name)), $ROOT)
+    difference(union(reach(file($ROOT), '(__def $N:__defname)', key: $ROOT | child("__defname")),
+    reach(files, '(__def $N:__defname)' by $ROOT | package_name, key: $ROOT | package_name)), $ROOT)
     | impl_pair($ROOT)
   package_name(ROOT): '$ROOT | child("__defname") | union($ROOT | reach(parent, ta => reach(ta, tag: file_dir)) or ".") | text(join, "@")'
 
