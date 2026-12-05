@@ -11,16 +11,18 @@ use crate::vm::Vm;
 
 impl Vm<'_> {
     pub(crate) fn get<T>(&mut self, k: &Key, f: impl FnOnce(&Value) -> T) -> Option<T> {
-        let hit = |row: &Record| (f(&row.value), row.reads.clone(), row.effects.clone());
-        let (found, reads, effects) = match self.item.get(k) {
-            Some(row) => hit(row),
-            None => self.view.store?.get(k, hit)?,
+        let frame = &mut *self.frame;
+        let hit = |row: &Record| {
+            merge(frame.reads.get_mut(), &row.reads);
+            if let Some(effects) = &row.effects {
+                frame.out.effects.extend(effects);
+            }
+            f(&row.value)
         };
-        merge(self.frame.reads.get_mut(), &reads);
-        if let Some(effects) = effects {
-            self.frame.out.effects.extend(&effects);
+        match self.item.get(k) {
+            Some(row) => Some(hit(row)),
+            None => self.view.store?.get(k, hit),
         }
-        Some(found)
     }
 
     pub(crate) fn put(&mut self, k: Key, row: Record) {
