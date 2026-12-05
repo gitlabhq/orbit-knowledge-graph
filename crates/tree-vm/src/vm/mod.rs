@@ -575,9 +575,10 @@ pub(crate) fn index_entries(view: &View<'_>, of: Of, ix: u32) -> Entries {
             .max()
             .unwrap_or(1),
     );
-    let (mut item, mut frame) = (Table::default(), Frame::default());
+    let mut frame = Frame::default();
     let mut out = Entries::default();
     for s in slots {
+        let mut item = Table::default();
         let top = tree_id(s, 0);
         let rules_of = engine.rules_of(view.trees.get(top));
         let mut vm = Vm {
