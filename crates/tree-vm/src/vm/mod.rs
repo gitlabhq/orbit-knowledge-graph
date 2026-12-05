@@ -2,36 +2,34 @@ pub(crate) mod cx;
 mod macros;
 mod memo;
 
-use std::any::Any;
 use std::borrow::Cow;
-use std::cell::{Cell, OnceCell, RefCell};
-use std::rc::Rc;
-use std::sync::Arc;
+use std::cell::{Cell, RefCell};
+use std::sync::{Arc, OnceLock};
 
 use smallvec::SmallVec;
 
 use crate::base::id::Id;
 use crate::exec::Engine;
-use crate::exec::res::{Entries, Index, Of, WHOLE};
-use crate::exec::store::{ENDS, Read, Reads, SHAPE, Store, TAG, add, merge};
+use crate::exec::res::{Entries, Of, WHOLE};
+use crate::exec::store::{
+    ENDS, Effects, Key, Read, Reads, Record, SHAPE, Store, TAG, Table, Value, add, merge,
+};
 use crate::plan::{Case, Cases, Program};
 use crate::program::counters::Counts;
 use crate::program::expr::Expr;
 use crate::program::host::{Arg, Entry};
-use crate::program::out::Row;
-use crate::program::{Key, Match, Scratch};
+use crate::program::{Match, Scratch};
 use crate::sentinel::Meter;
 use crate::tree::edit::Edit;
 use crate::tree::graph::Graph;
 use crate::tree::symbols::{Symbols, TreeSet};
 use crate::tree::value::{Distinct, Loc, Val, Vals};
-use crate::tree::{Edge, EdgeKind, GroupIds, Node, NodeSpec, Trees, split, tree_id};
-pub(crate) use memo::{Cycle, RunMemo};
+use crate::tree::{Edge, EdgeKind, GroupIds, Node, Trees, split, tree_id};
 
 type Args = SmallVec<[Vals; 3]>;
 
 /// What a call reads and does not own: the engine, the program, the meter, the trees with the slot
-/// it holds, and the values published at the last barrier.
+/// it holds, and the run's store.
 #[derive(Clone, Copy)]
 pub(crate) struct View<'t> {
     pub(crate) engine: &'t Engine,
@@ -40,16 +38,14 @@ pub(crate) struct View<'t> {
     pub(crate) trees: Trees<'t>,
     pub(crate) graph: Option<&'t Graph>,
     /// None while an index builds, so its keys select nothing.
-    pub(crate) index: Option<&'t Index>,
+    pub(crate) store: Option<&'t Store<'t>>,
     /// The slot this call writes, and its set.
     pub(crate) own: Option<(u32, Id<TreeSet>)>,
-    /// The node the call runs under, and the memo entries it shares with the run.
     pub(crate) at: u32,
-    pub(crate) memo: Option<&'t RunMemo>,
 }
 
 impl<'t> View<'t> {
-    /// A view with no graph, index, held slot or shared memo.
+    /// A view with no graph, store or held slot.
     pub(crate) fn new(
         engine: &'t Engine,
         program: &'t Program,
@@ -63,19 +59,19 @@ impl<'t> View<'t> {
             meter,
             trees,
             graph: None,
-            index: None,
+            store: None,
             own: None,
             at,
-            memo: None,
         }
     }
 }
 
-/// One item's call scratch: memo cycles, the reads of the open call, and the writes staged until
+/// One item's call scratch: the rounds open on its stack, the reads of the open call, and the writes staged until
 /// the item's result applies.
 #[derive(Default)]
 pub(crate) struct Frame {
-    pub(crate) cycle: Cycle,
+    pub(crate) rounds: Vec<u32>,
+    pub(crate) round: u32,
     /// What the open call read: a slot's trees once each time a read moves to another slot.
     pub(crate) reads: RefCell<Reads>,
     pub(crate) last: Cell<u32>,
@@ -89,46 +85,19 @@ pub(crate) struct Frame {
 #[derive(Default)]
 pub(crate) struct Staged {
     pub(crate) edits: Vec<(Arc<Case>, Edit)>,
-    pub(crate) edges: Vec<Edge>,
-    pub(crate) rows: Vec<Row>,
+    pub(crate) effects: Effects,
     pub(crate) reads: Reads,
     pub(crate) counts: Vec<Counts>,
     pub(crate) name: Option<String>,
 }
 
-/// What a value in an item's store is: a memo entry, a module's state, a tree's preorder, a node's
-/// enclosing scope, a tree's group ids, or an index's entries over the held slot.
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub(crate) enum Name {
-    Memo(Key),
-    /// A memo entry that read none of the running slot, shared run-memo under its node and rules.
-    RunMemo(u32, u8, Key),
-    State(u8),
-    Order(u32),
-    Scope(Loc),
-    Groups(u32),
-    Index(u32),
-}
-
-pub(crate) enum Value {
-    Memo(Vals),
-    State(Box<dyn Any>),
-    Order(Rc<[Id<NodeSpec>]>),
-    Scope(Option<Loc>),
-    Groups(OnceCell<GroupIds>),
-    Index(Arc<Entries>),
-}
-
-/// The one store of an item's values, each under the reads it was built from.
-pub(crate) type Values = Store<Name, Value>;
-
-/// The one VM context: a view, the tree it runs on with the rules it runs, the item's values and
-/// its call scratch.
+/// The one VM context: a view, the tree it runs on with the rules it runs, the rows that stay with
+/// the item, and its call scratch.
 pub(crate) struct Vm<'t> {
     pub(crate) view: &'t View<'t>,
     pub(crate) ti: Id<crate::tree::Tree>,
     pub(crate) rules: usize,
-    pub(crate) values: &'t mut Values,
+    pub(crate) item: &'t mut Table,
     pub(crate) frame: &'t mut Frame,
 }
 
@@ -139,10 +108,6 @@ impl<'t> Vm<'t> {
 
     pub(crate) fn slot(&self) -> u32 {
         split(self.ti).0
-    }
-
-    pub(crate) fn tag(&self) -> Read {
-        Read::part(TAG, self.slot())
     }
 
     pub(crate) fn shape(&self) -> Reads {
@@ -249,8 +214,12 @@ impl<'t> Vm<'t> {
         let kinds = &self.view.engine.image.runtime.enclosing;
         let (mut c, mut path) = (self.cursor(at), Vec::new());
         let found = loop {
-            if let Some((_, Value::Scope(known))) = self.values.get(&Name::Scope(Loc::from(c))) {
-                break known.to_owned();
+            if let Some(Record {
+                value: Value::Scope(known),
+                ..
+            }) = self.item.get(&Key::Scope(Loc::from(c)))
+            {
+                break *known;
             }
             path.push(Loc::from(c));
             match c.parent() {
@@ -261,13 +230,14 @@ impl<'t> Vm<'t> {
                 Some(p) => c = p,
             }
         };
-        let shape = self.shape();
-        path.into_iter()
-            .for_each(|n| self.values.put(&shape, Name::Scope(n), Value::Scope(found)));
+        for n in path {
+            let row = Record::new(Value::Scope(found), self.shape(), Effects::default());
+            self.item.put(Key::Scope(n), row);
+        }
         found
     }
 
-    /// The running tree's group ids, built on first use into the cell its visit put in the store.
+    /// The running tree's group ids, built on first use into the cell its visit put in the table.
     pub(crate) fn groups(&self) -> GroupIds {
         let build = || {
             let root = Loc {
@@ -276,66 +246,62 @@ impl<'t> Vm<'t> {
             };
             GroupIds::new(self.ti, self.cursor(root).host_root())
         };
-        match self.values.get(&Name::Groups(self.ti.get())) {
-            Some((_, Value::Groups(cell))) => cell.get_or_init(build).clone(),
+        match self.item.get(&Key::Groups(self.ti.get())) {
+            Some(Record {
+                value: Value::Groups(cell),
+                ..
+            }) => cell.get_or_init(build).clone(),
             _ => build(),
         }
     }
 
     /// Puts an empty group-ids cell for the running tree when its shape dropped the last one.
     pub(crate) fn visit(&mut self) {
-        let name = Name::Groups(self.ti.get());
-        if self.values.get(&name).is_none() {
-            let shape = self.shape();
-            self.values
-                .put(&shape, name, Value::Groups(OnceCell::new()));
+        let key = Key::Groups(self.ti.get());
+        if self.item.get(&key).is_none() {
+            let row = Record::new(
+                Value::Groups(OnceLock::new()),
+                self.shape(),
+                Effects::default(),
+            );
+            self.item.put(key, row);
         }
     }
 
-    /// An index's entries over a slot or a set: the held slot's own, and its set's, which no other
-    /// slot of the set is visible beside, build with the item; others are published.
+    /// An index's entries over a slot or a set. The held slot's own, and its set's, which no other
+    /// slot of the set is visible beside, build over the slot; another slot's builds when no slot is
+    /// held; a set's are built before its readers open.
     pub(crate) fn entries(&mut self, of: Of, ix: u32) -> Option<Arc<Entries>> {
-        let index = self.view.index?;
-        if let Some((s, set)) = self.view.own
-            && (of == Of::Slot(s) || of == Of::Set(set.get()))
-        {
-            self.touch(s);
-            if let Some((_, Value::Index(found))) = self.values.get(&Name::Index(ix)) {
-                return Some(found.clone());
-            }
-            let view = View {
-                index: None,
-                graph: None,
-                own: None,
-                ..*self.view
-            };
-            let built = Arc::new(index_entries(&view, Of::Slot(s), ix));
-            self.values.put(
-                &Reads::from_slice(&[self.tag()]),
-                Name::Index(ix),
-                Value::Index(built.clone()),
-            );
-            return Some(built);
+        self.view.store?;
+        let of = match self.view.own {
+            Some((s, set)) if of == Of::Slot(s) || of == Of::Set(set.get()) => Of::Slot(s),
+            _ => of,
+        };
+        let key = Key::Index(of, ix);
+        if let Some(found) = self.get(&key, |v| match v {
+            Value::Index(found) => found.clone(),
+            _ => unreachable!("an index row"),
+        }) {
+            return Some(found);
         }
-        let (reads, found) = match (index.get(&(of, ix)), of, self.view.own) {
-            (Some(found), ..) => found,
-            (None, Of::Slot(s), None) => {
-                let view = View {
-                    index: None,
-                    graph: None,
-                    ..*self.view
-                };
-                let built = Arc::new(index_entries(&view, of, ix));
-                let reads = Reads::from_slice(&[Read::part(TAG, s)]);
-                if !self.view.meter.killed() {
-                    index.put(&reads, (of, ix), built.clone());
-                }
-                (reads, built)
-            }
+        let s = match of {
+            Of::Slot(s) if self.view.own.is_none_or(|(own, _)| own == s) => s,
             _ => return None,
         };
+        let view = View {
+            store: None,
+            graph: None,
+            own: None,
+            ..*self.view
+        };
+        let built = Arc::new(index_entries(&view, of, ix));
+        let reads = Reads::from_slice(&[Read::part(TAG, s)]);
         merge(self.frame.reads.get_mut(), &reads);
-        Some(found)
+        if !self.view.meter.killed() {
+            let row = Record::new(Value::Index(built.clone()), reads, Effects::default());
+            self.put(key, row);
+        }
+        Some(built)
     }
 
     /// Runs a case table at a node: per case in rule order, match, guard, fire; a group fires once,
@@ -605,7 +571,7 @@ pub(crate) fn index_entries(view: &View<'_>, of: Of, ix: u32) -> Entries {
             .max()
             .unwrap_or(1),
     );
-    let (mut values, mut frame) = (Values::default(), Frame::default());
+    let (mut local, mut frame) = (Table::default(), Frame::default());
     let mut out = Entries::default();
     for s in slots {
         let top = tree_id(s, 0);
@@ -614,7 +580,7 @@ pub(crate) fn index_entries(view: &View<'_>, of: Of, ix: u32) -> Entries {
             view,
             ti: top,
             rules: rules_of,
-            values: &mut values,
+            item: &mut local,
             frame: &mut frame,
         };
         let nodes: Vec<Loc> = match rooted {
@@ -653,6 +619,9 @@ pub(crate) fn index_entries(view: &View<'_>, of: Of, ix: u32) -> Entries {
                 }
             }
         }
+    }
+    for stop in &frame.out.effects.cuts {
+        engine.on(crate::observe::Event::Killed(stop));
     }
     out
 }

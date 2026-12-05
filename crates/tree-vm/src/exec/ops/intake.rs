@@ -1,8 +1,8 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::exec::ops::{Context, State};
-use crate::exec::res::{Index, Prints};
-use crate::exec::store::{Read, SLOT, Store};
+use crate::exec::res::Prints;
+use crate::exec::store::{Effects, Key, Read, Record, SLOT, Store, Value};
 use crate::exec::work;
 use crate::exec::{Content, Engine, Fingerprint, Input, Report, Session, Source, Whole};
 use crate::observe::Event;
@@ -10,7 +10,6 @@ use crate::plan::Limit;
 use crate::program::TreeSets;
 use crate::sentinel::{Meter, Stop};
 use crate::tree::TreeBuilder;
-use crate::vm::RunMemo;
 
 impl Engine {
     /// Routes the inputs, then runs the plan over those that changed since the session, and
@@ -47,8 +46,6 @@ impl Engine {
             !(self.image.plan.nodes[i.at as usize].reads)
                 .contains(&crate::exec::store::Read::own(crate::exec::store::PARSED))
         });
-        let slots: Vec<Read> = left.iter().map(|&s| Read::part(SLOT, s)).collect();
-        session.edges.drop(&slots);
         session.trees.input = input;
         let Session {
             trees,
@@ -70,9 +67,7 @@ impl Engine {
             trees,
             seen,
             failed: FxHashSet::default(),
-            graph: Store::default(),
-            index: Index::default(),
-            memo: RunMemo::default(),
+            store: Store::new(&self.pool),
             scopes: FxHashMap::default(),
             failures: Vec::new(),
         };
@@ -80,6 +75,12 @@ impl Engine {
             edges,
             ..State::default()
         };
+        for (owner, ends) in state.edges.owners() {
+            let row = Record::new(Value::None, ends, Effects::default());
+            cx.store.put(Key::Edges(owner), row);
+        }
+        let slots: Vec<Read> = left.iter().map(|&s| Read::part(SLOT, s)).collect();
+        cx.drop(&mut state, &slots);
         for (k, input) in inputs.iter().enumerate() {
             if !cx.seen.fresh(input.name) {
                 continue;

@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::{BlockId, Flow, Frame, Key, Kinds, Ssa, Value, Values};
 use tree_vm::Node;
@@ -223,7 +223,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
             }
             if local == self.state().wildcard {
                 let id = self.groups().id(name);
-                Rc::make_mut(&mut self.write().wildcards).push(id);
+                Arc::make_mut(&mut self.write().wildcards).push(id);
             }
             self.define(name, local, Value::ImportRef(self.groups().id(name)));
             let binding = self.binding(local);

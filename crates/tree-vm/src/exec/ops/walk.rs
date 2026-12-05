@@ -1,21 +1,23 @@
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::base::id::Id;
 use crate::exec::edit;
 use crate::exec::ops::{Context, Output, State, wrote};
 use crate::exec::res::settle;
-use crate::exec::store::{EDGES, Read, Reads, SHAPE, SHAPES, TAG, merge};
+use crate::exec::store::{
+    EDGES, Effects, Key, Read, Reads, Record, SHAPE, SHAPES, TAG, Table, Value, merge,
+};
 use crate::plan::{At, Item};
 use crate::sentinel::Stop;
 use crate::tree::value::{Loc, Val};
 use crate::tree::{NodeSpec, Slot, Tree, Trees, tree_id};
-use crate::vm::{Frame, Name, Staged, Value, Values, View, Vm};
+use crate::vm::{Frame, Staged, View, Vm};
 
 /// Walks one slot: each tree, its own first and then those mounted into it, runs the passes its
 /// rule sets pick, and then its started modules finish. A node that writes the slot holds it for
 /// the walk, numbered for readers unless the node reshapes it, and returns it; a slot without a
-/// kind the node needs is skipped. A write to the slot drops the values that read its trees; the
-/// end of a tree's visit releases them.
+/// kind the node needs is skipped. A write to the slot drops the rows that read its trees; the end
+/// of a tree's visit releases them.
 pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> Output {
     let node = cx.node(at);
     let live = held
@@ -58,20 +60,23 @@ pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> 
         &name,
         Some(s),
     );
+    let graph = cx.store.get(&Key::Graph, |row| match &row.value {
+        Value::Graph(graph) => graph.clone(),
+        _ => unreachable!("a graph row"),
+    });
     macro_rules! view {
         () => {
             View {
-                graph: cx.graph.get(&()).map(|(_, g)| &**g),
-                index: Some(&cx.index),
+                graph: graph.as_deref(),
+                store: Some(&cx.store),
                 own: held.as_ref().map(|slot| (s, slot.set)),
-                memo: Some(&cx.memo),
                 ..View::new(engine, program, &meter, trees!(), at)
             }
         };
     }
     let mut frame = Frame::default();
     frame.out.name = Some(name);
-    let (mut values, mut changed, mut done) = (Values::default(), false, Ok(()));
+    let (mut local, mut changed, mut done) = (Table::default(), false, Ok(()));
     let (tag, shape) = (Read::part(TAG, s), Read::part(SHAPE, s));
     let mut k = 0;
     while k < trees!().slot(s).trees.len() {
@@ -87,17 +92,22 @@ pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> 
                     continue;
                 }
                 for _ in 0..program.cap {
-                    let order = match values.get(&Name::Order(ti.get())) {
-                        Some((_, Value::Order(order))) => order.clone(),
+                    let order = match local.get(&Key::Order(ti.get())) {
+                        Some(Record {
+                            value: Value::Order(order),
+                            ..
+                        }) => order.clone(),
                         _ => {
                             let tree = trees!().get(ti);
-                            let order: Rc<[Id<NodeSpec>]> = (tree.root().metered(&meter))
+                            let order: Arc<[Id<NodeSpec>]> = (tree.root().metered(&meter))
                                 .subtree()
                                 .map(|c| c.index())
                                 .filter(|n| !tree.mounts.contains_key(n))
                                 .collect();
                             let value = Value::Order(order.clone());
-                            values.put(&Reads::from_slice(&[shape]), Name::Order(ti.get()), value);
+                            let row =
+                                Record::new(value, Reads::from_slice(&[shape]), Effects::default());
+                            local.put(Key::Order(ti.get()), row);
                             order
                         }
                     };
@@ -116,7 +126,7 @@ pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> 
                                 view: &view,
                                 ti,
                                 rules,
-                                values: &mut values,
+                                item: &mut local,
                                 frame: &mut frame,
                             };
                             vm.visit();
@@ -126,7 +136,7 @@ pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> 
                         if let (false, Some(slot)) = (edits.is_empty(), held.as_mut()) {
                             let (reshaped, moved) =
                                 edit::apply(&mut slot.trees, k, engine, rules, &meter, edits);
-                            values.drop(&[tag, shape][..1 + usize::from(reshaped)]);
+                            local.drop(&[tag, shape][..1 + usize::from(reshaped)]);
                             changed = true;
                             replaced |= moved;
                         }
@@ -143,11 +153,11 @@ pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> 
                 view: &view,
                 ti,
                 rules: own,
-                values: &mut values,
+                item: &mut local,
                 frame: &mut frame,
             };
             for m in (0..engine.hooks.len() as u8).rev() {
-                if vm.values.get(&Name::State(m)).is_some() {
+                if vm.item.get(&Key::State(m)).is_some() {
                     (engine.hooks[usize::from(m)].finish)(&mut vm, m);
                 }
             }
@@ -175,7 +185,7 @@ pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> 
             node: &node.name,
             tree: &tree,
         });
-        values.drop(&[tag, shape]);
+        local.drop(&[tag, shape]);
         if let Some(slot) = held.as_mut() {
             slot.trees[k].recycle();
         }
@@ -184,6 +194,9 @@ pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> 
             break;
         }
         k += 1;
+    }
+    for stop in &frame.out.effects.cuts {
+        engine.on(crate::observe::Event::Killed(stop));
     }
     Output::Walk {
         done,
@@ -228,8 +241,14 @@ pub(super) fn apply(
         }
         return Ok(Reads::new());
     }
-    state.rows.set(Item { at, part }, out.rows);
+    state.rows.set(Item { at, part }, out.effects.rows);
+    let owner = Item { at, part };
+    let ends = state.edges.set(owner, out.effects.edges);
+    cx.store.put(
+        Key::Edges(owner),
+        Record::new(Value::None, ends.clone(), Effects::default()),
+    );
     let mut reads = out.reads;
-    merge(&mut reads, &state.edges.set(Item { at, part }, out.edges));
+    merge(&mut reads, &ends);
     Ok(reads)
 }

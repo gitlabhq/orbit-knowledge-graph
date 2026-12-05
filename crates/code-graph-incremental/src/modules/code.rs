@@ -16,7 +16,7 @@ impl Module for Code {
 }
 
 static FUNCTIONS: &[Function<Code>] = &[
-    function!(reads [tree], writes [], cache off, "keep_last", [one, one, one, one], |c, a| {
+    function!(reads [tree], writes [], cache on, "keep_last", [one, one, one, one], |c, a| {
         let cut = std::cell::Cell::new(false);
         let kept = edit(c, a, |s, o| {
             let kept = keep_last(s, o);

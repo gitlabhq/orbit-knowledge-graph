@@ -15,10 +15,9 @@ use smallvec::SmallVec;
 use crate::base::id::Id;
 use crate::pattern::{self, Cap, Pat, Slots, Tpl};
 use crate::program::expr::Expr;
-use crate::program::host::Entry;
 use crate::tree::Node;
 use crate::tree::symbols::{Symbols, TreeSet};
-use crate::tree::value::{Val, Vals};
+use crate::tree::value::Vals;
 
 /// The reasons a failed input records, by the label of the stop that ended it.
 #[derive(Clone, Debug, Default)]
@@ -53,8 +52,6 @@ impl DataSpec {
         }
     }
 }
-
-pub(crate) type Key = (Id<Entry>, SmallVec<[Val; 4]>);
 
 #[derive(Debug)]
 pub(crate) struct Match {

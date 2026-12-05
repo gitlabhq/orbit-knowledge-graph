@@ -7,7 +7,7 @@ use crate::tree::{Node, Tree};
 #[derive(Clone)]
 pub struct GroupIds {
     ti: Id<Tree>,
-    order: Option<std::rc::Rc<Order>>,
+    order: Option<std::sync::Arc<Order>>,
 }
 
 struct Order {
@@ -25,7 +25,7 @@ impl GroupIds {
                 .enumerate()
                 .map(|(i, &l)| (l, i as u32))
                 .collect();
-            std::rc::Rc::new(Order { locs, ids })
+            std::sync::Arc::new(Order { locs, ids })
         });
         GroupIds { ti, order }
     }

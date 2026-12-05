@@ -1,10 +1,20 @@
-use std::hash::{BuildHasher, Hash};
-use std::sync::Mutex;
+use std::any::Any;
+use std::hash::BuildHasher;
+use std::sync::{Arc, Mutex, OnceLock};
 
+use rayon::prelude::*;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use smallvec::SmallVec;
 
-use crate::tree::graph::End;
+use crate::base::id::Id;
+use crate::exec::res::{Entries, Of};
+use crate::plan::Item;
+use crate::program::host::Entry;
+use crate::program::out;
+use crate::sentinel::Stop;
+use crate::tree::graph::{End, Graph};
+use crate::tree::value::{Loc, Val, Vals};
+use crate::tree::{Edge, GroupIds, NodeSpec};
 
 /// One read: a resource, and where in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -117,40 +127,108 @@ pub(crate) fn merge(reads: &mut Reads, more: &[Read]) {
     more.iter().for_each(|&r| add(reads, r));
 }
 
-/// Values under the reads they were built from; a write drops every value whose reads it meets, so
-/// a present value is a valid one.
-pub(crate) struct Store<K, V> {
-    values: FxHashMap<K, (V, Reads)>,
-    readers: FxHashMap<Read, Vec<K>>,
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Key {
+    Call(u32, u8, Id<Entry>, SmallVec<[Val; 4]>),
+    Index(Of, u32),
+    Graph,
+    Reader(Item),
+    Edges(Item),
+    State(u8),
+    Order(u32),
+    Scope(Loc),
+    Groups(u32),
 }
 
-impl<K, V> Default for Store<K, V> {
-    fn default() -> Self {
-        Store {
-            values: FxHashMap::default(),
-            readers: FxHashMap::default(),
+pub(crate) enum Value {
+    Vals(Vals),
+    Partial { vals: Vals, entered_again: bool },
+    Index(Arc<Entries>),
+    Graph(Arc<Graph>),
+    State(Box<dyn Any + Send + Sync>),
+    Order(Arc<[Id<NodeSpec>]>),
+    Scope(Option<Loc>),
+    Groups(OnceLock<GroupIds>),
+    None,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Effects {
+    pub(crate) rows: Vec<out::Row>,
+    pub(crate) edges: Vec<Edge>,
+    pub(crate) cuts: Vec<Stop>,
+}
+
+impl Effects {
+    pub(crate) fn len(&self) -> [usize; 3] {
+        [self.rows.len(), self.edges.len(), self.cuts.len()]
+    }
+
+    pub(crate) fn since(&self, at: [usize; 3]) -> Effects {
+        Effects {
+            rows: self.rows[at[0]..].to_vec(),
+            edges: self.edges[at[1]..].to_vec(),
+            cuts: self.cuts[at[2]..].to_vec(),
+        }
+    }
+
+    pub(crate) fn truncate(&mut self, at: [usize; 3]) {
+        self.rows.truncate(at[0]);
+        self.edges.truncate(at[1]);
+        self.cuts.truncate(at[2]);
+    }
+
+    pub(crate) fn extend(&mut self, more: &Effects) {
+        self.rows.extend_from_slice(&more.rows);
+        self.edges.extend_from_slice(&more.edges);
+        self.cuts.extend_from_slice(&more.cuts);
+    }
+}
+
+pub(crate) struct Record {
+    pub(crate) value: Value,
+    pub(crate) reads: Reads,
+    pub(crate) effects: Option<Box<Effects>>,
+}
+
+impl Record {
+    pub(crate) fn new(value: Value, reads: Reads, effects: Effects) -> Record {
+        let empty = effects.len() == [0; 3];
+        Record {
+            value,
+            reads,
+            effects: (!empty).then(|| Box::new(effects)),
         }
     }
 }
 
-impl<K: Hash + Eq + Clone, V> Store<K, V> {
-    pub(crate) fn get(&self, k: &K) -> Option<(&Reads, &V)> {
-        self.values.get(k).map(|(v, reads)| (reads, v))
+#[derive(Default)]
+pub(crate) struct Table {
+    rows: FxHashMap<Key, Record>,
+    readers: FxHashMap<Read, Vec<Key>>,
+}
+
+impl Table {
+    pub(crate) fn get(&self, k: &Key) -> Option<&Record> {
+        self.rows.get(k)
     }
 
-    pub(crate) fn get_mut(&mut self, k: &K) -> Option<&mut V> {
-        self.values.get_mut(k).map(|(v, _)| v)
+    pub(crate) fn get_mut(&mut self, k: &Key) -> Option<&mut Record> {
+        self.rows.get_mut(k)
     }
 
-    pub(crate) fn put(&mut self, reads: &Reads, k: K, v: V) {
-        for &r in reads {
+    pub(crate) fn put(&mut self, k: Key, row: Record) {
+        for &r in &row.reads {
             self.readers.entry(r).or_default().push(k.clone());
         }
-        self.values.insert(k, (v, reads.clone()));
+        self.rows.insert(k, row);
     }
 
-    /// Drops the values whose reads meet a write, and returns their keys.
-    pub(crate) fn drop(&mut self, delta: &[Read]) -> Vec<K> {
+    pub(crate) fn remove(&mut self, k: &Key) {
+        self.rows.remove(k);
+    }
+
+    pub(crate) fn drop(&mut self, delta: &[Read]) -> Vec<Key> {
         let mut delta = delta.to_vec();
         delta.sort_unstable();
         delta.dedup();
@@ -164,11 +242,11 @@ impl<K: Hash + Eq + Clone, V> Store<K, V> {
         let mut gone = Vec::new();
         for r in met {
             for k in self.readers.remove(&r).into_iter().flatten() {
-                let hit = (self.values.get(&k)).is_some_and(|(_, reads)| {
-                    reads.iter().any(|&r| delta.iter().any(|&d| d.meets(r)))
+                let hit = (self.rows.get(&k)).is_some_and(|row| {
+                    row.reads.iter().any(|&r| delta.iter().any(|&d| d.meets(r)))
                 });
                 if hit {
-                    self.values.remove(&k);
+                    self.rows.remove(&k);
                     gone.push(k);
                 }
             }
@@ -176,61 +254,97 @@ impl<K: Hash + Eq + Clone, V> Store<K, V> {
         gone
     }
 
-    /// Moves every value into another store under the reads it was built from.
-    pub(crate) fn move_into(&mut self, into: &mut Store<K, V>) {
-        for (k, (v, reads)) in self.values.drain() {
-            into.put(&reads, k, v);
-        }
-        self.readers.clear();
-    }
-}
-
-/// Values shared across a run: those published at the last barrier, and one segment per worker that
-/// only that worker writes, so no write contends. A barrier drops what its writes met and moves the
-/// segments into the published part.
-pub(crate) struct Shared<K, V> {
-    published: Store<K, V>,
-    segments: Box<[Mutex<Store<K, V>>]>,
-}
-
-impl<K, V> Default for Shared<K, V> {
-    fn default() -> Self {
-        let segments = (0..=rayon::current_num_threads())
-            .map(|_| Mutex::new(Store::default()))
+    fn release(&mut self, released: &[Read]) {
+        let gone: Vec<Key> = (released.iter())
+            .filter_map(|r| self.readers.get(r))
+            .flatten()
+            .filter(|k| {
+                (self.rows.get(k)).is_some_and(|row| {
+                    (row.reads.iter()).all(|r| released.iter().any(|&d| d.meets(*r)))
+                })
+            })
+            .cloned()
             .collect();
-        Shared {
-            published: Store::default(),
-            segments,
+        for k in gone {
+            self.rows.remove(&k);
         }
     }
 }
 
-impl<K: Hash + Eq + Clone, V: Clone> Shared<K, V> {
-    fn segment(&self) -> &Mutex<Store<K, V>> {
+pub(crate) struct Store<'a> {
+    pool: &'a rayon::ThreadPool,
+    segments: Box<[Segment]>,
+}
+
+#[derive(Default)]
+struct Segment {
+    sealed: Table,
+    open: Mutex<Table>,
+}
+
+impl<'a> Store<'a> {
+    pub(crate) fn new(pool: &'a rayon::ThreadPool) -> Self {
+        let segments = (0..=pool.current_num_threads())
+            .map(|_| Segment::default())
+            .collect();
+        Store { pool, segments }
+    }
+
+    fn own(&self) -> &Segment {
         let last = self.segments.len() - 1;
-        &self.segments[rayon::current_thread_index().map_or(last, |i| i.min(last))]
+        &self.segments[self.pool.current_thread_index().unwrap_or(last)]
     }
 
-    pub(crate) fn get(&self, k: &K) -> Option<(Reads, V)> {
-        let found = |(r, v): (&Reads, &V)| (r.clone(), v.clone());
-        (self.published.get(k).map(found))
-            .or_else(|| self.segment().lock().expect("unpoisoned").get(k).map(found))
-    }
-
-    pub(crate) fn put(&self, reads: &Reads, k: K, v: V) {
-        self.segment().lock().expect("unpoisoned").put(reads, k, v);
-    }
-
-    pub(crate) fn publish(&mut self, reads: &Reads, k: K, v: V) {
-        self.published.put(reads, k, v);
-    }
-
-    pub(crate) fn merge(&mut self, delta: &[Read]) {
-        self.published.drop(delta);
-        for segment in self.segments.iter_mut() {
-            let segment = segment.get_mut().expect("unpoisoned");
-            segment.drop(delta);
-            segment.move_into(&mut self.published);
+    pub(crate) fn get<T>(&self, k: &Key, f: impl FnOnce(&Record) -> T) -> Option<T> {
+        let open = self.own().open.lock().expect("unpoisoned");
+        match open.get(k) {
+            Some(row) => Some(f(row)),
+            None => self.segments.iter().find_map(|s| s.sealed.get(k)).map(f),
         }
+    }
+
+    pub(crate) fn put(&self, k: Key, row: Record) {
+        (self.own().open.lock().expect("unpoisoned")).put(k, row);
+    }
+
+    pub(crate) fn drop(&mut self, delta: &[Read]) -> Vec<Key> {
+        let segments = &mut self.segments;
+        let gone = self.pool.install(|| {
+            (segments.par_iter_mut())
+                .flat_map_iter(|s| {
+                    let mut gone = s.sealed.drop(delta);
+                    gone.extend(s.open.get_mut().expect("unpoisoned").drop(delta));
+                    gone
+                })
+                .collect()
+        });
+        self.seal();
+        gone
+    }
+
+    pub(crate) fn release(&mut self, released: &[Read]) {
+        let segments = &mut self.segments;
+        self.pool.install(|| {
+            segments.par_iter_mut().for_each(|s| {
+                s.sealed.release(released);
+                s.open.get_mut().expect("unpoisoned").release(released);
+            })
+        });
+    }
+
+    pub(crate) fn seal(&mut self) {
+        let segments = &mut self.segments;
+        self.pool.install(|| {
+            segments.par_iter_mut().for_each(|s| {
+                let open = std::mem::take(s.open.get_mut().expect("unpoisoned"));
+                match s.sealed.rows.is_empty() {
+                    true => s.sealed = open,
+                    false => open
+                        .rows
+                        .into_iter()
+                        .for_each(|(k, row)| s.sealed.put(k, row)),
+                }
+            })
+        });
     }
 }

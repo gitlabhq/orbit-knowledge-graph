@@ -6,7 +6,7 @@ use std::time::Instant;
 use rustc_hash::FxHashSet;
 
 use crate::exec::ops::{Context, State};
-use crate::exec::store::Store;
+use crate::exec::store::{Effects, Key, Record, Value};
 use crate::observe::Event;
 use crate::plan::{At, Item, Plan};
 use crate::sentinel::Stop;
@@ -30,7 +30,6 @@ pub(crate) fn run(plan: &Plan, cx: &mut Context<'_>, state: &mut State) -> Resul
         {
             nodes.end = next.nodes.end;
         }
-        let mut readers: Store<Item, ()> = Store::default();
         let mut pending: BTreeMap<At, Option<BTreeSet<u32>>> =
             nodes.clone().map(|n| (n, None)).collect();
         for pass in 0.. {
@@ -112,7 +111,10 @@ pub(crate) fn run(plan: &Plan, cx: &mut Context<'_>, state: &mut State) -> Resul
                             output.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
                         running -= 1;
                         match shared.apply(state, at, part, output) {
-                            Ok(reads) if scc.cyclic => readers.put(&reads, Item { at, part }, ()),
+                            Ok(reads) if scc.cyclic => {
+                                let row = Record::new(Value::None, reads, Effects::default());
+                                shared.store.put(Key::Reader(Item { at, part }), row);
+                            }
                             Ok(_) => {}
                             Err(stop) => result = Err(stop),
                         }
@@ -133,9 +135,10 @@ pub(crate) fn run(plan: &Plan, cx: &mut Context<'_>, state: &mut State) -> Resul
                     .collect();
                 for at in finished {
                     done.insert(at);
-                    let (delta, s) = cx.close(state, at);
+                    let (met, s) = cx.close(state, at);
                     stopped |= s;
-                    for Item { at: node, part } in readers.drop(&delta) {
+                    let met = met.into_iter().filter(|i| nodes.contains(&i.at));
+                    for Item { at: node, part } in met {
                         let later = node > at && !parts.contains_key(&node);
                         let (queue, pass) = match later {
                             true if pass == 0 => continue,

@@ -11,8 +11,10 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::id::Id;
-use crate::exec::res::{Edges, Index, Of, Rows, Trees as Slots};
-use crate::exec::store::{EDGES, ENDS, PARSED, Pos, Read, Reads, SET, SLOT, Store, TAG};
+use crate::exec::res::{Edges, Of, Rows, Trees as Slots};
+use crate::exec::store::{
+    EDGES, ENDS, Effects, Key, PARSED, Pos, Read, Reads, Record, SET, SLOT, Store, TAG, Value,
+};
 use crate::exec::{Content, Engine, Failure, Input, Source};
 use crate::observe::Event;
 use crate::plan::{At, Item, Node, OpId};
@@ -21,7 +23,7 @@ use crate::sentinel::{Meter, Stop};
 use crate::tree::graph::Graph;
 use crate::tree::symbols::TreeSet;
 use crate::tree::{Slot, Tree, Trees};
-use crate::vm::{RunMemo, Staged, View, index_entries};
+use crate::vm::{Staged, View, index_entries};
 
 /// What one item computed.
 pub(crate) enum Output {
@@ -70,9 +72,7 @@ pub(crate) struct Context<'a> {
     trees: Slots,
     seen: crate::exec::res::Inputs,
     failed: FxHashSet<String>,
-    graph: Store<(), Arc<Graph>>,
-    index: Index,
-    memo: RunMemo,
+    pub(crate) store: Store<'a>,
     scopes: FxHashMap<At, Meter>,
     failures: Vec<Failure>,
 }
@@ -169,26 +169,6 @@ impl<'a> Context<'a> {
         self.failures.push(failure);
     }
 
-    /// The set indexes a node selects that its open builds, under each rule set's binding; a slot's
-    /// builds with its first reader.
-    fn wanted(&mut self, at: At) -> Vec<(Of, u32)> {
-        let node = self.node(at);
-        let read = |b: Id<TreeSet>| {
-            (node.reads.iter()).any(|&r| !written_own(node, r) && r.meets(Read::set(b.get())))
-        };
-        let mut out = Vec::new();
-        for &(region, ix) in node.selects.iter() {
-            if let Some(set) = region.checked_sub(crate::program::host::SETS) {
-                let bound = (0..self.engine.binds.len()).map(|r| self.engine.bind(r, Id::new(set)));
-                out.extend(bound.filter(|&b| read(b)).map(|b| (Of::Set(b.get()), ix)));
-            }
-        }
-        out.sort_unstable();
-        out.dedup();
-        out.retain(|k| self.index.get(k).is_none());
-        out
-    }
-
     /// Settles the trees a node reads, builds the graph and the indexes it reads, enters its scope,
     /// and returns its items, taking the slots it writes for them.
     pub(crate) fn open(
@@ -207,14 +187,16 @@ impl<'a> Context<'a> {
             .reads
             .iter()
             .any(|r| (EDGES..EDGES + 64).contains(&r.res));
-        if follows && self.graph.get(&()).is_none() {
+        if follows && self.store.get(&Key::Graph, |_| ()).is_none() {
             self.engine.on(Event::Built { res: ENDS, part: 0 });
             let attributes = &self.engine.image.runtime.declared.edge_attributes;
             let graph = Arc::new(Graph::new(attributes, state.edges.iter()));
-            self.graph
-                .put(&Reads::from_slice(&[Read::whole(ENDS)]), (), graph);
+            let reads = Reads::from_slice(&[Read::whole(ENDS)]);
+            let row = Record::new(Value::Graph(graph), reads, Effects::default());
+            self.store.put(Key::Graph, row);
         }
         self.build_indexes(at);
+        self.store.seal();
         let limit = node.limit.as_ref();
         let scope = self.limits.enter(
             limit.map_or("", |l| l.label),
@@ -236,32 +218,52 @@ impl<'a> Context<'a> {
     }
 
     fn build_indexes(&mut self, at: At) {
-        let wanted = self.wanted(at);
+        let node = self.node(at);
+        let read = |b: Id<TreeSet>| {
+            (node.reads.iter()).any(|&r| !written_own(node, r) && r.meets(Read::set(b.get())))
+        };
+        let mut wanted = Vec::new();
+        for &(region, ix) in node.selects.iter() {
+            if let Some(set) = region.checked_sub(crate::program::host::SETS) {
+                let bound = (0..self.engine.binds.len()).map(|r| self.engine.bind(r, Id::new(set)));
+                wanted.extend(bound.filter(|&b| read(b)).map(|b| (Of::Set(b.get()), ix)));
+            }
+        }
+        wanted.sort_unstable();
+        wanted.dedup();
+        wanted.retain(|&(of, ix)| self.store.get(&Key::Index(of, ix), |_| ()).is_none());
         if wanted.is_empty() {
             return;
         }
-        let program = self
-            .engine
-            .image
-            .plan
-            .program(at)
-            .expect("a select runs in a walk");
+        let program = (self.engine.image.plan.program(at)).expect("a select runs in a walk");
         let trees = Trees::Store {
             slots: &self.trees.slots,
             own: None,
             reads: None,
         };
         let view = View::new(self.engine, program, self.limits, trees, at);
-        let built: Vec<_> = wanted
-            .par_iter()
+        let built: Vec<_> = (wanted.par_iter())
             .map(|&(of, ix)| index_entries(&view, of, ix))
             .collect();
-        for (&(of, ix), entries) in wanted.iter().zip(built) {
+        for ((of, ix), entries) in wanted.into_iter().zip(built) {
             let res = Read::set(of.id()).res;
             self.engine.on(Event::Built { res, part: of.id() });
             let reads = Reads::from_slice(&[Read::set(of.id())]);
-            self.index.publish(&reads, (of, ix), Arc::new(entries));
+            let row = Record::new(Value::Index(Arc::new(entries)), reads, Effects::default());
+            self.store.put(Key::Index(of, ix), row);
         }
+    }
+
+    pub(crate) fn drop(&mut self, state: &mut State, delta: &[Read]) -> Vec<Item> {
+        let mut met = Vec::new();
+        for k in self.store.drop(delta) {
+            match k {
+                Key::Edges(owner) => _ = state.edges.set(owner, Vec::new()),
+                Key::Reader(item) => met.push(item),
+                _ => {}
+            }
+        }
+        met
     }
 
     /// The slot an item's node writes, moved out of the state for the item.
@@ -307,7 +309,7 @@ impl<'a> Context<'a> {
 
     /// Puts back the held slots, makes a node's changes in partition order, and lets go of what no
     /// later node reads. Returns the writes as reads, and whether a stop ended it.
-    pub(crate) fn close(&mut self, state: &mut State, at: At) -> (Vec<Read>, bool) {
+    pub(crate) fn close(&mut self, state: &mut State, at: At) -> (Vec<Item>, bool) {
         self.scopes.remove(&at);
         for (s, slot) in std::mem::take(&mut state.held) {
             self.trees.wrote(s, slot);
@@ -350,27 +352,27 @@ impl<'a> Context<'a> {
         for (_, (name, reason, stop)) in std::mem::take(&mut state.failures) {
             self.fail(&name, reason, stop);
         }
-        state.edges.drop(&delta);
+        let mut met = self.drop(state, &delta);
         let attributes = &self.engine.image.runtime.declared.edge_attributes;
-        delta.extend(state.edges.changed(attributes).into_iter().map(Read::end));
-        self.index.merge(&delta);
-        self.graph.drop(&delta);
-        self.memo.merge(&delta);
+        let ends: Vec<Read> = (state.edges.changed(attributes).into_iter())
+            .map(Read::end)
+            .collect();
+        met.extend(self.drop(state, &ends));
         let node = self.node(at);
         let edges = |r: &&Read| (EDGES..EDGES + 64).contains(&r.res);
-        if node.last.iter().filter(edges).count() == node.reads.iter().filter(edges).count() {
-            self.graph.drop(&[Read::whole(ENDS)]);
-        }
-        let gone: Vec<Read> = (node.last.iter())
+        let mut released: Vec<Read> = (node.last.iter())
             .filter_map(|r| Some(Read::set(r.tree_set()?)))
             .collect();
-        self.index.merge(&gone);
+        if node.last.iter().filter(edges).count() == node.reads.iter().filter(edges).count() {
+            released.push(Read::whole(ENDS));
+        }
+        self.store.release(&released);
         let stopped = state
             .stops
             .remove(&at)
             .map(|stop| self.engine.on(Event::Killed(&stop)))
             .is_some();
-        (delta, stopped)
+        (met, stopped)
     }
 
     pub(crate) fn on(&self, e: Event<'_>) {

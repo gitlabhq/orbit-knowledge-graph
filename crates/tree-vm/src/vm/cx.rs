@@ -1,18 +1,18 @@
 use std::marker::PhantomData;
 
 use crate::base::id::Id;
-use crate::exec::store::{Read, add};
+use crate::exec::store::{Effects, Key, Read, Record, Value, add};
 use crate::program::host::{Access, Arg, Entry, Registration};
-use crate::program::out::Row;
+use crate::program::out;
 use crate::sentinel::{Axis, Stop};
 use crate::tree::edit::Edit;
 use crate::tree::value::{Loc, Vals};
 use crate::tree::{Edge, GroupIds, Node, Vocab};
-use crate::vm::{Name, Value, Vm};
+use crate::vm::Vm;
 
 pub trait Module: Sized + 'static {
     const NAME: &'static str;
-    type State: Default + 'static;
+    type State: Default + Send + Sync + 'static;
     fn functions() -> &'static [Function<Self>];
     fn start<'t>(_cx: &mut Cx<'_, 't, Self>, _root: Node<'t>) {}
     fn finish(_cx: &mut Cx<'_, '_, Self>) {}
@@ -116,10 +116,10 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         self.vm.view.meter.tick()
     }
 
-    pub fn cut(&self, label: &'static str, spent: u64, limit: u64) {
+    pub fn cut(&mut self, label: &'static str, spent: u64, limit: u64) {
         let tree = &self.vm.view.trees.get(self.vm.ti).name;
         let stop = Stop::cut(label, tree, spent, limit);
-        self.vm.view.engine.on(crate::observe::Event::Killed(&stop));
+        self.vm.frame.out.effects.cuts.push(stop);
     }
 
     pub fn vocab(&self) -> Vocab<'t> {
@@ -132,13 +132,13 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
     }
 
     /// The module's state on this slot, started on the first use since its shape moved. A use is a
-    /// read of the open call, and a write drops the values that read the state.
+    /// read of the open call, and a write drops the rows that read the state.
     fn module(&mut self, read: bool, write: bool) -> &mut M::State {
-        let name = Name::State(self.slot);
-        if self.vm.values.get(&name).is_none() {
-            let shape = self.vm.shape();
-            let state = Value::State(Box::new(M::State::default()));
-            self.vm.values.put(&shape, name.clone(), state);
+        let key = Key::State(self.slot);
+        if self.vm.item.get(&key).is_none() {
+            let state = Value::State(Box::<M::State>::default());
+            let row = Record::new(state, self.vm.shape(), Effects::default());
+            self.vm.item.put(key.clone(), row);
             let root = self.root().host_root();
             M::start(self, root);
         }
@@ -149,10 +149,13 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         }
         if write {
             vm.frame.written += 1;
-            vm.values.drop(&[used]);
+            vm.item.drop(&[used]);
         }
-        match vm.values.get_mut(&name) {
-            Some(Value::State(state)) => state
+        match vm.item.get_mut(&key) {
+            Some(Record {
+                value: Value::State(state),
+                ..
+            }) => state
                 .downcast_mut()
                 .expect("each slot holds its module's state"),
             _ => unreachable!("a started state"),
@@ -179,7 +182,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
     }
 
     pub(crate) fn emit_edge(&mut self, edge: Edge) {
-        let edges = &mut self.vm.frame.out.edges;
+        let edges = &mut self.vm.frame.out.effects.edges;
         edges.push(edge);
         let (count, cap) = (edges.len(), self.vm.view.engine.image.config.max_tree_edges);
         if cap != 0 && count > cap {
@@ -189,9 +192,8 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         }
     }
 
-    pub fn emit(&mut self, row: Row) {
-        self.vm.frame.written += 1;
-        self.vm.frame.out.rows.push(row);
+    pub fn emit(&mut self, row: out::Row) {
+        self.vm.frame.out.effects.rows.push(row);
     }
 
     pub(crate) fn edit(&mut self, edit: Edit) {

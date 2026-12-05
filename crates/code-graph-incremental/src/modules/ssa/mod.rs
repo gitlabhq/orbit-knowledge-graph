@@ -5,7 +5,7 @@ mod names;
 mod values;
 mod walk;
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -43,7 +43,7 @@ enum Frame {
 
 #[derive(Clone)]
 enum Pending {
-    Callee(Value, Option<Rc<Vec<u32>>>),
+    Callee(Value, Option<Arc<Vec<u32>>>),
     Receiver(Value, Vec<Value>),
 }
 
@@ -82,7 +82,7 @@ pub struct State {
     loop_ends: FxHashMap<u32, u32>,
     assigned: FxHashMap<u32, Vec<u32>>,
     wildcard: u32,
-    wildcards: Rc<Vec<u32>>,
+    wildcards: Arc<Vec<u32>>,
     pending: FxHashMap<u32, Pending>,
     bound: FxHashSet<u32>,
     walking: bool,
@@ -90,7 +90,7 @@ pub struct State {
     seen: FxHashMap<u32, Vals>,
     read_outside: FxHashSet<u32>,
     late: FxHashMap<u32, Vals>,
-    wild_at: FxHashMap<u32, Rc<Vec<u32>>>,
+    wild_at: FxHashMap<u32, Arc<Vec<u32>>>,
     chains: FxHashMap<u32, u32>,
 }
 
@@ -276,7 +276,7 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
                     };
                 }
                 if s.wildcards.len() > wildcards {
-                    Rc::make_mut(&mut s.wildcards).truncate(wildcards);
+                    Arc::make_mut(&mut s.wildcards).truncate(wildcards);
                 }
                 if let Some(block) = resume {
                     s.cur = block;
@@ -309,7 +309,7 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
                 && !callee.has(k.member)
                 && !callee.has(k.ivar)
                 && is_name_text(self.vocab().text(callee.sym()));
-            let fallback = named.then(|| Rc::clone(&self.state().wildcards));
+            let fallback = named.then(|| Arc::clone(&self.state().wildcards));
             let id = self.groups().id(call);
             let s = self.write();
             s.pending.insert(id, Pending::Callee(value, fallback));

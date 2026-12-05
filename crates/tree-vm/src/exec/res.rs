@@ -1,11 +1,10 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::id::Id;
-use crate::exec::store::{Read, Reads, SLOT, Shared, Store, add};
+use crate::exec::store::{Read, Reads, SLOT, add};
 use crate::exec::{Failure, Fingerprint};
 use crate::plan::Item;
 use crate::program::out::Row;
@@ -96,8 +95,6 @@ pub(crate) struct Edges {
     /// The edges whose count crossed zero since the last `changed`, and whether they were present then.
     #[rkyv(with = rkyv::with::Skip)]
     touched: FxHashMap<Edge, bool>,
-    #[rkyv(with = rkyv::with::Skip)]
-    readers: Store<Item, ()>,
 }
 
 impl Edges {
@@ -110,20 +107,16 @@ impl Edges {
             .filter(move |e| seen.insert(**e))
     }
 
+    pub(crate) fn owners(&self) -> impl Iterator<Item = (Item, Reads)> {
+        (self.by_owner.iter()).map(|(&owner, edges)| (owner, slots(edges)))
+    }
+
     pub(crate) fn recount(&mut self) {
         self.count.clear();
-        self.readers = Store::default();
-        for (&owner, edges) in &self.by_owner {
+        for edges in self.by_owner.values() {
             for e in edges {
                 *self.count.entry(*e).or_default() += 1;
             }
-            self.readers.put(&slots(edges), owner, ());
-        }
-    }
-
-    pub(crate) fn drop(&mut self, delta: &[Read]) {
-        for owner in self.readers.drop(delta) {
-            self.set(owner, Vec::new());
         }
     }
 
@@ -149,7 +142,6 @@ impl Edges {
             }
         }
         let reads = slots(&edges);
-        self.readers.put(&reads, owner, ());
         if !edges.is_empty() {
             self.by_owner.insert(owner, edges);
         }
@@ -278,8 +270,3 @@ impl Inputs {
         self.pending.contains_key(name)
     }
 }
-
-pub(crate) type IndexKey = (Of, u32);
-
-/// Index entries: a set's built at the barrier before its readers, a slot's by its first reader.
-pub(crate) type Index = Shared<IndexKey, Arc<Entries>>;

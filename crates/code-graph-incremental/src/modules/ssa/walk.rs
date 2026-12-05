@@ -124,7 +124,7 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
             self.write().seen.insert(id, found);
         }
         if c.is(k.call) || c.is(k.decorator) {
-            let wildcards = std::rc::Rc::clone(&self.state().wildcards);
+            let wildcards = std::sync::Arc::clone(&self.state().wildcards);
             self.write().wild_at.insert(id, wildcards);
         }
     }
