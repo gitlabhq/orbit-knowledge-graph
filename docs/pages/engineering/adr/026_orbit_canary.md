@@ -45,26 +45,27 @@ The Orbit Gateway sends requests from GitLab team members to the canary, and eve
 ```mermaid
 flowchart LR
     accTitle: The Orbit canary stage
-    accDescr: Rails signs a token for each request. The Orbit Gateway reads the team-member claim without checking the signature and sends team members to the canary and everyone else to stable. Each stage checks the token and has its own graph database on its own ClickHouse service, its own NATS key-value buckets, and its own object storage prefix. Both stages read the shared datalake, Gitaly, and the Rails internal API, and send billing events to the shared collector.
+    accDescr: Rails signs a token for each request. The Orbit Gateway reads the team-member claim without checking the signature and sends team members to the canary and everyone else to stable. Each stage checks the token and has its own graph database on its own ClickHouse service, its own NATS, and its own object storage prefix. The canary's NATS mirrors Siphon's stream from stable's NATS. Both stages read the shared datalake, Gitaly, and the Rails internal API, and send billing events to the shared collector.
     R[GitLab Rails] -->|token| G[Orbit Gateway]
     G -->|other users| SW
     G -->|team members| CW
     subgraph Stable
         SW[Web servers] --> SCH[(Graph database)]
         SI[Indexers and dispatcher] --> SCH
-        SI --> SKV[(NATS key-value buckets)]
+        SI --> SKV[(NATS)]
         SI --> SOS[(Object storage prefix)]
     end
     subgraph Canary
         CW[Web servers] --> CCH[(Graph database)]
         CI[Indexers and dispatcher] --> CCH
-        CI --> CKV[(NATS key-value buckets)]
+        CI --> CKV[(NATS)]
         CI --> COS[(Object storage prefix)]
     end
     DL[(Datalake)] --> SI
     DL -->|capped| CI
     GIT[(Gitaly and Rails internal API)] --> SI
     GIT -->|allowlist only| CI
+    SKV -->|Siphon stream (mirror)| CKV
     SW --> B[Billing collector]
     CW --> B
 ```
@@ -80,8 +81,8 @@ The canary is a full Orbit deployment in the existing Orbit clusters, staging an
 - Its own Argo CD application (`services/gkg-canary`) and Helm release, with its own chart version, values, and image tag.
   A failed canary sync or a canary configuration change touches only canary resources, and the canary can run a chart version whose workloads differ from production's.
 
-It reads the same production datalake and the same Siphon change stream as production.
-It writes only to its own graph database, its own NATS state, and its own object storage prefix.
+It reads the same production datalake as production, and a copy of Siphon's change stream.
+It has its own NATS, and writes only to its own graph database, its own NATS and its own object storage prefix.
 
 ### Routing
 
@@ -123,8 +124,8 @@ A canary merge request, one that carries the canary label, runs on the canary be
 It must first have every approval that merging it to `main` would need: the required approvals, plus each code owner section it touches, SOX billing included.
 In GitLab terms, the merge request shows as approved; only the merge itself is left.
 The canary holds the production token key and uses production billing, so code on it gets the same review as code in production.
-Commits added after approval leave the merge request off the canary until it is approved again.
-The project does not reset approvals when commits are added, so the build merges the head of the last merge request version created before the approval, never the branch head.
+If a canary merge request is approved, it goes on the canary at the commit that was approved.
+Later commits wait until it is approved again.
 
 Each canary build runs in CI:
 
@@ -135,7 +136,7 @@ Each canary build runs in CI:
 4. Build an image from `canary` and push it to the existing `gkg` image repository, tagged `canary-<commit>`.
 
 CI runs a build when the set of approved canary merge requests or their approved commits change, and at most every few hours for new commits on `main`.
-The build and deploy jobs run only in pipelines for protected branches, never in merge request or fork pipelines.
+The canary is protected by project settings, not by the CI file: only the CI bot can push the `canary` branch, the bot's token comes from Vault only for protected-branch pipelines, `canary-*` image tags are protected in the registry, and a deploy is a reviewed merge request to argocd-apps that pins the image digest.
 
 The canary build job sets the release name to its image tag, `canary-<commit>`, through the same build argument the release images use (`GKG_VERSION` today; `ORBIT_VERSION` once the `GKG_` prefixes are renamed).
 NATS streams and consumers are named by release, and two images with the same release would share them and split the work.
@@ -157,6 +158,7 @@ Its image tag is bumped by a merge request, as production's is, so the team choo
 When a deploy brings in a merge request whose schema changed, the canary graph database and NATS state are reset, and the canary rebuilds from the datalake.
 This indexes the whole allowlist again, code included, and takes hours.
 Routing to the canary is off until the rebuild completes, as in the first production build, because after a reset the dispatcher marks the new version active at once and the web servers would serve empty or partial tables.
+Routing is turned off with a switch in the Gateway's routing values.
 The bump merge request says when a deploy resets the canary.
 At most one canary merge request that changes the schema is on the canary at a time.
 
@@ -168,13 +170,32 @@ Without an allowlist, the canary would index every enabled namespace on GitLab.c
 Its code backfill would fetch every repository again from production Gitaly, and each rebuild would take hours.
 Team members routed to the canary get complete answers inside the allowlist, and empty answers outside it.
 
+### NATS
+
+The canary runs its own NATS cluster, so none of its streams, consumers or key-value buckets can share a name with production's.
+Orbit needs no code change for this: the canary only sets a different `nats.url`.
+
+Siphon publishes only to production's NATS, so the canary gets Siphon's events through a JetStream mirror:
+
+1. Production's NATS keeps a second stream, `siphon_canary_feed`, that mirrors `siphon_stream_main_db` and allows at most four consumers.
+2. The canary's NATS connects to production's as a leafnode, with its own user and client certificate.
+3. The canary's `siphon_stream_main_db` mirrors `siphon_canary_feed` over that link.
+
+Both subjects Orbit reads from Siphon, code indexing tasks and enabled namespaces, are in that one stream, so one mirror covers both.
+
+The canary's leafnode user may only create consumers on `siphon_canary_feed` and receive what the mirror needs.
+It must never get `CONSUMER.CREATE` on a stream production reads: NATS uses the same request to update an existing consumer by name, so the canary could rewrite production's consumers.
+That is why the canary mirrors a separate feed and not Siphon's stream directly.
+
+If the link goes down, production is unaffected and the canary catches up from the mirror when it returns.
+A proof of concept with production and canary dispatchers checked all of this, including the consumer-rewrite case, which it reproduced with an unrestricted user.
+
 ### Isolation from production
 
 | Shared resource | Isolation |
 | --------------- | --------- |
 | Graph database | A separate ClickHouse service |
-| NATS streams and consumers | Already named by release, so they separate automatically; the next indexing engine needs per-deployment names (see Prerequisites) |
-| NATS key-value buckets | A per-deployment bucket name (see Prerequisites) |
+| NATS streams, consumers and key-value buckets | A separate NATS cluster; Siphon's stream reaches it through a mirror over a restricted leafnode |
 | Object storage for code indexing | A separate prefix |
 | Datalake | Shared and read-only; the canary's indexing concurrency is capped |
 | Gitaly | Shared; limited by the namespace allowlist |
@@ -186,25 +207,21 @@ Team members routed to the canary get complete answers inside the allowlist, and
 
 ### Prerequisites
 
-Each is a separate code change, made before the canary runs on the production NATS:
+Each is a separate change, made before the canary runs:
 
-- **Per-deployment NATS key-value buckets.**
-  Two buckets have names that every deployment shares:
-  - The ontology catalog holds the active schema version.
-    Every dispatcher writes its own active version to it at startup and on every scheduled run, and every web server follows it.
-    The two dispatchers would keep overwriting each other, and production web servers could move to tables that exist only in the canary's database.
-    It also stores each version's ontology once, so a different build of the same version fails at dispatcher startup.
-  - The indexing locks bucket is named by schema version only.
-    It also holds the locks of the scheduled dispatchers, so a canary on the same schema version would take some of production's scheduled runs.
-  The per-deployment names must also cover cleanup: when it cleans up a dropped schema version, the dispatcher deletes that version's lock bucket by name, which would delete production's live bucket.
-  Production keeps its current bucket names.
+- **A NATS cluster for the canary**, sized for the allowlist.
+- **Changes to production's NATS**, owned by Platform Insights (`services/nats/env/orbit-prd` in argocd-apps):
+  - a leafnode listener with TLS;
+  - a user for the canary's client certificate, limited to creating consumers on `siphon_canary_feed`;
+  - the `siphon_canary_feed` stream;
+  - a network policy that lets the canary's NATS reach the leafnode port.
+- **A Vault binding** that gives the CI bot's token only to protected-branch pipelines.
+- **A protected container tag rule** for `canary-*` image tags.
 - **A namespace allowlist** that replaces the enabled-namespace set everywhere the indexer reads it: dispatch, the migration completion gate, graph stats, and freshness.
   If only dispatch used it, a forward migration on the canary would wait forever for namespaces it never indexes.
   Empty means every enabled namespace, as today.
   The canary refuses to start with an empty allowlist, so a lost or mis-templated value cannot make it index every namespace.
 - **Claim routing in the Gateway**, with a pool per deployment, matching user, root namespace and team-member claims from the token payload without verifying it.
-- **The same for the next indexing engine.** It adds two more fixed bucket names and a fixed task stream, subjects, and consumer names that are not named by release, so a canary would split production's work.
-  All of them need per-deployment names before the next engine ships.
 
 ### Rollout
 
@@ -216,7 +233,7 @@ Each is a separate code change, made before the canary runs on the production NA
 
 - Schema, indexer, and query changes meet production data before they reach customers.
 - Only GitLab team members see a canary problem, and turning it off is one configuration change.
-- A bad canary change cannot corrupt production state: the graph database, NATS state, and object storage are separate.
+- A bad canary change cannot corrupt production state: the graph database, NATS and object storage are separate, and the canary's only access to production's NATS is a mirror that cannot change it.
 - No monolith change is needed.
 - One Gateway serves both stages, so the canary adds no new entry point.
 
@@ -231,8 +248,15 @@ Each is a separate code change, made before the canary runs on the production NA
 - Team members go back to production for the hours each canary reset takes.
 - The canary branch rebuild is new CI to own, plus a cleanup policy for `canary-*` image tags.
 - The canary web servers hold production secrets, so the canary can only ever run reviewed code.
+- The canary's NATS is another cluster to run, and production's NATS keeps a second copy of Siphon's stream.
 
 ## Why not the alternatives
+
+### Share production's NATS
+
+The canary would use production's NATS with per-deployment names for every bucket, and for every stream that is not named by release.
+This needs no new cluster, but isolation depends on every name, now and in future code, going through the same naming helper; one fixed name and the two stages share state again.
+It also leaves the canary with production's NATS permissions, which today allow every user to publish and subscribe to everything.
 
 ### Feature flags on the production deployment
 
