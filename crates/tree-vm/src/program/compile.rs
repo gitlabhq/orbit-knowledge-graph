@@ -427,7 +427,8 @@ fn uses<'c>(registry: &Registry, cases: impl Iterator<Item = &'c Case>) -> Uses 
         e.visit(&mut |e| match e {
             Expr::Edges(kind, _)
             | Expr::Reach {
-                step: crate::program::expr::Step::Edge(kind, _),
+                step:
+                    crate::program::expr::Step::Edge(kind, _) | crate::program::expr::Step::By(kind, _),
                 ..
             } => out.follows |= 1 << kind.0,
             Expr::Call { f, args, .. } if registry.def_of(*f).is_none() => {

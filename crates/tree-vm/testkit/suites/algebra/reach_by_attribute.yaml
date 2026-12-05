@@ -1,0 +1,58 @@
+name: reach follows graph edges by kind, transitively, and by symbol attribute value
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: [link, named, ends, missing]
+  edge_attributes: { name: symbol }
+  tree_sets: { each: per_input }
+  kinds: [unit, item, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: connect, walks: [each] }
+    - { name: mark, walks: [each], reads: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    stages:
+      connect:
+        link:
+          - '(item "a")':
+              link: { from: $ROOT, to: 'reach(reach($ROOT, parent, 1), child)', name: 'reach(reach($ROOT, parent, 1), child) | text' }
+          - '(item "b")':
+              link: { from: $ROOT, to: 'reach(reach($ROOT, parent, 1), child) | map(x => is(x, ''(item "c")''))' }
+      mark:
+        mark:
+          - '(item "c")':
+              named: { from: $ROOT, to: 'reach(reach(reach($ROOT, parent, 1), child), link, name: "b")' }
+              ends: { from: $ROOT, to: 'reach(reach($ROOT, parent, 1), child) | reach(link, 1)' }
+              missing: { from: $ROOT, to: 'reach($ROOT, parent, 1) | reach(child) | reach(link, name: "zz")' }
+inputs:
+  - label: t
+    tree:
+      unit:
+        - item: "a"
+        - item: "b"
+        - item: "c"
+expect:
+  edges:
+  - "t/0 link -> t/0 name=a"
+  - "t/0 link -> t/0 name=b"
+  - "t/0 link -> t/0 name=c"
+  - "t/0 link -> t/1 name=a"
+  - "t/0 link -> t/1 name=b"
+  - "t/0 link -> t/1 name=c"
+  - "t/0 link -> t/2 name=a"
+  - "t/0 link -> t/2 name=b"
+  - "t/0 link -> t/2 name=c"
+  - "t/1 link -> t/2"
+  - "t/2 ends -> t/0"
+  - "t/2 ends -> t/1"
+  - "t/2 ends -> t/2"
+  - "t/2 named -> t/0"
+  - "t/2 named -> t/1"
+  - "t/2 named -> t/2"

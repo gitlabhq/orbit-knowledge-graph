@@ -53,7 +53,16 @@ impl Vm<'_> {
                 step,
                 each,
                 depth,
-            } => self.reach(start, *step, each.as_ref(), *depth, env),
+                by,
+            } => {
+                let keys: Vec<u32> = match by {
+                    Some(by) => (self.value(by, env).into_iter())
+                        .filter_map(|k| self.symbol(k))
+                        .collect(),
+                    None => Vec::new(),
+                };
+                self.reach(start, *step, &keys, each.as_ref(), *depth, env)
+            }
             Expr::Is(set, ix) => {
                 let set = self.value(set, env);
                 self.is(&set, *ix)
@@ -192,12 +201,13 @@ impl Vm<'_> {
         &mut self,
         start: &Expr,
         step: Step,
+        keys: &[u32],
         each: Option<&(u16, Box<Expr>)>,
         depth: Option<u32>,
         env: &mut [Vals],
     ) -> Vals {
         let start = self.value(start, env);
-        let mut seen: FxHashSet<Val> = start.iter().copied().collect();
+        let mut seen: FxHashSet<Val> = FxHashSet::default();
         let mut frontier: Vec<Loc> = start.iter().filter_map(|v| v.loc()).collect();
         let saved = each.map(|(slot, _)| std::mem::take(&mut env[usize::from(*slot)]));
         let (mut all, mut found) = (Distinct::default(), Vals::new());
@@ -210,7 +220,7 @@ impl Vm<'_> {
                     next.clear();
                     break;
                 }
-                self.step(step, at, &mut |v| {
+                self.step(step, keys, at, &mut |v| {
                     if seen.insert(v) {
                         next.push(v);
                     }
@@ -236,9 +246,19 @@ impl Vm<'_> {
         }
     }
 
-    fn step(&mut self, step: Step, at: Loc, out: &mut dyn FnMut(Val)) {
+    fn step(&mut self, step: Step, keys: &[u32], at: Loc, out: &mut dyn FnMut(Val)) {
         let node = |l: Loc| Val::Node(l);
         match step {
+            Step::By(kind, slot) => {
+                for &k in keys {
+                    let found = self.by_value(slot, kind, at, k);
+                    found
+                        .iter()
+                        .filter(|&&l| self.sees(l))
+                        .map(|&l| node(l))
+                        .for_each(&mut *out);
+                }
+            }
             Step::Edge(kind, key) => self.follow(kind, key, at).map(node).for_each(out),
             Step::Parent => self
                 .cursor(at)

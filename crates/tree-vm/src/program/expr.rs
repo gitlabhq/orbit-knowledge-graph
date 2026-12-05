@@ -41,6 +41,7 @@ pub enum Expr {
         step: Step,
         each: Option<(u16, Box<Expr>)>,
         depth: Option<u32>,
+        by: Option<Box<Expr>>,
     },
     Is(Box<Expr>, u32),
     Text(Box<Expr>, TextOp),
@@ -64,6 +65,7 @@ pub enum Reduce {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     Edge(EdgeKind, Option<u8>),
+    By(EdgeKind, usize),
     Parent,
     Child,
     Scope,
@@ -172,8 +174,13 @@ impl Expr {
                 let (Reduce::Each(_, r) | Reduce::Min(_, r) | Reduce::Max(_, r)) = reduce;
                 r.visit(f);
             }
-            Expr::Reach { start, each, .. } => {
+            Expr::Reach {
+                start, each, by, ..
+            } => {
                 start.visit(f);
+                if let Some(by) = by {
+                    by.visit(f);
+                }
                 if let Some((_, body)) = each {
                     body.visit(f);
                 }
@@ -721,10 +728,26 @@ impl Scope<'_> {
                 }
             },
         };
-        let (mut each, mut depth) = (None, None);
+        let (mut each, mut depth, mut by) = (None, None, None);
+        let mut step = step;
         for &arg in rest {
             match rule(arg) {
                 Rule::lambda if each.is_none() => each = Some(self.lambda(arg)?),
+                Rule::named if by.is_none() => {
+                    let (Step::Edge(kind, None), Some(slot)) =
+                        (step, self.declared.edge_attribute(text(first(arg))))
+                    else {
+                        return Err(fail(
+                            call.at,
+                            "unknown_edge_attribute",
+                            "reach(set, edge, attribute: value) needs a graph edge and its attribute",
+                        ));
+                    };
+                    step = Step::By(kind, slot);
+                    by = Some(Box::new(
+                        self.expr(arg.children().nth(1).expect("a named value"))?,
+                    ));
+                }
                 _ => match text(bare(arg)).parse::<u32>() {
                     Ok(d) if depth.is_none() && d > 0 => depth = Some(d),
                     _ => return Err(shape()),
@@ -736,6 +759,7 @@ impl Scope<'_> {
             step,
             each,
             depth,
+            by,
         })
     }
 
