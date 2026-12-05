@@ -431,6 +431,12 @@ fn uses<'c>(registry: &Registry, cases: impl Iterator<Item = &'c Case>) -> Uses 
                     crate::program::expr::Step::Edge(kind, _) | crate::program::expr::Step::By(kind, _),
                 ..
             } => out.follows |= 1 << kind.0,
+            Expr::Reach {
+                step: crate::program::expr::Step::Index(ix, region),
+                ..
+            } => {
+                out.selects.insert((*region, *ix));
+            }
             Expr::Call { f, args, .. } if registry.def_of(*f).is_none() => {
                 let entry = registry.function(*f);
                 let (mut at, mut region) = (0, None);

@@ -11,7 +11,7 @@ use crate::program::host::Registry;
 use crate::syntax::Parsed;
 use crate::syntax::parse::{Rule, fail, first, origin_at, parse, quoted, rule, text};
 use crate::tree::Node;
-use crate::tree::symbols::{Declared, Symbols};
+use crate::tree::symbols::{Declared, Symbols, TreeSet};
 use crate::tree::value::Val;
 
 #[derive(Debug, Clone)]
@@ -66,6 +66,7 @@ pub enum Reduce {
 pub enum Step {
     Edge(EdgeKind, Option<u8>),
     By(EdgeKind, usize),
+    Index(u32, u32),
     Parent,
     Child,
     Scope,
@@ -671,6 +672,14 @@ impl Scope<'_> {
     }
 
     fn reach(&self, call: &Call<'_>) -> Result<Expr, Error> {
+        if let (None, [set, edge, rest @ ..]) = (call.piped, call.args.as_slice())
+            && rule(*edge) == Rule::index
+            && let Some(set) = word(*set)
+                .filter(|w| self.var(w).is_none())
+                .and_then(|w| self.declared.tree_set(w))
+        {
+            return self.index_reach(call, Some(set), Expr::Empty, *edge, rest);
+        }
         let shape = || {
             fail(
                 call.at,
@@ -682,6 +691,9 @@ impl Scope<'_> {
         let Some((&edge, rest)) = rest.split_first() else {
             return Err(shape());
         };
+        if rule(edge) == Rule::index {
+            return self.index_reach(call, None, start, edge, rest);
+        }
         let virtual_name = (rule(edge) == Rule::named).then(|| {
             (
                 text(first(edge)),
@@ -760,6 +772,50 @@ impl Scope<'_> {
             each,
             depth,
             by,
+        })
+    }
+
+    fn index_reach(
+        &self,
+        call: &Call<'_>,
+        set: Option<Id<TreeSet>>,
+        start: Expr,
+        edge: Node<'_>,
+        rest: &[Node<'_>],
+    ) -> Result<Expr, Error> {
+        let shape = || {
+            fail(
+                call.at,
+                "bad_call_shape",
+                "reach(node set | tree set, 'pattern' by key, 1?, key: value)",
+            )
+        };
+        let (mut key, mut owned) = (None, false);
+        for &arg in rest {
+            match rule(arg) {
+                Rule::named if text(first(arg)) == "key" && key.is_none() => {
+                    key = Some(Box::new(
+                        self.expr(arg.children().nth(1).expect("a named value"))?,
+                    ));
+                }
+                _ if text(bare(arg)) == "1" && !owned => owned = true,
+                _ => return Err(shape()),
+            }
+        }
+        let keyless = key.is_none();
+        let ix = self.index(edge, keyless);
+        let key =
+            key.unwrap_or_else(|| Box::new(Expr::Lit(Val::Sym(self.symbols.syms.intern("")))));
+        let (start, region) = match set {
+            Some(set) => (Expr::Empty, crate::program::host::SETS + set.get()),
+            None => (start, u32::from(!owned)),
+        };
+        Ok(Expr::Reach {
+            start: Box::new(start),
+            step: Step::Index(ix, region),
+            each: None,
+            depth: None,
+            by: Some(key),
         })
     }
 

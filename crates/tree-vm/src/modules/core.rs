@@ -1,7 +1,4 @@
-use crate::base::id::Id;
-use crate::exec::res::{Of, WHOLE};
 use crate::function;
-use crate::program::host::SETS;
 use crate::tree::edit::Edit;
 use crate::tree::edit::Tag;
 use crate::tree::value::Distinct;
@@ -9,7 +6,6 @@ use crate::tree::value::Loc;
 use crate::tree::value::Val;
 use crate::tree::value::Vals;
 use crate::tree::{Edge, EdgeKind};
-use crate::tree::{split, tree_id};
 use crate::vm::cx::Cx;
 use crate::vm::cx::Function;
 use crate::vm::cx::Module;
@@ -244,41 +240,9 @@ static FUNCTIONS: &[Function<Core>] = &[
 ];
 
 fn select(cx: &mut Cx<'_, '_, Core>, a: &[Vals]) -> Vals {
-    let (region, id) = (number(&a[1]), number(&a[2]));
-    let mut out = Distinct::default();
-    if let Some(set) = region.checked_sub(SETS) {
-        let set = cx.vm.bound(set);
-        let Some(entries) = cx.vm.entries(Of::Set(set), id) else {
-            return out.into_vals();
-        };
-        for &k in cx.each(&a[3]) {
-            let Some(key) = cx.vm.text(k) else { continue };
-            for &found in cx.each(entries.get(&(WHOLE, key)).into_iter().flatten()) {
-                if cx.vm.sees(found) {
-                    out.push(Val::Node(found));
-                }
-            }
-        }
-        return out.into_vals();
-    }
-    let whole = region == UNDER;
-    for at in cx.nodes(&a[0]).collect::<Vec<_>>() {
-        let s = split(at.ti).0;
-        let Some(entries) = cx.vm.entries(Of::Slot(s), id) else {
-            break;
-        };
-        let anchor = if whole { WHOLE } else { at };
-        let root = at.ti == tree_id(s, 0) && at.node == Id::new(0);
-        for &k in cx.each(&a[3]) {
-            let Some(key) = cx.vm.text(k) else { continue };
-            for &loc in cx.each(entries.get(&(anchor, key)).into_iter().flatten()) {
-                if !whole || root || cx.jump(loc).ancestors().any(|a| Loc::from(a) == at) {
-                    out.push(Val::Node(loc));
-                }
-            }
-        }
-    }
-    out.into_vals()
+    let keys: Vec<u32> = cx.each(&a[3]).filter_map(|&k| cx.vm.text(k)).collect();
+    let from: Vec<Loc> = cx.nodes(&a[0]).collect();
+    cx.vm.lookup(number(&a[1]), number(&a[2]), &from, &keys)
 }
 
 fn pairs<'a>(cx: &'a Cx<'_, '_, Core>, vals: &'a Vals) -> impl Iterator<Item = (u32, Loc)> + 'a {
@@ -296,8 +260,6 @@ fn attribute_slot(cx: &Cx<'_, '_, Core>, name: &Vals) -> Option<usize> {
 fn scope_of(cx: &mut Cx<'_, '_, Core>, at: Loc) -> Option<Loc> {
     cx.vm.scope(at)
 }
-
-const UNDER: u32 = 1;
 
 fn set(vals: impl IntoIterator<Item = Val>) -> Vals {
     vals.into_iter().collect::<Distinct>().into_vals()
