@@ -11,7 +11,7 @@ stages:
 
     def:
       - '(__def (__defname "/./") $$$S:__supertype)':
-          defines: { from: 'difference(map($ROOT, sx => first(reach(sx, scope, 1), sx)), file($ROOT))', to: $ROOT }
+          defines: { from: 'difference(scope_or_self($ROOT), file($ROOT))', to: $ROOT }
           extends: { from: $ROOT, to: '$ROOT | supers' }
 
     decorator:
@@ -68,7 +68,7 @@ stages:
             - { to: '$ROOT | unbound_receiver | mod.ssa.wildcards', site: $ROOT, resolution: 'resolution(TARGET)' }
       - '(__call (__callee (__member)))': none
       - '(__call (__callee $I:__ivar))':
-          calls: { to: 'lookup(@$I, $ROOT, map($ROOT, sx => first(reach(sx, scope, 1), sx)) | class)', site: $ROOT }
+          calls: { to: 'lookup(@$I, $ROOT, scope_or_self($ROOT) | class)', site: $ROOT }
       - '(__call (__callee "/./")) when targets($ROOT, false)':
           calls: { to: 'targets($ROOT, false) | callable', site: $ROOT }
           imports: { to: 'targets($ROOT, false) | imported', site: $ROOT, resolution: 'resolution(TARGET)' }

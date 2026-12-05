@@ -61,7 +61,7 @@ define:
         select(project, '(__alias)' by $ROOT, $ROOT | child("__source_path") | prefix_patterns)) | longest_first,
         a => alias_files(a, $ROOT))
   governing(ROOT):
-    body: 'config_file($ROOT | file_dir | map(ix => first(reach(ix, tag: ts_config), reach(ix, parent, ta => reach(ta, tag: ts_config)))))'
+    body: 'config_file($ROOT | file_dir | inherited_ts_config)'
   config_file(path): "select(project, '(__file)' by tree_path($ROOT), path)"
   config_aliases(ROOT): >-
     select(under($ROOT), '(__config_alias)')
@@ -128,7 +128,7 @@ define:
   offered(module, name):
     body: 'exported(module, name) or module'
   wildcard_miss(ROOT, object):
-    '_ when $ROOT | reach(calls.site, 1)': none
+    '_ when $ROOT | follow(calls, site)': none
     '(__call (__callee (__member))) when object | unbound': '$ROOT | file_wildcards'
     '(__call #implicit_self) when unresolved($ROOT, true)': '$ROOT | file_wildcards | callable_import("callable")'
     '(__call (__callee "/./")) when unresolved($ROOT, false)': '$ROOT | file_wildcards'
@@ -152,15 +152,15 @@ define:
     '$I:(%import_kinds $ROOT:__name)': '$I | modules | listed($ROOT)'
   listed(module, name): 'follow_by(module, offers, "name", name) or module'
   producing(ROOT):
-    '(__call #unwrapped)': '$ROOT | reach(calls.site, 1) | unwrapped_return'
-    '(__call (__callee $M:__member))': '$ROOT | reach(calls.site, 1) | returned or chained($ROOT, $M) | returned or $ROOT | type'
-    '(__call)': '$ROOT | reach(calls.site, 1) | returned or $ROOT | type'
+    '(__call #unwrapped)': '$ROOT | follow(calls, site) | unwrapped_return'
+    '(__call (__callee $M:__member))': '$ROOT | follow(calls, site) | returned or chained($ROOT, $M) | returned or $ROOT | type'
+    '(__call)': '$ROOT | follow(calls, site) | returned or $ROOT | type'
     '(__binding $R:__rhs)': '$R | tail | producing or $ROOT | type'
     '(__binding $T:__ssa_typed)': '$T | type'
     '_': '$ROOT | type'
   chained(ROOT, M):
     cache: on
-    body: 'lub($ROOT, $ROOT | reach(type_flow.site, 1) | producing) | member(M) or $ROOT | reach(type_flow.site, 1) | producing | member(M)'
+    body: 'lub($ROOT, $ROOT | follow(type_flow, site) | producing) | member(M) or $ROOT | follow(type_flow, site) | producing | member(M)'
   annotated(ROOT):
     '(__binding $T:__ssa_typed)': '$T | type | group(ux => "k", ug => map(intersect(text(ug, count), "1"), un => ug))'
   dispatched(ROOT, contract, M):
@@ -209,13 +209,13 @@ stages:
       - '(__call (__callee $M:(__member $O:__object $D:(__dispatch !(__object)))))':
           calls: { to: '$O | type | dispatched($D | type, $M)', site: $ROOT }
       - '(__call (__callee $M:(__member $O:__object (__dispatch (__object))))) when $O | type | is_contract':
-          calls: { to: '$ROOT | reach(type_flow.site, 1) | producing | member($M) or $O | type | member($M) | elsewhere(file($ROOT))', site: $ROOT }
+          calls: { to: '$ROOT | follow(type_flow, site) | producing | member($M) or $O | type | member($M) | elsewhere(file($ROOT))', site: $ROOT }
       - '(__call (__callee $M:(__member $O:(__object (__qualifier)))))':
           calls: { to: '$O | type | member($M) | elsewhere(file($ROOT))', site: $ROOT }
       - '(__call (__callee $M:(__member $O:(__object !(__call) !(__member) !(__object) !(__qualifier) !(__ivar)))))':
           calls:
             - { to: '$O | type | member($M) | elsewhere(file($ROOT)) or $O | type | member($M) | impl_member', site: $ROOT }
-            - { to: 'chained($ROOT, $M) or $ROOT | reach(type_flow.site, 1) | annotated | member($M)', site: $ROOT }
+            - { to: 'chained($ROOT, $M) or $ROOT | follow(type_flow, site) | annotated | member($M)', site: $ROOT }
       - '(__call (__callee $M:(__member $O:__object)))':
           calls:
             - { to: '$O | type | member($M) | elsewhere(file($ROOT)) or $O | type | member($M) | impl_member', site: $ROOT }
@@ -223,7 +223,7 @@ stages:
       - '(__call (__type) (__callee $I:__ivar))':
           calls: { to: '$I | ivar | type_node | type | callable | elsewhere(file($ROOT))', site: $ROOT }
       - '(__call (__callee $I:__ivar))':
-          calls: { to: 'lookup(@$I, $ROOT, map($ROOT, sx => first(reach(sx, scope, 1), sx)) | class) | elsewhere(file($ROOT))', site: $ROOT }
+          calls: { to: 'lookup(@$I, $ROOT, scope_or_self($ROOT) | class) | elsewhere(file($ROOT))', site: $ROOT }
       - '(__call #implicit_self (__callee "/./"))':
           calls: { to: 'targets($ROOT, true) | callable | elsewhere(file($ROOT))', site: $ROOT }
       - '(__call (__callee "/./"))':
@@ -243,24 +243,24 @@ stages:
       - '(__callee $ROOT:__member)': none
       - '(__member (__object $ROOT:__member))': none
       - '(__member "/./" $O:(__object !(__call) !(__member) !(__object) !(__qualifier) !(__ivar)))':
-          calls: { to: '$ROOT | reach(type_flow.site, 1) | producing | member($ROOT) | elsewhere(file($ROOT))', resolution: reference }
+          calls: { to: '$ROOT | follow(type_flow, site) | producing | member($ROOT) | elsewhere(file($ROOT))', resolution: reference }
 
     imported_receiver:
       - '(__call (__callee (__member $O:__object))) when receiver_imports($ROOT)':
           calls: { to: 'receiver_imports($ROOT) | reach(imports, 1) | callable | elsewhere(file($ROOT))', site: $ROOT }
 
     produced_call:
-      - '(__call (__callee "/./")) when $ROOT | reach(type_flow.site, 1) | producing':
-          calls: { to: '$ROOT | reach(type_flow.site, 1) | producing | called', site: $ROOT }
+      - '(__call (__callee "/./")) when $ROOT | follow(type_flow, site) | producing':
+          calls: { to: '$ROOT | follow(type_flow, site) | producing | called', site: $ROOT }
 
     bound_import_call:
-      - '(__call (__callee "/./")) when $ROOT | reach(type_flow.site, 1) | reach(imports.site, 1)':
-          calls: { to: '$ROOT | reach(type_flow.site, 1) | reach(imports.site, 1) | reach(imports, 1) | callable | elsewhere(file($ROOT))', site: $ROOT }
-          imports: { to: '$ROOT | reach(type_flow.site, 1) | reach(imports.site, 1)', site: $ROOT }
+      - '(__call (__callee "/./")) when $ROOT | follow(type_flow, site) | follow(imports, site)':
+          calls: { to: '$ROOT | follow(type_flow, site) | follow(imports, site) | reach(imports, 1) | callable | elsewhere(file($ROOT))', site: $ROOT }
+          imports: { to: '$ROOT | follow(type_flow, site) | follow(imports, site)', site: $ROOT }
 
     bound_import:
-      - '(__binding (__rhs !$ANY)) when $ROOT | reach(imports.site, 1)':
-          calls: { to: '$ROOT | reach(imports.site, 1) | reach(imports, 1) | initialized | elsewhere(file($ROOT))', site: $ROOT }
+      - '(__binding (__rhs !$ANY)) when $ROOT | follow(imports, site)':
+          calls: { to: '$ROOT | follow(imports, site) | reach(imports, 1) | initialized | elsewhere(file($ROOT))', site: $ROOT }
 
     decorator:
       - '$D:(__def $ROOT:__decorator)':

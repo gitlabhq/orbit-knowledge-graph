@@ -4,10 +4,10 @@ module:
 
 fragments:
   def_fqn:
-    - '(__def)': '#entity=Definition #fqn=$ROOT | reach(parent, ta => reach(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096) #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path))'
+    - '(__def)': '#entity=Definition #fqn=$ROOT | tag_up_fqn | union($ROOT | child("__defname")) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096) #file_path=$ROOT | tag_up_file_path'
   def_fqn_except_impl:
-    - '(__def !(__impl))': '#entity=Definition #fqn=$ROOT | reach(parent, ta => reach(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096) #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path))'
-    - '(__def (__impl))': '#entity=Definition #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path))'
+    - '(__def !(__impl))': '#entity=Definition #fqn=$ROOT | tag_up_fqn | union($ROOT | child("__defname")) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096) #file_path=$ROOT | tag_up_file_path'
+    - '(__def (__impl))': '#entity=Definition #file_path=$ROOT | tag_up_file_path'
   def_types:
     - stage: def_type
       rewrite:
@@ -39,7 +39,7 @@ fragments:
     - '(__def (__property))': '#def_type=Property'
     - '(__def (__type_alias))': '#def_type=TypeAlias'
   import_entity:
-    - '(__import)': '#entity=ImportedSymbol #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path)) #source_path=$ROOT | child("__source")'
+    - '(__import)': '#entity=ImportedSymbol #file_path=$ROOT | tag_up_file_path #source_path=$ROOT | child("__source")'
   aliased_import_type:
     - '(__name (__alias))': '#import_type=AliasedImport'
   value_def_types:

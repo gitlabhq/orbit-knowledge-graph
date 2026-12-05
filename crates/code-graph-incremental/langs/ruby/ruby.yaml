@@ -40,7 +40,7 @@ define:
   receiver_source(ROOT):
     '$P:(__source $ROOT)': '$P'
   override receiver_imports(ROOT):
-    '(__call)': '$ROOT | reach(imports.site, 1)'
+    '(__call)': '$ROOT | follow(imports, site)'
   override unbound_receiver(ROOT):
     body:
       '(__call (__callee (__member $O:__object))) when read($O)': none

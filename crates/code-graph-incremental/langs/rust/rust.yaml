@@ -26,7 +26,7 @@ data:
 
 define:
   producing(ROOT):
-    '(__call #awaited)': 'awaited_output($ROOT | reach(calls.site, 1) | returned) or super(ROOT)'
+    '(__call #awaited)': 'awaited_output($ROOT | follow(calls, site) | returned) or super(ROOT)'
     '_': 'super(ROOT)'
   awaited_output(ROOT):
     '(__def)': 'members($ROOT, "Output", "type") | aliased_type'
@@ -44,7 +44,7 @@ define:
     '_ when difference(fqn_twins($ROOT), fqn_twins($ROOT) | in_trait_impl)': none
     '_ when impl_trait($ROOT)': 'fqn_twins($ROOT)'
   fqn_twins(ROOT): 'difference(select(under(file($ROOT)), ''(__def)'' by member_fqn($ROOT), member_fqn($ROOT)), $ROOT)'
-  member_fqn(ROOT): '$ROOT | reach(parent, ta => reach(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, "::")'
+  member_fqn(ROOT): '$ROOT | tag_up_fqn | union($ROOT | child("__defname")) | text(join, "::")'
   in_trait_impl(ROOT):
     '_ when impl_trait($ROOT)': '$ROOT'
 
@@ -105,12 +105,12 @@ stages:
         - '(extern_crate_declaration name: $N)': '(__import (__source @$N) (__source_path @$N) (__name @$N)) #import_type=ExternCrate'
         - '(use_declaration (__visibility !(crate)) argument: (use_wildcard $P))': '(__import (__source @$P $P) (__source_path @$P | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")) (__name "*")) #import_type=ReExportGlob'
         - '(use_declaration argument: (use_wildcard $P))': '(__import (__source @$P $P) (__source_path @$P | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")) (__name "*")) #import_type=GlobUse'
-        - '(use_declaration (__visibility !(crate)) argument: (use_as_clause path: $P alias: $A))': '(__import (__source @$P $P) (__source_path @$P | map(fx => first(reach(fx, field: path) | text, fx | text)) | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")) (__name @$P | map(fx => first(reach(fx, field: name) | text, fx | text)) (__alias @$A))) #import_type=ReExportAliased'
-        - '(use_declaration argument: (use_as_clause path: $P alias: $A))': '(__import (__source @$P $P) (__source_path @$P | map(fx => first(reach(fx, field: path) | text, fx | text)) | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")) (__name @$P | map(fx => first(reach(fx, field: name) | text, fx | text)) (__alias @$A))) #import_type=AliasedUse'
+        - '(use_declaration (__visibility !(crate)) argument: (use_as_clause path: $P alias: $A))': '(__import (__source @$P $P) (__source_path @$P | field_path | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")) (__name @$P | field_name (__alias @$A))) #import_type=ReExportAliased'
+        - '(use_declaration argument: (use_as_clause path: $P alias: $A))': '(__import (__source @$P $P) (__source_path @$P | field_path | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")) (__name @$P | field_name (__alias @$A))) #import_type=AliasedUse'
         - '(use_declaration (__visibility !(crate)) argument: (scoped_use_list path: $P list: (use_list $$$E)))': '(use_group (__source @$P $P) (__source_path @$P | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")) $$$E:_*_named->pub_use_entry)'
         - '(use_declaration argument: (scoped_use_list path: $P list: (use_list $$$E)))': '(use_group (__source @$P $P) (__source_path @$P | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")) $$$E:_*_named->use_entry)'
-        - '(use_declaration (__visibility !(crate)) argument: $A:scoped_identifier)': '(__import (__source @$A $A) (__source_path @$A | map(fx => first(reach(fx, field: path) | text, fx | text)) | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")) (__name @$A | map(fx => first(reach(fx, field: name) | text, fx | text)))) #import_type=PubUse'
-        - '(use_declaration argument: $A:scoped_identifier)': '(__import (__source @$A $A) (__source_path @$A | map(fx => first(reach(fx, field: path) | text, fx | text)) | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")) (__name @$A | map(fx => first(reach(fx, field: name) | text, fx | text)))) #import_type=Use'
+        - '(use_declaration (__visibility !(crate)) argument: $A:scoped_identifier)': '(__import (__source @$A $A) (__source_path @$A | field_path | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")) (__name @$A | field_name)) #import_type=PubUse'
+        - '(use_declaration argument: $A:scoped_identifier)': '(__import (__source @$A $A) (__source_path @$A | field_path | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")) (__name @$A | field_name)) #import_type=Use'
         - '(use_declaration argument: $A:identifier)': '(__import (__source @$A) (__source_path "") (__name @$A)) #import_type=Use'
     - stage: import-entries
       rewrite:
@@ -118,8 +118,8 @@ stages:
         - '(pub_use_entry path: (self) alias: $A)': '(__import (__source @$ROOT | up_child("__source")) (__source_path @$ROOT | up_child("__source_path") | text(regex, "/?[^/]*$", "")) (__name @$ROOT | up_child("__source") | text(regex, "(?s)^.*::", "") (__alias @$A))) #import_type=PubUseGroup'
         - '(use_entry "self")': '(__import (__source @$ROOT | up_child("__source")) (__source_path @$ROOT | up_child("__source_path") | text(regex, "/?[^/]*$", "")) (__name @$ROOT | up_child("__source") | text(regex, "(?s)^.*::", ""))) #import_type=UseGroup'
         - '(pub_use_entry "self")': '(__import (__source @$ROOT | up_child("__source")) (__source_path @$ROOT | up_child("__source_path") | text(regex, "/?[^/]*$", "")) (__name @$ROOT | up_child("__source") | text(regex, "(?s)^.*::", ""))) #import_type=PubUseGroup'
-        - '(use_entry path: $N alias: $A)': '(__import (__source @$ROOT | up_child("__source") | union($ROOT | map(fx => first(reach(fx, field: path) | text, fx | text))) | text(join, "::")) (__source_path @$ROOT | up_child("__source_path")) (__name @$N (__alias @$A))) #import_type=UseGroup'
-        - '(pub_use_entry path: $N alias: $A)': '(__import (__source @$ROOT | up_child("__source") | union($ROOT | map(fx => first(reach(fx, field: path) | text, fx | text))) | text(join, "::")) (__source_path @$ROOT | up_child("__source_path")) (__name @$N (__alias @$A))) #import_type=PubUseGroup'
+        - '(use_entry path: $N alias: $A)': '(__import (__source @$ROOT | up_child("__source") | union($ROOT | field_path) | text(join, "::")) (__source_path @$ROOT | up_child("__source_path")) (__name @$N (__alias @$A))) #import_type=UseGroup'
+        - '(pub_use_entry path: $N alias: $A)': '(__import (__source @$ROOT | up_child("__source") | union($ROOT | field_path) | text(join, "::")) (__source_path @$ROOT | up_child("__source_path")) (__name @$N (__alias @$A))) #import_type=PubUseGroup'
         - '(use_entry)': '(__import (__source @$ROOT | up_child("__source") | union(@$ROOT) | text(join, "::")) (__source_path @$ROOT | up_child("__source_path")) (__name @$ROOT)) #import_type=UseGroup'
         - '(pub_use_entry)': '(__import (__source @$ROOT | up_child("__source") | union(@$ROOT) | text(join, "::")) (__source_path @$ROOT | up_child("__source_path")) (__name @$ROOT)) #import_type=PubUseGroup'
         - '(use_group $$$I:__import)': '$$$I'
@@ -197,7 +197,7 @@ stages:
         - '(__ssa_return_type $G:(generic_type type_arguments: (type_arguments $A:_*_named $$$REST)))': '(__ssa_return_type @$ROOT $G (__type_arg @$A $A))'
     - stage: scoped-supertypes
       rewrite:
-        - '(__object $T:scoped_type_identifier)': '(__object (__member @$T | map(fx => first(reach(fx, field: name) | text, fx | text)) $T (__object @$T | map(fx => first(reach(fx, field: path) | text, fx | text)))))'
+        - '(__object $T:scoped_type_identifier)': '(__object (__member @$T | field_name $T (__object @$T | field_path)))'
         - '(__supertype "/::/")': '(__supertype @$ROOT | text(regex, "(?s)^.*::", "") (__import (__source @$ROOT | text(regex, "::[^:]*$", "")) (__source_path @$ROOT | text(regex, "::[^:]*$", "") | text(regex, "::", "/") | text(regex, "^crate(/|$)", "")) (__name @$ROOT | text(regex, "(?s)^.*::", ""))))'
     - stage: tuple-fields
       rewrite:
@@ -239,7 +239,7 @@ stages:
     - stage: resolve-paths
       rewrite:
         - '(__import)': '#resolved_source=$ROOT | child("__source_path")'
-        - '(__import (__source_path "/^(self|super)(/|$)/"))': '#resolved_source=$ROOT | reach(parent, ta => reach(ta, tag: mod_self)) | union($ROOT | reach(tag: source_rel)) | text(join, "/") | text(regex, "(^|/)\./", "$1") | regex_loop("[^/]+/\.\./", "") | text(regex, "/$", "") | text(regex, "^/", "")'
+        - '(__import (__source_path "/^(self|super)(/|$)/"))': '#resolved_source=$ROOT | tag_up_mod_self | union($ROOT | reach(tag: source_rel)) | text(join, "/") | text(regex, "(^|/)\./", "$1") | regex_loop("[^/]+/\.\./", "") | text(regex, "/$", "") | text(regex, "^/", "")'
 
   project:
     - stage: crate_roots
@@ -258,12 +258,12 @@ stages:
         - '$M:__source_file': '#entity=File #file_path=@$M #module_path=$M | source_root_rel | text(regex, "\.rs$", "") | text(regex, "(^|/)(mod|lib|main)$", "") | text(regex, "/", "::")'
     - stage: fqn
       rewrite:
-        - '$M:__source_file': '#fqn=$M | file_dir | map(ix => first(reach(ix, tag: crate), reach(ix, parent, ta => reach(ta, tag: crate)))) | union($M | reach(tag: module_path)) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)'
+        - '$M:__source_file': '#fqn=$M | file_dir | inherited_crate | union($M | reach(tag: module_path)) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)'
         - use: def_fqn
         - '(__def (__impl)) when impl_alias_source($ROOT)': '#fqn=$ROOT | impl_alias_source | text(regex, "^crate::", "")'
     - stage: trait_collisions
       rewrite:
-        - '(__def) when trait_clash($ROOT)': '#fqn=$ROOT | reach(parent, ta => reach(ta, tag: fqn)) | union(impl_trait($ROOT)) | text(join, "::<") | union($ROOT | child("__defname")) | text(join, ">::")'
+        - '(__def) when trait_clash($ROOT)': '#fqn=$ROOT | tag_up_fqn | union(impl_trait($ROOT)) | text(join, "::<") | union($ROOT | child("__defname")) | text(join, ">::")'
     - use: def_types
     - stage: def_type_names
       rewrite:

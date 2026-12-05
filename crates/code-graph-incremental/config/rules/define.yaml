@@ -4,8 +4,7 @@ module:
   applies: all
 
 define:
-  file(ROOT): >-
-    first(reach($ROOT, parent, a => is(a, '(_ #root)')), is($ROOT, '(_ #root)'))
+  file(ROOT): root($ROOT)
   is_file(ROOT):
     '_ when intersect($ROOT, file($ROOT))': '$ROOT'
   elsewhere(ROOT, here):
@@ -30,6 +29,10 @@ define:
       '$P:(_ $ROOT)': 'up_child($P, KIND)'
   parent(ROOT):
     '$P:(_ $ROOT)': '$P'
+  tag_up(ROOT, key):
+    cache: on
+    body:
+      '$P:(_ $ROOT)': '$P | tag(key) or tag_up($P, key)'
   tree_path(ROOT):
     '(__root $ROOT)': '$ROOT'
     '$P:(_ $ROOT)': 'text(union(tree_path($P), $ROOT), join, "/")'
@@ -40,8 +43,9 @@ define:
     '_ when join_path("", rel) | text(regex, "(?s)^.*(?:^\.\.(/|$)).*$", "<>") | intersect("<>")': none
     '_': 'join_path(base, rel)'
   tree_dir(ROOT): 'tree_path($ROOT) | text(regex, "^([^/]*)$", "./$1") | text(regex, "/[^/]*$", "")'
+  inherited_tag(ROOT, key): '$ROOT | tag(key) or $ROOT | tag_up(key)'
   name(ROOT): 'difference(read($ROOT), opaque)'
-  ivar(ROOT): 'ivar_in($ROOT, map(ROOT, sx => first(reach(sx, scope, 1), sx)) | class) or ivar_in($ROOT, map(ROOT, sx => first(reach(sx, scope, 1), sx)) | class | supers | lineage)'
+  ivar(ROOT): 'ivar_in($ROOT, scope_or_self(ROOT) | class) or ivar_in($ROOT, scope_or_self(ROOT) | class | supers | lineage)'
   ivar_in(ROOT, owner): "first(select(under(owner), '(__binding $I:__ivar)', $ROOT), b => typed_field(b)) | producer"
   typed_field(ROOT):
     '_ when typed($ROOT)': '$ROOT'
@@ -188,7 +192,7 @@ define:
     cache: on
     body:
       '(__call $K:(__callee "/./")) when read($K)': 'read_targets($ROOT, $K, implicit)'
-      '(__call $K:(__callee "/./")) when implicit': 'members(map($ROOT, sx => first(reach(sx, scope, 1), sx)) | class, $K, cursor_role($ROOT))'
+      '(__call $K:(__callee "/./")) when implicit': 'members(scope_or_self($ROOT) | class, $K, cursor_role($ROOT))'
   read_targets(ROOT, K, implicit):
     body:
       '_ when read_member(K)': 'read_member(K) | member_for($ROOT)'
@@ -211,7 +215,7 @@ define:
     '_ when boundary($ROOT) | is_impl': '$ROOT'
   impl_targets(ROOT):
     body:
-      '(__call $K:(__callee "/./")) when %impl_calls': 'members(map($ROOT, sx => first(reach(sx, scope, 1), sx)) | class | is_impl, $K, cursor_role($ROOT))'
+      '(__call $K:(__callee "/./")) when %impl_calls': 'members(scope_or_self($ROOT) | class | is_impl, $K, cursor_role($ROOT))'
   bound_as(ROOT): >-
     first(reach($ROOT, parent), a => select(under(a), '(__binding)' by $ROOT, @$ROOT))
   components(ROOT):

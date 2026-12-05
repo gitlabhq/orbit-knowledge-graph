@@ -27,7 +27,7 @@ define:
   override imported_name(name, at):
     body: >-
       select(under(file(at)), '(__import $ROOT:__name)' by local_name($ROOT), name) | target_of
-      or parent(at) | reach(imports.site, 1) | reach(imports, 1) | exported(name)
+      or parent(at) | follow(imports, site) | reach(imports, 1) | exported(name)
 
 stages:
   canonicalize:

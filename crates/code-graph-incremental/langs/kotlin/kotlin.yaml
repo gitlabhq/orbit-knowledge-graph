@@ -182,9 +182,9 @@ stages:
       before: language
       rewrite:
         - '$M:__source_file': '#entity=File #fqn=$M | child("__package") #file_path=@$M'
-        - '(__def (__impl) !(__class))': '#entity=Definition #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path))'
-        - '(__def !(__impl))': '#entity=Definition #fqn=$ROOT | reach(parent, ta => reach(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, ".") | keep_last(".", 64, 4096) #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path))'
-        - '(__def (__class) (__impl))': '#entity=Definition #fqn=$ROOT | reach(parent, ta => reach(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, ".") | keep_last(".", 64, 4096) #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path))'
+        - '(__def (__impl) !(__class))': '#entity=Definition #file_path=$ROOT | tag_up_file_path'
+        - '(__def !(__impl))': '#entity=Definition #fqn=$ROOT | tag_up_fqn | union($ROOT | child("__defname")) | text(join, ".") | keep_last(".", 64, 4096) #file_path=$ROOT | tag_up_file_path'
+        - '(__def (__class) (__impl))': '#entity=Definition #fqn=$ROOT | tag_up_fqn | union($ROOT | child("__defname")) | text(join, ".") | keep_last(".", 64, 4096) #file_path=$ROOT | tag_up_file_path'
     - use: def_types
     - stage: def_type_names
       rewrite:
