@@ -571,7 +571,7 @@ pub(crate) fn index_entries(view: &View<'_>, of: Of, ix: u32) -> Entries {
             .max()
             .unwrap_or(1),
     );
-    let (mut local, mut frame) = (Table::default(), Frame::default());
+    let (mut item, mut frame) = (Table::default(), Frame::default());
     let mut out = Entries::default();
     for s in slots {
         let top = tree_id(s, 0);
@@ -580,7 +580,7 @@ pub(crate) fn index_entries(view: &View<'_>, of: Of, ix: u32) -> Entries {
             view,
             ti: top,
             rules: rules_of,
-            item: &mut local,
+            item: &mut item,
             frame: &mut frame,
         };
         let nodes: Vec<Loc> = match rooted {

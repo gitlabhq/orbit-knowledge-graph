@@ -25,11 +25,11 @@ impl Vm<'_> {
 
     pub(crate) fn put(&mut self, k: Key, row: Record) {
         let own = self.slot();
-        let local = row.reads.iter().any(|r| {
+        let stays = row.reads.iter().any(|r| {
             r.part_of() == Some(own) || r.round().is_some_and(|r| self.frame.rounds.contains(&r))
         });
         match self.view.store {
-            Some(store) if !local => store.put(k, row),
+            Some(store) if !stays => store.put(k, row),
             _ => self.item.put(k, row),
         }
     }

@@ -76,7 +76,7 @@ pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> 
     }
     let mut frame = Frame::default();
     frame.out.name = Some(name);
-    let (mut local, mut changed, mut done) = (Table::default(), false, Ok(()));
+    let (mut item, mut changed, mut done) = (Table::default(), false, Ok(()));
     let (tag, shape) = (Read::part(TAG, s), Read::part(SHAPE, s));
     let mut k = 0;
     while k < trees!().slot(s).trees.len() {
@@ -92,7 +92,7 @@ pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> 
                     continue;
                 }
                 for _ in 0..program.cap {
-                    let order = match local.get(&Key::Order(ti.get())) {
+                    let order = match item.get(&Key::Order(ti.get())) {
                         Some(Record {
                             value: Value::Order(order),
                             ..
@@ -107,7 +107,7 @@ pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> 
                             let value = Value::Order(order.clone());
                             let row =
                                 Record::new(value, Reads::from_slice(&[shape]), Effects::default());
-                            local.put(Key::Order(ti.get()), row);
+                            item.put(Key::Order(ti.get()), row);
                             order
                         }
                     };
@@ -126,7 +126,7 @@ pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> 
                                 view: &view,
                                 ti,
                                 rules,
-                                item: &mut local,
+                                item: &mut item,
                                 frame: &mut frame,
                             };
                             vm.visit();
@@ -136,7 +136,7 @@ pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> 
                         if let (false, Some(slot)) = (edits.is_empty(), held.as_mut()) {
                             let (reshaped, moved) =
                                 edit::apply(&mut slot.trees, k, engine, rules, &meter, edits);
-                            local.drop(&[tag, shape][..1 + usize::from(reshaped)]);
+                            item.drop(&[tag, shape][..1 + usize::from(reshaped)]);
                             changed = true;
                             replaced |= moved;
                         }
@@ -153,7 +153,7 @@ pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> 
                 view: &view,
                 ti,
                 rules: own,
-                item: &mut local,
+                item: &mut item,
                 frame: &mut frame,
             };
             for m in (0..engine.hooks.len() as u8).rev() {
@@ -185,7 +185,7 @@ pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> 
             node: &node.name,
             tree: &tree,
         });
-        local.drop(&[tag, shape]);
+        item.drop(&[tag, shape]);
         if let Some(slot) = held.as_mut() {
             slot.trees[k].recycle();
         }
