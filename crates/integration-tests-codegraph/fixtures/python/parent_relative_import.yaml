@@ -1,0 +1,52 @@
+name: "Python relative import with four dots climbs every level"
+
+fixtures:
+  - path: x.py
+    content: |
+      def compute():
+          return 1
+
+  - path: a/__init__.py
+    content: ""
+
+  - path: a/x.py
+    content: |
+      def compute():
+          return 3
+
+  - path: a/b/__init__.py
+    content: ""
+
+  - path: a/b/x.py
+    content: |
+      def compute():
+          return 2
+
+  - path: a/b/c/__init__.py
+    content: ""
+
+  - path: a/b/c/main.py
+    content: |
+      from ....x import compute
+
+      def run():
+          compute()
+
+tests:
+  - name: "The call follows the import to the root module"
+    query: |
+      MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
+      WHERE caller.name = 'run' AND callee.name = 'compute'
+      RETURN callee.file_path AS tgt
+    assert:
+      - { row_count: 1 }
+      - { row: { tgt: "x.py" } }
+
+  - name: "The import path is the root module"
+    query: |
+      MATCH (i:ImportedSymbol)
+      WHERE i.file_path = 'a/b/c/main.py'
+      RETURN i.import_path AS path
+    assert:
+      - { row_count: 1 }
+      - { row: { path: "x" } }
