@@ -11,7 +11,6 @@ data:
 
 define:
   own_export(name, module):
-    cache: off
     body:
       '_ when module | text(match, "[.](h|hh|hpp|hxx)$")': >-
         first(super(name, module),

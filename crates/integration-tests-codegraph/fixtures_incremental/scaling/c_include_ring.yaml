@@ -4,8 +4,6 @@ scaling:
   n: 10
   counters: [calls, misses, cycles, requeued]
   max_ratio: 2.1
-  expect: fail
-  reason: "T79 per-name cycle rounds and T75 memo cycles: every name looked up across the ring requeues the ring"
 
 fixtures:
   - path: h{copy}.h
