@@ -10,7 +10,7 @@
     "scope": { "$ref": "#/definitions/scope" },
     "root_namespace_allowlist": {
       "type": "array",
-      "description": "Root namespace IDs the dispatchers index (schedule.root_namespace_allowlist). Empty indexes every enabled namespace.",
+      "description": "Root namespace IDs the dispatchers index (schedule.root_namespace_allowlist). Only dispatch scenarios use it. Empty indexes every enabled namespace.",
       "items": { "type": "integer" }
     },
     "seed": { "$ref": "#/definitions/seed" },

@@ -110,14 +110,24 @@ async fn status_rpcs_deny_a_path_outside_the_callers_groups_before_the_allowlist
     let request = GetIndexingStatusRequest {
         traversal_paths: vec!["1/22/".to_string()],
     };
-    let code = test_service()
-        .with_root_namespace_allowlist(vec![9970])
+    let service = test_service().with_root_namespace_allowlist(vec![9970]);
+    let indexing_code = service
         .get_indexing_status(authed_request(request))
         .await
         .unwrap_err()
         .code();
+    let graph_request = GetGraphStatusRequest {
+        traversal_path: "1/22/".to_string(),
+        ..Default::default()
+    };
+    let graph_code = service
+        .get_graph_status(authed_request(graph_request))
+        .await
+        .unwrap_err()
+        .code();
 
-    assert_eq!(code, tonic::Code::PermissionDenied);
+    assert_eq!(indexing_code, tonic::Code::PermissionDenied);
+    assert_eq!(graph_code, tonic::Code::PermissionDenied);
 }
 
 #[tokio::test]

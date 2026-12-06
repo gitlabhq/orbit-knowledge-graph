@@ -18,6 +18,10 @@ impl ScenarioHandlers for SdlcScenarioHandlers {
         handler: &str,
         input: HandlerInput<'_>,
     ) -> Vec<DispatchedMessage> {
+        assert!(
+            input.root_namespace_allowlist.is_empty(),
+            "root_namespace_allowlist applies only to dispatch scenarios"
+        );
         match handler {
             "namespace" => {
                 let scope = require_scope(handler, input.scope);
