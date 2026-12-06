@@ -66,7 +66,7 @@ phases:
     budget: { tree: file_link_ms }
   - { name: project, walks: [project], order: children_first }
   - { name: placeholders, walks: [failures] }
-  - name: offer
+  - name: stars
     walks: [files, failures]
     reads: [files, project, failures]
   - name: resolve

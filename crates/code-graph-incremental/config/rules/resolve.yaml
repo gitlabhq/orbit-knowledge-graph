@@ -72,15 +72,16 @@ define:
       '(_ !(__scope))': 'locate("roots", $imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str")))'
   submodule(ROOT, N): 'files($ROOT | reach(tag: resolved_source) | union(@$N) | text(join, "/"))'
   exported(name, module):
-    body: >-
-      first(starred(name, module),
-        map(module, m => reach(m, '(__module_export (__default_export))' by $ROOT | child("__default_export"), 1, key: name) | reach(imports, 1)),
-        map(module, m => reach(m, '(__module_export $ROOT:__name)' by local_name($ROOT), 1, key: name) | reach(imports, 1)))
+    body:
+      '_ when name | text(match, "^[*]$")': none
+      '_': >-
+        first(starred(name, module),
+          map(module, m => reach(m, '(__module_export (__default_export))' by $ROOT | child("__default_export"), 1, key: name) | reach(imports, 1)),
+          map(module, m => reach(m, '(__module_export $ROOT:__name)' by local_name($ROOT), 1, key: name) | reach(imports, 1)))
   starred(name, module): >-
     map(module, m => first(own_export(name, m),
       reach(m, stars, f => group(map(f, k => own_export(name, k) | is_def), sx => "k", sg => map(intersect(text(sg, count), "1"), sn => sg)))))
   own_export(name, module):
-    cache: off
     body: >-
       first(reach(module, '(__def $N:__defname)', 1, key: name),
         reach(module, '(__def $N:__defname)', key: name),
@@ -89,11 +90,10 @@ define:
         reach(module, '(__def #exports)' by $ROOT | reach(tag: exports), key: name),
         reach(module, '(__module_export $ROOT:__name)' by local_name($ROOT), 1, key: name) | local_target,
         reach(module, '(%import_kinds $ROOT:(__name "*" $A:__alias))' by $A, 1, key: name) | namespace_module,
-        reach(module, '(%import_kinds $ROOT:__name)' by local_name($ROOT), 1, key: name) | foreign_star(module) | reexported(name) | is_def)
-  star_sources(module): 'reach(module, ''(%import_kinds $ROOT:__name)'' by $ROOT | written, 1, key: "*") | foreign_star(module)'
-  foreign_star(ROOT, module):
-    '$I:(%import_kinds $ROOT:__name) when intersect(text(module), text($I | modules))': none
-    '_': '$ROOT'
+        reach(module, '(%import_kinds $ROOT:__name)' by local_name($ROOT), 1, key: name) | reexported(name) | is_def)
+  star_sources(module): >-
+    map(reach(module, '(%import_kinds $ROOT:__name)' by $ROOT | written, 1, key: "*"),
+      i => difference(namespace_module(i), map(intersect(namespace_module(i), module), x => namespace_module(i))))
   namespace_module(ROOT):
     '$I:(%import_kinds $ROOT)': '$I | modules'
   namespace_name(ROOT): >-
@@ -152,10 +152,10 @@ define:
     '_': 'visible($ROOT | returns, $ROOT | returns)'
 
 stages:
-  offer:
-    table:
+  stars:
+    source:
       - '(__source_file)':
-          stars: { from: $ROOT, to: 'star_sources($ROOT) | namespace_module' }
+          stars: { from: $ROOT, to: 'star_sources($ROOT)' }
   resolve:
     destructure:
       - '(__destructure $S:__rhs $ROOT:__binding)':
