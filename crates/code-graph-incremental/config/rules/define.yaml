@@ -191,7 +191,7 @@ define:
     cache: on
     body:
       '(__call $K:(__callee "/./")) when read($K)': 'read_targets($ROOT, $K, implicit)'
-      '(__call $K:(__callee "/./")) when implicit': 'members(scope_or_self($ROOT) | class, $K, cursor_role($ROOT))'
+      '(__call $K:(__callee "/./")) when implicit': 'members(scope_or_self($ROOT) | class, text($K), cursor_role($ROOT))'
   read_targets(ROOT, K, implicit):
     body:
       '_ when read_member(K)': 'read_member(K) | member_for($ROOT)'
@@ -214,7 +214,7 @@ define:
     '_ when boundary($ROOT) | is_impl': '$ROOT'
   impl_targets(ROOT):
     body:
-      '(__call $K:(__callee "/./")) when %impl_calls': 'members(scope_or_self($ROOT) | class | is_impl, $K, cursor_role($ROOT))'
+      '(__call $K:(__callee "/./")) when %impl_calls': 'members(scope_or_self($ROOT) | class | is_impl, text($K), cursor_role($ROOT))'
   bound_as(ROOT): >-
     reach($ROOT, parent, a => reach(a, '(__binding)' by $ROOT, key: @$ROOT))
   components(ROOT):
@@ -288,20 +288,18 @@ define:
     '(__call (__type))': '"type"'
     '(__call (__property))': '"value"'
     '_': '"callable"'
-  lookup(name, site, values):
-    cache: on
-    body: 'values | member_in(name, site_role(site))'
+  lookup(name, role, values): 'values | member_in(name, role)'
   member_in(ROOT, name, role):
     cache: on
     body:
       '(__def)': 'members(nodes($ROOT), name, role)'
       '(__name)': 'plain($ROOT)'
-  unmatched(ROOT, m):
+  unmatched(ROOT, name, role):
     '_ when instances($ROOT)': none
-    '(__def) when members($ROOT, m, site_role(m))': none
+    '(__def) when members($ROOT, name, role)': none
     '(_)': '$ROOT'
   callable(ROOT):
-    '(__def $K:__callable) when instances($ROOT)': 'members(nodes($ROOT), $K, "callable")'
+    '(__def $K:__callable) when instances($ROOT)': 'members(nodes($ROOT), text($K), "callable")'
     '_ when instances($ROOT)': 'nodes($ROOT)'
     '(__def) when fills($ROOT, "callable")': 'plain($ROOT)'
   members(owner, name, role): >-
@@ -376,11 +374,11 @@ define:
       '_': '$ROOT | named'
   on_object(ROOT, SITE):
     body:
-      '(_ $O:(__object !(__call) !(__object) !(__qualifier) !(__member) !(__ivar)))': 'on_named($ROOT, $SITE) or lookup($ROOT, $SITE, union($O | type, $O | type | type_node | type))'
-      '(_ $O:__object)': 'lookup($ROOT, $SITE, union($O | type, $O | type | type_node | type))'
+      '(_ $O:(__object !(__call) !(__object) !(__qualifier) !(__member) !(__ivar)))': 'on_named($ROOT, $SITE) or lookup(text($ROOT), site_role($SITE), union($O | type, $O | type | type_node | type))'
+      '(_ $O:__object)': 'lookup(text($ROOT), site_role($SITE), union($O | type, $O | type | type_node | type))'
   on_named(ROOT, SITE):
     body:
-      '(_ $O:__object)': 'lookup($ROOT, $SITE, union($O | type, $O | type | type_node | type))'
+      '(_ $O:__object)': 'lookup(text($ROOT), site_role($SITE), union($O | type, $O | type | type_node | type))'
   named(ROOT):
     body:
       '(_ (__qualifier))': '$ROOT | name or named_value_of($ROOT)'
@@ -412,13 +410,13 @@ define:
     '(__def) when keeps($ROOT, role)': '$ROOT'
     '(__def #constructor)': 'reach($ROOT, parent, a => is_class(a))'
     '_': '$ROOT'
-  member(ROOT, M):
-    '(__def (__type_alias) $T:__ssa_typed)': 'unaliased($ROOT) | member($M)'
-    '(__def (__enum_variant))': 'lookup($M, $M, $ROOT) or lookup($M, $M, reach($ROOT, parent, a => is_class(a)))'
-    '(__def $B:__binding) when stored_typed($ROOT, $B)': 'lookup($M, $M, $ROOT) or lookup($M, $M, $B | type_node | type)'
-    '(__def)': 'lookup($M, $M, $ROOT)'
+  member(ROOT, name, role):
+    '(__def (__type_alias) $T:__ssa_typed)': 'unaliased($ROOT) | member(name, role)'
+    '(__def (__enum_variant))': 'lookup(name, role, $ROOT) or lookup(name, role, reach($ROOT, parent, a => is_class(a)))'
+    '(__def $B:__binding) when stored_typed($ROOT, $B)': 'lookup(name, role, $ROOT) or lookup(name, role, $B | type_node | type)'
+    '(__def)': 'lookup(name, role, $ROOT)'
     '(__name)': 'none'
-    '_': '$ROOT | type_node | type | member($M)'
+    '_': '$ROOT | type_node | type | member(name, role)'
   unaliased(ROOT):
     '(__def (__type_alias) $T:__ssa_typed)': 'difference($T | type, $ROOT) | unaliased or visible(@$T, boundary($ROOT)) | unaliased'
     '_': '$ROOT'

@@ -22,7 +22,7 @@ define:
       or file(reach(files, '(__source_file $P:__package (__def $ROOT:__defname))' by package_path($P) | union($ROOT) | text(join, "/"), key: path))
       or file(reach(files, '(__source_file (__def $ROOT:__defname))' by package_path($ROOT), key: path))
   called(ROOT):
-    '(__def $K:__callable)': 'members(nodes($ROOT), $K, "callable")'
+    '(__def $K:__callable)': 'members(nodes($ROOT), text($K), "callable")'
     '(__def (__class))': none
     '(__def)': '$ROOT | callable'
   receiver_imports(ROOT):
@@ -135,7 +135,7 @@ define:
     '_': '$ROOT | type'
   chained(ROOT, M):
     cache: on
-    body: 'lub($ROOT, $ROOT | reach(type_flow.site, 1) | producing) | member(M) or $ROOT | reach(type_flow.site, 1) | producing | member(M)'
+    body: 'lub($ROOT, $ROOT | reach(type_flow.site, 1) | producing) | member(text(M), site_role(M)) or $ROOT | reach(type_flow.site, 1) | producing | member(text(M), site_role(M))'
   annotated(ROOT):
     '(__binding $T:__ssa_typed)': '$T | type | group(ux => "k", ug => map(intersect(text(ug, count), "1"), un => ug))'
   dispatched(ROOT, contract, M):
@@ -184,21 +184,21 @@ stages:
       - '(__call (__callee $M:(__member $O:__object $D:(__dispatch !(__object)))))':
           calls: { to: '$O | type | dispatched($D | type, $M)', site: $ROOT }
       - '(__call (__callee $M:(__member $O:__object (__dispatch (__object))))) when $O | type | is_contract':
-          calls: { to: '$ROOT | reach(type_flow.site, 1) | producing | member($M) or $O | type | member($M) | elsewhere(file($ROOT))', site: $ROOT }
+          calls: { to: '$ROOT | reach(type_flow.site, 1) | producing | member(text($M), site_role($M)) or $O | type | member(text($M), site_role($M)) | elsewhere(file($ROOT))', site: $ROOT }
       - '(__call (__callee $M:(__member $O:(__object (__qualifier)))))':
-          calls: { to: '$O | type | member($M) | elsewhere(file($ROOT))', site: $ROOT }
+          calls: { to: '$O | type | member(text($M), site_role($M)) | elsewhere(file($ROOT))', site: $ROOT }
       - '(__call (__callee $M:(__member $O:(__object !(__call) !(__member) !(__object) !(__qualifier) !(__ivar)))))':
           calls:
-            - { to: '$O | type | member($M) | elsewhere(file($ROOT)) or $O | type | member($M) | impl_member', site: $ROOT }
-            - { to: 'chained($ROOT, $M) or $ROOT | reach(type_flow.site, 1) | annotated | member($M)', site: $ROOT }
+            - { to: '$O | type | member(text($M), site_role($M)) | elsewhere(file($ROOT)) or $O | type | member(text($M), site_role($M)) | impl_member', site: $ROOT }
+            - { to: 'chained($ROOT, $M) or $ROOT | reach(type_flow.site, 1) | annotated | member(text($M), site_role($M))', site: $ROOT }
       - '(__call (__callee $M:(__member $O:__object)))':
           calls:
-            - { to: '$O | type | member($M) | elsewhere(file($ROOT)) or $O | type | member($M) | impl_member', site: $ROOT }
+            - { to: '$O | type | member(text($M), site_role($M)) | elsewhere(file($ROOT)) or $O | type | member(text($M), site_role($M)) | impl_member', site: $ROOT }
             - { to: 'chained($ROOT, $M)', site: $ROOT }
       - '(__call (__type) (__callee $I:__ivar))':
           calls: { to: '$I | ivar | type_node | type | callable | elsewhere(file($ROOT))', site: $ROOT }
       - '(__call (__callee $I:__ivar))':
-          calls: { to: 'lookup(@$I, $ROOT, scope_or_self($ROOT) | class) | elsewhere(file($ROOT))', site: $ROOT }
+          calls: { to: 'lookup(text($I), site_role($ROOT), scope_or_self($ROOT) | class) | elsewhere(file($ROOT))', site: $ROOT }
       - '(__call #implicit_self (__callee "/./"))':
           calls: { to: 'targets($ROOT, true) | callable | elsewhere(file($ROOT))', site: $ROOT }
       - '(__call (__callee "/./"))':
@@ -218,7 +218,7 @@ stages:
       - '(__callee $ROOT:__member)': none
       - '(__member (__object $ROOT:__member))': none
       - '(__member "/./" $O:(__object !(__call) !(__member) !(__object) !(__qualifier) !(__ivar)))':
-          calls: { to: '$ROOT | reach(type_flow.site, 1) | producing | member($ROOT) | elsewhere(file($ROOT))', resolution: reference }
+          calls: { to: '$ROOT | reach(type_flow.site, 1) | producing | member(text($ROOT), site_role($ROOT)) | elsewhere(file($ROOT))', resolution: reference }
 
     imported_receiver:
       - '(__call (__callee (__member $O:__object))) when receiver_imports($ROOT)':

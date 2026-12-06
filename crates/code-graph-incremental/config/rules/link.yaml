@@ -53,22 +53,22 @@ stages:
       - '(__call (__callee $M:(__member $O:__object)))':
           type_flow:
             - { to: '$M | receiver_calls', site: $ROOT, resolution: 'resolution(TARGET)' }
-            - { to: '$O | type | unmatched($M) | produced', site: $ROOT, resolution: 'resolution(TARGET)' }
+            - { to: '$O | type | unmatched(text($M), site_role($M)) | produced', site: $ROOT, resolution: 'resolution(TARGET)' }
             - { to: '$O | chain_head | type | typed_calls', site: $ROOT, resolution: 'resolution(TARGET)' }
-            - { to: '$ROOT | mod.ssa.deferred | unmatched($M) | produced', site: $ROOT, resolution: 'resolution(TARGET)' }
+            - { to: '$ROOT | mod.ssa.deferred | unmatched(text($M), site_role($M)) | produced', site: $ROOT, resolution: 'resolution(TARGET)' }
           calls:
-            - { to: '$O | type | member($M)', site: $ROOT }
-            - { to: '$O | type | unmatched($M) | callable', site: $ROOT }
-            - { to: '$ROOT | mod.ssa.deferred | member($M)', site: $ROOT }
-            - { to: '$ROOT | mod.ssa.deferred | unmatched($M) | callable', site: $ROOT }
+            - { to: '$O | type | member(text($M), site_role($M))', site: $ROOT }
+            - { to: '$O | type | unmatched(text($M), site_role($M)) | callable', site: $ROOT }
+            - { to: '$ROOT | mod.ssa.deferred | member(text($M), site_role($M))', site: $ROOT }
+            - { to: '$ROOT | mod.ssa.deferred | unmatched(text($M), site_role($M)) | callable', site: $ROOT }
           imports:
-            - { to: '$O | type | unmatched($M) | imported', site: $ROOT, resolution: 'resolution(TARGET)' }
+            - { to: '$O | type | unmatched(text($M), site_role($M)) | imported', site: $ROOT, resolution: 'resolution(TARGET)' }
             - { to: '$O | unbound | wildcards_for($ROOT)', site: $ROOT, resolution: 'resolution(TARGET)' }
-            - { to: '$ROOT | mod.ssa.deferred | unmatched($M) | imported', site: $ROOT, resolution: 'resolution(TARGET)' }
+            - { to: '$ROOT | mod.ssa.deferred | unmatched(text($M), site_role($M)) | imported', site: $ROOT, resolution: 'resolution(TARGET)' }
             - { to: '$ROOT | unbound_receiver | mod.ssa.wildcards', site: $ROOT, resolution: 'resolution(TARGET)' }
       - '(__call (__callee (__member)))': none
       - '(__call (__callee $I:__ivar))':
-          calls: { to: 'lookup(@$I, $ROOT, scope_or_self($ROOT) | class)', site: $ROOT }
+          calls: { to: 'lookup(text($I), site_role($ROOT), scope_or_self($ROOT) | class)', site: $ROOT }
       - '(__call (__callee "/./")) when targets($ROOT, false)':
           calls: { to: 'targets($ROOT, false) | callable', site: $ROOT }
           imports: { to: 'targets($ROOT, false) | imported', site: $ROOT, resolution: 'resolution(TARGET)' }
@@ -89,10 +89,10 @@ stages:
       - '(__member) when $ROOT | mod.ssa.slot': none
       - '(__member $O:__object)':
           calls:
-            - { to: '$O | type | member($ROOT)', resolution: reference }
-            - { to: '$O | type | unmatched($ROOT) | callable', resolution: reference }
-          imports: { to: '$O | type | unmatched($ROOT) | imported', site: '$ROOT | binding_site', resolution: reference }
-          type_flow: { to: '$O | type | unmatched($ROOT) | produced', site: $ROOT, resolution: reference }
+            - { to: '$O | type | member(text($ROOT), site_role($ROOT))', resolution: reference }
+            - { to: '$O | type | unmatched(text($ROOT), site_role($ROOT)) | callable', resolution: reference }
+          imports: { to: '$O | type | unmatched(text($ROOT), site_role($ROOT)) | imported', site: '$ROOT | binding_site', resolution: reference }
+          type_flow: { to: '$O | type | unmatched(text($ROOT), site_role($ROOT)) | produced', site: $ROOT, resolution: reference }
 
     bare:
       - '(__binding $B:(__rhs !$ANY)) when $B | name | imported':

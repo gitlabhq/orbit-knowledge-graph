@@ -56,7 +56,7 @@ define:
     '(__def (__impl) !(__class))': none
     '_': '$ROOT'
   imported_extension(ROOT, M, O):
-    '_ when $O | type | member($M)': none
+    '_ when $O | type | member(text($M), site_role($M))': none
     '_': 'reach(file($ROOT), ''(__import $ROOT:__name)'' by local_name($ROOT), key: @$M) | reach(imports, 1) | extension_function'
   extension_function(ROOT):
     '$P:(__def (__impl) !(__class) $ROOT)': '$ROOT'
