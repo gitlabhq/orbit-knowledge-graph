@@ -1,0 +1,43 @@
+name: reach, group, map, intersect and difference stay linear over large sets
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [unit, item, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each], budget: { label: mark, tree: mark_steps } }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    define:
+      all(ROOT): 'reach($ROOT, child)'
+      reached(ROOT): 'text(all($ROOT), count)'
+      grouped(ROOT): 'text(group(all($ROOT), x => attr(x, sibling), g => g), count)'
+      mapped(ROOT): 'text(map(all($ROOT), x => is(x, ''(item)'')), count)'
+      both(ROOT): 'text(intersect(all($ROOT), all($ROOT), all($ROOT)), count)'
+      none(ROOT): 'text(difference(all($ROOT), all($ROOT)), count)'
+      depth(ROOT): 'text(reach(is(all($ROOT), ''(item !(item))''), parent), count)'
+    stages:
+      mark:
+        - stage: mark
+          rewrite:
+            - '(unit)': '#reached=@$ROOT | reached #grouped=@$ROOT | grouped #mapped=@$ROOT | mapped #both=@$ROOT | both #none=@$ROOT | none #depth=@$ROOT | depth'
+inputs:
+  - { label: big, generate: { root: unit, kind: item, depth: 2000, width: 2000 } }
+config: { budgets: { mark_steps: { steps: 60000 } } }
+expect:
+  kills: []
+  tags:
+  - "big #both=4000"
+  - "big #depth=2000"
+  - "big #grouped=4000"
+  - "big #mapped=4000"
+  - "big #none=0"
+  - "big #reached=4000"

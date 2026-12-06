@@ -21,14 +21,14 @@ modules:
       link:
         next:
           - '(item $R:ref)':
-              next: { from: $ROOT, to: "select(each, '(item)' by @$ROOT, @$R)" }
+              next: { from: $ROOT, to: "reach(each, '(item)' by @$ROOT, key: @$R)" }
       close:
         hop:
           - '(item)':
-              reach: { from: $ROOT, to: '$ROOT | follow(next, from)' }
+              reach: { from: $ROOT, to: '$ROOT | reach(next, 1)' }
         extend:
           - '(item)':
-              reach: { from: $ROOT, to: '$ROOT | follow(next, from) | follow(reach, from)' }
+              reach: { from: $ROOT, to: '$ROOT | reach(next, 1) | reach(reach, 1)' }
 config: { max_tree_edges: 1 }
 inputs:
   - { label: a, tree: { item: { sym: p, children: [ { ref: q }, { ref: r } ] } } }

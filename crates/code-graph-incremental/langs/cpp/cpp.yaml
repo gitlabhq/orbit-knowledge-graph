@@ -46,19 +46,19 @@ define:
   reopened_target(ROOT):
     '(__call $K:__callee) when read($K)': none
     '(__call $K:__callee)': >-
-      first(enclose($ROOT), s => select(owned(reopened(s) | seen_from($ROOT)), '(__def $N:__defname)', @$K))
+      reach($ROOT, scope, s => reach(reopened(s) | seen_from($ROOT), '(__def $N:__defname)', 1, key: @$K))
   reopened(ROOT):
-    '(__def) when in($ROOT | tag("flavor"), "namespace")': 'other_parts($ROOT)'
+    '(__def) when $ROOT | reach(tag: flavor) | text(match, "^namespace$")': 'other_parts($ROOT)'
   seen_from(ROOT, at):
     body:
-      '_ when same(file($ROOT), translation_unit(file(at)))': '$ROOT'
+      '_ when intersect(file($ROOT), translation_unit(file(at)))': '$ROOT'
   translation_unit(source): >-
-    union(source, included(source), select(files, '(__source_file)' by $ROOT | stem, included(source) | stem))
+    union(source, included(source), reach(files, '(__source_file)' by $ROOT | stem, key: included(source) | stem))
   included(source): >-
-    select(under(source), '(__import $ROOT:__name)' by $ROOT | written, "*") | follow(imports, from)
+    reach(source, '(__import $ROOT:__name)' by $ROOT | written, key: "*") | reach(imports, 1)
   impl_pair(ROOT, owner):
     body:
-      '_ when in($owner | tag("flavor"), "namespace")': '$ROOT'
+      '_ when $owner | reach(tag: flavor) | text(match, "^namespace$")': '$ROOT'
       '_': 'super(ROOT, owner)'
 
 stages:
@@ -70,8 +70,8 @@ stages:
   canonicalize:
     - stage: imports
       rewrite:
-        - '(preproc_include path: $S:string_literal)': '(__import (__source @$S $S) (__source_path @$S | regex_replace("^.", "") | regex_replace(".$", "") | prepend("./")) (__name "*"))'
-        - '(preproc_include path: $S:system_lib_string)': '(__import (__source @$S | strip("<") | strip_suffix(">")) (__source_path @$S | strip("<") | strip_suffix(">")) (__name "*"))'
+        - '(preproc_include path: $S:string_literal)': '(__import (__source @$S $S) (__source_path @$S | text(regex, "^.", "") | text(regex, ".$", "") | text(regex, "^", "./")) (__name "*"))'
+        - '(preproc_include path: $S:system_lib_string)': '(__import (__source @$S | text(regex, "^<", "") | text(regex, ">$", "")) (__source_path @$S | text(regex, "^<", "") | text(regex, ">$", "")) (__name "*"))'
     - stage: normalize
       rewrite:
         - '(return_statement $$$V)': '(__ssa_return $$$V)'
@@ -110,8 +110,8 @@ stages:
         - '(function_definition type:? $RT:type_identifier declarator: (attributed_declarator (function_declarator declarator: $N:identifier parameters: $P)) body: $B)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $P $B)'
         - '(function_definition type:? $RT:type_identifier declarator: (pointer_declarator declarator: (function_declarator declarator: $Q:qualified_identifier parameters: $P)) body: $B)': '(__def (__defname @$Q $Q) (__function) (__ssa_return_type? @$RT) $P $B)'
         - '(function_definition type:? $RT:type_identifier declarator: (function_declarator declarator: $Q:qualified_identifier parameters: $P) body: $B)': '(__def (__defname @$Q $Q) (__function) (__ssa_return_type? @$RT) $P $B)'
-        - '(function_definition declarator: $Q:qualified_identifier body: $B)': '(__def (__defname @$Q | regex_replace("\s*\(\s*\)\s*(const)?\s*$", "") | regex_replace("\s*/\*[^*]*\*/\s*$", "") $Q) (__function) $B)'
-        - '(function_definition declarator: $C:operator_cast body: $B)': '(__def (__defname @$C | regex_replace("\s*\(\s*\)\s*(const)?\s*$", "") | regex_replace("\s*/\*[^*]*\*/\s*$", "") $C) (__function) $B)'
+        - '(function_definition declarator: $Q:qualified_identifier body: $B)': '(__def (__defname @$Q | text(regex, "\s*\(\s*\)\s*(const)?\s*$", "") | text(regex, "\s*/\*[^*]*\*/\s*$", "") $Q) (__function) $B)'
+        - '(function_definition declarator: $C:operator_cast body: $B)': '(__def (__defname @$C | text(regex, "\s*\(\s*\)\s*(const)?\s*$", "") | text(regex, "\s*/\*[^*]*\*/\s*$", "") $C) (__function) $B)'
         - '(declaration type:? $RT:type_identifier declarator: (init_declarator declarator: (function_declarator declarator: $N:identifier parameters: $P) value: (initializer_list)))': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $P)'
         - '(declaration declarator: (function_declarator declarator: $N:identifier))': '(__defname @$N) #exports=@$N'
         - '(declaration declarator: (pointer_declarator declarator: (function_declarator declarator: $N:identifier)))': '(__defname @$N) #exports=@$N'
@@ -130,9 +130,9 @@ stages:
         - '(field_declaration declarator: $N:field_identifier)': '(__def (__defname @$N) (__field_def))'
         - '(field_declaration declarator: (pointer_declarator declarator: $N:field_identifier))': '(__def (__defname @$N) (__field_def))'
         - '(declaration type: $T:type_identifier declarator: (function_declarator declarator: $N:identifier parameters: $A))': '(__binding @$N (__declaration) (__ssa_typed @$T) $A)'
-        - '(declaration type: $T:qualified_identifier declarator: (function_declarator declarator: $N:identifier parameters: $A))': '(__binding @$N (__declaration) (__ssa_typed @$T | split_last("::")) $A)'
-        - '(declaration type: $T:qualified_identifier declarator: (init_declarator declarator: $N:identifier value: $V:__call))': '(__binding @$N (__declaration) (__ssa_typed @$T | split_last("::") $T) (__rhs $V))'
-        - '(declaration type: $T:qualified_identifier declarator: $N:identifier)': '(__binding @$N (__declaration) (__ssa_typed @$T | split_last("::") $T))'
+        - '(declaration type: $T:qualified_identifier declarator: (function_declarator declarator: $N:identifier parameters: $A))': '(__binding @$N (__declaration) (__ssa_typed @$T | text(regex, "(?s)^.*::", "")) $A)'
+        - '(declaration type: $T:qualified_identifier declarator: (init_declarator declarator: $N:identifier value: $V:__call))': '(__binding @$N (__declaration) (__ssa_typed @$T | text(regex, "(?s)^.*::", "") $T) (__rhs $V))'
+        - '(declaration type: $T:qualified_identifier declarator: $N:identifier)': '(__binding @$N (__declaration) (__ssa_typed @$T | text(regex, "(?s)^.*::", "") $T))'
         - '(declaration type: $T:type_identifier declarator: (init_declarator declarator: $N:identifier value: $V:__call))': '(__binding @$N (__declaration) (__ssa_typed @$T) (__rhs $V))'
         - '(declaration type: $T:type_identifier declarator: (init_declarator declarator: $N:identifier value: $V))': '(__binding @$N (__declaration) (__ssa_typed @$T) (__rhs @$V $V))'
         - '(declaration type: $T:type_identifier declarator: (init_declarator declarator: (pointer_declarator declarator: $N:identifier) value: $V:__call))': '(__binding @$N (__declaration) (__ssa_typed @$T) (__rhs $V))'
@@ -163,15 +163,15 @@ stages:
     - stage: fqn
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #fqn=@$M | stem | split_last("/") #file_path=@$M'
-        - '(__def (__impl))': '#fqn=$ROOT | tag_up("fqn") | concat(%fqn_separator, $ROOT | child("__defname")) | keep_last(%fqn_separator, 64, 4096)'
+        - '$M:__source_file': '#entity=File #fqn=@$M | stem | text(regex, "(?s)^.*/", "") #file_path=@$M'
+        - '(__def (__impl))': '#fqn=$ROOT | reach(parent, ta => reach(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)'
         - use: def_fqn_except_impl
     - use: def_types
     - stage: def_type_names
       rewrite:
         - '(type_definition $ROOT:(__def (__type_alias)))': '#def_type=Typedef'
         - '(__def (__enum_variant))': '#def_type=EnumConstant'
-        - '(__def (__struct))': '#def_type=$ROOT | tag("flavor") | map("union:Union") or "Struct"'
-        - '(__def (__interface))': '#def_type=$ROOT | tag("flavor") | map("concept:Concept") or "Interface"'
-        - '(__def (__class))': '#def_type=$ROOT | tag("flavor") | map("namespace:Namespace") or "Class"'
+        - '(__def (__struct))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^union$", "Union") or "Struct"'
+        - '(__def (__interface))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^concept$", "Concept") or "Interface"'
+        - '(__def (__class))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^namespace$", "Namespace") or "Class"'
     - use: display_wildcard_imports

@@ -20,8 +20,8 @@ modules:
       mark:
         - stage: rewrite
           rewrite:
-            - '(call "k1" method: $M $A $E?:missing)': '(__call (__callee @$M|strip("::")|replace("::", "/") $M) "x" (__args $A))'
-            - '(call "k2" method: $M $A $E?:missing)': '(x @$M | prepend(" ) ") (y? @$ROOT) (z? $E) (w? @$E $A))'
+            - '(call "k1" method: $M $A $E?:missing)': '(__call (__callee @$M|text(regex, "^::", "")|text(regex, "::", "/") $M) "x" (__args $A))'
+            - '(call "k2" method: $M $A $E?:missing)': '(x @$M | text(regex, "^", " ) ") (y? @$ROOT) (z? $E) (w? @$E $A))'
 inputs:
   - label: k1
     tree: {"call": {"sym": "k1", "children": [{"identifier": {"sym": "send", "field": "method"}}, {"arg": "1"}]}}

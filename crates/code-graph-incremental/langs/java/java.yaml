@@ -44,16 +44,16 @@ stages:
   canonicalize:
     - stage: imports
       rewrite:
-        - '(import_declaration (static) $S:scoped_identifier (asterisk))': '(__import (__source @$S $S) (__source_path @$S | replace(".", "/")) (__name "*")) #import_type=StaticImport #callable=true'
-        - '(import_declaration (static) $S:scoped_identifier)': '(__import (__source @$S | regex_replace("\.[^.]+$", "") $S) (__source_path @$S | regex_replace("\.[^.]+$", "") | replace(".", "/")) (__name @$S | split_last("."))) #import_type=StaticImport #callable=true'
-        - '(import_declaration $S:scoped_identifier (asterisk))': '(__import (__source @$S $S) (__source_path @$S | replace(".", "/")) (__name "*")) #import_type=WildcardImport'
-        - '(import_declaration $S:scoped_identifier)': '(__import (__source @$S | regex_replace("\.[^.]+$", "") $S) (__source_path @$S | replace(".", "/")) (__name @$S | split_last(".")))'
+        - '(import_declaration (static) $S:scoped_identifier (asterisk))': '(__import (__source @$S $S) (__source_path @$S | text(regex, "\.", "/")) (__name "*")) #import_type=StaticImport #callable=true'
+        - '(import_declaration (static) $S:scoped_identifier)': '(__import (__source @$S | text(regex, "\.[^.]+$", "") $S) (__source_path @$S | text(regex, "\.[^.]+$", "") | text(regex, "\.", "/")) (__name @$S | text(regex, "(?s)^.*\.", ""))) #import_type=StaticImport #callable=true'
+        - '(import_declaration $S:scoped_identifier (asterisk))': '(__import (__source @$S $S) (__source_path @$S | text(regex, "\.", "/")) (__name "*")) #import_type=WildcardImport'
+        - '(import_declaration $S:scoped_identifier)': '(__import (__source @$S | text(regex, "\.[^.]+$", "") $S) (__source_path @$S | text(regex, "\.", "/")) (__name @$S | text(regex, "(?s)^.*\.", "")))'
     - stage: normalize
       rewrite:
         - '(local_variable_declaration type: (type_identifier "var") declarator: (variable_declarator name: $N:identifier value: (cast_expression type: $T:type_identifier value: $V)))': '(local_variable_declaration type: $T declarator: (variable_declarator name: $N value: $V))'
         - '(__source_file #root !(java_pkg) $$$C)': '(__source_file @$ROOT (__module_export (__import (__source ".") (__source_path "./*") (__name "*"))) $$$C) #import_type@__import=WildcardImport'
-        - '(package_declaration $S:scoped_identifier)': '(java_pkg (__package @$S $S) (__module_export (__import (__source @$S) (__source_path @$S | replace(".", "/") | regex_replace("$", "/*")) (__name "*")))) #import_type@__import=WildcardImport'
-        - '(package_declaration $S:identifier)': '(java_pkg (__package @$S) (__module_export (__import (__source @$S) (__source_path @$S | replace(".", "/") | regex_replace("$", "/*")) (__name "*")))) #import_type@__import=WildcardImport'
+        - '(package_declaration $S:scoped_identifier)': '(java_pkg (__package @$S $S) (__module_export (__import (__source @$S) (__source_path @$S | text(regex, "\.", "/") | text(regex, "$", "/*")) (__name "*")))) #import_type@__import=WildcardImport'
+        - '(package_declaration $S:identifier)': '(java_pkg (__package @$S) (__module_export (__import (__source @$S) (__source_path @$S | text(regex, "\.", "/") | text(regex, "$", "/*")) (__name "*")))) #import_type@__import=WildcardImport'
         - '(return_statement $$$V)': '(__ssa_return $$$V)'
         - '(generic_type $T:__member)': '$T'
         - '(array_type element: $T:__member)': '$T'
@@ -168,8 +168,8 @@ stages:
     - use: def_types
     - stage: def_type_names
       rewrite:
-        - '(__def (__method))': '#def_type=$ROOT | tag("constructor") | map("true:Constructor") or "Method"'
-        - '(__def (__class))': '#def_type=$ROOT | tag("flavor") | map("record:Record") or "Class"'
+        - '(__def (__method))': '#def_type=$ROOT | reach(tag: constructor) | text(regex, "^true$", "Constructor") or "Method"'
+        - '(__def (__class))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^record$", "Record") or "Class"'
         - '(__def (__enum_variant))': '#def_type=EnumConstant'
     - stage: imports
       rewrite:

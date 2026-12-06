@@ -425,7 +425,18 @@ fn uses<'c>(registry: &Registry, cases: impl Iterator<Item = &'c Case>) -> Uses 
     use crate::program::host::Arg;
     fn walk(registry: &Registry, e: &Expr, out: &mut Uses) {
         e.visit(&mut |e| match e {
-            Expr::Edges(kind, _) => out.follows |= 1 << kind.0,
+            Expr::Edges(kind, _)
+            | Expr::Reach {
+                step:
+                    crate::program::expr::Step::Edge(kind, _) | crate::program::expr::Step::By(kind, _),
+                ..
+            } => out.follows |= 1 << kind.0,
+            Expr::Reach {
+                step: crate::program::expr::Step::Index(ix, region),
+                ..
+            } => {
+                out.selects.insert((*region, *ix));
+            }
             Expr::Call { f, args, .. } if registry.def_of(*f).is_none() => {
                 let entry = registry.function(*f);
                 let (mut at, mut region) = (0, None);
@@ -1542,7 +1553,8 @@ impl<'a> Compiler<'a> {
                 let value = match step {
                     Some(((kind, lacking), target)) => {
                         m.edge = Some((kind, lacking));
-                        Expr::Every(
+                        Expr::Each(
+                            crate::program::expr::Each::Map,
                             Box::new(Expr::Edges(kind, lacking)),
                             target,
                             Box::new(value),
@@ -1597,8 +1609,9 @@ impl<'a> Compiler<'a> {
         let scope = self.scope(slots, false, None, owner);
         let mut text_of =
             |n: Node<'_>, renames: &[(&str, &str)]| Scope { renames, ..scope }.expr(n);
+        let names = slots.borrow().clone();
         let tpls: Vec<Tpl<Expr>> = (tpls.into_iter())
-            .map(|t| pattern::template(t, &slots.borrow(), self.symbols, shapes, &mut text_of))
+            .map(|t| pattern::template(t, &names, self.symbols, shapes, &mut text_of))
             .filter_map(Result::transpose)
             .collect::<R<_>>()?;
         let (mut tag_on, mut tags) = (None, Vec::new());
@@ -1734,7 +1747,16 @@ impl<'a> Compiler<'a> {
         let to = expr(scope, &to)?;
         let from = match &from {
             Some(from) => expr(scope, from)?,
-            None => self.core("scope", vec![Expr::Var(0)]),
+            None => Expr::Or(
+                Box::new(Expr::Reach {
+                    start: Box::new(Expr::Var(0)),
+                    step: crate::program::expr::Step::Scope,
+                    each: None,
+                    depth: Some(1),
+                    by: None,
+                }),
+                Box::new(Expr::Var(0)),
+            ),
         };
         let literal = |value: &Parsed| {
             let name = word(value.top()).map(str::to_owned);
@@ -1764,7 +1786,8 @@ impl<'a> Compiler<'a> {
             .into_iter()
             .chain(values)
             .collect();
-        Ok(Expr::Every(
+        Ok(Expr::Each(
+            crate::program::expr::Each::Map,
             Box::new(to),
             slot,
             Box::new(self.core("edge", args)),

@@ -20,7 +20,7 @@ modules:
       mark:
         - stage: m1
           rewrite:
-            - '$D:(__def $ROOT:__decorator)': '#on=@$ROOT #def=$D | kind_name'
+            - '$D:(__def $ROOT:__decorator)': '#on=@$ROOT #def=$D | attr(kind)'
 inputs:
   - label: t
     tree: {"__def": [{"__defname": "f"}, {"__decorator": "a"}, {"__decorator": "b"}]}

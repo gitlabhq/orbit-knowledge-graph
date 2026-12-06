@@ -19,7 +19,7 @@ modules:
       layer: shared
       applies: all
     define:
-      parent(ROOT): '$ROOT | ancestors'
+      parent(ROOT): '$ROOT | reach(parent)'
     stages:
       settle:
         - stage: tidy

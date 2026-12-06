@@ -11,7 +11,7 @@ stages:
 
     def:
       - '(__def (__defname "/./") $$$S:__supertype)':
-          defines: { from: 'minus(scope($ROOT), file($ROOT))', to: $ROOT }
+          defines: { from: 'difference(scope_or_self($ROOT), file($ROOT))', to: $ROOT }
           extends: { from: $ROOT, to: '$ROOT | supers' }
 
     decorator:
@@ -35,14 +35,14 @@ stages:
           imports: { to: 'targets($ROOT, true) | imported', site: $ROOT, resolution: 'resolution(TARGET)' }
           type_flow: { to: 'targets($ROOT, true) | produced', site: $ROOT, resolution: 'resolution(TARGET)' }
       - '(__call #implicit_self (__callee %builtins)) when unresolved($ROOT, true)':
-          imports: { to: '$ROOT | mod.ssa.wildcards | callable_import("callable")', site: $ROOT, resolution: reference }
+          imports: { to: '$ROOT | mod.ssa.wildcards | callable_import', site: $ROOT, resolution: reference }
       - '(__call #implicit_self (__callee %providers)) when unresolved($ROOT, true)':
           imports:
-            - { to: '$ROOT | mod.ssa.wildcards | callable_import("callable") | sourced(%providers, true)', site: $ROOT, resolution: reference }
-            - { to: '$ROOT | mod.ssa.wildcards | callable_import("callable") | sourced(%providers, false)', site: $ROOT, resolution: 'resolution(TARGET)' }
+            - { to: '$ROOT | mod.ssa.wildcards | callable_import | sourced(%providers, true)', site: $ROOT, resolution: reference }
+            - { to: '$ROOT | mod.ssa.wildcards | callable_import | sourced(%providers, false)', site: $ROOT, resolution: 'resolution(TARGET)' }
       - '(__call #implicit_self (__callee "/./")) when %late_wildcards': none
       - '(__call #implicit_self (__callee "/./")) when unresolved($ROOT, true)':
-          imports: { to: '$ROOT | mod.ssa.wildcards | callable_import("callable")', site: $ROOT, resolution: 'resolution(TARGET)' }
+          imports: { to: '$ROOT | mod.ssa.wildcards | callable_import', site: $ROOT, resolution: 'resolution(TARGET)' }
       - '(__call #implicit_self (__callee "/./"))': none
       - '(__call $C:(__callee $M?:__member)) when $ROOT | mod.ssa.pending':
           type_flow:
@@ -68,7 +68,7 @@ stages:
             - { to: '$ROOT | unbound_receiver | mod.ssa.wildcards', site: $ROOT, resolution: 'resolution(TARGET)' }
       - '(__call (__callee (__member)))': none
       - '(__call (__callee $I:__ivar))':
-          calls: { to: 'lookup(@$I, $ROOT, scope($ROOT) | class)', site: $ROOT }
+          calls: { to: 'lookup(@$I, $ROOT, scope_or_self($ROOT) | class)', site: $ROOT }
       - '(__call (__callee "/./")) when targets($ROOT, false)':
           calls: { to: 'targets($ROOT, false) | callable', site: $ROOT }
           imports: { to: 'targets($ROOT, false) | imported', site: $ROOT, resolution: 'resolution(TARGET)' }

@@ -20,11 +20,11 @@ modules:
       mark:
         - stage: mark
           rewrite:
-            - '(item "FooBar")': '#snake=@$ROOT | regex_replace("([a-z0-9])([A-Z])", "${1}_${2}")'
+            - '(item "FooBar")': '#snake=@$ROOT | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}")'
             - '(item "a/b/../../c")': '#loop=@$ROOT | regex_loop("[^/.]+/\.\./", "")'
         - stage: matched
           rewrite:
-            - '$I:item when @$I | regex_match("^a.c$")': '#matched=yes'
+            - '$I:item when @$I | text(match, "^a.c$")': '#matched=yes'
 inputs:
   - label: a
     tree:

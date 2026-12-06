@@ -48,16 +48,16 @@ define:
   file_at(path):
     body: >-
       super(path)
-      or file(select(files, '(__source_file $P:__package (__def (__impl) (__def $ROOT:__defname)))' by package_path($P) | concat("/", $ROOT), path))
-  exported(module, name):
+      or file(reach(files, '(__source_file $P:__package (__def (__impl) (__def $ROOT:__defname)))' by package_path($P) | union($ROOT) | text(join, "/"), key: path))
+  exported(name, module):
     cache: on
-    body: 'not_extension_owner(super(module, name)) or super(module, name)'
+    body: 'not_extension_owner(super(name, module)) or super(name, module)'
   not_extension_owner(ROOT):
     '(__def (__impl) !(__class))': none
     '_': '$ROOT'
   imported_extension(ROOT, M, O):
     '_ when $O | type | member($M)': none
-    '_': "select(under(file($ROOT)), '(__import $ROOT:__name)' by local_name($ROOT), @$M) | follow(imports, from) | extension_function"
+    '_': 'reach(file($ROOT), ''(__import $ROOT:__name)'' by local_name($ROOT), key: @$M) | reach(imports, 1) | extension_function'
   extension_function(ROOT):
     '$P:(__def (__impl) !(__class) $ROOT)': '$ROOT'
   callable(ROOT):
@@ -73,9 +73,9 @@ stages:
   canonicalize:
     - stage: imports
       rewrite:
-        - '(import_header $I:identifier (import_alias $A:type_identifier))': '(__import (__source @$I | regex_replace("\.[^.]+$", "") $I) (__source_path @$I | replace(".", "/")) (__name @$I | split_last(".") (__alias @$A)))'
-        - '(import_header $I:identifier (wildcard_import))': '(__import (__source @$I $I) (__source_path @$I | replace(".", "/")) (__name "*"))'
-        - '(import_header $I:identifier)': '(__import (__source @$I | regex_replace("\.[^.]+$", "") $I) (__source_path @$I | replace(".", "/")) (__name @$I | split_last(".")))'
+        - '(import_header $I:identifier (import_alias $A:type_identifier))': '(__import (__source @$I | text(regex, "\.[^.]+$", "") $I) (__source_path @$I | text(regex, "\.", "/")) (__name @$I | text(regex, "(?s)^.*\.", "") (__alias @$A)))'
+        - '(import_header $I:identifier (wildcard_import))': '(__import (__source @$I $I) (__source_path @$I | text(regex, "\.", "/")) (__name "*"))'
+        - '(import_header $I:identifier)': '(__import (__source @$I | text(regex, "\.[^.]+$", "") $I) (__source_path @$I | text(regex, "\.", "/")) (__name @$I | text(regex, "(?s)^.*\.", "")))'
     - stage: attach-getters
       rewrite:
         - '(__source_file $$$A $P:property_declaration $G:getter $$$B)': '(__source_file @$ROOT $$$A $P { $G } $$$B)'
@@ -83,7 +83,7 @@ stages:
     - stage: normalize
       rewrite:
         - '(callable_reference $N:simple_identifier)': '(__call (__callee @$N))'
-        - '(package_header $I:identifier)': '(kt_pkg (__package @$I $I) (__module_export (__import (__source @$I) (__source_path @$I | replace(".", "/") | regex_replace("$", "/*")) (__name "*"))))'
+        - '(package_header $I:identifier)': '(kt_pkg (__package @$I $I) (__module_export (__import (__source @$I) (__source_path @$I | text(regex, "\.", "/") | text(regex, "$", "/*")) (__name "*"))))'
         - '(jump_expression (throw) $$$V)': '(__ssa_branch $$$V)'
         - '(null_literal)': '(__ssa_branch)'
         - '(jump_expression (return) $$$V)': '(__ssa_return $$$V)'
@@ -182,11 +182,11 @@ stages:
       before: language
       rewrite:
         - '$M:__source_file': '#entity=File #fqn=$M | child("__package") #file_path=@$M'
-        - '(__def (__impl) !(__class))': '#entity=Definition #file_path=$ROOT | tag_up("file_path")'
-        - '(__def !(__impl))': '#entity=Definition #fqn=$ROOT | tag_up("fqn") | concat(".", $ROOT | child("__defname")) | keep_last(".", 64, 4096) #file_path=$ROOT | tag_up("file_path")'
-        - '(__def (__class) (__impl))': '#entity=Definition #fqn=$ROOT | tag_up("fqn") | concat(".", $ROOT | child("__defname")) | keep_last(".", 64, 4096) #file_path=$ROOT | tag_up("file_path")'
+        - '(__def (__impl) !(__class))': '#entity=Definition #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path))'
+        - '(__def !(__impl))': '#entity=Definition #fqn=$ROOT | reach(parent, ta => reach(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, ".") | keep_last(".", 64, 4096) #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path))'
+        - '(__def (__class) (__impl))': '#entity=Definition #fqn=$ROOT | reach(parent, ta => reach(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, ".") | keep_last(".", 64, 4096) #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path))'
     - use: def_types
     - stage: def_type_names
       rewrite:
-        - '(__def (__class))': '#def_type=$ROOT | tag("flavor") | map("data:DataClass", "object:Object") or "Class"'
+        - '(__def (__class))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^data$", "DataClass") | text(regex, "^object$", "Object") or "Class"'
     - use: display_wildcard_imports

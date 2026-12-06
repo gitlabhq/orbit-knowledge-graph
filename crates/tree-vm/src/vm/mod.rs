@@ -1,3 +1,4 @@
+mod algebra;
 pub(crate) mod cx;
 mod macros;
 mod memo;
@@ -25,7 +26,7 @@ use crate::tree::edit::Edit;
 use crate::tree::graph::Graph;
 use crate::tree::symbols::{Symbols, TreeSet};
 use crate::tree::value::{Distinct, Loc, Val, Vals};
-use crate::tree::{Edge, EdgeKind, GroupIds, Node, Trees, split, tree_id};
+use crate::tree::{EdgeKind, GroupIds, Node, Trees, split, tree_id};
 
 type Args = SmallVec<[Vals; 3]>;
 
@@ -190,11 +191,6 @@ impl<'t> Vm<'t> {
     ) -> &'t [Loc] {
         self.ends(kind, from)
             .map_or(&[], |g| g.by_value(slot, kind, from, value))
-    }
-
-    pub(crate) fn edges_from(&mut self, kind: EdgeKind, from: Loc) -> Vec<Edge> {
-        self.ends(kind, from)
-            .map_or_else(Vec::new, |g| g.edges_from(kind, from).copied().collect())
     }
 
     /// Whether a lookup from the running tree reaches `at`: within its own input, anywhere its
@@ -479,44 +475,19 @@ impl<'t> Vm<'t> {
                 }
                 out
             }
-            Expr::Union(parts) => parts
-                .iter()
-                .flat_map(|part| self.value(part, env))
-                .collect(),
             Expr::Or(a, b) => match self.value(a, env) {
                 found if found.is_empty() => self.value(b, env),
                 found => found,
             },
-            Expr::First(list, slot, body) | Expr::Every(list, slot, body) => {
-                let every = matches!(expr, Expr::Every(..));
-                let list = self.value(list, env);
-                let slot = usize::from(*slot);
-                let saved = std::mem::take(&mut env[slot]);
-                let (mut kept, mut found): (Option<Vals>, Vals) = (None, Vals::new());
-                for &v in &list {
-                    if self.view.meter.killed() {
-                        (kept, found) = (None, Vals::new());
-                        break;
-                    }
-                    env[slot] = SmallVec::from_elem(v, 1);
-                    let got = self.value(body, env);
-                    if !every && !got.is_empty() {
-                        found = got;
-                        break;
-                    }
-                    if every {
-                        kept = Some(match kept.take() {
-                            None => got,
-                            Some(k) => k.into_iter().filter(|x| got.contains(x)).collect(),
-                        });
-                    }
-                }
-                env[slot] = saved;
-                match every {
-                    true => kept.unwrap_or_default(),
-                    false => found,
-                }
-            }
+            Expr::Union(_)
+            | Expr::Intersect(_)
+            | Expr::Difference(..)
+            | Expr::Each(..)
+            | Expr::Group { .. }
+            | Expr::Reach { .. }
+            | Expr::Is(..)
+            | Expr::Text(..)
+            | Expr::Attr(..) => self.algebra(expr, env),
             Expr::Call { f, direct, args } => {
                 let f = match direct {
                     true => *f,

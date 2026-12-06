@@ -49,52 +49,52 @@ define:
       '(__name "default" #cjs_require)': '"%require"'
       '_': 'super(ROOT)'
 
-  exported(module, name):
+  exported(name, module):
     cache: on
     body:
-      '_ when in(name, "%require")': >-
-        select(owned(module), '(__def $N:__default_export)', "default")
-        or select(owned(module), '(__module_export (__default_export))' by $ROOT | child("__default_export"), "default") | target_of
-      '_': 'super(module, name)'
+      '_ when name | text(match, "^%require$")': >-
+        reach(module, '(__def $N:__default_export)', 1, key: "default")
+        or reach(module, '(__module_export (__default_export))' by $ROOT | child("__default_export"), 1, key: "default") | target_of
+      '_': 'super(name, module)'
 
   namespace_miss(ROOT, M):
     '_ when absent_from($ROOT | read | is_file, M)': none
     '_': 'super(ROOT, M)'
   absent_from(ROOT, name):
-    '_ when exported($ROOT, name)': none
-    '_ when select(under($ROOT), ''(__module_export (__import (__name "*")))'' by "x", "x")': none
-    '_ when select(under($ROOT), ''(__module_export)'' by "x", "x") or select(under($ROOT), ''(__def #esm)'' by "x", "x")': '$ROOT'
+    '_ when exported(name, $ROOT)': none
+    '_ when reach($ROOT, ''(__module_export (__import (__name "*")))'' by "x", key: "x")': none
+    '_ when reach($ROOT, ''(__module_export)'' by "x", key: "x") or reach($ROOT, ''(__def #esm)'' by "x", key: "x")': '$ROOT'
 
   override declared_in(name, at):
     body: >-
-      first(enclose(at), s => select(owned(s), '(__def $N:__defname)', name)
-        or select(owned(s), '(__binding (__declaration))' by $ROOT, name))
+      reach(at, scope, s => reach(s, '(__def $N:__defname)', 1, key: name)
+        or reach(s, '(__binding (__declaration))' by $ROOT, 1, key: name))
 
   object_field(ROOT, M):
     '(__def (__variable) $B:__binding)': >-
-      select(under($B), '(__field)' by $ROOT, M) | child("__binding") | child("__rhs") | resolved
+      reach($B, '(__field)' by $ROOT, key: M) | child("__binding") | child("__rhs") | resolved
 
   non_callable_import(ROOT):
-    '_ when $ROOT | follow(imports, from) | tag("non_callable")': '$ROOT'
+    '_ when $ROOT | reach(imports, 1) | reach(tag: non_callable)': '$ROOT'
 
   override modules(ROOT):
     '_ when ts_alias($ROOT)': 'first(ts_targets($ROOT), p => locate("roots", p))'
-    '(_ (__source_path "^."))': 'file_at($ROOT | tag("resolved_source"))'
-    '_': 'files($ROOT | tag("resolved_source"))'
-  ts_aliases(ROOT): "union(governing($ROOT) | config_aliases, select(project, '(__alias)')) | longest_first"
+    '(_ (__source_path "^."))': 'file_at($ROOT | reach(tag: resolved_source))'
+    '_': 'files($ROOT | reach(tag: resolved_source))'
+  ts_aliases(ROOT): 'union(governing($ROOT) | config_aliases, reach(project, ''(__alias)'')) | longest_first'
   ts_alias(ROOT): 'first(ts_aliases($ROOT), a => ts_matched(a, $ROOT))'
   ts_targets(ROOT): 'ts_aliases($ROOT) | ts_same_key(ts_alias($ROOT)) | ts_target($ROOT)'
   ts_same_key(ROOT, other):
-    '_ when in($ROOT, $other)': '$ROOT'
+    '_ when intersect(text($ROOT), text($other))': '$ROOT'
   ts_matched(ROOT, imp):
     '_ when ts_target($ROOT, $imp)': '$ROOT'
   ts_target(ROOT, imp):
-    '(_ $S:__scope) when in($S, $imp | tag("alias_scope"))': '$imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str"))'
+    '(_ $S:__scope) when intersect(text($S), text($imp | reach(tag: alias_scope)))': '$imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str"))'
     '(_ !(__scope))': '$imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str"))'
 
   missing_export(ROOT):
-    '_ when $ROOT | follow(imports, from) | is_def': none
-    '_ when $ROOT | follow(imports, from)': '$ROOT'
+    '_ when $ROOT | reach(imports, 1) | is_def': none
+    '_ when $ROOT | reach(imports, 1)': '$ROOT'
 
 stages:
   resolve:
@@ -103,10 +103,10 @@ stages:
           calls: { to: '$O | type | object_field($M) | callable | elsewhere(file($ROOT))', site: $ROOT }
     member_on_import:
       - '(__call (__callee (__member $O:__object)))':
-          fallbacks: { to: '$ROOT | follow(imports, site) | non_callable_import', site: $ROOT }
+          fallbacks: { to: '$ROOT | reach(imports.site, 1) | non_callable_import', site: $ROOT }
     missing_export:
       - '(__call (__callee "/./"))':
-          fallbacks: { to: '$ROOT | follow(imports, site) | missing_export', site: $ROOT }
+          fallbacks: { to: '$ROOT | reach(imports.site, 1) | missing_export', site: $ROOT }
 
   canonicalize:
     - stage: normalize
@@ -129,8 +129,8 @@ stages:
         - '(export_specifier name: $N)': '(export_specifier @$N)'
     - stage: retag-refs
       rewrite:
-        - '(pair key: $N value: $V)': '(__field @$N (__binding @$ROOT | position("id") | prepend("$value:") (__rhs @$V $V)))'
-        - '(shorthand_property_identifier)': '(__field @$ROOT (__binding @$ROOT | position("id") | prepend("$value:") (__rhs @$ROOT)))'
+        - '(pair key: $N value: $V)': '(__field @$N (__binding @$ROOT | attr(id) | text(regex, "^", "$$value:") (__rhs @$V $V)))'
+        - '(shorthand_property_identifier)': '(__field @$ROOT (__binding @$ROOT | attr(id) | text(regex, "^", "$$value:") (__rhs @$ROOT)))'
         - '(object $$$V)': '(__obj $$$V)'
         - '(member_expression object: $O:call_expression property: $M)': '%member($M, $O)'
         - '(member_expression object: $O:__ivar property: $M)': '%member($M, $O)'
@@ -192,11 +192,11 @@ stages:
         - '(function_declaration name: $N parameters: (formal_parameters $$$P:__binding) body: $B)': '(__def (__defname @$N) (__function) $$$P $B)'
         - '(function_declaration name: $N body: $B)': '(__def (__defname @$N) (__function) $B)'
         - '(method_definition name: (computed_property_name) body: $B)': '(__ssa_hint $B)'
-        - '(method_definition **/(static) name: $N parameters: (formal_parameters $$$P:__def|__binding) body: $B)': '(__def (__defname @$N | regex_replace("^#", "")) (__method) $$$P $B) #flavor=static'
-        - '(method_definition **/(static) name: $N body: $B)': '(__def (__defname @$N | regex_replace("^#", "")) (__method) $B) #flavor=static'
-        - '(method_definition **/(get) name: $N parameters: (formal_parameters $$$P:__def|__binding) body: $B)': '(__def (__defname @$N | regex_replace("^#", "")) (__method) $$$P $B) #value=true'
-        - '(method_definition name: $N parameters: (formal_parameters $$$P:__def|__binding) body: $B)': '(__def (__defname @$N | regex_replace("^#", "") $N) (__method) $$$P $B)'
-        - '(method_definition name: $N body: $B)': '(__def (__defname @$N | regex_replace("^#", "")) (__method) $B)'
+        - '(method_definition **/(static) name: $N parameters: (formal_parameters $$$P:__def|__binding) body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $$$P $B) #flavor=static'
+        - '(method_definition **/(static) name: $N body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $B) #flavor=static'
+        - '(method_definition **/(get) name: $N parameters: (formal_parameters $$$P:__def|__binding) body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $$$P $B) #value=true'
+        - '(method_definition name: $N parameters: (formal_parameters $$$P:__def|__binding) body: $B)': '(__def (__defname @$N | text(regex, "^#", "") $N) (__method) $$$P $B)'
+        - '(method_definition name: $N body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $B)'
         - '(generator_function_declaration name: $N body: $B)': '(__def (__defname @$N) (__function) $B) #flavor=generator'
         - '(interface_declaration name: $N body: $B)': '(__def (__defname @$N) (__interface) $B)'
         - '(type_alias_declaration name: $N)': '(__def (__defname @$N) (__type_alias))'
@@ -234,7 +234,7 @@ stages:
       rewrite:
         - '(%import_kinds (__source_path "/^[^./:][^:]*$/"))': '#alias_scope=bare_import'
         - '(%import_kinds)': '#resolved_source=$ROOT | child("__source_path")'
-        - '(%import_kinds (__source_path "^."))': '#resolved_source=$ROOT | tag_up("file_dir") | concat("/", $ROOT | child("__source_path")) | regex_replace("^/*", "/") | regex_replace("/*$", "/") | regex_replace("(^|/)\./", "$1") | regex_loop("(^|/)([^/]*[^/.][^/]*|\.{3,})/\.\./", "$1") | regex_replace("^/$", "/index") | regex_replace("/$", "") | regex_replace("^/", "")'
+        - '(%import_kinds (__source_path "^."))': '#resolved_source=$ROOT | reach(parent, ta => reach(ta, tag: file_dir)) | union($ROOT | child("__source_path")) | text(join, "/") | text(regex, "^/*", "/") | text(regex, "/*$", "/") | text(regex, "(^|/)\./", "$1") | regex_loop("(^|/)([^/]*[^/.][^/]*|\.{3,})/\.\./", "$1") | text(regex, "^/$", "/index") | text(regex, "/$", "") | text(regex, "^/", "")'
 
   project:
     - stage: manifests
@@ -243,24 +243,24 @@ stages:
         - '(__file "/^(ts|js)config(\..+)?\.json$/" (__obj (__field "compilerOptions" (__obj (__field "baseUrl" $V:__str)))))': '#paths_base=$ROOT | tree_dir | join_path(@$V)'
         - '(__file "/^(ts|js)config(\..+)?\.json$/" !(__obj (__field "compilerOptions" (__obj (__field "baseUrl")))))': '#paths_base=$ROOT | tree_dir'
         - '(__file "/^(ts|js)config(\..+)?\.json$/")': '#config_dir=$ROOT | tree_dir'
-        - '(__file "/^(ts|js)config(\..+)?\.json$/" (__obj (__field "extends" $E:__str)))': '+ (__extends @$ROOT | tree_dir | join_path(@$E) | regex_replace("^(.*?)(\.json)?$", "$1.json"))'
+        - '(__file "/^(ts|js)config(\..+)?\.json$/" (__obj (__field "extends" $E:__str)))': '+ (__extends @$ROOT | tree_dir | join_path(@$E) | text(regex, "^(.*?)(\.json)?$", "$1.json"))'
         - '(__field "references" (__arr $$$R:__obj))': '(__field "references" (__arr $$$R->config_reference))'
         - '(_ $F:(__file "tsconfig.json"))': '#ts_config=$F | tree_path'
         - '(_ $F:(__file "jsconfig.json"))': '#ts_config=$F | tree_path'
         - '(__file "package.json" (__obj (__field "name" $N:__str)))': '#package=@$N'
-        - '(__file "package.json" !(__obj (__field "name"))) when tree_path($ROOT) | regex_match("(^|/)node_modules/")': '#package=$ROOT | tree_path | regex_replace("^(.*/)?node_modules/", "") | regex_replace("/package\.json$", "")'
+        - '(__file "package.json" !(__obj (__field "name"))) when tree_path($ROOT) | text(match, "(^|/)node_modules/")': '#package=$ROOT | tree_path | text(regex, "^(.*/)?node_modules/", "") | text(regex, "/package\.json$", "")'
         - '(__field "paths" (__obj $$$E:__field))': '(__field "paths" (__obj $$$E->path_alias))'
     - stage: aliases
       rewrite:
         - '(path_alias (__arr $$$T:__str))': '(path_alias @$ROOT $$$T=>path_target)'
-        - '(config_reference (__field "path" $P:(__str "/\.json$/")))': '(__reference @$ROOT | tag_up("config_dir") | join_path(@$P))'
-        - '(config_reference (__field "path" $P:__str))': '(__reference @$ROOT | tag_up("config_dir") | join_path(@$P) | join_path("tsconfig.json"))'
-        - '(__file #paths_base (__obj (__field "compilerOptions" (__obj (__field "baseUrl")))))': '+ (__config_alias "*" (__str @$ROOT | tag("paths_base") | join_path("*")) (__scope "bare_import"))'
-        - '(__file #package (__obj (__field "main" $M:__str))) when join_inside(tree_dir($ROOT), @$M)': '+ (__alias @$ROOT | tag("package") (__str @$ROOT | tree_dir | join_inside(@$M)))'
+        - '(config_reference (__field "path" $P:(__str "/\.json$/")))': '(__reference @$ROOT | reach(parent, ta => reach(ta, tag: config_dir)) | join_path(@$P))'
+        - '(config_reference (__field "path" $P:__str))': '(__reference @$ROOT | reach(parent, ta => reach(ta, tag: config_dir)) | join_path(@$P) | join_path("tsconfig.json"))'
+        - '(__file #paths_base (__obj (__field "compilerOptions" (__obj (__field "baseUrl")))))': '+ (__config_alias "*" (__str @$ROOT | reach(tag: paths_base) | join_path("*")) (__scope "bare_import"))'
+        - '(__file #package (__obj (__field "main" $M:__str))) when join_inside(tree_dir($ROOT), @$M)': '+ (__alias @$ROOT | reach(tag: package) (__str @$ROOT | tree_dir | join_inside(@$M)))'
     - stage: targets
       rewrite:
-        - '(path_target)': '(__config_alias @$ROOT | parent (__str @$ROOT | tag_up("paths_base") | join_path(@$ROOT)))'
-        - '(__file #package)': '+ (__alias @$ROOT | tag("package") (__str @$ROOT | tree_dir)) + (__alias @$ROOT | tag("package") | concat("/", "*") (__str @$ROOT | tree_dir | join_path("*")))'
+        - '(path_target)': '(__config_alias @$ROOT | parent (__str @$ROOT | reach(parent, ta => reach(ta, tag: paths_base)) | join_path(@$ROOT)))'
+        - '(__file #package)': '+ (__alias @$ROOT | reach(tag: package) (__str @$ROOT | tree_dir)) + (__alias @$ROOT | reach(tag: package) | union("*") | text(join, "/") (__str @$ROOT | tree_dir | join_path("*")))'
     - stage: index_dirs
       rewrite:
         - '(__dir (__file "index.ts"))': '+ (__source_root)'
@@ -272,22 +272,22 @@ stages:
       rewrite:
         - '$M:__source_file': '#entity=File #file_path=@$M'
         - use: def_fqn
-        - '(__def #fqn_scope)': '#fqn=$ROOT | tag("fqn_scope") | concat(%fqn_separator, $ROOT | child("__defname"))'
+        - '(__def #fqn_scope)': '#fqn=$ROOT | reach(tag: fqn_scope) | union($ROOT | child("__defname")) | text(join, %fqn_separator)'
     - stage: def_type
       rewrite:
         - '(__def)': '#definition_span=true'
         - '(__def (__function))': '#def_type=Function'
-        - '(__def (__method))': '#def_type=$ROOT | tag("flavor") | map("static:StaticMethod", "abstract:Method", "generator:Method") or "Method"'
+        - '(__def (__method))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^static$", "StaticMethod") | text(regex, "^abstract$", "Method") | text(regex, "^generator$", "Method") or "Method"'
         - use: type_def_types
         - '(__def (__impl))': '#def_type=Namespace'
     - stage: module_exports
       rewrite:
-        - '(__module_export)': '#file_path=$ROOT | tag_up("file_path")'
-        - '(__def #module_default)': '#fqn=$ROOT | tag_up("file_path") | concat("::", "default")'
+        - '(__module_export)': '#file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path))'
+        - '(__def #module_default)': '#fqn=$ROOT | reach(parent, ta => reach(ta, tag: file_path)) | union("default") | text(join, "::")'
     - stage: imports
       rewrite:
-        - '(%import_kinds)': '#entity=ImportedSymbol #file_path=$ROOT | tag_up("file_path") #source_path=$ROOT | child("__source")'
-        - '(__name)': '#import_type=$ROOT | tag("import_type") or "NamedImport"'
-        - '(__name "default")': '#import_type=$ROOT | tag("import_type") or "DefaultImport"'
-        - '(__name "*")': '#import_type=$ROOT | tag("import_type") or "WildcardImport"'
-        - '(__name "*" (__alias))': '#import_type=$ROOT | tag("import_type") or "NamespaceImport"'
+        - '(%import_kinds)': '#entity=ImportedSymbol #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path)) #source_path=$ROOT | child("__source")'
+        - '(__name)': '#import_type=$ROOT | reach(tag: import_type) or "NamedImport"'
+        - '(__name "default")': '#import_type=$ROOT | reach(tag: import_type) or "DefaultImport"'
+        - '(__name "*")': '#import_type=$ROOT | reach(tag: import_type) or "WildcardImport"'
+        - '(__name "*" (__alias))': '#import_type=$ROOT | reach(tag: import_type) or "NamespaceImport"'

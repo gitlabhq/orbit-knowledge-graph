@@ -46,11 +46,11 @@ data:
 
 define:
   override dangling(ROOT):
-    '(__name "*") when $ROOT | follow(imports, from) | is_def': none
+    '(__name "*") when $ROOT | reach(imports, 1) | is_def': none
     '(__name "*")': '$ROOT'
-    '(__name (__ssa_hint)) when $ROOT | follow(imports, from)': none
-    '(__name (__alias)) when $ROOT | follow(imports, from)': none
-    '_ when $ROOT | follow(imports, from) | is_def': none
+    '(__name (__ssa_hint)) when $ROOT | reach(imports, 1)': none
+    '(__name (__alias)) when $ROOT | reach(imports, 1)': none
+    '_ when $ROOT | reach(imports, 1) | is_def': none
     '_': '$ROOT'
 
 stages:
@@ -81,7 +81,7 @@ stages:
       rewrite:
         - '(import_from_statement module_name: $M $W:wildcard_import)': '(__import (__source @$M $M) (__source_path @$M) (__name @$W $W))'
         - '(import_from_statement module_name: $M $$$NAMES:dotted_name|aliased_import)': '(__import (__source @$M $M) (__source_path @$M) $$$NAMES->__name)'
-        - '(import_statement name: $N:dotted_name)': '(__import (__source @$N $N) (__source_path @$N) (__name @$N (__ssa_hint @$N | split_first("."))))'
+        - '(import_statement name: $N:dotted_name)': '(__import (__source @$N $N) (__source_path @$N) (__name @$N (__ssa_hint @$N | text(regex, "(?s)\..*$", ""))))'
         - '(import_statement name: $N:aliased_import)': '(__import (__source @$N) (__source_path @$N) @$N->__name)'
         - '(future_import_statement $$$NAMES:dotted_name)': '(__import (__source "__future__") (__source_path "__future__") $$$NAMES=>__name)'
     - stage: classify
@@ -137,11 +137,11 @@ stages:
     - use: tag_file_dir
     - stage: tag-source-path
       rewrite:
-        - '(__import)': '#source_rel=$ROOT | child("__source_path") | regex_loop("(\w)\.(\w)", "$1/$2") | regex_loop("^((?:~/)*)\.", "$1~/") | regex_replace("(?s)^(.*?)~/", "${1}./") | regex_replace("~/", "../") | regex_loop("^\./\.\./", "../")'
+        - '(__import)': '#source_rel=$ROOT | child("__source_path") | regex_loop("(\w)\.(\w)", "$1/$2") | regex_loop("^((?:~/)*)\.", "$1~/") | text(regex, "(?s)^(.*?)~/", "${1}./") | text(regex, "~/", "../") | regex_loop("^\./\.\./", "../")'
     - stage: resolve-paths
       rewrite:
-        - '(__import)': '#resolved_source=$ROOT | tag("source_rel")'
-        - '(__import (__source_path "^."))': '#resolved_source=$ROOT | tag_up("file_dir") | concat("/", $ROOT | tag("source_rel")) | regex_replace("(^|/)\./", "$1") | regex_loop("[^/]+/\.\./", "") | regex_replace("/$", "") | regex_replace("^/", "")'
+        - '(__import)': '#resolved_source=$ROOT | reach(tag: source_rel)'
+        - '(__import (__source_path "^."))': '#resolved_source=$ROOT | reach(parent, ta => reach(ta, tag: file_dir)) | union($ROOT | reach(tag: source_rel)) | text(join, "/") | text(regex, "(^|/)\./", "$1") | regex_loop("[^/]+/\.\./", "") | text(regex, "/$", "") | text(regex, "^/", "")'
 
   project:
     - stage: packages
@@ -157,7 +157,7 @@ stages:
     - stage: fqn
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #fqn=@$M | stem | collapse_index("__init__") | replace("/", ".") #file_path=@$M'
+        - '$M:__source_file': '#entity=File #fqn=@$M | stem | collapse_index("__init__") | text(regex, "/", ".") #file_path=@$M'
         - use: def_fqn
     - stage: def_type
       rewrite:
@@ -165,7 +165,7 @@ stages:
         - use: type_def_types
     - stage: imports
       rewrite:
-        - '(__import)': '#entity=ImportedSymbol #file_path=$ROOT | tag_up("file_path") #source_path=$ROOT | tag("resolved_source") | replace("/", ".")'
+        - '(__import)': '#entity=ImportedSymbol #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path)) #source_path=$ROOT | reach(tag: resolved_source) | text(regex, "/", ".")'
         - '(__name "*")': '#import_type=WildcardImport'
         - use: aliased_import_type
-        - '(__import $S:__source $$$A $N:__name $$$B) when @$N | in(@$S)': '#import_type@__name=Import'
+        - '(__import $S:__source $$$A $N:__name $$$B) when @$N | text | intersect(text(@$S))': '#import_type@__name=Import'

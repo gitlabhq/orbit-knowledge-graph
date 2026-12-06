@@ -10,13 +10,14 @@ data:
     items: [src, include]
 
 define:
-  offer_table(module):
+  own_export(name, module):
+    cache: off
     body:
-      '_ when module | regex_match("[.](h|hh|hpp|hxx)$")': >-
-        prefer(prefer(super(module),
-        named_entries(minus(select(files, '(__source_file)' by $ROOT | stem, module | stem), module))),
-        named_entries(select(files, '(__source_file)' by $ROOT | regex_replace("^(.*/)?([^/]*)[.](c|cc|cpp|cxx|m)$", "$2"), module | stem | split_last("/"))))
-      '_': 'super(module)'
+      '_ when module | text(match, "[.](h|hh|hpp|hxx)$")': >-
+        first(super(name, module),
+        reach(difference(reach(files, '(__source_file)' by $ROOT | stem, key: module | stem), module), '(__def $N:__defname)', 1, key: name),
+        reach(reach(files, '(__source_file)' by $ROOT | text(regex, "^(.*/)?([^/]*)[.](c|cc|cpp|cxx|m)$", "$2"), key: module | stem | text(regex, "(?s)^.*/", "")), '(__def $N:__defname)', 1, key: name))
+      '_': 'super(name, module)'
 
 fragments:
   c_ssa_cleanup:

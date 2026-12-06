@@ -25,8 +25,8 @@ stages:
         - '(command name: (command_name $W:word) $$$A)': '%call($W, $$$A)'
     - stage: classify
       rewrite:
-        - '(variable_assignment name: $N:variable_name value: $V:__call)': '(__binding @$N | prepend("$") (__rhs $V))'
-        - '(variable_assignment name: $N:variable_name value: $V)': '(__binding @$N | prepend("$") (__rhs @$V $V))'
+        - '(variable_assignment name: $N:variable_name value: $V:__call)': '(__binding @$N | text(regex, "^", "$$") (__rhs $V))'
+        - '(variable_assignment name: $N:variable_name value: $V)': '(__binding @$N | text(regex, "^", "$$") (__rhs @$V $V))'
         - '(if_statement $$$X)': '(__ssa_branch (__ssa_arm $$$X))'
         - '(case_statement value: $V $$$X:case_item)': '(__ssa_branch $V $$$X->__ssa_arm)'
         - '(function_definition name: $N:word body: $B)': '(__def (__defname @$N) (__function) $B)'
@@ -41,7 +41,7 @@ stages:
     - stage: fqn
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #fqn=@$M | stem | split_last("/") #file_path=@$M'
+        - '$M:__source_file': '#entity=File #fqn=@$M | stem | text(regex, "(?s)^.*/", "") #file_path=@$M'
         - use: def_fqn_except_impl
     - use: def_types
     - stage: imports

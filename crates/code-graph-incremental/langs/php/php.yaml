@@ -32,18 +32,18 @@ stages:
   canonicalize:
     - stage: imports
       rewrite:
-        - '(namespace_use_clause $Q:(qualified_name $N:name) alias: $A:name)': '(__import (__source @$Q $Q) (__source_path @$Q | replace("\", "/")) (__name @$N (__alias @$A)))'
-        - '(namespace_use_clause $Q:(qualified_name $N:name))': '(__import (__source @$Q $Q) (__source_path @$Q | replace("\", "/")) (__name @$N))'
+        - '(namespace_use_clause $Q:(qualified_name $N:name) alias: $A:name)': '(__import (__source @$Q $Q) (__source_path @$Q | text(regex, "\\", "/")) (__name @$N (__alias @$A)))'
+        - '(namespace_use_clause $Q:(qualified_name $N:name))': '(__import (__source @$Q $Q) (__source_path @$Q | text(regex, "\\", "/")) (__name @$N))'
         - '(namespace_use_clause $N:name alias: $A:name)': '(namespace_use_clause @$N (__alias @$A))'
         - '(namespace_use_clause $N:name)': '(namespace_use_clause @$N)'
-        - '(namespace_use_declaration $P:namespace_name body: (namespace_use_group $$$CLAUSES:namespace_use_clause))': '(__import (__source @$P $P) (__source_path @$P | replace("\", "/")) $$$CLAUSES->__name)'
-        - '(scoped_call_expression scope: $Q:(qualified_name $N:name) name: $M arguments: $A)': '(php_fqn_ref (__import (__source @$Q $Q) (__source_path @$Q | replace("\", "/") | regex_replace("^/", "")) (__name @$N)) (scoped_call_expression scope: (name @$N) name: (name @$M) $A))'
-        - '(object_creation_expression $Q:(qualified_name $N:name) $A:arguments)': '(php_fqn_ref (__import (__source @$Q $Q) (__source_path @$Q | replace("\", "/") | regex_replace("^/", "")) (__name @$N)) (object_creation_expression (name @$N) $A))'
+        - '(namespace_use_declaration $P:namespace_name body: (namespace_use_group $$$CLAUSES:namespace_use_clause))': '(__import (__source @$P $P) (__source_path @$P | text(regex, "\\", "/")) $$$CLAUSES->__name)'
+        - '(scoped_call_expression scope: $Q:(qualified_name $N:name) name: $M arguments: $A)': '(php_fqn_ref (__import (__source @$Q $Q) (__source_path @$Q | text(regex, "\\", "/") | text(regex, "^/", "")) (__name @$N)) (scoped_call_expression scope: (name @$N) name: (name @$M) $A))'
+        - '(object_creation_expression $Q:(qualified_name $N:name) $A:arguments)': '(php_fqn_ref (__import (__source @$Q $Q) (__source_path @$Q | text(regex, "\\", "/") | text(regex, "^/", "")) (__name @$N)) (object_creation_expression (name @$N) $A))'
     - stage: normalize
       rewrite:
         - '(global_declaration $$$N:variable_name)': '(global_names $$$N=>global_name)'
-        - '(namespace_definition name: $N:namespace_name body: (compound_statement $$$B))': '(namespace_definition (php_pkg (__package @$N) (__module_export (__import (__source @$N) (__source_path @$N | replace("\", "/") | regex_replace("$", "/*")) (__name "*")))) $$$B)'
-        - '(namespace_definition name: $N:namespace_name)': '(php_pkg (__package @$N $N) (__module_export (__import (__source @$N) (__source_path @$N | replace("\", "/") | regex_replace("$", "/*")) (__name "*"))))'
+        - '(namespace_definition name: $N:namespace_name body: (compound_statement $$$B))': '(namespace_definition (php_pkg (__package @$N) (__module_export (__import (__source @$N) (__source_path @$N | text(regex, "\\", "/") | text(regex, "$", "/*")) (__name "*")))) $$$B)'
+        - '(namespace_definition name: $N:namespace_name)': '(php_pkg (__package @$N $N) (__module_export (__import (__source @$N) (__source_path @$N | text(regex, "\\", "/") | text(regex, "$", "/*")) (__name "*"))))'
         - '(return_statement $$$V)': '(__ssa_return $$$V)'
         - '(qualified_name $N:name)': '(name @$N)'
         - '(named_type $N:name)': '(named_type @$N)'
@@ -137,10 +137,10 @@ stages:
       before: language
       rewrite:
         - '$M:__source_file': '#entity=File #fqn=$M | child("__package") #file_path=@$M'
-        - '(__def)': '#entity=Definition #fqn=$ROOT | tag_up("fqn") | concat("\", $ROOT | child("__defname")) | keep_last("\", 64, 4096) #file_path=$ROOT | tag_up("file_path")'
+        - '(__def)': '#entity=Definition #fqn=$ROOT | reach(parent, ta => reach(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, "\") | keep_last("\", 64, 4096) #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path))'
     - stage: member_fqn
       rewrite:
-        - '(__def (__property))': '#fqn=$ROOT | class | tag("fqn") | concat("\", $ROOT | child("__defname")) | keep_last("\", 64, 4096)'
+        - '(__def (__property))': '#fqn=$ROOT | class | reach(tag: fqn) | union($ROOT | child("__defname")) | text(join, "\") | keep_last("\", 64, 4096)'
     - use: def_types
     - stage: def_type_names
       rewrite:

@@ -34,7 +34,7 @@ stages:
       mounted: true
       rewrite:
         - '(export_statement $$$P value: (object $$$A (pair key: (property_identifier "name") value: (string $S:string_fragment)) $$$B))': '(export_statement $$$P (class_declaration name: (type_identifier @$S) body: (class_body $$$A $$$B)))'
-        - '(export_statement $$$P value: (object $$$A))': '(export_statement $$$P (class_declaration name: (type_identifier @$ROOT | file | regex_replace("^.*/", "") | regex_replace("[.].*$", "")) body: (class_body $$$A)))'
+        - '(export_statement $$$P value: (object $$$A))': '(export_statement $$$P (class_declaration name: (type_identifier @$ROOT | file | text(regex, "^.*/", "") | text(regex, "[.].*$", "")) body: (class_body $$$A)))'
     - stage: options-this
       mounted: true
       rewrite:
@@ -42,8 +42,8 @@ stages:
     - stage: options-collide
       mounted: true
       rewrite:
-        - '(program $$$A (export_statement (class_declaration name: $N)) $$$B (export_statement (default) $ROOT:(class_declaration name: $M body: $C))) when in(@$N, @$M)': '(__def (__defname @$M) (__class) $C) #fqn_scope=<vue>'
-        - '(program $$$A (export_statement (default) $ROOT:(class_declaration name: $M body: $C)) $$$B (export_statement (class_declaration name: $N))) when in(@$N, @$M)': '(__def (__defname @$M) (__class) $C) #fqn_scope=<vue>'
+        - '(program $$$A (export_statement (class_declaration name: $N)) $$$B (export_statement (default) $ROOT:(class_declaration name: $M body: $C))) when intersect(text(@$N), text(@$M))': '(__def (__defname @$M) (__class) $C) #fqn_scope=<vue>'
+        - '(program $$$A (export_statement (default) $ROOT:(class_declaration name: $M body: $C)) $$$B (export_statement (class_declaration name: $N))) when intersect(text(@$N), text(@$M))': '(__def (__defname @$M) (__class) $C) #fqn_scope=<vue>'
     - stage: script-root
       mounted: true
       rewrite:

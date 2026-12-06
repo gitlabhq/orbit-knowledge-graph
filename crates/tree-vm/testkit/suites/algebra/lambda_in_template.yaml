@@ -1,0 +1,34 @@
+name: lambdas compile inside template text and notes
+pipeline: |
+  layers: [core]
+  scopes: []
+  edges: []
+  tree_sets: { each: per_input }
+  kinds: [unit, box, item, __name, __mount]
+  modules:
+    core:
+      kinds: { mount: __mount }
+  phases:
+    - { name: mark, walks: [each] }
+modules:
+  mark.yaml: |
+    module:
+      name: mark
+      layer: core
+      applies: all
+    stages:
+      mark:
+        - stage: mark
+          rewrite:
+            - '(item)': '(__name @$ROOT | reach(parent, a => is(a, ''(box)'')) | attr(kind)) #outer=$ROOT | reach(parent, a => is(a, ''(unit)'')) | attr(kind)'
+inputs:
+  - label: t
+    tree:
+      unit:
+        - box:
+          - item: "x"
+expect:
+  tags:
+  - "t/0.0 #outer=unit"
+  trees:
+  - "t (unit (box (__name \"box\")))"

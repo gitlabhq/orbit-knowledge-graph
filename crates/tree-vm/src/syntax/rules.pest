@@ -52,7 +52,8 @@ literal     = @{ ("true" | "false" | "opaque" | "none") ~ !word_char }
 number      = @{ ASCII_DIGIT+ ~ !word_char }
 call        =  { (module_path | name) ~ ("(" ~ (ws ~ arg ~ (ws ~ "," ~ ws ~ arg)*)? ~ ws ~ close)? }
 module_path = ${ "mod." ~ name ~ "." ~ name }
-arg         = _{ lambda | named | index | expr }
+arg         = _{ lambda | named | index | edge_path | expr }
+edge_path   = ${ !"mod." ~ name ~ "." ~ name ~ &(ws ~ ("," | ")")) }
 lambda      =  { name ~ ws ~ "=>" ~ expr }
 named       =  { name ~ ws ~ ":" ~ expr }
 index       =  { "'" ~ ws ~ index_text ~ ws ~ "'" ~ (ws ~ "by" ~ !word_char ~ expr)? }
