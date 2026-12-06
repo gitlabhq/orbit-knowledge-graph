@@ -337,6 +337,7 @@ const (
 	IndexingState_INDEXING_STATE_ERROR       IndexingState = 3
 	IndexingState_INDEXING_STATE_UNKNOWN     IndexingState = 4
 	IndexingState_INDEXING_STATE_INDEXING    IndexingState = 5
+	IndexingState_INDEXING_STATE_EXCLUDED    IndexingState = 6 // the root namespace is outside this deployment's allowlist
 )
 
 // Enum value maps for IndexingState.
@@ -348,6 +349,7 @@ var (
 		3: "INDEXING_STATE_ERROR",
 		4: "INDEXING_STATE_UNKNOWN",
 		5: "INDEXING_STATE_INDEXING",
+		6: "INDEXING_STATE_EXCLUDED",
 	}
 	IndexingState_value = map[string]int32{
 		"INDEXING_STATE_NOT_INDEXED": 0,
@@ -356,6 +358,7 @@ var (
 		"INDEXING_STATE_ERROR":       3,
 		"INDEXING_STATE_UNKNOWN":     4,
 		"INDEXING_STATE_INDEXING":    5,
+		"INDEXING_STATE_EXCLUDED":    6,
 	}
 )
 
@@ -394,6 +397,7 @@ const (
 	IndexingPhase_INDEXING_PHASE_SYNCING     IndexingPhase = 2
 	IndexingPhase_INDEXING_PHASE_READY       IndexingPhase = 3
 	IndexingPhase_INDEXING_PHASE_ERROR       IndexingPhase = 4 // indexing is done, but some data failed to index
+	IndexingPhase_INDEXING_PHASE_EXCLUDED    IndexingPhase = 5 // the root namespace is outside this deployment's allowlist
 )
 
 // Enum value maps for IndexingPhase.
@@ -404,6 +408,7 @@ var (
 		2: "INDEXING_PHASE_SYNCING",
 		3: "INDEXING_PHASE_READY",
 		4: "INDEXING_PHASE_ERROR",
+		5: "INDEXING_PHASE_EXCLUDED",
 	}
 	IndexingPhase_value = map[string]int32{
 		"INDEXING_PHASE_UNKNOWN":     0,
@@ -411,6 +416,7 @@ var (
 		"INDEXING_PHASE_SYNCING":     2,
 		"INDEXING_PHASE_READY":       3,
 		"INDEXING_PHASE_ERROR":       4,
+		"INDEXING_PHASE_EXCLUDED":    5,
 	}
 )
 
@@ -4704,20 +4710,22 @@ const file_orbit_proto_rawDesc = "" +
 	"\n" +
 	"SourceType\x12\x15\n" +
 	"\x11SOURCE_TYPE_GROUP\x10\x00\x12\x17\n" +
-	"\x13SOURCE_TYPE_PROJECT\x10\x01*\xbe\x01\n" +
+	"\x13SOURCE_TYPE_PROJECT\x10\x01*\xdb\x01\n" +
 	"\rIndexingState\x12\x1e\n" +
 	"\x1aINDEXING_STATE_NOT_INDEXED\x10\x00\x12\x1e\n" +
 	"\x1aINDEXING_STATE_BACKFILLING\x10\x01\x12\x1a\n" +
 	"\x16INDEXING_STATE_INDEXED\x10\x02\x12\x18\n" +
 	"\x14INDEXING_STATE_ERROR\x10\x03\x12\x1a\n" +
 	"\x16INDEXING_STATE_UNKNOWN\x10\x04\x12\x1b\n" +
-	"\x17INDEXING_STATE_INDEXING\x10\x05*\x9b\x01\n" +
+	"\x17INDEXING_STATE_INDEXING\x10\x05\x12\x1b\n" +
+	"\x17INDEXING_STATE_EXCLUDED\x10\x06*\xb8\x01\n" +
 	"\rIndexingPhase\x12\x1a\n" +
 	"\x16INDEXING_PHASE_UNKNOWN\x10\x00\x12\x1e\n" +
 	"\x1aINDEXING_PHASE_NOT_STARTED\x10\x01\x12\x1a\n" +
 	"\x16INDEXING_PHASE_SYNCING\x10\x02\x12\x18\n" +
 	"\x14INDEXING_PHASE_READY\x10\x03\x12\x18\n" +
-	"\x14INDEXING_PHASE_ERROR\x10\x042\xab\t\n" +
+	"\x14INDEXING_PHASE_ERROR\x10\x04\x12\x1b\n" +
+	"\x17INDEXING_PHASE_EXCLUDED\x10\x052\xab\t\n" +
 	"\fOrbitService\x12D\n" +
 	"\tListTools\x12\x1a.orbit.v1.ListToolsRequest\x1a\x1b.orbit.v1.ListToolsResponse\x12\\\n" +
 	"\x11ListAgentCommands\x12\".orbit.v1.ListAgentCommandsRequest\x1a#.orbit.v1.ListAgentCommandsResponse\x12_\n" +

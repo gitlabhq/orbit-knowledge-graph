@@ -79,6 +79,13 @@ impl GrpcServer {
         self
     }
 
+    pub fn with_root_namespace_allowlist(mut self, root_namespace_allowlist: Vec<i64>) -> Self {
+        self.service = self
+            .service
+            .with_root_namespace_allowlist(root_namespace_allowlist);
+        self
+    }
+
     pub fn with_analytics(mut self, tracker: Arc<dyn AnalyticsTracker>) -> Self {
         self.service = self.service.with_analytics(tracker);
         self

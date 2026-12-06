@@ -73,6 +73,7 @@ fn indexing_state_name(val: i32) -> String {
         Ok(IndexingState::Indexed) => "indexed".to_string(),
         Ok(IndexingState::Error) => "error".to_string(),
         Ok(IndexingState::Indexing) => "indexing".to_string(),
+        Ok(IndexingState::Excluded) => "excluded".to_string(),
         _ => "unknown".to_string(),
     }
 }

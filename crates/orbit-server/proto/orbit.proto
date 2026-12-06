@@ -504,6 +504,7 @@ enum IndexingState {
   INDEXING_STATE_ERROR = 3;
   INDEXING_STATE_UNKNOWN = 4;
   INDEXING_STATE_INDEXING = 5;
+  INDEXING_STATE_EXCLUDED = 6;  // the root namespace is outside this deployment's allowlist
 }
 
 // Indexing progress metadata from the most recent indexing run.
@@ -564,6 +565,7 @@ enum IndexingPhase {
   INDEXING_PHASE_SYNCING = 2;
   INDEXING_PHASE_READY = 3;
   INDEXING_PHASE_ERROR = 4;  // indexing is done, but some data failed to index
+  INDEXING_PHASE_EXCLUDED = 5;  // the root namespace is outside this deployment's allowlist
 }
 
 message GetIndexingStatusRequest {

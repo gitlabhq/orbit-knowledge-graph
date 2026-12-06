@@ -106,6 +106,21 @@ async fn status_rpcs_deny_a_path_outside_the_callers_groups() {
 }
 
 #[tokio::test]
+async fn status_rpcs_deny_a_path_outside_the_callers_groups_before_the_allowlist() {
+    let request = GetIndexingStatusRequest {
+        traversal_paths: vec!["1/22/".to_string()],
+    };
+    let code = test_service()
+        .with_root_namespace_allowlist(vec![9970])
+        .get_indexing_status(authed_request(request))
+        .await
+        .unwrap_err()
+        .code();
+
+    assert_eq!(code, tonic::Code::PermissionDenied);
+}
+
+#[tokio::test]
 async fn item_counts_rejects_a_request_with_both_path_fields() {
     assert_eq!(
         item_counts_error(item_counts_request("1/22/", &["1/22/"])).await,

@@ -917,6 +917,8 @@ pub enum IndexingState {
     Error = 3,
     Unknown = 4,
     Indexing = 5,
+    /// the root namespace is outside this deployment's allowlist
+    Excluded = 6,
 }
 impl IndexingState {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -931,6 +933,7 @@ impl IndexingState {
             Self::Error => "INDEXING_STATE_ERROR",
             Self::Unknown => "INDEXING_STATE_UNKNOWN",
             Self::Indexing => "INDEXING_STATE_INDEXING",
+            Self::Excluded => "INDEXING_STATE_EXCLUDED",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -942,6 +945,7 @@ impl IndexingState {
             "INDEXING_STATE_ERROR" => Some(Self::Error),
             "INDEXING_STATE_UNKNOWN" => Some(Self::Unknown),
             "INDEXING_STATE_INDEXING" => Some(Self::Indexing),
+            "INDEXING_STATE_EXCLUDED" => Some(Self::Excluded),
             _ => None,
         }
     }
@@ -956,6 +960,8 @@ pub enum IndexingPhase {
     Ready = 3,
     /// indexing is done, but some data failed to index
     Error = 4,
+    /// the root namespace is outside this deployment's allowlist
+    Excluded = 5,
 }
 impl IndexingPhase {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -969,6 +975,7 @@ impl IndexingPhase {
             Self::Syncing => "INDEXING_PHASE_SYNCING",
             Self::Ready => "INDEXING_PHASE_READY",
             Self::Error => "INDEXING_PHASE_ERROR",
+            Self::Excluded => "INDEXING_PHASE_EXCLUDED",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -979,6 +986,7 @@ impl IndexingPhase {
             "INDEXING_PHASE_SYNCING" => Some(Self::Syncing),
             "INDEXING_PHASE_READY" => Some(Self::Ready),
             "INDEXING_PHASE_ERROR" => Some(Self::Error),
+            "INDEXING_PHASE_EXCLUDED" => Some(Self::Excluded),
             _ => None,
         }
     }

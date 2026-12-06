@@ -47,6 +47,8 @@ async fn indexing_status() {
         phase_reads_a_checkpoint_written_after_the_previous_read,
         a_plan_whose_source_table_is_missing_is_left_out,
         a_domain_stays_listed_until_every_plan_is_source_unavailable,
+        a_root_outside_the_allowlist_is_excluded,
+        an_allowlisted_root_keeps_its_phase_beside_an_excluded_one,
     );
 }
 
@@ -96,6 +98,42 @@ async fn read(ctx: &TestContext, scopes: &[&str]) -> Vec<ScopeStatus> {
     IndexingStatusService::new(Arc::new(ctx.create_client()))
         .read_scope_statuses(&pinned_schema(), &scopes)
         .await
+}
+
+async fn read_with_allowlist(
+    ctx: &TestContext,
+    scopes: &[&str],
+    root_namespace_allowlist: Vec<i64>,
+) -> Vec<ScopeStatus> {
+    let scopes: Vec<TraversalPath> = scopes
+        .iter()
+        .map(|s| TraversalPath::new_unchecked(*s))
+        .collect();
+    IndexingStatusService::new(Arc::new(ctx.create_client()))
+        .with_root_namespace_allowlist(root_namespace_allowlist)
+        .read_scope_statuses(&pinned_schema(), &scopes)
+        .await
+}
+
+async fn a_root_outside_the_allowlist_is_excluded(ctx: &TestContext) {
+    let status = read_with_allowlist(ctx, &["1/112/"], vec![100])
+        .await
+        .remove(0);
+
+    assert_eq!(status.phase, Phase::Excluded);
+    assert_eq!(status.sdlc_phase, Phase::Excluded);
+    assert_eq!(status.code_phase, Some(Phase::Excluded));
+    assert_eq!(status.last_completed_at, None);
+    assert_eq!(status.projects, ProjectCoverage::default());
+    assert!(!status.domains.is_empty());
+    assert!(status.domains.iter().all(|d| d.phase == Phase::Excluded));
+}
+
+async fn an_allowlisted_root_keeps_its_phase_beside_an_excluded_one(ctx: &TestContext) {
+    let statuses = read_with_allowlist(ctx, &["1/112/", "1/100/"], vec![100]).await;
+
+    assert_eq!(statuses[0].phase, Phase::Excluded);
+    assert_eq!(statuses[1].sdlc_phase, Phase::Ready);
 }
 
 async fn read_one(ctx: &TestContext, scope: &str) -> ScopeStatus {

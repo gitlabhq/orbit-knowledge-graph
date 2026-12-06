@@ -6,6 +6,7 @@ pub enum Phase {
     Syncing,
     Ready,
     Error,
+    Excluded,
 }
 
 impl Phase {
@@ -22,6 +23,8 @@ pub fn combine_phases(phases: impl IntoIterator<Item = Phase>) -> Option<Phase> 
         None
     } else if phases.contains(&Phase::Unknown) {
         Some(Phase::Unknown)
+    } else if all(Phase::Excluded) {
+        Some(Phase::Excluded)
     } else if all(Phase::Ready) {
         Some(Phase::Ready)
     } else if phases.iter().all(|each| each.is_settled()) {

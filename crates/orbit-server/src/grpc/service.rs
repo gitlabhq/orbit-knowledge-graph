@@ -210,6 +210,16 @@ impl OrbitServiceImpl {
         self
     }
 
+    pub fn with_root_namespace_allowlist(mut self, root_namespace_allowlist: Vec<i64>) -> Self {
+        self.graph_status = self
+            .graph_status
+            .with_root_namespace_allowlist(root_namespace_allowlist.clone());
+        self.indexing_status = self
+            .indexing_status
+            .with_root_namespace_allowlist(root_namespace_allowlist);
+        self
+    }
+
     pub fn with_resolver_registry(mut self, registry: Arc<ColumnResolverRegistry>) -> Self {
         self.pipeline = self.pipeline.with_resolver_registry(registry);
         self
