@@ -54,7 +54,7 @@ approved_commit() {
   approvals="$(api "projects/$PROJECT_ID/merge_requests/$iid/approvals")"
   versions="$(api --paginate "projects/$PROJECT_ID/merge_requests/$iid/versions?per_page=100" | jq -s -c 'add // []')"
   jq -n -r --argjson approvals "$approvals" --argjson versions "$versions" --argjson author "$author_id" '
-    def epoch: sub("\\.[0-9]+"; "") | fromdateiso8601;
+    def epoch: (sub("\\.[0-9]+"; "") | fromdateiso8601) + ((capture("(?<fraction>\\.[0-9]+)").fraction)? // "0" | tonumber);
     if ($approvals.approved != true) or ($approvals.approvals_left != 0)
       or ([$approvals.approved_by[] | select(.user.id != $author)] | length) == 0
       or any($approvals.approved_by[]; .approved_at == null) then empty
@@ -62,8 +62,8 @@ approved_commit() {
       [$approvals.approved_by[].approved_at | epoch] as $times
       | ($times | min) as $first | ($times | max) as $last
       | [$versions[] | {sha: .head_commit_sha, at: (.created_at | epoch)}] as $all
-      | [$all[] | select(.at <= $first)] | max_by(.at) as $approved
-      | if $approved == null or any($all[]; .at > $first and .at <= $last) then empty
+      | [$all[] | select(.at < $first)] | max_by(.at) as $approved
+      | if $approved == null or any($all[]; .at >= $first and .at <= $last) then empty
         else $approved.sha end
     end'
 }

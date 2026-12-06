@@ -76,6 +76,9 @@ push_mr 7 feature7.txt seven && APPROVED7="${HEADS[7]}" && add_version 7 "$APPRO
 push_mr 7 feature7.txt "seven, after approval" && add_version 7 "${HEADS[7]}" 10
 push_mr 8 feature8.txt eight && add_version 8 "${HEADS[8]}" 60
 push_mr 8 feature8.txt "eight, between approvals" && add_version 8 "${HEADS[8]}" 20 && approve 8 0 50 30 60 10
+push_mr 9 feature9.txt nine && APPROVED9="${HEADS[9]}" && add_version 9 "$APPROVED9" 60 && approve 9 0 50 30
+push_mr 9 feature9.txt "nine, same second as the approval"
+jq -n -c --arg sha "${HEADS[9]}" --arg at "$(jq -r '.approved_by[0].approved_at | sub("\\.000Z$"; ".500Z")' "$FIXTURES/api/approvals-9.json")" '{head_commit_sha: $sha, created_at: $at}' >> "$FIXTURES/api/versions-9.jsonl"
 
 git -C "$SEED" checkout --quiet --detach "$BASE"
 commit_files "main moves" app.txt main
@@ -84,7 +87,7 @@ git -C "$SEED" push --quiet "$ORIGIN" HEAD:refs/heads/main
 write_mrs() {
   jq -n -c '[$ARGS.positional[] | tonumber | {iid: ., author: {id: (. + 100)}}]' --args "$@" > "$FIXTURES/api/mrs.json"
 }
-write_mrs 1 2 3 4 5 6 7 8
+write_mrs 1 2 3 4 5 6 7 8 9
 
 cat > "$FIXTURES/bin/glab" <<'STUB'
 #!/usr/bin/env bash
@@ -135,8 +138,8 @@ check "dry run pushes nothing" "" "$(branch)"
 
 run false
 check "live run succeeds" "0" "$status"
-check "merges fully approved merge requests at their approved commit" \
-  "!1@${HEADS[1]} !5@${HEADS[5]} !7@$APPROVED7" "$(trailer Orbit-Next-Merge-Requests)"
+check "merges fully approved merge requests at their approved commit, also when a commit lands in the same second as the approval" \
+  "!1@${HEADS[1]} !5@${HEADS[5]} !7@$APPROVED7 !9@$APPROVED9" "$(trailer Orbit-Next-Merge-Requests)"
 check "records the schema merge request" "5@${HEADS[5]}" "$(trailer Orbit-Next-Schema-MR)"
 check "records the main commit it started from" "$(git -C "$ORIGIN" rev-parse refs/heads/main)" "$(trailer Orbit-Next-Main)"
 check "starts from main" "0" "$(git -C "$ORIGIN" merge-base --is-ancestor refs/heads/main refs/heads/orbit-next; echo $?)"
