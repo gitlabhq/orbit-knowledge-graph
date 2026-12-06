@@ -720,6 +720,21 @@ pub(crate) fn stage_rules(n: Node<'_>) -> Option<Node<'_>> {
     }
 }
 
+const FORMS: &[&str] = &[
+    "super",
+    "first",
+    "every",
+    "map",
+    "union",
+    "intersect",
+    "difference",
+    "group",
+    "reach",
+    "is",
+    "attr",
+    "text",
+];
+
 pub(crate) fn signature(e: Node<'_>) -> R<(bool, String, Vec<String>)> {
     let head = text(e);
     let (replaces, written) = match head.strip_prefix("override ") {
@@ -731,7 +746,17 @@ pub(crate) fn signature(e: Node<'_>) -> R<(bool, String, Vec<String>)> {
     let name = parse::text(parts.next().expect("a head names its definition")).to_owned();
     let params = parts
         .map(|p| parse::text(parse::first(p)).to_owned())
-        .collect();
+        .collect::<Vec<String>>();
+    if let Some(taken) = std::iter::once(&name)
+        .chain(&params)
+        .find(|n| FORMS.contains(&n.as_str()))
+    {
+        return Err(fail(
+            e,
+            "reserved_name",
+            format!("{taken} is a core form and cannot be redefined"),
+        ));
+    }
     Ok((replaces, name, params))
 }
 

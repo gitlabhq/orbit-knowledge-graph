@@ -340,7 +340,6 @@ define:
   def_or_scope(ROOT):
     '(__def)': '$ROOT'
     '(__scope)': '$ROOT'
-  'intersect(a, b)': 'difference(a, difference(a, b))'
   fills(ROOT, role):
     '(__def #callable) when role | text(match, "^callable$")': '$ROOT'
     '(__def #value) when role | text(match, "^value$")': '$ROOT'

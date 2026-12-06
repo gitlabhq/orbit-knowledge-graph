@@ -356,7 +356,7 @@ impl Scope<'_> {
                 "reach" => return self.reach(call),
                 "is" => return self.is(call),
                 "attr" => return self.attr(call),
-                "text" if self.var("text").is_none() => return self.text_op(call),
+                "text" => return self.text_op(call),
                 _ => {}
             }
             let local = self.owner.map(|l| &self.locals[usize::from(l)]);
