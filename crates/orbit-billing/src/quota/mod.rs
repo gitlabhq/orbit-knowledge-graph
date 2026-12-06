@@ -22,6 +22,13 @@ const ERROR_DOMAIN: &str = "BILLING";
 const REASON_GITLAB_CREDITS_EXHAUSTED: &str = "GITLAB_CREDITS_EXHAUSTED";
 const CREDITS_EXHAUSTED_MESSAGE: &str = "GitLab credits exhausted";
 const CHECK_FAILED_MESSAGE: &str = "Unable to verify GitLab credits";
+const BLOCK_REASON_METADATA_KEY: &str = "block_reason";
+const BLOCK_REASON_ORBIT_USER_DEACTIVATED: &str = "orbit_user_deactivated";
+const BLOCK_REASON_ORBIT_USER_LIMIT_REACHED: &str = "orbit_user_limit_reached";
+const ORBIT_USER_DEACTIVATED_MESSAGE: &str =
+    "GitLab Orbit is turned off for your account. Contact your administrator.";
+const ORBIT_USER_LIMIT_REACHED_MESSAGE: &str =
+    "You reached your monthly GitLab Orbit limit. Contact your administrator.";
 
 pub use metrics::register as register_metrics;
 
@@ -248,18 +255,38 @@ impl QuotaService {
                     safe(CORRELATION_ID) = correlation_id.as_str(),
                     "quota gate decision: denied"
                 );
-                Err(credits_exhausted_status(CREDITS_EXHAUSTED_MESSAGE))
+                Err(denied_status(block_reason.as_deref()))
             }
         }
     }
 }
 
+fn denied_status(block_reason: Option<&str>) -> Status {
+    let (message, known_reason) = match block_reason {
+        Some(BLOCK_REASON_ORBIT_USER_DEACTIVATED) => (
+            ORBIT_USER_DEACTIVATED_MESSAGE,
+            Some(BLOCK_REASON_ORBIT_USER_DEACTIVATED),
+        ),
+        Some(BLOCK_REASON_ORBIT_USER_LIMIT_REACHED) => (
+            ORBIT_USER_LIMIT_REACHED_MESSAGE,
+            Some(BLOCK_REASON_ORBIT_USER_LIMIT_REACHED),
+        ),
+        _ => (CREDITS_EXHAUSTED_MESSAGE, None),
+    };
+    let metadata = known_reason
+        .map(|reason| (BLOCK_REASON_METADATA_KEY.to_string(), reason.to_string()))
+        .into_iter()
+        .collect();
+    error_info_status(message, metadata)
+}
+
 fn credits_exhausted_status(message: &str) -> Status {
-    let details = ErrorDetails::with_error_info(
-        REASON_GITLAB_CREDITS_EXHAUSTED,
-        ERROR_DOMAIN,
-        std::collections::HashMap::new(),
-    );
+    error_info_status(message, std::collections::HashMap::new())
+}
+
+fn error_info_status(message: &str, metadata: std::collections::HashMap<String, String>) -> Status {
+    let details =
+        ErrorDetails::with_error_info(REASON_GITLAB_CREDITS_EXHAUSTED, ERROR_DOMAIN, metadata);
     Status::with_error_details(Code::ResourceExhausted, message, details)
 }
 
@@ -513,6 +540,111 @@ mod tests {
             after > before,
             "record_decision must fire on deny (before={before}, after={after})"
         );
+    }
+
+    async fn blocking_server(body: &'static str) -> (String, Arc<AtomicUsize>) {
+        install_crypto();
+        let counter = Arc::new(AtomicUsize::new(0));
+        let c = counter.clone();
+        let app = Router::new().route(
+            crate::constants::CDOT_QUOTA_PATH,
+            get(move || {
+                let c = c.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    (
+                        AxumStatus::PAYMENT_REQUIRED,
+                        [
+                            ("content-type", "application/json"),
+                            ("cache-control", "max-age=300, private"),
+                        ],
+                        body,
+                    )
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{addr}"), counter)
+    }
+
+    fn deny_details(err: &Status) -> tonic_types::ErrorInfo {
+        assert_eq!(err.code(), tonic::Code::ResourceExhausted);
+        let info = err
+            .get_error_details()
+            .error_info()
+            .cloned()
+            .expect("deny status must carry an ErrorInfo detail");
+        assert_eq!(info.reason, REASON_GITLAB_CREDITS_EXHAUSTED);
+        assert_eq!(info.domain, ERROR_DOMAIN);
+        info
+    }
+
+    #[tokio::test]
+    async fn deactivated_user_gets_turned_off_message() {
+        let (url, _counter) = blocking_server(r#"{"block_reason":"orbit_user_deactivated"}"#).await;
+        let err = service_for(url)
+            .check(&inputs_with_source("mcp"))
+            .await
+            .unwrap_err();
+        let info = deny_details(&err);
+        assert_eq!(err.message(), ORBIT_USER_DEACTIVATED_MESSAGE);
+        assert_eq!(
+            info.metadata
+                .get(BLOCK_REASON_METADATA_KEY)
+                .map(String::as_str),
+            Some(BLOCK_REASON_ORBIT_USER_DEACTIVATED)
+        );
+    }
+
+    #[tokio::test]
+    async fn user_over_limit_gets_limit_reached_message() {
+        let (url, _counter) =
+            blocking_server(r#"{"block_reason":"orbit_user_limit_reached"}"#).await;
+        let err = service_for(url)
+            .check(&inputs_with_source("rest"))
+            .await
+            .unwrap_err();
+        let info = deny_details(&err);
+        assert_eq!(err.message(), ORBIT_USER_LIMIT_REACHED_MESSAGE);
+        assert_eq!(
+            info.metadata
+                .get(BLOCK_REASON_METADATA_KEY)
+                .map(String::as_str),
+            Some(BLOCK_REASON_ORBIT_USER_LIMIT_REACHED)
+        );
+    }
+
+    #[tokio::test]
+    async fn other_block_reasons_keep_credits_exhausted_message() {
+        for body in [
+            r#"{"block_reason":"usage_not_allowed"}"#,
+            r#"{"block_reason":"Orbit_User_Deactivated"}"#,
+            r#"{"block_reason":""}"#,
+            r#"{}"#,
+            "not json",
+        ] {
+            let (url, _counter) = blocking_server(body).await;
+            let err = service_for(url)
+                .check(&inputs_with_source("mcp"))
+                .await
+                .unwrap_err();
+            let info = deny_details(&err);
+            assert_eq!(err.message(), CREDITS_EXHAUSTED_MESSAGE, "body {body}");
+            assert!(info.metadata.is_empty(), "body {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn cached_deny_keeps_its_reason() {
+        let (url, counter) = blocking_server(r#"{"block_reason":"orbit_user_deactivated"}"#).await;
+        let svc = service_for(url);
+        for _ in 0..3 {
+            let err = svc.check(&inputs_with_source("mcp")).await.unwrap_err();
+            assert_eq!(err.message(), ORBIT_USER_DEACTIVATED_MESSAGE);
+        }
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
