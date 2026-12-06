@@ -339,18 +339,21 @@ async fn read_block_reason(response: reqwest::Response) -> Option<String> {
 }
 
 fn parse_max_age(header: Option<&HeaderValue>) -> Option<Duration> {
-    let raw = header?.to_str().ok()?;
+    let raw = header?.to_str().ok()?.to_ascii_lowercase();
+    let mut max_age = None;
     for directive in raw.split(',') {
         let directive = directive.trim();
-        if let Some(v) = directive
-            .strip_prefix("max-age=")
-            .or_else(|| directive.strip_prefix("max-age= "))
+        if directive == "no-store" || directive == "no-cache" {
+            return Some(Duration::ZERO);
+        }
+        if max_age.is_none()
+            && let Some(v) = directive.strip_prefix("max-age=")
             && let Ok(secs) = v.trim().parse::<u64>()
         {
-            return Some(Duration::from_secs(secs));
+            max_age = Some(Duration::from_secs(secs));
         }
     }
-    None
+    max_age
 }
 
 #[cfg(test)]
@@ -513,8 +516,46 @@ mod tests {
     #[test]
     fn ignores_non_max_age_directives() {
         let mut h = HeaderMap::new();
-        h.insert(CACHE_CONTROL, hv("no-cache, no-store"));
+        h.insert(CACHE_CONTROL, hv("private, must-revalidate"));
         assert_eq!(parse_max_age(h.get(CACHE_CONTROL)), None);
+    }
+
+    #[test]
+    fn no_store_and_no_cache_are_never_cached() {
+        for raw in [
+            "no-store",
+            "no-cache",
+            "max-age=300, no-store",
+            "No-Cache, max-age=60",
+        ] {
+            let mut h = HeaderMap::new();
+            h.insert(CACHE_CONTROL, hv(raw));
+            assert_eq!(
+                parse_max_age(h.get(CACHE_CONTROL)),
+                Some(Duration::ZERO),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn max_age_directive_is_case_insensitive() {
+        for raw in ["Max-Age=60", "private, MAX-AGE=60", "max-age= 60"] {
+            let mut h = HeaderMap::new();
+            h.insert(CACHE_CONTROL, hv(raw));
+            assert_eq!(
+                parse_max_age(h.get(CACHE_CONTROL)),
+                Some(Duration::from_secs(60)),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn zero_max_age_is_never_cached() {
+        let mut h = HeaderMap::new();
+        h.insert(CACHE_CONTROL, hv("max-age=0, private"));
+        assert_eq!(parse_max_age(h.get(CACHE_CONTROL)), Some(Duration::ZERO));
     }
 
     #[test]

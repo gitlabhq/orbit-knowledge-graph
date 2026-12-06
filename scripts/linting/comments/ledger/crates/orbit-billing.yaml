@@ -18,9 +18,9 @@
   lines: 3
 "crates/orbit-billing/src/quota/cache.rs":
 - category: magic-value
-  reason: "Tradeoff: without jitter, the fleet misses the cache in lockstep when CustomersDot sends equal max-age values."
-  preview: "// ±10% jitter staggers expiry across instances that all populate their…"
-  hash: d068d7ea80dc62df
+  reason: "Tradeoff: without jitter, the fleet misses the cache in lockstep; jitter only shortens, so a decision never outlives CustomersDot's max-age."
+  preview: "// Up to 20% jitter below max-age staggers expiry across instances that…"
+  hash: 7941942ffd6bdba2
   lines: 3
 - category: upstream
   reason: "Dropping the gauge handle deregisters the OTel callback, so the field must stay."

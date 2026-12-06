@@ -13,12 +13,12 @@ struct CachedDecision {
     expires_at: Instant,
 }
 
-// ±10% jitter staggers expiry across instances that all populate their caches
-// from the same CustomersDot response. Without it, a fleet-wide cache miss happens
-// in lockstep whenever CustomersDot hands out identical max-age values.
+// Up to 20% jitter below max-age staggers expiry across instances that populate
+// their caches from the same CustomersDot response, and never keeps a decision
+// longer than CustomersDot allowed, so a limit change applies on time.
 fn jittered(ttl: Duration) -> Duration {
     let nanos = ttl.as_nanos() as f64;
-    let factor = 0.9_f64 + rand::random::<f64>() * 0.2_f64;
+    let factor = 0.8_f64 + rand::random::<f64>() * 0.2_f64;
     Duration::from_nanos((nanos * factor).max(0.0) as u64)
 }
 
@@ -227,19 +227,142 @@ mod tests {
     }
 
     #[test]
-    fn jitter_stays_within_plus_minus_10_percent() {
+    fn jitter_never_extends_max_age() {
         let base = Duration::from_secs(600);
-        let low = base.mul_f64(0.9);
-        let high = base.mul_f64(1.1);
-        for _ in 0..200 {
+        let low = base.mul_f64(0.8);
+        for _ in 0..1000 {
             let j = jittered(base);
             assert!(
-                j >= low && j <= high,
-                "jittered TTL {:?} outside ±10% of {:?}",
+                j >= low && j <= base,
+                "jittered TTL {:?} outside [80%, 100%] of {:?}",
                 j,
                 base
             );
         }
+    }
+
+    #[test]
+    fn jitter_keeps_zero_ttl_at_zero() {
+        assert_eq!(jittered(Duration::ZERO), Duration::ZERO);
+    }
+
+    async fn sequence_server(
+        responses: Vec<(AxumStatus, &'static str, &'static str)>,
+    ) -> (String, Arc<AtomicUsize>) {
+        install_crypto();
+        let counter = Arc::new(AtomicUsize::new(0));
+        let c = counter.clone();
+        let responses = Arc::new(responses);
+        let app = Router::new().route(
+            crate::constants::CDOT_QUOTA_PATH,
+            get(move || {
+                let c = c.clone();
+                let responses = responses.clone();
+                async move {
+                    let n = c.fetch_add(1, Ordering::SeqCst);
+                    let (status, cache_control, body) = responses[n.min(responses.len() - 1)];
+                    (status, [("cache-control", cache_control)], body)
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{addr}"), counter)
+    }
+
+    fn cache_for(url: String) -> QuotaCache {
+        let client = QuotaClient::new(
+            url,
+            QuotaAuth::AdminToken {
+                user: "test@example.com".into(),
+                token: "test-token".into(),
+            },
+            Duration::from_secs(5),
+            Duration::from_secs(3600),
+        )
+        .unwrap();
+        QuotaCache::new(Arc::new(client), 1024)
+    }
+
+    #[tokio::test]
+    async fn short_max_age_deny_expires_on_time() {
+        let (url, counter) = sequence_server(vec![
+            (
+                AxumStatus::PAYMENT_REQUIRED,
+                "max-age=1, private",
+                r#"{"block_reason":"orbit_user_deactivated"}"#,
+            ),
+            (AxumStatus::OK, "max-age=60, private", ""),
+        ])
+        .await;
+        let cache = cache_for(url);
+
+        assert_eq!(
+            cache.check(request_with("1")).await,
+            (
+                QuotaGateDecision::Deny(Some("orbit_user_deactivated".into())),
+                CacheOutcome::Miss
+            )
+        );
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert_eq!(
+            cache.check(request_with("1")).await,
+            (QuotaGateDecision::Allow, CacheOutcome::Miss)
+        );
+        assert_eq!(counter.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn no_store_and_zero_max_age_decisions_are_not_reused() {
+        for cache_control in ["no-store", "max-age=0, private"] {
+            let (url, counter) = sequence_server(vec![(
+                AxumStatus::PAYMENT_REQUIRED,
+                cache_control,
+                r#"{"block_reason":"orbit_user_limit_reached"}"#,
+            )])
+            .await;
+            let cache = cache_for(url);
+            for _ in 0..3 {
+                assert_eq!(cache.check(request_with("1")).await.1, CacheOutcome::Miss);
+            }
+            assert_eq!(counter.load(Ordering::SeqCst), 3, "{cache_control}");
+        }
+    }
+
+    #[tokio::test]
+    async fn decisions_are_cached_per_user_and_namespace() {
+        let (url, counter) = sequence_server(vec![
+            (
+                AxumStatus::PAYMENT_REQUIRED,
+                "max-age=300, private",
+                r#"{"block_reason":"orbit_user_deactivated"}"#,
+            ),
+            (AxumStatus::OK, "max-age=300, private", ""),
+        ])
+        .await;
+        let cache = cache_for(url);
+
+        let denied = request_with("1");
+        let mut other_user = request_with("2");
+        other_user.key.root_namespace_id = denied.key.root_namespace_id.clone();
+        let mut other_namespace = request_with("1");
+        other_namespace.key.root_namespace_id = "other".into();
+
+        assert!(matches!(
+            cache.check(denied).await.0,
+            QuotaGateDecision::Deny(_)
+        ));
+        assert_eq!(cache.check(other_user).await.0, QuotaGateDecision::Allow);
+        assert_eq!(
+            cache.check(other_namespace).await.0,
+            QuotaGateDecision::Allow
+        );
+        assert!(matches!(
+            cache.check(request_with("1")).await,
+            (QuotaGateDecision::Deny(_), CacheOutcome::Hit)
+        ));
+        assert_eq!(counter.load(Ordering::SeqCst), 3);
     }
 
     #[test]
