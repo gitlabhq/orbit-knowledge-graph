@@ -99,9 +99,9 @@ define:
   namespace_name(ROOT): >-
     reach(file($ROOT), '(%import_kinds $ROOT:(__name "*" (__alias)))' by local_name($ROOT), key: @$ROOT)
   namespace_miss(ROOT, M):
-    '_ when offered(M, $ROOT | read | is_file) | callable': none
+    '_ when export_or_module(M, $ROOT | read | is_file) | callable': none
     '_': '$ROOT | namespace_name'
-  offered(name, module):
+  export_or_module(name, module):
     body: 'exported(name, module) or module'
   wildcard_miss(ROOT, object):
     '_ when $ROOT | reach(calls.site, 1)': none
@@ -124,8 +124,8 @@ define:
       '_': '$ROOT'
   reexported(ROOT, N):
     '$I:(%import_kinds $ROOT:(__name (__package)))': '$I | modules'
-    '$I:(%import_kinds $ROOT:(__name "*"))': 'offered($N, $I | modules) or offered($ROOT, $I | modules)'
-    '$I:(%import_kinds $ROOT:__name)': 'offered($ROOT, $I | modules)'
+    '$I:(%import_kinds $ROOT:(__name "*"))': 'export_or_module($N, $I | modules) or export_or_module($ROOT, $I | modules)'
+    '$I:(%import_kinds $ROOT:__name)': 'export_or_module($ROOT, $I | modules)'
   producing(ROOT):
     '(__call #unwrapped)': '$ROOT | reach(calls.site, 1) | unwrapped_return'
     '(__call (__callee $M:__member))': '$ROOT | reach(calls.site, 1) | returned or chained($ROOT, $M) | returned or $ROOT | type'
@@ -170,17 +170,17 @@ stages:
       - '$I:(%import_kinds $ROOT:(__name (__package))) when $I | modules':
           imports: { from: $ROOT, to: '$I | modules | elsewhere(file($ROOT))' }
       - '$I:(%import_kinds $ROOT:__name) when $I | modules':
-          imports: { from: $ROOT, to: 'offered(written($ROOT), $I | modules) | elsewhere(file($ROOT))' }
+          imports: { from: $ROOT, to: 'export_or_module(written($ROOT), $I | modules) | elsewhere(file($ROOT))' }
       - '$I:(%import_kinds $ROOT:__name)':
-          imports: { from: $ROOT, to: 'offered(written($ROOT), $I | submodule($ROOT)) | elsewhere(file($ROOT))' }
+          imports: { from: $ROOT, to: 'export_or_module(written($ROOT), $I | submodule($ROOT)) | elsewhere(file($ROOT))' }
 
     call:
       - '(__call (__callee $M:(__member $O:__object))) when $O | read | is_file':
-          calls: { to: 'offered($M, $O | read | is_file) | callable | elsewhere(file($ROOT))', site: $ROOT }
-          imports: { from: '$O | namespace_name', to: 'offered($M, $O | read | is_file) | callable | elsewhere(file($ROOT))' }
+          calls: { to: 'export_or_module($M, $O | read | is_file) | callable | elsewhere(file($ROOT))', site: $ROOT }
+          imports: { from: '$O | namespace_name', to: 'export_or_module($M, $O | read | is_file) | callable | elsewhere(file($ROOT))' }
           fallbacks: { to: '$O | namespace_miss($M)', site: $ROOT }
       - '(__call (__callee $M:(__member $O:(__object (__member))))) when $O | namespace_of':
-          calls: { to: 'offered($M, $O | namespace_of) | callable | elsewhere(file($ROOT))', site: $ROOT }
+          calls: { to: 'export_or_module($M, $O | namespace_of) | callable | elsewhere(file($ROOT))', site: $ROOT }
       - '(__call (__callee $M:(__member $O:__object $D:(__dispatch !(__object)))))':
           calls: { to: '$O | type | dispatched($D | type, $M)', site: $ROOT }
       - '(__call (__callee $M:(__member $O:__object (__dispatch (__object))))) when $O | type | is_contract':
