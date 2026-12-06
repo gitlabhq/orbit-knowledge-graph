@@ -28,6 +28,8 @@
 /.vale/
 .markdownlint-cli2.yaml
 /docs/.rumdl/rumdl.toml
+/docs/AGENTS.md
+/docs/MEMORY.md
 
 ## Localization files that do not need `*` rule approval,
 ## but still require an approval from a Localization team DRI or the Orbit team.
