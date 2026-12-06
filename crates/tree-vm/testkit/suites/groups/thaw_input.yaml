@@ -25,7 +25,7 @@ modules:
       link:
         next:
           - '(item $R:ref)':
-              next: { from: $ROOT, to: "select(each, '(item)' by @$ROOT, @$R)" }
+              next: { from: $ROOT, to: "reach(each, '(item)' by @$ROOT, key: @$R)" }
 inputs:
   - { label: a, tree: { item: { sym: p, children: [ { ref: q } ] } } }
   - { label: b, tree: { item: q } }

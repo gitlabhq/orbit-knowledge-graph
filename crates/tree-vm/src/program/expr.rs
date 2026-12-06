@@ -51,7 +51,6 @@ pub enum Expr {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Each {
     First,
-    Every,
     Map,
 }
 
@@ -600,7 +599,6 @@ impl Scope<'_> {
         let slot = self.slots.borrow_mut().slot(text(first(lambda)));
         let body = self.expr(lambda.children().nth(1).expect("a lambda body"))?;
         let each = match call.name {
-            "every" => Each::Every,
             "map" => Each::Map,
             _ => Each::First,
         };

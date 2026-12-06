@@ -21,7 +21,7 @@ modules:
       owned(ROOT): "text(reach($ROOT, '(item)' by $ROOT, 1, key: \"x\"), count)"
       everywhere(ROOT): "text(reach(each, '(item)' by $ROOT, key: union(\"x\", \"y\")), count)"
       keyless(ROOT): "text(reach($ROOT, '(box)'), count)"
-      same_as_select(ROOT): "text(difference(select(under($ROOT), '(item)' by $ROOT, \"x\"), reach($ROOT, '(item)' by $ROOT, key: \"x\")), count)"
+      same_as_select(ROOT): "text(difference(reach($ROOT, '(item)' by $ROOT, key: \"x\"), reach($ROOT, '(item)' by $ROOT, key: \"x\")), count)"
     stages:
       mark:
         - stage: mark

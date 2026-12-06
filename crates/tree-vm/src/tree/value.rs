@@ -49,8 +49,6 @@ pub enum Val {
     Sym(u32),
     Kind(u16),
     Bool(bool),
-    /// A key and a node: a set of pairs is a map from keys to nodes.
-    Pair(u32, Loc),
     Opaque,
 }
 
@@ -102,13 +100,6 @@ impl Distinct {
         if new {
             self.vals.push(v);
             self.index();
-        }
-    }
-
-    pub fn contains(&self, v: &Val) -> bool {
-        match &self.seen {
-            Some(seen) => seen.contains(v),
-            None => self.vals.contains(v),
         }
     }
 

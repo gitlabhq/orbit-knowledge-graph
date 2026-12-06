@@ -25,7 +25,7 @@ use crate::tree::edit::Edit;
 use crate::tree::graph::Graph;
 use crate::tree::symbols::{Symbols, TreeSet};
 use crate::tree::value::{Distinct, Loc, Val, Vals};
-use crate::tree::{Edge, EdgeKind, GroupIds, Node, Trees, split, tree_id};
+use crate::tree::{EdgeKind, GroupIds, Node, Trees, split, tree_id};
 
 type Args = SmallVec<[Vals; 3]>;
 
@@ -187,11 +187,6 @@ impl<'t> Vm<'t> {
     ) -> &'t [Loc] {
         self.ends(kind, from)
             .map_or(&[], |g| g.by_value(slot, kind, from, value))
-    }
-
-    pub(crate) fn edges_from(&mut self, kind: EdgeKind, from: Loc) -> Vec<Edge> {
-        self.ends(kind, from)
-            .map_or_else(Vec::new, |g| g.edges_from(kind, from).copied().collect())
     }
 
     /// Whether a lookup from the running tree reaches `at`: within its own input, anywhere its

@@ -20,7 +20,7 @@ modules:
       product:
         product:
           - '(item !(item))':
-              next: { from: 'ancestors($ROOT)', to: 'ancestors($ROOT)' }
+              next: { from: 'reach($ROOT, parent)', to: 'reach($ROOT, parent)' }
 inputs:
   - { label: deep, generate: { root: unit, kind: item, depth: 1000 } }
 config: { budgets: { link_steps: { steps: 1000 } } }

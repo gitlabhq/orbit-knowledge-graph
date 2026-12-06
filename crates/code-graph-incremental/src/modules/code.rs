@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use tree_vm::Function;
 use tree_vm::Val;
 use tree_vm::ext::{Loc, Module, Vals, function};
-use tree_vm::stock::{Opts, edit};
+use tree_vm::stock::{Opts, edit, text};
 
 pub struct Code;
 
@@ -42,6 +42,32 @@ static FUNCTIONS: &[Function<Code>] = &[
         }
         out
     }),
+    function!(reads [tree], writes [], cache on, "map_prefix", [one, one, one], |c, a| edit(c, a, map_prefix)),
+    function!(reads [tree], writes [], cache on, "prefix_patterns", [one], |c, a| {
+        let Some(path) = a[0].first().and_then(|&v| text(c, v)).map(str::to_owned) else {
+            return Vals::new();
+        };
+        let vocab = c.vocab();
+        let exact = std::iter::once(0)
+            .chain(path.match_indices('/').map(|(at, _)| at))
+            .chain(std::iter::once(path.len()))
+            .map(|at| vocab.sym(&path[..at]));
+        let star = path
+            .char_indices()
+            .map(|(at, _)| at)
+            .chain(std::iter::once(path.len()))
+            .map(|at| vocab.sym(&format!("{}*", &path[..at])));
+        let keys: rustc_hash::FxHashSet<u32> = exact.chain(star).collect();
+        keys.into_iter().map(Val::Sym).collect()
+    }),
+    function!(reads [tree], writes [], cache on, "longest_first", [set], |c, a| {
+        let mut vals: Vec<(usize, Val)> = a[0]
+            .iter()
+            .map(|&v| (text(c, v).map_or(0, str::len), v))
+            .collect();
+        vals.sort_by_key(|&(len, _)| std::cmp::Reverse(len));
+        vals.into_iter().map(|(_, v)| v).collect()
+    }),
     function!(reads [tree], writes [], cache on, "keep_last", [one, one, one, one], |c, a| {
         let cut = std::cell::Cell::new(false);
         let kept = edit(c, a, |s, o| {
@@ -68,6 +94,20 @@ static FUNCTIONS: &[Function<Code>] = &[
         collapse_index
     )),
 ];
+
+fn map_prefix<'s>(path: &'s str, o: &Opts<'s>) -> Cow<'s, str> {
+    let (pattern, to) = (o.lit(1), o.lit(2));
+    let mapped = match (pattern.strip_suffix('*'), to.strip_suffix('*')) {
+        (Some(prefix), Some(target)) => path
+            .strip_prefix(prefix)
+            .map(|rest| format!("{target}{rest}")),
+        _ => path
+            .strip_prefix(pattern)
+            .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+            .map(|rest| format!("{to}{rest}")),
+    };
+    mapped.map_or(Cow::Borrowed(""), Cow::Owned)
+}
 
 fn keep_last<'s>(s: &'s str, o: &Opts<'s>) -> Cow<'s, str> {
     let (sep, segments, bytes) = (o.lit(1), o.num(2), o.num(3));

@@ -61,7 +61,7 @@ impl Vm<'_> {
             } => {
                 let keys: Vec<u32> = match by {
                     Some(by) => (self.value(by, env).into_iter())
-                        .filter_map(|k| self.symbol(k))
+                        .filter_map(|k| self.text(k))
                         .collect(),
                     None => Vec::new(),
                 };
@@ -102,7 +102,6 @@ impl Vm<'_> {
     ) -> Vals {
         let list = self.value(list, env);
         let saved = std::mem::take(&mut env[slot]);
-        let mut kept: Option<Vals> = None;
         let mut out = Distinct::default();
         for &v in &list {
             let alive = match each {
@@ -121,23 +120,10 @@ impl Vm<'_> {
                 }
                 Each::First => {}
                 Each::Map => out.extend(got),
-                Each::Every => {
-                    kept = Some(match kept.take() {
-                        None => got,
-                        Some(mut k) => {
-                            let got: FxHashSet<Val> = got.into_iter().collect();
-                            k.retain(|x| got.contains(x));
-                            k
-                        }
-                    });
-                }
             }
         }
         env[slot] = saved;
-        match each {
-            Each::Every => kept.unwrap_or_default(),
-            _ => out.into_vals(),
-        }
+        out.into_vals()
     }
 
     fn group(
@@ -158,7 +144,7 @@ impl Vm<'_> {
                 return Vals::new();
             }
             for k in self.bind(env, kslot, v.one(), &key.1) {
-                let Some(k) = self.symbol(k) else { continue };
+                let Some(k) = self.text(k) else { continue };
                 let n = *at.entry(k).or_insert_with(|| {
                     groups.push(Distinct::default());
                     groups.len() - 1
@@ -184,7 +170,7 @@ impl Vm<'_> {
                     let mut best: Option<(Val, Option<u32>)> = None;
                     for &m in &members {
                         let by = self.bind(env, slot, m.one(), body);
-                        let by = by.first().and_then(|&b| self.symbol(b));
+                        let by = by.first().and_then(|&b| self.text(b));
                         if best.is_none_or(|(_, b)| self.order(by, b) == want) {
                             best = Some((m, by));
                         }
@@ -383,29 +369,22 @@ impl Vm<'_> {
         out.into_vals()
     }
 
-    fn symbol(&self, v: Val) -> Option<u32> {
-        match v {
-            Val::Pair(k, _) => Some(k),
-            v => self.text(v),
-        }
-    }
-
     fn text_op(&mut self, value: &Expr, op: &TextOp, env: &mut [Vals]) -> Vals {
         let vals = self.value(value, env);
         let syms = &self.symbols().syms;
         let intern = |s: &str| (!s.is_empty()).then(|| Val::Sym(syms.intern(s)));
-        let texts: SmallVec<[u32; 2]> = vals.iter().filter_map(|&v| self.symbol(v)).collect();
+        let texts: SmallVec<[u32; 2]> = vals.iter().filter_map(|&v| self.text(v)).collect();
         let arg = |vm: &mut Self, e: &Expr, env: &mut [Vals]| {
             let v = vm.value(e, env);
             v.first()
-                .and_then(|&v| vm.symbol(v))
+                .and_then(|&v| vm.text(v))
                 .map_or("", |s| syms.name(s))
         };
         let out: Distinct = match op {
             TextOp::Match(re) => {
                 let re = &self.view.engine.image.runtime.regexes[*re as usize];
                 return (vals.iter())
-                    .filter(|&&v| self.symbol(v).is_some_and(|s| re.is_match(syms.name(s))))
+                    .filter(|&&v| self.text(v).is_some_and(|s| re.is_match(syms.name(s))))
                     .copied()
                     .collect();
             }

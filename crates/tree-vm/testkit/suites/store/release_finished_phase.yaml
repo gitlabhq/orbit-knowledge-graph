@@ -20,7 +20,7 @@ modules:
     define:
       twice(ROOT, X):
         cache: on
-        body: 'X | concat("::", X)'
+        body: 'X | regex_loop("^(w)$", "$1::$1")'
     stages:
       mark:
         - stage: mark
@@ -29,7 +29,7 @@ modules:
       copy:
         - stage: copy
           rewrite:
-            - '$I:(item #twice)': '#copied=$I | tag("twice")'
+            - '$I:(item #twice)': '#copied=$I | reach(tag: twice)'
 inputs:
   - label: a
     tree:

@@ -1,4 +1,4 @@
-name: text functions map and concat
+name: text join over present values
 pipeline: |
   layers: [core]
   scopes: []
@@ -16,25 +16,18 @@ modules:
       name: mark
       layer: core
       applies: all
-    data:
-      pairs: ["rb:ruby", "+=:add_assign"]
+    define:
+      pair(left, right): 'text(union(left, right), join, "::")'
     stages:
       mark:
         - stage: mark
           rewrite:
-            - '(item "+=")': '#map=@$ROOT | map(%pairs)'
-            - '(item "py")': '#map=@$ROOT | map(%pairs)'
-            - '(item "a" $E?:missing)': '#both=@$ROOT | concat("::", "b") #second=$E | concat("::", "b") #neither=$E | concat("::", $E)'
+            - '(item "a")': '#both=@$ROOT | pair("b")'
 inputs:
   - label: a
     tree:
       unit:
-        - item: "+="
-        - item: "py"
         - item: "a"
 expect:
   tags:
-  - "a/0 #map=add_assign"
-  - "a/1 #map=py"
-  - "a/2 #both=a::b"
-  - "a/2 #second=b"
+  - "a/0 #both=a::b"

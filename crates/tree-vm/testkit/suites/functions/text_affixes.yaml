@@ -20,14 +20,14 @@ modules:
       mark:
         - stage: mark
           rewrite:
-            - '(item "::A::B")': '#strip=@$ROOT | strip("::")'
-            - '(item "A")': '#strip=@$ROOT | strip("::")'
-            - '(item "List<T>")': '#strip_suffix=@$ROOT | strip_suffix(">")'
-            - '(item "a.b.c")': '#last=@$ROOT | split_last(".") #first=@$ROOT | split_first(".")'
-            - '(item "abc")': '#last=@$ROOT | split_last(".")'
-            - '(item "a::b::c")': '#replace=@$ROOT | replace("::", "/")'
-            - '(item "x")': '#prepend=@$ROOT | prepend("./")'
-            - '(item "AbC")': '#lowercase=@$ROOT | lowercase'
+            - '(item "::A::B")': '#strip=@$ROOT | text(regex, "^::", "")'
+            - '(item "A")': '#strip=@$ROOT | text(regex, "^::", "")'
+            - '(item "List<T>")': '#strip_suffix=@$ROOT | text(regex, ">$", "")'
+            - '(item "a.b.c")': '#last=@$ROOT | text(regex, "(?s)^.*[.]", "") #first=@$ROOT | text(regex, "(?s)[.].*$", "")'
+            - '(item "abc")': '#last=@$ROOT | text(regex, "(?s)^.*[.]", "")'
+            - '(item "a::b::c")': '#replace=@$ROOT | text(regex, "::", "/")'
+            - '(item "x")': '#prepend=@$ROOT | text(regex, "^", "./")'
+            - '(item "AbC")': '#lowercase=@$ROOT | text(lower)'
 inputs:
   - label: a
     tree:

@@ -1554,7 +1554,7 @@ impl<'a> Compiler<'a> {
                     Some(((kind, lacking), target)) => {
                         m.edge = Some((kind, lacking));
                         Expr::Each(
-                            crate::program::expr::Each::Every,
+                            crate::program::expr::Each::Map,
                             Box::new(Expr::Edges(kind, lacking)),
                             target,
                             Box::new(value),
@@ -1747,7 +1747,16 @@ impl<'a> Compiler<'a> {
         let to = expr(scope, &to)?;
         let from = match &from {
             Some(from) => expr(scope, from)?,
-            None => self.core("scope", vec![Expr::Var(0)]),
+            None => Expr::Or(
+                Box::new(Expr::Reach {
+                    start: Box::new(Expr::Var(0)),
+                    step: crate::program::expr::Step::Scope,
+                    each: None,
+                    depth: Some(1),
+                    by: None,
+                }),
+                Box::new(Expr::Var(0)),
+            ),
         };
         let literal = |value: &Parsed| {
             let name = word(value.top()).map(str::to_owned);
@@ -1778,7 +1787,7 @@ impl<'a> Compiler<'a> {
             .chain(values)
             .collect();
         Ok(Expr::Each(
-            crate::program::expr::Each::Every,
+            crate::program::expr::Each::Map,
             Box::new(to),
             slot,
             Box::new(self.core("edge", args)),

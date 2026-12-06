@@ -18,7 +18,7 @@ modules:
       layer: shared
       applies: all
     define:
-      parent(ROOT): '$ROOT | ancestors'
+      parent(ROOT): '$ROOT | reach(parent)'
     stages:
       settle:
         - stage: tidy
@@ -37,7 +37,7 @@ modules:
       layer: scoped
       applies: { scope: two }
     define:
-      shout(ROOT): '$ROOT | root'
+      shout(ROOT): "$ROOT | reach(parent, a => is(a, '(unit)'))"
 scopes: [one, two]
 whole:
   all: { unit: [] }

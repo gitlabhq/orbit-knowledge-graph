@@ -1,4 +1,4 @@
-name: node functions field, tag and kind_name
+name: node reads by field, tag and kind
 pipeline: |
   layers: [core]
   scopes: []
@@ -16,6 +16,10 @@ modules:
       name: mark
       layer: core
       applies: all
+    define:
+      path_of(ROOT): 'first(reach(ROOT, field: path) | text, ROOT | text)'
+      other_of(ROOT): 'first(reach(ROOT, field: other) | text, ROOT | text)'
+      fqn_of(ROOT): 'reach(ROOT, tag: fqn)'
     stages:
       mark:
         - stage: fqn
@@ -24,7 +28,7 @@ modules:
             - '(method "m")': '#fqn=pkg.C.m'
         - stage: read
           rewrite:
-            - '(method "m")': '#path=$ROOT | field("path") #other=$ROOT | field("other") #tag=$ROOT | tag("fqn") #kind=$ROOT | kind_name'
+            - '(method "m")': '#path=$ROOT | path_of #other=$ROOT | other_of #tag=$ROOT | fqn_of #kind=$ROOT | attr(kind)'
 inputs:
   - label: a
     tree:

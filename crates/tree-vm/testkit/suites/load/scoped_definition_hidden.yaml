@@ -18,7 +18,7 @@ modules:
       layer: shared
       applies: all
     define:
-      parent(ROOT): '$ROOT | ancestors'
+      parent(ROOT): '$ROOT | reach(parent)'
     stages:
       settle:
         - stage: tidy
@@ -30,8 +30,8 @@ modules:
       layer: scoped
       applies: { scope: one }
     define:
-      shout(ROOT): '$ROOT | root'
-      keyed(ROOT): "select(each, '(item)' by shout($ROOT), $ROOT)"
+      shout(ROOT): "$ROOT | reach(parent, a => is(a, '(unit)'))"
+      keyed(ROOT): "reach(each, '(item)' by shout($ROOT), key: $ROOT)"
     stages:
       shape:
         - stage: normalize
