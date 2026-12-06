@@ -13,7 +13,7 @@ define:
   own_export(name, module):
     cache: off
     body:
-      '_ when module | text(regex, "(?s)^.*(?:[.](h|hh|hpp|hxx)$).*$", "<>") | intersect("<>")': >-
+      '_ when module | text(match, "[.](h|hh|hpp|hxx)$")': >-
         first(super(name, module),
         reach(difference(reach(files, '(__source_file)' by $ROOT | stem, key: module | stem), module), '(__def $N:__defname)', 1, key: name),
         reach(reach(files, '(__source_file)' by $ROOT | text(regex, "^(.*/)?([^/]*)[.](c|cc|cpp|cxx|m)$", "$2"), key: module | stem | text(regex, "(?s)^.*/", "")), '(__def $N:__defname)', 1, key: name))

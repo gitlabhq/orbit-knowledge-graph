@@ -48,7 +48,7 @@ define:
     '(__call $K:__callee)': >-
       reach($ROOT, scope, s => reach(reopened(s) | seen_from($ROOT), '(__def $N:__defname)', 1, key: @$K))
   reopened(ROOT):
-    '(__def) when intersect(text($ROOT | reach(tag: flavor)), text("namespace"))': 'other_parts($ROOT)'
+    '(__def) when $ROOT | reach(tag: flavor) | text(match, "^namespace$")': 'other_parts($ROOT)'
   seen_from(ROOT, at):
     body:
       '_ when intersect(file($ROOT), translation_unit(file(at)))': '$ROOT'
@@ -58,7 +58,7 @@ define:
     reach(source, '(__import $ROOT:__name)' by $ROOT | written, key: "*") | reach(imports, 1)
   impl_pair(ROOT, owner):
     body:
-      '_ when intersect(text($owner | reach(tag: flavor)), text("namespace"))': '$ROOT'
+      '_ when $owner | reach(tag: flavor) | text(match, "^namespace$")': '$ROOT'
       '_': 'super(ROOT, owner)'
 
 stages:

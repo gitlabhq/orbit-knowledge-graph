@@ -43,6 +43,8 @@ modules:
         text(union("", "x", "", "y"), join, "/")
       t_regex(ROOT): >-
         text("Foo.Bar", regex, "[.]", "::") | text(lower)
+      t_match(ROOT): >-
+        union("foo.h", "bar.c", "baz.hpp") | text(match, "[.]h(pp)?$") | text(join, ",")
       t_ancestors(ROOT): >-
         reach($ROOT, parent) | attr(kind) | text(join, ",")
       t_nearest_item(ROOT): >-
@@ -67,6 +69,7 @@ modules:
                 #longest=@$ROOT | t_longest
                 #earliest=@$ROOT | t_earliest
                 #split=@$ROOT | t_split
+                #match=@$ROOT | t_match
                 #regex=@$ROOT | t_regex #join_empty=@$ROOT | t_join_empty
             - '(leaf "deep")': >-
                 #ancestors=@$ROOT | t_ancestors
@@ -94,6 +97,7 @@ expect:
   - "a #join_empty=x/y"
   - "a #leaves=x,y,deep"
   - "a #longest=deep"
+  - "a #match=foo.h,baz.hpp"
   - "a #regex=foo::bar"
   - "a #split=a+b+c"
   - "a #union=a,b"

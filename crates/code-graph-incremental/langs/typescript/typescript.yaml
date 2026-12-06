@@ -52,7 +52,7 @@ define:
   exported(name, module):
     cache: on
     body:
-      '_ when intersect(text(name), text("%require"))': >-
+      '_ when name | text(match, "^%require$")': >-
         reach(module, '(__def $N:__default_export)', 1, key: "default")
         or reach(module, '(__module_export (__default_export))' by $ROOT | child("__default_export"), 1, key: "default") | target_of
       '_': 'super(name, module)'
@@ -248,7 +248,7 @@ stages:
         - '(_ $F:(__file "tsconfig.json"))': '#ts_config=$F | tree_path'
         - '(_ $F:(__file "jsconfig.json"))': '#ts_config=$F | tree_path'
         - '(__file "package.json" (__obj (__field "name" $N:__str)))': '#package=@$N'
-        - '(__file "package.json" !(__obj (__field "name"))) when tree_path($ROOT) | text(regex, "(?s)^.*(?:(^|/)node_modules/).*$", "<>") | intersect("<>")': '#package=$ROOT | tree_path | text(regex, "^(.*/)?node_modules/", "") | text(regex, "/package\.json$", "")'
+        - '(__file "package.json" !(__obj (__field "name"))) when tree_path($ROOT) | text(match, "(^|/)node_modules/")': '#package=$ROOT | tree_path | text(regex, "^(.*/)?node_modules/", "") | text(regex, "/package\.json$", "")'
         - '(__field "paths" (__obj $$$E:__field))': '(__field "paths" (__obj $$$E->path_alias))'
     - stage: aliases
       rewrite:

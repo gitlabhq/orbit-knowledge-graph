@@ -1,7 +1,8 @@
 use std::borrow::Cow;
 
 use tree_vm::Function;
-use tree_vm::ext::{Module, function};
+use tree_vm::Val;
+use tree_vm::ext::{Loc, Module, Vals, function};
 use tree_vm::stock::{Opts, edit};
 
 pub struct Code;
@@ -16,6 +17,31 @@ impl Module for Code {
 }
 
 static FUNCTIONS: &[Function<Code>] = &[
+    function!(reads [tree], writes [], cache off, "instances", [set], |_, a| {
+        a[0].iter().filter(|v| matches!(v, Val::Type(_))).copied().collect()
+    }),
+    function!(reads [tree], writes [], cache off, "nodes", [set], |_, a| {
+        a[0].iter().filter_map(|v| v.loc()).map(Val::Node).collect()
+    }),
+    function!(reads [tree], writes [], cache off, "aligned", [set, set], |c, a| {
+        let counterparts: Vec<Loc> = a[0].iter().filter_map(|v| v.loc()).collect();
+        let mut out = Vals::new();
+        for at in a[1].iter().filter_map(|v| v.loc()) {
+            let node = c.jump(at);
+            let Some(parent) = node.parent() else {
+                continue;
+            };
+            let ordinal = parent
+                .children()
+                .filter(|sibling| sibling.kind() == node.kind())
+                .position(|sibling| Loc::from(sibling) == at);
+            let found = ordinal.and_then(|n| counterparts.get(n)).map(|&l| Val::Node(l));
+            if let Some(v) = found.filter(|v| !out.contains(v)) {
+                out.push(v);
+            }
+        }
+        out
+    }),
     function!(reads [tree], writes [], cache on, "keep_last", [one, one, one, one], |c, a| {
         let cut = std::cell::Cell::new(false);
         let kept = edit(c, a, |s, o| {

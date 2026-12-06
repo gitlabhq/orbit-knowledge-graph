@@ -402,6 +402,13 @@ impl Vm<'_> {
                 .map_or("", |s| syms.name(s))
         };
         let out: Distinct = match op {
+            TextOp::Match(re) => {
+                let re = &self.view.engine.image.runtime.regexes[*re as usize];
+                return (vals.iter())
+                    .filter(|&&v| self.symbol(v).is_some_and(|s| re.is_match(syms.name(s))))
+                    .copied()
+                    .collect();
+            }
             TextOp::Sym => texts.iter().map(|&s| Val::Sym(s)).collect(),
             TextOp::Lower => texts
                 .iter()
@@ -424,6 +431,16 @@ impl Vm<'_> {
                             .split(sep)
                             .filter_map(intern)
                             .collect::<Vec<_>>()
+                    })
+                    .collect()
+            }
+            TextOp::Strip(prefix) => {
+                let prefix = arg(self, prefix, env);
+                texts
+                    .iter()
+                    .filter_map(|&s| {
+                        let s = syms.name(s);
+                        intern(s.strip_prefix(prefix).unwrap_or(s))
                     })
                     .collect()
             }

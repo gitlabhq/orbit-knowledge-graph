@@ -80,7 +80,9 @@ pub enum TextOp {
     Lower,
     Count,
     Regex(u32, Box<Expr>),
+    Match(u32),
     Split(Box<Expr>),
+    Strip(Box<Expr>),
     Join(Box<Expr>),
 }
 
@@ -189,7 +191,9 @@ impl Expr {
             Expr::Is(a, _) | Expr::Attr(a, _) => a.visit(f),
             Expr::Text(a, op) => {
                 a.visit(f);
-                if let TextOp::Regex(_, b) | TextOp::Split(b) | TextOp::Join(b) = op {
+                if let TextOp::Regex(_, b) | TextOp::Split(b) | TextOp::Strip(b) | TextOp::Join(b) =
+                    op
+                {
                     b.visit(f);
                 }
             }
@@ -861,7 +865,19 @@ impl Scope<'_> {
             (Some("lower"), 0) => TextOp::Lower,
             (Some("count"), 0) => TextOp::Count,
             (Some("split"), 1) => TextOp::Split(arg(0)?),
+            (Some("strip"), 1) => TextOp::Strip(arg(0)?),
             (Some("join"), 1) => TextOp::Join(arg(0)?),
+            (Some("match"), 1) => {
+                let src = Some(bare(rest[0]))
+                    .filter(|b| rule(*b) == Rule::quoted)
+                    .map(quoted)
+                    .ok_or_else(|| fail(call.at, "regex_literal", "a regex is a quoted literal"))?;
+                let re = regex::Regex::new(src)
+                    .map_err(|e| fail(call.at, "bad_regex", format!("{src}: {e}")))?;
+                let mut regexes = self.regexes.borrow_mut();
+                regexes.push(re);
+                TextOp::Match(regexes.len() as u32 - 1)
+            }
             (Some("regex"), 2) => {
                 let src = Some(bare(rest[0]))
                     .filter(|b| rule(*b) == Rule::quoted)

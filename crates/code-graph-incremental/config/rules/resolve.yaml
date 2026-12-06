@@ -9,7 +9,7 @@ data:
 define:
   file_at(path):
     body:
-      '_ when path | text(regex, "(?s)^.*(?:(^|/)[*]$).*$", "<>") | intersect("<>")': >-
+      '_ when path | text(match, "(^|/)[*]$")': >-
         union(reach(files, '(__source_file)' by $ROOT | text(regex, "[^/]*$", "."), key: path | text(regex, "(^|/)[*]$", "$1.")),
         reach(failures, '(__source_file)' by $ROOT | text(regex, "[^/]*$", "."), key: path | text(regex, "(^|/)[*]$", "$1.")))
         or reach(files, '(__source_file $P:__package)' by package_path($P), key: path | text(regex, "/?[*]$", ""))
@@ -31,12 +31,12 @@ define:
   files(path): 'first(%search, place => locate(place, path))'
   locate(place, path):
     body:
-      '_ when intersect(text(place), text("external"))': 'outside(path, %external)'
-      '_ when intersect(text(place), text("stdlib"))': 'outside(path, %stdlib)'
-      '_ when intersect(text(place), text("roots"))': 'file_at(path) or rooted(path)'
+      '_ when place | text(match, "^external$")': 'outside(path, %external)'
+      '_ when place | text(match, "^stdlib$")': 'outside(path, %stdlib)'
+      '_ when place | text(match, "^roots$")': 'file_at(path) or rooted(path)'
   rooted(path):
     body:
-      '_ when path | text(regex, "(?s)^.*(?:(^|/)[*]$).*$", "<>") | intersect("<>")': >-
+      '_ when path | text(match, "(^|/)[*]$")': >-
         source_of(reach(project, '(__file)' by rooted_keys($ROOT) | text(regex, "[^/]*$", "."), key: path | text(regex, "(^|/)[*]$", "$1.")))
       '_': >-
         first(source_of(group(reach(project, '(__file)' by rooted_keys($ROOT) | stem, key: path), ex => "k", min_by(ey => attr(ey, start_byte)))),
@@ -106,7 +106,7 @@ define:
   wildcard_miss(ROOT, object):
     '_ when $ROOT | reach(calls.site, 1)': none
     '(__call (__callee (__member))) when object | unbound': '$ROOT | file_wildcards'
-    '(__call #implicit_self) when unresolved($ROOT, true)': '$ROOT | file_wildcards | callable_import("callable")'
+    '(__call #implicit_self) when unresolved($ROOT, true)': '$ROOT | file_wildcards | callable_import'
     '(__call (__callee "/./")) when unresolved($ROOT, false)': '$ROOT | file_wildcards'
   file_wildcards(ROOT): >-
     reach(file($ROOT), '(__import $ROOT:__name)' by $ROOT | written, key: "*") | unlinked_wildcard
