@@ -229,7 +229,7 @@ stages:
       rewrite:
         - '(__def (__function))': '#callable=true #value=true #scoped=true'
         - '(__def (__method))': '#callable=true #scoped=true'
-        - use: class_lambda_def_tags
+        - use: class_def_tags
         - use: callable_struct_def_tags
         - '(__def (__static_constant))': '#value=true'
     - stage: tag-module-path

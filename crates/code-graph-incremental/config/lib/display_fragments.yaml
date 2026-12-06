@@ -42,11 +42,6 @@ fragments:
     - '(__import)': '#entity=ImportedSymbol #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path)) #source_path=$ROOT | child("__source")'
   aliased_import_type:
     - '(__name (__alias))': '#import_type=AliasedImport'
-  value_def_types:
-    - '(__def (__variable))': '#def_type=Variable'
-    - '(__def (__constant))': '#def_type=Constant'
-    - '(__def (__static_constant))': '#def_type=Static'
-    - '(__def (__lambda))': '#def_type=Lambda'
   function_def_types:
     - '(__def (__function))': '#def_type=Function'
     - '(__def (__method))': '#def_type=Method'

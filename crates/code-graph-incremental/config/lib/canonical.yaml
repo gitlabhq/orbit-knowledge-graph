@@ -17,23 +17,10 @@ fragments:
     - stage: ssa-cleanup
       rewrite:
         - '(__ssa_return $V:identifier)': '%return_value($V)'
-  type_def_tags:
-    - use: class_lambda_def_tags
-    - '(__def (__enum_variant))': '#callable=true #value=true'
-    - '(__def (__struct))': '#value=true #declares_type=true #scoped=true'
-    - use: trait_def_tags
   function_def_tags:
     - '(__def (__function))': '#callable=true #scoped=true'
     - '(__def (__method))': '#callable=true #scoped=true'
-  class_lambda_def_tags:
+  class_def_tags:
     - '(__def (__class))': '#callable=true #value=true #declares_type=true #scoped=true'
-    - '(__def (__lambda))': '#callable=true'
-  trait_def_tags:
-    - '(__def (__impl))': '#scoped=true'
-    - '(__def (__trait))': '#value=true #declares_type=true #scoped=true'
-    - '(__def (__enum))': '#value=true #declares_type=true #scoped=true'
   callable_struct_def_tags:
-    - '(__def (__enum_variant))': '#callable=true #value=true'
     - '(__def (__struct))': '#callable=true #value=true #declares_type=true #scoped=true'
-  interface_def_tags:
-    - '(__def (__interface))': '#value=true #declares_type=true'

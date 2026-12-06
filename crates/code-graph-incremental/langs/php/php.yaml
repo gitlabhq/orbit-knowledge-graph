@@ -126,7 +126,7 @@ stages:
         - '(__source_file)': '#scoped=module'
         - '(__def (__function))': '#callable=true #scoped=function'
         - '(__def (__method))': '#callable=true #scoped=function'
-        - use: type_def_tags
+        - use: class_def_tags
         - '(__def (__enum))': '#callable=true'
         - '(__def (__interface))': '#callable=true'
     - use: tag_file_dir

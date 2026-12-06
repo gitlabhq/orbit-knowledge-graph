@@ -119,8 +119,7 @@ stages:
         - '(__ssa_typed $T:(identifier #qualifier))': '#qualifier=$T | reach(tag: qualifier)'
         - '(__def (__function))': '#callable=true #scoped=true'
         - '(__def (__method))': '#callable=true #value=true #scoped=true'
-        - use: type_def_tags
-        - use: interface_def_tags
+        - use: class_def_tags
         - '(__def (__property) (__binding (__rhs (__call (__callee "Func")))))': '#callable=true'
         - '(__def (__property) (__binding (__rhs (__call (__callee "Predicate")))))': '#callable=true'
         - '(__def (__property) (__binding (__rhs (__call (__callee "Action")))))': '#callable=true'

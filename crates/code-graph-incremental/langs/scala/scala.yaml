@@ -107,7 +107,7 @@ stages:
       rewrite:
         - '(__def (__function))': '#callable=true #value=true #scoped=true'
         - '(__def (__method))': '#callable=true #value=true #scoped=true'
-        - use: type_def_tags
+        - use: class_def_tags
     - use: tag_file_dir
     - use: resolve_paths
 

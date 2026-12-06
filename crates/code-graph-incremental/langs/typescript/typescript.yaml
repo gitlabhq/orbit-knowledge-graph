@@ -81,16 +81,20 @@ define:
     '_ when ts_alias($ROOT)': 'first(ts_targets($ROOT), p => locate("roots", p))'
     '(_ (__source_path "^."))': 'file_at($ROOT | reach(tag: resolved_source))'
     '_': 'files($ROOT | reach(tag: resolved_source))'
+  inherited_ts_config(ROOT): 'first(reach(ROOT, tag: ts_config), reach(ROOT, parent, ta => reach(ta, tag: ts_config)))'
+  governing(ROOT): 'config_file($ROOT | file_dir | inherited_ts_config)'
+  config_file(path): 'reach(project, ''(__file)'' by tree_path($ROOT), key: path)'
+  config_aliases(ROOT): >-
+    reach($ROOT, '(__config_alias)')
+    or $ROOT | child("__extends") | config_file | config_aliases
+    or reach($ROOT, '(__reference)') | config_file | config_aliases
   ts_aliases(ROOT): 'union(governing($ROOT) | config_aliases, reach(project, ''(__alias)'')) | longest_first'
   ts_alias(ROOT): 'first(ts_aliases($ROOT), a => ts_matched(a, $ROOT))'
-  ts_targets(ROOT): 'ts_aliases($ROOT) | ts_same_key(ts_alias($ROOT)) | ts_target($ROOT)'
+  ts_targets(ROOT): 'ts_aliases($ROOT) | ts_same_key(ts_alias($ROOT)) | alias_target($ROOT)'
   ts_same_key(ROOT, other):
     '_ when intersect(text($ROOT), text($other))': '$ROOT'
   ts_matched(ROOT, imp):
-    '_ when ts_target($ROOT, $imp)': '$ROOT'
-  ts_target(ROOT, imp):
-    '(_ $S:__scope) when intersect(text($S), text($imp | reach(tag: alias_scope)))': '$imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str"))'
-    '(_ !(__scope))': '$imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str"))'
+    '_ when alias_target($ROOT, $imp)': '$ROOT'
 
   missing_export(ROOT):
     '_ when $ROOT | reach(imports, 1) | is_def': none
@@ -225,7 +229,7 @@ stages:
         - '(__def (__variable) (__call))': '#unproven=true'
         - '(__def (__function))': '#callable=true #scoped=function'
         - '(__def (__method))': '#callable=true #scoped=function'
-        - use: class_lambda_def_tags
+        - use: class_def_tags
         - '(__def (__impl))': '#value=true #scoped=true #hoisted=true'
         - '(__def (__property) (arrow_function))': '#callable=true #scoped=function'
         - '(__def (__property) (function_expression))': '#callable=true'

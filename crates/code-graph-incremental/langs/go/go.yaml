@@ -94,7 +94,7 @@ stages:
       rewrite:
         - '(block $$$V)': '(__scope $$$V)'
         - use: function_def_tags
-        - use: type_def_tags
+        - use: class_def_tags
     - use: tag_file_dir
     - use: resolve_paths
 

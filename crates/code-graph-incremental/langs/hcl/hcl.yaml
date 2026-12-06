@@ -41,7 +41,7 @@ stages:
     - stage: tag-defs
       rewrite:
         - '(__source_file)': '#scoped=module'
-        - use: type_def_tags
+        - use: class_def_tags
         - '(__def (__variable))': '#callable=true #value=true #scoped=true'
         - '(__def (__impl))': '#callable=true #value=true'
         - '(__def (hcl_kind "Resource"))': '#def_type=Resource'

@@ -10,7 +10,6 @@ define:
   field_path(ROOT): 'first(reach(ROOT, field: path) | text, ROOT | text)'
   scope_or_self(ROOT): 'first(reach(ROOT, scope, 1), ROOT)'
   inherited_crate(ROOT): 'first(reach(ROOT, tag: crate), reach(ROOT, parent, ta => reach(ta, tag: crate)))'
-  inherited_ts_config(ROOT): 'first(reach(ROOT, tag: ts_config), reach(ROOT, parent, ta => reach(ta, tag: ts_config)))'
   is_file(ROOT):
     '_ when intersect($ROOT, file($ROOT))': '$ROOT'
   elsewhere(ROOT, here):
@@ -64,7 +63,8 @@ define:
   held_by_all(cand, types):
     body: 'map(intersect(text(map(types, tu => map(intersect(lineage(nodes(tu)), cand), tv => tu)), count), text(types, count)), tw => cand)'
   least(ROOT, common):
-    body: 'group(difference(common, common | strictly_above), ux => "k", ug => map(intersect(text(ug, count), "1"), un => ug))'
+    body: 'only($ROOT, difference(common, common | strictly_above))'
+  only(ROOT, set): 'map(intersect(text(set, count), "1"), n => set)'
   class_value(ROOT):
     '_ when is_class(nodes($ROOT))': '$ROOT'
   lineage(ROOT): 'union($ROOT, union($ROOT, other_parts($ROOT)) | supers | lineage)'
@@ -82,7 +82,7 @@ define:
     '(__call)': none
     '_': 'group(reach(def, ''(__binding)'' by $ROOT, key: $ROOT) | rhs_callee, lx => "k", max_by(ly => attr(ly, start_byte))) or $ROOT'
   value(ROOT):
-    '(__ssa_branch $$$A:__ssa_arm) when $A': '$A | tail | arm_leaf'
+    '(__ssa_branch $$$A:__ssa_arm) when $A': '$A | tail | value'
     '(%opaque_nodes)': 'opaque'
     '(__call)': '$ROOT'
     '(__ivar)': '$ROOT | ivar or opaque'
@@ -103,8 +103,6 @@ define:
     '_ when value_of($ROOT)': '$ROOT'
     '_ when value(tail($ROOT))': none
     '_ when difference(read(tail($ROOT)), opaque)': '$ROOT'
-  arm_leaf(ROOT):
-    '_': 'value($ROOT)'
   ends_flow(ROOT):
     '(__ssa_branch !(__ssa_arm))': '$ROOT'
     '(__ssa_return)': '$ROOT'
@@ -307,8 +305,7 @@ define:
     or other_parts(owner) | declared(name, role)
     or union(owner, other_parts(owner)) | supers | members(name, role)
   other_parts(ROOT): >-
-    difference(union(reach(file($ROOT), '(__def $N:__defname)', key: $ROOT | child("__defname")),
-    reach(files, '(__def $N:__defname)', key: $ROOT | child("__defname"))), $ROOT)
+    difference(reach(files, '(__def $N:__defname)', key: $ROOT | child("__defname")), $ROOT)
     | impl_pair($ROOT) | same_arity($ROOT)
   impl_pair(ROOT, owner):
     body:
@@ -374,10 +371,6 @@ define:
       '_': '$ROOT | named'
   on_object(ROOT, SITE):
     body:
-      '(_ $O:(__object !(__call) !(__object) !(__qualifier) !(__member) !(__ivar)))': 'on_named($ROOT, $SITE) or lookup(text($ROOT), site_role($SITE), union($O | type, $O | type | type_node | type))'
-      '(_ $O:__object)': 'lookup(text($ROOT), site_role($SITE), union($O | type, $O | type | type_node | type))'
-  on_named(ROOT, SITE):
-    body:
       '(_ $O:__object)': 'lookup(text($ROOT), site_role($SITE), union($O | type, $O | type | type_node | type))'
   named(ROOT):
     body:
@@ -386,11 +379,8 @@ define:
       '_': 'named_value_of($ROOT)'
   named_value_of(ROOT):
     body:
-      '_ when $ROOT | read': 'named_meaning($ROOT, $ROOT | name) or $ROOT | ivar | meaning($ROOT)'
+      '_ when $ROOT | read': 'site_members($ROOT, $ROOT | name) | stored_value or $ROOT | ivar | meaning($ROOT)'
       '_': '$ROOT | ivar | meaning($ROOT)'
-  named_meaning(ROOT, cands):
-    '_ when sited(cursor_role($ROOT), cands)': 'cands | meaning($ROOT)'
-    '_': 'free_meanings(cursor_role($ROOT), cands)'
   sited(role, cands): 'first(cands, c => needs_site(c, role))'
   needs_site(ROOT, role):
     '_ when instances($ROOT)': none
@@ -399,8 +389,6 @@ define:
     '(__def $N:__defname)': 'reach($ROOT, parent, a => is_class(a))'
     '(__binding "/./") when role | text(match, "^value$")': none
     '(__binding "/./")': 'reach($ROOT, parent, a => is_class(a))'
-  free_meanings(role, cands): 'cands | free_meaning(role)'
-  free_meaning(ROOT, role): 'free_member($ROOT, role) | stored_value'
   site_members(ROOT, cands):
     '_ when sited(cursor_role($ROOT), cands)': 'cands | member_for($ROOT)'
     '_': 'free_members(cursor_role($ROOT), cands)'
@@ -421,8 +409,7 @@ define:
     '(__def (__type_alias) $T:__ssa_typed)': 'difference($T | type, $ROOT) | unaliased or visible(@$T, boundary($ROOT)) | unaliased'
     '_': '$ROOT'
   reference(ROOT):
-    '$P:(_ $ROOT)': 'difference(group($ROOT | type, ux => "k", ug => map(intersect(text(ug, count), "1"), un => ug)), $P) | named_value'
-    '_': 'difference(group($ROOT | type, ux => "k", ug => map(intersect(text(ug, count), "1"), un => ug)), $ROOT) | named_value'
+    body: 'difference(only($ROOT, $ROOT | type), first(parent($ROOT), $ROOT)) | named_value'
   source(ROOT):
     body:
       '_': '$ROOT | tail | record'
