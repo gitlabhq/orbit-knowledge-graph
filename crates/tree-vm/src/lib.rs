@@ -610,8 +610,7 @@ impl Engine {
         }
         let mut out = Vec::new();
         let mut mounts = Vec::new();
-        run::walk(&self.plan, &mut store, &mut out, &mut mounts);
-        meter.spend()?;
+        run::walk(&self.plan, &mut store, &mut out, &mut mounts, meter)?;
         let held = held.into_iter().map(|h| (h.0, h.1, h.2)).collect();
         Ok((
             Session {

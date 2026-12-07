@@ -5,8 +5,9 @@ use rustc_hash::FxHashMap;
 use crate::base::{Error, Loc, Val, intern};
 use crate::eval::{Body, Case, Cx, Function, Native, Program, Scope};
 use crate::load::{self, Y};
-use crate::store::Store;
+use crate::store::{Block, Store};
 use crate::tree::NONE;
+use crate::{Meter, Stop};
 
 pub struct Pass {
     pub name: String,
@@ -360,52 +361,40 @@ pub fn walk(
     store: &mut Store,
     out: &mut Vec<u8>,
     mounts: &mut Vec<(Loc, String, String)>,
-) {
+    meter: &Meter,
+) -> Result<(), Stop> {
     for (pi, phase) in plan.phases.iter().enumerate() {
-        for _ in 0..8 {
-            let before = edge_versions(store);
-            let mut changed = false;
-            for f in 0..store.files.len() {
-                if !phase.walks.contains(&store.files[f].set) {
+        let mut seen: Vec<Option<Vec<(Block, u64)>>> = vec![None; store.files.len()];
+        while let Some(f) = (0..seen.len()).find(|&f| {
+            phase.walks.contains(&store.files[f].set)
+                && seen[f]
+                    .as_ref()
+                    .is_none_or(|r| r.iter().any(|(b, v)| store.version(*b) != *v))
+        }) {
+            meter.spend()?;
+            let scope = store.files[f].scope as usize;
+            let mut reads = Vec::new();
+            for pass in &plan.passes[scope][pi] {
+                if pass.mounted || pass.groups.is_empty() {
                     continue;
                 }
-                let scope = store.files[f].scope as usize;
-                for pass in &plan.passes[scope][pi] {
-                    if pass.mounted || pass.groups.is_empty() {
-                        continue;
-                    }
-                    loop {
-                        let again = run_pass(
-                            plan,
-                            store,
-                            out,
-                            mounts,
-                            f as u32,
-                            scope,
-                            pass,
-                            phase.children_first,
-                        );
-                        changed |= again;
-                        if !pass.repeat || !again {
-                            break;
-                        }
-                    }
-                }
+                while run_pass(
+                    plan,
+                    store,
+                    out,
+                    mounts,
+                    f as u32,
+                    scope,
+                    pass,
+                    phase.children_first,
+                    &mut reads,
+                ) && pass.repeat
+                {}
             }
-            if changed || edge_versions(store) == before {
-                break;
-            }
+            seen[f] = Some(reads);
         }
     }
-}
-
-fn edge_versions(store: &Store) -> u64 {
-    store
-        .files
-        .iter()
-        .flat_map(|f| f.edges.iter().flatten())
-        .map(|a| a.version)
-        .sum()
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -418,6 +407,7 @@ fn run_pass(
     scope: usize,
     pass: &Pass,
     children_first: bool,
+    reads: &mut Vec<(Block, u64)>,
 ) -> bool {
     let order = store.files[f as usize].tree.order(children_first);
     let mut changed = false;
@@ -426,7 +416,7 @@ fn run_pass(
         store,
         anchor: Loc::default(),
         scope,
-        reads: Vec::new(),
+        reads: vec![Vec::new()],
         busy: Default::default(),
         cyclic: false,
         out,
@@ -458,5 +448,12 @@ fn run_pass(
             break;
         }
     }
+    reads.extend(
+        cx.reads
+            .pop()
+            .into_iter()
+            .flatten()
+            .filter(|r| matches!(r.0, Block::Edge(..))),
+    );
     changed
 }
