@@ -1,0 +1,83 @@
+name: "PHP: a local assigned from ?? or ?: takes the types of its operands"
+
+fixtures:
+  - path: src/Probe.php
+    content: |
+      <?php
+      namespace App;
+
+      class Client
+      {
+          public function get() {}
+      }
+
+      class Other
+      {
+          public function get() {}
+      }
+
+      function makeOther(): Other
+      {
+          return new Other();
+      }
+
+      function coalesce($x)
+      {
+          $c = $x ?? new Client();
+          $c->get();
+      }
+
+      function shortTernary($x)
+      {
+          $c = $x ?: new Client();
+          $c->get();
+      }
+
+      function coalesceBoth()
+      {
+          $c = makeOther() ?? new Client();
+          $c->get();
+      }
+
+      function shortTernaryBoth()
+      {
+          $c = makeOther() ?: new Client();
+          $c->get();
+      }
+
+      function concat($x)
+      {
+          $c = $x . new Client();
+          $c->get();
+      }
+
+tests:
+  - name: "a local assigned from ?? or ?: is typed from both operands"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["coalesce", "shortTernary", "coalesceBoth", "shortTernaryBoth"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 6 }
+      - { row: { caller: coalesce, owner: Client } }
+      - { row: { caller: shortTernary, owner: Client } }
+      - { row: { caller: coalesceBoth, owner: Other } }
+      - { row: { caller: coalesceBoth, owner: Client } }
+      - { row: { caller: shortTernaryBoth, owner: Other } }
+      - { row: { caller: shortTernaryBoth, owner: Client } }
+
+  - name: "the left operand's call still links"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name IN ["coalesceBoth", "shortTernaryBoth"] AND callee.name = "makeOther"
+      RETURN caller.name AS caller
+    assert:
+      - { row_count: 2 }
+
+  - name: "Control: a local assigned from string concatenation is not typed"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "concat" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
