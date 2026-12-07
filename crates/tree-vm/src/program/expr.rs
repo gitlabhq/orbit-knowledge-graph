@@ -448,14 +448,7 @@ impl Scope<'_> {
         let is_expr = |arg: Node<'_>| rule(arg) == Rule::expr;
         for (n, &arg) in call.args.iter().enumerate() {
             let declared = self.declared;
-            let kind = sig[(args.len() - regions).min(sig.len().saturating_sub(1))];
-            if kind == Arg::Rest && rule(arg) == Rule::named {
-                let name = self.symbols.syms.intern(text(first(arg)));
-                args.push(Expr::Lit(Val::Sym(name)));
-                args.push(self.expr(arg.children().nth(1).expect("a named value"))?);
-                continue;
-            }
-            match kind {
+            match sig[(args.len() - regions).min(sig.len().saturating_sub(1))] {
                 Arg::Edge => {
                     let name = word(arg)
                         .filter(|_| is_expr(arg))

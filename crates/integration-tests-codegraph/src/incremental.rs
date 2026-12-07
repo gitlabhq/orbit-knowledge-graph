@@ -409,8 +409,7 @@ fn check(
     ]);
     let db = create_test_db().expect("in-memory DuckDB");
     let plan = Tables::load(ontology, &Default::default()).expect("export rules");
-    let tables =
-        tables::export(engine, &state, &report, &plan, &envelope, &Scope::all()).expect("export");
+    let tables = tables::export(&report, &plan, &envelope, &Scope::all()).expect("export");
     let mut failures = check_rows(&tables, rows);
     failures.extend(check_graph(engine, &state, &counters, graph));
     for (table, batch) in tables {

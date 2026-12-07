@@ -8,7 +8,7 @@ use code_graph_incremental::{Envelope, Scalar};
 use orbit_arrow::ArrowUtils;
 use rustc_hash::FxHashSet;
 
-use tree_vm::{Engine, Session};
+use tree_vm::Session;
 
 use crate::database::GraphWriter;
 use crate::workspace::GitInfo;
@@ -48,13 +48,10 @@ impl<'a> Exporter<'a> {
     pub(super) fn write(
         &mut self,
         family: Language,
-        engine: &Engine,
         state: &Session,
         report: &Report,
     ) -> Result<FamilyOutput> {
         let tables = code_graph_incremental::backend::tables::export(
-            engine,
-            state,
             report,
             &Tables::load(self.ontology, &Default::default())?,
             &envelope(self.git),
@@ -139,7 +136,6 @@ pub(super) struct Replacement {
 pub(super) fn replacement(
     git: &GitInfo,
     ontology: &ontology::Ontology,
-    engine: &Engine,
     state: &Session,
     report: &Report,
     files: &FxHashSet<String>,
@@ -163,9 +159,9 @@ pub(super) fn replacement(
         owns_file: &|_| true,
         only: Some(&only),
     };
-    for (table, batch) in code_graph_incremental::backend::tables::export(
-        engine, state, report, &tables, &envelope, &scope,
-    )? {
+    for (table, batch) in
+        code_graph_incremental::backend::tables::export(report, &tables, &envelope, &scope)?
+    {
         if table == edge_table {
             edges.push(batch);
             continue;

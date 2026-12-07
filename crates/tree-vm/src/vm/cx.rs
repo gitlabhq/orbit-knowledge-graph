@@ -187,20 +187,17 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         }
     }
 
-    pub(crate) fn emit(&mut self, args: &[Vals]) {
-        let vocab = self.vocab();
-        let bytes = &mut self.vm.frame.out.effects.bytes;
-        let total: usize = args.iter().map(|v| v.len().max(1)).product();
-        for mut n in 0..total {
-            for (k, vals) in args.iter().enumerate() {
-                if k > 0 {
-                    bytes.push(b'\t');
-                }
-                let len = vals.len().max(1);
-                crate::exec::output::write_value(bytes, vals.get(n % len).copied(), vocab);
-                n /= len;
+    pub(crate) fn emit(&mut self, text: &Vals) {
+        for &v in text {
+            if let Some(sym) = self.vm.text(v) {
+                let text = self.vocab().text(sym);
+                self.vm
+                    .frame
+                    .out
+                    .effects
+                    .bytes
+                    .extend_from_slice(text.as_bytes());
             }
-            bytes.push(b'\n');
         }
     }
 

@@ -53,8 +53,8 @@ static FUNCTIONS: &[Function<Core>] = &[
         }
         Vals::new()
     }),
-    function!(reads [tree], writes [out], cache off, "emit", [rest], |cx, a| {
-        cx.emit(a);
+    function!(reads [tree], writes [out], cache off, "emit", [set], |cx, a| {
+        cx.emit(&a[0]);
         Vals::new()
     }),
     function!(reads [tree], writes [out], cache off, "set_tag", [one, one, set, set], |cx, a| {

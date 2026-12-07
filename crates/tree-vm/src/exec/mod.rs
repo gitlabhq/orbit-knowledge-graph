@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use crate::base::error::Error;
 use crate::base::id::Id;
-pub use crate::exec::output::{Field, Output};
+pub use crate::exec::output::Output;
 pub use crate::exec::session::{Attr, Fingerprint, Link, Session};
 use crate::observe::{Event, Observed, Observer};
 use crate::program::DataSpec;
