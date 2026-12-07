@@ -153,7 +153,7 @@ static FUNCTIONS: &[Function<Ssa>] = &[
         };
         slot.map_or_else(Vals::new, |slot| Val::Sym(slot).one())
     }),
-    function!(reads [tree, state], writes [], cache on, "pending", [one], |cx, a| {
+    function!(reads [tree, state], writes [], cache off, "pending", [one], |cx, a| {
         cx.walked();
         let call = cx.groups().id(node(cx, a, 0));
         match cx.state().pending.get(&call) {
@@ -161,12 +161,12 @@ static FUNCTIONS: &[Function<Ssa>] = &[
             _ => Vals::new(),
         }
     }),
-    function!(reads [tree, state], writes [], cache on, "deferred", [one], |cx, a| {
+    function!(reads [tree, state], writes [], cache off, "deferred", [one], |cx, a| {
         cx.walked();
         let call = cx.groups().id(node(cx, a, 0));
         cx.state().late.get(&call).cloned().unwrap_or_default()
     }),
-    function!(reads [tree, state], writes [], cache on, "wildcards", [one], |cx, a| {
+    function!(reads [tree, state], writes [], cache off, "wildcards", [one], |cx, a| {
         cx.walked();
         let call = cx.groups().id(node(cx, a, 0));
         let found = cx.state().wild_at.get(&call).cloned().unwrap_or_default();
