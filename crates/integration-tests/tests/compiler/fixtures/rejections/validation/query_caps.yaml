@@ -38,6 +38,19 @@ cases:
           reason: schema
           contains: { json: ["value is greater than the maximum of 3 at /relationships/0/hops/1"], gql: ["ordered hop bounds between 1 and 3"] }
 
+  - name: Inverted hop bounds are rejected by both frontends
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"u","entity":"User","node_ids":[1]},{"id":"p","entity":"Project"}],"relationships":[{"type":"MEMBER_OF","from":"u","to":"p","hops":[3,1]}]}
+      gql: |
+        MATCH (u:User {id: 1})-[:MEMBER_OF*3..1]->(p:Project) RETURN u, p
+    physical:
+      clickhouse:
+        rejected:
+          phase: { json: json_dsl_parse, gql: gql_parse }
+          reason: { json: parse, gql: schema }
+          contains: { json: ["hops range [3, 1] is inverted"], gql: ["hop bounds must be positive and ordered"] }
+
   - name: A 65-character variable name is rejected by both frontends
     query:
       json: |
