@@ -80,7 +80,7 @@ define:
         reach(module, '(__def $N:__defname)', '(__def (__function|__method|__lambda))|(__lambda)', key: name),
         reach(module, '(__def $N:__default_export)', 1, key: name),
         reach(module, '(__module_export (__default_export))' by $ROOT | child("__default_export"), 1, key: name) | local_target,
-        reach(module, '(__def #exports)' by $ROOT | attr(tag: exports), key: name),
+        reach(module, '(__def #exports)' by $ROOT | attr(tag: exports), '(__def (__function|__method|__lambda))|(__lambda)', key: name),
         reach(module, '(__module_export $ROOT:__name)' by local_name($ROOT), 1, key: name) | local_target,
         reach(module, '(%import_kinds $ROOT:(__name "*" $A:__alias))' by $A, 1, key: name) | namespace_module,
         reach(module, '(%import_kinds $ROOT:__name)' by local_name($ROOT), 1, key: name) | reexported(name) | is_def)

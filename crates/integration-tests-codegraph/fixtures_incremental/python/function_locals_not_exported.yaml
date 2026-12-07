@@ -1,0 +1,53 @@
+name: "Python: function locals are not module exports"
+
+fixtures:
+  - path: a.py
+    content: |
+      def outer():
+          def hidden():
+              pass
+          return hidden
+
+      def visible():
+          pass
+
+      class Service:
+          def run(self):
+              pass
+
+  - path: b.py
+    content: |
+      from a import hidden, visible, Service
+
+      def use_it():
+          hidden()
+          visible()
+
+      def use_service():
+          s = Service()
+          s.run()
+
+tests:
+  - name: "visible resolves across files"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'use_it' AND d.name = 'visible'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+
+  - name: "a function local cannot be imported"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'use_it' AND d.name = 'hidden'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 0 }
+
+  - name: "a member of an exported class resolves across files"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'use_service' AND d.name = 'run'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 1 }

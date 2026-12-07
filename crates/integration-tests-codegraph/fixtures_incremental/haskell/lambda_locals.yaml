@@ -1,0 +1,37 @@
+name: "Haskell: a let function inside a lambda is not a module export"
+
+fixtures:
+  - path: src/A.hs
+    content: |
+      module A (handler, visible) where
+
+      handler = \x -> let hidden y = y in hidden x
+
+      visible = 1
+
+  - path: src/B.hs
+    content: |
+      module B (useIt, useHidden) where
+
+      import A
+
+      useIt = visible
+
+      useHidden = hidden
+
+tests:
+  - name: "visible resolves across files"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'useIt' AND d.name = 'visible'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+
+  - name: "hidden inside a lambda does not leak"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'useHidden' AND d.name = 'hidden'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 0 }
