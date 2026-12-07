@@ -9,11 +9,9 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use crate::base::id::Id;
 use crate::exec::store::{EDGES, Pos, Read};
 use crate::pattern::{Pat, Text};
 use crate::program::expr::Expr;
-use crate::program::host::Entry;
 use crate::program::{Cache, Match, Template};
 use crate::tree::symbols::Symbols;
 
@@ -292,25 +290,16 @@ pub(crate) struct Walk {
     pub(crate) cases: Cases,
 }
 
-/// The program a walk node runs over each tree: the walks of each rule set, plain and mounted, and the
-/// definitions each rule set rebinds.
+/// The program a walk node runs over each tree: the walks of each rule set, plain and mounted.
 #[derive(Debug, Default)]
 pub(crate) struct Program {
     /// The passes a repeat walk or a memo cycle may take.
     pub(crate) cap: usize,
     pub(crate) walks: Vec<Walk>,
     pub(crate) by_rules: BTreeMap<(usize, bool), Vec<usize>>,
-    pub(crate) shadows: Vec<std::collections::HashMap<Id<Entry>, Id<Entry>>>,
 }
 
 impl Program {
-    pub(crate) fn shadow(&self, rules: usize, id: Id<Entry>) -> Id<Entry> {
-        (self.shadows.get(rules))
-            .and_then(|m| m.get(&id))
-            .copied()
-            .unwrap_or(id)
-    }
-
     pub(crate) fn walks(&self, rules: usize, mounted: bool) -> impl Iterator<Item = &Walk> {
         let at = self
             .by_rules

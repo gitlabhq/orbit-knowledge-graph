@@ -7,13 +7,11 @@ pub struct BlockId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PhiId(u32);
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// What a variable holds: the value of a node, an opaque value a node declares, or a join.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Value {
-    LocalDef(u32),
-    ImportRef(u32),
-    Type(u32),
-    Call(u32),
-    Opaque,
+    Of(u32),
+    Opaque(u32),
     Undefined,
     Phi(PhiId),
 }
@@ -36,10 +34,6 @@ impl SsaEngine {
         self.preds[block.0 as usize].push(pred);
     }
 
-    pub fn preds(&self, block: BlockId) -> SmallVec<[BlockId; 2]> {
-        self.preds[block.0 as usize].clone()
-    }
-
     pub fn has(&self, variable: u32, block: BlockId) -> bool {
         self.defs.contains_key(&(variable, block))
     }
@@ -52,8 +46,8 @@ impl SsaEngine {
         let mut path = SmallVec::<[BlockId; 8]>::new();
         let mut at = block;
         let value = loop {
-            if let Some(value) = self.defs.get(&(variable, at)) {
-                break value.clone();
+            if let Some(&value) = self.defs.get(&(variable, at)) {
+                break value;
             }
             path.push(at);
             match self.preds[at.0 as usize].first() {
@@ -62,7 +56,7 @@ impl SsaEngine {
             }
         };
         for at in path.into_iter().skip(1) {
-            self.defs.insert((variable, at), value.clone());
+            self.defs.insert((variable, at), value);
         }
         value
     }
@@ -73,14 +67,19 @@ impl SsaEngine {
         Value::Phi(id)
     }
 
-    pub fn add_operand(&mut self, phi: &Value, value: Value) {
+    pub fn add_operand(&mut self, phi: Value, value: Value) {
         if let Value::Phi(id) = phi {
             self.phis[id.0 as usize].push(value);
         }
     }
 
-    pub fn resolve_value(&self, value: &Value) -> Vec<Value> {
-        let mut pending = SmallVec::<[&Value; 8]>::from_slice(&[value]);
+    pub fn operands(&self, phi: PhiId) -> &[Value] {
+        &self.phis[phi.0 as usize]
+    }
+
+    /// The values `value` stands for, opening every phi that `kept` does not keep whole.
+    pub fn leaves(&self, value: Value, kept: impl Fn(PhiId) -> bool) -> Vec<Value> {
+        let mut pending = SmallVec::<[Value; 8]>::from_slice(&[value]);
         let mut visited = FxHashSet::default();
         let mut values = Vec::new();
         while let Some(value) = pending.pop() {
@@ -88,9 +87,11 @@ impl SsaEngine {
                 continue;
             }
             match value {
-                Value::Phi(phi) => pending.extend(self.phis[phi.0 as usize].iter().rev()),
+                Value::Phi(phi) if !kept(phi) => {
+                    pending.extend(self.phis[phi.0 as usize].iter().rev().copied())
+                }
                 Value::Undefined => {}
-                _ => values.push(value.clone()),
+                _ => values.push(value),
             }
         }
         values

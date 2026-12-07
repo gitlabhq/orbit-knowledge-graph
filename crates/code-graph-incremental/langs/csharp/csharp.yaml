@@ -18,9 +18,9 @@ define:
   override named_value_of(ROOT): 'implicit_field_value($ROOT)'
   arity(t): 't | text(regex, "[^,<>]", "") | regex_loop("<(,*)<,*>", "<$1")'
   qualifier(t): 't | text(regex, "^global::", "") | text(regex, "<.*$", "") | text(regex, "[.][^.]*$", "") | text(regex, "\.", "/")'
-  resolved_name(ROOT):
-    '(_ #qualifier)': 'exported(@$ROOT, files($ROOT | attr(tag: qualifier) | union(@$ROOT) | text(join, "/"))) or super($ROOT)'
-    '_': 'super($ROOT)'
+  override resolved_name(ROOT):
+    '(_ #qualifier)': 'exported(@$ROOT, files($ROOT | attr(tag: qualifier) | union(@$ROOT) | text(join, "/"))) or resolved_name_shared($ROOT)'
+    '_': 'resolved_name_shared($ROOT)'
 
 stages:
   canonicalize:

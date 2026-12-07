@@ -4,14 +4,17 @@ fixture_tree: kotlin_v1
 tests:
   # ── K4: test_kotlin_type_inference_from_when_expression ──
 
-  - name: "whenTypeInference -> Person.getName (when expression)"
+  - name: "whenTypeInference -> Person, User and Admin getName (when expression)"
     query: |
       MATCH (caller:Definition)-[:CALLS|DEFINES|EXTENDS]->(callee:Definition)
       WHERE caller.name = 'whenTypeInference'
         AND callee.name = 'getName'
       RETURN caller.fqn AS caller, callee.fqn AS callee
     assert:
-      - { row_count: 1 }
+      - { row_count: 3 }
+      - { row: { callee: com.example.entites.Person.getName } }
+      - { row: { callee: com.example.entites.User.getName } }
+      - { row: { callee: com.example.entites.Admin.getName } }
 
   # ── K5: test_kotlin_type_inference_from_if_expression ──
 
@@ -26,11 +29,37 @@ tests:
 
   # ── K6: test_kotlin_type_inference_from_try_catch ──
 
-  - name: "tryTypeInference -> Person.getName (try-catch expression)"
+  - name: "tryTypeInference -> Person, User and Admin getName (try-catch expression)"
     query: |
       MATCH (caller:Definition)-[:CALLS|DEFINES|EXTENDS]->(callee:Definition)
       WHERE caller.name = 'tryTypeInference'
         AND callee.name = 'getName'
       RETURN caller.fqn AS caller, callee.fqn AS callee
     assert:
-      - { row_count: 1 }
+      - { row_count: 3 }
+      - { row: { callee: com.example.entites.Person.getName } }
+      - { row: { callee: com.example.entites.User.getName } }
+      - { row: { callee: com.example.entites.Admin.getName } }
+
+  - name: "ifTypeInference calls both branch constructors"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn = 'com.example.if.ifTypeInference'
+      RETURN callee.fqn AS callee
+    assert:
+      - { row_count: 4 }
+      - { row: { callee: com.example.entites.Admin } }
+      - { row: { callee: com.example.entites.User } }
+      - { row: { callee: com.example.if.IfConfig } }
+      - { row: { callee: com.example.if.IfConfig.isAdmin } }
+
+  - name: "usageOfIfTypeInference calls ifTypeInference and the inferred getName"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn = 'com.example.if.usageOfIfTypeInference'
+      RETURN callee.fqn AS callee
+    assert:
+      - { row_count: 3 }
+      - { row: { callee: com.example.if.ifTypeInference } }
+      - { row: { callee: com.example.if.IfConfig } }
+      - { row: { callee: com.example.entites.Person.getName } }

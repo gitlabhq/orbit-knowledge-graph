@@ -40,6 +40,32 @@ define:
     '_': 'join_path(base, rel)'
   tree_dir(ROOT): 'tree_path($ROOT) | text(regex, "^([^/]*)$", "./$1") | text(regex, "/[^/]*$", "")'
   name(ROOT): 'difference(read($ROOT), opaque)'
+  read(ROOT):
+    '(__ssa_return_type)': 'resolved($ROOT)'
+    '(__call (__type) $ROOT)': 'resolved($ROOT)'
+    '_ when reach($ROOT, frees, 1)': 'resolved($ROOT) | elsewhere(file($ROOT))'
+    '_ when reach($ROOT, opaques, 1)': 'union(reach($ROOT, holds, 1) | value_at, opaque)'
+    '_': 'reach($ROOT, holds, 1) | value_at'
+  value_at(ROOT):
+    cache: on
+    body:
+      '(__phi)': 'read($ROOT)'
+      '(__name) when reach($ROOT, imports, 1)': 'reach($ROOT, imports, 1)'
+      '(__binding (__qualifier))': '$ROOT'
+      '(__destructure $ROOT:__binding)': '$ROOT'
+      '(__ssa_arm) when valued($ROOT)': 'value_of($ROOT) or held($ROOT)'
+      '(__ssa_arm)': none
+      '(__binding $R:__rhs)': 'value_of($ROOT) or held($R)'
+      '(__binding)': 'value_of($ROOT)'
+      '_': '$ROOT'
+  held(ROOT):
+    '_ when source($ROOT) | is_record': none
+    '_': 'read(tail($ROOT)) | instance_if_class or opaque'
+  is_record(ROOT):
+    '(__obj|__args)': '$ROOT'
+  instance_if_class(ROOT):
+    '_ when is_class($ROOT)': 'instance($ROOT)'
+    '_': '$ROOT'
   ivar(ROOT): 'ivar_in($ROOT, first(reach($ROOT, scope, 1), $ROOT) | class) or ivar_in($ROOT, first(reach($ROOT, scope, 1), $ROOT) | class | supers | lineage)'
   ivar_in(ROOT, owner): 'find(reach(owner, ''(__binding $I:__ivar)'', key: $ROOT), b => typed_field(b)) | producer'
   typed_field(ROOT):
@@ -312,7 +338,8 @@ define:
     '_ when instances($ROOT)': none
     '(__def) when members($ROOT, name, role)': none
     '(_)': '$ROOT'
-  callable(ROOT):
+  callable(ROOT): 'callable_shared(ROOT)'
+  callable_shared(ROOT):
     '(__def $K:__callable) when instances($ROOT)': 'members(nodes($ROOT), text($K), "callable")'
     '_ when instances($ROOT)': 'nodes($ROOT)'
     '(__def) when fills($ROOT, "callable")': 'plain($ROOT)'
@@ -329,7 +356,11 @@ define:
   same_parts(ROOT): 'difference(reach(files, ''(__def $N:__defname)'', key: $ROOT | child("__defname")), $ROOT)'
   impl_parts(ROOT):
     cache: off
-    body: 'difference(reach(files, ''(__def $N:__defname (__impl))'', key: $ROOT | child("__defname")), $ROOT)'
+    body: 'own_impls(difference(reach(files, ''(__def $N:__defname (__impl))'', key: $ROOT | child("__defname")), $ROOT), $ROOT)'
+  own_impls(impls, owner): 'find(impls, p => impl_for(p, owner))'
+  impl_for(ROOT, owner):
+    '_ when difference(reach(file($ROOT), ''(__def $N:__defname !(__impl))'', key: $ROOT | child("__defname")), owner)': none
+    '_': '$ROOT'
   same_arity(ROOT, site):
     body:
       '(__def) when union(difference(text($ROOT | attr(tag: arity)), text(site | attr(tag: arity))), difference(text(site | attr(tag: arity)), text($ROOT | attr(tag: arity))))': none
@@ -358,7 +389,8 @@ define:
     '(__def #callable) when role | text(match, "^callable$")': '$ROOT'
     '(__def #value) when role | text(match, "^value$")': '$ROOT'
     '(__def #declares_type) when role | text(match, "^type$")': '$ROOT'
-  single_role(ROOT):
+  single_role(ROOT): 'single_role_shared(ROOT)'
+  single_role_shared(ROOT):
     '(__def #value #callable)': none
     '_': '$ROOT'
   plain(ROOT): 'difference($ROOT, instances($ROOT))'
@@ -501,8 +533,10 @@ define:
       reach(at, scope, s => reach(s, '(__def $N:__defname)', 1, key: name) | is_class)
   target_of(ROOT): 'local_target($ROOT) or $ROOT | reach(imports, 1)'
   local_target(ROOT): 'declared_in(@ROOT, ROOT)'
-  resolved(ROOT): 'same_arity(resolved_name($ROOT), $ROOT) or resolved_name($ROOT)'
-  resolved_name(ROOT):
+  resolved(ROOT): 'resolved_shared(ROOT)'
+  resolved_shared(ROOT): 'same_arity(resolved_name($ROOT), $ROOT) or resolved_name($ROOT)'
+  resolved_name(ROOT): 'resolved_name_shared(ROOT)'
+  resolved_name_shared(ROOT):
     '$D:(__def $ROOT:__supertype)': 'class_in(@ROOT, $D) or visible(@ROOT, $D)'
     '$D:(__def (__binding #outer (__rhs (__call $ROOT:__callee))))': 'class_in(@ROOT, $D) or visible(@ROOT, $D)'
     '(__call (__type) $ROOT)': 'declared_in(@ROOT, ROOT) | is_class or imported_name(@ROOT, ROOT) or visible(@ROOT, ROOT)'

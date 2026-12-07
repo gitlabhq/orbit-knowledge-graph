@@ -50,7 +50,6 @@ pub(crate) const NODE: u16 = 10;
 pub(crate) const SET: u16 = 16;
 pub(crate) const SHAPES: u16 = SET + 64;
 pub(crate) const EDGES: u16 = SHAPES + 64;
-const STATE: u16 = EDGES + 64;
 
 impl Read {
     pub(crate) fn part(res: u16, at: u32) -> Read {
@@ -79,11 +78,6 @@ impl Read {
     pub(crate) fn set(set: u32) -> Read {
         assert!(set < 64, "a tree set id fits TreeSets");
         Read::whole(SET + set as u16)
-    }
-
-    /// A module's state on one slot.
-    pub(crate) fn state(module: u8, slot: u32) -> Read {
-        Read::part(STATE + u16::from(module), slot)
     }
 
     /// The memo round a read names.
@@ -340,7 +334,7 @@ fn met<V>(delta: &[Read], known: &BTreeMap<Read, V>) -> Vec<Read> {
 
 fn shareable(row: &Record) -> bool {
     !matches!(row.value, Value::Partial { .. })
-        && !(row.reads.iter()).any(|r| r.res == ROUND || r.res >= STATE || r.at == Pos::Own)
+        && !(row.reads.iter()).any(|r| r.res == ROUND || r.at == Pos::Own)
 }
 
 pub(crate) struct Store<'a> {
@@ -384,11 +378,9 @@ impl<'a> Store<'a> {
         f(&mut self.tables[own].lock().expect("unpoisoned"))
     }
 
-    /// Drops the calling thread's rows that read slot `s`: its trees, its shape, or a module's state on it.
-    pub(crate) fn drop_slot(&self, s: u32, modules: usize) {
-        let mut delta = vec![Read::part(TAG, s), Read::part(SHAPE, s)];
-        delta.extend((0..modules).map(|m| Read::state(m as u8, s)));
-        self.drop_now(&delta);
+    /// Drops the calling thread's rows that read slot `s`: its trees or its shape.
+    pub(crate) fn drop_slot(&self, s: u32) {
+        self.drop_now(&[Read::part(TAG, s), Read::part(SHAPE, s)]);
     }
 
     /// Drops the rows the calling thread put that read `delta`.

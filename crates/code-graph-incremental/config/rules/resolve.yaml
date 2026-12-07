@@ -7,7 +7,8 @@ data:
   import_kinds: [__import, __import_type]
 
 define:
-  file_at(path):
+  file_at(path): 'file_at_shared(path)'
+  file_at_shared(path):
     body:
       '_ when path | text(match, "(^|/)[*]$")': >-
         union(reach(files, '(__source_file)' by $ROOT | text(regex, "[^/]*$", "."), key: path | text(regex, "(^|/)[*]$", "$1.")),
@@ -56,7 +57,8 @@ define:
   outside(path, names):
     body:
       '_ when intersect(text(path | text(regex, "(?s)/.*$", "")), text(names))': 'opaque'
-  modules(ROOT):
+  modules(ROOT): 'modules_shared(ROOT)'
+  modules_shared(ROOT):
     '(__import (__source_path "/^[.]/"))': 'aliased($ROOT) or locate("roots", $ROOT | attr(tag: resolved_source))'
     '_': 'aliased($ROOT) or files($ROOT | attr(tag: resolved_source))'
   aliased(ROOT):
@@ -71,7 +73,8 @@ define:
   submodule(ROOT, N):
     cache: off
     body: 'files($ROOT | attr(tag: resolved_source) | union(@$N) | text(join, "/"))'
-  exported(name, module):
+  exported(name, module): 'exported_shared(name, module)'
+  exported_shared(name, module):
     cache: off
     body:
       '_ when name | text(match, "^[*]$")': none
@@ -82,7 +85,8 @@ define:
   starred(name, module): >-
     map(module, m => first(own_export(name, m),
       reach(m, stars, f => group(map(f, k => own_export(name, k) | is_def), x => "k", only))))
-  own_export(name, module):
+  own_export(name, module): 'own_export_shared(name, module)'
+  own_export_shared(name, module):
     cache: off
     body: >-
       first(reach(module, '(__def $N:__defname)', 1, '(__def (__function|__method|__lambda))|(__lambda)', key: name),
@@ -112,7 +116,8 @@ define:
     cache: off
     body:
       '(__member $O:__object)': 'exported($ROOT, $O | namespace_of) | is_file'
-  written(ROOT):
+  written(ROOT): 'written_shared(ROOT)'
+  written_shared(ROOT):
     cache: off
     body:
       '(_ (__ssa_hint "*"))': '"*"'
@@ -123,7 +128,8 @@ define:
       '$I:(%import_kinds $ROOT:(__name (__package)))': '$I | modules'
       '$I:(%import_kinds $ROOT:(__name "*"))': 'export_or_module($N, $I | modules) or export_or_module($ROOT, $I | modules)'
       '$I:(%import_kinds $ROOT:__name)': 'export_or_module($ROOT, $I | modules)'
-  producing(ROOT):
+  producing(ROOT): 'producing_shared(ROOT)'
+  producing_shared(ROOT):
     '(__call #unwrapped)': '$ROOT | reach(calls.site, 1) | unwrapped_return'
     '(__call (__callee $M:__member))': '$ROOT | reach(calls.site, 1) | returned or chained($ROOT, $M) | returned or $ROOT | type'
     '(__call)': '$ROOT | reach(calls.site, 1) | returned or $ROOT | type'

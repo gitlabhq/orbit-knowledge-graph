@@ -23,7 +23,8 @@ pub(crate) struct Runtime {
     pub(crate) sets: Vec<Vec<crate::pattern::DataSet>>,
     pub(crate) enclosing: Vec<u16>,
     pub(crate) roles: Vec<Roles>,
-    pub(crate) hooks: Vec<Vec<Id<Entry>>>,
+    /// Each rule set's redefinitions of shared definitions.
+    pub(crate) overrides: Vec<std::collections::HashMap<Id<Entry>, Id<Entry>>>,
     pub(crate) mount: u16,
     pub(crate) guards: Option<(Id<TreeSet>, Vec<Vec<Match>>)>,
     pub(crate) declared: Declared,
@@ -33,4 +34,13 @@ pub(crate) struct Runtime {
     pub(crate) regexes: Vec<regex::Regex>,
     pub(crate) lambdas: Vec<Lambda>,
     pub(crate) sites: Vec<Box<[Static]>>,
+}
+
+impl Runtime {
+    pub(crate) fn dispatch(&self, rules: usize, id: Id<Entry>) -> Id<Entry> {
+        (self.overrides.get(rules))
+            .and_then(|m| m.get(&id))
+            .copied()
+            .unwrap_or(id)
+    }
 }

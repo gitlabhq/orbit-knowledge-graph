@@ -11,13 +11,9 @@ use crate::vm::cx::Module;
 
 pub struct Core;
 
-#[derive(Default)]
-pub struct State;
-
 impl Module for Core {
     const NAME: &'static str = "core";
     const KINDS: &'static [&'static str] = &["mount"];
-    type State = State;
 
     fn functions() -> &'static [Function<Self>] {
         FUNCTIONS

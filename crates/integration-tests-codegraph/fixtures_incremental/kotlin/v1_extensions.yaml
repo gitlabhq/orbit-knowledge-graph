@@ -49,3 +49,41 @@ tests:
       RETURN caller.fqn AS caller, callee.fqn AS callee
     assert:
       - { row_count: 1 }
+
+  - name: "callToExtensions calls exactly the local extensions and the ExtendMe constructor"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn = 'com.example.extensions.callToExtensions'
+      RETURN callee.fqn AS callee
+    assert:
+      - { row_count: 4 }
+      - { row: { callee: com.example.extensions.printValue } }
+      - { row: { callee: com.example.extensions.extend } }
+      - { row: { callee: com.example.extensions.entities.ExtendMeFromProperty.printValue } }
+      - { row: { callee: com.example.extensions.entities.ExtendMe } }
+
+  - name: "callToImportedExtensions calls exactly the imported extensions and the ExtendMe constructor"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.fqn = 'com.example.extensions.callToImportedExtensions'
+      RETURN callee.fqn AS callee
+    assert:
+      - { row_count: 4 }
+      - { row: { callee: com.example.extensions.utils.reverse } }
+      - { row: { callee: com.example.extensions.utils.reversed } }
+      - { row: { callee: com.example.extensions.printValue } }
+      - { row: { callee: com.example.extensions.entities.ExtendMe } }
+
+  - name: "ExtendMe is reached only by constructor calls"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE callee.fqn = 'com.example.extensions.entities.ExtendMe'
+      RETURN caller.fqn AS caller
+    assert:
+      - { row_count: 6 }
+      - { row: { caller: com.example.extensions.callToExtensions } }
+      - { row: { caller: com.example.extensions.callToExtensions.extendMe } }
+      - { row: { caller: com.example.extensions.callToImportedExtensions } }
+      - { row: { caller: com.example.extensions.callToImportedExtensions.extendMe } }
+      - { row: { caller: com.example.extensions.utils.reverse } }
+      - { row: { caller: com.example.extensions.utils.reversed } }

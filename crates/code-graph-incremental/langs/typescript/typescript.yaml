@@ -33,19 +33,19 @@ define:
   override other_parts(ROOT): 'type_parts($ROOT)'
   override single_role(ROOT):
     '(__def (__property))': '$ROOT'
-  written(ROOT):
+  override written(ROOT):
     cache: off
     body:
       '(__name "default" #cjs_require)': '"%require"'
-      '_': 'super(ROOT)'
+      '_': 'written_shared(ROOT)'
 
-  exported(name, module):
+  override exported(name, module):
     cache: off
     body:
       '_ when name | text(match, "^%require$")': >-
         reach(module, '(__def $N:__default_export)', 1, key: "default")
         or reach(module, '(__module_export (__default_export))' by $ROOT | child("__default_export"), 1, key: "default") | target_of
-      '_': 'super(name, module)'
+      '_': 'exported_shared(name, module)'
 
   override declared_in(name, at):
     body: >-

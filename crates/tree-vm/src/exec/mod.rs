@@ -23,7 +23,7 @@ use crate::sentinel::{Meter, Stop};
 use crate::tree::symbols::TreeSet;
 use crate::tree::symbols::{Symbols, Vocab};
 use crate::tree::{Tree, TreeBuilder};
-use crate::vm::cx::{Hooks, Module, register};
+use crate::vm::cx::{Invoke, Module, register};
 
 /// One input as the client hands it over: an opaque name, its print and size, and its content.
 /// The engine fills `grammar` with the route that claims it.
@@ -109,7 +109,7 @@ pub struct Engine {
     /// Per rule set, the whole set each declared set name resolves to.
     pub(crate) binds: Vec<Vec<(Id<TreeSet>, Id<TreeSet>)>>,
     pub(crate) image: Image,
-    pub(crate) hooks: Vec<Hooks>,
+    pub(crate) invokes: Vec<Invoke>,
     pub(crate) observer: Observed,
     pub(crate) frontend: Box<dyn Frontend>,
     /// Keys a saved session to the rules and routing that built it.
@@ -120,7 +120,7 @@ pub struct Engine {
 pub struct EngineBuilder {
     frontend: Option<Box<dyn Frontend>>,
     rules: Option<PipelineSource>,
-    modules: Vec<(Registration, Hooks)>,
+    modules: Vec<(Registration, Invoke)>,
     config: Config,
     observer: Arc<dyn Observer>,
 }
@@ -159,7 +159,7 @@ impl EngineBuilder {
             .frontend
             .ok_or_else(|| Error::new("needs_frontend", "an engine needs a frontend"))?;
         let program = program_hash(&source);
-        let (modules, hooks): (Vec<_>, Vec<_>) = self.modules.into_iter().unzip();
+        let (modules, invokes): (Vec<_>, Vec<_>) = self.modules.into_iter().unzip();
         let (image, routes, rules) =
             crate::program::load::load(Symbols::default(), &source, modules, self.config)?;
         let routing = source.routing;
@@ -232,7 +232,7 @@ impl EngineBuilder {
             wholes,
             failures,
             binds: binds.into_iter().map(Option::unwrap_or_default).collect(),
-            hooks,
+            invokes,
             observer: Observed {
                 group: "".into(),
                 observer: self.observer,

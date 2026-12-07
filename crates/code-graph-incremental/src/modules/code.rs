@@ -9,7 +9,6 @@ pub struct Code;
 
 impl Module for Code {
     const NAME: &'static str = "code";
-    type State = ();
 
     fn functions() -> &'static [Function<Self>] {
         FUNCTIONS
@@ -19,6 +18,9 @@ impl Module for Code {
 static FUNCTIONS: &[Function<Code>] = &[
     function!(reads [tree], writes [], "instances", [set], |_, a| {
         a[0].iter().filter(|v| matches!(v, Val::Type(_))).copied().collect()
+    }),
+    function!(reads [tree], writes [], "instance", [set], |_, a| {
+        a[0].iter().filter_map(|v| v.loc()).map(Val::Type).collect()
     }),
     function!(reads [tree], writes [], "nodes", [set], |_, a| {
         a[0].iter().filter_map(|v| v.loc()).map(Val::Node).collect()

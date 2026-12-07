@@ -16,7 +16,7 @@ data:
 
 define:
   override resolved(ROOT):
-    body: 'first(super(ROOT), declared_fqn($ROOT))'
+    body: 'first(resolved_shared(ROOT), declared_fqn($ROOT))'
   declared_fqn(ROOT):
     body:
       '_ when $ROOT | text(match, "\\")': 'parent(reach(files, ''(__source_file $P:__package (__def $ROOT:__defname))'' by package_path($P) | union($ROOT) | text(join, "/"), key: package_path($ROOT)))'
