@@ -10,6 +10,10 @@ impl Encoding for Toon {
     type Formatter = ToonFormatter;
     const FORMATTER: ToonFormatter = ToonFormatter;
 
+    fn version() -> String {
+        query_engine::formatters::TOON_OUTPUT_FORMAT_VERSION.to_string()
+    }
+
     fn decode(text: &str, _: &PipelineOutput) -> Value {
         let value: Value = toon_format::decode_strict(text)
             .unwrap_or_else(|error| panic!("invalid TOON ({error}): {text}"));

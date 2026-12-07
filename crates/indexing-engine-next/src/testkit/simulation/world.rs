@@ -9,13 +9,14 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::{FaultBudget, SimulatedBroker, SimulatedKeyValue};
-use crate::event::{TaskEvent, TaskStep};
-use crate::lane::LaneId;
-use crate::lease::Lease;
-use crate::task::{TaskId, TaskMessage, TaskProgress};
+use crate::api::TaskId;
+use crate::api::lane::LaneId;
+use crate::ports::observer::{TaskEvent, TaskStep};
+use crate::ports::queue::{TaskMessage, TaskProgress};
+use crate::ports::store::Revision;
+use crate::protocol::lease::Lease;
 use crate::testkit::events::MemoryEventStream;
 use crate::testkit::ledger::MemoryLedger;
-use crate::versioned::Revision;
 
 pub(super) const TICK: Duration = Duration::from_secs(20);
 pub(super) const ACK_WAIT_TICKS: u64 = 2;

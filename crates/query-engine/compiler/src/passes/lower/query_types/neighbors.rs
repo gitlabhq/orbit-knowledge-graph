@@ -392,7 +392,6 @@ fn emit_neighbors(plan: &Plan<Neighbors>, input: &Input) -> Result<(Node, NodeBi
                 where_clause: Some(deleted_false(center_rows)),
                 ..Default::default()
             }),
-            recursive: false,
             materialized: true,
         });
     }

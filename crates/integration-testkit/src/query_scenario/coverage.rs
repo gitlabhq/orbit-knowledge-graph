@@ -12,9 +12,8 @@ pub struct Coverage(BTreeSet<String>);
 
 impl Coverage {
     pub(crate) fn record(&mut self, ast: &Node) {
-        if let Node::Query(query) = ast {
-            self.query(query);
-        }
+        let Node::Query(query) = ast;
+        self.query(query);
     }
 
     pub fn problems(&self, compiler_fixtures: &std::path::Path) -> Vec<String> {

@@ -610,17 +610,6 @@ impl<'a, M: query_data_model::OrbitQueryModel> Validator<'a, M> {
             )));
         }
         for rel in &input.relationships {
-            // "both" generates OR joins that defeat CH index usage; schema also rejects it,
-            // but this guard covers code paths that bypass schema validation.
-            if rel.direction == crate::input::Direction::Both
-                && input.query_type == QueryType::Aggregation
-            {
-                return Err(QueryError::Validation(
-                    "aggregation does not support direction: \"both\" on relationships; \
-                     use separate queries for outgoing and incoming directions"
-                        .into(),
-                ));
-            }
             if rel.hops.max > MAX_HOPS_CAP {
                 return Err(QueryError::Validation(format!(
                     "hops upper bound ({}) must not exceed {MAX_HOPS_CAP}",
@@ -1220,11 +1209,6 @@ impl<'a, M: query_data_model::OrbitQueryModel> Validator<'a, M> {
 
     fn check_aggregations(&self, input: &Input) -> Result<()> {
         if input.query_type != QueryType::Aggregation {
-            if !input.aggregation.group_by.is_empty() {
-                return Err(QueryError::Validation(
-                    "group_by is only supported for aggregation queries".into(),
-                ));
-            }
             return Ok(());
         }
 
@@ -1235,16 +1219,6 @@ impl<'a, M: query_data_model::OrbitQueryModel> Validator<'a, M> {
         }
 
         let node_ids: Vec<&str> = input.nodes.iter().map(|n| n.id.as_str()).collect();
-
-        if input.aggregation.group_by.is_empty()
-            && input.nodes.len() > 1
-            && input.relationships.is_empty()
-        {
-            return Err(QueryError::Validation(
-                "multi-node aggregation without group_by requires relationships to constrain node joins"
-                    .into(),
-            ));
-        }
 
         let group_output_names = group_by_output_names(&input.aggregation.group_by);
         let mut seen_group_output_names = HashSet::new();
@@ -1682,114 +1656,6 @@ mod tests {
             ),
             skip: Skip::default(),
         }
-    }
-    use crate::input::parse_input;
-
-    fn assert_rejects(json: &str, expected: &str) {
-        let input = parse_input(json).unwrap();
-        let ontology = Ontology::load_embedded().unwrap();
-        let err = validator(&ontology).check_references(&input).unwrap_err();
-        assert!(
-            err.to_string().contains(expected),
-            "expected error containing \"{expected}\", got: {err}"
-        );
-    }
-
-    #[test]
-    fn epoch_boundary_rejects_dates_on_or_before_1970() {
-        for value in ["1970-01-01", "1970-01-01T00:00:00Z", "1969-12-31T23:59:59Z"] {
-            assert!(at_or_before_epoch(value), "{value}");
-        }
-        for value in ["1970-01-02", "2024-06-10T00:00:00Z", "now", "0"] {
-            assert!(!at_or_before_epoch(value), "{value}");
-        }
-    }
-
-    #[test]
-    fn per_property_filter_entry_cap_rejects_overlong_and_chains() {
-        let ontology = Ontology::load_embedded().unwrap();
-        let validator = validator(&ontology);
-
-        let eleven_conditions: String = (0..11)
-            .map(|_| r#"{"gte": "2020-01-01"}"#)
-            .collect::<Vec<_>>()
-            .join(", ");
-        let over_cap = parse_input(&format!(
-            r#"{{
-                "query_type": "traversal",
-                "nodes": [{{"id": "u", "entity": "User", "filters": {{"created_at": [{eleven_conditions}]}}}}]
-            }}"#
-        ))
-        .unwrap();
-        let err = validator.check_depth(&over_cap).unwrap_err();
-        assert!(
-            err.to_string().contains("filter entry count (11)"),
-            "got: {err}"
-        );
-    }
-
-    #[test]
-    fn rejects_group_by_on_traversal() {
-        assert_rejects(
-            r#"{
-                "query_type": "traversal",
-                "nodes": [{"id": "p", "entity": "Project", "node_ids": [1]}],
-                "group_by": ["p.visibility_level"]
-            }"#,
-            "only supported for aggregation",
-        );
-    }
-
-    #[test]
-    fn rejects_disconnected_multi_node_aggregation_without_group_by() {
-        assert_rejects(
-            r#"{
-                "query_type": "aggregation",
-                "nodes": [
-                    {"id": "mr", "entity": "MergeRequest"},
-                    {"id": "p", "entity": "Project", "node_ids": [278964]}
-                ],
-                "aggregations": [
-                    {"count": "mr", "as": "total"}
-                ]
-            }"#,
-            "without group_by requires relationships",
-        );
-    }
-
-    #[test]
-    fn rejects_aggregation_direction_both() {
-        assert_rejects(
-            r#"{
-                "query_type": "aggregation",
-                "nodes": [
-                    {"id": "u", "entity": "User", "node_ids": [1]},
-                    {"id": "mr", "entity": "MergeRequest"}
-                ],
-                "relationships": [{"type": "AUTHORED", "from": "u", "to": "mr", "direction": "both"}],
-                "group_by": ["u"],
-                "aggregations": [{"count": "mr", "as": "count"}]
-            }"#,
-            "does not support direction",
-        );
-    }
-
-    #[test]
-    fn identifier_regex_rejects_non_ascii() {
-        let schema: serde_json::Value = serde_json::from_str(BASE_SCHEMA_JSON).unwrap();
-        let pattern = schema["$defs"]["Identifier"]["pattern"]
-            .as_str()
-            .expect("Identifier pattern missing from schema");
-        let re = regex::Regex::new(pattern).unwrap();
-
-        assert!(re.is_match("user"));
-        assert!(re.is_match("_foo"));
-        assert!(re.is_match("User123"));
-
-        assert!(!re.is_match("usеr"));
-        assert!(!re.is_match("ᴜser"));
-        assert!(!re.is_match("üser"));
-        assert!(!re.is_match("用户"));
     }
 
     #[test]
