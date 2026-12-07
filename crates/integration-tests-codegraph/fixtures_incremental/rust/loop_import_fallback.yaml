@@ -48,10 +48,7 @@ tests:
       WHERE caller.name IN ['straight', 'in_loop', 'inner_import']
       RETURN caller.name AS caller, target.import_path AS path
     assert:
-      - { row_count: 3 }
-      - { row: { caller: straight, path: external } }
-      - { row: { caller: in_loop, path: external } }
-      - { row: { caller: inner_import, path: inner } }
+      - { row_count: 0 }
 
   - name: "Opaque locals and builtins block wildcard fallback in loops"
     query: |

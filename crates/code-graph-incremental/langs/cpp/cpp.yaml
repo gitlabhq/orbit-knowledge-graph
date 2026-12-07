@@ -6,7 +6,6 @@ module:
   files: { extensions: [cpp, cc, cxx, hpp, hh, hxx], grammar: cpp, aliases: [cpp, c++], shares: c_family }
 
 data:
-  late_wildcards: true
   stdlib:
     extend: true
     items: [cstdio, cstdlib, cstring, cassert, cmath, cctype, algorithm, any, array, atomic, barrier, bit,
@@ -19,24 +18,6 @@ data:
       span, sstream, stack, stacktrace, stdexcept, stop_token, streambuf, string, string_view, syncstream,
       system_error, thread, tuple, type_traits, typeindex, typeinfo, unordered_map, unordered_set, utility,
       valarray, variant, vector, version]
-  providers:
-    extend: true
-    items:
-    - [cstdio, clearerr, fclose, feof, ferror, fflush, fgetc, fgetpos, fgets, fopen, fprintf, fputc, fputs,
-      fread, freopen, fscanf, fseek, fsetpos, ftell, fwrite, getc, getchar, perror, printf, putc, putchar,
-      puts, remove, rename, rewind, scanf, setbuf, setvbuf, snprintf, sprintf, sscanf, tmpfile, tmpnam,
-      ungetc, vfprintf, vfscanf, vprintf, vscanf, vsnprintf, vsprintf, vsscanf]
-    - [cstdlib, abort, abs, atexit, atof, atoi, atol, atoll, at_quick_exit, aligned_alloc, bsearch, calloc,
-      div, exit, free, getenv, labs, ldiv, llabs, lldiv, malloc, mblen, mbstowcs, mbtowc, qsort, quick_exit,
-      rand, realloc, srand, strtod, strtof, strtol, strtold, strtoll, strtoul, strtoull, system, wcstombs,
-      wctomb, _Exit]
-    - [cstring, memchr, memcmp, memcpy, memmove, memset, strcat, strchr, strcmp, strcoll, strcpy, strcspn,
-      strerror, strlen, strncat, strncmp, strncpy, strpbrk, strrchr, strspn, strstr, strtok, strxfrm]
-    - [cassert, assert]
-    - [cmath, abs, acos, asin, atan, atan2, ceil, cos, cosh, exp, exp2, expm1, fabs, floor, fmod, frexp,
-      hypot, ldexp, log, log10, log1p, log2, modf, pow, remainder, round, sin, sinh, sqrt, tan, tanh, trunc]
-    - [cctype, isalnum, isalpha, isblank, iscntrl, isdigit, isgraph, islower, isprint, ispunct, isspace,
-      isupper, isxdigit, tolower, toupper]
 
 define:
   specialization_name(ROOT):

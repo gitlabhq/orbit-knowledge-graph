@@ -9,22 +9,16 @@ data:
   fqn_separator: '::'
   mem_symbols: [align_of, align_of_val, discriminant, drop, forget, needs_drop, replace, size_of, size_of_val,
     swap, take, transmute, transmute_copy, zeroed]
-  builtins: [println, print, eprintln, eprint, format, write, writeln, vec, panic, assert, assert_eq,
-    assert_ne, debug_assert, todo, unimplemented, unreachable, matches, dbg, include_str, env, concat,
-    stringify, line, file, column, cfg, Vec, String, Box, Option, Some, None, Result, Ok, Err, Default,
-    Clone, Copy, Iterator, IntoIterator, ToString, From, Into, Drop, Send, Sync, Sized, Fn, FnMut, FnOnce,
-    drop]
   stdlib: [std, core, alloc, proc_macro, test]
-  providers:
-  - [std/mem, '%mem_symbols']
-  - [core/mem, '%mem_symbols']
-  - [std/cmp, max, max_by, max_by_key, min, min_by, min_by_key]
-  - [std/iter, empty, from_fn, once, once_with, repeat, repeat_n, repeat_with, successors, zip]
   parse_files:
   - [Cargo.toml, toml]
   diverging_macros: [panic, unreachable, todo, unimplemented]
 
 define:
+  override modules(ROOT):
+    '(__import (__source "/^crate::/")) when crate_src($ROOT)': 'locate("roots", crate_src($ROOT) | join_path($ROOT | attr(tag: resolved_source)))'
+    '_': 'super($ROOT)'
+  crate_src(ROOT): 'first(reach(file_dir($ROOT), parent, a => intersect(a, ''(_ #crate)'')), intersect(file_dir($ROOT), ''(_ #crate)'')) | tree_path | join_path("src")'
   producing(ROOT):
     '(__call #awaited)': 'awaited_output($ROOT | reach(calls.site, 1) | returned) or super(ROOT)'
     '_': 'super(ROOT)'

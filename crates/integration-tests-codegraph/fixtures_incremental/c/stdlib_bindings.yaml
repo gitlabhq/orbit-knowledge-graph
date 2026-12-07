@@ -44,5 +44,4 @@ tests:
       WHERE caller.name = 'vendor_call'
       RETURN target.import_path AS path
     assert:
-      - { row_count: 1 }
-      - { row: { path: "<vendor.h>" } }
+      - { row_count: 0 }

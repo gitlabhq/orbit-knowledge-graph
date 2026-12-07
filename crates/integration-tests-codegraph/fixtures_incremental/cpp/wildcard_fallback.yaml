@@ -1,4 +1,4 @@
-name: "C++: include wildcards stand in only for calls that do not resolve"
+name: "C++: include wildcards never stand in for calls"
 
 fixtures:
   - path: a.hpp
@@ -45,21 +45,15 @@ tests:
       - { row: { caller: run, file: a.cpp } }
       - { row: { caller: run_scaled, file: a.cpp } }
 
-  - name: "unresolved calls fall back to the include wildcards"
+  - name: "unresolved calls give no edge to the include wildcards"
     query: |
       MATCH (caller:Definition)-[:CALLS]->(s:ImportedSymbol)
       WHERE caller.name IN ['run_missing', 'run_member']
       RETURN caller.name AS caller, s.import_path AS path
     assert:
-      - { row_count: 4 }
-      - { row: { caller: run_missing, path: '"a.hpp"' } }
-      - { row: { caller: run_missing, path: cstdio } }
-      - { row: { caller: run_member, path: '"a.hpp"' } }
-      - { row: { caller: run_member, path: cstdio } }
+      - { row_count: 0 }
 
   - name: "a provider call with its standard header included has no wildcard fallback"
-    expect: fail
-    reason: 'the link providers case also falls back to every non-provider include ("a.hpp") when the provider header is included.'
     query: |
       MATCH (caller:Definition)-[:CALLS]->(s:ImportedSymbol)
       WHERE caller.name = 'run_print'

@@ -19,24 +19,12 @@ data:
     emptyMap, setOfNotNull, listOfNotNull, linkedMapOf, linkedSetOf, hashMapOf, hashSetOf, buildList,
     buildMap, buildSet]
   sequences_symbols: [sequenceOf, emptySequence]
-  builtins:
-    extend: true
-    items: ['%kotlin_symbols', '%io_symbols', '%collections_symbols', '%sequences_symbols']
   stdlib:
     extend: true
     items: [javax, jdk]
   external:
     extend: true
     items: [java, kotlin]
-  providers:
-    extend: true
-    items:
-    - [kotlin, '%kotlin_symbols']
-    - [kotlin/io, '%io_symbols']
-    - [kotlin/collections, '%collections_symbols']
-    - [kotlin/sequences, '%sequences_symbols']
-    - [kotlin/math, abs, acos, acosh, asin, asinh, atan, atan2, atanh, cbrt, ceil, cos, cosh, exp, expm1,
-      floor, hypot, ln, ln1p, log, log10, log2, max, min, round, sign, sin, sinh, sqrt, tan, tanh, truncate]
   params: [class_parameter, parameter]
   loops:
     extend: true

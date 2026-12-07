@@ -39,7 +39,7 @@ tests:
       RETURN caller.file_path AS caller, callee.name AS callee
       LIMIT 1000
     assert:
-      - { row_count: 60 }
+      - { row_count: 59 }
 
   - name: "a spec reaches its own support file"
     query: |

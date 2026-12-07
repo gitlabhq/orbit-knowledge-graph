@@ -97,6 +97,6 @@ tests:
       WHERE caller.fqn = 'App.Created.Run' AND callee.definition_type = 'Class'
       RETURN callee.start_line AS line
     assert:
-      - { row_count: 4 }
+      - { row_count: 2 }
       - { row: { line: 3 } }
       - { row: { line: 7 } }

@@ -1,0 +1,28 @@
+name: "Python: an import that matches files under two undeclared top-level dirs gives no edge"
+
+fixtures:
+  - path: x/utils.py
+    content: |
+      def helper():
+          return 1
+
+  - path: y/utils.py
+    content: |
+      def helper():
+          return 2
+
+  - path: app.py
+    content: |
+      from utils import helper
+
+      def run():
+          return helper()
+
+tests:
+  - name: "the call has no definition edge"
+    query: |
+      MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
+      WHERE caller.name = 'run'
+      RETURN callee.file_path AS file
+    assert:
+      - { row_count: 0 }

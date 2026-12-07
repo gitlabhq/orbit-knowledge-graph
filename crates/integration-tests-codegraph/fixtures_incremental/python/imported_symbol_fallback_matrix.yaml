@@ -73,7 +73,7 @@ tests:
       WHERE caller.name = 'repeated_package_calls'
       RETURN sym.import_path AS path
     assert:
-      - { row_count: 2 }
+      - { row_count: 1 }
       - { row: { path: "urllib.parse" } }
 
   - name: "from imports target imported symbols"
@@ -119,8 +119,7 @@ tests:
       WHERE caller.name = 'wildcard_import_call'
       RETURN caller.fqn AS caller, sym.import_path AS path, sym.identifier_name AS name, sym.import_type AS import_type
     assert:
-      - { row_count: 1 }
-      - { row: { caller: "main.wildcard_import_call", path: "wildcard_sdk", name: "*", import_type: "WildcardImport" } }
+      - { row_count: 0 }
 
   - name: "built-ins do not target wildcard imports"
     skip: false

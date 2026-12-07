@@ -184,7 +184,7 @@ tests:
         AND callee.fqn = 'Geo.Models.Point.Normalize'
       RETURN caller.fqn AS caller, callee.fqn AS callee
     assert:
-      - { row_count: 2 }
+      - { row_count: 1 }
       - { row: { caller: Geo.App.Runner.Run, callee: Geo.Models.Point.Normalize } }
 
   # ── Partial class — methods from both files ───────────────────

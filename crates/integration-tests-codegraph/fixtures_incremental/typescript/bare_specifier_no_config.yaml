@@ -1,0 +1,25 @@
+name: "TypeScript bare specifiers resolve only through config or package aliases"
+
+fixtures:
+  - path: src/main.ts
+    content: |
+      import { helper } from 'utils';
+      import { parse } from 'config';
+      export function run() { helper(); parse(); }
+
+  - path: lib/utils/index.ts
+    content: |
+      export function helper() {}
+
+  - path: config.ts
+    content: |
+      export function parse() {}
+
+tests:
+  - name: "bare specifiers matching repo paths give no edge to definitions"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'run'
+      RETURN d.name AS name
+    assert:
+      - { row_count: 0 }

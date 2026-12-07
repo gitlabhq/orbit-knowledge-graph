@@ -37,5 +37,4 @@ tests:
       WHERE caller.name = 'unknown'
       RETURN target.import_path AS path
     assert:
-      - { row_count: 1 }
-      - { row: { path: "std::mem" } }
+      - { row_count: 0 }

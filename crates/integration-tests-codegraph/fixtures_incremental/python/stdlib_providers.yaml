@@ -27,5 +27,4 @@ tests:
       WHERE caller.name = 'unresolved'
       RETURN target.import_path AS path
     assert:
-      - { row_count: 1 }
-      - { row: { path: unknown_package } }
+      - { row_count: 0 }

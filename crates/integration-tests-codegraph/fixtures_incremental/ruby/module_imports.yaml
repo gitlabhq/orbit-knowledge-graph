@@ -49,36 +49,13 @@ fixtures:
       end
 
 tests:
-  - name: "include emits one ImportedSymbol per module"
+  - name: "include, extend and prepend emit no ImportedSymbol"
     query: |
       MATCH (f:File)-[e:IMPORTS]->(s:ImportedSymbol)
       WHERE f.path = 'app/models/report.rb'
-        AND s.import_type = 'Include'
-      RETURN s.identifier_name AS name, s.import_path AS path
+      RETURN s.identifier_name AS name
     assert:
-      - { row_count: 2 }
-      - { row: { name: "Auditable", path: "" } }
-      - { row: { name: "Tracking", path: "Gitlab" } }
-
-  - name: "extend emits a module ImportedSymbol"
-    query: |
-      MATCH (f:File)-[e:IMPORTS]->(s:ImportedSymbol)
-      WHERE f.path = 'app/models/report.rb'
-        AND s.import_type = 'Extend'
-      RETURN s.identifier_name AS name, s.import_path AS path
-    assert:
-      - { row_count: 1 }
-      - { row: { name: "Cacheable", path: "" } }
-
-  - name: "prepend emits a module ImportedSymbol"
-    query: |
-      MATCH (f:File)-[e:IMPORTS]->(s:ImportedSymbol)
-      WHERE f.path = 'app/models/report.rb'
-        AND s.import_type = 'Prepend'
-      RETURN s.identifier_name AS name, s.import_path AS path
-    assert:
-      - { row_count: 1 }
-      - { row: { name: "Instrumentation", path: "" } }
+      - { row_count: 0 }
 
   - name: "class links to superclass and composed modules"
     query: |

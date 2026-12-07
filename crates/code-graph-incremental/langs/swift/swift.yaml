@@ -7,16 +7,8 @@ module:
 
 data:
   source_roots: [Sources, src]
-  builtins: [abs, assert, assertionFailure, debugPrint, dump, fatalError, getVaList, isKnownUniquelyReferenced,
-    max, min, numericCast, precondition, preconditionFailure, print, readLine, repeatElement, sequence,
-    stride, swap, type, unsafeBitCast, unsafeDowncast, withExtendedLifetime, withUnsafeBytes, withUnsafeMutableBytes,
-    withUnsafeMutablePointer, withUnsafePointer, withVaList, withoutActuallyEscaping, zip]
   stdlib: [Foundation, Dispatch, Darwin, Glibc, ObjectiveC, Combine, SwiftUI, UIKit, AppKit, XCTest]
   external: [Swift]
-  providers:
-  - [Swift, '%builtins']
-  - [Foundation, NSLog, NSStringFromClass, NSClassFromString, NSStringFromSelector, NSSelectorFromString,
-    NSHomeDirectory, NSTemporaryDirectory, NSSearchPathForDirectoriesInDomains]
   wrapped_types: [user_type, optional_type]
   branches: [if_statement, guard_statement, switch_statement]
   loops: [for_statement, while_statement, repeat_while_statement]

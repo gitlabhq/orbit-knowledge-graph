@@ -1,0 +1,140 @@
+name: "C++ calls resolve only through the include graph"
+
+fixtures:
+  - path: src/main.cpp
+    content: |
+      #include <vector>
+      #include <cstdio>
+      #include <boost/thing.hpp>
+      #include <utility>
+      #include "detail/helper.hpp"
+      #include <lib/api.hpp>
+      #include <x/dup.hpp>
+      void run() {
+          help();
+          help();
+          deep();
+          api_call();
+          dup_call();
+          printf("x");
+          std::sort(0, 0);
+          unknown_fn();
+          obj.method();
+      }
+
+  - path: src/ns.cpp
+    content: |
+      #include <utility>
+      #include <boost/thing.hpp>
+      namespace outer {
+      struct Box {
+          int v;
+          void go() { unknown_a(v); std::move(v); const auto get_op = [](int x) { return x; }; get_op(v); }
+      };
+      template<typename T> void tmpl(T t) { unknown_b(t); t.size(); }
+      }
+
+  - path: src/json.hpp
+    content: |
+      #include <algorithm>
+      #include <utility>
+      class basic_json {
+          void patch_inplace(const basic_json& json_patch)
+          {
+              const auto get_op = [](const std::string & op) { return op; };
+              get_op(json_patch);
+              helper(json_patch);
+          }
+      };
+
+  - path: src/detail/helper.hpp
+    content: |
+      #include "../../deep/deep.hpp"
+      inline int help() { return 1; }
+
+  - path: other/detail/helper.hpp
+    content: |
+      inline int help() { return 2; }
+
+  - path: deep/deep.hpp
+    content: |
+      inline int deep() { return 3; }
+
+  - path: include/lib/api.hpp
+    content: |
+      inline int api_call() { return 4; }
+
+  - path: a/x/dup.hpp
+    content: |
+      inline int dup_call() { return 5; }
+
+  - path: b/x/dup.hpp
+    content: |
+      inline int dup_call() { return 6; }
+
+  - path: unrelated.hpp
+    content: |
+      inline int api_call() { return 7; }
+
+tests:
+  - name: "unresolved calls in methods, templates and namespaces give no edge to imported symbols"
+    query: |
+      MATCH (c:Definition)-[e:CALLS]->(s:ImportedSymbol)
+      RETURN c.name AS name, s.import_path AS path
+    assert:
+      - { row_count: 0 }
+
+  - name: "relative include resolves against the including file directory"
+    query: |
+      MATCH (c:Definition)-[e:CALLS]->(d:Definition)
+      WHERE c.name = 'run' AND d.name = 'help'
+      RETURN d.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: "src/detail/helper.hpp" } }
+
+  - name: "calls follow transitive relative includes"
+    query: |
+      MATCH (c:Definition)-[e:CALLS]->(d:Definition)
+      WHERE c.name = 'run' AND d.name = 'deep'
+      RETURN d.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: "deep/deep.hpp" } }
+
+  - name: "angle include resolves to the unique file ending with its path"
+    query: |
+      MATCH (c:Definition)-[e:CALLS]->(d:Definition)
+      WHERE c.name = 'run' AND d.name = 'api_call'
+      RETURN d.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: "include/lib/api.hpp" } }
+
+  - name: "ambiguous angle include gives no edge"
+    query: |
+      MATCH (c:Definition)-[e:CALLS]->(d:Definition)
+      WHERE c.name = 'run' AND d.name = 'dup_call'
+      RETURN d.file_path AS file
+    assert:
+      - { row_count: 0 }
+
+  - name: "system headers and unresolved calls give no edge to imported symbols"
+    query: |
+      MATCH (c:Definition)-[e:CALLS]->(s:ImportedSymbol)
+      WHERE c.name = 'run'
+      RETURN s.import_path AS path
+    assert:
+      - { row_count: 0 }
+
+  - name: "a repeated call gives one edge"
+    query: |
+      MATCH (c:Definition)-[e:CALLS]->(d:Definition)
+      WHERE c.name = 'run'
+      RETURN d.name AS name, count(d) AS n
+      ORDER BY name
+    assert:
+      - { row_count: 3 }
+      - { row: { name: "help", n: 1 } }
+      - { row: { name: "deep", n: 1 } }
+      - { row: { name: "api_call", n: 1 } }

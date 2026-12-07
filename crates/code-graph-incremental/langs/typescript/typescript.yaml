@@ -12,13 +12,6 @@ data:
   fs_symbols: [access, appendFile, chmod, chown, close, copyFile, cp, existsSync, fstat, link, lstat,
     mkdir, mkdtemp, open, read, readdir, readFile, readFileSync, readlink, realpath, rename, rm, rmdir,
     stat, symlink, truncate, unlink, watch, watchFile, write, writeFile, writeFileSync]
-  builtins: [AggregateError, Array, ArrayBuffer, BigInt, BigInt64Array, BigUint64Array, Boolean, DataView,
-    Date, Error, EvalError, FinalizationRegistry, Float32Array, Float64Array, Function, Int8Array, Int16Array,
-    Int32Array, Map, Number, Object, Promise, Proxy, RangeError, ReferenceError, RegExp, Set, SharedArrayBuffer,
-    String, Symbol, SyntaxError, TypeError, URIError, Uint8Array, Uint8ClampedArray, Uint16Array, Uint32Array,
-    WeakMap, WeakRef, WeakSet, atob, btoa, clearImmediate, clearInterval, clearTimeout, decodeURI, decodeURIComponent,
-    encodeURI, encodeURIComponent, eval, isFinite, isNaN, parseFloat, parseInt, queueMicrotask, require,
-    setImmediate, setInterval, setTimeout, structuredClone]
   external: [util, 'node:util', fs, 'node:fs', assert, async_hooks, buffer, child_process, cluster, console,
     constants, crypto, dgram, diagnostics_channel, dns, domain, events, http, http2, https, inspector,
     module, net, os, path, perf_hooks, process, punycode, querystring, readline, repl, stream, string_decoder,
@@ -29,11 +22,6 @@ data:
     'node:process', 'node:punycode', 'node:querystring', 'node:readline', 'node:repl', 'node:sea', 'node:sqlite',
     'node:stream', 'node:string_decoder', 'node:sys', 'node:test', 'node:timers', 'node:tls', 'node:trace_events',
     'node:tty', 'node:url', 'node:v8', 'node:vm', 'node:wasi', 'node:worker_threads', 'node:zlib']
-  providers:
-  - [util, '%util_symbols']
-  - ['node:util', '%util_symbols']
-  - [fs, '%fs_symbols']
-  - ['node:fs', '%fs_symbols']
   parse_files:
   - ['{ts,js}config.json', jsonc]
   - ['tsconfig.*.json', jsonc]
@@ -57,14 +45,6 @@ define:
         or reach(module, '(__module_export (__default_export))' by $ROOT | child("__default_export"), 1, key: "default") | target_of
       '_': 'super(name, module)'
 
-  namespace_miss(ROOT, M):
-    '_ when absent_from($ROOT | read | is_file, M)': none
-    '_': 'super(ROOT, M)'
-  absent_from(ROOT, name):
-    '_ when exported(name, $ROOT)': none
-    '_ when reach($ROOT, ''(__module_export (__import (__name "*")))'' by "x", key: "x")': none
-    '_ when reach($ROOT, ''(__module_export)'' by "x", key: "x") or reach($ROOT, ''(__def #esm)'' by "x", key: "x")': '$ROOT'
-
   override declared_in(name, at):
     body: >-
       reach(at, scope, s => reach(s, '(__def $N:__defname)', 1, key: name)
@@ -74,13 +54,11 @@ define:
     '(__def (__variable) $B:__binding)': >-
       reach($B, '(__field)' by $ROOT, key: M) | child("__binding") | child("__rhs") | resolved
 
-  non_callable_import(ROOT):
-    '_ when $ROOT | reach(imports, 1) | attr(tag: non_callable)': '$ROOT'
 
   override modules(ROOT):
     '(_ (__source_path "^."))': 'file_at($ROOT | attr(tag: resolved_source))'
     '_ when ts_alias($ROOT)': 'first(ts_targets($ROOT), p => locate("roots", p))'
-    '_': 'files($ROOT | attr(tag: resolved_source))'
+    '_': 'locate("external", $ROOT | attr(tag: resolved_source)) or locate("stdlib", $ROOT | attr(tag: resolved_source))'
   inherited_ts_config(ROOT): 'first(attr(ROOT, tag: ts_config), reach(ROOT, parent, ta => attr(ta, tag: ts_config)))'
   governing(ROOT): 'config_file($ROOT | file_dir | inherited_ts_config)'
   config_file(path): 'reach(project, ''(__file)'' by tree_path($ROOT), key: path)'
@@ -96,21 +74,12 @@ define:
   ts_matched(ROOT, imp):
     '_ when alias_target($ROOT, $imp)': '$ROOT'
 
-  missing_export(ROOT):
-    '_ when $ROOT | reach(imports, 1) | is_def': none
-    '_ when $ROOT | reach(imports, 1)': '$ROOT'
 
 stages:
   resolve:
     object_member:
       - '(__call (__callee $M:(__member $O:__object)))':
           calls: { to: '$O | type | object_field($M) | callable | elsewhere(file($ROOT))', site: $ROOT }
-    member_on_import:
-      - '(__call (__callee (__member $O:__object)))':
-          fallbacks: { to: '$ROOT | reach(imports.site, 1) | non_callable_import', site: $ROOT }
-    missing_export:
-      - '(__call (__callee "/./"))':
-          fallbacks: { to: '$ROOT | reach(imports.site, 1) | missing_export', site: $ROOT }
 
   canonicalize:
     - stage: normalize
@@ -222,7 +191,6 @@ stages:
     - use: ssa_cleanup
     - stage: tag-defs
       rewrite:
-        - '(__def (__variable) (number))': '#non_callable=true'
         - '(__def (__variable) (__call))': '#unproven=true'
         - '(__def (__function|__method))': '#callable=true #scoped=function'
         - use: class_def_tags
@@ -261,10 +229,6 @@ stages:
       rewrite:
         - '(path_target)': '(__config_alias @$ROOT | parent (__str @$ROOT | reach(parent, ta => attr(ta, tag: paths_base)) | join_path(@$ROOT)))'
         - '(__file #package)': '+ (__alias @$ROOT | attr(tag: package) (__str @$ROOT | tree_dir)) + (__alias @$ROOT | attr(tag: package) | union("*") | text(join, "/") (__str @$ROOT | tree_dir | join_path("*")))'
-    - stage: index_dirs
-      rewrite:
-        - '(__dir (__file "index.ts"))': '+ (__source_root)'
-        - '(__dir (__file "index.js"))': '+ (__source_root)'
 
   display:
     - stage: fqn

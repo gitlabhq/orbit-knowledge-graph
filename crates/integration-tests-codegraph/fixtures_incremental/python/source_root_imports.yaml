@@ -272,23 +272,23 @@ tests:
         assert:
           - { row_count: 1 }
 
-  - name: "unique cross-root import from a test file binds the vendored definition"
+  - name: "unique cross-root import from a test file to an undeclared vendor dir gives no edge"
     query: |
       MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
       WHERE caller.fqn = 'tests.test_vendor_client.test_client'
         AND callee.fqn = 'vendor.sdk.client.Client'
       RETURN caller.fqn AS caller, callee.fqn AS callee
     assert:
-      - { row_count: 1 }
+      - { row_count: 0 }
 
-  - name: "unique cross-root import between roots binds the vendored definition"
+  - name: "unique cross-root import between roots to an undeclared vendor dir gives no edge"
     query: |
       MATCH (caller:Definition)-[e:CALLS]->(callee:Definition)
       WHERE caller.fqn = 'src.external_client.build_external_client'
         AND callee.fqn = 'vendor.sdk.client.Client'
       RETURN caller.fqn AS caller, callee.fqn AS callee
     assert:
-      - { row_count: 1 }
+      - { row_count: 0 }
 
   - name: "unmarked ancestor candidates do not bind arbitrary definitions"
     queries:

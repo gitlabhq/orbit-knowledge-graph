@@ -23,5 +23,4 @@ tests:
       WHERE caller.name = 'unresolved'
       RETURN target.import_path AS path
     assert:
-      - { row_count: 1 }
-      - { row: { path: fmt } }
+      - { row_count: 0 }

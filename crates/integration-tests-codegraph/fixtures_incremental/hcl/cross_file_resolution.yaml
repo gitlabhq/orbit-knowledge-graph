@@ -98,7 +98,7 @@ tests:
         AND caller.file_path <> callee.file_path
       RETURN caller.fqn AS caller, callee.fqn AS callee
     assert:
-      - { row_count: 4 }
+      - { row_count: 3 }
       - { row: { caller: "aws_instance", callee: "var.instance_type" } }
       - { row: { caller: "aws_vpc", callee: "var.vpc_cidr" } }
       - { row: { caller: "locals", callee: "var.region" } }
@@ -135,7 +135,7 @@ tests:
         AND caller.file_path <> callee.file_path
       RETURN callee.fqn AS callee
     assert:
-      - { row_count: 2 }
+      - { row_count: 1 }
 
   - name: "Local, DataSource and Resource references also resolve cross-file"
     query: |

@@ -578,6 +578,7 @@ impl Sink<'_> {
             }
             Ok(())
         })?;
+        let mut seen = FxHashSet::default();
         self.lines(output, |line| {
             let shape = &shapes[line.shape];
             if shape.id.is_some() {
@@ -587,6 +588,16 @@ impl Sink<'_> {
             let Some(nodes) = self.endpoints(&tables[at], shape, &line, &ids) else {
                 return Ok(());
             };
+            let content: Vec<String> = (shape.columns.iter())
+                .map(|&(i, _)| {
+                    let value = line.values[i].as_deref().unwrap_or_default();
+                    ids.get(value)
+                        .map_or_else(|| value.to_string(), |node| node.id.to_string())
+                })
+                .collect();
+            if !seen.insert((at, content)) {
+                return Ok(());
+            }
             let written = match shape.follows {
                 Some(column) => nodes
                     .iter()

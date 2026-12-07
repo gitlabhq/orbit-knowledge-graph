@@ -18,8 +18,7 @@ define:
   to_file_line(ROOT, SOURCE_ID, SOURCE_KIND, RELATIONSHIP_KIND, TARGET_ID, TARGET_KIND, TRAVERSAL_PATH): "text(text(union(field(\"shape=\", \"to_file\"), field(\"ref=\", $ROOT | attr(ref)), field(\"tree=\", $ROOT | attr(tree)), field(\"source_id=\", $SOURCE_ID | attr(ref)), field(\"source_kind=\", $SOURCE_KIND), field(\"relationship_kind=\", $RELATIONSHIP_KIND), field(\"target_id=\", $TARGET_ID | attr(ref)), field(\"target_kind=\", $TARGET_KIND), field(\"traversal_path=\", $TRAVERSAL_PATH)), join, \"\t\"), regex, \"$\", \"\n\")"
   dangling(ROOT):
     '(__name "*" (__alias)) when $ROOT | reach(imports, 1)': none
-    '(__name "*") when $ROOT | reach(imports, 1) | is_def': none
-    '(__name "*")': '$ROOT'
+    '(__name "*")': none
     '_ when $ROOT | reach(imports, 1) | settled': none
     '_': '$ROOT'
   settled(ROOT):
@@ -81,9 +80,6 @@ stages:
     dangling:
       - '(__def) --imports !resolution--> $T': >-
             emit(to_imported_symbol_line($ROOT, $ROOT, "Definition", "CALLS", $T | dangling, "ImportedSymbol", ""))
-    fallbacks:
-      - '(__def) --fallbacks--> $T': >-
-            emit(to_imported_symbol_line($ROOT, $ROOT, "Definition", "CALLS", $T, "ImportedSymbol", ""))
     links:
       - '(__source_file) --links--> $T':
           - >-
