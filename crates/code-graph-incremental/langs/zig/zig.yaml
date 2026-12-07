@@ -76,6 +76,9 @@ phases:
     - class_def_tags
   - tag_file_dir
   - resolve_paths
+  - name: dissolve
+    rules:
+    - '(zig_var $C*)': '$C{#lifted}'
   display:
   - name: fqn
     before: language

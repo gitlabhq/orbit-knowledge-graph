@@ -94,6 +94,9 @@ phases:
     - class_def_tags
     - (__def (__variable)): '$ROOT{#callable #value #scoped}'
   - tag_file_dir
+  - name: dissolve
+    rules:
+    - '(__expansion $C*)': '$C{#lifted}'
   display:
   - name: fqn
     before: language

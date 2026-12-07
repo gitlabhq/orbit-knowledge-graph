@@ -135,6 +135,10 @@ phases:
     - class_def_tags
   - tag_file_dir
   - resolve_paths
+  - name: dissolve
+    rules:
+    - '(php_pkg $C*)': '$C{#lifted}'
+    - '(global_names $C*)': '$C{#lifted}'
   display:
   - name: fqn
     before: language

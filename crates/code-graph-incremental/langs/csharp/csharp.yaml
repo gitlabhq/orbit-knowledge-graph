@@ -137,6 +137,10 @@ phases:
     - '(__def #declares_type $P:(type_parameter_list))': '$ROOT{#arity={text($P) | arity}}'
   - tag_file_dir
   - resolve_paths
+  - name: dissolve
+    rules:
+    - '(cs_pkg $C*)': '$C{#lifted}'
+    - '(cs_local $C*)': '$C{#lifted}'
   display:
   - name: fqn
     before: language

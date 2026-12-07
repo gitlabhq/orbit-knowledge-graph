@@ -1,7 +1,5 @@
 use std::sync::Arc;
 
-use rustc_hash::FxHashSet;
-
 use crate::base::{Loc, Val, intern, resolve};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -141,32 +139,6 @@ impl Tree {
             out.reverse();
         }
         out
-    }
-    pub fn dissolve(&mut self, declared: &FxHashSet<u32>) -> bool {
-        let mut changed = false;
-        let mut stack = vec![self.root];
-        while let Some(n) = stack.pop() {
-            let kids = self.nodes[n as usize].kids.clone();
-            let (p, spec) = (self.nodes[n as usize].parent, self.nodes[n as usize].spec);
-            if spec.synth && p != NONE && !declared.contains(&spec.kind) {
-                for &k in &kids {
-                    self.nodes[k as usize].parent = p;
-                    self.nodes[k as usize].spec.field = 0;
-                    if declared.contains(&self.nodes[k as usize].spec.kind) {
-                        self.set_tag(k, intern("lifted"), Val::sym("true"));
-                    }
-                }
-                let siblings = &mut self.nodes[p as usize].kids;
-                if let Some(i) = siblings.iter().position(|k| *k == n) {
-                    siblings.splice(i..=i, kids.iter().copied());
-                }
-                self.nodes[n as usize].parent = NONE;
-                self.nodes[n as usize].kids.clear();
-                changed = true;
-            }
-            stack.extend(kids.iter().rev());
-        }
-        changed
     }
     pub fn graft(&mut self, seat: u32, kind: u32, sub: &Tree, scope: u32) {
         let at = self.nodes[seat as usize].spec;

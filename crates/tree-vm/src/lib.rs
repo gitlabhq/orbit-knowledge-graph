@@ -165,7 +165,6 @@ pub type Source<'a> = dyn Fn(&str) -> Option<Vec<u8>> + 'a;
 pub trait Frontend: Send + Sync {
     fn load(&mut self, set: &str, settings: &dyn Fn(&str) -> Vec<Vec<String>>)
     -> Result<(), Error>;
-    fn kinds(&self) -> Vec<String>;
     fn joins(&self, set: &str, name: &str) -> bool;
     fn build(
         &self,
@@ -288,9 +287,7 @@ impl EngineBuilder {
             .iter()
             .map(|r| (r.name.clone(), r.sees.clone()))
             .collect();
-        let mut plan = run::plan(rules.pipeline, rules.modules, &self.natives, &scopes)?;
-        plan.declared
-            .extend(frontend.kinds().iter().map(|k| intern(k)));
+        let plan = run::plan(rules.pipeline, rules.modules, &self.natives, &scopes)?;
         for s in &rules.routing.sets {
             let scope = s
                 .scopes

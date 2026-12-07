@@ -32,8 +32,6 @@ pub struct Plan {
     pub scope_names: Vec<String>,
     pub variants: FxHashMap<u32, Vec<Vec<Elem>>>,
     pub mount_kind: u32,
-    pub declared: FxHashSet<u32>,
-    pub settled: Vec<u32>,
     pub settings: Vec<FxHashMap<String, Vec<Vec<String>>>>,
     pub failures: FxHashMap<String, String>,
 }
@@ -312,21 +310,6 @@ pub fn plan(
         passes,
         scope_names,
         variants,
-        declared: p
-            .get("kinds")
-            .map(Y::strs)
-            .unwrap_or_default()
-            .iter()
-            .map(|k| intern(k))
-            .collect(),
-        settled: p
-            .get("tree_sets")
-            .map(Y::map)
-            .unwrap_or_default()
-            .iter()
-            .filter(|(_, v)| v.str() != "whole")
-            .map(|(k, _)| intern(k))
-            .collect(),
         mount_kind: intern(
             p.get("modules")
                 .and_then(|m| m.get("core"))
@@ -540,11 +523,6 @@ pub fn walk(
             seen[f] = Some(reads);
         }
         out.extend(chunks.concat());
-        for file in &mut store.files {
-            if plan.settled.contains(&file.set) && file.tree.dissolve(&plan.declared) {
-                file.version += 1;
-            }
-        }
     }
     Ok(())
 }

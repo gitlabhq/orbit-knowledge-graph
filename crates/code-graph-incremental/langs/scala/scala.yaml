@@ -114,6 +114,11 @@ phases:
     - class_def_tags
   - tag_file_dir
   - resolve_paths
+  - name: dissolve
+    rules:
+    - '(sc_pkg $C*)': '$C{#lifted}'
+    - '(sc_imports $C*)': '$C{#lifted}'
+    - '(sc_prop $C*)': '$C{#lifted}'
   display:
   - name: fqn
     before: language

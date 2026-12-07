@@ -229,12 +229,6 @@ impl tree_vm::Frontend for CodeGraph {
         Ok(())
     }
 
-    fn kinds(&self) -> Vec<String> {
-        Language::all()
-            .flat_map(|l| l.grammar().kinds().into_iter().map(str::to_owned))
-            .collect()
-    }
-
     fn joins(&self, set: &str, name: &str) -> bool {
         self.projects.get(set).is_some_and(|p| p.accepts(name))
     }

@@ -10,10 +10,6 @@ pub struct Grammar {
 }
 
 impl Grammar {
-    pub fn kinds(&self) -> impl Iterator<Item = &'static str> + '_ {
-        let ts = &self.language;
-        (0..ts.node_kind_count() as u16).filter_map(|id| ts.node_kind_for_id(id))
-    }
     pub fn new(name: &'static str, language: tree_sitter::Language) -> Self {
         Grammar { name, language }
     }
