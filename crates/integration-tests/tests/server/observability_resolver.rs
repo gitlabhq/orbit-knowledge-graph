@@ -7,9 +7,9 @@ use orbit_server::content::observability::ObservabilityService;
 use orbit_server::content::observability::host_map::TenantRoute;
 use orbit_server::content::observability::traces::{self, TenantTraces, TraceLookup};
 use orbit_server_config::ObservabilityResolverSettings;
+use query_engine::shared::content::{ColumnResolver, PropertyRow, ResolverContext};
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
-use query_engine::shared::content::{ColumnResolver, PropertyRow, ResolverContext};
 
 const SIGNOZ_INDEX_DDL: &str = "
 CREATE TABLE IF NOT EXISTS signoz_index_v3 (
