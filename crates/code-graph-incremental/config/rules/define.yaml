@@ -73,13 +73,15 @@ define:
     body:
       '(__def $T:__ssa_return_type)': '$T'
       '(__def)': 'return_name(group(own_returns($ROOT), x => "k", min_by(y => attr(y, start_byte))), $ROOT)'
-  phi_targets(ROOT): 'reach($ROOT, child, ''(__def|__lambda|__ssa_branch|__ssa_loop)'') | phi_target'
+  phi_targets(ROOT): 'group(reach($ROOT, child, ''(__def|__lambda|__ssa_branch|__ssa_loop)'') | phi_target, x => text(x), min_by(y => attr(y, start_byte)))'
   phi_target(ROOT):
     '(__ssa_branch|__ssa_loop $$$P:__phi)': '$P'
     '(__binding $M:(__member (__object !(_))))': '$M'
     '(__binding $M:(__ivar (__object !(_))))': '$M'
     '(__binding (__member))': none
     '(__binding (__ivar))': none
+    '(__binding (__declaration "function"))': '$ROOT'
+    '(__binding (__declaration))': none
     '(__binding "/./")': '$ROOT'
     '(__def $N:__defname)': '$N'
     '(__import $$$N:__name)': '$N'
