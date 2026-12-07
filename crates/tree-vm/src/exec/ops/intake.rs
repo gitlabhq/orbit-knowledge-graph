@@ -1,6 +1,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::exec::ops::{Context, State};
+use crate::exec::output::Chunks;
 use crate::exec::res::Prints;
 use crate::exec::store::{Read, SLOT, Store};
 use crate::exec::work;
@@ -73,6 +74,7 @@ impl Engine {
         };
         let mut state = State {
             edges,
+            chunks: Chunks::new(self.image.config.output_memory_bytes),
             ..State::default()
         };
         let slots: Vec<Read> = left.iter().map(|&s| Read::part(SLOT, s)).collect();
@@ -99,7 +101,7 @@ impl Engine {
         let report = Report {
             changed,
             removed,
-            // TODO(rewrite): output from the chunks
+            output: state.chunks.take(),
             failures: cx.failures,
         };
         Ok((session, report))

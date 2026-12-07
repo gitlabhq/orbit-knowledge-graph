@@ -184,8 +184,6 @@ impl Edges {
     }
 }
 
-// TODO(rewrite): chunks, each item's output bytes, spilled to a run-owned file past a threshold
-
 /// What an index's entries cover: one slot's trees, or every slot of a set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Of {

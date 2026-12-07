@@ -3,7 +3,6 @@ use std::marker::PhantomData;
 use crate::base::id::Id;
 use crate::exec::store::{Read, add};
 use crate::program::host::{Access, Arg, Entry, Registration};
-use crate::program::out;
 use crate::sentinel::{Axis, Stop};
 use crate::tree::edit::Edit;
 use crate::tree::value::{Loc, Vals};
@@ -185,6 +184,23 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
             let tree = &self.vm.view.trees.get(self.vm.ti).name;
             let stop = Stop::new("edges", tree, Axis::Count, count as u64, cap as u64);
             self.vm.view.meter.kill(stop);
+        }
+    }
+
+    pub(crate) fn emit(&mut self, args: &[Vals]) {
+        let vocab = self.vocab();
+        let bytes = &mut self.vm.frame.out.effects.bytes;
+        let total: usize = args.iter().map(|v| v.len().max(1)).product();
+        for mut n in 0..total {
+            for (k, vals) in args.iter().enumerate() {
+                if k > 0 {
+                    bytes.push(b'\t');
+                }
+                let len = vals.len().max(1);
+                crate::exec::output::write_value(bytes, vals.get(n % len).copied(), vocab);
+                n /= len;
+            }
+            bytes.push(b'\n');
         }
     }
 

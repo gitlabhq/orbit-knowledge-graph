@@ -11,7 +11,6 @@ use crate::base::id::Id;
 use crate::exec::res::{Entries, Of};
 use crate::plan::Item;
 use crate::program::host::Entry;
-use crate::program::out;
 use crate::sentinel::Stop;
 use crate::tree::graph::{End, Graph};
 use crate::tree::value::{Loc, Val, Vals};
@@ -145,33 +144,32 @@ pub(crate) enum Value {
 
 #[derive(Clone, Default)]
 pub(crate) struct Effects {
-    // TODO(rewrite): bytes
+    pub(crate) bytes: Vec<u8>,
     pub(crate) edges: Vec<Edge>,
     pub(crate) cuts: Vec<Stop>,
 }
 
 impl Effects {
     pub(crate) fn len(&self) -> [usize; 3] {
-        // TODO(rewrite): bytes length
-        [0, self.edges.len(), self.cuts.len()]
+        [self.bytes.len(), self.edges.len(), self.cuts.len()]
     }
 
     pub(crate) fn since(&self, at: [usize; 3]) -> Effects {
         Effects {
-            // TODO(rewrite): bytes since
+            bytes: self.bytes[at[0]..].to_vec(),
             edges: self.edges[at[1]..].to_vec(),
             cuts: self.cuts[at[2]..].to_vec(),
         }
     }
 
     pub(crate) fn truncate(&mut self, at: [usize; 3]) {
-        // TODO(rewrite): bytes truncate
+        self.bytes.truncate(at[0]);
         self.edges.truncate(at[1]);
         self.cuts.truncate(at[2]);
     }
 
     pub(crate) fn extend(&mut self, more: &Effects) {
-        // TODO(rewrite): bytes extend
+        self.bytes.extend_from_slice(&more.bytes);
         self.edges.extend_from_slice(&more.edges);
         self.cuts.extend_from_slice(&more.cuts);
     }

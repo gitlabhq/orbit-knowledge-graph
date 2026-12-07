@@ -40,7 +40,7 @@ modules:
       source_roots: { extend: true, items: [src] }
 scopes: [one, two]
 expect:
-  rows: []
+  output: []
   edges: []
   kills: []
   cuts: []

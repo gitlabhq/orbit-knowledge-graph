@@ -1,4 +1,5 @@
 pub use crate::exec::Attr;
+pub use crate::exec::Field;
 pub use crate::exec::{Content, Failure, Frontend, Input, Source};
 pub use crate::function;
 pub use crate::sentinel::{Axis, Stop};

@@ -53,6 +53,10 @@ static FUNCTIONS: &[Function<Core>] = &[
         }
         Vals::new()
     }),
+    function!(reads [tree], writes [out], cache off, "emit", [rest], |cx, a| {
+        cx.emit(a);
+        Vals::new()
+    }),
     function!(reads [tree], writes [out], cache off, "set_tag", [one, one, set, set], |cx, a| {
         let (key, on) = (number(&a[0]), number(&a[1]) as u16);
         if let Some(val) = first_sym(cx, &a[3]) {

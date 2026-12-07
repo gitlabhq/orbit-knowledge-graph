@@ -251,7 +251,7 @@ pub(super) fn apply(
         }
         return Ok(Reads::new());
     }
-    // TODO(rewrite): set the item's chunk
+    (state.chunks.set(Item { at, part }, out.effects.bytes)).expect("output spills to a temp file");
     state.edges.set(Item { at, part }, out.effects.edges);
     Ok(out.reads)
 }

@@ -39,7 +39,7 @@ modules:
             - '(unit)': '(__name @$ROOT | shout)'
 scopes: [one]
 expect:
-  rows: []
+  output: []
   edges: []
   kills: []
   cuts: []

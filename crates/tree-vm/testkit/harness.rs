@@ -88,7 +88,7 @@ struct Expect {
     load_error: Option<LoadError>,
     changed: Option<Vec<String>>,
     removed: Option<Vec<String>>,
-    rows: Option<Vec<String>>,
+    output: Option<Vec<String>>,
     edges: Option<Vec<String>>,
     edges_count: Option<usize>,
     tags: Option<Vec<String>>,
@@ -290,7 +290,13 @@ fn render(
     released: Vec<String>,
 ) -> Value {
     let vocab = engine.vocab();
-    // TODO(rewrite): output lines
+    let output: Vec<String> = (report.output.chunks())
+        .flat_map(|chunk| {
+            let chunk = chunk.expect("output chunk");
+            let text = String::from_utf8_lossy(&chunk).into_owned();
+            text.lines().map(str::to_owned).collect::<Vec<_>>()
+        })
+        .collect();
     let mut edges: Vec<String> = (session.links())
         .map(|link| {
             let attrs: String = (link.attrs(vocab).into_iter())
@@ -324,7 +330,7 @@ fn render(
     json!({
         "changed": report.changed,
         "removed": report.removed,
-        "rows": rows,
+        "output": output,
         "edges_count": edges.len(),
         "edges": edges,
         "tags": tags,

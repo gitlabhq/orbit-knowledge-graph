@@ -444,12 +444,18 @@ impl Scope<'_> {
         let at = call.at;
         let mut args = Vec::new();
         self.piped(call, &mut args)?;
-        // TODO(rewrite): a named argument in a rest position passes its name, then its value
         let mut regions = 0;
         let is_expr = |arg: Node<'_>| rule(arg) == Rule::expr;
         for (n, &arg) in call.args.iter().enumerate() {
             let declared = self.declared;
-            match sig[(args.len() - regions).min(sig.len().saturating_sub(1))] {
+            let kind = sig[(args.len() - regions).min(sig.len().saturating_sub(1))];
+            if kind == Arg::Rest && rule(arg) == Rule::named {
+                let name = self.symbols.syms.intern(text(first(arg)));
+                args.push(Expr::Lit(Val::Sym(name)));
+                args.push(self.expr(arg.children().nth(1).expect("a named value"))?);
+                continue;
+            }
+            match kind {
                 Arg::Edge => {
                     let name = word(arg)
                         .filter(|_| is_expr(arg))
