@@ -44,7 +44,6 @@ stages:
         - '(global_declaration $$$N:variable_name)': '(global_names $$$N=>global_name)'
         - '(namespace_definition name: $N:namespace_name body: (compound_statement $$$B))': '(namespace_definition (php_pkg (__package @$N) (__module_export (__import (__source @$N) (__source_path @$N | text(regex, "\\", "/") | text(regex, "$", "/*")) (__name "*")))) $$$B)'
         - '(namespace_definition name: $N:namespace_name)': '(php_pkg (__package @$N $N) (__module_export (__import (__source @$N) (__source_path @$N | text(regex, "\\", "/") | text(regex, "$", "/*")) (__name "*"))))'
-        - '(return_statement $$$V)': '(__ssa_return $$$V)'
         - '(qualified_name $N:name)': '(name @$N)'
         - '(named_type $N:name)': '(named_type @$N)'
         - '(optional_type $T:named_type)': '(named_type @$T)'
@@ -120,7 +119,7 @@ stages:
         - '(__object "/^\$/")': '+ (__declaration "function")'
         - '(__callee "/^\$/")': '+ (__declaration "function")'
         - '$R:(__ssa_return_type "self")': '(__ssa_return_type @$R | up_child("__class"))'
-        - '(__ssa_return $V:variable_name)': '%return_value($V)'
+        - use: return_values
     - stage: tag-defs
       rewrite:
         - '(__source_file)': '#scoped=module'

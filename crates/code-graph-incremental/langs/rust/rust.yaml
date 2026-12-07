@@ -53,7 +53,6 @@ stages:
     - stage: normalize
       rewrite:
         - '(foreign_mod_item body: (declaration_list $$$ITEMS:function_signature_item))': '(foreign_declarations $$$ITEMS->foreign_function)'
-        - '(return_expression $$$VALS)': '(__ssa_return $$$VALS)'
         - '("_")': '(__binding "_")'
         - '(macro_invocation macro: (identifier %diverging_macros) $$$V)': '(__ssa_branch $$$V)'
         - '(generic_function function: $F)': '$F'
@@ -218,7 +217,7 @@ stages:
         - '(tuple_value $C:__callee $$$REST)': '(__field @$ROOT | attr(sibling) (__binding @$ROOT | attr(id) | text(regex, "^", "$$value:") (__rhs (__call $C $$$REST))))'
         - '(tuple_value $P:closure_parameters $$$REST)': '(__field @$ROOT | attr(sibling) (__binding @$ROOT | attr(id) | text(regex, "^", "$$value:") (__rhs (__lambda $P $$$REST))))'
         - '(tuple_value)': '(__field @$ROOT | attr(sibling) (__binding @$ROOT | attr(id) | text(regex, "^", "$$value:") (__rhs @$ROOT $ROOT)))'
-        - '(__ssa_return $V:identifier)': '%return_value($V)'
+        - use: return_values
         - '(__ssa_arm $V:identifier)': '(__ssa_arm (__rhs @$V $V))'
         - '(__ssa_arm (block $V:identifier))': '(__ssa_arm (__rhs @$V $V))'
         - '(__ssa_arm (else_clause (block $V:identifier)))': '(__ssa_arm (__rhs @$V $V))'

@@ -44,7 +44,6 @@ stages:
         - '(using_directive $Q:identifier)': '%wildcard_import($Q) #import_type=WildcardImport'
     - stage: normalize
       rewrite:
-        - '(return_statement $$$V)': '(__ssa_return $$$V)'
         - '(%throws $$$V)': '(__ssa_branch $$$V)'
         - '(type_parameter_list $$$T:type_parameter)': '(type_parameter_list @$ROOT $$$T->__binding)'
         - '(generic_name $T:identifier $A:type_argument_list)': '(identifier @$T) #arity=@$A | arity'

@@ -57,7 +57,6 @@ stages:
   canonicalize:
     - stage: normalize
       rewrite:
-        - '(return_statement $$$VALS)': '(__ssa_return $$$VALS)'
         - '(lambda $$$C)': '(__lambda $$$C)'
         - '(decorator $N:identifier)': '(__decorator @$N)'
         - '(decorated_definition $$$DECOS:__decorator definition: $D)': '$D { $$$DECOS }'
@@ -125,7 +124,7 @@ stages:
       rewrite:
         - '(global_name)': '(__binding @$ROOT (__declaration "function") (__alias "module"))'
         - '(nonlocal_name)': '(__binding @$ROOT (__declaration "function") (__alias "function"))'
-        - '(__ssa_return $V:identifier)': '%return_value($V)'
+        - use: return_values
     - stage: tag-defs
       rewrite:
         - '(__source_file)': '#scoped=module'

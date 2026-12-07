@@ -8,6 +8,7 @@ stages:
     - stage: root
       rewrite:
         - '(_ #root $$$C)': '(__source_file @$ROOT $$$C)'
+        - '(%returns $$$V)': '(__ssa_return $$$V)'
   normalize:
     - stage: def-tags
       rewrite:

@@ -120,7 +120,6 @@ stages:
         - '(required_parameter (accessibility_modifier) pattern: $N)': '(__def (__defname @$N) (__property))'
         - '(required_parameter pattern: $N type: (type_annotation $T:type_identifier))': '(__binding @$N $N (__declaration) (__ssa_typed @$T))'
         - '(required_parameter pattern: $N)': '(__binding @$N $N (__declaration))'
-        - '(return_statement $$$VALS)': '(__ssa_return $$$VALS)'
         - '(import_statement (type) $$$REST)': '(import_type_statement $$$REST)'
         - '(member_expression object: (this) property: $P)': '(__ivar @$P)'
         - '(extends_clause value: $V)': '(__supertype @$V $V)'

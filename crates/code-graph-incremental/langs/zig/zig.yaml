@@ -30,7 +30,6 @@ stages:
         - '(enum_declaration $$$F:container_field)': '(enum_declaration $$$F->zig_enum_member)'
     - stage: normalize
       rewrite:
-        - '(return_expression $$$V)': '(__ssa_return $$$V)'
         - '(parameter name: $N:identifier type: $T:identifier)': '%typed_param($N, $T)'
         - '(parameter name: $N:identifier)': '(__binding @$N)'
         - '(zig_enum_member name: $N:identifier)': '(__def (__defname @$N) (__enum_variant))'
@@ -67,7 +66,7 @@ stages:
     - stage: ssa-cleanup
       rewrite:
         - '(block $$$B)': '(__scope $$$B)'
-        - '(__ssa_return $V:identifier)': '%return_value($V)'
+        - use: return_values
     - stage: tag-defs
       rewrite:
         - use: function_def_tags

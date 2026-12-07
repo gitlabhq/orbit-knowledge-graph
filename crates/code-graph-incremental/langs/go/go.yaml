@@ -35,7 +35,6 @@ stages:
     - stage: normalize
       rewrite:
         - '(package_clause $P:package_identifier)': '(go_pkg (__package @$P) (__module_export (__import (__source @$P) (__source_path "./*") (__name "*"))))'
-        - '(return_statement $$$VALS)': '(__ssa_return $$$VALS)'
         - '(generic_type type: $T:type_identifier)': '(type_identifier @$T)'
         - '(pointer_type $T:type_identifier)': '(type_identifier @$T)'
         - '(composite_literal type: $T:type_identifier body: $B)': '(__struct_lit @$T $B)'
@@ -89,7 +88,7 @@ stages:
         - '(struct_field name: $N:field_identifier)': '(__def (__defname @$N) (__field_def))'
         - '(struct_field type: $T:type_identifier)': '(__supertype @$T)'
         - '(__ssa_return (expression_list $V:__struct_lit))': '(__ssa_return (__call (__callee @$V) $V))'
-        - '(__ssa_return (expression_list $V:identifier))': '%return_value($V)'
+        - use: return_values
     - stage: tag-defs
       rewrite:
         - '(block $$$V)': '(__scope $$$V)'

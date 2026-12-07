@@ -34,7 +34,6 @@ stages:
     - stage: normalize
       rewrite:
         - '(variable_declaration (assignment_statement (variable_list $N:identifier) (expression_list $V)))': '(local_assignment (__name @$N) $V)'
-        - '(return_statement $$$V)': '(__ssa_return $$$V)'
         - '(parameters $$$P)': '(parameters $$$P=>__binding)'
     - stage: retag-calls
       rewrite:
@@ -57,7 +56,7 @@ stages:
     - stage: ssa-cleanup
       rewrite:
         - '(block $$$B)': '(__scope $$$B)'
-        - '(__ssa_return (expression_list $V:identifier))': '%return_value($V)'
+        - use: return_values
     - stage: tag-defs
       rewrite:
         - use: function_def_tags

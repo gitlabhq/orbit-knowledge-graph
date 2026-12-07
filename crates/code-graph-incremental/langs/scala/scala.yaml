@@ -55,7 +55,6 @@ stages:
     - stage: normalize
       rewrite:
         - '(package_clause name: $N:package_identifier)': '(sc_pkg (__package @$N $N) (__module_export (__import (__source @$N) (__source_path @$N | text(regex, "\.", "/") | text(regex, "$", "/*")) (__name "*")))) #import_type@__import=Import'
-        - '(return_expression $$$V)': '(__ssa_return $$$V)'
         - '(generic_type type: $T:type_identifier)': '(type_identifier @$T)'
         - '(field_expression value: (this) field: $F:identifier)': '(__ivar @$F)'
         - '(extends_clause type: $T:type_identifier $$$W:type_identifier)': '(extends_clause (__supertype @$T) $$$W=>__supertype)'
@@ -102,7 +101,7 @@ stages:
     - stage: ssa-cleanup
       rewrite:
         - '(block $$$B)': '(__scope $$$B) #hoisted=true'
-        - '(__ssa_return $V:identifier)': '%return_value($V)'
+        - use: return_values
     - stage: tag-defs
       rewrite:
         - '(__def (__function))': '#callable=true #value=true #scoped=true'

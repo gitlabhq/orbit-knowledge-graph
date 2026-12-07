@@ -73,7 +73,7 @@ stages:
     - stage: ssa-cleanup
       rewrite:
         - '(statements $$$B)': '(__scope $$$B)'
-        - '(__ssa_return $V:simple_identifier)': '%return_value($V)'
+        - use: return_values
     - stage: tag-defs
       rewrite:
         - use: function_def_tags
