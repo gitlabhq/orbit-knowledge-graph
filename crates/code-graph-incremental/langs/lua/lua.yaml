@@ -7,16 +7,7 @@ module:
 
 data:
   source_roots: [src, lua, lib]
-  builtins: [assert, collectgarbage, dofile, error, getmetatable, ipairs, load, loadfile, next, pairs,
-    pcall, print, rawequal, rawget, rawlen, rawset, require, select, setmetatable, tonumber, tostring,
-    type, warn, xpcall]
   external: [coroutine, debug, io, math, os, package, string, table, utf8]
-  providers:
-  - [math, abs, acos, asin, atan, ceil, cos, deg, exp, floor, fmod, log, max, min, modf, rad, random,
-    randomseed, sin, sqrt, tan, tointeger, type, ult]
-  - [string, byte, char, dump, find, format, gmatch, gsub, len, lower, match, pack, packsize, rep, reverse,
-    sub, unpack, upper]
-  - [table, concat, insert, move, pack, remove, sort, unpack]
   loops: [for_statement, while_statement, repeat_statement]
 
 stages:

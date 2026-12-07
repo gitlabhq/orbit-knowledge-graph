@@ -26,9 +26,7 @@ tests:
       WHERE caller.name = 'boot'
       RETURN sym.import_path AS path
     assert:
-      - { row_count: 2 }
-      - { row: { path: rails } }
-      - { row: { path: ../lib/settings } }
+      - { row_count: 0 }
 
 steps:
   - name: edit the required file
@@ -46,9 +44,7 @@ steps:
           WHERE caller.name = 'boot'
           RETURN sym.import_path AS path
         assert:
-          - { row_count: 2 }
-          - { row: { path: rails } }
-          - { row: { path: ../lib/settings } }
+          - { row_count: 0 }
 
   - name: edit the required file again
     snapshot: true
@@ -65,6 +61,4 @@ steps:
           WHERE caller.name = 'boot'
           RETURN sym.import_path AS path
         assert:
-          - { row_count: 2 }
-          - { row: { path: rails } }
-          - { row: { path: ../lib/settings } }
+          - { row_count: 0 }

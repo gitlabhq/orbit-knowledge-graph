@@ -123,16 +123,6 @@ define:
     '(_ $R:__rhs)': 'value_call($R) | named_callee'
   named_callee(ROOT):
     '(__call $K:(__callee "/./"))': '$K'
-  sourced(ROOT, list, listed):
-    '$I:(_ $ROOT) when listed': 'listed_import($ROOT, $I, list)'
-    '$I:(_ $ROOT)': 'unlisted_import($ROOT, $I, list)'
-    '_ when listed': none
-    '_': '$ROOT'
-  listed_import(ROOT, import, list):
-    '_ when intersect(text(import | child("__source_path")), text(list))': '$ROOT'
-  unlisted_import(ROOT, import, list):
-    '_ when intersect(text(import | child("__source_path")), text(list))': none
-    '_': '$ROOT'
   meaning(ROOT, site):
     body: 'member_for($ROOT, site) | stored_value'
   stored_value(ROOT):
@@ -217,25 +207,6 @@ define:
   components(ROOT):
     '(__def (__positional $$$C:__def))': '$C'
   source_class(ROOT): '$ROOT | bound_as | annotated or $ROOT | bound_as | producing | type_node | type or $ROOT | bound_as | producing'
-  unbound(ROOT):
-    body:
-      '(_ "/./") when read($ROOT)': none
-      '(_ "/./") when intersect(text(@$ROOT), text(%builtins))': none
-      '(__object "/./")': '$ROOT'
-      '(__decorator "/./")': '$ROOT'
-  wildcards_for(ROOT, call):
-    '_ when %late_wildcards': none
-    '_': 'call | mod.ssa.wildcards'
-  unresolved(ROOT, implicit):
-    '(__call $K:__callee) when read($K)': none
-    '_ when implicit_targets($ROOT, implicit)': none
-    '(__call (__callee "/^[^\s()\[\]{}<>*&,;\x27\x22=+/%^|~]+$/"))': '$ROOT'
-  unbound_receiver(ROOT):
-    body:
-      '_': none
-  implicit_targets(ROOT, implicit):
-    body:
-      '_ when implicit': 'targets($ROOT, true)'
   site_role(ROOT):
     '$K:(__callee $ROOT)': 'cursor_role($K)'
     '_': 'cursor_role($ROOT)'
@@ -357,8 +328,6 @@ define:
     '(__def)': none
     '(__name)': none
     '(_)': 'plain($ROOT)'
-  callable_import(ROOT):
-    '$I:(_ $ROOT:__name) when attr($I, tag: callable)': 'plain($ROOT)'
   type(ROOT):
     '(_ $C:(__call (__property) $K:__callee)) when $K | type | is_class': '$K | walk or $C'
     '(_ $C:__call)': '$C'

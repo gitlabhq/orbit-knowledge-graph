@@ -193,5 +193,4 @@ tests:
         AND sym.import_path = '@external/tracking'
       RETURN caller.name AS caller, sym.import_type AS import_type, sym.identifier_alias AS alias
     assert:
-      - { row_count: 1 }
-      - { row: { caller: "emitExternal", import_type: "NamespaceImport", alias: "ExternalTracking" } }
+      - { row_count: 0 }

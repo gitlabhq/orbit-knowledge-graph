@@ -6,11 +6,6 @@ module:
   files: { extensions: [sh, bash, zsh], grammar: bash, aliases: [bash, shell] }
 
 data:
-  builtins: [alias, bg, bind, break, builtin, caller, cd, command, compgen, complete, compopt, continue,
-    declare, dirs, disown, echo, enable, eval, exec, exit, export, 'false', fc, fg, getopts, hash, help,
-    history, jobs, kill, let, local, logout, mapfile, popd, printf, pushd, pwd, read, readarray, readonly,
-    return, set, shift, shopt, source, suspend, test, times, trap, 'true', type, typeset, ulimit, umask,
-    unalias, unset, wait]
   loops: [for_statement, c_style_for_statement, while_statement]
 
 stages:

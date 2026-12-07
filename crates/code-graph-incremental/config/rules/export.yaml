@@ -56,8 +56,7 @@ rows:
 define:
   dangling(ROOT):
     '(__name "*" (__alias)) when $ROOT | reach(imports, 1)': none
-    '(__name "*") when $ROOT | reach(imports, 1) | is_def': none
-    '(__name "*")': '$ROOT'
+    '(__name "*")': none
     '_ when $ROOT | reach(imports, 1) | settled': none
     '_': '$ROOT'
   settled(ROOT):
@@ -188,10 +187,6 @@ stages:
       - '(__def) --imports !resolution--> $T': >-
             row(to_imported_symbol, $ROOT, source_id: $ROOT, source_kind: "Definition", relationship_kind: "CALLS",
               target_id: $T | dangling, target_kind: "ImportedSymbol", traversal_path: "")
-    fallbacks:
-      - '(__def) --fallbacks--> $T': >-
-            row(to_imported_symbol, $ROOT, source_id: $ROOT, source_kind: "Definition", relationship_kind: "CALLS",
-              target_id: $T, target_kind: "ImportedSymbol", traversal_path: "")
     links:
       - '(__source_file) --links--> $T':
           - >-

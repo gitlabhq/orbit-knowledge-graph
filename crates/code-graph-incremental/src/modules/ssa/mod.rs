@@ -43,7 +43,7 @@ enum Frame {
 
 #[derive(Clone)]
 enum Pending {
-    Callee(Value, Option<Arc<Vec<u32>>>),
+    Callee(Value),
     Receiver(Value, Vec<Value>),
 }
 
@@ -305,14 +305,8 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
             return;
         };
         if let Some(value) = self.pending(callee) {
-            let named = callee.sym_opt().is_some()
-                && !callee.has(k.member)
-                && !callee.has(k.ivar)
-                && is_name_text(self.vocab().text(callee.sym()));
-            let fallback = named.then(|| Arc::clone(&self.state().wildcards));
             let id = self.groups().id(call);
-            let s = self.write();
-            s.pending.insert(id, Pending::Callee(value, fallback));
+            self.write().pending.insert(id, Pending::Callee(value));
             return;
         }
         let Some(object) = callee.child(k.member).and_then(|m| m.child(k.object)) else {
@@ -333,14 +327,7 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
             return Vals::new();
         };
         let found = match pending {
-            Pending::Callee(value, fallback) => {
-                let mut found = self.state().graph.resolve_value(&value);
-                if found.is_empty() {
-                    let wildcards = fallback.iter().flat_map(|w| w.iter());
-                    found.extend(wildcards.map(|&w| Value::ImportRef(w)));
-                }
-                found
-            }
+            Pending::Callee(value) => self.state().graph.resolve_value(&value),
             Pending::Receiver(value, seen) => {
                 let mut found = self.state().graph.resolve_value(&value);
                 found.retain(|value| !seen.contains(value));
@@ -390,13 +377,6 @@ fn loop_spans<'t>(
         stack.extend(node.children_rev().map(|child| (child, false)));
     }
     (ends, assigned)
-}
-
-fn is_name_text(text: &str) -> bool {
-    !text.is_empty()
-        && !text
-            .chars()
-            .any(|c| c.is_whitespace() || "()[]{}<>*&,;'\"=+/%^|~".contains(c))
 }
 
 fn is_class(k: Kinds, c: Node<'_>) -> bool {

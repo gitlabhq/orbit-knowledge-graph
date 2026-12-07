@@ -222,8 +222,7 @@ tests:
       RETURN caller.name AS caller, sym.import_path AS path, sym.identifier_name AS name
       ORDER BY caller
     assert:
-      - { row_count: 3 }
-      - { row: { caller: "scoped_import_out_of_scope", path: "external_actions", name: "*" } }
+      - { row_count: 2 }
       - { row: { caller: "another_scoped_import_user", path: "other_external_actions::scoped", name: "scoped" } }
       - { row: { caller: "scoped_import_user", path: "external_actions::scoped", name: "scoped" } }
 
@@ -293,8 +292,7 @@ tests:
       WHERE caller.name = 'wildcard_external_import_user'
       RETURN sym.import_path AS path, sym.identifier_name AS name
     assert:
-      - { row_count: 1 }
-      - { row: { path: external_actions, name: "*" } }
+      - { row_count: 0 }
 
   - name: "associated functions stored in fn pointers still resolve"
     query: |

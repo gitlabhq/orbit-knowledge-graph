@@ -9,23 +9,12 @@ data:
   source_roots:
     extend: true
     items: [scala, src]
-  builtins:
-    extend: true
-    items: [assert, assume, classOf, identity, implicitly, locally, print, printf, println, require,
-      summon, synchronized, valueOf]
   stdlib:
     extend: true
     items: [scala, javax, jdk, scala/Predef, scala/math]
   external:
     extend: true
     items: [java]
-  providers:
-    extend: true
-    items:
-    - [scala/Predef, '%builtins']
-    - [scala/math, abs, acos, asin, atan, atan2, cbrt, ceil, cos, cosh, exp, expm1, floor, hypot, log, log10,
-      log1p, max, min, pow, random, rint, round, signum, sin, sinh, sqrt, tan, tanh, toDegrees, toRadians,
-      ulp]
   value_defs: [val_definition, var_definition]
   loops:
     extend: true

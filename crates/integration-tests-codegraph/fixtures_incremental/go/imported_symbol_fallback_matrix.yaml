@@ -76,8 +76,7 @@ tests:
       WHERE caller.fqn = 'main.dotImportCall'
       RETURN caller.fqn AS caller, sym.import_path AS path, sym.identifier_name AS name, sym.import_type AS import_type
     assert:
-      - { row_count: 1 }
-      - { row: { caller: "main.dotImportCall", path: "github.com/acme/dotpkg", name: "dotpkg", import_type: "Import" } }
+      - { row_count: 0 }
 
   - name: "built-ins do not target dot imports"
     query: |

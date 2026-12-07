@@ -46,11 +46,7 @@ tests:
       WHERE caller.file_path = 'main.ts' AND caller.name <> 'missing'
       RETURN caller.name AS caller
     assert:
-      - { row_count: 4 }
-      - { row: { caller: uncertain } }
-      - { row: { caller: remote } }
-      - { row: { caller: reexported } }
-      - { row: { caller: dynamicExport } }
+      - { row_count: 0 }
 
   - name: "known missing exports do not become external calls"
     skip: false
@@ -102,5 +98,4 @@ steps:
           WHERE caller.file_path = 'main.ts' AND caller.name = 'missing'
           RETURN symbol.import_path AS path
         assert:
-          - { row_count: 1 }
-          - { row: { path: "./local" } }
+          - { row_count: 0 }

@@ -501,9 +501,8 @@ tests:
       WHERE caller.file_path = 'uncertain/main.js'
       RETURN caller.name AS caller, sym.identifier_name AS name
     assert:
-      - { row_count: 2 }
+      - { row_count: 1 }
       - { row: { caller: "unknownCall", name: "unknown" } }
-      - { row: { caller: "unknownMember", name: "HTTP_STATUS_OK" } }
 
   - name: Side-effect shadowed reference-only and global CommonJS calls avoid imported-symbol fallbacks
     query: |

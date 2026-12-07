@@ -7,27 +7,16 @@ module:
 
 data:
   source_roots: [lib, test]
-  builtins: [abs, apply, binary_part, bit_size, byte_size, ceil, div, elem, exit, floor, hd, inspect,
-    is_atom, is_binary, is_bitstring, is_boolean, is_float, is_function, is_integer, is_list, is_map,
-    is_map_key, is_nil, is_number, is_pid, is_port, is_reference, is_tuple, length, make_ref, map_size,
-    max, min, node, put_elem, raise, rem, round, self, send, spawn, spawn_link, spawn_monitor, struct,
-    struct!, throw, tl, trunc, tuple_size]
   stdlib: [Kernel, Bitwise, Enum, Access, Agent, Application, Atom, Base, Calendar, Code, Date, DateTime,
     DynamicSupervisor, Exception, File, Float, Function, GenServer, IO, Integer, Keyword, List, Logger,
     Macro, Map, MapSet, Module, NaiveDateTime, Node, OptionParser, Path, Port, Process, Protocol, Range,
     Record, Regex, Registry, Stream, String, StringIO, Supervisor, System, Task, Time, Tuple, URI, Version]
-  providers:
-  - [Kernel, '%builtins']
-  - [Bitwise, band, bnot, bor, bsl, bsr, bxor]
-  - [Enum, 'all?', 'any?', at, chunk_by, chunk_every, concat, count, dedup, drop, each, 'empty?', fetch,
-    fetch!, filter, find, find_index, flat_map, frequencies, group_by, into, join, map, max, min, reduce,
-    reject, reverse, sort, sort_by, split, sum, take, to_list, uniq, uniq_by, unzip, with_index, zip]
 
 define:
   override imported_name(name, at):
     body: >-
       reach(file(at), '(__import $ROOT:__name)' by local_name($ROOT), key: name) | target_of
-      or exported(name, parent(at) | reach(imports.site, 1) | reach(imports, 1))
+      or exported(name, parent(at) | mod.ssa.wildcards | reach(imports, 1))
 
 stages:
   canonicalize:

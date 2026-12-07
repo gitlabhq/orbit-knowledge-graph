@@ -7,12 +7,9 @@ data:
   opaque_nodes: [__obj, __arr, __lambda]
   value_nodes: [__call, __member, __ivar, __obj, __arr, __lambda]
   search: [external, roots, stdlib]
-  builtins: []
   stdlib: []
   external: []
-  providers: []
   impl_calls: false
-  late_wildcards: false
   loops: []
   fqn_separator: .
   whole_loops: false
