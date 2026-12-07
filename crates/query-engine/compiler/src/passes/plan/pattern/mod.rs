@@ -55,6 +55,7 @@ pub struct EdgeRelation {
 pub struct Fk {
     pub node: String,
     pub column: String,
+    pub fans_out: bool,
 }
 
 pub(super) struct Pattern<'a, M: OrbitQueryModel + ?Sized> {

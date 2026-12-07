@@ -124,7 +124,11 @@ where
                         query_data_model::Endpoint::Target => target_node.clone(),
                     };
                     model.entity_table(input.entity_of(&node)?)?;
-                    Some(Fk { node, column })
+                    Some(Fk {
+                        node,
+                        column,
+                        fans_out: model.property_high_fan_out(foreign_key.property),
+                    })
                 })
                 .flatten();
             let filters = ordered_filters(

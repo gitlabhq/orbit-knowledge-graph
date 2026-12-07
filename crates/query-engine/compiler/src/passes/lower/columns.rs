@@ -28,15 +28,19 @@ pub(super) fn required_columns(
                 .push((Some(id), input.alias.clone()));
         }
         for leaf in node.predicates().iter().flat_map(Predicate::leaves) {
-            if let Predicate::Membership {
-                relation,
-                keys: wanted,
-                ..
-            } = leaf
-            {
-                keys.entry(*relation)
+            match leaf {
+                Predicate::Membership {
+                    relation,
+                    keys: wanted,
+                    ..
+                } => keys
+                    .entry(*relation)
                     .or_default()
-                    .extend(wanted.iter().cloned());
+                    .extend(wanted.iter().cloned()),
+                Predicate::KeyBounds { relation, key, .. } => {
+                    keys.entry(*relation).or_default().insert(key.clone());
+                }
+                _ => {}
             }
         }
     }

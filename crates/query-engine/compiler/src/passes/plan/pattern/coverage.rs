@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use ontology::constants::*;
 use query_data_model::{DenormalizedDirection, DenormalizedProperty, OrbitQueryModel};
 
+use super::relations::select_edge_layouts;
 use super::{EdgeRelation, NodePlan, Pattern};
 use crate::passes::normalize::is_wildcard;
 use crate::passes::plan::filters::{
@@ -119,6 +120,33 @@ impl<M: OrbitQueryModel + ?Sized> Pattern<'_, M> {
             }
             Narrowing::None => false,
         }
+    }
+
+    pub fn key_fans_out(&self, relation: &EdgeRelation) -> bool {
+        relation.fk.as_ref().is_some_and(|key| {
+            let far = relation.other_end(&key.node);
+            key.fans_out
+                && !self.nodes[&key.node].is_pinned()
+                && !self.nodes[far].is_pinned()
+                && self.uncovered_narrowing(far) != Narrowing::None
+                && self.edges_ordered_from(relation, far, &key.node)
+        })
+    }
+
+    fn edges_ordered_from(&self, relation: &EdgeRelation, from: &str, to: &str) -> bool {
+        let (Some(from), Some(to)) = (relation.endpoint_column(from), relation.endpoint_column(to))
+        else {
+            return false;
+        };
+        let mut tables = relation.edge_tables.clone();
+        select_edge_layouts(self.model, &mut tables, &[from]);
+        !tables.is_empty()
+            && tables.iter().all(|table| {
+                self.model.table_sort_key(table).is_some_and(|key| {
+                    let position = |column| key.iter().position(|key| key == column);
+                    matches!((position(from), position(to)), (Some(from), Some(to)) if from < to)
+                })
+            })
     }
 
     pub fn endpoint_is_selective(&self, node: &str) -> bool {

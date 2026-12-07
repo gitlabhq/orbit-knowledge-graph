@@ -193,6 +193,12 @@ impl RelationalMapping for ClickHouseBindings {
             .and_then(|layout| layout.column_types.get(column).copied())
     }
 
+    fn property_high_fan_out(&self, property: PropertyId) -> bool {
+        self.property_facts
+            .get(property.index())
+            .is_some_and(|facts| facts.high_fan_out)
+    }
+
     fn has_text_index(&self, property: PropertyId) -> bool {
         self.property_facts
             .get(property.index())

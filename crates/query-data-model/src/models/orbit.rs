@@ -195,6 +195,10 @@ pub trait OrbitQueryModel {
         self.query_backend().has_text_index(property)
     }
 
+    fn property_high_fan_out(&self, property: PropertyId) -> bool {
+        self.query_backend().property_high_fan_out(property)
+    }
+
     fn property_unique(&self, property: PropertyId) -> bool {
         self.query_backend().property_unique(property)
     }

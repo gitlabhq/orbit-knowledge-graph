@@ -67,6 +67,11 @@ pub enum Predicate {
         relation: RelationId,
         keys: Vec<String>,
     },
+    KeyBounds {
+        column: Column,
+        relation: RelationId,
+        key: String,
+    },
 }
 
 impl Predicate {
@@ -148,7 +153,8 @@ impl Predicate {
             }
             Self::Ids { column, .. }
             | Self::IdRange { column, .. }
-            | Self::EntityKind { column, .. } => in_key(&column.name),
+            | Self::EntityKind { column, .. }
+            | Self::KeyBounds { column, .. } => in_key(&column.name),
             Self::Membership { columns, .. } => columns.iter().all(|column| in_key(&column.name)),
             Self::RelationshipKinds { .. } => in_key(RELATIONSHIP_KIND_COLUMN),
             _ => false,
@@ -228,6 +234,17 @@ pub fn membership(column: Column, (relation, key): (RelationId, String)) -> Pred
         relation,
         keys: vec![key],
     }
+}
+
+pub fn bounded_membership(column: Column, (relation, key): (RelationId, String)) -> [Predicate; 2] {
+    [
+        Predicate::KeyBounds {
+            column: column.clone(),
+            relation,
+            key: key.clone(),
+        },
+        membership(column, (relation, key)),
+    ]
 }
 
 pub fn column_eq(left: Column, right: Column) -> Predicate {

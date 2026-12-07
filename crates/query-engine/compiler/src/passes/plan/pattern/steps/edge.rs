@@ -63,6 +63,39 @@ impl<M: OrbitQueryModel + ?Sized> RelationBuilder<'_, M> {
         Ok(())
     }
 
+    pub(super) fn ids_across_edge(
+        &mut self,
+        relation: &EdgeRelation,
+        from: &str,
+        ids: IdSet,
+    ) -> Result<IdSet> {
+        let endpoint = |node: &str| {
+            relation
+                .endpoint_column(node)
+                .ok_or_else(|| QueryError::Lowering("relation endpoint".into()))
+        };
+        let (from_column, to_column) = (endpoint(from)?, endpoint(relation.other_end(from))?);
+        let mut physical = relation.clone();
+        select_edge_layouts(
+            self.pattern.model,
+            &mut physical.edge_tables,
+            &[from_column],
+        );
+        let mut predicates = self.edge_predicates(&physical);
+        predicates.extend(bounded_membership(
+            Column::new(&physical.alias, from_column),
+            ids,
+        ));
+        let rows = current_edge_rows(
+            &mut self.graph,
+            self.pattern,
+            &physical,
+            &physical.alias,
+            predicates,
+        )?;
+        Ok(self.ids_reached_by(rows, to_column))
+    }
+
     fn edge_predicates(&mut self, relation: &EdgeRelation) -> Vec<Predicate> {
         let pattern = self.pattern;
         let alias = &relation.alias;

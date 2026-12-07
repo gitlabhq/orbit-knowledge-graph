@@ -2,7 +2,7 @@ use ontology::constants::*;
 use query_data_model::OrbitQueryModel;
 
 use super::super::{EdgeRelation, Fk};
-use super::RelationBuilder;
+use super::{IdSet, RelationBuilder};
 use crate::error::{QueryError, Result};
 use crate::input::ColumnSelection;
 use crate::passes::plan::predicates::*;
@@ -53,7 +53,13 @@ impl<M: OrbitQueryModel + ?Sized> RelationBuilder<'_, M> {
                     let ids = self.node_ids_from(&node)?;
                     predicates.push(membership(key_column.clone(), ids));
                 }
-                _ => {}
+                _ => {
+                    if pattern.key_fans_out(relation)
+                        && let Some(ids) = self.ids(endpoint).cloned()
+                    {
+                        predicates.push(membership(key_column.clone(), ids));
+                    }
+                }
             }
         } else if let Some(ids) = self.ids(endpoint).cloned() {
             predicates.push(membership(key_column.clone(), ids));
@@ -83,13 +89,16 @@ impl<M: OrbitQueryModel + ?Sized> RelationBuilder<'_, M> {
         let key_column = Column::new(&node.alias, &key.column);
         node.predicates
             .extend(pattern.nodes[endpoint].id_predicates(key_column.clone()));
-        if self.binding(endpoint).is_none()
-            && self.ids(endpoint).is_none()
-            && pattern.far_endpoint_seeds_fk(endpoint, &key.node)
-        {
-            let mut far = pattern.nodes[endpoint].clone();
-            far.columns = Some(ColumnSelection::List(vec![]));
-            let ids = self.node_ids_from(&far)?;
+        let unbound = self.binding(endpoint).is_none() && self.ids(endpoint).is_none();
+        if unbound && pattern.key_fans_out(relation) {
+            let ids = self.id_probe(endpoint)?;
+            let held = self.ids_across_edge(relation, endpoint, ids)?;
+            node.predicates.extend(bounded_membership(
+                Column::new(&node.alias, DEFAULT_PRIMARY_KEY),
+                held,
+            ));
+        } else if unbound && pattern.far_endpoint_seeds_fk(endpoint, &key.node) {
+            let ids = self.id_probe(endpoint)?;
             node.predicates.push(membership(key_column.clone(), ids));
         } else if let Some(ids) = self.endpoint_ids(endpoint) {
             node.predicates.push(membership(key_column.clone(), ids));
@@ -115,6 +124,12 @@ impl<M: OrbitQueryModel + ?Sized> RelationBuilder<'_, M> {
             }
         })?;
         Ok(joined_through_endpoint)
+    }
+
+    fn id_probe(&mut self, alias: &str) -> Result<IdSet> {
+        let mut node = self.pattern.nodes[alias].clone();
+        node.columns = Some(ColumnSelection::List(vec![]));
+        self.node_ids_from(&node)
     }
 
     fn push_fk_outputs(&mut self, relation: &EdgeRelation, key: &Fk, alias: &str) {

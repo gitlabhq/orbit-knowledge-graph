@@ -17,6 +17,7 @@ pub(super) struct PropertyBackendFacts {
     mutable: bool,
     null_as_epoch: bool,
     foreign_key: bool,
+    high_fan_out: bool,
 }
 
 #[derive(Debug)]
@@ -85,6 +86,7 @@ pub(crate) fn entity_facts(ontology: &ontology::Ontology, local: bool) -> Vec<En
                                 unique: field.unique,
                                 mutable: field.mutable,
                                 foreign_key: references.contains(field.name.as_str()),
+                                high_fan_out: field.high_fan_out,
                                 null_as_epoch: !local
                                     && field.nullable
                                     && matches!(
@@ -114,6 +116,7 @@ fn derive_property_backend_facts(
             mutable: true,
             null_as_epoch: false,
             foreign_key: false,
+            high_fan_out: false,
         };
         graph.properties().count()
     ];

@@ -653,6 +653,15 @@ fn planned_predicate(value: &Predicate) -> Vec<String> {
             relation.0,
             membership_keys(keys)
         )],
+        Predicate::KeyBounds {
+            column,
+            relation,
+            key,
+        } => vec![format!(
+            "{} IN RANGE _orbit_relation_{}.{key}",
+            membership_columns(std::slice::from_ref(column)),
+            relation.0
+        )],
     }
 }
 

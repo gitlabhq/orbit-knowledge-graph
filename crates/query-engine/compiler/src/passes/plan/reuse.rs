@@ -37,7 +37,9 @@ impl RelationUsage {
             self.visit(input.id, graph);
         }
         for leaf in node.predicates().iter().flat_map(Predicate::leaves) {
-            if let Predicate::Membership { relation, .. } = leaf {
+            if let Predicate::Membership { relation, .. } | Predicate::KeyBounds { relation, .. } =
+                leaf
+            {
                 self.materialize(*relation);
                 self.visit(*relation, graph);
             }

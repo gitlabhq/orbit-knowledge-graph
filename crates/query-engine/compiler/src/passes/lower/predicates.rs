@@ -1,6 +1,6 @@
 use super::sql;
 use crate::ast::*;
-use crate::input::BooleanExpression;
+use crate::input::{AggFunction, BooleanExpression};
 use crate::passes::plan::predicates::{Column, OutputValue, Predicate, Projection};
 
 pub(super) fn column(value: &Column) -> Expr {
@@ -93,6 +93,27 @@ fn lower_predicate(value: &Predicate, negated: bool) -> Expr {
             cte_name: super::graph::relation_name(*relation),
             columns: keys.clone(),
         },
+        Predicate::KeyBounds {
+            column: value,
+            relation,
+            key,
+        } => {
+            let extreme = |function| {
+                let cte = super::graph::relation_name(*relation);
+                Expr::Scalar(Box::new(Query {
+                    select: vec![SelectExpr::new(
+                        Expr::aggregate(function, Some(Expr::col(&cte, key))),
+                        key,
+                    )],
+                    from: TableRef::cte(&cte, &cte),
+                    ..Default::default()
+                }))
+            };
+            Expr::and(
+                Expr::binary(Op::Ge, column(value), extreme(AggFunction::Min)),
+                Expr::binary(Op::Le, column(value), extreme(AggFunction::Max)),
+            )
+        }
     }
 }
 
