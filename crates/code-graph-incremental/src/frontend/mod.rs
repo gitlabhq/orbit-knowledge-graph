@@ -18,6 +18,12 @@ pub enum Grammar {
 }
 
 impl Grammar {
+    pub fn kinds(&self) -> Vec<&'static str> {
+        match self {
+            Grammar::TreeSitter(g) => g.kinds().collect(),
+            Grammar::Native(_) => Vec::new(),
+        }
+    }
     pub fn build(
         &self,
         input: Input<'_>,
