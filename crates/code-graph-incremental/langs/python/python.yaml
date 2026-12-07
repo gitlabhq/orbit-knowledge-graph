@@ -118,9 +118,9 @@ stages:
         - '(for_statement left: $N:identifier right: (expression_list $$$E) body: $B)': '(__ssa_loop (__arr $$$E) (__binding @$N (__declaration "function")) $B)'
         - '(for_statement left: $N:identifier right: $V body: $B)': '(__ssa_loop $V (__binding @$N (__declaration "function")) $B)'
         - '(%comprehensions $$$BODY)': '%loop($$$BODY)'
-        - '(function_definition name: $N **/(identifier "self") parameters:? (parameters $$$P:__binding) return_type:? $R body: $B $$$ANN:__decorator)': '(__def (__defname @$N) (__method) (__ssa_return_type? @$R $R) $$$ANN $$$P $B) #flavor=self_method'
+        - '(function_definition name: $N parameters: (parameters (identifier "self") $$$P:__binding) return_type:? $R body: $B $$$ANN:__decorator)': '(__def (__defname @$N) (__method) (__ssa_return_type? @$R $R) $$$ANN $$$P $B) #flavor=self_method'
         - '(function_definition name: $N parameters:? (parameters $$$P:__binding) return_type:? $R body: $B $$$ANN:__decorator)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$R $R) $$$ANN $$$P $B)'
-        - '(class_definition name: $N $$$ANN:__supertype|__decorator body: $B **/(__def (__defname "__call__")))': '(__def (__defname @$N) (__class) (__callable "__call__") $$$ANN $B)'
+        - '(class_definition name: $N $$$ANN:__supertype|__decorator body: $B:(_ (__def (__defname "__call__"))))': '(__def (__defname @$N) (__class) (__callable "__call__") $$$ANN $B)'
         - '(class_definition name: $N $$$ANN:__supertype|__decorator body: $B)': '(__def (__defname @$N) (__class) $$$ANN $B)'
     - stage: ssa-cleanup
       rewrite:

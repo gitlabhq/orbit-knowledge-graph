@@ -14,16 +14,15 @@ close     =  { ")" }
 colon     =  { ":" }
 
 // Patterns
-p_elem      = _{ p_node | p_not | p_desc | p_var | p_cap }
+p_elem      = _{ p_node | p_not | p_var | p_cap }
 p_node      =  { "(" ~ ws ~ (quoted | data | kind) ~ optional? ~ (ws ~ p_item)* ~ ws ~ close }
 p_item      = _{ p_flag | text_prefix | text_regex | quoted | data | p_field | p_elem }
 p_flag      = ${ "#" ~ negated? ~ name }
 text_prefix =  { "\"^" ~ chars ~ quote_end }
 text_regex  = ${ "\"/" ~ regex ~ "/\"" }
 regex       = @{ (!"/\"" ~ !"\"" ~ ANY)* }
-p_field     =  { !"**" ~ kind ~ colon ~ optional? ~ ws ~ p_elem }
+p_field     =  { kind ~ colon ~ optional? ~ ws ~ p_elem }
 p_not       =  { "!" ~ p_elem }
-p_desc      =  { "**" ~ ("!" ~ test)? ~ "/" ~ p_elem }
 p_var       =  { "$$$" ~ name ~ (":" ~ test)? }
 p_cap       =  { "$" ~ name ~ optional? ~ (":" ~ (p_node | test))? }
 test        =  { negated? ~ (data | quoted | kind) ~ ("|" ~ (data | quoted | kind))* }
@@ -57,7 +56,7 @@ edge_path   = ${ !"mod." ~ name ~ "." ~ name ~ &(ws ~ ("," | ")")) }
 lambda      =  { name ~ ws ~ "=>" ~ expr }
 named       =  { name ~ ws ~ ":" ~ expr }
 index       =  { "'" ~ ws ~ index_text ~ ws ~ "'" ~ (ws ~ "by" ~ !word_char ~ expr)? }
-index_text  = ${ p_elem }
+index_text  = @{ (!"'" ~ ANY)+ }
 
 // Whole strings
 line      = { SOI ~ ws ~ (wildcard | p_elem) ~ (ws ~ step)? ~ (ws ~ "when" ~ !word_char ~ expr)? ~ ws ~ EOI }

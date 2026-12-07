@@ -14,7 +14,8 @@ stages:
     - stage: embed
       rewrite:
         # parse() mounts a <script> body in the language its lang attribute names
-        - '(script_element (start_tag (attribute (attribute_name "lang") **/$L:attribute_value)) $R:raw_text)': 'parse($R, @$L)'
+        - '(script_element (start_tag (attribute (attribute_name "lang") (quoted_attribute_value $L:attribute_value))) $R:raw_text)': 'parse($R, @$L)'
+        - '(script_element (start_tag (attribute (attribute_name "lang") $L:attribute_value)) $R:raw_text)': 'parse($R, @$L)'
         # parse() mounts a <script> body without a lang attribute as JavaScript
         - '(script_element (start_tag !(attribute (attribute_name "lang"))) $R:raw_text)': 'parse($R, "js")'
     - stage: options-unwrap

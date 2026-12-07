@@ -42,6 +42,7 @@ pub enum Expr {
         each: Option<(u16, Box<Expr>)>,
         depth: Option<u32>,
         by: Option<Box<Expr>>,
+        stop: Option<u32>,
     },
     Matches(Box<Expr>, u32, bool),
     Text(Box<Expr>, TextOp),
@@ -87,7 +88,6 @@ pub enum TextOp {
 
 #[derive(Clone)]
 pub struct IndexSpec {
-    pub pattern: Parsed,
     pub key: Option<Parsed>,
     pub label: (String, Option<String>),
     pub owner: Option<u8>,
@@ -687,7 +687,7 @@ impl Scope<'_> {
             fail(
                 call.at,
                 "bad_call_shape",
-                "reach(set, edge, x => body?, depth?)",
+                "reach(set, edge, x => body?, depth?, 'stop pattern'?)",
             )
         };
         let (start, rest) = self.operands(call)?;
@@ -743,11 +743,12 @@ impl Scope<'_> {
                 }
             },
         };
-        let (mut each, mut depth, mut by) = (None, None, None);
+        let (mut each, mut depth, mut by, mut stop) = (None, None, None, None);
         let mut step = step;
         for &arg in rest {
             match rule(arg) {
                 Rule::lambda if each.is_none() => each = Some(self.lambda(arg)?),
+                Rule::index if stop.is_none() => stop = Some(self.index(arg, true)),
                 Rule::named if by.is_none() => {
                     let (Step::Edge(kind, None), Some(slot)) =
                         (step, self.declared.edge_attribute(text(first(arg))))
@@ -775,6 +776,7 @@ impl Scope<'_> {
             each,
             depth,
             by,
+            stop,
         })
     }
 
@@ -819,6 +821,7 @@ impl Scope<'_> {
             each: None,
             depth: None,
             by: Some(key),
+            stop: None,
         })
     }
 
@@ -898,7 +901,7 @@ impl Scope<'_> {
     }
 
     fn index(&self, n: Node<'_>, keyless: bool) -> u32 {
-        let pattern = text(first(n));
+        let pattern = text(first(n)).trim();
         let key = n.children().nth(1).map(|k| text(k).trim());
         let label = match keyless {
             true => (pattern.to_owned(), Some("\"\"".to_owned())),
@@ -914,7 +917,6 @@ impl Scope<'_> {
             };
             let key_at = n.children().nth(1).unwrap_or(n);
             indexes.push(IndexSpec {
-                pattern: parsed(Rule::line, "rule", pattern, first(n)),
                 key: label
                     .1
                     .as_deref()

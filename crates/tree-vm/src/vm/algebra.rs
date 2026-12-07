@@ -58,6 +58,7 @@ impl Vm<'_> {
                 each,
                 depth,
                 by,
+                stop,
             } => {
                 let keys: Vec<u32> = match by {
                     Some(by) => (self.value(by, env).into_iter())
@@ -74,7 +75,7 @@ impl Vm<'_> {
                             .collect();
                         self.lookup(region, ix, &from, &keys)
                     }
-                    step => self.reach(start, step, &keys, each.as_ref(), *depth, env),
+                    step => self.reach(start, step, &keys, each.as_ref(), *depth, *stop, env),
                 }
             }
             Expr::Matches(set, ix, keep) => {
@@ -204,6 +205,7 @@ impl Vm<'_> {
         keys: &[u32],
         each: Option<&(u16, Box<Expr>)>,
         depth: Option<u32>,
+        stop: Option<u32>,
         env: &mut [Vals],
     ) -> Vals {
         let start = self.value(start, env);
@@ -226,7 +228,12 @@ impl Vm<'_> {
                     }
                 });
             }
-            frontier = next.iter().filter_map(|v| v.loc()).collect();
+            frontier = match stop {
+                None => next.iter().filter_map(|v| v.loc()).collect(),
+                Some(ix) => (self.matches_pattern(&next, ix, false).iter())
+                    .filter_map(|v| v.loc())
+                    .collect(),
+            };
             match each {
                 Some((slot, body)) if !next.is_empty() => {
                     found = self.bind(env, usize::from(*slot), next, body);

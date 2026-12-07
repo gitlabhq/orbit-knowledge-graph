@@ -71,7 +71,8 @@ define:
   strictly_above(ROOT): 'difference(lineage($ROOT), $ROOT)'
   inferred_return(ROOT):
     '(__def $T:__ssa_return_type)': '$T'
-    '(__def **!__def|__lambda/$R:__ssa_return)': 'return_name($R, $ROOT)'
+    '(__def)': 'first(own_returns($ROOT), r => return_name(r, $ROOT))'
+  own_returns(ROOT): 'reach($ROOT, child, ''(__def|__lambda)'') | intersect(''(__ssa_return)'')'
   return_name(ROOT, def):
     '(_ $$$K)': 'first($K | stands_under($ROOT) | return_value, k => return_ref(k, def))'
   return_value(ROOT):
@@ -435,8 +436,7 @@ define:
     '(__def $T:__ssa_return_type)': '$T | type or returns_tail($ROOT)'
     '_': 'returns_tail($ROOT)'
   returns_tail(ROOT):
-    '(__def **!__def|__lambda/(__ssa_return $B:__ssa_branch))': '$B | branch_type or $ROOT | inferred_return'
-    '_': '$ROOT | inferred_return'
+    '_': 'first(own_returns($ROOT) | reach(child, 1) | intersect(''(__ssa_branch)''), b => branch_type(b)) or $ROOT | inferred_return'
   branch_type(ROOT):
     '(_ $$$A:__ssa_arm)': 'lub($ROOT, $A | tail | arm_type)'
   arm_type(ROOT):

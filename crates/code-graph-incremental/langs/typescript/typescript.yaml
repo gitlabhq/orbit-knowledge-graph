@@ -116,8 +116,8 @@ stages:
     - stage: normalize
       rewrite:
         - '(%call_wrappers $V:call_expression)': '$V'
-        - '(required_parameter **/(accessibility_modifier) pattern: $N type: (type_annotation $T:type_identifier))': '(__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))))'
-        - '(required_parameter **/(accessibility_modifier) pattern: $N)': '(__def (__defname @$N) (__property))'
+        - '(required_parameter (accessibility_modifier) pattern: $N type: (type_annotation $T:type_identifier))': '(__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))))'
+        - '(required_parameter (accessibility_modifier) pattern: $N)': '(__def (__defname @$N) (__property))'
         - '(required_parameter pattern: $N type: (type_annotation $T:type_identifier))': '(__binding @$N $N (__declaration) (__ssa_typed @$T))'
         - '(required_parameter pattern: $N)': '(__binding @$N $N (__declaration))'
         - '(return_statement $$$VALS)': '(__ssa_return $$$VALS)'
@@ -158,11 +158,11 @@ stages:
         - '(import_statement (import_clause $N:identifier) source: (string $S:string_fragment))': '(__import (__source @$S) (__source_path @$S) (__name "default" (__alias @$N)))'
         - '(variable_declarator name: (object_pattern $$$E:shorthand_property_identifier_pattern|pair_pattern) value: (__call (__callee "require") (arguments (string $S:string_fragment))))': '(__import (__source @$S) (__source_path @$S) $$$E->cjs_entry)'
         - '(variable_declarator name: $N:identifier value: (__call (__callee "require") (arguments (string $S:string_fragment))))': '(__import (__source @$S) (__source_path @$S) (__name "default" (__alias @$N))) #import_type@__name=CjsRequire #cjs_require@__name=true'
-        - '(expression_statement (assignment_expression left: $P:__member **/(__object "exports") right: (function_expression name: $N body: $B)))': '(__def (__defname @$N) (__function) $B) #exports=@$P'
-        - '(expression_statement (assignment_expression left: $P:__member **/(__object "module.exports") right: (function_expression name: $N body: $B)))': '(__def (__defname @$N) (__function) $B) #exports=@$P'
-        - '(expression_statement (assignment_expression left: $P:__member **/(__object "exports") right: (function_expression body: $B)))': '(__def (__defname @$P $P) (__function) $B) #exports=@$P'
-        - '(expression_statement (assignment_expression left: $P:__member **/(__object "module.exports") right: (function_expression body: $B)))': '(__def (__defname @$P) (__function) $B) #exports=@$P'
-        - '(expression_statement (assignment_expression left: $P:__member **/(__object "exports") right: $V))': '(__def (__defname @$P $P) (__variable) $V) #exports=@$P'
+        - '(expression_statement (assignment_expression left: $P:(__member (__object "exports")) right: (function_expression name: $N body: $B)))': '(__def (__defname @$N) (__function) $B) #exports=@$P'
+        - '(expression_statement (assignment_expression left: $P:(__member (__object "module.exports")) right: (function_expression name: $N body: $B)))': '(__def (__defname @$N) (__function) $B) #exports=@$P'
+        - '(expression_statement (assignment_expression left: $P:(__member (__object "exports")) right: (function_expression body: $B)))': '(__def (__defname @$P $P) (__function) $B) #exports=@$P'
+        - '(expression_statement (assignment_expression left: $P:(__member (__object "module.exports")) right: (function_expression body: $B)))': '(__def (__defname @$P) (__function) $B) #exports=@$P'
+        - '(expression_statement (assignment_expression left: $P:(__member (__object "exports")) right: $V))': '(__def (__defname @$P $P) (__variable) $V) #exports=@$P'
         - '(expression_statement (assignment_expression left: (__member "exports" (__object "module")) right: (function_expression name: $N body: $B)))': '(__def (__defname @$N) (__default_export "default") (__function) $B)'
         - '(expression_statement (assignment_expression left: (__member "exports" (__object "module")) right: $N:identifier))': '(__module_export @$N (__default_export "default"))'
         - '(export_statement (export_clause $$$SPECS:export_specifier) source: (string $S:string_fragment))': '(__module_export (__import (__source @$S) (__source_path @$S) $$$SPECS->__name))'
@@ -196,9 +196,9 @@ stages:
         - '(function_declaration name: $N parameters: (formal_parameters $$$P:__binding) body: $B)': '(__def (__defname @$N) (__function) $$$P $B)'
         - '(function_declaration name: $N body: $B)': '(__def (__defname @$N) (__function) $B)'
         - '(method_definition name: (computed_property_name) body: $B)': '(__ssa_hint $B)'
-        - '(method_definition **/(static) name: $N parameters: (formal_parameters $$$P:__def|__binding) body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $$$P $B) #flavor=static'
-        - '(method_definition **/(static) name: $N body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $B) #flavor=static'
-        - '(method_definition **/(get) name: $N parameters: (formal_parameters $$$P:__def|__binding) body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $$$P $B) #value=true'
+        - '(method_definition (static) name: $N parameters: (formal_parameters $$$P:__def|__binding) body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $$$P $B) #flavor=static'
+        - '(method_definition (static) name: $N body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $B) #flavor=static'
+        - '(method_definition (get) name: $N parameters: (formal_parameters $$$P:__def|__binding) body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $$$P $B) #value=true'
         - '(method_definition name: $N parameters: (formal_parameters $$$P:__def|__binding) body: $B)': '(__def (__defname @$N | text(regex, "^#", "") $N) (__method) $$$P $B)'
         - '(method_definition name: $N body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $B)'
         - '(generator_function_declaration name: $N body: $B)': '(__def (__defname @$N) (__function) $B) #flavor=generator'
@@ -217,7 +217,7 @@ stages:
         - '(cjs_entry)': '(__name @$ROOT) #import_type=CjsRequire'
     - stage: exports
       rewrite:
-        - '(export_statement **/(default) $ROOT:(__def))': '+ (__default_export "default")'
+        - '(export_statement (default) $ROOT:(__def))': '+ (__default_export "default")'
         - '(export_statement (variable_owner $B:__binding))': '(export_statement (__def (__defname @$B $B) (__variable) $B))'
     - stage: esm-exports
       rewrite:

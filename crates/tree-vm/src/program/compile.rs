@@ -16,7 +16,9 @@ use crate::program::image::Runtime;
 use crate::program::{Cache, DataSpec, Match, Reasons, Roles, Template, TreeSets};
 use crate::syntax::Parsed;
 use crate::syntax::parse::{Rule, child, first, rule, text};
-use crate::syntax::read::{Modules, expression, line, lines, signature, stage_name, stage_rules};
+use crate::syntax::read::{
+    Modules, alternatives, expression, line, lines, signature, stage_name, stage_rules,
+};
 use crate::syntax::yaml::{
     self, BOOL, ENTRY, MAP, SEQ, STR, check, entries, fail, flag, get, locate, str, strs,
 };
@@ -1761,6 +1763,7 @@ impl<'a> Compiler<'a> {
                     each: None,
                     depth: Some(1),
                     by: None,
+                    stop: None,
                 }),
                 Box::new(Expr::Var(0)),
             ),
@@ -1807,17 +1810,21 @@ impl<'a> Compiler<'a> {
         for (id, index) in indexes.iter().enumerate() {
             let (pattern, key) = &index.label;
             let fail = |e: Error| e.context(format_args!("index {pattern}"));
-            let at = (self.matcher(index.pattern.top(), pattern, None, &[])).map_err(fail)?;
-            let key = match (&index.key, key) {
-                (Some(e), Some(src)) => {
-                    (self.scope(&RefCell::new(at.slots.clone()), false, None, index.owner))
-                        .expr(e.top())
-                        .map_err(|e| fail(within(src)(e)))?
-                }
-                _ if at.slots.len() > 1 => Expr::Var(1),
-                _ => Expr::Var(0),
-            };
-            out.push((id as u32, IndexRule { pattern: at, key }));
+            for alt in alternatives(pattern) {
+                let parsed =
+                    crate::syntax::parse::parse(Rule::line, "rule", &alt, None).map_err(fail)?;
+                let at = (self.matcher(parsed.top(), &alt, None, &[])).map_err(fail)?;
+                let key = match (&index.key, key) {
+                    (Some(e), Some(src)) => {
+                        (self.scope(&RefCell::new(at.slots.clone()), false, None, index.owner))
+                            .expr(e.top())
+                            .map_err(|e| fail(within(src)(e)))?
+                    }
+                    _ if at.slots.len() > 1 => Expr::Var(1),
+                    _ => Expr::Var(0),
+                };
+                out.push((id as u32, IndexRule { pattern: at, key }));
+            }
         }
         Ok(out)
     }

@@ -97,7 +97,8 @@ stages:
         - '(token_tree $$$A $N:identifier $T:token_tree $$$B)': '(token_tree $$$A %call($N, $T) $$$B)'
     - stage: type-params
       rewrite:
-        - '(type_parameter name: $T bounds: (trait_bounds **/$B:type_identifier))': '(__binding @$T (__qualifier) (__ssa_typed @$B))'
+        - '(type_parameter name: $T bounds: (trait_bounds $B:type_identifier))': '(__binding @$T (__qualifier) (__ssa_typed @$B))'
+        - '(type_parameter name: $T bounds: (trait_bounds (_ $B:type_identifier)))': '(__binding @$T (__qualifier) (__ssa_typed @$B))'
     - stage: imports
       rewrite:
         - '(mod_item name: $N !(declaration_list))': '(__import (__source @$N) (__source_path @$N | text(regex, "^", "self/")) (__name @$N)) #import_type=ModDeclaration'
@@ -169,9 +170,9 @@ stages:
         - '(parameter pattern: $N:identifier type: $T)': '(__binding @$N (__ssa_typed @$T $T))'
         - '(parameter pattern: $N:identifier)': '(__binding @$N)'
         - '(closure_parameters $$$P:identifier|__binding)': '(closure_parameters $$$P->__binding)'
-        - '(function_signature_item name: $N **/(self_parameter) parameters: (parameters $$$P:__binding) return_type:? $R)': '(__def (__defname @$N) (__method) (__declaration) (__ssa_return_type? @$R $R) $$$P) #flavor=self_method'
+        - '(function_signature_item name: $N parameters: (parameters (self_parameter) $$$P:__binding) return_type:? $R)': '(__def (__defname @$N) (__method) (__declaration) (__ssa_return_type? @$R $R) $$$P) #flavor=self_method'
         - '(function_signature_item name: $N parameters: (parameters $$$P:__binding) return_type:? $R)': '(__def (__defname @$N) (__function) (__declaration) (__ssa_return_type? @$R $R) $$$P)'
-        - '(function_item name: $N type_parameters:? (type_parameters $$$TP) **/(self_parameter) parameters: (parameters $$$P:__binding) return_type:? $R body: $B $$$ANN:__visibility)': '(__def (__defname @$N) (__method) (__ssa_return_type? @$R $R) $$$ANN $$$TP $$$P $B) #flavor=self_method'
+        - '(function_item name: $N type_parameters:? (type_parameters $$$TP) parameters: (parameters (self_parameter) $$$P:__binding) return_type:? $R body: $B $$$ANN:__visibility)': '(__def (__defname @$N) (__method) (__ssa_return_type? @$R $R) $$$ANN $$$TP $$$P $B) #flavor=self_method'
         - '(function_item name: $N type_parameters:? (type_parameters $$$TP) parameters: (parameters $$$P:__binding) return_type:? $R body: $B $$$ANN:__visibility)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$R $R) $$$ANN $$$TP $$$P $B)'
         - '(field_declaration name: $N)': '(__def (__defname @$N) (__field_def))'
         - '(ordered_field_declaration_list $$$T:primitive_type|type_identifier|generic_type|reference_type|scoped_type_identifier|tuple_type|array_type|pointer_type|dynamic_type|function_type|unit_type)': '(ordered_field_declaration_list $$$T->tuple_field)'
@@ -185,9 +186,9 @@ stages:
         - '(enum_item name: $N body: $B)': '(__def (__defname @$N) (__enum) $B)'
         - '(trait_item name: $N bounds: (trait_bounds $$$SUPERS:type_identifier|scoped_type_identifier) body: $B)': '(__def (__defname @$N) (__trait) $$$SUPERS=>__supertype $B)'
         - '(trait_item name: $N body: $B)': '(__def (__defname @$N) (__trait) $B)'
-        - '(impl_item **/(type_parameter $TP) trait: $T type: $TY body: $B) when @$TY | text | intersect(text(@$TP))': '(__def (__impl) (__supertype @$T $T) $B)'
-        - '(impl_item trait: $T:(type_identifier "Deref") type: $TY body: $B **/(__def (__defname "Target") (__type_alias) $TG:__ssa_typed))': '(__def (__defname @$TY $TY) (__impl) (__alias "Self") (__supertype @$T) (__supertype @$TG) $B)'
-        - '(impl_item trait: $T:(scoped_type_identifier name: (type_identifier "Deref")) type: $TY body: $B **/(__def (__defname "Target") (__type_alias) $TG:__ssa_typed))': '(__def (__defname @$TY $TY) (__impl) (__alias "Self") (__supertype @$T $T) (__supertype @$TG) $B)'
+        - '(impl_item (type_parameters (type_parameter $TP)) trait: $T type: $TY body: $B) when @$TY | text | intersect(text(@$TP))': '(__def (__impl) (__supertype @$T $T) $B)'
+        - '(impl_item trait: $T:(type_identifier "Deref") type: $TY body: $B:(_ (__def (__defname "Target") (__type_alias) $TG:__ssa_typed)))': '(__def (__defname @$TY $TY) (__impl) (__alias "Self") (__supertype @$T) (__supertype @$TG) $B)'
+        - '(impl_item trait: $T:(scoped_type_identifier name: (type_identifier "Deref")) type: $TY body: $B:(_ (__def (__defname "Target") (__type_alias) $TG:__ssa_typed)))': '(__def (__defname @$TY $TY) (__impl) (__alias "Self") (__supertype @$T $T) (__supertype @$TG) $B)'
         - '(impl_item trait: $T type: (generic_type type: $TY) body: $B)': '(__def (__defname @$TY $TY) (__impl) (__alias "Self") (__supertype @$T $T) $B)'
         - '(impl_item trait: $T type: $TY body: $B)': '(__def (__defname @$TY $TY) (__impl) (__alias "Self") (__supertype @$T $T) $B)'
         - '(impl_item type: (generic_type type: $T) body: $B)': '(__def (__defname @$T $T) (__impl) (__alias "Self") $B)'

@@ -177,7 +177,6 @@ pub enum Pat {
         test: Test,
     },
     Not(Box<Pat>),
-    Desc(Box<Pat>, KindFilter),
 }
 
 impl Pat {

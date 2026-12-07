@@ -130,7 +130,7 @@ impl<'t> Matcher<'_, 't> {
                 cap.push(c.into());
                 true
             }
-            Pat::Var { .. } | Pat::Not(_) | Pat::Desc(..) => false,
+            Pat::Var { .. } | Pat::Not(_) => false,
         }
     }
 
@@ -177,15 +177,6 @@ impl<'t> Matcher<'_, 't> {
                         child = kid.next_sibling();
                     }
                     clear(inner, caps);
-                }
-                Pat::Desc(inner, stop) => {
-                    let (kinds, negate): (Vec<u16>, _) =
-                        (stop.named(self.data).collect(), stop.negate);
-                    let mut walk =
-                        c.descendants_pruned(move |d| kinds.contains(&d.kind()) != negate);
-                    if !walk.any(|d| self.at(d, inner, caps)) {
-                        return false;
-                    }
                 }
                 Pat::NodeSpec { optional, .. } | Pat::Cap { optional, .. }
                     if !self.path.is_empty() && holds_root(kid) =>
@@ -264,7 +255,7 @@ fn holds_root(p: &Pat) -> bool {
         Pat::Cap { slot: 0, .. } => true,
         Pat::Cap { guard, .. } => guard.as_deref().is_some_and(holds_root),
         Pat::NodeSpec { kids, .. } => kids.iter().any(holds_root),
-        Pat::Not(inner) | Pat::Desc(inner, _) => holds_root(inner),
+        Pat::Not(inner) => holds_root(inner),
         Pat::Var { .. } => false,
     }
 }
@@ -279,6 +270,6 @@ fn clear(p: &Pat, caps: &mut [Cap]) {
         }
         Pat::Var { slot, .. } => caps[*slot as usize].clear(),
         Pat::NodeSpec { kids, .. } => kids.iter().for_each(|kid| clear(kid, caps)),
-        Pat::Not(inner) | Pat::Desc(inner, _) => clear(inner, caps),
+        Pat::Not(inner) => clear(inner, caps),
     }
 }

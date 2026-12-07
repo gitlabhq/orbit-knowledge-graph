@@ -94,18 +94,6 @@ impl Patterns<'_> {
         Ok(match rule(n) {
             Rule::p_node => self.node(n, field)?,
             Rule::p_not => Pat::Not(Box::new(self.element(first(n), field)?)),
-            Rule::p_desc => {
-                let stop = match child(n, Rule::test) {
-                    Some(stop) => test(stop, self.symbols, Some(self.data))?.kinds,
-                    None => KindFilter {
-                        kinds: Vec::new(),
-                        data: Vec::new(),
-                        negate: false,
-                    },
-                };
-                let inner = n.children().last().expect("a descent holds an element");
-                Pat::Desc(Box::new(self.element(inner, 0)?), stop)
-            }
             Rule::p_var => {
                 let slot = self.slots.slot(text(first(n)));
                 let test = self.test(slot, child(n, Rule::test))?;
