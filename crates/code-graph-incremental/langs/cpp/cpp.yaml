@@ -20,6 +20,7 @@ data:
       valarray, variant, vector, version]
 
 define:
+  override named_value_of(ROOT): 'implicit_field_value($ROOT)'
   specialization_name(ROOT):
     '$P:(struct_specifier name: $ROOT)': '$P'
     '$P:(class_specifier name: $ROOT)': '$P'

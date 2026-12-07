@@ -8,7 +8,6 @@ define:
     first(reach($ROOT, parent, a => intersect(a, '(_ #root)')), intersect($ROOT, '(_ #root)'))
   field_name(ROOT): 'first(reach(ROOT, field: name) | text, ROOT | text)'
   field_path(ROOT): 'first(reach(ROOT, field: path) | text, ROOT | text)'
-  scope_or_self(ROOT): 'first(reach(ROOT, scope, 1), ROOT)'
   inherited_crate(ROOT): 'first(attr(ROOT, tag: crate), reach(ROOT, parent, ta => attr(ta, tag: crate)))'
   is_file(ROOT):
     '_ when intersect($ROOT, file($ROOT))': '$ROOT'
@@ -41,7 +40,7 @@ define:
     '_': 'join_path(base, rel)'
   tree_dir(ROOT): 'tree_path($ROOT) | text(regex, "^([^/]*)$", "./$1") | text(regex, "/[^/]*$", "")'
   name(ROOT): 'difference(read($ROOT), opaque)'
-  ivar(ROOT): 'ivar_in($ROOT, scope_or_self(ROOT) | class) or ivar_in($ROOT, scope_or_self(ROOT) | class | supers | lineage)'
+  ivar(ROOT): 'ivar_in($ROOT, first(reach($ROOT, scope, 1), $ROOT) | class) or ivar_in($ROOT, first(reach($ROOT, scope, 1), $ROOT) | class | supers | lineage)'
   ivar_in(ROOT, owner): 'first(reach(owner, ''(__binding $I:__ivar)'', key: $ROOT), b => typed_field(b)) | producer'
   typed_field(ROOT):
     '_ when typed($ROOT)': '$ROOT'
@@ -179,7 +178,7 @@ define:
     cache: on
     body:
       '(__call $K:(__callee "/./")) when read($K)': 'read_targets($ROOT, $K, implicit)'
-      '(__call $K:(__callee "/./")) when implicit': 'implicit_members(scope_or_self($ROOT) | class, $ROOT, text($K))'
+      '(__call $K:(__callee "/./")) when implicit': 'implicit_members(first(reach($ROOT, scope, 1), $ROOT) | class, $ROOT, text($K))'
   implicit_members(owner, site, name): 'members(owner, name, cursor_role(site))'
   read_targets(ROOT, K, implicit):
     body:
@@ -203,7 +202,7 @@ define:
     '_ when boundary($ROOT) | is_impl': '$ROOT'
   impl_targets(ROOT):
     body:
-      '(__call $K:(__callee "/./")) when %impl_calls': 'members(scope_or_self($ROOT) | class | is_impl, text($K), cursor_role($ROOT))'
+      '(__call $K:(__callee "/./")) when %impl_calls': 'members(first(reach($ROOT, scope, 1), $ROOT) | class | is_impl, text($K), cursor_role($ROOT))'
   bound_as(ROOT): >-
     reach($ROOT, parent, a => reach(a, '(__binding)' by $ROOT, key: @$ROOT))
   components(ROOT):
@@ -348,6 +347,9 @@ define:
       '(_ $I:__ivar)': '$I | ivar | meaning($ROOT) or named_value_of($ROOT)'
       '_': 'named_value_of($ROOT)'
   named_value_of(ROOT):
+    body:
+      '_ when $ROOT | read': 'site_members($ROOT, $ROOT | name) | stored_value'
+  implicit_field_value(ROOT):
     body:
       '_ when $ROOT | read': 'site_members($ROOT, $ROOT | name) | stored_value or $ROOT | ivar | meaning($ROOT)'
       '_': '$ROOT | ivar | meaning($ROOT)'

@@ -177,7 +177,7 @@ stages:
       - '(__call (__type) (__callee $I:__ivar))':
           calls: { to: '$I | ivar | type_node | type | callable | elsewhere(file($ROOT))', site: $ROOT }
       - '(__call (__callee $I:__ivar))':
-          calls: { to: 'lookup(text($I), site_role($ROOT), scope_or_self($ROOT) | class) | elsewhere(file($ROOT))', site: $ROOT }
+          calls: { to: 'lookup(text($I), site_role($ROOT), first(reach($ROOT, scope, 1), $ROOT) | class) | elsewhere(file($ROOT))', site: $ROOT }
       - '(__call #implicit_self (__callee "/./"))':
           calls: { to: 'targets($ROOT, true) | callable | elsewhere(file($ROOT))', site: $ROOT }
       - '(__call (__callee "/./"))':

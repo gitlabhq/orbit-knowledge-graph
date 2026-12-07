@@ -33,6 +33,7 @@ data:
   impl_calls: true
 
 define:
+  override named_value_of(ROOT): 'implicit_field_value($ROOT)'
   override other_parts(ROOT): 'type_parts($ROOT)'
   file_at(path):
     body: >-

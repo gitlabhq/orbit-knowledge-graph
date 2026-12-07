@@ -15,6 +15,7 @@ data:
   loops: [for_statement, while_statement, do_statement]
 
 define:
+  override named_value_of(ROOT): 'implicit_field_value($ROOT)'
   arity(t): 't | text(regex, "[^,<>]", "") | regex_loop("<(,*)<,*>", "<$1")'
   qualifier(t): 't | text(regex, "^global::", "") | text(regex, "<.*$", "") | text(regex, "[.][^.]*$", "") | text(regex, "\.", "/")'
   resolved_name(ROOT):

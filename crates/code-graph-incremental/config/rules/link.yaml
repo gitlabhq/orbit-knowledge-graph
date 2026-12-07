@@ -11,7 +11,7 @@ stages:
 
     def:
       - '(__def (__defname "/./") $$$S:__supertype)':
-          defines: { from: 'difference(scope_or_self($ROOT), file($ROOT))', to: $ROOT }
+          defines: { from: 'difference(first(reach($ROOT, scope, 1), $ROOT), file($ROOT))', to: $ROOT }
           extends: { from: $ROOT, to: '$ROOT | supers' }
 
     decorator:
@@ -28,11 +28,10 @@ stages:
             - { from: $DI, to: '$DI | reference', site: '$ROOT | binding_site', resolution: reference }
       - '(__call (__callee $M:(__member $O:__object (__dispatch (__object))))) when $O | name | is_contract':
           type_flow: { to: '$M | receiver_calls', site: $ROOT, resolution: 'resolution(TARGET)' }
-      - '(__call #implicit_self (__callee "/./")) when targets($ROOT, true)':
+      - '(__call #implicit_self (__callee "/./"))':
           calls: { to: 'targets($ROOT, true) | callable', site: $ROOT }
           imports: { to: 'targets($ROOT, true) | imported', site: $ROOT, resolution: 'resolution(TARGET)' }
           type_flow: { to: 'targets($ROOT, true) | produced', site: $ROOT, resolution: 'resolution(TARGET)' }
-      - '(__call #implicit_self (__callee "/./"))': none
       - '(__call $C:(__callee $M?:__member)) when $ROOT | mod.ssa.pending':
           type_flow:
             - { to: '$M | receiver_calls', site: $ROOT, resolution: 'resolution(TARGET)' }
@@ -55,7 +54,7 @@ stages:
             - { to: '$ROOT | mod.ssa.deferred | unmatched(text($M), site_role($M)) | imported', site: $ROOT, resolution: 'resolution(TARGET)' }
       - '(__call (__callee (__member)))': none
       - '(__call (__callee $I:__ivar))':
-          calls: { to: 'lookup(text($I), site_role($ROOT), scope_or_self($ROOT) | class)', site: $ROOT }
+          calls: { to: 'lookup(text($I), site_role($ROOT), first(reach($ROOT, scope, 1), $ROOT) | class)', site: $ROOT }
       - '(__call (__callee "/./")) when targets($ROOT, false)':
           calls: { to: 'targets($ROOT, false) | callable', site: $ROOT }
           imports: { to: 'targets($ROOT, false) | imported', site: $ROOT, resolution: 'resolution(TARGET)' }

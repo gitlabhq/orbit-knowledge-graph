@@ -15,6 +15,7 @@ data:
   whole_loops: true
 
 define:
+  override named_value_of(ROOT): 'implicit_field_value($ROOT)'
   override other_parts(ROOT): 'type_parts($ROOT)'
 
 stages:

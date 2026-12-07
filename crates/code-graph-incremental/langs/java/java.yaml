@@ -21,6 +21,9 @@ data:
     extend: true
     items: [for_statement, while_statement, do_statement]
 
+define:
+  override named_value_of(ROOT): 'implicit_field_value($ROOT)'
+
 stages:
   canonicalize:
     - stage: imports

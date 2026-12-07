@@ -21,6 +21,9 @@ data:
     items: [for_expression, while_expression]
   classes: [class_definition, object_definition]
 
+define:
+  override named_value_of(ROOT): 'implicit_field_value($ROOT)'
+
 stages:
   canonicalize:
     - stage: import-aliases
