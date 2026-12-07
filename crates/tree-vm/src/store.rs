@@ -44,6 +44,7 @@ pub struct Store {
     pub files: Vec<File>,
     pub kinds: usize,
     pub memo: FxHashMap<(u32, Vec<Val>), Row>,
+    pub owners: FxHashMap<u32, (u64, FxHashMap<u32, u32>)>,
 }
 
 impl Store {

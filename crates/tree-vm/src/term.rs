@@ -70,34 +70,16 @@ fn text_ok(cx: &mut Cx<'_>, t: &Text, s: &str, env: &Env) -> bool {
     }
 }
 
-fn head_ok(cx: &mut Cx<'_>, heads: &[Head], n: &Look, env: &Env) -> bool {
-    let kind = n.kind;
+fn head_ok(cx: &mut Cx<'_>, heads: &[Head], kind: u32, named: bool, env: &Env) -> bool {
     heads.iter().any(|hd| match hd {
         Head::Any => true,
-        Head::Named => n.named,
+        Head::Named => named,
         Head::Kind(k) => kind == *k,
         Head::Data(d) => cx.data(*d).contains(&kind),
         Head::Var(v) => get(env, *v)
             .cloned()
             .is_some_and(|vs| vs.iter().any(|x| cx.text(*x) == resolve(kind))),
     })
-}
-
-struct Look {
-    kind: u32,
-    named: bool,
-    kids: Vec<(Loc, u32)>,
-    text: String,
-}
-
-fn look(cx: &mut Cx<'_>, at: Loc) -> Look {
-    let n = cx.node(at);
-    Look {
-        kind: n.kind(),
-        named: n.named(),
-        kids: n.children().map(|k| (k.loc(), k.field())).collect(),
-        text: n.text().to_owned(),
-    }
 }
 
 pub fn matches(cx: &mut Cx<'_>, e: &Elem, at: Loc, env: &mut Env) -> bool {
@@ -129,8 +111,9 @@ pub fn matches(cx: &mut Cx<'_>, e: &Elem, at: Loc, env: &mut Env) -> bool {
             true
         }
         Elem::Node(heads, items) => {
-            let n = look(cx, at);
-            if !head_ok(cx, heads, &n, env) {
+            let n = cx.node(at);
+            let (kind, named) = (n.kind(), n.named());
+            if !head_ok(cx, heads, kind, named, env) {
                 return false;
             }
             let mark = env.len();
@@ -149,7 +132,10 @@ pub fn matches(cx: &mut Cx<'_>, e: &Elem, at: Loc, env: &mut Env) -> bool {
                         };
                         has != it.neg
                     }
-                    (Elem::Text(t), _) => text_ok(cx, t, &n.text, env) != it.neg,
+                    (Elem::Text(t), _) => {
+                        let s = cx.node(at).text().to_owned();
+                        text_ok(cx, t, &s, env) != it.neg
+                    }
                     _ => {
                         seq.push(it);
                         true
@@ -160,7 +146,12 @@ pub fn matches(cx: &mut Cx<'_>, e: &Elem, at: Loc, env: &mut Env) -> bool {
                     return false;
                 }
             }
-            if !sequence(cx, &seq, &n.kids, env) {
+            let kids: Vec<(Loc, u32)> = cx
+                .node(at)
+                .children()
+                .map(|k| (k.loc(), k.field()))
+                .collect();
+            if !sequence(cx, &seq, &kids, env) {
                 env.truncate(mark);
                 return false;
             }
@@ -270,6 +261,31 @@ pub fn root_depth(e: &Elem, root: u32) -> Option<usize> {
                 }
             })
             .map(|d| d + 1),
+        _ => None,
+    }
+}
+
+pub fn root_kinds(e: &Elem, root: u32) -> Option<Vec<u32>> {
+    fn guard(e: &Elem, root: u32) -> Option<&Elem> {
+        match e {
+            Elem::Capture(n, Some((false, t)), _) if *n == root => Some(t),
+            Elem::Capture(_, Some((_, t)), _) => guard(t, root),
+            Elem::Node(_, items) => items
+                .iter()
+                .filter(|i| !i.neg)
+                .find_map(|i| guard(&i.elem, root)),
+            _ => None,
+        }
+    }
+    let top = root_depth(e, root).is_none() && matches!(e, Elem::Node(..));
+    match if top { Some(e) } else { guard(e, root) } {
+        Some(Elem::Node(heads, _)) => heads
+            .iter()
+            .map(|h| match h {
+                Head::Kind(k) => Some(*k),
+                _ => None,
+            })
+            .collect(),
         _ => None,
     }
 }

@@ -34,6 +34,7 @@ pub enum Body {
 
 #[derive(Debug, Clone)]
 pub struct Case {
+    pub kinds: Option<Vec<u32>>,
     pub term: Elem,
     pub depth: usize,
     pub body: Expr,
@@ -89,9 +90,14 @@ pub struct Cx<'a> {
 impl Cx<'_> {
     pub fn read(&mut self, b: Block) {
         let v = self.store.version(b);
+        self.merge(&[(b, v)]);
+    }
+    fn merge(&mut self, reads: &[(Block, u64)]) {
         if let Some(top) = self.reads.last_mut() {
-            if !top.iter().any(|r| r.0 == b) {
-                top.push((b, v));
+            for r in reads {
+                if !top.iter().any(|x| x.0 == r.0) {
+                    top.push(*r);
+                }
             }
         }
     }
@@ -256,9 +262,7 @@ impl Cx<'_> {
         if let Some(row) = self.store.memo.get(&key) {
             if self.store.fresh(row) {
                 let row = row.clone();
-                if let Some(top) = self.reads.last_mut() {
-                    top.extend(row.reads.iter().copied());
-                }
+                self.merge(&row.reads);
                 for &(k, from, edge) in &row.wrote {
                     self.store.link(k, from, edge);
                 }
@@ -305,28 +309,24 @@ impl Cx<'_> {
             );
         }
         self.cyclic = self.cyclic.min(saved);
-        if let Some(top) = self.reads.last_mut() {
-            top.extend(reads);
-        }
+        self.merge(&reads);
         vals
     }
     pub fn cases(&mut self, cases: &[Case], env: &Env) -> Vals {
         let root = self.program.root;
         let at = term::get(env, root).and_then(|v| v.first().copied());
+        let mut env = env.clone();
+        let mark = env.len();
         for c in cases {
-            let mut env = env.clone();
+            env.truncate(mark);
+            if let (Some(ks), Some(Val::Node(l))) = (&c.kinds, at) {
+                if !ks.contains(&self.node(l).kind()) {
+                    continue;
+                }
+            }
             let ok = match at {
                 Some(Val::Node(l)) => match self.up(l, c.depth) {
-                    Some(anchor) => {
-                        if c.depth == 0 {
-                            env.retain(|e| e.0 != root);
-                        }
-                        let ok = self.matches(&c.term, anchor, &mut env);
-                        if c.depth == 0 && !env.iter().any(|e| e.0 == root) {
-                            env.push((root, Val::Node(l).one()));
-                        }
-                        ok
-                    }
+                    Some(anchor) => self.matches(&c.term, anchor, &mut env),
                     None => false,
                 },
                 _ => matches!(c.term, Elem::Any),
@@ -350,15 +350,31 @@ impl Cx<'_> {
         }
     }
     pub fn owner(&mut self, at: Loc) -> Loc {
-        let mut cur = at;
-        loop {
-            if self.program.scope_kinds.contains(&self.node(cur).kind()) {
-                return cur;
+        self.read(Block::Tree(at.tree));
+        let file = &self.store.files[at.tree as usize];
+        let known = self.store.owners.entry(at.tree).or_default();
+        if known.0 != file.version {
+            *known = (file.version, FxHashMap::default());
+        }
+        let mut path = Vec::new();
+        let mut cur = at.node;
+        let found = loop {
+            if let Some(&o) = known.1.get(&cur) {
+                break o;
             }
-            match self.parent(cur) {
-                Some(p) => cur = p,
-                None => return cur,
+            path.push(cur);
+            let n = &file.tree.nodes[cur as usize];
+            if self.program.scope_kinds.contains(&n.spec.kind) || n.parent == NONE {
+                break cur;
             }
+            cur = n.parent;
+        };
+        for n in path {
+            known.1.insert(n, found);
+        }
+        Loc {
+            tree: at.tree,
+            node: found,
         }
     }
     pub fn parent(&mut self, at: Loc) -> Option<Loc> {

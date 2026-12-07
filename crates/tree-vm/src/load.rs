@@ -7,7 +7,7 @@ use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use crate::base::{Error, Val, intern};
 use crate::eval::{Body, Call, Case, Define, Expr};
-use crate::term::{Elem, Head, Item, Quant, Text, root_depth};
+use crate::term::{Elem, Head, Item, Quant, Text, root_depth, root_kinds};
 
 #[derive(pest_derive::Parser)]
 #[grammar = "rules.pest"]
@@ -396,6 +396,7 @@ pub fn cases(m: &[(String, Y)], root: u32) -> Result<Vec<Case>, Error> {
             let term = pattern(k)?;
             let depth = root_depth(&term, root).unwrap_or(0);
             Ok(Case {
+                kinds: root_kinds(&term, root),
                 term,
                 depth,
                 body: value(v.str())?,
