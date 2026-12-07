@@ -34,12 +34,13 @@ define:
   override single_role(ROOT):
     '(__def (__property))': '$ROOT'
   written(ROOT):
+    cache: off
     body:
       '(__name "default" #cjs_require)': '"%require"'
       '_': 'super(ROOT)'
 
   exported(name, module):
-    cache: on
+    cache: off
     body:
       '_ when name | text(match, "^%require$")': >-
         reach(module, '(__def $N:__default_export)', 1, key: "default")
@@ -52,8 +53,10 @@ define:
         or reach(s, '(__binding (__declaration))' by $ROOT, 1, key: name))
 
   object_field(ROOT, M):
-    '(__def (__variable) $B:__binding)': >-
-      reach($B, '(__field)' by $ROOT, key: M) | child("__binding") | child("__rhs") | resolved
+    cache: off
+    body:
+      '(__def (__variable) $B:__binding)': >-
+        reach($B, '(__field)' by $ROOT, key: M) | child("__binding") | child("__rhs") | resolved
 
 
   override modules(ROOT):
@@ -61,14 +64,20 @@ define:
     '_ when ts_alias($ROOT)': 'first(ts_targets($ROOT), p => locate("roots", p))'
     '_': 'locate("external", $ROOT | attr(tag: resolved_source)) or locate("stdlib", $ROOT | attr(tag: resolved_source))'
   inherited_ts_config(ROOT): 'first(attr(ROOT, tag: ts_config), reach(ROOT, parent, ta => attr(ta, tag: ts_config)))'
-  governing(ROOT): 'config_file($ROOT | file_dir | inherited_ts_config)'
+  governing(ROOT):
+    cache: off
+    body: 'config_file($ROOT | file_dir | inherited_ts_config)'
   config_file(path): 'reach(project, ''(__file)'' by tree_path($ROOT), key: path)'
   config_aliases(ROOT): >-
     reach($ROOT, '(__config_alias)')
     or $ROOT | child("__extends") | config_file | config_aliases
     or reach($ROOT, '(__reference)') | config_file | config_aliases
-  ts_aliases(ROOT): 'union(governing($ROOT) | config_aliases, reach(project, ''(__alias)'' by $ROOT, key: $ROOT | child("__source_path") | prefix_patterns))'
-  ts_alias(ROOT): 'group(map(ts_aliases($ROOT), a => ts_matched(a, $ROOT)), x => "k", max_by(y => text(y, length)))'
+  ts_aliases(ROOT):
+    cache: off
+    body: 'union(governing($ROOT) | config_aliases, reach(project, ''(__alias)'' by $ROOT, key: $ROOT | child("__source_path") | prefix_patterns))'
+  ts_alias(ROOT):
+    cache: off
+    body: 'group(map(ts_aliases($ROOT), a => ts_matched(a, $ROOT)), x => "k", max_by(y => text(y, length)))'
   ts_targets(ROOT): 'ts_aliases($ROOT) | ts_same_key(ts_alias($ROOT)) | alias_target($ROOT)'
   ts_same_key(ROOT, other):
     '_ when intersect(text($ROOT), text($other))': '$ROOT'
