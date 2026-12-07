@@ -85,6 +85,7 @@ async fn serve_lanes(engine: &Engine, stop: watch::Receiver<bool>) {
     let pools = Pools::new(
         engine.registry.list_registered_pools().clone(),
         engine.config.pools.clone(),
+        Arc::clone(&engine.backend.clock),
     );
     let runner = Arc::new(Runner {
         registry: Arc::clone(&engine.registry),

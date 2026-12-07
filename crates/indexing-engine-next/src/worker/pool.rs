@@ -8,6 +8,7 @@ use anyhow::anyhow;
 use parking_lot::Mutex;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+use crate::clock::Clock;
 use crate::config::PoolConfig;
 use crate::worker::TaskError;
 
@@ -24,6 +25,7 @@ pub struct Permit {
 pub(crate) struct Pools {
     registered: BTreeSet<&'static str>,
     sizes: BTreeMap<String, PoolConfig>,
+    clock: Arc<dyn Clock>,
     semaphores: Mutex<HashMap<PoolSlot, Arc<Semaphore>>>,
 }
 
@@ -61,10 +63,12 @@ impl Pools {
     pub(crate) fn new(
         registered: BTreeSet<&'static str>,
         sizes: BTreeMap<String, PoolConfig>,
+        clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
             registered,
             sizes,
+            clock,
             semaphores: Mutex::new(HashMap::new()),
         }
     }
@@ -96,11 +100,14 @@ impl Pools {
                     cluster.unknown_key
                 };
                 let semaphore = self.find_or_create_semaphore(name, key, limit);
-                match tokio::time::timeout(cluster.max_wait, semaphore.acquire_owned()).await {
-                    Ok(held) => Ok(Permit {
+                tokio::select! {
+                    biased;
+                    held = semaphore.acquire_owned() => Ok(Permit {
                         _held: held.map_err(TaskError::permanent)?,
                     }),
-                    Err(_) => Err(TaskError::defer(cluster.max_wait, "pool_wait")),
+                    () = self.clock.sleep(cluster.max_wait) => {
+                        Err(TaskError::defer(cluster.max_wait, "pool_wait"))
+                    }
                 }
             }
         }

@@ -11,6 +11,7 @@ use super::Runner;
 use super::leases::Acquisition;
 use super::submit::submit_task;
 use crate::builder::{ErasedWorker, RegisteredWorker};
+use crate::clock::Clock;
 use crate::config::LaneConfig;
 use crate::event::{EngineEvent, Failure, TaskStep};
 use crate::lane::Lane;
@@ -108,10 +109,11 @@ impl Runner {
         let access = Exclusive::new(hold.fence());
         let ctx = TaskContext::new(Arc::clone(&self.pools), access, slot);
         let started_at = run.started_at;
+        let clock = self.backend.clock.as_ref();
         let attempt = tokio::select! {
             biased;
             () = self.leases.renew_while_running(&mut hold, message, in_flight, started_at) => return,
-            attempt = run_attempt(worker, &ctx, &message.input, lane.timeout) => attempt,
+            attempt = run_attempt(clock, worker, &ctx, &message.input, lane.timeout) => attempt,
         };
 
         self.settle(&delivery, Some(&hold), &run, attempt, lane)
@@ -132,10 +134,11 @@ impl Runner {
         };
 
         let ctx = TaskContext::new(Arc::clone(&self.pools), Shared, slot);
+        let clock = self.backend.clock.as_ref();
         let attempt = tokio::select! {
             biased;
             never = self.keep_in_flight(&delivery) => match never {},
-            attempt = run_attempt(worker, &ctx, &message.input, lane.timeout) => attempt,
+            attempt = run_attempt(clock, worker, &ctx, &message.input, lane.timeout) => attempt,
         };
 
         self.settle(&delivery, None, &run, attempt, lane).await;
@@ -483,14 +486,18 @@ impl Runner {
 }
 
 async fn run_attempt<A: Access>(
+    clock: &dyn Clock,
     worker: &dyn ErasedWorker<A>,
     ctx: &TaskContext<A>,
     input: &[u8],
     timeout: Duration,
 ) -> Attempt {
-    match tokio::time::timeout(timeout, worker.run(ctx, input)).await {
-        Ok(Ok(outcome)) => Attempt::Finished(outcome),
-        Ok(Err(error)) => Attempt::Failed(FailedRun::Error(error)),
-        Err(_) => Attempt::Failed(FailedRun::TimedOut),
+    tokio::select! {
+        biased;
+        ran = worker.run(ctx, input) => match ran {
+            Ok(outcome) => Attempt::Finished(outcome),
+            Err(error) => Attempt::Failed(FailedRun::Error(error)),
+        },
+        () = clock.sleep(timeout) => Attempt::Failed(FailedRun::TimedOut),
     }
 }
