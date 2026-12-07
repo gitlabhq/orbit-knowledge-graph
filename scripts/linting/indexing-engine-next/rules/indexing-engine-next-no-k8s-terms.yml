@@ -2,7 +2,7 @@ id: indexing-engine-next-no-k8s-terms
 language: rust
 severity: error
 message: The indexing engine stays cluster-neutral and avoids Kubernetes terms such as pod.
-note: Use instance, worker, or local instead of pod outside testkit. See crates/indexing-engine-next/AGENTS.md.
+note: Use instance or local instead of pod outside testkit. See crates/indexing-engine-next/AGENTS.md.
 files:
   - crates/indexing-engine-next/src/**
 ignores:

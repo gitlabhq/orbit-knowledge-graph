@@ -1,8 +1,8 @@
-id: indexing-engine-next-canonical-imports
+id: indexing-engine-next-no-parent-escape
 language: rust
 severity: error
-message: Import internal items through their layer module (crate::api, crate::protocol, crate::ports, crate::engine, or crate::nats), not crate-root re-exports or grouped crate::{...} imports.
-note: Canonical layer paths let the layer-DAG rules verify every cross-layer dependency. See crates/indexing-engine-next/AGENTS.md.
+message: 'Do not use super:: paths to cross between top-level layers; import from the owning crate::<layer> module instead.'
+note: 'Relative super:: paths can cross layer boundaries unseen. See crates/indexing-engine-next/AGENTS.md.'
 files:
   - crates/indexing-engine-next/src/api/**
   - crates/indexing-engine-next/src/protocol/**
@@ -12,36 +12,12 @@ files:
 rule:
   any:
     - kind: use_declaration
-      regex: '\bcrate::(\{|[A-Z]|(backend|event|lease|ledger|prelude)\b)'
+      regex: '\b(super::)+(api|protocol|ports|engine|nats|testkit)\b'
     - all:
         - any:
             - kind: scoped_identifier
             - kind: scoped_type_identifier
-        - regex: '\bcrate::([A-Z]|(backend|event|lease|ledger|prelude)\b)'
-        - not:
-            inside:
-              kind: use_declaration
-              stopBy: end
----
-id: indexing-engine-next-no-parent-escape
-language: rust
-severity: error
-message: Do not use super::super across layer directories; import from the owning crate::<layer> module instead.
-note: Relative super::super paths can cross layer boundaries unseen. See crates/indexing-engine-next/AGENTS.md.
-files:
-  - crates/indexing-engine-next/src/api/**
-  - crates/indexing-engine-next/src/protocol/**
-  - crates/indexing-engine-next/src/ports/**
-  - crates/indexing-engine-next/src/nats/**
-rule:
-  any:
-    - kind: use_declaration
-      regex: '\bsuper::super\b'
-    - all:
-        - any:
-            - kind: scoped_identifier
-            - kind: scoped_type_identifier
-        - regex: '\bsuper::super\b'
+        - regex: '\b(super::)+(api|protocol|ports|engine|nats|testkit)\b'
         - not:
             inside:
               kind: use_declaration
@@ -50,19 +26,24 @@ rule:
 id: indexing-engine-next-api-layer
 language: rust
 severity: error
-message: Layer 1 (src/api) cannot depend on protocol, ports, engine, nats, or testkit.
-note: Imports in indexing-engine-next flow downward only. See crates/indexing-engine-next/AGENTS.md.
+message: Layer 1 (src/api) may only import crate::api::* internally (no other layers, crate-root re-exports, or grouped crate::{...} imports).
+note: Fixed positive allowlist enforces downward-only dependencies. See crates/indexing-engine-next/AGENTS.md.
 files:
   - crates/indexing-engine-next/src/api/**
 rule:
   any:
-    - kind: use_declaration
-      regex: '\bcrate::(protocol|ports|engine|nats|testkit)\b'
+    - all:
+        - kind: use_declaration
+        - regex: '\bcrate::'
+        - not:
+            regex: '^\s*(pub(\([^)]*\))?\s+)?use\s+crate::api::'
     - all:
         - any:
             - kind: scoped_identifier
             - kind: scoped_type_identifier
-        - regex: '\bcrate::(protocol|ports|engine|nats|testkit)\b'
+        - regex: '^crate::'
+        - not:
+            regex: '^crate::api::'
         - not:
             inside:
               kind: use_declaration
@@ -71,7 +52,7 @@ rule:
 id: indexing-engine-next-protocol-layer
 language: rust
 severity: error
-message: Layer 2 (src/protocol) must stay pure sync sans-IO with no ports, engine, nats, testkit, async, tokio, async_trait, or wall clocks.
+message: 'Layer 2 (src/protocol) must stay pure sync sans-IO: only std, core, serde, crate::api::*, and crate::protocol::* imports are allowed, with no async or wall clocks.'
 note: Pass SystemTime and Duration as arguments into protocol state machines. See crates/indexing-engine-next/AGENTS.md.
 files:
   - crates/indexing-engine-next/src/protocol/**
@@ -79,18 +60,28 @@ rule:
   any:
     - kind: function_modifiers
       regex: '\basync\b'
+    - kind: async_block
     - kind: await_expression
-    - kind: use_declaration
-      regex: '\b(crate::(ports|engine|nats|testkit)|tokio|async_trait)\b'
+    - kind: closure_expression
+      regex: '^\s*async\b'
     - kind: attribute_item
       regex: '\basync_trait\b'
+    - all:
+        - kind: use_declaration
+        - not:
+            regex: '^\s*(pub(\([^)]*\))?\s+)?use\s+(std|core|serde|super|self|crate::(api|protocol))::'
     - kind: token_tree
       regex: '(SystemTime|Instant)\s*::\s*now|tokio\s*::'
     - all:
         - any:
             - kind: scoped_identifier
             - kind: scoped_type_identifier
-        - regex: '\b(crate::(ports|engine|nats|testkit)|tokio|async_trait|SystemTime::now|Instant::now)\b'
+        - any:
+            - all:
+                - regex: '^crate::'
+                - not:
+                    regex: '^crate::(api|protocol)::'
+            - regex: '\b(tokio|async_trait|SystemTime::now|Instant::now)\b'
         - not:
             inside:
               kind: use_declaration
@@ -99,19 +90,24 @@ rule:
 id: indexing-engine-next-ports-layer
 language: rust
 severity: error
-message: Layer 3 (src/ports) cannot depend on engine, nats, or testkit.
-note: Ports define backend contracts owned below the engine and adapters. See crates/indexing-engine-next/AGENTS.md.
+message: Layer 3 (src/ports) may only import crate::api::*, crate::protocol::*, or crate::ports::* internally.
+note: Ports define backend contracts below engine and adapters. See crates/indexing-engine-next/AGENTS.md.
 files:
   - crates/indexing-engine-next/src/ports/**
 rule:
   any:
-    - kind: use_declaration
-      regex: '\bcrate::(engine|nats|testkit)\b'
+    - all:
+        - kind: use_declaration
+        - regex: '\bcrate::'
+        - not:
+            regex: '^\s*(pub(\([^)]*\))?\s+)?use\s+crate::(api|protocol|ports)::'
     - all:
         - any:
             - kind: scoped_identifier
             - kind: scoped_type_identifier
-        - regex: '\bcrate::(engine|nats|testkit)\b'
+        - regex: '^crate::'
+        - not:
+            regex: '^crate::(api|protocol|ports)::'
         - not:
             inside:
               kind: use_declaration
@@ -120,21 +116,31 @@ rule:
 id: indexing-engine-next-engine-layer
 language: rust
 severity: error
-message: Layer 4 (src/engine) cannot depend on nats, testkit, tokio::time, std::thread::sleep, or wall clocks; use Backend.clock.
-note: Engine orchestration stays backend-agnostic and deterministic under simulated clocks. See crates/indexing-engine-next/AGENTS.md.
+message: Layer 4 (src/engine) may only import crate::{api,protocol,ports,engine}::* internally, and cannot use async_nats, tokio::time, std::thread::sleep, or wall clocks.
+note: Route all engine time through Backend.clock and keep transport behind ports. See crates/indexing-engine-next/AGENTS.md.
 files:
   - crates/indexing-engine-next/src/engine/**
 rule:
   any:
+    - all:
+        - kind: use_declaration
+        - regex: '\bcrate::'
+        - not:
+            regex: '^\s*(pub(\([^)]*\))?\s+)?use\s+crate::(api|protocol|ports|engine)::'
     - kind: use_declaration
-      regex: '\b(crate::(nats|testkit)|tokio::time|tokio::\{[^}]*\btime\b|std::thread::sleep)\b'
+      regex: '\b(async_nats|tokio::time|tokio::\{[^}]*\btime\b|std::thread::sleep)\b'
     - kind: token_tree
       regex: 'tokio\s*::\s*time|(SystemTime|Instant)\s*::\s*now|std\s*::\s*thread\s*::\s*sleep'
     - all:
         - any:
             - kind: scoped_identifier
             - kind: scoped_type_identifier
-        - regex: '\b(crate::(nats|testkit)|tokio::time|SystemTime::now|Instant::now|std::thread::sleep)\b'
+        - any:
+            - all:
+                - regex: '^crate::'
+                - not:
+                    regex: '^crate::(api|protocol|ports|engine)::'
+            - regex: '\b(async_nats|tokio::time|SystemTime::now|Instant::now|std::thread::sleep)\b'
         - not:
             inside:
               kind: use_declaration
@@ -150,12 +156,12 @@ files:
 rule:
   any:
     - kind: use_declaration
-      regex: '\b(crate::engine::loops|super::super)::(trigger|reconcile|\{[^}]*\b(trigger|reconcile)\b)'
+      regex: '\b(crate::engine::loops::|(super::)+)(trigger|reconcile|list_event_sources|\{[^}]*\b(trigger|reconcile|list_event_sources)\b)'
     - all:
         - any:
             - kind: scoped_identifier
             - kind: scoped_type_identifier
-        - regex: '\b(crate::engine::loops|super::super)::(trigger|reconcile)\b'
+        - regex: '\b(crate::engine::loops::|(super::)+)(trigger|reconcile|list_event_sources)\b'
         - not:
             inside:
               kind: use_declaration
@@ -171,12 +177,12 @@ files:
 rule:
   any:
     - kind: use_declaration
-      regex: '\b(crate::engine::loops|super::super)::(lane|reconcile|\{[^}]*\b(lane|reconcile)\b)'
+      regex: '\b(crate::engine::loops::|(super::)+)(lane|reconcile|\{[^}]*\b(lane|reconcile)\b)'
     - all:
         - any:
             - kind: scoped_identifier
             - kind: scoped_type_identifier
-        - regex: '\b(crate::engine::loops|super::super)::(lane|reconcile)\b'
+        - regex: '\b(crate::engine::loops::|(super::)+)(lane|reconcile)\b'
         - not:
             inside:
               kind: use_declaration
@@ -192,12 +198,12 @@ files:
 rule:
   any:
     - kind: use_declaration
-      regex: '\b(crate::engine::loops|super::super)::(lane|trigger|\{[^}]*\b(lane|trigger)\b)'
+      regex: '\b(crate::engine::loops::|(super::)+)(lane|trigger|list_event_sources|\{[^}]*\b(lane|trigger|list_event_sources)\b)'
     - all:
         - any:
             - kind: scoped_identifier
             - kind: scoped_type_identifier
-        - regex: '\b(crate::engine::loops|super::super)::(lane|trigger)\b'
+        - regex: '\b(crate::engine::loops::|(super::)+)(lane|trigger|list_event_sources)\b'
         - not:
             inside:
               kind: use_declaration
@@ -206,19 +212,29 @@ rule:
 id: indexing-engine-next-nats-layer
 language: rust
 severity: error
-message: Layer 5 (src/nats) cannot import engine or testkit, and cannot use tokio::sync::Mutex.
+message: Layer 5 (src/nats) may only import crate::{api,protocol,ports,nats}::* internally, and cannot use tokio::sync::Mutex.
 note: Keep NATS adapters stateless; cache handles behind parking_lot::Mutex and keep batching or lingering in src/engine/. See crates/indexing-engine-next/AGENTS.md.
 files:
   - crates/indexing-engine-next/src/nats/**
 rule:
   any:
+    - all:
+        - kind: use_declaration
+        - regex: '\bcrate::'
+        - not:
+            regex: '^\s*(pub(\([^)]*\))?\s+)?use\s+crate::(api|protocol|ports|nats)::'
     - kind: use_declaration
-      regex: '\b(crate::(engine|testkit)|tokio::sync::Mutex|tokio::sync::\{[^}]*\bMutex\b)'
+      regex: '\b(tokio::sync::Mutex|tokio::sync::\{[^}]*\bMutex\b|tokio::\{[^}]*sync::\{[^}]*\bMutex\b)'
     - all:
         - any:
             - kind: scoped_identifier
             - kind: scoped_type_identifier
-        - regex: '\b(crate::(engine|testkit)|tokio::sync::Mutex)\b'
+        - any:
+            - all:
+                - regex: '^crate::'
+                - not:
+                    regex: '^crate::(api|protocol|ports|nats)::'
+            - regex: '\btokio::sync::Mutex\b'
         - not:
             inside:
               kind: use_declaration

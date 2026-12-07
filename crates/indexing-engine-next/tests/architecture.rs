@@ -1,5 +1,24 @@
+use std::any::TypeId;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use indexing_engine_next::backend::{
+    Backend, Clock, Delivery, EventConsumer, EventDelivery, EventStream, InFlight, TaskMessage,
+    TaskProgress, TaskQueue, TimerKey, VersionedStore, WorkerKey,
+};
+use indexing_engine_next::event::{EngineEvent, Observer};
+use indexing_engine_next::lease::{
+    Claim, Fence, HeldLease, Hold, HolderId, Lease, LeaseRules, Renewal,
+};
+use indexing_engine_next::ledger::{JobSummary, Ledger, LedgerEntry, LogLedger, TaskEnd};
+use indexing_engine_next::nats::{NatsSettings, open_backend};
+use indexing_engine_next::testkit::memory::MemoryBackend;
+use indexing_engine_next::testkit::{MemoryLedger, Testkit};
+use indexing_engine_next::{
+    BuildError, Engine, EngineBuilder, EngineConfig, Fired, JobId, Key, Lane, LaneConfig, LaneId,
+    Module, NonZeroDuration, Outcome, PlanContext, Planner, PoolConfig, ReconcileContext,
+    Reconciler, TaskContext, TaskError, TaskId, Tenant, TimerConfig, Trigger, Worker,
+};
 
 const MAX_AGENTS_LINES: usize = 60;
 
@@ -121,4 +140,82 @@ fn source_files_contain_no_ast_grep_suppression() {
             path.display()
         );
     }
+}
+
+fn require_type<T: 'static>() -> TypeId {
+    TypeId::of::<T>()
+}
+
+fn require_trait<T: ?Sized + 'static>() -> TypeId {
+    TypeId::of::<T>()
+}
+
+#[test]
+fn golden_architecture_spine_stays_exported_by_layer() {
+    #[expect(dead_code, reason = "compile-time golden trait contract check")]
+    trait GoldenFlowTraits {
+        type Worker: Worker;
+        type Planner: Planner;
+        type Reconciler: Reconciler;
+    }
+    let golden_types = [
+        require_type::<EngineConfig>(),
+        require_type::<LaneConfig>(),
+        require_type::<PoolConfig>(),
+        require_type::<TimerConfig>(),
+        require_type::<NonZeroDuration>(),
+        require_type::<Lane>(),
+        require_type::<LaneId>(),
+        require_type::<JobId>(),
+        require_type::<TaskId>(),
+        require_type::<Key>(),
+        require_type::<Tenant>(),
+        require_type::<Trigger>(),
+        require_type::<Fired>(),
+        require_type::<TaskError>(),
+        require_type::<PlanContext>(),
+        require_type::<ReconcileContext>(),
+        require_type::<Outcome<()>>(),
+        require_type::<TaskContext<indexing_engine_next::Shared>>(),
+        require_type::<TaskContext<indexing_engine_next::Exclusive>>(),
+        require_type::<Lease>(),
+        require_type::<HeldLease>(),
+        require_type::<Hold>(),
+        require_type::<LeaseRules>(),
+        require_type::<Fence>(),
+        require_type::<Claim>(),
+        require_type::<Renewal>(),
+        require_type::<HolderId>(),
+        require_type::<Backend>(),
+        require_type::<Delivery>(),
+        require_type::<EventConsumer>(),
+        require_type::<EventDelivery>(),
+        require_type::<TaskMessage>(),
+        require_type::<TaskProgress>(),
+        require_type::<WorkerKey>(),
+        require_type::<TimerKey>(),
+        require_type::<LedgerEntry>(),
+        require_type::<TaskEnd>(),
+        require_type::<JobSummary>(),
+        require_type::<LogLedger>(),
+        require_type::<EngineEvent>(),
+        require_type::<Engine>(),
+        require_type::<EngineBuilder>(),
+        require_type::<Module>(),
+        require_type::<BuildError>(),
+        require_type::<NatsSettings>(),
+        require_type::<Testkit>(),
+        require_type::<MemoryBackend>(),
+        require_type::<MemoryLedger>(),
+        require_trait::<dyn Clock>(),
+        require_trait::<dyn TaskQueue>(),
+        require_trait::<dyn EventStream>(),
+        require_trait::<dyn InFlight>(),
+        require_trait::<dyn VersionedStore<WorkerKey, Lease>>(),
+        require_trait::<dyn Ledger>(),
+        require_trait::<dyn Observer>(),
+    ];
+    let _builder_entrypoint: fn() -> EngineBuilder = Engine::builder;
+    let _nats_entrypoint = open_backend;
+    assert_eq!(golden_types.len(), 55);
 }
