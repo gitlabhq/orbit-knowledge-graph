@@ -28,7 +28,7 @@ async fn a_pod_pool_lets_only_its_size_of_tasks_hold_it_at_once() {
         .runs(2, [Run::HoldPool("parse", 10 * SECOND)]);
     let kit = test_flow_with_parse_pool(
         worker,
-        two_slots_and_parse_pool(PoolConfig::Pod(nonzero(1))),
+        two_slots_and_parse_pool(PoolConfig::Local(nonzero(1))),
     );
 
     kit.fire::<TestPlanner>(events([1, 2])).await;
@@ -109,7 +109,7 @@ async fn a_pool_with_no_size_in_the_config_of_the_pod_is_a_permanent_error() {
         [
             "0s test.worker/default task:1 submitted",
             "0s test.worker/default task:1 started attempt 1",
-            "0s test.worker/default task:1 permanent, dead-letter as permanent: the config of this pod gives no size to the pool parse",
+            "0s test.worker/default task:1 permanent, dead-letter as permanent: the config gives no size to the pool parse",
         ]
     );
 }

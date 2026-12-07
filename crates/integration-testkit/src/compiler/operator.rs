@@ -57,5 +57,4 @@ operators! {
     Neighbors => "Neighbors",
     PathFinding => "PathFinding",
     Hydration => "Hydration",
-    Insert => "Insert" leaf,
 }

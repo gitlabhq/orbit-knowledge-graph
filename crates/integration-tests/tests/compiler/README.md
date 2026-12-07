@@ -195,7 +195,7 @@ physical:
   clickhouse:
     rejected:
       phase: gql_parse
-      reason: schema
+      reason: parse
       contains: ["expected end of query, ORDER BY, SKIP, LIMIT, or DEBUG"]
       not_contains: [EOI, function]
 ```

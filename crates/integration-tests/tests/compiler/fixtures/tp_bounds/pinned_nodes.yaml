@@ -110,3 +110,14 @@ cases:
           reject:
             - "(Filter StartsWith(_orbit_edge_1.traversal_path, scalar(gl_project AS _orbit_scope WHERE _orbit_scope.id = 15846663)) OR (scalar(gl_project AS _orbit_scope WHERE _orbit_scope.id = 15846663) = '0/'), ... (_))"
             - "(Filter StartsWith(b.traversal_path, scalar(gl_project AS _orbit_scope WHERE _orbit_scope.id = 15846663)) OR (scalar(gl_project AS _orbit_scope WHERE _orbit_scope.id = 15846663) = '0/'), ... (_))"
+
+  - name: Several pinned ids look up one path per id
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"mr","entity":"MergeRequest","node_ids":[1,2,3]},{"id":"d","entity":"MergeRequestDiff","columns":["id"]}],"relationships":[{"type":"HAS_LATEST_DIFF","from":"mr","to":"d"}],"limit":10}
+      gql: |
+        MATCH (mr:MergeRequest)-[:HAS_LATEST_DIFF]->(d:MergeRequestDiff) WHERE mr.id IN [1, 2, 3] RETURN d.id LIMIT 10
+    physical:
+      clickhouse:
+        emitted:
+          expect: ["(Filter StartsWith(mr.traversal_path, scalar(gl_merge_request AS _orbit_scope WHERE _orbit_scope.id = 1)) OR StartsWith(mr.traversal_path, scalar(gl_merge_request AS _orbit_scope WHERE _orbit_scope.id = 2)) OR StartsWith(mr.traversal_path, scalar(gl_merge_request AS _orbit_scope WHERE _orbit_scope.id = 3)) OR (scalar(gl_merge_request AS _orbit_scope WHERE _orbit_scope.id = 1) = '0/') OR (scalar(gl_merge_request AS _orbit_scope WHERE _orbit_scope.id = 2) = '0/') OR (scalar(gl_merge_request AS _orbit_scope WHERE _orbit_scope.id = 3) = '0/'), mr.id IN [1, 2, 3] (Scan Table(gl_merge_request) AS mr))"]
