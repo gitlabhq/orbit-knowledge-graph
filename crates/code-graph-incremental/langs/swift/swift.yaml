@@ -38,9 +38,7 @@ stages:
         - '(parameter name: $N:simple_identifier)': '(__binding @$N)'
     - stage: retag-refs
       rewrite:
-        - '(navigation_expression target: $O:__ivar suffix: (navigation_suffix suffix: $M:simple_identifier))': '%member($M, $O)'
-        - '(navigation_expression target: $O:__member suffix: (navigation_suffix suffix: $M:simple_identifier))': '%member($M, $O)'
-        - '(navigation_expression target: $O:call_expression suffix: (navigation_suffix suffix: $M:simple_identifier))': '%member($M, $O)'
+        - '(navigation_expression target: $O:__ivar|__member|call_expression suffix: (navigation_suffix suffix: $M:simple_identifier))': '%member($M, $O)'
         - '(navigation_expression target: (super_expression) suffix: (navigation_suffix suffix: $M:simple_identifier))': '(__member @$M (__object (__ivar "super")))'
         - '(navigation_expression target: $O suffix: (navigation_suffix suffix: $M:simple_identifier))': '%member_text($M, $O)'
     - stage: retag-calls

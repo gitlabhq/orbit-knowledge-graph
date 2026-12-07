@@ -21,10 +21,10 @@ data:
       ProcessBuilder, RuntimePermission, Override, Deprecated, FunctionalInterface, SuppressWarnings, SafeVarargs]
   stdlib:
     extend: true
-    items: [javax, jdk, java/lang/Math, java/util/Objects]
+    items: [javax, jdk]
   external:
     extend: true
-    items: [java, java/lang]
+    items: [java]
   providers:
     extend: true
     items:
@@ -92,14 +92,11 @@ stages:
       rewrite:
         - '(cast_expression value: $V:__call)': '$V'
         - '(parenthesized_expression $V:__call)': '$V'
-        - '(field_access object: $O:__ivar field: $F:identifier)': '%member($F, $O)'
-        - '(field_access object: $O:__member field: $F:identifier)': '%member($F, $O)'
+        - '(field_access object: $O:__ivar|__member field: $F:identifier)': '%member($F, $O)'
         - '(field_access object: $O field: $F:identifier)': '%member_text($F, $O)'
         - '(method_invocation object: (this) name: $N:identifier arguments: $A)': '(__call (__callee (__ivar @$N)) $A)'
         - '(method_invocation object: (super) name: $N:identifier arguments: $A)': '(__call (__callee (__member @$N (__object (__ivar "super")))) $A)'
-        - '(method_invocation object: $O:__ivar name: $N:identifier arguments: $A)': '(__call (__callee %member($N, $O)) $A)'
-        - '(method_invocation object: $O:__member name: $N:identifier arguments: $A)': '(__call (__callee %member($N, $O)) $A)'
-        - '(method_invocation object: $O:__call name: $N:identifier arguments: $A)': '(__call (__callee %member($N, $O)) $A)'
+        - '(method_invocation object: $O:__ivar|__member|__call name: $N:identifier arguments: $A)': '(__call (__callee %member($N, $O)) $A)'
         - '(method_invocation object: $O name: $N:identifier arguments: $A)': '(__call (__callee %member_text($N, $O)) $A)'
         - '(method_invocation name: $N:identifier arguments: $A)': '%call($N, $A) #implicit_self=true'
         - '(object_creation_expression type: $T:__member arguments: $A $$$B:class_body)': '(__call (__callee $T) $A $$$B)'
@@ -107,12 +104,9 @@ stages:
     - stage: classify
       rewrite:
         - '(local_variable_declaration type: $T:__member declarator: (variable_declarator name: $N:identifier value:? $V))': '(java_local $V (__binding @$N (__declaration) (__ssa_typed $T)))'
-        - '(local_variable_declaration type: (type_identifier "var") declarator: (variable_declarator name: $N:identifier value: $V:__call))': '(__binding @$N (__declaration) (__rhs $V))'
-        - '(local_variable_declaration type: (type_identifier "var") declarator: (variable_declarator name: $N:identifier value: $V:__member))': '(__binding @$N (__declaration) (__rhs $V))'
-        - '(local_variable_declaration type: (type_identifier "var") declarator: (variable_declarator name: $N:identifier value: $V:__ssa_branch))': '(__binding @$N (__declaration) (__rhs $V))'
+        - '(local_variable_declaration type: (type_identifier "var") declarator: (variable_declarator name: $N:identifier value: $V:__call|__member|__ssa_branch))': '(__binding @$N (__declaration) (__rhs $V))'
         - '(local_variable_declaration type: (type_identifier "var") declarator: (variable_declarator name: $N:identifier value: $V))': '(__binding @$N (__declaration) (__rhs @$V $V))'
-        - '(local_variable_declaration type: $T:type_identifier declarator: (variable_declarator name: $N:identifier value: $V:__call))': '(__binding @$N (__declaration) (__ssa_typed @$T) (__rhs $V))'
-        - '(local_variable_declaration type: $T:type_identifier declarator: (variable_declarator name: $N:identifier value: $V:__ssa_branch))': '(__binding @$N (__declaration) (__ssa_typed @$T) (__rhs $V))'
+        - '(local_variable_declaration type: $T:type_identifier declarator: (variable_declarator name: $N:identifier value: $V:__call|__ssa_branch))': '(__binding @$N (__declaration) (__ssa_typed @$T) (__rhs $V))'
         - '(local_variable_declaration type: $T:type_identifier declarator: (variable_declarator name: $N:identifier value: $V))': '(__binding @$N (__declaration) (__ssa_typed @$T) (__rhs @$V $V))'
         - '(local_variable_declaration type: $T:type_identifier declarator: (variable_declarator name: $N:identifier))': '(__binding @$N (__declaration) (__ssa_typed @$T))'
         - '(local_variable_declaration declarator: (variable_declarator name: $N:identifier value: $V:__call))': '(__binding @$N (__declaration) (__rhs $V))'
@@ -152,7 +146,6 @@ stages:
       rewrite:
         - '(block $$$B)': '(__scope $$$B)'
         - '(__binding (__ivar "super"))': '#outer=true'
-        - '(__def (__function))': '#callable=true #scoped=true'
         - '(__def (__method))': '#callable=true #scoped=true #definition_span=true'
         - use: class_def_tags
     - use: tag_file_dir

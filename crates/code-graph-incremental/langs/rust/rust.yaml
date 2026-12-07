@@ -14,7 +14,7 @@ data:
     stringify, line, file, column, cfg, Vec, String, Box, Option, Some, None, Result, Ok, Err, Default,
     Clone, Copy, Iterator, IntoIterator, ToString, From, Into, Drop, Send, Sync, Sized, Fn, FnMut, FnOnce,
     drop]
-  stdlib: [std, core, alloc, proc_macro, test, std/mem, core/mem, std/cmp, std/iter]
+  stdlib: [std, core, alloc, proc_macro, test]
   providers:
   - [std/mem, '%mem_symbols']
   - [core/mem, '%mem_symbols']
@@ -71,8 +71,7 @@ stages:
     - stage: retag-calls
       rewrite:
         - '(call_expression function: (parenthesized_expression $F:__lambda) arguments: $A)': '(__call (__callee $F) $A)'
-        - '(call_expression function: (parenthesized_expression $F:__member) arguments: $A)': '(__call (__property) (__callee $F) $A)'
-        - '(call_expression function: (parenthesized_expression $F:__ivar) arguments: $A)': '(__call (__property) (__callee $F) $A)'
+        - '(call_expression function: (parenthesized_expression $F:__member|__ivar) arguments: $A)': '(__call (__property) (__callee $F) $A)'
         - use: canonical_callee_calls
         - '(binary_expression left: $L operator: $OP right: $R)': '(__call (__callee (__member @$OP | attr(kind) | text(regex, "^\+$", "add") | text(regex, "^\-$", "sub") | text(regex, "^\*$", "mul") | text(regex, "^/$", "div") | text(regex, "^%$", "rem") | text(regex, "^\&$", "bitand") | text(regex, "^\|$", "bitor") | text(regex, "^\^$", "bitxor") | text(regex, "^<<$", "shl") | text(regex, "^>>$", "shr") | text(regex, "^==$", "eq") | text(regex, "^!=$", "ne") | text(regex, "^<$", "lt") | text(regex, "^<=$", "le") | text(regex, "^>$", "gt") | text(regex, "^>=$", "ge") (__object @$L $L))) $R)'
         - '(compound_assignment_expr left: $L operator: $OP right: $R)': '(__call (__callee (__member @$OP | attr(kind) | text(regex, "^\+=$", "add_assign") | text(regex, "^\-=$", "sub_assign") | text(regex, "^\*=$", "mul_assign") | text(regex, "^/=$", "div_assign") | text(regex, "^%=$", "rem_assign") | text(regex, "^\&=$", "bitand_assign") | text(regex, "^\|=$", "bitor_assign") | text(regex, "^\^=$", "bitxor_assign") | text(regex, "^<<=$", "shl_assign") | text(regex, "^>>=$", "shr_assign") (__object @$L $L))) $R)'
@@ -137,11 +136,7 @@ stages:
         - '(parenthesized_expression $V:__call)': '$V'
         - '(let_declaration pattern: $P:unpack_pattern value: $V)': '(unpack (__binding @$P | child("__object") (__rhs @$V $V)) $P)'
         - '(tuple_expression $$$V:_*_named)': '(__obj $$$V:_*_named->tuple_value)'
-        - '(let_declaration pattern: $N value: $V:__ssa_branch)': '(__binding @$N $N (__declaration) (__rhs $V))'
-        - '(let_declaration pattern: $N value: $V:block)': '(__binding @$N $N (__declaration) (__rhs $V))'
-        - '(let_declaration pattern: $N value: $V:__call)': '(__binding @$N $N (__declaration) (__rhs $V))'
-        - '(let_declaration pattern: $N value: $V:__member)': '(__binding @$N $N (__declaration) (__rhs $V))'
-        - '(let_declaration pattern: $N value: $V:__obj)': '(__binding @$N $N (__declaration) (__rhs $V))'
+        - '(let_declaration pattern: $N value: $V:__ssa_branch|block|__call|__member|__obj)': '(__binding @$N $N (__declaration) (__rhs $V))'
         - '(let_declaration pattern: $N value: $V)': '(__binding @$N $N (__declaration) (__rhs @$V $V))'
         - '(let_declaration pattern: $N)': '(__binding @$N $N (__declaration))'
         - '(assignment_expression left: $N right: $R:__obj)': '(__binding @$N $N (__rhs $R))'
@@ -164,8 +159,7 @@ stages:
         - '(loop_expression body: $B)': '%loop($B)'
         - '(parameter pattern: (mut_pattern $N) type: $T)': '(parameter (identifier @$N) $T)'
         - '(parameter pattern: $N type: (reference_type type: (generic_type type: $T)))': '(__binding @$N $N (__ssa_typed @$T $T))'
-        - '(parameter pattern: $N type: (reference_type type: $T))': '(__binding @$N $N (__ssa_typed @$T $T))'
-        - '(parameter pattern: $N type: (generic_type type: $T))': '(__binding @$N $N (__ssa_typed @$T $T))'
+        - '(parameter pattern: $N type: (reference_type|generic_type type: $T))': '(__binding @$N $N (__ssa_typed @$T $T))'
         - '(parameter pattern: $N:identifier type: $T)': '(__binding @$N (__ssa_typed @$T $T))'
         - '(parameter pattern: $N:identifier)': '(__binding @$N)'
         - '(closure_parameters $$$P:identifier|__binding)': '(closure_parameters $$$P->__binding)'
@@ -179,7 +173,6 @@ stages:
         - '(struct_item name: $N body:? $B)': '(__def (__defname @$N) (__struct) $B)'
         - '(union_item name: $N body: $B)': '(__def (__defname @$N) (__struct) $B) #flavor=union'
         - '(mod_item name: $N body: $B)': '(__def (__defname @$N) (__class) $B) #flavor=module'
-        - '(enum_variant name: $N body: $B:ordered_field_declaration_list)': '(__def (__defname @$N) (__enum_variant) $B)'
         - '(enum_variant name: $N body: $B)': '(__def (__defname @$N) (__enum_variant) $B)'
         - '(enum_variant name: $N)': '(__def (__defname @$N) (__enum_variant))'
         - '(enum_item name: $N body: $B)': '(__def (__defname @$N) (__enum) $B)'
@@ -245,7 +238,6 @@ stages:
     - stage: crate_roots
       before: source_roots
       rewrite:
-        - '(__dir (__file "Cargo.toml"))': '+ (__crate_root)'
         - '(__dir (__file "Cargo.toml" (__obj (__field "package" (__obj $$$B (__field "name" $N:__str))))))': '#crate=@$N | text(regex, "\-", "_")'
         - '(__dir (__file "Cargo.toml" (__obj (__field "package" (__obj $$$B (__field "name" $N:__str))))))': '+ (__alias @$N | text(regex, "\-", "_") (__str @$ROOT | tree_path | text(regex, "$", "/src") | text(regex, "^/", "")))'
         - '(__dir (__file "lib.rs"))': '+ (__source_root)'
@@ -267,8 +259,7 @@ stages:
     - use: def_types
     - stage: def_type_names
       rewrite:
-        - '(__def (__impl) $ROOT:(__def (__function)))': '#def_type=AssociatedFunction'
-        - '(__def (__trait) $ROOT:(__def (__function)))': '#def_type=AssociatedFunction'
+        - '(__def (__impl|__trait) $ROOT:(__def (__function)))': '#def_type=AssociatedFunction'
         - '(__def (__class))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^module$", "Module") or "Class"'
         - '(__def (__struct))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^union$", "Union") or "Struct"'
         - '(__def (__enum_variant))': '#def_type=Variant'

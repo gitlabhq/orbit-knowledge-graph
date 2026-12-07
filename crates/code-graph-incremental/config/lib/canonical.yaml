@@ -21,8 +21,7 @@ fragments:
     - '(__ssa_return $V:%return_names)': '%return_value($V)'
     - '(__ssa_return (expression_list $V:%return_names))': '%return_value($V)'
   function_def_tags:
-    - '(__def (__function))': '#callable=true #scoped=true'
-    - '(__def (__method))': '#callable=true #scoped=true'
+    - '(__def (__function|__method))': '#callable=true #scoped=true'
   class_def_tags:
     - '(__def (__class))': '#callable=true #value=true #declares_type=true #scoped=true'
   callable_struct_def_tags:

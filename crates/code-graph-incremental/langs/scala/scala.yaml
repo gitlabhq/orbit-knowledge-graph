@@ -15,7 +15,7 @@ data:
       summon, synchronized, valueOf]
   stdlib:
     extend: true
-    items: [scala, javax, jdk, scala/Predef, scala/math]
+    items: [scala, javax, jdk]
   external:
     extend: true
     items: [java]
@@ -31,11 +31,6 @@ data:
     extend: true
     items: [for_expression, while_expression]
   classes: [class_definition, object_definition]
-
-define:
-  override single_role(ROOT):
-    '(__def (__method))': '$ROOT'
-    '_': 'super(ROOT)'
 
 stages:
   canonicalize:
@@ -64,9 +59,7 @@ stages:
         - '(parameter name: $N:identifier)': '(__binding @$N)'
     - stage: retag-refs
       rewrite:
-        - '(field_expression value: $O:__ivar field: $F:identifier)': '%member($F, $O)'
-        - '(field_expression value: $O:__member field: $F:identifier)': '%member($F, $O)'
-        - '(field_expression value: $O:call_expression field: $F:identifier)': '%member($F, $O)'
+        - '(field_expression value: $O:__ivar|__member|call_expression field: $F:identifier)': '%member($F, $O)'
         - '(field_expression value: $O field: $F:identifier)': '%member_text($F, $O)'
     - stage: retag-calls
       rewrite:
@@ -83,8 +76,7 @@ stages:
         - '(postfix_expression $N:identifier (identifier "_"))': '(identifier @$N)'
         - '(%value_defs pattern: $N:identifier type:? $T:type_identifier value: $V:__call)': '(__binding @$N (__declaration) (__ssa_typed? @$T) (__rhs $V))'
         - '(val_definition pattern: $N:identifier type:? $T:type_identifier value: $V:__ssa_branch)': '(__binding @$N (__declaration) (__ssa_typed? @$T) (__rhs $V))'
-        - '(val_definition pattern: $N:identifier type:? $T:type_identifier value: $V)': '(__binding @$N (__declaration) (__ssa_typed? @$T) (__rhs @$V $V))'
-        - '(var_definition pattern: $N:identifier type:? $T:type_identifier value: $V)': '(__binding @$N (__declaration) (__ssa_typed? @$T) (__rhs @$V $V))'
+        - '(val_definition|var_definition pattern: $N:identifier type:? $T:type_identifier value: $V)': '(__binding @$N (__declaration) (__ssa_typed? @$T) (__rhs @$V $V))'
         - '(assignment_expression left: $N:identifier right: $R:__call)': '%bind_call($N, $R)'
         - '(assignment_expression left: $N:identifier right: $R)': '%bind($N, $R)'
         - '(throw_expression $$$V)': '(__ssa_branch $$$V)'
@@ -105,7 +97,6 @@ stages:
     - stage: tag-defs
       rewrite:
         - '(__def (__function))': '#callable=true #value=true #scoped=true'
-        - '(__def (__method))': '#callable=true #value=true #scoped=true'
         - use: class_def_tags
     - use: tag_file_dir
     - use: resolve_paths

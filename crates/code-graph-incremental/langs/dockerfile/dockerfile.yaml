@@ -2,7 +2,7 @@ module:
   name: dockerfile
   layer: languages
   applies: { scope: dockerfile }
-  imports: [canonical, display_fragments, shapes]
+  imports: [canonical, display_fragments]
   files:
     extensions: [dockerfile, containerfile]
     grammar: containerfile
@@ -62,9 +62,7 @@ stages:
         - '(__from $$$H)': '(__def $$$H)'
     - stage: tag-defs
       rewrite:
-        - use: function_def_tags
         - use: class_def_tags
-        - '(__def (__enum_variant))': '#callable=true #value=true #scoped=true'
         - '(__def (__variable))': '#callable=true #value=true #scoped=true'
     - use: tag_file_dir
 

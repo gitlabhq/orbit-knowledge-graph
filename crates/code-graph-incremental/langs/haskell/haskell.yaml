@@ -2,7 +2,7 @@ module:
   name: haskell
   layer: languages
   applies: { scope: haskell }
-  imports: [canonical, display_fragments, shapes]
+  imports: [canonical, display_fragments]
   files: { extensions: [hs], grammar: haskell, aliases: [hs, haskell] }
 
 data:
@@ -19,8 +19,7 @@ stages:
         - '(match expression: $V:variable)': '(match expression: (__call (__callee @$V $V)))'
     - stage: classify
       rewrite:
-        - '(function name: $N:variable $$$R)': '(__def (__defname @$N) (__function) $$$R)'
-        - '(bind name: $N:variable $$$R)': '(__def (__defname @$N) (__function) $$$R)'
+        - '(function|bind name: $N:variable $$$R)': '(__def (__defname @$N) (__function) $$$R)'
     - stage: tag-defs
       rewrite:
         - use: function_def_tags

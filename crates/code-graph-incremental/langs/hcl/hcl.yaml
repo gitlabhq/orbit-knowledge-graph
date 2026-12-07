@@ -2,7 +2,7 @@ module:
   name: hcl
   layer: languages
   applies: { scope: hcl }
-  imports: [canonical, display_fragments, shapes]
+  imports: [canonical, display_fragments]
   files: { extensions: [tf, tfvars, hcl], grammar: hcl }
 
 define:

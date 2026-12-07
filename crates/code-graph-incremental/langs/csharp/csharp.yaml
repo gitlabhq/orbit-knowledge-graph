@@ -7,7 +7,7 @@ module:
 
 data:
   source_roots: [src]
-  stdlib: [System, System/Math, System/Console]
+  stdlib: [System]
   providers:
   - [System/Math, Abs, Acos, Acosh, Asin, Asinh, Atan, Atan2, Atanh, BigMul, Cbrt, Ceiling, Clamp, CopySign,
     Cos, Cosh, DivRem, Exp, Floor, IEEERemainder, Log, Log10, Log2, Max, Min, Pow, Round, ScaleB, Sign,
@@ -36,10 +36,8 @@ stages:
         - '(file_scoped_namespace_declaration name: $N)': '(cs_pkg (__package @$N) %package_export($N)) #import_type@__import=WildcardImport'
         - '(using_directive (static) $Q:qualified_name)': '(__import (__source @$Q $Q) (__source_path @$Q | text(regex, "\.", "/")) (__name "*")) #import_type=StaticImport #callable=true'
         - '(using_directive (static) $Q:identifier)': '%wildcard_import($Q) #import_type=StaticImport #callable=true'
-        - '(using_directive name: $A:identifier $Q:qualified_name)': '(__import (__source @$Q $Q) (__source_path @$Q | text(regex, "^global::", "") | text(regex, "<.*$", "") | text(regex, "\.", "/")) (__name @$Q | text(regex, "<.*$", "") | text(regex, "(?s)^.*\.", "") | text(regex, "(?s)^.*::", "") (__alias @$A)))'
-        - '(using_directive name: $A:identifier $Q:alias_qualified_name)': '(__import (__source @$Q $Q) (__source_path @$Q | text(regex, "^global::", "") | text(regex, "<.*$", "") | text(regex, "\.", "/")) (__name @$Q | text(regex, "<.*$", "") | text(regex, "(?s)^.*\.", "") | text(regex, "(?s)^.*::", "") (__alias @$A)))'
-        - '(using_directive name: $A:identifier $Q:generic_name)': '(__import (__source @$Q) (__source_path @$Q | text(regex, "^global::", "") | text(regex, "<.*$", "") | text(regex, "\.", "/")) (__name @$Q | text(regex, "<.*$", "") | text(regex, "(?s)^.*\.", "") | text(regex, "(?s)^.*::", "") (__alias @$A)))'
-        - '(using_directive name: $A:identifier $Q:identifier)': '(__import (__source @$Q) (__source_path @$Q | text(regex, "^global::", "") | text(regex, "<.*$", "") | text(regex, "\.", "/")) (__name @$Q | text(regex, "<.*$", "") | text(regex, "(?s)^.*\.", "") | text(regex, "(?s)^.*::", "") (__alias @$A)))'
+        - '(using_directive name: $A:identifier $Q:qualified_name|alias_qualified_name)': '(__import (__source @$Q $Q) (__source_path @$Q | text(regex, "^global::", "") | text(regex, "<.*$", "") | text(regex, "\.", "/")) (__name @$Q | text(regex, "<.*$", "") | text(regex, "(?s)^.*\.", "") | text(regex, "(?s)^.*::", "") (__alias @$A)))'
+        - '(using_directive name: $A:identifier $Q:generic_name|identifier)': '(__import (__source @$Q) (__source_path @$Q | text(regex, "^global::", "") | text(regex, "<.*$", "") | text(regex, "\.", "/")) (__name @$Q | text(regex, "<.*$", "") | text(regex, "(?s)^.*\.", "") | text(regex, "(?s)^.*::", "") (__alias @$A)))'
         - '(using_directive $Q:qualified_name)': '(__import (__source @$Q $Q) (__source_path @$Q | text(regex, "\.", "/")) (__name "*")) #import_type=WildcardImport'
         - '(using_directive $Q:identifier)': '%wildcard_import($Q) #import_type=WildcardImport'
     - stage: normalize
@@ -61,25 +59,20 @@ stages:
     - stage: retag-expressions
       rewrite:
         - '(%call_wrappers $V:__call)': '$V'
-        - '(member_access_expression expression: $O:__ivar name: $M:identifier)': '%member($M, $O)'
-        - '(member_access_expression expression: $O:__member name: $M:identifier)': '%member($M, $O)'
-        - '(member_access_expression expression: $O:__call name: $M:identifier)': '%member($M, $O)'
+        - '(member_access_expression expression: $O:__ivar|__member|__call name: $M:identifier)': '%member($M, $O)'
         - '(member_access_expression (base) name: $M:identifier)': '(__member @$M (__object (__ivar "base")))'
         - '(conditional_access_expression condition: $O:identifier (member_binding_expression name: $M:identifier))': '%member_text($M, $O)'
         - '(conditional_access_expression condition: $O (member_binding_expression name: $M:identifier))': '%member($M, $O)'
         - '(member_access_expression expression: $O name: $M:identifier)': '%member_text($M, $O)'
-        - '(invocation_expression function: $F:__ivar arguments: $A)': '(__call (__callee $F) $A)'
-        - '(invocation_expression function: $F:__member arguments: $A)': '(__call (__callee $F) $A)'
+        - '(invocation_expression function: $F:__ivar|__member arguments: $A)': '(__call (__callee $F) $A)'
         - '(invocation_expression function: $F:identifier arguments: $A)': '%call($F, $A) #implicit_self=true'
         - '(invocation_expression function: $F arguments: $A)': '%call($F, $A)'
         - '(object_creation_expression type: $T:identifier arguments:? $A $$$B:initializer_expression)': '(__call (__callee @$T $T) $A $$$B)'
     - stage: classify
       rewrite:
-        - '(variable_declaration type: (implicit_type) (variable_declarator name: $N:identifier $V:__call))': '(__binding @$N (__declaration) (__rhs $V))'
-        - '(variable_declaration type: (implicit_type) (variable_declarator name: $N:identifier $V:__ssa_branch))': '(__binding @$N (__declaration) (__rhs $V))'
+        - '(variable_declaration type: (implicit_type) (variable_declarator name: $N:identifier $V:__call|__ssa_branch))': '(__binding @$N (__declaration) (__rhs $V))'
         - '(variable_declaration type: (implicit_type) (variable_declarator name: $N:identifier $V))': '(__binding @$N (__declaration) (__rhs @$V $V))'
-        - '(variable_declaration type: $T:identifier (variable_declarator name: $N:identifier $V:__call))': '(cs_local (__binding @$N (__declaration) (__ssa_typed @$T $T) (__rhs $V)))'
-        - '(variable_declaration type: $T:identifier (variable_declarator name: $N:identifier $V:__ssa_branch))': '(cs_local (__binding @$N (__declaration) (__ssa_typed @$T $T) (__rhs $V)))'
+        - '(variable_declaration type: $T:identifier (variable_declarator name: $N:identifier $V:__call|__ssa_branch))': '(cs_local (__binding @$N (__declaration) (__ssa_typed @$T $T) (__rhs $V)))'
         - '(variable_declaration type: $T:identifier (variable_declarator name: $N:identifier $V))': '(cs_local (__binding @$N (__declaration) (__ssa_typed @$T $T) (__rhs @$V $V)))'
         - '(variable_declaration type: $T:identifier (variable_declarator name: $N:identifier))': '(cs_local (__binding @$N (__declaration) (__ssa_typed @$T $T)))'
         - '(variable_declaration (variable_declarator name: $N:identifier $V:__call))': '(cs_local (__binding @$N (__declaration) (__rhs $V)))'
@@ -112,10 +105,8 @@ stages:
     - stage: tag-defs
       rewrite:
         - '(block $$$B)': '(__scope $$$B) #hoisted=true'
-        - '(__callee $T:(identifier #arity))': '#arity=$T | reach(tag: arity)'
-        - '(__ssa_typed $T:(identifier #arity))': '#arity=$T | reach(tag: arity)'
-        - '(__callee $T:(identifier #qualifier))': '#qualifier=$T | reach(tag: qualifier)'
-        - '(__ssa_typed $T:(identifier #qualifier))': '#qualifier=$T | reach(tag: qualifier)'
+        - '(__callee|__ssa_typed $T:(identifier #arity))': '#arity=$T | reach(tag: arity)'
+        - '(__callee|__ssa_typed $T:(identifier #qualifier))': '#qualifier=$T | reach(tag: qualifier)'
         - '(__def (__function))': '#callable=true #scoped=true'
         - '(__def (__method))': '#callable=true #value=true #scoped=true'
         - use: class_def_tags

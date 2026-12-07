@@ -67,13 +67,11 @@ stages:
         - '(aliased_import name: $N)': '(aliased_import @$N)'
     - stage: retag-refs
       rewrite:
-        - '(attribute object: $O:__ivar attribute: $M)': '%member($M, $O)'
-        - '(attribute object: $O:__member attribute: $M)': '%member($M, $O)'
+        - '(attribute object: $O:__ivar|__member attribute: $M)': '%member($M, $O)'
         - '(attribute object: $O attribute: $M)': '%member_text($M, $O)'
     - stage: retag-calls
       rewrite:
-        - '(call function: $F:__ivar arguments: $A)': '(__call (__callee $F) $A)'
-        - '(call function: $F:__member arguments: $A)': '(__call (__callee $F) $A)'
+        - '(call function: $F:__ivar|__member arguments: $A)': '(__call (__callee $F) $A)'
         - '(%call_wrappers $V:__call)': '$V'
         - '(call function: $F arguments: $A)': '%call($F, $A)'
     - stage: imports
@@ -111,9 +109,7 @@ stages:
         - '(try_statement body: $B $$$ALTS:except_clause|finally_clause)': '(__ssa_branch (__ssa_arm $B) $$$ALTS->__ssa_arm)'
         - '(match_statement subject: $S body: (block $$$CASES:case_clause))': '(__ssa_branch $S $$$CASES->__ssa_arm)'
         - '(conditional_expression $A:_*_named $COND:_*_named $B:_*_named)': '(__ssa_branch $COND (__ssa_arm $A) (__ssa_arm $B))'
-        - '(for_statement left: $N:identifier right: (tuple $$$E) body: $B)': '(__ssa_loop (__arr $$$E) (__binding @$N (__declaration "function")) $B)'
-        - '(for_statement left: $N:identifier right: (list $$$E) body: $B)': '(__ssa_loop (__arr $$$E) (__binding @$N (__declaration "function")) $B)'
-        - '(for_statement left: $N:identifier right: (expression_list $$$E) body: $B)': '(__ssa_loop (__arr $$$E) (__binding @$N (__declaration "function")) $B)'
+        - '(for_statement left: $N:identifier right: (tuple|list|expression_list $$$E) body: $B)': '(__ssa_loop (__arr $$$E) (__binding @$N (__declaration "function")) $B)'
         - '(for_statement left: $N:identifier right: $V body: $B)': '(__ssa_loop $V (__binding @$N (__declaration "function")) $B)'
         - '(%comprehensions $$$BODY)': '%loop($$$BODY)'
         - '(function_definition name: $N parameters: (parameters (identifier "self") $$$P:__binding) return_type:? $R body: $B $$$ANN:__decorator)': '(__def (__defname @$N) (__method) (__ssa_return_type? @$R $R) $$$ANN $$$P $B) #flavor=self_method'
@@ -128,8 +124,7 @@ stages:
     - stage: tag-defs
       rewrite:
         - '(__source_file)': '#scoped=module'
-        - '(__def (__function))': '#callable=true #value=true #scoped=function'
-        - '(__def (__method))': '#callable=true #value=true #scoped=function'
+        - '(__def (__function|__method))': '#callable=true #value=true #scoped=function'
         - '(__def (__class))': '#callable=true #value=true #declares_type=true #scoped=true'
         - '(__def (__lambda))': '#callable=true #scoped=true'
     - use: tag_file_dir

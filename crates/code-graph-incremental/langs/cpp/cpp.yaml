@@ -87,8 +87,7 @@ stages:
         - '(enumerator name: $N:identifier)': '(__def (__defname @$N) (__enum_variant))'
     - stage: retag-refs
       rewrite:
-        - '(field_expression argument: $O:__ivar field: $F:field_identifier)': '%member($F, $O)'
-        - '(field_expression argument: $O:__member field: $F:field_identifier)': '%member($F, $O)'
+        - '(field_expression argument: $O:__ivar|__member field: $F:field_identifier)': '%member($F, $O)'
         - '(field_expression argument: $O field: (template_method name: $F:field_identifier))': '%member_text($F, $O)'
         - '(field_expression argument: $O field: $F:field_identifier)': '%member_text($F, $O)'
     - stage: retag-calls
@@ -96,8 +95,7 @@ stages:
         - use: canonical_callee_calls
         - '(call_expression function: (qualified_identifier scope: $S:namespace_identifier name: (qualified_identifier scope: $T:namespace_identifier name: (qualified_identifier scope: $U:namespace_identifier name: $N:identifier))) arguments: $A)': '(__call (__callee (__member @$N (__object (__member @$U (__object %member_text($T, $S)))))) $A)'
         - '(call_expression function: (qualified_identifier scope: $S:namespace_identifier name: (qualified_identifier scope: $T:namespace_identifier name: $N:identifier)) arguments: $A)': '(__call (__callee (__member @$N (__object %member_text($T, $S)))) $A)'
-        - '(call_expression function: (qualified_identifier scope: $S:namespace_identifier name: $N:identifier) arguments: $A)': '(__call (__callee %member_text($N, $S)) $A)'
-        - '(call_expression function: (qualified_identifier scope: $S:type_identifier name: $N:identifier) arguments: $A)': '(__call (__callee %member_text($N, $S)) $A)'
+        - '(call_expression function: (qualified_identifier scope: $S:namespace_identifier|type_identifier name: $N:identifier) arguments: $A)': '(__call (__callee %member_text($N, $S)) $A)'
         - '(call_expression function: (template_function name: $N:identifier) arguments: $A)': '%call($N, $A)'
         - '(call_expression function: $F:identifier arguments: $A)': '%call($F, $A)'
         - '(new_expression type: $T:type_identifier arguments:? $A)': '%call($T, $A)'
@@ -121,8 +119,7 @@ stages:
         - '(function_definition type:? $RT:type_identifier declarator: (function_declarator declarator: $N:identifier parameters: $P) body: $B)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $P $B)'
         - '(function_definition type:? $RT:type_identifier declarator: (pointer_declarator declarator: (function_declarator declarator: $N:identifier parameters: $P)) body: $B)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $P $B)'
         - '(function_definition type:? $RT:type_identifier declarator: (reference_declarator (function_declarator declarator: $N:identifier parameters: $P)) body: $B)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $P $B)'
-        - '(field_declaration type: $T:struct_specifier declarator: $N:field_identifier)': '(field_declaration $T (__def (__defname @$N) (__field_def)))'
-        - '(field_declaration type: $T:class_specifier declarator: $N:field_identifier)': '(field_declaration $T (__def (__defname @$N) (__field_def)))'
+        - '(field_declaration type: $T:struct_specifier|class_specifier declarator: $N:field_identifier)': '(field_declaration $T (__def (__defname @$N) (__field_def)))'
         - '(field_declaration type: $T:type_identifier declarator: $N:field_identifier)': '(__def (__defname @$N) (__field_def) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))))'
         - '(field_declaration declarator: $N:field_identifier)': '(__def (__defname @$N) (__field_def))'
         - '(field_declaration declarator: (pointer_declarator declarator: $N:field_identifier))': '(__def (__defname @$N) (__field_def))'

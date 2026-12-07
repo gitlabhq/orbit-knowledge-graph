@@ -26,7 +26,6 @@ stages:
         - '(function_call name: (identifier "require") arguments: (arguments (string content: $S:string_content)))': '(lua_require @$S)'
     - stage: imports-bind
       rewrite:
-        - '(variable_declaration (assignment_statement (variable_list $N:identifier) (expression_list $R:lua_require)))': '(__import (__source @$R) (__source_path @$R | text(regex, "\.", "/")) (__name @$R | text(regex, "(?s)^.*\.", "") (__alias @$N)))'
         - '(assignment_statement (variable_list $N:identifier) (expression_list $R:lua_require))': '(__import (__source @$R) (__source_path @$R | text(regex, "\.", "/")) (__name @$R | text(regex, "(?s)^.*\.", "") (__alias @$N)))'
     - stage: imports-bare
       rewrite:

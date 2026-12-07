@@ -9,7 +9,7 @@ data:
   builtins: [append, cap, clear, close, complex, copy, delete, imag, len, make, max, min, new, panic,
     print, println, real, recover, bool, byte, complex64, complex128, float32, float64, int, int8, int16,
     int32, int64, rune, string, uint, uint8, uint16, uint32, uint64, uintptr]
-  external: [builtin, fmt/*, errors/*, archive, bufio, bytes, cmp, compress, container, context, crypto,
+  external: [builtin, archive, bufio, bytes, cmp, compress, container, context, crypto,
     database, debug, embed, encoding, expvar, flag, go, hash, html, image, index, io, iter, log, maps,
     math, mime, net, os, path, plugin, reflect, regexp, runtime, slices, sort, strconv, strings, structs,
     sync, syscall, testing, text, time, unicode, unique, unsafe, weak]
@@ -45,8 +45,7 @@ stages:
     - stage: retag-expressions
       rewrite:
         - '(parenthesized_expression $V:__call)': '$V'
-        - '(selector_expression operand: $O:__member field: $F)': '%member($F, $O)'
-        - '(selector_expression operand: $O:__call field: $F)': '%member($F, $O)'
+        - '(selector_expression operand: $O:__member|__call field: $F)': '%member($F, $O)'
         - '(selector_expression operand: $O field: $F)': '%member_text($F, $O)'
         - '(call_expression function: $F:__member arguments: $A)': '(__call (__callee $F) $A)'
         - '(call_expression function: $F arguments: $A)': '%call($F, $A)'

@@ -24,7 +24,7 @@ data:
     items: ['%kotlin_symbols', '%io_symbols', '%collections_symbols', '%sequences_symbols']
   stdlib:
     extend: true
-    items: [javax, jdk, kotlin/io, kotlin/collections, kotlin/sequences, kotlin/math]
+    items: [javax, jdk]
   external:
     extend: true
     items: [java, kotlin]
@@ -91,7 +91,6 @@ stages:
         - '(user_type $O:type_identifier $I:type_identifier $T:type_identifier)': '(__member @$T (__object %member_text($I, $O)))'
         - '(user_type $O:type_identifier $T:type_identifier)': '%member_text($T, $O)'
         - '(user_type $T:type_identifier)': '(type_identifier @$T)'
-        - '(user_type $T:type_identifier (type_arguments))': '(type_identifier @$T)'
         - '(nullable_type $T:type_identifier)': '(type_identifier @$T)'
         - '(annotation (constructor_invocation $T:__member $A:value_arguments))': '(__decorator $T $A)'
         - '(annotation $T:__member)': '(__decorator $T)'
@@ -117,9 +116,7 @@ stages:
         - '(parenthesized_expression ("(") $E (")"))': '$E'
         - '(additive_expression $L:simple_identifier ("+") $R)': '(__call (__callee (__member "plus" (__object @$L $L))) (__args $R))'
         - '(additive_expression $L ("+") $R)': '(__call (__callee (__member "plus" (__object $L))) (__args $R))'
-        - '(navigation_expression $O:__ivar (navigation_suffix $M:simple_identifier))': '%member($M, $O)'
-        - '(navigation_expression $O:__member (navigation_suffix $M:simple_identifier))': '%member($M, $O)'
-        - '(navigation_expression $O:__call (navigation_suffix $M:simple_identifier))': '%member($M, $O)'
+        - '(navigation_expression $O:__ivar|__member|__call (navigation_suffix $M:simple_identifier))': '%member($M, $O)'
         - '(navigation_expression (super_expression) (navigation_suffix $M:simple_identifier))': '(__member @$M (__object (__ivar "super")))'
         - '(navigation_expression $O (navigation_suffix $M:simple_identifier))': '%member_text($M, $O)'
         - use: suffix_calls
