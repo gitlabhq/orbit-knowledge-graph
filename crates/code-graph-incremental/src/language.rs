@@ -267,14 +267,22 @@ fn failed(input: &Input<'_>) -> Tree {
         ..Default::default()
     };
     let mut tree = Tree::new(1, root, input.name, "");
-    let at = tree.root();
+    let at = tree.root;
     if let Content::Skipped(reason) = input.content
         && !reason.is_empty()
     {
-        tree.tag(at, tree_vm::intern("reason"), tree_vm::intern(reason));
+        tree.set_tag(
+            at,
+            tree_vm::intern("reason"),
+            tree_vm::Val::Sym(tree_vm::intern(reason)),
+        );
     }
     if let Some(language) = input.grammar {
-        tree.tag(at, tree_vm::intern("language"), tree_vm::intern(language));
+        tree.set_tag(
+            at,
+            tree_vm::intern("language"),
+            tree_vm::Val::Sym(tree_vm::intern(language)),
+        );
     }
     tree
 }

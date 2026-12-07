@@ -123,7 +123,6 @@ impl Meter {
 }
 
 pub enum Event<'a> {
-    Phase(&'a str),
     Killed(&'a Stop),
 }
 

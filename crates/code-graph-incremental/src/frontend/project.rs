@@ -104,14 +104,14 @@ impl ProjectTree {
             .collect();
         let mut tree = Tree::new(1, leaf(tree_vm::intern("__root"), 0), "", "");
         let mut path: Vec<&str> = Vec::new();
-        let mut stack = vec![(0, tree.root(), 0)];
+        let mut stack = vec![(0, tree.root, 0)];
         while let Some((dir, parent, next)) = stack.pop() {
             let Some(&(segment, is_file)) = kids[dir].get(next) else {
                 path.pop();
                 continue;
             };
             stack.push((dir, parent, next + 1));
-            let node = tree.node(
+            let node = tree.add(
                 parent,
                 leaf(
                     tree_vm::intern(if is_file { "__file" } else { "__dir" }),
@@ -154,11 +154,11 @@ fn inline_config(content: &str, format: &ParseFormat, parent: u32, tree: &mut Tr
                 let Some(key) = cap.get(1) else { continue };
                 let Some(val) = cap.get(2) else { continue };
                 let val_str = val.as_str().strip_prefix("./").unwrap_or(val.as_str());
-                let field = tree.node(
+                let field = tree.add(
                     parent,
                     leaf(tree_vm::intern("__field"), tree_vm::intern(key.as_str())),
                 );
-                tree.node(
+                tree.add(
                     field,
                     leaf(tree_vm::intern("__str"), tree_vm::intern(val_str)),
                 );
@@ -255,29 +255,29 @@ fn toml_to_json(v: toml::Value) -> serde_json::Value {
 fn emit_json_value(val: &serde_json::Value, parent: u32, tree: &mut Tree) {
     match val {
         serde_json::Value::Object(map) => {
-            let obj = tree.node(parent, leaf(tree_vm::intern("__obj"), 0));
+            let obj = tree.add(parent, leaf(tree_vm::intern("__obj"), 0));
             for (key, child) in map {
-                let field = tree.node(obj, leaf(tree_vm::intern("__field"), tree_vm::intern(key)));
+                let field = tree.add(obj, leaf(tree_vm::intern("__field"), tree_vm::intern(key)));
                 emit_json_value(child, field, tree);
             }
         }
         serde_json::Value::Array(arr) => {
-            let arr_node = tree.node(parent, leaf(tree_vm::intern("__arr"), 0));
+            let arr_node = tree.add(parent, leaf(tree_vm::intern("__arr"), 0));
             for child in arr {
                 emit_json_value(child, arr_node, tree);
             }
         }
         serde_json::Value::String(s) => {
-            tree.node(parent, leaf(tree_vm::intern("__str"), tree_vm::intern(s)));
+            tree.add(parent, leaf(tree_vm::intern("__str"), tree_vm::intern(s)));
         }
         serde_json::Value::Number(n) => {
-            tree.node(
+            tree.add(
                 parent,
                 leaf(tree_vm::intern("__num"), tree_vm::intern(&n.to_string())),
             );
         }
         serde_json::Value::Bool(b) => {
-            tree.node(
+            tree.add(
                 parent,
                 leaf(
                     tree_vm::intern("__bool"),

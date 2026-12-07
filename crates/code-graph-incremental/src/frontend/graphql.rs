@@ -26,9 +26,9 @@ pub fn parse(source: &str, label: &str) -> Tree {
         let Some(name) = found.get(1) else {
             continue;
         };
-        let root = tree.root();
+        let root = tree.root;
         let sym = tree_vm::intern(name.as_str());
-        tree.node(root, node(operation, sym, name.start(), name.end()));
+        tree.add(root, node(operation, sym, name.start(), name.end()));
     }
     tree
 }

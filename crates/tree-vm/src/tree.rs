@@ -190,15 +190,6 @@ impl Tree {
     pub fn grammar(&mut self, grammar: &str) {
         self.grammar = grammar.to_owned();
     }
-    pub fn root(&self) -> u32 {
-        self.root
-    }
-    pub fn node(&mut self, parent: u32, spec: NodeSpec) -> u32 {
-        self.add(parent, spec)
-    }
-    pub fn tag(&mut self, node: u32, key: u32, val: u32) {
-        self.set_tag(node, key, Val::Sym(val));
-    }
     pub fn view(&self) -> Node<'_> {
         Node {
             tree: self,

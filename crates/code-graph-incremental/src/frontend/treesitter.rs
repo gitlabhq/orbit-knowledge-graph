@@ -109,7 +109,7 @@ fn from_tree_sitter(
         source,
     );
 
-    let mut parent_stack = vec![(Some(tree.root()), ts_root.kind_id(), 1)];
+    let mut parent_stack = vec![(Some(tree.root), ts_root.kind_id(), 1)];
     if !cursor.goto_first_child() {
         return (tree, None);
     }
@@ -124,7 +124,7 @@ fn from_tree_sitter(
             let field = cursor
                 .field_id()
                 .map_or(0, |f| field_map.get(f.get() as usize).copied().unwrap_or(0));
-            tree.node(parent, node(ts, kind, field, 0))
+            tree.add(parent, node(ts, kind, field, 0))
         });
 
         let chained = ts.kind_id() == parent_kind && cursor.field_name() == Some("left");
