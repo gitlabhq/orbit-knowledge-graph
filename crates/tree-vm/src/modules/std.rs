@@ -134,10 +134,10 @@ fn lookup(
     let mut out = Distinct::default();
     if let Some(set) = region.checked_sub(SETS) {
         for &key in keys {
-            let Some(found) = cx.indexed(Of::Set(set), ix, WHOLE, key) else {
+            let Some(entries) = cx.indexed(Of::Set(set), ix) else {
                 return Vals::new();
             };
-            for &at in cx.each(&found) {
+            for &at in cx.each(entries.get(&(WHOLE, key)).into_iter().flatten()) {
                 if cx.sees(at) {
                     out.push(Val::Node(at));
                 }
@@ -151,10 +151,10 @@ fn lookup(
         let anchor = if whole { WHOLE } else { at };
         let root = at.ti == tree_id(s, 0) && at.node == Id::new(0);
         for &key in keys {
-            let Some(found) = cx.indexed(Of::Slot(s), ix, anchor, key) else {
+            let Some(entries) = cx.indexed(Of::Slot(s), ix) else {
                 return out.into_vals();
             };
-            for &loc in cx.each(&found) {
+            for &loc in cx.each(entries.get(&(anchor, key)).into_iter().flatten()) {
                 let between: Vals = (cx.jump(loc).ancestors())
                     .map(Loc::from)
                     .take_while(|&a| a != at)
@@ -210,16 +210,15 @@ fn best(cx: &mut C<'_, '_>, a: &[Vals], want: Ordering) -> Vals {
     let mut best: Option<(Val, Option<Val>)> = None;
     for &m in &a[0] {
         let by = cx.apply(1, m.one()).first().copied();
-        if best.is_none_or(|(_, b)| order(cx.vm, by, b) == want) {
+        if best.is_none_or(|(_, b)| order(cx, by, b) == want) {
             best = Some((m, by));
         }
     }
     best.map(|(m, _)| m).into_iter().collect()
 }
 
-fn order(vm: &crate::vm::Vm<'_>, a: Option<Val>, b: Option<Val>) -> Ordering {
-    let names = &vm.symbols().syms;
-    let name = |v| vm.text(v).map_or("", |s| names.name(s));
+fn order(cx: &C<'_, '_>, a: Option<Val>, b: Option<Val>) -> Ordering {
+    let name = |v| text(cx, v).unwrap_or("");
     match (a, b) {
         (Some(Val::Int(a)), Some(Val::Int(b))) => a.cmp(&b),
         (Some(a), Some(b)) => name(a).cmp(name(b)),
@@ -270,7 +269,7 @@ fn reach(cx: &mut C<'_, '_>, a: &[Vals]) -> Vals {
                 next.clear();
                 break;
             }
-            walk(cx.vm, step, by, &keys, at, &mut |v| {
+            walk(cx, step, by, &keys, at, &mut |v| {
                 if seen.insert(v) {
                     next.push(v);
                 }
@@ -300,7 +299,7 @@ fn reach(cx: &mut C<'_, '_>, a: &[Vals]) -> Vals {
 }
 
 fn walk(
-    vm: &mut crate::vm::Vm<'_>,
+    cx: &mut C<'_, '_>,
     step: Step,
     by: Option<usize>,
     keys: &[u32],
@@ -311,29 +310,25 @@ fn walk(
     match (step, by) {
         (Step::Edge(kind, None), Some(slot)) => {
             for &k in keys {
-                let found = vm.by_value(slot, kind, at, k);
+                let found = cx.by_value(slot, kind, at, k);
                 found
                     .iter()
-                    .filter(|&&l| vm.sees(l))
+                    .filter(|&&l| cx.sees(l))
                     .map(|&l| node(l))
                     .for_each(&mut *out);
             }
         }
-        (Step::Edge(kind, key), _) => vm.follow(kind, key, at).map(node).for_each(out),
+        (Step::Edge(kind, key), _) => cx.follow(kind, key, at).into_iter().map(node).for_each(out),
         (Step::Index(_), _) => unreachable!("an index step is a lookup"),
-        (Step::Parent, _) => vm
-            .cursor(at)
+        (Step::Parent, _) => cx
+            .jump(at)
             .parent()
             .map(|c| node(c.into()))
             .into_iter()
             .for_each(out),
-        (Step::Child, _) => vm
-            .cursor(at)
-            .children()
-            .map(|c| node(c.into()))
-            .for_each(out),
-        (Step::Scope, _) => vm.scope(at).map(node).into_iter().for_each(out),
-        (Step::Field(field), _) => (vm.cursor(at).children())
+        (Step::Child, _) => cx.jump(at).children().map(|c| node(c.into())).for_each(out),
+        (Step::Scope, _) => cx.scope(at).map(node).into_iter().for_each(out),
+        (Step::Field(field), _) => (cx.jump(at).children())
             .filter(|k| k.node().field == field)
             .map(|c| node(c.into()))
             .for_each(out),

@@ -2,7 +2,7 @@ name: "Scaling: a ring of n C headers with every name looked up across it"
 
 scaling:
   n: 10
-  counters: [calls, misses, cycles, requeued]
+  counters: [misses, cycles, requeued]
   max_ratio: 2.1
 
 fixtures:

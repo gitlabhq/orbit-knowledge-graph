@@ -1,7 +1,9 @@
 use std::marker::PhantomData;
 
 use crate::base::id::Id;
-use crate::exec::res::Of;
+use std::sync::Arc;
+
+use crate::exec::res::{Entries, Of};
 use crate::exec::store::{Read, add};
 use crate::plan::IndexRule;
 use crate::program::Cache;
@@ -9,6 +11,7 @@ use crate::program::Scratch;
 use crate::program::expr::{Expr, Lambda};
 use crate::program::host::{Access, Arg, Entry, Registration, Static};
 use crate::sentinel::{Axis, Stop};
+use crate::tree::EdgeKind;
 use crate::tree::edit::Edit;
 use crate::tree::value::{Loc, Vals};
 use crate::tree::{Edge, GroupIds, Node, Vocab};
@@ -147,13 +150,30 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
             .any(|r| vm.matches(&mut w, &r.pattern, c, &[]))
     }
 
-    pub(crate) fn indexed(&mut self, of: Of, ix: u32, anchor: Loc, key: u32) -> Option<Vec<Loc>> {
+    pub(crate) fn indexed(&mut self, of: Of, ix: u32) -> Option<Arc<Entries>> {
         let of = match of {
             Of::Set(set) => Of::Set(self.vm.bound(set)),
             of => of,
         };
-        let entries = self.vm.entries(of, ix)?;
-        Some(entries.get(&(anchor, key)).cloned().unwrap_or_default())
+        self.vm.entries(of, ix)
+    }
+
+    pub(crate) fn follow(&mut self, kind: EdgeKind, key: Option<u8>, at: Loc) -> Vec<Loc> {
+        self.vm.follow(kind, key, at).collect()
+    }
+
+    pub(crate) fn by_value(
+        &mut self,
+        slot: usize,
+        kind: EdgeKind,
+        at: Loc,
+        value: u32,
+    ) -> &'t [Loc] {
+        self.vm.by_value(slot, kind, at, value)
+    }
+
+    pub(crate) fn scope(&mut self, at: Loc) -> Option<Loc> {
+        self.vm.scope(at)
     }
 
     pub(crate) fn sees(&self, at: Loc) -> bool {
