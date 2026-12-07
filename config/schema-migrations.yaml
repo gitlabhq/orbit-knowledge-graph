@@ -1,9 +1,7 @@
 # yaml-language-server: $schema=schemas/schema-migrations.schema.json
 migrations:
 - version: 139
-  scope: sdlc
-  entities:
-  - HAS_NOTE
+  scope: none
   note: >-
     HAS_NOTE variants declare fk_type on noteable_type so the planner can route
     child-driven hops through note keys; no table changes.

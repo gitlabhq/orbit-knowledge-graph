@@ -1974,6 +1974,7 @@ mod tests {
         );
         assert!(err(&[hop("REVIEWER", "User", "Project", false)]).contains("no REVIEWER variant"));
         assert!(err(&[hop("REVIEWER", "User", "MergeRequest", true)]).contains("no fk_column"));
+        assert!(err(&[hop("HAS_NOTE", "MergeRequest", "Note", true)]).contains("has an fk_type"));
         for (name, hop_) in [
             ("closes", hop("CLOSES", "MergeRequest", "WorkItem", false)),
             ("contains", hop("CONTAINS", "Group", "Project", false)),
