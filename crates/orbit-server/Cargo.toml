@@ -91,6 +91,7 @@ orbit-prompts = { workspace = true, features = ["skill-validation"] }
 tempfile = { workspace = true }
 tokio = { workspace = true }
 tokio-stream = { workspace = true, features = ["net"] }
+tonic-types = { workspace = true }
 
 [lints]
 workspace = true

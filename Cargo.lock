@@ -5199,6 +5199,7 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
+ "tonic-types",
  "toon-format",
  "tower",
  "tracing",

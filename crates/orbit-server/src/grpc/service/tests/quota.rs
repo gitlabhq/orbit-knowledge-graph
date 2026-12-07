@@ -103,3 +103,78 @@ async fn execute_query_presents_the_jwt_license_checksum_to_customers_dot() {
         );
     }
 }
+
+async fn customers_dot_blocking_with(body: &'static str) -> String {
+    let app = Router::new().route(
+        "/api/v1/consumers/resolve",
+        get(move || async move {
+            (
+                StatusCode::PAYMENT_REQUIRED,
+                [
+                    ("content-type", "application/json"),
+                    ("cache-control", "max-age=60, private"),
+                ],
+                body,
+            )
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn execute_query_returns_the_orbit_limit_reason_to_gitlab() {
+    use tonic_types::StatusExt;
+
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    for (body, message, block_reason) in [
+        (
+            r#"{"block_reason":"orbit_user_deactivated"}"#,
+            "GitLab Orbit is turned off for your account. Contact your administrator.",
+            Some("orbit_user_deactivated"),
+        ),
+        (
+            r#"{"block_reason":"orbit_user_limit_reached"}"#,
+            "You reached your monthly GitLab Orbit limit. Contact your administrator.",
+            Some("orbit_user_limit_reached"),
+        ),
+        (
+            r#"{"block_reason":"usage_not_allowed"}"#,
+            "GitLab credits exhausted",
+            None,
+        ),
+    ] {
+        let customers_dot_url = customers_dot_blocking_with(body).await;
+        let service =
+            test_service().with_quota(Arc::new(license_checksum_quota(customers_dot_url)));
+        let mut client = serve(service).await;
+
+        let mut request = Request::new(tokio_stream::empty::<ExecuteQueryMessage>());
+        request.metadata_mut().insert(
+            "authorization",
+            MetadataValue::try_from(format!(
+                "Bearer {}",
+                self_managed_token_with_license_checksum()
+            ))
+            .unwrap(),
+        );
+        let status = client.execute_query(request).await.unwrap_err();
+
+        assert_eq!(status.code(), tonic::Code::ResourceExhausted, "{body}");
+        assert_eq!(status.message(), message, "{body}");
+        let info = status
+            .get_error_details()
+            .error_info()
+            .cloned()
+            .expect("deny status must carry an ErrorInfo detail");
+        assert_eq!(info.reason, "GITLAB_CREDITS_EXHAUSTED", "{body}");
+        assert_eq!(info.domain, "BILLING", "{body}");
+        assert_eq!(
+            info.metadata.get("block_reason").map(String::as_str),
+            block_reason,
+            "{body}"
+        );
+    }
+}
