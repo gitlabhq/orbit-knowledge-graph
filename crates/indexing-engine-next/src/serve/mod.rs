@@ -19,12 +19,10 @@ use parking_lot::Mutex;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::{JoinError, JoinSet};
 
-use crate::backend::Backend;
-use crate::builder::{Engine, Registry};
+use crate::builder::Engine;
 use crate::config::LaneConfig;
-use crate::event::{EngineEvent, Failure, LaneEvent, LaneStep, Observer, TaskStep};
+use crate::event::{EngineEvent, Failure, LaneEvent, LaneStep, TaskStep};
 use crate::lane::LaneId;
-use crate::ledger::Ledger;
 use crate::task::TaskMessage;
 use crate::worker::Pools;
 use leases::Leases;
@@ -32,13 +30,9 @@ use leases::Leases;
 const PULL_RETRY: Duration = Duration::from_secs(1);
 
 struct Runner {
-    registry: Arc<Registry>,
+    engine: Engine,
     pools: Arc<Pools>,
-    backend: Backend,
-    ledger: Arc<dyn Ledger>,
-    observer: Arc<dyn Observer>,
     leases: Leases,
-    progress_ack_every: Duration,
     paused_lanes: Mutex<HashMap<LaneId, SystemTime>>,
 }
 
@@ -81,25 +75,21 @@ impl Engine {
 }
 
 async fn serve_lanes(engine: &Engine, stop: watch::Receiver<bool>) {
-    let observer = Arc::clone(&engine.observer);
     let pools = Pools::new(
         engine.registry.list_registered_pools().clone(),
         engine.config.pools.clone(),
         Arc::clone(&engine.backend.clock),
     );
+    let leases = Leases::new(
+        &engine.backend,
+        Arc::clone(&engine.observer),
+        engine.holder.clone(),
+        engine.backend.lease_rules,
+    );
     let runner = Arc::new(Runner {
-        registry: Arc::clone(&engine.registry),
+        engine: engine.clone(),
         pools: Arc::new(pools),
-        leases: Leases::new(
-            &engine.backend,
-            Arc::clone(&observer),
-            engine.holder.clone(),
-            engine.backend.lease_rules,
-        ),
-        progress_ack_every: engine.backend.lease_rules.renew_every,
-        backend: engine.backend.clone(),
-        ledger: Arc::clone(&engine.ledger),
-        observer,
+        leases,
         paused_lanes: Mutex::new(HashMap::new()),
     });
 
@@ -139,17 +129,17 @@ async fn serve_lane(
             continue;
         }
 
-        let now = runner.backend.clock.now().await;
+        let now = runner.engine.backend.clock.now().await;
         if let Some(paused) = runner.find_pause(&lane, now) {
             tokio::select! {
                 biased;
                 () = wait_for_stop(&mut stop) => break,
-                () = runner.backend.clock.sleep(paused) => {}
+                () = runner.engine.backend.clock.sleep(paused) => {}
             }
             continue;
         }
 
-        let deliveries = match runner.backend.queue.pull(&lane, free.len()).await {
+        let deliveries = match runner.engine.backend.queue.pull(&lane, free.len()).await {
             Ok(deliveries) => deliveries,
             Err(error) => {
                 let pull_failed = LaneEvent {
@@ -157,11 +147,14 @@ async fn serve_lane(
                     lane: lane.clone(),
                     step: LaneStep::PullFailed(Failure::new("pull_failed", error)),
                 };
-                runner.observer.observe(&EngineEvent::Lane(pull_failed));
+                runner
+                    .engine
+                    .observer
+                    .observe(&EngineEvent::Lane(pull_failed));
                 tokio::select! {
                     biased;
                     () = wait_for_stop(&mut stop) => break,
-                    () = runner.backend.clock.sleep(PULL_RETRY) => {}
+                    () = runner.engine.backend.clock.sleep(PULL_RETRY) => {}
                 }
                 continue;
             }
@@ -172,14 +165,14 @@ async fn serve_lane(
                 biased;
                 () = wait_for_stop(&mut stop) => break,
                 Some(joined) = runs.join_next() => resume_if_panicked(joined),
-                () = runner.backend.queue.wait_for_ready(&lane) => {}
+                () = runner.engine.backend.queue.wait_for_ready(&lane) => {}
             }
             continue;
         }
 
         for (delivery, slot) in deliveries.into_iter().zip(free) {
             let delivered = EngineEvent::of_task(&delivery.message, now, TaskStep::Delivered);
-            runner.observer.observe(&delivered);
+            runner.engine.observer.observe(&delivered);
             let run = Arc::clone(&runner).run_delivered_task(delivery, Arc::clone(&config), slot);
             runs.spawn(run);
         }

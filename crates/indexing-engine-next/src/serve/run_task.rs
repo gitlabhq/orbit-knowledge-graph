@@ -9,7 +9,6 @@ use tokio::sync::OwnedSemaphorePermit;
 
 use super::Runner;
 use super::leases::Acquisition;
-use super::submit::submit_task;
 use crate::builder::{ErasedWorker, RegisteredWorker};
 use crate::clock::Clock;
 use crate::config::LaneConfig;
@@ -64,7 +63,7 @@ impl Runner {
             });
         }
 
-        match self.registry.find_worker(&delivery.message.worker) {
+        match self.engine.registry.find_worker(&delivery.message.worker) {
             Some(worker) => Ok(worker.clone()),
             None => Err(FailedRun::Error(TaskError::incompatible(
                 "worker_not_registered",
@@ -74,9 +73,15 @@ impl Runner {
 
     async fn refuse_delivery(&self, delivery: &Delivery, refused: FailedRun, lane: &LaneConfig) {
         let message = &delivery.message;
-        let now = self.backend.clock.now().await;
+        let now = self.engine.backend.clock.now().await;
 
-        if let Err(error) = self.backend.pending.clear_if_still_pending(message).await {
+        if let Err(error) = self
+            .engine
+            .backend
+            .pending
+            .clear_if_still_pending(message)
+            .await
+        {
             let failure = Failure::new("pending_clear_failed", error);
             self.observe_port_call_failure(message, now, failure);
         }
@@ -109,7 +114,7 @@ impl Runner {
         let access = Exclusive::new(hold.fence());
         let ctx = TaskContext::new(Arc::clone(&self.pools), access, slot);
         let started_at = run.started_at;
-        let clock = self.backend.clock.as_ref();
+        let clock = self.engine.backend.clock.as_ref();
         let attempt = tokio::select! {
             biased;
             () = self.leases.renew_while_running(&mut hold, message, in_flight, started_at) => return,
@@ -134,7 +139,7 @@ impl Runner {
         };
 
         let ctx = TaskContext::new(Arc::clone(&self.pools), Shared, slot);
-        let clock = self.backend.clock.as_ref();
+        let clock = self.engine.backend.clock.as_ref();
         let attempt = tokio::select! {
             biased;
             never = self.keep_in_flight(&delivery) => match never {},
@@ -145,10 +150,11 @@ impl Runner {
     }
 
     async fn keep_in_flight(&self, delivery: &Delivery) -> Infallible {
+        let every = self.engine.backend.lease_rules.renew_every;
         loop {
-            self.backend.clock.sleep(self.progress_ack_every).await;
+            self.engine.backend.clock.sleep(every).await;
             if let Err(error) = delivery.in_flight.ack_progress().await {
-                let now = self.backend.clock.now().await;
+                let now = self.engine.backend.clock.now().await;
                 let failure = Failure::new("ack_progress_failed", error);
                 self.observe_port_call_failure(&delivery.message, now, failure);
             }
@@ -157,16 +163,22 @@ impl Runner {
 
     async fn start_task(&self, delivery: &Delivery) -> anyhow::Result<TrackedRun> {
         let message = &delivery.message;
-        let now = self.backend.clock.now().await;
+        let now = self.engine.backend.clock.now().await;
         let run = self.track_run(delivery, now).await;
-        let cleared_pending = self.backend.pending.clear_if_still_pending(message).await?;
+        let cleared_pending = self
+            .engine
+            .backend
+            .pending
+            .clear_if_still_pending(message)
+            .await?;
 
         let started = TaskStep::Started {
             cleared_pending,
             waited: message.waited_until(now),
             attempt: run.progress.attempts_used + 1,
         };
-        self.observer
+        self.engine
+            .observer
             .observe(&EngineEvent::of_task(message, now, started));
         Ok(run)
     }
@@ -206,18 +218,11 @@ impl Runner {
     ) {
         let message = &delivery.message;
         for child in outcome.children {
-            let tenant = message.tenant.clone();
-            let lane = message.lane.clone();
-            let observer = self.observer.as_ref();
-            let ledger = self.ledger.as_ref();
-            let submitted = submit_task(
-                &self.backend,
-                ledger,
-                observer,
+            let submitted = self.engine.submit_task(
                 message.job,
-                tenant,
+                message.tenant.clone(),
                 child,
-                lane,
+                message.lane.clone(),
             );
             if let Err(error) = submitted.await {
                 return self
@@ -228,7 +233,7 @@ impl Runner {
 
         let result = match outcome.completion {
             Completion::Done(output) => {
-                if let Some(events) = &self.backend.events {
+                if let Some(events) = &self.engine.backend.events {
                     let done = StreamEvent::done(&message.worker, output, message.lane.clone());
                     if let Err(error) = events.publish(done).await {
                         return self
@@ -248,12 +253,13 @@ impl Runner {
         }
         let released_lease = self.close_task(delivery, hold, &run.stored).await;
 
-        let now = self.backend.clock.now().await;
+        let now = self.engine.backend.clock.now().await;
         let finished = TaskStep::Finished {
             released_lease,
             changed,
         };
-        self.observer
+        self.engine
+            .observer
             .observe(&EngineEvent::of_task(message, now, finished));
     }
 
@@ -270,7 +276,7 @@ impl Runner {
         let stored = &run.stored;
         let progress = run.progress;
 
-        let now = self.backend.clock.now().await;
+        let now = self.engine.backend.clock.now().await;
         let next = NextStep::decide(failed, progress.attempts_used, progress.age_at(now), lane);
         match &next {
             NextStep::Retry { after } => {
@@ -309,7 +315,8 @@ impl Runner {
         }
 
         let failed = TaskStep::Failed { failure, next };
-        self.observer
+        self.engine
+            .observer
             .observe(&EngineEvent::of_task(message, now, failed));
     }
 
@@ -322,7 +329,7 @@ impl Runner {
         after: Duration,
     ) {
         let message = &delivery.message;
-        let now = self.backend.clock.now().await;
+        let now = self.engine.backend.clock.now().await;
 
         if stored.value != Some(progress) {
             self.record_progress(message, stored.revision, progress, now)
@@ -344,9 +351,10 @@ impl Runner {
         to: &Lane,
     ) -> anyhow::Result<()> {
         let message = &delivery.message;
-        let now = self.backend.clock.now().await;
+        let now = self.engine.backend.clock.now().await;
 
         let written = self
+            .engine
             .backend
             .progress
             .write(&message.task, stored.revision, &progress)
@@ -356,7 +364,7 @@ impl Runner {
         }
 
         let moved = message.move_to(to.clone());
-        self.backend.queue.publish(moved).await?;
+        self.engine.backend.queue.publish(moved).await?;
 
         if let Err(error) = delivery.in_flight.ack().await {
             self.observe_port_call_failure(message, now, Failure::new("ack_failed", error));
@@ -372,10 +380,11 @@ impl Runner {
         stored: &Versioned<TaskProgress>,
     ) -> bool {
         let message = &delivery.message;
-        let now = self.backend.clock.now().await;
+        let now = self.engine.backend.clock.now().await;
 
         if stored.value.is_some()
             && let Err(error) = self
+                .engine
                 .backend
                 .progress
                 .delete(&message.task, stored.revision)
@@ -409,7 +418,7 @@ impl Runner {
             rows,
             result,
         };
-        self.ledger.record(LedgerEntry::TaskEnded(end)).await
+        self.engine.ledger.record(LedgerEntry::TaskEnded(end)).await
     }
 
     async fn record_progress(
@@ -420,6 +429,7 @@ impl Runner {
         now: SystemTime,
     ) {
         let written = self
+            .engine
             .backend
             .progress
             .write(&message.task, expected, &progress)
@@ -460,10 +470,10 @@ impl Runner {
         }
 
         let message = &delivery.message;
-        match self.backend.progress.read(&message.task).await {
+        match self.engine.backend.progress.read(&message.task).await {
             Ok(stored) => stored,
             Err(error) => {
-                let now = self.backend.clock.now().await;
+                let now = self.engine.backend.clock.now().await;
                 let failure = Failure::new("progress_read_failed", error);
                 self.observe_port_call_failure(message, now, failure);
                 Versioned::absent()
@@ -472,15 +482,17 @@ impl Runner {
     }
 
     async fn abandon_run(&self, message: &TaskMessage, kind: &'static str, error: impl Display) {
-        let now = self.backend.clock.now().await;
+        let now = self.engine.backend.clock.now().await;
         let abandoned = TaskStep::Abandoned(Failure::new(kind, error));
-        self.observer
+        self.engine
+            .observer
             .observe(&EngineEvent::of_task(message, now, abandoned));
     }
 
     fn observe_port_call_failure(&self, message: &TaskMessage, at: SystemTime, failure: Failure) {
         let failed = TaskStep::PortCallFailed(failure);
-        self.observer
+        self.engine
+            .observer
             .observe(&EngineEvent::of_task(message, at, failed));
     }
 }
