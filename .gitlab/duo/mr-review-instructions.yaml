@@ -195,8 +195,9 @@ instructions:
     instructions: |
       Review against crates/indexing-engine-next/AGENTS.md. Clippy, ast-grep
       (mise run lint:engine), and tests/architecture.rs already enforce format,
-      comments, layer imports, clock calls, vague names, and panics, so skip
-      those and focus only on faults a reviewer would block the MR for:
+      comments, vague names, panics, and canonical layer/clock rules, so skip
+      routine lint nits and focus only on faults a reviewer would block the MR
+      for (including subtle aliased clock or layer bypasses if spotted):
       1. A test that still passes when the behavior under test breaks
       2. Policy (batching, lingering, retries, timers, or buffered messages)
          leaking into src/nats/ or src/testkit/ instead of src/engine/ or

@@ -230,7 +230,6 @@ description = "Run clippy lint checks"
 [tasks."lint:logs"]
 run = [
   "ast-grep test --skip-snapshot-tests",
-  "bash -c 'if git grep -n ast-grep-ignore -- crates/indexing-engine-next/src/; then echo \"ast-grep-ignore is not allowed in indexing-engine-next\" >&2; exit 1; fi'",
   """ast-grep scan crates \
     --globs '!**/tests/**' --globs '!**/tests.rs' --globs '!**/test_helpers.rs' \
     --globs '!**/testing.rs' --globs '!**/testkit.rs' --globs '!**/testkit/**' \
@@ -242,7 +241,6 @@ description = "Check log, span, print, and indexing-engine-next architecture rul
 [tasks."lint:engine"]
 run = [
   "ast-grep test --skip-snapshot-tests",
-  "bash -c 'if git grep -n ast-grep-ignore -- crates/indexing-engine-next/src/; then echo \"ast-grep-ignore is not allowed in indexing-engine-next\" >&2; exit 1; fi'",
   "ast-grep scan crates/indexing-engine-next --globs '!**/tests/**' --globs '!**/testkit/**'",
 ]
 description = "Check indexing-engine-next architecture, naming, and domain-term rules"

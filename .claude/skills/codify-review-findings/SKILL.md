@@ -1,11 +1,11 @@
 ---
 name: codify-review-findings
 description: >-
-  Distill review findings, stepback refactors, and recurring Rust bugs into
-  deterministic clippy, ast-grep, or architecture rules and concise crate
-  AGENTS.md patterns after an MR or implementation run. Use after a human
-  review, agent review, or stepback refactor so the same finding does not
-  repeat.
+  Distill review findings, stepback refactors, and recurring Rust bugs in
+  crates/indexing-engine-next into deterministic clippy, ast-grep, or
+  architecture rules and concise crate AGENTS.md patterns after an MR or
+  implementation run. Use after a human review, agent review, or stepback
+  refactor on indexing-engine-next so the same finding does not repeat.
 version: 1.0.0
 ---
 

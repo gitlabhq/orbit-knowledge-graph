@@ -1,3 +1,24 @@
+id: indexing-engine-next-canonical-imports
+valid:
+  - 'use crate::api::lane::Lane;'
+  - 'use crate::ports::Backend;'
+  - 'use super::leases::Acquisition;'
+invalid:
+  - 'use crate::Engine;'
+  - 'use crate::backend::Backend;'
+  - 'use crate::event::Observer;'
+  - 'use crate::{engine::Engine};'
+  - 'use crate::{Engine, SubmitTask};'
+  - 'fn f() { let _ = crate::EngineBuilder::new; }'
+---
+id: indexing-engine-next-no-parent-escape
+valid:
+  - 'use super::NatsSettings;'
+  - 'use crate::api::lane::Lane;'
+invalid:
+  - 'use super::super::engine::Engine;'
+  - 'fn f() { let _ = super::super::engine::Engine::builder; }'
+---
 id: indexing-engine-next-api-layer
 valid:
   - 'use crate::api::lane::Lane;'
@@ -11,11 +32,14 @@ id: indexing-engine-next-protocol-layer
 valid:
   - 'use crate::api::config::LaneConfig;'
   - 'use std::time::{Duration, SystemTime};'
+  - 'fn decide(now: SystemTime) -> bool { true }'
 invalid:
   - 'use crate::ports::clock::Clock;'
   - 'use tokio::time::sleep;'
   - 'use async_trait::async_trait;'
   - '#[async_trait] trait Foo {}'
+  - 'async fn check() {}'
+  - 'fn wait(f: impl Future) { f.await; }'
   - 'fn now() -> SystemTime { SystemTime::now() }'
   - 'fn now() -> Instant { Instant::now() }'
 ---
@@ -37,9 +61,12 @@ invalid:
   - 'use crate::nats::NatsSettings;'
   - 'use crate::testkit::Testkit;'
   - 'use tokio::time::sleep;'
+  - 'use tokio::{time::sleep};'
   - 'async fn wait() { tokio::time::sleep(d).await; }'
+  - 'async fn wait() { tokio::select! { _ = tokio::time::sleep(d) => {} } }'
   - 'fn now() -> SystemTime { SystemTime::now() }'
   - 'fn now() -> Instant { Instant::now() }'
+  - 'fn pause() { std::thread::sleep(d); }'
 ---
 id: indexing-engine-next-loop-lane-isolation
 valid:
@@ -47,13 +74,16 @@ valid:
   - 'use super::leases::Acquisition;'
 invalid:
   - 'use crate::engine::loops::trigger::EventSource;'
+  - 'use crate::engine::loops::{trigger::EventSource};'
   - 'use super::super::reconcile::serve_reconcilers;'
+  - 'use super::super::{reconcile::serve_reconcilers};'
 ---
 id: indexing-engine-next-loop-trigger-isolation
 valid:
   - 'use crate::engine::schedule::Schedule;'
 invalid:
   - 'use crate::engine::loops::lane::Runner;'
+  - 'use crate::engine::loops::{lane::Runner};'
   - 'use super::super::reconcile::serve_reconcilers;'
 ---
 id: indexing-engine-next-loop-reconcile-isolation
@@ -62,6 +92,7 @@ valid:
 invalid:
   - 'use crate::engine::loops::lane::Runner;'
   - 'use super::super::trigger::EventSource;'
+  - 'use super::super::{trigger::EventSource};'
 ---
 id: indexing-engine-next-nats-layer
 valid:
@@ -71,4 +102,5 @@ invalid:
   - 'use crate::engine::Engine;'
   - 'use crate::testkit::Testkit;'
   - 'use tokio::sync::Mutex;'
+  - 'use tokio::sync::{Mutex, RwLock};'
   - 'struct Reader(tokio::sync::Mutex<u32>);'
