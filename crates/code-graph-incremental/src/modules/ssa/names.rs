@@ -177,7 +177,9 @@ impl<'t> Build<'_, '_, 't> {
                 continue;
             }
             if local == self.wildcard {
-                std::sync::Arc::make_mut(&mut self.wildcards).push(id);
+                self.chained
+                    .extend(self.wildcards.last().map(|&last| (id, last)));
+                self.wildcards.push(id);
             }
             let value = self.joined_import(local, Value::Of(id));
             self.define(name, local, value);
