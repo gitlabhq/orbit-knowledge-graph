@@ -83,7 +83,7 @@ stages:
     - stage: normalize
       rewrite:
         - '(callable_reference $N:simple_identifier)': '(__call (__callee @$N))'
-        - '(package_header $I:identifier)': '(kt_pkg (__package @$I $I) (__module_export (__import (__source @$I) (__source_path @$I | text(regex, "\.", "/") | text(regex, "$", "/*")) (__name "*"))))'
+        - '(package_header $I:identifier)': '(kt_pkg (__package @$I $I) %package_export($I))'
         - '(jump_expression (throw) $$$V)': '(__ssa_branch $$$V)'
         - '(null_literal)': '(__ssa_branch)'
         - '(jump_expression (return) $$$V)': '(__ssa_return $$$V)'

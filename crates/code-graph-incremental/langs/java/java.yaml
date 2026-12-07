@@ -52,8 +52,8 @@ stages:
       rewrite:
         - '(local_variable_declaration type: (type_identifier "var") declarator: (variable_declarator name: $N:identifier value: (cast_expression type: $T:type_identifier value: $V)))': '(local_variable_declaration type: $T declarator: (variable_declarator name: $N value: $V))'
         - '(__source_file #root !(java_pkg) $$$C)': '(__source_file @$ROOT (__module_export (__import (__source ".") (__source_path "./*") (__name "*"))) $$$C) #import_type@__import=WildcardImport'
-        - '(package_declaration $S:scoped_identifier)': '(java_pkg (__package @$S $S) (__module_export (__import (__source @$S) (__source_path @$S | text(regex, "\.", "/") | text(regex, "$", "/*")) (__name "*")))) #import_type@__import=WildcardImport'
-        - '(package_declaration $S:identifier)': '(java_pkg (__package @$S) (__module_export (__import (__source @$S) (__source_path @$S | text(regex, "\.", "/") | text(regex, "$", "/*")) (__name "*")))) #import_type@__import=WildcardImport'
+        - '(package_declaration $S:scoped_identifier)': '(java_pkg (__package @$S $S) %package_export($S)) #import_type@__import=WildcardImport'
+        - '(package_declaration $S:identifier)': '(java_pkg (__package @$S) %package_export($S)) #import_type@__import=WildcardImport'
         - '(generic_type $T:__member)': '$T'
         - '(array_type element: $T:__member)': '$T'
         - '(generic_type $T:type_identifier)': '(type_identifier @$T)'

@@ -32,8 +32,8 @@ stages:
   canonicalize:
     - stage: imports
       rewrite:
-        - '(namespace_declaration name: $N body: (declaration_list $$$B))': '(namespace_declaration (cs_pkg (__package @$N $N) (__module_export (__import (__source @$N) (__source_path @$N | text(regex, "\.", "/") | text(regex, "$", "/*")) (__name "*")))) $$$B) #import_type@__import=WildcardImport'
-        - '(file_scoped_namespace_declaration name: $N)': '(cs_pkg (__package @$N) (__module_export (__import (__source @$N) (__source_path @$N | text(regex, "\.", "/") | text(regex, "$", "/*")) (__name "*")))) #import_type@__import=WildcardImport'
+        - '(namespace_declaration name: $N body: (declaration_list $$$B))': '(namespace_declaration (cs_pkg (__package @$N $N) %package_export($N)) $$$B) #import_type@__import=WildcardImport'
+        - '(file_scoped_namespace_declaration name: $N)': '(cs_pkg (__package @$N) %package_export($N)) #import_type@__import=WildcardImport'
         - '(using_directive (static) $Q:qualified_name)': '(__import (__source @$Q $Q) (__source_path @$Q | text(regex, "\.", "/")) (__name "*")) #import_type=StaticImport #callable=true'
         - '(using_directive (static) $Q:identifier)': '%wildcard_import($Q) #import_type=StaticImport #callable=true'
         - '(using_directive name: $A:identifier $Q:qualified_name)': '(__import (__source @$Q $Q) (__source_path @$Q | text(regex, "^global::", "") | text(regex, "<.*$", "") | text(regex, "\.", "/")) (__name @$Q | text(regex, "<.*$", "") | text(regex, "(?s)^.*\.", "") | text(regex, "(?s)^.*::", "") (__alias @$A)))'
