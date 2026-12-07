@@ -238,7 +238,10 @@ impl QuotaService {
                     safe(CORRELATION_ID) = correlation_id.as_str(),
                     "quota gate decision: fail_closed"
                 );
-                Err(credits_exhausted_status(CHECK_FAILED_MESSAGE))
+                Err(credits_exhausted_status(
+                    CHECK_FAILED_MESSAGE,
+                    block_reason.as_deref(),
+                ))
             }
             QuotaGateDecision::Deny(block_reason) => {
                 info!(
@@ -254,9 +257,10 @@ impl QuotaService {
                     safe(CORRELATION_ID) = correlation_id.as_str(),
                     "quota gate decision: denied"
                 );
-                Err(credits_exhausted_status(deny_message(
+                Err(credits_exhausted_status(
+                    deny_message(block_reason.as_deref()),
                     block_reason.as_deref(),
-                )))
+                ))
             }
         }
     }
@@ -271,12 +275,12 @@ fn deny_message(block_reason: Option<&str>) -> &'static str {
     }
 }
 
-fn credits_exhausted_status(message: &str) -> Status {
-    let details = ErrorDetails::with_error_info(
-        REASON_GITLAB_CREDITS_EXHAUSTED,
-        ERROR_DOMAIN,
-        std::collections::HashMap::new(),
-    );
+fn credits_exhausted_status(message: &str, block_reason: Option<&str>) -> Status {
+    let metadata: std::collections::HashMap<String, String> = block_reason
+        .map(|reason| [("block_reason".to_owned(), reason.to_owned())].into())
+        .unwrap_or_default();
+    let details =
+        ErrorDetails::with_error_info(REASON_GITLAB_CREDITS_EXHAUSTED, ERROR_DOMAIN, metadata);
     Status::with_error_details(Code::ResourceExhausted, message, details)
 }
 
@@ -532,28 +536,22 @@ mod tests {
 
     #[tokio::test]
     async fn deny_message_maps_orbit_block_reasons() {
-        for (body, expected) in [
-            (
-                r#"{"block_reason":"orbit_user_deactivated"}"#,
-                ORBIT_USER_DEACTIVATED_MESSAGE,
-            ),
-            (
-                r#"{"block_reason":"orbit_user_limit_reached"}"#,
-                ORBIT_USER_LIMIT_REACHED_MESSAGE,
-            ),
-            (
-                r#"{"block_reason":"orbit_seat_limit_reached"}"#,
-                ORBIT_SEAT_LIMIT_REACHED_MESSAGE,
-            ),
-            (
-                r#"{"block_reason":"usage_not_allowed"}"#,
-                CREDITS_EXHAUSTED_MESSAGE,
-            ),
+        for (reason, expected) in [
+            ("orbit_user_deactivated", ORBIT_USER_DEACTIVATED_MESSAGE),
+            ("orbit_user_limit_reached", ORBIT_USER_LIMIT_REACHED_MESSAGE),
+            ("orbit_seat_limit_reached", ORBIT_SEAT_LIMIT_REACHED_MESSAGE),
+            ("usage_not_allowed", CREDITS_EXHAUSTED_MESSAGE),
         ] {
+            let body = format!(r#"{{"block_reason":"{reason}"}}"#).leak();
             let svc = service_for(deny_server(body).await);
             let err = svc.check(&inputs_with_source("mcp")).await.unwrap_err();
-            assert_eq!(err.code(), tonic::Code::ResourceExhausted, "{body}");
-            assert_eq!(err.message(), expected, "{body}");
+            assert_eq!(err.code(), tonic::Code::ResourceExhausted, "{reason}");
+            assert_eq!(err.message(), expected, "{reason}");
+            let error_info = err.get_error_details().error_info().cloned().unwrap();
+            assert_eq!(
+                error_info.metadata.get("block_reason").map(String::as_str),
+                Some(reason)
+            );
         }
     }
 
