@@ -87,7 +87,9 @@ impl<'t> Build<'t> {
         let boundary =
             move |n: Node<'_>| n.is(k.def) || n.is(k.lambda) || (n.is(k.scope) && n.sym() == label);
         let mut declarations: Vec<_> = scope
-            .descendants_pruned(boundary)
+            .preorder(|n| !boundary(n))
+            .into_iter()
+            .skip(1)
             .filter(|n| n.child_sym(k.declaration) == Some(label))
             .collect();
         declarations.sort_by_key(|n| !n.has(k.alias));

@@ -120,10 +120,8 @@ impl Cx<'_> {
     pub fn apply_staged(&mut self) {
         for (at, holder) in std::mem::take(&mut self.staged) {
             let t = self.store.tree_mut(at.tree);
-            for k in std::mem::take(&mut t.nodes[holder as usize].kids) {
-                t.nodes[k as usize].parent = at.node;
-                t.nodes[at.node as usize].kids.push(k);
-            }
+            let kids = t.nodes[holder as usize].kids.clone();
+            t.adopt(at.node, t.nodes[at.node as usize].kids.len(), &kids);
             for (k, v) in std::mem::take(&mut t.nodes[holder as usize].tags) {
                 t.set_tag(at.node, k, v);
             }
@@ -140,14 +138,8 @@ impl Cx<'_> {
         c.named.iter().find(|x| x.0 == n).map(|x| x.1.clone())
     }
     pub fn sym(&mut self, c: &Call, i: usize, env: &Env) -> String {
-        match c.args.get(i) {
-            Some(Expr::Lit(v)) => v.first().map(|x| self.text(*x)).unwrap_or_default(),
-            Some(e) => {
-                let v = self.eval(e, env);
-                v.first().map(|x| self.text(*x)).unwrap_or_default()
-            }
-            None => String::new(),
-        }
+        let v = self.arg(c, i, env);
+        v.first().map(|x| self.text(*x)).unwrap_or_default()
     }
     pub fn apply(&mut self, c: &Call, i: usize, env: &Env, x: Vals) -> Vals {
         match c.args.get(i) {
@@ -380,13 +372,5 @@ impl Cx<'_> {
             known.insert(n, vec![found]);
         }
         found
-    }
-    pub fn parent(&mut self, at: Loc) -> Option<Loc> {
-        let n = self.node(at);
-        let p = n.tree.nodes[at.node as usize].parent;
-        (p != NONE).then_some(Loc {
-            tree: at.tree,
-            node: p,
-        })
     }
 }

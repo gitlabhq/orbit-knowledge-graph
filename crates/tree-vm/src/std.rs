@@ -2,7 +2,7 @@ use regex::Regex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::base::{Loc, Val, Vals, dedup, intern, live};
+use crate::base::{Loc, Val, Vals, dedup, intern, live, preorder};
 use crate::eval::{Call, Cx, Expr, Module, Native};
 use crate::store::{Block, Key, Row};
 use crate::term::{Elem, Env};
@@ -214,25 +214,15 @@ fn roots(cx: &mut Cx<'_>, set: &Vals) -> Vec<Loc> {
 }
 
 fn within(cx: &mut Cx<'_>, at: Loc, stop: Option<&Elem>, env: &Env, scoped: bool) -> Vec<Loc> {
-    let mut out = Vec::new();
-    let mut stack = vec![(at, true)];
-    while let Some((p, open)) = stack.pop() {
-        out.push(p);
-        if !open {
-            continue;
+    preorder(at, |p| {
+        let shut = p != at
+            && (scoped && cx.program.scope_kinds.contains(&cx.node(p).kind())
+                || stop.is_some_and(|t| cx.matches(t, p, &mut env.clone())));
+        if shut {
+            return Vec::new();
         }
-        let kids = cx.node(p).tree.nodes[p.node as usize].kids.clone();
-        for k in kids.into_iter().rev() {
-            let l = Loc {
-                tree: p.tree,
-                node: k,
-            };
-            let shut = scoped && cx.program.scope_kinds.contains(&cx.node(l).kind())
-                || stop.is_some_and(|t| cx.matches(t, l, &mut env.clone()));
-            stack.push((l, !shut));
-        }
-    }
-    out
+        cx.node(p).children().map(|k| k.loc()).collect()
+    })
 }
 
 fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
@@ -285,8 +275,8 @@ fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                         .map(|k| k.loc())
                         .collect()
                 }
-                (_, "parent", _) => cx.parent(s).into_iter().collect(),
-                (_, "scope", _) => match cx.parent(s) {
+                (_, "parent", _) => cx.up(s, 1).into_iter().collect(),
+                (_, "scope", _) => match cx.up(s, 1) {
                     Some(p) => vec![cx.owner(p)],
                     None => Vec::new(),
                 },
@@ -394,7 +384,7 @@ fn build_index(cx: &mut Cx<'_>, c: &Call, env: &Env, r: Loc, t: &Elem, keyed: bo
         }
     }
     let root = cx.program.root;
-    let d = crate::term::root_depth(t, root).unwrap_or(0);
+    let d = crate::term::root_path(t, root).0;
     let mut all = Vec::new();
     let mut by_key: FxHashMap<u32, Vec<Loc>> = FxHashMap::default();
     for l in within(cx, r, stop.as_ref(), env, depth == 1) {

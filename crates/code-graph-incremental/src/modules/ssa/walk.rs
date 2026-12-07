@@ -118,7 +118,7 @@ impl<'t> Build<'t> {
                 .children()
                 .filter(|o| o.is(k.supertype) || o.has_tag(t.outer))
             {
-                for n in std::iter::once(outer).chain(outer.descendants_pruned(|_| false)) {
+                for n in outer.preorder(|_| true) {
                     self.record(n);
                     let id = self.id(n);
                     self.read_outside.insert(id);

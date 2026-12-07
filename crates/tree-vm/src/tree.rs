@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
-use crate::base::{Loc, Val, intern, resolve};
+use crate::base::{Loc, Val, intern, preorder, resolve};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EdgeKind(pub u16);
@@ -98,44 +98,56 @@ impl Tree {
         let field = self.nodes[old as usize].spec.field;
         for &n in new {
             self.detach(n);
-            self.nodes[n as usize].parent = p;
-            if self.nodes[n as usize].spec.field == 0 {
-                self.nodes[n as usize].spec.field = field;
+            let spec = &mut self.nodes[n as usize].spec;
+            if spec.field == 0 {
+                spec.field = field;
             }
         }
         if p == NONE {
             if let [one] = new {
                 self.root = *one;
                 for (k, v) in self.nodes[old as usize].tags.clone() {
-                    if !self.nodes[*one as usize].tags.iter().any(|t| t.0 == k) {
+                    if self.nodes[*one as usize].tags.iter().all(|t| t.0 != k) {
                         self.nodes[*one as usize].tags.push((k, v));
                     }
                 }
             }
             return;
         }
-        let kids = &mut self.nodes[p as usize].kids;
-        if let Some(i) = kids.iter().position(|k| *k == old) {
-            kids.splice(i..=i, new.iter().copied());
-        }
-        self.nodes[old as usize].parent = NONE;
+        let at = self.detach(old);
+        self.adopt(p, at, new);
     }
-    pub fn detach(&mut self, n: u32) {
-        let p = self.nodes[n as usize].parent;
-        if p != NONE {
-            self.nodes[p as usize].kids.retain(|k| *k != n);
-            self.nodes[n as usize].parent = NONE;
+    pub fn adopt(&mut self, parent: u32, at: usize, kids: &[u32]) {
+        for &k in kids {
+            self.detach(k);
+            self.nodes[k as usize].parent = parent;
         }
+        self.nodes[parent as usize]
+            .kids
+            .splice(at..at, kids.iter().copied());
+    }
+    pub fn detach(&mut self, n: u32) -> usize {
+        let p = self.nodes[n as usize].parent;
+        if p == NONE {
+            return 0;
+        }
+        self.nodes[n as usize].parent = NONE;
+        let kids = &mut self.nodes[p as usize].kids;
+        let at = kids
+            .iter()
+            .position(|k| *k == n)
+            .expect("child of its parent");
+        kids.remove(at);
+        at
     }
     pub fn order(&self, start: u32, children_first: bool) -> Vec<u32> {
-        let mut out = Vec::new();
-        let mut stack = vec![start];
-        while let Some(n) = stack.pop() {
-            if !self.mounts.iter().any(|m| m.0 == n) {
-                out.push(n);
-            }
-            let kids = self.nodes[n as usize].kids.iter().rev();
-            stack.extend(kids.filter(|k| !self.mounts.iter().any(|m| m.0 == **k)));
+        let mounted = |n: u32| self.mounts.iter().any(|m| m.0 == n);
+        let mut out = preorder(start, |n| {
+            let kids = &self.nodes[n as usize].kids;
+            kids.iter().copied().filter(|k| !mounted(*k)).collect()
+        });
+        if mounted(start) {
+            out.remove(0);
         }
         if children_first {
             out.reverse();
@@ -316,17 +328,13 @@ impl<'a> Node<'a> {
     pub fn children_of(self, kind: u32) -> impl Iterator<Item = Node<'a>> + 'a {
         self.children().filter(move |c| c.kind() == kind)
     }
-    pub fn descendants_pruned(
-        self,
-        stop: impl Fn(Node<'a>) -> bool + 'a,
-    ) -> impl Iterator<Item = Node<'a>> + 'a {
-        let mut stack: Vec<Node<'a>> = self.children().rev().collect();
-        std::iter::from_fn(move || {
-            let n = stack.pop()?;
-            if !stop(n) {
-                stack.extend(n.children().rev());
+    pub fn preorder(self, open: impl Fn(Node<'a>) -> bool) -> Vec<Node<'a>> {
+        preorder(self, |n| {
+            if n.id == self.id || open(n) {
+                n.children().collect()
+            } else {
+                Vec::new()
             }
-            Some(n)
         })
     }
 }

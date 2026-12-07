@@ -7,7 +7,7 @@ use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use crate::base::{Error, Val, intern};
 use crate::eval::{Body, Call, Case, Define, Expr};
-use crate::term::{Elem, Head, Item, Quant, Text, root_depth, root_kinds};
+use crate::term::{Elem, Head, Item, Quant, Text, root_path};
 
 #[derive(pest_derive::Parser)]
 #[grammar = "rules.pest"]
@@ -167,8 +167,7 @@ fn node(p: Pair<'_, Rule>) -> Elem {
         .into_inner()
         .map(|h| match h.as_rule() {
             Rule::any => Head::Any,
-            Rule::var => Head::Var(intern(&h.as_str()[1..])),
-            Rule::data => Head::Data(intern(&h.as_str()[1..])),
+            Rule::var | Rule::data => Head::Hole(sigil(h.as_str())),
             Rule::string => Head::Kind(intern(unquote(h.as_str()))),
             _ => match h.as_str() {
                 "_" => Head::Any,
@@ -229,16 +228,15 @@ fn text(p: Pair<'_, Rule>) -> Text {
             let body = unquote(p.as_str()).replace("\\/", "/");
             Text::Re(Regex::new(&body).unwrap_or_else(|_| Regex::new("$^").expect("regex")))
         }
-        Rule::data => Text::Data(intern(&p.as_str()[1..])),
+        Rule::data | Rule::var => Text::Hole(sigil(p.as_str())),
         Rule::splice => {
             let x = p.into_inner().next().expect("splice");
             match x.as_rule() {
-                Rule::var => Text::Var(intern(&x.as_str()[1..])),
+                Rule::var => Text::Hole(sigil(x.as_str())),
                 _ => Text::Hole(expr(x.into_inner().next().expect("expr"))),
             }
         }
         Rule::literal | Rule::number => Text::Lit(intern(p.as_str())),
-        Rule::var => Text::Var(intern(&p.as_str()[1..])),
         Rule::hole => Text::Hole(expr(p.into_inner().next().expect("expr"))),
         _ => Text::Lit(intern(p.as_str())),
     }
@@ -290,6 +288,13 @@ fn call_expr(path: &str, args: Vec<Expr>, named: Vec<(u32, Expr)>) -> Expr {
         args,
         named,
     }))
+}
+
+fn sigil(s: &str) -> Expr {
+    match s.split_at(1) {
+        ("%", name) => call_expr("data", vec![Expr::Lit(Val::sym(name).one())], Vec::new()),
+        (_, name) => Expr::Var(intern(name)),
+    }
 }
 
 fn atom(p: Pair<'_, Rule>) -> Expr {
@@ -394,9 +399,9 @@ pub fn cases(m: &[(String, Y)], root: u32) -> Result<Vec<Case>, Error> {
     m.iter()
         .map(|(k, v)| {
             let term = pattern(k)?;
-            let depth = root_depth(&term, root).unwrap_or(0);
+            let (depth, kinds) = root_path(&term, root);
             Ok(Case {
-                kinds: root_kinds(&term, root),
+                kinds,
                 term,
                 depth,
                 body: value(v.str())?,
