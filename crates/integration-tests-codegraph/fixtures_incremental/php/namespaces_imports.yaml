@@ -321,7 +321,7 @@ tests:
         AND callee.fqn = 'Vendor\Other\Bare\run'
       RETURN caller.fqn AS c
     assert:
-      - { row_count: 2 }
+      - { row_count: 1 }
 
   # ── FQN reference without import ────────────────────────────────
   - name: "Static call by fully-qualified name without use: \\Vendor\\Other\\Bare::call()"

@@ -64,6 +64,6 @@ tests:
       WHERE caller.fqn = 'App.GenericRunner.Run' AND callee.definition_type = 'Method'
       RETURN callee.fqn AS callee
     assert:
-      - { row_count: 3 }
+      - { row_count: 2 }
       - { row: { callee: Geo.C.M1 } }
       - { row: { callee: Geo.C.M3 } }

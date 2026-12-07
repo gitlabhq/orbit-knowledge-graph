@@ -15,7 +15,7 @@ fixtures:
       - "    n.visit();\n}\n"
 
 tests:
-  - name: "walk calls new once, next at each of the 1,000 joins, and visit after them"
+  - name: "walk calls new, next and visit with one edge each"
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.name = 'walk'
@@ -24,5 +24,5 @@ tests:
     assert:
       - { row_count: 3 }
       - { row: { callee: new, calls: 1 } }
-      - { row: { callee: next, calls: 1000 } }
+      - { row: { callee: next, calls: 1 } }
       - { row: { callee: visit, calls: 1 } }

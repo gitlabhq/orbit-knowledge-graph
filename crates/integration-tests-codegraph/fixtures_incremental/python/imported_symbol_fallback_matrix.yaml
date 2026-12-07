@@ -73,7 +73,7 @@ tests:
       WHERE caller.name = 'repeated_package_calls'
       RETURN sym.import_path AS path
     assert:
-      - { row_count: 2 }
+      - { row_count: 1 }
       - { row: { path: "urllib.parse" } }
 
   - name: "from imports target imported symbols"

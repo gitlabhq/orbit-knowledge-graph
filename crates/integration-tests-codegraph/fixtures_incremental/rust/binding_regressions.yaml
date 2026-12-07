@@ -147,7 +147,7 @@ tests:
       WHERE caller.name IN ['swapped', 'ignored', 'opaque', 'initializer_calls', 'before', 'after', 'unchanged']
       RETURN caller.name AS caller, callee.name AS target
     assert:
-      - { row_count: 8 }
+      - { row_count: 7 }
       - { row: { caller: swapped, target: second } }
       - { row: { caller: ignored, target: second } }
       - { row: { caller: initializer_calls, target: make } }
@@ -198,5 +198,5 @@ tests:
       WHERE callee.name = 'make'
       RETURN caller.name AS caller
     assert:
-      - { row_count: 3 }
+      - { row_count: 2 }
       - { column_values: { field: caller, values: [initializer_calls, initializer_calls, source_is_evaluated_once] } }

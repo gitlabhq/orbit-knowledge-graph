@@ -48,13 +48,13 @@ tests:
       - { row_count: 1 }
       - { row: { name: lookup } }
 
-  - name: "every call in a 340 KB expression links to the imported function"
+  - name: "the calls in a 340 KB expression give one edge to the imported function"
     query: |
       MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
       WHERE caller.name = 'total' AND callee.fqn = 'pkg.table.lookup'
       RETURN count(callee) AS n
     assert:
-      - { row: { n: 20000 } }
+      - { row: { n: 1 } }
 
   - name: "a byte order mark and CRLF line ends keep names and lines"
     query: |

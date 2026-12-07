@@ -376,7 +376,7 @@ tests:
       RETURN callee.fqn AS callee
     assert:
       # Two edges: the Point return-type reference and the new Point(...) call.
-      - { row_count: 2 }
+      - { row_count: 1 }
 
   - name: "RangeUser.span() calls explicit record method Range.length"
     query: |
@@ -426,7 +426,7 @@ tests:
       RETURN callee.fqn AS callee
     assert:
       # Two edges: the Inner return-type reference and the new Inner(...) call.
-      - { row_count: 2 }
+      - { row_count: 1 }
 
   - name: "Outer.use() calls nested record method Inner.doubled"
     query: |
@@ -457,7 +457,7 @@ tests:
       RETURN callee.fqn AS callee
       ORDER BY callee
     assert:
-      - { row_count: 4 }
+      - { row_count: 3 }
       - { row: { callee: "com.example.records.Circle.radius" } }
       - { row: { callee: "com.example.records.Rectangle.height" } }
       - { row: { callee: "com.example.records.Rectangle.width" } }

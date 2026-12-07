@@ -86,7 +86,7 @@ tests:
       WHERE caller.name = 'run'
       RETURN caller.file_path AS file, callee.name AS target
     assert:
-      - { row_count: 16 }
+      - { row_count: 12 }
       - { row: { file: local/main.swift, target: first } }
       - { row: { file: callable/main.swift, target: first } }
       - { row: { file: shadow/main.swift, target: First } }

@@ -590,12 +590,25 @@ impl Sink<'_> {
                 }
             }
         }
+        let mut seen = FxHashSet::default();
         for row in edges {
             let shape = &self.tables.shapes[row.shape()];
             let at = shape.table;
             let Some(nodes) = self.endpoints(&tables[at], shape, row, &ids) else {
                 continue;
             };
+            let content: Vec<_> = (tables[at].specs.iter())
+                .map(|spec| {
+                    let value = shape.column(&spec.name).and_then(|i| row.values[i]);
+                    match value {
+                        Some(Val::Node(loc)) => (Some(ids[&loc].0), None),
+                        value => (None, value),
+                    }
+                })
+                .collect();
+            if !seen.insert((at, content)) {
+                continue;
+            }
             let written = match shape.follows {
                 Some(column) => nodes
                     .iter()
