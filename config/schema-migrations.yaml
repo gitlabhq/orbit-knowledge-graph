@@ -4,7 +4,7 @@ migrations:
   scope: sdlc
   entities:
   - Note
-  note: "HAS_NOTE no longer maps legacy Epic notes to WorkItem: their noteable_id is an epic id, not a work item id (#1437). Note re-indexes so the dangling edges drop."
+  note: "Note and SystemNote no longer map legacy Epic notes to WorkItem: their noteable_id is an epic id, not a work item id (#1437). Note writes gl_edge, so this widens to a full rebuild and the dangling edges drop."
 - version: 137
   scope: code
   note: "CI images from image:, services: and image variables in .gitlab-ci.yml become ImportedSymbol rows; re-index code to backfill them."
