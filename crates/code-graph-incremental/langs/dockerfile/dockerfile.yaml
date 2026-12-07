@@ -62,8 +62,8 @@ stages:
         - '(__from $$$H)': '(__def $$$H)'
     - stage: tag-defs
       rewrite:
-        - use: class_def_tags
-        - '(__def (__variable))': '#callable=true #value=true #scoped=true'
+        - use: type_def_tags
+        - '(__def (__variable))': '#value=true #scoped=true'
     - use: tag_file_dir
 
   display:

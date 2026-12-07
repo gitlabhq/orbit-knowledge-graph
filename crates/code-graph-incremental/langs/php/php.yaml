@@ -118,7 +118,6 @@ stages:
         - '(__source_file)': '#scoped=module'
         - '(__def (__function|__method))': '#callable=true #scoped=function'
         - use: class_def_tags
-        - '(__def (__enum|__interface))': '#callable=true'
     - use: tag_file_dir
     - use: resolve_paths
 
