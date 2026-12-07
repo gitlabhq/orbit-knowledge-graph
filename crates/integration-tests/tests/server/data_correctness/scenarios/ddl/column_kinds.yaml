@@ -1,0 +1,66 @@
+config:
+  backends: [duckdb]
+  ontology_overlay: local_column_kinds
+  extra_seed:
+    gl_definition:
+      - { id: 15201, traversal_path: 1/100/1000/, project_id: 1000, branch: main, commit_sha: abc123, file_path: src/kinds.rs, definition_type: Function, start_line: 1, end_line: 2, start_byte: 0, end_byte: 10, start_char: 0, end_char: 5, fqn: "kinds::gold", name: gold, tier: gold, status: active }
+      - { id: 15202, traversal_path: 1/100/1000/, project_id: 1000, branch: main, commit_sha: abc123, file_path: src/kinds.rs, definition_type: Function, start_line: 1, end_line: 2, start_byte: 0, end_byte: 10, start_char: 0, end_char: 5, fqn: "kinds::plain", name: plain, status: migrating, archived: true }
+
+cases:
+  - name: low_cardinality_nullable_column_stores_null
+    description: The local DDL makes a LowCardinality(Nullable(String)) column a nullable VARCHAR, so a row without a tier stores null
+    query:
+      gql: |
+        MATCH (d:Definition) WHERE d.id IN [15201, 15202] AND d.tier IS NULL RETURN d.name LIMIT 10
+    expect:
+      nodes:
+        Definition:
+          ids: [15202]
+          filters:
+            name: plain
+
+  - name: low_cardinality_column_round_trips_as_string
+    description: A LowCardinality(Nullable(String)) value compares as a plain string
+    query:
+      gql: |
+        MATCH (d:Definition) WHERE d.id IN [15201, 15202] AND d.tier = 'gold' RETURN d.tier LIMIT 10
+    expect:
+      nodes:
+        Definition:
+          ids: [15201]
+          filters:
+            tier: gold
+
+  - name: enum8_column_round_trips_as_string
+    description: The local DDL stores an Enum8 column as VARCHAR, so its labels filter and return as strings
+    query:
+      gql: |
+        MATCH (d:Definition) WHERE d.id IN [15201, 15202] AND d.status = 'migrating' RETURN d.status LIMIT 10
+    expect:
+      nodes:
+        Definition:
+          ids: [15202]
+          filters:
+            status: migrating
+
+  - name: literal_default_fills_an_omitted_value
+    description: The local DDL keeps a literal false default, so a row seeded without the flag reads false
+    query:
+      gql: |
+        MATCH (d:Definition) WHERE d.id IN [15201, 15202] AND d.archived = false RETURN d.name LIMIT 10
+    expect:
+      nodes:
+        Definition:
+          ids: [15201]
+          filters:
+            name: gold
+
+  - name: clickhouse_only_default_is_dropped
+    description: The local DDL drops the now64 default, which DuckDB cannot run, so omitted times are null
+    query:
+      gql: |
+        MATCH (d:Definition) WHERE d.id IN [15201, 15202] AND d.indexed_at IS NULL RETURN d.name LIMIT 10
+    expect:
+      nodes:
+        Definition:
+          ids: [15201, 15202]

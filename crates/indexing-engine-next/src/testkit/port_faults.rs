@@ -4,9 +4,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use anyhow::anyhow;
 use async_trait::async_trait;
 
-use crate::backend::Backend;
-use crate::task::{TaskId, TaskProgress};
-use crate::versioned::{DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome};
+use crate::api::TaskId;
+use crate::ports::Backend;
+use crate::ports::queue::TaskProgress;
+use crate::ports::store::{DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome};
 
 struct FailEveryNthRead {
     progress: Arc<dyn VersionedStore<TaskId, TaskProgress>>,
