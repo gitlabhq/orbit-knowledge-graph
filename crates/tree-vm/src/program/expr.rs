@@ -59,6 +59,8 @@ pub enum Reduce {
     Each(u16, Box<Expr>),
     Min(u16, Box<Expr>),
     Max(u16, Box<Expr>),
+    Only,
+    Count,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,8 +176,9 @@ impl Expr {
             Expr::Group { set, key, reduce } => {
                 set.visit(f);
                 key.1.visit(f);
-                let (Reduce::Each(_, r) | Reduce::Min(_, r) | Reduce::Max(_, r)) = reduce;
-                r.visit(f);
+                if let Reduce::Each(_, r) | Reduce::Min(_, r) | Reduce::Max(_, r) = reduce {
+                    r.visit(f);
+                }
             }
             Expr::Reach {
                 start, each, by, ..
@@ -637,7 +640,7 @@ impl Scope<'_> {
             fail(
                 call.at,
                 "bad_call_shape",
-                "group(set, x => key, g => body | min_by(x => f) | max_by(x => f))",
+                "group(set, x => key, g => body | min_by(x => f) | max_by(x => f) | only | count)",
             )
         };
         let (set, rest) = self.operands(call)?;
@@ -653,6 +656,8 @@ impl Scope<'_> {
                 let (slot, body) = self.lambda(reduce)?;
                 Reduce::Each(slot, body)
             }
+            _ if word(reduce) == Some("only") => Reduce::Only,
+            _ if word(reduce) == Some("count") => Reduce::Count,
             _ => {
                 let b = bare(reduce);
                 let inner: Vec<Node<'_>> = b.children().skip(1).collect();

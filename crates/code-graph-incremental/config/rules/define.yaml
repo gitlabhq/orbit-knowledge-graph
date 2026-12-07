@@ -63,8 +63,7 @@ define:
   held_by_all(cand, types):
     body: 'map(intersect(text(map(types, tu => map(intersect(lineage(nodes(tu)), cand), tv => tu)), count), text(types, count)), tw => cand)'
   least(ROOT, common):
-    body: 'only($ROOT, difference(common, common | strictly_above))'
-  only(ROOT, set): 'map(intersect(text(set, count), 1), n => set)'
+    body: 'group(difference(common, common | strictly_above), x => "k", only)'
   class_value(ROOT):
     '_ when is_class(nodes($ROOT))': '$ROOT'
   lineage(ROOT): 'union($ROOT, union($ROOT, other_parts($ROOT)) | supers | lineage)'
@@ -409,7 +408,7 @@ define:
     '(__def (__type_alias) $T:__ssa_typed)': 'difference($T | type, $ROOT) | unaliased or visible(@$T, boundary($ROOT)) | unaliased'
     '_': '$ROOT'
   reference(ROOT):
-    body: 'difference(only($ROOT, $ROOT | type), first(parent($ROOT), $ROOT)) | named_value'
+    body: 'difference(group($ROOT | type, x => "k", only), first(parent($ROOT), $ROOT)) | named_value'
   source(ROOT):
     body:
       '_': '$ROOT | tail | record'
