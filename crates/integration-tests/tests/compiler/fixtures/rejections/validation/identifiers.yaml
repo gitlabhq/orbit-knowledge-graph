@@ -95,3 +95,33 @@ cases:
           phase: { json: json_dsl_parse, gql: gql_parse }
           reason: schema
           contains: { json: ["at /nodes/0/node_ids/0"], gql: ["node IDs must be signed 64-bit integers"] }
+
+  - name: A node variable with a Cyrillic homoglyph is rejected
+    query:
+      json: |
+        {"query_type": "traversal", "nodes": [{"id": "usеr", "entity": "User"}]}
+      gql: |
+        MATCH (usеr:User) RETURN usеr
+    physical:
+      clickhouse:
+        rejected:
+          phase: { json: json_dsl_parse, gql: gql_parse }
+          reason: { json: schema, gql: parse }
+          contains:
+            json: ['does not match "^[a-zA-Z_][a-zA-Z0-9_]{0,63}$" at /nodes/0/id']
+            gql: ["column 10: expected a node label or a property map"]
+
+  - name: A node variable in CJK characters is rejected
+    query:
+      json: |
+        {"query_type": "traversal", "nodes": [{"id": "用户", "entity": "User"}]}
+      gql: |
+        MATCH (用户:User) RETURN 用户
+    physical:
+      clickhouse:
+        rejected:
+          phase: { json: json_dsl_parse, gql: gql_parse }
+          reason: { json: schema, gql: parse }
+          contains:
+            json: ['does not match "^[a-zA-Z_][a-zA-Z0-9_]{0,63}$" at /nodes/0/id']
+            gql: ["column 8: expected a variable"]
