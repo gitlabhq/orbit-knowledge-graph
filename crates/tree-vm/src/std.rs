@@ -500,22 +500,22 @@ fn attr(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
         let got = match (tag, name.as_str()) {
             (Some(t), _) => n.tag(t),
             (_, "kind") => Some(Val::Sym(s.kind)),
-            (_, "text") => Some(Val::sym(n.text())),
-            (_, "start_line") => Some(Val::Int(s.start_row as i64)),
-            (_, "end_line") => Some(Val::Int(s.end_row as i64)),
-            (_, "start_col") => Some(Val::Int(s.start_col as i64)),
-            (_, "end_col") => Some(Val::Int(s.end_col as i64)),
+            (_, "text") => (!n.text().is_empty()).then(|| Val::sym(n.text())),
+            (_, "start_line") => Some(Val::Int(s.start_row as i64 + 1)),
+            (_, "end_line") => Some(Val::Int(s.end_row as i64 + 1)),
+            (_, "start_col") => Some(Val::Int(s.start_col as i64 + 1)),
+            (_, "end_col") => Some(Val::Int(s.end_col as i64 + 1)),
             (_, "start_byte") => Some(Val::Int(s.start as i64)),
             (_, "end_byte") => Some(Val::Int(s.end as i64)),
             (_, "id") => Some(Val::Int(l.node as i64)),
-            (_, "ref") => Some(Val::Int(((l.tree as i64) << 32) | l.node as i64)),
+            (_, "ref") => Some(Val::sym(&format!("{}:{}", l.tree, l.node))),
             (_, "tree") => Some(Val::sym(&n.tree.name.clone())),
-            (_, "span") => Some(Val::sym(&format!("{}-{}", s.start, s.end))),
+            (_, "span") => Some(Val::sym(&format!("{}:{}", s.start, s.end))),
             (_, "sibling") => n.parent().map(|p| {
                 let i = p
                     .children()
                     .take_while(|k| k.id != l.node)
-                    .filter(|k| k.kind() == s.kind)
+                    .filter(|k| k.named())
                     .count();
                 Val::Int(i as i64)
             }),
@@ -523,7 +523,7 @@ fn attr(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
         };
         out.extend(got);
     }
-    out
+    dedup(out)
 }
 
 fn data(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
