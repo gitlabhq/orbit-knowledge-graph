@@ -74,70 +74,109 @@ async fn serve_lane(
     let slots = Arc::new(Semaphore::new(slot_count));
     let mut runs = JoinSet::new();
 
-    while !*stop.borrow() {
-        let free = take_free_slots(&slots);
-        if free.is_empty() {
-            tokio::select! {
-                biased;
-                () = wait_for_stop(&mut stop) => break,
-                Some(joined) = runs.join_next() => resume_if_panicked(joined),
-                _freed = slots.acquire() => {}
-            }
-            continue;
-        }
-
-        let now = runner.engine.backend.clock.now().await;
-        if let Some(paused) = runner.find_pause(&lane, now) {
-            tokio::select! {
-                biased;
-                () = wait_for_stop(&mut stop) => break,
-                () = runner.engine.backend.clock.sleep(paused) => {}
-            }
-            continue;
-        }
-
-        let deliveries = match runner.engine.backend.queue.pull(&lane, free.len()).await {
-            Ok(deliveries) => deliveries,
-            Err(error) => {
-                let pull_failed = LaneEvent {
-                    at: now,
-                    lane: lane.clone(),
-                    step: LaneStep::PullFailed(Failure::new("pull_failed", error)),
-                };
-                runner
-                    .engine
-                    .observer
-                    .observe(&EngineEvent::Lane(pull_failed));
-                tokio::select! {
-                    biased;
-                    () = wait_for_stop(&mut stop) => break,
-                    () = runner.engine.backend.clock.sleep(PULL_RETRY) => {}
-                }
-                continue;
-            }
-        };
-
-        if deliveries.is_empty() {
-            tokio::select! {
-                biased;
-                () = wait_for_stop(&mut stop) => break,
-                Some(joined) = runs.join_next() => resume_if_panicked(joined),
-                () = runner.engine.backend.queue.wait_for_ready(&lane) => {}
-            }
-            continue;
-        }
-
-        for (delivery, slot) in deliveries.into_iter().zip(free) {
-            let delivered = EngineEvent::of_task(&delivery.message, now, TaskStep::Delivered);
-            runner.engine.observer.observe(&delivered);
-            let run = Arc::clone(&runner).run_delivered_task(delivery, Arc::clone(&config), slot);
-            runs.spawn(run);
-        }
+    while !*stop.borrow() && step_lane(&runner, &lane, &config, &slots, &mut runs, &mut stop).await
+    {
     }
 
     while let Some(joined) = runs.join_next().await {
         resume_if_panicked(joined);
     }
+}
+
+async fn step_lane(
+    runner: &Arc<Runner>,
+    lane: &LaneId,
+    config: &Arc<LaneConfig>,
+    slots: &Arc<Semaphore>,
+    runs: &mut JoinSet<()>,
+    stop: &mut watch::Receiver<bool>,
+) -> bool {
+    let free = take_free_slots(slots);
+    if free.is_empty() {
+        return wait_for_free_slot(slots, runs, stop).await;
+    }
+
+    let now = runner.engine.backend.clock.now().await;
+    if let Some(paused) = runner.find_pause(lane, now) {
+        return sleep_or_stop(runner, paused, stop).await;
+    }
+
+    let deliveries = match runner.engine.backend.queue.pull(lane, free.len()).await {
+        Ok(deliveries) => deliveries,
+        Err(error) => {
+            observe_pull_failure(runner, lane, now, error);
+            return sleep_or_stop(runner, PULL_RETRY, stop).await;
+        }
+    };
+
+    if deliveries.is_empty() {
+        return wait_for_ready_task(runner, lane, runs, stop).await;
+    }
+
+    for (delivery, slot) in deliveries.into_iter().zip(free) {
+        let delivered = EngineEvent::of_task(&delivery.message, now, TaskStep::Delivered);
+        runner.engine.observer.observe(&delivered);
+        let run = Arc::clone(runner).run_delivered_task(delivery, Arc::clone(config), slot);
+        runs.spawn(run);
+    }
+    true
+}
+
+async fn wait_for_free_slot(
+    slots: &Semaphore,
+    runs: &mut JoinSet<()>,
+    stop: &mut watch::Receiver<bool>,
+) -> bool {
+    tokio::select! {
+        biased;
+        () = wait_for_stop(stop) => false,
+        Some(joined) = runs.join_next() => {
+            resume_if_panicked(joined);
+            true
+        }
+        _freed = slots.acquire() => true,
+    }
+}
+
+async fn sleep_or_stop(
+    runner: &Runner,
+    duration: Duration,
+    stop: &mut watch::Receiver<bool>,
+) -> bool {
+    tokio::select! {
+        biased;
+        () = wait_for_stop(stop) => false,
+        () = runner.engine.backend.clock.sleep(duration) => true,
+    }
+}
+
+async fn wait_for_ready_task(
+    runner: &Runner,
+    lane: &LaneId,
+    runs: &mut JoinSet<()>,
+    stop: &mut watch::Receiver<bool>,
+) -> bool {
+    tokio::select! {
+        biased;
+        () = wait_for_stop(stop) => false,
+        Some(joined) = runs.join_next() => {
+            resume_if_panicked(joined);
+            true
+        }
+        () = runner.engine.backend.queue.wait_for_ready(lane) => true,
+    }
+}
+
+fn observe_pull_failure(runner: &Runner, lane: &LaneId, at: SystemTime, error: anyhow::Error) {
+    let pull_failed = LaneEvent {
+        at,
+        lane: lane.clone(),
+        step: LaneStep::PullFailed(Failure::new("pull_failed", error)),
+    };
+    runner
+        .engine
+        .observer
+        .observe(&EngineEvent::Lane(pull_failed));
 }
 
 fn take_free_slots(slots: &Arc<Semaphore>) -> Vec<OwnedSemaphorePermit> {

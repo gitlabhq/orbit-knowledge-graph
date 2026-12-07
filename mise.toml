@@ -230,6 +230,7 @@ description = "Run clippy lint checks"
 [tasks."lint:logs"]
 run = [
   "ast-grep test --skip-snapshot-tests",
+  "bash -c 'if git grep -n ast-grep-ignore -- crates/indexing-engine-next/src/; then echo \"ast-grep-ignore is not allowed in indexing-engine-next\" >&2; exit 1; fi'",
   """ast-grep scan crates \
     --globs '!**/tests/**' --globs '!**/tests.rs' --globs '!**/test_helpers.rs' \
     --globs '!**/testing.rs' --globs '!**/testkit.rs' --globs '!**/testkit/**' \
@@ -241,9 +242,21 @@ description = "Check log, span, print, and engine architecture rules (scripts/li
 [tasks."lint:engine"]
 run = [
   "ast-grep test --skip-snapshot-tests",
+  "bash -c 'if git grep -n ast-grep-ignore -- crates/indexing-engine-next/src/; then echo \"ast-grep-ignore is not allowed in indexing-engine-next\" >&2; exit 1; fi'",
   "ast-grep scan crates/indexing-engine-next --globs '!**/tests/**' --globs '!**/testkit/**'",
 ]
-description = "Check indexing-engine-next architecture and domain-term rules"
+description = "Check indexing-engine-next architecture, naming, and domain-term rules"
+
+[tasks."engine:verify"]
+run = [
+  "cargo fmt -p indexing-engine-next -- --check",
+  "mise run lint:engine",
+  "mise run lint:comments",
+  "uv run --quiet scripts/linting/prose_lint.py crates/indexing-engine-next/AGENTS.md",
+  "cargo clippy -p indexing-engine-next --all-targets --all-features -- -D warnings",
+  "cargo nextest run -p indexing-engine-next -E 'not binary(nats_containers)'",
+]
+description = "Run all fast checks and tests for indexing-engine-next (no Docker)"
 
 [tasks."lint:deps"]
 run = [

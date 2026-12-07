@@ -188,3 +188,23 @@ instructions:
          dispatcher-mode code (schema::migration and the migration-completion
          GC); do not flag those
       4. New edge or action routing without an end-to-end YAML scenario
+
+  - name: Indexing-engine-next crate guidance
+    fileFilters:
+      - "crates/indexing-engine-next/**/*.rs"
+    instructions: |
+      Review against crates/indexing-engine-next/AGENTS.md. Clippy, ast-grep
+      (mise run lint:engine), and tests/architecture.rs already enforce format,
+      comments, layer imports, clock calls, vague names, and panics, so skip
+      those and focus only on faults a reviewer would block the MR for:
+      1. A test that still passes when the behavior under test breaks
+      2. Policy (batching, lingering, retries, timers, or buffered messages)
+         leaking into src/nats/ or src/testkit/ instead of src/engine/ or
+         src/protocol/
+      3. A dropped or leaked in-flight handle, lease, or pending entry on
+         shutdown, select! cancellation, or mid-batch error, or a guard/retry
+         that hides a fault
+      4. A second copy of existing engine logic (name the first path) or a
+         vague name that slipped past the static naming rule
+      5. Audit or ledger metadata added to queue wire messages (TaskMessage)
+         or validation deferred to build time when parse time can reject it
