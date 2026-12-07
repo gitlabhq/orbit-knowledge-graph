@@ -13,12 +13,6 @@ data:
     cattr_writer]
   plural_associations: [has_many, has_and_belongs_to_many]
 
-shapes:
-  'override autoload(S)': '(__import (__source @$S | text(regex, "::[^:]+$", "")) (__source_path @$S | text(regex, "^::", "") | text(regex, "::", "/") | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower)) (__name @$S | text(regex, "^::", "") | text(regex, "(?s)^.*::", "")) (__constant @$S | text(regex, "^::", "")))'
-  'override autoload_receiver(R)': '(__import (__source @$R $R) (__source_path @$R | text(regex, "^::", "") | text(regex, "::", "/") | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower)) (__name @$R | text(regex, "(?s)^.*::", "")) (__constant @$R | text(regex, "^::", "")))'
-  'override autoload_constant(S)': '(__import (__source @$S | text(regex, "(::)?[^:]+$", "")) (__source_path @$S | text(regex, "::[^:]+$", "") | text(regex, "^::", "") | text(regex, "::", "/") | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower)) (__name @$S | text(regex, "(?s)^.*::", "")) (__constant @$S | text(regex, "^::", "")))'
-
-
 stages:
   canonicalize:
     - stage: rails-macros

@@ -23,8 +23,6 @@ stages:
         - '(namespace_use_clause $N:name alias: $A:name)': '(namespace_use_clause @$N (__alias @$A))'
         - '(namespace_use_clause $N:name)': '(namespace_use_clause @$N)'
         - '(namespace_use_declaration $P:namespace_name body: (namespace_use_group $$$CLAUSES:namespace_use_clause))': '(__import (__source @$P $P) (__source_path @$P | text(regex, "\\", "/")) $$$CLAUSES->__name)'
-        - '(scoped_call_expression scope: $Q:(qualified_name $N:name) name: $M arguments: $A)': '(php_fqn_ref (__import (__source @$Q $Q) (__source_path @$Q | text(regex, "\\", "/") | text(regex, "^/", "")) (__name @$N)) (scoped_call_expression scope: (name @$N) name: (name @$M) $A)) #synthesized@__import=true'
-        - '(object_creation_expression $Q:(qualified_name $N:name) $A:arguments)': '(php_fqn_ref (__import (__source @$Q $Q) (__source_path @$Q | text(regex, "\\", "/") | text(regex, "^/", "")) (__name @$N)) (object_creation_expression (name @$N) $A)) #synthesized@__import=true'
     - stage: normalize
       rewrite:
         - '(global_declaration $$$N:variable_name)': '(global_names $$$N=>global_name)'
@@ -70,7 +68,7 @@ stages:
       rewrite:
         - '(assignment_expression left: $N:__ivar right: $R:__call)': '(__binding $N (__rhs $R))'
         - '(assignment_expression left: $N:__ivar right: $R)': '(__binding $N (__rhs @$R $R))'
-        - '(assignment_expression left: $N:variable_name right: $R:__call|php_fqn_ref)': '(__binding @$N $N (__rhs $R))'
+        - '(assignment_expression left: $N:variable_name right: $R:__call)': '(__binding @$N $N (__rhs $R))'
         - '(assignment_expression left: $N:variable_name right: $R:__ssa_branch)': '%bind_call($N, $R)'
         - '(assignment_expression left: $N:variable_name right: $R:anonymous_function|arrow_function)': '(__binding @$N $N (__rhs $R))'
         - '(assignment_expression left: $N:variable_name right: $R)': '(__binding @$N $N (__rhs @$R $R))'

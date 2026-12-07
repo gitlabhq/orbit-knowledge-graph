@@ -19,11 +19,7 @@ define:
   dangling(ROOT):
     '(__name "*" (__alias)) when $ROOT | reach(imports, 1)': none
     '(__name "*")': none
-    '_ when intersect(import_of(unbacked($ROOT)), ''(_ #synthesized)'')': none
     '_ when $ROOT | reach(imports, 1) | settled': none
-    '_': '$ROOT'
-  unbacked(ROOT):
-    '_ when $ROOT | reach(imports, 1)': none
     '_': '$ROOT'
   settled(ROOT):
     '(__def #unproven)': none
