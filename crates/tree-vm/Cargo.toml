@@ -26,6 +26,7 @@ regex = { workspace = true }
 rayon = { workspace = true }
 rkyv = { workspace = true }
 hashbrown = { workspace = true }
+papaya = { workspace = true }
 rustc-hash = { workspace = true }
 serde = { workspace = true }
 serde-saphyr = { workspace = true }

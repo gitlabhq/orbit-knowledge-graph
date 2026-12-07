@@ -135,7 +135,7 @@ pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> 
                             let (reshaped, moved) =
                                 edit::apply(&mut slot.trees, k, engine, rules, &meter, edits);
                             cx.store
-                                .open(|t| t.drop(&[tag, shape][..1 + usize::from(reshaped)]));
+                                .drop_now(&[tag, shape][..1 + usize::from(reshaped)]);
                             if reshaped {
                                 frame.states.clear();
                             }
@@ -191,7 +191,7 @@ pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> 
             node: &node.name,
             tree: &tree,
         });
-        cx.store.open(|t| t.drop(&[tag, shape]));
+        cx.store.drop_now(&[tag, shape]);
         frame.states.clear();
         if let Some(slot) = held.as_mut() {
             slot.trees[k].recycle();
