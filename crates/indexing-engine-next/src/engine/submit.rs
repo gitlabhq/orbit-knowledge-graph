@@ -37,6 +37,25 @@ impl Engine {
         }
     }
 
+    pub async fn replay(&self, tenant: &Tenant, task: TaskId) -> anyhow::Result<TaskId> {
+        let Some(end) = self.ledger.task_end(tenant, task).await? else {
+            bail!(
+                "the ledger has no task {} of the tenant {tenant}",
+                task.as_uuid()
+            );
+        };
+        let Some(worker) = self.registry.find_worker_name(&end.worker) else {
+            bail!("no module registered the worker {}", end.worker);
+        };
+        let input = TaskInput {
+            worker,
+            key: end.key,
+            bytes: end.input,
+        };
+        self.submit_task(JobId::open(), end.tenant, input, end.lane, Some(task))
+            .await
+    }
+
     pub(crate) async fn fire_planner(
         &self,
         planner: &dyn ErasedPlanner,
@@ -44,7 +63,7 @@ impl Engine {
     ) -> Result<Option<String>, PlanError> {
         let plan = planner.plan(fired).await?;
         for task in plan.tasks {
-            self.submit_task(JobId::open(), task.tenant, task.input, task.lane)
+            self.submit_task(JobId::open(), task.tenant, task.input, task.lane, None)
                 .await?;
         }
         Ok(plan.next_page)
@@ -56,16 +75,17 @@ impl Engine {
         tenant: Tenant,
         input: TaskInput,
         lane: Lane,
+        replay_of: Option<TaskId>,
     ) -> anyhow::Result<TaskId> {
         let now = self.backend.clock.now().await;
         let message = TaskMessage::from_input(job, tenant, input, lane, now);
-        let (to_publish, already_pending) =
+        let (to_publish, already_pending, replay_of) =
             match add_unless_pending(self.backend.pending.as_ref(), message).await? {
-                PendingTask::Added(message) => (message, false),
-                PendingTask::AlreadyPending(old) => (old, true),
+                PendingTask::Added(message) => (message, false, replay_of),
+                PendingTask::AlreadyPending(old) => (old, true, None),
             };
         self.ledger
-            .record(LedgerEntry::submitted(&to_publish))
+            .record(LedgerEntry::submitted(&to_publish, replay_of))
             .await?;
         let submitted = TaskStep::Submitted { already_pending };
         self.observer
@@ -99,7 +119,7 @@ impl<'a, W: Worker> IntoFuture for SubmitTask<'a, W> {
             }
             let input = encode_input::<W>(&self.input)?;
             engine
-                .submit_task(JobId::open(), self.tenant, input, self.lane)
+                .submit_task(JobId::open(), self.tenant, input, self.lane, None)
                 .await
         })
     }

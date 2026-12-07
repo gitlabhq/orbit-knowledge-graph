@@ -89,6 +89,10 @@ impl Registry {
         self.workers.get(name).map(|entry| &entry.worker)
     }
 
+    pub(crate) fn find_worker_name(&self, name: &str) -> Option<&'static str> {
+        self.workers.get(name).map(|entry| entry.name)
+    }
+
     pub(crate) fn find_planner(&self, name: &str) -> Option<&Arc<dyn ErasedPlanner>> {
         self.planners.get(name).map(|entry| &entry.planner)
     }

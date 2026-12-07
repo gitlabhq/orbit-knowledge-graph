@@ -5,9 +5,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::anyhow;
 use async_trait::async_trait;
+use indexing_engine_next::TaskId;
 use indexing_engine_next::backend::Backend;
 use indexing_engine_next::backend::{Delivery, TaskMessage, TaskQueue};
-use indexing_engine_next::ledger::{JobSummary, Ledger, LedgerEntry};
+use indexing_engine_next::ledger::{JobSummary, Ledger, LedgerEntry, TaskEnd};
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::memory::MemoryBackend;
 use indexing_engine_next::testkit::{Testkit, fail_every_nth_progress_read};
@@ -69,6 +70,10 @@ impl Ledger for FailFirstSubmitted {
         key: &Key,
     ) -> anyhow::Result<Option<JobSummary>> {
         self.ledger.last_job(tenant, worker, key).await
+    }
+
+    async fn task_end(&self, tenant: &Tenant, task: TaskId) -> anyhow::Result<Option<TaskEnd>> {
+        self.ledger.task_end(tenant, task).await
     }
 }
 

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use async_trait::async_trait;
 use parking_lot::Mutex;
@@ -11,6 +11,8 @@ use crate::ports::ledger::{Ledger, LedgerEntry, TaskEnd, TaskResult};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskSummary {
+    pub task: TaskId,
+    pub replay_of: Option<TaskId>,
     pub key: Key,
     pub lane: Lane,
     pub attempts: u16,
@@ -26,7 +28,8 @@ pub struct MemoryLedger {
 #[derive(Default)]
 struct LedgerState {
     jobs: Vec<JobRecord>,
-    tasks: Vec<(String, TaskSummary)>,
+    tasks: Vec<TaskEnd>,
+    replays: HashMap<TaskId, TaskId>,
     submitted: HashSet<TaskId>,
     ended: HashSet<TaskId>,
 }
@@ -48,9 +51,18 @@ impl MemoryLedger {
         state
             .tasks
             .iter()
-            .filter(|(task_worker, _)| task_worker == worker)
-            .map(|(_, task)| task.clone())
+            .filter(|end| end.worker == worker)
+            .map(|end| summarize_task(end, state.replays.get(&end.task).copied()))
             .collect()
+    }
+
+    pub fn read_task_end(&self, tenant: &Tenant, task: TaskId) -> Option<TaskEnd> {
+        let state = self.state.lock();
+        state
+            .tasks
+            .iter()
+            .find(|end| &end.tenant == tenant && end.task == task)
+            .cloned()
     }
 
     pub fn read_last_job(&self, tenant: &Tenant, worker: &str, key: &Key) -> Option<JobSummary> {
@@ -75,6 +87,10 @@ impl Ledger for MemoryLedger {
         Ok(self.read_last_job(tenant, worker, key))
     }
 
+    async fn task_end(&self, tenant: &Tenant, task: TaskId) -> anyhow::Result<Option<TaskEnd>> {
+        Ok(self.read_task_end(tenant, task))
+    }
+
     async fn record(&self, entry: LedgerEntry) -> anyhow::Result<()> {
         let mut state = self.state.lock();
         match entry {
@@ -84,7 +100,8 @@ impl Ledger for MemoryLedger {
                 tenant,
                 worker,
                 key,
-            } => state.add_task(job, task, tenant, worker, key),
+                replay_of,
+            } => state.add_task(job, task, tenant, worker, key, replay_of),
             LedgerEntry::TaskEnded(end) => state.end_task(end),
         }
         Ok(())
@@ -96,9 +113,20 @@ impl LedgerState {
         self.jobs.iter_mut().find(|record| record.job == job)
     }
 
-    fn add_task(&mut self, job: JobId, task: TaskId, tenant: Tenant, worker: String, key: Key) {
+    fn add_task(
+        &mut self,
+        job: JobId,
+        task: TaskId,
+        tenant: Tenant,
+        worker: String,
+        key: Key,
+        replay_of: Option<TaskId>,
+    ) {
         if !self.submitted.insert(task) {
             return;
+        }
+        if let Some(original) = replay_of {
+            self.replays.insert(task, original);
         }
 
         if let Some(record) = self.find_job(job) {
@@ -132,19 +160,26 @@ impl LedgerState {
             record.failed |= matches!(end.result, TaskResult::DeadLetter { .. });
         }
 
-        let (error_class, error_message) = match end.result {
-            TaskResult::NoChange => return,
-            TaskResult::Done => (None, None),
-            TaskResult::DeadLetter { class, reason } => (Some(class), Some(reason)),
-        };
-        let summary = TaskSummary {
-            key: end.key,
-            lane: end.lane,
-            attempts: end.attempts,
-            error_class,
-            error_message,
-        };
-        self.tasks.push((end.worker, summary));
+        if end.result == TaskResult::NoChange {
+            return;
+        }
+        self.tasks.push(end);
+    }
+}
+
+fn summarize_task(end: &TaskEnd, replay_of: Option<TaskId>) -> TaskSummary {
+    let (error_class, error_message) = match &end.result {
+        TaskResult::Done | TaskResult::NoChange => (None, None),
+        TaskResult::DeadLetter { class, reason } => (Some(*class), Some(reason.clone())),
+    };
+    TaskSummary {
+        task: end.task,
+        replay_of,
+        key: end.key.clone(),
+        lane: end.lane.clone(),
+        attempts: end.attempts,
+        error_class,
+        error_message,
     }
 }
 

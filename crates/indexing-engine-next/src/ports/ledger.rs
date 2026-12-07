@@ -19,18 +19,20 @@ pub enum LedgerEntry {
         tenant: Tenant,
         worker: String,
         key: Key,
+        replay_of: Option<TaskId>,
     },
     TaskEnded(TaskEnd),
 }
 
 impl LedgerEntry {
-    pub(crate) fn submitted(message: &TaskMessage) -> Self {
+    pub(crate) fn submitted(message: &TaskMessage, replay_of: Option<TaskId>) -> Self {
         Self::TaskSubmitted {
             job: message.job,
             task: message.task,
             tenant: message.tenant.clone(),
             worker: message.worker.clone(),
             key: message.key.clone(),
+            replay_of,
         }
     }
 }
@@ -39,12 +41,14 @@ impl LedgerEntry {
 pub struct TaskEnd {
     pub job: JobId,
     pub task: TaskId,
+    pub tenant: Tenant,
     pub worker: String,
     pub key: Key,
     pub lane: Lane,
     pub attempts: u16,
     pub rows: BTreeMap<&'static str, u64>,
     pub result: TaskResult,
+    pub input: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +68,8 @@ pub trait Ledger: Send + Sync {
         worker: &str,
         key: &Key,
     ) -> anyhow::Result<Option<JobSummary>>;
+
+    async fn task_end(&self, tenant: &Tenant, task: TaskId) -> anyhow::Result<Option<TaskEnd>>;
 }
 
 pub struct LogLedger;
@@ -82,6 +88,10 @@ impl<L: Ledger + ?Sized> Ledger for Arc<L> {
     ) -> anyhow::Result<Option<JobSummary>> {
         L::last_job(self, tenant, worker, key).await
     }
+
+    async fn task_end(&self, tenant: &Tenant, task: TaskId) -> anyhow::Result<Option<TaskEnd>> {
+        L::task_end(self, tenant, task).await
+    }
 }
 
 #[async_trait]
@@ -96,6 +106,10 @@ impl Ledger for LogLedger {
 
     async fn last_job(&self, _: &Tenant, _: &str, _: &Key) -> anyhow::Result<Option<JobSummary>> {
         bail!("the log ledger keeps no jobs")
+    }
+
+    async fn task_end(&self, _: &Tenant, _: TaskId) -> anyhow::Result<Option<TaskEnd>> {
+        bail!("the log ledger keeps no tasks")
     }
 }
 

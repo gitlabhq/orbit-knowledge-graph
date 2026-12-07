@@ -217,6 +217,7 @@ impl Runner {
                 message.tenant.clone(),
                 child,
                 message.lane.clone(),
+                None,
             );
             if let Err(error) = submitted.await {
                 return self
@@ -405,12 +406,14 @@ impl Runner {
         let end = TaskEnd {
             job: message.job,
             task: message.task,
+            tenant: message.tenant.clone(),
             worker: message.worker.clone(),
             key: message.key.clone(),
             lane: message.lane.clone(),
             attempts: run.progress.attempts_used + 1,
             rows,
             result,
+            input: message.input.clone(),
         };
         self.engine.ledger.record(LedgerEntry::TaskEnded(end)).await
     }

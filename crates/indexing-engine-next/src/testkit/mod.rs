@@ -14,6 +14,7 @@ use serde::Serialize;
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::watch;
 
+use crate::api::TaskId;
 use crate::api::config::LaneConfig;
 use crate::api::lane::Lane;
 use crate::api::payload::{Key, Tenant};
@@ -127,6 +128,10 @@ impl Testkit {
         if let Err(error) = self.pod.engine.campaign(P::NAME, tag).await {
             panic!("the campaign {tag} of {} failed: {error}", P::NAME);
         }
+    }
+
+    pub async fn replay(&self, tenant: &Tenant, task: TaskId) -> anyhow::Result<TaskId> {
+        self.pod.engine.replay(tenant, task).await
     }
 
     pub async fn run_until_idle(&self) {

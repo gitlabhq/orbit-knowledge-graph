@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use indexing_engine_next::TaskId;
 use indexing_engine_next::ledger::{Ledger, LedgerEntry, LogLedger, TaskEnd, TaskResult};
-use indexing_engine_next::{JobId, Key, Lane};
+use indexing_engine_next::{JobId, Key, Lane, Tenant};
 use uuid::Uuid;
 
 #[derive(Clone, Default)]
@@ -44,6 +44,7 @@ async fn a_dead_letter_logs_its_worker_attempts_and_reason() {
     let end = TaskEnd {
         job: JobId::new(Uuid::from_u128(1)),
         task: TaskId::new(Uuid::from_u128(2)),
+        tenant: Tenant::new("tenant-1"),
         worker: "namespace.deletion".to_owned(),
         key: Key::new("namespace", 9),
         lane: Lane::DEFAULT,
@@ -53,6 +54,7 @@ async fn a_dead_letter_logs_its_worker_attempts_and_reason() {
             class: "failed",
             reason: "the store did not answer".to_owned(),
         },
+        input: b"{}".to_vec(),
     };
 
     let logs = record_and_capture(LedgerEntry::TaskEnded(end)).await;
