@@ -138,12 +138,12 @@ fn typed_edges_check_endpoint_types_and_keep_pair_support() {
 #[test]
 fn compile_errors_assert_the_rejection_reason() {
     let query = json!({"gql": "CREATE (d:Definition)"});
-    run_suite(query.clone(), "compile_error: schema");
-    run_suite(query.clone(), "compile_error: {duckdb: schema, gql: parse}");
+    run_suite(query.clone(), "compile_error: parse");
+    run_suite(query.clone(), "compile_error: {duckdb: parse, gql: schema}");
     rejects(
         query.clone(),
-        "compile_error: parse",
-        "rejected as schema, expected parse",
+        "compile_error: schema",
+        "rejected as parse, expected schema",
     );
     rejects(
         query.clone(),
@@ -167,11 +167,11 @@ fn compile_errors_assert_the_rejection_reason() {
     );
     run_suite(
         query.clone(),
-        "compile_error: schema\ncompile_error_not_contains: [MERGE, DROP]",
+        "compile_error: parse\ncompile_error_not_contains: [MERGE, DROP]",
     );
     rejects(
         query.clone(),
-        "compile_error: schema\ncompile_error_not_contains: ['Orbit query sy.tax']",
+        "compile_error: parse\ncompile_error_not_contains: ['Orbit query sy.tax']",
         "compile error shows /Orbit query sy.tax/",
     );
     rejects(

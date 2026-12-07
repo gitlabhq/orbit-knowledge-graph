@@ -9,7 +9,7 @@ cases:
       clickhouse:
         rejected:
           phase: gql_parse
-          reason: schema
+          reason: { json: schema, gql: parse }
           contains:
             - expected end of query, ORDER BY, SKIP, LIMIT, or DEBUG
           not_contains:
