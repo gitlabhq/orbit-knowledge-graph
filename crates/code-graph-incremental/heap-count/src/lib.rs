@@ -1,4 +1,4 @@
-//! A global allocator that counts live bytes and allocations per tag and size class, and records a backtrace for each allocation of 1 GiB or more.
+//! A global allocator that counts live bytes and allocations per tag and size class, and records a backtrace for each allocation at or above a threshold (1 GiB by default).
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -16,6 +16,7 @@ static COUNTS: [Counts; THREADS] =
     [const { Counts([const { [const { AtomicI64::new(0) }; 2] }; CELLS]) }; THREADS];
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 static BIG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static BIG_AT: AtomicUsize = AtomicUsize::new(1 << 30);
 
 thread_local! {
     static SLOT: Cell<usize> = const { Cell::new(usize::MAX) };
@@ -46,6 +47,11 @@ pub fn live() -> Vec<(u16, u8, i64, i64)> {
 }
 
 /// Takes the backtraces recorded since the last call, each led by the allocation size.
+/// Records a backtrace for each later allocation of at least `bytes`.
+pub fn trace_from(bytes: usize) {
+    BIG_AT.store(bytes, Relaxed);
+}
+
 pub fn take_big() -> Vec<String> {
     std::mem::take(&mut *BIG.lock().unwrap_or_else(|e| e.into_inner()))
 }
@@ -71,9 +77,12 @@ fn count(tag: u16, size: usize, sign: i64) {
     cell[1].fetch_add(sign, Relaxed);
 }
 
-fn big(size: usize) {
-    if size >= 1 << 30 && INSIDE.try_with(|i| !i.replace(true)).unwrap_or(false) {
-        let trace = format!("{size}\n{}", std::backtrace::Backtrace::force_capture());
+fn big(tag: u16, size: usize) {
+    if size >= BIG_AT.load(Relaxed) && INSIDE.try_with(|i| !i.replace(true)).unwrap_or(false) {
+        let trace = format!(
+            "{size} tag {tag}\n{}",
+            std::backtrace::Backtrace::force_capture()
+        );
         BIG.lock().unwrap_or_else(|e| e.into_inner()).push(trace);
         let _ = INSIDE.try_with(|i| i.set(false));
     }
@@ -93,7 +102,7 @@ unsafe impl GlobalAlloc for Counting {
         let tag = TAG.try_with(Cell::get).unwrap_or(0);
         unsafe { base.cast::<u16>().write(tag) };
         count(tag, layout.size(), 1);
-        big(layout.size());
+        big(tag, layout.size());
         unsafe { base.add(h) }
     }
 
@@ -120,7 +129,7 @@ unsafe impl GlobalAlloc for Counting {
         }
         count(tag, layout.size(), -1);
         count(tag, new_size, 1);
-        big(new_size);
+        big(tag, new_size);
         unsafe { moved.add(h) }
     }
 }
