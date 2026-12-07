@@ -105,8 +105,8 @@ tests:
       WHERE caller.fqn = 'Loader::run'
       RETURN target.fqn AS name
     assert:
-      - { row_count: 5 }
-      - { column_values: { field: name, values: [ApplicationRecord, "ApplicationRecord::find", "ApplicationRecord::create", Post, "Post::run"] } }
+      - { row_count: 4 }
+      - { column_values: { field: name, values: ["ApplicationRecord::find", "ApplicationRecord::create", Post, "Post::run"] } }
 
   - name: Application render method resolves
     query: |

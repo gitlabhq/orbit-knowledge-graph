@@ -28,7 +28,11 @@ define:
     body: 'first(super(ROOT), constant_ref($ROOT))'
   constant_ref(ROOT):
     body:
+      '_ when outside($ROOT | text(regex, "::.*$", "") | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower), %external)': 'required($ROOT, declared_constant(text($ROOT)))'
       '_ when $ROOT | text(match, "^[A-Z][A-Za-z0-9_]*(::[A-Z][A-Za-z0-9_]*)*$")': 'first($ROOT | outer_namespace | constant_def(text($ROOT)), declared_constant(text($ROOT)))'
+  required(ROOT, defs):
+    body:
+      '_ when intersect(file(defs), reach(file($ROOT), ''(__import)'' by "x", key: "x") | modules)': 'defs'
   outer_namespace(ROOT):
     '$P:(__def (__class) $ROOT)': '$P'
     '$P:(_ $ROOT)': '$P | outer_namespace'

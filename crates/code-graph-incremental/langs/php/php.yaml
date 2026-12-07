@@ -14,6 +14,13 @@ data:
   member_calls: [member_call_expression, nullsafe_member_call_expression]
   loops: [foreach_statement, for_statement, while_statement, do_statement]
 
+define:
+  override resolved(ROOT):
+    body: 'first(super(ROOT), declared_fqn($ROOT))'
+  declared_fqn(ROOT):
+    body:
+      '_ when $ROOT | text(match, "\\")': 'parent(reach(files, ''(__source_file $P:__package (__def $ROOT:__defname))'' by package_path($P) | union($ROOT) | text(join, "/"), key: package_path($ROOT)))'
+
 stages:
   canonicalize:
     - stage: imports
@@ -28,6 +35,7 @@ stages:
         - '(global_declaration $$$N:variable_name)': '(global_names $$$N=>global_name)'
         - '(namespace_definition name: $N:namespace_name body: (compound_statement $$$B))': '(namespace_definition (php_pkg (__package @$N) (__module_export (__import (__source @$N) (__source_path @$N | text(regex, "\\", "/") | text(regex, "$", "/*")) (__name "*")))) $$$B)'
         - '(namespace_definition name: $N:namespace_name)': '(php_pkg (__package @$N $N) (__module_export (__import (__source @$N) (__source_path @$N | text(regex, "\\", "/") | text(regex, "$", "/*")) (__name "*"))))'
+        - '(qualified_name $N:name) when @$ROOT | text(match, "^\\")': '(name @$ROOT | text(regex, "^\\", ""))'
         - '(qualified_name $N:name)': '(name @$N)'
         - '(named_type $N:name)': '(named_type @$N)'
         - '(optional_type $T:named_type)': '(named_type @$T)'
