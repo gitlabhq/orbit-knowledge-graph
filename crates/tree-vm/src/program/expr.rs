@@ -892,9 +892,10 @@ impl Scope<'_> {
                     .ok_or_else(|| fail(call.at, "regex_literal", "a regex is a quoted literal"))?;
                 let re = regex::Regex::new(src)
                     .map_err(|e| fail(call.at, "bad_regex", format!("{src}: {e}")))?;
+                let replacement = arg(1)?;
                 let mut regexes = self.regexes.borrow_mut();
                 regexes.push(re);
-                TextOp::Regex(regexes.len() as u32 - 1, arg(1)?)
+                TextOp::Regex(regexes.len() as u32 - 1, replacement)
             }
             _ => return Err(shape()),
         };

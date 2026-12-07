@@ -29,6 +29,20 @@ shapes:
   'autoload_constant(S)': ~
 
 define:
+  override modules(ROOT):
+    '(__import) when outside($ROOT | attr(tag: resolved_source), %external)': 'super(ROOT)'
+    '(__import $C:__constant)': 'file(constant_def(outer_namespace($ROOT), text($C)) or declared_constant(text($C)))'
+    '_': 'super(ROOT)'
+  outer_namespace(ROOT):
+    '$P:(__def (__class) $ROOT)': '$P'
+    '$P:(_ $ROOT)': '$P | outer_namespace'
+  lexical_name(ROOT):
+    '(__def $N:__defname) when $ROOT | outer_namespace': '$ROOT | outer_namespace | lexical_name | text(regex, "$", text($N) | text(regex, "^", "::"))'
+    '(__def $N:__defname)': 'text($N)'
+  declared_constant(name): 'reach(files, ''(__def)'' by lexical_name($ROOT), key: name)'
+  constant_def(ROOT, name):
+    '(__def) when declared_constant($ROOT | lexical_name | text(regex, "$", name | text(regex, "^", "::")))': 'declared_constant($ROOT | lexical_name | text(regex, "$", name | text(regex, "^", "::")))'
+    '(__def)': '$ROOT | outer_namespace | constant_def(name)'
   receiver_source(ROOT):
     '$P:(__source $ROOT)': '$P'
   override receiver_imports(ROOT):
@@ -58,9 +72,9 @@ stages:
       rewrite:
         - '(rb_send_name $N:simple_symbol)': '(rb_literal_method @$N | text(regex, "^:", ""))'
         - '(rb_send_name (string !(interpolation) $N:string_content))': '(rb_literal_method @$N)'
-        - '(rb_include)': '(rb_synth (__supertype @$ROOT | text(regex, "(?s)^.*::", "")) (__import (__source @$ROOT | text(regex, "(::)?[^:]+$", "")) (__source_path @$ROOT | text(regex, "^::", "") | text(regex, "::", "/") | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower)) (__name @$ROOT | text(regex, "(?s)^.*::", "")))) #import_type@__import=Include'
-        - '(rb_extend)': '(rb_synth (__supertype @$ROOT | text(regex, "(?s)^.*::", "")) (__import (__source @$ROOT | text(regex, "(::)?[^:]+$", "")) (__source_path @$ROOT | text(regex, "^::", "") | text(regex, "::", "/") | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower)) (__name @$ROOT | text(regex, "(?s)^.*::", "")))) #import_type@__import=Extend'
-        - '(rb_prepend)': '(rb_synth (__supertype @$ROOT | text(regex, "(?s)^.*::", "")) (__import (__source @$ROOT | text(regex, "(::)?[^:]+$", "")) (__source_path @$ROOT | text(regex, "^::", "") | text(regex, "::", "/") | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower)) (__name @$ROOT | text(regex, "(?s)^.*::", "")))) #import_type@__import=Prepend'
+        - '(rb_include)': '(rb_synth (__supertype @$ROOT | text(regex, "(?s)^.*::", "")) (__import (__source @$ROOT | text(regex, "(::)?[^:]+$", "")) (__source_path @$ROOT | text(regex, "^::", "") | text(regex, "::", "/") | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower)) (__name @$ROOT | text(regex, "(?s)^.*::", "")) (__constant @$ROOT | text(regex, "^::", "")))) #import_type@__import=Include'
+        - '(rb_extend)': '(rb_synth (__supertype @$ROOT | text(regex, "(?s)^.*::", "")) (__import (__source @$ROOT | text(regex, "(::)?[^:]+$", "")) (__source_path @$ROOT | text(regex, "^::", "") | text(regex, "::", "/") | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower)) (__name @$ROOT | text(regex, "(?s)^.*::", "")) (__constant @$ROOT | text(regex, "^::", "")))) #import_type@__import=Extend'
+        - '(rb_prepend)': '(rb_synth (__supertype @$ROOT | text(regex, "(?s)^.*::", "")) (__import (__source @$ROOT | text(regex, "(::)?[^:]+$", "")) (__source_path @$ROOT | text(regex, "^::", "") | text(regex, "::", "/") | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower)) (__name @$ROOT | text(regex, "(?s)^.*::", "")) (__constant @$ROOT | text(regex, "^::", "")))) #import_type@__import=Prepend'
         - '(rb_attr)': '(__def (__defname @$ROOT | text(regex, "^:", "")) (__property)) #flavor=attribute'
         - '(rb_method $$$B)': '(__def (__defname @$ROOT | text(regex, "^:", "")) (__method) $$$B)'
         - '(rb_scope $$$B)': '(__def (__defname @$ROOT | text(regex, "^:", "")) (__method) $$$B) #flavor=static'

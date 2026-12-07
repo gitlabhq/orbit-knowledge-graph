@@ -7,9 +7,6 @@ module:
   imports: [ruby]
 
 data:
-  source_roots:
-    extend: true
-    items: [models, concerns, services, controllers, workers, helpers, policies, finders, jobs, mailers, app]
   external: [rails, active_record, active_model, active_support, action_controller, action_dispatch, action_view,
     action_mailer, action_cable, active_job, active_storage, action_mailbox, action_text, arel]
   class_attributes: [class_attribute, mattr_accessor, mattr_reader, mattr_writer, cattr_accessor, cattr_reader,
@@ -17,13 +14,10 @@ data:
   plural_associations: [has_many, has_and_belongs_to_many]
 
 shapes:
-  'override autoload(S)': '(__import (__source @$S | text(regex, "::[^:]+$", "")) (__source_path @$S | text(regex, "^::", "") | text(regex, "::", "/") | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower)) (__name @$S | text(regex, "^::", "") | text(regex, "(?s)^.*::", "")))'
-  'override autoload_receiver(R)': '(__import (__source @$R $R) (__source_path @$R | text(regex, "^::", "") | text(regex, "::", "/") | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower)) (__name @$R | text(regex, "(?s)^.*::", "")))'
-  'override autoload_constant(S)': '(__import (__source @$S | text(regex, "(::)?[^:]+$", "")) (__source_path @$S | text(regex, "::[^:]+$", "") | text(regex, "^::", "") | text(regex, "::", "/") | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower)) (__name @$S | text(regex, "(?s)^.*::", "")))'
+  'override autoload(S)': '(__import (__source @$S | text(regex, "::[^:]+$", "")) (__source_path @$S | text(regex, "^::", "") | text(regex, "::", "/") | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower)) (__name @$S | text(regex, "^::", "") | text(regex, "(?s)^.*::", "")) (__constant @$S | text(regex, "^::", "")))'
+  'override autoload_receiver(R)': '(__import (__source @$R $R) (__source_path @$R | text(regex, "^::", "") | text(regex, "::", "/") | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower)) (__name @$R | text(regex, "(?s)^.*::", "")) (__constant @$R | text(regex, "^::", "")))'
+  'override autoload_constant(S)': '(__import (__source @$S | text(regex, "(::)?[^:]+$", "")) (__source_path @$S | text(regex, "::[^:]+$", "") | text(regex, "^::", "") | text(regex, "::", "/") | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower)) (__name @$S | text(regex, "(?s)^.*::", "")) (__constant @$S | text(regex, "^::", "")))'
 
-define:
-  modules(ROOT):
-    '(__import)': 'super(ROOT) or file(reach(files, ''(__source_file (__def $N:__defname))'' by $N | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower), key: $ROOT | attr(tag: resolved_source) | text(regex, "(?s)/.*$", "")))'
 
 stages:
   canonicalize:
