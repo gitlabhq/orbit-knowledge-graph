@@ -133,7 +133,7 @@ cases:
       clickhouse:
         rejected:
           phase: { json: json_dsl_parse, gql: gql_parse }
-          reason: schema
+          reason: { json: schema, gql: parse }
           contains: { json: ["value is greater than the maximum of 3 at /path/max_depth"], gql: ["a hop count from 1 to 3"] }
 
   - name: Outgoing neighbors with 1 relationship type are accepted by both frontends

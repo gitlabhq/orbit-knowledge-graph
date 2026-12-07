@@ -265,11 +265,7 @@ mod tests {
                 compile("not a query", fe, &ONTOLOGY, &security_ctx()).expect_err("must reject");
             let after = crate::metrics::COUNT_ERR_HITS.load(Ordering::Relaxed);
             assert!(
-                matches!(
-                    (fe, &err),
-                    (Frontend::JsonDsl, QueryError::Parse(_))
-                        | (Frontend::Gql, QueryError::Validation(_))
-                ),
+                matches!(err, QueryError::Parse(_)),
                 "unexpected error: {err:?}"
             );
             assert!(
