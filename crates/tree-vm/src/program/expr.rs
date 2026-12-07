@@ -17,7 +17,6 @@ pub enum Expr {
     Lit(Vals),
     Call {
         f: Id<Entry>,
-        direct: bool,
         args: Box<[Expr]>,
         site: u32,
     },
@@ -85,7 +84,6 @@ pub struct Scope<'a> {
     pub owner: Option<u8>,
     pub tables: &'a Tables,
     pub effects: bool,
-    pub shared: Option<(u16, usize)>,
     pub renames: &'a [(&'a str, &'a str)],
 }
 
@@ -292,7 +290,6 @@ impl Scope<'_> {
     pub(crate) fn native(&self, f: Id<Entry>, args: Vec<Expr>, statics: Vec<Static>) -> Expr {
         Expr::Call {
             f,
-            direct: false,
             args: args.into(),
             site: self.tables.site(statics),
         }
@@ -313,25 +310,6 @@ impl Scope<'_> {
         let at = call.at;
         let word = call.name;
         if call.module.is_none() {
-            if word == "super" {
-                let (def, arity) = self.shared.ok_or_else(|| {
-                    fail(at, "super_outside_override", "super outside a redefinition")
-                })?;
-                let args = self.plain(call)?;
-                return match args.len() == arity {
-                    true => Ok(Expr::Call {
-                        f: self.registry.def_id(def),
-                        direct: true,
-                        args: args.into(),
-                        site: 0,
-                    }),
-                    false => Err(fail(
-                        at,
-                        "super_arity",
-                        format!("super takes {arity} arguments"),
-                    )),
-                };
-            }
             let local = self.owner.map(|l| &self.locals[usize::from(l)]);
             let def = local
                 .and_then(|l| l.get(word))
@@ -347,7 +325,6 @@ impl Scope<'_> {
                 }
                 return Ok(Expr::Call {
                     f: self.registry.def_id(def),
-                    direct: false,
                     args: args.into(),
                     site: 0,
                 });

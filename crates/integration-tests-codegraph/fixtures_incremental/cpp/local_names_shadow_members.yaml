@@ -1,0 +1,45 @@
+name: "C++: local names never fall through to same-named members"
+
+fixtures:
+  - path: iter.h
+    content: |
+      class Iter {
+        public:
+          int get_value() const { return 0; }
+      };
+
+      struct data {
+          data() {}
+      };
+
+  - path: patch.cpp
+    content: |
+      #include <vector>
+      #include "iter.h"
+
+      void patch() {
+          const auto get_value = [](int x) { return x; };
+          get_value(1);
+      }
+
+      void parse() {
+          std::vector<int> data;
+          data.data();
+      }
+
+tests:
+  - name: "a call of a local lambda does not reach a method of its name"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'patch'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 0 }
+
+  - name: "a member call on a local vector does not reach a constructor of its name"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'parse'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 0 }

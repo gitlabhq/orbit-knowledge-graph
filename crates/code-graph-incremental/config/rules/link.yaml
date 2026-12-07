@@ -4,6 +4,9 @@ module:
   applies: all
 
 stages:
+  ssa:
+    build:
+      - '(__source_file)': 'mod.ssa.build($ROOT, holds, opaques, wildcards, frees)'
   link:
     impl:
       - '(__def $N:(__defname "/./") (__impl))':
@@ -59,7 +62,7 @@ stages:
     member:
       - '(__callee $ROOT:__member)': none
       - '(__member (__object $ROOT:__member))': none
-      - '(__member) when $ROOT | mod.ssa.slot': none
+      - '(__member) when $ROOT | read': none
       - '(__member $O:__object)':
           calls:
             - { to: '$O | type | member(text($ROOT), site_role($ROOT))', resolution: reference }

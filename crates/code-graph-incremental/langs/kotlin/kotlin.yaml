@@ -35,13 +35,13 @@ data:
 define:
   override named_value_of(ROOT): 'implicit_field_value($ROOT)'
   override other_parts(ROOT): 'type_parts($ROOT)'
-  file_at(path):
+  override file_at(path):
     body: >-
-      super(path)
+      file_at_shared(path)
       or file(reach(files, '(__source_file $P:__package (__def (__impl) (__def $ROOT:__defname)))' by package_path($P) | union($ROOT) | text(join, "/"), key: path))
-  exported(name, module):
+  override exported(name, module):
     cache: off
-    body: 'not_extension_owner(super(name, module)) or super(name, module)'
+    body: 'not_extension_owner(exported_shared(name, module)) or exported_shared(name, module)'
   not_extension_owner(ROOT):
     '(__def (__impl) !(__class))': none
     '_': '$ROOT'
@@ -50,9 +50,9 @@ define:
     '_': 'reach(file($ROOT), ''(__import $ROOT:__name)'' by local_name($ROOT), key: @$M) | reach(imports, 1) | extension_function'
   extension_function(ROOT):
     '$P:(__def (__impl) !(__class) $ROOT)': '$ROOT'
-  callable(ROOT):
+  override callable(ROOT):
     '(__def (__property))': 'plain($ROOT)'
-    '_': 'super($ROOT)'
+    '_': 'callable_shared($ROOT)'
 
 stages:
   resolve:

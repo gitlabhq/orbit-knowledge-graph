@@ -9,7 +9,7 @@ define:
   override other_parts(ROOT): 'type_parts($ROOT)'
   override single_role(ROOT):
     '(__def (__impl))': '$ROOT'
-    '_': 'super(ROOT)'
+    '_': 'single_role_shared(ROOT)'
 
 stages:
   canonicalize:

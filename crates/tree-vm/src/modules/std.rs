@@ -19,7 +19,6 @@ pub struct Std;
 
 impl Module for Std {
     const NAME: &'static str = "std";
-    type State = ();
 
     fn functions() -> &'static [Function<Self>] {
         FUNCTIONS

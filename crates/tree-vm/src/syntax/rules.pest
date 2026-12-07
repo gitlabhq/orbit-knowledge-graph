@@ -76,4 +76,3 @@ value     = { SOI ~ expr ~ ws ~ EOI }
 head      = { SOI ~ ws ~ name ~ (ws ~ "(" ~ (ws ~ param ~ (ws ~ "," ~ ws ~ param)*)? ~ ws ~ ")")? ~ ws ~ EOI }
 param     = ${ ("$" | whole)? ~ name }
 whole     =  { "*" }
-function  = { SOI ~ ws ~ (module_path | name) ~ ws ~ EOI }

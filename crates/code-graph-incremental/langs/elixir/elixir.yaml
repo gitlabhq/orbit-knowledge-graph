@@ -17,7 +17,7 @@ define:
   override imported_name(name, at):
     body: >-
       reach(file(at), '(__import $ROOT:__name)' by local_name($ROOT), key: name) | target_of
-      or exported(name, parent(at) | mod.ssa.wildcards | reach(imports, 1))
+      or exported(name, reach(parent(at), wildcards, 1) | reach(imports, 1))
 
 stages:
   canonicalize:

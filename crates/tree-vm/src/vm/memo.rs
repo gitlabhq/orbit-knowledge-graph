@@ -148,7 +148,6 @@ impl<'t> Vm<'t> {
         self.frame.rounds.push(round);
         let reads_before = std::mem::take(self.frame.reads.get_mut());
         self.frame.last.set(u32::MAX);
-        let written = self.frame.written;
         let effects = self.frame.out.effects.len();
         let edits = self.frame.out.edits.len();
         let mut rounds = 0;
@@ -195,10 +194,7 @@ impl<'t> Vm<'t> {
             return Vals::new();
         }
         merge(self.frame.reads.get_mut(), &reads);
-        if written == self.frame.written
-            && edits == self.frame.out.edits.len()
-            && cache == Cache::On
-        {
+        if edits == self.frame.out.edits.len() && cache == Cache::On {
             let effects = self.frame.out.effects.since(effects);
             let mut reads = reads;
             add(&mut reads, Read::part(NODE, self.view.at));

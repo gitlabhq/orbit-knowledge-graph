@@ -8,6 +8,9 @@ data:
 
 define:
   file_at(path):
+    cache: off
+    body: 'file_at_shared(path)'
+  file_at_shared(path):
     body:
       '_ when path | text(match, "(^|/)[*]$")': >-
         union(reach(files, '(__source_file)' by $ROOT | text(regex, "[^/]*$", "."), key: path | text(regex, "(^|/)[*]$", "$1.")),
@@ -57,6 +60,9 @@ define:
     body:
       '_ when intersect(text(path | text(regex, "(?s)/.*$", "")), text(names))': 'opaque'
   modules(ROOT):
+    cache: off
+    body: 'modules_shared(ROOT)'
+  modules_shared(ROOT):
     '(__import (__source_path "/^[.]/"))': 'aliased($ROOT) or locate("roots", $ROOT | attr(tag: resolved_source))'
     '_': 'aliased($ROOT) or files($ROOT | attr(tag: resolved_source))'
   aliased(ROOT):
@@ -73,6 +79,9 @@ define:
     body: 'files($ROOT | attr(tag: resolved_source) | union(@$N) | text(join, "/"))'
   exported(name, module):
     cache: off
+    body: 'exported_shared(name, module)'
+  exported_shared(name, module):
+    cache: off
     body:
       '_ when name | text(match, "^[*]$")': none
       '_': >-
@@ -83,6 +92,9 @@ define:
     map(module, m => first(own_export(name, m),
       reach(m, stars, f => group(map(f, k => own_export(name, k) | is_def), x => "k", only))))
   own_export(name, module):
+    cache: off
+    body: 'own_export_shared(name, module)'
+  own_export_shared(name, module):
     cache: off
     body: >-
       first(reach(module, '(__def $N:__defname)', 1, '(__def (__function|__method|__lambda))|(__lambda)', key: name),
@@ -114,6 +126,9 @@ define:
       '(__member $O:__object)': 'exported($ROOT, $O | namespace_of) | is_file'
   written(ROOT):
     cache: off
+    body: 'written_shared(ROOT)'
+  written_shared(ROOT):
+    cache: off
     body:
       '(_ (__ssa_hint "*"))': '"*"'
       '_': '$ROOT'
@@ -124,6 +139,9 @@ define:
       '$I:(%import_kinds $ROOT:(__name "*"))': 'export_or_module($N, $I | modules) or export_or_module($ROOT, $I | modules)'
       '$I:(%import_kinds $ROOT:__name)': 'export_or_module($ROOT, $I | modules)'
   producing(ROOT):
+    cache: off
+    body: 'producing_shared(ROOT)'
+  producing_shared(ROOT):
     '(__call #unwrapped)': '$ROOT | reach(calls.site, 1) | unwrapped_return'
     '(__call (__callee $M:__member))': '$ROOT | reach(calls.site, 1) | returned or chained($ROOT, $M) | returned or $ROOT | type'
     '(__call)': '$ROOT | reach(calls.site, 1) | returned or $ROOT | type'

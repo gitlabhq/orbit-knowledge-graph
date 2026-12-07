@@ -10,15 +10,18 @@ use std::sync::Arc;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
+use graph::PhiId;
 pub use graph::{BlockId, SsaEngine, Value};
-use names::Names;
 use tree_vm::Function;
+use tree_vm::Node;
+use tree_vm::Static;
 use tree_vm::ext::function;
-use tree_vm::ext::{Cx, Module, Vals};
-use tree_vm::{Node, Val};
-use values::Values;
-use walk::Walk;
+use tree_vm::ext::{Cx, EdgeKind, GroupIds, Loc, Module, Vals};
 
+/// Builds a file's SSA in one call and writes what it found as edges: each read site and each
+/// assignment to the nodes whose value it takes (`holds`) or that make it opaque (`opaques`), each
+/// joined `__phi` to its operands, each call to the wildcard imports it sees (`wildcards`),
+/// and each read site with no binding in the file to itself (`frees`).
 pub struct Ssa;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -50,7 +53,7 @@ type Read = SmallVec<[Value; 2]>;
 type Undo = Vec<(u32, Option<(u32, usize)>)>;
 
 roles!(Kinds: u16 {
-    source_file, phi, declaration, def, rhs, member, defname, binding, qualifier, alias, ssa_branch, import_type, call, ssa_arm, import, ssa_loop, ssa_hint, object, ivar, side_effect, scope, obj, name, lambda, impl_block, decorator, callee, args, trait_type, supertype, struct_type, source_path, interface, enum_type, dispatch, destructure, config_field, class, arr });
+    source_file, phi, declaration, def, rhs, member, defname, binding, qualifier, alias, ssa_branch, import_type, call, ssa_arm, import, ssa_loop, ssa_hint, object, ivar, side_effect, scope, obj, name, lambda, impl_block, decorator, callee, args, trait_type, supertype, struct_type, source_path, interface, enum_type, dispatch, destructure, config_field, class, arr, ssa_return });
 roles!(Tags: u32 { scoped, hoisted, lifted, implicit_self, type_only, weak, outer });
 
 impl Kinds {
@@ -66,8 +69,10 @@ impl Kinds {
     }
 }
 
-#[derive(Default)]
-pub struct State {
+/// The working state of one build. It lives for one call and is gone when the edges are out.
+struct Build<'c, 'r, 't> {
+    cx: &'c Cx<'r, 't, Ssa>,
+    ids: GroupIds,
     k: Kinds,
     t: Tags,
     graph: SsaEngine,
@@ -81,27 +86,24 @@ pub struct State {
     wildcard: u32,
     wildcards: Arc<Vec<u32>>,
     bound: FxHashSet<u32>,
-    walking: bool,
-    walked: bool,
-    reads: FxHashMap<u32, Read>,
-    seen: FxHashMap<u32, Vals>,
     read_outside: FxHashSet<u32>,
-    wild_at: FxHashMap<u32, Arc<Vec<u32>>>,
+    unbound: FxHashSet<u32>,
     chains: FxHashMap<u32, u32>,
+    reads: Vec<(u32, Read)>,
+    wild_at: Vec<(u32, Arc<Vec<u32>>)>,
+    named: FxHashMap<PhiId, u32>,
 }
 
-impl State {
-    fn resolve(&self, read: &[Value]) -> Vec<Value> {
-        read.iter()
-            .map(|value| self.graph.resolve_value(value))
-            .find(|found| !found.is_empty())
-            .unwrap_or_default()
-    }
+#[derive(Clone, Copy)]
+enum Fact {
+    Flow,
+    Unknown,
+    Wildcard,
+    Free,
 }
 
 impl Module for Ssa {
     const NAME: &'static str = "ssa";
-    type State = State;
 
     fn functions() -> &'static [Function<Self>] {
         FUNCTIONS
@@ -109,116 +111,127 @@ impl Module for Ssa {
 
     const KINDS: &'static [&'static str] = Kinds::NAMES;
     const TAGS: &'static [&'static str] = Tags::NAMES;
-    const DEFS: &'static [&'static str] = &["value_of", "valued", "source"];
-
-    fn start<'t>(cx: &mut Cx<'_, 't, Self>, root: Node<'t>) {
-        let wildcard = cx.vocab().sym("*");
-        let label = root.sym();
-        let (k, t) = (Kinds::bound(cx.declared().0), Tags::bound(cx.declared().1));
-        let s = cx.write();
-        s.k = k;
-        s.t = t;
-        s.cur = s.graph.block([]);
-        s.wildcard = wildcard;
-        s.scopes = vec![(label, Vec::new())];
-        for scope in top_level(root, k.source_file) {
-            cx.predeclare(scope);
-        }
-    }
-
-    fn finish(_: &mut Cx<'_, '_, Self>) {}
 }
 
-static FUNCTIONS: &[Function<Ssa>] = &[
-    function!(reads [tree, state], writes [], "flow", [one], |cx, a| {
-        let c = node(cx, a, 0);
-        if c.sym_opt().is_none() {
+static FUNCTIONS: &[Function<Ssa>] = &[function!(
+    reads[tree],
+    writes[out],
+    "build",
+    [one, edge, edge, edge, edge],
+    |cx, a| {
+        let Some(at) = a[0].first().and_then(|v| v.loc()) else {
+            return Vals::new();
+        };
+        let root = cx.jump(at);
+        if Loc::from(root) != Loc::from(root.host_root()) {
             return Vals::new();
         }
-        let id = cx.groups().id(c);
-        if let Some(seen) = cx.settled().seen.get(&id) {
-            return seen.clone();
+        let kinds = cx.statics()[1..].iter().map(|s| match s {
+            Static::Edge(kind) => *kind,
+            _ => unreachable!("edge kind arguments"),
+        });
+        let kinds: Vec<EdgeKind> = kinds.collect();
+        let facts = Build::new(cx, root).run();
+        let ids = cx.groups();
+        for (fact, from, to) in facts {
+            cx.link(kinds[fact as usize], ids.loc(from), ids.loc(to));
         }
-        let s = cx.settled();
-        if let Some(found) = s.reads.get(&id).map(|read| s.resolve(read)) {
-            return cx.vals(&found);
-        }
-        match cx.state().walking {
-            true => {
-                let read = cx.read(c);
-                let found = cx.state().resolve(&read);
-                cx.vals(&found)
-            }
-            false => {
-                cx.walked();
-                cx.state().seen.get(&id).cloned().unwrap_or_default()
-            }
-        }
-    }),
-    function!(reads [tree, state], writes [], "slot", [one], |cx, a| {
-        cx.walked();
-        let c = node(cx, a, 0);
-        let k = cx.state().k;
-        let slot = match c.is(k.binding) {
-            true => cx.target(c),
-            false => cx.field_slot(c),
+        Vals::new()
+    }
+)];
+
+impl<'c, 'r, 't> Build<'c, 'r, 't> {
+    fn new(cx: &'c Cx<'r, 't, Ssa>, root: Node<'t>) -> Self {
+        let (k, t) = (Kinds::bound(cx.declared().0), Tags::bound(cx.declared().1));
+        let mut graph = SsaEngine::default();
+        let cur = graph.block([]);
+        let mut build = Self {
+            cx,
+            ids: cx.groups(),
+            k,
+            t,
+            graph,
+            cur,
+            frames: Vec::new(),
+            scopes: vec![(root.sym(), Vec::new())],
+            visible: FxHashMap::default(),
+            statics: FxHashMap::default(),
+            keys: FxHashMap::default(),
+            fields: FxHashMap::default(),
+            wildcard: cx.vocab().sym("*"),
+            wildcards: Arc::default(),
+            bound: FxHashSet::default(),
+            read_outside: FxHashSet::default(),
+            unbound: FxHashSet::default(),
+            chains: FxHashMap::default(),
+            reads: Vec::new(),
+            wild_at: Vec::new(),
+            named: FxHashMap::default(),
         };
-        slot.map_or_else(Vals::new, |slot| Val::Sym(slot).one())
-    }),
-    function!(reads [tree, state], writes [], "wildcards", [one], |cx, a| {
-        cx.walked();
-        let call = cx.groups().id(node(cx, a, 0));
-        let found = cx.state().wild_at.get(&call).cloned().unwrap_or_default();
-        Val::of(found.iter().map(|&node| cx.groups().loc(node)))
-    }),
-];
+        for scope in std::iter::once(root).chain(root.children().filter(|c| c.is(k.source_file))) {
+            build.predeclare(scope);
+        }
+        build
+    }
 
-pub(super) trait Flow<'t> {
-    fn vals(&self, values: &[Value]) -> Vals;
-    fn fork(&mut self, node: Option<Node<'t>>, sink: Option<Node<'t>>);
-    fn yields(&mut self, values: &[Val], from: Option<Node<'t>>);
-    fn join(&mut self);
-    fn loop_header(&mut self, c: Node<'t>);
-    fn leave(&mut self);
-    fn phi_keys(&mut self, node: Option<u32>, sink: Option<u32>) -> Vec<u32>;
-}
+    fn id(&self, c: Node<'t>) -> u32 {
+        self.ids.id(c)
+    }
 
-impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
-    fn vals(&self, values: &[Value]) -> Vals {
-        values
-            .iter()
-            .filter_map(|value| match *value {
-                Value::LocalDef(n) | Value::ImportRef(n) | Value::Call(n) => {
-                    Some(Val::Node(self.groups().loc(n)))
+    fn at(&self, id: u32) -> Node<'t> {
+        self.cx.jump(self.ids.loc(id))
+    }
+
+    fn run(mut self) -> Vec<(Fact, u32, u32)> {
+        self.walk();
+        let mut facts = Vec::new();
+        let named = std::mem::take(&mut self.named);
+        let fact = |value: Value| match value {
+            Value::Of(n) => Some((Fact::Flow, n)),
+            Value::Opaque(n) => Some((Fact::Unknown, n)),
+            Value::Phi(phi) => named.get(&phi).map(|&n| (Fact::Flow, n)),
+            Value::Undefined => None,
+        };
+        let leaves = |value: Value| self.graph.leaves(value, |p| named.contains_key(&p));
+        for (site, read) in &self.reads {
+            let found = read.iter().map(|&v| leaves(v)).find(|l| !l.is_empty());
+            if found.is_none() && self.unbound.contains(site) {
+                facts.push((Fact::Free, *site, *site));
+            }
+            for (kind, to) in found.into_iter().flatten().filter_map(fact) {
+                facts.push((kind, *site, to));
+            }
+        }
+        for (&phi, &node) in &named {
+            for &operand in self.graph.operands(phi) {
+                let values = leaves(operand)
+                    .into_iter()
+                    .filter(|&v| v != Value::Phi(phi));
+                for (kind, to) in values.filter_map(fact) {
+                    facts.push((kind, node, to));
                 }
-                Value::Type(n) => Some(Val::Type(self.groups().loc(n))),
-                Value::Opaque => Some(Val::Opaque),
-                _ => None,
-            })
-            .collect()
+            }
+        }
+        for (call, imports) in &self.wild_at {
+            facts.extend(imports.iter().map(|&name| (Fact::Wildcard, *call, name)));
+        }
+        facts.sort_unstable_by_key(|&(kind, from, to)| (kind as u8, from, to));
+        facts.dedup_by_key(|&mut (kind, from, to)| (kind as u8, from, to));
+        facts
     }
 
     fn fork(&mut self, node: Option<Node<'t>>, sink: Option<Node<'t>>) {
-        let k = self.state().k;
-        let id = sink.map(|c| self.groups().id(c));
-        let node = node.map(|c| self.groups().id(c));
-        let s = self.write();
+        let k = self.k;
+        let id = sink.map(|c| self.id(c));
+        let node = node.map(|c| self.id(c));
         let sink = match sink {
             Some(c) if c.is(k.binding) => id,
-            Some(c) if c.is(k.ssa_branch) => s
-                .frames
-                .iter()
-                .rev()
-                .find_map(|f| match f {
-                    Frame::Branch { sink, .. } => Some(*sink),
-                    _ => None,
-                })
-                .flatten(),
+            Some(c) if c.is(k.ssa_branch) => self.branch_sink(),
             _ => None,
         };
-        let pre = s.cur;
-        s.cur = s.graph.block([pre]);
-        s.frames.push(Frame::Branch {
+        let pre = self.cur;
+        self.cur = self.graph.block([pre]);
+        self.frames.push(Frame::Branch {
             node,
             pre,
             sink,
@@ -226,60 +239,80 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
         });
     }
 
-    fn yields(&mut self, values: &[Val], from: Option<Node<'t>>) {
-        let sink = self.state().frames.iter().rev().find_map(|f| match f {
-            Frame::Branch { sink, .. } => Some(*sink),
-            _ => None,
-        });
-        if let Some(Some(sink)) = sink {
-            self.bind(self.jump(self.groups().loc(sink)), values, from);
+    fn branch_sink(&self) -> Option<u32> {
+        self.frames
+            .iter()
+            .rev()
+            .find_map(|f| match f {
+                Frame::Branch { sink, .. } => Some(*sink),
+                _ => None,
+            })
+            .flatten()
+    }
+
+    fn yields(&mut self, arm: Node<'t>, from: Option<Node<'t>>) {
+        if let Some(sink) = self.branch_sink() {
+            let sink = self.at(sink);
+            let value = Value::Of(self.id(arm));
+            self.bind(sink, &[value], from);
         }
     }
 
     fn join(&mut self) {
-        let s = self.write();
-        let cur = s.cur;
-        if let Some(Frame::Branch { pre, exits, .. }) = s.frames.last_mut() {
+        let cur = self.cur;
+        if let Some(Frame::Branch { pre, exits, .. }) = self.frames.last_mut() {
             exits.push(cur);
             let pre = *pre;
-            s.cur = s.graph.block([pre]);
+            self.cur = self.graph.block([pre]);
         }
     }
 
     fn loop_header(&mut self, c: Node<'t>) {
-        let keys = self.phi_keys(Some(self.groups().id(c)), None);
-        let s = self.write();
-        let pre = s.cur;
-        let header = s.graph.block([pre]);
+        let keys = self.phi_keys(Some(self.id(c)), None);
+        let pre = self.cur;
+        let header = self.graph.block([pre]);
         let phis = keys
             .into_iter()
-            .map(|key| {
-                let phi = s.graph.read(key, pre);
-                let phi = s.graph.phi([phi]);
-                s.graph.write(key, header, phi.clone());
+            .map(|(key, node)| {
+                let phi = self.graph.read(key, pre);
+                let phi = self.graph.phi([phi]);
+                self.name_phi(phi, node);
+                self.graph.write(key, header, phi);
                 (key, phi)
             })
             .collect();
-        s.cur = s.graph.block([header]);
-        s.frames.push(Frame::Loop { header, phis });
+        self.cur = self.graph.block([header]);
+        self.frames.push(Frame::Loop { header, phis });
     }
 
-    fn phi_keys(&mut self, node: Option<u32>, sink: Option<u32>) -> Vec<u32> {
-        let k = self.state().k;
-        let phis = node.into_iter().flat_map(|n| {
-            let c = self.jump(self.groups().loc(n));
-            c.children().filter(|p| p.is(k.phi))
-        });
-        let sink = sink.map(|n| self.jump(self.groups().loc(n)));
-        let targets: Vec<Node<'t>> = phis.chain(sink).collect();
-        let mut keys: Vec<u32> = targets.into_iter().filter_map(|t| self.target(t)).collect();
+    fn name_phi(&mut self, phi: Value, node: Option<u32>) {
+        if let (Value::Phi(phi), Some(node)) = (phi, node) {
+            self.named.insert(phi, node);
+        }
+    }
+
+    /// The keys a join merges, each with the `__phi` node that names it, if any.
+    fn phi_keys(&mut self, node: Option<u32>, sink: Option<u32>) -> Vec<(u32, Option<u32>)> {
+        let k = self.k;
+        let phis: Vec<Node<'t>> = node
+            .map(|n| self.at(n).children().filter(|p| p.is(k.phi)).collect())
+            .unwrap_or_default();
+        let mut keys: Vec<(u32, Option<u32>)> = Vec::new();
+        for p in phis {
+            if let Some(key) = self.target(p) {
+                keys.push((key, Some(self.id(p))));
+            }
+        }
+        if let Some(key) = sink.and_then(|n| self.target(self.at(n))) {
+            keys.push((key, None));
+        }
         let mut at = 0;
-        while let Some(&key) = keys.get(at) {
+        while let Some(&(key, _)) = keys.get(at) {
             at += 1;
-            let fields = self.state().fields.get(&key).cloned().unwrap_or_default();
+            let fields = self.fields.get(&key).cloned().unwrap_or_default();
             for slot in fields.into_values() {
-                if !keys.contains(&slot) {
-                    keys.push(slot);
+                if !keys.iter().any(|&(k, _)| k == slot) {
+                    keys.push((slot, None));
                 }
             }
         }
@@ -287,71 +320,123 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
     }
 
     fn leave(&mut self) {
-        let frame = self.write().frames.pop();
-        if let Some(Frame::Branch {
-            node,
-            pre,
-            sink,
-            exits,
-        }) = frame
-        {
-            if exits.is_empty() {
-                self.write().cur = pre;
-                return;
-            }
-            let keys = self.phi_keys(node, sink);
-            let s = self.write();
-            let preds: SmallVec<[BlockId; 4]> = exits
-                .into_iter()
-                .chain(sink.is_none().then_some(pre))
-                .collect();
-            let join = s.graph.block(preds.iter().copied());
-            for key in keys {
-                let operands: SmallVec<[Value; 4]> =
-                    preds.iter().map(|&p| s.graph.read(key, p)).collect();
-                if operands.iter().any(|v| *v != operands[0]) {
-                    let phi = s.graph.phi(operands);
-                    s.graph.write(key, join, phi);
+        match self.frames.pop() {
+            Some(Frame::Branch {
+                node,
+                pre,
+                sink,
+                exits,
+            }) => {
+                if exits.is_empty() {
+                    self.cur = pre;
+                    return;
                 }
+                let keys = self.phi_keys(node, sink);
+                let preds: SmallVec<[BlockId; 4]> = exits
+                    .into_iter()
+                    .chain(sink.is_none().then_some(pre))
+                    .collect();
+                let join = self.graph.block(preds.iter().copied());
+                for (key, named) in keys {
+                    let operands: SmallVec<[Value; 4]> =
+                        preds.iter().map(|&p| self.graph.read(key, p)).collect();
+                    if operands.iter().any(|v| *v != operands[0]) {
+                        let phi = self.graph.phi(operands);
+                        self.name_phi(phi, named);
+                        self.graph.write(key, join, phi);
+                    }
+                }
+                self.cur = join;
             }
-            s.cur = join;
-            return;
-        }
-        let s = self.write();
-        match frame {
             Some(Frame::Scope { wildcards, resume }) => {
-                let (_, undo) = s.scopes.pop().unwrap_or_default();
+                let (_, undo) = self.scopes.pop().unwrap_or_default();
                 for (name, previous) in undo.into_iter().rev() {
                     match previous {
-                        Some(previous) => s.visible.insert(name, previous),
-                        None => s.visible.remove(&name),
+                        Some(previous) => self.visible.insert(name, previous),
+                        None => self.visible.remove(&name),
                     };
                 }
-                if s.wildcards.len() > wildcards {
-                    Arc::make_mut(&mut s.wildcards).truncate(wildcards);
+                if self.wildcards.len() > wildcards {
+                    Arc::make_mut(&mut self.wildcards).truncate(wildcards);
                 }
                 if let Some(block) = resume {
-                    s.cur = block;
+                    self.cur = block;
                 }
             }
             Some(Frame::Loop { header, phis }) => {
-                let exit = s.cur;
-                s.graph.add_pred(header, exit);
+                let exit = self.cur;
+                self.graph.add_pred(header, exit);
                 for (key, phi) in phis {
-                    let back = s.graph.read(key, exit);
-                    s.graph.add_operand(&phi, back);
+                    let back = self.graph.read(key, exit);
+                    self.graph.add_operand(phi, back);
                 }
-                s.cur = s.graph.block([header]);
+                self.cur = self.graph.block([header]);
             }
-            Some(Frame::Branch { .. }) | None => {}
+            None => {}
         }
+    }
+
+    /// The node an assignment from `rhs` takes its value and fields from: the record it builds,
+    /// or the tail expression.
+    fn source(&mut self, rhs: Node<'t>) -> Node<'t> {
+        let k = self.k;
+        let tail = self.tail(rhs);
+        if tail.is(k.obj) {
+            return tail;
+        }
+        if let Some(obj) = tail.child(k.obj) {
+            return obj;
+        }
+        match (tail.child(k.callee), tail.child(k.args)) {
+            (Some(callee), Some(args)) if self.names_class(callee) => args,
+            _ => tail,
+        }
+    }
+
+    fn tail(&self, node: Node<'t>) -> Node<'t> {
+        let k = self.k;
+        let stops = [
+            k.call,
+            k.member,
+            k.ivar,
+            k.obj,
+            k.arr,
+            k.lambda,
+            k.ssa_branch,
+            k.ssa_return,
+        ];
+        if stops.iter().any(|&kind| node.is(kind)) {
+            return node;
+        }
+        tail_child(k, node).map_or(node, |c| self.tail(c))
+    }
+
+    fn ends_flow(&self, arm: Node<'t>) -> bool {
+        let k = self.k;
+        let tail = self.tail(arm);
+        tail.is(k.ssa_return) || (tail.is(k.ssa_branch) && !tail.has(k.ssa_arm))
+    }
+
+    fn names_class(&mut self, callee: Node<'t>) -> bool {
+        let k = self.k;
+        if callee.sym() == 0 || callee.has(k.member) || callee.has(k.ivar) {
+            return false;
+        }
+        let binding = self.binding(callee.sym());
+        let value = self.graph.read(binding, self.cur);
+        (self.graph.leaves(value, |_| false).into_iter()).any(|v| match v {
+            Value::Of(n) => is_class(k, self.at(n)),
+            _ => false,
+        })
     }
 }
 
 fn is_class(k: Kinds, c: Node<'_>) -> bool {
-    let class_like = k.class_like();
-    c.children()
-        .any(|n| class_like.iter().any(|&kind| n.is(kind)))
+    c.is(k.def) && {
+        let class_like = k.class_like();
+        c.children()
+            .any(|n| class_like.iter().any(|&kind| n.is(kind)))
+    }
 }
 
 fn tail_child(k: Kinds, node: Node<'_>) -> Option<Node<'_>> {
@@ -359,12 +444,4 @@ fn tail_child(k: Kinds, node: Node<'_>) -> Option<Node<'_>> {
         .filter(|c| c.named() && !c.is(k.side_effect) && !c.is(k.phi))
         .last()
         .filter(|c| !(node.labelled() && c.lifted()))
-}
-
-fn node<'t, M: Module>(cx: &Cx<'_, 't, M>, args: &[Vals], at: usize) -> Node<'t> {
-    cx.jump(args[at][0].loc().expect("this argument is a node"))
-}
-
-fn top_level(root: Node<'_>, source_file: u16) -> impl Iterator<Item = Node<'_>> {
-    std::iter::once(root).chain(root.children().filter(move |c| c.is(source_file)))
 }

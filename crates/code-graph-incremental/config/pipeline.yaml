@@ -1,6 +1,6 @@
 layers: [core, shared, languages]
 scopes: [__def]
-edges: [calls, defines, imports, extends, type_flow, links, stars]
+edges: [calls, defines, imports, extends, type_flow, links, stars, holds, opaques, wildcards, frees]
 edge_attributes: { site: node, resolution: symbol, name: symbol }
 tree_sets: { files: per_input, project: whole, failures: failures }
 guards: project
@@ -50,8 +50,9 @@ modules:
       config_field: __field
       class: __class
       arr: __arr
+      ssa_return: __ssa_return
     tags: { scoped: scoped, hoisted: hoisted, lifted: lifted, implicit_self: implicit_self, type_only: type_only, weak: weak, outer: outer }
-    cache: { wildcards: off }
+    cache: { build: off }
   std:
     cache: { union: off, intersect: off, difference: off, map: off, first: off, find: off, group: off, only: off, count: off, min_by: off, max_by: off, reach: off, text: off, attr: off }
   code:
@@ -66,10 +67,8 @@ failures:
 phases:
   - { name: canonicalize, walks: [files], order: children_first, budget: { label: rewrite, tree: file_rewrite_ms } }
   - { name: normalize, walks: [files], order: children_first, budget: { label: rewrite, tree: file_rewrite_ms } }
-  - name: link
-    walks: [files]
-    define: { read: mod.ssa.flow }
-    budget: { tree: file_link_ms }
+  - { name: ssa, walks: [files], budget: { tree: file_link_ms } }
+  - { name: link, walks: [files], budget: { tree: file_link_ms } }
   - { name: project, walks: [project], order: children_first }
   - { name: placeholders, walks: [failures] }
   - name: stars
@@ -79,6 +78,5 @@ phases:
     walks: [files]
     reads: [files, project, failures]
     budget: { scope: cross_file_resolve_ms }
-    define: { read: resolved }
   - { name: display, walks: [files], reads: [project] }
   - { name: export, walks: [files, project, failures], reads: [files, project, failures] }

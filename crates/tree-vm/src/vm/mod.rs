@@ -2,7 +2,6 @@ pub(crate) mod cx;
 mod macros;
 mod memo;
 
-use std::any::Any;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, OnceLock};
@@ -33,10 +32,6 @@ type Args = SmallVec<[Vals; 3]>;
 pub(crate) struct Site<'t> {
     pub(crate) args: &'t [Expr],
     pub(crate) id: u32,
-}
-
-impl Site<'_> {
-    pub(crate) const NONE: Site<'static> = Site { args: &[], id: 0 };
 }
 
 /// What a call reads and does not own: the engine, the program, the meter, the trees with the slot
@@ -89,13 +84,9 @@ pub(crate) struct Frame {
     /// What the open call read: a slot's trees once each time a read moves to another slot.
     pub(crate) reads: RefCell<Reads>,
     pub(crate) last: Cell<u32>,
-    /// Moves on every write a memo entry cannot replay.
-    pub(crate) written: u64,
     scratch: Vec<Scratch>,
     pub(crate) firing: Option<Arc<Case>>,
     pub(crate) out: Staged,
-    /// Per module, its state on the running slot since the slot's shape last moved.
-    pub(crate) states: Vec<Option<Box<dyn Any + Send + Sync>>>,
 }
 
 #[derive(Default)]
@@ -155,11 +146,6 @@ impl<'t> Vm<'t> {
             }
             _ => None,
         }
-    }
-
-    pub(crate) fn call(&mut self, id: Id<Entry>, args: &[Vals]) -> Vals {
-        let id = self.view.program.shadow(self.rules, id);
-        self.cached(id, args.iter().cloned().collect(), Site::NONE, &mut [])
     }
 
     pub(crate) fn count(&mut self, id: Id<Entry>, f: fn(&mut Counts)) {
@@ -377,7 +363,7 @@ impl<'t> Vm<'t> {
                         ends.extend(self.follow(kind, lacking, root).map(Val::Node));
                     }
                     let mut each = Distinct::default();
-                    for end in ends {
+                    for end in Distinct::of(ends).into_vals() {
                         if !self.view.meter.tick() {
                             break;
                         }
@@ -508,16 +494,8 @@ impl<'t> Vm<'t> {
                 found => found,
             },
             Expr::Lambda(_) => Vals::new(),
-            Expr::Call {
-                f,
-                direct,
-                args,
-                site,
-            } => {
-                let f = match direct {
-                    true => *f,
-                    false => self.view.program.shadow(self.rules, *f),
-                };
+            Expr::Call { f, args, site } => {
+                let f = self.view.engine.image.runtime.dispatch(self.rules, *f);
                 let vals: Args = args.iter().map(|a| self.value(a, env)).collect();
                 self.spread(f, vals, Site { args, id: *site }, env)
             }
@@ -572,7 +550,7 @@ impl<'t> Vm<'t> {
         env: &mut [Vals],
     ) -> Vals {
         let f = self.view.engine.image.runtime.registry.function(id);
-        (self.view.engine.hooks[usize::from(f.slot)].invoke)(self, f.slot, f.index, args, site, env)
+        (self.view.engine.invokes[usize::from(f.slot)])(self, f.slot, f.index, args, site, env)
     }
 }
 
@@ -650,7 +628,7 @@ pub(crate) fn index_entries(view: &View<'_>, of: Of, ix: u32) -> Entries {
                 }
             }
         }
-        store.drop_slot(s, engine.hooks.len());
+        store.drop_slot(s);
     }
     for stop in &frame.out.effects.cuts {
         engine.on(crate::observe::Event::Killed(stop));

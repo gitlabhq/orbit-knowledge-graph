@@ -25,7 +25,7 @@ data:
 
 define:
   override resolved(ROOT):
-    body: 'first(super(ROOT), constant_ref($ROOT))'
+    body: 'first(resolved_shared(ROOT), constant_ref($ROOT))'
   constant_ref(ROOT):
     body:
       '_ when outside($ROOT | text(regex, "::.*$", "") | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower), %external)': 'required($ROOT, declared_constant(text($ROOT)))'

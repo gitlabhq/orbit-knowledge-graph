@@ -3,9 +3,8 @@ use std::collections::hash_map::Entry;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::{SmallVec, smallvec};
 
-use super::{Key, Kinds, Names, Ssa, Value};
-use tree_vm::ext::Cx;
-use tree_vm::{Node, Val};
+use super::{Build, Key, Kinds, Value};
+use tree_vm::Node;
 
 type Fields = FxHashMap<u32, u32>;
 
@@ -20,45 +19,25 @@ fn object_of(k: Kinds, member: Node<'_>) -> Option<Node<'_>> {
     member.child(k.object).filter(|o| !o.has(k.qualifier))
 }
 
-fn tail_sym(k: Kinds, node: Node<'_>) -> u32 {
-    match super::tail_child(k, node) {
-        Some(c) if c.size() > 1 => tail_sym(k, c),
-        Some(c) => c.sym(),
-        None => node.sym(),
-    }
-}
-
-pub(super) trait Values<'t> {
-    fn member_binding(&mut self, node: Node<'_>) -> Option<(u32, u32)>;
-    fn object_binding(&mut self, object: Node<'_>) -> u32;
-    fn field_slot(&mut self, node: Node<'_>) -> Option<u32>;
-    fn target(&mut self, c: Node<'t>) -> Option<u32>;
-    fn value(&self, val: Val) -> Option<Value>;
-    fn held(&mut self, node: Node<'t>) -> Value;
-    fn bind(&mut self, target: Node<'t>, values: &[Val], from: Option<Node<'t>>);
-    fn bind_fields(&mut self, lhs: u32, from: Node<'t>);
-    fn reaches(&mut self, from: u32, to: u32) -> bool;
-}
-
-impl<'t> Values<'t> for Cx<'_, 't, Ssa> {
+impl<'t> Build<'_, '_, 't> {
     fn member_binding(&mut self, node: Node<'_>) -> Option<(u32, u32)> {
-        let k = self.state().k;
+        let k = self.k;
         let member = member_of(k, node)?;
         let root = self.object_binding(object_of(k, member)?);
-        let tracked = root != 0 && !self.state().statics.contains_key(&root);
+        let tracked = root != 0 && !self.statics.contains_key(&root);
         tracked.then_some((root, member.sym()))
     }
 
     fn object_binding(&mut self, object: Node<'_>) -> u32 {
-        let k = self.state().k;
+        let k = self.k;
         let mut path = SmallVec::<[(u32, u32); 4]>::new();
         let mut at = object;
         let mut root = loop {
             if at.sym() != 0 {
                 break self.binding(at.sym());
             }
-            let id = self.groups().id(at);
-            if let Some(&known) = self.state().chains.get(&id) {
+            let id = self.ids.id(at);
+            if let Some(&known) = self.chains.get(&id) {
                 break known;
             }
             let Some((inner, below)) = member_of(k, at).and_then(|m| Some((m, object_of(k, m)?)))
@@ -69,32 +48,28 @@ impl<'t> Values<'t> for Cx<'_, 't, Ssa> {
             at = below;
         };
         while let Some((node, field)) = path.pop() {
-            let s = self.state();
-            root = match root == 0 || s.statics.contains_key(&root) {
+            root = match root == 0 || self.statics.contains_key(&root) {
                 true => 0,
-                false => s
-                    .fields
-                    .get(&root)
+                false => (self.fields.get(&root))
                     .and_then(|f| f.get(&field))
                     .copied()
                     .unwrap_or(0),
             };
-            s.chains.insert(node, root);
+            self.chains.insert(node, root);
         }
         root
     }
 
-    fn field_slot(&mut self, node: Node<'_>) -> Option<u32> {
+    pub(super) fn field_slot(&mut self, node: Node<'_>) -> Option<u32> {
         let (root, field) = self.member_binding(node)?;
-        self.state().fields.get(&root)?.get(&field).copied()
+        self.fields.get(&root)?.get(&field).copied()
     }
 
-    fn target(&mut self, c: Node<'t>) -> Option<u32> {
-        let k = self.state().k;
+    pub(super) fn target(&mut self, c: Node<'t>) -> Option<u32> {
+        let k = self.k;
         let field = self.member_binding(c).map(|(root, field)| {
             let key = self.key(Key::Field(root, field));
             *self
-                .state()
                 .fields
                 .entry(root)
                 .or_default()
@@ -103,75 +78,33 @@ impl<'t> Values<'t> for Cx<'_, 't, Ssa> {
         });
         let declares = c.has(k.declaration) && c.child_sym(k.declaration).is_none();
         let lhs = match (declares || c.has(k.qualifier), field) {
-            (true, _) => self.key(Key::Declaration(self.groups().id(c), c.sym())),
+            (true, _) => self.key(Key::Declaration(self.id(c), c.sym())),
             (false, Some(field)) => field,
             (false, None) => self.binding(c.sym()),
         };
         (lhs != 0 && !(c.has(k.ivar) && field.is_none())).then_some(lhs)
     }
 
-    fn value(&self, val: Val) -> Option<Value> {
-        let k = Kinds::bound(self.declared().0);
-        match val {
-            Val::Type(loc) => Some(Value::Type(self.groups().id(self.jump(loc)))),
-            Val::Node(loc) => Some(match self.jump(loc) {
-                n if n.is(k.def) => Value::LocalDef(self.groups().id(n)),
-                n if n.is(k.name) => Value::ImportRef(self.groups().id(n)),
-                n => Value::Call(self.groups().id(n)),
-            }),
-            Val::Opaque => Some(Value::Opaque),
-            _ => None,
-        }
-    }
-
-    fn held(&mut self, node: Node<'t>) -> Value {
-        let k = self.state().k;
-        if let Some(slot) = self.field_slot(node) {
-            return self.read_value(slot);
-        }
-        let sym = tail_sym(k, node);
-        if sym == 0 {
-            return Value::Opaque;
-        }
-        let binding = self.binding(sym);
-        let s = self.state();
-        match s.graph.read(binding, s.cur) {
-            Value::Undefined => Value::Opaque,
-            Value::LocalDef(def) if super::is_class(k, self.jump(self.groups().loc(def))) => {
-                Value::Type(def)
-            }
-            value => value,
-        }
-    }
-
-    fn bind(&mut self, target: Node<'t>, values: &[Val], from: Option<Node<'t>>) {
-        let k = self.state().k;
+    pub(super) fn bind(&mut self, target: Node<'t>, values: &[Value], from: Option<Node<'t>>) {
+        let k = self.k;
         let Some(lhs) = self.target(target) else {
             return;
         };
-        let record = from.is_some_and(|f| f.is(k.obj) || f.is(k.args));
-        let written: SmallVec<[Value; 2]> = match (values.is_empty(), from) {
-            (false, _) => values.iter().filter_map(|&v| self.value(v)).collect(),
-            (true, Some(from)) if !record => smallvec![self.held(from)],
-            _ => SmallVec::new(),
-        };
-        let s = self.write();
-        if !written.is_empty() && s.graph.has(lhs, s.cur) {
-            s.cur = s.graph.block([s.cur]);
+        if !values.is_empty() && self.graph.has(lhs, self.cur) {
+            self.cur = self.graph.block([self.cur]);
         }
-        match written.as_slice() {
+        match values {
             [] => {}
-            [value] => s.graph.write(lhs, s.cur, value.clone()),
+            [value] => self.graph.write(lhs, self.cur, *value),
             _ => {
-                let phi = s.graph.phi(written);
-                s.graph.write(lhs, s.cur, phi);
+                let phi = self.graph.phi(values.iter().copied());
+                self.graph.write(lhs, self.cur, phi);
             }
         }
         if target.has(k.qualifier)
             && let [value] = values
-            && let Some(value) = self.value(*value)
         {
-            self.write().statics.insert(lhs, value);
+            self.statics.insert(lhs, *value);
         }
         if let Some(from) = from {
             self.bind_fields(lhs, from);
@@ -183,7 +116,8 @@ impl<'t> Values<'t> for Cx<'_, 't, Ssa> {
     }
 
     fn bind_fields(&mut self, lhs: u32, from: Node<'t>) {
-        let k = self.state().k;
+        let k = self.k;
+        let at = self.id(from);
         let sources: Fields = if from.is(k.obj) || from.is(k.args) {
             from.children_of(k.config_field)
                 .map(|field| {
@@ -201,16 +135,12 @@ impl<'t> Values<'t> for Cx<'_, 't, Ssa> {
             };
             if source != lhs
                 && self.reaches(source, lhs)
-                && let Some(shared) = self.state().fields.get(&source).cloned()
+                && let Some(shared) = self.fields.get(&source).cloned()
             {
-                self.write().fields.insert(lhs, shared);
+                self.fields.insert(lhs, shared);
                 return;
             }
-            self.state()
-                .fields
-                .get(&source)
-                .cloned()
-                .unwrap_or_default()
+            self.fields.get(&source).cloned().unwrap_or_default()
         };
         let mut copies: SmallVec<[(u32, Fields); 4]> = smallvec![(lhs, sources)];
         let mut field_updates = SmallVec::<[(u32, Fields); 4]>::new();
@@ -219,18 +149,13 @@ impl<'t> Values<'t> for Cx<'_, 't, Ssa> {
         let mut reset = FxHashSet::default();
         let mut aliases = SmallVec::<[(u32, u32); 4]>::new();
         while let Some((target, sources)) = copies.pop() {
-            if !self.tick() {
+            if !self.cx.tick() {
                 return;
             }
-            if sources.is_empty() && !self.state().fields.contains_key(&target) {
+            if sources.is_empty() && !self.fields.contains_key(&target) {
                 continue;
             }
-            let mut fields = self
-                .state()
-                .fields
-                .get(&target)
-                .cloned()
-                .unwrap_or_default();
+            let mut fields = self.fields.get(&target).cloned().unwrap_or_default();
             for &field in sources.keys() {
                 if let Entry::Vacant(slot) = fields.entry(field) {
                     slot.insert(self.key(Key::Field(target, field)));
@@ -241,40 +166,38 @@ impl<'t> Values<'t> for Cx<'_, 't, Ssa> {
                 if slot == source {
                     continue;
                 }
-                value_updates.push((slot, self.read_value(source)));
-                let s = self.state();
+                value_updates.push((slot, self.read_value(source, at)));
                 if source == 0 {
-                    if s.fields.contains_key(&slot) && reset.insert(slot) {
+                    if self.fields.contains_key(&slot) && reset.insert(slot) {
                         copies.push((slot, Fields::default()));
                     }
-                } else if s.fields.contains_key(&source) || s.fields.contains_key(&slot) {
+                } else if self.fields.contains_key(&source) || self.fields.contains_key(&slot) {
                     match copied.entry(source) {
                         Entry::Occupied(first) => aliases.push((slot, *first.get())),
                         Entry::Vacant(entry) => {
                             entry.insert(slot);
-                            copies.push((slot, s.fields.get(&source).cloned().unwrap_or_default()));
+                            let copy = self.fields.get(&source).cloned().unwrap_or_default();
+                            copies.push((slot, copy));
                         }
                     }
                 }
             }
             field_updates.push((target, fields));
         }
-        let s = self.write();
-        s.fields.extend(field_updates);
+        self.fields.extend(field_updates);
         for (target, first) in aliases {
             if target != first
-                && let Some(shared) = s.fields.get(&first).cloned()
+                && let Some(shared) = self.fields.get(&first).cloned()
             {
-                s.fields.insert(target, shared);
+                self.fields.insert(target, shared);
             }
         }
         for (target, value) in value_updates {
-            s.graph.write(target, s.cur, value);
+            self.graph.write(target, self.cur, value);
         }
     }
 
-    fn reaches(&mut self, from: u32, to: u32) -> bool {
-        let fields = &self.state().fields;
+    fn reaches(&self, from: u32, to: u32) -> bool {
         let mut seen = FxHashSet::default();
         let mut stack = vec![from];
         while let Some(binding) = stack.pop() {
@@ -282,7 +205,12 @@ impl<'t> Values<'t> for Cx<'_, 't, Ssa> {
                 return true;
             }
             if seen.insert(binding) {
-                stack.extend(fields.get(&binding).into_iter().flat_map(|f| f.values()));
+                stack.extend(
+                    self.fields
+                        .get(&binding)
+                        .into_iter()
+                        .flat_map(|f| f.values()),
+                );
             }
         }
         false

@@ -136,9 +136,6 @@ pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> 
                                 edit::apply(&mut slot.trees, k, engine, rules, &meter, edits);
                             cx.store
                                 .drop_now(&[tag, shape][..1 + usize::from(reshaped)]);
-                            if reshaped {
-                                frame.states.clear();
-                            }
                             changed = true;
                             replaced |= moved;
                         }
@@ -146,25 +143,6 @@ pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> 
                     if !(replaced && pass.repeat) {
                         break;
                     }
-                }
-            }
-        }
-        {
-            let view = view!();
-            let mut vm = Vm {
-                view: &view,
-                ti,
-                rules: own,
-                frame: &mut frame,
-            };
-            for m in (0..engine.hooks.len() as u8).rev() {
-                if vm
-                    .frame
-                    .states
-                    .get(usize::from(m))
-                    .is_some_and(Option::is_some)
-                {
-                    (engine.hooks[usize::from(m)].finish)(&mut vm, m);
                 }
             }
         }
@@ -192,7 +170,6 @@ pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> 
             tree: &tree,
         });
         cx.store.drop_now(&[tag, shape]);
-        frame.states.clear();
         if let Some(slot) = held.as_mut() {
             slot.trees[k].recycle();
         }
@@ -202,7 +179,7 @@ pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> 
         }
         k += 1;
     }
-    cx.store.drop_slot(s, engine.hooks.len());
+    cx.store.drop_slot(s);
     for stop in &frame.out.effects.cuts {
         engine.on(crate::observe::Event::Killed(stop));
     }

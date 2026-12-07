@@ -9,7 +9,6 @@ pub(crate) const SLOTS: usize = 64;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Access {
     Tree,
-    State,
     Out,
     Caller,
 }
@@ -66,7 +65,6 @@ pub(crate) struct Registration {
     pub(crate) functions: Vec<Entry>,
     pub(crate) kinds: &'static [&'static str],
     pub(crate) tags: &'static [&'static str],
-    pub(crate) defs: &'static [&'static str],
 }
 
 pub struct Entry {
@@ -80,10 +78,6 @@ pub struct Entry {
 }
 
 impl Entry {
-    pub fn reads_state(&self) -> bool {
-        self.reads.contains(&Access::State)
-    }
-
     pub fn arg(&self, at: usize) -> Arg {
         self.sig[at.min(self.sig.len().saturating_sub(1))]
     }

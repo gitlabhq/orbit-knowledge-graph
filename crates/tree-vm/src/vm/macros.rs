@@ -14,7 +14,6 @@ macro_rules! function {
         }
     };
     (@access tree) => { $crate::Access::Tree };
-    (@access state) => { $crate::Access::State };
     (@access out) => { $crate::Access::Out };
     (@access caller) => { $crate::Access::Caller };
     (@arg one) => { $crate::Arg::One };

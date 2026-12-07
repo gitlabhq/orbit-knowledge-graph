@@ -4,7 +4,6 @@ use crate::base::id::Id;
 use std::sync::Arc;
 
 use crate::exec::res::{Entries, Of};
-use crate::exec::store::{Read, add};
 use crate::plan::IndexRule;
 use crate::program::Cache;
 use crate::program::Scratch;
@@ -19,13 +18,9 @@ use crate::vm::{Site, Vm};
 
 pub trait Module: Sized + 'static {
     const NAME: &'static str;
-    type State: Default + Send + Sync + 'static;
     fn functions() -> &'static [Function<Self>];
-    fn start<'t>(_cx: &mut Cx<'_, 't, Self>, _root: Node<'t>) {}
-    fn finish(_cx: &mut Cx<'_, '_, Self>) {}
     const KINDS: &'static [&'static str] = &[];
     const TAGS: &'static [&'static str] = &[];
-    const DEFS: &'static [&'static str] = &[];
 }
 
 pub type Call<M> = for<'r, 't> fn(&mut Cx<'r, 't, M>, &[Vals]) -> Vals;
@@ -38,15 +33,9 @@ pub struct Function<M: Module> {
     pub call: Call<M>,
 }
 
-type Invoke = for<'t> fn(&mut Vm<'t>, u8, u16, &[Vals], Site<'t>, &mut [Vals]) -> Vals;
+pub(crate) type Invoke = for<'t> fn(&mut Vm<'t>, u8, u16, &[Vals], Site<'t>, &mut [Vals]) -> Vals;
 
-/// A module's entry points, monomorphized once at registration.
-pub(crate) struct Hooks {
-    pub(crate) invoke: Invoke,
-    pub(crate) finish: fn(&mut Vm<'_>, u8),
-}
-
-pub(crate) fn register<M: Module>() -> (Registration, Hooks) {
+pub(crate) fn register<M: Module>() -> (Registration, Invoke) {
     let functions = (M::functions().iter().enumerate())
         .map(|(index, f)| Entry {
             slot: 0,
@@ -63,18 +52,14 @@ pub(crate) fn register<M: Module>() -> (Registration, Hooks) {
         functions,
         kinds: M::KINDS,
         tags: M::TAGS,
-        defs: M::DEFS,
     };
-    let hooks = Hooks {
-        invoke: |vm, slot, index, args, site, env| {
-            (M::functions()[usize::from(index)].call)(&mut Cx::new(vm, slot, site, env), args)
-        },
-        finish: |vm, slot| M::finish(&mut Cx::new(vm, slot, Site::NONE, &mut [])),
+    let invoke: Invoke = |vm, slot, index, args, site, env| {
+        (M::functions()[usize::from(index)].call)(&mut Cx::new(vm, slot, site, env), args)
     };
-    (registration, hooks)
+    (registration, invoke)
 }
 
-/// A native's only door to the tree and its state: the VM context and the module's slot.
+/// A native's only door to the tree: the VM context and the module's slot.
 pub struct Cx<'r, 't, M: Module> {
     pub(crate) vm: &'r mut Vm<'t>,
     slot: u8,
@@ -233,52 +218,10 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         roles.map_or((&[], &[]), |r| (&r.kinds, &r.tags))
     }
 
-    /// The module's state on this slot, started on the first use since its shape moved. A use is a
-    /// read of the open call, and a write drops the rows that read the state.
-    fn module(&mut self, read: bool, write: bool) -> &mut M::State {
-        let m = usize::from(self.slot);
-        let states = &mut self.vm.frame.states;
-        if states.len() <= m {
-            states.resize_with(m + 1, || None);
-        }
-        if states[m].is_none() {
-            states[m] = Some(Box::<M::State>::default());
-            let root = self.root().host_root();
-            M::start(self, root);
-        }
-        let vm = &mut *self.vm;
-        let used = Read::state(self.slot, vm.slot());
-        if read || write {
-            add(vm.frame.reads.get_mut(), used);
-        }
-        if write {
-            vm.frame.written += 1;
-            vm.view.store.drop_now(&[used]);
-        }
-        (vm.frame.states[m].as_mut())
-            .and_then(|state| state.downcast_mut())
-            .expect("each module holds its started state")
+    /// Emits an edge from `from` to `to`, read back by later phases.
+    pub fn link(&mut self, kind: EdgeKind, from: Loc, to: Loc) {
+        self.emit_edge(Edge::new(from.ti, from.node, to.ti, to.node, kind));
     }
-
-    pub fn state(&mut self) -> &mut M::State {
-        self.module(true, false)
-    }
-
-    pub fn settled(&mut self) -> &M::State {
-        self.module(false, false)
-    }
-
-    pub fn write(&mut self) -> &mut M::State {
-        self.module(true, true)
-    }
-
-    pub fn call(&mut self, name: &str, args: &[Vals]) -> Vals {
-        let at = (M::DEFS.iter().position(|d| *d == name))
-            .unwrap_or_else(|| panic!("{} declares no definition {name}", M::NAME));
-        let id: Id<Entry> = self.vm.view.engine.image.runtime.hooks[usize::from(self.slot)][at];
-        self.vm.call(id, args)
-    }
-
     pub(crate) fn emit_edge(&mut self, edge: Edge) {
         let edges = &mut self.vm.frame.out.effects.edges;
         edges.push(edge);
