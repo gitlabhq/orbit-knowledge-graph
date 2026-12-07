@@ -216,7 +216,8 @@ pub struct Routing {
 
 impl Pattern {
     fn hit(&self, path: &str) -> bool {
-        let base = path.rsplit('/').next().unwrap_or(path);
+        let base = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+        let base = base.as_str();
         match self {
             Pattern::Tail(e) => base.rsplit_once('.').is_some_and(|(_, x)| x == e),
             Pattern::Is(s) => base == s,

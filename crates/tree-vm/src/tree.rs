@@ -100,6 +100,11 @@ impl Tree {
         if p == NONE {
             if let [one] = new {
                 self.root = *one;
+                for (k, v) in self.nodes[old as usize].tags.clone() {
+                    if !self.nodes[*one as usize].tags.iter().any(|t| t.0 == k) {
+                        self.nodes[*one as usize].tags.push((k, v));
+                    }
+                }
             }
             return;
         }

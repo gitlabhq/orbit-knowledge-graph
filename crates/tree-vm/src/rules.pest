@@ -12,28 +12,29 @@ data    = ${ "%" ~ path }
 
 term    = { node ~ ("|" ~ node)* }
 node    = { "(" ~ head ~ item* ~ ")" }
-head    = { (any | var | head_kind) ~ ("|" ~ head_kind)* }
+head    = { (var | head_kind) ~ ("|" ~ head_kind)* }
 head_kind = _{ string | data | kind }
 item    = { neg? ~ (field | elem) ~ quant? }
 neg     = { "!" }
 quant   = { "?" | "*" }
-field   = { name ~ ":" ~ elem }
+field   = { name ~ ":" ~ neg? ~ elem }
 elem    = _{ extend | capture | hole | term | any | tag | text }
 any     = @{ "_" ~ !word }
 extend  = { ext_open ~ item* ~ "}" }
 ext_open = ${ "$" ~ name ~ "{" }
 capture = { var ~ (":" ~ (neg_term | term))? ~ rekind? }
 neg_term = { "!" ~ term }
-hole    = { "{" ~ expr ~ "}" ~ rekind? }
+hole    = !{ "{" ~ expr ~ "}" ~ rekind? }
 rekind  = { "->" ~ kind }
 tag     = { tag_key ~ ("=" ~ (literal | string | number | var | hole | splice))? }
 tag_key = ${ "#" ~ name }
 splice  = ${ "@" ~ (var | hole) }
 text    = { string | regex | data | splice }
 
-expr    = { pipe ~ ("or" ~ !word ~ pipe)* }
+or_kw   = @{ "or" ~ !word }
+expr    = { pipe ~ (or_kw ~ pipe)* }
 pipe    = { atom ~ ("|" ~ call)* }
-atom    = _{ lambda | &(path ~ "(") ~ call | term | var | data | string | number | literal | path }
+atom    = _{ lambda | hole | extend | &(path ~ "(") ~ call | term | var | data | string | number | literal | path }
 call    = ${ path ~ args? }
 args    = !{ "(" ~ (arg ~ ("," ~ arg)*)? ~ ")" }
 arg     = _{ named | expr }

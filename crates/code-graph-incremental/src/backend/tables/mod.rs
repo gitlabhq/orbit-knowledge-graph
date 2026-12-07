@@ -744,7 +744,8 @@ fn line_formats() -> Result<FxHashMap<String, Vec<String>>, tree_vm::Error> {
     Ok((module.define.keys())
         .filter_map(|head| {
             let (name, params) = head.strip_suffix(')')?.split_once("_line(")?;
-            let fields = params.split(',').skip(1).map(|p| p.trim().to_lowercase());
+            let fields = (params.split(',').skip(1))
+                .map(|p| p.trim().trim_start_matches('$').to_lowercase());
             Some((name.to_string(), fields.collect()))
         })
         .collect())

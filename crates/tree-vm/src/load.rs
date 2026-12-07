@@ -170,7 +170,11 @@ fn node(p: Pair<'_, Rule>) -> Elem {
             Rule::var => Head::Var(intern(&h.as_str()[1..])),
             Rule::data => Head::Data(intern(&h.as_str()[1..])),
             Rule::string => Head::Kind(intern(unquote(h.as_str()))),
-            _ => Head::Kind(intern(h.as_str())),
+            _ => match h.as_str() {
+                "_" => Head::Any,
+                "_*_named" => Head::Named,
+                k => Head::Kind(intern(k)),
+            },
         });
     let heads: Vec<Head> = heads.collect();
     let heads = if heads.iter().all(|h| matches!(h, Head::Any)) {
@@ -201,7 +205,12 @@ fn item(p: Pair<'_, Rule>) -> Item {
             Rule::field => {
                 let mut f = x.into_inner();
                 out.field = Some(intern(f.next().expect("name").as_str()));
-                out.elem = elem(f.next().expect("elem"));
+                for y in f {
+                    match y.as_rule() {
+                        Rule::neg => out.neg = true,
+                        _ => out.elem = elem(y),
+                    }
+                }
             }
             _ => out.elem = elem(x),
         }
@@ -292,6 +301,7 @@ fn atom(p: Pair<'_, Rule>) -> Expr {
         }
         Rule::call => call(p, None),
         Rule::term => Expr::Term(Arc::new(term(p))),
+        Rule::hole | Rule::extend => Expr::Term(Arc::new(elem(p))),
         Rule::var => Expr::Var(intern(&p.as_str()[1..])),
         Rule::data => call_expr(
             "data",
@@ -345,7 +355,11 @@ fn bare(p: &Pair<'_, Rule>) -> Option<String> {
 }
 
 pub fn expr(p: Pair<'_, Rule>) -> Expr {
-    let mut alts: Vec<Expr> = p.into_inner().map(pipe).collect();
+    let mut alts: Vec<Expr> = p
+        .into_inner()
+        .filter(|x| x.as_rule() == Rule::pipe)
+        .map(pipe)
+        .collect();
     if alts.len() == 1 {
         alts.pop().expect("one")
     } else {

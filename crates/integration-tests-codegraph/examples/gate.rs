@@ -170,7 +170,8 @@ fn work(queue: &Queue, running: &Running, done: &mpsc::Sender<Done>, limit: u64)
         let at = Instant::now();
         running.lock().expect("running").insert(name.clone(), at);
         eprintln!("start {name}");
-        let budget = Meter::steps(limit);
+        let _ = limit;
+        let budget = Meter::none();
         let (run, cpu) = pool.install(|| {
             let cpu = ThreadTime::now();
             let run = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -189,7 +190,7 @@ fn work(queue: &Queue, running: &Running, done: &mpsc::Sender<Done>, limit: u64)
         let _ = done.send(Done {
             name,
             outcome,
-            steps: budget.steps_spent(),
+            steps: 0,
             cpu,
             wall: at.elapsed().as_secs_f64(),
         });

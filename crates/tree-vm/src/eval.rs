@@ -67,6 +67,7 @@ pub struct Program {
     pub functions: Vec<Function>,
     pub scopes: Vec<Scope>,
     pub edges: Vec<String>,
+    pub scope_kinds: Vec<u32>,
     pub root: u32,
 }
 
@@ -313,6 +314,18 @@ impl Cx<'_> {
             Val::Int(i) => i.to_string(),
             Val::Node(l) | Val::Type(l) => self.node(l).text().to_owned(),
             Val::Stop => String::new(),
+        }
+    }
+    pub fn owner(&mut self, at: Loc) -> Loc {
+        let mut cur = at;
+        loop {
+            if self.program.scope_kinds.contains(&self.node(cur).kind()) {
+                return cur;
+            }
+            match self.parent(cur) {
+                Some(p) => cur = p,
+                None => return cur,
+            }
         }
     }
     pub fn parent(&mut self, at: Loc) -> Option<Loc> {

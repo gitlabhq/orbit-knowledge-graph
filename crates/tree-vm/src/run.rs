@@ -53,6 +53,13 @@ pub fn plan(
 ) -> Result<Plan, Error> {
     let p = load::yaml("pipeline.yaml", pipeline)?;
     let edges = p.get("edges").map(Y::strs).unwrap_or_default();
+    let scope_kinds = p
+        .get("scopes")
+        .map(Y::strs)
+        .unwrap_or_default()
+        .iter()
+        .map(|s| intern(s))
+        .collect();
     let phases: Vec<Phase> = p
         .get("phases")
         .map(Y::list)
@@ -260,6 +267,7 @@ pub fn plan(
             functions,
             scopes: program_scopes,
             edges,
+            scope_kinds,
             root,
         },
         phases,

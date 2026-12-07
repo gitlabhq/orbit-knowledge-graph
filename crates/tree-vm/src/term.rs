@@ -7,6 +7,7 @@ use crate::tree::{NONE, NodeSpec, Tree};
 #[derive(Debug, Clone)]
 pub enum Head {
     Any,
+    Named,
     Var(u32),
     Kind(u32),
     Data(u32),
@@ -69,9 +70,11 @@ fn text_ok(cx: &mut Cx<'_>, t: &Text, s: &str, env: &Env) -> bool {
     }
 }
 
-fn head_ok(cx: &mut Cx<'_>, heads: &[Head], kind: u32, env: &Env) -> bool {
+fn head_ok(cx: &mut Cx<'_>, heads: &[Head], n: &Look, env: &Env) -> bool {
+    let kind = n.kind;
     heads.iter().any(|hd| match hd {
         Head::Any => true,
+        Head::Named => n.named,
         Head::Kind(k) => kind == *k,
         Head::Data(d) => cx.data(*d).contains(&kind),
         Head::Var(v) => get(env, *v)
@@ -82,6 +85,7 @@ fn head_ok(cx: &mut Cx<'_>, heads: &[Head], kind: u32, env: &Env) -> bool {
 
 struct Look {
     kind: u32,
+    named: bool,
     kids: Vec<(Loc, u32)>,
     text: String,
 }
@@ -90,6 +94,7 @@ fn look(cx: &mut Cx<'_>, at: Loc) -> Look {
     let n = cx.node(at);
     Look {
         kind: n.kind(),
+        named: n.named(),
         kids: n.children().map(|k| (k.loc(), k.field())).collect(),
         text: n.text().to_owned(),
     }
@@ -125,7 +130,7 @@ pub fn matches(cx: &mut Cx<'_>, e: &Elem, at: Loc, env: &mut Env) -> bool {
         }
         Elem::Node(heads, items) => {
             let n = look(cx, at);
-            if !head_ok(cx, heads, n.kind, env) {
+            if !head_ok(cx, heads, &n, env) {
                 return false;
             }
             let mark = env.len();

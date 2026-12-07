@@ -37,7 +37,8 @@ fn edge(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
         };
         for f in &from {
             if let Val::Node(fl) = f {
-                cx.link(k as u16, *fl, *tl, site, r);
+                let from = if site.is_some() { cx.owner(*fl) } else { *fl };
+                cx.link(k as u16, from, *tl, site, r);
             }
         }
     }
