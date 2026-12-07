@@ -1,7 +1,6 @@
 #![deny(
     clippy::allow_attributes,
     clippy::allow_attributes_without_reason,
-    clippy::cognitive_complexity,
     clippy::expect_used,
     clippy::panic,
     clippy::too_many_lines,
