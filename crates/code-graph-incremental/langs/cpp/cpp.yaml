@@ -37,10 +37,10 @@ define:
     union(source, included(source), reach(files, '(__source_file)' by $ROOT | stem, key: included(source) | stem))
   included(source): >-
     reach(source, '(__import $ROOT:__name)' by $ROOT | written, key: "*") | reach(imports, 1)
-  impl_pair(ROOT, owner):
+  impl_parts(ROOT, parts):
     body:
-      '_ when $owner | attr(tag: flavor) | text(match, "^namespace$")': '$ROOT'
-      '_': 'super(ROOT, owner)'
+      '_ when $ROOT | attr(tag: flavor) | text(match, "^namespace$")': 'parts'
+      '_': 'super(ROOT, parts)'
 
 stages:
   resolve:

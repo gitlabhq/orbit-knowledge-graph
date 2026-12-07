@@ -276,12 +276,12 @@ define:
     or other_parts(owner) | declared(name, role)
     or union(owner, other_parts(owner)) | supers | members(name, role)
   other_parts(ROOT): >-
-    difference(reach(files, '(__def $N:__defname)', key: $ROOT | child("__defname")), $ROOT)
-    | impl_pair($ROOT) | same_arity($ROOT)
-  impl_pair(ROOT, owner):
+    impl_parts($ROOT, difference(reach(files, '(__def $N:__defname)', key: $ROOT | child("__defname")), $ROOT))
+    | same_arity($ROOT)
+  impl_parts(ROOT, parts):
     body:
-      '(__def (__impl))': '$ROOT'
-      '_ when owner | is_impl': '$ROOT'
+      '(__def (__impl))': 'parts'
+      '_': 'intersect(parts, ''(__def (__impl))'')'
   same_arity(ROOT, site):
     body:
       '(__def) when union(difference(text($ROOT | attr(tag: arity)), text(site | attr(tag: arity))), difference(text(site | attr(tag: arity)), text($ROOT | attr(tag: arity))))': none

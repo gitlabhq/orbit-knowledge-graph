@@ -18,9 +18,8 @@ data:
 
 define:
   override other_parts(ROOT): >-
-    difference(union(reach(file($ROOT), '(__def $N:__defname)', key: $ROOT | child("__defname")),
-    reach(files, '(__def $N:__defname)' by $ROOT | package_name, key: $ROOT | package_name)), $ROOT)
-    | impl_pair($ROOT)
+    impl_parts($ROOT, difference(union(reach(file($ROOT), '(__def $N:__defname)', key: $ROOT | child("__defname")),
+    reach(files, '(__def $N:__defname)' by $ROOT | package_name, key: $ROOT | package_name)), $ROOT))
   package_name(ROOT): '$ROOT | child("__defname") | union($ROOT | reach(parent, ta => attr(ta, tag: file_dir)) or ".") | text(join, "@")'
 
 stages:
