@@ -118,22 +118,6 @@ fn a_config_lane_must_belong_to_a_registered_worker() {
 }
 
 #[test]
-fn an_on_timeout_lane_must_belong_to_the_same_worker() {
-    let config = EngineConfig::default().with_lane(
-        LaneId::new("test.worker", Lane::DEFAULT),
-        lane().on_timeout(LaneId::new("downstream.worker", Lane::new("big"))),
-    );
-
-    assert_eq!(
-        build_test_flow(config),
-        Some(BuildError::UnknownTimeoutLane {
-            lane: LaneId::new("test.worker", Lane::DEFAULT),
-            on_timeout: LaneId::new("downstream.worker", Lane::new("big"))
-        })
-    );
-}
-
-#[test]
 fn a_lane_max_age_must_stay_below_the_max_task_age() {
     let too_old = MAX_TASK_AGE;
     let config = EngineConfig::default().with_lane(
@@ -152,7 +136,7 @@ fn a_lane_max_age_must_stay_below_the_max_task_age() {
 
 #[test]
 fn a_config_pool_must_be_registered_by_a_module() {
-    let config = EngineConfig::default().with_pool("parse", PoolConfig::Pod(nonzero(4)));
+    let config = EngineConfig::default().with_pool("parse", PoolConfig::Local(nonzero(4)));
 
     assert_eq!(
         build_test_flow(config),

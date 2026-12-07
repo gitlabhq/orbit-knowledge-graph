@@ -100,7 +100,7 @@ impl Cluster {
         let engine = build_engine(&self.worker, &self.ledger, HolderId::new(name), backend);
         let serving = tokio::spawn({
             let engine = engine.clone();
-            async move { engine.serve().await }
+            async move { engine.serve(std::future::pending()).await }
         });
         Pod { serving, engine }
     }

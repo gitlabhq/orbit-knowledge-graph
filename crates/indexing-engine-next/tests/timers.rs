@@ -84,7 +84,7 @@ fn spawn_planner_pod(
     timer: TimerConfig,
 ) -> tokio::task::JoinHandle<anyhow::Result<()>> {
     let engine = build_planner_pod(memory, "p1", planner, timer);
-    tokio::spawn(async move { engine.serve().await })
+    tokio::spawn(async move { engine.serve(std::future::pending()).await })
 }
 
 fn refresh_flow(planner: RefreshPlanner) -> Testkit {
@@ -150,7 +150,7 @@ async fn two_planner_pods_fire_each_tick_once() {
     let memory = MemoryBackend::default();
     for pod in ["p1", "p2"] {
         let engine = build_planner_pod(&memory, pod, planner.clone(), every_minute());
-        tokio::spawn(async move { engine.serve().await });
+        tokio::spawn(async move { engine.serve(std::future::pending()).await });
     }
 
     tokio::time::sleep(3 * MINUTE + SECOND).await;

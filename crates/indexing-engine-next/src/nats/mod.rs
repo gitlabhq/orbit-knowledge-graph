@@ -7,10 +7,10 @@ use serde::Deserialize;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::backend::Backend;
-use crate::clock::SystemClock;
-use crate::config::NonZeroDuration;
-use crate::lease::LeaseRules;
+use crate::api::config::NonZeroDuration;
+use crate::ports::Backend;
+use crate::ports::clock::SystemClock;
+use crate::protocol::lease::LeaseRules;
 use queue::NatsTaskQueue;
 use resources::{OpenResources, open_resources};
 use store::NatsVersionedStore;
