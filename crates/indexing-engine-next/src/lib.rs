@@ -29,7 +29,7 @@ pub use config::{
     ClusterPoolConfig, EngineConfig, InvalidDuration, LaneConfig, MAX_TASK_AGE, NonZeroDuration,
     PoolConfig, TimerConfig, read_duration,
 };
-pub use lane::{InvalidLaneId, Lane, LaneId};
+pub use lane::{InvalidLane, InvalidLaneId, Lane, LaneId};
 pub use payload::{Key, Payload, Tenant};
 pub use planner::{PlanContext, PlanError, Planner, Submit};
 pub use reconciler::{ReconcileContext, ReconcileError, Reconciler};

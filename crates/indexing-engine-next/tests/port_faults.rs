@@ -105,7 +105,7 @@ fn fail_the_first_submit_record(ledger: Arc<dyn Ledger>) -> Arc<dyn Ledger> {
 #[tokio::test(start_paused = true)]
 async fn a_move_that_fails_to_publish_moves_on_the_next_delivery() {
     let backfill = LaneId::new(TestWorker::NAME, Lane::BACKFILL);
-    let live = LaneConfig::new(nonzero(1), MINUTE).on_timeout(backfill.clone());
+    let live = LaneConfig::new(nonzero(1), MINUTE).on_timeout(Lane::BACKFILL);
     let stall = || Run::Sleep(5 * MINUTE);
     let worker = TestWorker::default().runs(1, [stall(), stall(), Run::Done]);
     let config = EngineConfig::default()

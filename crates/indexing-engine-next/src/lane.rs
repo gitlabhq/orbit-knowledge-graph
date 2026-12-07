@@ -5,6 +5,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String")]
 pub struct Lane(Cow<'static, str>);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
@@ -13,6 +14,10 @@ pub struct LaneId {
     worker: String,
     lane: Lane,
 }
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the lane {0:?} must be lowercase letters, digits or _")]
+pub struct InvalidLane(String);
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the lane {0:?} must look like <worker>/<lane>, with no dot in the lane")]
@@ -60,16 +65,36 @@ impl fmt::Display for LaneId {
     }
 }
 
+impl FromStr for Lane {
+    type Err = InvalidLane;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        if !is_valid_part(name) {
+            return Err(InvalidLane(name.to_owned()));
+        }
+        Ok(Self(Cow::Owned(name.to_owned())))
+    }
+}
+
+impl TryFrom<String> for Lane {
+    type Error = InvalidLane;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        name.parse()
+    }
+}
+
 impl FromStr for LaneId {
     type Err = InvalidLaneId;
 
     fn from_str(id: &str) -> Result<Self, Self::Err> {
         let invalid = || InvalidLaneId(id.to_owned());
         let (worker, lane) = id.split_once('/').ok_or_else(invalid)?;
-        if !is_valid_name(worker) || !is_valid_part(lane) {
+        if !is_valid_name(worker) {
             return Err(invalid());
         }
-        Ok(Self::new(worker, Lane(Cow::Owned(lane.to_owned()))))
+        let lane = lane.parse().map_err(|_| invalid())?;
+        Ok(Self::new(worker, lane))
     }
 }
 

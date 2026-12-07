@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Deserializer};
 
-use crate::lane::LaneId;
+use crate::lane::{Lane, LaneId};
 
 const DEFAULT_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 pub const MAX_TASK_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -37,19 +37,20 @@ pub struct LaneConfig {
     #[serde(default = "default_max_age", deserialize_with = "parse_duration")]
     pub max_age: Duration,
     #[serde(default)]
-    pub on_timeout: Option<LaneId>,
+    pub on_timeout: Option<Lane>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(untagged)]
 pub enum PoolConfig {
-    Pod(NonZeroU32),
+    Local(NonZeroU32),
     Cluster(ClusterPoolConfig),
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClusterPoolConfig {
+    #[serde(deserialize_with = "expect_true")]
     pub cluster: bool,
     pub per_key: NonZeroU32,
     pub unknown_key: NonZeroU32,
@@ -84,7 +85,7 @@ impl LaneConfig {
         }
     }
 
-    pub fn on_timeout(mut self, lane: LaneId) -> Self {
+    pub fn on_timeout(mut self, lane: Lane) -> Self {
         self.on_timeout = Some(lane);
         self
     }
@@ -167,6 +168,14 @@ pub fn read_duration(text: &str) -> Result<Duration, InvalidDuration> {
 fn parse_duration<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
     let text = String::deserialize(deserializer)?;
     read_duration(&text).map_err(serde::de::Error::custom)
+}
+
+fn expect_true<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    let value = bool::deserialize(deserializer)?;
+    if !value {
+        return Err(serde::de::Error::custom("cluster must be true"));
+    }
+    Ok(true)
 }
 
 pub(crate) fn format_duration(duration: Duration) -> String {

@@ -81,11 +81,11 @@ impl Pools {
         }
         let Some(size) = self.sizes.get(&name) else {
             return Err(TaskError::permanent(anyhow!(
-                "the config of this pod gives no size to the pool {name}"
+                "the config gives no size to the pool {name}"
             )));
         };
         match size {
-            PoolConfig::Pod(limit) => {
+            PoolConfig::Local(limit) => {
                 let semaphore = self.find_or_create_semaphore(name, None, *limit);
                 let held = semaphore
                     .acquire_owned()

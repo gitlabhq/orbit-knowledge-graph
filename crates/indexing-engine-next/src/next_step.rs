@@ -125,9 +125,9 @@ impl NextStep {
             format_duration(lane.timeout)
         );
         match &lane.on_timeout {
-            Some(next) if usize::from(attempts_used) < RETRY_BACKOFF.len() => Self::MoveLane {
-                to: next.lane().clone(),
-            },
+            Some(next) if usize::from(attempts_used) < RETRY_BACKOFF.len() => {
+                Self::MoveLane { to: next.clone() }
+            }
             _ => Self::retry_or_dead_letter(attempts_used, reason),
         }
     }

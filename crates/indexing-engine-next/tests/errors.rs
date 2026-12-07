@@ -242,7 +242,7 @@ async fn an_incompatible_task_is_redelivered_and_uses_no_attempt() {
 
 #[tokio::test(start_paused = true)]
 async fn a_timed_out_task_moves_to_its_on_timeout_lane_and_uses_an_attempt() {
-    let lane = LaneConfig::new(nonzero(1), SECOND).on_timeout(LaneId::new(TestWorker::NAME, BIG));
+    let lane = LaneConfig::new(nonzero(1), SECOND).on_timeout(BIG);
     let worker = TestWorker::default().runs(1, [Run::Sleep(5 * SECOND)]);
     let kit = test_flow_with_default_lane(worker, lane);
 
@@ -263,8 +263,7 @@ async fn a_timed_out_task_moves_to_its_on_timeout_lane_and_uses_an_attempt() {
 
 #[tokio::test(start_paused = true)]
 async fn a_timed_out_exclusive_task_keeps_its_attempts_on_its_on_timeout_lane() {
-    let lane =
-        LaneConfig::new(nonzero(1), SECOND).on_timeout(LaneId::new(ExclusiveWorker::NAME, BIG));
+    let lane = LaneConfig::new(nonzero(1), SECOND).on_timeout(BIG);
     let worker = ExclusiveWorker::default().runs(
         1,
         [Run::Sleep(5 * SECOND), store_did_not_answer(), Run::Done],
@@ -300,8 +299,7 @@ async fn a_timed_out_exclusive_task_keeps_its_attempts_on_its_on_timeout_lane() 
 
 #[tokio::test(start_paused = true)]
 async fn a_cycle_of_timeout_lanes_ends_in_a_dead_letter() {
-    let lane = LaneConfig::new(nonzero(1), SECOND)
-        .on_timeout(LaneId::new(TestWorker::NAME, Lane::DEFAULT));
+    let lane = LaneConfig::new(nonzero(1), SECOND).on_timeout(Lane::DEFAULT);
     let worker = TestWorker::default().runs(1, (0..5).map(|_| Run::Sleep(5 * SECOND)));
     let kit = test_flow_with_default_lane(worker, lane);
 
@@ -547,7 +545,7 @@ async fn a_moved_task_keeps_its_task_id_in_the_ledger() {
         submitted: Arc::clone(&submitted),
         ended: Arc::clone(&ended),
     };
-    let lane = LaneConfig::new(nonzero(1), SECOND).on_timeout(LaneId::new(TestWorker::NAME, BIG));
+    let lane = LaneConfig::new(nonzero(1), SECOND).on_timeout(BIG);
     let config = EngineConfig::default()
         .with_lane(LaneId::new(TestWorker::NAME, Lane::DEFAULT), lane)
         .with_lane(LaneId::new(TestWorker::NAME, BIG), big_lane());

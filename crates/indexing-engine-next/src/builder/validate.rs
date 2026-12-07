@@ -20,10 +20,6 @@ pub enum BuildError {
     #[error("the config lane {lane} belongs to no registered worker")]
     UnknownLaneWorker { lane: LaneId },
     #[error(
-        "the config lane {lane} moves timed out tasks to {on_timeout}, which is not a lane of the same worker"
-    )]
-    UnknownTimeoutLane { lane: LaneId, on_timeout: LaneId },
-    #[error(
         "the config lane {lane} keeps tasks for {}, which is not below the max task age of {}",
         format_duration(*max_age),
         format_duration(MAX_TASK_AGE)
@@ -39,7 +35,7 @@ pub enum BuildError {
     #[error("the planner {planner} has a stream trigger that takes no events at a time")]
     EmptyTriggerBatch { planner: &'static str },
     #[error(
-        "the planner {planner} has the timer {timer}, but the planner pod config sets no interval for it"
+        "the planner {planner} has the timer {timer}, but the planner config sets no interval for it"
     )]
     UnconfiguredTimer {
         planner: &'static str,
@@ -87,17 +83,9 @@ pub(super) fn reject_unknown_lanes(builder: &EngineBuilder) -> Result<(), BuildE
         .iter()
         .map(|entry| entry.name)
         .collect();
-    for (lane, config) in &builder.config.lanes {
+    for lane in builder.config.lanes.keys() {
         if !workers.contains(lane.worker()) {
             return Err(BuildError::UnknownLaneWorker { lane: lane.clone() });
-        }
-        if let Some(on_timeout) = &config.on_timeout
-            && on_timeout.worker() != lane.worker()
-        {
-            return Err(BuildError::UnknownTimeoutLane {
-                lane: lane.clone(),
-                on_timeout: on_timeout.clone(),
-            });
         }
     }
     Ok(())
