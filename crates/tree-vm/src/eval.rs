@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::base::{Loc, Val, Vals, dedup, intern, resolve};
 use crate::store::{Block, Edge, Row, Store};
@@ -77,8 +77,8 @@ pub struct Cx<'a> {
     pub anchor: Loc,
     pub scope: usize,
     pub reads: Vec<Vec<(Block, u64)>>,
-    pub busy: FxHashSet<(u32, Vec<Val>)>,
-    pub cyclic: bool,
+    pub busy: Vec<((u32, Vec<Val>), Vals, bool)>,
+    pub cyclic: usize,
     pub out: &'a mut Vec<u8>,
     pub mounts: Vec<(Loc, String, String)>,
     pub steps: u64,
@@ -250,20 +250,32 @@ impl Cx<'_> {
                 return row.vals;
             }
         }
-        if !self.busy.insert(key.clone()) {
-            self.cyclic = true;
-            return Vals::new();
+        if let Some(i) = self.busy.iter().position(|b| b.0 == key) {
+            self.busy[i].2 = true;
+            self.cyclic = self.cyclic.min(i);
+            return self.busy[i].1.clone();
         }
-        let saved = std::mem::replace(&mut self.cyclic, false);
-        self.reads.push(Vec::new());
+        let saved = std::mem::replace(&mut self.cyclic, usize::MAX);
+        let depth = self.busy.len();
+        self.busy.push((key.clone(), Vals::new(), false));
         let env: Env = d.params.iter().copied().zip(args).collect();
-        let vals = match &d.body {
-            Body::Expr(e) => self.eval(e, &env),
-            Body::Cases(cases) => self.cases(cases, &env),
+        let (vals, reads) = loop {
+            self.reads.push(Vec::new());
+            let vals = match &d.body {
+                Body::Expr(e) => self.eval(e, &env),
+                Body::Cases(cases) => self.cases(cases, &env),
+            };
+            let reads = self.reads.pop().unwrap_or_default();
+            let b = &mut self.busy[depth];
+            if !b.2 || b.1 == vals {
+                break (vals, reads);
+            }
+            b.1 = vals;
+            b.2 = false;
         };
-        let reads = self.reads.pop().unwrap_or_default();
-        self.busy.remove(&key);
-        if !self.cyclic {
+        self.busy.pop();
+        if self.cyclic >= depth {
+            self.cyclic = usize::MAX;
             self.store.memo.insert(
                 key,
                 Row {
@@ -272,7 +284,7 @@ impl Cx<'_> {
                 },
             );
         }
-        self.cyclic |= saved;
+        self.cyclic = self.cyclic.min(saved);
         if let Some(top) = self.reads.last_mut() {
             top.extend(reads);
         }
