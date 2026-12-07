@@ -3,7 +3,9 @@ use std::panic::AssertUnwindSafe;
 use std::sync::mpsc;
 use std::time::Instant;
 
-use rustc_hash::FxHashSet;
+use std::hash::BuildHasher as _;
+
+use rustc_hash::{FxBuildHasher, FxHashSet};
 
 use crate::exec::ops::{Context, State};
 use crate::exec::store::{Effects, Key, NODE, Read, Record, Value, add};
@@ -189,10 +191,12 @@ pub(crate) fn run(plan: &Plan, cx: &mut Context<'_>, state: &mut State) -> Resul
         });
         let finished: Vec<Read> = nodes.map(|n| Read::part(NODE, n)).collect();
         let mut released = BTreeMap::<At, usize>::new();
-        for k in cx.store.drop(&finished) {
-            if let Key::Call(node, ..) = k {
-                *released.entry(node).or_default() += 1;
-            }
+        let calls = cx.store.drop(&finished, |k| match k {
+            Key::Call(node, ..) => Some((*node, FxBuildHasher.hash_one(k))),
+            _ => None,
+        });
+        for (node, _) in calls.into_iter().collect::<FxHashSet<_>>() {
+            *released.entry(node).or_default() += 1;
         }
         for (node, rows) in released {
             cx.on(Event::Released { node, rows });

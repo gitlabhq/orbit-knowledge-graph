@@ -459,8 +459,10 @@ define:
       '_': 'opaque'
 
   visible(name, at):
+    cache: off
     body: 'declared_in(name, at) or alias_owner(name, at) or imported_name(name, at)'
   alias_owner(name, at):
+    cache: off
     body: 'reach(at, scope, a => aliased_as(a, name))'
   aliased_as(ROOT, name):
     cache: off
@@ -475,6 +477,7 @@ define:
     cache: off
     body: '$ROOT | child("__alias") or $ROOT | child("__ssa_hint") or $ROOT'
   declared_in(name, at):
+    cache: off
     body: >-
       reach(at, scope, s => reach(s, '(__def $N:__defname)', 1, key: name))
   class_in(name, at):

@@ -288,30 +288,35 @@ impl Table {
         row
     }
 
-    pub(crate) fn remove(&mut self, k: &Key) -> Option<Key> {
+    pub(crate) fn remove(&mut self, k: &Key) -> Option<Row> {
         let id = self.id(k)?;
         _ = (self.ids.find_entry(FxBuildHasher.hash_one(k), |&i| i == id)).map(|e| e.remove());
         self.free.push(id);
-        self.slot(id).take().map(|row| row.0.clone())
+        self.slot(id).take()
     }
 
-    fn drop(&mut self, delta: &[Read], shared: &Rows) -> Vec<Key> {
+    fn drop<T>(
+        &mut self,
+        delta: &[Read],
+        shared: &Rows,
+        pick: impl Fn(&Key) -> Option<T>,
+    ) -> Vec<T> {
         let shared = shared.pin();
-        let mut gone = Vec::new();
+        let mut picked = Vec::new();
         for r in met(delta, &self.readers) {
             for id in self.readers.remove(&r).into_iter().flatten() {
-                let hit = at(&self.rows, id)
-                    .filter(|(_, row)| row.reads.binary_search(&r).is_ok())
-                    .map(|(k, _)| k.clone());
-                if let Some(k) = hit {
-                    if (shared.get(&k)).is_some_and(|s| Arc::ptr_eq(&s.0, self.row(id))) {
-                        shared.remove(&k);
-                    }
-                    gone.extend(self.remove(&k));
+                if !at(&self.rows, id).is_some_and(|(_, row)| row.reads.binary_search(&r).is_ok()) {
+                    continue;
                 }
+                let row = Arc::clone(self.row(id));
+                if (shared.get(&row.0)).is_some_and(|s| Arc::ptr_eq(&s.0, &row)) {
+                    shared.remove(&row.0);
+                }
+                self.remove(&row.0);
+                picked.extend(pick(&row.0));
             }
         }
-        gone
+        picked
     }
 }
 
@@ -388,17 +393,21 @@ impl<'a> Store<'a> {
 
     /// Drops the rows the calling thread put that read `delta`.
     pub(crate) fn drop_now(&self, delta: &[Read]) {
-        self.open(|t| t.drop(delta, &self.rows));
+        self.open(|t| t.drop(delta, &self.rows, |_| None::<()>));
     }
 
-    pub(crate) fn drop(&mut self, delta: &[Read]) -> Vec<Key> {
+    /// Drops every row that read `delta`, and returns what `pick` takes from their keys.
+    pub(crate) fn drop<T: Send>(
+        &mut self,
+        delta: &[Read],
+        pick: impl Fn(&Key) -> Option<T> + Sync,
+    ) -> Vec<T> {
         use rayon::prelude::*;
         let (tables, rows) = (&mut self.tables, &self.rows);
-        let gone = self.pool.install(|| {
+        self.pool.install(|| {
             (tables.par_iter_mut())
-                .flat_map_iter(|t| t.get_mut().expect("unpoisoned").drop(delta, rows))
-                .collect::<rustc_hash::FxHashSet<Key>>()
-        });
-        gone.into_iter().collect()
+                .flat_map_iter(|t| t.get_mut().expect("unpoisoned").drop(delta, rows, &pick))
+                .collect()
+        })
     }
 }
