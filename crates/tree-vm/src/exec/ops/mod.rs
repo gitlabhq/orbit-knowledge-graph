@@ -197,7 +197,6 @@ impl<'a> Context<'a> {
             self.store.put(Key::Graph, row);
         }
         self.build_indexes(at);
-        self.store.seal();
         let limit = node.limit.as_ref();
         let scope = self.limits.enter(
             limit.map_or("", |l| l.label),
@@ -264,11 +263,10 @@ impl<'a> Context<'a> {
             })
             .collect();
         let mut met = state.edges.drop_slots(&gone);
-        for k in self.store.drop(delta) {
-            if let Key::Reader(item) = k {
-                met.push(item);
-            }
-        }
+        met.extend(self.store.drop(delta, |k| match k {
+            Key::Reader(item) => Some(*item),
+            _ => None,
+        }));
         met
     }
 
@@ -372,7 +370,7 @@ impl<'a> Context<'a> {
         if node.last.iter().filter(edges).count() == node.reads.iter().filter(edges).count() {
             released.push(Read::whole(ENDS));
         }
-        self.store.drop(&released);
+        self.store.drop(&released, |_| None::<()>);
         let stopped = state
             .stops
             .remove(&at)

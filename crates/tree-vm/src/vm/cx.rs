@@ -150,7 +150,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         }
         if write {
             vm.frame.written += 1;
-            vm.view.store.open(|t| t.drop(&[used]));
+            vm.view.store.drop_now(&[used]);
         }
         (vm.frame.states[m].as_mut())
             .and_then(|state| state.downcast_mut())

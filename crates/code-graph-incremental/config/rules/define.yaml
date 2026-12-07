@@ -15,6 +15,7 @@ define:
     '_ when intersect(file($ROOT), here)': none
     '_ when file($ROOT)': '$ROOT'
   file_dir(ROOT):
+    cache: off
     body: >-
       reach(project, '(__dir)' by tree_path($ROOT), key: $ROOT | file | text(regex, "/?[^/]*$", ""))
       or reach(project, '(__root)')
@@ -62,24 +63,33 @@ define:
   held_by_all(cand, types):
     body: 'map(intersect(text(map(types, tu => map(intersect(lineage(nodes(tu)), cand), tv => tu)), count), text(types, count)), tw => cand)'
   least(ROOT, common):
+    cache: off
     body: 'group(difference(common, common | strictly_above), x => "k", only)'
   class_value(ROOT):
     '_ when is_class(nodes($ROOT))': '$ROOT'
   lineage(ROOT): 'union($ROOT, union($ROOT, other_parts($ROOT)) | supers | lineage)'
   strictly_above(ROOT): 'difference(lineage($ROOT), $ROOT)'
   inferred_return(ROOT):
-    '(__def $T:__ssa_return_type)': '$T'
-    '(__def)': 'return_name(group(own_returns($ROOT), x => "k", min_by(y => attr(y, start_byte))), $ROOT)'
+    cache: off
+    body:
+      '(__def $T:__ssa_return_type)': '$T'
+      '(__def)': 'return_name(group(own_returns($ROOT), x => "k", min_by(y => attr(y, start_byte))), $ROOT)'
   own_returns(ROOT): 'reach($ROOT, child, ''(__def|__lambda)'') | intersect(''(__ssa_return)'')'
   return_name(ROOT, def):
-    '(_ $$$K)': 'first($K | stands_under($ROOT) | return_value, k => return_ref(k, def))'
+    cache: off
+    body:
+      '(_ $$$K)': 'first($K | stands_under($ROOT) | return_value, k => return_ref(k, def))'
   return_value(ROOT):
-    '(__call)': '$ROOT'
-    '(_ "/./")': '$ROOT'
+    cache: off
+    body:
+      '(__call)': '$ROOT'
+      '(_ "/./")': '$ROOT'
   return_ref(ROOT, def):
-    '(__call $C:(__callee "/./"))': '$C'
-    '(__call)': none
-    '_': 'group(reach(def, ''(__binding)'' by $ROOT, key: $ROOT) | rhs_callee, lx => "k", max_by(ly => attr(ly, start_byte))) or $ROOT'
+    cache: off
+    body:
+      '(__call $C:(__callee "/./"))': '$C'
+      '(__call)': none
+      '_': 'group(reach(def, ''(__binding)'' by $ROOT, key: $ROOT) | rhs_callee, lx => "k", max_by(ly => attr(ly, start_byte))) or $ROOT'
   value(ROOT):
     '(__ssa_branch $$$A:__ssa_arm) when $A': '$A | tail | value'
     '(%opaque_nodes)': 'opaque'
@@ -120,9 +130,13 @@ define:
   initialized(ROOT):
     '(__def $B:(__binding "/^$/")) when rhs_callee($B)': 'plain($ROOT)'
   rhs_callee(ROOT):
-    '(_ $R:__rhs)': 'value_call($R) | named_callee'
+    cache: off
+    body:
+      '(_ $R:__rhs)': 'value_call($R) | named_callee'
   named_callee(ROOT):
-    '(__call $K:(__callee "/./"))': '$K'
+    cache: off
+    body:
+      '(__call $K:(__callee "/./"))': '$K'
   meaning(ROOT, site):
     body: 'member_for($ROOT, site) | stored_value'
   stored_value(ROOT):
@@ -130,6 +144,7 @@ define:
     '(__def)': 'field_value($ROOT) or $ROOT'
     '_': '$ROOT'
   field_value(ROOT):
+    cache: off
     body:
       '(__def $B:__binding) when stored_typed($ROOT, $B)': 'producer($B)'
   stored_typed(ROOT, binding):
@@ -149,8 +164,10 @@ define:
   callee_of(ROOT):
     '(__call $K:__callee)': '$K'
   value_member(ROOT):
-    '(_ #!labelled $M:__member)': '$M'
-    '(_ $M:(__member #!lifted))': '$M'
+    cache: off
+    body:
+      '(_ #!labelled $M:__member)': '$M'
+      '(_ $M:(__member #!lifted))': '$M'
   value_call(ROOT):
     '(_ #!labelled $C:__call)': '$C'
     '(_ $C:(__call #!lifted))': '$C'
@@ -165,13 +182,19 @@ define:
     '(__ssa_return)': '$ROOT'
     '_': 'last_named($ROOT) | stands_under($ROOT) | tail or $ROOT'
   last_named(ROOT):
-    '(_ $$$K)': 'group($K | named_kid, lx => "k", max_by(ly => attr(ly, sibling)))'
+    cache: off
+    body:
+      '(_ $$$K)': 'group($K | named_kid, lx => "k", max_by(ly => attr(ly, sibling)))'
   named_kid(ROOT):
-    '(__side_effect)': none
-    '(_ #named)': '$ROOT'
+    cache: off
+    body:
+      '(__side_effect)': none
+      '(_ #named)': '$ROOT'
   stands_under(ROOT, parent):
-    '(_ #lifted) when labelled(parent)': none
-    '_': '$ROOT'
+    cache: off
+    body:
+      '(_ #lifted) when labelled(parent)': none
+      '_': '$ROOT'
   labelled(ROOT):
     '(_ #labelled)': '$ROOT'
   targets(ROOT, implicit):
@@ -189,6 +212,7 @@ define:
       '_ when read($ROOT) | named_value': none
       '_ when read($ROOT)': 'declared_member($ROOT)'
   declared_member(ROOT):
+    cache: off
     body:
       '_ when declared_in(@$ROOT, $ROOT) | class_owned': 'unshadowed_member($ROOT)'
   unshadowed_member(ROOT):
@@ -201,6 +225,7 @@ define:
   impl_member(ROOT):
     '_ when boundary($ROOT) | is_impl': '$ROOT'
   impl_targets(ROOT):
+    cache: off
     body:
       '(__call $K:(__callee "/./")) when %impl_calls': 'members(first(reach($ROOT, scope, 1), $ROOT) | class | is_impl, text($K), cursor_role($ROOT))'
   bound_as(ROOT): >-
@@ -216,6 +241,7 @@ define:
     '(__call)': 'call_role($ROOT)'
     '_': '"value"'
   member_for(ROOT, site):
+    cache: off
     body:
       '_ when instances($ROOT)': '$ROOT'
       '(__def) when keeps($ROOT, cursor_role(site))': '$ROOT'
@@ -228,10 +254,12 @@ define:
     '_ when both_callable($ROOT, role)': none
     '_': 'fills($ROOT, role)'
   both_callable(ROOT, role):
+    cache: off
     body:
       '_ when role | text(match, "^callable$")': 'both_roles($ROOT)'
   both_roles(ROOT): 'fills(fills($ROOT, "value"), "callable")'
   class_member(ROOT, name, role, site):
+    cache: off
     body: >-
       reach($ROOT, parent, a => is_class(a)) | belongs_or_declares($ROOT, name, site)
       | first_member(name, role) | distinct_from($ROOT)
@@ -241,7 +269,9 @@ define:
       '_ when implicit_member(def, site)': '$ROOT'
       '_ when reach(site, parent, up => declares(up, def, name))': '$ROOT'
   implicit_member(ROOT, site):
-    '_ when stored($ROOT)': 'implicit_call(site)'
+    cache: off
+    body:
+      '_ when stored($ROOT)': 'implicit_call(site)'
   implicit_call(ROOT):
     '(__call #implicit_self)': '$ROOT'
   declares(ROOT, def, name):
@@ -252,7 +282,9 @@ define:
     '_ when both_pair($ROOT, def)': none
     '_': '$ROOT'
   both_pair(ROOT, def):
-    '_ when both_roles(def)': 'both_roles($ROOT)'
+    cache: off
+    body:
+      '_ when both_roles(def)': 'both_roles($ROOT)'
   call_role(ROOT):
     '(__call (__type))': '"type"'
     '(__call (__property))': '"value"'
@@ -277,11 +309,14 @@ define:
     or union(owner, other_parts(owner)) | supers | members(name, role)
   other_parts(ROOT): none
   type_parts(ROOT):
+    cache: off
     body:
       '(__def (__impl))': 'same_parts($ROOT) | same_arity($ROOT)'
       '_': 'impl_parts($ROOT) | same_arity($ROOT)'
   same_parts(ROOT): 'difference(reach(files, ''(__def $N:__defname)'', key: $ROOT | child("__defname")), $ROOT)'
-  impl_parts(ROOT): 'difference(reach(files, ''(__def $N:__defname (__impl))'', key: $ROOT | child("__defname")), $ROOT)'
+  impl_parts(ROOT):
+    cache: off
+    body: 'difference(reach(files, ''(__def $N:__defname (__impl))'', key: $ROOT | child("__defname")), $ROOT)'
   same_arity(ROOT, site):
     body:
       '(__def) when union(difference(text($ROOT | attr(tag: arity)), text(site | attr(tag: arity))), difference(text(site | attr(tag: arity)), text($ROOT | attr(tag: arity))))': none
@@ -334,6 +369,7 @@ define:
     '(_ $C:__call)': '$C'
     '_': '$ROOT | walk'
   walk(ROOT):
+    cache: off
     body:
       '(_ (__object))': '$ROOT | on_object($ROOT) or $ROOT | named'
       '(_ $M:__member)': '$M | on_object($ROOT) or $ROOT | named'
@@ -347,6 +383,7 @@ define:
       '(_ $I:__ivar)': '$I | ivar | meaning($ROOT) or named_value_of($ROOT)'
       '_': 'named_value_of($ROOT)'
   named_value_of(ROOT):
+    cache: off
     body:
       '_ when $ROOT | read': 'site_members($ROOT, $ROOT | name) | stored_value'
   implicit_field_value(ROOT):
@@ -407,34 +444,48 @@ define:
     '(__def $T:__ssa_return_type)': '$T | type or returns_tail($ROOT)'
     '_': 'returns_tail($ROOT)'
   returns_tail(ROOT):
-    '_': 'first(own_returns($ROOT) | reach(child, 1) | intersect(''(__ssa_branch)''), b => branch_type(b)) or $ROOT | inferred_return'
+    cache: off
+    body:
+      '_': 'first(own_returns($ROOT) | reach(child, 1) | intersect(''(__ssa_branch)''), b => branch_type(b)) or $ROOT | inferred_return'
   branch_type(ROOT):
-    '(_ $$$A:__ssa_arm)': 'lub($ROOT, $A | tail | arm_type)'
+    cache: off
+    body:
+      '(_ $$$A:__ssa_arm)': 'lub($ROOT, $A | tail | arm_type)'
   arm_type(ROOT):
-    '(__ssa_return)': 'none'
-    '(__ssa_branch $$$A:__ssa_arm) when $A': '$ROOT | branch_type or opaque'
-    '(__ssa_branch)': 'none'
-    '(_ $K:__callee)': '$K | type or opaque'
-    '_': 'opaque'
+    cache: off
+    body:
+      '(__ssa_return)': 'none'
+      '(__ssa_branch $$$A:__ssa_arm) when $A': '$ROOT | branch_type or opaque'
+      '(__ssa_branch)': 'none'
+      '(_ $K:__callee)': '$K | type or opaque'
+      '_': 'opaque'
 
   visible(name, at):
+    cache: off
     body: 'declared_in(name, at) or alias_owner(name, at) or imported_name(name, at)'
   alias_owner(name, at):
+    cache: off
     body: 'reach(at, scope, a => aliased_as(a, name))'
   aliased_as(ROOT, name):
+    cache: off
     body:
       '(__def $A:__alias) when intersect(text($A), text(name))': '$ROOT'
   imported_name(name, at):
+    cache: off
     body: >-
       reach(file(at), '(__import $ROOT:(__name #!type_only))' by local_name($ROOT), key: name) | target_of
       or starred(name, reach(file(at), '(__import $ROOT:__name)' by $ROOT | written, key: "*") | reach(imports, 1))
   local_name(ROOT):
+    cache: off
     body: '$ROOT | child("__alias") or $ROOT | child("__ssa_hint") or $ROOT'
   declared_in(name, at):
+    cache: off
     body: >-
       reach(at, scope, s => reach(s, '(__def $N:__defname)', 1, key: name))
-  class_in(name, at): >-
-    reach(at, scope, s => reach(s, '(__def $N:__defname)', 1, key: name) | is_class)
+  class_in(name, at):
+    cache: off
+    body: >-
+      reach(at, scope, s => reach(s, '(__def $N:__defname)', 1, key: name) | is_class)
   target_of(ROOT): 'local_target($ROOT) or $ROOT | reach(imports, 1)'
   local_target(ROOT): 'declared_in(@ROOT, ROOT)'
   resolved(ROOT): 'same_arity(resolved_name($ROOT), $ROOT) or resolved_name($ROOT)'

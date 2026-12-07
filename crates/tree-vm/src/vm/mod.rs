@@ -220,13 +220,11 @@ impl<'t> Vm<'t> {
         let (mut c, mut path) = (self.cursor(at), Vec::new());
         let found = loop {
             let key = Key::Scope(Loc::from(c));
-            let known = self.view.store.open(|t| match t.get(&key) {
-                Some(Record {
-                    value: Value::Scope(known),
-                    ..
-                }) => Some(*known),
+            let known = (self.view.store.get(&key, |row| match row.value {
+                Value::Scope(known) => Some(known),
                 _ => None,
-            });
+            }))
+            .flatten();
             if let Some(known) = known {
                 break known;
             }
@@ -255,21 +253,21 @@ impl<'t> Vm<'t> {
             };
             GroupIds::new(self.ti, self.cursor(root).host_root())
         };
-        self.view
+        (self
+            .view
             .store
-            .open(|t| match t.get(&Key::Groups(self.ti.get())) {
-                Some(Record {
-                    value: Value::Groups(cell),
-                    ..
-                }) => cell.get_or_init(build).clone(),
-                _ => build(),
-            })
+            .get(&Key::Groups(self.ti.get()), |row| match &row.value {
+                Value::Groups(cell) => Some(cell.get_or_init(build).clone()),
+                _ => None,
+            }))
+        .flatten()
+        .unwrap_or_else(build)
     }
 
     /// Puts an empty group-ids cell for the running tree when its shape dropped the last one.
     pub(crate) fn visit(&mut self) {
         let key = Key::Groups(self.ti.get());
-        if self.view.store.open(|t| t.get(&key).is_none()) {
+        if self.view.store.get(&key, |_| ()).is_none() {
             let row = Record::new(
                 Value::Groups(OnceLock::new()),
                 self.shape(),

@@ -177,7 +177,7 @@ impl Effects {
 
 pub(crate) struct Record {
     pub(crate) value: Value,
-    pub(crate) reads: Reads,
+    pub(crate) reads: Box<[Read]>,
     pub(crate) effects: Option<Box<Effects>>,
 }
 
@@ -186,50 +186,96 @@ impl Record {
         let empty = effects.len() == [0; 3];
         Record {
             value,
-            reads,
+            reads: reads.into_boxed_slice(),
             effects: (!empty).then(|| Box::new(effects)),
         }
     }
 }
 
+type Row = Arc<(Key, Record)>;
+type Chunk = Box<[Option<Row>]>;
+const CHUNK: usize = 1 << 12;
+
+fn at(rows: &[Chunk], id: u32) -> Option<&(Key, Record)> {
+    rows[id as usize / CHUNK][id as usize % CHUNK].as_deref()
+}
+
+#[derive(Clone)]
+struct Shared(Row);
+
+impl PartialEq for Shared {
+    fn eq(&self, other: &Shared) -> bool {
+        self.0.0 == other.0.0
+    }
+}
+
+impl Eq for Shared {}
+
+impl std::hash::Hash for Shared {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.0.0.hash(h);
+    }
+}
+
+impl papaya::Equivalent<Shared> for Key {
+    fn equivalent(&self, s: &Shared) -> bool {
+        *self == s.0.0
+    }
+}
+
+type Rows = papaya::HashSet<Shared, FxBuildHasher>;
+
 #[derive(Default)]
 pub(crate) struct Table {
     ids: HashTable<u32>,
-    rows: Vec<Option<(Key, Record)>>,
+    rows: Vec<Chunk>,
+    next: u32,
     free: Vec<u32>,
     readers: BTreeMap<Read, Vec<u32>>,
 }
 
 impl Table {
     fn id(&self, k: &Key) -> Option<u32> {
-        let rows = &self.rows;
-        let same = |&id: &u32| rows[id as usize].as_ref().is_some_and(|(key, _)| key == k);
+        let same = |&id: &u32| at(&self.rows, id).is_some_and(|(key, _)| key == k);
         self.ids.find(FxBuildHasher.hash_one(k), same).copied()
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.ids.len()
+    fn slot(&mut self, id: u32) -> &mut Option<Row> {
+        let chunk = id as usize / CHUNK;
+        if chunk == self.rows.len() {
+            self.rows.push((0..CHUNK).map(|_| None).collect());
+        }
+        &mut self.rows[chunk][id as usize % CHUNK]
+    }
+
+    fn row(&self, id: u32) -> &Row {
+        self.rows[id as usize / CHUNK][id as usize % CHUNK]
+            .as_ref()
+            .expect("a live row")
     }
 
     pub(crate) fn get(&self, k: &Key) -> Option<&Record> {
         self.id(k)
-            .map(|id| &self.rows[id as usize].as_ref().expect("a live row").1)
+            .map(|id| &at(&self.rows, id).expect("a live row").1)
     }
 
     pub(crate) fn get_mut(&mut self, k: &Key) -> Option<&mut Record> {
         let id = self.id(k)?;
-        self.rows[id as usize].as_mut().map(|(_, row)| row)
+        (self.slot(id).as_mut())
+            .and_then(Arc::get_mut)
+            .map(|(_, row)| row)
     }
 
-    pub(crate) fn put(&mut self, k: Key, row: Record) {
+    fn put(&mut self, k: Key, row: Record) -> Row {
         let id = match self.id(&k) {
             Some(id) => id,
             None => {
-                let id = self.free.pop().unwrap_or(self.rows.len() as u32);
+                let id = self.free.pop().unwrap_or_else(|| {
+                    self.next += 1;
+                    self.next - 1
+                });
                 let rows = &self.rows;
-                let hash = |&id: &u32| {
-                    FxBuildHasher.hash_one(&rows[id as usize].as_ref().expect("a live row").0)
-                };
+                let hash = |&id: &u32| FxBuildHasher.hash_one(&at(rows, id).expect("a live row").0);
                 self.ids.insert_unique(FxBuildHasher.hash_one(&k), id, hash);
                 id
             }
@@ -237,114 +283,131 @@ impl Table {
         for &r in &row.reads {
             self.readers.entry(r).or_default().push(id);
         }
-        match self.rows.get_mut(id as usize) {
-            Some(slot) => *slot = Some((k, row)),
-            None => self.rows.push(Some((k, row))),
-        }
+        let row = Arc::new((k, row));
+        *self.slot(id) = Some(row.clone());
+        row
     }
 
-    pub(crate) fn remove(&mut self, k: &Key) -> Option<Key> {
+    pub(crate) fn remove(&mut self, k: &Key) -> Option<Row> {
         let id = self.id(k)?;
         _ = (self.ids.find_entry(FxBuildHasher.hash_one(k), |&i| i == id)).map(|e| e.remove());
         self.free.push(id);
-        self.rows[id as usize].take().map(|(k, _)| k)
+        self.slot(id).take()
     }
 
-    pub(crate) fn drop(&mut self, delta: &[Read]) -> Vec<Key> {
-        let mut delta = delta.to_vec();
-        delta.sort_unstable();
-        delta.dedup();
-        let mut met: Vec<Read> = Vec::new();
-        for &d in &delta {
-            match d.at {
-                Pos::All => met.extend(
-                    self.readers
-                        .range(d..)
-                        .map(|(r, _)| *r)
-                        .take_while(|r| r.res == d.res),
-                ),
-                _ => met.extend([d, Read::whole(d.res)]),
-            }
-        }
-        let mut gone = Vec::new();
-        for r in met {
+    fn drop<T>(
+        &mut self,
+        delta: &[Read],
+        shared: &Rows,
+        pick: impl Fn(&Key) -> Option<T>,
+    ) -> Vec<T> {
+        let shared = shared.pin();
+        let mut picked = Vec::new();
+        for r in met(delta, &self.readers) {
             for id in self.readers.remove(&r).into_iter().flatten() {
-                let hit = (self.rows[id as usize].as_ref())
-                    .filter(|(_, row)| row.reads.binary_search(&r).is_ok())
-                    .map(|(k, _)| k.clone());
-                if let Some(k) = hit {
-                    gone.extend(self.remove(&k));
+                if !at(&self.rows, id).is_some_and(|(_, row)| row.reads.binary_search(&r).is_ok()) {
+                    continue;
                 }
+                let row = Arc::clone(self.row(id));
+                if (shared.get(&row.0)).is_some_and(|s| Arc::ptr_eq(&s.0, &row)) {
+                    shared.remove(&row.0);
+                }
+                self.remove(&row.0);
+                picked.extend(pick(&row.0));
             }
         }
-        gone
+        picked
     }
+}
 
-    fn into_rows(self) -> impl Iterator<Item = (Key, Record)> {
-        self.rows.into_iter().flatten()
+fn met<V>(delta: &[Read], known: &BTreeMap<Read, V>) -> Vec<Read> {
+    let mut delta = delta.to_vec();
+    delta.sort_unstable();
+    delta.dedup();
+    let mut met = Vec::new();
+    for &d in &delta {
+        match d.at {
+            Pos::All => met.extend(
+                (known.range(d..))
+                    .map(|(r, _)| *r)
+                    .take_while(|r| r.res == d.res),
+            ),
+            _ => met.extend([d, Read::whole(d.res)]),
+        }
     }
+    met
+}
+
+fn shareable(row: &Record) -> bool {
+    !matches!(row.value, Value::Partial { .. })
+        && !(row.reads.iter()).any(|r| r.res == ROUND || r.res >= STATE || r.at == Pos::Own)
 }
 
 pub(crate) struct Store<'a> {
     pool: &'a rayon::ThreadPool,
-    sealed: Table,
-    open: Box<[Mutex<Table>]>,
+    rows: Rows,
+    tables: Box<[Mutex<Table>]>,
 }
 
 impl<'a> Store<'a> {
     pub(crate) fn new(pool: &'a rayon::ThreadPool) -> Self {
-        let open = (0..=pool.current_num_threads())
+        let tables = (0..=pool.current_num_threads())
             .map(|_| Mutex::default())
             .collect();
         Store {
             pool,
-            sealed: Table::default(),
-            open,
+            rows: Rows::default(),
+            tables,
         }
     }
 
-    fn own(&self) -> &Mutex<Table> {
-        let last = self.open.len() - 1;
-        &self.open[self.pool.current_thread_index().unwrap_or(last)]
-    }
-
     pub(crate) fn get<T>(&self, k: &Key, f: impl FnOnce(&Record) -> T) -> Option<T> {
-        let open = self.own().lock().expect("unpoisoned");
-        open.get(k).or_else(|| self.sealed.get(k)).map(f)
+        let mut f = Some(f);
+        if let Some(found) = self.open(|t| t.get(k).map(|row| f.take().expect("unused")(row))) {
+            return Some(found);
+        }
+        let rows = self.rows.pin();
+        rows.get(k).map(|row| f.take().expect("unused")(&row.0.1))
     }
 
     pub(crate) fn put(&self, k: Key, row: Record) {
-        self.open(|t| t.put(k, row));
+        let share = shareable(&row);
+        let row = self.open(|t| t.put(k, row));
+        if share {
+            self.rows.pin().insert(Shared(row));
+        }
     }
 
-    /// Runs `f` on the calling thread's open table.
+    /// Runs `f` on the calling thread's own rows: those that only its open item may read.
     pub(crate) fn open<T>(&self, f: impl FnOnce(&mut Table) -> T) -> T {
-        f(&mut self.own().lock().expect("unpoisoned"))
+        let own = (self.pool.current_thread_index()).unwrap_or(self.tables.len() - 1);
+        f(&mut self.tables[own].lock().expect("unpoisoned"))
     }
 
     /// Drops the calling thread's rows that read slot `s`: its trees, its shape, or a module's state on it.
     pub(crate) fn drop_slot(&self, s: u32, modules: usize) {
         let mut delta = vec![Read::part(TAG, s), Read::part(SHAPE, s)];
         delta.extend((0..modules).map(|m| Read::state(m as u8, s)));
-        self.open(|t| t.drop(&delta));
+        self.drop_now(&delta);
     }
 
-    pub(crate) fn drop(&mut self, delta: &[Read]) -> Vec<Key> {
-        self.seal();
-        self.sealed.drop(delta)
+    /// Drops the rows the calling thread put that read `delta`.
+    pub(crate) fn drop_now(&self, delta: &[Read]) {
+        self.open(|t| t.drop(delta, &self.rows, |_| None::<()>));
     }
 
-    pub(crate) fn seal(&mut self) {
-        for open in self.open.iter_mut() {
-            let mut open = std::mem::take(open.get_mut().expect("unpoisoned"));
-            if open.len() > self.sealed.len() {
-                std::mem::swap(&mut open, &mut self.sealed);
-            }
-            for (k, row) in open.into_rows() {
-                if self.sealed.id(&k).is_none() {
-                    self.sealed.put(k, row);
-                }
-            }
-        }
+    /// Drops every row that read `delta`, and returns what `pick` takes from their keys.
+    pub(crate) fn drop<T: Send>(
+        &mut self,
+        delta: &[Read],
+        pick: impl Fn(&Key) -> Option<T> + Sync,
+    ) -> Vec<T> {
+        use rayon::prelude::*;
+        let (tables, rows) = (&mut self.tables, &self.rows);
+        self.pool.install(|| {
+            (tables.par_iter_mut())
+                .flat_map_iter(|t| t.get_mut().expect("unpoisoned").drop(delta, rows, &pick))
+                .collect()
+        })
     }
 }

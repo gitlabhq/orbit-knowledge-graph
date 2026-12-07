@@ -15,6 +15,7 @@ define:
         or reach(files, '(__source_file $P:__package)' by package_path($P), key: path | text(regex, "/?[*]$", ""))
       '_': 'indexed(path)'
   indexed(path):
+    cache: off
     body: >-
       union(reach(files, '(__source_file)' by $ROOT | stem, key: path), reach(failures, '(__source_file)' by $ROOT | stem, key: path))
       or union(reach(files, '(__source_file)' by $ROOT, key: path), reach(failures, '(__source_file)' by $ROOT, key: path))
@@ -26,7 +27,9 @@ define:
     '(__def (__class))': none
     '(__def)': '$ROOT | callable'
   receiver_imports(ROOT):
-    '_': none
+    cache: off
+    body:
+      '_': none
   package_path(ROOT): '$ROOT | text(regex, "[.]|::|[\\\\]", "/")'
   files(path): 'first(%search, place => locate(place, path))'
   locate(place, path):
@@ -47,7 +50,9 @@ define:
     '$P:(_ $ROOT:(_ (__source_root)))': 'union("", $P | dir_prefixes | joined($ROOT))'
     '$P:(_ $ROOT)': '$P | dir_prefixes | joined($ROOT)'
   joined(ROOT, name): 'text(union($ROOT, name), join, "/")'
-  source_of(ROOT): 'union(reach(files, ''(__source_file)'' by $ROOT, key: $ROOT | tree_path), reach(failures, ''(__source_file)'' by $ROOT, key: $ROOT | tree_path))'
+  source_of(ROOT):
+    cache: off
+    body: 'union(reach(files, ''(__source_file)'' by $ROOT, key: $ROOT | tree_path), reach(failures, ''(__source_file)'' by $ROOT, key: $ROOT | tree_path))'
   outside(path, names):
     body:
       '_ when intersect(text(path | text(regex, "(?s)/.*$", "")), text(names))': 'opaque'
@@ -63,8 +68,11 @@ define:
   alias_target(ROOT, imp):
     '(_ $S:__scope) when intersect(text($S), text($imp | attr(tag: alias_scope)))': '$imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str"))'
     '(_ !(__scope))': '$imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str"))'
-  submodule(ROOT, N): 'files($ROOT | attr(tag: resolved_source) | union(@$N) | text(join, "/"))'
+  submodule(ROOT, N):
+    cache: off
+    body: 'files($ROOT | attr(tag: resolved_source) | union(@$N) | text(join, "/"))'
   exported(name, module):
+    cache: off
     body:
       '_ when name | text(match, "^[*]$")': none
       '_': >-
@@ -75,6 +83,7 @@ define:
     map(module, m => first(own_export(name, m),
       reach(m, stars, f => group(map(f, k => own_export(name, k) | is_def), x => "k", only))))
   own_export(name, module):
+    cache: off
     body: >-
       first(reach(module, '(__def $N:__defname)', 1, '(__def (__function|__method|__lambda))|(__lambda)', key: name),
         reach(module, '(__def $N:__defname)', '(__def (__function|__method|__lambda))|(__lambda)', key: name),
@@ -92,20 +101,28 @@ define:
   namespace_name(ROOT): >-
     reach(file($ROOT), '(%import_kinds $ROOT:(__name "*" (__alias)))' by local_name($ROOT), key: @$ROOT)
   export_or_module(name, module):
+    cache: off
     body: 'exported(name, module) or module'
   namespace_of(ROOT):
-    '(__object $M:__member)': '$M | namespace_member'
-    '(__object)': '$ROOT | read | is_file'
+    cache: off
+    body:
+      '(__object $M:__member)': '$M | namespace_member'
+      '(__object)': '$ROOT | read | is_file'
   namespace_member(ROOT):
-    '(__member $O:__object)': 'exported($ROOT, $O | namespace_of) | is_file'
+    cache: off
+    body:
+      '(__member $O:__object)': 'exported($ROOT, $O | namespace_of) | is_file'
   written(ROOT):
+    cache: off
     body:
       '(_ (__ssa_hint "*"))': '"*"'
       '_': '$ROOT'
   reexported(ROOT, N):
-    '$I:(%import_kinds $ROOT:(__name (__package)))': '$I | modules'
-    '$I:(%import_kinds $ROOT:(__name "*"))': 'export_or_module($N, $I | modules) or export_or_module($ROOT, $I | modules)'
-    '$I:(%import_kinds $ROOT:__name)': 'export_or_module($ROOT, $I | modules)'
+    cache: off
+    body:
+      '$I:(%import_kinds $ROOT:(__name (__package)))': '$I | modules'
+      '$I:(%import_kinds $ROOT:(__name "*"))': 'export_or_module($N, $I | modules) or export_or_module($ROOT, $I | modules)'
+      '$I:(%import_kinds $ROOT:__name)': 'export_or_module($ROOT, $I | modules)'
   producing(ROOT):
     '(__call #unwrapped)': '$ROOT | reach(calls.site, 1) | unwrapped_return'
     '(__call (__callee $M:__member))': '$ROOT | reach(calls.site, 1) | returned or chained($ROOT, $M) | returned or $ROOT | type'
@@ -124,7 +141,9 @@ define:
   implements(ROOT, contract):
     '_ when intersect(supertypes($ROOT), contract)': '$ROOT'
   linked_file(ROOT): 'union(reach(files, ''(__source_file)'' by $ROOT, key: @ROOT), reach(failures, ''(__source_file)'' by $ROOT, key: @ROOT))'
-  linked_section(ROOT, anchor): 'reach(linked_file($ROOT), ''(__def $N:__anchor)'', key: @anchor)'
+  linked_section(ROOT, anchor):
+    cache: off
+    body: 'reach(linked_file($ROOT), ''(__def $N:__anchor)'', key: @anchor)'
   unwrapped_return(ROOT):
     '(__def (__ssa_return_type $A:__type_arg))': '$A | type'
   returned(ROOT):

@@ -40,7 +40,7 @@ define:
       super(path)
       or file(reach(files, '(__source_file $P:__package (__def (__impl) (__def $ROOT:__defname)))' by package_path($P) | union($ROOT) | text(join, "/"), key: path))
   exported(name, module):
-    cache: on
+    cache: off
     body: 'not_extension_owner(super(name, module)) or super(name, module)'
   not_extension_owner(ROOT):
     '(__def (__impl) !(__class))': none

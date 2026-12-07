@@ -45,6 +45,7 @@ define:
     '_ when $ROOT | text(match, "/")': 'union($ROOT, $ROOT | text(regex, "^[^/]*/", "") | path_suffixes)'
     '_': '$ROOT'
   own_export(name, module):
+    cache: off
     body:
       '_ when module | text(match, "[.](h|hh|hpp|hxx)$")': 'first(super(name, module), paired(name, module))'
       '_': 'super(name, module)'

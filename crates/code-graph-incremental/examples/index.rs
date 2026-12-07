@@ -81,6 +81,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(dir) => {
             let dir = PathBuf::from(dir);
             let observer = driver::observe(&dir)?;
+            if let Some(bytes) = std::env::var("CGI_HEAP_TRACE_BYTES")
+                .ok()
+                .and_then(|b| b.parse().ok())
+            {
+                heap_count::trace_from(bytes);
+            }
             std::thread::spawn(move || sample_heap(dir, started));
             Arc::new(Tagged(observer))
         }

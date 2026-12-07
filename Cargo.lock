@@ -9769,6 +9769,7 @@ dependencies = [
  "hashbrown 0.16.1",
  "lasso",
  "libproc",
+ "papaya",
  "pest",
  "pest_derive",
  "rayon",
