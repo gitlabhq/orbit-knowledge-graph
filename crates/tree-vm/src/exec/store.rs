@@ -1,5 +1,5 @@
 use std::hash::BuildHasher;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use std::collections::BTreeMap;
 
@@ -192,7 +192,7 @@ impl Record {
     }
 }
 
-type Row = Box<(Key, Record)>;
+type Row = Arc<(Key, Record)>;
 type Chunk = Box<[Option<Row>]>;
 const CHUNK: usize = 1 << 12;
 
@@ -201,7 +201,7 @@ fn at(rows: &[Chunk], id: u32) -> Option<&(Key, Record)> {
 }
 
 #[derive(Clone)]
-struct Shared(Arc<Row>);
+struct Shared(Row);
 
 impl PartialEq for Shared {
     fn eq(&self, other: &Shared) -> bool {
@@ -232,7 +232,6 @@ pub(crate) struct Table {
     next: u32,
     free: Vec<u32>,
     readers: BTreeMap<Read, Vec<u32>>,
-    shared: BTreeMap<Read, Vec<Weak<Row>>>,
 }
 
 impl Table {
@@ -249,6 +248,12 @@ impl Table {
         &mut self.rows[chunk][id as usize % CHUNK]
     }
 
+    fn row(&self, id: u32) -> &Row {
+        self.rows[id as usize / CHUNK][id as usize % CHUNK]
+            .as_ref()
+            .expect("a live row")
+    }
+
     pub(crate) fn get(&self, k: &Key) -> Option<&Record> {
         self.id(k)
             .map(|id| &at(&self.rows, id).expect("a live row").1)
@@ -256,10 +261,12 @@ impl Table {
 
     pub(crate) fn get_mut(&mut self, k: &Key) -> Option<&mut Record> {
         let id = self.id(k)?;
-        self.slot(id).as_deref_mut().map(|(_, row)| row)
+        (self.slot(id).as_mut())
+            .and_then(Arc::get_mut)
+            .map(|(_, row)| row)
     }
 
-    fn put(&mut self, k: Key, row: Record) {
+    fn put(&mut self, k: Key, row: Record) -> Row {
         let id = match self.id(&k) {
             Some(id) => id,
             None => {
@@ -276,17 +283,20 @@ impl Table {
         for &r in &row.reads {
             self.readers.entry(r).or_default().push(id);
         }
-        *self.slot(id) = Some(Box::new((k, row)));
+        let row = Arc::new((k, row));
+        *self.slot(id) = Some(row.clone());
+        row
     }
 
     pub(crate) fn remove(&mut self, k: &Key) -> Option<Key> {
         let id = self.id(k)?;
         _ = (self.ids.find_entry(FxBuildHasher.hash_one(k), |&i| i == id)).map(|e| e.remove());
         self.free.push(id);
-        self.slot(id).take().map(|row| row.0)
+        self.slot(id).take().map(|row| row.0.clone())
     }
 
-    pub(crate) fn drop(&mut self, delta: &[Read]) -> Vec<Key> {
+    fn drop(&mut self, delta: &[Read], shared: &Rows) -> Vec<Key> {
+        let shared = shared.pin();
         let mut gone = Vec::new();
         for r in met(delta, &self.readers) {
             for id in self.readers.remove(&r).into_iter().flatten() {
@@ -294,21 +304,10 @@ impl Table {
                     .filter(|(_, row)| row.reads.binary_search(&r).is_ok())
                     .map(|(k, _)| k.clone());
                 if let Some(k) = hit {
+                    if (shared.get(&k)).is_some_and(|s| Arc::ptr_eq(&s.0, self.row(id))) {
+                        shared.remove(&k);
+                    }
                     gone.extend(self.remove(&k));
-                }
-            }
-        }
-        gone
-    }
-
-    fn drop_shared(&mut self, delta: &[Read], rows: &Rows) -> Vec<Key> {
-        let rows = rows.pin();
-        let mut gone = Vec::new();
-        for r in met(delta, &self.shared) {
-            for row in self.shared.remove(&r).into_iter().flatten() {
-                let Some(row) = row.upgrade() else { continue };
-                if row.1.reads.binary_search(&r).is_ok() && rows.remove(&row.0) {
-                    gone.push(row.0.clone());
                 }
             }
         }
@@ -367,16 +366,11 @@ impl<'a> Store<'a> {
     }
 
     pub(crate) fn put(&self, k: Key, row: Record) {
-        if !shareable(&row) {
-            return self.open(|t| t.put(k, row));
+        let share = shareable(&row);
+        let row = self.open(|t| t.put(k, row));
+        if share {
+            self.rows.pin().insert(Shared(row));
         }
-        let row = Arc::new(Box::new((k, row)));
-        self.open(|t| {
-            for &r in &row.1.reads {
-                t.shared.entry(r).or_default().push(Arc::downgrade(&row));
-            }
-        });
-        self.rows.pin().insert(Shared(row));
     }
 
     /// Runs `f` on the calling thread's own rows: those that only its open item may read.
@@ -394,10 +388,7 @@ impl<'a> Store<'a> {
 
     /// Drops the rows the calling thread put that read `delta`.
     pub(crate) fn drop_now(&self, delta: &[Read]) {
-        self.open(|t| {
-            t.drop(delta);
-            t.drop_shared(delta, &self.rows);
-        });
+        self.open(|t| t.drop(delta, &self.rows));
     }
 
     pub(crate) fn drop(&mut self, delta: &[Read]) -> Vec<Key> {
@@ -405,16 +396,7 @@ impl<'a> Store<'a> {
         let (tables, rows) = (&mut self.tables, &self.rows);
         let gone = self.pool.install(|| {
             (tables.par_iter_mut())
-                .flat_map_iter(|t| {
-                    let t = t.get_mut().expect("unpoisoned");
-                    let mut gone = t.drop(delta);
-                    gone.extend(t.drop_shared(delta, rows));
-                    t.shared.retain(|_, rows| {
-                        rows.retain(|row| row.strong_count() > 0);
-                        !rows.is_empty()
-                    });
-                    gone
-                })
+                .flat_map_iter(|t| t.get_mut().expect("unpoisoned").drop(delta, rows))
                 .collect::<rustc_hash::FxHashSet<Key>>()
         });
         gone.into_iter().collect()

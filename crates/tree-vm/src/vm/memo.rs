@@ -166,7 +166,7 @@ impl Vm<'_> {
             rounds += 1;
             #[cfg(feature = "profile")]
             memo(&key, MemoOp::Round(rounds as u32));
-            self.view.store.open(|t| t.drop(&[own]));
+            self.view.store.drop_now(&[own]);
             self.frame.out.effects.truncate(effects);
             round = self.open_round(&key, found);
             *self.frame.rounds.last_mut().expect("an open round") = round;
@@ -177,12 +177,7 @@ impl Vm<'_> {
         self.frame.rounds.pop();
         match settled {
             true => _ = self.view.store.open(|t| t.remove(&key)),
-            false => {
-                _ = self
-                    .view
-                    .store
-                    .open(|t| t.drop(&[Read::part(ROUND, round)]))
-            }
+            false => _ = self.view.store.drop_now(&[Read::part(ROUND, round)]),
         }
         let reads = std::mem::replace(self.frame.reads.get_mut(), reads_before);
         self.frame.last.set(u32::MAX);
