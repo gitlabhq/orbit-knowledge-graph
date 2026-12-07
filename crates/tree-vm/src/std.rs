@@ -404,19 +404,23 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
         v.first().map(|x| cx.text(*x)).unwrap_or_default()
     };
     let syms = |v: Vec<String>| {
-        v.into_iter()
-            .map(|s| Val::Sym(intern(&s)))
-            .collect::<Vals>()
+        dedup(
+            v.into_iter()
+                .filter(|s| !s.is_empty())
+                .map(|s| Val::Sym(intern(&s)))
+                .collect(),
+        )
     };
     match op.as_str() {
         "" => syms(strs),
         "join" => {
             let sep = arg(cx, 2);
-            if strs.is_empty() {
-                Vals::new()
-            } else {
-                syms(vec![strs.join(&sep)])
-            }
+            let parts: Vec<&str> = strs
+                .iter()
+                .map(String::as_str)
+                .filter(|s| !s.is_empty())
+                .collect();
+            syms(vec![parts.join(&sep)])
         }
         "regex" => {
             let re = regex(&arg(cx, 2));
@@ -437,10 +441,7 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                 .collect()
         }
         "lower" => syms(strs.iter().map(|s| s.to_lowercase()).collect()),
-        "length" => strs
-            .iter()
-            .map(|s| Val::Int(s.chars().count() as i64))
-            .collect(),
+        "length" => strs.iter().map(|s| Val::Int(s.len() as i64)).collect(),
         "count" => Val::Int(strs.len() as i64).one(),
         "strip" => {
             let p = arg(cx, 2);
@@ -462,8 +463,8 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
             let re = regex(&arg(cx, 2));
             let rep = arg(cx, 3);
             let mut out = Vec::new();
-            for mut s in strs {
-                loop {
+            for mut s in strs.into_iter().take(1) {
+                for _ in 0..64 {
                     let n = re.replace_all(&s, rep.as_str()).into_owned();
                     if n == s {
                         break;
