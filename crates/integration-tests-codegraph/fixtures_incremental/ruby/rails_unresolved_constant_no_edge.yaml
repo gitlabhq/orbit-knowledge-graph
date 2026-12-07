@@ -1,0 +1,39 @@
+name: "Rails constants with no file and no import give no edge"
+
+fixtures:
+  - path: Gemfile
+    content: |
+      gem 'rails'
+
+  - path: app/models/post.rb
+    content: |
+      class Post < ApplicationRecord
+        def run
+          Missing::Thing.call
+          Ghost.new
+          Widget.build
+        end
+      end
+
+  - path: app/models/widget.rb
+    content: |
+      class Widget
+        def self.build; end
+      end
+
+tests:
+  - name: "unresolved constants give no CALLS to imported symbols"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(s:ImportedSymbol)
+      RETURN c.name AS name, s.import_path AS target
+    assert:
+      - { row_count: 0 }
+
+  - name: "a constant with a file still resolves"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'run' AND d.name = 'build'
+      RETURN d.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: "app/models/widget.rb" } }
