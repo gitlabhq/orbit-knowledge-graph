@@ -290,16 +290,7 @@ fn render(
     released: Vec<String>,
 ) -> Value {
     let vocab = engine.vocab();
-    let rows: Vec<String> = (report.rows.iter())
-        .map(|row| {
-            let shape = &engine.row_shapes()[row.shape()].name;
-            format!(
-                "{shape} {} {:?}",
-                address(session.resolve(row.at)),
-                row.values
-            )
-        })
-        .collect();
+    // TODO(rewrite): output lines
     let mut edges: Vec<String> = (session.links())
         .map(|link| {
             let attrs: String = (link.attrs(vocab).into_iter())

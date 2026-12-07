@@ -21,7 +21,6 @@ pub enum Arg {
     EdgeKey,
     Region,
     Pattern,
-    Shape,
     Regex,
     Rest,
 }

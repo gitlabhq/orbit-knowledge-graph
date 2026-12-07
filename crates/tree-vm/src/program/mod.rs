@@ -5,7 +5,6 @@ pub(crate) mod expr;
 pub(crate) mod host;
 pub(crate) mod image;
 pub(crate) mod load;
-pub(crate) mod out;
 pub(crate) mod routing;
 
 use std::collections::BTreeMap;
@@ -96,12 +95,6 @@ pub(crate) struct Template {
     pub(crate) unique: Option<(Pat, u8, u16, usize)>,
     pub(crate) tags: Vec<u32>,
     pub(crate) tag_on: Option<u16>,
-}
-
-#[derive(Debug, Clone)]
-pub struct RowShape {
-    pub name: String,
-    pub values: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]

@@ -26,6 +26,5 @@ macro_rules! function {
     (@arg region) => { $crate::Arg::Region };
     (@arg pattern) => { $crate::Arg::Pattern };
     (@arg rest) => { $crate::Arg::Rest };
-    (@arg shape) => { $crate::Arg::Shape };
     (@arg regex) => { $crate::Arg::Regex };
 }

@@ -290,7 +290,6 @@ const SCHEMA: &[(&str, &[Key])] = &[
             ("fragments", Of::Dict(&Of::Any), None, SECTION),
             ("define", Of::Dict(&Of::Any), None, SECTION),
             ("stages", Of::Dict(&Of::Any), None, SECTION),
-            ("rows", Of::Dict(&Of::Strs), None, "bad_rows"),
         ],
     ),
     (

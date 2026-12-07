@@ -15,7 +15,6 @@ use crate::program::DataSpec;
 use crate::program::host::Registration;
 use crate::program::image::Image;
 use crate::program::load::{PipelineSource, Routes};
-use crate::program::out::Row;
 use crate::program::routing::Routing;
 use crate::sentinel::config::Config;
 use crate::sentinel::{Meter, Stop};
@@ -259,10 +258,6 @@ impl Engine {
         &self.image.config
     }
 
-    pub fn row_shapes(&self) -> &[crate::program::RowShape] {
-        &self.image.runtime.rows
-    }
-
     pub fn plan(&self) -> String {
         self.image.plan.dump()
     }
@@ -373,6 +368,6 @@ pub struct Failure {
 pub struct Report {
     pub changed: Vec<String>,
     pub removed: Vec<String>,
-    pub rows: Vec<Row>,
+    // TODO(rewrite): output, the run's emitted bytes joined in item order
     pub failures: Vec<Failure>,
 }

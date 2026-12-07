@@ -251,7 +251,7 @@ pub(super) fn apply(
         }
         return Ok(Reads::new());
     }
-    state.rows.set(Item { at, part }, out.effects.rows);
+    // TODO(rewrite): set the item's chunk
     state.edges.set(Item { at, part }, out.effects.edges);
     Ok(out.reads)
 }

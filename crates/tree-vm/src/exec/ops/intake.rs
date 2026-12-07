@@ -99,7 +99,7 @@ impl Engine {
         let report = Report {
             changed,
             removed,
-            rows: state.rows.take(),
+            // TODO(rewrite): output from the chunks
             failures: cx.failures,
         };
         Ok((session, report))

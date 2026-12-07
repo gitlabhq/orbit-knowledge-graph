@@ -1,7 +1,6 @@
 pub use crate::exec::Attr;
 pub use crate::exec::{Content, Failure, Frontend, Input, Source};
 pub use crate::function;
-pub use crate::program::out::Row;
 pub use crate::sentinel::{Axis, Stop};
 pub use crate::tree::value::{Loc, Vals};
 pub use crate::tree::{NodeRef, NodeSpec, TreeBuilder, Vocab};

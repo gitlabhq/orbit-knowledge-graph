@@ -145,32 +145,33 @@ pub(crate) enum Value {
 
 #[derive(Clone, Default)]
 pub(crate) struct Effects {
-    pub(crate) rows: Vec<out::Row>,
+    // TODO(rewrite): bytes
     pub(crate) edges: Vec<Edge>,
     pub(crate) cuts: Vec<Stop>,
 }
 
 impl Effects {
     pub(crate) fn len(&self) -> [usize; 3] {
-        [self.rows.len(), self.edges.len(), self.cuts.len()]
+        // TODO(rewrite): bytes length
+        [0, self.edges.len(), self.cuts.len()]
     }
 
     pub(crate) fn since(&self, at: [usize; 3]) -> Effects {
         Effects {
-            rows: self.rows[at[0]..].to_vec(),
+            // TODO(rewrite): bytes since
             edges: self.edges[at[1]..].to_vec(),
             cuts: self.cuts[at[2]..].to_vec(),
         }
     }
 
     pub(crate) fn truncate(&mut self, at: [usize; 3]) {
-        self.rows.truncate(at[0]);
+        // TODO(rewrite): bytes truncate
         self.edges.truncate(at[1]);
         self.cuts.truncate(at[2]);
     }
 
     pub(crate) fn extend(&mut self, more: &Effects) {
-        self.rows.extend_from_slice(&more.rows);
+        // TODO(rewrite): bytes extend
         self.edges.extend_from_slice(&more.edges);
         self.cuts.extend_from_slice(&more.cuts);
     }

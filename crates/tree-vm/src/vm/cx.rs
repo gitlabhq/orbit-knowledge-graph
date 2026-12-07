@@ -188,10 +188,6 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         }
     }
 
-    pub fn emit(&mut self, row: out::Row) {
-        self.vm.frame.out.effects.rows.push(row);
-    }
-
     pub(crate) fn edit(&mut self, edit: Edit) {
         if let Some(case) = self.vm.frame.firing.clone() {
             self.vm.frame.out.edits.push((case, edit));

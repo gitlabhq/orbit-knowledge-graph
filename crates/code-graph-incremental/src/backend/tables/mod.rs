@@ -17,48 +17,6 @@ use tree_vm::Val;
 use tree_vm::ext::Loc;
 use tree_vm::ext::function;
 use tree_vm::ext::{Content, Input};
-use tree_vm::ext::{Cx, Module, Row, Vals};
-
-pub struct Rows;
-
-impl Module for Rows {
-    const NAME: &'static str = "tables";
-    type State = ();
-
-    fn functions() -> &'static [Function<Self>] {
-        FUNCTIONS
-    }
-}
-
-static FUNCTIONS: &[Function<Rows>] = &[
-    function!(reads [tree], writes [out], cache off, "row", [shape, set, rest], |cx, a| {
-        write_rows(cx, a);
-        Vals::new()
-    }),
-];
-
-fn write_rows(cx: &mut Cx<'_, '_, Rows>, a: &[Vals]) {
-    let Some(at) = a[1].first().and_then(|v| v.loc()) else {
-        return;
-    };
-    let Some(&Val::Int(shape)) = a[0].first() else {
-        return;
-    };
-    let cols = &a[2..];
-    let total: usize = cols.iter().map(|v| v.len().max(1)).product();
-    for mut n in 0..total {
-        let values = cols
-            .iter()
-            .map(|v| {
-                let len = v.len().max(1);
-                let value = v.get(n % len).copied();
-                n /= len;
-                value
-            })
-            .collect();
-        cx.emit(Row::new(shape, at, values));
-    }
-}
 
 #[derive(Clone, Default)]
 pub struct ExportConfig {
@@ -419,7 +377,7 @@ impl Tables {
                 )
             })
         };
-        let rows = engine.row_shapes();
+        // TODO(rewrite): line formats from tables.yaml
         if let Some(extra) = section
             .shapes
             .keys()
@@ -547,77 +505,7 @@ impl Sink<'_> {
         })
     }
 
-    fn write(&self, scope: &Scope, rows: &[Row]) -> Result<Vec<(String, RecordBatch)>, Error> {
-        let tables = &self.tables.tables;
-        let mut builders = tables
-            .iter()
-            .map(|t| BatchBuilder::new(&t.specs, 0))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut out = Vec::new();
-        let (entities, edges): (Vec<&Row>, Vec<&Row>) = rows
-            .iter()
-            .partition(|r| self.tables.shapes[r.shape()].id.is_some());
-        let mut ids = Ids::default();
-        let label = |row: &Row| self.session.resolve(row.at).name();
-        let directory = |row: &Row| {
-            let table = self.tables.shapes[row.shape()].table;
-            tables[table].entity == "Directory"
-        };
-        // Every project tree holds every directory; one tree's rows stand for them all.
-        let directories = (entities.iter())
-            .filter(|r| directory(r))
-            .map(|r| label(r))
-            .min();
-        for row in entities {
-            let shape = &self.tables.shapes[row.shape()];
-            let at = shape.table;
-            let (seed, parts) = shape.id.as_ref().expect("entity rows have ids");
-            let parts: Vec<String> = parts
-                .iter()
-                .map(|&i| self.text(row.values[i]).into_owned())
-                .collect();
-            let id = self.envelope.id(&self.tables.id_prefix, seed, &parts);
-            let label = label(row);
-            let written = scope.writes(&tables[at].entity, label)
-                && (!directory(row) || Some(label) == directories);
-            ids.insert(row.at, (id, at, written));
-            if written {
-                self.row(&mut builders[at], &tables[at], shape, row, Some(id), &ids)?;
-                if let Some(batch) = builders[at].take_if_over(self.tables.batch_bytes)? {
-                    out.push((tables[at].name.clone(), batch));
-                }
-            }
-        }
-        for row in edges {
-            let shape = &self.tables.shapes[row.shape()];
-            let at = shape.table;
-            let Some(nodes) = self.endpoints(&tables[at], shape, row, &ids) else {
-                continue;
-            };
-            let written = match shape.follows {
-                Some(column) => nodes
-                    .iter()
-                    .find(|(c, _)| *c == column)
-                    .is_some_and(|(_, loc)| ids[loc].2),
-                None => scope.only.is_none_or(|only| {
-                    nodes
-                        .iter()
-                        .any(|(_, loc)| only.contains(self.session.resolve(*loc).name()))
-                }),
-            };
-            if !written {
-                continue;
-            }
-            self.row(&mut builders[at], &tables[at], shape, row, None, &ids)?;
-            if let Some(batch) = builders[at].take_if_over(self.tables.batch_bytes)? {
-                out.push((tables[at].name.clone(), batch));
-            }
-        }
-        for (table, builder) in tables.iter().zip(builders) {
-            out.push((table.name.clone(), builder.finish()?));
-        }
-        Ok(out)
-    }
+    // TODO(rewrite): parse the output lines by their declared line format into Arrow batches
 
     fn endpoints(
         &self,

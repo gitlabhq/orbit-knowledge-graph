@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use crate::base::id::Id;
 use crate::plan::Plan;
 use crate::program::host::{Entry, Registry};
-use crate::program::{DataSpec, Match, Reasons, Roles, RowShape};
+use crate::program::{DataSpec, Match, Reasons, Roles};
 use crate::sentinel::config::Config;
 use crate::tree::symbols::{Declared, Symbols, TreeSet};
 use crate::tree::value::Vals;
@@ -15,14 +15,13 @@ pub struct Image {
     pub(crate) runtime: Runtime,
 }
 
-/// What the rules bind outside the plan graph: natives, data per rule set, roles, row shapes, guards.
+/// What the rules bind outside the plan graph: natives, data per rule set, roles, guards.
 pub(crate) struct Runtime {
     pub(crate) registry: Registry,
     pub(crate) data: Vec<Vec<Vals>>,
     pub(crate) sets: Vec<Vec<crate::pattern::DataSet>>,
     pub(crate) enclosing: Vec<u16>,
     pub(crate) roles: Vec<Roles>,
-    pub(crate) rows: Vec<RowShape>,
     pub(crate) hooks: Vec<Vec<Id<Entry>>>,
     pub(crate) mount: u16,
     pub(crate) guards: Option<(Id<TreeSet>, Vec<Vec<Match>>)>,
