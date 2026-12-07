@@ -1,0 +1,34 @@
+name: "Haskell imports resolve under cabal hs-source-dirs"
+
+fixtures:
+  - path: pkg/pkg.cabal
+    content: |
+      library
+        hs-source-dirs: lib
+        exposed-modules: Data.Util
+
+  - path: pkg/lib/Data/Util.hs
+    content: |
+      module Data.Util where
+      helper x = x
+
+  - path: other/Data/Util.hs
+    content: |
+      module Data.Util where
+      helper x = x
+
+  - path: pkg/app/Main.hs
+    content: |
+      module Main where
+      import Data.Util
+      run = helper 1
+
+tests:
+  - name: "the import resolves under the declared source dir"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'run'
+      RETURN d.file_path AS file
+    assert:
+      - { row_count: 1 }
+      - { row: { file: "pkg/lib/Data/Util.hs" } }

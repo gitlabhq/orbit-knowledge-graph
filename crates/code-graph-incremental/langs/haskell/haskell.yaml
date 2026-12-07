@@ -7,8 +7,15 @@ module:
 
 data:
   source_roots: [src]
+  parse_files:
+  - ['*.cabal', raw, '(?mi)^\s*(hs-source-dirs):\s*([^\s,]+)']
 
 stages:
+  project:
+    - stage: cabal
+      before: source_roots
+      rewrite:
+        - '(__file (__field "hs-source-dirs" $V:__str))': '(__file @$ROOT (__alias "*" (__str @$ROOT | tree_dir | join_path(@$V) | join_path("*"))))'
   canonicalize:
     - stage: normalize
       rewrite:
