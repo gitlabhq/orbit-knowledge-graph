@@ -78,8 +78,8 @@ define:
     '_ when $ROOT | reach(imports, 1) | reach(tag: non_callable)': '$ROOT'
 
   override modules(ROOT):
-    '_ when ts_alias($ROOT)': 'first(ts_targets($ROOT), p => locate("roots", p))'
     '(_ (__source_path "^."))': 'file_at($ROOT | reach(tag: resolved_source))'
+    '_ when ts_alias($ROOT)': 'first(ts_targets($ROOT), p => locate("roots", p))'
     '_': 'files($ROOT | reach(tag: resolved_source))'
   inherited_ts_config(ROOT): 'first(reach(ROOT, tag: ts_config), reach(ROOT, parent, ta => reach(ta, tag: ts_config)))'
   governing(ROOT): 'config_file($ROOT | file_dir | inherited_ts_config)'
@@ -88,7 +88,7 @@ define:
     reach($ROOT, '(__config_alias)')
     or $ROOT | child("__extends") | config_file | config_aliases
     or reach($ROOT, '(__reference)') | config_file | config_aliases
-  ts_aliases(ROOT): 'union(governing($ROOT) | config_aliases, reach(project, ''(__alias)'')) | longest_first'
+  ts_aliases(ROOT): 'union(governing($ROOT) | config_aliases, reach(project, ''(__alias)'' by $ROOT, key: $ROOT | child("__source_path") | prefix_patterns)) | longest_first'
   ts_alias(ROOT): 'first(ts_aliases($ROOT), a => ts_matched(a, $ROOT))'
   ts_targets(ROOT): 'ts_aliases($ROOT) | ts_same_key(ts_alias($ROOT)) | alias_target($ROOT)'
   ts_same_key(ROOT, other):
