@@ -22,6 +22,12 @@ const ERROR_DOMAIN: &str = "BILLING";
 const REASON_GITLAB_CREDITS_EXHAUSTED: &str = "GITLAB_CREDITS_EXHAUSTED";
 const CREDITS_EXHAUSTED_MESSAGE: &str = "GitLab credits exhausted";
 const CHECK_FAILED_MESSAGE: &str = "Unable to verify GitLab credits";
+const ORBIT_USER_DEACTIVATED_MESSAGE: &str =
+    "Your GitLab Orbit limit is 0. Ask your administrator.";
+const ORBIT_USER_LIMIT_REACHED_MESSAGE: &str =
+    "Your monthly GitLab Orbit limit is used up. Ask your administrator.";
+const ORBIT_SEAT_LIMIT_REACHED_MESSAGE: &str =
+    "No GitLab Orbit seats are available. Ask your administrator.";
 
 pub use metrics::register as register_metrics;
 
@@ -248,9 +254,20 @@ impl QuotaService {
                     safe(CORRELATION_ID) = correlation_id.as_str(),
                     "quota gate decision: denied"
                 );
-                Err(credits_exhausted_status(CREDITS_EXHAUSTED_MESSAGE))
+                Err(credits_exhausted_status(deny_message(
+                    block_reason.as_deref(),
+                )))
             }
         }
+    }
+}
+
+fn deny_message(block_reason: Option<&str>) -> &'static str {
+    match block_reason {
+        Some("orbit_user_deactivated") => ORBIT_USER_DEACTIVATED_MESSAGE,
+        Some("orbit_user_limit_reached") => ORBIT_USER_LIMIT_REACHED_MESSAGE,
+        Some("orbit_seat_limit_reached") => ORBIT_SEAT_LIMIT_REACHED_MESSAGE,
+        _ => CREDITS_EXHAUSTED_MESSAGE,
     }
 }
 
@@ -390,6 +407,18 @@ mod tests {
         (format!("http://{addr}"), counter)
     }
 
+    async fn deny_server(body: &'static str) -> String {
+        install_crypto();
+        let app = Router::new().route(
+            crate::constants::CDOT_QUOTA_PATH,
+            get(move || async move { (AxumStatus::PAYMENT_REQUIRED, body) }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}")
+    }
+
     fn enabled_billing(customers_dot_url: String) -> BillingConfig {
         BillingConfig {
             enabled: true,
@@ -499,6 +528,33 @@ mod tests {
             after > before,
             "record_decision must fire on deny (before={before}, after={after})"
         );
+    }
+
+    #[tokio::test]
+    async fn deny_message_maps_orbit_block_reasons() {
+        for (body, expected) in [
+            (
+                r#"{"block_reason":"orbit_user_deactivated"}"#,
+                ORBIT_USER_DEACTIVATED_MESSAGE,
+            ),
+            (
+                r#"{"block_reason":"orbit_user_limit_reached"}"#,
+                ORBIT_USER_LIMIT_REACHED_MESSAGE,
+            ),
+            (
+                r#"{"block_reason":"orbit_seat_limit_reached"}"#,
+                ORBIT_SEAT_LIMIT_REACHED_MESSAGE,
+            ),
+            (
+                r#"{"block_reason":"usage_not_allowed"}"#,
+                CREDITS_EXHAUSTED_MESSAGE,
+            ),
+        ] {
+            let svc = service_for(deny_server(body).await);
+            let err = svc.check(&inputs_with_source("mcp")).await.unwrap_err();
+            assert_eq!(err.code(), tonic::Code::ResourceExhausted, "{body}");
+            assert_eq!(err.message(), expected, "{body}");
+        }
     }
 
     #[tokio::test]
