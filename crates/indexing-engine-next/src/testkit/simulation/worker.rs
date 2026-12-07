@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::payload::Key;
-use crate::worker::{Exclusive, Outcome, TaskContext, TaskError, Worker};
+use crate::api::payload::Key;
+use crate::api::worker::{Exclusive, Outcome, TaskContext, TaskError, Worker};
 
 use super::world::{Actor, SharedWorld, StepKind, TICK};
 
