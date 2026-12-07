@@ -35,6 +35,8 @@ pub struct File {
 pub struct Row {
     pub vals: Vals,
     pub reads: Vec<(Block, u64)>,
+    pub wrote: Vec<(u16, Loc, Edge)>,
+    pub out: Vec<u8>,
 }
 
 #[derive(Clone, Default)]

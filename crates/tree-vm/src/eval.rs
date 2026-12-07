@@ -259,6 +259,11 @@ impl Cx<'_> {
                 if let Some(top) = self.reads.last_mut() {
                     top.extend(row.reads.iter().copied());
                 }
+                for &(k, from, edge) in &row.wrote {
+                    self.store.link(k, from, edge);
+                }
+                self.wrote.extend(row.wrote);
+                self.out.extend(row.out);
                 return row.vals;
             }
         }
@@ -267,6 +272,7 @@ impl Cx<'_> {
             self.cyclic = self.cyclic.min(i);
             return self.busy[i].1.clone();
         }
+        let (wrote, out) = (self.wrote.len(), self.out.len());
         let saved = std::mem::replace(&mut self.cyclic, usize::MAX);
         let depth = self.busy.len();
         self.busy.push((key.clone(), Vals::new(), false));
@@ -293,6 +299,8 @@ impl Cx<'_> {
                 Row {
                     vals: vals.clone(),
                     reads: reads.clone(),
+                    wrote: self.wrote[wrote..].to_vec(),
+                    out: self.out[out..].to_vec(),
                 },
             );
         }
