@@ -25,10 +25,13 @@ const CHECK_FAILED_MESSAGE: &str = "Unable to verify GitLab credits";
 const BLOCK_REASON_METADATA_KEY: &str = "block_reason";
 const BLOCK_REASON_ORBIT_USER_DEACTIVATED: &str = "orbit_user_deactivated";
 const BLOCK_REASON_ORBIT_USER_LIMIT_REACHED: &str = "orbit_user_limit_reached";
+const BLOCK_REASON_ORBIT_SEAT_LIMIT_REACHED: &str = "orbit_seat_limit_reached";
 const ORBIT_USER_DEACTIVATED_MESSAGE: &str =
     "GitLab Orbit is turned off for your account. Contact your administrator.";
 const ORBIT_USER_LIMIT_REACHED_MESSAGE: &str =
     "You reached your monthly GitLab Orbit limit. Contact your administrator.";
+const ORBIT_SEAT_LIMIT_REACHED_MESSAGE: &str =
+    "No GitLab Orbit seats are available. Ask your administrator.";
 
 pub use metrics::register as register_metrics;
 
@@ -270,6 +273,10 @@ fn denied_status(block_reason: Option<&str>) -> Status {
         Some(BLOCK_REASON_ORBIT_USER_LIMIT_REACHED) => (
             ORBIT_USER_LIMIT_REACHED_MESSAGE,
             Some(BLOCK_REASON_ORBIT_USER_LIMIT_REACHED),
+        ),
+        Some(BLOCK_REASON_ORBIT_SEAT_LIMIT_REACHED) => (
+            ORBIT_SEAT_LIMIT_REACHED_MESSAGE,
+            Some(BLOCK_REASON_ORBIT_SEAT_LIMIT_REACHED),
         ),
         _ => (CREDITS_EXHAUSTED_MESSAGE, None),
     };
@@ -613,6 +620,24 @@ mod tests {
                 .get(BLOCK_REASON_METADATA_KEY)
                 .map(String::as_str),
             Some(BLOCK_REASON_ORBIT_USER_LIMIT_REACHED)
+        );
+    }
+
+    #[tokio::test]
+    async fn new_user_past_the_seat_cap_gets_seat_limit_message() {
+        let (url, _counter) =
+            blocking_server(r#"{"block_reason":"orbit_seat_limit_reached"}"#).await;
+        let err = service_for(url)
+            .check(&inputs_with_source("rest"))
+            .await
+            .unwrap_err();
+        let info = deny_details(&err);
+        assert_eq!(err.message(), ORBIT_SEAT_LIMIT_REACHED_MESSAGE);
+        assert_eq!(
+            info.metadata
+                .get(BLOCK_REASON_METADATA_KEY)
+                .map(String::as_str),
+            Some(BLOCK_REASON_ORBIT_SEAT_LIMIT_REACHED)
         );
     }
 
