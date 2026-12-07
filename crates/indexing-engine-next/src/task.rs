@@ -22,7 +22,7 @@ pub struct TaskMessage {
     pub key: Key,
     pub lane: Lane,
     pub submitted_at: SystemTime,
-    pub progress: Option<TaskProgress>,
+    pub moves: u16,
     #[serde(with = "embedded_json")]
     pub input: Vec<u8>,
 }
@@ -81,11 +81,10 @@ impl TaskId {
 }
 
 impl TaskMessage {
-    pub(crate) fn move_to(&self, lane: Lane, progress: TaskProgress) -> Self {
+    pub(crate) fn move_to(&self, lane: Lane) -> Self {
         Self {
-            task: TaskId::new(Uuid::now_v7()),
             lane,
-            progress: Some(progress),
+            moves: self.moves.saturating_add(1),
             ..self.clone()
         }
     }
@@ -105,7 +104,7 @@ impl TaskMessage {
             key: input.key,
             lane,
             submitted_at,
-            progress: None,
+            moves: 0,
             input: input.bytes,
         }
     }

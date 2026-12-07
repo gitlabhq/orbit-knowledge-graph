@@ -282,7 +282,9 @@ impl TaskQueue for MemoryQueue {
     async fn publish(&self, message: TaskMessage) -> anyhow::Result<()> {
         let mut messages = self.state.messages.lock();
         let has_live_copy = messages.iter().any(|queued| {
-            queued.message.task == message.task && queued.state != MessageState::Acked
+            queued.message.task == message.task
+                && queued.message.moves == message.moves
+                && queued.state != MessageState::Acked
         });
         if has_live_copy {
             return Ok(());

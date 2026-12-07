@@ -7,11 +7,13 @@ use std::time::Duration;
 use anyhow::anyhow;
 use async_trait::async_trait;
 use indexing_engine_next::backend::{Backend, Delivery, TaskMessage, TaskQueue};
+use indexing_engine_next::ledger::{JobSummary, Ledger, LedgerEntry};
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::Testkit;
 use indexing_engine_next::testkit::memory::MemoryBackend;
-use indexing_engine_next::{Engine, EngineConfig};
+use indexing_engine_next::{Engine, EngineConfig, TaskId};
 use indexing_engine_next::{LaneConfig, LaneId, MAX_TASK_AGE};
+use parking_lot::Mutex;
 
 use support::{
     BIG, ExclusivePlanner, ExclusiveWorker, HOUR, MINUTE, Run, SECOND, TestPlanner, TestWorker,
@@ -45,6 +47,32 @@ impl TaskQueue for RenameFirstWorker {
 
     async fn wait_until_closed(&self) -> anyhow::Error {
         self.queue.wait_until_closed().await
+    }
+}
+
+struct RecordingLedger {
+    inner: Arc<dyn Ledger>,
+    submitted: Arc<Mutex<Vec<TaskId>>>,
+    ended: Arc<Mutex<Vec<TaskId>>>,
+}
+
+#[async_trait]
+impl Ledger for RecordingLedger {
+    async fn record(&self, entry: LedgerEntry) -> anyhow::Result<()> {
+        match &entry {
+            LedgerEntry::TaskSubmitted { task, .. } => self.submitted.lock().push(*task),
+            LedgerEntry::TaskEnded(end) => self.ended.lock().push(end.task),
+        }
+        self.inner.record(entry).await
+    }
+
+    async fn last_job(
+        &self,
+        tenant: &Tenant,
+        worker: &str,
+        key: &Key,
+    ) -> anyhow::Result<Option<JobSummary>> {
+        self.inner.last_job(tenant, worker, key).await
     }
 }
 
@@ -507,4 +535,41 @@ async fn an_unregistered_worker_delivery_is_redelivered_as_incompatible() {
             "30s test.worker/default task:1 done",
         ]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_moved_task_keeps_its_task_id_in_the_ledger() {
+    let memory = MemoryBackend::default();
+    let submitted = Arc::new(Mutex::new(Vec::new()));
+    let ended = Arc::new(Mutex::new(Vec::new()));
+    let ledger = RecordingLedger {
+        inner: memory.ledger(),
+        submitted: Arc::clone(&submitted),
+        ended: Arc::clone(&ended),
+    };
+    let lane = LaneConfig::new(nonzero(1), SECOND).on_timeout(LaneId::new(TestWorker::NAME, BIG));
+    let config = EngineConfig::default()
+        .with_lane(LaneId::new(TestWorker::NAME, Lane::DEFAULT), lane)
+        .with_lane(LaneId::new(TestWorker::NAME, BIG), big_lane());
+    let worker = TestWorker::default().runs(1, [Run::Sleep(5 * SECOND), Run::Done]);
+    let builder = Engine::builder()
+        .config(config)
+        .ledger(ledger)
+        .module(|engine| {
+            engine.worker(worker).planner(TestPlanner::default());
+        });
+    let backend = memory.backend();
+    let kit = Testkit::start_on(builder, memory, backend);
+
+    kit.fire::<TestPlanner>(events([1])).await;
+    kit.run_until_idle().await;
+
+    let submitted = submitted.lock().clone();
+    let ended = ended.lock().clone();
+    assert_eq!(submitted.len(), 1, "{submitted:?}");
+    assert_eq!(
+        ended, submitted,
+        "the moved task ends under its submitted task id"
+    );
+    assert_eq!(kit.count_progress_entries(), 0);
 }

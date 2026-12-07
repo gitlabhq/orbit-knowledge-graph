@@ -74,7 +74,7 @@ impl TaskQueue for NatsTaskQueue {
         let payload = serde_json::to_vec(&message)?;
         let publish = PublishMessage::build()
             .payload(payload.into())
-            .message_id(message.task.as_uuid().to_string());
+            .message_id(format!("{}-{}", message.task.as_uuid(), message.moves));
         self.jetstream
             .send_publish(lane_subject(&lane), publish)
             .await?

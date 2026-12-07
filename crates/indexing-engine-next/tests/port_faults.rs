@@ -126,9 +126,9 @@ async fn a_move_that_fails_to_publish_moves_on_the_next_delivery() {
         [
             "0s test.worker/default task:1 submitted",
             "0s test.worker/default task:1 started attempt 1",
-            "1m30s test.worker/default task:1 started attempt 1",
+            "1m30s test.worker/default task:1 started attempt 2",
             "2m30s test.worker/default task:1 timed out, move to backfill",
-            "2m30s test.worker/backfill task:1 started attempt 2",
+            "2m30s test.worker/backfill task:1 started attempt 3",
             "2m30s test.worker/backfill task:1 done",
         ]
     );

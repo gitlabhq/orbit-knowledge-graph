@@ -4,6 +4,7 @@ use std::fmt::Display;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use anyhow::bail;
 use tokio::sync::OwnedSemaphorePermit;
 
 use super::Runner;
@@ -171,8 +172,7 @@ impl Runner {
         let stored = self.read_stored_progress(delivery).await;
         let progress = stored
             .value
-            .or(delivery.message.progress)
-            .unwrap_or(TaskProgress::first_run(started_at));
+            .unwrap_or_else(|| TaskProgress::first_run(started_at));
         TrackedRun {
             started_at,
             stored,
@@ -340,10 +340,25 @@ impl Runner {
         progress: TaskProgress,
         to: &Lane,
     ) -> anyhow::Result<()> {
-        let moved = delivery.message.move_to(to.clone(), progress);
+        let message = &delivery.message;
+        let now = self.backend.clock.now().await;
+
+        let written = self
+            .backend
+            .progress
+            .write(&message.task, stored.revision, &progress)
+            .await?;
+        if let WriteOutcome::Conflict = written {
+            bail!("another delivery of the task changed its progress");
+        }
+
+        let moved = message.move_to(to.clone());
         self.backend.queue.publish(moved).await?;
 
-        self.close_task(delivery, hold, stored).await;
+        if let Err(error) = delivery.in_flight.ack().await {
+            self.observe_port_call_failure(message, now, Failure::new("ack_failed", error));
+        }
+        self.release_lease(message, hold, now).await;
         Ok(())
     }
 
@@ -437,7 +452,7 @@ impl Runner {
     }
 
     async fn read_stored_progress(&self, delivery: &Delivery) -> Versioned<TaskProgress> {
-        if !delivery.is_redelivery() {
+        if !delivery.is_redelivery() && delivery.message.moves == 0 {
             return Versioned::absent();
         }
 
