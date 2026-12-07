@@ -15,6 +15,8 @@ pub enum TriggerError {
     Scheduler(#[from] scheduled::SchedulerError),
     #[error("{count} trigger(s) panicked")]
     Panicked { count: usize },
+    #[error("indexing-engine-next stopped: {0}")]
+    EngineNext(Box<dyn std::error::Error + Send + Sync>),
 }
 
 #[async_trait]

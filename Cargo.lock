@@ -3372,6 +3372,7 @@ dependencies = [
 name = "indexer"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "arrow",
  "async-nats",
  "async-trait",

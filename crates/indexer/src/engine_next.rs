@@ -1,6 +1,7 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use indexing_engine_next::backend::Backend;
 use indexing_engine_next::nats::{NatsSettings, open_backend};
 use indexing_engine_next::{
@@ -9,6 +10,13 @@ use indexing_engine_next::{
 };
 use orbit_server_config::{EngineNextConfiguration, EngineNextNats, IndexerModule};
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
+
+use crate::orchestrator::{Trigger, TriggerError};
+
+pub struct EngineNextTrigger {
+    engine: Engine,
+}
 
 struct EngineNextSetup {
     engine: EngineConfig,
@@ -39,8 +47,12 @@ pub enum EngineNextConfigError {
     Zero { field: String },
     #[error("engine_next.lanes names an invalid lane: {0}")]
     Lane(#[from] InvalidLaneId),
-    #[error("engine_next.lanes names an invalid on_timeout lane: {0}")]
-    TimeoutLane(#[from] InvalidLane),
+    #[error("engine_next.{field} names an invalid lane: {source}")]
+    TimeoutLane {
+        field: String,
+        #[source]
+        source: InvalidLane,
+    },
 }
 
 pub async fn build_on_nats(
@@ -52,6 +64,26 @@ pub async fn build_on_nats(
         .await
         .map_err(|error| EngineNextError::Nats(error.into()))?;
     build_engine(&config.modules, setup.engine, backend)
+}
+
+impl EngineNextTrigger {
+    pub fn new(engine: Engine) -> Self {
+        Self { engine }
+    }
+}
+
+#[async_trait]
+impl Trigger for EngineNextTrigger {
+    fn name(&self) -> &str {
+        "indexing_engine_next"
+    }
+
+    async fn run(self: Box<Self>, cancel: CancellationToken) -> Result<(), TriggerError> {
+        self.engine
+            .serve(cancel.cancelled())
+            .await
+            .map_err(|error| TriggerError::EngineNext(error.into()))
+    }
 }
 
 fn build_engine(
@@ -92,7 +124,14 @@ fn read_engine_next_block(
             built = built.max_age(read(max_age, format!("lanes.{lane}.max_age"))?);
         }
         if let Some(on_timeout) = &lane_config.on_timeout {
-            built = built.on_timeout(on_timeout.parse()?);
+            let parsed =
+                on_timeout
+                    .parse()
+                    .map_err(|source| EngineNextConfigError::TimeoutLane {
+                        field: format!("lanes.{lane}.on_timeout"),
+                        source,
+                    })?;
+            built = built.on_timeout(parsed);
         }
         engine = engine.with_lane(lane.parse::<LaneId>()?, built);
     }
@@ -129,7 +168,9 @@ fn read_nonzero(text: &str, field: String) -> Result<NonZeroDuration, EngineNext
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::sync::Arc;
 
+    use indexing_engine_next::backend::{Delivery, TaskMessage, TaskQueue};
     use indexing_engine_next::testkit::memory::MemoryBackend;
     use indexing_engine_next::{BuildError, Lane};
     use orbit_server_config::{EngineNextLane, EngineNextTimer, IndexerModule};
@@ -230,11 +271,93 @@ mod tests {
     }
 
     #[test]
+    fn a_bad_timeout_lane_names_its_field() {
+        let mut config = deletion_config();
+        config
+            .lanes
+            .get_mut("namespace.deletion/default")
+            .unwrap()
+            .on_timeout = Some("bad/lane".to_owned());
+
+        let error = read_engine_next_block(&config).err().unwrap();
+
+        let message = error.to_string();
+        assert!(
+            message.contains("engine_next.lanes.namespace.deletion/default.on_timeout"),
+            "{message}"
+        );
+    }
+
+    #[test]
     fn a_block_with_no_modules_and_no_lanes_builds() {
         let mut config = deletion_config();
         config.modules.clear();
         config.lanes.clear();
 
         assert!(build_on_memory(&config).is_ok());
+    }
+
+    struct ClosedQueue(Arc<dyn TaskQueue>);
+
+    #[async_trait]
+    impl TaskQueue for ClosedQueue {
+        async fn publish(&self, message: TaskMessage) -> anyhow::Result<()> {
+            self.0.publish(message).await
+        }
+
+        async fn pull(&self, lane: &LaneId, max: usize) -> anyhow::Result<Vec<Delivery>> {
+            self.0.pull(lane, max).await
+        }
+
+        async fn wait_for_ready(&self, lane: &LaneId) {
+            self.0.wait_for_ready(lane).await;
+        }
+
+        async fn wait_until_closed(&self) -> anyhow::Error {
+            anyhow::anyhow!("the task stream is gone")
+        }
+    }
+
+    fn engine_on(backend: Backend) -> Engine {
+        let mut config = deletion_config();
+        config.modules.clear();
+        config.lanes.clear();
+        let setup = read_engine_next_block(&config).unwrap();
+        build_engine(&config.modules, setup.engine, backend).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_engine_next_trigger_stops_on_shutdown() {
+        let trigger = Box::new(EngineNextTrigger::new(engine_on(
+            MemoryBackend::default().backend(),
+        )));
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+
+        let stopped = tokio::time::timeout(Duration::from_secs(5), trigger.run(cancel)).await;
+
+        assert!(matches!(stopped, Ok(Ok(()))), "{stopped:?}");
+    }
+
+    #[tokio::test]
+    async fn the_engine_next_trigger_fails_when_its_task_stream_is_gone() {
+        let backend = MemoryBackend::default().backend();
+        let closed = Backend {
+            queue: Arc::new(ClosedQueue(backend.queue.clone())),
+            ..backend
+        };
+        let trigger = Box::new(EngineNextTrigger::new(engine_on(closed)));
+
+        let stopped = tokio::time::timeout(
+            Duration::from_secs(5),
+            trigger.run(CancellationToken::new()),
+        )
+        .await;
+
+        let message = match stopped {
+            Ok(Err(error)) => error.to_string(),
+            other => format!("{other:?}"),
+        };
+        assert!(message.contains("the task stream is gone"), "{message}");
     }
 }
