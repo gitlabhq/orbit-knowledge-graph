@@ -142,7 +142,7 @@ async fn two_planner_pods_run_each_reconciler_tick_once() {
     let memory = MemoryBackend::default();
     for pod in ["p1", "p2"] {
         let engine = build_pod(&memory, pod, reconciler.clone(), true);
-        tokio::spawn(async move { engine.serve().await });
+        tokio::spawn(async move { engine.serve(std::future::pending()).await });
     }
 
     tokio::time::sleep(2 * MINUTE + SECOND).await;
@@ -157,7 +157,7 @@ async fn two_planner_pods_run_each_reconciler_tick_once() {
 async fn a_pod_that_runs_no_triggers_runs_no_reconciler() {
     let reconciler = TickReconciler::new();
     let engine = build_pod(&MemoryBackend::default(), "p1", reconciler.clone(), false);
-    tokio::spawn(async move { engine.serve().await });
+    tokio::spawn(async move { engine.serve(std::future::pending()).await });
 
     tokio::time::sleep(2 * MINUTE + SECOND).await;
 
@@ -265,12 +265,12 @@ async fn a_pod_that_restarts_in_a_period_another_pod_ran_waits_for_the_next_one(
     let reconciler = TickReconciler::new();
     let memory = MemoryBackend::default();
     let first = build_pod(&memory, "p1", reconciler.clone(), true);
-    let first = tokio::spawn(async move { first.serve().await });
+    let first = tokio::spawn(async move { first.serve(std::future::pending()).await });
 
     tokio::time::sleep(10 * SECOND).await;
     first.abort();
     let restarted = build_pod(&memory, "p1", reconciler.clone(), true);
-    tokio::spawn(async move { restarted.serve().await });
+    tokio::spawn(async move { restarted.serve(std::future::pending()).await });
     tokio::time::sleep(MINUTE - 10 * SECOND + SECOND).await;
 
     assert_eq!(reconciler.list_ticks(), [Duration::ZERO, MINUTE]);
@@ -283,7 +283,7 @@ async fn a_pod_that_starts_too_late_in_a_period_to_finish_a_tick_waits_for_the_n
 
     tokio::time::sleep(50 * SECOND).await;
     let engine = build_pod(&memory, "p1", reconciler.clone(), true);
-    tokio::spawn(async move { engine.serve().await });
+    tokio::spawn(async move { engine.serve(std::future::pending()).await });
     tokio::time::sleep(10 * SECOND + SECOND).await;
 
     assert_eq!(reconciler.list_ticks(), [MINUTE]);
@@ -296,7 +296,7 @@ async fn a_pod_that_starts_early_enough_in_a_period_to_finish_a_tick_runs_it() {
 
     tokio::time::sleep(20 * SECOND).await;
     let engine = build_pod(&memory, "p1", reconciler.clone(), true);
-    tokio::spawn(async move { engine.serve().await });
+    tokio::spawn(async move { engine.serve(std::future::pending()).await });
     tokio::time::sleep(40 * SECOND + SECOND).await;
 
     assert_eq!(reconciler.list_ticks(), [20 * SECOND, MINUTE]);

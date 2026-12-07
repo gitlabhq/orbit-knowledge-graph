@@ -20,7 +20,7 @@ use orbit_server::grpc::OrbitServiceImpl;
 use orbit_server::proto::execute_query_message::Content;
 use orbit_server::proto::orbit_service_client::OrbitServiceClient;
 use orbit_server::proto::{
-    ExecuteQueryError, ExecuteQueryMessage, ExecuteQueryRequest, RedactionExchange,
+    ExecuteQueryError, ExecuteQueryMessage, ExecuteQueryRequest, QueryLanguage, RedactionExchange,
     RedactionResponse, redaction_exchange,
 };
 use orbit_server_config::AppConfig;
@@ -244,12 +244,17 @@ async fn compiler_rejections_are_counted_with_their_own_reason() {
         "nodes": [{"id": "x", "entity": "NotARealEntity", "columns": ["id"]}],
         "limit": 1
     });
-    let malformed = ExecuteQueryRequest {
+    let malformed = |language: QueryLanguage| ExecuteQueryRequest {
         query: "not a query".into(),
+        language: language as i32,
         ..Default::default()
     };
 
-    for (request, reason) in [(malformed, "parse"), (request(unknown_entity), "ontology")] {
+    for (request, reason) in [
+        (malformed(QueryLanguage::Json), "parse"),
+        (malformed(QueryLanguage::Gql), "schema"),
+        (request(unknown_entity), "ontology"),
+    ] {
         let before = server.rejections(reason);
         let error = server.run(request).await.unwrap_err();
 
