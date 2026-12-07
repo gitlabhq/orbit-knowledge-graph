@@ -22,7 +22,7 @@ Register any new top-level `src/` module in `tests/architecture.rs` and `scripts
 
 - **Thin, stateless ports:** Adapters in `src/nats/` and `src/testkit/` handle transport only. Keep batching, lingering, retries, scheduling, and dedupe in `src/engine/` or `src/protocol/`. Cache JetStream handles behind `parking_lot::Mutex`; do not use `tokio::sync::Mutex` or buffer domain messages across calls in `src/nats/`.
 - **Pull state machines over generic callbacks:** Model recurring loops as concrete pull structs (`Schedule::wait_for_tick`), not functions taking `FnMut() -> Fut` pairs.
-- **Clock discipline:** Read time and sleep through `Backend.clock` in `src/engine/`, and pass `SystemTime` and `Duration` into `src/protocol/`.
+- **Clock discipline and determinism:** Read time and sleep through `Backend.clock` in `src/engine/`, and pass `SystemTime` and `Duration` into `src/protocol/`. Inject boundaries; do not rely on ambient globals or unseeded randomness.
 - **Safe cancellation and settlement:** Pass shutdown futures into `Engine::serve(shutdown)`. Nack pulled `InFlight` handles with `Duration::ZERO` on shutdown or mid-batch failure. Settle batches with `join_all` and return the first error (not `try_join_all`). Drop undecodable transport messages individually (`AckKind::Term`).
 - **Parse at the boundary, keep wire types lean:** Validate names, durations, and config invariants in `FromStr` or `Deserialize`. Keep ledger metadata (`replay_of`) out of queue wire messages (`TaskMessage`).
 - **Concrete, generic naming:** Use concrete verb-plus-object names and avoid vague verbs or suffixes, domain terms, Kubernetes terms (`pod`), code comments, and `ast-grep-ignore`.
