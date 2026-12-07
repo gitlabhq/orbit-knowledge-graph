@@ -452,10 +452,7 @@ mod tests {
             sql.contains(r#"WHEN "noteable_type" = 'Issue' THEN 'WorkItem'"#),
             "sql: {sql}"
         );
-        assert!(
-            sql.contains(r#"WHEN "noteable_type" = 'Epic' THEN 'WorkItem'"#),
-            "sql: {sql}"
-        );
+        assert!(!sql.contains("'Epic'"), "sql: {sql}");
         assert!(sql.contains("'MergeRequest'"), "sql: {sql}");
         assert!(sql.contains("'Vulnerability'"), "sql: {sql}");
     }

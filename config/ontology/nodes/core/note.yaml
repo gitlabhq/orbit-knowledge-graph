@@ -171,7 +171,6 @@ pipelines:
               derive: noteable_type
               mapping:
                 Issue: WorkItem
-                Epic: WorkItem
           to:
             field: id
             kind: Note
