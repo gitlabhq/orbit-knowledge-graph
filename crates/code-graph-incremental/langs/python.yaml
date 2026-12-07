@@ -157,6 +157,8 @@ stages:
 
       - match: '(assignment left: $N:__ivar right: $R:__call)'
         replace: '(__binding $N (__rhs $R))'
+      - match: '(assignment left: $N:__ivar right: $B:(__ssa_branch (__ssa_arm (__call (__callee $F:identifier)))))'
+        replace: '(__binding $N (__ssa_typed @$F $F) (__rhs $B))'
       - match: '(assignment left: $N:__ivar right: $R)'
         replace: '(__binding $N (__rhs @$R $R))'
       - match: '(assignment left: $N right: $R:__call)'

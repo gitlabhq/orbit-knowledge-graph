@@ -9,7 +9,7 @@ cases:
       clickhouse:
         rejected:
           phase: gql_parse
-          reason: schema
+          reason: { json: schema, gql: parse }
           contains:
             - expected NULL or NOT NULL
           not_contains:
@@ -46,7 +46,7 @@ cases:
           phase:
             json: json_dsl_parse
             gql: gql_parse
-          reason: schema
+          reason: { json: schema, gql: parse }
           contains:
             json:
               - does not match
