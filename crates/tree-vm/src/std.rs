@@ -1,5 +1,7 @@
 use regex::Regex;
 
+use rustc_hash::FxHashSet;
+
 use crate::base::{Loc, Val, Vals, dedup, intern, live};
 use crate::eval::{Call, Cx, Expr, Module, Native};
 use crate::store::Block;
@@ -218,10 +220,6 @@ fn roots(cx: &mut Cx<'_>, set: &Vals) -> Vec<Loc> {
     out
 }
 
-fn descendants(cx: &mut Cx<'_>, at: Loc, stop: Option<&Elem>, env: &Env, out: &mut Vec<Loc>) {
-    within(cx, at, stop, env, out, usize::MAX)
-}
-
 fn within(
     cx: &mut Cx<'_>,
     at: Loc,
@@ -252,111 +250,88 @@ fn within(
 
 fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     let from = cx.arg(c, 0, env);
-    if let Some(f) = cx.named(c, "field") {
-        let f = match f {
-            Expr::Lit(v) => v.first().map(|x| cx.text(*x)).unwrap_or_default(),
-            _ => String::new(),
-        };
-        let f = intern(&f);
-        let mut out = Vals::new();
-        for l in roots(cx, &from) {
-            let n = cx.node(l);
-            out.extend(
-                n.children()
-                    .filter(|k| k.field() == f)
-                    .map(|k| Val::Node(k.loc())),
-            );
-        }
-        return out;
-    }
     if let Some(t) = term_arg(c, 1).cloned() {
         return lookup(cx, c, env, &from, &t);
     }
+    let field = cx.named(c, "field").map(|f| match f {
+        Expr::Lit(v) => intern(&v.first().map(|x| cx.text(*x)).unwrap_or_default()),
+        _ => 0,
+    });
     let step = match c.args.get(1) {
         Some(Expr::Lit(v)) => v.first().map(|x| cx.text(*x)).unwrap_or_default(),
         _ => String::new(),
     };
-    let limit = c.args.get(2);
-    let edge = step.split('.').next().unwrap_or_default().to_owned();
-    let kind = cx.program.edges.iter().position(|e| *e == edge);
+    let (mut lambda, mut depth, mut stop) = (None, field.map_or(usize::MAX, |_| 1), None);
+    for a in c.args.iter().skip(2) {
+        match a {
+            Expr::Lambda(..) => lambda = Some(a.clone()),
+            Expr::Lit(v) => {
+                if let Some(Val::Int(n)) = v.first() {
+                    depth = *n as usize;
+                }
+            }
+            Expr::Term(t) => stop = Some((**t).clone()),
+            _ => {}
+        }
+    }
+    let edge = step.split('.').next().unwrap_or_default();
+    let kind = cx.program.edges.iter().position(|e| e == edge);
+    let site = step.contains('.');
     let without = cx.named(c, "without").is_some();
-    let starts = roots(cx, &from);
-    let mut out: Vec<Loc> = Vec::new();
-    match (step.as_str(), kind) {
-        ("scope" | "parent", _) => {
-            for s in starts {
-                let mut chain = Vec::new();
-                let mut cur = s;
-                while let Some(p) = cx.parent(cur) {
-                    cur = p;
-                    if step == "parent"
-                        || cx.parent(p).is_none()
-                        || cx.program.scope_kinds.contains(&cx.node(p).kind())
-                    {
-                        chain.push(p);
-                    }
-                }
-                match limit {
-                    Some(Expr::Lit(v)) if matches!(v.first(), Some(Val::Int(_))) => {
-                        let Some(Val::Int(n)) = v.first() else {
-                            unreachable!()
-                        };
-                        out.extend(chain.into_iter().skip(*n as usize - 1).take(1));
-                    }
-                    Some(e @ Expr::Lambda(..)) => {
-                        let e = e.clone();
-                        for p in chain {
-                            let got = live(&cx.apply_expr(&e, env, Val::Node(p).one()));
-                            if !got.is_empty() {
-                                return got;
-                            }
-                        }
-                        return Vals::new();
-                    }
-                    _ if step == "scope" => out.extend(chain.into_iter().take(1)),
-                    _ => out.extend(chain),
+    let mut level = roots(cx, &from);
+    let mut seen: FxHashSet<Loc> = FxHashSet::default();
+    let mut out = Vals::new();
+    for i in 0..depth {
+        let first = i == 0;
+        let mut next = Vec::new();
+        for s in level {
+            if let Some(t) = stop.as_ref().filter(|_| !first) {
+                if cx.matches(t, s, &mut env.clone()) {
+                    continue;
                 }
             }
+            let got: Vec<Loc> = match (field, step.as_str(), kind) {
+                (Some(f), ..) => {
+                    let n = cx.node(s);
+                    n.children()
+                        .filter(|k| k.field() == f)
+                        .map(|k| k.loc())
+                        .collect()
+                }
+                (_, "parent", _) => cx.parent(s).into_iter().collect(),
+                (_, "scope", _) => match cx.parent(s) {
+                    Some(p) => vec![cx.owner(p)],
+                    None => Vec::new(),
+                },
+                (_, "child", _) => cx.node(s).children().map(|k| k.loc()).collect(),
+                (_, _, Some(k)) => {
+                    let at = if site { cx.owner(s) } else { s };
+                    cx.edges(k as u16, at, false)
+                        .into_iter()
+                        .filter(|e| !(without && e.resolution != 0) && (!site || e.site == Some(s)))
+                        .map(|e| e.other)
+                        .collect()
+                }
+                _ => Vec::new(),
+            };
+            next.extend(got.into_iter().filter(|l| seen.insert(*l)));
         }
-        ("child", _) => {
-            for s in starts {
-                match limit {
-                    Some(Expr::Lit(v)) if matches!(v.first(), Some(Val::Int(1))) => {
-                        let kids = cx.node(s).tree.nodes[s.node as usize].kids.clone();
-                        out.extend(kids.into_iter().map(|k| Loc {
-                            tree: s.tree,
-                            node: k,
-                        }));
-                    }
-                    Some(Expr::Term(t)) => {
-                        let t = t.clone();
-                        descendants(cx, s, Some(&t), env, &mut out)
-                    }
-                    _ => descendants(cx, s, None, env, &mut out),
+        if next.is_empty() {
+            break;
+        }
+        let vals: Vals = next.iter().map(|l| Val::Node(*l)).collect();
+        match &lambda {
+            Some(e) => {
+                let got = live(&cx.apply_expr(e, env, vals));
+                if !got.is_empty() {
+                    return got;
                 }
             }
+            None => out.extend(vals),
         }
-        (_, Some(k)) => {
-            let site = step.contains('.');
-            for s in starts {
-                let from = if site { cx.owner(s) } else { s };
-                for e in cx.edges(k as u16, from, false) {
-                    if (without && e.resolution != 0) || (site && e.site != Some(s)) {
-                        continue;
-                    }
-                    out.push(e.other);
-                }
-            }
-        }
-        _ => {}
+        level = next;
     }
-    let mut v = Vals::new();
-    for l in out {
-        if !v.contains(&Val::Node(l)) {
-            v.push(Val::Node(l));
-        }
-    }
-    v
+    if lambda.is_some() { Vals::new() } else { out }
 }
 
 fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
