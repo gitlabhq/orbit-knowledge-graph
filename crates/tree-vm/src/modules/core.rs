@@ -33,10 +33,7 @@ static FUNCTIONS: &[Function<Core>] = &[
         {
             let values: Vec<u32> = match attribute.node {
                 true => vals.first().and_then(|v| v.loc()).map(|l| l.node.get()).into_iter().collect(),
-                false => vals.iter().filter_map(|&v| match v {
-                    Val::Sym(sym) => Some(sym),
-                    _ => None,
-                }).collect(),
+                false => vals.iter().filter(|v| matches!(v, Val::Sym(_) | Val::Int(_))).filter_map(|&v| cx.vm.text(v)).collect(),
             };
             if !values.is_empty() {
                 attrs.push((slot, values));
@@ -96,7 +93,7 @@ static FUNCTIONS: &[Function<Core>] = &[
 
 fn number(vals: &Vals) -> u32 {
     match vals.first() {
-        Some(&Val::Sym(n)) => n,
+        Some(&Val::Int(n)) => n,
         Some(&Val::Kind(k)) => u32::from(k),
         _ => 0,
     }
@@ -108,7 +105,7 @@ fn edge_kind(vals: &Vals) -> EdgeKind {
 
 fn first_sym(cx: &Cx<'_, '_, Core>, vals: &Vals) -> Option<u32> {
     vals.iter().find_map(|&v| match v {
-        Val::Sym(_) | Val::Node(_) => cx.vm.text(v),
+        Val::Sym(_) | Val::Int(_) | Val::Node(_) => cx.vm.text(v),
         _ => None,
     })
 }

@@ -341,7 +341,7 @@ impl<'a> Modules<'a> {
         for (head, body) in section(module.top, "shapes") {
             let at = |e: Error| locate(body)(e).context(format!("{path}: shape {head}"));
             let key = body.parent().expect("a value sits in an entry");
-            let (replaces, shape, params) = signature(key).map_err(at)?;
+            let (replaces, shape, params, _) = signature(key).map_err(at)?;
             let src = match (body.kind(), str(body)) {
                 (NULL, _) => "",
                 (_, Some(src)) => src,
@@ -734,7 +734,7 @@ const FORMS: &[&str] = &[
     "text",
 ];
 
-pub(crate) fn signature(e: Node<'_>) -> R<(bool, String, Vec<String>)> {
+pub(crate) fn signature(e: Node<'_>) -> R<(bool, String, Vec<String>, bool)> {
     let head = text(e);
     let (replaces, written) = match head.strip_prefix("override ") {
         Some(rest) => (true, rest),
@@ -743,9 +743,20 @@ pub(crate) fn signature(e: Node<'_>) -> R<(bool, String, Vec<String>)> {
     let parsed = rule(Rule::head, "head", e, written)?;
     let mut parts = parsed.root().children();
     let name = parse::text(parts.next().expect("a head names its definition")).to_owned();
+    let mut whole = Vec::new();
     let params = parts
-        .map(|p| parse::text(parse::first(p)).to_owned())
+        .map(|p| {
+            whole.push(parse::rule(parse::first(p)) == Rule::whole);
+            parse::text(p.children().last().expect("a parameter name")).to_owned()
+        })
         .collect::<Vec<String>>();
+    if whole.iter().skip(1).any(|&w| w) {
+        return Err(fail(
+            e,
+            "whole_set_parameter",
+            "only the first parameter takes the whole set",
+        ));
+    }
     if let Some(taken) = std::iter::once(&name)
         .chain(&params)
         .find(|n| FORMS.contains(&n.as_str()))
@@ -756,7 +767,7 @@ pub(crate) fn signature(e: Node<'_>) -> R<(bool, String, Vec<String>)> {
             format!("{taken} is a core form and cannot be redefined"),
         ));
     }
-    Ok((replaces, name, params))
+    Ok((replaces, name, params, whole.first() == Some(&true)))
 }
 
 pub(crate) fn line(n: Node<'_>) -> R<Parsed> {

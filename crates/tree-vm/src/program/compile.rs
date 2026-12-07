@@ -80,7 +80,7 @@ fn union(mut parts: Vec<Expr>) -> Expr {
 }
 
 fn number(n: u32) -> Expr {
-    Expr::Lit(Val::Sym(n))
+    Expr::Lit(Val::Int(n))
 }
 
 fn dict<'a>(n: Node<'a>, key: &str) -> Vec<(&'a str, Node<'a>)> {
@@ -420,7 +420,7 @@ impl Uses {
 fn uses<'c>(registry: &Registry, cases: impl Iterator<Item = &'c Case>) -> Uses {
     fn lit(e: Option<&Expr>) -> Option<u32> {
         match e {
-            Some(Expr::Lit(Val::Sym(k))) => Some(*k),
+            Some(Expr::Lit(Val::Int(k))) => Some(*k),
             _ => None,
         }
     }
@@ -676,7 +676,7 @@ fn data_vals(spec: &DataSpec, symbols: &Symbols, declared: &Declared, out: &mut 
     match spec {
         DataSpec::Bool(true) => out.push(Val::Sym(symbols.syms.intern("true"))),
         DataSpec::Bool(false) => {}
-        DataSpec::Num(n) => out.push(Val::Sym(*n)),
+        DataSpec::Num(n) => out.push(Val::Int(*n)),
         DataSpec::Str(s) => out.push(match declared.is_kind(symbols.kinds.get(s)) {
             false => Val::Sym(symbols.syms.intern(s)),
             true => Val::Kind(symbols.kinds.get(s)),
@@ -933,7 +933,7 @@ impl<'a> Compiler<'a> {
         let mut defs: Arity = HashMap::new();
         let mut next = 0u16;
         for (_, e) in m.defines(&m.shared) {
-            let (_, name, params) = signature(e).map_err(locate(e))?;
+            let (_, name, params, _) = signature(e).map_err(locate(e))?;
             defs.insert(name, (next, params.len()));
             next += 1;
         }
@@ -972,7 +972,7 @@ impl<'a> Compiler<'a> {
                 if m.shared.contains(&module) {
                     continue;
                 }
-                let (_, name, params) = signature(e).map_err(locate(e))?;
+                let (_, name, params, _) = signature(e).map_err(locate(e))?;
                 if !defs.contains_key(&name) {
                     own.insert(name, (next, params.len()));
                 }
@@ -1114,6 +1114,7 @@ impl<'a> Compiler<'a> {
                 name.clone(),
                 Cache::Off,
                 Vec::new(),
+                false,
             );
             latest.insert(name.clone(), (at, *arity));
         }
@@ -1141,7 +1142,7 @@ impl<'a> Compiler<'a> {
             let path = self.m.path(m);
             let at =
                 |err: Error| locate(e)(err.context(format!("{path}: define {}", yaml::text(e))));
-            let (replaces, name, params) = signature(e).map_err(at)?;
+            let (replaces, name, params, whole) = signature(e).map_err(at)?;
             let (cases, cache) = body(e).map_err(at)?;
             match seen.get(&name) {
                 Some(&other) if !replaces && !calls_super(&cases) => {
@@ -1184,7 +1185,7 @@ impl<'a> Compiler<'a> {
                 Some(_) => format!("{name} ({origin})"),
                 None => name.clone(),
             };
-            let id = define(defs, self.m.sets.len(), label, cache, compiled);
+            let id = define(defs, self.m.sets.len(), label, cache, compiled, whole);
             if let Some(&(base, _)) = self.defs.get(&name) {
                 own.insert(self.registry.def_id(base), self.registry.def_id(id));
             }
@@ -1830,9 +1831,17 @@ impl<'a> Compiler<'a> {
     }
 }
 
-fn define(defs: &mut Vec<Def>, sets: usize, name: String, cache: Cache, cases: Vec<Case>) -> u16 {
+fn define(
+    defs: &mut Vec<Def>,
+    sets: usize,
+    name: String,
+    cache: Cache,
+    cases: Vec<Case>,
+    whole: bool,
+) -> u16 {
     defs.push(Def {
         name,
+        whole,
         cache,
         cases: Cases::new(cases, sets),
     });

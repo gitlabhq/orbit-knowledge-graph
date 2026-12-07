@@ -28,7 +28,7 @@ define:
     difference(union(reach(file($ROOT), '(__def $N:__defname)', key: $ROOT | child("__defname")),
     reach(files, '(__def $N:__defname)' by $ROOT | package_name, key: $ROOT | package_name)), $ROOT)
     | impl_pair($ROOT)
-  package_name(ROOT): '$ROOT | child("__defname") | union($ROOT | reach(parent, ta => reach(ta, tag: file_dir)) or ".") | text(join, "@")'
+  package_name(ROOT): '$ROOT | child("__defname") | union($ROOT | reach(parent, ta => attr(ta, tag: file_dir)) or ".") | text(join, "@")'
 
 stages:
   canonicalize:
@@ -107,8 +107,8 @@ stages:
       before: language
       rewrite:
         - use: package_file_fqn
-        - '(__def (__impl))': '#entity=Definition #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path))'
-        - '(__def !(__impl))': '#entity=Definition #fqn=$ROOT | reach(parent, ta => reach(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, ".") | keep_last(".", 64, 4096) #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path))'
+        - '(__def (__impl))': '#entity=Definition #file_path=$ROOT | reach(parent, ta => attr(ta, tag: file_path))'
+        - '(__def !(__impl))': '#entity=Definition #fqn=$ROOT | reach(parent, ta => attr(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, ".") | keep_last(".", 64, 4096) #file_path=$ROOT | reach(parent, ta => attr(ta, tag: file_path))'
     - use: def_types
     - stage: imports
       rewrite:

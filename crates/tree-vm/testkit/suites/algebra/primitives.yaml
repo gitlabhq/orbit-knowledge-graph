@@ -17,6 +17,18 @@ modules:
       layer: core
       applies: all
     define:
+      counted(*set): 'text($set, count)'
+      each_counted(set): 'text($set, count)'
+      t_whole(ROOT): >-
+        reach($ROOT, child) | counted
+      t_spread(ROOT): >-
+        reach($ROOT, child) | each_counted
+      t_length(ROOT): >-
+        group(union("ab", "abc", "xyz", "x"), x => "k", max_by(y => text(y, length)))
+      t_only(ROOT): >-
+        group(reach($ROOT, child), x => attr(x, sibling), only) | attr(kind) | text(join, ",")
+      t_count(ROOT): >-
+        text(group(reach($ROOT, child), x => attr(x, sibling), count), join, ",")
       t_items(ROOT): >-
         text(reach($ROOT, child), count)
       t_leaves(ROOT): >-
@@ -63,6 +75,11 @@ modules:
           rewrite:
             - '(unit)': >-
                 #items=@$ROOT | t_items
+                #whole=@$ROOT | t_whole
+                #only=@$ROOT | t_only
+                #count=@$ROOT | t_count
+                #spread=@$ROOT | t_spread
+                #length=@$ROOT | t_length
                 #leaves=@$ROOT | t_leaves
                 #union=@$ROOT | t_union
                 #intersect=@$ROOT | t_intersect
@@ -93,6 +110,7 @@ inputs:
         - leaf: "y"
 expect:
   tags:
+  - "a #count=3,1"
   - "a #difference=a,c"
   - "a #earliest=x"
   - "a #empty_first=0"
@@ -102,11 +120,15 @@ expect:
   - "a #items=5"
   - "a #join_empty=x/y"
   - "a #leaves=x,y,deep"
+  - "a #length=abc"
   - "a #longest=deep"
   - "a #match=foo.h,baz.hpp"
+  - "a #only=item,leaf"
   - "a #regex=foo::bar"
   - "a #split=a+b+c"
+  - "a #spread=1"
   - "a #union=a,b"
+  - "a #whole=5"
   - "a #without_leaves=item"
   - "a/0 #alt=alt"
   - "a/1.0.0 #ancestors=item,unit"

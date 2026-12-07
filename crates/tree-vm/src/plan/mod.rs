@@ -278,6 +278,7 @@ fn literals(c: &Case) -> impl Iterator<Item = (u16, &[u32])> {
 #[derive(Debug)]
 pub(crate) struct Def {
     pub(crate) name: String,
+    pub(crate) whole: bool,
     pub(crate) cache: Cache,
     pub(crate) cases: Cases,
 }

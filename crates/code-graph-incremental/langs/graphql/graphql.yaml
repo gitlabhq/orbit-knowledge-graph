@@ -13,4 +13,4 @@ stages:
   display:
     - stage: fqn
       rewrite:
-        - '(__def)': '#entity=Definition #definition_span=true #def_type=Variable #fqn=$ROOT | reach(parent, ta => reach(ta, tag: file_path)) | union("default") | text(join, "::") #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path))'
+        - '(__def)': '#entity=Definition #definition_span=true #def_type=Variable #fqn=$ROOT | reach(parent, ta => attr(ta, tag: file_path)) | union("default") | text(join, "::") #file_path=$ROOT | reach(parent, ta => attr(ta, tag: file_path))'

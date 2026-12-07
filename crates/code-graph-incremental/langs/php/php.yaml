@@ -127,10 +127,10 @@ stages:
       before: language
       rewrite:
         - use: package_file_fqn
-        - '(__def)': '#entity=Definition #fqn=$ROOT | reach(parent, ta => reach(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, "\") | keep_last("\", 64, 4096) #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path))'
+        - '(__def)': '#entity=Definition #fqn=$ROOT | reach(parent, ta => attr(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, "\") | keep_last("\", 64, 4096) #file_path=$ROOT | reach(parent, ta => attr(ta, tag: file_path))'
     - stage: member_fqn
       rewrite:
-        - '(__def (__property))': '#fqn=$ROOT | class | reach(tag: fqn) | union($ROOT | child("__defname")) | text(join, "\") | keep_last("\", 64, 4096)'
+        - '(__def (__property))': '#fqn=$ROOT | class | attr(tag: fqn) | union($ROOT | child("__defname")) | text(join, "\") | keep_last("\", 64, 4096)'
     - use: def_types
     - stage: def_type_names
       rewrite:

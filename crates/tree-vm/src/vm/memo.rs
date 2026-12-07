@@ -214,7 +214,7 @@ fn key(at: u32, rules: u8, id: Id<Entry>, args: &[Vals], native: Option<&Entry>)
     let mut key = SmallVec::new();
     for (k, arg) in args.iter().enumerate() {
         if native.is_none_or(|f| matches!(f.arg(k), Arg::Set | Arg::Rest)) {
-            key.push(crate::tree::value::Val::Sym(arg.len() as u32));
+            key.push(crate::tree::value::Val::Int(arg.len() as u32));
         }
         key.extend_from_slice(arg);
     }

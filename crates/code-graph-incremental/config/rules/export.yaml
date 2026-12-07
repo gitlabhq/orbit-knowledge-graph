@@ -81,16 +81,16 @@ stages:
             path: $ROOT,
             name: $ROOT | text(regex, "(?s)^.*/", ""),
             extension: $ROOT | text(regex, "(?s)^.*/", "") | text(regex, "(?s)^.*\.", ""),
-            language: $ROOT | reach(tag: language),
+            language: $ROOT | attr(tag: language),
             size_bytes: $ROOT | attr(end_byte),
-            reason: $ROOT | reach(tag: reason),
+            reason: $ROOT | attr(tag: reason),
             traversal_path: "")
       - '(__def)': >-
           row(definition, $ROOT,
-            file_path: $ROOT | reach(parent, ta => reach(ta, tag: file_path)),
-            fqn: $ROOT | reach(tag: fqn),
+            file_path: $ROOT | reach(parent, ta => attr(ta, tag: file_path)),
+            fqn: $ROOT | attr(tag: fqn),
             name: $ROOT | child("__defname"),
-            definition_type: $ROOT | reach(tag: def_type),
+            definition_type: $ROOT | attr(tag: def_type),
             start_line: $ROOT | measured | attr(start_line),
             end_line: $ROOT | measured | attr(end_line),
             start_byte: $ROOT | measured | attr(start_byte),
@@ -115,9 +115,9 @@ stages:
       - '(__module_export $ROOT:%import_kinds)': none
       - '(%import_kinds $ROOT:(__name "/./"))': >-
           row(imported_symbol, $ROOT,
-            file_path: $ROOT | import_of | reach(parent, ta => reach(ta, tag: file_path)),
-            import_type: $ROOT | reach(tag: import_type) or $ROOT | reach(parent, ta => reach(ta, tag: import_type)) or "NamedImport",
-            import_path: $ROOT | import_of | reach(tag: source_path),
+            file_path: $ROOT | import_of | reach(parent, ta => attr(ta, tag: file_path)),
+            import_type: $ROOT | attr(tag: import_type) or $ROOT | reach(parent, ta => attr(ta, tag: import_type)) or "NamedImport",
+            import_path: $ROOT | import_of | attr(tag: source_path),
             identifier_name: $ROOT,
             identifier_alias: $ROOT | up_child("__alias"),
             start_line: $ROOT | import_of | attr(start_line),
@@ -130,9 +130,9 @@ stages:
             span: $ROOT | import_of | attr(span))
       - '(%import_kinds !(__name "/./"))': >-
           row(imported_symbol, $ROOT,
-            file_path: $ROOT | import_of | reach(parent, ta => reach(ta, tag: file_path)),
-            import_type: $ROOT | reach(tag: import_type) or $ROOT | reach(parent, ta => reach(ta, tag: import_type)) or "NamedImport",
-            import_path: $ROOT | import_of | reach(tag: source_path),
+            file_path: $ROOT | import_of | reach(parent, ta => attr(ta, tag: file_path)),
+            import_type: $ROOT | attr(tag: import_type) or $ROOT | reach(parent, ta => attr(ta, tag: import_type)) or "NamedImport",
+            import_path: $ROOT | import_of | attr(tag: source_path),
             identifier_name: $ROOT,
             identifier_alias: $ROOT | up_child("__alias"),
             start_line: $ROOT | import_of | attr(start_line),

@@ -154,46 +154,47 @@ impl Vm<'_> {
             }
         }
         env[kslot] = saved;
-        let (slot, body) = match reduce {
-            Reduce::Each(s, b) | Reduce::Min(s, b) | Reduce::Max(s, b) => (usize::from(*s), b),
-        };
-        let saved = std::mem::take(&mut env[slot]);
         let mut out = Distinct::default();
         for group in groups {
             let members = group.into_vals();
             match reduce {
-                Reduce::Each(..) => out.extend(self.bind(env, slot, members, body)),
-                Reduce::Min(..) | Reduce::Max(..) => {
+                Reduce::Only if members.len() == 1 => out.push(members[0]),
+                Reduce::Only => {}
+                Reduce::Count => out.push(Val::Int(members.len() as u32)),
+                Reduce::Each(slot, body) => {
+                    let slot = usize::from(*slot);
+                    let saved = std::mem::take(&mut env[slot]);
+                    out.extend(self.bind(env, slot, members, body));
+                    env[slot] = saved;
+                }
+                Reduce::Min(slot, body) | Reduce::Max(slot, body) => {
                     let want = match reduce {
                         Reduce::Min(..) => Ordering::Less,
                         _ => Ordering::Greater,
                     };
-                    let mut best: Option<(Val, Option<u32>)> = None;
+                    let slot = usize::from(*slot);
+                    let saved = std::mem::take(&mut env[slot]);
+                    let mut best: Option<(Val, Option<Val>)> = None;
                     for &m in &members {
-                        let by = self.bind(env, slot, m.one(), body);
-                        let by = by.first().and_then(|&b| self.text(b));
+                        let by = self.bind(env, slot, m.one(), body).first().copied();
                         if best.is_none_or(|(_, b)| self.order(by, b) == want) {
                             best = Some((m, by));
                         }
                     }
+                    env[slot] = saved;
                     out.extend(best.map(|(m, _)| m));
                 }
             }
         }
-        env[slot] = saved;
         out.into_vals()
     }
 
-    fn order(&self, a: Option<u32>, b: Option<u32>) -> Ordering {
+    fn order(&self, a: Option<Val>, b: Option<Val>) -> Ordering {
         let names = &self.symbols().syms;
+        let name = |v| self.text(v).map_or("", |s| names.name(s));
         match (a, b) {
-            (Some(a), Some(b)) => {
-                let (a, b) = (names.name(a), names.name(b));
-                match (a.parse::<u64>(), b.parse::<u64>()) {
-                    (Ok(x), Ok(y)) => x.cmp(&y),
-                    _ => a.cmp(b),
-                }
-            }
+            (Some(Val::Int(a)), Some(Val::Int(b))) => a.cmp(&b),
+            (Some(a), Some(b)) => name(a).cmp(name(b)),
             (a, b) => b.is_none().cmp(&a.is_none()).reverse(),
         }
     }
@@ -280,12 +281,6 @@ impl Vm<'_> {
                 .map(|c| node(c.into()))
                 .for_each(out),
             Step::Scope => self.scope(at).map(node).into_iter().for_each(out),
-            Step::Tag(key) => self
-                .cursor(at)
-                .tag(key)
-                .map(Val::Sym)
-                .into_iter()
-                .for_each(out),
             Step::Field(field) => (self.cursor(at).children())
                 .filter(|k| k.node().field == field)
                 .map(|c| node(c.into()))
@@ -401,7 +396,10 @@ impl Vm<'_> {
                 .iter()
                 .filter_map(|&s| intern(&syms.name(s).to_lowercase()))
                 .collect(),
-            TextOp::Count => intern(&vals.len().to_string()).into_iter().collect(),
+            TextOp::Count => return Val::Int(vals.len() as u32).one(),
+            TextOp::Length => (texts.iter())
+                .map(|&s| Val::Int(syms.name(s).len() as u32))
+                .collect(),
             TextOp::Regex(re, with) => {
                 let with = arg(self, with, env);
                 let re = &self.view.engine.image.runtime.regexes[*re as usize];

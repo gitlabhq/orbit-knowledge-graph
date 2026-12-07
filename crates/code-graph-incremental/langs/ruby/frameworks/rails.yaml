@@ -23,7 +23,7 @@ shapes:
 
 define:
   modules(ROOT):
-    '(__import)': 'super(ROOT) or file(reach(files, ''(__source_file (__def $N:__defname))'' by $N | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower), key: $ROOT | reach(tag: resolved_source) | text(regex, "(?s)/.*$", "")))'
+    '(__import)': 'super(ROOT) or file(reach(files, ''(__source_file (__def $N:__defname))'' by $N | text(regex, "([a-z0-9])([A-Z])", "${1}_${2}") | text(lower), key: $ROOT | attr(tag: resolved_source) | text(regex, "(?s)/.*$", "")))'
 
 stages:
   canonicalize:

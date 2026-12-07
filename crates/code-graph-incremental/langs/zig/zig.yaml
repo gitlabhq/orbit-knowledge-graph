@@ -82,8 +82,8 @@ stages:
     - use: def_types
     - stage: def_type_names
       rewrite:
-        - '(__def (__struct))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^union$", "Union") or "Struct"'
-        - '(__def (__function))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^test$", "Test") or "Function"'
+        - '(__def (__struct))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^union$", "Union") or "Struct"'
+        - '(__def (__function))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^test$", "Test") or "Function"'
         - '(__def (__constant))': '#def_type=Const'
         - '(__def (__variable))': '#def_type=Var'
     - use: display_wildcard_imports

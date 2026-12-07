@@ -73,5 +73,6 @@ note_text = @{ "'" ~ (!"'" ~ ANY)* ~ "'" | (!(" " | "\t" | "\r" | "\n") ~ ANY)+ 
 template  = { SOI ~ ws ~ t_elem ~ ws ~ EOI }
 value     = { SOI ~ expr ~ ws ~ EOI }
 head      = { SOI ~ ws ~ name ~ (ws ~ "(" ~ (ws ~ param ~ (ws ~ "," ~ ws ~ param)*)? ~ ws ~ ")")? ~ ws ~ EOI }
-param     = ${ "$"? ~ name }
+param     = ${ ("$" | whole)? ~ name }
+whole     =  { "*" }
 function  = { SOI ~ ws ~ (module_path | name) ~ ws ~ EOI }

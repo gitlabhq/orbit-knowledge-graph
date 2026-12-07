@@ -138,6 +138,7 @@ impl<'t> Vm<'t> {
     pub(crate) fn text(&self, val: Val) -> Option<u32> {
         match val {
             Val::Sym(sym) => Some(sym),
+            Val::Int(n) => Some(self.symbols().syms.intern(&n.to_string())),
             Val::Node(loc) | Val::Type(loc) => {
                 self.touch(split(loc.ti).0);
                 Some(self.view.trees.get(loc.ti).sym_of(loc.node, self.symbols()))
@@ -500,13 +501,14 @@ impl<'t> Vm<'t> {
     }
 
     /// A call whose one-value argument holds many runs once per value and unions the results; a
-    /// definition skips values whose kind none of its cases can fire on.
+    /// definition skips values whose kind none of its cases can fire on. A definition whose first
+    /// parameter is `*name` takes the whole set in one run.
     fn spread(&mut self, callee: Id<Entry>, mut args: Args) -> Vals {
         let engine = self.view.engine;
         let registry = &engine.image.runtime.registry;
         let def = registry.def_of(callee).map(|d| &engine.image.plan.defs[d]);
         let at = match def {
-            Some(_) => (args.first().is_some_and(|a| a.len() != 1)).then_some(0),
+            Some(d) => (!d.whole && args.first().is_some_and(|a| a.len() != 1)).then_some(0),
             None => (registry.function(callee).sig.iter().zip(&args))
                 .position(|(arg, vals)| *arg == Arg::One && vals.len() != 1),
         };

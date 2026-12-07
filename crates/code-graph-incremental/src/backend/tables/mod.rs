@@ -41,7 +41,7 @@ fn write_rows(cx: &mut Cx<'_, '_, Rows>, a: &[Vals]) {
     let Some(at) = a[1].first().and_then(|v| v.loc()) else {
         return;
     };
-    let Some(&Val::Sym(shape)) = a[0].first() else {
+    let Some(&Val::Int(shape)) = a[0].first() else {
         return;
     };
     let cols = &a[2..];
@@ -539,6 +539,7 @@ impl Sink<'_> {
     fn text(&self, value: Option<Val>) -> Cow<'_, str> {
         let lang = self.engine.vocab();
         Cow::Borrowed(match value {
+            Some(Val::Int(n)) => return Cow::Owned(n.to_string()),
             Some(Val::Sym(s)) => lang.text(s),
             Some(Val::Node(l) | Val::Type(l)) => self.session.resolve(l).text(lang),
             Some(Val::Kind(k)) => lang.kind_name(k),

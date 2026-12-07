@@ -52,16 +52,18 @@ define:
     body:
       '_ when intersect(text(path | text(regex, "(?s)/.*$", "")), text(names))': 'opaque'
   modules(ROOT):
-    '(__import (__source_path "/^[.]/"))': 'aliased($ROOT) or locate("roots", $ROOT | reach(tag: resolved_source))'
-    '_': 'aliased($ROOT) or files($ROOT | reach(tag: resolved_source))'
+    '(__import (__source_path "/^[.]/"))': 'aliased($ROOT) or locate("roots", $ROOT | attr(tag: resolved_source))'
+    '_': 'aliased($ROOT) or files($ROOT | attr(tag: resolved_source))'
   aliased(ROOT):
     body: >-
-      first(reach(project, '(__alias)' by $ROOT, key: $ROOT | child("__source_path") | prefix_patterns) | longest_first,
-        a => locate("roots", alias_target(a, $ROOT)))
+      group(map(reach(project, '(__alias)' by $ROOT, key: $ROOT | child("__source_path") | prefix_patterns),
+          a => first(locate("roots", alias_target(a, $ROOT)), t => a)),
+        x => "k", max_by(y => text(y, length)))
+      | map(a => locate("roots", alias_target(a, $ROOT)))
   alias_target(ROOT, imp):
-    '(_ $S:__scope) when intersect(text($S), text($imp | reach(tag: alias_scope)))': '$imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str"))'
+    '(_ $S:__scope) when intersect(text($S), text($imp | attr(tag: alias_scope)))': '$imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str"))'
     '(_ !(__scope))': '$imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str"))'
-  submodule(ROOT, N): 'files($ROOT | reach(tag: resolved_source) | union(@$N) | text(join, "/"))'
+  submodule(ROOT, N): 'files($ROOT | attr(tag: resolved_source) | union(@$N) | text(join, "/"))'
   exported(name, module):
     body:
       '_ when name | text(match, "^[*]$")': none
@@ -71,14 +73,14 @@ define:
           map(module, m => reach(m, '(__module_export $ROOT:__name)' by local_name($ROOT), 1, key: name) | reach(imports, 1)))
   starred(name, module): >-
     map(module, m => first(own_export(name, m),
-      reach(m, stars, f => only(name, map(f, k => own_export(name, k) | is_def)))))
+      reach(m, stars, f => group(map(f, k => own_export(name, k) | is_def), x => "k", only))))
   own_export(name, module):
     body: >-
       first(reach(module, '(__def $N:__defname)', 1, key: name),
         reach(module, '(__def $N:__defname)', key: name),
         reach(module, '(__def $N:__default_export)', 1, key: name),
         reach(module, '(__module_export (__default_export))' by $ROOT | child("__default_export"), 1, key: name) | local_target,
-        reach(module, '(__def #exports)' by $ROOT | reach(tag: exports), key: name),
+        reach(module, '(__def #exports)' by $ROOT | attr(tag: exports), key: name),
         reach(module, '(__module_export $ROOT:__name)' by local_name($ROOT), 1, key: name) | local_target,
         reach(module, '(%import_kinds $ROOT:(__name "*" $A:__alias))' by $A, 1, key: name) | namespace_module,
         reach(module, '(%import_kinds $ROOT:__name)' by local_name($ROOT), 1, key: name) | reexported(name) | is_def)
@@ -128,7 +130,7 @@ define:
     cache: on
     body: 'lub($ROOT, $ROOT | reach(type_flow.site, 1) | producing) | member(text(M), site_role(M)) or $ROOT | reach(type_flow.site, 1) | producing | member(text(M), site_role(M))'
   annotated(ROOT):
-    '(__binding $T:__ssa_typed)': 'only($ROOT, $T | type)'
+    '(__binding $T:__ssa_typed)': 'group($T | type, x => "k", only)'
   dispatched(ROOT, contract, M):
     '_ when contract_impls($ROOT, contract)': 'declared(contract_impls($ROOT, contract), M, "callable") or declared(contract, M, "callable")'
   contract_impls(ROOT, contract): '$ROOT | other_parts | implements(contract)'

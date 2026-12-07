@@ -48,6 +48,7 @@ pub enum Val {
     Type(Loc),
     Sym(u32),
     Kind(u16),
+    Int(u32),
     Opaque,
 }
 

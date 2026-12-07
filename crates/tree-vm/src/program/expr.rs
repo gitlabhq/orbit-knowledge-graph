@@ -60,6 +60,8 @@ pub enum Reduce {
     Each(u16, Box<Expr>),
     Min(u16, Box<Expr>),
     Max(u16, Box<Expr>),
+    Only,
+    Count,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,7 +72,6 @@ pub enum Step {
     Parent,
     Child,
     Scope,
-    Tag(u32),
     Field(u16),
 }
 
@@ -79,6 +80,7 @@ pub enum TextOp {
     Sym,
     Lower,
     Count,
+    Length,
     Regex(u32, Box<Expr>),
     Match(u32),
     Split(Box<Expr>),
@@ -173,8 +175,9 @@ impl Expr {
             Expr::Group { set, key, reduce } => {
                 set.visit(f);
                 key.1.visit(f);
-                let (Reduce::Each(_, r) | Reduce::Min(_, r) | Reduce::Max(_, r)) = reduce;
-                r.visit(f);
+                if let Reduce::Each(_, r) | Reduce::Min(_, r) | Reduce::Max(_, r) = reduce {
+                    r.visit(f);
+                }
             }
             Expr::Reach {
                 start, each, by, ..
@@ -246,7 +249,7 @@ impl Scope<'_> {
                 _ => Expr::Empty,
             },
             Rule::number if text(n).parse::<u32>().is_ok() => {
-                Expr::Lit(Val::Sym(text(n).parse().expect("a u32")))
+                Expr::Lit(Val::Int(text(n).parse().expect("a u32")))
             }
             Rule::call => self.call(&Call::of(n, None))?,
             _ => match self.var(text(n)) {
@@ -472,7 +475,7 @@ impl Scope<'_> {
                             format!("edge kind {name} is not in pipeline.yaml edges"),
                         )
                     })?;
-                    args.push(Expr::Lit(Val::Sym(u32::from(kind.0))));
+                    args.push(Expr::Lit(Val::Int(u32::from(kind.0))));
                 }
                 Arg::Region => {
                     let wrapped = is_expr(arg).then(|| bare(arg)).filter(|b| {
@@ -506,7 +509,7 @@ impl Scope<'_> {
                         }
                     };
                     args.push(of);
-                    args.push(Expr::Lit(Val::Sym(region)));
+                    args.push(Expr::Lit(Val::Int(region)));
                     regions += 1;
                 }
                 Arg::EdgeKey => {
@@ -525,14 +528,14 @@ impl Scope<'_> {
                             format!("{name} is not from or a node edge attribute"),
                         )
                     })?;
-                    args.push(Expr::Lit(Val::Sym(key)));
+                    args.push(Expr::Lit(Val::Int(key)));
                 }
                 Arg::Shape => {
                     let name = word(arg).filter(|_| is_expr(arg)).unwrap_or_default();
                     let (id, names) = self.tables.get(name).cloned().ok_or_else(|| {
                         fail(at, "unknown_row_shape", format!("no row shape {name}"))
                     })?;
-                    args.push(Expr::Lit(Val::Sym(u32::from(id))));
+                    args.push(Expr::Lit(Val::Int(u32::from(id))));
                     let values = vec![None; names.len()];
                     named = Some((names, values));
                 }
@@ -547,7 +550,7 @@ impl Scope<'_> {
                         .map_err(|e| fail(at, "bad_regex", format!("{src}: {e}")))?;
                     let mut regexes = self.regexes.borrow_mut();
                     regexes.push(re);
-                    args.push(Expr::Lit(Val::Sym(regexes.len() as u32 - 1)));
+                    args.push(Expr::Lit(Val::Int(regexes.len() as u32 - 1)));
                 }
                 Arg::Pattern => {
                     if rule(arg) != Rule::index {
@@ -558,7 +561,7 @@ impl Scope<'_> {
                         ));
                     }
                     let keyless = n + 1 == call.args.len();
-                    args.push(Expr::Lit(Val::Sym(self.index(arg, keyless))));
+                    args.push(Expr::Lit(Val::Int(self.index(arg, keyless))));
                     if keyless {
                         args.push(Expr::Lit(Val::Sym(self.symbols.syms.intern(""))));
                     }
@@ -637,7 +640,7 @@ impl Scope<'_> {
             fail(
                 call.at,
                 "bad_call_shape",
-                "group(set, x => key, g => body | min_by(x => f) | max_by(x => f))",
+                "group(set, x => key, g => body | min_by(x => f) | max_by(x => f) | only | count)",
             )
         };
         let (set, rest) = self.operands(call)?;
@@ -653,6 +656,8 @@ impl Scope<'_> {
                 let (slot, body) = self.lambda(reduce)?;
                 Reduce::Each(slot, body)
             }
+            _ if word(reduce) == Some("only") => Reduce::Only,
+            _ if word(reduce) == Some("count") => Reduce::Count,
             _ => {
                 let b = bare(reduce);
                 let inner: Vec<Node<'_>> = b.children().skip(1).collect();
@@ -708,7 +713,6 @@ impl Scope<'_> {
             .split_once('.')
             .map_or((spec, None), |(n, a)| (n, Some(a)));
         let step = match (virtual_name, name, attr) {
-            (Some(("tag", Some(t))), ..) => Step::Tag(self.symbols.syms.intern(t)),
             (Some(("field", Some(f))), ..) => Step::Field(self.symbols.fields.intern(f)),
             (Some(_), ..) => return Err(shape()),
             (None, name, attr) => match (name, attr) {
@@ -828,11 +832,15 @@ impl Scope<'_> {
     fn attr(&self, call: &Call<'_>) -> Result<Expr, Error> {
         let (set, rest) = self.operands(call)?;
         let attr = match rest.as_slice() {
+            &[a] if rule(a) == Rule::named && text(first(a)) == "tag" => {
+                word(a.children().nth(1).expect("a named value"))
+                    .map(|t| crate::modules::text::Attr::Tag(self.symbols.syms.intern(t)))
+            }
             &[a] => word(a).and_then(crate::modules::text::Attr::named),
             _ => None,
         };
         let attr = attr.ok_or_else(|| {
-            fail(call.at, "bad_call_shape", "attr(x, kind | text | start_line | end_line | start_byte | end_byte | start_col | end_col | id | sibling | span)")
+            fail(call.at, "bad_call_shape", "attr(x, kind | text | start_line | end_line | start_byte | end_byte | start_col | end_col | id | sibling | span | tag: name)")
         })?;
         Ok(Expr::Attr(Box::new(set), attr))
     }
@@ -854,7 +862,7 @@ impl Scope<'_> {
             fail(
                 call.at,
                 "bad_call_shape",
-                "text(x, lower | count | regex, \"re\", r | split, s | join, s)",
+                "text(x, lower | count | length | regex, \"re\", r | split, s | join, s)",
             )
         };
         let (value, rest) = self.operands(call)?;
@@ -870,6 +878,7 @@ impl Scope<'_> {
         let op = match (word(op), rest.len()) {
             (Some("lower"), 0) => TextOp::Lower,
             (Some("count"), 0) => TextOp::Count,
+            (Some("length"), 0) => TextOp::Length,
             (Some("split"), 1) => TextOp::Split(arg(0)?),
             (Some("strip"), 1) => TextOp::Strip(arg(0)?),
             (Some("join"), 1) => TextOp::Join(arg(0)?),
