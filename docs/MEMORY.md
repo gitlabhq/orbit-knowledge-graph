@@ -2,8 +2,9 @@
 
 Lessons from reviews of the user documentation in `docs-gitlab-com/`. Follow them when you write or review that
 documentation. Each one cites the review thread it came from and, when there is one, the commit that acted on it.
-Open them to check that a lesson still holds. Change this file in a merge request that a person reviews. Once it is
-scheduled, the mr-dream flow adds, sharpens, and retires lessons each week. Until then, edit the file by hand.
+Open the cited thread or commit to check that a lesson still holds. Change this file in a merge request that a person
+reviews. Once the mr-dream flow is scheduled, it adds, sharpens, and retires lessons each week. Until then, edit the
+file by hand.
 
 ## Writing
 
