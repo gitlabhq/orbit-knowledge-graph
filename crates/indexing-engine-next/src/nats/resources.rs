@@ -7,8 +7,8 @@ use async_nats::jetstream::stream::{self, RetentionPolicy, Stream};
 use async_nats::jetstream::{self, ErrorCode};
 
 use super::NatsSettings;
-use crate::config::MAX_TASK_AGE;
-use crate::lane::LaneId;
+use crate::api::config::MAX_TASK_AGE;
+use crate::api::lane::LaneId;
 
 const TASK_STREAM: &str = "ORBIT_ENGINE_TASKS";
 const TASK_SUBJECTS: &str = "orbit.engine.task.>";

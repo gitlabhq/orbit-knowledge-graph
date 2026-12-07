@@ -6,12 +6,20 @@ use std::time::Duration;
 use anyhow::anyhow;
 use async_trait::async_trait;
 use indexing_engine_next::backend::Backend;
-use indexing_engine_next::backend::{Delivery, TaskMessage, TaskQueue};
+use indexing_engine_next::backend::{Delivery, TaskMessage, TaskQueue, WorkerKey};
+use indexing_engine_next::lease::Lease;
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::memory::MemoryBackend;
 use indexing_engine_next::{Engine, EngineConfig, LaneConfig, LaneId, Module};
+use tokio::sync::Notify;
 
 struct NoopWorker;
+
+struct SlowExclusiveWorker {
+    started: Arc<Notify>,
+    finish: Arc<Notify>,
+    runs: Arc<AtomicUsize>,
+}
 
 struct ClosedQueue {
     inner: Arc<dyn TaskQueue>,
@@ -34,6 +42,29 @@ impl Worker for NoopWorker {
     }
 
     async fn run(&self, _ctx: &TaskContext<Shared>, _input: u64) -> Result<Outcome<()>, TaskError> {
+        Ok(Outcome::done(()))
+    }
+}
+
+#[async_trait]
+impl Worker for SlowExclusiveWorker {
+    const NAME: &'static str = "serve.slow";
+    type Access = Exclusive;
+    type Input = u64;
+    type Output = ();
+
+    fn key(input: &u64) -> Key {
+        Key::new("serve", input)
+    }
+
+    async fn run(
+        &self,
+        _ctx: &TaskContext<Exclusive>,
+        _input: u64,
+    ) -> Result<Outcome<()>, TaskError> {
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        self.started.notify_one();
+        self.finish.notified().await;
         Ok(Outcome::done(()))
     }
 }
@@ -109,7 +140,11 @@ async fn count_pulls_in_one_minute(pull_fails: bool) -> usize {
     };
     let engine = build_noop_engine(&memory, backend);
 
-    let served = tokio::time::timeout(Duration::from_secs(60), engine.serve()).await;
+    let served = tokio::time::timeout(
+        Duration::from_secs(60),
+        engine.serve(std::future::pending()),
+    )
+    .await;
 
     assert!(
         served.is_err(),
@@ -128,9 +163,11 @@ async fn a_host_builds_the_engine_on_a_backend_then_submits_and_serves() {
         .lane(Lane::DEFAULT)
         .await
         .expect("the submit reaches the backend");
+    let shutdown = Arc::new(Notify::new());
     let serving = tokio::spawn({
         let engine = engine.clone();
-        async move { engine.serve().await }
+        let shutdown = Arc::clone(&shutdown);
+        async move { engine.serve(shutdown.notified()).await }
     });
     let ledger = memory.ledger();
     let done = tokio::time::timeout(Duration::from_secs(60), async {
@@ -146,9 +183,11 @@ async fn a_host_builds_the_engine_on_a_backend_then_submits_and_serves() {
         }
     })
     .await;
-    serving.abort();
+    shutdown.notify_one();
+    let served = serving.await.expect("serve joins cleanly");
 
     assert!(done.is_ok(), "the task {task:?} ends done");
+    assert!(served.is_ok(), "{served:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -190,8 +229,108 @@ async fn serve_returns_the_error_once_the_task_queue_closes() {
     };
     let engine = build_noop_engine(&memory, closed);
 
-    let served = engine.serve().await;
+    let served = engine.serve(std::future::pending()).await;
 
     let error = served.expect_err("serve stops when the queue closes");
     assert_eq!(error.to_string(), "the task stream is gone");
+}
+
+#[tokio::test(start_paused = true)]
+async fn serve_drains_in_flight_tasks_and_releases_leases_on_shutdown() {
+    let memory = MemoryBackend::default();
+    let started = Arc::new(Notify::new());
+    let finish = Arc::new(Notify::new());
+    let runs = Arc::new(AtomicUsize::new(0));
+    let worker = SlowExclusiveWorker {
+        started: Arc::clone(&started),
+        finish: Arc::clone(&finish),
+        runs: Arc::clone(&runs),
+    };
+    let lane = LaneId::new(SlowExclusiveWorker::NAME, Lane::DEFAULT);
+    let config = EngineConfig::default().with_lane(
+        lane,
+        LaneConfig::new(NonZeroU32::MIN, Duration::from_secs(60)),
+    );
+    let engine = Engine::builder()
+        .config(config)
+        .ledger(memory.ledger())
+        .module(|module| {
+            module.worker(worker);
+        })
+        .build(memory.backend())
+        .expect("the engine builds");
+
+    engine
+        .submit::<SlowExclusiveWorker>(Tenant::new("serve"), 1)
+        .await
+        .expect("first task submits");
+    engine
+        .submit::<SlowExclusiveWorker>(Tenant::new("serve"), 2)
+        .await
+        .expect("second task submits");
+
+    let shutdown = Arc::new(Notify::new());
+    let serving = tokio::spawn({
+        let engine = engine.clone();
+        let shutdown = Arc::clone(&shutdown);
+        async move { engine.serve(shutdown.notified()).await }
+    });
+
+    started.notified().await;
+    shutdown.notify_one();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        !serving.is_finished(),
+        "serve waits for the in-flight task to finish"
+    );
+
+    finish.notify_one();
+    let served = serving.await.expect("serve joins cleanly");
+    assert!(served.is_ok(), "{served:?}");
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+    let first_job = memory
+        .ledger()
+        .read_last_job(
+            &Tenant::new("serve"),
+            SlowExclusiveWorker::NAME,
+            &Key::new("serve", 1),
+        )
+        .expect("first job is recorded");
+    assert!(first_job.is_done(), "{first_job:?}");
+
+    let lease_key = WorkerKey {
+        worker: SlowExclusiveWorker::NAME.to_owned(),
+        key: Key::new("serve", 1),
+    };
+    let stored = memory
+        .backend()
+        .leases
+        .read(&lease_key)
+        .await
+        .expect("the lease store reads the key");
+    assert!(
+        matches!(stored.value, Some(Lease::Released { .. })),
+        "the drained task releases its lease: {stored:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_empty_engine_stays_serving_until_shutdown_fires() {
+    let memory = MemoryBackend::default();
+    let engine = Engine::builder()
+        .build(memory.backend())
+        .expect("an empty engine builds");
+    let shutdown = Arc::new(Notify::new());
+    let serving = tokio::spawn({
+        let shutdown = Arc::clone(&shutdown);
+        async move { engine.serve(shutdown.notified()).await }
+    });
+
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(!serving.is_finished(), "an empty engine stays open");
+
+    shutdown.notify_one();
+    let served = serving.await.expect("serve joins cleanly");
+    assert!(served.is_ok(), "{served:?}");
 }

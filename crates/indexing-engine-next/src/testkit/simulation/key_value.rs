@@ -1,4 +1,4 @@
-use crate::versioned::{Revision, Versioned};
+use crate::ports::store::{Revision, Versioned};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RevisionConflict {

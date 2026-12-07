@@ -15,13 +15,13 @@ use std::time::Duration;
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::task::JoinHandle;
 
-use crate::builder::Engine;
-use crate::config::{EngineConfig, LaneConfig};
-use crate::event::Observer;
-use crate::lane::{Lane, LaneId};
-use crate::lease::HolderId;
-use crate::payload::Tenant;
-use crate::worker::Worker;
+use crate::api::config::{EngineConfig, LaneConfig};
+use crate::api::lane::{Lane, LaneId};
+use crate::api::payload::Tenant;
+use crate::api::worker::Worker;
+use crate::engine::Engine;
+use crate::ports::observer::Observer;
+use crate::protocol::lease::HolderId;
 
 pub use broker::{BrokerMessage, MessageState, SimulatedBroker};
 pub use faults::FaultBudget;
@@ -253,7 +253,7 @@ impl Cluster {
             EngineConfig::default().with_lane(lane, LaneConfig::new(NonZeroU32::MIN, LANE_TIMEOUT));
         let engine = build_engine(&self.world, actor, process, config, &self.observers, holder);
         tokio::spawn(async move {
-            if let Err(error) = engine.serve().await {
+            if let Err(error) = engine.serve(std::future::pending()).await {
                 panic!("the simulated task queue never closes, yet it did: {error:#}");
             }
         })
