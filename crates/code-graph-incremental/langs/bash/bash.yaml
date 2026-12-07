@@ -28,7 +28,6 @@ stages:
     - stage: tag-defs
       rewrite:
         - use: function_def_tags
-        - use: class_def_tags
     - use: tag_file_dir
     - use: resolve_paths
 
@@ -36,7 +35,7 @@ stages:
     - stage: fqn
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #fqn=@$M | stem | text(regex, "(?s)^.*/", "") #file_path=@$M'
+        - use: stem_file_fqn
         - use: def_fqn_except_impl
     - use: def_types
     - stage: imports

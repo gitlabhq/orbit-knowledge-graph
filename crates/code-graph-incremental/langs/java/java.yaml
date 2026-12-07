@@ -11,10 +11,10 @@ data:
     items: [java, src]
   stdlib:
     extend: true
-    items: [javax, jdk, java/lang/Math, java/util/Objects]
+    items: [javax, jdk]
   external:
     extend: true
-    items: [java, java/lang]
+    items: [java]
   record_overrides: [hashCode, toString]
   interface_lists: [super_interfaces, extends_interfaces]
   loops:
@@ -33,9 +33,8 @@ stages:
       rewrite:
         - '(local_variable_declaration type: (type_identifier "var") declarator: (variable_declarator name: $N:identifier value: (cast_expression type: $T:type_identifier value: $V)))': '(local_variable_declaration type: $T declarator: (variable_declarator name: $N value: $V))'
         - '(__source_file #root !(java_pkg) $$$C)': '(__source_file @$ROOT (__module_export (__import (__source ".") (__source_path "./*") (__name "*"))) $$$C) #import_type@__import=WildcardImport'
-        - '(package_declaration $S:scoped_identifier)': '(java_pkg (__package @$S $S) (__module_export (__import (__source @$S) (__source_path @$S | text(regex, "\.", "/") | text(regex, "$", "/*")) (__name "*")))) #import_type@__import=WildcardImport'
-        - '(package_declaration $S:identifier)': '(java_pkg (__package @$S) (__module_export (__import (__source @$S) (__source_path @$S | text(regex, "\.", "/") | text(regex, "$", "/*")) (__name "*")))) #import_type@__import=WildcardImport'
-        - '(return_statement $$$V)': '(__ssa_return $$$V)'
+        - '(package_declaration $S:scoped_identifier)': '(java_pkg (__package @$S $S) %package_export($S)) #import_type@__import=WildcardImport'
+        - '(package_declaration $S:identifier)': '(java_pkg (__package @$S) %package_export($S)) #import_type@__import=WildcardImport'
         - '(generic_type $T:__member)': '$T'
         - '(array_type element: $T:__member)': '$T'
         - '(generic_type $T:type_identifier)': '(type_identifier @$T)'
@@ -74,14 +73,11 @@ stages:
       rewrite:
         - '(cast_expression value: $V:__call)': '$V'
         - '(parenthesized_expression $V:__call)': '$V'
-        - '(field_access object: $O:__ivar field: $F:identifier)': '%member($F, $O)'
-        - '(field_access object: $O:__member field: $F:identifier)': '%member($F, $O)'
+        - '(field_access object: $O:__ivar|__member field: $F:identifier)': '%member($F, $O)'
         - '(field_access object: $O field: $F:identifier)': '%member_text($F, $O)'
         - '(method_invocation object: (this) name: $N:identifier arguments: $A)': '(__call (__callee (__ivar @$N)) $A)'
         - '(method_invocation object: (super) name: $N:identifier arguments: $A)': '(__call (__callee (__member @$N (__object (__ivar "super")))) $A)'
-        - '(method_invocation object: $O:__ivar name: $N:identifier arguments: $A)': '(__call (__callee %member($N, $O)) $A)'
-        - '(method_invocation object: $O:__member name: $N:identifier arguments: $A)': '(__call (__callee %member($N, $O)) $A)'
-        - '(method_invocation object: $O:__call name: $N:identifier arguments: $A)': '(__call (__callee %member($N, $O)) $A)'
+        - '(method_invocation object: $O:__ivar|__member|__call name: $N:identifier arguments: $A)': '(__call (__callee %member($N, $O)) $A)'
         - '(method_invocation object: $O name: $N:identifier arguments: $A)': '(__call (__callee %member_text($N, $O)) $A)'
         - '(method_invocation name: $N:identifier arguments: $A)': '%call($N, $A) #implicit_self=true'
         - '(object_creation_expression type: $T:__member arguments: $A $$$B:class_body)': '(__call (__callee $T) $A $$$B)'
@@ -89,12 +85,9 @@ stages:
     - stage: classify
       rewrite:
         - '(local_variable_declaration type: $T:__member declarator: (variable_declarator name: $N:identifier value:? $V))': '(java_local $V (__binding @$N (__declaration) (__ssa_typed $T)))'
-        - '(local_variable_declaration type: (type_identifier "var") declarator: (variable_declarator name: $N:identifier value: $V:__call))': '(__binding @$N (__declaration) (__rhs $V))'
-        - '(local_variable_declaration type: (type_identifier "var") declarator: (variable_declarator name: $N:identifier value: $V:__member))': '(__binding @$N (__declaration) (__rhs $V))'
-        - '(local_variable_declaration type: (type_identifier "var") declarator: (variable_declarator name: $N:identifier value: $V:__ssa_branch))': '(__binding @$N (__declaration) (__rhs $V))'
+        - '(local_variable_declaration type: (type_identifier "var") declarator: (variable_declarator name: $N:identifier value: $V:__call|__member|__ssa_branch))': '(__binding @$N (__declaration) (__rhs $V))'
         - '(local_variable_declaration type: (type_identifier "var") declarator: (variable_declarator name: $N:identifier value: $V))': '(__binding @$N (__declaration) (__rhs @$V $V))'
-        - '(local_variable_declaration type: $T:type_identifier declarator: (variable_declarator name: $N:identifier value: $V:__call))': '(__binding @$N (__declaration) (__ssa_typed @$T) (__rhs $V))'
-        - '(local_variable_declaration type: $T:type_identifier declarator: (variable_declarator name: $N:identifier value: $V:__ssa_branch))': '(__binding @$N (__declaration) (__ssa_typed @$T) (__rhs $V))'
+        - '(local_variable_declaration type: $T:type_identifier declarator: (variable_declarator name: $N:identifier value: $V:__call|__ssa_branch))': '(__binding @$N (__declaration) (__ssa_typed @$T) (__rhs $V))'
         - '(local_variable_declaration type: $T:type_identifier declarator: (variable_declarator name: $N:identifier value: $V))': '(__binding @$N (__declaration) (__ssa_typed @$T) (__rhs @$V $V))'
         - '(local_variable_declaration type: $T:type_identifier declarator: (variable_declarator name: $N:identifier))': '(__binding @$N (__declaration) (__ssa_typed @$T))'
         - '(local_variable_declaration declarator: (variable_declarator name: $N:identifier value: $V:__call))': '(__binding @$N (__declaration) (__rhs $V))'
@@ -134,7 +127,6 @@ stages:
       rewrite:
         - '(block $$$B)': '(__scope $$$B)'
         - '(__binding (__ivar "super"))': '#outer=true'
-        - '(__def (__function))': '#callable=true #scoped=true'
         - '(__def (__method))': '#callable=true #scoped=true #definition_span=true'
         - use: class_def_tags
     - use: tag_file_dir
@@ -144,7 +136,7 @@ stages:
     - stage: fqn
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #fqn=$M | child("__package") #file_path=@$M'
+        - use: package_file_fqn
         - use: def_fqn
     - use: def_types
     - stage: def_type_names

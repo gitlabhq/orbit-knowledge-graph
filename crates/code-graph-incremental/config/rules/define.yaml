@@ -5,7 +5,7 @@ module:
 
 define:
   file(ROOT): >-
-    first(reach($ROOT, parent, a => is(a, '(_ #root)')), is($ROOT, '(_ #root)'))
+    first(reach($ROOT, parent, a => intersect(a, '(_ #root)')), intersect($ROOT, '(_ #root)'))
   field_name(ROOT): 'first(reach(ROOT, field: name) | text, ROOT | text)'
   field_path(ROOT): 'first(reach(ROOT, field: path) | text, ROOT | text)'
   scope_or_self(ROOT): 'first(reach(ROOT, scope, 1), ROOT)'
@@ -20,7 +20,7 @@ define:
       reach(project, '(__dir)' by tree_path($ROOT), key: $ROOT | file | text(regex, "/?[^/]*$", ""))
       or reach(project, '(__root)')
   source_root(ROOT): >-
-    first(is(ROOT, '(_ (__source_root))'), reach(ROOT, parent, a => is(a, '(_ (__source_root))')))
+    first(intersect(ROOT, '(_ (__source_root))'), reach(ROOT, parent, a => intersect(a, '(_ (__source_root))')))
   source_root_rel(ROOT): '$ROOT | file | text(strip, tree_path(source_root(file_dir($ROOT))) or "") | text(regex, "^/", "")'
   child(ROOT, KIND):
     cache: on
@@ -70,7 +70,8 @@ define:
   strictly_above(ROOT): 'difference(lineage($ROOT), $ROOT)'
   inferred_return(ROOT):
     '(__def $T:__ssa_return_type)': '$T'
-    '(__def **!__def|__lambda/$R:__ssa_return)': 'return_name($R, $ROOT)'
+    '(__def)': 'return_name(group(own_returns($ROOT), x => "k", min_by(y => attr(y, start_byte))), $ROOT)'
+  own_returns(ROOT): 'reach($ROOT, child, ''(__def|__lambda)'') | intersect(''(__ssa_return)'')'
   return_name(ROOT, def):
     '(_ $$$K)': 'first($K | stands_under($ROOT) | return_value, k => return_ref(k, def))'
   return_value(ROOT):
@@ -403,8 +404,7 @@ define:
     '(__def $T:__ssa_return_type)': '$T | type or returns_tail($ROOT)'
     '_': 'returns_tail($ROOT)'
   returns_tail(ROOT):
-    '(__def **!__def|__lambda/(__ssa_return $B:__ssa_branch))': '$B | branch_type or $ROOT | inferred_return'
-    '_': '$ROOT | inferred_return'
+    '_': 'first(own_returns($ROOT) | reach(child, 1) | intersect(''(__ssa_branch)''), b => branch_type(b)) or $ROOT | inferred_return'
   branch_type(ROOT):
     '(_ $$$A:__ssa_arm)': 'lub($ROOT, $A | tail | arm_type)'
   arm_type(ROOT):

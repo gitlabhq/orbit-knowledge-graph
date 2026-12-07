@@ -73,8 +73,6 @@ fn lit(symbols: &Symbols, v: Val) -> &str {
         Val::Sym(s) => symbols.syms.name(s),
         Val::Kind(k) => symbols.kinds.name(k),
         Val::Int(n) => symbols.syms.name(symbols.syms.intern(&n.to_string())),
-        Val::Bool(true) => "true",
-        Val::Bool(false) => "false",
         _ => "",
     }
 }

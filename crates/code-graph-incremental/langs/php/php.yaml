@@ -7,7 +7,7 @@ module:
 
 data:
   source_roots: [src, app, lib]
-  stdlib: [BcMath, Dom, Random, Random/Engine]
+  stdlib: [BcMath, Dom, Random]
   compound_types: [union_type, intersection_type, disjunctive_normal_form_type]
   params: [simple_parameter, variadic_parameter]
   member_accesses: [member_access_expression, nullsafe_member_access_expression]
@@ -30,7 +30,6 @@ stages:
         - '(global_declaration $$$N:variable_name)': '(global_names $$$N=>global_name)'
         - '(namespace_definition name: $N:namespace_name body: (compound_statement $$$B))': '(namespace_definition (php_pkg (__package @$N) (__module_export (__import (__source @$N) (__source_path @$N | text(regex, "\\", "/") | text(regex, "$", "/*")) (__name "*")))) $$$B)'
         - '(namespace_definition name: $N:namespace_name)': '(php_pkg (__package @$N $N) (__module_export (__import (__source @$N) (__source_path @$N | text(regex, "\\", "/") | text(regex, "$", "/*")) (__name "*"))))'
-        - '(return_statement $$$V)': '(__ssa_return $$$V)'
         - '(qualified_name $N:name)': '(name @$N)'
         - '(named_type $N:name)': '(named_type @$N)'
         - '(optional_type $T:named_type)': '(named_type @$T)'
@@ -49,18 +48,15 @@ stages:
     - stage: retag-expressions
       rewrite:
         - '(%member_accesses object: $O:__ivar name: $M:name)': '%member($M, $O)'
-        - '(member_access_expression object: $O:__member name: $M:name)': '%member($M, $O)'
-        - '(member_access_expression object: $O:__call name: $M:name)': '%member($M, $O)'
-        - '(member_access_expression object: $O name: $M:name)': '%member_text($M, $O)'
-        - '(nullsafe_member_access_expression object: $O name: $M:name)': '%member_text($M, $O)'
+        - '(member_access_expression object: $O:__member|__call name: $M:name)': '%member($M, $O)'
+        - '(member_access_expression|nullsafe_member_access_expression object: $O name: $M:name)': '%member_text($M, $O)'
         - '(class_constant_access_expression $S:name (name "class"))': '(__call (__type) (__callee @$S $S))'
         - '(class_constant_access_expression $S:name $C:name)': '%member_text($C, $S)'
         - '(scoped_property_access_expression scope: $S:name name: $P:variable_name)': '%member_text($P, $S)'
         - '(%member_calls object: (variable_name (name "this")) name: $M:name arguments: $A)': '(__call (__callee (__ivar @$M)) $A)'
         - '(scoped_call_expression scope: (relative_scope "parent") name: $M:name arguments: $A)': '(__call (__callee (__member @$M (__object (__ivar "parent")))) $A)'
         - '(scoped_call_expression scope: (relative_scope) name: $M:name arguments: $A)': '(__call (__callee (__ivar @$M)) $A)'
-        - '(%member_calls object: $O:__call name: $M:name arguments: $A)': '(__call (__callee %member($M, $O)) $A)'
-        - '(%member_calls object: $O:__ivar name: $M:name arguments: $A)': '(__call (__callee %member($M, $O)) $A)'
+        - '(%member_calls object: $O:__call|__ivar name: $M:name arguments: $A)': '(__call (__callee %member($M, $O)) $A)'
         - '(member_call_expression object: $O:__member name: $M:name arguments: $A)': '(__call (__callee %member($M, $O)) $A)'
         - '(member_call_expression object: $O name: $M:name arguments: $A)': '(__call (__callee %member_text($M, $O)) $A)'
         - '(nullsafe_member_call_expression object: $O:__member name: $M:name arguments: $A)': '(__call (__callee %member($M, $O)) $A)'
@@ -74,11 +70,9 @@ stages:
       rewrite:
         - '(assignment_expression left: $N:__ivar right: $R:__call)': '(__binding $N (__rhs $R))'
         - '(assignment_expression left: $N:__ivar right: $R)': '(__binding $N (__rhs @$R $R))'
-        - '(assignment_expression left: $N:variable_name right: $R:__call)': '(__binding @$N $N (__rhs $R))'
-        - '(assignment_expression left: $N:variable_name right: $R:php_fqn_ref)': '(__binding @$N $N (__rhs $R))'
+        - '(assignment_expression left: $N:variable_name right: $R:__call|php_fqn_ref)': '(__binding @$N $N (__rhs $R))'
         - '(assignment_expression left: $N:variable_name right: $R:__ssa_branch)': '%bind_call($N, $R)'
-        - '(assignment_expression left: $N:variable_name right: $R:anonymous_function)': '(__binding @$N $N (__rhs $R))'
-        - '(assignment_expression left: $N:variable_name right: $R:arrow_function)': '(__binding @$N $N (__rhs $R))'
+        - '(assignment_expression left: $N:variable_name right: $R:anonymous_function|arrow_function)': '(__binding @$N $N (__rhs $R))'
         - '(assignment_expression left: $N:variable_name right: $R)': '(__binding @$N $N (__rhs @$R $R))'
         - '(static_variable_declaration name: $N:variable_name value: $V:__call)': '%bind_call($N, $V)'
         - '(static_variable_declaration name: $N:variable_name value: $V)': '%bind($N, $V)'
@@ -102,19 +96,15 @@ stages:
     - stage: ssa-cleanup
       rewrite:
         - '(global_name)': '(__binding @$ROOT (__declaration "function") (__alias "module"))'
-        - '(__binding "/^\$/")': '+ (__declaration "function")'
-        - '(__object "/^\$/")': '+ (__declaration "function")'
-        - '(__callee "/^\$/")': '+ (__declaration "function")'
+        - '(__binding|__object|__callee "/^\$/")': '+ (__declaration "function")'
         - '$R:(__ssa_return_type "self")': '(__ssa_return_type @$R | up_child("__class"))'
-        - '(__ssa_return $V:variable_name)': '%return_value($V)'
+        - use: return_values
     - stage: tag-defs
       rewrite:
         - '(__source_file)': '#scoped=module'
-        - '(__def (__function))': '#callable=true #scoped=function'
-        - '(__def (__method))': '#callable=true #scoped=function'
+        - '(__def (__function|__method))': '#callable=true #scoped=function'
         - use: class_def_tags
-        - '(__def (__enum))': '#callable=true'
-        - '(__def (__interface))': '#callable=true'
+        - '(__def (__enum|__interface))': '#callable=true'
     - use: tag_file_dir
     - use: resolve_paths
 
@@ -122,7 +112,7 @@ stages:
     - stage: fqn
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #fqn=$M | child("__package") #file_path=@$M'
+        - use: package_file_fqn
         - '(__def)': '#entity=Definition #fqn=$ROOT | reach(parent, ta => attr(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, "\") | keep_last("\", 64, 4096) #file_path=$ROOT | reach(parent, ta => attr(ta, tag: file_path))'
     - stage: member_fqn
       rewrite:

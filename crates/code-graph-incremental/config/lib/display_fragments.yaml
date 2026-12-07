@@ -3,6 +3,10 @@ module:
   layer: shared
 
 fragments:
+  package_file_fqn:
+    - '$M:__source_file': '#fqn=$M | child("__package")'
+  stem_file_fqn:
+    - '$M:__source_file': '#fqn=@$M | stem | text(regex, "(?s)^.*/", "")'
   def_fqn:
     - '(__def)': '#entity=Definition #fqn=$ROOT | reach(parent, ta => attr(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096) #file_path=$ROOT | reach(parent, ta => attr(ta, tag: file_path))'
   def_fqn_except_impl:

@@ -730,7 +730,6 @@ const FORMS: &[&str] = &[
     "difference",
     "group",
     "reach",
-    "is",
     "attr",
     "text",
 ];
@@ -773,6 +772,105 @@ pub(crate) fn signature(e: Node<'_>) -> R<(bool, String, Vec<String>, bool)> {
 
 pub(crate) fn line(n: Node<'_>) -> R<Parsed> {
     rule(Rule::line, "rule", n, text(n).trim())
+}
+
+pub(crate) fn lines(n: Node<'_>) -> R<Vec<Parsed>> {
+    let src = text(n).trim();
+    let lowered = descent(src).map_err(|why| fail(n, "bad_descent", why))?;
+    let alternatives = alternatives(lowered.as_deref().unwrap_or(src));
+    if lowered.is_none() && alternatives.len() == 1 {
+        return Ok(vec![line(n)?]);
+    }
+    alternatives
+        .iter()
+        .map(|alt| parse::parse(Rule::line, "rule", alt, crate::syntax::yaml::origin(n)))
+        .collect()
+}
+
+fn descent(src: &str) -> Result<Option<String>, &'static str> {
+    let end = src.find(" when ").unwrap_or(src.len());
+    let bytes = src.as_bytes();
+    let (mut quote, mut depth) = (None, 0);
+    for i in 0..end {
+        match (quote, bytes[i]) {
+            (Some(q), b) if b == q => quote = None,
+            (Some(_), _) => {}
+            (None, b @ (b'"' | b'\'')) => quote = Some(b),
+            (None, b'(') => depth += 1,
+            (None, b')') => depth -= 1,
+            (None, b'*') if src[i..].starts_with("**") => {
+                if depth != 1 {
+                    return Err("a descent sits directly under the rule's root node");
+                }
+                let slash = i + src[i..].find('/').ok_or("a descent is **/(pattern)")?;
+                let stop = src[i + 2..slash].strip_prefix('!');
+                let close = balanced(&src[slash + 1..end]).ok_or("a descent is **/(pattern)")?;
+                let inner = &src[slash + 1..slash + 1 + close];
+                if inner.contains('$') || src[slash + 1 + close..].contains("**") {
+                    return Err("a descent holds no captures and appears once");
+                }
+                if end != src.len() {
+                    return Err("a rule with a descent has no when");
+                }
+                let reach = match stop {
+                    Some(stop) => format!("reach($DESCENT, child, '({stop})')"),
+                    None => "reach($DESCENT, child)".to_owned(),
+                };
+                let head = src[..i].trim_end();
+                let tail = &src[slash + 1 + close..];
+                return Ok(Some(format!(
+                    "$DESCENT:{head}{tail} when intersect({reach}, '{inner}')"
+                )));
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+fn balanced(src: &str) -> Option<usize> {
+    let (mut depth, mut quote) = (0, false);
+    for (i, b) in src.bytes().enumerate() {
+        match (quote, b) {
+            (_, b'"') => quote = !quote,
+            (true, _) => {}
+            (false, b'(') => depth += 1,
+            (false, b')') if depth == 1 => return Some(i + 1),
+            (false, b')') => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+pub(crate) fn alternatives(src: &str) -> Vec<String> {
+    let end = src.find(" when ").unwrap_or(src.len());
+    let bytes = src.as_bytes();
+    let mut quote = None;
+    for (i, &b) in bytes[..end].iter().enumerate() {
+        match (quote, b) {
+            (Some(q), _) if b == q => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => quote = Some(b),
+            (None, b'(') => {
+                let len = bytes[i + 1..end]
+                    .iter()
+                    .position(|&c| !(c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'|')))
+                    .unwrap_or(end - i - 1);
+                let head = &src[i + 1..i + 1 + len];
+                if head.contains('|') {
+                    return head
+                        .split('|')
+                        .flat_map(|kind| {
+                            alternatives(&format!("{}({kind}{}", &src[..i], &src[i + 1 + len..]))
+                        })
+                        .collect();
+                }
+            }
+            _ => {}
+        }
+    }
+    vec![src.to_owned()]
 }
 
 pub(crate) fn expression(n: Node<'_>) -> R<Parsed> {

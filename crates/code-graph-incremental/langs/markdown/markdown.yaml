@@ -2,7 +2,6 @@ module:
   name: markdown
   layer: languages
   applies: { scope: markdown }
-  imports: [shapes]
   files: { extensions: [md, markdown], grammar: markdown, aliases: [md, markdown], embeds: [python, typescript, javascript, rust, go, java, ruby, bash] }
 
 stages:
@@ -23,7 +22,7 @@ stages:
     - stage: fqn
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #fqn=@$M | stem | text(regex, "(?s)^.*/", "") | text(regex, "\\", "\\") | text(regex, "\#", "\#") #file_path=@$M'
+        - '$M:__source_file': '#fqn=@$M | stem | text(regex, "(?s)^.*/", "") | text(regex, "\\", "\\") | text(regex, "\#", "\#")'
         - '(__def)': '#entity=Definition #fqn=$ROOT | reach(parent, ta => attr(ta, tag: fqn)) | union($ROOT | child("__fqn_segment")) | text(join, "#") #file_path=$ROOT | reach(parent, ta => attr(ta, tag: file_path))'
     - stage: def_type
       rewrite:

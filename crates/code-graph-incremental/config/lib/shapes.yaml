@@ -11,5 +11,6 @@ shapes:
   'return_value(V)': '(__ssa_return (__rhs @$V $V))'
   'loop(B)': '(__ssa_loop $B)'
   'source_file(C)': '(__source_file @$ROOT $C)'
+  'package_export(P)': '(__module_export (__import (__source @$P) (__source_path @$P | text(regex, "\.", "/") | text(regex, "$", "/*")) (__name "*")))'
   'wildcard_import(P)': '(__import (__source @$P) (__source_path @$P) (__name "*"))'
   'typed_param(N, T)': '(__binding @$N (__ssa_typed @$T) (__rhs (__member (__object @$T $T))))'

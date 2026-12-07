@@ -30,9 +30,7 @@ stages:
         - '(parameter name: $N:simple_identifier)': '(__binding @$N)'
     - stage: retag-refs
       rewrite:
-        - '(navigation_expression target: $O:__ivar suffix: (navigation_suffix suffix: $M:simple_identifier))': '%member($M, $O)'
-        - '(navigation_expression target: $O:__member suffix: (navigation_suffix suffix: $M:simple_identifier))': '%member($M, $O)'
-        - '(navigation_expression target: $O:call_expression suffix: (navigation_suffix suffix: $M:simple_identifier))': '%member($M, $O)'
+        - '(navigation_expression target: $O:__ivar|__member|call_expression suffix: (navigation_suffix suffix: $M:simple_identifier))': '%member($M, $O)'
         - '(navigation_expression target: (super_expression) suffix: (navigation_suffix suffix: $M:simple_identifier))': '(__member @$M (__object (__ivar "super")))'
         - '(navigation_expression target: $O suffix: (navigation_suffix suffix: $M:simple_identifier))': '%member_text($M, $O)'
     - stage: retag-calls
@@ -65,7 +63,7 @@ stages:
     - stage: ssa-cleanup
       rewrite:
         - '(statements $$$B)': '(__scope $$$B)'
-        - '(__ssa_return $V:simple_identifier)': '%return_value($V)'
+        - use: return_values
     - stage: tag-defs
       rewrite:
         - use: function_def_tags
@@ -77,7 +75,6 @@ stages:
     - stage: fqn
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #file_path=@$M'
         - use: def_fqn_except_impl
     - use: def_types
     - stage: def_type_names

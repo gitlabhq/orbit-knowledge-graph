@@ -11,5 +11,7 @@ data:
   external: []
   impl_calls: false
   loops: []
+  returns: [return_statement, return_expression]
+  return_names: [identifier, simple_identifier, variable_name]
   fqn_separator: .
   whole_loops: false

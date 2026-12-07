@@ -68,13 +68,11 @@ stages:
     - stage: weak-imports
       rewrite:
         - '(__import)': '#weak=true'
-        - '(__import_type)': '#weak=true'
 
   display:
     - stage: fqn
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #file_path=@$M'
         - use: def_fqn_except_impl
     - use: def_types
     - stage: def_type_names

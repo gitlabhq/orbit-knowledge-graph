@@ -160,7 +160,7 @@ pub(crate) fn locate(n: Node<'_>) -> impl Fn(Error) -> Error + '_ {
     }
 }
 
-fn origin(n: Node<'_>) -> Option<Arc<Origin>> {
+pub(crate) fn origin(n: Node<'_>) -> Option<Arc<Origin>> {
     let file = n.tree().origin.as_ref()?.file.clone();
     let (content, start) = (text(n), n.start_row() as usize);
     let block = n.start_col() >= ScalarStyle::Literal as u32;

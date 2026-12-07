@@ -17,7 +17,6 @@ stages:
         - '(function_call name: (identifier "require") arguments: (arguments (string content: $S:string_content)))': '(lua_require @$S)'
     - stage: imports-bind
       rewrite:
-        - '(variable_declaration (assignment_statement (variable_list $N:identifier) (expression_list $R:lua_require)))': '(__import (__source @$R) (__source_path @$R | text(regex, "\.", "/")) (__name @$R | text(regex, "(?s)^.*\.", "") (__alias @$N)))'
         - '(assignment_statement (variable_list $N:identifier) (expression_list $R:lua_require))': '(__import (__source @$R) (__source_path @$R | text(regex, "\.", "/")) (__name @$R | text(regex, "(?s)^.*\.", "") (__alias @$N)))'
     - stage: imports-bare
       rewrite:
@@ -25,7 +24,6 @@ stages:
     - stage: normalize
       rewrite:
         - '(variable_declaration (assignment_statement (variable_list $N:identifier) (expression_list $V)))': '(local_assignment (__name @$N) $V)'
-        - '(return_statement $$$V)': '(__ssa_return $$$V)'
         - '(parameters $$$P)': '(parameters $$$P=>__binding)'
     - stage: retag-calls
       rewrite:
@@ -60,7 +58,6 @@ stages:
     - stage: fqn
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #file_path=@$M'
         - '(__def (__impl))': '#fqn=$ROOT | reach(parent, ta => attr(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)'
         - use: def_fqn_except_impl
     - use: def_types

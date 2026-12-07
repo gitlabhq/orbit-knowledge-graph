@@ -55,7 +55,6 @@ stages:
         - '(preproc_include path: $S:system_lib_string)': '(__import (__source @$S | text(regex, "^<", "") | text(regex, ">$", "")) (__source_path @$S | text(regex, "^<", "") | text(regex, ">$", "")) (__name "*"))'
     - stage: normalize
       rewrite:
-        - '(return_statement $$$V)': '(__ssa_return $$$V)'
         - '(field_expression argument: (this) field: $F:field_identifier)': '(__ivar @$F)'
         - '(base_class_clause $$$S:type_identifier)': '(base_class_clause $$$S=>__supertype)'
         - '(template_type) when specialization_name($ROOT)': '(type_identifier @$ROOT)'
@@ -69,8 +68,7 @@ stages:
         - '(enumerator name: $N:identifier)': '(__def (__defname @$N) (__enum_variant))'
     - stage: retag-refs
       rewrite:
-        - '(field_expression argument: $O:__ivar field: $F:field_identifier)': '%member($F, $O)'
-        - '(field_expression argument: $O:__member field: $F:field_identifier)': '%member($F, $O)'
+        - '(field_expression argument: $O:__ivar|__member field: $F:field_identifier)': '%member($F, $O)'
         - '(field_expression argument: $O field: (template_method name: $F:field_identifier))': '%member_text($F, $O)'
         - '(field_expression argument: $O field: $F:field_identifier)': '%member_text($F, $O)'
     - stage: retag-calls
@@ -78,8 +76,7 @@ stages:
         - use: canonical_callee_calls
         - '(call_expression function: (qualified_identifier scope: $S:namespace_identifier name: (qualified_identifier scope: $T:namespace_identifier name: (qualified_identifier scope: $U:namespace_identifier name: $N:identifier))) arguments: $A)': '(__call (__callee (__member @$N (__object (__member @$U (__object %member_text($T, $S)))))) $A)'
         - '(call_expression function: (qualified_identifier scope: $S:namespace_identifier name: (qualified_identifier scope: $T:namespace_identifier name: $N:identifier)) arguments: $A)': '(__call (__callee (__member @$N (__object %member_text($T, $S)))) $A)'
-        - '(call_expression function: (qualified_identifier scope: $S:namespace_identifier name: $N:identifier) arguments: $A)': '(__call (__callee %member_text($N, $S)) $A)'
-        - '(call_expression function: (qualified_identifier scope: $S:type_identifier name: $N:identifier) arguments: $A)': '(__call (__callee %member_text($N, $S)) $A)'
+        - '(call_expression function: (qualified_identifier scope: $S:namespace_identifier|type_identifier name: $N:identifier) arguments: $A)': '(__call (__callee %member_text($N, $S)) $A)'
         - '(call_expression function: (template_function name: $N:identifier) arguments: $A)': '%call($N, $A)'
         - '(call_expression function: $F:identifier arguments: $A)': '%call($F, $A)'
         - '(new_expression type: $T:type_identifier arguments:? $A)': '%call($T, $A)'
@@ -100,13 +97,10 @@ stages:
         - '(function_definition type:? $RT:type_identifier declarator: (function_declarator declarator: $N:field_identifier parameters: $P) body: $B)': '(__def (__defname @$N) (__method) (__ssa_return_type? @$RT) $P $B)'
         - '(function_definition type:? $RT:type_identifier declarator: (function_declarator declarator: $N:operator_name parameters: $P) body: $B)': '(__def (__defname @$N $N) (__method) (__ssa_return_type? @$RT) $P $B)'
         - '(field_declaration type:? $RT:type_identifier declarator: (function_declarator declarator: $N:operator_name parameters: $P))': '(__def (__defname @$N $N) (__method) (__ssa_return_type? @$RT) $P)'
-        - '(function_definition type:? $RT:type_identifier declarator: (function_declarator declarator: (qualified_identifier scope: $S:namespace_identifier name: $N:operator_name) parameters: $P) body: $B)': '(__def (__defname @$S) (__impl) (__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $P $B))'
-        - '(function_definition type:? $RT:type_identifier declarator: (function_declarator declarator: (qualified_identifier scope: $S:namespace_identifier name: $N:identifier) parameters: $P) body: $B)': '(__def (__defname @$S) (__impl) (__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $P $B))'
         - '(function_definition type:? $RT:type_identifier declarator: (function_declarator declarator: $N:identifier parameters: $P) body: $B)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $P $B)'
         - '(function_definition type:? $RT:type_identifier declarator: (pointer_declarator declarator: (function_declarator declarator: $N:identifier parameters: $P)) body: $B)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $P $B)'
         - '(function_definition type:? $RT:type_identifier declarator: (reference_declarator (function_declarator declarator: $N:identifier parameters: $P)) body: $B)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$RT) $P $B)'
-        - '(field_declaration type: $T:struct_specifier declarator: $N:field_identifier)': '(field_declaration $T (__def (__defname @$N) (__field_def)))'
-        - '(field_declaration type: $T:class_specifier declarator: $N:field_identifier)': '(field_declaration $T (__def (__defname @$N) (__field_def)))'
+        - '(field_declaration type: $T:struct_specifier|class_specifier declarator: $N:field_identifier)': '(field_declaration $T (__def (__defname @$N) (__field_def)))'
         - '(field_declaration type: $T:type_identifier declarator: $N:field_identifier)': '(__def (__defname @$N) (__field_def) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))))'
         - '(field_declaration declarator: $N:field_identifier)': '(__def (__defname @$N) (__field_def))'
         - '(field_declaration declarator: (pointer_declarator declarator: $N:field_identifier))': '(__def (__defname @$N) (__field_def))'
@@ -144,7 +138,7 @@ stages:
     - stage: fqn
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #fqn=@$M | stem | text(regex, "(?s)^.*/", "") #file_path=@$M'
+        - use: stem_file_fqn
         - '(__def (__impl))': '#fqn=$ROOT | reach(parent, ta => attr(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)'
         - use: def_fqn_except_impl
     - use: def_types

@@ -2,7 +2,7 @@ module:
   name: hcl
   layer: languages
   applies: { scope: hcl }
-  imports: [canonical, display_fragments, shapes]
+  imports: [canonical, display_fragments]
   files: { extensions: [tf, tfvars, hcl], grammar: hcl }
 
 define:
@@ -61,6 +61,5 @@ stages:
     - stage: fqn
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #file_path=@$M'
         - use: def_fqn
         - '(__def #namespace)': '#fqn=$ROOT | attr(tag: namespace) | union($ROOT | child("__defname")) | text(join, ".")'

@@ -22,16 +22,12 @@ stages:
         - '(preproc_include path: $S:system_lib_string)': '(__import (__source @$S) (__source_path @$S | text(regex, "^<", "") | text(regex, ">$", "")) (__name "*"))'
     - stage: normalize
       rewrite:
-        - '(return_statement $$$V)': '(__ssa_return $$$V)'
         - '(parameter_declaration declarator: $N:identifier)': '(__binding @$N)'
         - '(parameter_declaration declarator: (pointer_declarator declarator: $N:identifier))': '(__binding @$N)'
         - '(enumerator name: $N:identifier)': '(__def (__defname @$N) (__enum_variant))'
-        - '(field_declaration type: $T:struct_specifier declarator: $N:field_identifier)': '(field_declaration $T (__def (__defname @$N) (__field_def)))'
-        - '(field_declaration type: $T:union_specifier declarator: $N:field_identifier)': '(field_declaration $T (__def (__defname @$N) (__field_def)))'
-        - '(field_declaration type: $T:enum_specifier declarator: $N:field_identifier)': '(field_declaration $T (__def (__defname @$N) (__field_def)))'
+        - '(field_declaration type: $T:struct_specifier|union_specifier|enum_specifier declarator: $N:field_identifier)': '(field_declaration $T (__def (__defname @$N) (__field_def)))'
         - '(field_declaration declarator: $N:field_identifier)': '(__def (__defname @$N) (__field_def))'
-        - '(field_declaration declarator: (pointer_declarator declarator: $N:field_identifier))': '(__def (__defname @$N) (__field_def))'
-        - '(field_declaration declarator: (array_declarator declarator: $N:field_identifier))': '(__def (__defname @$N) (__field_def))'
+        - '(field_declaration declarator: (pointer_declarator|array_declarator declarator: $N:field_identifier))': '(__def (__defname @$N) (__field_def))'
     - stage: retag-calls
       rewrite:
         - '(call_expression function: (field_expression argument: $O field: $F:field_identifier) arguments: $A)': '(__call (__callee %member_text($F, $O)) $A)'
@@ -51,8 +47,7 @@ stages:
         - '(%records name: $N:type_identifier body: $B)': '(__def (__defname @$N) (__struct) $B)'
         - '(enum_specifier name: $N:type_identifier body: $B)': '(__def (__defname @$N) (__enum) $B)'
         - '(type_definition type: $T declarator: $N:type_identifier)': '(type_definition (__def (__defname @$N) (__type_alias)) $T)'
-        - '(type_definition type: $T declarator: (pointer_declarator declarator: $N:type_identifier))': '(type_definition (__def (__defname @$N) (__type_alias)) $T)'
-        - '(type_definition type: $T declarator: (array_declarator declarator: $N:type_identifier))': '(type_definition (__def (__defname @$N) (__type_alias)) $T)'
+        - '(type_definition type: $T declarator: (pointer_declarator|array_declarator declarator: $N:type_identifier))': '(type_definition (__def (__defname @$N) (__type_alias)) $T)'
         - '(type_definition type: $T declarator: (function_declarator declarator: (parenthesized_declarator (pointer_declarator declarator: $N:type_identifier))))': '(type_definition (__def (__defname @$N) (__type_alias)) $T)'
     - use: c_ssa_cleanup
     - stage: tag-defs
@@ -66,7 +61,7 @@ stages:
     - stage: fqn
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #fqn=@$M | stem | text(regex, "(?s)^.*/", "") #file_path=@$M'
+        - use: stem_file_fqn
         - use: def_fqn_except_impl
     - use: def_types
     - stage: def_type_names

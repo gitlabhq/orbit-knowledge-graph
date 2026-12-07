@@ -49,7 +49,6 @@ pub enum Val {
     Sym(u32),
     Kind(u16),
     Int(u32),
-    Bool(bool),
     Opaque,
 }
 
@@ -62,14 +61,6 @@ impl Val {
 
     pub fn one(self) -> Vals {
         SmallVec::from_elem(self, 1)
-    }
-
-    pub fn yes(ok: bool) -> Vals {
-        Val::Bool(ok).one()
-    }
-
-    pub fn truthy(vals: &[Val]) -> bool {
-        vals.iter().any(|v| *v != Val::Bool(false))
     }
 
     pub fn loc(self) -> Option<Loc> {

@@ -350,7 +350,7 @@ impl<'t> Vm<'t> {
                 .engine
                 .on(crate::observe::Event::Rule { src, fired: None });
             let fires = self.matched(&mut w, case.pattern.as_deref(), node, args, &bound)
-                && (case.guard.as_ref()).is_none_or(|g| Val::truthy(&self.value(g, &mut w.vals)));
+                && (case.guard.as_ref()).is_none_or(|g| !self.value(g, &mut w.vals).is_empty());
             #[cfg(feature = "profile")]
             self.view.engine.on(crate::observe::Event::Rule {
                 src,
@@ -486,7 +486,7 @@ impl<'t> Vm<'t> {
             | Expr::Each(..)
             | Expr::Group { .. }
             | Expr::Reach { .. }
-            | Expr::Is(..)
+            | Expr::Matches(..)
             | Expr::Text(..)
             | Expr::Attr(..) => self.algebra(expr, env),
             Expr::Call { f, direct, args } => {

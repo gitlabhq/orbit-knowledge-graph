@@ -156,10 +156,10 @@ static FUNCTIONS: &[Function<Ssa>] = &[
     function!(reads [tree, state], writes [], cache on, "pending", [one], |cx, a| {
         cx.walked();
         let call = cx.groups().id(node(cx, a, 0));
-        Val::yes(matches!(
-            cx.state().pending.get(&call),
-            Some(Pending::Callee(..))
-        ))
+        match cx.state().pending.get(&call) {
+            Some(Pending::Callee(..)) => a[0].clone(),
+            _ => Vals::new(),
+        }
     }),
     function!(reads [tree, state], writes [], cache on, "deferred", [one], |cx, a| {
         cx.walked();

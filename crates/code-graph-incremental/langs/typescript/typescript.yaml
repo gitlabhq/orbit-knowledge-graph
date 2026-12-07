@@ -56,8 +56,8 @@ define:
 
 
   override modules(ROOT):
-    '_ when ts_alias($ROOT)': 'first(ts_targets($ROOT), p => locate("roots", p))'
     '(_ (__source_path "^."))': 'file_at($ROOT | attr(tag: resolved_source))'
+    '_ when ts_alias($ROOT)': 'first(ts_targets($ROOT), p => locate("roots", p))'
     '_': 'files($ROOT | attr(tag: resolved_source))'
   inherited_ts_config(ROOT): 'first(attr(ROOT, tag: ts_config), reach(ROOT, parent, ta => attr(ta, tag: ts_config)))'
   governing(ROOT): 'config_file($ROOT | file_dir | inherited_ts_config)'
@@ -66,7 +66,7 @@ define:
     reach($ROOT, '(__config_alias)')
     or $ROOT | child("__extends") | config_file | config_aliases
     or reach($ROOT, '(__reference)') | config_file | config_aliases
-  ts_aliases(ROOT): 'union(governing($ROOT) | config_aliases, reach(project, ''(__alias)''))'
+  ts_aliases(ROOT): 'union(governing($ROOT) | config_aliases, reach(project, ''(__alias)'' by $ROOT, key: $ROOT | child("__source_path") | prefix_patterns))'
   ts_alias(ROOT): 'group(map(ts_aliases($ROOT), a => ts_matched(a, $ROOT)), x => "k", max_by(y => text(y, length)))'
   ts_targets(ROOT): 'ts_aliases($ROOT) | ts_same_key(ts_alias($ROOT)) | alias_target($ROOT)'
   ts_same_key(ROOT, other):
@@ -85,11 +85,10 @@ stages:
     - stage: normalize
       rewrite:
         - '(%call_wrappers $V:call_expression)': '$V'
-        - '(required_parameter **/(accessibility_modifier) pattern: $N type: (type_annotation $T:type_identifier))': '(__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))))'
-        - '(required_parameter **/(accessibility_modifier) pattern: $N)': '(__def (__defname @$N) (__property))'
+        - '(required_parameter (accessibility_modifier) pattern: $N type: (type_annotation $T:type_identifier))': '(__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))))'
+        - '(required_parameter (accessibility_modifier) pattern: $N)': '(__def (__defname @$N) (__property))'
         - '(required_parameter pattern: $N type: (type_annotation $T:type_identifier))': '(__binding @$N $N (__declaration) (__ssa_typed @$T))'
         - '(required_parameter pattern: $N)': '(__binding @$N $N (__declaration))'
-        - '(return_statement $$$VALS)': '(__ssa_return $$$VALS)'
         - '(import_statement (type) $$$REST)': '(import_type_statement $$$REST)'
         - '(member_expression object: (this) property: $P)': '(__ivar @$P)'
         - '(extends_clause value: $V)': '(__supertype @$V $V)'
@@ -105,8 +104,7 @@ stages:
         - '(pair key: $N value: $V)': '(__field @$N (__binding @$ROOT | attr(id) | text(regex, "^", "$$value:") (__rhs @$V $V)))'
         - '(shorthand_property_identifier)': '(__field @$ROOT (__binding @$ROOT | attr(id) | text(regex, "^", "$$value:") (__rhs @$ROOT)))'
         - '(object $$$V)': '(__obj $$$V)'
-        - '(member_expression object: $O:call_expression property: $M)': '%member($M, $O)'
-        - '(member_expression object: $O:__ivar property: $M)': '%member($M, $O)'
+        - '(member_expression object: $O:call_expression|__ivar property: $M)': '%member($M, $O)'
         - '(member_expression object: $O property: $M)': '%member_text($M, $O)'
     - stage: retag-calls
       rewrite:
@@ -127,11 +125,11 @@ stages:
         - '(import_statement (import_clause $N:identifier) source: (string $S:string_fragment))': '(__import (__source @$S) (__source_path @$S) (__name "default" (__alias @$N)))'
         - '(variable_declarator name: (object_pattern $$$E:shorthand_property_identifier_pattern|pair_pattern) value: (__call (__callee "require") (arguments (string $S:string_fragment))))': '(__import (__source @$S) (__source_path @$S) $$$E->cjs_entry)'
         - '(variable_declarator name: $N:identifier value: (__call (__callee "require") (arguments (string $S:string_fragment))))': '(__import (__source @$S) (__source_path @$S) (__name "default" (__alias @$N))) #import_type@__name=CjsRequire #cjs_require@__name=true'
-        - '(expression_statement (assignment_expression left: $P:__member **/(__object "exports") right: (function_expression name: $N body: $B)))': '(__def (__defname @$N) (__function) $B) #exports=@$P'
-        - '(expression_statement (assignment_expression left: $P:__member **/(__object "module.exports") right: (function_expression name: $N body: $B)))': '(__def (__defname @$N) (__function) $B) #exports=@$P'
-        - '(expression_statement (assignment_expression left: $P:__member **/(__object "exports") right: (function_expression body: $B)))': '(__def (__defname @$P $P) (__function) $B) #exports=@$P'
-        - '(expression_statement (assignment_expression left: $P:__member **/(__object "module.exports") right: (function_expression body: $B)))': '(__def (__defname @$P) (__function) $B) #exports=@$P'
-        - '(expression_statement (assignment_expression left: $P:__member **/(__object "exports") right: $V))': '(__def (__defname @$P $P) (__variable) $V) #exports=@$P'
+        - '(expression_statement (assignment_expression left: $P:(__member (__object "exports")) right: (function_expression name: $N body: $B)))': '(__def (__defname @$N) (__function) $B) #exports=@$P'
+        - '(expression_statement (assignment_expression left: $P:(__member (__object "module.exports")) right: (function_expression name: $N body: $B)))': '(__def (__defname @$N) (__function) $B) #exports=@$P'
+        - '(expression_statement (assignment_expression left: $P:(__member (__object "exports")) right: (function_expression body: $B)))': '(__def (__defname @$P $P) (__function) $B) #exports=@$P'
+        - '(expression_statement (assignment_expression left: $P:(__member (__object "module.exports")) right: (function_expression body: $B)))': '(__def (__defname @$P) (__function) $B) #exports=@$P'
+        - '(expression_statement (assignment_expression left: $P:(__member (__object "exports")) right: $V))': '(__def (__defname @$P $P) (__variable) $V) #exports=@$P'
         - '(expression_statement (assignment_expression left: (__member "exports" (__object "module")) right: (function_expression name: $N body: $B)))': '(__def (__defname @$N) (__default_export "default") (__function) $B)'
         - '(expression_statement (assignment_expression left: (__member "exports" (__object "module")) right: $N:identifier))': '(__module_export @$N (__default_export "default"))'
         - '(export_statement (export_clause $$$SPECS:export_specifier) source: (string $S:string_fragment))': '(__module_export (__import (__source @$S) (__source_path @$S) $$$SPECS->__name))'
@@ -158,16 +156,15 @@ stages:
         - '(switch_statement value: $V body: $B)': '(__ssa_branch $V $B)'
         - '(ternary_expression condition: $COND consequence: $C alternative: $A)': '(__ssa_branch $COND (__ssa_arm $C) (__ssa_arm $A))'
         - '(try_statement body: $B $$$ALTS:catch_clause|finally_clause)': '(__ssa_branch (__ssa_arm $B) $$$ALTS->__ssa_arm)'
-        - '(for_in_statement (let) left: $N:identifier right: $V body: $B)': '(__scope "block" (__ssa_loop $V (__binding @$N (__declaration "block")) $B))'
-        - '(for_in_statement (const) left: $N:identifier right: $V body: $B)': '(__scope "block" (__ssa_loop $V (__binding @$N (__declaration "block")) $B))'
+        - '(for_in_statement (let|const) left: $N:identifier right: $V body: $B)': '(__scope "block" (__ssa_loop $V (__binding @$N (__declaration "block")) $B))'
         - '(for_in_statement (var) left: $N:identifier right: $V body: $B)': '(__ssa_loop $V (__binding @$N (__declaration "function") (__rhs)) $B)'
         - '(abstract_method_signature name: $N)': '(__def (__defname @$N) (__method)) #flavor=abstract'
         - '(function_declaration name: $N parameters: (formal_parameters $$$P:__binding) body: $B)': '(__def (__defname @$N) (__function) $$$P $B)'
         - '(function_declaration name: $N body: $B)': '(__def (__defname @$N) (__function) $B)'
         - '(method_definition name: (computed_property_name) body: $B)': '(__ssa_hint $B)'
-        - '(method_definition **/(static) name: $N parameters: (formal_parameters $$$P:__def|__binding) body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $$$P $B) #flavor=static'
-        - '(method_definition **/(static) name: $N body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $B) #flavor=static'
-        - '(method_definition **/(get) name: $N parameters: (formal_parameters $$$P:__def|__binding) body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $$$P $B) #value=true'
+        - '(method_definition (static) name: $N parameters: (formal_parameters $$$P:__def|__binding) body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $$$P $B) #flavor=static'
+        - '(method_definition (static) name: $N body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $B) #flavor=static'
+        - '(method_definition (get) name: $N parameters: (formal_parameters $$$P:__def|__binding) body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $$$P $B) #value=true'
         - '(method_definition name: $N parameters: (formal_parameters $$$P:__def|__binding) body: $B)': '(__def (__defname @$N | text(regex, "^#", "") $N) (__method) $$$P $B)'
         - '(method_definition name: $N body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $B)'
         - '(generator_function_declaration name: $N body: $B)': '(__def (__defname @$N) (__function) $B) #flavor=generator'
@@ -186,7 +183,7 @@ stages:
         - '(cjs_entry)': '(__name @$ROOT) #import_type=CjsRequire'
     - stage: exports
       rewrite:
-        - '(export_statement **/(default) $ROOT:(__def))': '+ (__default_export "default")'
+        - '(export_statement (default) $ROOT:(__def))': '+ (__default_export "default")'
         - '(export_statement (variable_owner $B:__binding))': '(export_statement (__def (__defname @$B $B) (__variable) $B))'
     - stage: esm-exports
       rewrite:
@@ -195,8 +192,7 @@ stages:
     - stage: tag-defs
       rewrite:
         - '(__def (__variable) (__call))': '#unproven=true'
-        - '(__def (__function))': '#callable=true #scoped=function'
-        - '(__def (__method))': '#callable=true #scoped=function'
+        - '(__def (__function|__method))': '#callable=true #scoped=function'
         - use: class_def_tags
         - '(__def (__impl))': '#value=true #scoped=true #hoisted=true'
         - '(__def (__property) (arrow_function))': '#callable=true #scoped=function'
@@ -242,7 +238,6 @@ stages:
     - stage: fqn
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #file_path=@$M'
         - use: def_fqn
         - '(__def #fqn_scope)': '#fqn=$ROOT | attr(tag: fqn_scope) | union($ROOT | child("__defname")) | text(join, %fqn_separator)'
     - stage: def_type

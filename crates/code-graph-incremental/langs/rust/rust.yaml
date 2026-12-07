@@ -9,7 +9,7 @@ data:
   fqn_separator: '::'
   mem_symbols: [align_of, align_of_val, discriminant, drop, forget, needs_drop, replace, size_of, size_of_val,
     swap, take, transmute, transmute_copy, zeroed]
-  stdlib: [std, core, alloc, proc_macro, test, std/mem, core/mem, std/cmp, std/iter]
+  stdlib: [std, core, alloc, proc_macro, test]
   parse_files:
   - [Cargo.toml, toml]
   diverging_macros: [panic, unreachable, todo, unimplemented]
@@ -43,7 +43,6 @@ stages:
     - stage: normalize
       rewrite:
         - '(foreign_mod_item body: (declaration_list $$$ITEMS:function_signature_item))': '(foreign_declarations $$$ITEMS->foreign_function)'
-        - '(return_expression $$$VALS)': '(__ssa_return $$$VALS)'
         - '("_")': '(__binding "_")'
         - '(macro_invocation macro: (identifier %diverging_macros) $$$V)': '(__ssa_branch $$$V)'
         - '(generic_function function: $F)': '$F'
@@ -62,8 +61,7 @@ stages:
     - stage: retag-calls
       rewrite:
         - '(call_expression function: (parenthesized_expression $F:__lambda) arguments: $A)': '(__call (__callee $F) $A)'
-        - '(call_expression function: (parenthesized_expression $F:__member) arguments: $A)': '(__call (__property) (__callee $F) $A)'
-        - '(call_expression function: (parenthesized_expression $F:__ivar) arguments: $A)': '(__call (__property) (__callee $F) $A)'
+        - '(call_expression function: (parenthesized_expression $F:__member|__ivar) arguments: $A)': '(__call (__property) (__callee $F) $A)'
         - use: canonical_callee_calls
         - '(binary_expression left: $L operator: $OP right: $R)': '(__call (__callee (__member @$OP | attr(kind) | text(regex, "^\+$", "add") | text(regex, "^\-$", "sub") | text(regex, "^\*$", "mul") | text(regex, "^/$", "div") | text(regex, "^%$", "rem") | text(regex, "^\&$", "bitand") | text(regex, "^\|$", "bitor") | text(regex, "^\^$", "bitxor") | text(regex, "^<<$", "shl") | text(regex, "^>>$", "shr") | text(regex, "^==$", "eq") | text(regex, "^!=$", "ne") | text(regex, "^<$", "lt") | text(regex, "^<=$", "le") | text(regex, "^>$", "gt") | text(regex, "^>=$", "ge") (__object @$L $L))) $R)'
         - '(compound_assignment_expr left: $L operator: $OP right: $R)': '(__call (__callee (__member @$OP | attr(kind) | text(regex, "^\+=$", "add_assign") | text(regex, "^\-=$", "sub_assign") | text(regex, "^\*=$", "mul_assign") | text(regex, "^/=$", "div_assign") | text(regex, "^%=$", "rem_assign") | text(regex, "^\&=$", "bitand_assign") | text(regex, "^\|=$", "bitor_assign") | text(regex, "^\^=$", "bitxor_assign") | text(regex, "^<<=$", "shl_assign") | text(regex, "^>>=$", "shr_assign") (__object @$L $L))) $R)'
@@ -87,7 +85,8 @@ stages:
         - '(token_tree $$$A $N:identifier $T:token_tree $$$B)': '(token_tree $$$A %call($N, $T) $$$B)'
     - stage: type-params
       rewrite:
-        - '(type_parameter name: $T bounds: (trait_bounds **/$B:type_identifier))': '(__binding @$T (__qualifier) (__ssa_typed @$B))'
+        - '(type_parameter name: $T bounds: (trait_bounds $B:type_identifier))': '(__binding @$T (__qualifier) (__ssa_typed @$B))'
+        - '(type_parameter name: $T bounds: (trait_bounds (_ $B:type_identifier)))': '(__binding @$T (__qualifier) (__ssa_typed @$B))'
     - stage: imports
       rewrite:
         - '(mod_item name: $N !(declaration_list))': '(__import (__source @$N) (__source_path @$N | text(regex, "^", "self/")) (__name @$N)) #import_type=ModDeclaration'
@@ -127,11 +126,7 @@ stages:
         - '(parenthesized_expression $V:__call)': '$V'
         - '(let_declaration pattern: $P:unpack_pattern value: $V)': '(unpack (__binding @$P | child("__object") (__rhs @$V $V)) $P)'
         - '(tuple_expression $$$V:_*_named)': '(__obj $$$V:_*_named->tuple_value)'
-        - '(let_declaration pattern: $N value: $V:__ssa_branch)': '(__binding @$N $N (__declaration) (__rhs $V))'
-        - '(let_declaration pattern: $N value: $V:block)': '(__binding @$N $N (__declaration) (__rhs $V))'
-        - '(let_declaration pattern: $N value: $V:__call)': '(__binding @$N $N (__declaration) (__rhs $V))'
-        - '(let_declaration pattern: $N value: $V:__member)': '(__binding @$N $N (__declaration) (__rhs $V))'
-        - '(let_declaration pattern: $N value: $V:__obj)': '(__binding @$N $N (__declaration) (__rhs $V))'
+        - '(let_declaration pattern: $N value: $V:__ssa_branch|block|__call|__member|__obj)': '(__binding @$N $N (__declaration) (__rhs $V))'
         - '(let_declaration pattern: $N value: $V)': '(__binding @$N $N (__declaration) (__rhs @$V $V))'
         - '(let_declaration pattern: $N)': '(__binding @$N $N (__declaration))'
         - '(assignment_expression left: $N right: $R:__obj)': '(__binding @$N $N (__rhs $R))'
@@ -154,14 +149,13 @@ stages:
         - '(loop_expression body: $B)': '%loop($B)'
         - '(parameter pattern: (mut_pattern $N) type: $T)': '(parameter (identifier @$N) $T)'
         - '(parameter pattern: $N type: (reference_type type: (generic_type type: $T)))': '(__binding @$N $N (__ssa_typed @$T $T))'
-        - '(parameter pattern: $N type: (reference_type type: $T))': '(__binding @$N $N (__ssa_typed @$T $T))'
-        - '(parameter pattern: $N type: (generic_type type: $T))': '(__binding @$N $N (__ssa_typed @$T $T))'
+        - '(parameter pattern: $N type: (reference_type|generic_type type: $T))': '(__binding @$N $N (__ssa_typed @$T $T))'
         - '(parameter pattern: $N:identifier type: $T)': '(__binding @$N (__ssa_typed @$T $T))'
         - '(parameter pattern: $N:identifier)': '(__binding @$N)'
         - '(closure_parameters $$$P:identifier|__binding)': '(closure_parameters $$$P->__binding)'
-        - '(function_signature_item name: $N **/(self_parameter) parameters: (parameters $$$P:__binding) return_type:? $R)': '(__def (__defname @$N) (__method) (__declaration) (__ssa_return_type? @$R $R) $$$P) #flavor=self_method'
+        - '(function_signature_item name: $N parameters: (parameters (self_parameter) $$$P:__binding) return_type:? $R)': '(__def (__defname @$N) (__method) (__declaration) (__ssa_return_type? @$R $R) $$$P) #flavor=self_method'
         - '(function_signature_item name: $N parameters: (parameters $$$P:__binding) return_type:? $R)': '(__def (__defname @$N) (__function) (__declaration) (__ssa_return_type? @$R $R) $$$P)'
-        - '(function_item name: $N type_parameters:? (type_parameters $$$TP) **/(self_parameter) parameters: (parameters $$$P:__binding) return_type:? $R body: $B $$$ANN:__visibility)': '(__def (__defname @$N) (__method) (__ssa_return_type? @$R $R) $$$ANN $$$TP $$$P $B) #flavor=self_method'
+        - '(function_item name: $N type_parameters:? (type_parameters $$$TP) parameters: (parameters (self_parameter) $$$P:__binding) return_type:? $R body: $B $$$ANN:__visibility)': '(__def (__defname @$N) (__method) (__ssa_return_type? @$R $R) $$$ANN $$$TP $$$P $B) #flavor=self_method'
         - '(function_item name: $N type_parameters:? (type_parameters $$$TP) parameters: (parameters $$$P:__binding) return_type:? $R body: $B $$$ANN:__visibility)': '(__def (__defname @$N) (__function) (__ssa_return_type? @$R $R) $$$ANN $$$TP $$$P $B)'
         - '(field_declaration name: $N)': '(__def (__defname @$N) (__field_def))'
         - '(ordered_field_declaration_list $$$T:primitive_type|type_identifier|generic_type|reference_type|scoped_type_identifier|tuple_type|array_type|pointer_type|dynamic_type|function_type|unit_type)': '(ordered_field_declaration_list $$$T->tuple_field)'
@@ -169,15 +163,14 @@ stages:
         - '(struct_item name: $N body:? $B)': '(__def (__defname @$N) (__struct) $B)'
         - '(union_item name: $N body: $B)': '(__def (__defname @$N) (__struct) $B) #flavor=union'
         - '(mod_item name: $N body: $B)': '(__def (__defname @$N) (__class) $B) #flavor=module'
-        - '(enum_variant name: $N body: $B:ordered_field_declaration_list)': '(__def (__defname @$N) (__enum_variant) $B)'
         - '(enum_variant name: $N body: $B)': '(__def (__defname @$N) (__enum_variant) $B)'
         - '(enum_variant name: $N)': '(__def (__defname @$N) (__enum_variant))'
         - '(enum_item name: $N body: $B)': '(__def (__defname @$N) (__enum) $B)'
         - '(trait_item name: $N bounds: (trait_bounds $$$SUPERS:type_identifier|scoped_type_identifier) body: $B)': '(__def (__defname @$N) (__trait) $$$SUPERS=>__supertype $B)'
         - '(trait_item name: $N body: $B)': '(__def (__defname @$N) (__trait) $B)'
-        - '(impl_item **/(type_parameter $TP) trait: $T type: $TY body: $B) when @$TY | text | intersect(text(@$TP))': '(__def (__impl) (__supertype @$T $T) $B)'
-        - '(impl_item trait: $T:(type_identifier "Deref") type: $TY body: $B **/(__def (__defname "Target") (__type_alias) $TG:__ssa_typed))': '(__def (__defname @$TY $TY) (__impl) (__alias "Self") (__supertype @$T) (__supertype @$TG) $B)'
-        - '(impl_item trait: $T:(scoped_type_identifier name: (type_identifier "Deref")) type: $TY body: $B **/(__def (__defname "Target") (__type_alias) $TG:__ssa_typed))': '(__def (__defname @$TY $TY) (__impl) (__alias "Self") (__supertype @$T $T) (__supertype @$TG) $B)'
+        - '(impl_item (type_parameters (type_parameter $TP)) trait: $T type: $TY body: $B) when @$TY | text | intersect(text(@$TP))': '(__def (__impl) (__supertype @$T $T) $B)'
+        - '(impl_item trait: $T:(type_identifier "Deref") type: $TY body: $B:(_ (__def (__defname "Target") (__type_alias) $TG:__ssa_typed)))': '(__def (__defname @$TY $TY) (__impl) (__alias "Self") (__supertype @$T) (__supertype @$TG) $B)'
+        - '(impl_item trait: $T:(scoped_type_identifier name: (type_identifier "Deref")) type: $TY body: $B:(_ (__def (__defname "Target") (__type_alias) $TG:__ssa_typed)))': '(__def (__defname @$TY $TY) (__impl) (__alias "Self") (__supertype @$T $T) (__supertype @$TG) $B)'
         - '(impl_item trait: $T type: (generic_type type: $TY) body: $B)': '(__def (__defname @$TY $TY) (__impl) (__alias "Self") (__supertype @$T $T) $B)'
         - '(impl_item trait: $T type: $TY body: $B)': '(__def (__defname @$TY $TY) (__impl) (__alias "Self") (__supertype @$T $T) $B)'
         - '(impl_item type: (generic_type type: $T) body: $B)': '(__def (__defname @$T $T) (__impl) (__alias "Self") $B)'
@@ -207,7 +200,7 @@ stages:
         - '(tuple_value $C:__callee $$$REST)': '(__field @$ROOT | attr(sibling) (__binding @$ROOT | attr(id) | text(regex, "^", "$$value:") (__rhs (__call $C $$$REST))))'
         - '(tuple_value $P:closure_parameters $$$REST)': '(__field @$ROOT | attr(sibling) (__binding @$ROOT | attr(id) | text(regex, "^", "$$value:") (__rhs (__lambda $P $$$REST))))'
         - '(tuple_value)': '(__field @$ROOT | attr(sibling) (__binding @$ROOT | attr(id) | text(regex, "^", "$$value:") (__rhs @$ROOT $ROOT)))'
-        - '(__ssa_return $V:identifier)': '%return_value($V)'
+        - use: return_values
         - '(__ssa_arm $V:identifier)': '(__ssa_arm (__rhs @$V $V))'
         - '(__ssa_arm (block $V:identifier))': '(__ssa_arm (__rhs @$V $V))'
         - '(__ssa_arm (else_clause (block $V:identifier)))': '(__ssa_arm (__rhs @$V $V))'
@@ -235,7 +228,6 @@ stages:
     - stage: crate_roots
       before: source_roots
       rewrite:
-        - '(__dir (__file "Cargo.toml"))': '+ (__crate_root)'
         - '(__dir (__file "Cargo.toml" (__obj (__field "package" (__obj $$$B (__field "name" $N:__str))))))': '#crate=@$N | text(regex, "\-", "_")'
         - '(__dir (__file "Cargo.toml" (__obj (__field "package" (__obj $$$B (__field "name" $N:__str))))))': '+ (__alias @$N | text(regex, "\-", "_") (__str @$ROOT | tree_path | text(regex, "$", "/src") | text(regex, "^/", "")))'
         - '(__dir (__file "lib.rs"))': '+ (__source_root)'
@@ -245,7 +237,7 @@ stages:
     - stage: module
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #file_path=@$M #module_path=$M | source_root_rel | text(regex, "\.rs$", "") | text(regex, "(^|/)(mod|lib|main)$", "") | text(regex, "/", "::")'
+        - '$M:__source_file': '#module_path=$M | source_root_rel | text(regex, "\.rs$", "") | text(regex, "(^|/)(mod|lib|main)$", "") | text(regex, "/", "::")'
     - stage: fqn
       rewrite:
         - '$M:__source_file': '#fqn=$M | file_dir | inherited_crate | union($M | attr(tag: module_path)) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)'
@@ -257,8 +249,7 @@ stages:
     - use: def_types
     - stage: def_type_names
       rewrite:
-        - '(__def (__impl) $ROOT:(__def (__function)))': '#def_type=AssociatedFunction'
-        - '(__def (__trait) $ROOT:(__def (__function)))': '#def_type=AssociatedFunction'
+        - '(__def (__impl|__trait) $ROOT:(__def (__function)))': '#def_type=AssociatedFunction'
         - '(__def (__class))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^module$", "Module") or "Class"'
         - '(__def (__struct))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^union$", "Union") or "Struct"'
         - '(__def (__enum_variant))': '#def_type=Variant'

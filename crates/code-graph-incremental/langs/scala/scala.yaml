@@ -11,7 +11,7 @@ data:
     items: [scala, src]
   stdlib:
     extend: true
-    items: [scala, javax, jdk, scala/Predef, scala/math]
+    items: [scala, javax, jdk]
   external:
     extend: true
     items: [java]
@@ -20,11 +20,6 @@ data:
     extend: true
     items: [for_expression, while_expression]
   classes: [class_definition, object_definition]
-
-define:
-  override single_role(ROOT):
-    '(__def (__method))': '$ROOT'
-    '_': 'super(ROOT)'
 
 stages:
   canonicalize:
@@ -43,8 +38,7 @@ stages:
         - '(import_declaration $$$P:identifier)': '(__import (__source @$ROOT | text(regex, "^import\s+", "") | text(regex, "\.[^.]+$", "")) (__source_path @$ROOT | text(regex, "^import\s+", "") | text(regex, "\.", "/")) (__name @$ROOT | text(regex, "(?s)^.*\.", ""))) #import_type=Import'
     - stage: normalize
       rewrite:
-        - '(package_clause name: $N:package_identifier)': '(sc_pkg (__package @$N $N) (__module_export (__import (__source @$N) (__source_path @$N | text(regex, "\.", "/") | text(regex, "$", "/*")) (__name "*")))) #import_type@__import=Import'
-        - '(return_expression $$$V)': '(__ssa_return $$$V)'
+        - '(package_clause name: $N:package_identifier)': '(sc_pkg (__package @$N $N) %package_export($N)) #import_type@__import=Import'
         - '(generic_type type: $T:type_identifier)': '(type_identifier @$T)'
         - '(field_expression value: (this) field: $F:identifier)': '(__ivar @$F)'
         - '(extends_clause type: $T:type_identifier $$$W:type_identifier)': '(extends_clause (__supertype @$T) $$$W=>__supertype)'
@@ -54,9 +48,7 @@ stages:
         - '(parameter name: $N:identifier)': '(__binding @$N)'
     - stage: retag-refs
       rewrite:
-        - '(field_expression value: $O:__ivar field: $F:identifier)': '%member($F, $O)'
-        - '(field_expression value: $O:__member field: $F:identifier)': '%member($F, $O)'
-        - '(field_expression value: $O:call_expression field: $F:identifier)': '%member($F, $O)'
+        - '(field_expression value: $O:__ivar|__member|call_expression field: $F:identifier)': '%member($F, $O)'
         - '(field_expression value: $O field: $F:identifier)': '%member_text($F, $O)'
     - stage: retag-calls
       rewrite:
@@ -73,8 +65,7 @@ stages:
         - '(postfix_expression $N:identifier (identifier "_"))': '(identifier @$N)'
         - '(%value_defs pattern: $N:identifier type:? $T:type_identifier value: $V:__call)': '(__binding @$N (__declaration) (__ssa_typed? @$T) (__rhs $V))'
         - '(val_definition pattern: $N:identifier type:? $T:type_identifier value: $V:__ssa_branch)': '(__binding @$N (__declaration) (__ssa_typed? @$T) (__rhs $V))'
-        - '(val_definition pattern: $N:identifier type:? $T:type_identifier value: $V)': '(__binding @$N (__declaration) (__ssa_typed? @$T) (__rhs @$V $V))'
-        - '(var_definition pattern: $N:identifier type:? $T:type_identifier value: $V)': '(__binding @$N (__declaration) (__ssa_typed? @$T) (__rhs @$V $V))'
+        - '(val_definition|var_definition pattern: $N:identifier type:? $T:type_identifier value: $V)': '(__binding @$N (__declaration) (__ssa_typed? @$T) (__rhs @$V $V))'
         - '(assignment_expression left: $N:identifier right: $R:__call)': '%bind_call($N, $R)'
         - '(assignment_expression left: $N:identifier right: $R)': '%bind($N, $R)'
         - '(throw_expression $$$V)': '(__ssa_branch $$$V)'
@@ -91,11 +82,10 @@ stages:
     - stage: ssa-cleanup
       rewrite:
         - '(block $$$B)': '(__scope $$$B) #hoisted=true'
-        - '(__ssa_return $V:identifier)': '%return_value($V)'
+        - use: return_values
     - stage: tag-defs
       rewrite:
         - '(__def (__function))': '#callable=true #value=true #scoped=true'
-        - '(__def (__method))': '#callable=true #value=true #scoped=true'
         - use: class_def_tags
     - use: tag_file_dir
     - use: resolve_paths
@@ -104,7 +94,7 @@ stages:
     - stage: fqn
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #fqn=$M | child("__package") #file_path=@$M'
+        - use: package_file_fqn
         - use: def_fqn_except_impl
     - use: def_types
     - stage: def_type_names

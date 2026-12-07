@@ -21,7 +21,7 @@ data:
   sequences_symbols: [sequenceOf, emptySequence]
   stdlib:
     extend: true
-    items: [javax, jdk, kotlin/io, kotlin/collections, kotlin/sequences, kotlin/math]
+    items: [javax, jdk]
   external:
     extend: true
     items: [java, kotlin]
@@ -71,7 +71,7 @@ stages:
     - stage: normalize
       rewrite:
         - '(callable_reference $N:simple_identifier)': '(__call (__callee @$N))'
-        - '(package_header $I:identifier)': '(kt_pkg (__package @$I $I) (__module_export (__import (__source @$I) (__source_path @$I | text(regex, "\.", "/") | text(regex, "$", "/*")) (__name "*"))))'
+        - '(package_header $I:identifier)': '(kt_pkg (__package @$I $I) %package_export($I))'
         - '(jump_expression (throw) $$$V)': '(__ssa_branch $$$V)'
         - '(null_literal)': '(__ssa_branch)'
         - '(jump_expression (return) $$$V)': '(__ssa_return $$$V)'
@@ -79,7 +79,6 @@ stages:
         - '(user_type $O:type_identifier $I:type_identifier $T:type_identifier)': '(__member @$T (__object %member_text($I, $O)))'
         - '(user_type $O:type_identifier $T:type_identifier)': '%member_text($T, $O)'
         - '(user_type $T:type_identifier)': '(type_identifier @$T)'
-        - '(user_type $T:type_identifier (type_arguments))': '(type_identifier @$T)'
         - '(nullable_type $T:type_identifier)': '(type_identifier @$T)'
         - '(annotation (constructor_invocation $T:__member $A:value_arguments))': '(__decorator $T $A)'
         - '(annotation $T:__member)': '(__decorator $T)'
@@ -105,9 +104,7 @@ stages:
         - '(parenthesized_expression ("(") $E (")"))': '$E'
         - '(additive_expression $L:simple_identifier ("+") $R)': '(__call (__callee (__member "plus" (__object @$L $L))) (__args $R))'
         - '(additive_expression $L ("+") $R)': '(__call (__callee (__member "plus" (__object $L))) (__args $R))'
-        - '(navigation_expression $O:__ivar (navigation_suffix $M:simple_identifier))': '%member($M, $O)'
-        - '(navigation_expression $O:__member (navigation_suffix $M:simple_identifier))': '%member($M, $O)'
-        - '(navigation_expression $O:__call (navigation_suffix $M:simple_identifier))': '%member($M, $O)'
+        - '(navigation_expression $O:__ivar|__member|__call (navigation_suffix $M:simple_identifier))': '%member($M, $O)'
         - '(navigation_expression (super_expression) (navigation_suffix $M:simple_identifier))': '(__member @$M (__object (__ivar "super")))'
         - '(navigation_expression $O (navigation_suffix $M:simple_identifier))': '%member_text($M, $O)'
         - use: suffix_calls
@@ -154,7 +151,7 @@ stages:
     - stage: ssa-cleanup
       rewrite:
         - '(statements $$$B)': '(__scope $$$B)'
-        - '(__ssa_return $V:simple_identifier)': '%return_value($V)'
+        - use: return_values
     - stage: tag-defs
       rewrite:
         - '(__def (__class) (modifiers (class_modifier "data")))': '#flavor=data'
@@ -169,7 +166,7 @@ stages:
     - stage: fqn
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #fqn=$M | child("__package") #file_path=@$M'
+        - use: package_file_fqn
         - '(__def (__impl) !(__class))': '#entity=Definition #file_path=$ROOT | reach(parent, ta => attr(ta, tag: file_path))'
         - '(__def !(__impl))': '#entity=Definition #fqn=$ROOT | reach(parent, ta => attr(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, ".") | keep_last(".", 64, 4096) #file_path=$ROOT | reach(parent, ta => attr(ta, tag: file_path))'
         - '(__def (__class) (__impl))': '#entity=Definition #fqn=$ROOT | reach(parent, ta => attr(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, ".") | keep_last(".", 64, 4096) #file_path=$ROOT | reach(parent, ta => attr(ta, tag: file_path))'

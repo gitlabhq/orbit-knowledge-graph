@@ -32,7 +32,7 @@ fragments:
     - stage: ssa-cleanup
       rewrite:
         - '(compound_statement $$$B)': '(__scope $$$B)'
-        - '(__ssa_return $V:identifier)': '%return_value($V)'
+        - use: return_values
   c_statements:
     - '(declaration declarator: (init_declarator declarator: $N:identifier value: $V:__call))': '(__binding @$N (__declaration) (__rhs $V))'
     - '(declaration declarator: (init_declarator declarator: (pointer_declarator declarator: $N:identifier) value: $V:__call))': '(__binding @$N (__declaration) (__rhs $V))'

@@ -6,7 +6,7 @@ module:
   files: { extensions: [go], grammar: go, aliases: [go, golang] }
 
 data:
-  external: [builtin, fmt/*, errors/*, archive, bufio, bytes, cmp, compress, container, context, crypto,
+  external: [builtin, archive, bufio, bytes, cmp, compress, container, context, crypto,
     database, debug, embed, encoding, expvar, flag, go, hash, html, image, index, io, iter, log, maps,
     math, mime, net, os, path, plugin, reflect, regexp, runtime, slices, sort, strconv, strings, structs,
     sync, syscall, testing, text, time, unicode, unique, unsafe, weak]
@@ -28,7 +28,6 @@ stages:
     - stage: normalize
       rewrite:
         - '(package_clause $P:package_identifier)': '(go_pkg (__package @$P) (__module_export (__import (__source @$P) (__source_path "./*") (__name "*"))))'
-        - '(return_statement $$$VALS)': '(__ssa_return $$$VALS)'
         - '(generic_type type: $T:type_identifier)': '(type_identifier @$T)'
         - '(pointer_type $T:type_identifier)': '(type_identifier @$T)'
         - '(composite_literal type: $T:type_identifier body: $B)': '(__struct_lit @$T $B)'
@@ -39,8 +38,7 @@ stages:
     - stage: retag-expressions
       rewrite:
         - '(parenthesized_expression $V:__call)': '$V'
-        - '(selector_expression operand: $O:__member field: $F)': '%member($F, $O)'
-        - '(selector_expression operand: $O:__call field: $F)': '%member($F, $O)'
+        - '(selector_expression operand: $O:__member|__call field: $F)': '%member($F, $O)'
         - '(selector_expression operand: $O field: $F)': '%member_text($F, $O)'
         - '(call_expression function: $F:__member arguments: $A)': '(__call (__callee $F) $A)'
         - '(call_expression function: $F arguments: $A)': '%call($F, $A)'
@@ -102,7 +100,7 @@ stages:
     - stage: fqn
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #fqn=$M | child("__package") #file_path=@$M'
+        - use: package_file_fqn
         - '(__def (__impl))': '#entity=Definition #file_path=$ROOT | reach(parent, ta => attr(ta, tag: file_path))'
         - '(__def !(__impl))': '#entity=Definition #fqn=$ROOT | reach(parent, ta => attr(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, ".") | keep_last(".", 64, 4096) #file_path=$ROOT | reach(parent, ta => attr(ta, tag: file_path))'
     - use: def_types

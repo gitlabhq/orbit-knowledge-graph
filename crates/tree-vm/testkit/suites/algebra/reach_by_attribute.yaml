@@ -24,7 +24,7 @@ modules:
           - '(item "a")':
               link: { from: $ROOT, to: 'reach(reach($ROOT, parent, 1), child)', name: 'reach(reach($ROOT, parent, 1), child) | text' }
           - '(item "b")':
-              link: { from: $ROOT, to: 'reach(reach($ROOT, parent, 1), child) | map(x => is(x, ''(item "c")''))', site: 'reach(reach($ROOT, parent, 1), child) | map(x => is(x, ''(item "a")''))' }
+              link: { from: $ROOT, to: 'reach(reach($ROOT, parent, 1), child) | map(x => intersect(x, ''(item "c")''))', site: 'reach(reach($ROOT, parent, 1), child) | map(x => intersect(x, ''(item "a")''))' }
       mark:
         mark:
           - '(item "c")':

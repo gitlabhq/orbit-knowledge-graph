@@ -42,8 +42,9 @@ pub enum Expr {
         each: Option<(u16, Box<Expr>)>,
         depth: Option<u32>,
         by: Option<Box<Expr>>,
+        stop: Option<u32>,
     },
-    Is(Box<Expr>, u32),
+    Matches(Box<Expr>, u32, bool),
     Text(Box<Expr>, TextOp),
     Attr(Box<Expr>, crate::modules::text::Attr),
 }
@@ -89,7 +90,6 @@ pub enum TextOp {
 
 #[derive(Clone)]
 pub struct IndexSpec {
-    pub pattern: Parsed,
     pub key: Option<Parsed>,
     pub label: (String, Option<String>),
     pub owner: Option<u8>,
@@ -190,7 +190,7 @@ impl Expr {
                     body.visit(f);
                 }
             }
-            Expr::Is(a, _) | Expr::Attr(a, _) => a.visit(f),
+            Expr::Matches(a, ..) | Expr::Attr(a, _) => a.visit(f),
             Expr::Text(a, op) => {
                 a.visit(f);
                 if let TextOp::Regex(_, b) | TextOp::Split(b) | TextOp::Strip(b) | TextOp::Join(b) =
@@ -244,8 +244,7 @@ impl Scope<'_> {
                 })
             }
             Rule::literal => match text(n) {
-                "true" => Expr::Lit(Val::Bool(true)),
-                "false" => Expr::Lit(Val::Bool(false)),
+                "true" => Expr::Lit(Val::Sym(self.symbols.syms.intern("true"))),
                 "opaque" => Expr::Lit(Val::Opaque),
                 _ => Expr::Empty,
             },
@@ -348,6 +347,9 @@ impl Scope<'_> {
                     return Ok(args.fold(head, |a, b| Expr::Or(Box::new(a), Box::new(b))));
                 }
                 "union" => return Ok(Expr::Union(self.plain(call)?.into())),
+                "intersect" | "difference" if self.pattern_last(call) => {
+                    return self.matches(call, word == "intersect");
+                }
                 "intersect" => return Ok(Expr::Intersect(self.plain(call)?.into())),
                 "difference" => {
                     let args: [Expr; 2] = (self.plain(call)?.try_into())
@@ -357,7 +359,6 @@ impl Scope<'_> {
                 }
                 "group" => return self.group(call),
                 "reach" => return self.reach(call),
-                "is" => return self.is(call),
                 "attr" => return self.attr(call),
                 "text" => return self.text_op(call),
                 _ => {}
@@ -691,7 +692,7 @@ impl Scope<'_> {
             fail(
                 call.at,
                 "bad_call_shape",
-                "reach(set, edge, x => body?, depth?)",
+                "reach(set, edge, x => body?, depth?, 'stop pattern'?)",
             )
         };
         let (start, rest) = self.operands(call)?;
@@ -746,11 +747,12 @@ impl Scope<'_> {
                 }
             },
         };
-        let (mut each, mut depth, mut by) = (None, None, None);
+        let (mut each, mut depth, mut by, mut stop) = (None, None, None, None);
         let mut step = step;
         for &arg in rest {
             match rule(arg) {
                 Rule::lambda if each.is_none() => each = Some(self.lambda(arg)?),
+                Rule::index if stop.is_none() => stop = Some(self.index(arg, true)),
                 Rule::named if by.is_none() => {
                     let (Step::Edge(kind, None), Some(slot)) =
                         (step, self.declared.edge_attribute(text(first(arg))))
@@ -778,6 +780,7 @@ impl Scope<'_> {
             each,
             depth,
             by,
+            stop,
         })
     }
 
@@ -822,6 +825,7 @@ impl Scope<'_> {
             each: None,
             depth: None,
             by: Some(key),
+            stop: None,
         })
     }
 
@@ -841,11 +845,15 @@ impl Scope<'_> {
         Ok(Expr::Attr(Box::new(set), attr))
     }
 
-    fn is(&self, call: &Call<'_>) -> Result<Expr, Error> {
+    fn pattern_last(&self, call: &Call<'_>) -> bool {
+        call.args.last().is_some_and(|&a| rule(a) == Rule::index)
+    }
+
+    fn matches(&self, call: &Call<'_>, keep: bool) -> Result<Expr, Error> {
         let (set, rest) = self.operands(call)?;
         match rest.as_slice() {
-            &[p] if rule(p) == Rule::index => Ok(Expr::Is(Box::new(set), self.index(p, true))),
-            _ => Err(fail(call.at, "bad_call_shape", "is(set, 'pattern')")),
+            &[p] => Ok(Expr::Matches(Box::new(set), self.index(p, true), keep)),
+            _ => Err(fail(call.at, "bad_call_shape", "intersect(set, 'pattern')")),
         }
     }
 
@@ -903,7 +911,7 @@ impl Scope<'_> {
     }
 
     fn index(&self, n: Node<'_>, keyless: bool) -> u32 {
-        let pattern = text(first(n));
+        let pattern = text(first(n)).trim();
         let key = n.children().nth(1).map(|k| text(k).trim());
         let label = match keyless {
             true => (pattern.to_owned(), Some("\"\"".to_owned())),
@@ -919,7 +927,6 @@ impl Scope<'_> {
             };
             let key_at = n.children().nth(1).unwrap_or(n);
             indexes.push(IndexSpec {
-                pattern: parsed(Rule::line, "rule", pattern, first(n)),
                 key: label
                     .1
                     .as_deref()

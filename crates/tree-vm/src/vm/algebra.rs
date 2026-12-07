@@ -58,6 +58,7 @@ impl Vm<'_> {
                 each,
                 depth,
                 by,
+                stop,
             } => {
                 let keys: Vec<u32> = match by {
                     Some(by) => (self.value(by, env).into_iter())
@@ -74,12 +75,12 @@ impl Vm<'_> {
                             .collect();
                         self.lookup(region, ix, &from, &keys)
                     }
-                    step => self.reach(start, step, &keys, each.as_ref(), *depth, env),
+                    step => self.reach(start, step, &keys, each.as_ref(), *depth, *stop, env),
                 }
             }
-            Expr::Is(set, ix) => {
+            Expr::Matches(set, ix, keep) => {
                 let set = self.value(set, env);
-                self.is(&set, *ix)
+                self.matches_pattern(&set, *ix, *keep)
             }
             Expr::Text(value, op) => self.text_op(value, op, env),
             Expr::Attr(set, attr) => self.attr(set, *attr, env),
@@ -205,6 +206,7 @@ impl Vm<'_> {
         keys: &[u32],
         each: Option<&(u16, Box<Expr>)>,
         depth: Option<u32>,
+        stop: Option<u32>,
         env: &mut [Vals],
     ) -> Vals {
         let start = self.value(start, env);
@@ -227,7 +229,12 @@ impl Vm<'_> {
                     }
                 });
             }
-            frontier = next.iter().filter_map(|v| v.loc()).collect();
+            frontier = match stop {
+                None => next.iter().filter_map(|v| v.loc()).collect(),
+                Some(ix) => (self.matches_pattern(&next, ix, false).iter())
+                    .filter_map(|v| v.loc())
+                    .collect(),
+            };
             match each {
                 Some((slot, body)) if !next.is_empty() => {
                     found = self.bind(env, usize::from(*slot), next, body);
@@ -334,7 +341,7 @@ impl Vm<'_> {
         out.into_vals()
     }
 
-    pub(super) fn is(&mut self, set: &Vals, ix: u32) -> Vals {
+    pub(super) fn matches_pattern(&mut self, set: &Vals, ix: u32, keep: bool) -> Vals {
         let rules = &self.view.engine.image.plan.indexes[ix as usize];
         let mut w = Scratch::new(
             rules
@@ -357,6 +364,7 @@ impl Vm<'_> {
                 .iter()
                 .filter(fits)
                 .any(|r| self.matches(&mut w, &r.pattern, c, &[]))
+                == keep
             {
                 out.push(v);
             }

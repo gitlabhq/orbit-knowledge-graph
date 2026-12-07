@@ -32,7 +32,7 @@ modules:
       t_items(ROOT): >-
         text(reach($ROOT, child), count)
       t_leaves(ROOT): >-
-        reach($ROOT, child) | map(x => is(x, '(leaf)')) | text(join, ",")
+        reach($ROOT, child) | map(x => intersect(x, '(leaf)')) | text(join, ",")
       t_union(ROOT): >-
         text(union("a", "b", "a"), join, ",")
       t_intersect(ROOT): >-
@@ -60,11 +60,15 @@ modules:
       t_ancestors(ROOT): >-
         reach($ROOT, parent) | attr(kind) | text(join, ",")
       t_nearest_item(ROOT): >-
-        reach($ROOT, parent, a => is(a, '(item)')) | text(count)
+        reach($ROOT, parent, a => intersect(a, '(item)')) | text(count)
       t_depth1(ROOT): >-
         reach($ROOT, parent, 1) | attr(kind)
+      t_without_leaves(ROOT): >-
+        reach($ROOT, child) | difference('(leaf)') | attr(kind) | text(join, ",")
+      t_alternatives(ROOT):
+        '(item|leaf "x")': '"alt"'
       t_root_kind(ROOT): >-
-        reach($ROOT, parent, a => is(a, '(unit)')) | attr(kind)
+        reach($ROOT, parent, a => intersect(a, '(unit)')) | attr(kind)
     stages:
       mark:
         - stage: mark
@@ -88,6 +92,8 @@ modules:
                 #split=@$ROOT | t_split
                 #match=@$ROOT | t_match
                 #regex=@$ROOT | t_regex #join_empty=@$ROOT | t_join_empty
+                #without_leaves=@$ROOT | t_without_leaves
+            - '(leaf|item "x")': '#alt=@$ROOT | t_alternatives'
             - '(leaf "deep")': >-
                 #ancestors=@$ROOT | t_ancestors
                 #nearest_item=@$ROOT | t_nearest_item
@@ -123,6 +129,8 @@ expect:
   - "a #spread=1"
   - "a #union=a,b"
   - "a #whole=5"
+  - "a #without_leaves=item"
+  - "a/0 #alt=alt"
   - "a/1.0.0 #ancestors=item,unit"
   - "a/1.0.0 #depth1=item"
   - "a/1.0.0 #nearest_item=1"
