@@ -10,7 +10,6 @@ use crate::term::{Elem, Env};
 pub struct Std;
 
 impl Module for Std {
-    const NAME: &'static str = "std";
     fn functions() -> Vec<(&'static str, Native)> {
         vec![
             ("if", if_),

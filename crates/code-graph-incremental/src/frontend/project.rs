@@ -1,7 +1,6 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use tree_vm::Input;
-use tree_vm::Vocabulary;
 use tree_vm::{NodeSpec, Tree};
 
 #[derive(Clone)]
@@ -73,7 +72,7 @@ impl ProjectTree {
             .is_some()
     }
 
-    pub fn tree(&self, inputs: &[Input<'_>], lang: &Vocabulary) -> Tree {
+    pub fn tree(&self, inputs: &[Input<'_>]) -> Tree {
         let contents: FxHashMap<&str, &str> = inputs
             .iter()
             .filter_map(|input| Some((input.name, input.content.text()?)))
@@ -103,7 +102,7 @@ impl ProjectTree {
                 kids
             })
             .collect();
-        let mut tree = Tree::new(1, leaf(lang.kind("__root"), 0), "", "");
+        let mut tree = Tree::new(1, leaf(tree_vm::intern("__root"), 0), "", "");
         let mut path: Vec<&str> = Vec::new();
         let mut stack = vec![(0, tree.root(), 0)];
         while let Some((dir, parent, next)) = stack.pop() {
@@ -115,8 +114,8 @@ impl ProjectTree {
             let node = tree.node(
                 parent,
                 leaf(
-                    lang.kind(if is_file { "__file" } else { "__dir" }),
-                    lang.sym(segment),
+                    tree_vm::intern(if is_file { "__file" } else { "__dir" }),
+                    tree_vm::intern(segment),
                 ),
             );
             if !is_file {
@@ -127,7 +126,7 @@ impl ProjectTree {
             if let Some(spec) = self.parse_file(segment) {
                 let full = [path.as_slice(), &[segment]].concat().join("/");
                 if let Some(content) = contents.get(full.as_str()) {
-                    inline_config(content, &spec.format, node, &mut tree, lang);
+                    inline_config(content, &spec.format, node, &mut tree);
                 }
             }
         }
@@ -148,21 +147,21 @@ fn leaf(kind: u32, sym: u32) -> NodeSpec {
     }
 }
 
-fn inline_config(
-    content: &str,
-    format: &ParseFormat,
-    parent: u32,
-    tree: &mut Tree,
-    lang: &Vocabulary,
-) {
+fn inline_config(content: &str, format: &ParseFormat, parent: u32, tree: &mut Tree) {
     match format {
         ParseFormat::Raw(re) => {
             for cap in re.captures_iter(content) {
                 let Some(key) = cap.get(1) else { continue };
                 let Some(val) = cap.get(2) else { continue };
                 let val_str = val.as_str().strip_prefix("./").unwrap_or(val.as_str());
-                let field = tree.node(parent, leaf(lang.kind("__field"), lang.sym(key.as_str())));
-                tree.node(field, leaf(lang.kind("__str"), lang.sym(val_str)));
+                let field = tree.node(
+                    parent,
+                    leaf(tree_vm::intern("__field"), tree_vm::intern(key.as_str())),
+                );
+                tree.node(
+                    field,
+                    leaf(tree_vm::intern("__str"), tree_vm::intern(val_str)),
+                );
             }
         }
         _ => {
@@ -181,7 +180,7 @@ fn inline_config(
                 },
                 ParseFormat::Raw(_) => unreachable!(),
             };
-            emit_json_value(&value, parent, tree, lang);
+            emit_json_value(&value, parent, tree);
         }
     }
 }
@@ -253,33 +252,36 @@ fn toml_to_json(v: toml::Value) -> serde_json::Value {
     }
 }
 
-fn emit_json_value(val: &serde_json::Value, parent: u32, tree: &mut Tree, lang: &Vocabulary) {
+fn emit_json_value(val: &serde_json::Value, parent: u32, tree: &mut Tree) {
     match val {
         serde_json::Value::Object(map) => {
-            let obj = tree.node(parent, leaf(lang.kind("__obj"), 0));
+            let obj = tree.node(parent, leaf(tree_vm::intern("__obj"), 0));
             for (key, child) in map {
-                let field = tree.node(obj, leaf(lang.kind("__field"), lang.sym(key)));
-                emit_json_value(child, field, tree, lang);
+                let field = tree.node(obj, leaf(tree_vm::intern("__field"), tree_vm::intern(key)));
+                emit_json_value(child, field, tree);
             }
         }
         serde_json::Value::Array(arr) => {
-            let arr_node = tree.node(parent, leaf(lang.kind("__arr"), 0));
+            let arr_node = tree.node(parent, leaf(tree_vm::intern("__arr"), 0));
             for child in arr {
-                emit_json_value(child, arr_node, tree, lang);
+                emit_json_value(child, arr_node, tree);
             }
         }
         serde_json::Value::String(s) => {
-            tree.node(parent, leaf(lang.kind("__str"), lang.sym(s)));
+            tree.node(parent, leaf(tree_vm::intern("__str"), tree_vm::intern(s)));
         }
         serde_json::Value::Number(n) => {
-            tree.node(parent, leaf(lang.kind("__num"), lang.sym(&n.to_string())));
+            tree.node(
+                parent,
+                leaf(tree_vm::intern("__num"), tree_vm::intern(&n.to_string())),
+            );
         }
         serde_json::Value::Bool(b) => {
             tree.node(
                 parent,
                 leaf(
-                    lang.kind("__bool"),
-                    lang.sym(if *b { "true" } else { "false" }),
+                    tree_vm::intern("__bool"),
+                    tree_vm::intern(if *b { "true" } else { "false" }),
                 ),
             );
         }
@@ -297,7 +299,6 @@ mod tests {
         let nodes = std::thread::Builder::new()
             .stack_size(256 * 1024)
             .spawn(move || {
-                let lang = tree_vm::Vocabulary::default();
                 let input = Input {
                     name: &path,
                     grammar: None,
@@ -305,9 +306,7 @@ mod tests {
                     bytes: 0,
                     content: tree_vm::Content::Unread,
                 };
-                ProjectTree::default()
-                    .tree(&[input], lang.vocab())
-                    .node_count()
+                ProjectTree::default().tree(&[input]).node_count()
             })
             .unwrap()
             .join()

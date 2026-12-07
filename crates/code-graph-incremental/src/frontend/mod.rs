@@ -10,28 +10,25 @@ use tree_vm::Engine;
 use tree_vm::Input;
 use tree_vm::Meter;
 use tree_vm::Stop;
-use tree_vm::{NodeSpec, Tree, Vocabulary};
+use tree_vm::{NodeSpec, Tree};
 
 pub enum Grammar {
     TreeSitter(treesitter::Grammar),
-    Native(fn(&str, &Vocabulary, &str) -> Tree),
+    Native(fn(&str, &str) -> Tree),
 }
 
 impl Grammar {
     pub fn build(
         &self,
         input: Input<'_>,
-        vocab: &Vocabulary,
         max_depth: usize,
         limits: &Meter,
     ) -> Result<(Tree, Option<Stop>), Stop> {
         let source = input.content.text().unwrap_or("");
         match self {
-            Grammar::TreeSitter(grammar) => {
-                grammar.parse(source, vocab, input.name, limits, max_depth)
-            }
+            Grammar::TreeSitter(grammar) => grammar.parse(source, input.name, limits, max_depth),
             Grammar::Native(read) => {
-                let tree = read(source, vocab, input.name);
+                let tree = read(source, input.name);
                 limits.spend()?;
                 Ok((tree, None))
             }
@@ -122,5 +119,5 @@ pub fn parse(
         content: tree_vm::Content::Text(source),
     };
     let depth = engine.config().max_tree_depth;
-    language.grammar().build(input, engine.vocab(), depth, run)
+    language.grammar().build(input, depth, run)
 }

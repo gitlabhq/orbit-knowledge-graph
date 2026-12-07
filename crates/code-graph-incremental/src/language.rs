@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use tree_vm::{Axis, Content, Input, NodeSpec, Stop, Tree, Vocabulary};
+use tree_vm::{Axis, Content, Input, NodeSpec, Stop, Tree};
 
 use crate::frontend::Grammar;
 
@@ -237,34 +237,32 @@ impl tree_vm::Frontend for CodeGraph {
         &self,
         grammar: &str,
         inputs: &[Input<'_>],
-        vocab: &Vocabulary,
         config: &tree_vm::Config,
         limits: &tree_vm::Meter,
     ) -> Result<(Tree, Option<Stop>), Stop> {
         if let Some(project) = self.projects.get(grammar) {
-            return Ok((project.tree(inputs, vocab), None));
+            return Ok((project.tree(inputs), None));
         }
         let [input] = inputs else {
             unreachable!("a per-input grammar builds one input")
         };
         if grammar == "failures" {
-            return Ok((failed(input, vocab), None));
+            return Ok((failed(input), None));
         }
         let language = Language::named(grammar)
             .or_else(|| Language::from_alias(grammar))
             .ok_or_else(|| Stop::new("unknown_frontend", input.name, Axis::Fail, 0, 0))?;
-        let (mut tree, cut) =
-            (language.grammar()).build(*input, vocab, config.max_tree_depth, limits)?;
+        let (mut tree, cut) = (language.grammar()).build(*input, config.max_tree_depth, limits)?;
         tree.grammar(language.name());
         Ok((tree, cut))
     }
 }
 
-fn failed(input: &Input<'_>, vocab: &Vocabulary) -> Tree {
+fn failed(input: &Input<'_>) -> Tree {
     let root = NodeSpec {
-        kind: vocab.kind("__failed"),
+        kind: tree_vm::intern("__failed"),
         named: true,
-        sym: vocab.sym(input.name),
+        sym: tree_vm::intern(input.name),
         end: input.bytes as u32,
         ..Default::default()
     };
@@ -273,10 +271,10 @@ fn failed(input: &Input<'_>, vocab: &Vocabulary) -> Tree {
     if let Content::Skipped(reason) = input.content
         && !reason.is_empty()
     {
-        tree.tag(at, vocab.sym("reason"), vocab.sym(reason));
+        tree.tag(at, tree_vm::intern("reason"), tree_vm::intern(reason));
     }
     if let Some(language) = input.grammar {
-        tree.tag(at, vocab.sym("language"), vocab.sym(language));
+        tree.tag(at, tree_vm::intern("language"), tree_vm::intern(language));
     }
     tree
 }

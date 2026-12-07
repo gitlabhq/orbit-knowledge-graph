@@ -75,7 +75,7 @@ fn reaches_the_root(depth: usize) -> bool {
         )
         .unwrap();
         assert!(report.failures.is_empty(), "{:?}", report.failures.first());
-        let name = engine.vocab().known_kind("__name");
+        let name = tree_vm::intern("__name");
         state
             .nodes()
             .next()

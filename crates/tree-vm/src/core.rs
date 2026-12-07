@@ -5,7 +5,6 @@ use crate::term::Env;
 pub struct Core;
 
 impl Module for Core {
-    const NAME: &'static str = "core";
     fn functions() -> Vec<(&'static str, Native)> {
         vec![("edge", edge), ("emit", emit), ("parse", parse)]
     }

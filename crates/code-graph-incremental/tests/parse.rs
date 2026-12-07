@@ -29,7 +29,7 @@ fn parse_repo(engine: &Engine, family: &str, root: &Path) -> Vec<TreeBuilder> {
 }
 
 fn error_nodes(tree: &TreeBuilder, engine: &Engine) -> usize {
-    let error = engine.vocab().known_kind("ERROR");
+    let error = tree_vm::intern("ERROR");
     tree.view()
         .descendants()
         .filter(|c| c.kind() == error)

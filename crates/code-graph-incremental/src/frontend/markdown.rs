@@ -1,9 +1,8 @@
 use orbit_utils::markdown::{self, FRONT_MATTER_FIELDS, FRONT_MATTER_NAME, LineIndex};
 
 use tree_vm::Tree;
-use tree_vm::Vocabulary;
 
-pub fn parse(source: &str, lang: &Vocabulary, label: &str) -> Tree {
+pub fn parse(source: &str, label: &str) -> Tree {
     let lines = LineIndex::new(source);
     let node = |kind, sym, start, end| super::spanned(&lines, source, kind, sym, start, end);
     let document = markdown::parse(source);
@@ -22,7 +21,12 @@ pub fn parse(source: &str, lang: &Vocabulary, label: &str) -> Tree {
     });
     let mut tree = Tree::new(
         1 + front_matter_nodes + 4 * sections.len() + 2 * targets.len(),
-        node(lang.kind("document"), lang.sym(label), 0, source.len()),
+        node(
+            tree_vm::intern("document"),
+            tree_vm::intern(label),
+            0,
+            source.len(),
+        ),
         label,
         source,
     );
@@ -30,14 +34,14 @@ pub fn parse(source: &str, lang: &Vocabulary, label: &str) -> Tree {
     if let Some(block) = document.front_matter {
         let (start, end) = (block.start, block.end);
         let root = tree.root();
-        let id = tree.node(root, node(lang.kind("front_matter"), 0, start, end));
-        let name = lang.sym(FRONT_MATTER_NAME);
-        tree.node(id, node(lang.kind("name"), name, start, end));
-        tree.node(id, node(lang.kind("segment"), name, start, end));
+        let id = tree.node(root, node(tree_vm::intern("front_matter"), 0, start, end));
+        let name = tree_vm::intern(FRONT_MATTER_NAME);
+        tree.node(id, node(tree_vm::intern("name"), name, start, end));
+        tree.node(id, node(tree_vm::intern("segment"), name, start, end));
         for (field, value) in FRONT_MATTER_FIELDS.iter().zip(&block.values) {
             if !value.is_empty() {
-                let kind = lang.kind(&format!("__{}", field.column));
-                tree.node(id, node(kind, lang.sym(value), start, end));
+                let kind = tree_vm::intern(&format!("__{}", field.column));
+                tree.node(id, node(kind, tree_vm::intern(value), start, end));
             }
         }
     }
@@ -47,15 +51,18 @@ pub fn parse(source: &str, lang: &Vocabulary, label: &str) -> Tree {
         let parent = section.parent.map_or(tree.root(), |index| ids[index]);
         let id = tree.node(
             parent,
-            node(lang.kind("section"), 0, section.start, section.end),
+            node(tree_vm::intern("section"), 0, section.start, section.end),
         );
         let (start, end) = (section.start, section.heading_end);
-        let name = lang.sym(&section.name);
-        let segment = lang.sym(&section.segment);
-        let anchor = lang.sym(&section.anchor);
-        tree.node(id, node(lang.kind("heading"), name, start, end));
-        tree.node(id, node(lang.kind("section_key"), segment, start, end));
-        tree.node(id, node(lang.kind("__anchor"), anchor, start, end));
+        let name = tree_vm::intern(&section.name);
+        let segment = tree_vm::intern(&section.segment);
+        let anchor = tree_vm::intern(&section.anchor);
+        tree.node(id, node(tree_vm::intern("heading"), name, start, end));
+        tree.node(
+            id,
+            node(tree_vm::intern("section_key"), segment, start, end),
+        );
+        tree.node(id, node(tree_vm::intern("__anchor"), anchor, start, end));
         ids.push(id);
     }
     for fence in fences(source) {
@@ -66,20 +73,33 @@ pub fn parse(source: &str, lang: &Vocabulary, label: &str) -> Tree {
             .max_by_key(|(_, s)| s.start)
             .map_or(tree.root(), |(at, _)| ids[at]);
         let (start, end) = (fence.start, fence.end);
-        let block = tree.node(parent, node(lang.kind("code_block"), 0, start, end));
-        let info = lang.sym(fence.info);
-        tree.node(block, node(lang.kind("code_info"), info, start, start));
+        let block = tree.node(parent, node(tree_vm::intern("code_block"), 0, start, end));
+        let info = tree_vm::intern(fence.info);
+        tree.node(
+            block,
+            node(tree_vm::intern("code_info"), info, start, start),
+        );
     }
     let end = source.len();
     for target in targets {
         let link = tree.node(
             tree.root(),
-            node(lang.kind("__link"), lang.sym(&target.path), end, end),
+            node(
+                tree_vm::intern("__link"),
+                tree_vm::intern(&target.path),
+                end,
+                end,
+            ),
         );
         if let Some(anchor) = target.anchor {
             tree.node(
                 link,
-                node(lang.kind("__anchor"), lang.sym(&anchor), end, end),
+                node(
+                    tree_vm::intern("__anchor"),
+                    tree_vm::intern(&anchor),
+                    end,
+                    end,
+                ),
             );
         }
     }

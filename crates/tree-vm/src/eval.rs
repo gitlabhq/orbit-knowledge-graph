@@ -48,7 +48,6 @@ pub struct Define {
 }
 
 pub trait Module {
-    const NAME: &'static str;
     fn functions() -> Vec<(&'static str, Native)>;
 }
 

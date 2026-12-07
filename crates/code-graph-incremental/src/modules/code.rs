@@ -5,8 +5,6 @@ use tree_vm::{Call, Cx, Env, Loc, Module, Native, Val, Vals, intern};
 pub struct Code;
 
 impl Module for Code {
-    const NAME: &'static str = "code";
-
     fn functions() -> Vec<(&'static str, Native)> {
         vec![
             ("instances", instances),

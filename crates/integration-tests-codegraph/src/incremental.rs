@@ -376,18 +376,17 @@ fn failure(test: String, message: String) -> Failure {
 }
 
 fn check_graph(engine: &Engine, state: &Session, graph: &GraphCheck) -> Vec<Failure> {
-    let vocab = engine.vocab();
     let label = |c: tree_vm::Node| {
         let sym = c
-            .child_sym(vocab.known_kind("__defname"))
-            .or(c.child_sym(vocab.known_kind("__name")))
+            .child_sym(tree_vm::intern("__defname"))
+            .or(c.child_sym(tree_vm::intern("__name")))
             .or(c.sym_opt())
             .unwrap_or(0);
-        vocab.text(sym).to_string()
+        tree_vm::resolve(sym).to_string()
     };
     let mut failures = Vec::new();
     for (kind, want) in &graph.edges {
-        let Some(edge_kind) = vocab.edge_kind(kind) else {
+        let Some(edge_kind) = engine.edge_kind(kind) else {
             failures.push(failure(format!("edges {kind}"), "no such edge kind".into()));
             continue;
         };
@@ -407,7 +406,7 @@ fn check_graph(engine: &Engine, state: &Session, graph: &GraphCheck) -> Vec<Fail
         }
     }
     for (kind, check) in &graph.nodes {
-        let k = vocab.known_kind(kind);
+        let k = tree_vm::intern(kind);
         let nodes: Vec<_> = state
             .nodes()
             .flat_map(|root| root.preorder(|_| true).into_iter().skip(1))

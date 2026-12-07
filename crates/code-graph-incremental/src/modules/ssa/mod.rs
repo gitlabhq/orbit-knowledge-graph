@@ -144,8 +144,6 @@ enum Fact {
 }
 
 impl Module for Ssa {
-    const NAME: &'static str = "ssa";
-
     fn functions() -> Vec<(&'static str, Native)> {
         vec![("build", build)]
     }

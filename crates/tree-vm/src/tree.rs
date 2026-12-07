@@ -7,35 +7,6 @@ use crate::base::{Loc, Val, intern, preorder, resolve};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EdgeKind(pub u16);
 
-#[derive(Default)]
-pub struct Vocabulary {
-    pub edges: Vec<String>,
-}
-
-impl Vocabulary {
-    pub fn kind(&self, s: &str) -> u32 {
-        intern(s)
-    }
-    pub fn known_kind(&self, s: &str) -> u32 {
-        intern(s)
-    }
-    pub fn field(&self, s: &str) -> u32 {
-        intern(s)
-    }
-    pub fn sym(&self, s: &str) -> u32 {
-        intern(s)
-    }
-    pub fn text(&self, s: u32) -> &'static str {
-        resolve(s)
-    }
-    pub fn edge_kind(&self, s: &str) -> Option<EdgeKind> {
-        self.edges
-            .iter()
-            .position(|e| e == s)
-            .map(|i| EdgeKind(i as u16))
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NodeSpec {
     pub kind: u32,

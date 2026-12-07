@@ -1,6 +1,5 @@
 use std::ops::ControlFlow;
 
-use tree_vm::Vocabulary;
 use tree_vm::{Axis, Stop};
 use tree_vm::{NodeSpec, Tree};
 
@@ -17,7 +16,6 @@ impl Grammar {
     pub fn parse(
         &self,
         source: &str,
-        lang: &Vocabulary,
         label: &str,
         sentinel: &tree_vm::Meter,
         max_depth: usize,
@@ -25,7 +23,7 @@ impl Grammar {
         sentinel.spend()?;
         CACHE.with(|cache| {
             let mut c = cache.borrow_mut();
-            c.ensure(self, lang);
+            c.ensure(self);
             c.parser.reset();
             let mut stopped = None;
             let mut guard = parse_guard();
@@ -53,9 +51,8 @@ impl Grammar {
                     stopped.unwrap_or_else(|| Stop::new("parse", label, Axis::Fail, 0, 0))
                 })?;
             sentinel.spend()?;
-            let (tree, depth) = from_tree_sitter(
-                source, &ts_tree, lang, &c.kinds, &c.fields, label, max_depth,
-            );
+            let (tree, depth) =
+                from_tree_sitter(source, &ts_tree, &c.kinds, &c.fields, label, max_depth);
             sentinel.spend()?;
             let cut = depth.map(|depth| Stop::cut("depth", label, depth as u64, max_depth as u64));
             Ok((tree, cut))
@@ -83,7 +80,6 @@ fn node(ts: tree_sitter::Node, kind: u32, field: u32, sym: u32) -> NodeSpec {
 fn from_tree_sitter(
     source: &str,
     ts_tree: &tree_sitter::Tree,
-    lang: &Vocabulary,
     kind_map: &[u32],
     field_map: &[u32],
     label: &str,
@@ -93,16 +89,16 @@ fn from_tree_sitter(
     let mut cursor = ts_root.walk();
 
     let kind = match ts_root.is_error() {
-        true => lang.kind("__source_file"),
+        true => tree_vm::intern("__source_file"),
         false => kind_map
             .get(ts_root.kind_id() as usize)
             .copied()
             .unwrap_or(0),
     };
     let root_sym = if !label.is_empty() {
-        lang.sym(label)
+        tree_vm::intern(label)
     } else if ts_root.is_named() {
-        lang.sym(&source[ts_root.start_byte()..ts_root.end_byte()])
+        tree_vm::intern(&source[ts_root.start_byte()..ts_root.end_byte()])
     } else {
         0
     };
@@ -158,19 +154,19 @@ struct TsCache {
 }
 
 impl TsCache {
-    fn ensure(&mut self, grammar: &Grammar, lang: &Vocabulary) {
+    fn ensure(&mut self, grammar: &Grammar) {
         let key = grammar.name;
         if self.lang == Some(key) {
             return;
         }
         let ts = &grammar.language;
         self.kinds = (0..ts.node_kind_count() as u16)
-            .map(|id| ts.node_kind_for_id(id).map_or(0, |s| lang.kind(s)))
+            .map(|id| ts.node_kind_for_id(id).map_or(0, |s| tree_vm::intern(s)))
             .collect();
         self.fields = std::iter::once(0)
             .chain(
                 (1..=ts.field_count() as u16)
-                    .map(|id| ts.field_name_for_id(id).map_or(0, |s| lang.field(s))),
+                    .map(|id| ts.field_name_for_id(id).map_or(0, |s| tree_vm::intern(s))),
             )
             .collect();
         self.parser
@@ -227,9 +223,7 @@ mod tests {
     }
 
     fn parse(source: &str, name: &str, label: &str) -> Result<Tree, Stop> {
-        let vocab = tree_vm::Vocabulary::default();
-        (grammar(name).parse(source, vocab.vocab(), label, &tree_vm::Meter::none(), 0))
-            .map(|(tree, _)| tree)
+        (grammar(name).parse(source, label, &tree_vm::Meter::none(), 0)).map(|(tree, _)| tree)
     }
 
     #[test]
@@ -260,15 +254,8 @@ mod tests {
         let levels = 50_000;
         let source = format!("{}{}", "{\n".repeat(levels), "}\n".repeat(levels));
         let started = cpu_time::ThreadTime::now();
-        let vocab = tree_vm::Vocabulary::default();
         let killed = grammar("javascript")
-            .parse(
-                &source,
-                vocab.vocab(),
-                "deep.js",
-                &tree_vm::Meter::none(),
-                10,
-            )
+            .parse(&source, "deep.js", &tree_vm::Meter::none(), 10)
             .unwrap()
             .1
             .unwrap();
@@ -279,15 +266,8 @@ mod tests {
     #[test]
     fn a_tree_cut_at_the_depth_limit_reports_its_real_depth() {
         let source = format!("x = {}1{}\n", "[".repeat(50), "]".repeat(50));
-        let vocab = tree_vm::Vocabulary::default();
         let killed = grammar("python")
-            .parse(
-                &source,
-                vocab.vocab(),
-                "deep.py",
-                &tree_vm::Meter::none(),
-                10,
-            )
+            .parse(&source, "deep.py", &tree_vm::Meter::none(), 10)
             .unwrap()
             .1
             .unwrap();
@@ -301,10 +281,9 @@ mod tests {
         let sentinel = tree_vm::Meter::none().cancel(Arc::new(move || {
             observed.fetch_add(1, Ordering::Relaxed) > 0
         }));
-        let lang = tree_vm::Vocabulary::default();
         let source = "def example():\n    return 42\n".repeat(20000);
         let error = grammar("python")
-            .parse(&source, lang.vocab(), "large.py", &sentinel, 0)
+            .parse(&source, "large.py", &sentinel, 0)
             .err()
             .unwrap();
         assert_eq!(error.label, "cancelled");
