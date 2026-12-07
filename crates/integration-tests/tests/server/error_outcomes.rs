@@ -252,7 +252,7 @@ async fn compiler_rejections_are_counted_with_their_own_reason() {
 
     for (request, reason) in [
         (malformed(QueryLanguage::Json), "parse"),
-        (malformed(QueryLanguage::Gql), "parse"),
+        (malformed(QueryLanguage::Gql), "schema"),
         (request(unknown_entity), "ontology"),
     ] {
         let before = server.rejections(reason);
