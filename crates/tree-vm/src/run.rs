@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::base::{Error, Loc, Val, intern};
 use crate::eval::{Body, Case, Cx, Function, Native, Program, Scope};
 use crate::load::{self, Y};
-use crate::store::{Block, Edge, Store};
+use crate::store::{Block, Edge, Reads, Store};
 use crate::term::Elem;
 use crate::tree::{NONE, Tree};
 use crate::{Meter, Stop};
@@ -423,7 +423,7 @@ fn cx<'a>(plan: &'a Plan, store: &'a mut Store, out: &'a mut Vec<u8>, scope: usi
         store,
         anchor: Loc::default(),
         scope,
-        reads: vec![Vec::new()],
+        reads: vec![Default::default()],
         busy: FxHashMap::default(),
         cyclic: usize::MAX,
         out,
@@ -473,7 +473,7 @@ pub fn walk(
         }
     }
     for (pi, phase) in plan.phases.iter().enumerate() {
-        let mut seen: Vec<Option<Vec<(Block, u64)>>> = vec![None; store.files.len()];
+        let mut seen: Vec<Option<Reads>> = vec![None; store.files.len()];
         let mut chunks = vec![Vec::new(); seen.len()];
         let mut wrote: Vec<Vec<_>> = vec![Vec::new(); seen.len()];
         while let Some(f) = (0..seen.len()).find(|&f| {
@@ -484,7 +484,7 @@ pub fn walk(
         }) {
             meter.spend()?;
             let host = store.files[f].scope as usize;
-            let mut reads = Vec::new();
+            let mut reads = Reads::default();
             chunks[f].clear();
             let old = std::mem::take(&mut wrote[f]);
             let mut regions = vec![(NONE, host, None)];
@@ -536,7 +536,7 @@ fn run_pass(
     (f, start, scope): (u32, u32, usize),
     pass: &Pass,
     children_first: bool,
-    reads: &mut Vec<(Block, u64)>,
+    reads: &mut Reads,
 ) -> bool {
     if pass.groups.is_empty() {
         return false;

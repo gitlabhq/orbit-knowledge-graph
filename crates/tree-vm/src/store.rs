@@ -7,6 +7,7 @@ use crate::tree::{Node, Tree};
 pub enum Block {
     Tree(u32),
     Edge(u32, u16, bool),
+    Set(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -31,6 +32,8 @@ pub struct File {
     pub scope: u32,
 }
 
+pub type Reads = FxHashMap<Block, u64>;
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Key {
     Call(u32, Vec<Val>),
@@ -41,7 +44,7 @@ pub enum Key {
 #[derive(Clone, Default)]
 pub struct Row {
     pub vals: Vals,
-    pub reads: Vec<(Block, u64)>,
+    pub reads: Reads,
     pub wrote: Vec<(u16, Loc, Edge)>,
     pub out: Vec<u8>,
     pub map: FxHashMap<u32, Vec<Loc>>,
@@ -52,6 +55,7 @@ pub struct Store {
     pub files: Vec<File>,
     pub kinds: usize,
     pub derived: FxHashMap<Key, Row>,
+    pub sets: FxHashMap<u32, u64>,
 }
 
 impl Store {
@@ -82,6 +86,7 @@ impl Store {
         match b {
             Block::Tree(f) => self.files[f as usize].version,
             Block::Edge(f, k, d) => self.files[f as usize].edges[k as usize][d as usize].version,
+            Block::Set(s) => self.sets.get(&s).copied().unwrap_or(0),
         }
     }
     pub fn row(&self, key: &Key) -> Option<&Row> {
@@ -92,6 +97,7 @@ impl Store {
     pub fn tree_mut(&mut self, f: u32) -> &mut Tree {
         let file = &mut self.files[f as usize];
         file.version += 1;
+        *self.sets.entry(file.set).or_default() += 1;
         &mut file.tree
     }
     pub fn link(&mut self, kind: u16, from: Loc, e: Edge) {

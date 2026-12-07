@@ -3,7 +3,7 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 
 use crate::base::{Loc, Val, Vals, dedup, intern, resolve};
-use crate::store::{Block, Edge, Key, Row, Store};
+use crate::store::{Block, Edge, Key, Reads, Row, Store};
 use crate::term::{self, Build, Elem, Env};
 use crate::tree::{NONE, Node};
 
@@ -77,7 +77,7 @@ pub struct Cx<'a> {
     pub store: &'a mut Store,
     pub anchor: Loc,
     pub scope: usize,
-    pub reads: Vec<Vec<(Block, u64)>>,
+    pub reads: Vec<Reads>,
     pub busy: FxHashMap<Key, (usize, Vals, bool)>,
     pub cyclic: usize,
     pub out: &'a mut Vec<u8>,
@@ -90,14 +90,14 @@ pub struct Cx<'a> {
 impl Cx<'_> {
     pub fn read(&mut self, b: Block) {
         let v = self.store.version(b);
-        self.merge(&[(b, v)]);
-    }
-    pub fn merge(&mut self, reads: &[(Block, u64)]) {
         if let Some(top) = self.reads.last_mut() {
-            for r in reads {
-                if !top.iter().any(|x| x.0 == r.0) {
-                    top.push(*r);
-                }
+            top.entry(b).or_insert(v);
+        }
+    }
+    pub fn merge(&mut self, reads: &Reads) {
+        if let Some(top) = self.reads.last_mut() {
+            for (b, v) in reads {
+                top.entry(*b).or_insert(*v);
             }
         }
     }
@@ -200,7 +200,7 @@ impl Cx<'_> {
     }
     pub fn build(&mut self, t: &Elem, env: &Env) -> Vals {
         let at = self.anchor;
-        self.store.files[at.tree as usize].version += 1;
+        self.store.tree_mut(at.tree);
         let mut out = Vec::new();
         term::build(
             self,
@@ -280,7 +280,7 @@ impl Cx<'_> {
         let env: Env = d.params.iter().copied().zip(args).collect();
         let (vals, reads) = stacker::maybe_grow(1 << 16, 1 << 22, || {
             loop {
-                self.reads.push(Vec::new());
+                self.reads.push(Reads::default());
                 let vals = match &d.body {
                     Body::Expr(e) => self.eval(e, &env),
                     Body::Cases(cases) => self.cases(cases, &env),
@@ -354,7 +354,7 @@ impl Cx<'_> {
         self.read(block);
         let key = Key::Owner(at.tree);
         if self.store.row(&key).is_none() {
-            let reads = vec![(block, self.store.version(block))];
+            let reads = Reads::from_iter([(block, self.store.version(block))]);
             let row = Row {
                 reads,
                 ..Row::default()

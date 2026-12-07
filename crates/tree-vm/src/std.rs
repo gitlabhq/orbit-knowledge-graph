@@ -206,9 +206,6 @@ fn roots(cx: &mut Cx<'_>, set: &Vals) -> Vec<Loc> {
                         });
                     }
                 }
-                for i in 0..out.len() {
-                    cx.read(Block::Tree(out[i].tree));
-                }
             }
             _ => {}
         }
@@ -332,8 +329,8 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
     };
     let root = cx.program.root;
     let mut out = Vals::new();
-    for r in roots(cx, from) {
-        let mut args = vec![Val::Node(r), Val::Int(cx.scope as i64)];
+    for v in live(from) {
+        let mut args = vec![v, Val::Int(cx.scope as i64)];
         for (name, vals) in env.iter().filter(|x| x.0 != root) {
             args.push(Val::Sym(*name));
             args.extend(vals.iter().copied());
@@ -341,10 +338,21 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
         }
         let id = Key::Index(c as *const Call as usize, args);
         if cx.store.row(&id).is_none() {
-            cx.reads.push(Vec::new());
-            let (all, map) = build_index(cx, c, env, r, t, key.is_some());
-            let reads = cx.reads.pop().unwrap_or_default();
-            let vals = all.into_iter().map(Val::Node).collect();
+            cx.reads.push(Default::default());
+            let (mut vals, mut map) = (Vals::new(), FxHashMap::<u32, Vec<Loc>>::default());
+            for r in roots(cx, &v.one()) {
+                let (all, m) = build_index(cx, c, env, r, t, key.is_some());
+                vals.extend(all.into_iter().map(Val::Node));
+                for (k, ls) in m {
+                    map.entry(k).or_default().extend(ls);
+                }
+            }
+            let mut reads = cx.reads.pop().unwrap_or_default();
+            if let Val::Sym(s) = v {
+                let files = &cx.store.files;
+                reads.retain(|b, _| !matches!(b, Block::Tree(t) if files[*t as usize].set == s));
+                reads.insert(Block::Set(s), cx.store.version(Block::Set(s)));
+            }
             let row = Row {
                 vals,
                 reads,
