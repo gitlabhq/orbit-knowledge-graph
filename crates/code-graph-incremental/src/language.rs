@@ -116,7 +116,7 @@ impl Language {
     /// The language whose route claims `path` when every route is enabled.
     pub fn from_path(path: &str) -> Option<Self> {
         static ALL: LazyLock<tree_vm::Routing> = LazyLock::new(|| routing(&[]));
-        ALL.route(path).and_then(Self::named)
+        (ALL.route)(path).and_then(Self::named)
     }
 
     pub fn from_alias(s: &str) -> Option<Self> {
@@ -150,7 +150,7 @@ pub fn members(group: &str) -> Vec<&'static str> {
 /// Routes each language's files to it, extensions before names, and each group of languages to
 /// one project tree; `enabled` names the languages that claim files, or all when empty.
 pub fn routing(enabled: &[&str]) -> tree_vm::Routing {
-    use tree_vm::{Pattern, Route, Rule, WholeSet};
+    use tree_vm::{Route, WholeSet};
     let project = |l: Language| format!("project.{}", l.group());
     let routes = Language::all()
         .map(|l| Route {
@@ -161,7 +161,7 @@ pub fn routing(enabled: &[&str]) -> tree_vm::Routing {
         })
         .collect();
     let by_extension = Language::all().map(|l| Rule {
-        route: l.name().into(),
+        route: l.name(),
         any: l.extensions().iter().cloned().map(Pattern::Tail).collect(),
         except: Vec::new(),
     });
@@ -175,7 +175,7 @@ pub fn routing(enabled: &[&str]) -> tree_vm::Routing {
             .map(|e| Pattern::Ends(format!(".{e}")))
             .collect();
         Some(Rule {
-            route: l.name().into(),
+            route: l.name(),
             any,
             except,
         })
@@ -192,11 +192,44 @@ pub fn routing(enabled: &[&str]) -> tree_vm::Routing {
         }
     }
     sets.sort_by(|a, b| a.name.cmp(&b.name));
+    let rules: Vec<Rule> = by_extension.chain(by_name).collect();
+    let enabled: Vec<String> = enabled.iter().map(|&l| l.into()).collect();
+    let route = move |path: &str| {
+        let hit = |p: &Pattern| p.hit(path);
+        (rules.iter())
+            .filter(|r| enabled.is_empty() || enabled.iter().any(|e| e == r.route))
+            .find(|r| r.any.iter().any(hit) && !r.except.iter().any(hit))
+            .map(|r| r.route)
+    };
     tree_vm::Routing {
         routes,
-        rules: by_extension.chain(by_name).collect(),
         sets,
-        enabled: enabled.iter().map(|&l| l.into()).collect(),
+        route: std::sync::Arc::new(route),
+    }
+}
+
+enum Pattern {
+    Tail(String),
+    Is(String),
+    Starts(String),
+    Ends(String),
+}
+
+struct Rule {
+    route: &'static str,
+    any: Vec<Pattern>,
+    except: Vec<Pattern>,
+}
+
+impl Pattern {
+    fn hit(&self, path: &str) -> bool {
+        let base = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+        match self {
+            Pattern::Tail(e) => base.rsplit_once('.').is_some_and(|(_, x)| x == e),
+            Pattern::Is(s) => base == *s,
+            Pattern::Starts(s) => base.starts_with(s.as_str()),
+            Pattern::Ends(s) => base.ends_with(s.as_str()),
+        }
     }
 }
 

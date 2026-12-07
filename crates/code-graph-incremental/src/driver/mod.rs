@@ -17,7 +17,7 @@ pub fn candidates<'a>(
 ) -> impl Iterator<Item = &'a File<'static, ()>> {
     repository
         .files()
-        .filter(|file| file.keeps() && routing.route(&file.path).is_some())
+        .filter(|file| file.keeps() && (routing.route)(&file.path).is_some())
         .take(if max_files == 0 {
             usize::MAX
         } else {

@@ -436,6 +436,7 @@ pub struct Plan {
     pub mount_kind: u32,
     pub settings: Vec<FxHashMap<String, Vec<Vec<String>>>>,
     pub failures: FxHashMap<String, String>,
+    pub sets: FxHashMap<String, u32>,
 }
 
 struct Module {
@@ -721,6 +722,13 @@ pub fn plan(
         ),
         settings,
         failures,
+        sets: p
+            .get("tree_sets")
+            .map(Y::map)
+            .unwrap_or_default()
+            .iter()
+            .map(|(name, role)| (role.str().to_owned(), intern(name)))
+            .collect(),
     })
 }
 

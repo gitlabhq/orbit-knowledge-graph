@@ -62,26 +62,11 @@ pub trait Frontend: Send + Sync {
 }
 
 #[derive(Clone, Debug)]
-pub enum Pattern {
-    Tail(String),
-    Is(String),
-    Starts(String),
-    Ends(String),
-}
-
-#[derive(Clone, Debug)]
 pub struct Route {
     pub name: String,
     pub reads: Vec<String>,
     pub embeds: Vec<String>,
     pub sees: Vec<String>,
-}
-
-#[derive(Clone, Debug)]
-pub struct Rule {
-    pub route: String,
-    pub any: Vec<Pattern>,
-    pub except: Vec<Pattern>,
 }
 
 #[derive(Clone, Debug)]
@@ -91,35 +76,11 @@ pub struct WholeSet {
     pub scopes: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone)]
 pub struct Routing {
     pub routes: Vec<Route>,
-    pub rules: Vec<Rule>,
     pub sets: Vec<WholeSet>,
-    pub enabled: Vec<String>,
-}
-
-impl Pattern {
-    fn hit(&self, path: &str) -> bool {
-        let base = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
-        let base = base.as_str();
-        match self {
-            Pattern::Tail(e) => base.rsplit_once('.').is_some_and(|(_, x)| x == e),
-            Pattern::Is(s) => base == s,
-            Pattern::Starts(s) => base.starts_with(s.as_str()),
-            Pattern::Ends(s) => base.ends_with(s.as_str()),
-        }
-    }
-}
-
-impl Routing {
-    pub fn route(&self, path: &str) -> Option<&str> {
-        self.rules
-            .iter()
-            .filter(|r| self.enabled.is_empty() || self.enabled.contains(&r.route))
-            .find(|r| r.any.iter().any(|p| p.hit(path)) && !r.except.iter().any(|p| p.hit(path)))
-            .map(|r| r.route.as_str())
-    }
+    pub route: Arc<dyn Fn(&str) -> Option<&'static str> + Send + Sync>,
 }
 
 pub struct PipelineSource {
@@ -226,6 +187,7 @@ pub struct Session {
     held: Vec<(String, Fingerprint, Option<String>)>,
     store: Store,
     failures: Vec<Failure>,
+    files: u32,
 }
 
 pub struct Link<'a> {
@@ -245,7 +207,7 @@ impl Session {
         self.store
             .files
             .iter()
-            .filter(|f| f.set == intern("files"))
+            .filter(|f| f.set == self.files)
             .map(|f| f.tree.name.as_str())
     }
     pub fn failures(&self) -> &[Failure] {
@@ -383,10 +345,11 @@ impl Engine {
             ..Store::default()
         };
         let mut failures = Vec::new();
-        let (files, project, failed) = (intern("files"), intern("project"), intern("failures"));
+        let set = |role: &str| self.plan.sets.get(role).copied().unwrap_or(0);
+        let (files, failed) = (set("per_input"), set("failures"));
         let mut routed: Vec<(usize, &str)> = Vec::new();
         for (idx, (name, print, text, skipped)) in held.iter().enumerate() {
-            let Some(route) = self.routing.route(name) else {
+            let Some(route) = (self.routing.route)(name) else {
                 continue;
             };
             let scope = self.scope(route);
@@ -401,9 +364,9 @@ impl Engine {
                     bytes: 0,
                     content: Content::Skipped(&reason),
                 };
-                if let Ok((t, _)) = self
-                    .frontend
-                    .build("failures", &[input], &self.config, meter)
+                if let Ok((t, _)) =
+                    self.frontend
+                        .build(resolve(failed), &[input], &self.config, meter)
                 {
                     store.add(t, failed, scope);
                 }
@@ -482,7 +445,7 @@ impl Engine {
                 .build(&set.name, &members, &self.config, meter)
             {
                 let scope = set.scopes.first().map_or(0, |s| self.scope(s));
-                store.add(t, project, scope);
+                store.add(t, intern(&set.of), scope);
             }
         }
         let mut out = Vec::new();
@@ -512,6 +475,7 @@ impl Engine {
                 held,
                 store,
                 failures,
+                files,
             },
             Report {
                 output: Output { bytes: out },
