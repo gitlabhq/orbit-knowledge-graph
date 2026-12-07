@@ -177,7 +177,7 @@ impl Effects {
 
 pub(crate) struct Record {
     pub(crate) value: Value,
-    pub(crate) reads: Reads,
+    pub(crate) reads: Box<[Read]>,
     pub(crate) effects: Option<Box<Effects>>,
 }
 
@@ -186,7 +186,7 @@ impl Record {
         let empty = effects.len() == [0; 3];
         Record {
             value,
-            reads,
+            reads: reads.into_boxed_slice(),
             effects: (!empty).then(|| Box::new(effects)),
         }
     }
