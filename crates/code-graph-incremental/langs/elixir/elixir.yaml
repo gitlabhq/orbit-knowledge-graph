@@ -13,6 +13,7 @@ data:
     Record, Regex, Registry, Stream, String, StringIO, Supervisor, System, Task, Time, Tuple, URI, Version]
 
 define:
+  override other_parts(ROOT): 'type_parts($ROOT)'
   override imported_name(name, at):
     body: >-
       reach(file(at), '(__import $ROOT:__name)' by local_name($ROOT), key: name) | target_of

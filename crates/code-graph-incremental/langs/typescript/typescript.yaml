@@ -30,6 +30,7 @@ data:
   loops: [for_statement, for_in_statement, while_statement, do_statement]
 
 define:
+  override other_parts(ROOT): 'type_parts($ROOT)'
   override single_role(ROOT):
     '(__def (__property))': '$ROOT'
   written(ROOT):

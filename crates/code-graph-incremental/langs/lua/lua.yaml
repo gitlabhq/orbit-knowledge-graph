@@ -10,6 +10,9 @@ data:
   external: [coroutine, debug, io, math, os, package, string, table, utf8]
   loops: [for_statement, while_statement, repeat_statement]
 
+define:
+  override other_parts(ROOT): 'type_parts($ROOT)'
+
 stages:
   canonicalize:
     - stage: imports

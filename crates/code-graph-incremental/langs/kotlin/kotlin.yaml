@@ -33,6 +33,7 @@ data:
   impl_calls: true
 
 define:
+  override other_parts(ROOT): 'type_parts($ROOT)'
   file_at(path):
     body: >-
       super(path)

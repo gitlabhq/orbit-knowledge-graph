@@ -6,6 +6,7 @@ module:
   files: { extensions: [tf, tfvars, hcl], grammar: hcl }
 
 define:
+  override other_parts(ROOT): 'type_parts($ROOT)'
   override single_role(ROOT):
     '(__def (__impl))': '$ROOT'
     '_': 'super(ROOT)'

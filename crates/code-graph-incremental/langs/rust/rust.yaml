@@ -15,6 +15,7 @@ data:
   diverging_macros: [panic, unreachable, todo, unimplemented]
 
 define:
+  override other_parts(ROOT): 'type_parts($ROOT)'
   override modules(ROOT):
     '(__import (__source "/^crate::/")) when crate_src($ROOT)': 'locate("roots", crate_src($ROOT) | join_path($ROOT | attr(tag: resolved_source)))'
     '_': 'super($ROOT)'

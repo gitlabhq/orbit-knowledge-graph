@@ -276,7 +276,8 @@ define:
     declared(owner, name, role)
     or other_parts(owner) | declared(name, role)
     or union(owner, other_parts(owner)) | supers | members(name, role)
-  other_parts(ROOT):
+  other_parts(ROOT): none
+  type_parts(ROOT):
     body:
       '(__def (__impl))': 'same_parts($ROOT) | same_arity($ROOT)'
       '_': 'impl_parts($ROOT) | same_arity($ROOT)'
