@@ -50,7 +50,7 @@ define:
       '_': 'super(name, module)'
   paired(name, header):
     body:
-      '_ when reach(header, ''(_ $N:__defname)'', key: name)': 'map(reach(files, ''(__def $N:__defname)'', key: name), d => implemented(d, header))'
+      '_ when reach(header, ''(__defname)'' by $ROOT, key: name)': 'map(reach(files, ''(__def $N:__defname)'', key: name), d => implemented(d, header))'
   implemented(ROOT, header):
     '_ when intersect(reach(file($ROOT), ''(__import)'' by "x", key: "x") | modules, header)': '$ROOT'
 
