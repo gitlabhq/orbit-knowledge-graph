@@ -89,7 +89,6 @@ steps:
         RETURN w.id, n.id
     expect:
       node_count: 0
-      skip_requirements: ["node_ids", "relationship:HAS_NOTE"]
 
   - query:
       json: |
@@ -109,7 +108,6 @@ steps:
     expect:
       row_count: 1
       row_values: [{ c: 1 }]
-      skip_requirements: ["node_ids", "relationship:HAS_NOTE"]
 
   - query:
       json: |
@@ -129,7 +127,6 @@ steps:
     expect:
       row_count: 1
       row_values: [{ c: 1 }]
-      skip_requirements: ["node_ids", "relationship:HAS_NOTE"]
 
   - query:
       json: |
@@ -149,7 +146,6 @@ steps:
     expect:
       row_count: 1
       row_values: [{ c: 5 }]
-      skip_requirements: ["filter:project_id", "relationship:HAS_NOTE"]
 
   - query:
       json: |
@@ -169,4 +165,3 @@ steps:
     expect:
       row_count: 1
       row_values: [{ c: 1 }]
-      skip_requirements: ["node_ids", "relationship:HAS_NOTE"]
