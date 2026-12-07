@@ -58,7 +58,7 @@ define:
   override modules(ROOT):
     '(_ (__source_path "^."))': 'file_at($ROOT | attr(tag: resolved_source))'
     '_ when ts_alias($ROOT)': 'first(ts_targets($ROOT), p => locate("roots", p))'
-    '_': 'files($ROOT | attr(tag: resolved_source))'
+    '_': 'locate("external", $ROOT | attr(tag: resolved_source)) or locate("stdlib", $ROOT | attr(tag: resolved_source))'
   inherited_ts_config(ROOT): 'first(attr(ROOT, tag: ts_config), reach(ROOT, parent, ta => attr(ta, tag: ts_config)))'
   governing(ROOT): 'config_file($ROOT | file_dir | inherited_ts_config)'
   config_file(path): 'reach(project, ''(__file)'' by tree_path($ROOT), key: path)'
@@ -229,10 +229,6 @@ stages:
       rewrite:
         - '(path_target)': '(__config_alias @$ROOT | parent (__str @$ROOT | reach(parent, ta => attr(ta, tag: paths_base)) | join_path(@$ROOT)))'
         - '(__file #package)': '+ (__alias @$ROOT | attr(tag: package) (__str @$ROOT | tree_dir)) + (__alias @$ROOT | attr(tag: package) | union("*") | text(join, "/") (__str @$ROOT | tree_dir | join_path("*")))'
-    - stage: index_dirs
-      rewrite:
-        - '(__dir (__file "index.ts"))': '+ (__source_root)'
-        - '(__dir (__file "index.js"))': '+ (__source_root)'
 
   display:
     - stage: fqn

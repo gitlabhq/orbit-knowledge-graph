@@ -15,6 +15,10 @@ data:
   diverging_macros: [panic, unreachable, todo, unimplemented]
 
 define:
+  override modules(ROOT):
+    '(__import (__source "/^crate::/")) when crate_src($ROOT)': 'locate("roots", crate_src($ROOT) | join_path($ROOT | attr(tag: resolved_source)))'
+    '_': 'super($ROOT)'
+  crate_src(ROOT): 'first(reach(file_dir($ROOT), parent, a => intersect(a, ''(_ #crate)'')), intersect(file_dir($ROOT), ''(_ #crate)'')) | tree_path | join_path("src")'
   producing(ROOT):
     '(__call #awaited)': 'awaited_output($ROOT | reach(calls.site, 1) | returned) or super(ROOT)'
     '_': 'super(ROOT)'

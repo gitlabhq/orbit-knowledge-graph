@@ -1,0 +1,49 @@
+name: "Rust crate:: paths resolve inside the importing crate"
+
+fixtures:
+  - path: Cargo.toml
+    content: |
+      [workspace]
+      members = ["a", "b"]
+
+  - path: a/Cargo.toml
+    content: |
+      [package]
+      name = "a"
+
+  - path: a/src/lib.rs
+    content: |
+      pub mod util;
+      use crate::util::helper;
+      pub fn run_a() { helper(); }
+
+  - path: a/src/util.rs
+    content: |
+      pub fn helper() {}
+
+  - path: b/Cargo.toml
+    content: |
+      [package]
+      name = "b"
+
+  - path: b/src/lib.rs
+    content: |
+      pub mod util;
+      use crate::util::helper;
+      pub fn run_b() { helper(); }
+
+  - path: b/src/util.rs
+    content: |
+      pub fn helper() {}
+
+tests:
+  - name: "each crate's crate:: import resolves to its own file"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name STARTS WITH 'run_'
+      RETURN c.name AS caller, d.file_path AS file
+      ORDER BY caller
+    assert:
+      - { row_count: 2 }
+      - { row: { caller: "run_a", file: "a/src/util.rs" } }
+      - { row: { caller: "run_b", file: "b/src/util.rs" } }
