@@ -41,7 +41,7 @@ define:
   tree_dir(ROOT): 'tree_path($ROOT) | text(regex, "^([^/]*)$", "./$1") | text(regex, "/[^/]*$", "")'
   name(ROOT): 'difference(read($ROOT), opaque)'
   ivar(ROOT): 'ivar_in($ROOT, first(reach($ROOT, scope, 1), $ROOT) | class) or ivar_in($ROOT, first(reach($ROOT, scope, 1), $ROOT) | class | supers | lineage)'
-  ivar_in(ROOT, owner): 'first(reach(owner, ''(__binding $I:__ivar)'', key: $ROOT), b => typed_field(b)) | producer'
+  ivar_in(ROOT, owner): 'find(reach(owner, ''(__binding $I:__ivar)'', key: $ROOT), b => typed_field(b)) | producer'
   typed_field(ROOT):
     '_ when typed($ROOT)': '$ROOT'
   resolution(ROOT):
@@ -88,7 +88,7 @@ define:
   return_name(ROOT, def):
     cache: off
     body:
-      '(_ $$$K)': 'first($K | stands_under($ROOT) | return_value, k => return_ref(k, def))'
+      '(_ $$$K)': 'find($K | stands_under($ROOT) | return_value, k => return_ref(k, def))'
   return_value(ROOT):
     cache: off
     body:
@@ -288,7 +288,7 @@ define:
   declares(ROOT, def, name):
     '_ when intersect($ROOT, def)': '$ROOT'
     '(__binding (__declaration)) when intersect(text($ROOT), text(name))': '$ROOT'
-  first_member(ROOT, name, role): 'first(members($ROOT, name, role), m => m)'
+  first_member(ROOT, name, role): 'find(members($ROOT, name, role), m => m)'
   distinct_from(ROOT, def):
     '_ when both_pair($ROOT, def)': none
     '_': '$ROOT'
@@ -337,8 +337,8 @@ define:
   supers(ROOT): 'union(supertypes($ROOT) | is_def, reach($ROOT, extends, 1))'
   declared(owner, name, role):
     body: >-
-      first(member_defs(owner, name) | fills(role), d => single_role(d))
-      or first(member_defs(owner, name) | fills(role), d => d)
+      find(member_defs(owner, name) | fills(role), d => single_role(d))
+      or find(member_defs(owner, name) | fills(role), d => d)
   member_defs(owner, name): 'reach(owner, ''(__def $N:__defname)'', key: name) | belongs(owner)'
   belongs(ROOT, owner):
     '_ when reaches(boundary($ROOT), owner)': '$ROOT'
@@ -401,7 +401,7 @@ define:
     body:
       '_ when $ROOT | read': 'site_members($ROOT, $ROOT | name) | stored_value or $ROOT | ivar | meaning($ROOT)'
       '_': '$ROOT | ivar | meaning($ROOT)'
-  sited(role, cands): 'first(cands, c => needs_site(c, role))'
+  sited(role, cands): 'find(cands, c => needs_site(c, role))'
   needs_site(ROOT, role):
     '_ when instances($ROOT)': none
     '(__def) when keeps($ROOT, role)': none
@@ -457,7 +457,7 @@ define:
   returns_tail(ROOT):
     cache: off
     body:
-      '_': 'first(own_returns($ROOT) | reach(child, 1) | intersect(''(__ssa_branch)''), b => branch_type(b)) or $ROOT | inferred_return'
+      '_': 'find(own_returns($ROOT) | reach(child, 1) | intersect(''(__ssa_branch)''), b => branch_type(b)) or $ROOT | inferred_return'
   branch_type(ROOT):
     cache: off
     body:

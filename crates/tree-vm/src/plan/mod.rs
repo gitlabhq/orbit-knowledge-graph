@@ -94,6 +94,8 @@ pub(crate) struct Case {
     /// Firing it replaces the node, so no later case runs there.
     pub(crate) stop: bool,
     pub(crate) templates: Box<[Arc<Template>]>,
+    pub(crate) data: Box<[(u16, u16)]>,
+    pub(crate) target: Option<u16>,
 }
 
 impl Case {
@@ -322,6 +324,7 @@ impl Program {
 pub(crate) struct IndexRule {
     pub(crate) pattern: Match,
     pub(crate) key: Expr,
+    pub(crate) data: Box<[(u16, u16)]>,
 }
 
 #[derive(Default)]

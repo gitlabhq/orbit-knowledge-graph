@@ -8,7 +8,7 @@ kinds: [__def, __defname, __ssa_return_type, __supertype, __decorator, __callabl
 modules:
   core:
     kinds: { mount: __mount }
-  text: {}
+    cache: { edge: off, emit: off, set_tag: off, parse: off, build: off }
   ssa:
     kinds:
       source_file: __source_file
@@ -51,6 +51,11 @@ modules:
       class: __class
       arr: __arr
     tags: { scoped: scoped, hoisted: hoisted, lifted: lifted, implicit_self: implicit_self, type_only: type_only, weak: weak, outer: outer }
+    cache: { wildcards: off }
+  std:
+    cache: { union: off, intersect: off, difference: off, map: off, first: off, find: off, group: off, only: off, count: off, min_by: off, max_by: off, reach: off, text: off, attr: off }
+  code:
+    cache: { instances: off, nodes: off, aligned: off }
 
 parse: { label: parse, tree: file_parse_ms }
 failures:

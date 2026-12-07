@@ -1,4 +1,7 @@
 use crate::base::id::Id;
+use crate::program::Cache;
+use crate::tree::EdgeKind;
+use crate::tree::symbols::TreeSet;
 
 pub(crate) const SLOTS: usize = 64;
 
@@ -8,21 +11,54 @@ pub enum Access {
     Tree,
     State,
     Out,
+    Caller,
 }
 
 pub const SETS: u32 = 2;
 pub const UNDER: u32 = 1;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Arg {
     One,
     Set,
+    Rest,
     Edge,
-    EdgeKey,
+    Step,
     Region,
     Pattern,
+    Members,
     Regex,
-    Rest,
+    Number,
+    Word,
+    By,
+    Choice(&'static [(&'static str, &'static [Arg])]),
+    Lambda,
+    Lazy,
+    Optional,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Step {
+    Edge(EdgeKind, Option<u8>),
+    Parent,
+    Child,
+    Scope,
+    Field(u16),
+    Index(u32),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Static {
+    None,
+    Edge(EdgeKind),
+    Step(Step),
+    Set(Id<TreeSet>),
+    Pattern(u32),
+    Regex(u32),
+    Number(u32),
+    Word(u32),
+    By(Option<usize>),
+    Choice(u8),
 }
 
 pub(crate) struct Registration {
@@ -40,8 +76,7 @@ pub struct Entry {
     pub sig: &'static [Arg],
     pub reads: &'static [Access],
     pub writes: &'static [Access],
-    /// Whether a call keeps its result for the same arguments; false where a call costs less than the lookup.
-    pub cache: bool,
+    pub cache: Cache,
 }
 
 impl Entry {

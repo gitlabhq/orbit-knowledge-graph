@@ -10,8 +10,8 @@ use crate::plan::{
     Case, Cases, Def, IndexRule, Limit, Node as PlanNode, OpId, Plan, Program, Walk,
 };
 use crate::program::checks::{cancelled_tags, pattern_of, when_of};
-use crate::program::expr::{Expr, IndexSpec, Scope, word};
-use crate::program::host::{Entry, Registration, Registry};
+use crate::program::expr::{Expr, Lambda, Scope, Tables, word};
+use crate::program::host::{Entry, Registration, Registry, SETS, Static, Step};
 use crate::program::image::Runtime;
 use crate::program::{Cache, DataSpec, Match, Reasons, Roles, Template, TreeSets};
 use crate::syntax::Parsed;
@@ -70,16 +70,8 @@ fn pick<T: Copy>(n: Node<'_>, code: &'static str, table: &[(&str, T)], what: Str
     }
 }
 
-fn union(mut parts: Vec<Expr>) -> Expr {
-    match parts.len() {
-        0 => Expr::Empty,
-        1 => parts.pop().unwrap_or(Expr::Empty),
-        _ => Expr::Union(parts.into()),
-    }
-}
-
 fn number(n: u32) -> Expr {
-    Expr::Lit(Val::Int(n))
+    Expr::Lit(Val::Int(n).one())
 }
 
 fn dict<'a>(n: Node<'a>, key: &str) -> Vec<(&'a str, Node<'a>)> {
@@ -254,8 +246,9 @@ pub(crate) fn build(
         named: RefCell::default(),
     };
     let declared = &owned;
-    let registry = Registry::new(registered);
     let p = modules.pipeline;
+    let mut registry = Registry::new(registered);
+    bind_cache(p, &mut registry)?;
     let shared = modules.data(&modules.shared)?;
     let settings = (modules.sets.iter())
         .map(|(order, _)| modules.data(order))
@@ -289,18 +282,25 @@ pub(crate) fn build(
     let mount = (registry.modules.iter().zip(&roles))
         .find(|(m, _)| m.name == "core")
         .map_or(0, |(_, r)| r.kinds[0]);
-    let indexes = RefCell::new(Vec::new());
-    let regexes = RefCell::new(Vec::new());
+    let tables = Tables::new();
     let vocab = Vocab { symbols, declared };
     let c = Compiler::new(
-        &registry, modules, &ids, &settings, vocab, &indexes, &regexes, &budgets,
+        &registry, modules, &ids, &settings, vocab, &tables, &budgets,
     )?;
     let mut defs = Vec::new();
     let overrides = c.defs(&mut defs)?;
     let hooks = c.hooks()?;
-    let calls = def_calls(&defs);
+    let calls = def_calls(&defs, &tables.lambdas.borrow());
     let kinds: Vec<Uses> = (defs.iter())
-        .map(|d| uses(&registry, d.cases.list.iter().map(|c| &**c)))
+        .map(|d| {
+            let (lambdas, sites) = (tables.lambdas.borrow(), tables.sites.borrow());
+            uses(
+                &registry,
+                &lambdas,
+                &sites,
+                d.cases.list.iter().map(|c| &**c),
+            )
+        })
         .collect();
     let mut phases_of = Vec::new();
     for n in phases(p) {
@@ -327,7 +327,7 @@ pub(crate) fn build(
         )),
     };
     validate(&phases_of, declared)?;
-    let mut indexes: Vec<Vec<IndexRule>> = (0..indexes.into_inner().len())
+    let mut indexes: Vec<Vec<IndexRule>> = (0..tables.indexes.borrow().len())
         .map(|_| Vec::new())
         .collect();
     for (id, rule) in rules {
@@ -372,20 +372,22 @@ pub(crate) fn build(
         guards,
         settings,
         failures: reasons(get(p, "failures")),
-        regexes: regexes.into_inner(),
+        regexes: tables.regexes.into_inner(),
+        lambdas: tables.lambdas.into_inner(),
+        sites: tables.sites.into_inner(),
         declared: owned,
     };
     Ok((plan, runtime))
 }
 
-fn def_calls(defs: &[Def]) -> Vec<Vec<Id<Entry>>> {
+fn def_calls(defs: &[Def], lambdas: &[Lambda]) -> Vec<Vec<Id<Entry>>> {
     (defs.iter())
         .map(|d| {
             let mut out = Vec::new();
             for c in d.cases.list.iter() {
-                c.body.calls(&mut |f| out.push(f));
+                c.body.calls(lambdas, &mut |f| out.push(f));
                 if let Some(g) = &c.guard {
-                    g.calls(&mut |f| out.push(f));
+                    g.calls(lambdas, &mut |f| out.push(f));
                 }
             }
             out
@@ -411,62 +413,43 @@ impl Uses {
     }
 }
 
-fn uses<'c>(registry: &Registry, cases: impl Iterator<Item = &'c Case>) -> Uses {
-    fn lit(e: Option<&Expr>) -> Option<u32> {
-        match e {
-            Some(Expr::Lit(Val::Int(k))) => Some(*k),
-            _ => None,
-        }
-    }
-    use crate::program::host::Arg;
-    fn walk(registry: &Registry, e: &Expr, out: &mut Uses) {
-        e.visit(&mut |e| match e {
-            Expr::Edges(kind, _)
-            | Expr::Reach {
-                step:
-                    crate::program::expr::Step::Edge(kind, _) | crate::program::expr::Step::By(kind, _),
-                ..
-            } => out.follows |= 1 << kind.0,
-            Expr::Reach {
-                step: crate::program::expr::Step::Index(ix, region),
-                ..
-            } => {
-                out.selects.insert((*region, *ix));
-            }
-            Expr::Call { f, args, .. } if registry.def_of(*f).is_none() => {
-                let entry = registry.function(*f);
-                let (mut at, mut region) = (0, None);
-                for arg in entry.sig {
-                    match arg {
-                        Arg::Edge => {
-                            let bits = lit(args.get(at)).map_or(u64::MAX, |k| 1 << k);
-                            match entry.writes.is_empty() {
-                                true => out.follows |= bits,
-                                false => out.emits |= bits,
-                            }
-                        }
-                        Arg::Region => {
-                            region = lit(args.get(at + 1));
-                            at += 1;
-                        }
-                        Arg::Pattern => {
-                            if let (Some(region), Some(ix)) = (region, lit(args.get(at))) {
-                                out.selects.insert((region, ix));
-                            }
-                        }
-                        _ => {}
+fn uses<'c>(
+    registry: &Registry,
+    lambdas: &[Lambda],
+    sites: &[Box<[Static]>],
+    cases: impl Iterator<Item = &'c Case>,
+) -> Uses {
+    let walk = |e: &Expr, out: &mut Uses| {
+        e.visit(lambdas, &mut |e| {
+            let Expr::Call { f, site, .. } = e else {
+                return;
+            };
+            let Some(entry) = registry.def_of(*f).is_none().then(|| registry.function(*f)) else {
+                return;
+            };
+            let statics = &sites[*site as usize];
+            let region = (statics.iter()).find_map(|s| match s {
+                Static::Set(set) => Some(SETS + set.get()),
+                _ => None,
+            });
+            for s in statics.iter() {
+                match *s {
+                    Static::Edge(kind) if entry.writes.is_empty() => out.follows |= 1 << kind.0,
+                    Static::Edge(kind) => out.emits |= 1 << kind.0,
+                    Static::Step(Step::Edge(kind, _)) => out.follows |= 1 << kind.0,
+                    Static::Step(Step::Index(ix)) => {
+                        out.selects.insert((region.unwrap_or(0), ix));
                     }
-                    at += 1;
+                    _ => {}
                 }
             }
-            _ => {}
-        });
-    }
+        })
+    };
     let mut out = Uses::default();
     for c in cases {
-        walk(registry, &c.body, &mut out);
+        walk(&c.body, &mut out);
         if let Some(g) = &c.guard {
-            walk(registry, g, &mut out);
+            walk(g, &mut out);
         }
         if let Some((kind, _)) = c.pattern.as_ref().and_then(|m| m.edge) {
             out.follows |= 1 << kind.0;
@@ -679,6 +662,36 @@ fn data_vals(spec: &DataSpec, symbols: &Symbols, declared: &Declared, out: &mut 
             .iter()
             .for_each(|i| data_vals(i, symbols, declared, out)),
     }
+}
+
+fn reserved(registry: &Registry, name: &String, params: &[String]) -> R<()> {
+    let native = |n: &&String| n.as_str() == "super" || registry.table.iter().any(|f| f.name == *n);
+    match std::iter::once(name).chain(params).find(native) {
+        Some(taken) => err(
+            "reserved_name",
+            format!("{taken} is a native function and cannot be redefined"),
+        ),
+        None => Ok(()),
+    }
+}
+
+fn bind_cache(p: Node<'_>, registry: &mut Registry) -> R<()> {
+    let Some(bound) = get(p, "modules") else {
+        return Ok(());
+    };
+    for (module, roles) in entries(bound) {
+        for (name, policy) in dict(roles, "cache") {
+            let id = registry.lookup(module, name).ok_or_else(|| {
+                fail(
+                    policy,
+                    "unknown_function",
+                    format!("cache: no function {module}.{name}"),
+                )
+            })?;
+            registry.table[id.index()].cache = cache(policy)?;
+        }
+    }
+    Ok(())
 }
 
 fn bind_roles(
@@ -902,30 +915,25 @@ struct Compiler<'a> {
     locals: Vec<Arity>,
     symbols: &'a Symbols,
     declared: &'a Declared,
-    indexes: &'a RefCell<Vec<IndexSpec>>,
-    regexes: &'a RefCell<Vec<regex::Regex>>,
+    tables: &'a Tables,
     budgets: &'a Budgets<'a>,
 }
 
 impl<'a> Compiler<'a> {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the compiler borrows each load table once"
-    )]
     fn new(
         registry: &'a Registry,
         m: &'a Modules<'a>,
         data: &'a HashMap<String, u16>,
         values: &'a [BTreeMap<String, DataSpec>],
         vocab: Vocab<'a>,
-        indexes: &'a RefCell<Vec<IndexSpec>>,
-        regexes: &'a RefCell<Vec<regex::Regex>>,
+        tables: &'a Tables,
         budgets: &'a Budgets<'a>,
     ) -> R<Self> {
         let mut defs: Arity = HashMap::new();
         let mut next = 0u16;
         for (_, e) in m.defines(&m.shared) {
             let (_, name, params, _) = signature(e).map_err(locate(e))?;
+            reserved(registry, &name, &params).map_err(locate(e))?;
             defs.insert(name, (next, params.len()));
             next += 1;
         }
@@ -965,6 +973,7 @@ impl<'a> Compiler<'a> {
                     continue;
                 }
                 let (_, name, params, _) = signature(e).map_err(locate(e))?;
+                reserved(registry, &name, &params).map_err(locate(e))?;
                 if !defs.contains_key(&name) {
                     own.insert(name, (next, params.len()));
                 }
@@ -983,8 +992,7 @@ impl<'a> Compiler<'a> {
             locals,
             symbols: vocab.symbols,
             declared: vocab.declared,
-            indexes,
-            regexes,
+            tables,
             budgets,
         })
     }
@@ -1006,20 +1014,47 @@ impl<'a> Compiler<'a> {
             defs: &self.defs,
             locals: &self.locals,
             owner,
-            indexes: self.indexes,
-            regexes: self.regexes,
+            tables: self.tables,
             effects,
             shared,
             renames: &[],
         }
     }
 
-    fn core(&self, name: &str, args: Vec<Expr>) -> Expr {
+    fn core(&self, name: &str, args: Vec<Expr>, statics: Vec<Static>) -> Expr {
         let f = self.registry.lookup("core", name);
         Expr::Call {
             f: f.expect("the core module declares the rule writes"),
             direct: false,
             args: args.into(),
+            site: self.tables.site(statics),
+        }
+    }
+
+    fn bound(&self, slots: &[&Slots]) -> Box<[(u16, u16)]> {
+        let mut out: Vec<(u16, u16)> = (self.data.iter())
+            .flat_map(|(name, &at)| {
+                let name = format!("%{name}");
+                slots.iter().filter_map(move |s| Some((s.get(&name)?, at)))
+            })
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out.into()
+    }
+
+    fn union(&self, parts: Vec<Expr>) -> Expr {
+        self.scope(&RefCell::new(Slots::new()), false, None, None)
+            .union(parts)
+    }
+
+    fn sugar(&self, name: &str, args: Vec<Expr>, statics: Vec<Static>) -> Expr {
+        let f = self.registry.lookup("std", name);
+        Expr::Call {
+            f: f.expect("the std module is mounted"),
+            direct: false,
+            args: args.into(),
+            site: self.tables.site(statics),
         }
     }
 
@@ -1228,6 +1263,8 @@ impl<'a> Compiler<'a> {
                 slots: cell.borrow().len().max(params.len()).max(1),
                 stop: false,
                 templates: Box::new([]),
+                data: self.bound(&[&cell.borrow()]),
+                target: None,
             });
         }
         Ok(compiled)
@@ -1291,15 +1328,21 @@ impl<'a> Compiler<'a> {
         let mut called = Vec::new();
         for (_, _, rules) in &passes {
             for c in &rules.cases {
-                c.body.calls(&mut |id| called.push(id));
+                let lambdas = self.tables.lambdas.borrow();
+                c.body.calls(&lambdas, &mut |id| called.push(id));
                 if let Some(g) = &c.guard {
-                    g.calls(&mut |id| called.push(id));
+                    g.calls(&lambdas, &mut |id| called.push(id));
                 }
             }
         }
         let (_, reached) = reach(self.registry, def_calls, &shadows, hooks, &called);
         let own = passes.iter().flat_map(|(_, _, r)| r.cases.iter());
-        let mut used = uses(self.registry, own);
+        let mut used = uses(
+            self.registry,
+            &self.tables.lambdas.borrow(),
+            &self.tables.sites.borrow(),
+            own,
+        );
         for (d, u) in def_uses.iter().enumerate() {
             if reached[self.registry.def_id(d as u16).index()] {
                 used.add(u);
@@ -1523,8 +1566,9 @@ impl<'a> Compiler<'a> {
         let guard_slots = RefCell::new(m.slots.clone());
         let guard = when_of(&w.rule).map(|e| self.scope(&guard_slots, true, None, owner).expr(e));
         let guard = guard.transpose().map_err(&in_rule)?;
-        let cell = RefCell::new(m.slots.clone());
+        let cell = RefCell::new(guard_slots.borrow().clone());
         let mut made = Vec::new();
+        let mut targets = None;
         let (value, stop) = match &w.rewrite {
             Some(value) => {
                 let in_value = |e: Error| in_rule(within(value.src())(e));
@@ -1553,12 +1597,8 @@ impl<'a> Compiler<'a> {
                 let value = match step {
                     Some(((kind, lacking), target)) => {
                         m.edge = Some((kind, lacking));
-                        Expr::Each(
-                            crate::program::expr::Each::Map,
-                            Box::new(Expr::Edges(kind, lacking)),
-                            target,
-                            Box::new(value),
-                        )
+                        targets = Some(target);
+                        value
                     }
                     None => value,
                 };
@@ -1566,8 +1606,10 @@ impl<'a> Compiler<'a> {
             }
         };
         let parse = self.registry.lookup("core", "parse");
-        value.calls(&mut |f| rules.parses |= Some(f) == parse);
-        let slots = cell.borrow().len().max(guard_slots.borrow().len());
+        value.calls(&self.tables.lambdas.borrow(), &mut |f| {
+            rules.parses |= Some(f) == parse
+        });
+        let slots = cell.borrow().len();
         Ok(Case {
             group,
             owner,
@@ -1577,6 +1619,8 @@ impl<'a> Compiler<'a> {
             slots,
             stop,
             templates: made.into_iter().map(std::sync::Arc::new).collect(),
+            data: self.bound(&[&cell.borrow()]),
+            target: targets,
         })
     }
 
@@ -1628,9 +1672,9 @@ impl<'a> Compiler<'a> {
                         continue;
                     }
                     Rule::expr => scope.expr(part)?,
-                    _ => Expr::Lit(Val::Sym(
-                        self.symbols.syms.intern(text(part).trim_matches('\'')),
-                    )),
+                    _ => Expr::Lit(
+                        Val::Sym(self.symbols.syms.intern(text(part).trim_matches('\''))).one(),
+                    ),
                 };
                 *tagged = true;
                 tags.push((self.symbols.syms.intern(key), val));
@@ -1649,7 +1693,11 @@ impl<'a> Compiler<'a> {
         if !replace {
             let on = number(u32::from(tag_on.unwrap_or(0)));
             for (key, val) in tags.drain(..) {
-                writes.push(self.core("set_tag", vec![number(key), on.clone(), Expr::Var(0), val]));
+                writes.push(self.core(
+                    "set_tag",
+                    vec![number(key), on.clone(), Expr::Var(0), val],
+                    vec![Static::None; 4],
+                ));
             }
         }
         for (tpl, lists) in tpls {
@@ -1659,7 +1707,8 @@ impl<'a> Compiler<'a> {
             let lists = (names.len(), texts.len(), lists);
             args.extend(texts);
             args.extend(lists.2);
-            writes.push(self.core("build", args));
+            let statics = vec![Static::None; args.len()];
+            writes.push(self.core("build", args, statics));
             templates.push(Template {
                 lists: (lists.0, lists.1),
                 tpl,
@@ -1669,7 +1718,7 @@ impl<'a> Compiler<'a> {
                 tag_on,
             });
         }
-        Ok(union(writes))
+        Ok(self.union(writes))
     }
 
     fn edge_step(&self, kind: &str, lacking: Option<&str>) -> R<(EdgeKind, Option<u8>)> {
@@ -1710,7 +1759,7 @@ impl<'a> Compiler<'a> {
             }
             _ => expressions(&scope, value, &mut parts)?,
         }
-        Ok(union(parts))
+        Ok(self.union(parts))
     }
 
     fn edge(&self, kind: &str, value: Node<'_>, scope: &Scope) -> R<Expr> {
@@ -1751,17 +1800,28 @@ impl<'a> Compiler<'a> {
         let to = expr(scope, &to)?;
         let from = match &from {
             Some(from) => expr(scope, from)?,
-            None => Expr::Or(
-                Box::new(Expr::Reach {
-                    start: Box::new(Expr::Var(0)),
-                    step: crate::program::expr::Step::Scope,
-                    each: None,
-                    depth: Some(1),
-                    by: None,
-                    stop: None,
-                }),
-                Box::new(Expr::Var(0)),
-            ),
+            None => {
+                let scope = self.sugar(
+                    "reach",
+                    vec![
+                        Expr::Var(0),
+                        Expr::none(),
+                        Expr::none(),
+                        Expr::none(),
+                        Expr::none(),
+                        Expr::none(),
+                    ],
+                    vec![
+                        Static::None,
+                        Static::Step(Step::Scope),
+                        Static::None,
+                        Static::Number(1),
+                        Static::None,
+                        Static::None,
+                    ],
+                );
+                Expr::Or(Box::new(scope), Box::new(Expr::Var(0)))
+            }
         };
         let literal = |value: &Parsed| {
             let name = word(value.top()).map(str::to_owned);
@@ -1774,33 +1834,32 @@ impl<'a> Compiler<'a> {
         let target = per_target.then(|| scope.slots.borrow_mut().slot("TARGET"));
         let values = (declared.iter().zip(attrs))
             .map(|(attribute, value)| match value {
-                None => Ok(Expr::Empty),
+                None => Ok(Expr::none()),
                 Some(value) => match literal(value) {
                     Some(name) if !attribute.node => {
-                        Ok(Expr::Lit(Val::Sym(self.symbols.syms.intern(&name))))
+                        Ok(Expr::Lit(Val::Sym(self.symbols.syms.intern(&name)).one()))
                     }
-                    _ => expr(scope, value),
+                    _ => Ok(match target {
+                        Some(slot) => self.lambda(Some(slot), expr(scope, value)?),
+                        None => expr(scope, value)?,
+                    }),
                 },
             })
             .collect::<R<Vec<_>>>()?;
-        let kind = number(u32::from(kind.0));
-        let Some(slot) = target else {
-            return Ok(self.core("edge", [kind, from, to].into_iter().chain(values).collect()));
-        };
-        let args = [kind, from, Expr::Var(slot)]
-            .into_iter()
-            .chain(values)
+        let statics = std::iter::once(Static::Edge(kind))
+            .chain(std::iter::repeat_n(Static::None, 2 + values.len()))
             .collect();
-        Ok(Expr::Each(
-            crate::program::expr::Each::Map,
-            Box::new(to),
-            slot,
-            Box::new(self.core("edge", args)),
-        ))
+        let args = [Expr::none(), from, to].into_iter().chain(values).collect();
+        Ok(self.core("edge", args, statics))
+    }
+
+    fn lambda(&self, param: Option<u16>, body: Expr) -> Expr {
+        self.scope(&RefCell::new(Slots::new()), false, None, None)
+            .lambda(param, body)
     }
 
     fn indexers(&self) -> R<Vec<(u32, IndexRule)>> {
-        let indexes = self.indexes.borrow().clone();
+        let indexes = self.tables.indexes.borrow().clone();
         let mut out = Vec::new();
         for (id, index) in indexes.iter().enumerate() {
             let (pattern, key) = &index.label;
@@ -1809,16 +1868,23 @@ impl<'a> Compiler<'a> {
                 let parsed =
                     crate::syntax::parse::parse(Rule::line, "rule", &alt, None).map_err(fail)?;
                 let at = (self.matcher(parsed.top(), &alt, None, &[])).map_err(fail)?;
+                let slots = RefCell::new(at.slots.clone());
                 let key = match (&index.key, key) {
-                    (Some(e), Some(src)) => {
-                        (self.scope(&RefCell::new(at.slots.clone()), false, None, index.owner))
-                            .expr(e.top())
-                            .map_err(|e| fail(within(src)(e)))?
-                    }
+                    (Some(e), Some(src)) => (self.scope(&slots, false, None, index.owner))
+                        .expr(e.top())
+                        .map_err(|e| fail(within(src)(e)))?,
                     _ if at.slots.len() > 1 => Expr::Var(1),
                     _ => Expr::Var(0),
                 };
-                out.push((id as u32, IndexRule { pattern: at, key }));
+                let data = self.bound(&[&slots.borrow()]);
+                out.push((
+                    id as u32,
+                    IndexRule {
+                        pattern: at,
+                        key,
+                        data,
+                    },
+                ));
             }
         }
         Ok(out)

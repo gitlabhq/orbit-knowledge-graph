@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use crate::base::id::Id;
 use crate::plan::Plan;
-use crate::program::host::{Entry, Registry};
+use crate::program::expr::Lambda;
+use crate::program::host::{Entry, Registry, Static};
 use crate::program::{DataSpec, Match, Reasons, Roles};
 use crate::sentinel::config::Config;
 use crate::tree::symbols::{Declared, Symbols, TreeSet};
@@ -30,4 +31,6 @@ pub(crate) struct Runtime {
     pub(crate) settings: Vec<BTreeMap<String, DataSpec>>,
     pub(crate) failures: Reasons,
     pub(crate) regexes: Vec<regex::Regex>,
+    pub(crate) lambdas: Vec<Lambda>,
+    pub(crate) sites: Vec<Box<[Static]>>,
 }

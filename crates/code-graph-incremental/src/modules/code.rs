@@ -17,13 +17,13 @@ impl Module for Code {
 }
 
 static FUNCTIONS: &[Function<Code>] = &[
-    function!(reads [tree], writes [], cache off, "instances", [set], |_, a| {
+    function!(reads [tree], writes [], "instances", [set], |_, a| {
         a[0].iter().filter(|v| matches!(v, Val::Type(_))).copied().collect()
     }),
-    function!(reads [tree], writes [], cache off, "nodes", [set], |_, a| {
+    function!(reads [tree], writes [], "nodes", [set], |_, a| {
         a[0].iter().filter_map(|v| v.loc()).map(Val::Node).collect()
     }),
-    function!(reads [tree], writes [], cache off, "aligned", [set, set], |c, a| {
+    function!(reads [tree], writes [], "aligned", [set, set], |c, a| {
         let counterparts: Vec<Loc> = a[0].iter().filter_map(|v| v.loc()).collect();
         let mut out = Vals::new();
         for at in a[1].iter().filter_map(|v| v.loc()) {
@@ -42,8 +42,8 @@ static FUNCTIONS: &[Function<Code>] = &[
         }
         out
     }),
-    function!(reads [tree], writes [], cache on, "map_prefix", [one, one, one], |c, a| edit(c, a, map_prefix)),
-    function!(reads [tree], writes [], cache on, "prefix_patterns", [one], |c, a| {
+    function!(reads [tree], writes [], "map_prefix", [one, one, one], |c, a| edit(c, a, map_prefix)),
+    function!(reads [tree], writes [], "prefix_patterns", [one], |c, a| {
         let Some(path) = a[0].first().and_then(|&v| text(c, v)).map(str::to_owned) else {
             return Vals::new();
         };
@@ -60,7 +60,7 @@ static FUNCTIONS: &[Function<Code>] = &[
         let keys: rustc_hash::FxHashSet<u32> = exact.chain(star).collect();
         keys.into_iter().map(Val::Sym).collect()
     }),
-    function!(reads [tree], writes [], cache on, "keep_last", [one, one, one, one], |c, a| {
+    function!(reads [tree], writes [], "keep_last", [one, one, one, one], |c, a| {
         let cut = std::cell::Cell::new(false);
         let kept = edit(c, a, |s, o| {
             let kept = keep_last(s, o);
@@ -72,15 +72,15 @@ static FUNCTIONS: &[Function<Code>] = &[
         }
         kept
     }),
-    function!(reads [tree], writes [], cache on, "stem", [one], |c, a| edit(c, a, stem)),
-    function!(reads [tree], writes [], cache on, "grammar", [set], |c, a| {
+    function!(reads [tree], writes [], "stem", [one], |c, a| edit(c, a, stem)),
+    function!(reads [tree], writes [], "grammar", [set], |c, a| {
         (a[0].iter().filter_map(|v| v.loc()))
             .map(|at| c.jump(at).grammar())
             .filter(|grammar| !grammar.is_empty())
             .map(|grammar| tree_vm::Val::Sym(c.vocab().sym(grammar)))
             .collect()
     }),
-    function!(reads [tree], writes [], cache on, "collapse_index", [one, set], |c, a| edit(
+    function!(reads [tree], writes [], "collapse_index", [one, set], |c, a| edit(
         c,
         a,
         collapse_index

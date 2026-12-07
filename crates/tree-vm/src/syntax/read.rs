@@ -696,20 +696,6 @@ pub(crate) fn stage_rules(n: Node<'_>) -> Option<Node<'_>> {
     }
 }
 
-const FORMS: &[&str] = &[
-    "super",
-    "first",
-    "every",
-    "map",
-    "union",
-    "intersect",
-    "difference",
-    "group",
-    "reach",
-    "attr",
-    "text",
-];
-
 pub(crate) fn signature(e: Node<'_>) -> R<(bool, String, Vec<String>, bool)> {
     let head = text(e);
     let (replaces, written) = match head.strip_prefix("override ") {
@@ -731,16 +717,6 @@ pub(crate) fn signature(e: Node<'_>) -> R<(bool, String, Vec<String>, bool)> {
             e,
             "whole_set_parameter",
             "only the first parameter takes the whole set",
-        ));
-    }
-    if let Some(taken) = std::iter::once(&name)
-        .chain(&params)
-        .find(|n| FORMS.contains(&n.as_str()))
-    {
-        return Err(fail(
-            e,
-            "reserved_name",
-            format!("{taken} is a core form and cannot be redefined"),
         ));
     }
     Ok((replaces, name, params, whole.first() == Some(&true)))

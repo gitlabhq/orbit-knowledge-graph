@@ -4,7 +4,7 @@ pub mod ext;
 pub mod stock;
 
 #[doc(hidden)]
-pub use crate::program::host::{Access, Arg};
+pub use crate::program::host::{Access, Arg, Static, Step};
 #[cfg(feature = "testkit")]
 #[cfg(feature = "testkit")]
 pub use crate::tree::Vocabulary;

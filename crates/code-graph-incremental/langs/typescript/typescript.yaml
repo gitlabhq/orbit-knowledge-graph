@@ -61,7 +61,7 @@ define:
 
   override modules(ROOT):
     '(_ (__source_path "^."))': 'file_at($ROOT | attr(tag: resolved_source))'
-    '_ when ts_alias($ROOT)': 'first(ts_targets($ROOT), p => locate("roots", p))'
+    '_ when ts_alias($ROOT)': 'find(ts_targets($ROOT), p => locate("roots", p))'
     '_': 'locate("external", $ROOT | attr(tag: resolved_source)) or locate("stdlib", $ROOT | attr(tag: resolved_source))'
   inherited_ts_config(ROOT): 'first(attr(ROOT, tag: ts_config), inherited_ts_config(parent(ROOT)))'
   governing(ROOT):

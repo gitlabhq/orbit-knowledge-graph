@@ -1,91 +1,68 @@
-use crate::tree::EdgeKind;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::base::error::Error;
 use crate::base::id::Id;
 use crate::pattern::Slots;
-use crate::program::host::Arg;
-use crate::program::host::Entry;
-use crate::program::host::Registry;
+use crate::program::host::{Arg, Entry, Registry, Static, Step};
 use crate::syntax::Parsed;
 use crate::syntax::parse::{Rule, fail, first, origin_at, parse, quoted, rule, text};
 use crate::tree::Node;
-use crate::tree::symbols::{Declared, Symbols, TreeSet};
-use crate::tree::value::Val;
+use crate::tree::symbols::{Declared, Symbols};
+use crate::tree::value::{Val, Vals};
 
 #[derive(Debug, Clone)]
 pub enum Expr {
     Var(u16),
-    Lit(Val),
-    Empty,
-    Data(u16),
-    Union(Box<[Expr]>),
+    Lit(Vals),
     Call {
         f: Id<Entry>,
         direct: bool,
         args: Box<[Expr]>,
+        site: u32,
     },
     Or(Box<Expr>, Box<Expr>),
-    Each(Each, Box<Expr>, u16, Box<Expr>),
-    Edges(EdgeKind, Option<u8>),
-    Intersect(Box<[Expr]>),
-    Difference(Box<Expr>, Box<Expr>),
-    Group {
-        set: Box<Expr>,
-        key: (u16, Box<Expr>),
-        reduce: Reduce,
-    },
-    Reach {
-        start: Box<Expr>,
-        step: Step,
-        each: Option<(u16, Box<Expr>)>,
-        depth: Option<u32>,
-        by: Option<Box<Expr>>,
-        stop: Option<u32>,
-    },
-    Matches(Box<Expr>, u32, bool),
-    Text(Box<Expr>, TextOp),
-    Attr(Box<Expr>, crate::modules::text::Attr),
+    Lambda(u32),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Each {
-    First,
-    Map,
+#[derive(Debug)]
+pub struct Lambda {
+    pub param: Option<u16>,
+    pub reads: Box<[u16]>,
+    pub body: Expr,
 }
 
-#[derive(Debug, Clone)]
-pub enum Reduce {
-    Each(u16, Box<Expr>),
-    Min(u16, Box<Expr>),
-    Max(u16, Box<Expr>),
-    Only,
-    Count,
+impl Expr {
+    pub fn none() -> Expr {
+        Expr::Lit(Vals::new())
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Step {
-    Edge(EdgeKind, Option<u8>),
-    By(EdgeKind, usize),
-    Index(u32, u32),
-    Parent,
-    Child,
-    Scope,
-    Field(u16),
+pub struct Tables {
+    pub indexes: RefCell<Vec<IndexSpec>>,
+    pub regexes: RefCell<Vec<regex::Regex>>,
+    pub lambdas: RefCell<Vec<Lambda>>,
+    pub sites: RefCell<Vec<Box<[Static]>>>,
 }
 
-#[derive(Debug, Clone)]
-pub enum TextOp {
-    Sym,
-    Lower,
-    Count,
-    Length,
-    Regex(u32, Box<Expr>),
-    Match(u32),
-    Split(Box<Expr>),
-    Strip(Box<Expr>),
-    Join(Box<Expr>),
+impl Tables {
+    pub fn new() -> Self {
+        Tables {
+            indexes: RefCell::default(),
+            regexes: RefCell::default(),
+            lambdas: RefCell::default(),
+            sites: RefCell::new(vec![Box::default()]),
+        }
+    }
+
+    pub(crate) fn site(&self, statics: Vec<Static>) -> u32 {
+        let mut sites = self.sites.borrow_mut();
+        let at = sites.iter().position(|s| **s == *statics);
+        at.unwrap_or_else(|| {
+            sites.push(statics.into());
+            sites.len() - 1
+        }) as u32
+    }
 }
 
 #[derive(Clone)]
@@ -106,23 +83,34 @@ pub struct Scope<'a> {
     pub defs: &'a HashMap<String, (u16, usize)>,
     pub locals: &'a [HashMap<String, (u16, usize)>],
     pub owner: Option<u8>,
-    pub indexes: &'a RefCell<Vec<IndexSpec>>,
-    pub regexes: &'a RefCell<Vec<regex::Regex>>,
+    pub tables: &'a Tables,
     pub effects: bool,
     pub shared: Option<(u16, usize)>,
     pub renames: &'a [(&'a str, &'a str)],
+}
+
+#[derive(Clone, Copy)]
+enum Piped<'n> {
+    Node(Node<'n>, usize),
+    Var(u16),
 }
 
 struct Call<'n> {
     at: Node<'n>,
     module: Option<&'n str>,
     name: &'n str,
-    piped: Option<(Node<'n>, usize)>,
+    piped: Option<Piped<'n>>,
     args: Vec<Node<'n>>,
 }
 
+#[derive(Clone, Copy)]
+enum Input<'n> {
+    Piped(Piped<'n>),
+    Node(Node<'n>),
+}
+
 impl<'n> Call<'n> {
-    fn of(n: Node<'n>, piped: Option<(Node<'n>, usize)>) -> Self {
+    fn of(n: Node<'n>, piped: Option<Piped<'n>>) -> Self {
         let path = first(n);
         let (module, name) = match rule(path) {
             Rule::module_path => {
@@ -141,6 +129,12 @@ impl<'n> Call<'n> {
             piped,
             args: n.children().skip(1).collect(),
         }
+    }
+
+    fn inputs(&self) -> Vec<Input<'n>> {
+        (self.piped.map(Input::Piped).into_iter())
+            .chain(self.args.iter().map(|&n| Input::Node(n)))
+            .collect()
     }
 }
 
@@ -161,53 +155,38 @@ pub fn word(n: Node<'_>) -> Option<&str> {
 }
 
 impl Expr {
-    /// Visits the expression and every expression inside it, outer first.
-    pub fn visit(&self, f: &mut dyn FnMut(&Expr)) {
+    pub fn visit(&self, lambdas: &[Lambda], f: &mut dyn FnMut(&Expr)) {
         f(self);
         match self {
-            Expr::Call { args, .. } => args.iter().for_each(|a| a.visit(f)),
-            Expr::Union(parts) | Expr::Intersect(parts) => parts.iter().for_each(|p| p.visit(f)),
-            Expr::Or(a, b) | Expr::Each(_, a, _, b) | Expr::Difference(a, b) => {
-                a.visit(f);
-                b.visit(f);
+            Expr::Call { args, .. } => args.iter().for_each(|a| a.visit(lambdas, f)),
+            Expr::Or(a, b) => {
+                a.visit(lambdas, f);
+                b.visit(lambdas, f);
             }
-            Expr::Group { set, key, reduce } => {
-                set.visit(f);
-                key.1.visit(f);
-                if let Reduce::Each(_, r) | Reduce::Min(_, r) | Reduce::Max(_, r) = reduce {
-                    r.visit(f);
-                }
-            }
-            Expr::Reach {
-                start, each, by, ..
-            } => {
-                start.visit(f);
-                if let Some(by) = by {
-                    by.visit(f);
-                }
-                if let Some((_, body)) = each {
-                    body.visit(f);
-                }
-            }
-            Expr::Matches(a, ..) | Expr::Attr(a, _) => a.visit(f),
-            Expr::Text(a, op) => {
-                a.visit(f);
-                if let TextOp::Regex(_, b) | TextOp::Split(b) | TextOp::Strip(b) | TextOp::Join(b) =
-                    op
-                {
-                    b.visit(f);
-                }
-            }
-            _ => {}
+            Expr::Lambda(id) => lambdas[*id as usize].body.visit(lambdas, f),
+            Expr::Var(_) | Expr::Lit(_) => {}
         }
     }
 
-    pub fn calls(&self, f: &mut dyn FnMut(Id<Entry>)) {
-        self.visit(&mut |e| {
+    pub fn calls(&self, lambdas: &[Lambda], f: &mut dyn FnMut(Id<Entry>)) {
+        self.visit(lambdas, &mut |e| {
             if let Expr::Call { f: id, .. } = e {
                 f(*id);
             }
         });
+    }
+
+    fn reads(&self, lambdas: &[Lambda], out: &mut Vec<u16>) {
+        match self {
+            Expr::Var(slot) => out.push(*slot),
+            Expr::Call { args, .. } => args.iter().for_each(|a| a.reads(lambdas, out)),
+            Expr::Or(a, b) => {
+                a.reads(lambdas, out);
+                b.reads(lambdas, out);
+            }
+            Expr::Lambda(id) => out.extend(&lambdas[*id as usize].reads),
+            Expr::Lit(_) => {}
+        }
     }
 }
 
@@ -229,26 +208,25 @@ impl Scope<'_> {
             }
             Rule::data => {
                 let name = text(first(n));
-                self.data
-                    .get(name)
-                    .copied()
-                    .map(Expr::Data)
-                    .ok_or_else(|| fail(n, "unknown_data", format!("unknown data %{name}")))?
+                if !self.data.contains_key(name) {
+                    return Err(fail(n, "unknown_data", format!("unknown data %{name}")));
+                }
+                Expr::Var(self.slots.borrow_mut().slot(&format!("%{name}")))
             }
             Rule::quoted => {
                 let text = quoted(n);
                 Expr::Lit(match self.declared.is_kind(self.symbols.kinds.get(text)) {
-                    false => Val::Sym(self.symbols.syms.intern(text)),
-                    true => Val::Kind(self.symbols.kinds.get(text)),
+                    false => Val::Sym(self.symbols.syms.intern(text)).one(),
+                    true => Val::Kind(self.symbols.kinds.get(text)).one(),
                 })
             }
             Rule::literal => match text(n) {
-                "true" => Expr::Lit(Val::Sym(self.symbols.syms.intern("true"))),
-                "opaque" => Expr::Lit(Val::Opaque),
-                _ => Expr::Empty,
+                "true" => Expr::Lit(Val::Sym(self.symbols.syms.intern("true")).one()),
+                "opaque" => Expr::Lit(Val::Opaque.one()),
+                _ => Expr::none(),
             },
             Rule::number if text(n).parse::<u32>().is_ok() => {
-                Expr::Lit(Val::Int(text(n).parse().expect("a u32")))
+                Expr::Lit(Val::Int(text(n).parse().expect("a u32")).one())
             }
             Rule::call => self.call(&Call::of(n, None))?,
             _ => match self.var(text(n)) {
@@ -270,8 +248,15 @@ impl Scope<'_> {
             1 => self.expr(first(n)),
             _ => {
                 let call = n.children().nth(len - 1).expect("a piped call");
-                self.call(&Call::of(call, Some((n, len - 1))))
+                self.call(&Call::of(call, Some(Piped::Node(n, len - 1))))
             }
+        }
+    }
+
+    fn piped(&self, p: Piped<'_>) -> Result<Expr, Error> {
+        match p {
+            Piped::Node(n, len) => self.pipe(n, len),
+            Piped::Var(slot) => Ok(Expr::Var(slot)),
         }
     }
 
@@ -290,77 +275,62 @@ impl Scope<'_> {
         self.slots.borrow().get(name)
     }
 
-    fn piped(&self, call: &Call<'_>, args: &mut Vec<Expr>) -> Result<(), Error> {
-        if let Some((n, len)) = call.piped {
-            args.push(self.pipe(n, len)?);
-        }
-        Ok(())
+    fn plain(&self, call: &Call<'_>) -> Result<Vec<Expr>, Error> {
+        (call.inputs().into_iter())
+            .map(|input| match input {
+                Input::Piped(p) => self.piped(p),
+                Input::Node(arg) if rule(arg) == Rule::expr => self.expr(arg),
+                Input::Node(_) => Err(fail(
+                    call.at,
+                    "takes_expressions",
+                    format!("{} takes expressions", call.name),
+                )),
+            })
+            .collect()
     }
 
-    fn plain(&self, call: &Call<'_>) -> Result<Vec<Expr>, Error> {
-        let mut args = Vec::new();
-        self.piped(call, &mut args)?;
-        for &arg in &call.args {
-            match rule(arg) {
-                Rule::expr => args.push(self.expr(arg)?),
-                _ => {
-                    return Err(fail(
-                        call.at,
-                        "takes_expressions",
-                        format!("{} takes expressions", call.name),
-                    ));
-                }
+    pub(crate) fn native(&self, f: Id<Entry>, args: Vec<Expr>, statics: Vec<Static>) -> Expr {
+        Expr::Call {
+            f,
+            direct: false,
+            args: args.into(),
+            site: self.tables.site(statics),
+        }
+    }
+
+    pub(crate) fn union(&self, mut parts: Vec<Expr>) -> Expr {
+        match parts.len() {
+            0 => Expr::none(),
+            1 => parts.pop().expect("one part"),
+            n => {
+                let f = (self.registry.lookup("std", "union")).expect("the std module is mounted");
+                self.native(f, parts, vec![Static::None; n])
             }
         }
-        Ok(args)
     }
 
     fn call(&self, call: &Call<'_>) -> Result<Expr, Error> {
         let at = call.at;
         let word = call.name;
         if call.module.is_none() {
-            match word {
-                "super" => {
-                    let (def, arity) = self.shared.ok_or_else(|| {
-                        fail(at, "super_outside_override", "super outside a redefinition")
-                    })?;
-                    let args = self.plain(call)?;
-                    return match args.len() == arity {
-                        true => Ok(Expr::Call {
-                            f: self.registry.def_id(def),
-                            direct: true,
-                            args: args.into(),
-                        }),
-                        false => Err(fail(
-                            at,
-                            "super_arity",
-                            format!("super takes {arity} arguments"),
-                        )),
-                    };
-                }
-                "first" | "every" if self.lambda_last(call) => return self.each(call),
-                "map" if self.lambda_last(call) => return self.each(call),
-                "first" => {
-                    let mut args = self.plain(call)?.into_iter();
-                    let head = args.next().unwrap_or(Expr::Empty);
-                    return Ok(args.fold(head, |a, b| Expr::Or(Box::new(a), Box::new(b))));
-                }
-                "union" => return Ok(Expr::Union(self.plain(call)?.into())),
-                "intersect" | "difference" if self.pattern_last(call) => {
-                    return self.matches(call, word == "intersect");
-                }
-                "intersect" => return Ok(Expr::Intersect(self.plain(call)?.into())),
-                "difference" => {
-                    let args: [Expr; 2] = (self.plain(call)?.try_into())
-                        .map_err(|_| fail(at, "bad_call_shape", "difference(a, b)"))?;
-                    let [a, b] = args;
-                    return Ok(Expr::Difference(Box::new(a), Box::new(b)));
-                }
-                "group" => return self.group(call),
-                "reach" => return self.reach(call),
-                "attr" => return self.attr(call),
-                "text" => return self.text_op(call),
-                _ => {}
+            if word == "super" {
+                let (def, arity) = self.shared.ok_or_else(|| {
+                    fail(at, "super_outside_override", "super outside a redefinition")
+                })?;
+                let args = self.plain(call)?;
+                return match args.len() == arity {
+                    true => Ok(Expr::Call {
+                        f: self.registry.def_id(def),
+                        direct: true,
+                        args: args.into(),
+                        site: 0,
+                    }),
+                    false => Err(fail(
+                        at,
+                        "super_arity",
+                        format!("super takes {arity} arguments"),
+                    )),
+                };
             }
             let local = self.owner.map(|l| &self.locals[usize::from(l)]);
             let def = local
@@ -379,6 +349,7 @@ impl Scope<'_> {
                     f: self.registry.def_id(def),
                     direct: false,
                     args: args.into(),
+                    site: 0,
                 });
             }
         }
@@ -419,469 +390,336 @@ impl Scope<'_> {
                 format!("{module}.{word} has effects"),
             ));
         }
-        let mut args = self.typed_args(f.sig, call)?;
-        let rest = f.sig.last() == Some(&Arg::Rest);
-        let arity = f.sig.len() + f.sig.iter().filter(|&&a| a == Arg::Region).count();
-        if f.sig.last() == Some(&Arg::Set) && args.len() > arity {
-            let more = args.split_off(arity - 1);
-            args.push(Expr::Union(more.into()));
-        }
-        if args.len() != arity && !(rest && args.len() >= arity - 1) {
-            return Err(fail(
-                at,
-                "function_arity",
-                format!("{module}.{word} takes {arity} arguments"),
-            ));
-        }
-        Ok(Expr::Call {
-            f: id,
-            direct: false,
-            args: args.into(),
-        })
+        let (args, statics) = self.bind(f.sig, call)?;
+        Ok(self.native(id, args, statics))
     }
 
-    fn typed_args(&self, sig: &[Arg], call: &Call<'_>) -> Result<Vec<Expr>, Error> {
+    fn bind(&self, sig: &[Arg], call: &Call<'_>) -> Result<(Vec<Expr>, Vec<Static>), Error> {
         let at = call.at;
-        let mut args = Vec::new();
-        self.piped(call, &mut args)?;
-        let mut regions = 0;
-        let is_expr = |arg: Node<'_>| rule(arg) == Rule::expr;
-        for (n, &arg) in call.args.iter().enumerate() {
-            let declared = self.declared;
-            match sig[(args.len() - regions).min(sig.len().saturating_sub(1))] {
-                Arg::Edge => {
-                    let name = word(arg)
-                        .filter(|_| is_expr(arg))
-                        .ok_or_else(|| fail(at, "expected_edge_kind", "expected an edge kind"))?;
-                    let kind = declared.edge_kind(name).ok_or_else(|| {
-                        fail(
+        let arity = || {
+            fail(
+                at,
+                "function_arity",
+                format!("{} takes {} arguments", call.name, sig.len()),
+            )
+        };
+        let mut inputs: std::collections::VecDeque<Input<'_>> = call.inputs().into();
+        let mut sig = sig.to_vec();
+        let (mut args, mut statics) = (Vec::new(), Vec::new());
+        let (mut optional, mut i, mut index) = (false, 0, None);
+        while i < sig.len() {
+            let kind = match sig[i] {
+                Arg::Optional => {
+                    optional = true;
+                    i += 1;
+                    continue;
+                }
+                Arg::Rest => {
+                    let kind = sig[i - 1];
+                    while let Some(input) = inputs.pop_front() {
+                        let (arg, st) = self.arg(kind, input, call)?;
+                        args.push(arg);
+                        statics.push(st);
+                    }
+                    break;
+                }
+                kind => kind,
+            };
+            i += 1;
+            let input = inputs.front().copied();
+            if optional && input.is_none_or(|input| !self.fits(kind, input)) {
+                args.push(Expr::none());
+                statics.push(Static::None);
+                continue;
+            }
+            let input = inputs.pop_front().ok_or_else(arity)?;
+            if let Arg::Choice(table) = kind {
+                let (pick, value) = self.choice(table, input, call)?;
+                args.push(Expr::none());
+                statics.push(Static::Choice(pick as u8));
+                if let Some(value) = value {
+                    inputs.push_front(Input::Node(value));
+                }
+                sig.splice(i..i, table[pick].1.iter().copied());
+                continue;
+            }
+            if let (Arg::Step, Input::Node(n)) = (kind, input)
+                && rule(n) == Rule::index
+            {
+                index = Some((statics.len(), n));
+            }
+            let (arg, st) = self.arg(kind, input, call)?;
+            args.push(arg);
+            statics.push(st);
+        }
+        if let Some((at, n)) = index {
+            let keyless = !statics.iter().any(|s| matches!(s, Static::By(_)));
+            statics[at] = Static::Step(Step::Index(self.index(n, keyless)));
+        }
+        if !inputs.is_empty() {
+            if sig.last() != Some(&Arg::Set) {
+                return Err(arity());
+            }
+            let mut more = vec![args.pop().ok_or_else(arity)?];
+            for input in inputs {
+                more.push(self.arg(Arg::Set, input, call)?.0);
+            }
+            args.push(self.union(more));
+        }
+        Ok((args, statics))
+    }
+
+    fn fits(&self, kind: Arg, input: Input<'_>) -> bool {
+        let Input::Node(n) = input else {
+            return matches!(
+                kind,
+                Arg::One | Arg::Set | Arg::Region | Arg::Members | Arg::Lazy
+            );
+        };
+        match kind {
+            Arg::Lambda => rule(n) == Rule::lambda,
+            Arg::Number => rule(n) == Rule::expr && text(bare(n)).parse::<u32>().is_ok(),
+            Arg::Pattern => rule(n) == Rule::index,
+            Arg::Members => matches!(rule(n), Rule::index | Rule::expr),
+            Arg::By => rule(n) == Rule::named,
+            Arg::Regex => rule(n) == Rule::expr && rule(bare(n)) == Rule::quoted,
+            Arg::Choice(table) => (word(n)
+                .or_else(|| (rule(n) == Rule::named).then(|| text(first(n)))))
+            .is_some_and(|w| table.iter().any(|(name, _)| *name == w)),
+            _ => rule(n) == Rule::expr,
+        }
+    }
+
+    fn choice<'n>(
+        &self,
+        table: &[(&str, &[Arg])],
+        input: Input<'n>,
+        call: &Call<'_>,
+    ) -> Result<(usize, Option<Node<'n>>), Error> {
+        let (name, value) = match input {
+            Input::Node(n) if rule(n) == Rule::named => (Some(text(first(n))), n.children().nth(1)),
+            Input::Node(n) => (word(n), None),
+            Input::Piped(_) => (None, None),
+        };
+        let pick = name.and_then(|w| table.iter().position(|(t, _)| *t == w));
+        let names: Vec<&str> = table.iter().map(|(t, _)| *t).collect();
+        let pick = pick.ok_or_else(|| {
+            fail(
+                call.at,
+                "bad_choice",
+                format!("{} takes one of {}", call.name, names.join(", ")),
+            )
+        })?;
+        Ok((pick, value))
+    }
+
+    fn arg(&self, kind: Arg, input: Input<'_>, call: &Call<'_>) -> Result<(Expr, Static), Error> {
+        let at = call.at;
+        let n = match input {
+            Input::Piped(p) => {
+                let e = self.piped(p)?;
+                return match kind {
+                    Arg::One | Arg::Set | Arg::Region => Ok((e, Static::None)),
+                    Arg::Lazy | Arg::Members => Ok((self.lambda(None, e), Static::None)),
+                    _ => Err(fail(
+                        at,
+                        "bad_pipe",
+                        format!("{} cannot take a piped value here", call.name),
+                    )),
+                };
+            }
+            Input::Node(n) => n,
+        };
+        let is_expr = rule(n) == Rule::expr;
+        let name = || word(n).filter(|_| is_expr);
+        let none = Expr::none;
+        Ok(match kind {
+            Arg::One | Arg::Set | Arg::Rest | Arg::Optional | Arg::Choice(_) => {
+                if !is_expr {
+                    return Err(fail(
+                        at,
+                        "takes_expressions",
+                        format!("{} takes expressions here", call.name),
+                    ));
+                }
+                (self.expr(n)?, Static::None)
+            }
+            Arg::Region => match name()
+                .filter(|w| self.var(w).is_none())
+                .and_then(|w| self.declared.tree_set(w))
+            {
+                Some(set) => (none(), Static::Set(set)),
+                None => (self.expr(n)?, Static::None),
+            },
+            Arg::Lazy if rule(n) == Rule::lambda => (self.lambda_node(n)?, Static::None),
+            Arg::Lazy => (self.lambda(None, self.expr(n)?), Static::None),
+            Arg::Lambda if rule(n) == Rule::lambda => (self.lambda_node(n)?, Static::None),
+            Arg::Lambda => {
+                let b = bare(n);
+                let target = match rule(b) {
+                    Rule::call => Call::of(b, None),
+                    Rule::name if self.var(text(b)).is_none() => Call {
+                        at: b,
+                        module: None,
+                        name: text(b),
+                        piped: None,
+                        args: Vec::new(),
+                    },
+                    _ => {
+                        return Err(fail(
                             at,
-                            "unknown_edge_kind",
-                            format!("edge kind {name} is not in pipeline.yaml edges"),
-                        )
-                    })?;
-                    args.push(Expr::Lit(Val::Int(u32::from(kind.0))));
+                            "expected_function",
+                            "expected x => body or a function",
+                        ));
+                    }
+                };
+                let param = self.slots.borrow_mut().slot("%arg");
+                let body = self.call(&Call {
+                    piped: Some(Piped::Var(param)),
+                    ..target
+                })?;
+                (self.lambda(Some(param), body), Static::None)
+            }
+            Arg::Edge => {
+                let w = name()
+                    .ok_or_else(|| fail(at, "expected_edge_kind", "expected an edge kind"))?;
+                let kind = self.declared.edge_kind(w).ok_or_else(|| {
+                    fail(
+                        at,
+                        "unknown_edge_kind",
+                        format!("edge kind {w} is not in pipeline.yaml edges"),
+                    )
+                })?;
+                (none(), Static::Edge(kind))
+            }
+            Arg::Step if rule(n) == Rule::index => (none(), Static::None),
+            Arg::Step => (none(), Static::Step(self.step(n, call)?)),
+            Arg::Pattern | Arg::Members if rule(n) == Rule::index => {
+                (none(), Static::Pattern(self.index(n, true)))
+            }
+            Arg::Members => (self.lambda(None, self.expr(n)?), Static::None),
+            Arg::Pattern => {
+                return Err(fail(
+                    at,
+                    "index_pattern_literal",
+                    "an index pattern is a quoted literal",
+                ));
+            }
+            Arg::Regex => {
+                let src = (is_expr
+                    .then(|| bare(n))
+                    .filter(|b| rule(*b) == Rule::quoted))
+                .map(quoted)
+                .ok_or_else(|| fail(at, "regex_literal", "a regex is a quoted literal"))?;
+                let re = regex::Regex::new(src)
+                    .map_err(|e| fail(at, "bad_regex", format!("{src}: {e}")))?;
+                let mut regexes = self.tables.regexes.borrow_mut();
+                regexes.push(re);
+                (none(), Static::Regex(regexes.len() as u32 - 1))
+            }
+            Arg::Number => {
+                let d = (is_expr.then(|| text(bare(n)).parse::<u32>().ok()).flatten())
+                    .ok_or_else(|| fail(at, "expected_number", "expected a number"))?;
+                (none(), Static::Number(d))
+            }
+            Arg::Word => {
+                let w = name().ok_or_else(|| fail(at, "expected_word", "expected a name"))?;
+                (none(), Static::Word(self.symbols.syms.intern(w)))
+            }
+            Arg::By => {
+                if rule(n) != Rule::named {
+                    return Err(fail(
+                        at,
+                        "expected_named",
+                        "expected key: value or attribute: value",
+                    ));
                 }
-                Arg::Region => {
-                    let wrapped = is_expr(arg).then(|| bare(arg)).filter(|b| {
-                        rule(*b) == Rule::call
-                            && rule(first(*b)) == Rule::name
-                            && matches!(text(first(*b)), "owned" | "under")
-                    });
-                    let (of, region) = match wrapped {
-                        Some(c) => {
-                            let name = text(first(c));
-                            let inner: Vec<Node<'_>> = c.children().skip(1).collect();
-                            match inner.as_slice() {
-                                [of] if is_expr(*of) => {
-                                    (self.expr(*of)?, u32::from(name == "under"))
-                                }
-                                _ => return Err(fail(at, "bad_call_shape", format!("{name}(x)"))),
-                            }
-                        }
-                        None => {
-                            let name = word(arg).filter(|_| is_expr(arg)).unwrap_or_default();
-                            match declared.tree_set(name) {
-                                Some(set) => (Expr::Empty, crate::program::host::SETS + set.get()),
-                                None => {
-                                    return Err(fail(
-                                        at,
-                                        "bad_tree_scope",
-                                        format!("{name} is not owned(x), under(x) or a tree set"),
-                                    ));
-                                }
-                            }
-                        }
-                    };
-                    args.push(of);
-                    args.push(Expr::Lit(Val::Int(region)));
-                    regions += 1;
-                }
-                Arg::EdgeKey => {
-                    let name = word(arg).filter(|_| is_expr(arg)).unwrap_or_default();
-                    let key = match name {
-                        "from" => Some(0),
-                        _ => declared
-                            .edge_attribute(name)
-                            .filter(|&slot| declared.edge_attributes[slot].node)
-                            .map(|slot| slot as u32 + 1),
-                    };
-                    let key = key.ok_or_else(|| {
+                let key = text(first(n));
+                let slot = match key {
+                    "key" => None,
+                    _ => Some(self.declared.edge_attribute(key).ok_or_else(|| {
                         fail(
                             at,
                             "unknown_edge_attribute",
-                            format!("{name} is not from or a node edge attribute"),
+                            format!("{key} is not key or an edge attribute"),
                         )
-                    })?;
-                    args.push(Expr::Lit(Val::Int(key)));
-                }
-                Arg::Regex => {
-                    let lit = is_expr(arg)
-                        .then(|| bare(arg))
-                        .filter(|b| rule(*b) == Rule::quoted);
-                    let src = lit
-                        .map(quoted)
-                        .ok_or_else(|| fail(at, "regex_literal", "a regex is a quoted literal"))?;
-                    let re = regex::Regex::new(src)
-                        .map_err(|e| fail(at, "bad_regex", format!("{src}: {e}")))?;
-                    let mut regexes = self.regexes.borrow_mut();
-                    regexes.push(re);
-                    args.push(Expr::Lit(Val::Int(regexes.len() as u32 - 1)));
-                }
-                Arg::Pattern => {
-                    if rule(arg) != Rule::index {
-                        return Err(fail(
-                            at,
-                            "index_pattern_literal",
-                            "an index pattern is a quoted literal",
-                        ));
-                    }
-                    let keyless = n + 1 == call.args.len();
-                    args.push(Expr::Lit(Val::Int(self.index(arg, keyless))));
-                    if keyless {
-                        args.push(Expr::Lit(Val::Sym(self.symbols.syms.intern(""))));
-                    }
-                }
-                _ => match is_expr(arg) {
-                    true => args.push(self.expr(arg)?),
-                    false => {
-                        return Err(fail(
-                            at,
-                            "takes_expressions",
-                            format!("{} takes expressions here", call.name),
-                        ));
-                    }
-                },
-            }
-        }
-        Ok(args)
-    }
-
-    fn each(&self, call: &Call<'_>) -> Result<Expr, Error> {
-        let shape = || {
-            fail(
-                call.at,
-                "bad_call_shape",
-                format!("{}(list, x => body)", call.name),
-            )
-        };
-        let (list, lambda) = match (call.piped, call.args.as_slice()) {
-            (Some((n, len)), &[lambda]) => (self.pipe(n, len)?, lambda),
-            (None, &[list, lambda]) if rule(list) == Rule::expr => (self.expr(list)?, lambda),
-            _ => return Err(shape()),
-        };
-        if rule(lambda) != Rule::lambda {
-            return Err(shape());
-        }
-        let slot = self.slots.borrow_mut().slot(text(first(lambda)));
-        let body = self.expr(lambda.children().nth(1).expect("a lambda body"))?;
-        let each = match call.name {
-            "map" => Each::Map,
-            _ => Each::First,
-        };
-        Ok(Expr::Each(each, Box::new(list), slot, Box::new(body)))
-    }
-
-    fn lambda_last(&self, call: &Call<'_>) -> bool {
-        call.args.last().is_some_and(|&a| rule(a) == Rule::lambda)
-    }
-
-    fn lambda(&self, n: Node<'_>) -> Result<(u16, Box<Expr>), Error> {
-        let slot = self.slots.borrow_mut().slot(text(first(n)));
-        let body = self.expr(n.children().nth(1).expect("a lambda body"))?;
-        Ok((slot, Box::new(body)))
-    }
-
-    fn operands<'n>(&self, call: &Call<'n>) -> Result<(Expr, Vec<Node<'n>>), Error> {
-        match call.piped {
-            Some((n, len)) => Ok((self.pipe(n, len)?, call.args.clone())),
-            None => match call.args.split_first() {
-                Some((&set, rest)) if rule(set) == Rule::expr => {
-                    Ok((self.expr(set)?, rest.to_vec()))
-                }
-                _ => Err(fail(
-                    call.at,
-                    "bad_call_shape",
-                    format!("{} needs a set", call.name),
-                )),
-            },
-        }
-    }
-
-    fn group(&self, call: &Call<'_>) -> Result<Expr, Error> {
-        let shape = || {
-            fail(
-                call.at,
-                "bad_call_shape",
-                "group(set, x => key, g => body | min_by(x => f) | max_by(x => f) | only | count)",
-            )
-        };
-        let (set, rest) = self.operands(call)?;
-        let &[key, reduce] = rest.as_slice() else {
-            return Err(shape());
-        };
-        if rule(key) != Rule::lambda {
-            return Err(shape());
-        }
-        let key = self.lambda(key)?;
-        let reduce = match rule(reduce) {
-            Rule::lambda => {
-                let (slot, body) = self.lambda(reduce)?;
-                Reduce::Each(slot, body)
-            }
-            _ if word(reduce) == Some("only") => Reduce::Only,
-            _ if word(reduce) == Some("count") => Reduce::Count,
-            _ => {
-                let b = bare(reduce);
-                let inner: Vec<Node<'_>> = b.children().skip(1).collect();
-                let by = match (rule(b), inner.as_slice()) {
-                    (Rule::call, &[l]) if rule(l) == Rule::lambda => self.lambda(l)?,
-                    _ => return Err(shape()),
+                    })?),
                 };
-                match text(first(b)) {
-                    "min_by" => Reduce::Min(by.0, by.1),
-                    "max_by" => Reduce::Max(by.0, by.1),
-                    _ => return Err(shape()),
-                }
+                let value = self.expr(n.children().nth(1).expect("a named value"))?;
+                (value, Static::By(slot))
             }
-        };
-        Ok(Expr::Group {
-            set: Box::new(set),
-            key,
-            reduce,
         })
     }
 
-    fn reach(&self, call: &Call<'_>) -> Result<Expr, Error> {
-        if let (None, [set, edge, rest @ ..]) = (call.piped, call.args.as_slice())
-            && rule(*edge) == Rule::index
-            && let Some(set) = word(*set)
-                .filter(|w| self.var(w).is_none())
-                .and_then(|w| self.declared.tree_set(w))
-        {
-            return self.index_reach(call, Some(set), Expr::Empty, *edge, rest);
+    fn step(&self, n: Node<'_>, call: &Call<'_>) -> Result<Step, Error> {
+        let at = call.at;
+        if rule(n) == Rule::named {
+            return match (
+                text(first(n)),
+                word(n.children().nth(1).expect("a named value")),
+            ) {
+                ("field", Some(f)) => Ok(Step::Field(self.symbols.fields.intern(f))),
+                _ => Err(fail(
+                    at,
+                    "bad_step",
+                    "a step is parent, child, scope, field: name or an edge",
+                )),
+            };
         }
-        let shape = || {
-            fail(
-                call.at,
-                "bad_call_shape",
-                "reach(set, edge, x => body?, depth?, 'stop pattern'?)",
-            )
-        };
-        let (start, rest) = self.operands(call)?;
-        let Some((&edge, rest)) = rest.split_first() else {
-            return Err(shape());
-        };
-        if rule(edge) == Rule::index {
-            return self.index_reach(call, None, start, edge, rest);
-        }
-        let virtual_name = (rule(edge) == Rule::named).then(|| {
-            (
-                text(first(edge)),
-                word(edge.children().nth(1).expect("a named value")),
-            )
-        });
-        let spec = text(bare(edge));
+        let spec = text(bare(n));
         let (name, attr) = spec
             .split_once('.')
             .map_or((spec, None), |(n, a)| (n, Some(a)));
-        let step = match (virtual_name, name, attr) {
-            (Some(("field", Some(f))), ..) => Step::Field(self.symbols.fields.intern(f)),
-            (Some(_), ..) => return Err(shape()),
-            (None, name, attr) => match (name, attr) {
-                ("parent", None) => Step::Parent,
-                ("child", None) => Step::Child,
-                ("scope", None) => Step::Scope,
-                _ => {
-                    let kind = self.declared.edge_kind(name).ok_or_else(|| {
-                        fail(
-                            call.at,
-                            "unknown_edge_kind",
-                            format!(
-                                "{name} is not parent, child, scope or an edge in pipeline.yaml"
-                            ),
-                        )
-                    })?;
-                    let key = match attr {
-                        None => None,
-                        Some(a) => Some(
-                            (self.declared.edge_attribute(a))
-                                .filter(|&slot| self.declared.edge_attributes[slot].node)
-                                .ok_or_else(|| {
-                                    fail(
-                                        call.at,
-                                        "unknown_edge_attribute",
-                                        format!("{a} is not a node edge attribute"),
-                                    )
-                                })? as u8,
-                        ),
-                    };
-                    Step::Edge(kind, key)
-                }
-            },
-        };
-        let (mut each, mut depth, mut by, mut stop) = (None, None, None, None);
-        let mut step = step;
-        for &arg in rest {
-            match rule(arg) {
-                Rule::lambda if each.is_none() => each = Some(self.lambda(arg)?),
-                Rule::index if stop.is_none() => stop = Some(self.index(arg, true)),
-                Rule::named if by.is_none() => {
-                    let (Step::Edge(kind, None), Some(slot)) =
-                        (step, self.declared.edge_attribute(text(first(arg))))
-                    else {
-                        return Err(fail(
-                            call.at,
-                            "unknown_edge_attribute",
-                            "reach(set, edge, attribute: value) needs a graph edge and its attribute",
-                        ));
-                    };
-                    step = Step::By(kind, slot);
-                    by = Some(Box::new(
-                        self.expr(arg.children().nth(1).expect("a named value"))?,
-                    ));
-                }
-                _ => match text(bare(arg)).parse::<u32>() {
-                    Ok(d) if depth.is_none() && d > 0 => depth = Some(d),
-                    _ => return Err(shape()),
-                },
+        Ok(match (name, attr) {
+            ("parent", None) => Step::Parent,
+            ("child", None) => Step::Child,
+            ("scope", None) => Step::Scope,
+            _ => {
+                let kind = self.declared.edge_kind(name).ok_or_else(|| {
+                    fail(
+                        at,
+                        "unknown_edge_kind",
+                        format!("{name} is not parent, child, scope or an edge in pipeline.yaml"),
+                    )
+                })?;
+                let key = match attr {
+                    None => None,
+                    Some(a) => Some(
+                        (self.declared.edge_attribute(a))
+                            .filter(|&slot| self.declared.edge_attributes[slot].node)
+                            .ok_or_else(|| {
+                                fail(
+                                    at,
+                                    "unknown_edge_attribute",
+                                    format!("{a} is not a node edge attribute"),
+                                )
+                            })? as u8,
+                    ),
+                };
+                Step::Edge(kind, key)
             }
-        }
-        Ok(Expr::Reach {
-            start: Box::new(start),
-            step,
-            each,
-            depth,
-            by,
-            stop,
         })
     }
 
-    fn index_reach(
-        &self,
-        call: &Call<'_>,
-        set: Option<Id<TreeSet>>,
-        start: Expr,
-        edge: Node<'_>,
-        rest: &[Node<'_>],
-    ) -> Result<Expr, Error> {
-        let shape = || {
-            fail(
-                call.at,
-                "bad_call_shape",
-                "reach(node set | tree set, 'pattern' by key, 1?, 'stop pattern'?, key: value)",
-            )
-        };
-        let (mut key, mut owned, mut stop) = (None, false, None);
-        for &arg in rest {
-            match rule(arg) {
-                Rule::named if text(first(arg)) == "key" && key.is_none() => {
-                    key = Some(Box::new(
-                        self.expr(arg.children().nth(1).expect("a named value"))?,
-                    ));
-                }
-                Rule::index if stop.is_none() => stop = Some(self.index(arg, true)),
-                _ if text(bare(arg)) == "1" && !owned => owned = true,
-                _ => return Err(shape()),
-            }
-        }
-        let keyless = key.is_none();
-        let ix = self.index(edge, keyless);
-        let key =
-            key.unwrap_or_else(|| Box::new(Expr::Lit(Val::Sym(self.symbols.syms.intern("")))));
-        let (start, region) = match set {
-            Some(set) => (Expr::Empty, crate::program::host::SETS + set.get()),
-            None => (start, u32::from(!owned)),
-        };
-        Ok(Expr::Reach {
-            start: Box::new(start),
-            step: Step::Index(ix, region),
-            each: None,
-            depth: None,
-            by: Some(key),
-            stop,
-        })
+    fn lambda_node(&self, n: Node<'_>) -> Result<Expr, Error> {
+        let param = self.slots.borrow_mut().slot(text(first(n)));
+        let body = self.expr(n.children().nth(1).expect("a lambda body"))?;
+        Ok(self.lambda(Some(param), body))
     }
 
-    fn attr(&self, call: &Call<'_>) -> Result<Expr, Error> {
-        let (set, rest) = self.operands(call)?;
-        let attr = match rest.as_slice() {
-            &[a] if rule(a) == Rule::named && text(first(a)) == "tag" => {
-                word(a.children().nth(1).expect("a named value"))
-                    .map(|t| crate::modules::text::Attr::Tag(self.symbols.syms.intern(t)))
-            }
-            &[a] => word(a).and_then(crate::modules::text::Attr::named),
-            _ => None,
-        };
-        let attr = attr.ok_or_else(|| {
-            fail(call.at, "bad_call_shape", "attr(x, kind | text | start_line | end_line | start_byte | end_byte | start_col | end_col | id | sibling | span | tag: name)")
-        })?;
-        Ok(Expr::Attr(Box::new(set), attr))
-    }
-
-    fn pattern_last(&self, call: &Call<'_>) -> bool {
-        call.args.last().is_some_and(|&a| rule(a) == Rule::index)
-    }
-
-    fn matches(&self, call: &Call<'_>, keep: bool) -> Result<Expr, Error> {
-        let (set, rest) = self.operands(call)?;
-        match rest.as_slice() {
-            &[p] => Ok(Expr::Matches(Box::new(set), self.index(p, true), keep)),
-            _ => Err(fail(call.at, "bad_call_shape", "intersect(set, 'pattern')")),
-        }
-    }
-
-    fn text_op(&self, call: &Call<'_>) -> Result<Expr, Error> {
-        let shape = || {
-            fail(
-                call.at,
-                "bad_call_shape",
-                "text(x, lower | count | length | regex, \"re\", r | split, s | join, s)",
-            )
-        };
-        let (value, rest) = self.operands(call)?;
-        let Some((&op, rest)) = rest.split_first() else {
-            return Ok(Expr::Text(Box::new(value), TextOp::Sym));
-        };
-        let arg = |n: usize| -> Result<Box<Expr>, Error> {
-            match rest.get(n) {
-                Some(&a) if rule(a) == Rule::expr => Ok(Box::new(self.expr(a)?)),
-                _ => Err(shape()),
-            }
-        };
-        let op = match (word(op), rest.len()) {
-            (Some("lower"), 0) => TextOp::Lower,
-            (Some("count"), 0) => TextOp::Count,
-            (Some("length"), 0) => TextOp::Length,
-            (Some("split"), 1) => TextOp::Split(arg(0)?),
-            (Some("strip"), 1) => TextOp::Strip(arg(0)?),
-            (Some("join"), 1) => TextOp::Join(arg(0)?),
-            (Some("match"), 1) => {
-                let src = Some(bare(rest[0]))
-                    .filter(|b| rule(*b) == Rule::quoted)
-                    .map(quoted)
-                    .ok_or_else(|| fail(call.at, "regex_literal", "a regex is a quoted literal"))?;
-                let re = regex::Regex::new(src)
-                    .map_err(|e| fail(call.at, "bad_regex", format!("{src}: {e}")))?;
-                let mut regexes = self.regexes.borrow_mut();
-                regexes.push(re);
-                TextOp::Match(regexes.len() as u32 - 1)
-            }
-            (Some("regex"), 2) => {
-                let src = Some(bare(rest[0]))
-                    .filter(|b| rule(*b) == Rule::quoted)
-                    .map(quoted)
-                    .ok_or_else(|| fail(call.at, "regex_literal", "a regex is a quoted literal"))?;
-                let re = regex::Regex::new(src)
-                    .map_err(|e| fail(call.at, "bad_regex", format!("{src}: {e}")))?;
-                let replacement = arg(1)?;
-                let mut regexes = self.regexes.borrow_mut();
-                regexes.push(re);
-                TextOp::Regex(regexes.len() as u32 - 1, replacement)
-            }
-            _ => return Err(shape()),
-        };
-        Ok(Expr::Text(Box::new(value), op))
+    pub(crate) fn lambda(&self, param: Option<u16>, body: Expr) -> Expr {
+        let mut lambdas = self.tables.lambdas.borrow_mut();
+        let mut reads = Vec::new();
+        body.reads(&lambdas, &mut reads);
+        reads.sort_unstable();
+        reads.dedup();
+        reads.retain(|&s| Some(s) != param);
+        lambdas.push(Lambda {
+            param,
+            reads: reads.into(),
+            body,
+        });
+        Expr::Lambda(lambdas.len() as u32 - 1)
     }
 
     fn index(&self, n: Node<'_>, keyless: bool) -> u32 {
@@ -891,7 +729,7 @@ impl Scope<'_> {
             true => (pattern.to_owned(), Some("\"\"".to_owned())),
             false => (pattern.to_owned(), key.map(str::to_owned)),
         };
-        let mut indexes = self.indexes.borrow_mut();
+        let mut indexes = self.tables.indexes.borrow_mut();
         let found = indexes
             .iter()
             .position(|i| i.label == label && i.owner == self.owner);

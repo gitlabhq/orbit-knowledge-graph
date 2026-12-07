@@ -1,4 +1,3 @@
-mod algebra;
 pub(crate) mod cx;
 mod macros;
 mod memo;
@@ -29,6 +28,16 @@ use crate::tree::value::{Distinct, Loc, Val, Vals};
 use crate::tree::{EdgeKind, GroupIds, Node, Trees, split, tree_id};
 
 type Args = SmallVec<[Vals; 3]>;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Site<'t> {
+    pub(crate) args: &'t [Expr],
+    pub(crate) id: u32,
+}
+
+impl Site<'_> {
+    pub(crate) const NONE: Site<'static> = Site { args: &[], id: 0 };
+}
 
 /// What a call reads and does not own: the engine, the program, the meter, the trees with the slot
 /// it holds, and the run's store.
@@ -150,7 +159,7 @@ impl<'t> Vm<'t> {
 
     pub(crate) fn call(&mut self, id: Id<Entry>, args: &[Vals]) -> Vals {
         let id = self.view.program.shadow(self.rules, id);
-        self.cached(id, args.iter().cloned().collect())
+        self.cached(id, args.iter().cloned().collect(), Site::NONE, &mut [])
     }
 
     pub(crate) fn count(&mut self, id: Id<Entry>, f: fn(&mut Counts)) {
@@ -347,8 +356,10 @@ impl<'t> Vm<'t> {
             self.view
                 .engine
                 .on(crate::observe::Event::Rule { src, fired: None });
-            let fires = self.matched(&mut w, case.pattern.as_deref(), node, args, &bound)
-                && (case.guard.as_ref()).is_none_or(|g| !self.value(g, &mut w.vals).is_empty());
+            let fires = self.matched(&mut w, case.pattern.as_deref(), node, args, &bound) && {
+                self.bind_data(&mut w.vals, &case.data);
+                (case.guard.as_ref()).is_none_or(|g| !self.value(g, &mut w.vals).is_empty())
+            };
             #[cfg(feature = "profile")]
             self.view.engine.on(crate::observe::Event::Rule {
                 src,
@@ -358,7 +369,25 @@ impl<'t> Vm<'t> {
                 continue;
             }
             let outer = self.frame.firing.replace(case.clone());
-            let found = self.value(&case.body, &mut w.vals);
+            let found = match (case.target, case.pattern.as_ref().and_then(|m| m.edge)) {
+                (Some(target), Some((kind, lacking))) => {
+                    let roots: Vec<Loc> = w.vals[0].iter().filter_map(|v| v.loc()).collect();
+                    let mut ends = Vals::new();
+                    for root in roots {
+                        ends.extend(self.follow(kind, lacking, root).map(Val::Node));
+                    }
+                    let mut each = Distinct::default();
+                    for end in ends {
+                        if !self.view.meter.tick() {
+                            break;
+                        }
+                        w.vals[usize::from(target)] = end.one();
+                        each.extend(self.value(&case.body, &mut w.vals));
+                    }
+                    each.into_vals()
+                }
+                _ => self.value(&case.body, &mut w.vals),
+            };
             self.frame.firing = outer;
             out = match out.is_empty() {
                 true => found,
@@ -449,51 +478,48 @@ impl<'t> Vm<'t> {
             .collect()
     }
 
-    pub(crate) fn eval(&mut self, expr: &Expr, caps: &[Vals]) -> Vals {
+    fn bind_data(&self, env: &mut Vec<Vals>, data: &[(u16, u16)]) {
+        let values = &self.view.engine.image.runtime.data[self.rules];
+        for &(slot, at) in data {
+            let slot = usize::from(slot);
+            if env.len() <= slot {
+                env.resize(slot + 1, Vals::new());
+            }
+            env[slot] = values[usize::from(at)].clone();
+        }
+    }
+
+    pub(crate) fn eval(&mut self, expr: &'t Expr, caps: &[Vals], data: &[(u16, u16)]) -> Vals {
         let mut w = self.frame.scratch.pop().unwrap_or_else(|| Scratch::new(0));
         w.vals.clear();
         w.vals.extend_from_slice(caps);
+        self.bind_data(&mut w.vals, data);
         let found = self.value(expr, &mut w.vals);
         self.frame.scratch.push(w);
         found
     }
 
-    fn value(&mut self, expr: &Expr, env: &mut [Vals]) -> Vals {
+    pub(crate) fn value(&mut self, expr: &'t Expr, env: &mut [Vals]) -> Vals {
         match expr {
             Expr::Var(slot) => env[usize::from(*slot)].clone(),
-            Expr::Lit(val) => SmallVec::from_elem(*val, 1),
-            Expr::Empty => Vals::new(),
-            Expr::Data(at) => {
-                self.view.engine.image.runtime.data[self.rules][usize::from(*at)].clone()
-            }
-            Expr::Edges(kind, lacking) => {
-                let from: Vec<Loc> = env[0].iter().filter_map(|v| v.loc()).collect();
-                let mut out = Vals::new();
-                for at in from {
-                    out.extend(self.follow(*kind, *lacking, at).map(Val::Node));
-                }
-                out
-            }
+            Expr::Lit(vals) => vals.clone(),
             Expr::Or(a, b) => match self.value(a, env) {
                 found if found.is_empty() => self.value(b, env),
                 found => found,
             },
-            Expr::Union(_)
-            | Expr::Intersect(_)
-            | Expr::Difference(..)
-            | Expr::Each(..)
-            | Expr::Group { .. }
-            | Expr::Reach { .. }
-            | Expr::Matches(..)
-            | Expr::Text(..)
-            | Expr::Attr(..) => self.algebra(expr, env),
-            Expr::Call { f, direct, args } => {
+            Expr::Lambda(_) => Vals::new(),
+            Expr::Call {
+                f,
+                direct,
+                args,
+                site,
+            } => {
                 let f = match direct {
                     true => *f,
                     false => self.view.program.shadow(self.rules, *f),
                 };
-                let args: Args = args.iter().map(|a| self.value(a, env)).collect();
-                self.spread(f, args)
+                let vals: Args = args.iter().map(|a| self.value(a, env)).collect();
+                self.spread(f, vals, Site { args, id: *site }, env)
             }
         }
     }
@@ -501,7 +527,13 @@ impl<'t> Vm<'t> {
     /// A call whose one-value argument holds many runs once per value and unions the results; a
     /// definition skips values whose kind none of its cases can fire on. A definition whose first
     /// parameter is `*name` takes the whole set in one run.
-    fn spread(&mut self, callee: Id<Entry>, mut args: Args) -> Vals {
+    fn spread(
+        &mut self,
+        callee: Id<Entry>,
+        mut args: Args,
+        site: Site<'t>,
+        env: &mut [Vals],
+    ) -> Vals {
         let engine = self.view.engine;
         let registry = &engine.image.runtime.registry;
         let def = registry.def_of(callee).map(|d| &engine.image.plan.defs[d]);
@@ -511,7 +543,7 @@ impl<'t> Vm<'t> {
                 .position(|(arg, vals)| *arg == Arg::One && vals.len() != 1),
         };
         let Some(at) = at else {
-            return self.cached(callee, args);
+            return self.cached(callee, args, site, env);
         };
         let list = std::mem::take(&mut args[at]);
         let needs = def.and_then(|d| d.cases.needs());
@@ -527,14 +559,20 @@ impl<'t> Vm<'t> {
                 continue;
             }
             args[at] = SmallVec::from_elem(v, 1);
-            union.extend(self.cached(callee, args.clone()));
+            union.extend(self.cached(callee, args.clone(), site, env));
         }
         union.into_vals()
     }
 
-    pub(crate) fn invoke(&mut self, id: Id<Entry>, args: &[Vals]) -> Vals {
+    pub(crate) fn invoke(
+        &mut self,
+        id: Id<Entry>,
+        args: &[Vals],
+        site: Site<'t>,
+        env: &mut [Vals],
+    ) -> Vals {
         let f = self.view.engine.image.runtime.registry.function(id);
-        (self.view.engine.hooks[usize::from(f.slot)].invoke)(self, f.slot, f.index, args)
+        (self.view.engine.hooks[usize::from(f.slot)].invoke)(self, f.slot, f.index, args, site, env)
     }
 }
 
@@ -602,7 +640,9 @@ pub(crate) fn index_entries(view: &View<'_>, of: Of, ix: u32) -> Entries {
                     Of::Set(_) => None,
                 };
                 let vals = w.vals.clone();
-                for key in (vm.eval(&rule.key, &vals).iter()).filter_map(|&k| vm.text(k)) {
+                for key in
+                    (vm.eval(&rule.key, &vals, &rule.data).iter()).filter_map(|&k| vm.text(k))
+                {
                     if let Some(owner) = owner {
                         out.entry((owner, key)).or_default().push(at);
                     }

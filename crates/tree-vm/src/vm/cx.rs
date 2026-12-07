@@ -1,13 +1,20 @@
 use std::marker::PhantomData;
 
 use crate::base::id::Id;
+use crate::exec::res::{Of, WHOLE};
 use crate::exec::store::{Read, add};
-use crate::program::host::{Access, Arg, Entry, Registration};
+use crate::plan::IndexRule;
+use crate::program::Cache;
+use crate::program::Scratch;
+use crate::program::expr::{Expr, Lambda};
+use crate::program::host::{Access, Arg, Entry, Registration, Static};
+use crate::program::host::{SETS, UNDER};
 use crate::sentinel::{Axis, Stop};
 use crate::tree::edit::Edit;
-use crate::tree::value::{Loc, Vals};
+use crate::tree::value::{Distinct, Loc, Val, Vals};
 use crate::tree::{Edge, GroupIds, Node, Vocab};
-use crate::vm::Vm;
+use crate::tree::{split, tree_id};
+use crate::vm::{Site, Vm};
 
 pub trait Module: Sized + 'static {
     const NAME: &'static str;
@@ -27,13 +34,14 @@ pub struct Function<M: Module> {
     pub sig: &'static [Arg],
     pub reads: &'static [Access],
     pub writes: &'static [Access],
-    pub cache: bool,
     pub call: Call<M>,
 }
 
+type Invoke = for<'t> fn(&mut Vm<'t>, u8, u16, &[Vals], Site<'t>, &mut [Vals]) -> Vals;
+
 /// A module's entry points, monomorphized once at registration.
 pub(crate) struct Hooks {
-    pub(crate) invoke: fn(&mut Vm<'_>, u8, u16, &[Vals]) -> Vals,
+    pub(crate) invoke: Invoke,
     pub(crate) finish: fn(&mut Vm<'_>, u8),
 }
 
@@ -46,7 +54,7 @@ pub(crate) fn register<M: Module>() -> (Registration, Hooks) {
             sig: f.sig,
             reads: f.reads,
             writes: f.writes,
-            cache: f.cache,
+            cache: Cache::On,
         })
         .collect();
     let registration = Registration {
@@ -57,10 +65,10 @@ pub(crate) fn register<M: Module>() -> (Registration, Hooks) {
         defs: M::DEFS,
     };
     let hooks = Hooks {
-        invoke: |vm, slot, index, args| {
-            (M::functions()[usize::from(index)].call)(&mut Cx::new(vm, slot), args)
+        invoke: |vm, slot, index, args, site, env| {
+            (M::functions()[usize::from(index)].call)(&mut Cx::new(vm, slot, site, env), args)
         },
-        finish: |vm, slot| M::finish(&mut Cx::new(vm, slot)),
+        finish: |vm, slot| M::finish(&mut Cx::new(vm, slot, Site::NONE, &mut [])),
     };
     (registration, hooks)
 }
@@ -69,16 +77,142 @@ pub(crate) fn register<M: Module>() -> (Registration, Hooks) {
 pub struct Cx<'r, 't, M: Module> {
     pub(crate) vm: &'r mut Vm<'t>,
     slot: u8,
+    site: Site<'t>,
+    env: &'r mut [Vals],
     module: PhantomData<fn() -> M>,
 }
 
 impl<'r, 't, M: Module> Cx<'r, 't, M> {
-    fn new(vm: &'r mut Vm<'t>, slot: u8) -> Self {
+    fn new(vm: &'r mut Vm<'t>, slot: u8, site: Site<'t>, env: &'r mut [Vals]) -> Self {
         Self {
             vm,
             slot,
+            site,
+            env,
             module: PhantomData,
         }
+    }
+
+    pub fn statics(&self) -> &'t [Static] {
+        &self.vm.view.engine.image.runtime.sites[self.site.id as usize]
+    }
+
+    fn lambda(&self, at: usize) -> Option<&'t Lambda> {
+        match self.site.args.get(at) {
+            Some(Expr::Lambda(id)) => {
+                Some(&self.vm.view.engine.image.runtime.lambdas[*id as usize])
+            }
+            _ => None,
+        }
+    }
+
+    pub fn given(&self, at: usize) -> bool {
+        self.lambda(at).is_some()
+    }
+
+    pub fn takes(&self, at: usize) -> bool {
+        self.lambda(at).is_some_and(|l| l.param.is_some())
+    }
+
+    pub fn apply(&mut self, at: usize, arg: Vals) -> Vals {
+        let Some(lambda) = self.lambda(at) else {
+            return Vals::new();
+        };
+        let Some(param) = lambda.param.map(usize::from) else {
+            return self.vm.value(&lambda.body, self.env);
+        };
+        let saved = std::mem::replace(&mut self.env[param], arg);
+        let found = self.vm.value(&lambda.body, self.env);
+        self.env[param] = saved;
+        found
+    }
+
+    pub(crate) fn regexes(&self) -> &'t [regex::Regex] {
+        &self.vm.view.engine.image.runtime.regexes
+    }
+
+    pub(crate) fn matches(&mut self, set: &Vals, ix: u32, keep: bool) -> Vals {
+        let vm = &mut *self.vm;
+        let rules = &vm.view.engine.image.plan.indexes[ix as usize];
+        let mut w = Scratch::new(
+            rules
+                .iter()
+                .map(|r| r.pattern.slots.len())
+                .max()
+                .unwrap_or(1),
+        );
+        let mut out = Distinct::default();
+        for &v in set {
+            let Some(at) = v.loc() else { continue };
+            if !vm.view.meter.tick() {
+                return Vals::new();
+            }
+            let c = vm.cursor(at);
+            let fits = |r: &&IndexRule| r.pattern.kinds.iter().any(|&k| k == 0 || k == c.kind());
+            if rules
+                .iter()
+                .filter(fits)
+                .any(|r| vm.matches(&mut w, &r.pattern, c, &[]))
+                == keep
+            {
+                out.push(v);
+            }
+        }
+        out.into_vals()
+    }
+
+    pub(crate) fn lookup(
+        &mut self,
+        region: u32,
+        ix: u32,
+        from: &[Loc],
+        keys: &[u32],
+        stop: Option<u32>,
+    ) -> Vals {
+        let mut out = Distinct::default();
+        if let Some(set) = region.checked_sub(SETS) {
+            let set = self.vm.bound(set);
+            let Some(entries) = self.vm.entries(Of::Set(set), ix) else {
+                return Vals::new();
+            };
+            for &key in keys {
+                for &found in self.each(entries.get(&(WHOLE, key)).into_iter().flatten()) {
+                    if self.vm.sees(found) {
+                        out.push(Val::Node(found));
+                    }
+                }
+            }
+            return out.into_vals();
+        }
+        let whole = region == UNDER;
+        for &at in from {
+            let s = split(at.ti).0;
+            let Some(entries) = self.vm.entries(Of::Slot(s), ix) else {
+                break;
+            };
+            let anchor = if whole { WHOLE } else { at };
+            let root = at.ti == tree_id(s, 0) && at.node == Id::new(0);
+            for &key in keys {
+                for &loc in self.each(entries.get(&(anchor, key)).into_iter().flatten()) {
+                    let between: Vals = (self.jump(loc).ancestors())
+                        .map(Loc::from)
+                        .take_while(|&a| a != at)
+                        .map(Val::Node)
+                        .collect();
+                    let under =
+                        !whole || root || between.len() < self.jump(loc).ancestors().count();
+                    let open = stop.is_none_or(|ix| self.matches(&between, ix, true).is_empty());
+                    if under && open {
+                        out.push(Val::Node(loc));
+                    }
+                }
+            }
+        }
+        out.into_vals()
+    }
+
+    pub fn killed(&self) -> bool {
+        self.vm.view.meter.killed()
     }
 
     pub fn jump(&self, loc: Loc) -> Node<'t> {

@@ -244,6 +244,7 @@ const SCHEMA: &[(&str, &[Key])] = &[
         &[
             ("kinds", Of::Dict(&Of::Str), None, BAD),
             ("tags", Of::Dict(&Of::Str), None, BAD),
+            ("cache", Of::Dict(&Of::Str), None, BAD),
         ],
     ),
     (

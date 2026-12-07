@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tree_vm::ext::{Attr, Content, Input, Stop, Vocab};
-use tree_vm::stock::{Core, Text};
+use tree_vm::stock::{Core, Std};
 use tree_vm::{Config, Engine, Event, Fingerprint, Meter, Node, Observer, Report, Session};
 use tree_vm::{Pattern, PipelineSource, Route, Routing, Rule, WholeSet};
 
@@ -214,7 +214,7 @@ fn engine(case: &Case, stops: &Arc<Seen>) -> Result<Engine, tree_vm::Error> {
                 .collect(),
         })
         .module::<Core>()
-        .module::<Text>()
+        .module::<Std>()
         .config(Config {
             max_tree_edges: case.config.max_tree_edges,
             max_tree_depth: case.config.max_tree_depth,

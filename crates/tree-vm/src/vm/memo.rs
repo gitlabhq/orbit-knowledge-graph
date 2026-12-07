@@ -3,21 +3,24 @@ use smallvec::SmallVec;
 use crate::base::id::Id;
 #[cfg(feature = "profile")]
 use crate::exec::store::Effects;
-use crate::exec::store::{Key, NODE, ROUND, Read, Reads, Record, Value, add, merge};
+use crate::exec::store::{ENDS, Key, NODE, ROUND, Read, Reads, Record, Value, add, merge};
 #[cfg(feature = "profile")]
 use crate::observe::{Event, MemoOp};
 use crate::program::Cache;
-use crate::program::host::{Arg, Entry};
-#[cfg(feature = "profile")]
-use crate::tree::value::Val;
-use crate::tree::value::Vals;
-use crate::vm::Vm;
+use crate::program::expr::Expr;
+use crate::program::host::{Access, Arg, Entry};
+use crate::tree::value::{Val, Vals};
+use crate::vm::{Site, Vm};
 
-impl Vm<'_> {
+impl<'t> Vm<'t> {
     pub(crate) fn get<T>(&mut self, k: &Key, f: impl FnOnce(&Value) -> T) -> Option<T> {
         let frame = &mut *self.frame;
         let hit = |row: &Record| {
             merge(frame.reads.get_mut(), &row.reads);
+            let ends = Read::whole(ENDS);
+            if row.reads.binary_search(&ends).is_ok() {
+                add(&mut frame.out.reads, ends);
+            }
             if let Some(effects) = &row.effects {
                 frame.out.effects.extend(effects);
             }
@@ -63,7 +66,13 @@ impl Vm<'_> {
         })
     }
 
-    pub(crate) fn cached(&mut self, callee: Id<Entry>, args: SmallVec<[Vals; 3]>) -> Vals {
+    pub(crate) fn cached(
+        &mut self,
+        callee: Id<Entry>,
+        args: SmallVec<[Vals; 3]>,
+        site: Site<'t>,
+        env: &mut [Vals],
+    ) -> Vals {
         if !self.view.meter.tick() {
             return Vals::new();
         }
@@ -96,21 +105,21 @@ impl Vm<'_> {
         };
         let cache = match def {
             Some(d) => d.cache,
-            None if registry.function(callee).cache => Cache::On,
+            None if registry.function(callee).cache == Cache::On => Cache::On,
             None => {
                 self.count(callee, |c| c.calls += 1);
                 #[cfg(feature = "profile")]
                 call(true);
-                let found = self.invoke(callee, &args);
+                let found = self.invoke(callee, &args, site, env);
                 #[cfg(feature = "profile")]
                 call(false);
                 return found;
             }
         };
         let native = def.is_none().then(|| registry.function(callee));
-        let key = key(self.view.at, self.rules as u8, callee, &args, native);
+        let key = self.key(callee, &args, native, site, env);
         if def.is_none() && self.reenter(&key, true) {
-            let found = self.invoke(callee, &args);
+            let found = self.invoke(callee, &args, site, env);
             self.reenter(&key, false);
             return found;
         }
@@ -141,11 +150,12 @@ impl Vm<'_> {
         self.frame.last.set(u32::MAX);
         let written = self.frame.written;
         let effects = self.frame.out.effects.len();
+        let edits = self.frame.out.edits.len();
         let mut rounds = 0;
         let (found, killed, settled) = loop {
             let found = stacker::maybe_grow(128 * 1024, 4 * 1024 * 1024, || match def {
                 Some(d) => self.run_cases(&d.cases, &args),
-                None => self.invoke(callee, &args),
+                None => self.invoke(callee, &args, site, env),
             });
             let killed = self.view.meter.killed();
             let own = Read::part(ROUND, round);
@@ -185,7 +195,10 @@ impl Vm<'_> {
             return Vals::new();
         }
         merge(self.frame.reads.get_mut(), &reads);
-        if written == self.frame.written && cache == Cache::On {
+        if written == self.frame.written
+            && edits == self.frame.out.edits.len()
+            && cache == Cache::On
+        {
             let effects = self.frame.out.effects.since(effects);
             let mut reads = reads;
             add(&mut reads, Read::part(NODE, self.view.at));
@@ -205,15 +218,40 @@ impl Vm<'_> {
     }
 }
 
-fn key(at: u32, rules: u8, id: Id<Entry>, args: &[Vals], native: Option<&Entry>) -> Key {
-    let mut key = SmallVec::new();
-    for (k, arg) in args.iter().enumerate() {
-        if native.is_none_or(|f| matches!(f.arg(k), Arg::Set | Arg::Rest)) {
-            key.push(crate::tree::value::Val::Int(arg.len() as u32));
+impl<'t> Vm<'t> {
+    fn key(
+        &self,
+        id: Id<Entry>,
+        args: &[Vals],
+        native: Option<&Entry>,
+        site: Site<'t>,
+        env: &[Vals],
+    ) -> Key {
+        let mut key = SmallVec::new();
+        if let Some(f) = native {
+            key.push(Val::Int(site.id));
+            if f.reads.contains(&Access::Caller) {
+                key.push(Val::Int(self.ti.get()));
+            }
         }
-        key.extend_from_slice(arg);
+        let lambdas = &self.view.engine.image.runtime.lambdas;
+        for (k, arg) in args.iter().enumerate() {
+            if let Some(Expr::Lambda(l)) = site.args.get(k) {
+                key.push(Val::Int(*l));
+                for &slot in &lambdas[*l as usize].reads {
+                    let vals = &env[usize::from(slot)];
+                    key.push(Val::Int(vals.len() as u32));
+                    key.extend_from_slice(vals);
+                }
+                continue;
+            }
+            if native.is_none_or(|f| matches!(f.arg(k), Arg::Set | Arg::Rest)) {
+                key.push(Val::Int(arg.len() as u32));
+            }
+            key.extend_from_slice(arg);
+        }
+        Key::Call(self.view.at, self.rules as u8, id, key)
     }
-    Key::Call(at, rules, id, key)
 }
 
 #[cfg(feature = "profile")]

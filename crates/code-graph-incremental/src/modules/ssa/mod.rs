@@ -130,7 +130,7 @@ impl Module for Ssa {
 }
 
 static FUNCTIONS: &[Function<Ssa>] = &[
-    function!(reads [tree, state], writes [], cache on, "flow", [one], |cx, a| {
+    function!(reads [tree, state], writes [], "flow", [one], |cx, a| {
         let c = node(cx, a, 0);
         if c.sym_opt().is_none() {
             return Vals::new();
@@ -155,7 +155,7 @@ static FUNCTIONS: &[Function<Ssa>] = &[
             }
         }
     }),
-    function!(reads [tree, state], writes [], cache on, "slot", [one], |cx, a| {
+    function!(reads [tree, state], writes [], "slot", [one], |cx, a| {
         cx.walked();
         let c = node(cx, a, 0);
         let k = cx.state().k;
@@ -165,7 +165,7 @@ static FUNCTIONS: &[Function<Ssa>] = &[
         };
         slot.map_or_else(Vals::new, |slot| Val::Sym(slot).one())
     }),
-    function!(reads [tree, state], writes [], cache off, "wildcards", [one], |cx, a| {
+    function!(reads [tree, state], writes [], "wildcards", [one], |cx, a| {
         cx.walked();
         let call = cx.groups().id(node(cx, a, 0));
         let found = cx.state().wild_at.get(&call).cloned().unwrap_or_default();

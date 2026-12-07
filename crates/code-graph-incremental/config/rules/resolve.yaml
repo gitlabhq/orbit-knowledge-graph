@@ -31,7 +31,7 @@ define:
     body:
       '_': none
   package_path(ROOT): '$ROOT | text(regex, "[.]|::|[\\\\]", "/")'
-  files(path): 'first(%search, place => locate(place, path))'
+  files(path): 'find(%search, place => locate(place, path))'
   locate(place, path):
     body:
       '_ when place | text(match, "^external$")': 'outside(path, %external)'
@@ -62,7 +62,7 @@ define:
   aliased(ROOT):
     body: >-
       group(map(reach(project, '(__alias)' by $ROOT, key: $ROOT | child("__source_path") | prefix_patterns),
-          a => first(locate("roots", alias_target(a, $ROOT)), t => a)),
+          a => find(locate("roots", alias_target(a, $ROOT)), t => a)),
         x => "k", max_by(y => text(y, length)))
       | map(a => locate("roots", alias_target(a, $ROOT)))
   alias_target(ROOT, imp):
