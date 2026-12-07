@@ -1659,6 +1659,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: GQL rejects nesting past MAX_NESTING at parse and JSON has no predicate trees, so validate's depth bound and a predicate on relationship index 7 are reachable only from a hand-built Input
     fn native_predicate_trees_are_bounded_before_planning() {
         use crate::input::{BooleanExpression, Condition, InputFilter, PredicateTarget};
         let ontology = Ontology::load_embedded().unwrap();
@@ -1697,6 +1698,7 @@ mod tests {
     }
 
     #[test]
+    // unit-test: an empty property name and an empty NOT(AND()) cannot be written in either grammar, so validate's rejection of them is reachable only from a hand-built Input
     fn native_conditions_need_a_column() {
         use crate::input::{BooleanExpression, InputFilter};
         let base = crate::passes::frontend::gql::parse("MATCH (u:User {id: 1}) RETURN u").unwrap();
