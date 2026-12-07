@@ -53,7 +53,7 @@ impl<'s> Opts<'s> {
 
     pub fn num(&self, at: usize) -> usize {
         match self.args[at].first() {
-            Some(&Val::Sym(n)) => n as usize,
+            Some(&Val::Int(n)) => n as usize,
             _ => 0,
         }
     }
@@ -72,6 +72,7 @@ fn lit(symbols: &Symbols, v: Val) -> &str {
     match v {
         Val::Sym(s) => symbols.syms.name(s),
         Val::Kind(k) => symbols.kinds.name(k),
+        Val::Int(n) => symbols.syms.name(symbols.syms.intern(&n.to_string())),
         Val::Bool(true) => "true",
         Val::Bool(false) => "false",
         _ => "",
@@ -199,6 +200,6 @@ impl Attr {
             }
             Attr::Span => return sym(&format!("{}:{}", c.start(), c.end())),
         };
-        sym(&n.to_string())
+        Some(Val::Int(n))
     }
 }

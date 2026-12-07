@@ -88,8 +88,8 @@ define:
     reach($ROOT, '(__config_alias)')
     or $ROOT | child("__extends") | config_file | config_aliases
     or reach($ROOT, '(__reference)') | config_file | config_aliases
-  ts_aliases(ROOT): 'union(governing($ROOT) | config_aliases, reach(project, ''(__alias)'')) | longest_first'
-  ts_alias(ROOT): 'first(ts_aliases($ROOT), a => ts_matched(a, $ROOT))'
+  ts_aliases(ROOT): 'union(governing($ROOT) | config_aliases, reach(project, ''(__alias)''))'
+  ts_alias(ROOT): 'group(map(ts_aliases($ROOT), a => ts_matched(a, $ROOT)), x => "k", max_by(y => text(y, length)))'
   ts_targets(ROOT): 'ts_aliases($ROOT) | ts_same_key(ts_alias($ROOT)) | alias_target($ROOT)'
   ts_same_key(ROOT, other):
     '_ when intersect(text($ROOT), text($other))': '$ROOT'

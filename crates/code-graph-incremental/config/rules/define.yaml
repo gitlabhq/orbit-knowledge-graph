@@ -64,7 +64,7 @@ define:
     body: 'map(intersect(text(map(types, tu => map(intersect(lineage(nodes(tu)), cand), tv => tu)), count), text(types, count)), tw => cand)'
   least(ROOT, common):
     body: 'only($ROOT, difference(common, common | strictly_above))'
-  only(ROOT, set): 'map(intersect(text(set, count), "1"), n => set)'
+  only(ROOT, set): 'map(intersect(text(set, count), 1), n => set)'
   class_value(ROOT):
     '_ when is_class(nodes($ROOT))': '$ROOT'
   lineage(ROOT): 'union($ROOT, union($ROOT, other_parts($ROOT)) | supers | lineage)'

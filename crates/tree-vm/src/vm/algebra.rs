@@ -167,10 +167,9 @@ impl Vm<'_> {
                         Reduce::Min(..) => Ordering::Less,
                         _ => Ordering::Greater,
                     };
-                    let mut best: Option<(Val, Option<u32>)> = None;
+                    let mut best: Option<(Val, Option<Val>)> = None;
                     for &m in &members {
-                        let by = self.bind(env, slot, m.one(), body);
-                        let by = by.first().and_then(|&b| self.text(b));
+                        let by = self.bind(env, slot, m.one(), body).first().copied();
                         if best.is_none_or(|(_, b)| self.order(by, b) == want) {
                             best = Some((m, by));
                         }
@@ -183,16 +182,12 @@ impl Vm<'_> {
         out.into_vals()
     }
 
-    fn order(&self, a: Option<u32>, b: Option<u32>) -> Ordering {
+    fn order(&self, a: Option<Val>, b: Option<Val>) -> Ordering {
         let names = &self.symbols().syms;
+        let name = |v| self.text(v).map_or("", |s| names.name(s));
         match (a, b) {
-            (Some(a), Some(b)) => {
-                let (a, b) = (names.name(a), names.name(b));
-                match (a.parse::<u64>(), b.parse::<u64>()) {
-                    (Ok(x), Ok(y)) => x.cmp(&y),
-                    _ => a.cmp(b),
-                }
-            }
+            (Some(Val::Int(a)), Some(Val::Int(b))) => a.cmp(&b),
+            (Some(a), Some(b)) => name(a).cmp(name(b)),
             (a, b) => b.is_none().cmp(&a.is_none()).reverse(),
         }
     }
@@ -393,7 +388,10 @@ impl Vm<'_> {
                 .iter()
                 .filter_map(|&s| intern(&syms.name(s).to_lowercase()))
                 .collect(),
-            TextOp::Count => intern(&vals.len().to_string()).into_iter().collect(),
+            TextOp::Count => return Val::Int(vals.len() as u32).one(),
+            TextOp::Length => (texts.iter())
+                .map(|&s| Val::Int(syms.name(s).len() as u32))
+                .collect(),
             TextOp::Regex(re, with) => {
                 let with = arg(self, with, env);
                 let re = &self.view.engine.image.runtime.regexes[*re as usize];

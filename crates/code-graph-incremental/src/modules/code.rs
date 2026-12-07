@@ -60,14 +60,6 @@ static FUNCTIONS: &[Function<Code>] = &[
         let keys: rustc_hash::FxHashSet<u32> = exact.chain(star).collect();
         keys.into_iter().map(Val::Sym).collect()
     }),
-    function!(reads [tree], writes [], cache on, "longest_first", [set], |c, a| {
-        let mut vals: Vec<(usize, Val)> = a[0]
-            .iter()
-            .map(|&v| (text(c, v).map_or(0, str::len), v))
-            .collect();
-        vals.sort_by_key(|&(len, _)| std::cmp::Reverse(len));
-        vals.into_iter().map(|(_, v)| v).collect()
-    }),
     function!(reads [tree], writes [], cache on, "keep_last", [one, one, one, one], |c, a| {
         let cut = std::cell::Cell::new(false);
         let kept = edit(c, a, |s, o| {
@@ -163,7 +155,7 @@ mod tests {
     fn names_and_paths() {
         let lang = tree_vm::Vocabulary::default();
         let sep = Val::one(Val::Sym(lang.vocab().sym("::")));
-        let a = [Vals::new(), sep, Val::Sym(2).one(), Val::Sym(8).one()];
+        let a = [Vals::new(), sep, Val::Int(2).one(), Val::Int(8).one()];
         assert_eq!(keep_last("a::b::c::d", &opts(&lang, &a)), "c::d");
         assert_eq!(keep_last("a::b::cccccccc", &opts(&lang, &a)), "cccccccc");
         assert_eq!(stem("pkg/mod.py", &opts(&lang, &[])), "pkg/mod");

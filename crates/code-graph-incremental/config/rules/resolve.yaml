@@ -56,8 +56,10 @@ define:
     '_': 'aliased($ROOT) or files($ROOT | reach(tag: resolved_source))'
   aliased(ROOT):
     body: >-
-      first(reach(project, '(__alias)' by $ROOT, key: $ROOT | child("__source_path") | prefix_patterns) | longest_first,
-        a => locate("roots", alias_target(a, $ROOT)))
+      group(map(reach(project, '(__alias)' by $ROOT, key: $ROOT | child("__source_path") | prefix_patterns),
+          a => first(locate("roots", alias_target(a, $ROOT)), t => a)),
+        x => "k", max_by(y => text(y, length)))
+      | map(a => locate("roots", alias_target(a, $ROOT)))
   alias_target(ROOT, imp):
     '(_ $S:__scope) when intersect(text($S), text($imp | reach(tag: alias_scope)))': '$imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str"))'
     '(_ !(__scope))': '$imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str"))'
