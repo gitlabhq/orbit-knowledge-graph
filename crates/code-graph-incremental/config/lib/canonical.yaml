@@ -19,7 +19,6 @@ fragments:
         - use: return_values
   return_values:
     - '(__ssa_return $V:%return_names)': '%return_value($V)'
-    - '(__ssa_return (expression_list $V:%return_names))': '%return_value($V)'
   function_def_tags:
     - '(__def (__function|__method))': '#callable=true #scoped=true'
   class_def_tags:

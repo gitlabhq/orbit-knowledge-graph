@@ -55,7 +55,7 @@ stages:
     - stage: ssa-cleanup
       rewrite:
         - '(block $$$B)': '(__scope $$$B)'
-        - use: return_values
+        - '(__ssa_return (expression_list $V:identifier))': '%return_value($V)'
     - stage: tag-defs
       rewrite:
         - use: function_def_tags

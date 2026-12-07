@@ -71,7 +71,7 @@ define:
   strictly_above(ROOT): 'difference(lineage($ROOT), $ROOT)'
   inferred_return(ROOT):
     '(__def $T:__ssa_return_type)': '$T'
-    '(__def)': 'first(own_returns($ROOT), r => return_name(r, $ROOT))'
+    '(__def)': 'return_name(group(own_returns($ROOT), x => "k", min_by(y => attr(y, start_byte))), $ROOT)'
   own_returns(ROOT): 'reach($ROOT, child, ''(__def|__lambda)'') | intersect(''(__ssa_return)'')'
   return_name(ROOT, def):
     '(_ $$$K)': 'first($K | stands_under($ROOT) | return_value, k => return_ref(k, def))'

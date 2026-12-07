@@ -87,7 +87,7 @@ stages:
         - '(struct_field name: $N:field_identifier)': '(__def (__defname @$N) (__field_def))'
         - '(struct_field type: $T:type_identifier)': '(__supertype @$T)'
         - '(__ssa_return (expression_list $V:__struct_lit))': '(__ssa_return (__call (__callee @$V) $V))'
-        - use: return_values
+        - '(__ssa_return (expression_list $V:identifier))': '%return_value($V)'
     - stage: tag-defs
       rewrite:
         - '(block $$$V)': '(__scope $$$V)'
