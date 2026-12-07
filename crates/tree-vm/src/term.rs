@@ -378,7 +378,14 @@ pub fn build(cx: &mut Cx<'_>, b: Build, e: &Elem, env: &Env, out: &mut Vec<u32>)
 
 fn place(cx: &mut Cx<'_>, b: Build, v: Val, rk: Option<u32>, out: &mut Vec<u32>) {
     let id = match v {
-        Val::Node(l) if l.tree == b.ti => l.node,
+        Val::Node(l) if l.tree == b.ti => {
+            let t = tree(cx, b);
+            let mut up = l.node;
+            while up != b.at && up != NONE {
+                up = t.nodes[up as usize].parent;
+            }
+            if up == b.at { l.node } else { t.copy(l.node) }
+        }
         Val::Node(_) | Val::Type(_) | Val::Int(_) | Val::Sym(_) => {
             let s = intern(&cx.text(v));
             let base = base(cx, b);

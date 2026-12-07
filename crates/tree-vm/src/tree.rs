@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use rustc_hash::FxHashMap;
+
 use crate::base::{Loc, Val, intern, resolve};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -139,6 +141,19 @@ impl Tree {
             out.reverse();
         }
         out
+    }
+    pub fn copy(&mut self, n: u32) -> u32 {
+        let mut map = FxHashMap::default();
+        for x in self.order(n, false) {
+            let p = map
+                .get(&self.nodes[x as usize].parent)
+                .copied()
+                .unwrap_or(NONE);
+            let c = self.add(p, self.nodes[x as usize].spec);
+            self.nodes[c as usize].tags = self.nodes[x as usize].tags.clone();
+            map.insert(x, c);
+        }
+        map[&n]
     }
     pub fn graft(&mut self, seat: u32, kind: u32, sub: &Tree, scope: u32) {
         let at = self.nodes[seat as usize].spec;
