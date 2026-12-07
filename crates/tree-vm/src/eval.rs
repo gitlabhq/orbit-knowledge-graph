@@ -3,7 +3,7 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 
 use crate::base::{Loc, Val, Vals, dedup, intern, resolve};
-use crate::store::{Block, Edge, Row, Store};
+use crate::store::{Block, Edge, Key, Row, Store};
 use crate::term::{self, Build, Elem, Env};
 use crate::tree::{NONE, Node};
 
@@ -78,7 +78,7 @@ pub struct Cx<'a> {
     pub anchor: Loc,
     pub scope: usize,
     pub reads: Vec<Vec<(Block, u64)>>,
-    pub busy: FxHashMap<(u32, Vec<Val>), (usize, Vals, bool)>,
+    pub busy: FxHashMap<Key, (usize, Vals, bool)>,
     pub cyclic: usize,
     pub out: &'a mut Vec<u8>,
     pub mounts: Vec<(Loc, String, String)>,
@@ -92,7 +92,7 @@ impl Cx<'_> {
         let v = self.store.version(b);
         self.merge(&[(b, v)]);
     }
-    fn merge(&mut self, reads: &[(Block, u64)]) {
+    pub fn merge(&mut self, reads: &[(Block, u64)]) {
         if let Some(top) = self.reads.last_mut() {
             for r in reads {
                 if !top.iter().any(|x| x.0 == r.0) {
@@ -258,18 +258,15 @@ impl Cx<'_> {
             key.extend(a.iter().copied());
             key.push(Val::Stop);
         }
-        let key = (f, key);
-        if let Some(row) = self.store.memo.get(&key) {
-            if self.store.fresh(row) {
-                let row = row.clone();
-                self.merge(&row.reads);
-                for &(k, from, edge) in &row.wrote {
-                    self.store.link(k, from, edge);
-                }
-                self.wrote.extend(row.wrote);
-                self.out.extend(row.out);
-                return row.vals;
+        let key = Key::Call(f, key);
+        if let Some(row) = self.store.row(&key).cloned() {
+            self.merge(&row.reads);
+            for &(k, from, edge) in &row.wrote {
+                self.store.link(k, from, edge);
             }
+            self.wrote.extend(row.wrote);
+            self.out.extend(row.out);
+            return row.vals;
         }
         if let Some(b) = self.busy.get_mut(&key) {
             b.2 = true;
@@ -300,13 +297,14 @@ impl Cx<'_> {
         self.busy.remove(&key);
         if self.cyclic >= depth {
             self.cyclic = usize::MAX;
-            self.store.memo.insert(
+            self.store.derived.insert(
                 key,
                 Row {
                     vals: vals.clone(),
                     reads: reads.clone(),
                     wrote: self.wrote[wrote..].to_vec(),
                     out: self.out[out..].to_vec(),
+                    map: FxHashMap::default(),
                 },
             );
         }
@@ -352,32 +350,40 @@ impl Cx<'_> {
         }
     }
     pub fn owner(&mut self, at: Loc) -> Loc {
-        self.read(Block::Tree(at.tree));
-        let file = &self.store.files[at.tree as usize];
-        let known = self.store.owners.entry(at.tree).or_default();
-        if known.0 != file.version {
-            *known = (file.version, FxHashMap::default());
+        let block = Block::Tree(at.tree);
+        self.read(block);
+        let key = Key::Owner(at.tree);
+        if self.store.row(&key).is_none() {
+            let reads = vec![(block, self.store.version(block))];
+            let row = Row {
+                reads,
+                ..Row::default()
+            };
+            self.store.derived.insert(key.clone(), row);
         }
+        let Store { files, derived, .. } = &mut *self.store;
+        let tree = &files[at.tree as usize].tree;
+        let known = &mut derived.get_mut(&key).expect("owner row").map;
         let mut path = Vec::new();
         let mut cur = at.node;
         let found = loop {
-            if let Some(&o) = known.1.get(&cur) {
-                break o;
+            if let Some(o) = known.get(&cur) {
+                break o[0];
             }
             path.push(cur);
-            let n = &file.tree.nodes[cur as usize];
+            let n = &tree.nodes[cur as usize];
             if self.program.scope_kinds.contains(&n.spec.kind) || n.parent == NONE {
-                break cur;
+                break Loc {
+                    tree: at.tree,
+                    node: cur,
+                };
             }
             cur = n.parent;
         };
         for n in path {
-            known.1.insert(n, found);
+            known.insert(n, vec![found]);
         }
-        Loc {
-            tree: at.tree,
-            node: found,
-        }
+        found
     }
     pub fn parent(&mut self, at: Loc) -> Option<Loc> {
         let n = self.node(at);

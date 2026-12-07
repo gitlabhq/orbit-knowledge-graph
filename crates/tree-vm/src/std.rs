@@ -4,7 +4,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::{Loc, Val, Vals, dedup, intern, live};
 use crate::eval::{Call, Cx, Expr, Module, Native};
-use crate::store::Block;
+use crate::store::{Block, Key, Row};
 use crate::term::{Elem, Env};
 
 pub struct Std;
@@ -330,24 +330,40 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
         }
         None => None,
     };
+    let root = cx.program.root;
     let mut out = Vals::new();
     for r in roots(cx, from) {
-        cx.read(Block::Tree(r.tree));
-        let id = (c as *const Call as usize, r, cx.scope);
-        let version = cx.store.files[r.tree as usize].version;
-        if cx.store.indexes.get(&id).is_none_or(|i| i.0 != version) {
-            let index = build_index(cx, c, env, r, t, key.is_some());
-            cx.store.indexes.insert(id, (version, index.0, index.1));
+        let mut args = vec![Val::Node(r), Val::Int(cx.scope as i64)];
+        for (name, vals) in env.iter().filter(|x| x.0 != root) {
+            args.push(Val::Sym(*name));
+            args.extend(vals.iter().copied());
+            args.push(Val::Stop);
         }
-        let (_, all, by_key) = &cx.store.indexes[&id];
+        let id = Key::Index(c as *const Call as usize, args);
+        if cx.store.row(&id).is_none() {
+            cx.reads.push(Vec::new());
+            let (all, map) = build_index(cx, c, env, r, t, key.is_some());
+            let reads = cx.reads.pop().unwrap_or_default();
+            let vals = all.into_iter().map(Val::Node).collect();
+            let row = Row {
+                vals,
+                reads,
+                map,
+                ..Row::default()
+            };
+            cx.store.derived.insert(id.clone(), row);
+        }
+        let row = &cx.store.derived[&id];
+        let reads = row.reads.clone();
         match &key {
-            None => out.extend(all.iter().map(|l| Val::Node(*l))),
+            None => out.extend(row.vals.iter().copied()),
             Some(want) => {
                 for w in want {
-                    out.extend(by_key.get(w).into_iter().flatten().map(|l| Val::Node(*l)));
+                    out.extend(row.map.get(w).into_iter().flatten().map(|l| Val::Node(*l)));
                 }
             }
         }
+        cx.merge(&reads);
     }
     dedup(out)
 }

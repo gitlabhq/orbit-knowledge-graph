@@ -23,8 +23,8 @@ define:
   'tree_path($ROOT)':
     '(__root $ROOT)': '$ROOT or none'
     '$P:(_ $ROOT)': 'text(union(tree_path($P), $ROOT), join, "/")'
-  'regex_fix($s, $p, $r)': 'if(difference(text($s, regex, $p, $r), text($s)), regex_fix(text($s, regex, $p, $r), $p, $r), text($s))'
-  'join_path($base, $rel)': 'text(union($base, $rel), join, "/") | regex_fix("(^|/)\./", "$1") | regex_fix("(^|/)([^/]*[^/.][^/]*|\.{3,})/\.\./", "$1") | text(regex, "/$", "") | text(regex, "^/", "")'
+  'regex_loop($s, $p, $r)': 'if(difference(text($s, regex, $p, $r), text($s)), regex_loop(text($s, regex, $p, $r), $p, $r), text($s))'
+  'join_path($base, $rel)': 'text(union($base, $rel), join, "/") | regex_loop("(^|/)\./", "$1") | regex_loop("(^|/)([^/]*[^/.][^/]*|\.{3,})/\.\./", "$1") | text(regex, "/$", "") | text(regex, "^/", "")'
   'join_inside($base, $rel)':
     _: 'if(join_path("", $rel) | text(match, "^\.\.(/|$)"), none) or join_path($base, $rel)'
   'tree_dir($ROOT)': 'tree_path($ROOT) | text(regex, "^([^/]*)$", "./$1") | text(regex, "/[^/]*$", "")'

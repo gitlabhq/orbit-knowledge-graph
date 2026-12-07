@@ -330,7 +330,7 @@ phases:
     rules:
     - '(%import_kinds (__source_path /^[^.\/:][^:]*$/))': '$ROOT{#alias_scope="bare_import"}'
     - '(%import_kinds)': '$ROOT{#resolved_source={$ROOT | child("__source_path")}}'
-    - '(%import_kinds (__source_path /^\./))': '$ROOT{#resolved_source={$ROOT | reach(parent, $ta => attr($ta, tag: file_dir)) | union($ROOT | child("__source_path")) | text(join, "/") | text(regex, "^/*", "/") | text(regex, "/*$", "/") | text(regex, "(^|/)\./", "$1") | regex_fix("(^|/)([^/]*[^/.][^/]*|\.{3,})/\.\./", "$1") | text(regex, "^/$", "/index") | text(regex, "/$", "") | text(regex, "^/", "")}}'
+    - '(%import_kinds (__source_path /^\./))': '$ROOT{#resolved_source={$ROOT | reach(parent, $ta => attr($ta, tag: file_dir)) | union($ROOT | child("__source_path")) | text(join, "/") | text(regex, "^/*", "/") | text(regex, "/*$", "/") | text(regex, "(^|/)\./", "$1") | regex_loop("(^|/)([^/]*[^/.][^/]*|\.{3,})/\.\./", "$1") | text(regex, "^/$", "/index") | text(regex, "/$", "") | text(regex, "^/", "")}}'
   - name: dissolve
     rules:
     - '(variable_owner $C*)': '$C{#lifted}'

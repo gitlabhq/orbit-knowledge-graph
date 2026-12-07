@@ -216,7 +216,7 @@ phases:
   - tag_file_dir
   - name: tag-source-path
     rules:
-    - (__import): '$ROOT{#source_rel={$ROOT | child("__source_path") | regex_fix("(\w)\.(\w)", "$1/$2") | regex_fix("^((?:~/)*)\.", "$1~/") | text(regex, "(?s)^(.*?)~/", "${1}./") | text(regex, "~/", "../") | regex_fix("^\./\.\./", "../")}}'
+    - (__import): '$ROOT{#source_rel={$ROOT | child("__source_path") | regex_loop("(\w)\.(\w)", "$1/$2") | regex_loop("^((?:~/)*)\.", "$1~/") | text(regex, "(?s)^(.*?)~/", "${1}./") | text(regex, "~/", "../") | regex_loop("^\./\.\./", "../")}}'
   - name: resolve-paths
     rules:
     - (__import): '$ROOT{#resolved_source={$ROOT | attr(tag: source_rel)}}'

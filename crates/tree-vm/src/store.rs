@@ -31,21 +31,27 @@ pub struct File {
     pub scope: u32,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum Key {
+    Call(u32, Vec<Val>),
+    Index(usize, Vec<Val>),
+    Owner(u32),
+}
+
+#[derive(Clone, Default)]
 pub struct Row {
     pub vals: Vals,
     pub reads: Vec<(Block, u64)>,
     pub wrote: Vec<(u16, Loc, Edge)>,
     pub out: Vec<u8>,
+    pub map: FxHashMap<u32, Vec<Loc>>,
 }
 
 #[derive(Clone, Default)]
 pub struct Store {
     pub files: Vec<File>,
     pub kinds: usize,
-    pub memo: FxHashMap<(u32, Vec<Val>), Row>,
-    pub owners: FxHashMap<u32, (u64, FxHashMap<u32, u32>)>,
-    pub indexes: FxHashMap<(usize, Loc, usize), (u64, Vec<Loc>, FxHashMap<u32, Vec<Loc>>)>,
+    pub derived: FxHashMap<Key, Row>,
 }
 
 impl Store {
@@ -78,8 +84,10 @@ impl Store {
             Block::Edge(f, k, d) => self.files[f as usize].edges[k as usize][d as usize].version,
         }
     }
-    pub fn fresh(&self, row: &Row) -> bool {
-        row.reads.iter().all(|(b, v)| self.version(*b) == *v)
+    pub fn row(&self, key: &Key) -> Option<&Row> {
+        self.derived
+            .get(key)
+            .filter(|r| r.reads.iter().all(|(b, v)| self.version(*b) == *v))
     }
     pub fn tree_mut(&mut self, f: u32) -> &mut Tree {
         let file = &mut self.files[f as usize];
