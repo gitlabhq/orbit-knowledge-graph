@@ -283,27 +283,18 @@ fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
     let starts = roots(cx, &from);
     let mut out: Vec<Loc> = Vec::new();
     match (step.as_str(), kind) {
-        ("scope", _) => {
-            for s in starts {
-                let mut cur = s;
-                while let Some(p) = cx.parent(cur) {
-                    cur = p;
-                    if cx.program.scope_kinds.contains(&cx.node(p).kind()) {
-                        break;
-                    }
-                }
-                if cur != s {
-                    out.push(cur);
-                }
-            }
-        }
-        ("parent", _) => {
+        ("scope" | "parent", _) => {
             for s in starts {
                 let mut chain = Vec::new();
                 let mut cur = s;
                 while let Some(p) = cx.parent(cur) {
-                    chain.push(p);
                     cur = p;
+                    if step == "parent"
+                        || cx.parent(p).is_none()
+                        || cx.program.scope_kinds.contains(&cx.node(p).kind())
+                    {
+                        chain.push(p);
+                    }
                 }
                 match limit {
                     Some(Expr::Lit(v)) if matches!(v.first(), Some(Val::Int(_))) => {
@@ -322,6 +313,7 @@ fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                         }
                         return Vals::new();
                     }
+                    _ if step == "scope" => out.extend(chain.into_iter().take(1)),
                     _ => out.extend(chain),
                 }
             }
