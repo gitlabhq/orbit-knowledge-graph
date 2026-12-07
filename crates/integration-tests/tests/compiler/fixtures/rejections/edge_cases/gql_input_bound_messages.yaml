@@ -9,7 +9,7 @@ cases:
       clickhouse:
         rejected:
           phase: gql_parse
-          reason: schema
+          reason: { json: schema, gql: parse }
           contains:
             - expected an integer from 1 to 1000
 
@@ -23,7 +23,7 @@ cases:
       clickhouse:
         rejected:
           phase: gql_parse
-          reason: schema
+          reason: { json: schema, gql: parse }
           contains:
             - expected an integer from 0 to 10000
 
