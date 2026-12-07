@@ -556,7 +556,7 @@ def show_arg(a):
 
 def show_call(path, args):
     if path == "regex_loop":
-        return f"text({', '.join(args[:-2] + ['regex_loop'] + args[-2:])})"
+        return f"regex_fix({', '.join(args)})"
     if path == "first":
         return " or ".join(args) if args else "none"
     if path.endswith("_shared") and path[:-7] in SHARED:
@@ -568,6 +568,7 @@ def show_call(path, args):
 
 
 RENAMED_SHAPES_CALLS = set()
+REGEX_FIX = "if(difference(text($s, regex, $p, $r), text($s)), regex_fix(text($s, regex, $p, $r), $p, $r), text($s))"
 
 
 def expr(s, params):
@@ -750,6 +751,8 @@ def module(doc):
             defs[show_sig(False, name, p2)] = define_body(body, set(p2), False)
             continue
         defs[show_sig(ov, name, params)] = define_body(v, set(params), ov)
+    if doc.get("module", {}).get("name") == "define":
+        defs["regex_fix($s, $p, $r)"] = REGEX_FIX
     if defs:
         out["define"] = defs
     if "stages" in doc:

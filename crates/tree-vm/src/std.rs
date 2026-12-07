@@ -475,22 +475,6 @@ fn text(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                     .collect(),
             )
         }
-        "regex_loop" => {
-            let re = regex(&arg(cx, 2));
-            let rep = arg(cx, 3);
-            let mut out = Vec::new();
-            for mut s in strs.into_iter().take(1) {
-                for _ in 0..64 {
-                    let n = re.replace_all(&s, rep.as_str()).into_owned();
-                    if n == s {
-                        break;
-                    }
-                    s = n;
-                }
-                out.push(s);
-            }
-            syms(out)
-        }
         _ => Vals::new(),
     }
 }

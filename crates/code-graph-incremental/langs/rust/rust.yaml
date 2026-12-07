@@ -259,7 +259,7 @@ phases:
   - name: tag-module-path
     rules:
     - '$M:(__source_file)': '$ROOT{#mod_self={text($M) | text(regex, "\.rs$", "") | text(regex, "(^|/)(mod|lib|main)$", "")}}'
-    - '(__import (__source_path /^(self|super)(\/|$)/))': '$ROOT{#source_rel={$ROOT | child("__source_path") | text(regex, "^self(/|$)", "./") | text(regex_loop, "super(/|$)", "../")}}'
+    - '(__import (__source_path /^(self|super)(\/|$)/))': '$ROOT{#source_rel={$ROOT | child("__source_path") | text(regex, "^self(/|$)", "./") | regex_fix("super(/|$)", "../")}}'
   - name: resolve-paths
     rules:
     - (__import): '$ROOT{#resolved_source={$ROOT | child("__source_path")}}'
