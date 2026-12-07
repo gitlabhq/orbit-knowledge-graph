@@ -69,3 +69,58 @@ cases:
           expect:
             - "(Aggregate COUNT() FILTER [(_orbit_edge_0.relationship_kind = 'MEMBER_OF') AND (_orbit_edge_0.source_kind = 'User') AND (_orbit_edge_0.target_kind = 'Group') AND (_orbit_edge_0._deleted = false) AND (_orbit_edge_0.target_id = 100)] AS n, ... (_))"
             - "(Filter StartsWith(_orbit_edge_0.traversal_path, '1/'), StartsWith(_orbit_edge_0.traversal_path, scalar(gl_group AS _orbit_scope WHERE StartsWith(_orbit_scope.traversal_path, '1/') AND (_orbit_scope.id = 100))) OR (scalar(gl_group AS _orbit_scope WHERE StartsWith(_orbit_scope.traversal_path, '1/') AND (_orbit_scope.id = 100)) = '0/'), ... (Scan Table(gl_edge) AS _orbit_edge_0))"
+
+  - name: A full path shorthand bounds the reached node by the project's path
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"mr","entity":"MergeRequest","columns":["iid"]},{"id":"p","entity":"Project","filters":{"full_path":"group/project"}}],"relationships":[{"type":"IN_PROJECT","from":"mr","to":"p"}],"limit":10}
+      gql: |
+        MATCH (mr:MergeRequest)-[:IN_PROJECT]->(p:Project {full_path: 'group/project'}) RETURN mr.iid, p LIMIT 10
+    physical:
+      clickhouse:
+        emitted:
+          expect: ["(Filter StartsWith(mr.traversal_path, scalar(gl_project AS _orbit_scope WHERE _orbit_scope.full_path = 'group/project')) OR (scalar(gl_project AS _orbit_scope WHERE _orbit_scope.full_path = 'group/project') = '0/'), ... (_))"]
+
+  - name: A full path equality filter bounds the reached node by the project's path
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"mr","entity":"MergeRequest","columns":["iid"]},{"id":"p","entity":"Project","filters":{"full_path":{"eq":"group/project"}}}],"relationships":[{"type":"IN_PROJECT","from":"mr","to":"p"}],"limit":10}
+      gql: |
+        MATCH (mr:MergeRequest)-[:IN_PROJECT]->(p:Project) WHERE p.full_path = 'group/project' RETURN mr.iid, p LIMIT 10
+    physical:
+      clickhouse:
+        emitted:
+          expect: ["(Filter StartsWith(mr.traversal_path, scalar(gl_project AS _orbit_scope WHERE _orbit_scope.full_path = 'group/project')) OR (scalar(gl_project AS _orbit_scope WHERE _orbit_scope.full_path = 'group/project') = '0/'), ... (_))"]
+
+  - name: A group filter bounds the node by the group's path
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"l","entity":"Label","columns":["title"],"filters":{"group_id":{"eq":9970}}}],"limit":10}
+      gql: |
+        MATCH (l:Label {group_id: 9970}) RETURN l.title LIMIT 10
+    physical:
+      clickhouse:
+        emitted:
+          expect: ["(Filter StartsWith(l.traversal_path, scalar(gl_group AS _orbit_scope WHERE _orbit_scope.id = 9970)) OR (scalar(gl_group AS _orbit_scope WHERE _orbit_scope.id = 9970) = '0/'), l.group_id = 9970, ... (_))"]
+
+  - name: A project filter keeps its path bound next to other filters
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"mr","entity":"MergeRequest","columns":["iid"],"filters":{"project_id":{"eq":278964},"state":{"eq":"merged"},"merged_at":{"gte":"2026-03-05T00:00:00Z"}}}],"limit":10}
+      gql: |
+        MATCH (mr:MergeRequest) WHERE mr.project_id = 278964 AND mr.state = 'merged' AND mr.merged_at >= '2026-03-05T00:00:00Z' RETURN mr.iid LIMIT 10
+    physical:
+      clickhouse:
+        emitted:
+          expect: ["(Filter StartsWith(mr.traversal_path, scalar(gl_project AS _orbit_scope WHERE _orbit_scope.id = 278964)) OR (scalar(gl_project AS _orbit_scope WHERE _orbit_scope.id = 278964) = '0/'), mr.merged_at >= '2026-03-05T00:00:00Z', mr.merged_at != '1970-01-01 00:00:00', mr.project_id = 278964, mr.state = 'merged', ... (_))"]
+
+  - name: A project list filter adds no path lookup
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"mr","entity":"MergeRequest","columns":["iid"],"filters":{"project_id":{"in":[1,2,3]}}}],"limit":10}
+      gql: |
+        MATCH (mr:MergeRequest) WHERE mr.project_id IN [1, 2, 3] RETURN mr.iid LIMIT 10
+    physical:
+      clickhouse:
+        emitted:
+          expect: ["(Filter mr.project_id IN [1, 2, 3], mr._deleted = false (_))"]

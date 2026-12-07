@@ -2575,7 +2575,6 @@ dependencies = [
 name = "formatters"
 version = "0.1.0"
 dependencies = [
- "arrow",
  "compiler",
  "indexmap 2.14.2",
  "orbit-arrow",

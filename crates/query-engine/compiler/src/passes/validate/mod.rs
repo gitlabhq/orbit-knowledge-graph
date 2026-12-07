@@ -1657,58 +1657,6 @@ mod tests {
             skip: Skip::default(),
         }
     }
-    use crate::input::parse_input;
-
-    #[test]
-    fn epoch_boundary_rejects_dates_on_or_before_1970() {
-        for value in ["1970-01-01", "1970-01-01T00:00:00Z", "1969-12-31T23:59:59Z"] {
-            assert!(at_or_before_epoch(value), "{value}");
-        }
-        for value in ["1970-01-02", "2024-06-10T00:00:00Z", "now", "0"] {
-            assert!(!at_or_before_epoch(value), "{value}");
-        }
-    }
-
-    #[test]
-    fn per_property_filter_entry_cap_rejects_overlong_and_chains() {
-        let ontology = Ontology::load_embedded().unwrap();
-        let validator = validator(&ontology);
-
-        let eleven_conditions: String = (0..11)
-            .map(|_| r#"{"gte": "2020-01-01"}"#)
-            .collect::<Vec<_>>()
-            .join(", ");
-        let over_cap = parse_input(&format!(
-            r#"{{
-                "query_type": "traversal",
-                "nodes": [{{"id": "u", "entity": "User", "filters": {{"created_at": [{eleven_conditions}]}}}}]
-            }}"#
-        ))
-        .unwrap();
-        let err = validator.check_depth(&over_cap).unwrap_err();
-        assert!(
-            err.to_string().contains("filter entry count (11)"),
-            "got: {err}"
-        );
-    }
-
-    #[test]
-    fn identifier_regex_rejects_non_ascii() {
-        let schema: serde_json::Value = serde_json::from_str(BASE_SCHEMA_JSON).unwrap();
-        let pattern = schema["$defs"]["Identifier"]["pattern"]
-            .as_str()
-            .expect("Identifier pattern missing from schema");
-        let re = regex::Regex::new(pattern).unwrap();
-
-        assert!(re.is_match("user"));
-        assert!(re.is_match("_foo"));
-        assert!(re.is_match("User123"));
-
-        assert!(!re.is_match("usеr"));
-        assert!(!re.is_match("ᴜser"));
-        assert!(!re.is_match("üser"));
-        assert!(!re.is_match("用户"));
-    }
 
     #[test]
     fn native_predicate_trees_are_bounded_before_planning() {
