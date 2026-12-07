@@ -5,13 +5,14 @@ use anyhow::anyhow;
 use async_trait::async_trait;
 use rand::RngExt;
 
-use crate::backend::Backend;
-use crate::clock::Clock;
-use crate::event::{EngineEvent, Observer};
-use crate::lane::LaneId;
-use crate::lease::{Lease, LeaseRules};
-use crate::task::{Delivery, InFlight, TaskId, TaskMessage, TaskProgress, TaskQueue, WorkerKey};
-use crate::versioned::{DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome};
+use crate::api::TaskId;
+use crate::api::lane::LaneId;
+use crate::ports::Backend;
+use crate::ports::clock::Clock;
+use crate::ports::observer::{EngineEvent, Observer};
+use crate::ports::queue::{Delivery, InFlight, TaskMessage, TaskProgress, TaskQueue, WorkerKey};
+use crate::ports::store::{DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome};
+use crate::protocol::lease::{Lease, LeaseRules};
 
 use super::SimulatedKeyValue;
 use super::world::{Actor, SharedWorld, StepKind, ticks_in};

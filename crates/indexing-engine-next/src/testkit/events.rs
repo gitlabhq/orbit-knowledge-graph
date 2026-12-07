@@ -8,8 +8,8 @@ use tokio::sync::Notify;
 use tokio::sync::futures::Notified;
 use tokio::time::Instant;
 
-use crate::stream::{EventConsumer, EventDelivery, EventStream, StreamEvent};
-use crate::task::InFlight;
+use crate::ports::events::{EventConsumer, EventDelivery, EventStream, StreamEvent};
+use crate::ports::queue::InFlight;
 
 #[derive(Clone, Default)]
 pub struct MemoryEventStream {

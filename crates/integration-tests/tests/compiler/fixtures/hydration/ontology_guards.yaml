@@ -1,0 +1,29 @@
+ontology_overlay: hydration_guards
+
+cases:
+  - name: Default neighbor columns drop an administrator-only column for other users
+    query:
+      json: |
+        {"query_type":"neighbors","nodes":[{"id":"g","entity":"Group","node_ids":[100]}],"neighbors":{"direction":"incoming","rel_types":["MEMBER_OF"]},"limit":10}
+      gql: |
+        MATCH (g:Group {id: 100})<-[:MEMBER_OF]-(n) RETURN g, n LIMIT 10
+    physical:
+      clickhouse:
+        hydration:
+          dynamic:
+            User: { columns: [id, username, name, state] }
+
+  - name: A disabled virtual property is rejected as unknown by both frontends
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"f","entity":"File","node_ids":[1],"columns":["id","content"]}],"limit":5}
+      gql: |
+        MATCH (f:File {id: 1}) RETURN f.id, f.content LIMIT 5
+    physical:
+      clickhouse:
+        rejected:
+          phase: { json: json_dsl_parse, gql: validate }
+          reason: ontology
+          contains:
+            json: [content, /nodes/0/columns, Valid values]
+            gql: ['field "content" does not exist on node type "File"']

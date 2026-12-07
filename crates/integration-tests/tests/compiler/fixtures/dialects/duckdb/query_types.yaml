@@ -161,3 +161,29 @@ cases:
           output:
             parameterized_sql: { contains: ["d.name = $"], not_contains: [main] }
             params: [{ value: main, data_type: String }]
+            sql: { contains: ["d.name = 'main'"], not_contains: ["$"] }
+
+  - name: DuckDB rejects token search
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"d","entity":"Definition","columns":["name"],"filters":{"name":{"token_match":"graph"}}}],"limit":10}
+      gql: |
+        MATCH (d:Definition) WHERE token_match(d.name, 'graph') RETURN d.name LIMIT 10
+    physical:
+      duckdb:
+        rejected:
+          phase: validate_local
+          reason: schema
+          contains: ["token operators (token_match/all_tokens/any_tokens) require a text index on the field"]
+
+  - name: DuckDB renders a prefix filter with starts_with
+    query:
+      json: |
+        {"query_type":"traversal","nodes":[{"id":"d","entity":"Definition","columns":["name"],"filters":{"name":{"starts_with":"mai"}}}],"limit":10}
+      gql: |
+        MATCH (d:Definition) WHERE d.name STARTS WITH 'mai' RETURN d.name LIMIT 10
+    physical:
+      duckdb:
+        duckdb_codegen:
+          output:
+            sql: { contains: ["starts_with(lower(d.name), lower('mai'))"], not_contains: [startsWith] }
