@@ -514,9 +514,15 @@ pub fn walk(
                 }
                 i += 1;
             }
-            let new: FxHashSet<_> = wrote[f].iter().collect();
-            for (k, from, e) in old {
-                if !new.contains(&(k, from, e)) {
+            let new: FxHashSet<_> = wrote[f].iter().copied().collect();
+            let old: FxHashSet<_> = old.into_iter().collect();
+            for w in new.difference(&old) {
+                *store.owners.entry(*w).or_default() += 1;
+            }
+            for &(k, from, e) in old.difference(&new) {
+                let n = store.owners.entry((k, from, e)).or_default();
+                *n = n.saturating_sub(1);
+                if *n == 0 {
                     store.unlink(k, from, e);
                 }
             }

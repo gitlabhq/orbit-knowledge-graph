@@ -56,6 +56,7 @@ pub struct Store {
     pub kinds: usize,
     pub derived: FxHashMap<Key, Row>,
     pub sets: FxHashMap<u32, u64>,
+    pub owners: FxHashMap<(u16, Loc, Edge), u32>,
 }
 
 impl Store {
@@ -127,13 +128,5 @@ impl Store {
     pub fn edges(&self, kind: u16, at: Loc, by_site: bool) -> &[Edge] {
         let a = &self.files[at.tree as usize].edges[kind as usize][by_site as usize];
         a.out.get(&at.node).map_or(&[], |v| v.as_slice())
-    }
-    pub fn clear_edges(&mut self) {
-        for f in &mut self.files {
-            for a in f.edges.iter_mut().flatten() {
-                a.out.clear();
-                a.version += 1;
-            }
-        }
     }
 }
