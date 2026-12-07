@@ -15,6 +15,10 @@ valid:
   - 'fn not_a_test() {}'
 invalid:
   - |
+    #[tokio::test]
+    #[serial]
+    async fn async_test() {}
+  - |
     #[test]
     fn untagged() {}
   - |

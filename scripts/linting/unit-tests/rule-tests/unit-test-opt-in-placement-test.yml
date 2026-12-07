@@ -6,6 +6,9 @@ valid:
     fn encodes() {}
 invalid:
   - |
+    // unit-test: production code cannot carry an opt-in
+    async fn seed(ctx: &TestContext) {}
+  - |
     // unit-test: the encoder output is byte-exact
     let x = 1;
   - |

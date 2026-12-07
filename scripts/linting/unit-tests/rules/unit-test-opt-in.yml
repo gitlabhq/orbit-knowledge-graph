@@ -23,7 +23,7 @@ rule:
 id: unit-test-opt-in-placement
 language: rust
 severity: error
-message: 'A `// unit-test:` opt-in goes directly above the `fn` of a test, with a reason of at least 10 characters.'
+message: 'A `// unit-test:` opt-in goes directly above the `fn` of a `#[test]`, `#[tokio::test]` or `#[rstest]` function, with a reason of at least 10 characters.'
 files:
   - crates/**/*.rs
 rule:
@@ -35,3 +35,11 @@ rule:
     - not:
         precedes:
           kind: function_item
+          follows:
+            stopBy:
+              not:
+                any:
+                  - kind: attribute_item
+                  - kind: line_comment
+            kind: attribute_item
+            regex: '^#\[(tokio::test|test|rstest)\b'
