@@ -202,7 +202,7 @@ phases:
   resolve:
   - name: object_member
     rules:
-    - '(__call (__callee $M:(__member $O:(__object))))': 'edge(calls, $ROOT, $O | type | object_field($M) | callable | elsewhere(file($ROOT)), site: $ROOT)'
+    - '(__call (__callee $M:(__member $O:(__object))))': 'edge(calls, reach($ROOT, scope, 1), $O | type | object_field($M) | callable | elsewhere(file($ROOT)), site: $ROOT)'
   canonicalize:
   - name: normalize
     rules:

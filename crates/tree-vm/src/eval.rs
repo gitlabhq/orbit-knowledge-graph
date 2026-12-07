@@ -278,8 +278,7 @@ impl Cx<'_> {
         vals
     }
     pub fn cases(&mut self, cases: &[Case], env: &Env) -> Vals {
-        let root = self.program.root;
-        let at = term::get(env, root).and_then(|v| v.first().copied());
+        let at = env.first().and_then(|v| v.1.first().copied());
         let mut env = env.clone();
         let mark = env.len();
         for c in cases {

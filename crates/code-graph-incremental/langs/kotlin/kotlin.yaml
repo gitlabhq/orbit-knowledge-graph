@@ -131,7 +131,7 @@ phases:
   resolve:
   - name: imported_extension
     rules:
-    - '(__call (__callee $M:(__member $O:(__object))))': 'edge(calls, $ROOT, $ROOT | imported_extension($M, $O) | elsewhere(file($ROOT)), site: $ROOT)'
+    - '(__call (__callee $M:(__member $O:(__object))))': 'edge(calls, reach($ROOT, scope, 1), $ROOT | imported_extension($M, $O) | elsewhere(file($ROOT)), site: $ROOT)'
   canonicalize:
   - name: imports
     rules:

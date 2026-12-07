@@ -145,7 +145,7 @@ phases:
   resolve:
   - name: reopened_namespace
     rules:
-    - (__call (__callee /./)): 'edge(calls, $ROOT, $ROOT | reopened_target | callable, site: $ROOT)'
+    - (__call (__callee /./)): 'edge(calls, reach($ROOT, scope, 1), $ROOT | reopened_target | callable, site: $ROOT)'
   canonicalize:
   - name: imports
     rules:

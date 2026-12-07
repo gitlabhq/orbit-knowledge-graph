@@ -1,7 +1,6 @@
 use crate::base::{Val, Vals, intern, live};
 use crate::eval::{Cx, Module, Native};
-use crate::term::Call;
-use crate::term::Env;
+use crate::term::{Call, Env};
 
 pub struct Core;
 
@@ -37,8 +36,7 @@ fn edge(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
         };
         for f in &from {
             if let Val::Node(fl) = f {
-                let from = if site.is_some() { cx.owner(*fl) } else { *fl };
-                cx.link(k as u16, from, *tl, site, r);
+                cx.link(k as u16, *fl, *tl, site, r);
             }
         }
     }
