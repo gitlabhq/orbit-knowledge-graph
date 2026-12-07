@@ -424,7 +424,7 @@ fn cx<'a>(plan: &'a Plan, store: &'a mut Store, out: &'a mut Vec<u8>, scope: usi
         anchor: Loc::default(),
         scope,
         reads: vec![Vec::new()],
-        busy: Vec::new(),
+        busy: FxHashMap::default(),
         cyclic: usize::MAX,
         out,
         mounts: Vec::new(),
@@ -552,8 +552,15 @@ fn run_pass(
     for n in order {
         for g in &pass.groups {
             let tree = &cx.store.files[f as usize].tree;
-            if tree.nodes[n as usize].parent == NONE && tree.root != n {
+            let node = &tree.nodes[n as usize];
+            if node.parent == NONE && tree.root != n {
                 break;
+            }
+            let kind = node.spec.kind;
+            if g.iter()
+                .all(|c| c.kinds.as_ref().is_some_and(|k| !k.contains(&kind)))
+            {
+                continue;
             }
             let at = Loc { tree: f, node: n };
             cx.anchor = at;

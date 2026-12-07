@@ -78,7 +78,7 @@ pub struct Cx<'a> {
     pub anchor: Loc,
     pub scope: usize,
     pub reads: Vec<Vec<(Block, u64)>>,
-    pub busy: Vec<((u32, Vec<Val>), Vals, bool)>,
+    pub busy: FxHashMap<(u32, Vec<Val>), (usize, Vals, bool)>,
     pub cyclic: usize,
     pub out: &'a mut Vec<u8>,
     pub mounts: Vec<(Loc, String, String)>,
@@ -271,31 +271,33 @@ impl Cx<'_> {
                 return row.vals;
             }
         }
-        if let Some(i) = self.busy.iter().position(|b| b.0 == key) {
-            self.busy[i].2 = true;
-            self.cyclic = self.cyclic.min(i);
-            return self.busy[i].1.clone();
+        if let Some(b) = self.busy.get_mut(&key) {
+            b.2 = true;
+            self.cyclic = self.cyclic.min(b.0);
+            return b.1.clone();
         }
         let (wrote, out) = (self.wrote.len(), self.out.len());
         let saved = std::mem::replace(&mut self.cyclic, usize::MAX);
         let depth = self.busy.len();
-        self.busy.push((key.clone(), Vals::new(), false));
+        self.busy.insert(key.clone(), (depth, Vals::new(), false));
         let env: Env = d.params.iter().copied().zip(args).collect();
-        let (vals, reads) = loop {
-            self.reads.push(Vec::new());
-            let vals = match &d.body {
-                Body::Expr(e) => self.eval(e, &env),
-                Body::Cases(cases) => self.cases(cases, &env),
-            };
-            let reads = self.reads.pop().unwrap_or_default();
-            let b = &mut self.busy[depth];
-            if !b.2 || b.1 == vals {
-                break (vals, reads);
+        let (vals, reads) = stacker::maybe_grow(1 << 16, 1 << 22, || {
+            loop {
+                self.reads.push(Vec::new());
+                let vals = match &d.body {
+                    Body::Expr(e) => self.eval(e, &env),
+                    Body::Cases(cases) => self.cases(cases, &env),
+                };
+                let reads = self.reads.pop().unwrap_or_default();
+                let b = self.busy.get_mut(&key).expect("open call");
+                if !b.2 || b.1 == vals {
+                    break (vals, reads);
+                }
+                b.1 = vals;
+                b.2 = false;
             }
-            b.1 = vals;
-            b.2 = false;
-        };
-        self.busy.pop();
+        });
+        self.busy.remove(&key);
         if self.cyclic >= depth {
             self.cyclic = usize::MAX;
             self.store.memo.insert(

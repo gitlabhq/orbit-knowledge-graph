@@ -243,9 +243,13 @@ impl<'a> Node<'a> {
         self.n().spec.field
     }
     pub fn sym(&self) -> u32 {
-        intern(self.text())
+        self.sym_opt().unwrap_or(0)
     }
     pub fn sym_opt(&self) -> Option<u32> {
+        let n = self.n();
+        if n.spec.sym == 0 && !n.spec.synth && !n.kids.is_empty() {
+            return None;
+        }
         let t = self.text();
         (!t.is_empty()).then(|| intern(t))
     }

@@ -9746,6 +9746,7 @@ dependencies = [
  "serde-saphyr 1.1.0",
  "serde_json",
  "smallvec",
+ "stacker",
  "tree-vm",
  "twox-hash",
 ]
