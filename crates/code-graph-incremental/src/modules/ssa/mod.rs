@@ -488,5 +488,5 @@ fn tail_child(k: Kinds, node: Node<'_>) -> Option<Node<'_>> {
     node.children()
         .filter(|c| c.named() && !c.is(k.side_effect) && !c.is(k.phi))
         .last()
-        .filter(|c| !(node.labelled() && c.lifted()))
+        .filter(|c| !(!node.text().is_empty() && c.spec().lifted))
 }

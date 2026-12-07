@@ -410,7 +410,7 @@ fn check_graph(engine: &Engine, state: &Session, graph: &GraphCheck) -> Vec<Fail
         let k = vocab.known_kind(kind);
         let nodes: Vec<_> = state
             .nodes()
-            .flat_map(|root| root.descendants())
+            .flat_map(|root| root.descendants_pruned(|_| false))
             .filter(|c| c.is(k))
             .collect();
         if let Some(want) = &check.names {

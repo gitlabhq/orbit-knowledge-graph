@@ -260,24 +260,12 @@ impl<'a> Node<'a> {
     pub fn named(&self) -> bool {
         self.spec().named
     }
-    pub fn lifted(&self) -> bool {
-        self.spec().lifted
-    }
-    pub fn labelled(&self) -> bool {
-        !self.text().is_empty()
-    }
     pub fn children(self) -> impl DoubleEndedIterator<Item = Node<'a>> + 'a {
         let s = self;
         self.n().kids.iter().map(move |k| s.at(*k))
     }
-    pub fn children_rev(self) -> impl Iterator<Item = Node<'a>> + 'a {
-        self.children().rev()
-    }
     pub fn children_of(self, kind: u32) -> impl Iterator<Item = Node<'a>> + 'a {
         self.children().filter(move |c| c.kind() == kind)
-    }
-    pub fn descendants(self) -> impl Iterator<Item = Node<'a>> + 'a {
-        self.descendants_pruned(|_| false)
     }
     pub fn descendants_pruned(
         self,

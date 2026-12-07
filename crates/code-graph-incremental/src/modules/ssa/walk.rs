@@ -22,7 +22,8 @@ impl<'t> Build<'t> {
         let k = self.k;
         let root = self.root.host_root();
         let mut stack: Vec<Step> = root
-            .children_rev()
+            .children()
+            .rev()
             .map(|c| Step::Visit(self.id(c)))
             .collect();
         while let Some(step) = stack.pop() {
@@ -117,7 +118,7 @@ impl<'t> Build<'t> {
                 .children()
                 .filter(|o| o.is(k.supertype) || o.has_tag(t.outer))
             {
-                for n in std::iter::once(outer).chain(outer.descendants()) {
+                for n in std::iter::once(outer).chain(outer.descendants_pruned(|_| false)) {
                     self.record(n);
                     let id = self.id(n);
                     self.read_outside.insert(id);
@@ -222,7 +223,7 @@ impl<'t> Build<'t> {
         }
         stack.extend(exits.into_iter().rev().map(Step::Do));
         match children {
-            None => stack.extend(c.children_rev().map(|n| Step::Visit(n.id))),
+            None => stack.extend(c.children().rev().map(|n| Step::Visit(n.id))),
             Some(groups) => {
                 for (at, group) in groups.iter().enumerate().rev() {
                     stack.extend(group.iter().rev().map(|&n| Step::Visit(n)));
