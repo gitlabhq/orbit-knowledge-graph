@@ -1,4 +1,12 @@
-#![deny(clippy::allow_attributes, clippy::allow_attributes_without_reason)]
+#![deny(
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    clippy::unreachable,
+    clippy::unwrap_used
+)]
 
 mod api;
 mod engine;
@@ -6,6 +14,7 @@ pub mod nats;
 mod ports;
 pub mod prelude;
 mod protocol;
+#[expect(clippy::panic, reason = "testkit fails tests by panicking")]
 pub mod testkit;
 
 pub use api::config::{
