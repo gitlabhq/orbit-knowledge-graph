@@ -8,16 +8,18 @@ use parking_lot::Mutex;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use crate::backend::Backend;
-use crate::clock::Clock;
-use crate::config::MAX_TASK_AGE;
-use crate::lane::LaneId;
-use crate::lease::LeaseRules;
-use crate::task::{Delivery, InFlight, TaskId, TaskMessage, TaskProgress, TaskQueue};
+use crate::api::TaskId;
+use crate::api::config::MAX_TASK_AGE;
+use crate::api::lane::LaneId;
+use crate::ports::Backend;
+use crate::ports::clock::Clock;
+use crate::ports::queue::{Delivery, InFlight, TaskMessage, TaskProgress, TaskQueue};
+use crate::ports::store::{
+    DeleteOutcome, Revision, TimerKey, Versioned, VersionedStore, WriteOutcome,
+};
+use crate::protocol::lease::LeaseRules;
 use crate::testkit::events::MemoryEventStream;
 use crate::testkit::ledger::MemoryLedger;
-use crate::trigger::TimerKey;
-use crate::versioned::{DeleteOutcome, Revision, Versioned, VersionedStore, WriteOutcome};
 
 const ACK_WAIT: Duration = Duration::from_secs(30);
 const LEASE_RULES: LeaseRules = LeaseRules {

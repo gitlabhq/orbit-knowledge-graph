@@ -15,13 +15,13 @@ use std::time::Duration;
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::task::JoinHandle;
 
-use crate::builder::Engine;
-use crate::config::{EngineConfig, LaneConfig};
-use crate::event::Observer;
-use crate::lane::{Lane, LaneId};
-use crate::lease::HolderId;
-use crate::payload::Tenant;
-use crate::worker::Worker;
+use crate::api::config::{EngineConfig, LaneConfig};
+use crate::api::lane::{Lane, LaneId};
+use crate::api::payload::Tenant;
+use crate::api::worker::Worker;
+use crate::engine::Engine;
+use crate::ports::observer::Observer;
+use crate::protocol::lease::HolderId;
 
 pub use broker::{BrokerMessage, MessageState, SimulatedBroker};
 pub use faults::FaultBudget;
