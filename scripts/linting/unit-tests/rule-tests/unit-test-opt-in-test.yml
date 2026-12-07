@@ -1,0 +1,27 @@
+id: unit-test-opt-in
+valid:
+  - |
+    #[test]
+    // unit-test: the encoder output is byte-exact
+    fn encodes() {}
+  - |
+    #[tokio::test]
+    #[ignore]
+    // unit-test: lease ordering under contention
+    async fn leases() {}
+  - |
+    #[cfg(test)]
+    fn helper() {}
+  - 'fn not_a_test() {}'
+invalid:
+  - |
+    #[test]
+    fn untagged() {}
+  - |
+    // unit-test: the encoder output is byte-exact
+    #[test]
+    fn opt_in_above_the_attribute() {}
+  - |
+    #[rstest]
+    // unit-test: short
+    fn short_reason() {}

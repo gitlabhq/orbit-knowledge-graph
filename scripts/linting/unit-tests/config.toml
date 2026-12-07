@@ -1,9 +1,0 @@
-include = ["crates/query-engine/**/*.rs"]
-
-min_reason = 10
-
-[patterns]
-test_attribute = '^\s*#\[(?:tokio::test|test|rstest)\b'
-attribute_or_comment = '^\s*(?:#\[|//)'
-function = '^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)'
-opt_in = '//\s*unit-test:(.*)'

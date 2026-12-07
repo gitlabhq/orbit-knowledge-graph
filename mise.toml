@@ -227,13 +227,6 @@ run = [
 ]
 description = "Run clippy lint checks"
 
-[tasks."lint:unit-tests"]
-description = "Reject Rust tests without a // unit-test: opt-in reason"
-run = [
-  "uv run --quiet --python '>=3.11' python -m unittest discover -s scripts/linting/unit-tests -p '*_test.py'",
-  "uv run --quiet scripts/linting/unit-tests/check.py",
-]
-
 [tasks."lint:logs"]
 run = [
   "ast-grep test --skip-snapshot-tests",
@@ -243,7 +236,25 @@ run = [
     --globs '!**/benches/**' --globs '!**/examples/**' --globs '!**/build.rs' \
     --globs '!crates/integration-*/**' --globs '!crates/fuzz/**'""",
 ]
-description = "Check log, span and print call sites against the red data rules (scripts/linting/logs)"
+description = "Check log, span, print, and indexing-engine-next architecture rules (scripts/linting/{logs,indexing-engine-next})"
+
+[tasks."lint:engine"]
+run = [
+  "ast-grep test --skip-snapshot-tests",
+  "ast-grep scan crates/indexing-engine-next --globs '!**/tests/**' --globs '!**/testkit/**'",
+]
+description = "Check indexing-engine-next architecture, naming, and domain-term rules"
+
+[tasks."engine:verify"]
+run = [
+  "cargo fmt -p indexing-engine-next -- --check",
+  "mise run lint:engine",
+  "mise run lint:comments",
+  "uv run --quiet scripts/linting/prose_lint.py crates/indexing-engine-next/AGENTS.md",
+  "cargo clippy -p indexing-engine-next --all-targets --all-features -- -D warnings",
+  "cargo nextest run -p indexing-engine-next -E 'not binary(nats_containers)'",
+]
+description = "Run all fast checks and tests for indexing-engine-next (no Docker)"
 
 [tasks."lint:deps"]
 run = [

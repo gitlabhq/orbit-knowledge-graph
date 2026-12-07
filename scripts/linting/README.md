@@ -16,7 +16,7 @@ folder so it can be removed as a unit (see *Removing the gates* below). Task #29
 | `yaml_lint.py` | Layout linter for the YAML test suites: Prettier plus a blank-line rule. PEP 723 script (`uv run`, PyYAML only). Modes: `FILE...`, no files for every suite, `--fix`. |
 | `yaml_lint_test.py` | Unit tests for the YAML layout linter (`mise run lint:yaml:test`). |
 | `comments/` | Comment ban: one ast-grep rule for each language, the checker, and the ledger. |
-| `unit-tests/` | Opt-in gate for Rust tests (`mise run lint:unit-tests`): `check.py` rejects any test without a `// unit-test:` reason. `config.toml` holds its patterns and paths. |
+| `unit-tests/` | ast-grep rules that make a query-engine Rust test opt-in with a `// unit-test:` reason. They run with the log rules in `mise run lint:logs`. |
 
 ## Prose linter
 
@@ -66,9 +66,8 @@ shebang on line 1, a PEP 723 `# /// script` block at the top of a Python file,
 and a tool directive pass. A directive passes only in its exact form, for
 example `# shellcheck disable=SC2086`. A suppression may end with a reason:
 `// ast-grep-ignore: <rule-id> -- <reason>`, because the log-safety lint asks
-for one. The list is `DIRECTIVES` in `check.py`. A Rust test opt-in,
-`// unit-test: <reason>`, passes only in the files that the unit-test gate
-includes, and that gate rejects an opt-in that is not above a test.
+for one. The list is `DIRECTIVES` in `check.py`. It includes the Rust test
+opt-in, `// unit-test: <reason>`, whose placement the unit-test rules check.
 
 Not covered, because the check has no rule for the language: TOML, SQL,
 protobuf, Jsonnet, Jinja templates, HCL, Dockerfiles, Robot Framework files,
@@ -141,19 +140,15 @@ mise run lint:yaml:test
 
 Behavior tests belong in YAML: plan-shape fixtures check compiler output,
 data-correctness scenarios check query results, and indexer scenarios check
-indexing. A Rust unit test is opt-in, for logic that YAML cannot reach.
+indexing. A Rust unit test in the query engine is opt-in, for logic that YAML
+cannot reach.
 
-`check.py` flags every Rust test without an opt-in: a `#[test]`,
-`#[tokio::test]`, or `#[rstest]` function. It also rejects an opt-in that is
-not in the attribute and comment block above a test. With no arguments it
-checks every file that `config.toml` includes. Lefthook passes the staged
-files, which it reads from the git index. It uses only the Python standard
-library.
-
-`config.toml` holds the regexes, the minimum reason length, and the `include`
-globs, which scope the gate to the query engine. Change a pattern or a path there, not in the script.
-
-To keep a Rust test, put an opt-in on the line above its `fn`:
+The `unit-tests/rules` ast-grep rules flag a `#[test]`, `#[tokio::test]`, or
+`#[rstest]` function in `crates/query-engine` without an opt-in on the line
+above its `fn`. They also reject an opt-in anywhere in `crates` that is not
+directly above a `fn` or has a reason under ten characters. The root
+`sgconfig.yml` loads them, so lefthook `log-safety` and CI `log-safety-check`
+run them.
 
 ```rust
 #[test]
@@ -161,20 +156,17 @@ To keep a Rust test, put an opt-in on the line above its `fn`:
 fn token_mismatch_takes_the_same_time_at_any_byte() {}
 ```
 
-The reason must be at least ten characters and say why YAML cannot check the
-behavior. Good reasons name mission-critical logic, such as cryptography, data
-structure invariants, security policy edge cases, exact parser or encoder
-output, and concurrency primitives.
-
-A rejection lists each test as `path/name/start_line`, one per line.
+The reason says why YAML cannot check the behavior. Good reasons name
+mission-critical logic, such as cryptography, data structure invariants,
+security policy edge cases, exact parser or encoder output, and concurrency
+primitives.
 
 ## Where the gates run
 
-- **lefthook** `pre-commit` jobs `comments`, `prose`, `yaml-suites`, and
-  `unit-tests` block the commit.
-- **CI** jobs `lint:comments`, `lint:mr-description`, `lint:prose`,
-  `lint:yaml`, and `unit-test-opt-in`, defined in
-  [`.gitlab/ci/linting.yml`](../../.gitlab/ci/linting.yml).
+- **lefthook** `pre-commit` jobs `comments`, `prose`, and `yaml-suites` block
+  the commit.
+- **CI** jobs `lint:comments`, `lint:mr-description`, `lint:prose`, and
+  `lint:yaml`, defined in [`.gitlab/ci/linting.yml`](../../.gitlab/ci/linting.yml).
   `lint:mr-description` uses `allow_failure: true` (yellow/advisory); the
   other jobs block.
 
