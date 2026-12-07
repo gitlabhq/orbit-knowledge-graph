@@ -10,13 +10,22 @@ data:
     items: [src, include]
 
 define:
+  override modules(ROOT):
+    '(__import (__source_path "/^[.]/"))': 'source_file($ROOT | attr(tag: resolved_source)) or include_suffix($ROOT | child("__source_path") | text(regex, "^[.]/", ""))'
+    '_': 'include_suffix($ROOT | child("__source_path"))'
+  source_file(path): 'union(reach(files, ''(__source_file)'' by $ROOT, key: path), reach(failures, ''(__source_file)'' by $ROOT, key: path))'
+  include_suffix(path): >-
+    group(union(reach(files, '(__source_file)' by $ROOT | path_suffixes, key: path), reach(failures, '(__source_file)' by $ROOT | path_suffixes, key: path)),
+      x => "k", only)
+  path_suffixes(ROOT):
+    '_ when $ROOT | text(match, "/")': 'union($ROOT, $ROOT | text(regex, "^[^/]*/", "") | path_suffixes)'
+    '_': '$ROOT'
   own_export(name, module):
     body:
-      '_ when module | text(match, "[.](h|hh|hpp|hxx)$")': >-
-        first(super(name, module),
-        reach(difference(reach(files, '(__source_file)' by $ROOT | stem, key: module | stem), module), '(__def $N:__defname)', 1, key: name),
-        reach(reach(files, '(__source_file)' by $ROOT | text(regex, "^(.*/)?([^/]*)[.](c|cc|cpp|cxx|m)$", "$2"), key: module | stem | text(regex, "(?s)^.*/", "")), '(__def $N:__defname)', 1, key: name))
+      '_ when module | text(match, "[.](h|hh|hpp|hxx)$")': 'first(super(name, module), map(reach(files, ''(__def $N:__defname)'', key: name), d => implemented(d, module)))'
       '_': 'super(name, module)'
+  implemented(ROOT, header):
+    '_ when intersect(reach(file($ROOT), ''(__import)'' by "x", key: "x") | modules, header)': '$ROOT'
 
 fragments:
   c_ssa_cleanup:
