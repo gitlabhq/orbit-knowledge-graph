@@ -37,18 +37,19 @@ pub fn template<'s, T>(
     symbols: &'s Symbols,
     shapes: &'s Shapes,
     text: &mut dyn FnMut(Node<'s>, &Renames<'s>) -> R<T>,
-) -> R<Option<Tpl<T>>> {
+) -> R<Option<(Tpl<T>, Vec<T>)>> {
     let mut out = Vec::new();
-    Templates {
+    let mut t = Templates {
         slots,
         symbols,
         shapes,
         args: Vec::new(),
         text,
         texts: 0,
-    }
-    .element(spec, 0, &mut out)?;
-    Ok(out.pop())
+        lists: Vec::new(),
+    };
+    t.element(spec, 0, &mut out)?;
+    Ok(out.pop().map(|tpl| (tpl, t.lists)))
 }
 
 fn data_values(data: Data, name: &str) -> R<(u16, Vec<String>)> {
@@ -225,6 +226,7 @@ struct Templates<'s, 't, T> {
     args: Vec<(&'s str, &'s str, bool)>,
     text: &'t mut dyn FnMut(Node<'s>, &Renames<'s>) -> R<T>,
     texts: usize,
+    lists: Vec<T>,
 }
 
 impl<'s, T> Templates<'s, '_, T> {
@@ -254,8 +256,15 @@ impl<'s, T> Templates<'s, '_, T> {
         let rekind = child(n, Rule::rekind);
         out.push(match rule(n) {
             Rule::t_node => self.node(n, field)?,
-            Rule::t_var => self.var(n, child(n, Rule::test), rekind)?,
-            Rule::t_cap if self.arg(text(first(n))).1 => self.var(n, None, rekind)?,
+            Rule::t_var => self.var(n, self.slot(n)?, child(n, Rule::test), rekind)?,
+            Rule::t_list => {
+                self.lists.push((self.text)(first(n), &[])?);
+                let slot = (self.slots.len() + self.lists.len() - 1) as u16;
+                self.var(n, slot, child(n, Rule::test), rekind)?
+            }
+            Rule::t_cap if self.arg(text(first(n))).1 => {
+                self.var(n, self.slot(n)?, None, rekind)?
+            }
             Rule::t_cap => {
                 let slot = self.slot(n)?;
                 if rekind.is_some_and(|r| child(r, Rule::leaf).is_some()) {
@@ -322,10 +331,16 @@ impl<'s, T> Templates<'s, '_, T> {
         })
     }
 
-    fn var(&self, n: Node<'s>, t: Option<Node<'s>>, rekind: Option<Node<'s>>) -> R<Tpl<T>> {
+    fn var(
+        &self,
+        n: Node<'s>,
+        slot: u16,
+        t: Option<Node<'s>>,
+        rekind: Option<Node<'s>>,
+    ) -> R<Tpl<T>> {
         let symbols = self.symbols;
         Ok(Tpl::Var {
-            slot: self.slot(n)?,
+            slot,
             test: match t {
                 Some(t) => test(t, symbols, None).map_err(|e| fail(n, e.code, e.message))?,
                 None => Test::any(),

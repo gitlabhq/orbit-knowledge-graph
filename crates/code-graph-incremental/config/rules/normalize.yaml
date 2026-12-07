@@ -29,6 +29,9 @@ stages:
       rewrite:
         - '(%loops $$$C) when %whole_loops': '(__ssa_loop $$$C)'
         - '(%loops body: $B)': '(__ssa_loop $B)'
+    - stage: phis
+      rewrite:
+        - '(__ssa_branch|__ssa_loop)': '+ $$$(phi_targets($ROOT)):__binding|__defname|__name=>__phi + $$$(phi_targets($ROOT)):__member|__ivar|__phi->__phi'
     - stage: mounts
       rewrite:
         - '(__mount $ROOT:(__source_file $$$C))': '$$$C'

@@ -16,7 +16,7 @@ fn template_texts_are_indexed_in_source_order() {
     )
     .unwrap();
     let shapes = Default::default();
-    let tp: Tpl<String> = template(spec.top(), &slots, &symbols, &shapes, &mut |n, _| {
+    let (tp, _): (Tpl<String>, _) = template(spec.top(), &slots, &symbols, &shapes, &mut |n, _| {
         Ok::<_, Error>(text(n).to_owned())
     })
     .unwrap()

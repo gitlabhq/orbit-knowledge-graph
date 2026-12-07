@@ -6,8 +6,8 @@ use tree_vm::{Node, Val};
 
 pub(super) enum Act {
     Leave,
-    Fork(Option<u32>),
-    LoopHeader,
+    Fork(u32, Option<u32>),
+    LoopHeader(u32),
     Bind {
         target: u32,
         values: Option<u32>,
@@ -61,10 +61,6 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
                 }
             }
         });
-        self.span("ssa seal", |cx| cx.write().graph.seal_remaining());
-        self.span("ssa phi sccs", |cx| {
-            cx.write().graph.remove_redundant_phi_sccs()
-        });
         self.span("ssa resolve", |cx| {
             let reads = std::mem::take(&mut cx.write().reads);
             let seen = reads
@@ -85,8 +81,11 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
     fn act(&mut self, act: Act) {
         match act {
             Act::Leave => self.leave(),
-            Act::Fork(sink) => self.fork(sink.map(|n| self.jump(self.groups().loc(n)))),
-            Act::LoopHeader => self.loop_header(),
+            Act::Fork(node, sink) => {
+                let node = self.jump(self.groups().loc(node));
+                self.fork(Some(node), sink.map(|n| self.jump(self.groups().loc(n))))
+            }
+            Act::LoopHeader(node) => self.loop_header(self.jump(self.groups().loc(node))),
             Act::Bind {
                 target,
                 values,
@@ -134,6 +133,9 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
 
     fn visit(&mut self, c: Node<'t>, stack: &mut Vec<Step>) {
         let (k, t) = (self.state().k, self.state().t);
+        if c.is(k.phi) {
+            return;
+        }
         self.record(c);
         let mut exits: SmallVec<[Act; 2]> = SmallVec::new();
         let mut children: Option<Vec<Vec<u32>>> = None;
@@ -205,7 +207,7 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
             exits.push(Act::Leave);
         }
         if c.is(k.lambda) {
-            self.fork(None);
+            self.fork(None, None);
             exits.push(Act::Leave);
         }
         if c.is(k.ssa_branch) {
@@ -222,9 +224,9 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
                     }
                     _ => None,
                 };
-                let conds = nodes(&mut c.children().filter(|n| !n.is(k.ssa_arm)));
+                let conds = nodes(&mut c.children().filter(|n| !n.is(k.ssa_arm) && !n.is(k.phi)));
                 children = Some(vec![conds, vec![arms[0]], arms[1..].to_vec()]);
-                between = Some(Act::Fork(sink));
+                between = Some(Act::Fork(self.groups().id(c), sink));
                 exits.push(Act::Leave);
             }
         }
@@ -249,9 +251,9 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
                             .skip(1),
                     );
                     children = Some(vec![head, vec![self.groups().id(b)], rest]);
-                    between = Some(Act::LoopHeader);
+                    between = Some(Act::LoopHeader(self.groups().id(c)));
                 }
-                None => self.loop_header(),
+                None => self.loop_header(c),
             }
             exits.push(Act::Leave);
         }
@@ -259,7 +261,11 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
         if let Some(groups) = &children {
             let ids = self.groups();
             let visited = |n: Node<'t>| groups.iter().flatten().any(|&g| g == ids.id(n));
-            let mut skipped: Vec<_> = c.children().filter(|&k| !visited(k)).collect();
+            let phi = k.phi;
+            let mut skipped: Vec<_> = c
+                .children()
+                .filter(|&n| !visited(n) && !n.is(phi))
+                .collect();
             while let Some(n) = skipped.pop() {
                 self.record(n);
                 skipped.extend(n.children().filter(|&k| !visited(k)));

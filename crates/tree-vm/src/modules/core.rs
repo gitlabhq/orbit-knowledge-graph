@@ -85,10 +85,14 @@ static FUNCTIONS: &[Function<Core>] = &[
     function!(reads [tree], writes [out], cache off, "build", [one, set, rest], |cx, a| {
         if let Some(at) = a[1].first().and_then(|v| v.loc()) {
             let syms = a[2..].iter().map(|v| first_sym(cx, v)).collect();
+            let nodes = (a[2..].iter())
+                .map(|v| v.iter().filter_map(|v| v.loc()).map(|l| l.node).collect())
+                .collect();
             cx.edit(Edit::Build {
                 template: number(&a[0]) as u16,
                 at: at.node,
                 syms,
+                nodes,
             });
         }
         Vals::new()

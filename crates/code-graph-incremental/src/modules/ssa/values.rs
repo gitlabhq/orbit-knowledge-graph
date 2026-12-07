@@ -11,7 +11,7 @@ type Fields = FxHashMap<u32, u32>;
 
 fn member_of(k: Kinds, node: Node<'_>) -> Option<Node<'_>> {
     Some(node)
-        .filter(|n| n.is(k.member))
+        .filter(|n| n.is(k.member) || (n.is(k.phi) && n.has(k.object)))
         .or_else(|| node.child(k.member))
         .or_else(|| node.child(k.ivar))
 }
@@ -135,7 +135,7 @@ impl<'t> Values<'t> for Cx<'_, 't, Ssa> {
         }
         let binding = self.binding(sym);
         let s = self.state();
-        match s.graph.read_variable_internal(binding, s.cur) {
+        match s.graph.read(binding, s.cur) {
             Value::Undefined => Value::Opaque,
             Value::LocalDef(def) if super::is_class(k, self.jump(self.groups().loc(def))) => {
                 Value::Type(def)
@@ -156,23 +156,15 @@ impl<'t> Values<'t> for Cx<'_, 't, Ssa> {
             _ => SmallVec::new(),
         };
         let s = self.write();
-        if !written.is_empty() && s.graph.has_variable_in_block(lhs, s.cur) {
-            s.cur = s.graph.add_sealed_successor(s.cur);
+        if !written.is_empty() && s.graph.has(lhs, s.cur) {
+            s.cur = s.graph.block([s.cur]);
         }
         match written.as_slice() {
             [] => {}
-            [value] => s.graph.write_variable(lhs, s.cur, value.clone()),
+            [value] => s.graph.write(lhs, s.cur, value.clone()),
             _ => {
-                let pre = s.cur;
-                let arms: SmallVec<[_; 4]> = written
-                    .into_iter()
-                    .map(|value| {
-                        let arm = s.graph.add_sealed_successor(pre);
-                        s.graph.write_variable(lhs, arm, value);
-                        arm
-                    })
-                    .collect();
-                s.cur = s.graph.add_sealed_join(arms);
+                let phi = s.graph.phi(written);
+                s.graph.write(lhs, s.cur, phi);
             }
         }
         if target.has(k.qualifier)
@@ -277,7 +269,7 @@ impl<'t> Values<'t> for Cx<'_, 't, Ssa> {
             }
         }
         for (target, value) in value_updates {
-            s.graph.write_variable(target, s.cur, value);
+            s.graph.write(target, s.cur, value);
         }
     }
 

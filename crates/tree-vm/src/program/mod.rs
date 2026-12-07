@@ -91,6 +91,7 @@ impl Match {
 #[derive(Debug)]
 pub(crate) struct Template {
     pub(crate) tpl: Tpl<Expr>,
+    pub(crate) lists: (usize, usize),
     pub(crate) replace: bool,
     pub(crate) unique: Option<(Pat, u8, u16, usize)>,
     pub(crate) tags: Vec<u32>,

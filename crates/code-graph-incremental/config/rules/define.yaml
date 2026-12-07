@@ -4,11 +4,10 @@ module:
   applies: all
 
 define:
-  file(ROOT): >-
-    first(reach($ROOT, parent, a => intersect(a, '(_ #root)')), intersect($ROOT, '(_ #root)'))
+  file(ROOT): "first(intersect($ROOT, '(_ #root)'), file(reach($ROOT, parent, 1)))"
   field_name(ROOT): 'first(reach(ROOT, field: name) | text, ROOT | text)'
   field_path(ROOT): 'first(reach(ROOT, field: path) | text, ROOT | text)'
-  inherited_crate(ROOT): 'first(attr(ROOT, tag: crate), reach(ROOT, parent, ta => attr(ta, tag: crate)))'
+  inherited_crate(ROOT): 'first(attr(ROOT, tag: crate), inherited_crate(parent(ROOT)))'
   is_file(ROOT):
     '_ when intersect($ROOT, file($ROOT))': '$ROOT'
   elsewhere(ROOT, here):
@@ -20,7 +19,7 @@ define:
       reach(project, '(__dir)' by tree_path($ROOT), key: $ROOT | file | text(regex, "/?[^/]*$", ""))
       or reach(project, '(__root)')
   source_root(ROOT): >-
-    first(intersect(ROOT, '(_ (__source_root))'), reach(ROOT, parent, a => intersect(a, '(_ (__source_root))')))
+    first(intersect(ROOT, '(_ (__source_root))'), source_root(parent(ROOT)))
   source_root_rel(ROOT): '$ROOT | file | text(strip, tree_path(source_root(file_dir($ROOT))) or "") | text(regex, "^/", "")'
   child(ROOT, KIND):
     cache: on
@@ -28,7 +27,7 @@ define:
       '(_ $C:(KIND "/(?s)./"))': '$C'
   up_child(ROOT, KIND):
     cache: on
-    body: 'first(child(ROOT, KIND), reach(ROOT, parent, a => child(a, KIND)))'
+    body: 'first(child(ROOT, KIND), up_child(parent(ROOT), KIND))'
   parent(ROOT): 'reach(ROOT, parent, 1)'
   tree_path(ROOT):
     '(__root $ROOT)': '$ROOT'
@@ -74,6 +73,17 @@ define:
     body:
       '(__def $T:__ssa_return_type)': '$T'
       '(__def)': 'return_name(group(own_returns($ROOT), x => "k", min_by(y => attr(y, start_byte))), $ROOT)'
+  phi_targets(ROOT): 'reach($ROOT, child, ''(__def|__lambda|__ssa_branch|__ssa_loop)'') | phi_target'
+  phi_target(ROOT):
+    '(__ssa_branch|__ssa_loop $$$P:__phi)': '$P'
+    '(__binding $M:(__member (__object !(_))))': '$M'
+    '(__binding $M:(__ivar (__object !(_))))': '$M'
+    '(__binding (__member))': none
+    '(__binding (__ivar))': none
+    '(__binding "/./")': '$ROOT'
+    '(__def $N:__defname)': '$N'
+    '(__import $$$N:__name)': '$N'
+    '(__import_type $$$N:__name)': '$N'
   own_returns(ROOT): 'reach($ROOT, child, ''(__def|__lambda)'') | intersect(''(__ssa_return)'')'
   return_name(ROOT, def):
     cache: off
@@ -118,7 +128,7 @@ define:
   receiver_calls(ROOT):
     body:
       '(__member (__dispatch $O:__object))': 'read($O) | produced'
-  class(ROOT): 'is_class($ROOT) or reach($ROOT, parent, a => is_class(a))'
+  class(ROOT): 'is_class($ROOT) or class(parent($ROOT))'
   type_node(ROOT):
     '_ when instances($ROOT)': none
     '(__def)': none
@@ -189,6 +199,7 @@ define:
     cache: off
     body:
       '(__side_effect)': none
+      '(__phi)': none
       '(_ #named)': '$ROOT'
   stands_under(ROOT, parent):
     cache: off
@@ -245,7 +256,7 @@ define:
     body:
       '_ when instances($ROOT)': '$ROOT'
       '(__def) when keeps($ROOT, cursor_role(site))': '$ROOT'
-      '(__def #constructor)': 'reach($ROOT, parent, a => is_class(a))'
+      '(__def #constructor)': 'class(parent($ROOT))'
       '(__def $N:__defname)': 'class_member($ROOT, $N, cursor_role(site), site) or $ROOT'
       '(__binding "/./") when cursor_role(site) | text(match, "^value$")': '$ROOT'
       '(__binding "/./")': 'class_member($ROOT, @$ROOT, cursor_role(site), site) or $ROOT'
@@ -261,7 +272,7 @@ define:
   class_member(ROOT, name, role, site):
     cache: off
     body: >-
-      reach($ROOT, parent, a => is_class(a)) | belongs_or_declares($ROOT, name, site)
+      class(parent($ROOT)) | belongs_or_declares($ROOT, name, site)
       | first_member(name, role) | distinct_from($ROOT)
   belongs_or_declares(ROOT, def, name, site):
     body:
@@ -337,7 +348,7 @@ define:
     '(__def (__impl))': 'reaches(boundary($ROOT), owner)'
   hop(ROOT, owner):
     '(__def)': 'reaches(boundary($ROOT), owner)'
-  boundary(ROOT): 'reach($ROOT, parent, a => def_or_scope(a))'
+  boundary(ROOT): 'def_or_scope(parent($ROOT)) or boundary(parent($ROOT))'
   def_or_scope(ROOT):
     '(__def)': '$ROOT'
     '(__scope)': '$ROOT'
@@ -395,9 +406,9 @@ define:
     '_ when instances($ROOT)': none
     '(__def) when keeps($ROOT, role)': none
     '(__def #constructor)': none
-    '(__def $N:__defname)': 'reach($ROOT, parent, a => is_class(a))'
+    '(__def $N:__defname)': 'class(parent($ROOT))'
     '(__binding "/./") when role | text(match, "^value$")': none
-    '(__binding "/./")': 'reach($ROOT, parent, a => is_class(a))'
+    '(__binding "/./")': 'class(parent($ROOT))'
   site_members(ROOT, cands):
     '_ when sited(cursor_role($ROOT), cands)': 'cands | member_for($ROOT)'
     '_': 'free_members(cursor_role($ROOT), cands)'
@@ -405,11 +416,11 @@ define:
   free_member(ROOT, role):
     '_ when instances($ROOT)': '$ROOT'
     '(__def) when keeps($ROOT, role)': '$ROOT'
-    '(__def #constructor)': 'reach($ROOT, parent, a => is_class(a))'
+    '(__def #constructor)': 'class(parent($ROOT))'
     '_': '$ROOT'
   member(ROOT, name, role):
     '(__def (__type_alias) $T:__ssa_typed)': 'unaliased($ROOT) | member(name, role)'
-    '(__def (__enum_variant))': 'lookup(name, role, $ROOT) or lookup(name, role, reach($ROOT, parent, a => is_class(a)))'
+    '(__def (__enum_variant))': 'lookup(name, role, $ROOT) or lookup(name, role, class(parent($ROOT)))'
     '(__def $B:__binding) when stored_typed($ROOT, $B)': 'lookup(name, role, $ROOT) or lookup(name, role, $B | type_node | type)'
     '(__def)': 'lookup(name, role, $ROOT)'
     '(__name)': 'none'

@@ -68,7 +68,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
     fn define(&mut self, node: Node<'_>, name: u32, value: Value) {
         let binding = self.declare(node, name);
         let s = self.write();
-        s.graph.write_variable(binding, s.cur, value.clone());
+        s.graph.write(binding, s.cur, value.clone());
         s.statics.insert(binding, value);
     }
 
@@ -147,7 +147,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
             }
             self.bind_name(name, key);
             let s = self.write();
-            s.graph.write_variable(key, s.cur, Value::Opaque);
+            s.graph.write(key, s.cur, Value::Opaque);
         }
     }
 
@@ -183,7 +183,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
         self.declare_def(def);
         let s = self.write();
         let parent = s.cur;
-        s.cur = s.graph.add_sealed_successor(parent);
+        s.cur = s.graph.block([parent]);
         if let Some(label) = scoped {
             self.scope(def, label, def.has_tag(t.hoisted), Some(parent));
         }
@@ -204,7 +204,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
             if import.is(k.import_type) || name.has_tag(type_only) {
                 let binding = self.declare(name, local);
                 let s = self.write();
-                s.graph.write_variable(binding, s.cur, Value::Opaque);
+                s.graph.write(binding, s.cur, Value::Opaque);
                 continue;
             }
             if module.is_some_and(|m| self.bind_from_def(m, name, local)) {
@@ -272,7 +272,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
 
     fn read_value(&mut self, binding: u32) -> Value {
         let s = self.state();
-        match s.graph.read_variable_internal(binding, s.cur) {
+        match s.graph.read(binding, s.cur) {
             Value::Undefined => Value::Opaque,
             value => value,
         }
@@ -284,7 +284,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
         let cur = s.cur;
         [cur, BlockId(0)]
             .into_iter()
-            .map(|block| s.graph.read_variable_internal(binding, block))
+            .map(|block| s.graph.read(binding, block))
             .collect()
     }
 

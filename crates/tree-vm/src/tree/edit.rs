@@ -14,6 +14,7 @@ pub enum Edit {
         template: u16,
         at: Id<NodeSpec>,
         syms: Vec<Option<u32>>,
+        nodes: Vec<Vec<Id<NodeSpec>>>,
     },
     Parse {
         at: Id<NodeSpec>,

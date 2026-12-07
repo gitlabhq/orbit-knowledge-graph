@@ -1610,7 +1610,7 @@ impl<'a> Compiler<'a> {
         let mut text_of =
             |n: Node<'_>, renames: &[(&str, &str)]| Scope { renames, ..scope }.expr(n);
         let names = slots.borrow().clone();
-        let tpls: Vec<Tpl<Expr>> = (tpls.into_iter())
+        let tpls: Vec<(Tpl<Expr>, Vec<Expr>)> = (tpls.into_iter())
             .map(|t| pattern::template(t, &names, self.symbols, shapes, &mut text_of))
             .filter_map(Result::transpose)
             .collect::<R<_>>()?;
@@ -1652,12 +1652,16 @@ impl<'a> Compiler<'a> {
                 writes.push(self.core("set_tag", vec![number(key), on.clone(), Expr::Var(0), val]));
             }
         }
-        for tpl in tpls {
+        for (tpl, lists) in tpls {
             let mut args = vec![number(templates.len() as u32), Expr::Var(0)];
             args.extend(tags.iter().map(|(_, val)| val.clone()));
-            args.extend(tpl.texts().into_iter().cloned());
+            let texts = tpl.texts().into_iter().cloned().collect::<Vec<_>>();
+            let lists = (names.len(), texts.len(), lists);
+            args.extend(texts);
+            args.extend(lists.2);
             writes.push(self.core("build", args));
             templates.push(Template {
+                lists: (lists.0, lists.1),
                 tpl,
                 replace,
                 unique: unique.take(),

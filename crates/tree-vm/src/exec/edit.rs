@@ -62,17 +62,20 @@ pub(crate) fn apply(
                 mount(group, k, engine, at, frontend, meter);
                 shape = true;
             }
-            Edit::Build { template, at, syms } => {
+            Edit::Build {
+                template,
+                at,
+                syms,
+                nodes,
+            } => {
                 shape = true;
                 let t = &case.templates[usize::from(template)];
-                if instantiate(
-                    &mut group[k],
-                    engine,
-                    t,
-                    at,
-                    &caps.pop().unwrap_or_default(),
-                    &syms,
-                ) {
+                let (base, texts) = t.lists;
+                let mut caps = caps.pop().unwrap_or_default();
+                caps.resize(base, Nodes::new());
+                let lists = nodes.into_iter().skip(t.tags.len() + texts);
+                caps.extend(lists.map(Nodes::from_vec));
+                if instantiate(&mut group[k], engine, t, at, &caps, &syms) {
                     return (shape, true);
                 }
             }

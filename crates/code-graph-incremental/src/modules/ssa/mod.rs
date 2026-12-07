@@ -34,11 +34,15 @@ enum Frame {
         resume: Option<BlockId>,
     },
     Branch {
+        node: Option<u32>,
         pre: BlockId,
         sink: Option<u32>,
         exits: SmallVec<[BlockId; 4]>,
     },
-    Loop(BlockId),
+    Loop {
+        header: BlockId,
+        phis: Vec<(u32, Value)>,
+    },
 }
 
 type Read = SmallVec<[Value; 2]>;
@@ -46,7 +50,7 @@ type Read = SmallVec<[Value; 2]>;
 type Undo = Vec<(u32, Option<(u32, usize)>)>;
 
 roles!(Kinds: u16 {
-    source_file, declaration, def, rhs, member, defname, binding, qualifier, alias, ssa_branch, import_type, call, ssa_arm, import, ssa_loop, ssa_hint, object, ivar, side_effect, scope, obj, name, lambda, impl_block, decorator, callee, args, trait_type, supertype, struct_type, source_path, interface, enum_type, dispatch, destructure, config_field, class, arr });
+    source_file, phi, declaration, def, rhs, member, defname, binding, qualifier, alias, ssa_branch, import_type, call, ssa_arm, import, ssa_loop, ssa_hint, object, ivar, side_effect, scope, obj, name, lambda, impl_block, decorator, callee, args, trait_type, supertype, struct_type, source_path, interface, enum_type, dispatch, destructure, config_field, class, arr });
 roles!(Tags: u32 { scoped, hoisted, lifted, implicit_self, type_only, weak, outer });
 
 impl Kinds {
@@ -114,8 +118,7 @@ impl Module for Ssa {
         let s = cx.write();
         s.k = k;
         s.t = t;
-        s.cur = s.graph.add_block();
-        s.graph.seal_block(s.cur);
+        s.cur = s.graph.block([]);
         s.wildcard = wildcard;
         s.scopes = vec![(label, Vec::new())];
         for scope in top_level(root, k.source_file) {
@@ -172,11 +175,12 @@ static FUNCTIONS: &[Function<Ssa>] = &[
 
 pub(super) trait Flow<'t> {
     fn vals(&self, values: &[Value]) -> Vals;
-    fn fork(&mut self, sink: Option<Node<'t>>);
+    fn fork(&mut self, node: Option<Node<'t>>, sink: Option<Node<'t>>);
     fn yields(&mut self, values: &[Val], from: Option<Node<'t>>);
     fn join(&mut self);
-    fn loop_header(&mut self);
+    fn loop_header(&mut self, c: Node<'t>);
     fn leave(&mut self);
+    fn phi_keys(&mut self, node: Option<u32>, sink: Option<u32>) -> Vec<u32>;
 }
 
 impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
@@ -194,9 +198,10 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
             .collect()
     }
 
-    fn fork(&mut self, sink: Option<Node<'t>>) {
+    fn fork(&mut self, node: Option<Node<'t>>, sink: Option<Node<'t>>) {
         let k = self.state().k;
         let id = sink.map(|c| self.groups().id(c));
+        let node = node.map(|c| self.groups().id(c));
         let s = self.write();
         let sink = match sink {
             Some(c) if c.is(k.binding) => id,
@@ -212,8 +217,9 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
             _ => None,
         };
         let pre = s.cur;
-        s.cur = s.graph.add_sealed_successor(pre);
+        s.cur = s.graph.block([pre]);
         s.frames.push(Frame::Branch {
+            node,
             pre,
             sink,
             exits: SmallVec::new(),
@@ -236,20 +242,83 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
         if let Some(Frame::Branch { pre, exits, .. }) = s.frames.last_mut() {
             exits.push(cur);
             let pre = *pre;
-            s.cur = s.graph.add_sealed_successor(pre);
+            s.cur = s.graph.block([pre]);
         }
     }
 
-    fn loop_header(&mut self) {
+    fn loop_header(&mut self, c: Node<'t>) {
+        let keys = self.phi_keys(Some(self.groups().id(c)), None);
         let s = self.write();
-        let (header, body) = s.graph.begin_loop(s.cur);
-        s.cur = body;
-        s.frames.push(Frame::Loop(header));
+        let pre = s.cur;
+        let header = s.graph.block([pre]);
+        let phis = keys
+            .into_iter()
+            .map(|key| {
+                let phi = s.graph.read(key, pre);
+                let phi = s.graph.phi([phi]);
+                s.graph.write(key, header, phi.clone());
+                (key, phi)
+            })
+            .collect();
+        s.cur = s.graph.block([header]);
+        s.frames.push(Frame::Loop { header, phis });
+    }
+
+    fn phi_keys(&mut self, node: Option<u32>, sink: Option<u32>) -> Vec<u32> {
+        let k = self.state().k;
+        let phis = node.into_iter().flat_map(|n| {
+            let c = self.jump(self.groups().loc(n));
+            c.children().filter(|p| p.is(k.phi))
+        });
+        let sink = sink.map(|n| self.jump(self.groups().loc(n)));
+        let targets: Vec<Node<'t>> = phis.chain(sink).collect();
+        let mut keys: Vec<u32> = targets.into_iter().filter_map(|t| self.target(t)).collect();
+        let mut at = 0;
+        while let Some(&key) = keys.get(at) {
+            at += 1;
+            let fields = self.state().fields.get(&key).cloned().unwrap_or_default();
+            for slot in fields.into_values() {
+                if !keys.contains(&slot) {
+                    keys.push(slot);
+                }
+            }
+        }
+        keys
     }
 
     fn leave(&mut self) {
+        let frame = self.write().frames.pop();
+        if let Some(Frame::Branch {
+            node,
+            pre,
+            sink,
+            exits,
+        }) = frame
+        {
+            if exits.is_empty() {
+                self.write().cur = pre;
+                return;
+            }
+            let keys = self.phi_keys(node, sink);
+            let s = self.write();
+            let preds: SmallVec<[BlockId; 4]> = exits
+                .into_iter()
+                .chain(sink.is_none().then_some(pre))
+                .collect();
+            let join = s.graph.block(preds.iter().copied());
+            for key in keys {
+                let operands: SmallVec<[Value; 4]> =
+                    preds.iter().map(|&p| s.graph.read(key, p)).collect();
+                if operands.iter().any(|v| *v != operands[0]) {
+                    let phi = s.graph.phi(operands);
+                    s.graph.write(key, join, phi);
+                }
+            }
+            s.cur = join;
+            return;
+        }
         let s = self.write();
-        match s.frames.pop() {
+        match frame {
             Some(Frame::Scope { wildcards, resume }) => {
                 let (_, undo) = s.scopes.pop().unwrap_or_default();
                 for (name, previous) in undo.into_iter().rev() {
@@ -265,19 +334,16 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
                     s.cur = block;
                 }
             }
-            Some(Frame::Branch { pre, sink, exits }) => {
-                s.cur = match exits.is_empty() {
-                    true => pre,
-                    false => {
-                        let exits = exits.into_iter().chain(sink.is_none().then_some(pre));
-                        s.graph.add_sealed_join(exits)
-                    }
-                };
+            Some(Frame::Loop { header, phis }) => {
+                let exit = s.cur;
+                s.graph.add_pred(header, exit);
+                for (key, phi) in phis {
+                    let back = s.graph.read(key, exit);
+                    s.graph.add_operand(&phi, back);
+                }
+                s.cur = s.graph.block([header]);
             }
-            Some(Frame::Loop(header)) => {
-                s.cur = s.graph.finish_loop(header, s.cur);
-            }
-            None => {}
+            Some(Frame::Branch { .. }) | None => {}
         }
     }
 }
@@ -290,7 +356,7 @@ fn is_class(k: Kinds, c: Node<'_>) -> bool {
 
 fn tail_child(k: Kinds, node: Node<'_>) -> Option<Node<'_>> {
     node.children()
-        .filter(|c| c.named() && !c.is(k.side_effect))
+        .filter(|c| c.named() && !c.is(k.side_effect) && !c.is(k.phi))
         .last()
         .filter(|c| !(node.labelled() && c.lifted()))
 }
