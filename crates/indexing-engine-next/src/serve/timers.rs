@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -7,9 +8,8 @@ use super::wait_for_stop;
 use crate::builder::{Engine, ErasedPlanner, Registry};
 use crate::config::EngineConfig;
 use crate::event::{Failure, TriggerStep};
-use crate::versioned::WriteOutcome;
-
 use crate::trigger::{Fired, TimerKey, Trigger};
+use crate::versioned::WriteOutcome;
 
 pub(crate) struct TimerSource {
     planner_name: &'static str,
@@ -17,6 +17,11 @@ pub(crate) struct TimerSource {
     timer: &'static str,
     key: TimerKey,
     every: Duration,
+}
+
+pub(super) enum StartTick {
+    NextBoundary,
+    ImmediateIfFits { limit: Duration },
 }
 
 pub(crate) fn list_timer_sources(registry: &Registry, config: &EngineConfig) -> Vec<TimerSource> {
@@ -45,32 +50,56 @@ pub(crate) fn list_timer_sources(registry: &Registry, config: &EngineConfig) -> 
 }
 
 impl Engine {
-    pub(super) async fn serve_timer(&self, source: &TimerSource, mut stop: watch::Receiver<bool>) {
+    pub(super) async fn serve_timer(&self, source: &TimerSource, stop: watch::Receiver<bool>) {
+        self.serve_periodic(
+            &source.key,
+            source.every,
+            StartTick::NextBoundary,
+            stop,
+            || self.fire_timer(source),
+            |error| async move {
+                let failure = Failure::new("timer_claim_failed", error);
+                let failed = TriggerStep::ClaimFailed(failure);
+                self.observe_trigger(source.planner_name, failed).await;
+            },
+        )
+        .await;
+    }
+
+    pub(super) async fn serve_periodic<OnTick, OnTickFut, OnClaimError, OnClaimErrorFut>(
+        &self,
+        key: &TimerKey,
+        every: Duration,
+        start: StartTick,
+        mut stop: watch::Receiver<bool>,
+        mut on_tick: OnTick,
+        mut on_claim_error: OnClaimError,
+    ) where
+        OnTick: FnMut() -> OnTickFut,
+        OnTickFut: Future<Output = ()>,
+        OnClaimError: FnMut(anyhow::Error) -> OnClaimErrorFut,
+        OnClaimErrorFut: Future<Output = ()>,
+    {
+        let started = self.backend.clock.now().await;
+        let (mut tick_at_millis, mut wait) = start.first_tick(started, every);
+
         while !*stop.borrow() {
-            let now = self.backend.clock.now().await;
-            let (tick_at_millis, wait) = find_next_tick(now, source.every);
             tokio::select! {
                 biased;
                 () = wait_for_stop(&mut stop) => break,
                 () = self.backend.clock.sleep(wait) => {}
             }
-            match self.claim_tick(&source.key, tick_at_millis).await {
-                Ok(true) => self.fire_timer(source).await,
+            match self.claim_tick(key, tick_at_millis).await {
+                Ok(true) => on_tick().await,
                 Ok(false) => {}
-                Err(error) => {
-                    let failure = Failure::new("timer_claim_failed", error);
-                    let failed = TriggerStep::ClaimFailed(failure);
-                    self.observe_trigger(source.planner_name, failed).await;
-                }
+                Err(error) => on_claim_error(error).await,
             }
+            let now = self.backend.clock.now().await;
+            (tick_at_millis, wait) = find_next_tick(now, every);
         }
     }
 
-    pub(super) async fn claim_tick(
-        &self,
-        key: &TimerKey,
-        tick_at_millis: u64,
-    ) -> anyhow::Result<bool> {
+    async fn claim_tick(&self, key: &TimerKey, tick_at_millis: u64) -> anyhow::Result<bool> {
         let stored = self.backend.timers.read(key).await?;
         if stored.value.is_some_and(|last| last >= tick_at_millis) {
             return Ok(false);
@@ -97,14 +126,25 @@ impl Engine {
     }
 }
 
-pub(super) fn find_current_tick(now: SystemTime, every: Duration) -> u64 {
+impl StartTick {
+    fn first_tick(self, now: SystemTime, every: Duration) -> (u64, Duration) {
+        let (next_tick_at_millis, wait) = find_next_tick(now, every);
+        match self {
+            Self::NextBoundary => (next_tick_at_millis, wait),
+            Self::ImmediateIfFits { limit } if wait < limit => (next_tick_at_millis, wait),
+            Self::ImmediateIfFits { .. } => (find_current_tick(now, every), Duration::ZERO),
+        }
+    }
+}
+
+fn find_current_tick(now: SystemTime, every: Duration) -> u64 {
     let since_epoch = now.duration_since(UNIX_EPOCH).unwrap_or_default();
     let every_millis = every.as_millis().max(1);
     let tick_at_millis = since_epoch.as_millis() / every_millis * every_millis;
     u64::try_from(tick_at_millis).unwrap_or(u64::MAX)
 }
 
-pub(super) fn find_next_tick(now: SystemTime, every: Duration) -> (u64, Duration) {
+fn find_next_tick(now: SystemTime, every: Duration) -> (u64, Duration) {
     let since_epoch = now.duration_since(UNIX_EPOCH).unwrap_or_default();
     let every_millis = every.as_millis().max(1);
     let tick_at_millis = (since_epoch.as_millis() / every_millis + 1) * every_millis;

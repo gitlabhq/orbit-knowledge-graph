@@ -1,19 +1,16 @@
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
 
 use anyhow::anyhow;
 use async_trait::async_trait;
 use tokio::sync::watch;
 
+use super::timers::StartTick;
 use crate::builder::{Engine, ReconcilerEntry};
 use crate::event::{EngineEvent, Failure, ReconcileEvent, ReconcileStep};
 use crate::ledger::JobSummary;
 use crate::payload::{Key, Tenant};
 use crate::reconciler::{ReconcileContext, ReconcileHost, TICK_LIMIT};
 use crate::trigger::{Fired, TimerKey};
-
-use super::timers::{find_current_tick, find_next_tick};
-use super::wait_for_stop;
 
 impl Engine {
     pub(super) async fn serve_reconcilers(&self, stop: watch::Receiver<bool>) {
@@ -33,30 +30,23 @@ impl Engine {
             .map_err(|error| anyhow!("{error}"))
     }
 
-    async fn serve_reconciler(&self, entry: &ReconcilerEntry, mut stop: watch::Receiver<bool>) {
+    async fn serve_reconciler(&self, entry: &ReconcilerEntry, stop: watch::Receiver<bool>) {
         let key = TimerKey::Reconciler {
             reconciler: entry.name.to_owned(),
         };
-        let started = self.backend.clock.now().await;
-        let (mut tick_at_millis, mut wait) = find_start_tick(started, entry.every);
-        while !*stop.borrow() {
-            tokio::select! {
-                biased;
-                () = wait_for_stop(&mut stop) => break,
-                () = self.backend.clock.sleep(wait) => {}
-            }
-            match self.claim_tick(&key, tick_at_millis).await {
-                Ok(true) => self.reconcile_once(entry).await,
-                Ok(false) => {}
-                Err(error) => {
-                    let failure = Failure::new("reconcile_claim_failed", error);
-                    self.observe_reconcile(entry, ReconcileStep::ClaimFailed(failure))
-                        .await;
-                }
-            }
-            let now = self.backend.clock.now().await;
-            (tick_at_millis, wait) = find_next_tick(now, entry.every);
-        }
+        self.serve_periodic(
+            &key,
+            entry.every,
+            StartTick::ImmediateIfFits { limit: TICK_LIMIT },
+            stop,
+            || self.reconcile_once(entry),
+            |error| async move {
+                let failure = Failure::new("reconcile_claim_failed", error);
+                self.observe_reconcile(entry, ReconcileStep::ClaimFailed(failure))
+                    .await;
+            },
+        )
+        .await;
     }
 
     async fn reconcile_once(&self, entry: &ReconcilerEntry) {
@@ -119,12 +109,4 @@ impl ReconcileHost for Engine {
             }
         }
     }
-}
-
-fn find_start_tick(now: SystemTime, every: Duration) -> (u64, Duration) {
-    let (next_tick_at_millis, wait) = find_next_tick(now, every);
-    if wait < TICK_LIMIT {
-        return (next_tick_at_millis, wait);
-    }
-    (find_current_tick(now, every), Duration::ZERO)
 }
