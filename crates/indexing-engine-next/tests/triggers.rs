@@ -1,13 +1,18 @@
 mod support;
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::anyhow;
 use async_trait::async_trait;
-use indexing_engine_next::Engine;
+use indexing_engine_next::backend::StreamEvent;
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::Testkit;
+use indexing_engine_next::testkit::memory::MemoryBackend;
+use indexing_engine_next::{Engine, EngineConfig};
+use parking_lot::Mutex;
 use support::{SECOND, TestPlanner, TestWorker, tenant};
+use tokio::sync::Notify;
 
 #[derive(Default)]
 struct SmallBatchPlanner;
@@ -213,6 +218,121 @@ async fn a_stream_trigger_matches_wildcard_subjects() {
         [
             "1s test.worker/default task:1 submitted",
             "1s test.worker/default task:2 submitted",
+        ]
+    );
+}
+
+#[derive(Clone, Default)]
+struct RawPayloadPlanner {
+    payloads: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+#[async_trait]
+impl Planner for RawPayloadPlanner {
+    const NAME: &'static str = "raw.payload.planner";
+
+    fn triggers() -> Vec<Trigger> {
+        vec![Trigger::Stream {
+            subjects: &["siphon.projects"],
+            batch: 10,
+            linger: SECOND,
+        }]
+    }
+
+    async fn plan(&self, _ctx: &mut PlanContext, fired: Fired) -> Result<(), PlanError> {
+        match fired {
+            Fired::Events(batch) => {
+                let mut payloads = self.payloads.lock();
+                payloads.extend(batch.payloads().map(<[u8]>::to_vec));
+            }
+            Fired::Manual { .. } | Fired::Sweep { .. } | Fired::Timer(_) => {}
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_planner_reads_the_raw_payloads_of_events_in_a_format_of_another_system() {
+    let planner = RawPayloadPlanner::default();
+    let payloads = Arc::clone(&planner.payloads);
+    let kit = Testkit::start(Engine::builder().module(|engine| {
+        engine.planner(planner);
+    }));
+    let compressed = b"\x28\xb5\x2f\xfd\x00".to_vec();
+    let event = StreamEvent {
+        subject: "siphon.projects".to_owned(),
+        payload: compressed.clone(),
+        lane: None,
+    };
+
+    kit.backend()
+        .events
+        .publish(event)
+        .await
+        .expect("the stream takes the event");
+    kit.run_until_idle().await;
+
+    assert_eq!(*payloads.lock(), [compressed]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_shutdown_during_linger_returns_pulled_events_to_the_stream() {
+    let memory = MemoryBackend::default();
+    let backend = memory.backend();
+    let config = EngineConfig {
+        planner: true,
+        ..EngineConfig::default()
+    };
+    let first = Engine::builder()
+        .config(config)
+        .module(|engine| {
+            engine
+                .worker(TestWorker::default())
+                .planner(SmallBatchPlanner);
+        })
+        .build(backend.clone())
+        .expect("the engine builds");
+    let stop = Arc::new(Notify::new());
+    let serving = tokio::spawn({
+        let engine = first.clone();
+        let stop = Arc::clone(&stop);
+        async move { engine.serve(stop.notified()).await }
+    });
+    tokio::task::yield_now().await;
+
+    backend
+        .events
+        .publish(StreamEvent {
+            subject: "tasks.changed".to_owned(),
+            payload: b"1".to_vec(),
+            lane: None,
+        })
+        .await
+        .expect("the stream takes the event");
+    tokio::time::sleep(SECOND).await;
+    stop.notify_one();
+    serving
+        .await
+        .expect("serve joins")
+        .expect("serve stops cleanly");
+
+    let second = Testkit::start_on(
+        Engine::builder().module(|engine| {
+            engine
+                .worker(TestWorker::default())
+                .planner(SmallBatchPlanner);
+        }),
+        memory,
+        backend,
+    );
+    second.run_until_idle().await;
+
+    assert_eq!(
+        second.timeline(),
+        [
+            "1s test.worker/default task:1 submitted",
+            "1s test.worker/default task:1 started attempt 1",
+            "1s test.worker/default task:1 done",
         ]
     );
 }

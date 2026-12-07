@@ -35,8 +35,8 @@ pub use engine::{BuildError, Engine, EngineBuilder, Module, SubmitTask};
 pub mod backend {
     pub use crate::ports::{
         Backend, Clock, DeleteOutcome, Delivery, EventConsumer, EventDelivery, EventStream,
-        InFlight, Revision, StreamEvent, SystemClock, TaskMessage, TaskProgress, TaskQueue,
-        TimerKey, Versioned, VersionedStore, WorkerKey, WriteOutcome,
+        InFlight, Revision, StartPolicy, StreamEvent, SystemClock, TaskMessage, TaskProgress,
+        TaskQueue, TimerKey, Versioned, VersionedStore, WorkerKey, WriteOutcome,
     };
 }
 

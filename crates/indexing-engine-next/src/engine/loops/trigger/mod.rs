@@ -1,6 +1,8 @@
+use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
+use futures::future::join_all;
 use tokio::sync::watch;
 
 use crate::api::Failure;
@@ -10,8 +12,9 @@ use crate::api::planner::PlanError;
 use crate::api::trigger::{EventBatch, Fired, StreamEvent, Trigger, done_subject};
 use crate::engine::schedule::{Schedule, Tick, wait_for_stop};
 use crate::engine::{Engine, ErasedPlanner, Registry};
-use crate::ports::events::{EventConsumer, EventDelivery, EventStream};
+use crate::ports::events::{EventConsumer, EventDelivery, EventStream, StartPolicy};
 use crate::ports::observer::{EngineEvent, TriggerEvent, TriggerStep};
+use crate::ports::queue::InFlight;
 use crate::ports::store::TimerKey;
 use crate::protocol::retry::RETRY_BACKOFF;
 
@@ -22,6 +25,8 @@ pub(crate) struct EventSource {
     planner_name: &'static str,
     planner: Arc<dyn ErasedPlanner>,
     pub(crate) consumer: EventConsumer,
+    batch: usize,
+    linger: Duration,
 }
 
 struct TimerSource {
@@ -36,7 +41,8 @@ pub(crate) fn list_event_sources(registry: &Registry) -> Vec<EventSource> {
     let mut sources = Vec::new();
     for entry in registry.list_planners() {
         for (index, trigger) in entry.triggers.iter().enumerate() {
-            let Some(consumer) = build_event_consumer(trigger, format!("{}.{index}", entry.name))
+            let Some((consumer, batch, linger)) =
+                build_event_consumer(trigger, format!("{}.{index}", entry.name))
             else {
                 continue;
             };
@@ -44,6 +50,8 @@ pub(crate) fn list_event_sources(registry: &Registry) -> Vec<EventSource> {
                 planner_name: entry.name,
                 planner: Arc::clone(&entry.planner),
                 consumer,
+                batch,
+                linger,
             });
         }
     }
@@ -53,40 +61,45 @@ pub(crate) fn list_event_sources(registry: &Registry) -> Vec<EventSource> {
 pub(super) async fn serve_triggers(engine: &Engine, stop: watch::Receiver<bool>) {
     let events = list_event_sources(&engine.registry);
     let timers = list_timer_sources(&engine.registry, &engine.config);
-    let event_loops = match &engine.backend.events {
-        Some(stream) => events
-            .iter()
-            .map(|source| serve_event_source(engine, stream.as_ref(), source, stop.clone()))
-            .collect(),
-        None => Vec::new(),
-    };
+    let stream = engine.backend.events.as_ref();
+    let event_loops = events
+        .iter()
+        .map(|source| serve_event_source(engine, stream, source, stop.clone()));
     let timer_loops = timers
         .iter()
         .map(|source| serve_timer(engine, source, stop.clone()));
-    tokio::join!(
-        futures::future::join_all(event_loops),
-        futures::future::join_all(timer_loops)
-    );
+    tokio::join!(join_all(event_loops), join_all(timer_loops));
 }
 
-fn build_event_consumer(trigger: &Trigger, name: String) -> Option<EventConsumer> {
+fn build_event_consumer(
+    trigger: &Trigger,
+    name: String,
+) -> Option<(EventConsumer, usize, Duration)> {
     match trigger {
         Trigger::Stream {
             subjects,
             batch,
             linger,
-        } => Some(EventConsumer {
-            name,
-            subjects: subjects.iter().map(ToString::to_string).collect(),
-            batch: *batch,
-            linger: *linger,
-        }),
-        Trigger::Done(done) => Some(EventConsumer {
-            name,
-            subjects: vec![done_subject(done.worker())],
-            batch: DONE_BATCH,
-            linger: Duration::ZERO,
-        }),
+        } => Some((
+            EventConsumer {
+                name,
+                subjects: subjects.iter().map(ToString::to_string).collect(),
+                max_in_flight: *batch,
+                start_from: StartPolicy::New,
+            },
+            *batch,
+            *linger,
+        )),
+        Trigger::Done(done) => Some((
+            EventConsumer {
+                name,
+                subjects: vec![done_subject(done.worker())],
+                max_in_flight: DONE_BATCH,
+                start_from: StartPolicy::Beginning,
+            },
+            DONE_BATCH,
+            Duration::ZERO,
+        )),
         Trigger::Timer(_) => None,
     }
 }
@@ -123,13 +136,9 @@ async fn serve_event_source(
     mut stop: watch::Receiver<bool>,
 ) {
     while !*stop.borrow() {
-        let pulled = tokio::select! {
-            biased;
-            () = wait_for_stop(&mut stop) => break,
-            pulled = stream.pull(&source.consumer) => pulled,
-        };
-        match pulled {
-            Ok(delivery) => plan_and_settle(engine, source, delivery).await,
+        match collect_batch(engine, stream, source, &mut stop).await {
+            Ok(Some(batch)) => plan_and_settle(engine, source, batch).await,
+            Ok(None) => break,
             Err(error) => {
                 let failed = TriggerStep::PullFailed(Failure::new("pull_failed", error));
                 observe_trigger(engine, source.planner_name, failed).await;
@@ -141,6 +150,100 @@ async fn serve_event_source(
             }
         }
     }
+}
+
+enum Linger {
+    Ready,
+    Stopped,
+}
+
+async fn collect_batch(
+    engine: &Engine,
+    stream: &dyn EventStream,
+    source: &EventSource,
+    stop: &mut watch::Receiver<bool>,
+) -> anyhow::Result<Option<Vec<EventDelivery>>> {
+    let Some(mut batch) = pull_first_batch(engine, stream, source, stop).await? else {
+        return Ok(None);
+    };
+    if !should_linger(&batch, source) {
+        return Ok(Some(batch));
+    }
+    match linger_for_more(engine, stream, source, &mut batch, stop).await {
+        Ok(Linger::Ready) => Ok(Some(batch)),
+        Ok(Linger::Stopped) => {
+            release_batch(engine, source.planner_name, &batch).await;
+            Ok(None)
+        }
+        Err(error) => {
+            release_batch(engine, source.planner_name, &batch).await;
+            Err(error)
+        }
+    }
+}
+
+async fn pull_first_batch(
+    engine: &Engine,
+    stream: &dyn EventStream,
+    source: &EventSource,
+    stop: &mut watch::Receiver<bool>,
+) -> anyhow::Result<Option<Vec<EventDelivery>>> {
+    while !*stop.borrow() {
+        let pulled = stream.pull(&source.consumer, source.batch).await?;
+        if !pulled.is_empty() {
+            if *stop.borrow() {
+                release_batch(engine, source.planner_name, &pulled).await;
+                return Ok(None);
+            }
+            return Ok(Some(pulled));
+        }
+        tokio::select! {
+            biased;
+            () = wait_for_stop(stop) => return Ok(None),
+            () = stream.wait_for_ready(&source.consumer) => {}
+        }
+    }
+    Ok(None)
+}
+
+fn should_linger(batch: &[EventDelivery], source: &EventSource) -> bool {
+    let is_redelivery = batch.iter().any(|delivery| delivery.delivery_count > 1);
+    batch.len() < source.batch && !source.linger.is_zero() && !is_redelivery
+}
+
+async fn linger_for_more(
+    engine: &Engine,
+    stream: &dyn EventStream,
+    source: &EventSource,
+    batch: &mut Vec<EventDelivery>,
+    stop: &mut watch::Receiver<bool>,
+) -> anyhow::Result<Linger> {
+    let deadline = engine.backend.clock.now().await + source.linger;
+    while batch.len() < source.batch {
+        let now = engine.backend.clock.now().await;
+        let Some(remaining) = remaining_until(deadline, now) else {
+            break;
+        };
+        tokio::select! {
+            biased;
+            () = wait_for_stop(stop) => return Ok(Linger::Stopped),
+            () = engine.backend.clock.sleep(remaining) => break,
+            () = stream.wait_for_ready(&source.consumer) => {}
+        }
+        let missing = source.batch - batch.len();
+        batch.extend(stream.pull(&source.consumer, missing).await?);
+        if *stop.borrow() {
+            return Ok(Linger::Stopped);
+        }
+    }
+    Ok(Linger::Ready)
+}
+
+fn remaining_until(deadline: SystemTime, now: SystemTime) -> Option<Duration> {
+    deadline
+        .duration_since(now)
+        .ok()
+        .filter(|duration| !duration.is_zero())
 }
 
 async fn serve_timer(engine: &Engine, source: &TimerSource, mut stop: watch::Receiver<bool>) {
@@ -170,13 +273,27 @@ async fn fire_timer(engine: &Engine, source: &TimerSource) {
     }
 }
 
-async fn plan_and_settle(engine: &Engine, source: &EventSource, delivery: EventDelivery) {
-    let count = delivery.events.len();
-    let planned = plan_by_source_lane(engine, source, delivery.events).await;
+async fn plan_and_settle(engine: &Engine, source: &EventSource, batch: Vec<EventDelivery>) {
+    let count = batch.len();
+    let delivery_count = batch
+        .iter()
+        .map(|delivery| delivery.delivery_count)
+        .max()
+        .unwrap_or(1);
+    let (events, in_flight): (Vec<StreamEvent>, Vec<Box<dyn InFlight>>) = batch
+        .into_iter()
+        .map(|delivery| (delivery.event, delivery.in_flight))
+        .unzip();
 
-    let attempt = usize::try_from(delivery.delivery_count.saturating_sub(1)).unwrap_or(usize::MAX);
+    let planned = tokio::select! {
+        biased;
+        never = keep_in_flight(engine, source.planner_name, &in_flight) => match never {},
+        planned = plan_by_source_lane(engine, source, events) => planned,
+    };
+
+    let attempt = usize::try_from(delivery_count.saturating_sub(1)).unwrap_or(usize::MAX);
     let settled = match (planned, RETRY_BACKOFF.get(attempt)) {
-        (Ok(()), _) => delivery.in_flight.ack().await,
+        (Ok(()), _) => ack_all(&in_flight).await,
         (Err(error), Some(retry_after)) => {
             let failure = Failure::new("plan_failed", error);
             let failed = TriggerStep::PlanFailed {
@@ -184,7 +301,7 @@ async fn plan_and_settle(engine: &Engine, source: &EventSource, delivery: EventD
                 retry_after: *retry_after,
             };
             observe_trigger(engine, source.planner_name, failed).await;
-            delivery.in_flight.nack(*retry_after).await
+            nack_all(&in_flight, *retry_after).await
         }
         (Err(error), None) => {
             let failure = Failure::new("plan_failed", error);
@@ -193,7 +310,7 @@ async fn plan_and_settle(engine: &Engine, source: &EventSource, delivery: EventD
                 failure,
             };
             observe_trigger(engine, source.planner_name, dropped).await;
-            delivery.in_flight.ack().await
+            ack_all(&in_flight).await
         }
     };
 
@@ -213,6 +330,47 @@ async fn plan_by_source_lane(
         engine.fire_planner(source.planner.as_ref(), fired).await?;
     }
     Ok(())
+}
+
+async fn keep_in_flight(
+    engine: &Engine,
+    planner: &'static str,
+    in_flight: &[Box<dyn InFlight>],
+) -> Infallible {
+    let every = engine.backend.lease_rules.renew_every;
+    loop {
+        engine.backend.clock.sleep(every).await;
+        let results = join_all(in_flight.iter().map(|item| item.ack_progress())).await;
+        if let Err(error) = first_error(results) {
+            let failed = TriggerStep::SettleFailed(Failure::new("ack_progress_failed", error));
+            observe_trigger(engine, planner, failed).await;
+        }
+    }
+}
+
+async fn ack_all(in_flight: &[Box<dyn InFlight>]) -> anyhow::Result<()> {
+    first_error(join_all(in_flight.iter().map(|item| item.ack())).await)
+}
+
+async fn nack_all(in_flight: &[Box<dyn InFlight>], delay: Duration) -> anyhow::Result<()> {
+    first_error(join_all(in_flight.iter().map(|item| item.nack(delay))).await)
+}
+
+async fn release_batch(engine: &Engine, planner: &'static str, deliveries: &[EventDelivery]) {
+    let results = join_all(
+        deliveries
+            .iter()
+            .map(|delivery| delivery.in_flight.nack(Duration::ZERO)),
+    )
+    .await;
+    if let Err(error) = first_error(results) {
+        let failed = TriggerStep::SettleFailed(Failure::new("settle_failed", error));
+        observe_trigger(engine, planner, failed).await;
+    }
+}
+
+fn first_error(results: Vec<anyhow::Result<()>>) -> anyhow::Result<()> {
+    results.into_iter().find(Result::is_err).unwrap_or(Ok(()))
 }
 
 async fn observe_trigger(engine: &Engine, planner: &'static str, step: TriggerStep) {

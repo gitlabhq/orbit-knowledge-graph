@@ -12,6 +12,9 @@ use crate::api::lane::LaneId;
 
 const TASK_STREAM: &str = "ORBIT_ENGINE_TASKS";
 const TASK_SUBJECTS: &str = "orbit.engine.task.>";
+const EVENT_STREAM: &str = "ORBIT_ENGINE_EVENTS";
+const EVENT_SUBJECT: &str = "orbit.done.>";
+const EVENT_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 const STATE_BUCKET: &str = "orbit_engine_state";
 pub(super) const DELETED_ENTRY_TTL: Duration = Duration::from_secs(1);
 const STATE_STREAM: &str = "KV_orbit_engine_state";
@@ -28,6 +31,7 @@ pub(super) struct OpenResources {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct OpenedStreams {
     tasks_created_at: i128,
+    events_created_at: i128,
     state_created_at: i128,
     progress_created_at: i128,
 }
@@ -46,6 +50,15 @@ pub(super) async fn open_resources(
         })
         .await?;
     let stream = jetstream.get_stream(TASK_STREAM).await?;
+    let events = jetstream
+        .create_or_update_stream(stream::Config {
+            name: EVENT_STREAM.to_owned(),
+            subjects: vec![EVENT_SUBJECT.to_owned()],
+            max_age: EVENT_RETENTION,
+            num_replicas: settings.replicas,
+            ..Default::default()
+        })
+        .await?;
     let bucket = jetstream
         .create_or_update_key_value(kv::Config {
             bucket: STATE_BUCKET.to_owned(),
@@ -67,6 +80,7 @@ pub(super) async fn open_resources(
         .await?;
     let opened = OpenedStreams {
         tasks_created_at: stream.cached_info().created.unix_timestamp_nanos(),
+        events_created_at: events.created.unix_timestamp_nanos(),
         state_created_at: bucket.stream.cached_info().created.unix_timestamp_nanos(),
         progress_created_at: progress_bucket
             .stream
@@ -88,6 +102,10 @@ pub(super) fn lane_subject(lane: &LaneId) -> String {
 
 pub(super) fn consumer_name(lane: &LaneId) -> String {
     format!("engine-{}-{}", lane.worker().replace('.', "-"), lane.lane())
+}
+
+pub(super) fn event_consumer_name(consumer: &str) -> String {
+    format!("engine-events-{}", consumer.replace(['.', '*', '>'], "-"))
 }
 
 pub(super) async fn wait_until_streams_change(
@@ -115,6 +133,9 @@ async fn read_opened_streams(
     let Some(tasks) = find_stream(jetstream, TASK_STREAM).await? else {
         return Ok(None);
     };
+    let Some(events) = find_stream(jetstream, EVENT_STREAM).await? else {
+        return Ok(None);
+    };
     let Some(state) = find_stream(jetstream, STATE_STREAM).await? else {
         return Ok(None);
     };
@@ -123,6 +144,7 @@ async fn read_opened_streams(
     };
     Ok(Some(OpenedStreams {
         tasks_created_at: tasks.cached_info().created.unix_timestamp_nanos(),
+        events_created_at: events.cached_info().created.unix_timestamp_nanos(),
         state_created_at: state.cached_info().created.unix_timestamp_nanos(),
         progress_created_at: progress.cached_info().created.unix_timestamp_nanos(),
     }))
