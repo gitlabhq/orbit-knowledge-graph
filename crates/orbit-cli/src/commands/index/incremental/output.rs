@@ -56,7 +56,7 @@ impl<'a> Exporter<'a> {
             engine,
             state,
             report,
-            &Tables::load(engine, self.ontology, &Default::default())?,
+            &Tables::load(self.ontology, &Default::default())?,
             &envelope(self.git),
             &Scope::all(),
         )?;
@@ -145,7 +145,7 @@ pub(super) fn replacement(
     files: &FxHashSet<String>,
 ) -> Result<Replacement> {
     let envelope = envelope(git);
-    let tables = Tables::load(engine, ontology, &Default::default())?;
+    let tables = Tables::load(ontology, &Default::default())?;
     let edge_table = ontology
         .local_edge_table_name()
         .ok_or_else(|| anyhow::anyhow!("local_db.edge_table.name must be configured"))?;

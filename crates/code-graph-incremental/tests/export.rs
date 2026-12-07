@@ -29,7 +29,7 @@ fn export_with(
         engine,
         &state,
         &report,
-        &Tables::load(engine, ontology, config)?,
+        &Tables::load(ontology, config)?,
         &envelope,
         &Scope::all(),
     )?;
@@ -385,7 +385,7 @@ fn exporting_deeply_nested_definitions_grows_linearly() {
                 .build()
                 .unwrap();
         let ontology = Ontology::load_embedded().unwrap();
-        let tables = Tables::load(&engine, &ontology, &ExportConfig::default()).unwrap();
+        let tables = Tables::load(&ontology, &ExportConfig::default()).unwrap();
         let started = Instant::now();
         let (state, report) = driver::index(
             &engine,
@@ -432,7 +432,7 @@ fn exporting_some_trees_matches_the_full_export_of_those_files() {
             .build()
             .unwrap();
     let ontology = Ontology::load_embedded().unwrap();
-    let tables = Tables::load(&engine, &ontology, &ExportConfig::default()).unwrap();
+    let tables = Tables::load(&ontology, &ExportConfig::default()).unwrap();
     let (state, report) = driver::index(
         &engine,
         tree_vm::Session::default(),

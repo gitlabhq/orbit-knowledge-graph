@@ -1,13 +1,73 @@
 id_prefix: [project_id, branch]
 shapes:
-  directory: { table: gl_directory, id: { seed: dir, parts: [path] } }
-  file: { table: gl_file, id: { seed: file, parts: [path] } }
-  definition: { table: gl_definition, id: { seed: def, parts: [file_path, fqn, span] }, keys: [span] }
+  directory:
+    table: gl_directory
+    id: { seed: dir, parts: [path] }
+    fields: [name, path, traversal_path]
+  file:
+    table: gl_file
+    id: { seed: file, parts: [path] }
+    fields: [extension, language, name, path, reason, size_bytes, traversal_path]
+  definition:
+    table: gl_definition
+    id: { seed: def, parts: [file_path, fqn, span] }
+    keys: [span]
+    fields:
+      - definition_type
+      - end_byte
+      - end_char
+      - end_line
+      - file_path
+      - fqn
+      - front_matter_allowed_tools
+      - front_matter_category
+      - front_matter_compatibility
+      - front_matter_description
+      - front_matter_group
+      - front_matter_info
+      - front_matter_license
+      - front_matter_metadata
+      - front_matter_name
+      - front_matter_stage
+      - front_matter_title
+      - front_matter_version
+      - name
+      - start_byte
+      - start_char
+      - start_line
+      - traversal_path
+      - span
   imported_symbol:
     table: gl_imported_symbol
     id: { seed: import, parts: [file_path, import_path, identifier_name, identifier_alias, span] }
     keys: [span]
-  contains: { table: gl_edge, follows: target_id }
-  to_definition: { table: gl_edge, expect: { target_id: gl_definition } }
-  to_imported_symbol: { table: gl_edge, expect: { target_id: gl_imported_symbol } }
-  to_file: { table: gl_edge, expect: { target_id: gl_file } }
+    fields:
+      - end_byte
+      - end_char
+      - end_line
+      - file_path
+      - identifier_alias
+      - identifier_name
+      - import_path
+      - import_type
+      - start_byte
+      - start_char
+      - start_line
+      - traversal_path
+      - span
+  contains:
+    table: gl_edge
+    follows: target_id
+    fields: [relationship_kind, source_id, source_kind, target_id, target_kind, traversal_path]
+  to_definition:
+    table: gl_edge
+    expect: { target_id: gl_definition }
+    fields: [relationship_kind, source_id, source_kind, target_id, target_kind, traversal_path]
+  to_imported_symbol:
+    table: gl_edge
+    expect: { target_id: gl_imported_symbol }
+    fields: [relationship_kind, source_id, source_kind, target_id, target_kind, traversal_path]
+  to_file:
+    table: gl_edge
+    expect: { target_id: gl_file }
+    fields: [relationship_kind, source_id, source_kind, target_id, target_kind, traversal_path]

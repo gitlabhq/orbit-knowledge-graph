@@ -6,8 +6,6 @@ module:
 data:
   dirs: [__dir, __root]
 
-# TODO(rewrite): line formats move to the client
-
 define:
   dangling(ROOT):
     '(__name "*" (__alias)) when $ROOT | reach(imports, 1)': none
@@ -29,10 +27,10 @@ define:
 stages:
   export:
     entity:
-      - '(__root)': 'row(directory, $ROOT, path: ".", name: ".", traversal_path: "")'
-      - '(%dirs)': 'row(directory, $ROOT, path: $ROOT | tree_path, name: $ROOT, traversal_path: "")'
+      - '(__root)': 'emit("directory", $ROOT, path: ".", name: ".", traversal_path: "")'
+      - '(%dirs)': 'emit("directory", $ROOT, path: $ROOT | tree_path, name: $ROOT, traversal_path: "")'
       - '(__source_file)': >-
-          row(file, $ROOT,
+          emit("file", $ROOT,
             path: $ROOT,
             name: $ROOT | text(regex, "(?s)^.*/", ""),
             extension: $ROOT | text(regex, "(?s)^.*/", "") | text(regex, "(?s)^.*\.", ""),
@@ -41,7 +39,7 @@ stages:
             reason: $ROOT | attr(tag: reason),
             traversal_path: "")
       - '(__def)': >-
-          row(definition, $ROOT,
+          emit("definition", $ROOT,
             file_path: $ROOT | reach(parent, ta => attr(ta, tag: file_path)),
             fqn: $ROOT | attr(tag: fqn),
             name: $ROOT | child("__defname"),
@@ -69,7 +67,7 @@ stages:
       - '(__module_export (%import_kinds $ROOT:__name))': none
       - '(__module_export $ROOT:%import_kinds)': none
       - '(%import_kinds $ROOT:(__name "/./"))': >-
-          row(imported_symbol, $ROOT,
+          emit("imported_symbol", $ROOT,
             file_path: $ROOT | import_of | reach(parent, ta => attr(ta, tag: file_path)),
             import_type: $ROOT | attr(tag: import_type) or $ROOT | reach(parent, ta => attr(ta, tag: import_type)) or "NamedImport",
             import_path: $ROOT | import_of | attr(tag: source_path),
@@ -84,7 +82,7 @@ stages:
             traversal_path: "",
             span: $ROOT | import_of | attr(span))
       - '(%import_kinds !(__name "/./"))': >-
-          row(imported_symbol, $ROOT,
+          emit("imported_symbol", $ROOT,
             file_path: $ROOT | import_of | reach(parent, ta => attr(ta, tag: file_path)),
             import_type: $ROOT | attr(tag: import_type) or $ROOT | reach(parent, ta => attr(ta, tag: import_type)) or "NamedImport",
             import_path: $ROOT | import_of | attr(tag: source_path),
@@ -100,67 +98,67 @@ stages:
             span: $ROOT | import_of | attr(span))
     contains:
       - '$P:(%dirs $ROOT:__dir)': >-
-          row(contains, $ROOT, source_id: $P, source_kind: "Directory", relationship_kind: "CONTAINS",
+          emit("contains", $ROOT, source_id: $P, source_kind: "Directory", relationship_kind: "CONTAINS",
             target_id: $ROOT, target_kind: "Directory", traversal_path: "")
       - '(__source_file)': >-
-          row(contains, $ROOT, source_id: $ROOT | file_dir, source_kind: "Directory", relationship_kind: "CONTAINS",
+          emit("contains", $ROOT, source_id: $ROOT | file_dir, source_kind: "Directory", relationship_kind: "CONTAINS",
             target_id: $ROOT, target_kind: "File", traversal_path: "")
       - '(__def)': >-
-          row(contains, $ROOT, source_id: $ROOT | file, source_kind: "File", relationship_kind: "DEFINES",
+          emit("contains", $ROOT, source_id: $ROOT | file, source_kind: "File", relationship_kind: "DEFINES",
             target_id: $ROOT, target_kind: "Definition", traversal_path: "")
       - '(__module_export (%import_kinds $ROOT:__name))': none
       - '(__module_export $ROOT:%import_kinds)': none
       - '(%import_kinds $ROOT:(__name "/./"))': >-
-          row(contains, $ROOT, source_id: $ROOT | file, source_kind: "File", relationship_kind: "IMPORTS",
+          emit("contains", $ROOT, source_id: $ROOT | file, source_kind: "File", relationship_kind: "IMPORTS",
             target_id: $ROOT, target_kind: "ImportedSymbol", traversal_path: "")
       - '(%import_kinds !(__name "/./"))': >-
-          row(contains, $ROOT, source_id: $ROOT | file, source_kind: "File", relationship_kind: "IMPORTS",
+          emit("contains", $ROOT, source_id: $ROOT | file, source_kind: "File", relationship_kind: "IMPORTS",
             target_id: $ROOT, target_kind: "ImportedSymbol", traversal_path: "")
     calls:
       - '(__def) --calls--> $T': >-
-            row(to_definition, $ROOT, source_id: $ROOT, source_kind: "Definition", relationship_kind: "CALLS",
+            emit("to_definition", $ROOT, source_id: $ROOT, source_kind: "Definition", relationship_kind: "CALLS",
               target_id: $T, target_kind: "Definition", traversal_path: "")
       - '(__source_file) --calls--> $T': >-
-            row(to_definition, $ROOT, source_id: $ROOT, source_kind: "File", relationship_kind: "CALLS",
+            emit("to_definition", $ROOT, source_id: $ROOT, source_kind: "File", relationship_kind: "CALLS",
               target_id: $T, target_kind: "Definition", traversal_path: "")
       - '(__module_export (%import_kinds $ROOT:__name))': none
       - '(__module_export $ROOT:%import_kinds)': none
       - '(%import_kinds $ROOT:(__name "/./")) --calls--> $T': >-
-            row(to_definition, $ROOT, source_id: $ROOT, source_kind: "ImportedSymbol", relationship_kind: "CALLS",
+            emit("to_definition", $ROOT, source_id: $ROOT, source_kind: "ImportedSymbol", relationship_kind: "CALLS",
               target_id: $T, target_kind: "Definition", traversal_path: "")
       - '(%import_kinds !(__name "/./")) --calls--> $T': >-
-            row(to_definition, $ROOT, source_id: $ROOT, source_kind: "ImportedSymbol", relationship_kind: "CALLS",
+            emit("to_definition", $ROOT, source_id: $ROOT, source_kind: "ImportedSymbol", relationship_kind: "CALLS",
               target_id: $T, target_kind: "Definition", traversal_path: "")
     defines:
       - '(__def) --defines--> $T': >-
-            row(to_definition, $ROOT, source_id: $ROOT, source_kind: "Definition", relationship_kind: "DEFINES",
+            emit("to_definition", $ROOT, source_id: $ROOT, source_kind: "Definition", relationship_kind: "DEFINES",
               target_id: $T, target_kind: "Definition", traversal_path: "")
     extends:
       - '(__def) --extends--> $T': >-
-            row(to_definition, $ROOT, source_id: $ROOT, source_kind: "Definition", relationship_kind: "EXTENDS",
+            emit("to_definition", $ROOT, source_id: $ROOT, source_kind: "Definition", relationship_kind: "EXTENDS",
               target_id: $T, target_kind: "Definition", traversal_path: "")
     dangling:
       - '(__def) --imports !resolution--> $T': >-
-            row(to_imported_symbol, $ROOT, source_id: $ROOT, source_kind: "Definition", relationship_kind: "CALLS",
+            emit("to_imported_symbol", $ROOT, source_id: $ROOT, source_kind: "Definition", relationship_kind: "CALLS",
               target_id: $T | dangling, target_kind: "ImportedSymbol", traversal_path: "")
     fallbacks:
       - '(__def) --fallbacks--> $T': >-
-            row(to_imported_symbol, $ROOT, source_id: $ROOT, source_kind: "Definition", relationship_kind: "CALLS",
+            emit("to_imported_symbol", $ROOT, source_id: $ROOT, source_kind: "Definition", relationship_kind: "CALLS",
               target_id: $T, target_kind: "ImportedSymbol", traversal_path: "")
     links:
       - '(__source_file) --links--> $T':
           - >-
-              row(to_file, $ROOT, source_id: $ROOT, source_kind: "File", relationship_kind: "IMPORTS",
+              emit("to_file", $ROOT, source_id: $ROOT, source_kind: "File", relationship_kind: "IMPORTS",
                 target_id: $T, target_kind: "File", traversal_path: "")
           - >-
-              row(to_definition, $ROOT, source_id: $ROOT, source_kind: "File", relationship_kind: "IMPORTS",
+              emit("to_definition", $ROOT, source_id: $ROOT, source_kind: "File", relationship_kind: "IMPORTS",
                 target_id: $T, target_kind: "Definition", traversal_path: "")
     imports:
       - '(__module_export (%import_kinds $ROOT:__name))': none
       - '(__module_export $ROOT:%import_kinds)': none
       - '(%import_kinds $ROOT:(__name "/./")) --imports--> $T': >-
-            row(to_definition, $ROOT, source_id: $ROOT, source_kind: "ImportedSymbol", relationship_kind: "IMPORTS",
+            emit("to_definition", $ROOT, source_id: $ROOT, source_kind: "ImportedSymbol", relationship_kind: "IMPORTS",
               target_id: $T, target_kind: "Definition", traversal_path: "")
       - '(%import_kinds !(__name "/./")) --imports--> $T': >-
-            row(to_definition, $ROOT, source_id: $ROOT, source_kind: "ImportedSymbol", relationship_kind: "IMPORTS",
+            emit("to_definition", $ROOT, source_id: $ROOT, source_kind: "ImportedSymbol", relationship_kind: "IMPORTS",
               target_id: $T, target_kind: "Definition", traversal_path: "")
