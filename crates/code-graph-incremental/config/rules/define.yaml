@@ -18,6 +18,8 @@ define:
     body: >-
       reach(project, '(__dir)' by tree_path($ROOT), key: $ROOT | file | text(regex, "/?[^/]*$", ""))
       or reach(project, '(__root)')
+  inherited_path(ROOT): 'first(attr(ROOT, tag: file_path), inherited_path(parent(ROOT)))'
+  inherited_import_type(ROOT): 'first(attr(ROOT, tag: import_type), inherited_import_type(parent(ROOT)))'
   source_root(ROOT): >-
     first(intersect(ROOT, '(_ (__source_root))'), source_root(parent(ROOT)))
   source_root_rel(ROOT): '$ROOT | file | text(strip, tree_path(source_root(file_dir($ROOT))) or "") | text(regex, "^/", "")'
