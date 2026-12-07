@@ -4,7 +4,6 @@ pub mod rows;
 pub mod traces;
 
 use std::collections::{HashMap, HashSet};
-use std::future::Future;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -26,6 +25,8 @@ pub const SERVICE_NAME: &str = "observability";
 pub enum LookupError {
     #[error("tenant query timed out")]
     TimedOut,
+    #[error("tenant query slots stayed busy past the lookup deadline")]
+    Busy,
     #[error(transparent)]
     ClickHouse(#[from] ClickHouseError),
 }
@@ -34,18 +35,9 @@ impl LookupError {
     fn trips_the_breaker(&self) -> bool {
         match self {
             Self::TimedOut => true,
+            Self::Busy => false,
             Self::ClickHouse(e) => e.is_unavailable(),
         }
-    }
-}
-
-async fn bounded<T>(
-    timeout: Duration,
-    fetch: impl Future<Output = Result<T, ClickHouseError>>,
-) -> Result<T, LookupError> {
-    match tokio::time::timeout(timeout, fetch).await {
-        Ok(result) => result.map_err(LookupError::from),
-        Err(_) => Err(LookupError::TimedOut),
     }
 }
 
@@ -299,28 +291,6 @@ mod tests {
             started_unix: 1_000_000,
             finished_unix: 1_000_600,
         }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_stalled_tenant_times_out_rather_than_holding_the_batch() {
-        let never_answers = async {
-            tokio::time::sleep(Duration::from_secs(600)).await;
-            Ok::<&str, ClickHouseError>("a trace id")
-        };
-
-        let resolved = bounded(Duration::from_secs(15), never_answers).await;
-
-        assert!(matches!(resolved, Err(LookupError::TimedOut)));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_tenant_that_answers_in_time_resolves_normally() {
-        let answers = async { Ok::<&str, ClickHouseError>("a trace id") };
-
-        assert_eq!(
-            bounded(Duration::from_secs(15), answers).await.ok(),
-            Some("a trace id")
-        );
     }
 
     #[test]
