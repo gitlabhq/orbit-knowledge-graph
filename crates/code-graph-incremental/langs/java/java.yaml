@@ -168,8 +168,8 @@ stages:
     - use: def_types
     - stage: def_type_names
       rewrite:
-        - '(__def (__method))': '#def_type=$ROOT | reach(tag: constructor) | text(regex, "^true$", "Constructor") or "Method"'
-        - '(__def (__class))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^record$", "Record") or "Class"'
+        - '(__def (__method))': '#def_type=$ROOT | attr(tag: constructor) | text(regex, "^true$", "Constructor") or "Method"'
+        - '(__def (__class))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^record$", "Record") or "Class"'
         - '(__def (__enum_variant))': '#def_type=EnumConstant'
     - stage: imports
       rewrite:

@@ -70,7 +70,7 @@ stages:
       before: language
       rewrite:
         - '$M:__source_file': '#entity=File #file_path=@$M'
-        - '(__def (__impl))': '#fqn=$ROOT | reach(parent, ta => reach(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)'
+        - '(__def (__impl))': '#fqn=$ROOT | reach(parent, ta => attr(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)'
         - use: def_fqn_except_impl
     - use: def_types
     - use: display_wildcard_imports

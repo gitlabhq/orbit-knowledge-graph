@@ -29,7 +29,7 @@ modules:
       copy:
         - stage: copy
           rewrite:
-            - '$I:(item #twice)': '#copied=$I | reach(tag: twice)'
+            - '$I:(item #twice)': '#copied=$I | attr(tag: twice)'
 inputs:
   - label: a
     tree:

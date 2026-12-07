@@ -274,12 +274,6 @@ impl Vm<'_> {
                 .map(|c| node(c.into()))
                 .for_each(out),
             Step::Scope => self.scope(at).map(node).into_iter().for_each(out),
-            Step::Tag(key) => self
-                .cursor(at)
-                .tag(key)
-                .map(Val::Sym)
-                .into_iter()
-                .for_each(out),
             Step::Field(field) => (self.cursor(at).children())
                 .filter(|k| k.node().field == field)
                 .map(|c| node(c.into()))

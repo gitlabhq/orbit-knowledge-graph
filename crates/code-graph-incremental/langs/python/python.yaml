@@ -140,8 +140,8 @@ stages:
         - '(__import)': '#source_rel=$ROOT | child("__source_path") | regex_loop("(\w)\.(\w)", "$1/$2") | regex_loop("^((?:~/)*)\.", "$1~/") | text(regex, "(?s)^(.*?)~/", "${1}./") | text(regex, "~/", "../") | regex_loop("^\./\.\./", "../")'
     - stage: resolve-paths
       rewrite:
-        - '(__import)': '#resolved_source=$ROOT | reach(tag: source_rel)'
-        - '(__import (__source_path "^."))': '#resolved_source=$ROOT | reach(parent, ta => reach(ta, tag: file_dir)) | first("") | join_path($ROOT | reach(tag: source_rel))'
+        - '(__import)': '#resolved_source=$ROOT | attr(tag: source_rel)'
+        - '(__import (__source_path "^."))': '#resolved_source=$ROOT | reach(parent, ta => attr(ta, tag: file_dir)) | first("") | join_path($ROOT | attr(tag: source_rel))'
 
   project:
     - stage: packages
@@ -165,7 +165,7 @@ stages:
         - use: type_def_types
     - stage: imports
       rewrite:
-        - '(__import)': '#entity=ImportedSymbol #file_path=$ROOT | reach(parent, ta => reach(ta, tag: file_path)) #source_path=$ROOT | reach(tag: resolved_source) | text(regex, "/", ".")'
+        - '(__import)': '#entity=ImportedSymbol #file_path=$ROOT | reach(parent, ta => attr(ta, tag: file_path)) #source_path=$ROOT | attr(tag: resolved_source) | text(regex, "/", ".")'
         - '(__name "*")': '#import_type=WildcardImport'
         - use: aliased_import_type
         - '(__import $S:__source $$$A $N:__name $$$B) when @$N | text | intersect(text(@$S))': '#import_type@__name=Import'

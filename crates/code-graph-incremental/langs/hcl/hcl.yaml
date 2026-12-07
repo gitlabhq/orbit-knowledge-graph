@@ -63,4 +63,4 @@ stages:
       rewrite:
         - '$M:__source_file': '#entity=File #file_path=@$M'
         - use: def_fqn
-        - '(__def #namespace)': '#fqn=$ROOT | reach(tag: namespace) | union($ROOT | child("__defname")) | text(join, ".")'
+        - '(__def #namespace)': '#fqn=$ROOT | attr(tag: namespace) | union($ROOT | child("__defname")) | text(join, ".")'

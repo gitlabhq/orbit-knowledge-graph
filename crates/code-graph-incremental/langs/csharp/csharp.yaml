@@ -25,7 +25,7 @@ define:
   arity(t): 't | text(regex, "[^,<>]", "") | regex_loop("<(,*)<,*>", "<$1")'
   qualifier(t): 't | text(regex, "^global::", "") | text(regex, "<.*$", "") | text(regex, "[.][^.]*$", "") | text(regex, "\.", "/")'
   resolved_name(ROOT):
-    '(_ #qualifier)': 'exported(@$ROOT, files($ROOT | reach(tag: qualifier) | union(@$ROOT) | text(join, "/"))) or super($ROOT)'
+    '(_ #qualifier)': 'exported(@$ROOT, files($ROOT | attr(tag: qualifier) | union(@$ROOT) | text(join, "/"))) or super($ROOT)'
     '_': 'super($ROOT)'
 
 stages:
@@ -48,11 +48,11 @@ stages:
         - '(%throws $$$V)': '(__ssa_branch $$$V)'
         - '(type_parameter_list $$$T:type_parameter)': '(type_parameter_list @$ROOT $$$T->__binding)'
         - '(generic_name $T:identifier $A:type_argument_list)': '(identifier @$T) #arity=@$A | arity'
-        - '(%wrapped_types $T:(identifier #qualifier #arity))': '(identifier @$T) #arity=$T | reach(tag: arity) #qualifier=$T | reach(tag: qualifier)'
-        - '(%wrapped_types $T:(identifier #qualifier))': '(identifier @$T) #qualifier=$T | reach(tag: qualifier)'
-        - '(%wrapped_types $T:(identifier #arity))': '(identifier @$T) #arity=$T | reach(tag: arity)'
+        - '(%wrapped_types $T:(identifier #qualifier #arity))': '(identifier @$T) #arity=$T | attr(tag: arity) #qualifier=$T | attr(tag: qualifier)'
+        - '(%wrapped_types $T:(identifier #qualifier))': '(identifier @$T) #qualifier=$T | attr(tag: qualifier)'
+        - '(%wrapped_types $T:(identifier #arity))': '(identifier @$T) #arity=$T | attr(tag: arity)'
         - '(%wrapped_types $T:identifier)': '(identifier @$T)'
-        - '(qualified_name name: $T:(identifier #arity))': '(identifier @$T) #arity=$T | reach(tag: arity) #qualifier=@$ROOT | qualifier'
+        - '(qualified_name name: $T:(identifier #arity))': '(identifier @$T) #arity=$T | attr(tag: arity) #qualifier=@$ROOT | qualifier'
         - '(qualified_name name: $T:identifier)': '(identifier @$T) #qualifier=@$ROOT | qualifier'
         - '(attribute name: $N:identifier)': '(__decorator @$N)'
         - '(member_access_expression (this) name: $N:identifier)': '(__ivar @$N)'
@@ -113,10 +113,10 @@ stages:
     - stage: tag-defs
       rewrite:
         - '(block $$$B)': '(__scope $$$B) #hoisted=true'
-        - '(__callee $T:(identifier #arity))': '#arity=$T | reach(tag: arity)'
-        - '(__ssa_typed $T:(identifier #arity))': '#arity=$T | reach(tag: arity)'
-        - '(__callee $T:(identifier #qualifier))': '#qualifier=$T | reach(tag: qualifier)'
-        - '(__ssa_typed $T:(identifier #qualifier))': '#qualifier=$T | reach(tag: qualifier)'
+        - '(__callee $T:(identifier #arity))': '#arity=$T | attr(tag: arity)'
+        - '(__ssa_typed $T:(identifier #arity))': '#arity=$T | attr(tag: arity)'
+        - '(__callee $T:(identifier #qualifier))': '#qualifier=$T | attr(tag: qualifier)'
+        - '(__ssa_typed $T:(identifier #qualifier))': '#qualifier=$T | attr(tag: qualifier)'
         - '(__def (__function))': '#callable=true #scoped=true'
         - '(__def (__method))': '#callable=true #value=true #scoped=true'
         - use: class_def_tags
@@ -139,9 +139,9 @@ stages:
     - use: def_types
     - stage: def_type_names
       rewrite:
-        - '(__def (__method))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^constructor$", "Constructor") or "Method"'
-        - '(__def (__class))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^record$", "Record") or "Class"'
-        - '(__def (__struct))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^record$", "Record") or "Struct"'
+        - '(__def (__method))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^constructor$", "Constructor") or "Method"'
+        - '(__def (__class))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^record$", "Record") or "Class"'
+        - '(__def (__struct))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^record$", "Record") or "Struct"'
         - '(__def (__enum_variant))': '#def_type=EnumMember'
     - stage: imports
       rewrite:

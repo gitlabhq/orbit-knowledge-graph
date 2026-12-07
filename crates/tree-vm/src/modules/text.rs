@@ -154,6 +154,7 @@ pub enum Attr {
     Id,
     Sibling,
     Span,
+    Tag(u32),
 }
 
 impl Attr {
@@ -199,6 +200,7 @@ impl Attr {
                 .count() as u32
             }
             Attr::Span => return sym(&format!("{}:{}", c.start(), c.end())),
+            Attr::Tag(key) => return c.tag(key).map(Val::Sym),
         };
         Some(Val::Int(n))
     }

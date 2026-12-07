@@ -7,8 +7,8 @@ stages:
   placeholders:
     - stage: placeholder
       rewrite:
-        - '(__failed)': '(__source_file @$ROOT) #reason=$ROOT | reach(tag: reason) #language=$ROOT | reach(tag: language) or @$ROOT | text(regex, "(?s)^.*\.", "")'
+        - '(__failed)': '(__source_file @$ROOT) #reason=$ROOT | attr(tag: reason) #language=$ROOT | attr(tag: language) or @$ROOT | text(regex, "(?s)^.*\.", "")'
   display:
     - stage: language
       rewrite:
-        - '$M:__source_file': '#language=$M | reach(tag: language) or $M | grammar or @$M | text(regex, "(?s)^.*\.", "")'
+        - '$M:__source_file': '#language=$M | attr(tag: language) or $M | grammar or @$M | text(regex, "(?s)^.*\.", "")'

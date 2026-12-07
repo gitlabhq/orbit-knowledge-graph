@@ -52,8 +52,8 @@ define:
     body:
       '_ when intersect(text(path | text(regex, "(?s)/.*$", "")), text(names))': 'opaque'
   modules(ROOT):
-    '(__import (__source_path "/^[.]/"))': 'aliased($ROOT) or locate("roots", $ROOT | reach(tag: resolved_source))'
-    '_': 'aliased($ROOT) or files($ROOT | reach(tag: resolved_source))'
+    '(__import (__source_path "/^[.]/"))': 'aliased($ROOT) or locate("roots", $ROOT | attr(tag: resolved_source))'
+    '_': 'aliased($ROOT) or files($ROOT | attr(tag: resolved_source))'
   aliased(ROOT):
     body: >-
       group(map(reach(project, '(__alias)' by $ROOT, key: $ROOT | child("__source_path") | prefix_patterns),
@@ -61,9 +61,9 @@ define:
         x => "k", max_by(y => text(y, length)))
       | map(a => locate("roots", alias_target(a, $ROOT)))
   alias_target(ROOT, imp):
-    '(_ $S:__scope) when intersect(text($S), text($imp | reach(tag: alias_scope)))': '$imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str"))'
+    '(_ $S:__scope) when intersect(text($S), text($imp | attr(tag: alias_scope)))': '$imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str"))'
     '(_ !(__scope))': '$imp | child("__source_path") | map_prefix($ROOT, $ROOT | child("__str"))'
-  submodule(ROOT, N): 'files($ROOT | reach(tag: resolved_source) | union(@$N) | text(join, "/"))'
+  submodule(ROOT, N): 'files($ROOT | attr(tag: resolved_source) | union(@$N) | text(join, "/"))'
   exported(name, module):
     body:
       '_ when name | text(match, "^[*]$")': none
@@ -80,7 +80,7 @@ define:
         reach(module, '(__def $N:__defname)', key: name),
         reach(module, '(__def $N:__default_export)', 1, key: name),
         reach(module, '(__module_export (__default_export))' by $ROOT | child("__default_export"), 1, key: name) | local_target,
-        reach(module, '(__def #exports)' by $ROOT | reach(tag: exports), key: name),
+        reach(module, '(__def #exports)' by $ROOT | attr(tag: exports), key: name),
         reach(module, '(__module_export $ROOT:__name)' by local_name($ROOT), 1, key: name) | local_target,
         reach(module, '(%import_kinds $ROOT:(__name "*" $A:__alias))' by $A, 1, key: name) | namespace_module,
         reach(module, '(%import_kinds $ROOT:__name)' by local_name($ROOT), 1, key: name) | reexported(name) | is_def)

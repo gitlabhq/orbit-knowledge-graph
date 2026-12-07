@@ -19,7 +19,7 @@ modules:
     define:
       path_of(ROOT): 'first(reach(ROOT, field: path) | text, ROOT | text)'
       other_of(ROOT): 'first(reach(ROOT, field: other) | text, ROOT | text)'
-      fqn_of(ROOT): 'reach(ROOT, tag: fqn)'
+      fqn_of(ROOT): 'attr(ROOT, tag: fqn)'
     stages:
       mark:
         - stage: fqn

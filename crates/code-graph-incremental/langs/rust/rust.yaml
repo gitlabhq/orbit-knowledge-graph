@@ -44,7 +44,7 @@ define:
     '_ when difference(fqn_twins($ROOT), fqn_twins($ROOT) | in_trait_impl)': none
     '_ when impl_trait($ROOT)': 'fqn_twins($ROOT)'
   fqn_twins(ROOT): 'difference(reach(file($ROOT), ''(__def)'' by member_fqn($ROOT), key: member_fqn($ROOT)), $ROOT)'
-  member_fqn(ROOT): '$ROOT | reach(parent, ta => reach(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, "::")'
+  member_fqn(ROOT): '$ROOT | reach(parent, ta => attr(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, "::")'
   in_trait_impl(ROOT):
     '_ when impl_trait($ROOT)': '$ROOT'
 
@@ -239,7 +239,7 @@ stages:
     - stage: resolve-paths
       rewrite:
         - '(__import)': '#resolved_source=$ROOT | child("__source_path")'
-        - '(__import (__source_path "/^(self|super)(/|$)/"))': '#resolved_source=$ROOT | reach(parent, ta => reach(ta, tag: mod_self)) | first("") | join_path($ROOT | reach(tag: source_rel))'
+        - '(__import (__source_path "/^(self|super)(/|$)/"))': '#resolved_source=$ROOT | reach(parent, ta => attr(ta, tag: mod_self)) | first("") | join_path($ROOT | attr(tag: source_rel))'
 
   project:
     - stage: crate_roots
@@ -258,19 +258,19 @@ stages:
         - '$M:__source_file': '#entity=File #file_path=@$M #module_path=$M | source_root_rel | text(regex, "\.rs$", "") | text(regex, "(^|/)(mod|lib|main)$", "") | text(regex, "/", "::")'
     - stage: fqn
       rewrite:
-        - '$M:__source_file': '#fqn=$M | file_dir | inherited_crate | union($M | reach(tag: module_path)) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)'
+        - '$M:__source_file': '#fqn=$M | file_dir | inherited_crate | union($M | attr(tag: module_path)) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)'
         - use: def_fqn
         - '(__def (__impl)) when impl_alias_source($ROOT)': '#fqn=$ROOT | impl_alias_source | text(regex, "^crate::", "")'
     - stage: trait_collisions
       rewrite:
-        - '(__def) when trait_clash($ROOT)': '#fqn=$ROOT | reach(parent, ta => reach(ta, tag: fqn)) | union(impl_trait($ROOT)) | text(join, "::<") | union($ROOT | child("__defname")) | text(join, ">::")'
+        - '(__def) when trait_clash($ROOT)': '#fqn=$ROOT | reach(parent, ta => attr(ta, tag: fqn)) | union(impl_trait($ROOT)) | text(join, "::<") | union($ROOT | child("__defname")) | text(join, ">::")'
     - use: def_types
     - stage: def_type_names
       rewrite:
         - '(__def (__impl) $ROOT:(__def (__function)))': '#def_type=AssociatedFunction'
         - '(__def (__trait) $ROOT:(__def (__function)))': '#def_type=AssociatedFunction'
-        - '(__def (__class))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^module$", "Module") or "Class"'
-        - '(__def (__struct))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^union$", "Union") or "Struct"'
+        - '(__def (__class))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^module$", "Module") or "Class"'
+        - '(__def (__struct))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^union$", "Union") or "Struct"'
         - '(__def (__enum_variant))': '#def_type=Variant'
         - '(__def (__macro))': '#def_type=Macro'
     - use: display_imports

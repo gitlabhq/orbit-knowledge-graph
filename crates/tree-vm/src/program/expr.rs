@@ -71,7 +71,6 @@ pub enum Step {
     Parent,
     Child,
     Scope,
-    Tag(u32),
     Field(u16),
 }
 
@@ -713,7 +712,6 @@ impl Scope<'_> {
             .split_once('.')
             .map_or((spec, None), |(n, a)| (n, Some(a)));
         let step = match (virtual_name, name, attr) {
-            (Some(("tag", Some(t))), ..) => Step::Tag(self.symbols.syms.intern(t)),
             (Some(("field", Some(f))), ..) => Step::Field(self.symbols.fields.intern(f)),
             (Some(_), ..) => return Err(shape()),
             (None, name, attr) => match (name, attr) {
@@ -830,11 +828,15 @@ impl Scope<'_> {
     fn attr(&self, call: &Call<'_>) -> Result<Expr, Error> {
         let (set, rest) = self.operands(call)?;
         let attr = match rest.as_slice() {
+            &[a] if rule(a) == Rule::named && text(first(a)) == "tag" => {
+                word(a.children().nth(1).expect("a named value"))
+                    .map(|t| crate::modules::text::Attr::Tag(self.symbols.syms.intern(t)))
+            }
             &[a] => word(a).and_then(crate::modules::text::Attr::named),
             _ => None,
         };
         let attr = attr.ok_or_else(|| {
-            fail(call.at, "bad_call_shape", "attr(x, kind | text | start_line | end_line | start_byte | end_byte | start_col | end_col | id | sibling | span)")
+            fail(call.at, "bad_call_shape", "attr(x, kind | text | start_line | end_line | start_byte | end_byte | start_col | end_col | id | sibling | span | tag: name)")
         })?;
         Ok(Expr::Attr(Box::new(set), attr))
     }

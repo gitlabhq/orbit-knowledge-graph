@@ -146,7 +146,7 @@ stages:
         - '(singleton_method object: (self) name: $N parameters:? $P body:? $B)': '(__def (__defname @$N) (__method) $P $B) #flavor=singleton'
         - '(singleton_class value: (self) body: $B)': '(rb_singleton $B)'
         - '(class name: $N superclass: (rb_super $S:__supertype $I?:__import) body:? $B)': '(__def (__defname @$N | text(regex, "^::", "") $N) (__class) $S $I (__binding (__ivar "super") (__rhs (__call (__callee @$S)))) $B)'
-        - '(%namespaces name: $N body:? $B)': '(__def (__defname @$N | text(regex, "^::", "")) (__class) $B) #flavor=$ROOT | reach(tag: flavor)'
+        - '(%namespaces name: $N body:? $B)': '(__def (__defname @$N | text(regex, "^::", "")) (__class) $B) #flavor=$ROOT | attr(tag: flavor)'
     - stage: refs
       rewrite:
         - '(identifier)': '(__call (__callee @$ROOT)) #implicit_self=true'
@@ -184,7 +184,7 @@ stages:
     - use: def_types
     - stage: def_type_names
       rewrite:
-        - '(__def (__class))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^module$", "Module") or "Class"'
-        - '(__def (__method))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^singleton$", "SingletonMethod") | text(regex, "^static$", "StaticMethod") or "Method"'
-        - '(__def (__property))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^attribute$", "Attribute") or "Property"'
+        - '(__def (__class))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^module$", "Module") or "Class"'
+        - '(__def (__method))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^singleton$", "SingletonMethod") | text(regex, "^static$", "StaticMethod") or "Method"'
+        - '(__def (__property))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^attribute$", "Attribute") or "Property"'
     - use: display_imports

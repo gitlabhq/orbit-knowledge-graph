@@ -48,7 +48,7 @@ define:
     '(__call $K:__callee)': >-
       reach($ROOT, scope, s => reach(reopened(s) | seen_from($ROOT), '(__def $N:__defname)', 1, key: @$K))
   reopened(ROOT):
-    '(__def) when $ROOT | reach(tag: flavor) | text(match, "^namespace$")': 'other_parts($ROOT)'
+    '(__def) when $ROOT | attr(tag: flavor) | text(match, "^namespace$")': 'other_parts($ROOT)'
   seen_from(ROOT, at):
     body:
       '_ when intersect(file($ROOT), translation_unit(file(at)))': '$ROOT'
@@ -58,7 +58,7 @@ define:
     reach(source, '(__import $ROOT:__name)' by $ROOT | written, key: "*") | reach(imports, 1)
   impl_pair(ROOT, owner):
     body:
-      '_ when $owner | reach(tag: flavor) | text(match, "^namespace$")': '$ROOT'
+      '_ when $owner | attr(tag: flavor) | text(match, "^namespace$")': '$ROOT'
       '_': 'super(ROOT, owner)'
 
 stages:
@@ -164,14 +164,14 @@ stages:
       before: language
       rewrite:
         - '$M:__source_file': '#entity=File #fqn=@$M | stem | text(regex, "(?s)^.*/", "") #file_path=@$M'
-        - '(__def (__impl))': '#fqn=$ROOT | reach(parent, ta => reach(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)'
+        - '(__def (__impl))': '#fqn=$ROOT | reach(parent, ta => attr(ta, tag: fqn)) | union($ROOT | child("__defname")) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)'
         - use: def_fqn_except_impl
     - use: def_types
     - stage: def_type_names
       rewrite:
         - '(type_definition $ROOT:(__def (__type_alias)))': '#def_type=Typedef'
         - '(__def (__enum_variant))': '#def_type=EnumConstant'
-        - '(__def (__struct))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^union$", "Union") or "Struct"'
-        - '(__def (__interface))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^concept$", "Concept") or "Interface"'
-        - '(__def (__class))': '#def_type=$ROOT | reach(tag: flavor) | text(regex, "^namespace$", "Namespace") or "Class"'
+        - '(__def (__struct))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^union$", "Union") or "Struct"'
+        - '(__def (__interface))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^concept$", "Concept") or "Interface"'
+        - '(__def (__class))': '#def_type=$ROOT | attr(tag: flavor) | text(regex, "^namespace$", "Namespace") or "Class"'
     - use: display_wildcard_imports
