@@ -42,6 +42,7 @@ stages:
         - '(using_directive $Q:identifier)': '%wildcard_import($Q) #import_type=WildcardImport'
     - stage: normalize
       rewrite:
+        - '(lambda_expression|anonymous_method_expression|accessor_declaration $$$C)': '(__lambda $$$C)'
         - '(%throws $$$V)': '(__ssa_branch $$$V)'
         - '(type_parameter_list $$$T:type_parameter)': '(type_parameter_list @$ROOT $$$T->__binding)'
         - '(generic_name $T:identifier $A:type_argument_list)': '(identifier @$T) #arity=@$A | arity'
@@ -93,6 +94,9 @@ stages:
         - '(method_declaration $$$PRE returns: $RT:identifier name: $N:identifier parameters: $P body:? $B)': '(__def (__defname @$N) (__method) (__ssa_return_type @$RT) $$$PRE $P (__call (__callee @$RT $RT)) $B)'
         - '(method_declaration $$$PRE name: $N:identifier parameters: $P body:? $B)': '(__def (__defname @$N) (__method) $$$PRE $P $B)'
         - '(constructor_declaration $$$PRE name: $N:identifier parameters: $P body: $B)': '(__def (__defname @$N) (__method) $$$PRE $P $B) #flavor=constructor'
+        - '(destructor_declaration $$$PRE name: $N:identifier parameters: $P body: $B)': '(__def (__defname @$N | text(regex, "^", "~")) (__method) $$$PRE $P $B)'
+        - '(operator_declaration $$$PRE operator: $O parameters: $P body: $B)': '(__def (__defname @$O | text(regex, "^", "operator")) (__method) $$$PRE $P $B) #flavor=static'
+        - '(conversion_operator_declaration $$$PRE type: $T parameters: $P body: $B)': '(__def (__defname @$T | text(regex, "^", "operator ")) (__method) $$$PRE $P $B) #flavor=static'
         - '(local_function_statement $$$PRE name: $N:identifier parameters: $P body: $B)': '(__def (__defname @$N) (__function) $$$PRE $P $B)'
         - '(class_declaration $$$PRE name: $N:identifier (base_list $S:__supertype $$$REST) body: (declaration_list $$$B))': '(__def (__defname @$N) (__class) $$$PRE $S $$$REST (__binding (__ivar "base") (__rhs (__call (__callee @$S)))) $$$B)'
         - '(class_declaration $$$PRE name: $N:identifier $$$ANN body: (declaration_list $$$B))': '(__def (__defname @$N) (__class) $$$PRE $$$ANN $$$B)'
@@ -109,6 +113,7 @@ stages:
         - '(__callee|__ssa_typed $T:(identifier #qualifier))': '#qualifier=$T | attr(tag: qualifier)'
         - '(__def (__function))': '#callable=true #scoped=true'
         - '(__def (__method))': '#callable=true #value=true #scoped=true'
+        - '(__def (__property))': '#scoped=true'
         - use: class_def_tags
         - '(__def (__property) (__binding (__rhs (__call (__callee "Func")))))': '#callable=true'
         - '(__def (__property) (__binding (__rhs (__call (__callee "Predicate")))))': '#callable=true'

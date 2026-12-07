@@ -76,8 +76,8 @@ define:
       reach(m, stars, f => group(map(f, k => own_export(name, k) | is_def), x => "k", only))))
   own_export(name, module):
     body: >-
-      first(reach(module, '(__def $N:__defname)', 1, key: name),
-        reach(module, '(__def $N:__defname)', key: name),
+      first(reach(module, '(__def $N:__defname)', 1, '(__def (__function|__method|__lambda))|(__lambda)', key: name),
+        reach(module, '(__def $N:__defname)', '(__def (__function|__method|__lambda))|(__lambda)', key: name),
         reach(module, '(__def $N:__default_export)', 1, key: name),
         reach(module, '(__module_export (__default_export))' by $ROOT | child("__default_export"), 1, key: name) | local_target,
         reach(module, '(__def #exports)' by $ROOT | attr(tag: exports), key: name),

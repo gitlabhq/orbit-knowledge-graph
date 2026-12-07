@@ -12,6 +12,7 @@ stages:
   canonicalize:
     - stage: normalize
       rewrite:
+        - '(lambda|lambda_case $$$C)': '(__lambda $$$C)'
         - '(import module: $M:module)': '(__import (__source @$M) (__source_path @$M | text(regex, "\.", "/")) (__name "*"))'
     - stage: retag-calls
       rewrite:

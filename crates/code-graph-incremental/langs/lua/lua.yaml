@@ -32,6 +32,7 @@ stages:
         - '(lua_require)': '(__import (__source @$ROOT) (__source_path @$ROOT | text(regex, "\.", "/")) (__name @$ROOT | text(regex, "(?s)^.*\.", "")))'
     - stage: normalize
       rewrite:
+        - '(function_definition $$$C)': '(__lambda $$$C)'
         - '(variable_declaration (assignment_statement (variable_list $N:identifier) (expression_list $V)))': '(local_assignment (__name @$N) $V)'
         - '(parameters $$$P)': '(parameters $$$P=>__binding)'
     - stage: retag-calls
@@ -51,7 +52,6 @@ stages:
         - '(function_declaration name: (dot_index_expression table: $T:identifier field: $F:identifier) parameters: $P body:? $B)': '(__def (__defname @$T) (__impl) (__def (__defname @$F) (__function) $P $B))'
         - '(function_declaration name: (method_index_expression table: $T:identifier method: $F:identifier) parameters: $P body:? $B)': '(__def (__defname @$T) (__impl) (__def (__defname @$F) (__method) (__binding "self" (__ssa_typed @$T)) $P $B))'
         - '(function_declaration name: $N:identifier parameters: $P body:? $B)': '(__def (__defname @$N) (__function) $P $B)'
-        - '(function_definition parameters: $P body: $B)': '(function_definition $P $B)'
     - stage: ssa-cleanup
       rewrite:
         - '(block $$$B)': '(__scope $$$B)'

@@ -769,10 +769,10 @@ impl Scope<'_> {
             fail(
                 call.at,
                 "bad_call_shape",
-                "reach(node set | tree set, 'pattern' by key, 1?, key: value)",
+                "reach(node set | tree set, 'pattern' by key, 1?, 'stop pattern'?, key: value)",
             )
         };
-        let (mut key, mut owned) = (None, false);
+        let (mut key, mut owned, mut stop) = (None, false, None);
         for &arg in rest {
             match rule(arg) {
                 Rule::named if text(first(arg)) == "key" && key.is_none() => {
@@ -780,6 +780,7 @@ impl Scope<'_> {
                         self.expr(arg.children().nth(1).expect("a named value"))?,
                     ));
                 }
+                Rule::index if stop.is_none() => stop = Some(self.index(arg, true)),
                 _ if text(bare(arg)) == "1" && !owned => owned = true,
                 _ => return Err(shape()),
             }
@@ -798,7 +799,7 @@ impl Scope<'_> {
             each: None,
             depth: None,
             by: Some(key),
-            stop: None,
+            stop,
         })
     }
 

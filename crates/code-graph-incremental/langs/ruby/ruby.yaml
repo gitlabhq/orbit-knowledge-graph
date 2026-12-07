@@ -50,6 +50,7 @@ stages:
   canonicalize:
     - stage: imports
       rewrite:
+        - '(lambda $$$C)': '(__lambda $$$C)'
         - '(call method: (identifier "require_relative") arguments: (argument_list (string $S:string_content)))': '(__import (__source @$S) (__source_path @$S | text(regex, "^", "./")) (__name "*")) #import_type=RequireRelative'
         - '(call method: (identifier "require") arguments: (argument_list (string $S:string_content)))': '%wildcard_import($S) #import_type=Require'
         - '(call receiver: !$RECEIVER method: (identifier %module_hooks) block: (do_block $$$B))': '(rb_synth $$$B)'
@@ -82,11 +83,11 @@ stages:
         - '(rb_send receiver:? $R method: $M (rb_send_name $N) arguments: (argument_list $$$A) block:? $B)': '(call receiver: $R method: $M arguments: (argument_list $N $$$A) block: $B)'
     - stage: constants
       rewrite:
-        - '(assignment left: $N:constant right: $R:lambda)': '(__def (__defname @$N) (__lambda) $R)'
+        - '(assignment left: $N:constant right: $R:__lambda)': '(__def (__defname @$N) (__lambda) $R)'
         - '(assignment left: $N:constant right: (call method: (identifier "lambda") block: $B))': '(__def (__defname @$N) (__lambda) $B)'
         - '(assignment left: $N:constant right: (call method: (identifier "proc") block: $B))': '(__def (__defname @$N) (__lambda) $B)'
         - '(assignment left: $N:constant right: (call receiver: (constant "Proc") method: (identifier "new") block: $B))': '(__def (__defname @$N) (__lambda) $B)'
-        - '(assignment left: $N:identifier right: $R:lambda)': '(__def (__defname @$N) (__lambda) $R)'
+        - '(assignment left: $N:identifier right: $R:__lambda)': '(__def (__defname @$N) (__lambda) $R)'
         - '(assignment left: $N:constant right: $R)': '(__def (__defname @$N) (__constant) $R)'
         - '(assignment left: $N:scope_resolution right: $R)': '(__def (__defname @$N | text(regex, "^::", "") $N) (__constant) $R)'
     - stage: normalize
@@ -152,6 +153,7 @@ stages:
     - stage: lexical-scopes
       rewrite:
         - '(block_local)': '(__binding @$ROOT (__declaration))'
+        - '(%blocks $$$B) when intersect(reach($ROOT, parent, 1), ''(__call)'')': '(__lambda (__scope $$$B))'
         - '(%blocks $$$B)': '(__scope $$$B)'
     - stage: tag-defs
       rewrite:

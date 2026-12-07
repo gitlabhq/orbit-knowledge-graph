@@ -73,7 +73,7 @@ impl Vm<'_> {
                             .iter()
                             .filter_map(|v| v.loc())
                             .collect();
-                        self.lookup(region, ix, &from, &keys)
+                        self.lookup(region, ix, &from, &keys, *stop)
                     }
                     step => self.reach(start, step, &keys, each.as_ref(), *depth, *stop, env),
                 }
@@ -298,7 +298,14 @@ impl Vm<'_> {
             .into_vals()
     }
 
-    pub(crate) fn lookup(&mut self, region: u32, ix: u32, from: &[Loc], keys: &[u32]) -> Vals {
+    pub(crate) fn lookup(
+        &mut self,
+        region: u32,
+        ix: u32,
+        from: &[Loc],
+        keys: &[u32],
+        stop: Option<u32>,
+    ) -> Vals {
         let mut out = Distinct::default();
         if let Some(set) = region.checked_sub(SETS) {
             let set = self.bound(set);
@@ -332,7 +339,18 @@ impl Vm<'_> {
                     .meter
                     .each(entries.get(&(anchor, key)).into_iter().flatten())
                 {
-                    if !whole || root || self.cursor(loc).ancestors().any(|a| Loc::from(a) == at) {
+                    let between: Vals = self
+                        .cursor(loc)
+                        .ancestors()
+                        .map(Loc::from)
+                        .take_while(|&a| a != at)
+                        .map(Val::Node)
+                        .collect();
+                    let under =
+                        !whole || root || between.len() < self.cursor(loc).ancestors().count();
+                    let open =
+                        stop.is_none_or(|ix| self.matches_pattern(&between, ix, true).is_empty());
+                    if under && open {
                         out.push(Val::Node(loc));
                     }
                 }

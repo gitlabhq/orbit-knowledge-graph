@@ -115,6 +115,7 @@ stages:
   canonicalize:
     - stage: normalize
       rewrite:
+        - '(arrow_function|function_expression|generator_function $$$C)': '(__lambda $$$C)'
         - '(%call_wrappers $V:call_expression)': '$V'
         - '(required_parameter (accessibility_modifier) pattern: $N type: (type_annotation $T:type_identifier))': '(__def (__defname @$N) (__property) (__binding (__ivar @$N) (__rhs (__call (__type) (__callee @$T $T)))))'
         - '(required_parameter (accessibility_modifier) pattern: $N)': '(__def (__defname @$N) (__property))'
@@ -156,12 +157,12 @@ stages:
         - '(import_statement (import_clause $N:identifier) source: (string $S:string_fragment))': '(__import (__source @$S) (__source_path @$S) (__name "default" (__alias @$N)))'
         - '(variable_declarator name: (object_pattern $$$E:shorthand_property_identifier_pattern|pair_pattern) value: (__call (__callee "require") (arguments (string $S:string_fragment))))': '(__import (__source @$S) (__source_path @$S) $$$E->cjs_entry)'
         - '(variable_declarator name: $N:identifier value: (__call (__callee "require") (arguments (string $S:string_fragment))))': '(__import (__source @$S) (__source_path @$S) (__name "default" (__alias @$N))) #import_type@__name=CjsRequire #cjs_require@__name=true'
-        - '(expression_statement (assignment_expression left: $P:(__member (__object "exports")) right: (function_expression name: $N body: $B)))': '(__def (__defname @$N) (__function) $B) #exports=@$P'
-        - '(expression_statement (assignment_expression left: $P:(__member (__object "module.exports")) right: (function_expression name: $N body: $B)))': '(__def (__defname @$N) (__function) $B) #exports=@$P'
-        - '(expression_statement (assignment_expression left: $P:(__member (__object "exports")) right: (function_expression body: $B)))': '(__def (__defname @$P $P) (__function) $B) #exports=@$P'
-        - '(expression_statement (assignment_expression left: $P:(__member (__object "module.exports")) right: (function_expression body: $B)))': '(__def (__defname @$P) (__function) $B) #exports=@$P'
+        - '(expression_statement (assignment_expression left: $P:(__member (__object "exports")) right: (__lambda name: $N body: $B)))': '(__def (__defname @$N) (__function) $B) #exports=@$P'
+        - '(expression_statement (assignment_expression left: $P:(__member (__object "module.exports")) right: (__lambda name: $N body: $B)))': '(__def (__defname @$N) (__function) $B) #exports=@$P'
+        - '(expression_statement (assignment_expression left: $P:(__member (__object "exports")) right: (__lambda body: $B)))': '(__def (__defname @$P $P) (__function) $B) #exports=@$P'
+        - '(expression_statement (assignment_expression left: $P:(__member (__object "module.exports")) right: (__lambda body: $B)))': '(__def (__defname @$P) (__function) $B) #exports=@$P'
         - '(expression_statement (assignment_expression left: $P:(__member (__object "exports")) right: $V))': '(__def (__defname @$P $P) (__variable) $V) #exports=@$P'
-        - '(expression_statement (assignment_expression left: (__member "exports" (__object "module")) right: (function_expression name: $N body: $B)))': '(__def (__defname @$N) (__default_export "default") (__function) $B)'
+        - '(expression_statement (assignment_expression left: (__member "exports" (__object "module")) right: (__lambda name: $N body: $B)))': '(__def (__defname @$N) (__default_export "default") (__function) $B)'
         - '(expression_statement (assignment_expression left: (__member "exports" (__object "module")) right: $N:identifier))': '(__module_export @$N (__default_export "default"))'
         - '(export_statement (export_clause $$$SPECS:export_specifier) source: (string $S:string_fragment))': '(__module_export (__import (__source @$S) (__source_path @$S) $$$SPECS->__name))'
         - '(export_statement (namespace_export $N:identifier) source: (string $S:string_fragment))': '(__module_export (__import (__source @$S) (__source_path @$S) (__name "*" (__alias @$N))))'
@@ -173,7 +174,7 @@ stages:
         - '(variable_declaration $$$V)': '(variable_owner "function" $$$V)'
     - stage: classify
       rewrite:
-        - '(variable_declarator name: $N value: $V:arrow_function)': '(__def (__defname @$N) (__declaration @$ROOT | up_child("variable_owner")) (__function) $V)'
+        - '(variable_declarator name: $N value: (__lambda $$$C))': '(__def (__defname @$N) (__declaration @$ROOT | up_child("variable_owner")) (__function) $$$C)'
         - '(variable_declarator name: $N value: $V:identifier)': '(__binding @$N $N (__declaration @$ROOT | up_child("variable_owner")) (__rhs @$V $V))'
         - '(variable_declarator name: $N value: $V)': '(__binding @$N $N (__declaration @$ROOT | up_child("variable_owner")) (__rhs $V))'
         - '(variable_declarator name: $N)': '(__binding @$N (__declaration @$ROOT | up_child("variable_owner")))'
@@ -192,7 +193,8 @@ stages:
         - '(abstract_method_signature name: $N)': '(__def (__defname @$N) (__method)) #flavor=abstract'
         - '(function_declaration name: $N parameters: (formal_parameters $$$P:__binding) body: $B)': '(__def (__defname @$N) (__function) $$$P $B)'
         - '(function_declaration name: $N body: $B)': '(__def (__defname @$N) (__function) $B)'
-        - '(method_definition name: (computed_property_name) body: $B)': '(__ssa_hint $B)'
+        - '(method_definition name: (computed_property_name) parameters: $P body: $B)': '(__lambda $P $B)'
+        - '(class_static_block body: $B)': '(__scope "function" $B)'
         - '(method_definition (static) name: $N parameters: (formal_parameters $$$P:__def|__binding) body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $$$P $B) #flavor=static'
         - '(method_definition (static) name: $N body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $B) #flavor=static'
         - '(method_definition (get) name: $N parameters: (formal_parameters $$$P:__def|__binding) body: $B)': '(__def (__defname @$N | text(regex, "^#", "")) (__method) $$$P $B) #value=true'
@@ -227,8 +229,7 @@ stages:
         - '(__def (__function|__method))': '#callable=true #scoped=function'
         - use: class_def_tags
         - '(__def (__impl))': '#value=true #scoped=true #hoisted=true'
-        - '(__def (__property) (arrow_function))': '#callable=true #scoped=function'
-        - '(__def (__property) (function_expression))': '#callable=true'
+        - '(__def (__property) (__lambda))': '#callable=true #scoped=function'
     - use: tag_file_dir
     - stage: resolve-paths
       rewrite:

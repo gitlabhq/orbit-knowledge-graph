@@ -34,6 +34,7 @@ stages:
   canonicalize:
     - stage: normalize
       rewrite:
+        - '(func_literal $$$C)': '(__lambda $$$C)'
         - '(package_clause $P:package_identifier)': '(go_pkg (__package @$P) (__module_export (__import (__source @$P) (__source_path "./*") (__name "*"))))'
         - '(generic_type type: $T:type_identifier)': '(type_identifier @$T)'
         - '(pointer_type $T:type_identifier)': '(type_identifier @$T)'
