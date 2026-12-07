@@ -1,0 +1,45 @@
+name: "Java: a local class inside a lambda is not a package member"
+
+fixtures:
+  - path: com/example/A.java
+    content: |
+      package com.example;
+
+      public class A {
+          static Runnable handler = () -> {
+              class Hidden {
+                  void hidden() {}
+              }
+              new Hidden().hidden();
+          };
+
+          static void visible() {}
+      }
+
+  - path: com/example/B.java
+    content: |
+      package com.example;
+
+      public class B {
+          void useIt() {
+              new Hidden().hidden();
+              A.visible();
+          }
+      }
+
+tests:
+  - name: "visible resolves across files"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'useIt' AND d.name = 'visible'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+
+  - name: "hidden inside a lambda does not leak"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'useIt' AND d.name = 'hidden'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 0 }

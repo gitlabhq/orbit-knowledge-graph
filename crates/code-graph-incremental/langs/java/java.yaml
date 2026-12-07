@@ -31,6 +31,8 @@ stages:
         - '(import_declaration $S:scoped_identifier)': '(__import (__source @$S | text(regex, "\.[^.]+$", "") $S) (__source_path @$S | text(regex, "\.", "/")) (__name @$S | text(regex, "(?s)^.*\.", "")))'
     - stage: normalize
       rewrite:
+        - '(lambda_expression $$$C)': '(__lambda $$$C)'
+        - '(static_initializer $$$C)': '(__scope $$$C)'
         - '(local_variable_declaration type: (type_identifier "var") declarator: (variable_declarator name: $N:identifier value: (cast_expression type: $T:type_identifier value: $V)))': '(local_variable_declaration type: $T declarator: (variable_declarator name: $N value: $V))'
         - '(__source_file #root !(java_pkg) $$$C)': '(__source_file @$ROOT (__module_export (__import (__source ".") (__source_path "./*") (__name "*"))) $$$C) #import_type@__import=WildcardImport'
         - '(package_declaration $S:scoped_identifier)': '(java_pkg (__package @$S $S) %package_export($S)) #import_type@__import=WildcardImport'
@@ -80,6 +82,8 @@ stages:
         - '(method_invocation object: $O:__ivar|__member|__call name: $N:identifier arguments: $A)': '(__call (__callee %member($N, $O)) $A)'
         - '(method_invocation object: $O name: $N:identifier arguments: $A)': '(__call (__callee %member_text($N, $O)) $A)'
         - '(method_invocation name: $N:identifier arguments: $A)': '%call($N, $A) #implicit_self=true'
+        - '(object_creation_expression type: $T:__member arguments: $A $B:class_body)': '(__call (__callee $T) $A (__lambda $B))'
+        - '(object_creation_expression type: $T:type_identifier arguments: $A $B:class_body)': '(__call (__callee @$T $T) $A (__lambda $B))'
         - '(object_creation_expression type: $T:__member arguments: $A $$$B:class_body)': '(__call (__callee $T) $A $$$B)'
         - '(object_creation_expression type: $T:type_identifier arguments: $A $$$B:class_body)': '(__call (__callee @$T $T) $A $$$B)'
     - stage: classify
@@ -128,6 +132,7 @@ stages:
         - '(block $$$B)': '(__scope $$$B)'
         - '(__binding (__ivar "super"))': '#outer=true'
         - '(__def (__method))': '#callable=true #scoped=true #definition_span=true'
+        - '(__def (__enum_variant))': '#scoped=true'
         - use: class_def_tags
     - use: tag_file_dir
     - use: resolve_paths

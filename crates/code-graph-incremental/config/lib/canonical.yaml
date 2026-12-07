@@ -3,6 +3,11 @@ module:
   layer: shared
   imports: [shapes]
 
+define:
+  constructs(ROOT):
+    '_ when $ROOT | attr(tag: flavor) | text(match, "^(module|namespace|object)$")': none
+    '_': '$ROOT'
+
 fragments:
   tag_file_dir:
     - stage: tag-file-dir
@@ -21,7 +26,10 @@ fragments:
     - '(__ssa_return $V:%return_names)': '%return_value($V)'
   function_def_tags:
     - '(__def (__function|__method))': '#callable=true #scoped=true'
+  type_def_tags:
+    - '(__def (__class))': '#value=true #declares_type=true #scoped=true'
   class_def_tags:
-    - '(__def (__class))': '#callable=true #value=true #declares_type=true #scoped=true'
+    - use: type_def_tags
+    - '(__def (__class)) when constructs($ROOT)': '#callable=true'
   callable_struct_def_tags:
     - '(__def (__struct))': '#callable=true #value=true #declares_type=true #scoped=true'

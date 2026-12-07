@@ -1,0 +1,53 @@
+name: "C#: a local function inside a lambda is not a class member"
+
+fixtures:
+  - path: A.cs
+    content: |
+      using System;
+
+      namespace App
+      {
+          public static class A
+          {
+              public static Action Handler = () =>
+              {
+                  void Hidden() {}
+                  Hidden();
+              };
+
+              public static void Visible() {}
+          }
+      }
+
+  - path: B.cs
+    content: |
+      using static App.A;
+
+      namespace App
+      {
+          public class B
+          {
+              public void UseIt()
+              {
+                  Hidden();
+                  Visible();
+              }
+          }
+      }
+
+tests:
+  - name: "Visible resolves across files"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'UseIt' AND d.name = 'Visible'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+
+  - name: "Hidden inside a lambda does not leak"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'UseIt' AND d.name = 'Hidden'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 0 }

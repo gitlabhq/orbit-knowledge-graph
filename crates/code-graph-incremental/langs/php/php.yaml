@@ -32,6 +32,7 @@ stages:
         - '(namespace_use_declaration $P:namespace_name body: (namespace_use_group $$$CLAUSES:namespace_use_clause))': '(__import (__source @$P $P) (__source_path @$P | text(regex, "\\", "/")) $$$CLAUSES->__name)'
     - stage: normalize
       rewrite:
+        - '(anonymous_function|arrow_function|anonymous_class $$$C)': '(__lambda $$$C)'
         - '(global_declaration $$$N:variable_name)': '(global_names $$$N=>global_name)'
         - '(namespace_definition name: $N:namespace_name body: (compound_statement $$$B))': '(namespace_definition (php_pkg (__package @$N) (__module_export (__import (__source @$N) (__source_path @$N | text(regex, "\\", "/") | text(regex, "$", "/*")) (__name "*")))) $$$B)'
         - '(namespace_definition name: $N:namespace_name)': '(php_pkg (__package @$N $N) (__module_export (__import (__source @$N) (__source_path @$N | text(regex, "\\", "/") | text(regex, "$", "/*")) (__name "*"))))'
@@ -78,7 +79,7 @@ stages:
         - '(assignment_expression left: $N:__ivar right: $R)': '(__binding $N (__rhs @$R $R))'
         - '(assignment_expression left: $N:variable_name right: $R:__call)': '(__binding @$N $N (__rhs $R))'
         - '(assignment_expression left: $N:variable_name right: $R:__ssa_branch)': '%bind_call($N, $R)'
-        - '(assignment_expression left: $N:variable_name right: $R:anonymous_function|arrow_function)': '(__binding @$N $N (__rhs $R))'
+        - '(assignment_expression left: $N:variable_name right: $R:__lambda)': '(__binding @$N $N (__rhs $R))'
         - '(assignment_expression left: $N:variable_name right: $R)': '(__binding @$N $N (__rhs @$R $R))'
         - '(static_variable_declaration name: $N:variable_name value: $V:__call)': '%bind_call($N, $V)'
         - '(static_variable_declaration name: $N:variable_name value: $V)': '%bind($N, $V)'
@@ -110,7 +111,6 @@ stages:
         - '(__source_file)': '#scoped=module'
         - '(__def (__function|__method))': '#callable=true #scoped=function'
         - use: class_def_tags
-        - '(__def (__enum|__interface))': '#callable=true'
     - use: tag_file_dir
     - use: resolve_paths
 

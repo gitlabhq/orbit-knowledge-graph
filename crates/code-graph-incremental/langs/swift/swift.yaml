@@ -21,6 +21,7 @@ stages:
         - '(import_declaration $I:identifier)': '(__import (__source @$I $I) (__source_path @$I | text(regex, "\.", "/")) (__name @$I | text(regex, "(?s)^.*\.", "")))'
     - stage: normalize
       rewrite:
+        - '(lambda_literal|computed_getter|computed_setter $$$C)': '(__lambda $$$C)'
         - '(__source_file #root)': '+ (__module_export (__import (__source "./*") (__source_path "./*") (__name "*")))'
         - '(control_transfer_statement (return) $$$V)': '(__ssa_return $$$V)'
         - '(%wrapped_types $T:type_identifier)': '(type_identifier @$T)'
@@ -52,6 +53,8 @@ stages:
         - '(enum_entry name: $N:simple_identifier $$$R)': '(__def (__defname @$N) (__enum_variant) $$$R)'
         - '(protocol_function_declaration name: $N:simple_identifier $$$P:__binding $RT?:type_identifier)': '(__def (__defname @$N) (__method) (__ssa_return_type? @$RT) $$$P)'
         - '(init_declaration $$$P:__binding body: $B:function_body)': '(__def (__defname "init") (__method) $$$P $B)'
+        - '(deinit_declaration body: $B)': '(__def (__defname "deinit") (__method) $B)'
+        - '(subscript_declaration $$$C)': '(__def (__defname "subscript") (__method) $$$C)'
         - '(function_declaration $M?:modifiers name: $N:simple_identifier $$$P:__binding $RT:type_identifier body: $B:function_body)': '(__def (__defname @$N) (__function) (__ssa_return_type @$RT) $M $$$P $B)'
         - '(function_declaration $M?:modifiers name: $N:simple_identifier $$$P:__binding body: $B:function_body)': '(__def (__defname @$N) (__function) $M $$$P $B)'
         - '(class_declaration (struct) name: $N:type_identifier $$$ANN body: (class_body $$$B))': '(__def (__defname @$N) (__struct) $$$ANN $$$B)'

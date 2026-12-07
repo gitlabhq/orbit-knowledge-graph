@@ -1,0 +1,37 @@
+name: "JavaScript: locals inside a callback are not exports"
+
+fixtures:
+  - path: a.js
+    content: |
+      [1, 2].forEach(function () {
+        function hidden() {}
+        hidden();
+      });
+
+      export function visible() {}
+
+  - path: b.js
+    content: |
+      import { hidden, visible } from './a';
+
+      export function useIt() {
+        hidden();
+        visible();
+      }
+
+tests:
+  - name: "visible resolves across files"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'useIt' AND d.name = 'visible'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+
+  - name: "hidden inside a lambda does not leak"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'useIt' AND d.name = 'hidden'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 0 }

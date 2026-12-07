@@ -70,6 +70,8 @@ stages:
         - '(class_body $$$A $P:property_declaration $G:getter $$$B)': '(class_body $$$A $P { $G } $$$B)'
     - stage: normalize
       rewrite:
+        - '(lambda_literal|anonymous_function|object_literal $$$C)': '(__lambda $$$C)'
+        - '(anonymous_initializer $$$C)': '(__scope $$$C)'
         - '(callable_reference $N:simple_identifier)': '(__call (__callee @$N))'
         - '(package_header $I:identifier)': '(kt_pkg (__package @$I $I) %package_export($I))'
         - '(jump_expression (throw) $$$V)': '(__ssa_branch $$$V)'
@@ -113,6 +115,7 @@ stages:
         - '(__call (__callee $M:(__member (__object $P:__member))) $$$A)': '(__call (__callee (__member @$M (__object (__call (__property) (__callee $P))))) $$$A)'
     - stage: classify
       rewrite:
+        - '(secondary_constructor $$$C)': '(__def (__defname "constructor") (__method) $$$C)'
         - '(property_declaration (binding_pattern_kind) (multi_variable_declaration $$$V:variable_declaration) $E:__call)': '(__destructure (__rhs $E) $$$V->__binding)'
         - '(property_declaration (binding_pattern_kind) (multi_variable_declaration $$$V:variable_declaration) $E:simple_identifier)': '(__destructure (__rhs @$E $E) $$$V->__binding)'
         - '(property_declaration (binding_pattern_kind) $R:type_identifier (variable_declaration $N:simple_identifier) $$$V)': '(__def (__defname @$R) (__impl) (__def (__defname @$N) (__property) $$$V))'

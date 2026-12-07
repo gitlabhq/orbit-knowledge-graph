@@ -9,6 +9,7 @@ stages:
   canonicalize:
     - stage: normalize
       rewrite:
+        - '(fun_expression|function_expression $$$C)': '(__lambda $$$C)'
         - '(include_module module: $M:module_path)': '(__module_export (__import (__source @$M) (__source_path @$M | text(lower) | text(regex, "^", "./")) (__name "*")))'
     - stage: retag-calls
       rewrite:

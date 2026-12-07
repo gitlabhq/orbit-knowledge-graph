@@ -822,6 +822,22 @@ fn balanced(src: &str) -> Option<usize> {
 pub(crate) fn alternatives(src: &str) -> Vec<String> {
     let end = src.find(" when ").unwrap_or(src.len());
     let bytes = src.as_bytes();
+    let (mut quote, mut depth) = (None, 0);
+    for (i, &b) in bytes[..end].iter().enumerate() {
+        match (quote, b) {
+            (Some(q), _) if b == q => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => quote = Some(b),
+            (None, b'(') => depth += 1,
+            (None, b')') => depth -= 1,
+            (None, b'|') if depth == 0 => {
+                let mut out = alternatives(&format!("{}{}", src[..i].trim_end(), &src[end..]));
+                out.extend(alternatives(src[i + 1..].trim_start()));
+                return out;
+            }
+            _ => {}
+        }
+    }
     let mut quote = None;
     for (i, &b) in bytes[..end].iter().enumerate() {
         match (quote, b) {

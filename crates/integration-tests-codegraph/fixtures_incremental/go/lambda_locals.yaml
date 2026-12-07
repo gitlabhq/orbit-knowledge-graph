@@ -1,0 +1,39 @@
+name: "Go: types inside a func literal are not package members"
+
+fixtures:
+  - path: app/a.go
+    content: |
+      package app
+
+      var handler = func() {
+          type hidden struct{}
+          _ = hidden{}
+      }
+
+      func visible() {}
+
+  - path: app/b.go
+    content: |
+      package app
+
+      func useIt() {
+          hidden()
+          visible()
+      }
+
+tests:
+  - name: "visible resolves across files"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'useIt' AND d.name = 'visible'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+
+  - name: "hidden inside a lambda does not leak"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'useIt' AND d.name = 'hidden'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 0 }

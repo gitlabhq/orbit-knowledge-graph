@@ -1,0 +1,41 @@
+name: "Lua: a local function inside a function expression is not global"
+
+fixtures:
+  - path: a.lua
+    content: |
+      local M = {}
+
+      M.handler = function()
+        local function hidden() end
+        hidden()
+      end
+
+      function M.visible() end
+
+      return M
+
+  - path: b.lua
+    content: |
+      local a = require("a")
+
+      function useIt()
+        a.hidden()
+        a.visible()
+      end
+
+tests:
+  - name: "visible resolves across files"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'useIt' AND d.name = 'visible'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+
+  - name: "hidden inside a lambda does not leak"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'useIt' AND d.name = 'hidden'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 0 }

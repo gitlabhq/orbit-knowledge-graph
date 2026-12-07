@@ -55,6 +55,7 @@ stages:
         - '(preproc_include path: $S:system_lib_string)': '(__import (__source @$S | text(regex, "^<", "") | text(regex, ">$", "")) (__source_path @$S | text(regex, "^<", "") | text(regex, ">$", "")) (__name "*"))'
     - stage: normalize
       rewrite:
+        - '(lambda_expression $$$C)': '(__lambda $$$C)'
         - '(field_expression argument: (this) field: $F:field_identifier)': '(__ivar @$F)'
         - '(base_class_clause $$$S:type_identifier)': '(base_class_clause $$$S=>__supertype)'
         - '(template_type) when specialization_name($ROOT)': '(type_identifier @$ROOT)'

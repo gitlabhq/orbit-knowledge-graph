@@ -1,0 +1,42 @@
+name: "Scala: a def inside a lambda is not an object member"
+
+fixtures:
+  - path: com/example/A.scala
+    content: |
+      package com.example
+
+      object A {
+        val handler = (x: Int) => {
+          def hidden(): Int = x
+          hidden()
+        }
+
+        def visible(): Int = 1
+      }
+
+  - path: com/example/B.scala
+    content: |
+      package com.example
+
+      import com.example.A._
+
+      class B {
+        def useIt(): Int = hidden() + visible()
+      }
+
+tests:
+  - name: "visible resolves across files"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'useIt' AND d.name = 'visible'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 1 }
+
+  - name: "hidden inside a lambda does not leak"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'useIt' AND d.name = 'hidden'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 0 }
