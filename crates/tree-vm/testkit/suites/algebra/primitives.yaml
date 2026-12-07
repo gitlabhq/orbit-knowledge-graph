@@ -51,6 +51,10 @@ modules:
         reach($ROOT, parent, a => intersect(a, '(item)')) | text(count)
       t_depth1(ROOT): >-
         reach($ROOT, parent, 1) | attr(kind)
+      t_without_leaves(ROOT): >-
+        reach($ROOT, child) | difference('(leaf)') | attr(kind) | text(join, ",")
+      t_alternatives(ROOT):
+        '(item|leaf "x")': '"alt"'
       t_root_kind(ROOT): >-
         reach($ROOT, parent, a => intersect(a, '(unit)')) | attr(kind)
     stages:
@@ -71,6 +75,8 @@ modules:
                 #split=@$ROOT | t_split
                 #match=@$ROOT | t_match
                 #regex=@$ROOT | t_regex #join_empty=@$ROOT | t_join_empty
+                #without_leaves=@$ROOT | t_without_leaves
+            - '(leaf|item "x")': '#alt=@$ROOT | t_alternatives'
             - '(leaf "deep")': >-
                 #ancestors=@$ROOT | t_ancestors
                 #nearest_item=@$ROOT | t_nearest_item
@@ -101,6 +107,8 @@ expect:
   - "a #regex=foo::bar"
   - "a #split=a+b+c"
   - "a #union=a,b"
+  - "a #without_leaves=item"
+  - "a/0 #alt=alt"
   - "a/1.0.0 #ancestors=item,unit"
   - "a/1.0.0 #depth1=item"
   - "a/1.0.0 #nearest_item=1"

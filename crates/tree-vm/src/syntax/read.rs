@@ -763,6 +763,48 @@ pub(crate) fn line(n: Node<'_>) -> R<Parsed> {
     rule(Rule::line, "rule", n, text(n).trim())
 }
 
+pub(crate) fn lines(n: Node<'_>) -> R<Vec<Parsed>> {
+    let src = text(n).trim();
+    let alternatives = alternatives(src);
+    if alternatives.len() == 1 {
+        return Ok(vec![line(n)?]);
+    }
+    alternatives
+        .iter()
+        .map(|alt| parse::parse(Rule::line, "rule", alt, crate::syntax::yaml::origin(n)))
+        .collect()
+}
+
+fn alternatives(src: &str) -> Vec<String> {
+    let end = src.find(" when ").unwrap_or(src.len());
+    let bytes = src.as_bytes();
+    let mut quote = None;
+    for (i, &b) in bytes[..end].iter().enumerate() {
+        match (quote, b) {
+            (Some(q), _) if b == q => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => quote = Some(b),
+            (None, b'(') => {
+                let len = bytes[i + 1..end]
+                    .iter()
+                    .position(|&c| !(c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'|')))
+                    .unwrap_or(end - i - 1);
+                let head = &src[i + 1..i + 1 + len];
+                if head.contains('|') {
+                    return head
+                        .split('|')
+                        .flat_map(|kind| {
+                            alternatives(&format!("{}({kind}{}", &src[..i], &src[i + 1 + len..]))
+                        })
+                        .collect();
+                }
+            }
+            _ => {}
+        }
+    }
+    vec![src.to_owned()]
+}
+
 pub(crate) fn expression(n: Node<'_>) -> R<Parsed> {
     rule(Rule::value, "expression", n, text(n))
 }

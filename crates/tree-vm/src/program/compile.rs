@@ -16,7 +16,7 @@ use crate::program::image::Runtime;
 use crate::program::{Cache, DataSpec, Match, Reasons, Roles, Template, TreeSets};
 use crate::syntax::Parsed;
 use crate::syntax::parse::{Rule, child, first, rule, text};
-use crate::syntax::read::{Modules, expression, line, signature, stage_name, stage_rules};
+use crate::syntax::read::{Modules, expression, line, lines, signature, stage_name, stage_rules};
 use crate::syntax::yaml::{
     self, BOOL, ENTRY, MAP, SEQ, STR, check, entries, fail, flag, get, locate, str, strs,
 };
@@ -757,11 +757,17 @@ fn body(e: Node<'_>) -> R<(Body, Cache)> {
             .map(|key| {
                 let v = first(key);
                 match v.is(STR) {
-                    true => Ok((Some(line(key)?), expression(v)?)),
+                    true => Ok(lines(key)?
+                        .into_iter()
+                        .map(|l| Ok((Some(l), expression(v)?)))
+                        .collect::<R<Vec<_>>>()?),
                     false => Err(fail(v, "bad_case", "a case is pattern: expression")),
                 }
             })
-            .collect::<R<_>>()?,
+            .collect::<R<Vec<Vec<_>>>>()?
+            .into_iter()
+            .flatten()
+            .collect(),
         _ => {
             return Err(fail(
                 body,
@@ -1440,7 +1446,7 @@ impl<'a> Compiler<'a> {
             let ctx = |err: Error| {
                 locate(entry)(err).context(format!("{origin}: {:?}", yaml::text(entry)))
             };
-            let rule = line(entry).map_err(ctx)?;
+            let rules = lines(entry).map_err(ctx)?;
             let value = first(entry);
             let rewrite = match (group, str(value)) {
                 (true, _) => None,
@@ -1455,15 +1461,15 @@ impl<'a> Compiler<'a> {
                     )));
                 }
             };
-            out.push(Written {
+            out.extend(rules.into_iter().map(|rule| Written {
                 entry,
                 rule,
-                rewrite,
+                rewrite: rewrite.clone(),
                 origin: origin.clone(),
                 repeat: stage.is(MAP) && flag(stage, "repeat"),
                 owner,
                 shapes: self.m.shapes(owner, m),
-            });
+            }));
         }
         if !group {
             cancelled_tags(name, &out)?;
