@@ -730,7 +730,6 @@ const FORMS: &[&str] = &[
     "difference",
     "group",
     "reach",
-    "is",
     "attr",
     "text",
 ];

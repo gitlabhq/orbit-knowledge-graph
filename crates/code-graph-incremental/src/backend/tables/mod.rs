@@ -542,8 +542,6 @@ impl Sink<'_> {
             Some(Val::Sym(s)) => lang.text(s),
             Some(Val::Node(l) | Val::Type(l)) => self.session.resolve(l).text(lang),
             Some(Val::Kind(k)) => lang.kind_name(k),
-            Some(Val::Bool(true)) => "true",
-            Some(Val::Bool(false)) => "false",
             Some(Val::Opaque) | None => "",
         })
     }

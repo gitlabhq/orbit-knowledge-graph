@@ -72,8 +72,6 @@ fn lit(symbols: &Symbols, v: Val) -> &str {
     match v {
         Val::Sym(s) => symbols.syms.name(s),
         Val::Kind(k) => symbols.kinds.name(k),
-        Val::Bool(true) => "true",
-        Val::Bool(false) => "false",
         _ => "",
     }
 }

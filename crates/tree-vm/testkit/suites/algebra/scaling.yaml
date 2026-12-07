@@ -20,10 +20,10 @@ modules:
       all(ROOT): 'reach($ROOT, child)'
       reached(ROOT): 'text(all($ROOT), count)'
       grouped(ROOT): 'text(group(all($ROOT), x => attr(x, sibling), g => g), count)'
-      mapped(ROOT): 'text(map(all($ROOT), x => is(x, ''(item)'')), count)'
+      mapped(ROOT): 'text(map(all($ROOT), x => intersect(x, ''(item)'')), count)'
       both(ROOT): 'text(intersect(all($ROOT), all($ROOT), all($ROOT)), count)'
       none(ROOT): 'text(difference(all($ROOT), all($ROOT)), count)'
-      depth(ROOT): 'text(reach(is(all($ROOT), ''(item !(item))''), parent), count)'
+      depth(ROOT): 'text(reach(intersect(all($ROOT), ''(item !(item))''), parent), count)'
     stages:
       mark:
         - stage: mark

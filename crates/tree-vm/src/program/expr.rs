@@ -43,7 +43,7 @@ pub enum Expr {
         depth: Option<u32>,
         by: Option<Box<Expr>>,
     },
-    Is(Box<Expr>, u32),
+    Matches(Box<Expr>, u32, bool),
     Text(Box<Expr>, TextOp),
     Attr(Box<Expr>, crate::modules::text::Attr),
 }
@@ -187,7 +187,7 @@ impl Expr {
                     body.visit(f);
                 }
             }
-            Expr::Is(a, _) | Expr::Attr(a, _) => a.visit(f),
+            Expr::Matches(a, ..) | Expr::Attr(a, _) => a.visit(f),
             Expr::Text(a, op) => {
                 a.visit(f);
                 if let TextOp::Regex(_, b) | TextOp::Split(b) | TextOp::Strip(b) | TextOp::Join(b) =
@@ -241,8 +241,7 @@ impl Scope<'_> {
                 })
             }
             Rule::literal => match text(n) {
-                "true" => Expr::Lit(Val::Bool(true)),
-                "false" => Expr::Lit(Val::Bool(false)),
+                "true" => Expr::Lit(Val::Sym(self.symbols.syms.intern("true"))),
                 "opaque" => Expr::Lit(Val::Opaque),
                 _ => Expr::Empty,
             },
@@ -345,6 +344,9 @@ impl Scope<'_> {
                     return Ok(args.fold(head, |a, b| Expr::Or(Box::new(a), Box::new(b))));
                 }
                 "union" => return Ok(Expr::Union(self.plain(call)?.into())),
+                "intersect" | "difference" if self.pattern_last(call) => {
+                    return self.matches(call, word == "intersect");
+                }
                 "intersect" => return Ok(Expr::Intersect(self.plain(call)?.into())),
                 "difference" => {
                     let args: [Expr; 2] = (self.plain(call)?.try_into())
@@ -354,7 +356,6 @@ impl Scope<'_> {
                 }
                 "group" => return self.group(call),
                 "reach" => return self.reach(call),
-                "is" => return self.is(call),
                 "attr" => return self.attr(call),
                 "text" => return self.text_op(call),
                 _ => {}
@@ -833,11 +834,15 @@ impl Scope<'_> {
         Ok(Expr::Attr(Box::new(set), attr))
     }
 
-    fn is(&self, call: &Call<'_>) -> Result<Expr, Error> {
+    fn pattern_last(&self, call: &Call<'_>) -> bool {
+        call.args.last().is_some_and(|&a| rule(a) == Rule::index)
+    }
+
+    fn matches(&self, call: &Call<'_>, keep: bool) -> Result<Expr, Error> {
         let (set, rest) = self.operands(call)?;
         match rest.as_slice() {
-            &[p] if rule(p) == Rule::index => Ok(Expr::Is(Box::new(set), self.index(p, true))),
-            _ => Err(fail(call.at, "bad_call_shape", "is(set, 'pattern')")),
+            &[p] => Ok(Expr::Matches(Box::new(set), self.index(p, true), keep)),
+            _ => Err(fail(call.at, "bad_call_shape", "intersect(set, 'pattern')")),
         }
     }
 

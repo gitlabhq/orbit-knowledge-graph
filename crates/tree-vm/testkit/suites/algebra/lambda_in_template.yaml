@@ -20,7 +20,7 @@ modules:
       mark:
         - stage: mark
           rewrite:
-            - '(item)': '(__name @$ROOT | reach(parent, a => is(a, ''(box)'')) | attr(kind)) #outer=$ROOT | reach(parent, a => is(a, ''(unit)'')) | attr(kind)'
+            - '(item)': '(__name @$ROOT | reach(parent, a => intersect(a, ''(box)'')) | attr(kind)) #outer=$ROOT | reach(parent, a => intersect(a, ''(unit)'')) | attr(kind)'
 inputs:
   - label: t
     tree:

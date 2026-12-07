@@ -5,7 +5,7 @@ module:
 
 define:
   file(ROOT): >-
-    first(reach($ROOT, parent, a => is(a, '(_ #root)')), is($ROOT, '(_ #root)'))
+    first(reach($ROOT, parent, a => intersect(a, '(_ #root)')), intersect($ROOT, '(_ #root)'))
   field_name(ROOT): 'first(reach(ROOT, field: name) | text, ROOT | text)'
   field_path(ROOT): 'first(reach(ROOT, field: path) | text, ROOT | text)'
   scope_or_self(ROOT): 'first(reach(ROOT, scope, 1), ROOT)'
@@ -20,7 +20,7 @@ define:
       reach(project, '(__dir)' by tree_path($ROOT), key: $ROOT | file | text(regex, "/?[^/]*$", ""))
       or reach(project, '(__root)')
   source_root(ROOT): >-
-    first(is(ROOT, '(_ (__source_root))'), reach(ROOT, parent, a => is(a, '(_ (__source_root))')))
+    first(intersect(ROOT, '(_ (__source_root))'), reach(ROOT, parent, a => intersect(a, '(_ (__source_root))')))
   source_root_rel(ROOT): '$ROOT | file | text(strip, tree_path(source_root(file_dir($ROOT))) or "") | text(regex, "^/", "")'
   child(ROOT, KIND):
     cache: on

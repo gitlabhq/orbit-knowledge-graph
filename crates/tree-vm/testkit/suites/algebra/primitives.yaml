@@ -20,7 +20,7 @@ modules:
       t_items(ROOT): >-
         text(reach($ROOT, child), count)
       t_leaves(ROOT): >-
-        reach($ROOT, child) | map(x => is(x, '(leaf)')) | text(join, ",")
+        reach($ROOT, child) | map(x => intersect(x, '(leaf)')) | text(join, ",")
       t_union(ROOT): >-
         text(union("a", "b", "a"), join, ",")
       t_intersect(ROOT): >-
@@ -48,11 +48,11 @@ modules:
       t_ancestors(ROOT): >-
         reach($ROOT, parent) | attr(kind) | text(join, ",")
       t_nearest_item(ROOT): >-
-        reach($ROOT, parent, a => is(a, '(item)')) | text(count)
+        reach($ROOT, parent, a => intersect(a, '(item)')) | text(count)
       t_depth1(ROOT): >-
         reach($ROOT, parent, 1) | attr(kind)
       t_root_kind(ROOT): >-
-        reach($ROOT, parent, a => is(a, '(unit)')) | attr(kind)
+        reach($ROOT, parent, a => intersect(a, '(unit)')) | attr(kind)
     stages:
       mark:
         - stage: mark

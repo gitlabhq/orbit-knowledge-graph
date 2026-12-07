@@ -77,9 +77,9 @@ impl Vm<'_> {
                     step => self.reach(start, step, &keys, each.as_ref(), *depth, env),
                 }
             }
-            Expr::Is(set, ix) => {
+            Expr::Matches(set, ix, keep) => {
                 let set = self.value(set, env);
-                self.is(&set, *ix)
+                self.matches_pattern(&set, *ix, *keep)
             }
             Expr::Text(value, op) => self.text_op(value, op, env),
             Expr::Attr(set, attr) => self.attr(set, *attr, env),
@@ -339,7 +339,7 @@ impl Vm<'_> {
         out.into_vals()
     }
 
-    pub(super) fn is(&mut self, set: &Vals, ix: u32) -> Vals {
+    pub(super) fn matches_pattern(&mut self, set: &Vals, ix: u32, keep: bool) -> Vals {
         let rules = &self.view.engine.image.plan.indexes[ix as usize];
         let mut w = Scratch::new(
             rules
@@ -362,6 +362,7 @@ impl Vm<'_> {
                 .iter()
                 .filter(fits)
                 .any(|r| self.matches(&mut w, &r.pattern, c, &[]))
+                == keep
             {
                 out.push(v);
             }

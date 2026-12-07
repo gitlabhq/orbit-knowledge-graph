@@ -672,7 +672,8 @@ fn validate(phases: &[Phase], declared: &Declared) -> R<()> {
 
 fn data_vals(spec: &DataSpec, symbols: &Symbols, declared: &Declared, out: &mut Vals) {
     match spec {
-        DataSpec::Bool(b) => out.push(Val::Bool(*b)),
+        DataSpec::Bool(true) => out.push(Val::Sym(symbols.syms.intern("true"))),
+        DataSpec::Bool(false) => {}
         DataSpec::Num(n) => out.push(Val::Sym(*n)),
         DataSpec::Str(s) => out.push(match declared.is_kind(symbols.kinds.get(s)) {
             false => Val::Sym(symbols.syms.intern(s)),
