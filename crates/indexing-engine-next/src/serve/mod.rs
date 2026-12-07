@@ -1,6 +1,7 @@
 mod leases;
 mod reconcilers;
 mod run_task;
+mod schedule;
 mod submit;
 mod timers;
 mod triggers;

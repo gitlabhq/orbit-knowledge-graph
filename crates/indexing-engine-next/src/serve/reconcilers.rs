@@ -4,7 +4,7 @@ use anyhow::anyhow;
 use async_trait::async_trait;
 use tokio::sync::watch;
 
-use super::timers::StartTick;
+use super::schedule::{Schedule, Tick};
 use crate::builder::{Engine, ReconcilerEntry};
 use crate::event::{EngineEvent, Failure, ReconcileEvent, ReconcileStep};
 use crate::ledger::JobSummary;
@@ -30,23 +30,21 @@ impl Engine {
             .map_err(|error| anyhow!("{error}"))
     }
 
-    async fn serve_reconciler(&self, entry: &ReconcilerEntry, stop: watch::Receiver<bool>) {
+    async fn serve_reconciler(&self, entry: &ReconcilerEntry, mut stop: watch::Receiver<bool>) {
         let key = TimerKey::Reconciler {
             reconciler: entry.name.to_owned(),
         };
-        self.serve_periodic(
-            &key,
-            entry.every,
-            StartTick::ImmediateIfFits { limit: TICK_LIMIT },
-            stop,
-            || self.reconcile_once(entry),
-            |error| async move {
-                let failure = Failure::new("reconcile_claim_failed", error);
-                self.observe_reconcile(entry, ReconcileStep::ClaimFailed(failure))
-                    .await;
-            },
-        )
-        .await;
+        let mut schedule = Schedule::from_now_if_fits(key, entry.every, TICK_LIMIT);
+        while let Some(tick) = schedule.wait_for_tick(&self.backend, &mut stop).await {
+            match tick {
+                Tick::Claimed => self.reconcile_once(entry).await,
+                Tick::ClaimFailed(error) => {
+                    let failure = Failure::new("reconcile_claim_failed", error);
+                    self.observe_reconcile(entry, ReconcileStep::ClaimFailed(failure))
+                        .await;
+                }
+            }
+        }
     }
 
     async fn reconcile_once(&self, entry: &ReconcilerEntry) {
