@@ -125,17 +125,54 @@ impl Tree {
             self.nodes[n as usize].parent = NONE;
         }
     }
-    pub fn order(&self, children_first: bool) -> Vec<u32> {
+    pub fn order(&self, start: u32, children_first: bool) -> Vec<u32> {
         let mut out = Vec::new();
-        let mut stack = vec![self.root];
+        let mut stack = vec![start];
         while let Some(n) = stack.pop() {
-            out.push(n);
-            stack.extend(self.nodes[n as usize].kids.iter().rev());
+            if !self.mounts.iter().any(|m| m.0 == n) {
+                out.push(n);
+            }
+            let kids = self.nodes[n as usize].kids.iter().rev();
+            stack.extend(kids.filter(|k| !self.mounts.iter().any(|m| m.0 == **k)));
         }
         if children_first {
             out.reverse();
         }
         out
+    }
+    pub fn graft(&mut self, seat: u32, kind: u32, sub: &Tree, scope: u32) {
+        let at = self.nodes[seat as usize].spec;
+        let m = self.add(
+            seat,
+            NodeSpec {
+                kind,
+                field: 0,
+                sym: 0,
+                synth: true,
+                ..at
+            },
+        );
+        self.set_tag(m, intern("mount_root"), Val::sym("true"));
+        let mut map = vec![NONE; sub.nodes.len()];
+        for n in sub.order(sub.root, false) {
+            let x = &sub.nodes[n as usize];
+            let mut s = x.spec;
+            s.start_col += if s.start_row == 0 { at.start_col } else { 0 };
+            s.end_col += if s.end_row == 0 { at.start_col } else { 0 };
+            s.start_row += at.start_row;
+            s.end_row += at.start_row;
+            s.start += at.start;
+            s.end += at.start;
+            let p = if n == sub.root {
+                m
+            } else {
+                map[x.parent as usize]
+            };
+            map[n as usize] = self.add(p, s);
+            self.nodes[map[n as usize] as usize].tags = x.tags.clone();
+        }
+        self.set_tag(map[sub.root as usize], intern("root"), Val::sym("true"));
+        self.mounts.push((m, scope));
     }
 }
 

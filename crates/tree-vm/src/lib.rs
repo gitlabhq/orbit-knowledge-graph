@@ -609,8 +609,26 @@ impl Engine {
             }
         }
         let mut out = Vec::new();
-        let mut mounts = Vec::new();
-        run::walk(&self.plan, &mut store, &mut out, &mut mounts, meter)?;
+        let mount = |host: u32, grammar: &str, name: &str, text: &str| {
+            let host = &self.plan.scope_names[host as usize];
+            let route = self.routing.routes.iter().find(|r| r.name == *host)?;
+            let input = Input {
+                name,
+                grammar: Some(grammar),
+                print: Fingerprint::of(text.as_bytes()),
+                bytes: text.len() as u64,
+                content: Content::Text(text),
+            };
+            let (tree, _) = (self.frontend)
+                .build(grammar, &[input], &self.vocab, &self.config, meter)
+                .ok()?;
+            let scope = self.scope(&tree.grammar);
+            route
+                .embeds
+                .contains(&tree.grammar)
+                .then_some((tree, scope))
+        };
+        run::walk(&self.plan, &mut store, &mut out, &mount, meter)?;
         let held = held.into_iter().map(|h| (h.0, h.1, h.2)).collect();
         Ok((
             Session {

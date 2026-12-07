@@ -6,7 +6,8 @@ use crate::base::{Error, Loc, Val, intern};
 use crate::eval::{Body, Case, Cx, Function, Native, Program, Scope};
 use crate::load::{self, Y};
 use crate::store::{Block, Store};
-use crate::tree::NONE;
+use crate::term::Elem;
+use crate::tree::{NONE, Tree};
 use crate::{Meter, Stop};
 
 pub struct Pass {
@@ -29,13 +30,16 @@ pub struct Plan {
     pub phases: Vec<Phase>,
     pub passes: Vec<Vec<Vec<Pass>>>,
     pub scope_names: Vec<String>,
+    pub variants: FxHashMap<u32, Vec<Vec<Elem>>>,
+    pub mount_kind: u32,
     pub settings: Vec<FxHashMap<String, Vec<Vec<String>>>>,
     pub failures: FxHashMap<String, String>,
 }
 
 struct Module {
     name: String,
-    applies: Option<String>,
+    applies: Option<Vec<String>>,
+    when: Vec<Elem>,
     imports: Vec<String>,
     y: Y,
 }
@@ -97,12 +101,18 @@ pub fn plan(
     for (path, text) in modules {
         let y = load::yaml(path, text)?;
         let head = y.get("module").cloned().unwrap_or(Y::Map(Vec::new()));
-        let applies = match head.get("applies") {
-            Some(Y::Str(s)) if s == "all" => Some(String::new()),
-            Some(a @ Y::Map(_)) if a.get("when").is_none() => {
-                a.get("scope").map(|s| s.str().to_owned())
-            }
-            _ => None,
+        let applies = head.get("applies");
+        let when = applies
+            .and_then(|a| a.get("when"))
+            .map(Y::strs)
+            .unwrap_or_default()
+            .iter()
+            .map(|s| load::pattern(s))
+            .collect::<Result<_, _>>()?;
+        let applies = match applies {
+            Some(Y::Str(s)) if s == "all" => Some(Vec::new()),
+            Some(a) => a.get("scope").map(Y::strs),
+            None => None,
         };
         mods.push(Module {
             name: head
@@ -110,6 +120,7 @@ pub fn plan(
                 .map(|n| n.str().to_owned())
                 .unwrap_or_default(),
             applies,
+            when,
             imports: head.get("imports").map(Y::strs).unwrap_or_default(),
             y,
         });
@@ -143,116 +154,142 @@ pub fn plan(
     let mut passes = Vec::new();
     let mut scope_names = Vec::new();
     let mut settings = Vec::new();
+    let mut sees_of = Vec::new();
+    let mut variants = FxHashMap::default();
     let all: Vec<(String, Vec<String>)> = std::iter::once((String::new(), Vec::new()))
         .chain(scopes.iter().cloned())
         .collect();
-    for (scope, _) in &all {
-        let mut order: Vec<usize> = (0..mods.len())
-            .filter(|&i| mods[i].applies.as_deref() == Some(""))
+    let applies = |i: usize, scope: &str| {
+        mods[i]
+            .applies
+            .as_ref()
+            .is_some_and(|a| !scope.is_empty() && a.iter().any(|x| x == scope))
+    };
+    for (scope, sees) in &all {
+        let conds: Vec<usize> = (0..mods.len())
+            .filter(|&i| applies(i, scope) && !mods[i].when.is_empty())
             .collect();
-        let langs: Vec<usize> = (0..mods.len())
-            .filter(|&i| !scope.is_empty() && mods[i].applies.as_deref() == Some(scope.as_str()))
-            .collect();
-        let mut stack: Vec<String> = langs
-            .iter()
-            .flat_map(|&i| mods[i].imports.clone())
-            .collect();
-        let mut shared = Vec::new();
-        while let Some(n) = stack.pop() {
-            if let Some(i) = mods.iter().position(|m| m.name == n) {
-                if !shared.contains(&i) && !langs.contains(&i) {
-                    shared.push(i);
-                    stack.extend(mods[i].imports.iter().rev().cloned());
-                }
-            }
+        if !conds.is_empty() {
+            variants.insert(
+                scope_names.len() as u32,
+                conds.iter().map(|&i| mods[i].when.clone()).collect(),
+            );
         }
-        shared.sort();
-        order.extend(shared);
-        order.extend(langs);
-        let mut sc = base.clone();
-        let mut lists: FxHashMap<String, &Y> = FxHashMap::default();
-        let mut raw: FxHashMap<String, Vec<Y>> = FxHashMap::default();
-        for &i in &order {
-            for (k, v) in mods[i].y.get("data").map(Y::map).unwrap_or_default() {
-                let k = k.strip_prefix("override ").unwrap_or(k).to_owned();
-                let prev = raw.get(&k).cloned().unwrap_or_default();
-                let mut vals = Vec::new();
-                for x in v.list() {
-                    match x.str().strip_prefix('%') {
-                        Some(r) => match r.strip_prefix("shared.") {
-                            Some(_) => vals.extend(prev.iter().cloned()),
-                            None => vals.extend(raw.get(r).cloned().unwrap_or_default()),
-                        },
-                        None => vals.push(x.clone()),
+        for mask in 0..1usize << conds.len() {
+            let mut order: Vec<usize> = (0..mods.len())
+                .filter(|&i| mods[i].applies.as_ref().is_some_and(|a| a.is_empty()))
+                .collect();
+            let langs: Vec<usize> = (0..mods.len())
+                .filter(|&i| {
+                    applies(i, scope)
+                        && conds
+                            .iter()
+                            .position(|&c| c == i)
+                            .is_none_or(|b| mask >> b & 1 == 1)
+                })
+                .collect();
+            let mut stack: Vec<String> = langs
+                .iter()
+                .flat_map(|&i| mods[i].imports.clone())
+                .collect();
+            let mut shared = Vec::new();
+            while let Some(n) = stack.pop() {
+                if let Some(i) = mods.iter().position(|m| m.name == n) {
+                    if !shared.contains(&i) && !langs.contains(&i) {
+                        shared.push(i);
+                        stack.extend(mods[i].imports.iter().rev().cloned());
                     }
                 }
-                raw.insert(k, vals);
             }
-            for (name, n) in &named[i] {
-                match n {
-                    Named::Fn(f, ov) => {
-                        let s = intern(name);
-                        if let Some(prev) = sc.names.insert(s, *f) {
-                            if *ov {
-                                sc.names.insert(intern(&format!("shared.{name}")), prev);
-                            }
+            shared.sort();
+            order.extend(shared);
+            order.extend(langs);
+            let mut sc = base.clone();
+            let mut lists: FxHashMap<String, &Y> = FxHashMap::default();
+            let mut raw: FxHashMap<String, Vec<Y>> = FxHashMap::default();
+            for &i in &order {
+                for (k, v) in mods[i].y.get("data").map(Y::map).unwrap_or_default() {
+                    let k = k.strip_prefix("override ").unwrap_or(k).to_owned();
+                    let prev = raw.get(&k).cloned().unwrap_or_default();
+                    let mut vals = Vec::new();
+                    for x in v.list() {
+                        match x.str().strip_prefix('%') {
+                            Some(r) => match r.strip_prefix("shared.") {
+                                Some(_) => vals.extend(prev.iter().cloned()),
+                                None => vals.extend(raw.get(r).cloned().unwrap_or_default()),
+                            },
+                            None => vals.push(x.clone()),
                         }
                     }
-                    Named::List(y) => {
-                        lists.insert(name.clone(), y);
+                    raw.insert(k, vals);
+                }
+                for (name, n) in &named[i] {
+                    match n {
+                        Named::Fn(f, ov) => {
+                            let s = intern(name);
+                            if let Some(prev) = sc.names.insert(s, *f) {
+                                if *ov {
+                                    sc.names.insert(intern(&format!("shared.{name}")), prev);
+                                }
+                            }
+                        }
+                        Named::List(y) => {
+                            lists.insert(name.clone(), y);
+                        }
                     }
                 }
             }
-        }
-        let mut set: FxHashMap<String, Vec<Vec<String>>> = FxHashMap::default();
-        for (k, v) in &raw {
-            sc.data
-                .insert(intern(k), v.iter().map(|x| intern(x.str())).collect());
-            set.insert(k.clone(), v.iter().map(|x| x.strs()).collect());
-        }
-        settings.push(set);
-        let mut per_phase = Vec::new();
-        for ph in &phases {
-            let mut list: Vec<Pass> = Vec::new();
-            for &i in &order {
-                let Some(ps) = mods[i].y.get("phases").and_then(|p| p.get(&ph.name)) else {
-                    continue;
-                };
-                for pass in ps.list().iter().flat_map(|p| match p {
-                    Y::Str(n) => lists.get(n).map_or(Vec::new(), |y| y.list()),
-                    _ => vec![*p],
-                }) {
-                    let mut groups = Vec::new();
-                    for r in pass.get("rules").map(Y::list).unwrap_or_default() {
-                        rules(
-                            r,
-                            &lists,
-                            &sc,
-                            &functions,
-                            root,
-                            &mut compiled,
-                            &mut groups,
-                            0,
-                        )?;
-                    }
-                    let field = |k: &str| pass.get(k).map(|v| v.str().to_owned());
-                    list.push(Pass {
-                        name: field("name").unwrap_or_default(),
-                        before: field("before"),
-                        after: field("after"),
-                        repeat: field("repeat").is_some_and(|v| v == "true"),
-                        mounted: field("mounted").is_some_and(|v| v == "true"),
-                        groups,
-                    });
-                }
+            let mut set: FxHashMap<String, Vec<Vec<String>>> = FxHashMap::default();
+            for (k, v) in &raw {
+                sc.data
+                    .insert(intern(k), v.iter().map(|x| intern(x.str())).collect());
+                set.insert(k.clone(), v.iter().map(|x| x.strs()).collect());
             }
-            per_phase.push(arrange(list));
+            settings.push(set);
+            let mut per_phase = Vec::new();
+            for ph in &phases {
+                let mut list: Vec<Pass> = Vec::new();
+                for &i in &order {
+                    let Some(ps) = mods[i].y.get("phases").and_then(|p| p.get(&ph.name)) else {
+                        continue;
+                    };
+                    for pass in ps.list().iter().flat_map(|p| match p {
+                        Y::Str(n) => lists.get(n).map_or(Vec::new(), |y| y.list()),
+                        _ => vec![*p],
+                    }) {
+                        let mut groups = Vec::new();
+                        for r in pass.get("rules").map(Y::list).unwrap_or_default() {
+                            rules(
+                                r,
+                                &lists,
+                                &sc,
+                                &functions,
+                                root,
+                                &mut compiled,
+                                &mut groups,
+                                0,
+                            )?;
+                        }
+                        let field = |k: &str| pass.get(k).map(|v| v.str().to_owned());
+                        list.push(Pass {
+                            name: field("name").unwrap_or_default(),
+                            before: field("before"),
+                            after: field("after"),
+                            repeat: field("repeat").is_some_and(|v| v == "true"),
+                            mounted: field("mounted").is_some_and(|v| v == "true"),
+                            groups,
+                        });
+                    }
+                }
+                per_phase.push(arrange(list));
+            }
+            passes.push(per_phase);
+            program_scopes.push(sc);
+            scope_names.push(scope.clone());
+            sees_of.push(sees.clone());
         }
-        passes.push(per_phase);
-        program_scopes.push(sc);
-        scope_names.push(scope.clone());
     }
-    for (i, (_, sees)) in all.iter().enumerate() {
+    for (i, sees) in sees_of.iter().enumerate() {
         let mut v: Vec<u32> = sees
             .iter()
             .filter_map(|s| scope_names.iter().position(|n| n == s))
@@ -272,6 +309,14 @@ pub fn plan(
         phases,
         passes,
         scope_names,
+        variants,
+        mount_kind: intern(
+            p.get("modules")
+                .and_then(|m| m.get("core"))
+                .and_then(|m| m.get("kinds"))
+                .and_then(|m| m.get("mount"))
+                .map_or("", Y::str),
+        ),
         settings,
         failures,
     })
@@ -370,13 +415,61 @@ fn arrange(mut list: Vec<Pass>) -> Vec<Pass> {
     list
 }
 
+pub type Mount<'a> = dyn Fn(u32, &str, &str, &str) -> Option<(Tree, u32)> + 'a;
+
+fn cx<'a>(plan: &'a Plan, store: &'a mut Store, out: &'a mut Vec<u8>, scope: usize) -> Cx<'a> {
+    Cx {
+        program: &plan.program,
+        store,
+        anchor: Loc::default(),
+        scope,
+        reads: vec![Vec::new()],
+        busy: Default::default(),
+        cyclic: false,
+        out,
+        mounts: Vec::new(),
+        steps: 0,
+    }
+}
+
 pub fn walk(
     plan: &Plan,
     store: &mut Store,
     out: &mut Vec<u8>,
-    mounts: &mut Vec<(Loc, String, String)>,
+    mount: &Mount<'_>,
     meter: &Meter,
 ) -> Result<(), Stop> {
+    for (&base, conds) in &plan.variants {
+        let files: Vec<usize> = (0..store.files.len())
+            .filter(|&f| store.files[f].scope == base)
+            .collect();
+        let mut mask = 0;
+        let mut sink = Vec::new();
+        let mut c = cx(plan, store, &mut sink, base as usize);
+        for (b, terms) in conds.iter().enumerate() {
+            let hit = files.iter().any(|&f| {
+                let order = c.store.files[f]
+                    .tree
+                    .order(c.store.files[f].tree.root, false);
+                order.into_iter().any(|n| {
+                    terms.iter().any(|t| {
+                        c.matches(
+                            t,
+                            Loc {
+                                tree: f as u32,
+                                node: n,
+                            },
+                            &mut Vec::new(),
+                        )
+                    })
+                })
+            });
+            mask |= (hit as u32) << b;
+        }
+        for f in files {
+            store.files[f].scope = base + mask;
+        }
+    }
     for (pi, phase) in plan.phases.iter().enumerate() {
         let mut seen: Vec<Option<Vec<(Block, u64)>>> = vec![None; store.files.len()];
         let mut chunks = vec![Vec::new(); seen.len()];
@@ -387,25 +480,35 @@ pub fn walk(
                     .is_none_or(|r| r.iter().any(|(b, v)| store.version(*b) != *v))
         }) {
             meter.spend()?;
-            let scope = store.files[f].scope as usize;
+            let host = store.files[f].scope as usize;
             let mut reads = Vec::new();
             chunks[f].clear();
-            for pass in &plan.passes[scope][pi] {
-                if pass.mounted || pass.groups.is_empty() {
-                    continue;
+            let mut regions = vec![(NONE, host, None)];
+            let mut i = 0;
+            while let Some(&(start, scope, outer)) = regions.get(i) {
+                let own = plan.passes[scope][pi].iter().filter(|p| !p.mounted);
+                let hosted = outer
+                    .map(|o: usize| plan.passes[o][pi].iter().filter(|p| p.mounted))
+                    .into_iter()
+                    .flatten();
+                for pass in hosted.chain(own) {
+                    while run_pass(
+                        plan,
+                        store,
+                        &mut chunks[f],
+                        mount,
+                        (f as u32, start, scope),
+                        pass,
+                        phase.children_first,
+                        &mut reads,
+                    ) && pass.repeat
+                    {}
                 }
-                while run_pass(
-                    plan,
-                    store,
-                    &mut chunks[f],
-                    mounts,
-                    f as u32,
-                    scope,
-                    pass,
-                    phase.children_first,
-                    &mut reads,
-                ) && pass.repeat
-                {}
+                if i == 0 {
+                    let mounts = &store.files[f].tree.mounts;
+                    regions.extend(mounts.iter().map(|&(m, s)| (m, s as usize, Some(host))));
+                }
+                i += 1;
             }
             seen[f] = Some(reads);
         }
@@ -419,27 +522,22 @@ fn run_pass(
     plan: &Plan,
     store: &mut Store,
     out: &mut Vec<u8>,
-    mounts: &mut Vec<(Loc, String, String)>,
-    f: u32,
-    scope: usize,
+    mount: &Mount<'_>,
+    (f, start, scope): (u32, u32, usize),
     pass: &Pass,
     children_first: bool,
     reads: &mut Vec<(Block, u64)>,
 ) -> bool {
-    let order = store.files[f as usize].tree.order(children_first);
+    if pass.groups.is_empty() {
+        return false;
+    }
+    let tree = &store.files[f as usize].tree;
+    let order = tree.order(
+        if start == NONE { tree.root } else { start },
+        children_first,
+    );
     let mut changed = false;
-    let mut cx = Cx {
-        program: &plan.program,
-        store,
-        anchor: Loc::default(),
-        scope,
-        reads: vec![Vec::new()],
-        busy: Default::default(),
-        cyclic: false,
-        out,
-        mounts,
-        steps: 0,
-    };
+    let mut cx = cx(plan, store, out, scope);
     let root = plan.program.root;
     for n in order {
         for g in &pass.groups {
@@ -463,6 +561,13 @@ fn run_pass(
             cx.store.tree_mut(f).replace(n, &new);
             changed = true;
             break;
+        }
+        for (seat, text, grammar) in std::mem::take(&mut cx.mounts) {
+            let name = cx.store.files[seat.tree as usize].tree.name.clone();
+            if let Some((t, s)) = mount(scope as u32, &grammar, &name, &text) {
+                let tree = cx.store.tree_mut(seat.tree);
+                tree.graft(seat.node, plan.mount_kind, &t, s);
+            }
         }
     }
     reads.extend(

@@ -80,7 +80,7 @@ pub struct Cx<'a> {
     pub busy: FxHashSet<(u32, Vec<Val>)>,
     pub cyclic: bool,
     pub out: &'a mut Vec<u8>,
-    pub mounts: &'a mut Vec<(Loc, String, String)>,
+    pub mounts: Vec<(Loc, String, String)>,
     pub steps: u64,
 }
 
