@@ -201,13 +201,9 @@ fn write_node_table(out: &mut String, entity: &str, entries: &IndexMap<i64, &Pro
 
 fn write_edge_table(out: &mut String, edges: &[GraphEdge]) {
     let has_path = edges.iter().any(|edge| edge.path_id.is_some());
-    let has_depth = edges.iter().any(|edge| edge.depth.is_some());
     let mut columns = vec!["from", "from_id", "type", "to", "to_id"];
     if has_path {
         columns.extend(["path_id", "step"]);
-    }
-    if has_depth {
-        columns.push("depth");
     }
     write_header(out, 0, "edges", edges.len(), &columns);
     for edge in edges {
@@ -223,10 +219,6 @@ fn write_edge_table(out: &mut String, edges: &[GraphEdge]) {
             write_optional(out, edge.path_id);
             out.push(',');
             write_optional(out, edge.step);
-        }
-        if has_depth {
-            out.push(',');
-            write_optional(out, edge.depth);
         }
         out.push('\n');
     }
