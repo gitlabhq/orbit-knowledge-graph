@@ -17,6 +17,7 @@ use crate::api::lane::Lane;
 use crate::ports::events::{EventConsumer, EventDelivery, EventStream, StartPolicy, StreamEvent};
 
 const LANE_HEADER: &str = "Orbit-Lane";
+const NEW_CONSUMER_INACTIVE_THRESHOLD: Duration = Duration::from_secs(60 * 60);
 
 pub(super) struct NatsEventStream {
     jetstream: jetstream::Context,
@@ -52,6 +53,7 @@ impl NatsEventStream {
             ack_policy: AckPolicy::Explicit,
             ack_wait: self.ack_wait,
             max_ack_pending: i64::try_from(consumer.max_in_flight).unwrap_or(i64::MAX),
+            inactive_threshold: inactive_threshold(consumer.start_from),
             ..Default::default()
         };
         let created = self
@@ -207,5 +209,12 @@ fn deliver_policy(start_from: StartPolicy) -> DeliverPolicy {
     match start_from {
         StartPolicy::Beginning => DeliverPolicy::All,
         StartPolicy::New => DeliverPolicy::New,
+    }
+}
+
+fn inactive_threshold(start_from: StartPolicy) -> Duration {
+    match start_from {
+        StartPolicy::Beginning => Duration::ZERO,
+        StartPolicy::New => NEW_CONSUMER_INACTIVE_THRESHOLD,
     }
 }

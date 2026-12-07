@@ -15,6 +15,7 @@ const TASK_SUBJECTS: &str = "orbit.engine.task.>";
 const EVENT_STREAM: &str = "ORBIT_ENGINE_EVENTS";
 const EVENT_SUBJECT: &str = "orbit.done.>";
 const EVENT_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
+const EVENT_MAX_BYTES: i64 = 256 * 1024 * 1024;
 const STATE_BUCKET: &str = "orbit_engine_state";
 pub(super) const DELETED_ENTRY_TTL: Duration = Duration::from_secs(1);
 const STATE_STREAM: &str = "KV_orbit_engine_state";
@@ -55,6 +56,7 @@ pub(super) async fn open_resources(
             name: EVENT_STREAM.to_owned(),
             subjects: vec![EVENT_SUBJECT.to_owned()],
             max_age: EVENT_RETENTION,
+            max_bytes: EVENT_MAX_BYTES,
             num_replicas: settings.replicas,
             ..Default::default()
         })

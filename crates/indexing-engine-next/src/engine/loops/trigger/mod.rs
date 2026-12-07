@@ -40,10 +40,8 @@ struct TimerSource {
 pub(crate) fn list_event_sources(registry: &Registry) -> Vec<EventSource> {
     let mut sources = Vec::new();
     for entry in registry.list_planners() {
-        for (index, trigger) in entry.triggers.iter().enumerate() {
-            let Some((consumer, batch, linger)) =
-                build_event_consumer(trigger, format!("{}.{index}", entry.name))
-            else {
+        for trigger in &entry.triggers {
+            let Some((consumer, batch, linger)) = build_event_consumer(trigger, entry.name) else {
                 continue;
             };
             sources.push(EventSource {
@@ -73,7 +71,7 @@ pub(super) async fn serve_triggers(engine: &Engine, stop: watch::Receiver<bool>)
 
 fn build_event_consumer(
     trigger: &Trigger,
-    name: String,
+    planner_name: &str,
 ) -> Option<(EventConsumer, usize, Duration)> {
     match trigger {
         Trigger::Stream {
@@ -82,7 +80,7 @@ fn build_event_consumer(
             linger,
         } => Some((
             EventConsumer {
-                name,
+                name: format!("{planner_name}.stream.{}", subjects.join("-")),
                 subjects: subjects.iter().map(ToString::to_string).collect(),
                 max_in_flight: *batch,
                 start_from: StartPolicy::New,
@@ -92,7 +90,7 @@ fn build_event_consumer(
         )),
         Trigger::Done(done) => Some((
             EventConsumer {
-                name,
+                name: format!("{planner_name}.done.{}", done.worker()),
                 subjects: vec![done_subject(done.worker())],
                 max_in_flight: DONE_BATCH,
                 start_from: StartPolicy::Beginning,
@@ -218,16 +216,30 @@ async fn linger_for_more(
     batch: &mut Vec<EventDelivery>,
     stop: &mut watch::Receiver<bool>,
 ) -> anyhow::Result<Linger> {
-    let deadline = engine.backend.clock.now().await + source.linger;
+    let now = engine.backend.clock.now().await;
+    let deadline = now + source.linger;
+    let renew_every = engine.backend.lease_rules.renew_every;
+    let mut next_renew = now + renew_every;
     while batch.len() < source.batch {
         let now = engine.backend.clock.now().await;
         let Some(remaining) = remaining_until(deadline, now) else {
             break;
         };
+        if remaining_until(next_renew, now).is_none() {
+            renew_deliveries(engine, source.planner_name, batch).await;
+            next_renew = now + renew_every;
+        }
+        let until_renew = remaining_until(next_renew, now).unwrap_or(renew_every);
+        let wait = remaining.min(until_renew);
         tokio::select! {
             biased;
             () = wait_for_stop(stop) => return Ok(Linger::Stopped),
-            () = engine.backend.clock.sleep(remaining) => break,
+            () = engine.backend.clock.sleep(wait) => {
+                if wait == remaining {
+                    break;
+                }
+                continue;
+            }
             () = stream.wait_for_ready(&source.consumer) => {}
         }
         let missing = source.batch - batch.len();
@@ -273,51 +285,83 @@ async fn fire_timer(engine: &Engine, source: &TimerSource) {
     }
 }
 
+struct PendingDelivery {
+    delivery_count: u64,
+    in_flight: Box<dyn InFlight>,
+}
+
 async fn plan_and_settle(engine: &Engine, source: &EventSource, batch: Vec<EventDelivery>) {
-    let count = batch.len();
-    let delivery_count = batch
-        .iter()
-        .map(|delivery| delivery.delivery_count)
-        .max()
-        .unwrap_or(1);
-    let (events, in_flight): (Vec<StreamEvent>, Vec<Box<dyn InFlight>>) = batch
+    let (events, pending): (Vec<StreamEvent>, Vec<PendingDelivery>) = batch
         .into_iter()
-        .map(|delivery| (delivery.event, delivery.in_flight))
+        .map(|delivery| {
+            let item = PendingDelivery {
+                delivery_count: delivery.delivery_count,
+                in_flight: delivery.in_flight,
+            };
+            (delivery.event, item)
+        })
         .unzip();
 
     let planned = tokio::select! {
         biased;
-        never = keep_in_flight(engine, source.planner_name, &in_flight) => match never {},
+        never = keep_in_flight(engine, source.planner_name, &pending) => match never {},
         planned = plan_by_source_lane(engine, source, events) => planned,
     };
 
-    let attempt = usize::try_from(delivery_count.saturating_sub(1)).unwrap_or(usize::MAX);
-    let settled = match (planned, RETRY_BACKOFF.get(attempt)) {
-        (Ok(()), _) => ack_all(&in_flight).await,
-        (Err(error), Some(retry_after)) => {
-            let failure = Failure::new("plan_failed", error);
-            let failed = TriggerStep::PlanFailed {
-                failure,
-                retry_after: *retry_after,
-            };
-            observe_trigger(engine, source.planner_name, failed).await;
-            nack_all(&in_flight, *retry_after).await
-        }
-        (Err(error), None) => {
-            let failure = Failure::new("plan_failed", error);
-            let dropped = TriggerStep::Dropped {
-                events: count,
-                failure,
-            };
-            observe_trigger(engine, source.planner_name, dropped).await;
-            ack_all(&in_flight).await
-        }
+    let settled = match planned {
+        Ok(()) => ack_all(&pending).await,
+        Err(error) => settle_failed_plan(engine, source.planner_name, &pending, error).await,
     };
-
     if let Err(error) = settled {
         let failed = TriggerStep::SettleFailed(Failure::new("settle_failed", error));
         observe_trigger(engine, source.planner_name, failed).await;
     }
+}
+
+async fn settle_failed_plan(
+    engine: &Engine,
+    planner: &'static str,
+    pending: &[PendingDelivery],
+    error: PlanError,
+) -> anyhow::Result<()> {
+    let decisions: Vec<Option<Duration>> = pending
+        .iter()
+        .map(|item| retry_delay(item.delivery_count))
+        .collect();
+    let shortest_retry = decisions.iter().copied().flatten().min();
+    let dropped = decisions.iter().filter(|delay| delay.is_none()).count();
+    let failure = Failure::new("plan_failed", error);
+
+    if let Some(retry_after) = shortest_retry {
+        let failed = TriggerStep::PlanFailed {
+            failure: failure.clone(),
+            retry_after,
+        };
+        observe_trigger(engine, planner, failed).await;
+    }
+    if dropped > 0 {
+        let dropped_step = TriggerStep::Dropped {
+            events: dropped,
+            failure,
+        };
+        observe_trigger(engine, planner, dropped_step).await;
+    }
+
+    let settlements = pending
+        .iter()
+        .zip(decisions)
+        .map(|(item, delay)| async move {
+            match delay {
+                Some(delay) => item.in_flight.nack(delay).await,
+                None => item.in_flight.ack().await,
+            }
+        });
+    first_error(join_all(settlements).await)
+}
+
+fn retry_delay(delivery_count: u64) -> Option<Duration> {
+    let attempt = usize::try_from(delivery_count.saturating_sub(1)).unwrap_or(usize::MAX);
+    RETRY_BACKOFF.get(attempt).copied()
 }
 
 async fn plan_by_source_lane(
@@ -335,12 +379,12 @@ async fn plan_by_source_lane(
 async fn keep_in_flight(
     engine: &Engine,
     planner: &'static str,
-    in_flight: &[Box<dyn InFlight>],
+    pending: &[PendingDelivery],
 ) -> Infallible {
     let every = engine.backend.lease_rules.renew_every;
     loop {
         engine.backend.clock.sleep(every).await;
-        let results = join_all(in_flight.iter().map(|item| item.ack_progress())).await;
+        let results = join_all(pending.iter().map(|item| item.in_flight.ack_progress())).await;
         if let Err(error) = first_error(results) {
             let failed = TriggerStep::SettleFailed(Failure::new("ack_progress_failed", error));
             observe_trigger(engine, planner, failed).await;
@@ -348,12 +392,21 @@ async fn keep_in_flight(
     }
 }
 
-async fn ack_all(in_flight: &[Box<dyn InFlight>]) -> anyhow::Result<()> {
-    first_error(join_all(in_flight.iter().map(|item| item.ack())).await)
+async fn renew_deliveries(engine: &Engine, planner: &'static str, deliveries: &[EventDelivery]) {
+    let results = join_all(
+        deliveries
+            .iter()
+            .map(|delivery| delivery.in_flight.ack_progress()),
+    )
+    .await;
+    if let Err(error) = first_error(results) {
+        let failed = TriggerStep::SettleFailed(Failure::new("ack_progress_failed", error));
+        observe_trigger(engine, planner, failed).await;
+    }
 }
 
-async fn nack_all(in_flight: &[Box<dyn InFlight>], delay: Duration) -> anyhow::Result<()> {
-    first_error(join_all(in_flight.iter().map(|item| item.nack(delay))).await)
+async fn ack_all(pending: &[PendingDelivery]) -> anyhow::Result<()> {
+    first_error(join_all(pending.iter().map(|item| item.in_flight.ack())).await)
 }
 
 async fn release_batch(engine: &Engine, planner: &'static str, deliveries: &[EventDelivery]) {

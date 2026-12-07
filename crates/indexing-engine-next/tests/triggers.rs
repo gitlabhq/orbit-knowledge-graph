@@ -2,6 +2,7 @@ mod support;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use anyhow::anyhow;
 use async_trait::async_trait;
@@ -335,4 +336,78 @@ async fn a_shutdown_during_linger_returns_pulled_events_to_the_stream() {
             "1s test.worker/default task:1 done",
         ]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fresh_event_in_a_mixed_batch_keeps_its_own_retry_budget() {
+    let kit = Testkit::start(Engine::builder().module(|engine| {
+        engine
+            .worker(TestWorker::default())
+            .planner(flaky(usize::MAX));
+    }));
+
+    kit.publish_events("tasks.changed", &[1u64]).await;
+    tokio::time::sleep(Duration::from_secs(6 * 60 + 11) + Duration::from_millis(500)).await;
+    kit.publish_events("tasks.changed", &[2u64]).await;
+    kit.run_until_idle().await;
+
+    let dropped_counts: Vec<String> = kit
+        .timeline()
+        .into_iter()
+        .filter(|line| line.contains("dropped"))
+        .collect();
+    assert_eq!(
+        dropped_counts.len(),
+        2,
+        "each event drops only after its own 5 tries: {:?}",
+        kit.timeline()
+    );
+    assert!(
+        dropped_counts
+            .iter()
+            .all(|line| line.contains("dropped 1 event:")),
+        "a fresh event must not drop with an exhausted redelivery: {:?}",
+        kit.timeline()
+    );
+}
+
+#[derive(Clone, Default)]
+struct LongLingerPlanner {
+    seen: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+#[async_trait]
+impl Planner for LongLingerPlanner {
+    const NAME: &'static str = "long.linger.planner";
+
+    fn triggers() -> Vec<Trigger> {
+        vec![Trigger::Stream {
+            subjects: &["linger.events"],
+            batch: 10,
+            linger: Duration::from_secs(45),
+        }]
+    }
+
+    async fn plan(&self, _ctx: &mut PlanContext, fired: Fired) -> Result<(), PlanError> {
+        if let Fired::Events(batch) = fired {
+            self.seen
+                .lock()
+                .extend(batch.payloads().map(<[u8]>::to_vec));
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_linger_longer_than_the_ack_wait_delivers_each_event_once() {
+    let planner = LongLingerPlanner::default();
+    let seen = Arc::clone(&planner.seen);
+    let kit = Testkit::start(Engine::builder().module(|engine| {
+        engine.planner(planner);
+    }));
+
+    kit.publish_events("linger.events", &[1u64]).await;
+    kit.run_until_idle().await;
+
+    assert_eq!(seen.lock().len(), 1);
 }

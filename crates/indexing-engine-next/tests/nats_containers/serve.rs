@@ -2,6 +2,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_nats::jetstream::{self, stream};
 use async_trait::async_trait;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -162,6 +163,85 @@ async fn a_done_trigger_fires_its_planner_on_nats() {
     let _ = serving.await;
 
     assert_eq!(*outputs.lock(), 1);
+}
+
+#[derive(Clone, Default)]
+struct LongLingerNatsPlanner {
+    payloads: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+#[async_trait]
+impl Planner for LongLingerNatsPlanner {
+    const NAME: &'static str = "serve.long.linger";
+
+    fn triggers() -> Vec<Trigger> {
+        vec![Trigger::Stream {
+            subjects: &["siphon.linger"],
+            batch: 10,
+            linger: Duration::from_millis(2500),
+        }]
+    }
+
+    async fn plan(&self, _ctx: &mut PlanContext, fired: Fired) -> Result<(), PlanError> {
+        if let Fired::Events(batch) = fired {
+            self.payloads
+                .lock()
+                .extend(batch.payloads().map(<[u8]>::to_vec));
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_linger_longer_than_the_ack_wait_delivers_each_event_once_on_nats() {
+    let (client, _container) = connect_to_empty_nats().await;
+    let jetstream = jetstream::new(client.clone());
+    jetstream
+        .create_stream(stream::Config {
+            name: "SIPHON_LINGER".to_owned(),
+            subjects: vec!["siphon.linger".to_owned()],
+            ..Default::default()
+        })
+        .await
+        .expect("the foreign stream is created");
+
+    let steps = TaskSteps::default();
+    let planner = LongLingerNatsPlanner::default();
+    let payloads = Arc::clone(&planner.payloads);
+    let backend = open_backend(client, SETTINGS)
+        .await
+        .expect("the pod opens the NATS resources");
+    let engine = build_engine_builder(steps, true, move |module| {
+        module.planner(planner);
+    })
+    .build(backend)
+    .expect("the engine builds on NATS");
+
+    let shutdown = Arc::new(Notify::new());
+    let serving = tokio::spawn({
+        let engine = engine.clone();
+        let shutdown = Arc::clone(&shutdown);
+        async move { engine.serve(shutdown.notified()).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    jetstream
+        .publish("siphon.linger", "only-once".into())
+        .await
+        .expect("publish starts")
+        .await
+        .expect("NATS stores the event");
+
+    for _ in 0..80 {
+        if !payloads.lock().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    shutdown.notify_one();
+    let _ = serving.await;
+
+    assert_eq!(*payloads.lock(), [b"only-once".to_vec()]);
 }
 
 fn build_engine_builder(

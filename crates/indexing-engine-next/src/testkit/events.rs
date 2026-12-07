@@ -114,23 +114,12 @@ impl EventLog {
 
     fn find_next_ready(&self, consumer: &EventConsumer, now: Instant) -> Option<Instant> {
         let cursor = self.consumers.get(&consumer.name)?;
-        let in_flight = cursor.count_in_flight(now);
-        if in_flight >= cursor.max_in_flight {
-            return cursor
-                .pending
-                .iter()
-                .filter_map(|entry| match entry.state {
-                    DeliveryState::InFlightUntil(at) => Some(at),
-                    DeliveryState::ReadyAt(_) | DeliveryState::Acked => None,
-                })
-                .min();
-        }
         let earliest_pending = cursor
             .pending
             .iter()
             .filter_map(PendingEvent::next_delivery)
             .min();
-        if self.has_unseen_matching(cursor) {
+        if cursor.count_unacked() < cursor.max_in_flight && self.has_unseen_matching(cursor) {
             return Some(earliest_pending.map_or(now, |at| at.min(now)));
         }
         earliest_pending
@@ -138,10 +127,10 @@ impl EventLog {
 }
 
 impl ConsumerCursor {
-    fn count_in_flight(&self, now: Instant) -> usize {
+    fn count_unacked(&self) -> usize {
         self.pending
             .iter()
-            .filter(|entry| matches!(entry.state, DeliveryState::InFlightUntil(at) if at > now))
+            .filter(|entry| entry.state != DeliveryState::Acked)
             .count()
     }
 }
@@ -196,11 +185,10 @@ impl EventStream for MemoryEventStream {
             let Some(cursor) = consumers.get_mut(&consumer.name) else {
                 return Ok(Vec::new());
             };
-            let in_flight = cursor.count_in_flight(now);
-            let limit = max.min(cursor.max_in_flight.saturating_sub(in_flight));
+            let mut unacked = cursor.count_unacked();
 
             for (pending_index, entry) in cursor.pending.iter_mut().enumerate() {
-                if claimed.len() == limit {
+                if claimed.len() == max {
                     break;
                 }
                 if !entry.is_deliverable_at(now) {
@@ -215,7 +203,10 @@ impl EventStream for MemoryEventStream {
                 ));
             }
 
-            while claimed.len() < limit && cursor.next < events.len() {
+            while claimed.len() < max
+                && unacked < cursor.max_in_flight
+                && cursor.next < events.len()
+            {
                 let event_index = cursor.next;
                 cursor.next += 1;
                 if !matches_any(&cursor.subjects, &events[event_index].subject) {
@@ -227,6 +218,7 @@ impl EventStream for MemoryEventStream {
                     state: DeliveryState::InFlightUntil(now + ACK_WAIT),
                     deliveries: 1,
                 });
+                unacked += 1;
                 claimed.push((events[event_index].clone(), 1, pending_index));
             }
         }

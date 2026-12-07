@@ -699,6 +699,7 @@ async fn check_every_event_contract(harness: &Harness) {
     a_consumer_reads_only_its_subjects_in_order(events).await;
     a_consumer_starting_at_new_events_skips_prior_events(events).await;
     in_flight_events_hold_back_later_ones_until_acked(events).await;
+    nacked_events_hold_their_max_in_flight_slots_during_backoff(events).await;
     an_unacked_event_comes_back_after_the_ack_wait(harness, events).await;
     a_progress_ack_restarts_the_event_ack_wait(harness, events).await;
     a_negative_ack_brings_events_back_after_their_delay_with_their_count(harness, events).await;
@@ -755,6 +756,32 @@ async fn in_flight_events_hold_back_later_ones_until_acked(events: &dyn EventStr
     let next = pull_events_within(events, &reader, 1, Duration::from_secs(2)).await;
     assert_eq!(payloads_of(&next), [b"3"]);
     ack_events(&next).await;
+}
+
+async fn nacked_events_hold_their_max_in_flight_slots_during_backoff(events: &dyn EventStream) {
+    publish_events(events, "orbit.done.nack_cap", &[1, 2, 3]).await;
+    let reader = consumer(
+        "nack-cap",
+        &["orbit.done.nack_cap"],
+        2,
+        StartPolicy::Beginning,
+    );
+
+    let first = pull_events_within(events, &reader, 2, Duration::from_secs(2)).await;
+    assert_eq!(payloads_of(&first), [b"1", b"2"]);
+    for delivery in &first {
+        delivery
+            .in_flight
+            .nack(Duration::from_secs(5))
+            .await
+            .expect("the stream takes the negative ack");
+    }
+
+    let during_backoff = pull_events_within(events, &reader, 2, DELAY).await;
+    assert!(
+        during_backoff.is_empty(),
+        "nacked events still count toward max_in_flight during backoff"
+    );
 }
 
 async fn an_unacked_event_comes_back_after_the_ack_wait(
