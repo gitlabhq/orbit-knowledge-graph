@@ -39,7 +39,7 @@ impl Env {
             deny_ttl: Duration::from_secs(
                 std::env::var("ORBIT_QUOTA_E2E_DENY_TTL_SECS")
                     .map(|v| v.parse().unwrap())
-                    .unwrap_or(60),
+                    .unwrap_or(300),
             ),
         })
     }
@@ -127,12 +127,12 @@ async fn orbit_limits_against_customers_dot() {
     );
     assert_eq!(
         check(
-            "2. limit 0 (shared gate, allow was not cacheable)",
+            "2. limit 0 (shared gate keeps the cached allow until its max-age)",
             &shared,
             &env
         )
         .await,
-        Err(DEACTIVATED.into())
+        Ok(())
     );
 
     env.set_limit(&env.reached_limit);
