@@ -802,13 +802,13 @@ fn descent(src: &str) -> Result<Option<String>, &'static str> {
                     return Err("a rule with a descent has no when");
                 }
                 let reach = match stop {
-                    Some(stop) => format!("reach($ROOT, child, '({stop})')"),
-                    None => "reach($ROOT, child)".to_owned(),
+                    Some(stop) => format!("reach($DESCENT, child, '({stop})')"),
+                    None => "reach($DESCENT, child)".to_owned(),
                 };
                 let head = src[..i].trim_end();
                 let tail = &src[slash + 1 + close..];
                 return Ok(Some(format!(
-                    "{head}{tail} when intersect({reach}, '{inner}')"
+                    "$DESCENT:{head}{tail} when intersect({reach}, '{inner}')"
                 )));
             }
             _ => {}

@@ -89,7 +89,6 @@ stages:
         - '(global_statement $$$N:identifier)': '(global_names $$$N=>global_name)'
         - '(nonlocal_statement $$$N:identifier)': '(nonlocal_names $$$N=>nonlocal_name)'
         - '(assignment left: $N right: $R:__lambda)': '(__def (__defname @$N $N) (__lambda) $R)'
-        - '(assignment left: (attribute object: (identifier "self") attribute: $N) type: $T:type)': '(__def (__defname @$N) (__field_def) (__binding (__ivar @$N) (__ssa_typed @$T)))'
         - '(assignment left: $N type: $T:type)': '(__def (__defname @$N $N) (__field_def))'
         - '(typed_default_parameter name: $N type: (type $T) value: $V)': '(__binding @$N (__ssa_typed @$T $T) (__rhs @$V $V))'
         - '(typed_default_parameter name: $N type: (type $T))': '(__binding @$N (__ssa_typed @$T))'
