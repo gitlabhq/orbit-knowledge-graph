@@ -90,11 +90,6 @@
           "type": "string",
           "description": "Relationship type from the ontology (e.g. AUTHORED, MEMBER_OF, CONTAINS)."
         },
-        "depth": {
-          "type": "integer",
-          "description": "For variable-length traversals (max_hops > 1), the hop count. Absent on single-hop edges.",
-          "minimum": 1
-        },
         "path_id": {
           "type": "integer",
           "description": "For path finding queries, identifies which path this edge belongs to. Absent for non-path queries.",
