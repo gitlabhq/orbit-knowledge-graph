@@ -7,7 +7,7 @@ use tree_vm::{Node, Val};
 pub(super) enum Act {
     Leave,
     Fork(Option<u32>),
-    LoopHeader(u32),
+    LoopHeader,
     Bind {
         target: u32,
         values: Option<u32>,
@@ -27,7 +27,6 @@ pub(super) trait Walk<'t> {
     fn def_at(&mut self, name: &str, node: u32) -> Vals;
     fn record(&mut self, c: Node<'t>);
     fn visit(&mut self, c: Node<'t>, stack: &mut Vec<Step>);
-    fn deferrable(&mut self, call: Node<'t>) -> bool;
     fn binding_order(
         &mut self,
         c: Node<'t>,
@@ -66,12 +65,16 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
         self.span("ssa phi sccs", |cx| {
             cx.write().graph.remove_redundant_phi_sccs()
         });
-        self.span("ssa deferred", |cx| {
-            let pending: Vec<u32> = cx.write().pending.keys().copied().collect();
-            for call in pending {
-                let found = cx.deferred(cx.jump(cx.groups().loc(call)));
-                cx.write().late.insert(call, found);
-            }
+        self.span("ssa resolve", |cx| {
+            let reads = std::mem::take(&mut cx.write().reads);
+            let seen = reads
+                .iter()
+                .map(|(&id, read)| {
+                    let found = cx.state().resolve(read);
+                    (id, cx.vals(&found))
+                })
+                .collect();
+            cx.write().seen = seen;
         });
         let s = self.write();
         s.chains.clear();
@@ -83,7 +86,7 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
         match act {
             Act::Leave => self.leave(),
             Act::Fork(sink) => self.fork(sink.map(|n| self.jump(self.groups().loc(n)))),
-            Act::LoopHeader(node) => self.loop_header(self.jump(self.groups().loc(node))),
+            Act::LoopHeader => self.loop_header(),
             Act::Bind {
                 target,
                 values,
@@ -121,7 +124,7 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
         let (k, id) = (self.state().k, self.groups().id(c));
         if c.sym_opt().is_some() && !self.state().read_outside.contains(&id) {
             let found = self.read(c);
-            self.write().seen.insert(id, found);
+            self.write().reads.insert(id, found);
         }
         if c.is(k.call) || c.is(k.decorator) {
             let wildcards = std::sync::Arc::clone(&self.state().wildcards);
@@ -192,9 +195,6 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
         {
             children = Some(Vec::new());
         }
-        if c.is(k.call) && !c.has_tag(t.implicit_self) && self.deferrable(c) {
-            self.defer(c);
-        }
         if c.is(k.binding)
             && let Some(steer) = self.binding_order(c, &mut exits)
         {
@@ -249,9 +249,9 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
                             .skip(1),
                     );
                     children = Some(vec![head, vec![self.groups().id(b)], rest]);
-                    between = Some(Act::LoopHeader(self.groups().id(c)));
+                    between = Some(Act::LoopHeader);
                 }
-                None => self.loop_header(c),
+                None => self.loop_header(),
             }
             exits.push(Act::Leave);
         }
@@ -279,12 +279,6 @@ impl<'t> Walk<'t> for Cx<'_, 't, Ssa> {
                 }
             }
         }
-    }
-
-    fn deferrable(&mut self, call: Node<'t>) -> bool {
-        let k = self.state().k;
-        call.child(k.callee)
-            .is_some_and(|callee| !callee.child(k.member).is_some_and(|m| m.has(k.dispatch)))
     }
 
     fn binding_order(

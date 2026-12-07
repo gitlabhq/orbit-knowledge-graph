@@ -41,11 +41,7 @@ enum Frame {
     Loop(BlockId),
 }
 
-#[derive(Clone)]
-enum Pending {
-    Callee(Value),
-    Receiver(Value, Vec<Value>),
-}
+type Read = SmallVec<[Value; 2]>;
 
 type Undo = Vec<(u32, Option<(u32, usize)>)>;
 
@@ -78,20 +74,25 @@ pub struct State {
     statics: FxHashMap<u32, Value>,
     keys: FxHashMap<Key, u32>,
     fields: FxHashMap<u32, FxHashMap<u32, u32>>,
-    loops: Vec<(BlockId, u32, u32)>,
-    loop_ends: FxHashMap<u32, u32>,
-    assigned: FxHashMap<u32, Vec<u32>>,
     wildcard: u32,
     wildcards: Arc<Vec<u32>>,
-    pending: FxHashMap<u32, Pending>,
     bound: FxHashSet<u32>,
     walking: bool,
     walked: bool,
+    reads: FxHashMap<u32, Read>,
     seen: FxHashMap<u32, Vals>,
     read_outside: FxHashSet<u32>,
-    late: FxHashMap<u32, Vals>,
     wild_at: FxHashMap<u32, Arc<Vec<u32>>>,
     chains: FxHashMap<u32, u32>,
+}
+
+impl State {
+    fn resolve(&self, read: &[Value]) -> Vec<Value> {
+        read.iter()
+            .map(|value| self.graph.resolve_value(value))
+            .find(|found| !found.is_empty())
+            .unwrap_or_default()
+    }
 }
 
 impl Module for Ssa {
@@ -135,8 +136,16 @@ static FUNCTIONS: &[Function<Ssa>] = &[
         if let Some(seen) = cx.settled().seen.get(&id) {
             return seen.clone();
         }
+        let s = cx.settled();
+        if let Some(found) = s.reads.get(&id).map(|read| s.resolve(read)) {
+            return cx.vals(&found);
+        }
         match cx.state().walking {
-            true => cx.read(c),
+            true => {
+                let read = cx.read(c);
+                let found = cx.state().resolve(&read);
+                cx.vals(&found)
+            }
             false => {
                 cx.walked();
                 cx.state().seen.get(&id).cloned().unwrap_or_default()
@@ -153,19 +162,6 @@ static FUNCTIONS: &[Function<Ssa>] = &[
         };
         slot.map_or_else(Vals::new, |slot| Val::Sym(slot).one())
     }),
-    function!(reads [tree, state], writes [], cache off, "pending", [one], |cx, a| {
-        cx.walked();
-        let call = cx.groups().id(node(cx, a, 0));
-        match cx.state().pending.get(&call) {
-            Some(Pending::Callee(..)) => a[0].clone(),
-            _ => Vals::new(),
-        }
-    }),
-    function!(reads [tree, state], writes [], cache off, "deferred", [one], |cx, a| {
-        cx.walked();
-        let call = cx.groups().id(node(cx, a, 0));
-        cx.state().late.get(&call).cloned().unwrap_or_default()
-    }),
     function!(reads [tree, state], writes [], cache off, "wildcards", [one], |cx, a| {
         cx.walked();
         let call = cx.groups().id(node(cx, a, 0));
@@ -179,11 +175,8 @@ pub(super) trait Flow<'t> {
     fn fork(&mut self, sink: Option<Node<'t>>);
     fn yields(&mut self, values: &[Val], from: Option<Node<'t>>);
     fn join(&mut self);
-    fn loop_header(&mut self, c: Node<'t>);
+    fn loop_header(&mut self);
     fn leave(&mut self);
-    fn defer(&mut self, call: Node<'t>);
-    fn deferred(&mut self, call: Node<'t>) -> Vals;
-    fn pending(&mut self, callee: Node<'t>) -> Option<Value>;
 }
 
 impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
@@ -247,18 +240,8 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
         }
     }
 
-    fn loop_header(&mut self, c: Node<'t>) {
-        if self.state().loop_ends.is_empty() {
-            let (ends, assigned) = loop_spans(self.state().k, self.root().host_root(), |c| {
-                self.groups().id(c)
-            });
-            let s = self.write();
-            (s.loop_ends, s.assigned) = (ends, assigned);
-        }
-        let id = self.groups().id(c);
+    fn loop_header(&mut self) {
         let s = self.write();
-        let end = s.loop_ends[&id];
-        s.loops.push((s.cur, id, end));
         let (header, body) = s.graph.begin_loop(s.cur);
         s.cur = body;
         s.frames.push(Frame::Loop(header));
@@ -292,91 +275,11 @@ impl<'t> Flow<'t> for Cx<'_, 't, Ssa> {
                 };
             }
             Some(Frame::Loop(header)) => {
-                s.loops.pop();
                 s.cur = s.graph.finish_loop(header, s.cur);
             }
             None => {}
         }
     }
-
-    fn defer(&mut self, call: Node<'t>) {
-        let k = self.state().k;
-        let Some(callee) = call.child(k.callee) else {
-            return;
-        };
-        if let Some(value) = self.pending(callee) {
-            let id = self.groups().id(call);
-            self.write().pending.insert(id, Pending::Callee(value));
-            return;
-        }
-        let Some(object) = callee.child(k.member).and_then(|m| m.child(k.object)) else {
-            return;
-        };
-        let leaf = !self.state().loops.is_empty() && object.children().next().is_none();
-        if let Some(phi) = leaf.then(|| self.read_phi(object.sym())).flatten() {
-            let seen = self.lookup(object.sym());
-            let id = self.groups().id(call);
-            let s = self.write();
-            s.pending.insert(id, Pending::Receiver(phi, seen));
-        }
-    }
-
-    fn deferred(&mut self, call: Node<'t>) -> Vals {
-        let id = self.groups().id(call);
-        let Some(pending) = self.state().pending.get(&id).cloned() else {
-            return Vals::new();
-        };
-        let found = match pending {
-            Pending::Callee(value) => self.state().graph.resolve_value(&value),
-            Pending::Receiver(value, seen) => {
-                let mut found = self.state().graph.resolve_value(&value);
-                found.retain(|value| !seen.contains(value));
-                found
-            }
-        };
-        self.vals(&found)
-    }
-
-    fn pending(&mut self, callee: Node<'t>) -> Option<Value> {
-        if let Some(slot) = self.field_slot(callee) {
-            return Some(self.read_value(slot));
-        }
-        callee.sym_opt().and_then(|sym| self.read_phi(sym))
-    }
-}
-
-fn loop_spans<'t>(
-    k: Kinds,
-    root: Node<'t>,
-    id: impl Fn(Node<'t>) -> u32,
-) -> (FxHashMap<u32, u32>, FxHashMap<u32, Vec<u32>>) {
-    let (mut ends, mut assigned) = (FxHashMap::default(), FxHashMap::<u32, Vec<u32>>::default());
-    let mut stack = vec![(root, false)];
-    let mut last = id(root);
-    while let Some((node, leaving)) = stack.pop() {
-        if leaving {
-            ends.insert(id(node), last + 1);
-            continue;
-        }
-        last = id(node);
-        if node.is(k.import) || node.is(k.import_type) {
-            for name in node.subtree() {
-                assigned.entry(name.sym()).or_default().push(last);
-            }
-            continue;
-        }
-        let assigns = [k.binding, k.defname, k.alias, k.ssa_hint]
-            .into_iter()
-            .any(|kind| node.is(kind));
-        if assigns || node.has(k.declaration) {
-            assigned.entry(node.sym()).or_default().push(last);
-        }
-        if node.is(k.ssa_loop) {
-            stack.push((node, true));
-        }
-        stack.extend(node.children_rev().map(|child| (child, false)));
-    }
-    (ends, assigned)
 }
 
 fn is_class(k: Kinds, c: Node<'_>) -> bool {

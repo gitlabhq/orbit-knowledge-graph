@@ -32,26 +32,22 @@ stages:
           calls: { to: 'targets($ROOT, true) | callable', site: $ROOT }
           imports: { to: 'targets($ROOT, true) | imported', site: $ROOT, resolution: 'resolution(TARGET)' }
           type_flow: { to: 'targets($ROOT, true) | produced', site: $ROOT, resolution: 'resolution(TARGET)' }
-      - '(__call $C:(__callee $M?:__member)) when $ROOT | mod.ssa.pending':
+      - '(__call (__callee $M:__member|__ivar)) when $M | read':
           type_flow:
             - { to: '$M | receiver_calls', site: $ROOT, resolution: 'resolution(TARGET)' }
-            - { to: '$ROOT | mod.ssa.deferred | produced', site: $ROOT, resolution: 'resolution(TARGET)' }
-          calls: { to: '$ROOT | mod.ssa.deferred | callable', site: $ROOT }
-          imports: { to: '$ROOT | mod.ssa.deferred | imported', site: $ROOT, resolution: 'resolution(TARGET)' }
+            - { to: '$M | read | produced', site: $ROOT, resolution: 'resolution(TARGET)' }
+          calls: { to: '$M | read | callable', site: $ROOT }
+          imports: { to: '$M | read | imported', site: $ROOT, resolution: 'resolution(TARGET)' }
       - '(__call (__callee $M:(__member $O:__object)))':
           type_flow:
             - { to: '$M | receiver_calls', site: $ROOT, resolution: 'resolution(TARGET)' }
             - { to: '$O | type | unmatched(text($M), site_role($M)) | produced', site: $ROOT, resolution: 'resolution(TARGET)' }
             - { to: '$O | chain_head | type | typed_calls', site: $ROOT, resolution: 'resolution(TARGET)' }
-            - { to: '$ROOT | mod.ssa.deferred | unmatched(text($M), site_role($M)) | produced', site: $ROOT, resolution: 'resolution(TARGET)' }
           calls:
             - { to: '$O | type | member(text($M), site_role($M))', site: $ROOT }
             - { to: '$O | type | unmatched(text($M), site_role($M)) | callable', site: $ROOT }
-            - { to: '$ROOT | mod.ssa.deferred | member(text($M), site_role($M))', site: $ROOT }
-            - { to: '$ROOT | mod.ssa.deferred | unmatched(text($M), site_role($M)) | callable', site: $ROOT }
           imports:
             - { to: '$O | type | unmatched(text($M), site_role($M)) | imported', site: $ROOT, resolution: 'resolution(TARGET)' }
-            - { to: '$ROOT | mod.ssa.deferred | unmatched(text($M), site_role($M)) | imported', site: $ROOT, resolution: 'resolution(TARGET)' }
       - '(__call (__callee (__member)))': none
       - '(__call (__callee $I:__ivar))':
           calls: { to: 'lookup(text($I), site_role($ROOT), first(reach($ROOT, scope, 1), $ROOT) | class)', site: $ROOT }

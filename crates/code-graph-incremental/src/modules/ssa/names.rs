@@ -1,6 +1,4 @@
-use std::sync::Arc;
-
-use super::{BlockId, Flow, Frame, Key, Kinds, Ssa, Value, Values};
+use super::{BlockId, Flow, Frame, Key, Kinds, Read, Ssa, Value, Values};
 use tree_vm::Node;
 use tree_vm::ext::{Cx, Vals};
 
@@ -25,11 +23,10 @@ pub(super) trait Names<'t> {
     fn bind_import(&mut self, import: Node<'t>, shadows: bool, type_only: u32);
     fn inline_module(&mut self, import: Node<'t>) -> Option<Node<'t>>;
     fn bind_from_def(&mut self, module: Node<'t>, name: Node<'t>, local: u32) -> bool;
-    fn name_block(&mut self, name: u32) -> BlockId;
     fn read_value(&mut self, binding: u32) -> Value;
-    fn read_phi(&mut self, name: u32) -> Option<Value>;
-    fn lookup(&mut self, name: u32) -> Vec<Value>;
-    fn read(&mut self, c: Node<'t>) -> Vals;
+    fn name_read(&mut self, name: u32) -> Read;
+    fn lookup(&mut self, name: u32) -> Vals;
+    fn read(&mut self, c: Node<'t>) -> Read;
 }
 
 impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
@@ -217,13 +214,13 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
                 && self
                     .lookup(local)
                     .iter()
-                    .any(|v| matches!(v, Value::LocalDef(_)))
+                    .any(|v| v.loc().is_some_and(|l| self.jump(l).is(k.def)))
             {
                 continue;
             }
             if local == self.state().wildcard {
                 let id = self.groups().id(name);
-                Arc::make_mut(&mut self.write().wildcards).push(id);
+                std::sync::Arc::make_mut(&mut self.write().wildcards).push(id);
             }
             self.define(name, local, Value::ImportRef(self.groups().id(name)));
             let binding = self.binding(local);
@@ -247,10 +244,7 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
         let mut module = self
             .lookup(syms.known_sym(first))
             .into_iter()
-            .find_map(|v| match v {
-                Value::LocalDef(d) => Some(self.jump(self.groups().loc(d))),
-                _ => None,
-            })?;
+            .find_map(|v| v.loc().map(|l| self.jump(l)).filter(|n| n.is(k.def)))?;
         for segment in segments {
             module = child_def(k, module, syms.known_sym(segment))?;
         }
@@ -270,30 +264,10 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
                 .into_iter()
                 .collect(),
         };
-        let id = self.groups().id(name);
         for &(bind_as, def) in &targets {
             self.define(name, bind_as, Value::LocalDef(def));
-            let s = self.state();
-            if !s.loops.is_empty() {
-                let positions = s.assigned.entry(bind_as).or_default();
-                if let Err(at) = positions.binary_search(&id) {
-                    positions.insert(at, id);
-                }
-            }
         }
         !targets.is_empty()
-    }
-
-    fn name_block(&mut self, name: u32) -> BlockId {
-        let s = self.state();
-        let assigned = s.assigned.get(&name).map_or(&[][..], Vec::as_slice);
-        let inner = s.loops.partition_point(|&(_, start, end)| {
-            let first = assigned.partition_point(|&at| at < start);
-            assigned.get(first).is_some_and(|&at| at < end)
-        });
-        s.loops
-            .get(inner)
-            .map_or(s.cur, |&(preheader, ..)| preheader)
     }
 
     fn read_value(&mut self, binding: u32) -> Value {
@@ -304,40 +278,35 @@ impl<'t> Names<'t> for Cx<'_, 't, Ssa> {
         }
     }
 
-    fn read_phi(&mut self, name: u32) -> Option<Value> {
+    fn name_read(&mut self, name: u32) -> Read {
         let binding = self.binding(name);
-        let block = self.name_block(name);
-        let value = self.state().graph.read_variable_internal(binding, block);
-        matches!(value, Value::Phi(_)).then_some(value)
+        let s = self.state();
+        let cur = s.cur;
+        [cur, BlockId(0)]
+            .into_iter()
+            .map(|block| s.graph.read_variable_internal(binding, block))
+            .collect()
     }
 
-    fn lookup(&mut self, name: u32) -> Vec<Value> {
-        let binding = self.binding(name);
-        for block in [self.name_block(name), BlockId(0)] {
-            let found = self.state().graph.read_variable(binding, block);
-            if !found.is_empty() {
-                return found;
-            }
-        }
-        Vec::new()
+    fn lookup(&mut self, name: u32) -> Vals {
+        let read = self.name_read(name);
+        let found = self.state().resolve(&read);
+        self.vals(&found)
     }
 
-    fn read(&mut self, c: Node<'t>) -> Vals {
+    fn read(&mut self, c: Node<'t>) -> Read {
         let k = self.state().k;
         if c.has(k.qualifier) {
-            let found = self.lookup_static(c.sym());
-            return self.vals(found.as_slice());
+            return self.lookup_static(c.sym()).into_iter().collect();
         }
-        if let Some(slot) = self.field_slot(c) {
-            let value = self.read_value(slot);
-            let found = self.state().graph.resolve_value(&value);
-            return self.vals(&found);
+        let callee = c.parent().filter(|p| c.is(k.ivar) && p.is(k.callee));
+        if let Some(slot) = self.field_slot(callee.unwrap_or(c)) {
+            return [self.read_value(slot)].into_iter().collect();
         }
-        if c.is(k.member) {
-            return Vals::new();
+        if c.is(k.member) || callee.is_some() {
+            return Read::new();
         }
-        let found = self.lookup(c.sym());
-        self.vals(&found)
+        self.name_read(c.sym())
     }
 }
 

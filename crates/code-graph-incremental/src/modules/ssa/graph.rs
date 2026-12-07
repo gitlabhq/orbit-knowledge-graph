@@ -532,24 +532,17 @@ impl SsaEngine {
         }
     }
 
-    fn forward(&mut self, value: &Value) -> Value {
+    fn forward(&self, value: &Value) -> Value {
         let mut end = value.clone();
         while let Value::Phi(phi) = end
             && let Some(next) = &self.replaced[phi.0 as usize]
         {
             end = next.clone();
         }
-        let mut cur = value.clone();
-        while let Value::Phi(phi) = cur
-            && let Some(next) = self.replaced[phi.0 as usize].as_mut()
-            && *next != end
-        {
-            cur = std::mem::replace(next, end.clone());
-        }
         end
     }
 
-    pub(crate) fn resolve_value(&mut self, value: &Value) -> Vec<Value> {
+    pub(crate) fn resolve_value(&self, value: &Value) -> Vec<Value> {
         let value = &self.forward(value);
         if !matches!(value, Value::Phi(_)) {
             return match value {

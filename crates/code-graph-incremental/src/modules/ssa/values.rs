@@ -133,9 +133,9 @@ impl<'t> Values<'t> for Cx<'_, 't, Ssa> {
         if sym == 0 {
             return Value::Opaque;
         }
-        let block = self.name_block(sym);
         let binding = self.binding(sym);
-        match self.state().graph.read_variable_internal(binding, block) {
+        let s = self.state();
+        match s.graph.read_variable_internal(binding, s.cur) {
             Value::Undefined => Value::Opaque,
             Value::LocalDef(def) if super::is_class(k, self.jump(self.groups().loc(def))) => {
                 Value::Type(def)
