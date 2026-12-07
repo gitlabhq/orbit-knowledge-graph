@@ -1,16 +1,52 @@
 mod support;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
 use anyhow::anyhow;
+use async_trait::async_trait;
+use indexing_engine_next::backend::{Backend, Delivery, TaskMessage, TaskQueue};
 use indexing_engine_next::prelude::*;
 use indexing_engine_next::testkit::Testkit;
+use indexing_engine_next::testkit::memory::MemoryBackend;
 use indexing_engine_next::{Engine, EngineConfig};
 use indexing_engine_next::{LaneConfig, LaneId, MAX_TASK_AGE};
-use std::time::Duration;
 
 use support::{
     BIG, ExclusivePlanner, ExclusiveWorker, HOUR, MINUTE, Run, SECOND, TestPlanner, TestWorker,
     big_lane, events, nonzero, task_key, tenant,
 };
+
+struct RenameFirstWorker {
+    queue: Arc<dyn TaskQueue>,
+    renamed: AtomicBool,
+}
+
+#[async_trait]
+impl TaskQueue for RenameFirstWorker {
+    async fn publish(&self, message: TaskMessage) -> anyhow::Result<()> {
+        self.queue.publish(message).await
+    }
+
+    async fn pull(&self, lane: &LaneId, max: usize) -> anyhow::Result<Vec<Delivery>> {
+        let mut deliveries = self.queue.pull(lane, max).await?;
+        if let Some(first) = deliveries.first_mut()
+            && !self.renamed.swap(true, Ordering::SeqCst)
+        {
+            first.message.worker = "future.worker".to_owned();
+        }
+        Ok(deliveries)
+    }
+
+    async fn wait_for_ready(&self, lane: &LaneId) {
+        self.queue.wait_for_ready(lane).await;
+    }
+
+    async fn wait_until_closed(&self) -> anyhow::Error {
+        self.queue.wait_until_closed().await
+    }
+}
 
 fn store_did_not_answer() -> Run {
     Run::Error(anyhow!("the store did not answer").into())
@@ -437,6 +473,38 @@ async fn the_age_of_a_task_counts_from_its_first_start_not_from_its_submit() {
             "2h test.worker/default task:2 deferred, redeliver in 1m",
             "2h1m test.worker/default task:2 started attempt 1",
             "2h1m test.worker/default task:2 done",
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unregistered_worker_delivery_is_redelivered_as_incompatible() {
+    let memory = MemoryBackend::default();
+    let backend = memory.backend();
+    let backend = Backend {
+        queue: Arc::new(RenameFirstWorker {
+            queue: Arc::clone(&backend.queue),
+            renamed: AtomicBool::new(false),
+        }),
+        ..backend
+    };
+    let builder = Engine::builder().module(|engine| {
+        engine
+            .worker(TestWorker::default())
+            .planner(TestPlanner::default());
+    });
+    let kit = Testkit::start_on(builder, memory, backend);
+
+    kit.fire::<TestPlanner>(events([1])).await;
+    kit.run_until_idle().await;
+
+    assert_eq!(
+        kit.timeline(),
+        [
+            "0s test.worker/default task:1 submitted",
+            "0s future.worker/default task:1 incompatible, redeliver in 30s",
+            "30s test.worker/default task:1 started attempt 1",
+            "30s test.worker/default task:1 done",
         ]
     );
 }

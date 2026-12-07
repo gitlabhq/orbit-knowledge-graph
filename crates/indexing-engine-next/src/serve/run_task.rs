@@ -4,7 +4,6 @@ use std::fmt::Display;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use anyhow::anyhow;
 use tokio::sync::OwnedSemaphorePermit;
 
 use super::Runner;
@@ -65,9 +64,9 @@ impl Runner {
 
         match self.registry.find_worker(&delivery.message.worker) {
             Some(worker) => Ok(worker.clone()),
-            None => Err(FailedRun::Error(TaskError::permanent(anyhow!(
-                "no module on this pod registered the worker"
-            )))),
+            None => Err(FailedRun::Error(TaskError::incompatible(
+                "worker_not_registered",
+            ))),
         }
     }
 
