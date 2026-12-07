@@ -1,0 +1,51 @@
+name: "PHP: every local in a chained assignment takes the assigned value's type"
+
+fixtures:
+  - path: src/Probe.php
+    content: |
+      <?php
+      namespace App;
+
+      class Client
+      {
+          public function get() {}
+      }
+
+      class Holder
+      {
+          private $client;
+
+          public function ivarInner()
+          {
+              $c = $this->client = new Client();
+              $c->get();
+          }
+      }
+
+      function outer() { $c = $d = new Client(); $c->get(); }
+      function inner() { $c = $d = new Client(); $d->get(); }
+      function triple() { $a = $b = $c = new Client(); $a->get(); }
+      function tripleMiddle() { $a = $b = $c = new Client(); $b->get(); }
+      function plain($x) { $c = $d = $x; $c->get(); }
+
+tests:
+  - name: "every local in a chained assignment is typed"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["outer", "inner", "triple", "tripleMiddle", "ivarInner"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 5 }
+      - { row: { caller: outer, owner: Client } }
+      - { row: { caller: inner, owner: Client } }
+      - { row: { caller: triple, owner: Client } }
+      - { row: { caller: tripleMiddle, owner: Client } }
+      - { row: { caller: ivarInner, owner: Client } }
+
+  - name: "Control: a chained assignment from an untyped parameter is not linked"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "plain" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
