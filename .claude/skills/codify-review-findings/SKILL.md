@@ -1,14 +1,15 @@
 ---
-name: rust-pattern-rl
+name: codify-review-findings
 description: >-
   Distill review findings, stepback refactors, and recurring Rust bugs into
-  deterministic ast-grep rules and concise crate AGENTS.md patterns after an MR
-  or implementation run. Use after a human review, agent review, or stepback
-  refactor to tighten the feedback loop for future runs.
+  deterministic clippy, ast-grep, or architecture rules and concise crate
+  AGENTS.md patterns after an MR or implementation run. Use after a human
+  review, agent review, or stepback refactor so the same finding does not
+  repeat.
 version: 1.0.0
 ---
 
-# Rust pattern RL loop
+# Codify review findings
 
 Turn each real design or review finding into a permanent, low-cost guardrail.
 Prefer deterministic checks over prose so agents fail fast without burning context.
@@ -35,9 +36,9 @@ Pick the highest rung that fits without false positives:
 
 | Rung | Mechanism | Use when |
 | --- | --- | --- |
-| 1 | Compiler or type system | Parse-time types or visibility (`FromStr`, `NonZeroDuration`, private fields) can eliminate the invalid state. |
-| 2 | Deterministic `ast-grep` rule | The violation has a clear syntax signature (forbidden import, banned API, wrong mutex, term leak). Add it under `scripts/linting/engine/rules/` with tests in `rule-tests/`. |
-| 3 | Backend or contract test | The invariant is behavioral across adapters (moved-task publish, shutdown mid-linger, poison header termination). Add it to `tests/nats_containers/contracts.rs` or `tests/`. |
+| 1 | Compiler, types, or `clippy` | Parse-time types, visibility, or crate-level `clippy` lints (`FromStr`, `NonZeroDuration`, `cognitive_complexity`) can eliminate the invalid state. |
+| 2 | Deterministic `ast-grep` rule | The violation has a clear syntax signature (forbidden import, banned API, wrong mutex, vague name, term leak). Add it under `scripts/linting/engine/rules/` with tests in `rule-tests/`. |
+| 3 | Architecture or contract test | The invariant is structural or behavioral across adapters (exhaustive module registry, `AGENTS.md` line cap, moved-task publish, shutdown mid-linger, poison header termination). Add it to `tests/architecture.rs` or `tests/nats_containers/contracts.rs`. |
 | 4 | Crate `AGENTS.md` pattern | The rule needs design judgment that static checks cannot express (pull state machines over generic callbacks, keeping ports thin). |
 
 ### 3. Apply and verify
@@ -46,14 +47,14 @@ Pick the highest rung that fits without false positives:
    - Write the rule YAML and its `valid` and `invalid` cases in `rule-tests/`.
    - Run `mise run lint:logs` (or `mise run lint:engine`) to confirm every rule test passes and the codebase is clean.
 2. For an `AGENTS.md` update:
-   - Keep each rule to 2 to 4 short sentences (under 25 words per sentence).
+   - Keep each rule to 2 to 4 short sentences (under 25 words per sentence) and stay within the 60-line cap.
    - Condense or merge as the file grows, and delete prose once a Rung 1 or Rung 2 check replaces it.
-   - Run `mise exec -- uv run --quiet scripts/linting/prose_lint.py <file>` to confirm zero prose-lint findings.
+   - Run `mise run engine:verify` to confirm `prose_lint.py` and `tests/architecture.rs` pass.
 3. Confirm the new check catches the original failing snippet before committing.
 
 ### 4. Report the delta
 
 Summarize in three lines:
-- What failure mode was learned.
+- What failure mode was codified.
 - Which rung it landed on and the file path.
 - What command proved it catches the failure and passes on current code.

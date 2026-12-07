@@ -27,8 +27,8 @@ Register any new top-level `src/` module in `tests/architecture.rs` and `scripts
 - **Parse at the boundary, keep wire types lean:** Validate names, durations, and config invariants in `FromStr` or `Deserialize`. Keep ledger metadata (`replay_of`) out of queue wire messages (`TaskMessage`).
 - **Concrete, generic naming:** Use concrete verb-plus-object names and avoid vague verbs or suffixes, domain terms, Kubernetes terms (`pod`), code comments, and `ast-grep-ignore`.
 
-## Verification and RL loop
+## Verification and feedback
 
 - Fast gate: `mise run engine:verify`
 - Real NATS suite without Docker: start `nats-server -js -p 14329 -sd <tmpdir>` and run `ENGINE_TEST_NATS_URL="nats://127.0.0.1:14329" cargo test -p indexing-engine-next --test nats_containers -- --test-threads=1`
-- After a review or stepback, run the `rust-pattern-rl` skill. Enforce new rules in `src/lib.rs`, `clippy.toml`, `scripts/linting/engine/rules/`, or `tests/architecture.rs` before adding prose here.
+- After a review or stepback, run the `codify-review-findings` skill. Enforce new rules in `src/lib.rs`, `clippy.toml`, `scripts/linting/engine/rules/`, or `tests/architecture.rs` before adding prose here.
