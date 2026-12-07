@@ -346,3 +346,26 @@ cases:
     expect:
       node_count: 3
       has_more: true
+
+  - name: search_property_named_type_keeps_entity_type
+    description: A Job's type property is left out of the node's properties, so it cannot replace the entity type
+    config:
+      redaction:
+        allow:
+          ci_build: [7000]
+      extra_seed:
+        gl_job:
+          - { id: 7000, name: build, type: "Ci::Build", status: success, project_id: 1000, traversal_path: "1/600/100/1000/" }
+    query:
+      json: |
+        {"query_type": "traversal", "nodes": [{"id": "j", "entity": "Job", "node_ids": [7000], "columns": ["name", "type"]}], "limit": 10}
+      gql: |
+        MATCH (j:Job {id: 7000}) RETURN j.name, j.type LIMIT 10
+    expect:
+      node_count: 1
+      nodes:
+        Job:
+          ids: [7000]
+          rows:
+            - { id: 7000, name: build }
+          prop_absent: [type]

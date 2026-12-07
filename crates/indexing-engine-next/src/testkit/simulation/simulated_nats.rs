@@ -3,7 +3,7 @@ use std::time::Duration;
 use super::FaultBudget;
 use super::ports::build_backend;
 use super::world::{ACK_WAIT_TICKS, Actor, SharedWorld, StepOrder, TICK, ticks_in};
-use crate::backend::Backend;
+use crate::ports::Backend;
 
 pub struct SimulatedNats {
     world: SharedWorld,

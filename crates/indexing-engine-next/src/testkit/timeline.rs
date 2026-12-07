@@ -3,12 +3,12 @@ use std::time::UNIX_EPOCH;
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
-use crate::config::format_duration;
-use crate::event::{
+use crate::api::config::format_duration;
+use crate::api::lane::LaneId;
+use crate::ports::observer::{
     EngineEvent, Observer, ReconcileEvent, ReconcileStep, TaskEvent, TaskStep, TriggerEvent,
     TriggerStep,
 };
-use crate::lane::LaneId;
 
 #[derive(Default)]
 pub(super) struct Timeline {

@@ -48,9 +48,7 @@ async fn semantic_aggregate_and_nested_cte_codegen_execute() {
             arrow::util::display::array_value_to_string(result[0].column(0), 0).unwrap(),
             expected
         );
-        let Node::Query(arm) = ast else {
-            unreachable!()
-        };
+        let Node::Query(arm) = ast;
         let union = Node::Query(Box::new(Query {
             select: vec![SelectExpr::new(Expr::int(0), "n")],
             from: TableRef::scan("system.one", "one"),

@@ -7,10 +7,6 @@ use orbit_observability::query::engine as spec;
 
 use crate::error::QueryError;
 
-#[cfg(test)]
-pub(crate) static COUNT_ERR_HITS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
 pub static METRICS: LazyLock<QueryEngineMetrics> = LazyLock::new(QueryEngineMetrics::new);
 
 #[derive(Clone)]
@@ -48,8 +44,6 @@ impl<T, E: Into<QueryError>> CountErr<T, E> for std::result::Result<T, E> {
                     <&str>::from(qe.rejection_reason()),
                 )],
             );
-            #[cfg(test)]
-            COUNT_ERR_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             qe
         })
     }

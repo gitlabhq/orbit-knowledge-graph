@@ -24,3 +24,5 @@ physical:
         - (Project f.id AS id, f._deleted AS _deleted, f.path AS path (_))
         - (Project d.id AS id, d._deleted AS _deleted, d.name AS name (_))
       reject: ["(Deduplicate Final (_))", "(Scan Table(gl_code_edge) ...)"]
+    sql:
+      contains: ["AS f WHERE (f._deleted = false) UNION ALL SELECT d.id AS d_id"]

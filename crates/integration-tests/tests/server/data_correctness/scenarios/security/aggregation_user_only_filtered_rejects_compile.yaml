@@ -1,0 +1,18 @@
+description: User-only aggregation rejects at compile for non-admin even when a filter that is not administrator-only narrows the User
+
+query:
+  json: |
+    {
+      "query_type": "aggregation",
+      "nodes": [{
+        "id": "u", "entity": "User", "columns": ["username"],
+        "filters": {"username": "target"}
+      }],
+      "aggregations": [{"count": "u", "as": "hit"}],
+      "limit": 1
+    }
+  gql: |
+    MATCH (u:User {username: 'target'}) RETURN count(u) AS hit LIMIT 1
+
+expect:
+  compile_error: restrict
