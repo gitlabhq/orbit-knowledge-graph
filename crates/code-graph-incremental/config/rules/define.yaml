@@ -179,7 +179,8 @@ define:
     cache: on
     body:
       '(__call $K:(__callee "/./")) when read($K)': 'read_targets($ROOT, $K, implicit)'
-      '(__call $K:(__callee "/./")) when implicit': 'members(scope_or_self($ROOT) | class, text($K), cursor_role($ROOT))'
+      '(__call $K:(__callee "/./")) when implicit': 'implicit_members(scope_or_self($ROOT) | class, $ROOT, text($K))'
+  implicit_members(owner, site, name): 'members(owner, name, cursor_role(site))'
   read_targets(ROOT, K, implicit):
     body:
       '_ when read_member(K)': 'read_member(K) | member_for($ROOT)'
