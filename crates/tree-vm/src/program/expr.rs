@@ -108,7 +108,6 @@ pub struct Scope<'a> {
     pub owner: Option<u8>,
     pub indexes: &'a RefCell<Vec<IndexSpec>>,
     pub regexes: &'a RefCell<Vec<regex::Regex>>,
-    pub tables: &'a HashMap<String, (u16, Vec<String>)>,
     pub effects: bool,
     pub shared: Option<(u16, usize)>,
     pub renames: &'a [(&'a str, &'a str)],
@@ -445,23 +444,9 @@ impl Scope<'_> {
         let at = call.at;
         let mut args = Vec::new();
         self.piped(call, &mut args)?;
-        let mut named: Option<(Vec<String>, Vec<Option<Expr>>)> = None;
         let mut regions = 0;
         let is_expr = |arg: Node<'_>| rule(arg) == Rule::expr;
         for (n, &arg) in call.args.iter().enumerate() {
-            if let (Some((names, values)), Rule::named) = (&mut named, rule(arg)) {
-                let name = text(first(arg));
-                let slot = names.iter().position(|n| n == name).ok_or_else(|| {
-                    fail(
-                        at,
-                        "unknown_shape_value",
-                        format!("the shape has no value {name}"),
-                    )
-                })?;
-                let value = arg.children().nth(1).expect("a named value");
-                values[slot] = Some(self.expr(value)?);
-                continue;
-            }
             let declared = self.declared;
             match sig[(args.len() - regions).min(sig.len().saturating_sub(1))] {
                 Arg::Edge => {
@@ -530,15 +515,6 @@ impl Scope<'_> {
                     })?;
                     args.push(Expr::Lit(Val::Int(key)));
                 }
-                Arg::Shape => {
-                    let name = word(arg).filter(|_| is_expr(arg)).unwrap_or_default();
-                    let (id, names) = self.tables.get(name).cloned().ok_or_else(|| {
-                        fail(at, "unknown_row_shape", format!("no row shape {name}"))
-                    })?;
-                    args.push(Expr::Lit(Val::Int(u32::from(id))));
-                    let values = vec![None; names.len()];
-                    named = Some((names, values));
-                }
                 Arg::Regex => {
                     let lit = is_expr(arg)
                         .then(|| bare(arg))
@@ -577,9 +553,6 @@ impl Scope<'_> {
                     }
                 },
             }
-        }
-        if let Some((_, values)) = named {
-            args.extend(values.into_iter().map(|v| v.unwrap_or(Expr::Empty)));
         }
         Ok(args)
     }

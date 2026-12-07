@@ -31,6 +31,7 @@ serde = { workspace = true }
 serde-saphyr = { workspace = true }
 smallvec = { workspace = true }
 stacker = { workspace = true }
+tempfile = { workspace = true }
 twox-hash = { workspace = true, features = ["xxhash3_64", "xxhash3_128"] }
 
 [dev-dependencies]

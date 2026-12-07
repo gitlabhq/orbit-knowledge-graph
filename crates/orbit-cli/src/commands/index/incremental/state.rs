@@ -79,7 +79,7 @@ impl Project<'_> {
                 let (session, report) =
                     self.indexing(paths)
                         .reindex(&engine, family, Session::default())?;
-                outputs.push(exporter.write(family, &engine, &session, &report)?);
+                outputs.push(exporter.write(family, &session, &report)?);
                 staged.push(Staged {
                     path: self.snapshot_path(family),
                     engine,
@@ -534,8 +534,7 @@ impl Reader<'_> {
         let changed = now.len() != before.len() || now.iter().any(|f| !before.contains(f));
         // Every phase after the per-file ones runs on every tree, so any file's rows can change.
         let files: FxHashSet<String> = now.iter().cloned().chain(report.removed.clone()).collect();
-        let replacement =
-            output::replacement(self.git, self.ontology, &engine, &session, &report, &files)?;
+        let replacement = output::replacement(self.git, self.ontology, &session, &report, &files)?;
         let refreshed = Refreshed {
             family,
             replacement,

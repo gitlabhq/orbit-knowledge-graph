@@ -8,6 +8,7 @@ pub struct Config {
     pub max_tree_depth: usize,
     pub max_tree_edges: usize,
     pub max_set_input_bytes: u64,
+    pub output_memory_bytes: usize,
     pub threads: usize,
     pub stack_bytes: usize,
 }
@@ -19,6 +20,7 @@ impl Config {
         max_tree_depth: 0,
         max_tree_edges: 0,
         max_set_input_bytes: 0,
+        output_memory_bytes: 256 * 1024 * 1024,
         threads: 0,
         stack_bytes: 8 * 1024 * 1024,
     };

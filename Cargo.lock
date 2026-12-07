@@ -9780,6 +9780,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "stacker",
+ "tempfile",
  "thread_local",
  "tree-vm",
  "twox-hash",

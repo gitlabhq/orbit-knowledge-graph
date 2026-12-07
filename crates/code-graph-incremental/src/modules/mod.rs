@@ -10,5 +10,4 @@ pub fn mount(builder: EngineBuilder) -> EngineBuilder {
         .module::<ssa::Ssa>()
         .module::<Text>()
         .module::<code::Code>()
-        .module::<crate::backend::tables::Rows>()
 }

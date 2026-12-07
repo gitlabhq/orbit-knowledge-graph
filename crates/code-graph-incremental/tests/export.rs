@@ -18,7 +18,7 @@ fn export_with(
     config: &ExportConfig,
     envelope: Envelope,
 ) -> Result<Exported, Error> {
-    let (state, report) = driver::index(
+    let (_, report) = driver::index(
         engine,
         tree_vm::Session::default(),
         repository,
@@ -26,10 +26,8 @@ fn export_with(
         &Meter::none(),
     )?;
     let tables = tables::export(
-        engine,
-        &state,
         &report,
-        &Tables::load(engine, ontology, config)?,
+        &Tables::load(ontology, config)?,
         &envelope,
         &Scope::all(),
     )?;
@@ -385,9 +383,9 @@ fn exporting_deeply_nested_definitions_grows_linearly() {
                 .build()
                 .unwrap();
         let ontology = Ontology::load_embedded().unwrap();
-        let tables = Tables::load(&engine, &ontology, &ExportConfig::default()).unwrap();
+        let tables = Tables::load(&ontology, &ExportConfig::default()).unwrap();
         let started = Instant::now();
-        let (state, report) = driver::index(
+        let (_, report) = driver::index(
             &engine,
             tree_vm::Session::default(),
             &common::walk(repo.path()),
@@ -395,15 +393,7 @@ fn exporting_deeply_nested_definitions_grows_linearly() {
             &Meter::none(),
         )
         .unwrap();
-        tables::export(
-            &engine,
-            &state,
-            &report,
-            &tables,
-            &envelope(),
-            &Scope::all(),
-        )
-        .unwrap();
+        tables::export(&report, &tables, &envelope(), &Scope::all()).unwrap();
         started.elapsed().as_secs_f64() * 1000.0
     }
 
@@ -432,8 +422,8 @@ fn exporting_some_trees_matches_the_full_export_of_those_files() {
             .build()
             .unwrap();
     let ontology = Ontology::load_embedded().unwrap();
-    let tables = Tables::load(&engine, &ontology, &ExportConfig::default()).unwrap();
-    let (state, report) = driver::index(
+    let tables = Tables::load(&ontology, &ExportConfig::default()).unwrap();
+    let (_, report) = driver::index(
         &engine,
         tree_vm::Session::default(),
         &common::walk(repo.path()),
@@ -444,8 +434,6 @@ fn exporting_some_trees_matches_the_full_export_of_those_files() {
     let main = "main.py".to_string();
     let export = |only: Option<&rustc_hash::FxHashSet<_>>| Exported {
         tables: tables::export(
-            &engine,
-            &state,
             &report,
             &tables,
             &envelope(),

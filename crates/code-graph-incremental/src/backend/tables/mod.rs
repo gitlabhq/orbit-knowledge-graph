@@ -8,57 +8,11 @@ use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 use crate::driver::Report;
 use crate::error::Error;
-use tree_vm::Engine;
 use tree_vm::Fingerprint;
-use tree_vm::Function;
 use tree_vm::Meter;
+use tree_vm::Output;
 use tree_vm::Session;
-use tree_vm::Val;
-use tree_vm::ext::Loc;
-use tree_vm::ext::function;
 use tree_vm::ext::{Content, Input};
-use tree_vm::ext::{Cx, Module, Row, Vals};
-
-pub struct Rows;
-
-impl Module for Rows {
-    const NAME: &'static str = "tables";
-    type State = ();
-
-    fn functions() -> &'static [Function<Self>] {
-        FUNCTIONS
-    }
-}
-
-static FUNCTIONS: &[Function<Rows>] = &[
-    function!(reads [tree], writes [out], cache off, "row", [shape, set, rest], |cx, a| {
-        write_rows(cx, a);
-        Vals::new()
-    }),
-];
-
-fn write_rows(cx: &mut Cx<'_, '_, Rows>, a: &[Vals]) {
-    let Some(at) = a[1].first().and_then(|v| v.loc()) else {
-        return;
-    };
-    let Some(&Val::Int(shape)) = a[0].first() else {
-        return;
-    };
-    let cols = &a[2..];
-    let total: usize = cols.iter().map(|v| v.len().max(1)).product();
-    for mut n in 0..total {
-        let values = cols
-            .iter()
-            .map(|v| {
-                let len = v.len().max(1);
-                let value = v.get(n % len).copied();
-                n /= len;
-                value
-            })
-            .collect();
-        cx.emit(Row::new(shape, at, values));
-    }
-}
 
 #[derive(Clone, Default)]
 pub struct ExportConfig {
@@ -210,6 +164,8 @@ struct IdSpec {
 }
 
 struct Shape {
+    name: String,
+    fields: Vec<String>,
     table: usize,
     columns: Vec<(usize, String)>,
     id: Option<(String, Vec<usize>)>,
@@ -243,6 +199,8 @@ impl Shape {
             )),
         };
         Ok(Self {
+            name: name.to_string(),
+            fields: values.to_vec(),
             table,
             columns: values
                 .iter()
@@ -352,11 +310,7 @@ fn check_shape(table: &Table, shape: &Shape) -> Result<(), tree_vm::Error> {
 }
 
 impl Tables {
-    pub fn load(
-        engine: &Engine,
-        ontology: &Ontology,
-        config: &ExportConfig,
-    ) -> Result<Self, tree_vm::Error> {
+    pub fn load(ontology: &Ontology, config: &ExportConfig) -> Result<Self, tree_vm::Error> {
         let mut tables = Vec::new();
         for name in ontology.local_entity_names() {
             let table = ontology
@@ -409,6 +363,7 @@ impl Tables {
                 table.specs = schema.clone();
             }
         }
+        let formats = line_formats()?;
         let section: Section = orbit_utils::yaml::from_str(SECTION)
             .map_err(|e| tree_vm::Error::new("yaml", format!("config/tables.yaml: {e}")))?;
         let index = |name: &str| {
@@ -419,27 +374,15 @@ impl Tables {
                 )
             })
         };
-        let rows = engine.row_shapes();
-        if let Some(extra) = section
-            .shapes
-            .keys()
-            .find(|name| !rows.iter().any(|r| r.name == **name))
-        {
-            return Err(tree_vm::Error::new(
-                "unknown_row_shape",
-                format!("config/tables.yaml: no row shape {extra}"),
-            ));
-        }
-        let shapes = rows
-            .iter()
-            .map(|row| {
-                let spec = section.shapes.get(&row.name).ok_or_else(|| {
+        let shapes = (section.shapes.iter())
+            .map(|(name, spec)| {
+                let values = formats.get(name.as_str()).ok_or_else(|| {
                     tree_vm::Error::new(
-                        "row_shape_fills_nothing",
-                        format!("row shape {} fills no table", row.name),
+                        "no_line_format",
+                        format!("rules/export.yaml defines no {name}_line"),
                     )
                 })?;
-                let shape = Shape::new(&row.name, &row.values, spec, index(&spec.table)?)?;
+                let shape = Shape::new(name, values, spec, index(&spec.table)?)?;
                 check_shape(&tables[shape.table], &shape)?;
                 for (_, table) in &shape.expect {
                     index(table)?;
@@ -480,21 +423,13 @@ impl Tables {
 }
 
 pub fn export(
-    engine: &Engine,
-    session: &Session,
     report: &Report,
     tables: &Tables,
     envelope: &Envelope,
     scope: &Scope,
 ) -> Result<Vec<(String, RecordBatch)>, Error> {
     envelope.check(tables)?;
-    Sink {
-        engine,
-        session,
-        tables,
-        envelope,
-    }
-    .write(scope, &report.rows)
+    Sink { tables, envelope }.write(scope, &report.output)
 }
 
 pub fn export_directories(
@@ -508,7 +443,6 @@ pub fn export_directories(
         owns_file: &|_| false,
         only: Some(&none),
     };
-    let tables = |engine: &Engine| Tables::load(engine, ontology, &ExportConfig::default());
     let inputs: Vec<Input<'_>> = paths
         .iter()
         .map(|path| Input {
@@ -520,125 +454,180 @@ pub fn export_directories(
         })
         .collect();
     let engine = crate::engine(&["markdown"]).build()?;
-    let tables = tables(&engine)?;
-    let (session, report) =
-        engine.run(Session::default(), &inputs, &|_: &str| None, &Meter::none())?;
-    export(&engine, &session, &report, &tables, envelope, &scope)
+    let tables = Tables::load(ontology, &ExportConfig::default())?;
+    let (_, report) = engine.run(Session::default(), &inputs, &|_: &str| None, &Meter::none())?;
+    export(&report, &tables, envelope, &scope)
 }
 
 struct Sink<'a> {
-    engine: &'a Engine,
-    session: &'a Session,
     tables: &'a Tables,
     envelope: &'a Envelope<'a>,
 }
 
-type Ids = FxHashMap<Loc, (i64, usize, bool)>;
+struct Node {
+    id: i64,
+    table: usize,
+    written: bool,
+    tree: String,
+}
+
+type Ids = FxHashMap<String, Node>;
+
+struct Line<'a> {
+    shape: usize,
+    at: &'a str,
+    tree: &'a str,
+    values: Vec<Option<Cow<'a, str>>>,
+}
+
+fn bad_line(why: String) -> Error {
+    tree_vm::Error::new("bad_output_line", why).into()
+}
 
 impl Sink<'_> {
-    fn text(&self, value: Option<Val>) -> Cow<'_, str> {
-        let lang = self.engine.vocab();
-        Cow::Borrowed(match value {
-            Some(Val::Int(n)) => return Cow::Owned(n.to_string()),
-            Some(Val::Sym(s)) => lang.text(s),
-            Some(Val::Node(l) | Val::Type(l)) => self.session.resolve(l).text(lang),
-            Some(Val::Kind(k)) => lang.kind_name(k),
-            Some(Val::Opaque) | None => "",
-        })
+    fn lines(
+        &self,
+        output: &Output,
+        mut each: impl FnMut(Line<'_>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        for chunk in output.chunks() {
+            let chunk = chunk.map_err(|e| bad_line(e.to_string()))?;
+            let text = std::str::from_utf8(&chunk).map_err(|e| bad_line(e.to_string()))?;
+            for line in text.lines() {
+                if let Some(line) = self.parse(line)? {
+                    each(line)?;
+                }
+            }
+        }
+        Ok(())
     }
 
-    fn write(&self, scope: &Scope, rows: &[Row]) -> Result<Vec<(String, RecordBatch)>, Error> {
+    fn parse<'l>(&self, line: &'l str) -> Result<Option<Line<'l>>, Error> {
+        let mut fields = line
+            .split('\t')
+            .map(|f| f.split_once('=').unwrap_or((f, "")));
+        let mut head = || fields.next().map(|(_, v)| v).unwrap_or_default();
+        let (name, at, tree) = (head(), head(), head());
+        let shape = (self.tables.shapes.iter())
+            .position(|s| s.name == name)
+            .ok_or_else(|| bad_line(format!("no line format {name}: {line:?}")))?;
+        if at.is_empty() {
+            return Ok(None);
+        }
+        let format = &self.tables.shapes[shape];
+        let mut values: Vec<Option<Cow<'l, str>>> =
+            (0..format.fields.len()).map(|_| None).collect();
+        for (key, value) in fields {
+            let slot = (format.fields.iter().position(|f| f == key))
+                .ok_or_else(|| bad_line(format!("line format {name} has no field {key}")))?;
+            values[slot].get_or_insert(unescape(value));
+        }
+        Ok(Some(Line {
+            shape,
+            at,
+            tree,
+            values,
+        }))
+    }
+
+    fn write(&self, scope: &Scope, output: &Output) -> Result<Vec<(String, RecordBatch)>, Error> {
         let tables = &self.tables.tables;
+        let shapes = &self.tables.shapes;
         let mut builders = tables
             .iter()
             .map(|t| BatchBuilder::new(&t.specs, 0))
             .collect::<Result<Vec<_>, _>>()?;
         let mut out = Vec::new();
-        let (entities, edges): (Vec<&Row>, Vec<&Row>) = rows
-            .iter()
-            .partition(|r| self.tables.shapes[r.shape()].id.is_some());
+        let directory = |line: &Line<'_>| tables[shapes[line.shape].table].entity == "Directory";
+        let mut directories: Option<String> = None;
+        self.lines(output, |line| {
+            if directory(&line) {
+                if directories.as_deref().is_none_or(|d| line.tree < d) {
+                    directories = Some(line.tree.to_string());
+                }
+            }
+            Ok(())
+        })?;
         let mut ids = Ids::default();
-        let label = |row: &Row| self.session.resolve(row.at).name();
-        let directory = |row: &Row| {
-            let table = self.tables.shapes[row.shape()].table;
-            tables[table].entity == "Directory"
-        };
-        // Every project tree holds every directory; one tree's rows stand for them all.
-        let directories = (entities.iter())
-            .filter(|r| directory(r))
-            .map(|r| label(r))
-            .min();
-        for row in entities {
-            let shape = &self.tables.shapes[row.shape()];
+        self.lines(output, |line| {
+            let shape = &shapes[line.shape];
+            let Some((seed, parts)) = &shape.id else {
+                return Ok(());
+            };
             let at = shape.table;
-            let (seed, parts) = shape.id.as_ref().expect("entity rows have ids");
-            let parts: Vec<String> = parts
-                .iter()
-                .map(|&i| self.text(row.values[i]).into_owned())
+            let parts: Vec<String> = (parts.iter())
+                .map(|&i| line.values[i].as_deref().unwrap_or_default().to_string())
                 .collect();
             let id = self.envelope.id(&self.tables.id_prefix, seed, &parts);
-            let label = label(row);
-            let written = scope.writes(&tables[at].entity, label)
-                && (!directory(row) || Some(label) == directories);
-            ids.insert(row.at, (id, at, written));
+            let written = scope.writes(&tables[at].entity, line.tree)
+                && (!directory(&line) || Some(line.tree) == directories.as_deref());
+            ids.insert(
+                line.at.to_string(),
+                Node {
+                    id,
+                    table: at,
+                    written,
+                    tree: line.tree.to_string(),
+                },
+            );
             if written {
-                self.row(&mut builders[at], &tables[at], shape, row, Some(id), &ids)?;
+                self.row(&mut builders[at], &tables[at], shape, &line, Some(id), &ids)?;
                 if let Some(batch) = builders[at].take_if_over(self.tables.batch_bytes)? {
                     out.push((tables[at].name.clone(), batch));
                 }
             }
-        }
+            Ok(())
+        })?;
         let mut seen = FxHashSet::default();
-        for row in edges {
-            let shape = &self.tables.shapes[row.shape()];
+        self.lines(output, |line| {
+            let shape = &shapes[line.shape];
+            if shape.id.is_some() {
+                return Ok(());
+            }
             let at = shape.table;
-            let Some(nodes) = self.endpoints(&tables[at], shape, row, &ids) else {
-                continue;
+            let Some(nodes) = self.endpoints(&tables[at], shape, &line, &ids) else {
+                return Ok(());
             };
-            let content: Vec<_> = (tables[at].specs.iter())
-                .map(|spec| {
-                    let value = shape.column(&spec.name).and_then(|i| row.values[i]);
-                    match value {
-                        Some(Val::Node(loc)) => (Some(ids[&loc].0), None),
-                        value => (None, value),
-                    }
+            let content: Vec<String> = (shape.columns.iter())
+                .map(|&(i, _)| {
+                    let value = line.values[i].as_deref().unwrap_or_default();
+                    ids.get(value)
+                        .map_or_else(|| value.to_string(), |node| node.id.to_string())
                 })
                 .collect();
             if !seen.insert((at, content)) {
-                continue;
+                return Ok(());
             }
             let written = match shape.follows {
                 Some(column) => nodes
                     .iter()
                     .find(|(c, _)| *c == column)
-                    .is_some_and(|(_, loc)| ids[loc].2),
-                None => scope.only.is_none_or(|only| {
-                    nodes
-                        .iter()
-                        .any(|(_, loc)| only.contains(self.session.resolve(*loc).name()))
-                }),
+                    .is_some_and(|(_, at)| ids[*at].written),
+                None => scope
+                    .only
+                    .is_none_or(|only| nodes.iter().any(|(_, at)| only.contains(&ids[*at].tree))),
             };
-            if !written {
-                continue;
+            if written {
+                self.row(&mut builders[at], &tables[at], shape, &line, None, &ids)?;
+                if let Some(batch) = builders[at].take_if_over(self.tables.batch_bytes)? {
+                    out.push((tables[at].name.clone(), batch));
+                }
             }
-            self.row(&mut builders[at], &tables[at], shape, row, None, &ids)?;
-            if let Some(batch) = builders[at].take_if_over(self.tables.batch_bytes)? {
-                out.push((tables[at].name.clone(), batch));
-            }
-        }
+            Ok(())
+        })?;
         for (table, builder) in tables.iter().zip(builders) {
             out.push((table.name.clone(), builder.finish()?));
         }
         Ok(out)
     }
 
-    fn endpoints(
+    fn endpoints<'l>(
         &self,
         table: &Table,
         shape: &Shape,
-        row: &Row,
+        line: &'l Line<'_>,
         ids: &Ids,
-    ) -> Option<Vec<(usize, Loc)>> {
+    ) -> Option<Vec<(usize, &'l str)>> {
         let mut nodes = Vec::new();
         for &(i, ref name) in &shape.columns {
             let int = table
@@ -648,13 +637,13 @@ impl Sink<'_> {
             if !int {
                 continue;
             }
-            let loc = row.values[i].and_then(|v| v.loc())?;
-            let &(_, at, _) = ids.get(&loc)?;
+            let at = line.values[i].as_deref()?;
+            let table = ids.get(at)?.table;
             let expected = shape.expect.iter().find(|(c, _)| *c == i);
-            if expected.is_some_and(|(_, want)| self.tables.tables[at].name != *want) {
+            if expected.is_some_and(|(_, want)| self.tables.tables[table].name != *want) {
                 return None;
             }
-            nodes.push((i, loc));
+            nodes.push((i, at));
         }
         Some(nodes)
     }
@@ -664,19 +653,18 @@ impl Sink<'_> {
         b: &mut BatchBuilder,
         table: &Table,
         shape: &Shape,
-        row: &Row,
+        line: &Line<'_>,
         id: Option<i64>,
         ids: &Ids,
     ) -> Result<(), Error> {
         for spec in &table.specs {
             let column = shape.column(&spec.name);
-            let text;
             let value = match (self.envelope.get(&spec.name), column) {
                 (Some(value), _) => value,
-                (None, Some(i)) => match (spec.col_type, row.values[i]) {
-                    (ColumnType::Int, Some(Val::Node(loc))) => Scalar::Int(ids[&loc].0),
+                (None, Some(i)) => match (spec.col_type, line.values[i].as_deref()) {
+                    (ColumnType::Int, Some(at)) if id.is_none() => Scalar::Int(ids[at].id),
                     (ColumnType::Int | ColumnType::TimestampMicros, value) => {
-                        let found = self.text(value);
+                        let found = value.unwrap_or_default();
                         Scalar::Int(found.parse().map_err(|_| {
                             tree_vm::Error::new(
                                 "export_not_number",
@@ -687,11 +675,8 @@ impl Sink<'_> {
                             )
                         })?)
                     }
-                    (ColumnType::Bool, value) => Scalar::Bool(self.text(value) == "true"),
-                    (_, value) => {
-                        text = self.text(value);
-                        Scalar::Str(&text)
-                    }
+                    (ColumnType::Bool, value) => Scalar::Bool(value == Some("true")),
+                    (_, value) => Scalar::Str(value.unwrap_or_default()),
                 },
                 (None, None) if spec.name == "id" => Scalar::Int(id.unwrap_or_default()),
                 (None, None) => {
@@ -712,17 +697,10 @@ impl Sink<'_> {
 mod tests {
     use super::*;
 
-    fn python() -> Engine {
-        crate::engine(&["python"])
-            .build()
-            .expect("python rules load")
-    }
-
     #[test]
     fn a_missing_envelope_value_is_a_named_error() {
         let ontology = Ontology::load_embedded().expect("embedded ontology");
-        let tables = Tables::load(&python(), &ontology, &ExportConfig::default())
-            .expect("export rules load");
+        let tables = Tables::load(&ontology, &ExportConfig::default()).expect("export rules load");
         let envelope = Envelope::new([("project_id", Scalar::Int(1))]);
         let message = envelope.check(&tables).unwrap_err().to_string();
         assert!(message.contains("'branch'"), "{message}");
@@ -732,8 +710,47 @@ mod tests {
     #[test]
     fn export_rules_agree_with_the_ontology() {
         let ontology = Ontology::load_embedded().expect("embedded ontology");
-        let tables = Tables::load(&python(), &ontology, &ExportConfig::default())
-            .unwrap_or_else(|e| panic!("{e}"));
+        let tables =
+            Tables::load(&ontology, &ExportConfig::default()).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(tables.tables.len(), ontology.local_entity_names().len() + 1);
     }
+}
+
+fn unescape(field: &str) -> Cow<'_, str> {
+    if !field.contains('\\') {
+        return Cow::Borrowed(field);
+    }
+    let mut text = String::with_capacity(field.len());
+    let mut chars = field.chars();
+    while let Some(c) = chars.next() {
+        text.push(match (c, c == '\\') {
+            (_, true) => match chars.next().unwrap_or('\\') {
+                't' => '\t',
+                'n' => '\n',
+                c => c,
+            },
+            (c, false) => c,
+        });
+    }
+    Cow::Owned(text)
+}
+
+fn line_formats() -> Result<FxHashMap<String, Vec<String>>, tree_vm::Error> {
+    let (_, source) = (crate::config::modules().iter())
+        .find(|(path, _)| path.ends_with("rules/export.yaml"))
+        .ok_or_else(|| tree_vm::Error::new("no_export_rules", "no rules/export.yaml"))?;
+    let module: ExportRules = orbit_utils::yaml::from_str(source)
+        .map_err(|e| tree_vm::Error::new("yaml", format!("rules/export.yaml: {e}")))?;
+    Ok((module.define.keys())
+        .filter_map(|head| {
+            let (name, params) = head.strip_suffix(')')?.split_once("_line(")?;
+            let fields = params.split(',').skip(1).map(|p| p.trim().to_lowercase());
+            Some((name.to_string(), fields.collect()))
+        })
+        .collect())
+}
+
+#[derive(serde::Deserialize)]
+struct ExportRules {
+    define: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
 }

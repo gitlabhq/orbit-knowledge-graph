@@ -11,7 +11,8 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::id::Id;
-use crate::exec::res::{Edges, Of, Rows, Trees as Slots};
+use crate::exec::output::Chunks;
+use crate::exec::res::{Edges, Of, Trees as Slots};
 use crate::exec::store::{
     EDGES, ENDS, Effects, Key, PARSED, Pos, Read, Reads, Record, SET, SLOT, Store, TAG, Value,
 };
@@ -44,7 +45,7 @@ pub(crate) enum Output {
 #[derive(Default)]
 pub(crate) struct State {
     edges: Edges,
-    rows: Rows,
+    chunks: Chunks,
     stops: BTreeMap<At, Stop>,
     texts: BTreeMap<String, Option<String>>,
     placed: BTreeMap<u32, Slot>,

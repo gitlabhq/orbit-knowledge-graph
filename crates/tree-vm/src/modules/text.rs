@@ -152,6 +152,8 @@ pub enum Attr {
     Id,
     Sibling,
     Span,
+    Ref,
+    Tree,
     Tag(u32),
 }
 
@@ -169,6 +171,8 @@ impl Attr {
             "id" => Attr::Id,
             "sibling" => Attr::Sibling,
             "span" => Attr::Span,
+            "ref" => Attr::Ref,
+            "tree" => Attr::Tree,
             _ => return None,
         })
     }
@@ -198,6 +202,8 @@ impl Attr {
                 .count() as u32
             }
             Attr::Span => return sym(&format!("{}:{}", c.start(), c.end())),
+            Attr::Ref => return sym(&format!("{}:{}", c.ti().get(), c.index().get())),
+            Attr::Tree => return sym(c.name()),
             Attr::Tag(key) => return c.tag(key).map(Val::Sym),
         };
         Some(Val::Int(n))

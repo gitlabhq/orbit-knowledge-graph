@@ -3,7 +3,6 @@ use std::marker::PhantomData;
 use crate::base::id::Id;
 use crate::exec::store::{Read, add};
 use crate::program::host::{Access, Arg, Entry, Registration};
-use crate::program::out;
 use crate::sentinel::{Axis, Stop};
 use crate::tree::edit::Edit;
 use crate::tree::value::{Loc, Vals};
@@ -188,8 +187,18 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         }
     }
 
-    pub fn emit(&mut self, row: out::Row) {
-        self.vm.frame.out.effects.rows.push(row);
+    pub(crate) fn emit(&mut self, text: &Vals) {
+        for &v in text {
+            if let Some(sym) = self.vm.text(v) {
+                let text = self.vocab().text(sym);
+                self.vm
+                    .frame
+                    .out
+                    .effects
+                    .bytes
+                    .extend_from_slice(text.as_bytes());
+            }
+        }
     }
 
     pub(crate) fn edit(&mut self, edit: Edit) {

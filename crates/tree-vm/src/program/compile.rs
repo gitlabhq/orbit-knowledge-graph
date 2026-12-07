@@ -52,7 +52,6 @@ impl Phase {
 }
 
 type Arity = HashMap<String, (u16, usize)>;
-type Tables = HashMap<String, (u16, Vec<String>)>;
 type Body = Vec<(Option<Parsed>, Parsed)>;
 
 fn err<T>(code: &'static str, why: impl Into<String>) -> R<T> {
@@ -290,15 +289,11 @@ pub(crate) fn build(
     let mount = (registry.modules.iter().zip(&roles))
         .find(|(m, _)| m.name == "core")
         .map_or(0, |(_, r)| r.kinds[0]);
-    let rows = modules.rows()?;
-    let tables: Tables = (rows.iter().enumerate())
-        .map(|(at, r)| (r.name.clone(), (at as u16, r.values.clone())))
-        .collect();
     let indexes = RefCell::new(Vec::new());
     let regexes = RefCell::new(Vec::new());
     let vocab = Vocab { symbols, declared };
     let c = Compiler::new(
-        &registry, modules, &ids, &settings, &tables, vocab, &indexes, &regexes, &budgets,
+        &registry, modules, &ids, &settings, vocab, &indexes, &regexes, &budgets,
     )?;
     let mut defs = Vec::new();
     let overrides = c.defs(&mut defs)?;
@@ -372,7 +367,6 @@ pub(crate) fn build(
         sets,
         enclosing,
         roles,
-        rows,
         hooks,
         mount,
         guards,
@@ -910,7 +904,6 @@ struct Compiler<'a> {
     declared: &'a Declared,
     indexes: &'a RefCell<Vec<IndexSpec>>,
     regexes: &'a RefCell<Vec<regex::Regex>>,
-    tables: &'a Tables,
     budgets: &'a Budgets<'a>,
 }
 
@@ -924,7 +917,6 @@ impl<'a> Compiler<'a> {
         m: &'a Modules<'a>,
         data: &'a HashMap<String, u16>,
         values: &'a [BTreeMap<String, DataSpec>],
-        tables: &'a Tables,
         vocab: Vocab<'a>,
         indexes: &'a RefCell<Vec<IndexSpec>>,
         regexes: &'a RefCell<Vec<regex::Regex>>,
@@ -993,7 +985,6 @@ impl<'a> Compiler<'a> {
             declared: vocab.declared,
             indexes,
             regexes,
-            tables,
             budgets,
         })
     }
@@ -1017,7 +1008,6 @@ impl<'a> Compiler<'a> {
             owner,
             indexes: self.indexes,
             regexes: self.regexes,
-            tables: self.tables,
             effects,
             shared,
             renames: &[],

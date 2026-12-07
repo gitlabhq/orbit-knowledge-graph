@@ -7,7 +7,6 @@ use crate::base::id::Id;
 use crate::exec::store::Read;
 use crate::exec::{Failure, Fingerprint};
 use crate::plan::Item;
-use crate::program::out::Row;
 use crate::tree::graph::{End, ends};
 use crate::tree::symbols::{TreeSet, Vocab};
 use crate::tree::value::Loc;
@@ -185,20 +184,6 @@ impl Edges {
     }
 }
 
-/// Rows as each partition's contribution, so a re-run replaces what it wrote.
-#[derive(Default)]
-pub(crate) struct Rows(BTreeMap<Item, Vec<Row>>);
-
-impl Rows {
-    pub(crate) fn set(&mut self, owner: Item, rows: Vec<Row>) {
-        self.0.insert(owner, rows);
-    }
-
-    pub(crate) fn take(self) -> Vec<Row> {
-        self.0.into_values().flatten().collect()
-    }
-}
-
 /// What an index's entries cover: one slot's trees, or every slot of a set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Of {
@@ -219,8 +204,8 @@ impl Of {
 pub(crate) type Entries = FxHashMap<(Loc, u32), Vec<Loc>>;
 
 pub(crate) const WHOLE: Loc = Loc {
-    ti: Id::new(crate::program::out::WHOLE),
-    node: Id::new(crate::program::out::WHOLE),
+    ti: Id::new(u32::MAX),
+    node: Id::new(u32::MAX),
 };
 
 /// An input's print as the client gave it, and with its grammar's guard variant mixed in.

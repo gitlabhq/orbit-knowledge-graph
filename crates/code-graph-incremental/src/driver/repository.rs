@@ -56,14 +56,13 @@ pub fn repository<E: std::fmt::Display>(
             &run,
         )?;
         run.spend()?;
-        let mut tables = crate::backend::tables::Tables::load(&engine, ontology, export_config)?;
+        let mut tables = crate::backend::tables::Tables::load(ontology, export_config)?;
         tables.batch_bytes = options.batch_bytes;
         (options.phase_started)("all", "export", files);
         let scope = crate::backend::tables::Scope::all();
-        let batches =
-            crate::backend::tables::export(&engine, &session, &report, &tables, envelope, &scope)?;
+        let batches = crate::backend::tables::export(&report, &tables, envelope, &scope)?;
         drop(session);
-        report.rows = Vec::new();
+        report.output = tree_vm::Output::default();
         emit(batches).map_err(|error| {
             Error::Export(arrow::error::ArrowError::ExternalError(
                 error.to_string().into(),

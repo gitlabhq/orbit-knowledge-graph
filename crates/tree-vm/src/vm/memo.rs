@@ -229,14 +229,12 @@ fn bytes(key: &Key, found: &Vals, reads: &Reads, effects: &Effects) -> [usize; 5
         Key::Call(.., args) => spilled(args.capacity(), args.spilled(), size_of::<Val>()),
         _ => 0,
     };
-    let [rows, edges, cuts] = effects.len();
+    let [bytes, edges, cuts] = effects.len();
     [
         size_of::<Record>(),
         size_of::<Key>() + args,
         spilled(found.capacity(), found.spilled(), size_of::<Val>()),
-        rows * size_of::<crate::program::out::Row>()
-            + edges * size_of::<crate::tree::Edge>()
-            + cuts * size_of::<crate::sentinel::Stop>(),
+        bytes + edges * size_of::<crate::tree::Edge>() + cuts * size_of::<crate::sentinel::Stop>(),
         spilled(reads.capacity(), reads.spilled(), size_of::<Read>()),
     ]
 }

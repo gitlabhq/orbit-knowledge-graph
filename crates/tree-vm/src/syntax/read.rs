@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::base::error::Error;
 use crate::pattern::{Shape, Shapes};
-use crate::program::{DataSpec, RowShape};
+use crate::program::DataSpec;
 use crate::syntax::parse::{self, Parsed, Rule};
 use crate::syntax::yaml::{
     BOOL, ENTRY, MAP, NULL, NUM, SEQ, STR, check, entries, fail, flag, get, locate, rule, str,
@@ -480,30 +480,6 @@ impl<'a> Modules<'a> {
             }
         }
         Ok(data)
-    }
-
-    pub(crate) fn rows(&self) -> R<Vec<RowShape>> {
-        let mut rows: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-        for &m in &self.shared {
-            let mut mine: Vec<(&str, Node)> = section(self.modules[m].top, "rows").collect();
-            mine.sort_by_key(|(k, _)| *k);
-            for (name, values) in mine {
-                let list = strs(Some(values)).into_iter().map(str::to_owned).collect();
-                if rows.insert(name, list).is_some() {
-                    return Err(fail(
-                        values.parent().unwrap_or(values),
-                        "duplicate_rows",
-                        format!("rows {name} is defined twice"),
-                    ));
-                }
-            }
-        }
-        Ok((rows.into_iter())
-            .map(|(name, values)| RowShape {
-                name: name.to_owned(),
-                values,
-            })
-            .collect())
     }
 
     pub(crate) fn stages(&self, order: &[usize], phase: &str) -> R<Vec<(usize, Node<'a>)>> {
