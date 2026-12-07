@@ -50,6 +50,7 @@ define:
       '_ when module | text(match, "[.](h|hh|hpp|hxx)$")': 'first(own_export_shared(name, module), paired(name, module))'
       '_': 'own_export_shared(name, module)'
   paired(name, header):
+    cache: off
     body:
       '_ when reach(header, ''(__defname)'' by $ROOT, key: name)': 'map(reach(files, ''(__def $N:__defname)'', key: name), d => implemented(d, header))'
   implemented(ROOT, header):

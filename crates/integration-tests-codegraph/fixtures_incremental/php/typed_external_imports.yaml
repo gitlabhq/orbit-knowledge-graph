@@ -1,0 +1,62 @@
+name: "PHP: typed properties and parameters link to imported types"
+
+fixtures:
+  - path: src/Level.php
+    content: |
+      <?php
+      namespace App;
+
+      enum Level: int {
+          case Debug = 100;
+
+          public function getName(): string { return 'DEBUG'; }
+      }
+
+  - path: src/Record.php
+    content: |
+      <?php
+      namespace App;
+
+      class Record {
+          public function __construct(public Level $level) {}
+      }
+
+  - path: src/Handler.php
+    content: |
+      <?php
+      namespace App;
+
+      use Psr\Log\LoggerInterface;
+
+      class Handler {
+          protected LoggerInterface $logger;
+
+          public function __construct(LoggerInterface $logger) {
+              $this->logger = $logger;
+          }
+
+          public function handle(Record $record): string {
+              return $record->level->getName();
+          }
+      }
+
+tests:
+  - name: "a typed property and a typed parameter both reference the imported interface"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(s:ImportedSymbol)
+      WHERE s.import_path = 'Psr\Log\LoggerInterface'
+      RETURN c.name AS name
+    assert:
+      - { row_count: 2 }
+      - { row: { name: logger } }
+      - { row: { name: __construct } }
+
+  - name: "a method call through a promoted enum property reaches the enum method"
+    query: |
+      MATCH (c:Definition)-[:CALLS]->(d:Definition)
+      WHERE c.name = 'handle'
+      RETURN d.fqn AS fqn
+    assert:
+      - { row_count: 2 }
+      - { row: { fqn: App\Record } }
+      - { row: { fqn: App\Level\getName } }

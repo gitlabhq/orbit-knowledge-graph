@@ -42,7 +42,7 @@ define:
   name(ROOT): 'difference(read($ROOT), opaque)'
   read(ROOT):
     '(__ssa_return_type)': 'resolved($ROOT)'
-    '(__call (__type) $ROOT)': 'resolved($ROOT)'
+    '(__call (__type) $ROOT)': 'resolved($ROOT) or reach($ROOT, holds, 1) | value_at | imported'
     '_ when reach($ROOT, frees, 1)': 'resolved($ROOT) | elsewhere(file($ROOT))'
     '_ when reach($ROOT, opaques, 1)': 'union(reach($ROOT, holds, 1) | value_at, opaque)'
     '_': 'reach($ROOT, holds, 1) | value_at'
@@ -338,7 +338,9 @@ define:
     '_ when instances($ROOT)': none
     '(__def) when members($ROOT, name, role)': none
     '(_)': '$ROOT'
-  callable(ROOT): 'callable_shared(ROOT)'
+  callable(ROOT):
+    cache: off
+    body: 'callable_shared(ROOT)'
   callable_shared(ROOT):
     '(__def $K:__callable) when instances($ROOT)': 'members(nodes($ROOT), text($K), "callable")'
     '_ when instances($ROOT)': 'nodes($ROOT)'
@@ -359,7 +361,10 @@ define:
     body: 'own_impls(difference(reach(files, ''(__def $N:__defname (__impl))'', key: $ROOT | child("__defname")), $ROOT), $ROOT)'
   own_impls(impls, owner): 'find(impls, p => impl_for(p, owner))'
   impl_for(ROOT, owner):
-    '_ when difference(reach(file($ROOT), ''(__def $N:__defname !(__impl))'', key: $ROOT | child("__defname")), owner)': none
+    '_ when intersect(impl_target($ROOT | child("__defname"), $ROOT), owner)': '$ROOT'
+  impl_target(name, at): 'declared_in(name, at) | not_impl or imported_name(name, at)'
+  not_impl(ROOT):
+    '(__def (__impl))': none
     '_': '$ROOT'
   same_arity(ROOT, site):
     body:
@@ -389,7 +394,9 @@ define:
     '(__def #callable) when role | text(match, "^callable$")': '$ROOT'
     '(__def #value) when role | text(match, "^value$")': '$ROOT'
     '(__def #declares_type) when role | text(match, "^type$")': '$ROOT'
-  single_role(ROOT): 'single_role_shared(ROOT)'
+  single_role(ROOT):
+    cache: off
+    body: 'single_role_shared(ROOT)'
   single_role_shared(ROOT):
     '(__def #value #callable)': none
     '_': '$ROOT'
@@ -533,9 +540,13 @@ define:
       reach(at, scope, s => reach(s, '(__def $N:__defname)', 1, key: name) | is_class)
   target_of(ROOT): 'local_target($ROOT) or $ROOT | reach(imports, 1)'
   local_target(ROOT): 'declared_in(@ROOT, ROOT)'
-  resolved(ROOT): 'resolved_shared(ROOT)'
+  resolved(ROOT):
+    cache: off
+    body: 'resolved_shared(ROOT)'
   resolved_shared(ROOT): 'same_arity(resolved_name($ROOT), $ROOT) or resolved_name($ROOT)'
-  resolved_name(ROOT): 'resolved_name_shared(ROOT)'
+  resolved_name(ROOT):
+    cache: off
+    body: 'resolved_name_shared(ROOT)'
   resolved_name_shared(ROOT):
     '$D:(__def $ROOT:__supertype)': 'class_in(@ROOT, $D) or visible(@ROOT, $D)'
     '$D:(__def (__binding #outer (__rhs (__call $ROOT:__callee))))': 'class_in(@ROOT, $D) or visible(@ROOT, $D)'
