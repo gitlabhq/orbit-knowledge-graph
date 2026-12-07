@@ -166,7 +166,7 @@ pub fn matches(cx: &mut Cx<'_>, e: &Elem, at: Loc, env: &mut Env) -> bool {
                     return false;
                 }
             }
-            if !sequence(cx, &seq, &kids, 0, env) {
+            if !sequence(cx, &seq, &kids, env) {
                 env.truncate(mark);
                 return false;
             }
@@ -232,52 +232,52 @@ fn spread(cx: &mut Cx<'_>, it: &Item, scope: &[Loc], env: &mut Env) -> bool {
     true
 }
 
-fn sequence(cx: &mut Cx<'_>, items: &[&Item], kids: &[Loc], from: usize, env: &mut Env) -> bool {
-    let Some((it, rest)) = items.split_first() else {
-        return true;
-    };
-    if it.neg {
+fn sequence(cx: &mut Cx<'_>, items: &[&Item], kids: &[Loc], env: &mut Env) -> bool {
+    let mut pos = 0;
+    for (i, it) in items.iter().enumerate() {
         let mark = env.len();
-        let any = kids[from.min(kids.len())..]
-            .iter()
-            .any(|k| matches(cx, &it.elem, *k, env));
-        env.truncate(mark);
-        return !any && sequence(cx, rest, kids, from, env);
-    }
-    if it.quant == Quant::Star {
-        let ends: Vec<usize> = if rest.is_empty() {
-            vec![kids.len()]
-        } else {
-            (from..=kids.len()).collect()
-        };
-        for end in ends {
-            let mark = env.len();
-            spread(cx, it, &kids[from..end], env);
-            if sequence(cx, rest, kids, end, env) {
-                return true;
-            }
+        if it.neg {
+            let any = kids.iter().any(|k| matches(cx, &it.elem, *k, env));
             env.truncate(mark);
+            if any {
+                return false;
+            }
+            continue;
         }
-        return false;
+        if it.quant == Quant::Star {
+            let next = items[i + 1..]
+                .iter()
+                .find(|x| !x.neg && x.quant != Quant::Star);
+            let end = next
+                .and_then(|n| {
+                    (pos..kids.len()).find(|&j| {
+                        let m = matches(cx, &n.elem, kids[j], env);
+                        env.truncate(mark);
+                        m
+                    })
+                })
+                .unwrap_or(kids.len());
+            spread(cx, it, &kids[pos..end], env);
+            pos = end;
+            continue;
+        }
+        match (pos..kids.len()).find(|&j| {
+            let m = matches(cx, &it.elem, kids[j], env);
+            if !m {
+                env.truncate(mark);
+            }
+            m
+        }) {
+            Some(j) => pos = j + 1,
+            None if it.quant == Quant::Opt => {
+                if let Elem::Capture(n, ..) = it.elem {
+                    env.push((n, Vals::new()));
+                }
+            }
+            None => return false,
+        }
     }
-    for i in from..kids.len() {
-        let mark = env.len();
-        if matches(cx, &it.elem, kids[i], env) && sequence(cx, rest, kids, i + 1, env) {
-            return true;
-        }
-        env.truncate(mark);
-    }
-    if it.quant == Quant::Opt {
-        let mark = env.len();
-        if let Elem::Capture(n, ..) = it.elem {
-            env.push((n, Vals::new()));
-        }
-        if sequence(cx, rest, kids, from, env) {
-            return true;
-        }
-        env.truncate(mark);
-    }
-    false
+    true
 }
 
 pub fn root_depth(e: &Elem, root: u32) -> Option<usize> {
