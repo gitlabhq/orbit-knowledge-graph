@@ -7,7 +7,32 @@ use super::{EdgeRelation, Fk, NodePlan};
 use crate::constants::{EDGE_PATH_NODES_SUFFIX, edge_column_prefix, edge_relation_alias};
 use crate::error::{QueryError, Result};
 use crate::input::*;
-use crate::passes::plan::filters::{FilterOwner, ordered_filters};
+use crate::passes::plan::filters::{FilterOwner, bind_filter, ordered_filters};
+use crate::passes::plan::predicates::{Predicate, property_filter};
+
+fn type_filter<M>(
+    model: &M,
+    holder: &str,
+    alias: &str,
+    filter: query_data_model::TypeFilter,
+) -> Option<Predicate>
+where
+    M: OrbitQueryModel + ?Sized,
+{
+    let entity = model.graph().entity_id(holder)?;
+    let property = model.graph().property(filter.property).name.clone();
+    let bound = bind_filter(
+        &property,
+        InputFilter {
+            op: Some(FilterOp::In),
+            value: Some(serde_json::json!(filter.values)),
+            ..InputFilter::default()
+        },
+        &FilterOwner::Entity(entity),
+        model,
+    );
+    Some(property_filter(alias, &property, &bound))
+}
 
 impl EdgeRelation {
     pub(super) fn reversed(&self) -> Self {
@@ -123,8 +148,17 @@ where
                         query_data_model::Endpoint::Source => source_node.clone(),
                         query_data_model::Endpoint::Target => target_node.clone(),
                     };
-                    model.entity_table(input.entity_of(&node)?)?;
-                    Some(Fk { node, column })
+                    let holder = input.entity_of(&node)?;
+                    model.entity_table(holder)?;
+                    let type_filter = match foreign_key.type_filter {
+                        Some(filter) => Some(type_filter(model, holder, &node, filter)?),
+                        None => None,
+                    };
+                    Some(Fk {
+                        node,
+                        column,
+                        type_filter,
+                    })
                 })
                 .flatten();
             let filters = ordered_filters(
@@ -230,19 +264,35 @@ pub(super) fn linearize_relations(
     Ok(())
 }
 
+pub(super) fn route_typed_keys(relations: &mut [EdgeRelation], nodes: &HashMap<String, NodePlan>) {
+    for relation in relations {
+        let parent_driven = relation.fk.as_ref().is_some_and(|key| {
+            key.type_filter.is_some()
+                && !nodes
+                    .get(&key.node)
+                    .is_some_and(|holder| endpoint_selectivity(holder) > 0)
+        });
+        if parent_driven {
+            relation.fk = None;
+        }
+    }
+}
+
+fn endpoint_selectivity(node: &NodePlan) -> u8 {
+    if node.is_pinned() {
+        2
+    } else if node.filters.iter().any(|(_, filter)| filter.is_selective()) {
+        1
+    } else {
+        0
+    }
+}
+
 fn relation_selectivity(relation: &EdgeRelation, nodes: &HashMap<String, NodePlan>) -> u8 {
     let endpoint = [&relation.from_node, &relation.to_node]
         .into_iter()
         .filter_map(|node| nodes.get(node))
-        .map(|node| {
-            if node.is_pinned() {
-                2
-            } else if node.filters.iter().any(|(_, filter)| filter.is_selective()) {
-                1
-            } else {
-                0
-            }
-        })
+        .map(endpoint_selectivity)
         .max()
         .unwrap_or_default();
     endpoint.max(u8::from(

@@ -392,7 +392,15 @@ pub struct EdgeEntity {
     pub target_kind: String,
     pub destination_table: String,
     pub fk_column: Option<String>,
+    pub fk_type: Option<FkType>,
     pub scope: Option<EdgeVariantScope>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FkType {
+    pub column: String,
+    pub values: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
