@@ -5,8 +5,6 @@ mod names;
 mod values;
 mod walk;
 
-use std::sync::Arc;
-
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
@@ -20,8 +18,8 @@ use tree_vm::ext::{Cx, EdgeKind, GroupIds, Loc, Module, Vals};
 
 /// Builds a file's SSA in one call and writes what it found as edges: each read site and each
 /// assignment to the nodes whose value it takes (`holds`) or that make it opaque (`opaques`), each
-/// joined `__phi` to its operands, each call to the wildcard imports it sees (`wildcards`),
-/// and each read site with no binding in the file to itself (`frees`).
+/// joined `__phi` to its operands, each call to the last wildcard import it sees and each
+/// wildcard import to the one before it (`wildcards`), and each read site with no binding in the file to itself (`frees`).
 pub struct Ssa;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -84,13 +82,13 @@ struct Build<'c, 'r, 't> {
     keys: FxHashMap<Key, u32>,
     fields: FxHashMap<u32, FxHashMap<u32, u32>>,
     wildcard: u32,
-    wildcards: Arc<Vec<u32>>,
+    wildcards: Vec<u32>,
+    chained: Vec<(u32, u32)>,
     bound: FxHashSet<u32>,
     read_outside: FxHashSet<u32>,
     unbound: FxHashSet<u32>,
     chains: FxHashMap<u32, u32>,
     reads: Vec<(u32, Read)>,
-    wild_at: Vec<(u32, Arc<Vec<u32>>)>,
     named: FxHashMap<PhiId, u32>,
 }
 
@@ -159,13 +157,13 @@ impl<'c, 'r, 't> Build<'c, 'r, 't> {
             keys: FxHashMap::default(),
             fields: FxHashMap::default(),
             wildcard: cx.vocab().sym("*"),
-            wildcards: Arc::default(),
+            wildcards: Vec::new(),
+            chained: Vec::new(),
             bound: FxHashSet::default(),
             read_outside: FxHashSet::default(),
             unbound: FxHashSet::default(),
             chains: FxHashMap::default(),
             reads: Vec::new(),
-            wild_at: Vec::new(),
             named: FxHashMap::default(),
         };
         for scope in std::iter::once(root).chain(root.children().filter(|c| c.is(k.source_file))) {
@@ -212,9 +210,7 @@ impl<'c, 'r, 't> Build<'c, 'r, 't> {
                 }
             }
         }
-        for (call, imports) in &self.wild_at {
-            facts.extend(imports.iter().map(|&name| (Fact::Wildcard, *call, name)));
-        }
+        facts.extend((self.chained.iter()).map(|&(from, to)| (Fact::Wildcard, from, to)));
         facts.sort_unstable_by_key(|&(kind, from, to)| (kind as u8, from, to));
         facts.dedup_by_key(|&mut (kind, from, to)| (kind as u8, from, to));
         facts
@@ -356,9 +352,7 @@ impl<'c, 'r, 't> Build<'c, 'r, 't> {
                         None => self.visible.remove(&name),
                     };
                 }
-                if self.wildcards.len() > wildcards {
-                    Arc::make_mut(&mut self.wildcards).truncate(wildcards);
-                }
+                self.wildcards.truncate(wildcards);
                 if let Some(block) = resume {
                     self.cur = block;
                 }

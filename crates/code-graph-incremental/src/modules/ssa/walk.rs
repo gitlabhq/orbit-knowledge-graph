@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use smallvec::SmallVec;
 
 use super::{Build, Value};
@@ -68,14 +66,15 @@ impl<'t> Build<'_, '_, 't> {
     }
 
     fn record(&mut self, c: Node<'t>) {
-        let (k, id) = (self.k, self.id(c));
+        let id = self.id(c);
         if c.sym_opt().is_some() && !self.read_outside.contains(&id) {
             let found = self.read(c);
             self.reads.push((id, found));
         }
-        if c.is(k.call) || c.is(k.decorator) {
-            let wildcards = Arc::clone(&self.wildcards);
-            self.wild_at.push((id, wildcards));
+        if let Some(&last) = self.wildcards.last()
+            && (c.is(self.k.call) || c.is(self.k.decorator))
+        {
+            self.chained.push((id, last));
         }
     }
 
