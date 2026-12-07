@@ -127,20 +127,13 @@ impl Tree {
     }
     pub fn order(&self, children_first: bool) -> Vec<u32> {
         let mut out = Vec::new();
-        let mut stack = vec![(self.root, false)];
-        while let Some((n, done)) = stack.pop() {
-            if done || !children_first {
-                out.push(n);
-            }
-            if done {
-                continue;
-            }
-            if children_first {
-                stack.push((n, true));
-            }
-            for &k in self.nodes[n as usize].kids.iter().rev() {
-                stack.push((k, false));
-            }
+        let mut stack = vec![self.root];
+        while let Some(n) = stack.pop() {
+            out.push(n);
+            stack.extend(self.nodes[n as usize].kids.iter().rev());
+        }
+        if children_first {
+            out.reverse();
         }
         out
     }

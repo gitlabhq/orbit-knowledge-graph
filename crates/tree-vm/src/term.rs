@@ -134,7 +134,6 @@ pub fn matches(cx: &mut Cx<'_>, e: &Elem, at: Loc, env: &mut Env) -> bool {
                 return false;
             }
             let mark = env.len();
-            let kids: Vec<Loc> = n.kids.iter().map(|k| k.0).collect();
             let mut seq = Vec::new();
             for it in items {
                 let ok = match (&it.elem, it.field) {
@@ -151,11 +150,6 @@ pub fn matches(cx: &mut Cx<'_>, e: &Elem, at: Loc, env: &mut Env) -> bool {
                         has != it.neg
                     }
                     (Elem::Text(t), _) => text_ok(cx, t, &n.text, env) != it.neg,
-                    (_, Some(f)) => {
-                        let scope: Vec<Loc> =
-                            n.kids.iter().filter(|k| k.1 == f).map(|k| k.0).collect();
-                        one_of(cx, it, &scope, env)
-                    }
                     _ => {
                         seq.push(it);
                         true
@@ -166,7 +160,7 @@ pub fn matches(cx: &mut Cx<'_>, e: &Elem, at: Loc, env: &mut Env) -> bool {
                     return false;
                 }
             }
-            if !sequence(cx, &seq, &kids, env) {
+            if !sequence(cx, &seq, &n.kids, env) {
                 env.truncate(mark);
                 return false;
             }
@@ -182,62 +176,43 @@ pub fn matches(cx: &mut Cx<'_>, e: &Elem, at: Loc, env: &mut Env) -> bool {
     }
 }
 
-fn one_of(cx: &mut Cx<'_>, it: &Item, scope: &[Loc], env: &mut Env) -> bool {
-    if it.neg {
-        let mark = env.len();
-        let any = scope.iter().any(|k| matches(cx, &it.elem, *k, env));
-        env.truncate(mark);
-        return !any;
-    }
-    if it.quant == Quant::Star {
-        return spread(cx, it, scope, env);
-    }
-    for k in scope {
-        if matches(cx, &it.elem, *k, env) {
-            return true;
-        }
-    }
-    if it.quant == Quant::Opt {
-        if let Elem::Capture(n, ..) = it.elem {
-            env.push((n, Vals::new()));
-        }
-        return true;
-    }
-    false
-}
-
-fn spread(cx: &mut Cx<'_>, it: &Item, scope: &[Loc], env: &mut Env) -> bool {
+fn spread(cx: &mut Cx<'_>, it: &Item, scope: &[(Loc, u32)], env: &mut Env) {
     let (name, test) = match &it.elem {
         Elem::Capture(n, t, _) => (Some(*n), t.as_ref()),
         _ => (None, None),
     };
     let mut got = Vals::new();
-    for k in scope {
+    for &(k, f) in scope {
+        if it.field.is_some_and(|x| x != f) {
+            continue;
+        }
         let ok = match test {
             None => true,
             Some((neg, t)) => {
                 let mark = env.len();
-                let ok = matches(cx, t, *k, env);
+                let ok = matches(cx, t, k, env);
                 env.truncate(mark);
                 ok != *neg
             }
         };
         if ok {
-            got.push(Val::Node(*k));
+            got.push(Val::Node(k));
         }
     }
     if let Some(n) = name {
         env.push((n, got));
     }
-    true
 }
 
-fn sequence(cx: &mut Cx<'_>, items: &[&Item], kids: &[Loc], env: &mut Env) -> bool {
+fn sequence(cx: &mut Cx<'_>, items: &[&Item], kids: &[(Loc, u32)], env: &mut Env) -> bool {
+    let fits = |it: &Item, k: (Loc, u32)| it.field.is_none_or(|f| f == k.1);
     let mut pos = 0;
     for (i, it) in items.iter().enumerate() {
         let mark = env.len();
         if it.neg {
-            let any = kids.iter().any(|k| matches(cx, &it.elem, *k, env));
+            let any = kids
+                .iter()
+                .any(|&k| fits(it, k) && matches(cx, &it.elem, k.0, env));
             env.truncate(mark);
             if any {
                 return false;
@@ -251,7 +226,7 @@ fn sequence(cx: &mut Cx<'_>, items: &[&Item], kids: &[Loc], env: &mut Env) -> bo
             let end = next
                 .and_then(|n| {
                     (pos..kids.len()).find(|&j| {
-                        let m = matches(cx, &n.elem, kids[j], env);
+                        let m = fits(n, kids[j]) && matches(cx, &n.elem, kids[j].0, env);
                         env.truncate(mark);
                         m
                     })
@@ -262,7 +237,7 @@ fn sequence(cx: &mut Cx<'_>, items: &[&Item], kids: &[Loc], env: &mut Env) -> bo
             continue;
         }
         match (pos..kids.len()).find(|&j| {
-            let m = matches(cx, &it.elem, kids[j], env);
+            let m = fits(it, kids[j]) && matches(cx, &it.elem, kids[j].0, env);
             if !m {
                 env.truncate(mark);
             }
