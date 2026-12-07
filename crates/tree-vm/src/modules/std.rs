@@ -5,11 +5,14 @@ use regex::Regex;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
+use crate::base::id::Id;
+use crate::exec::res::{Of, WHOLE};
 use crate::function;
-use crate::program::host::{Arg, SETS, Static, Step};
+use crate::program::host::{Arg, SETS, Static, Step, UNDER};
 use crate::tree::Node;
 use crate::tree::symbols::Symbols;
 use crate::tree::value::{Distinct, Loc, Val, Vals};
+use crate::tree::{split, tree_id};
 use crate::vm::cx::{Cx, Function, Module};
 
 pub struct Std;
@@ -106,9 +109,71 @@ static FUNCTIONS: &[Function<Std>] = &[
     function!(reads [tree, caller], writes [], "reach", [region, step, opt, lambda, number, pattern, by], reach),
 ];
 
+fn matches(cx: &mut C<'_, '_>, set: &Vals, ix: u32, keep: bool) -> Vals {
+    let mut out = Distinct::default();
+    for &v in set {
+        let Some(at) = v.loc() else { continue };
+        if !cx.tick() {
+            return Vals::new();
+        }
+        if cx.fits(ix, at) == keep {
+            out.push(v);
+        }
+    }
+    out.into_vals()
+}
+
+fn lookup(
+    cx: &mut C<'_, '_>,
+    region: u32,
+    ix: u32,
+    from: &[Loc],
+    keys: &[u32],
+    stop: Option<u32>,
+) -> Vals {
+    let mut out = Distinct::default();
+    if let Some(set) = region.checked_sub(SETS) {
+        for &key in keys {
+            let Some(found) = cx.indexed(Of::Set(set), ix, WHOLE, key) else {
+                return Vals::new();
+            };
+            for &at in cx.each(&found) {
+                if cx.sees(at) {
+                    out.push(Val::Node(at));
+                }
+            }
+        }
+        return out.into_vals();
+    }
+    let whole = region == UNDER;
+    for &at in from {
+        let s = split(at.ti).0;
+        let anchor = if whole { WHOLE } else { at };
+        let root = at.ti == tree_id(s, 0) && at.node == Id::new(0);
+        for &key in keys {
+            let Some(found) = cx.indexed(Of::Slot(s), ix, anchor, key) else {
+                return out.into_vals();
+            };
+            for &loc in cx.each(&found) {
+                let between: Vals = (cx.jump(loc).ancestors())
+                    .map(Loc::from)
+                    .take_while(|&a| a != at)
+                    .map(Val::Node)
+                    .collect();
+                let under = !whole || root || between.len() < cx.jump(loc).ancestors().count();
+                let open = stop.is_none_or(|ix| matches(cx, &between, ix, true).is_empty());
+                if under && open {
+                    out.push(Val::Node(loc));
+                }
+            }
+        }
+    }
+    out.into_vals()
+}
+
 fn keep(cx: &mut C<'_, '_>, mut set: Vals, at: usize, inside: bool) -> Vals {
     if let Static::Pattern(ix) = cx.statics()[at] {
-        return cx.matches(&set, ix, inside);
+        return matches(cx, &set, ix, inside);
     }
     if set.is_empty() {
         return set;
@@ -189,7 +254,7 @@ fn reach(cx: &mut C<'_, '_>, a: &[Vals]) -> Vals {
             keys = vec![cx.vm.symbols().syms.intern("")];
         }
         let from: Vec<Loc> = a[0].iter().filter_map(|v| v.loc()).collect();
-        return cx.lookup(region, ix, &from, &keys, stop);
+        return lookup(cx, region, ix, &from, &keys, stop);
     }
     let by = by.flatten();
     let each = cx.given(2);
@@ -213,7 +278,7 @@ fn reach(cx: &mut C<'_, '_>, a: &[Vals]) -> Vals {
         }
         frontier = match stop {
             None => next.iter().filter_map(|v| v.loc()).collect(),
-            Some(ix) => (cx.matches(&next, ix, false).iter())
+            Some(ix) => (matches(cx, &next, ix, false).iter())
                 .filter_map(|v| v.loc())
                 .collect(),
         };

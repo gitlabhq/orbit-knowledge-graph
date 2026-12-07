@@ -1,19 +1,17 @@
 use std::marker::PhantomData;
 
 use crate::base::id::Id;
-use crate::exec::res::{Of, WHOLE};
+use crate::exec::res::Of;
 use crate::exec::store::{Read, add};
 use crate::plan::IndexRule;
 use crate::program::Cache;
 use crate::program::Scratch;
 use crate::program::expr::{Expr, Lambda};
 use crate::program::host::{Access, Arg, Entry, Registration, Static};
-use crate::program::host::{SETS, UNDER};
 use crate::sentinel::{Axis, Stop};
 use crate::tree::edit::Edit;
-use crate::tree::value::{Distinct, Loc, Val, Vals};
+use crate::tree::value::{Loc, Vals};
 use crate::tree::{Edge, GroupIds, Node, Vocab};
-use crate::tree::{split, tree_id};
 use crate::vm::{Site, Vm};
 
 pub trait Module: Sized + 'static {
@@ -131,7 +129,7 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
         &self.vm.view.engine.image.runtime.regexes
     }
 
-    pub(crate) fn matches(&mut self, set: &Vals, ix: u32, keep: bool) -> Vals {
+    pub(crate) fn fits(&mut self, ix: u32, at: Loc) -> bool {
         let vm = &mut *self.vm;
         let rules = &vm.view.engine.image.plan.indexes[ix as usize];
         let mut w = Scratch::new(
@@ -141,74 +139,25 @@ impl<'r, 't, M: Module> Cx<'r, 't, M> {
                 .max()
                 .unwrap_or(1),
         );
-        let mut out = Distinct::default();
-        for &v in set {
-            let Some(at) = v.loc() else { continue };
-            if !vm.view.meter.tick() {
-                return Vals::new();
-            }
-            let c = vm.cursor(at);
-            let fits = |r: &&IndexRule| r.pattern.kinds.iter().any(|&k| k == 0 || k == c.kind());
-            if rules
-                .iter()
-                .filter(fits)
-                .any(|r| vm.matches(&mut w, &r.pattern, c, &[]))
-                == keep
-            {
-                out.push(v);
-            }
-        }
-        out.into_vals()
+        let c = vm.cursor(at);
+        let kind = |r: &&IndexRule| r.pattern.kinds.iter().any(|&k| k == 0 || k == c.kind());
+        rules
+            .iter()
+            .filter(kind)
+            .any(|r| vm.matches(&mut w, &r.pattern, c, &[]))
     }
 
-    pub(crate) fn lookup(
-        &mut self,
-        region: u32,
-        ix: u32,
-        from: &[Loc],
-        keys: &[u32],
-        stop: Option<u32>,
-    ) -> Vals {
-        let mut out = Distinct::default();
-        if let Some(set) = region.checked_sub(SETS) {
-            let set = self.vm.bound(set);
-            let Some(entries) = self.vm.entries(Of::Set(set), ix) else {
-                return Vals::new();
-            };
-            for &key in keys {
-                for &found in self.each(entries.get(&(WHOLE, key)).into_iter().flatten()) {
-                    if self.vm.sees(found) {
-                        out.push(Val::Node(found));
-                    }
-                }
-            }
-            return out.into_vals();
-        }
-        let whole = region == UNDER;
-        for &at in from {
-            let s = split(at.ti).0;
-            let Some(entries) = self.vm.entries(Of::Slot(s), ix) else {
-                break;
-            };
-            let anchor = if whole { WHOLE } else { at };
-            let root = at.ti == tree_id(s, 0) && at.node == Id::new(0);
-            for &key in keys {
-                for &loc in self.each(entries.get(&(anchor, key)).into_iter().flatten()) {
-                    let between: Vals = (self.jump(loc).ancestors())
-                        .map(Loc::from)
-                        .take_while(|&a| a != at)
-                        .map(Val::Node)
-                        .collect();
-                    let under =
-                        !whole || root || between.len() < self.jump(loc).ancestors().count();
-                    let open = stop.is_none_or(|ix| self.matches(&between, ix, true).is_empty());
-                    if under && open {
-                        out.push(Val::Node(loc));
-                    }
-                }
-            }
-        }
-        out.into_vals()
+    pub(crate) fn indexed(&mut self, of: Of, ix: u32, anchor: Loc, key: u32) -> Option<Vec<Loc>> {
+        let of = match of {
+            Of::Set(set) => Of::Set(self.vm.bound(set)),
+            of => of,
+        };
+        let entries = self.vm.entries(of, ix)?;
+        Some(entries.get(&(anchor, key)).cloned().unwrap_or_default())
+    }
+
+    pub(crate) fn sees(&self, at: Loc) -> bool {
+        self.vm.sees(at)
     }
 
     pub fn killed(&self) -> bool {
