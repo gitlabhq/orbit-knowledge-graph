@@ -74,11 +74,6 @@
   preview: "/// Whether a path_finding endpoint has bounded selectivity."
   hash: 70223976c1be9e42
   lines: 3
-- category: invariant
-  reason: "Guard covers code paths that bypass schema validation; both-direction OR joins defeat ClickHouse indexes."
-  preview: "// \"both\" generates OR joins that defeat CH index usage; schema also re…"
-  hash: 5af540363cbef78f
-  lines: 2
 - category: upstream
   reason: "ClickHouse rejects lower() and startsWith on non-string columns at run time, which shows as an opaque 500."
   preview: "// ClickHouse rejects lower()/startsWith on non-string columns at"
@@ -90,12 +85,6 @@
   preview: "/// GitLab access levels as sent in the JWT `min_access_level` field."
   hash: 1e21e61a02ceda4e
   lines: 2
-"crates/query-engine/formatters/src/graph.rs":
-- category: upstream
-  reason: "ReplacingMergeTree can leak several _version copies of an edge between merges, inflating identical paths."
-  preview: "// Dedupe paths by canonical (node_seq, edge_kinds) tuple. ReplacingMer…"
-  hash: 9968cc9a14ba2f94
-  lines: 4
 "crates/query-engine/shared/src/hydration.rs":
 - category: security
   reason: "Traversal_paths is the authorized scope; a center-path fallback would widen access."

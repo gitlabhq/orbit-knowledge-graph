@@ -417,10 +417,8 @@ pub fn planned(plan: &QueryPlan) -> Tree {
 }
 
 pub fn emitted(ast: &Node) -> Tree {
-    match ast {
-        Node::Query(value) => query(value),
-        Node::Insert(_) => leaf(Operator::Insert, ""),
-    }
+    let Node::Query(value) = ast;
+    query(value)
 }
 
 fn planned_node(node: &compiler::passes::plan::NodePlan) -> Tree {
@@ -930,9 +928,6 @@ fn query(value: &Query) -> Tree {
             .collect::<Vec<_>>()
             .join(", ");
         tree = Tree::node(Operator::Aggregate, items, vec![tree]);
-    }
-    if let Some(predicate) = &value.having {
-        tree = query_filter(predicate, tree);
     }
     if value.distinct {
         tree = Tree::node(Operator::Distinct, "", vec![tree]);
