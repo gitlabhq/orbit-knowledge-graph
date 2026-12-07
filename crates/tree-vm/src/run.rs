@@ -379,6 +379,7 @@ pub fn walk(
 ) -> Result<(), Stop> {
     for (pi, phase) in plan.phases.iter().enumerate() {
         let mut seen: Vec<Option<Vec<(Block, u64)>>> = vec![None; store.files.len()];
+        let mut chunks = vec![Vec::new(); seen.len()];
         while let Some(f) = (0..seen.len()).find(|&f| {
             phase.walks.contains(&store.files[f].set)
                 && seen[f]
@@ -388,6 +389,7 @@ pub fn walk(
             meter.spend()?;
             let scope = store.files[f].scope as usize;
             let mut reads = Vec::new();
+            chunks[f].clear();
             for pass in &plan.passes[scope][pi] {
                 if pass.mounted || pass.groups.is_empty() {
                     continue;
@@ -395,7 +397,7 @@ pub fn walk(
                 while run_pass(
                     plan,
                     store,
-                    out,
+                    &mut chunks[f],
                     mounts,
                     f as u32,
                     scope,
@@ -407,6 +409,7 @@ pub fn walk(
             }
             seen[f] = Some(reads);
         }
+        out.extend(chunks.concat());
     }
     Ok(())
 }
