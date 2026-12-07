@@ -35,7 +35,6 @@ pub struct Plan {
 
 struct Module {
     name: String,
-    layer: String,
     applies: Option<String>,
     imports: Vec<String>,
     y: Y,
@@ -110,10 +109,6 @@ pub fn plan(
                 .get("name")
                 .map(|n| n.str().to_owned())
                 .unwrap_or_default(),
-            layer: head
-                .get("layer")
-                .map(|n| n.str().to_owned())
-                .unwrap_or_default(),
             applies,
             imports: head.get("imports").map(Y::strs).unwrap_or_default(),
             y,
@@ -164,8 +159,8 @@ pub fn plan(
             .collect();
         let mut shared = Vec::new();
         while let Some(n) = stack.pop() {
-            if let Some(i) = mods.iter().position(|m| m.name == n && m.layer == "shared") {
-                if !shared.contains(&i) {
+            if let Some(i) = mods.iter().position(|m| m.name == n) {
+                if !shared.contains(&i) && !langs.contains(&i) {
                     shared.push(i);
                     stack.extend(mods[i].imports.iter().rev().cloned());
                 }
@@ -223,7 +218,10 @@ pub fn plan(
                 let Some(ps) = mods[i].y.get("phases").and_then(|p| p.get(&ph.name)) else {
                     continue;
                 };
-                for pass in ps.list() {
+                for pass in ps.list().iter().flat_map(|p| match p {
+                    Y::Str(n) => lists.get(n).map_or(Vec::new(), |y| y.list()),
+                    _ => vec![p.clone()],
+                }) {
                     let mut groups = Vec::new();
                     for r in pass.get("rules").map(Y::list).unwrap_or_default() {
                         rules(
@@ -294,6 +292,22 @@ fn rules(
         return Ok(());
     }
     match r {
+        Y::Map(_) if r.get("rules").is_some() => {
+            let mut inner = Vec::new();
+            rules(
+                &r.get("rules").cloned().unwrap_or(Y::List(Vec::new())),
+                lists,
+                sc,
+                functions,
+                root,
+                compiled,
+                &mut inner,
+                depth + 1,
+            )?;
+            out.push(Arc::new(
+                inner.iter().flat_map(|g| g.iter().cloned()).collect(),
+            ));
+        }
         Y::Map(m) => {
             let key = r as *const Y as usize;
             if let Some(c) = compiled.get(&key) {
