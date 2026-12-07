@@ -226,11 +226,8 @@ fn within(
     stop: Option<&Elem>,
     env: &Env,
     out: &mut Vec<Loc>,
-    depth: usize,
+    scoped: bool,
 ) {
-    if depth == 0 {
-        return;
-    }
     let kids: Vec<u32> = cx.node(at).tree.nodes[at.node as usize].kids.clone();
     for k in kids {
         let l = Loc {
@@ -238,13 +235,12 @@ fn within(
             node: k,
         };
         out.push(l);
-        if let Some(t) = stop {
-            let mut e = env.clone();
-            if cx.matches(t, l, &mut e) {
-                continue;
-            }
+        if scoped && cx.program.scope_kinds.contains(&cx.node(l).kind())
+            || stop.is_some_and(|t| cx.matches(t, l, &mut env.clone()))
+        {
+            continue;
         }
-        within(cx, l, stop, env, out, depth - 1);
+        within(cx, l, stop, env, out, scoped);
     }
 }
 
@@ -356,26 +352,32 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
             _ => {}
         }
     }
+    let root = cx.program.root;
+    let d = crate::term::root_depth(t, root).unwrap_or(0);
     let mut out = Vals::new();
     for r in roots(cx, from) {
         let mut all = vec![r];
-        within(cx, r, stop.as_ref(), env, &mut all, depth);
+        within(cx, r, stop.as_ref(), env, &mut all, depth == 1);
         for l in all {
             let mut e = env.clone();
-            e.retain(|x| x.0 != cx.program.root);
-            if !cx.matches(t, l, &mut e) {
-                continue;
+            e.retain(|x| x.0 != root);
+            if d > 0 {
+                e.push((root, Val::Node(l).one()));
+            }
+            match cx.up(l, d) {
+                Some(a) if cx.matches(t, a, &mut e) => {}
+                _ => continue,
             }
             if let Some(want) = &key {
-                if !e.iter().any(|x| x.0 == cx.program.root) {
-                    e.push((cx.program.root, Val::Node(l).one()));
+                if !e.iter().any(|x| x.0 == root) {
+                    e.push((root, Val::Node(l).one()));
                 }
                 let got = match &by {
                     Some(b) => cx.eval(b, &e),
                     None => e
                         .iter()
                         .rev()
-                        .find(|x| x.0 != cx.program.root && x.1.len() == 1)
+                        .find(|x| x.0 != root && x.1.len() == 1)
                         .map_or(Val::Node(l).one(), |x| x.1.clone()),
                 };
                 let got: Vec<String> = got.iter().map(|x| cx.text(*x)).collect();
@@ -383,15 +385,10 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
                     continue;
                 }
             }
-            let hit = term_root(&e, cx.program.root).unwrap_or(l);
-            out.push(Val::Node(hit));
+            out.push(Val::Node(l));
         }
     }
     dedup(out)
-}
-
-fn term_root(e: &Env, root: u32) -> Option<Loc> {
-    crate::term::get(e, root).and_then(|v| v.first().and_then(|x| x.loc()))
 }
 
 fn regex(s: &str) -> Regex {

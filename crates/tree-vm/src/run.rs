@@ -220,7 +220,7 @@ pub fn plan(
                 };
                 for pass in ps.list().iter().flat_map(|p| match p {
                     Y::Str(n) => lists.get(n).map_or(Vec::new(), |y| y.list()),
-                    _ => vec![p.clone()],
+                    _ => vec![*p],
                 }) {
                     let mut groups = Vec::new();
                     for r in pass.get("rules").map(Y::list).unwrap_or_default() {
