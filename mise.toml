@@ -236,7 +236,14 @@ run = [
     --globs '!**/benches/**' --globs '!**/examples/**' --globs '!**/build.rs' \
     --globs '!crates/integration-*/**' --globs '!crates/fuzz/**'""",
 ]
-description = "Check log, span and print call sites against the red data rules (scripts/linting/logs)"
+description = "Check log, span, print, and engine architecture rules (scripts/linting/{logs,engine})"
+
+[tasks."lint:engine"]
+run = [
+  "ast-grep test --skip-snapshot-tests",
+  "ast-grep scan crates/indexing-engine-next --globs '!**/tests/**' --globs '!**/testkit/**'",
+]
+description = "Check indexing-engine-next architecture and domain-term rules"
 
 [tasks."lint:deps"]
 run = [

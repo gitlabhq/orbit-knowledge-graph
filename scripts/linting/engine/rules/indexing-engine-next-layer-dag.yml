@@ -1,0 +1,169 @@
+id: indexing-engine-next-api-layer
+language: rust
+severity: error
+message: Layer 1 (src/api) cannot depend on protocol, ports, engine, nats, or testkit.
+note: Imports in indexing-engine-next flow downward only. See crates/indexing-engine-next/AGENTS.md.
+files:
+  - crates/indexing-engine-next/src/api/**
+rule:
+  any:
+    - kind: use_declaration
+      regex: '\bcrate::(protocol|ports|engine|nats|testkit)\b'
+    - all:
+        - any:
+            - kind: scoped_identifier
+            - kind: scoped_type_identifier
+        - regex: '\bcrate::(protocol|ports|engine|nats|testkit)\b'
+        - not:
+            inside:
+              kind: use_declaration
+              stopBy: end
+---
+id: indexing-engine-next-protocol-layer
+language: rust
+severity: error
+message: Layer 2 (src/protocol) must stay pure sync sans-IO with no ports, engine, nats, testkit, tokio, async_trait, or wall clocks.
+note: Pass SystemTime and Duration as arguments into protocol state machines. See crates/indexing-engine-next/AGENTS.md.
+files:
+  - crates/indexing-engine-next/src/protocol/**
+rule:
+  any:
+    - kind: use_declaration
+      regex: '\b(crate::(ports|engine|nats|testkit)|tokio|async_trait)\b'
+    - kind: attribute_item
+      regex: '\basync_trait\b'
+    - all:
+        - any:
+            - kind: scoped_identifier
+            - kind: scoped_type_identifier
+        - regex: '\b(crate::(ports|engine|nats|testkit)|tokio|async_trait|SystemTime::now|Instant::now)\b'
+        - not:
+            inside:
+              kind: use_declaration
+              stopBy: end
+---
+id: indexing-engine-next-ports-layer
+language: rust
+severity: error
+message: Layer 3 (src/ports) cannot depend on engine, nats, or testkit.
+note: Ports define backend contracts owned below the engine and adapters. See crates/indexing-engine-next/AGENTS.md.
+files:
+  - crates/indexing-engine-next/src/ports/**
+rule:
+  any:
+    - kind: use_declaration
+      regex: '\bcrate::(engine|nats|testkit)\b'
+    - all:
+        - any:
+            - kind: scoped_identifier
+            - kind: scoped_type_identifier
+        - regex: '\bcrate::(engine|nats|testkit)\b'
+        - not:
+            inside:
+              kind: use_declaration
+              stopBy: end
+---
+id: indexing-engine-next-engine-layer
+language: rust
+severity: error
+message: Layer 4 (src/engine) cannot depend on nats, testkit, tokio::time, or wall clocks; use Backend.clock.
+note: Engine orchestration stays backend-agnostic and deterministic under simulated clocks. See crates/indexing-engine-next/AGENTS.md.
+files:
+  - crates/indexing-engine-next/src/engine/**
+rule:
+  any:
+    - kind: use_declaration
+      regex: '\b(crate::(nats|testkit)|tokio::time)\b'
+    - all:
+        - any:
+            - kind: scoped_identifier
+            - kind: scoped_type_identifier
+        - regex: '\b(crate::(nats|testkit)|tokio::time|SystemTime::now|Instant::now)\b'
+        - not:
+            inside:
+              kind: use_declaration
+              stopBy: end
+---
+id: indexing-engine-next-loop-lane-isolation
+language: rust
+severity: error
+message: The lane loop cannot import sibling loops (trigger or reconcile).
+note: Share runtime utilities through engine/ instead of cross-importing sibling loops. See crates/indexing-engine-next/AGENTS.md.
+files:
+  - crates/indexing-engine-next/src/engine/loops/lane/**
+rule:
+  any:
+    - kind: use_declaration
+      regex: '\b(crate::engine::loops|super::super)::(trigger|reconcile)\b'
+    - all:
+        - any:
+            - kind: scoped_identifier
+            - kind: scoped_type_identifier
+        - regex: '\b(crate::engine::loops|super::super)::(trigger|reconcile)\b'
+        - not:
+            inside:
+              kind: use_declaration
+              stopBy: end
+---
+id: indexing-engine-next-loop-trigger-isolation
+language: rust
+severity: error
+message: The trigger loop cannot import sibling loops (lane or reconcile).
+note: Share runtime utilities through engine/ instead of cross-importing sibling loops. See crates/indexing-engine-next/AGENTS.md.
+files:
+  - crates/indexing-engine-next/src/engine/loops/trigger/**
+rule:
+  any:
+    - kind: use_declaration
+      regex: '\b(crate::engine::loops|super::super)::(lane|reconcile)\b'
+    - all:
+        - any:
+            - kind: scoped_identifier
+            - kind: scoped_type_identifier
+        - regex: '\b(crate::engine::loops|super::super)::(lane|reconcile)\b'
+        - not:
+            inside:
+              kind: use_declaration
+              stopBy: end
+---
+id: indexing-engine-next-loop-reconcile-isolation
+language: rust
+severity: error
+message: The reconcile loop cannot import sibling loops (lane or trigger).
+note: Share runtime utilities through engine/ instead of cross-importing sibling loops. See crates/indexing-engine-next/AGENTS.md.
+files:
+  - crates/indexing-engine-next/src/engine/loops/reconcile/**
+rule:
+  any:
+    - kind: use_declaration
+      regex: '\b(crate::engine::loops|super::super)::(lane|trigger)\b'
+    - all:
+        - any:
+            - kind: scoped_identifier
+            - kind: scoped_type_identifier
+        - regex: '\b(crate::engine::loops|super::super)::(lane|trigger)\b'
+        - not:
+            inside:
+              kind: use_declaration
+              stopBy: end
+---
+id: indexing-engine-next-nats-layer
+language: rust
+severity: error
+message: Layer 5 (src/nats) cannot import engine or testkit, and cannot use tokio::sync::Mutex.
+note: Keep NATS adapters stateless; cache handles behind parking_lot::Mutex and keep batching or lingering in src/engine/. See crates/indexing-engine-next/AGENTS.md.
+files:
+  - crates/indexing-engine-next/src/nats/**
+rule:
+  any:
+    - kind: use_declaration
+      regex: '\b(crate::(engine|testkit)|tokio::sync::Mutex)\b'
+    - all:
+        - any:
+            - kind: scoped_identifier
+            - kind: scoped_type_identifier
+        - regex: '\b(crate::(engine|testkit)|tokio::sync::Mutex)\b'
+        - not:
+            inside:
+              kind: use_declaration
+              stopBy: end

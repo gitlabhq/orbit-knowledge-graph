@@ -1,0 +1,59 @@
+---
+name: rust-pattern-rl
+description: >-
+  Distill review findings, stepback refactors, and recurring Rust bugs into
+  deterministic ast-grep rules and concise crate AGENTS.md patterns after an MR
+  or implementation run. Use after a human review, agent review, or stepback
+  refactor to tighten the feedback loop for future runs.
+version: 1.0.0
+---
+
+# Rust pattern RL loop
+
+Turn each real design or review finding into a permanent, low-cost guardrail.
+Prefer deterministic checks over prose so agents fail fast without burning context.
+
+## When to run
+
+Run after any of these events:
+1. A stepback refactor removed a structural seam or adapter leak.
+2. A human or agent MR review caught a real bug or anti-pattern.
+3. A test or production fault exposed a missing contract invariant.
+
+## Steps
+
+### 1. Harvest findings
+
+Collect the real fixes from the run:
+- Read `git diff <base>...HEAD`, MR discussion notes, or the agent review report.
+- Drop one-off typos, style nits, or single-site logic bugs that do not generalize.
+- Group what remains into concrete failure modes, such as wall clocks in `engine/`, stateful adapter locks, `try_join_all` on batch settlement, or cross-layer imports.
+
+### 2. Classify each failure mode on the enforcement ladder
+
+Pick the highest rung that fits without false positives:
+
+| Rung | Mechanism | Use when |
+| --- | --- | --- |
+| 1 | Compiler or type system | Parse-time types or visibility (`FromStr`, `NonZeroDuration`, private fields) can eliminate the invalid state. |
+| 2 | Deterministic `ast-grep` rule | The violation has a clear syntax signature (forbidden import, banned API, wrong mutex, term leak). Add it under `scripts/linting/engine/rules/` with tests in `rule-tests/`. |
+| 3 | Backend or contract test | The invariant is behavioral across adapters (moved-task publish, shutdown mid-linger, poison header termination). Add it to `tests/nats_containers/contracts.rs` or `tests/`. |
+| 4 | Crate `AGENTS.md` pattern | The rule needs design judgment that static checks cannot express (pull state machines over generic callbacks, keeping ports thin). |
+
+### 3. Apply and verify
+
+1. For an `ast-grep` rule:
+   - Write the rule YAML and its `valid` and `invalid` cases in `rule-tests/`.
+   - Run `mise run lint:logs` (or `mise run lint:engine`) to confirm every rule test passes and the codebase is clean.
+2. For an `AGENTS.md` update:
+   - Keep each rule to 2 to 4 short sentences (under 25 words per sentence).
+   - Condense or merge as the file grows, and delete prose once a Rung 1 or Rung 2 check replaces it.
+   - Run `mise exec -- uv run --quiet scripts/linting/prose_lint.py <file>` to confirm zero prose-lint findings.
+3. Confirm the new check catches the original failing snippet before committing.
+
+### 4. Report the delta
+
+Summarize in three lines:
+- What failure mode was learned.
+- Which rung it landed on and the file path.
+- What command proved it catches the failure and passes on current code.

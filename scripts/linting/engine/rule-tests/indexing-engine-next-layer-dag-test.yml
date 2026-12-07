@@ -1,0 +1,74 @@
+id: indexing-engine-next-api-layer
+valid:
+  - 'use crate::api::lane::Lane;'
+  - 'use std::time::Duration;'
+invalid:
+  - 'use crate::ports::Backend;'
+  - 'use crate::engine::Engine;'
+  - 'fn f() { let _ = crate::protocol::lease::Hold::new; }'
+---
+id: indexing-engine-next-protocol-layer
+valid:
+  - 'use crate::api::config::LaneConfig;'
+  - 'use std::time::{Duration, SystemTime};'
+invalid:
+  - 'use crate::ports::clock::Clock;'
+  - 'use tokio::time::sleep;'
+  - 'use async_trait::async_trait;'
+  - '#[async_trait] trait Foo {}'
+  - 'fn now() -> SystemTime { SystemTime::now() }'
+  - 'fn now() -> Instant { Instant::now() }'
+---
+id: indexing-engine-next-ports-layer
+valid:
+  - 'use crate::api::TaskId;'
+  - 'use crate::protocol::lease::LeaseRules;'
+invalid:
+  - 'use crate::engine::Engine;'
+  - 'use crate::nats::NatsSettings;'
+  - 'fn f() { let _ = crate::testkit::Testkit::start; }'
+---
+id: indexing-engine-next-engine-layer
+valid:
+  - 'use crate::ports::Backend;'
+  - 'use crate::protocol::retry::NextStep;'
+  - 'async fn wait(backend: &Backend) { backend.clock.sleep(d).await; }'
+invalid:
+  - 'use crate::nats::NatsSettings;'
+  - 'use crate::testkit::Testkit;'
+  - 'use tokio::time::sleep;'
+  - 'async fn wait() { tokio::time::sleep(d).await; }'
+  - 'fn now() -> SystemTime { SystemTime::now() }'
+  - 'fn now() -> Instant { Instant::now() }'
+---
+id: indexing-engine-next-loop-lane-isolation
+valid:
+  - 'use crate::engine::submit::clear_if_still_pending;'
+  - 'use super::leases::Acquisition;'
+invalid:
+  - 'use crate::engine::loops::trigger::EventSource;'
+  - 'use super::super::reconcile::serve_reconcilers;'
+---
+id: indexing-engine-next-loop-trigger-isolation
+valid:
+  - 'use crate::engine::schedule::Schedule;'
+invalid:
+  - 'use crate::engine::loops::lane::Runner;'
+  - 'use super::super::reconcile::serve_reconcilers;'
+---
+id: indexing-engine-next-loop-reconcile-isolation
+valid:
+  - 'use crate::engine::schedule::Schedule;'
+invalid:
+  - 'use crate::engine::loops::lane::Runner;'
+  - 'use super::super::trigger::EventSource;'
+---
+id: indexing-engine-next-nats-layer
+valid:
+  - 'use crate::ports::events::EventStream;'
+  - 'use parking_lot::Mutex;'
+invalid:
+  - 'use crate::engine::Engine;'
+  - 'use crate::testkit::Testkit;'
+  - 'use tokio::sync::Mutex;'
+  - 'struct Reader(tokio::sync::Mutex<u32>);'
