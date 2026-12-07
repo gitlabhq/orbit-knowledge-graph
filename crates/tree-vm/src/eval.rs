@@ -229,7 +229,8 @@ impl Cx<'_> {
         for v in first.clone() {
             let mut a = vec![v.one()];
             a.extend(args[1..].iter().cloned());
-            out.extend(self.run_define(d, f, a));
+            let r = self.run_define(d, f, a);
+            out.extend(r);
         }
         dedup(out)
     }
