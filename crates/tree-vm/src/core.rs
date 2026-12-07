@@ -1,5 +1,6 @@
 use crate::base::{Val, Vals, intern, live};
-use crate::eval::{Call, Cx, Module, Native};
+use crate::eval::{Cx, Module, Native};
+use crate::term::Call;
 use crate::term::Env;
 
 pub struct Core;

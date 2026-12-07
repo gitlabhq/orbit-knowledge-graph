@@ -1,8 +1,27 @@
 use regex::Regex;
 
 use crate::base::{Loc, Val, Vals, intern, resolve};
-use crate::eval::{Cx, Expr};
+use std::sync::Arc;
+
+use crate::eval::Cx;
 use crate::tree::{NONE, NodeSpec, Tree};
+
+#[derive(Debug, Clone)]
+pub enum Expr {
+    Var(u32),
+    Lit(Vals),
+    Term(Arc<Elem>),
+    Call(Arc<Call>),
+    Lambda(u32, Arc<Expr>),
+    Or(Vec<Expr>),
+}
+
+#[derive(Debug, Clone)]
+pub struct Call {
+    pub f: u32,
+    pub args: Vec<Expr>,
+    pub named: Vec<(u32, Expr)>,
+}
 
 #[derive(Debug, Clone)]
 pub enum Head {

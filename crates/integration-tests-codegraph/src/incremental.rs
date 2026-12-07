@@ -22,10 +22,8 @@ impl Stops {
 
 impl Observer for Stops {
     fn on(&self, group: &str, e: Event<'_>) {
-        match e {
-            Event::Killed(stop) => self.seen.lock().expect("stops").push(stop.clone()),
-            _ => {}
-        }
+        let Event::Killed(stop) = &e;
+        self.seen.lock().expect("stops").push((*stop).clone());
         if let Some(inner) = &self.inner {
             inner.on(group, e);
         }

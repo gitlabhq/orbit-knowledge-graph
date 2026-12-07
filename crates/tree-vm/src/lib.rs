@@ -13,126 +13,13 @@ use ::std::sync::Arc;
 
 pub use crate::base::{Error, Fingerprint, Loc, Span, Val, Vals, intern, resolve};
 pub use crate::core::Core;
-pub use crate::eval::{Call, Cx, Module, Native};
+pub use crate::eval::{Cx, Module, Native};
+pub use crate::run::{Axis, Config, Event, Meter, Observer, Stop};
 pub use crate::std::Std;
 pub use crate::store::{Edge, Store};
+pub use crate::term::Call;
 pub use crate::term::Env;
 pub use crate::tree::{EdgeKind, Node, NodeSpec, Tree};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Axis {
-    Fail,
-    Time,
-    Bytes,
-    Steps,
-}
-
-#[derive(Clone, Debug)]
-pub struct Stop {
-    pub reason: String,
-    pub name: String,
-    pub label: String,
-    pub axis: Axis,
-    pub spent: u64,
-    pub limit: u64,
-    pub fatal: bool,
-}
-
-impl Stop {
-    pub fn new(reason: &str, name: &str, axis: Axis, spent: u64, limit: u64) -> Self {
-        Stop {
-            reason: reason.into(),
-            name: name.into(),
-            label: String::new(),
-            axis,
-            spent,
-            limit,
-            fatal: true,
-        }
-    }
-    pub fn cut(reason: &str, name: &str, spent: u64, limit: u64) -> Self {
-        Stop {
-            fatal: false,
-            label: reason.into(),
-            ..Stop::new(reason, name, Axis::Steps, spent, limit)
-        }
-    }
-}
-
-impl ::std::fmt::Display for Stop {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        write!(
-            f,
-            "{} {} ({}/{})",
-            self.reason, self.name, self.spent, self.limit
-        )
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct Config {
-    pub threads: usize,
-    pub stack_bytes: usize,
-    pub max_tree_depth: usize,
-    pub max_inputs: usize,
-    pub max_set_input_bytes: u64,
-    pub max_tree_edges: usize,
-    pub budgets: Vec<(String, u64)>,
-}
-
-impl Config {
-    pub const UNLIMITED: Config = Config {
-        threads: 0,
-        stack_bytes: 0,
-        max_tree_depth: 0,
-        max_inputs: 0,
-        max_set_input_bytes: 0,
-        max_tree_edges: 0,
-        budgets: Vec::new(),
-    };
-    pub fn budget(mut self, name: &str, ms: u64) -> Self {
-        self.budgets.push((name.into(), ms));
-        self
-    }
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Config::UNLIMITED
-    }
-}
-
-#[derive(Clone, Default)]
-pub struct Meter {
-    cancel: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
-}
-
-impl Meter {
-    pub fn none() -> Self {
-        Meter::default()
-    }
-    pub fn cancel(self, f: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
-        Meter { cancel: Some(f) }
-    }
-    pub fn spend(&self) -> Result<(), Stop> {
-        match &self.cancel {
-            Some(f) if f() => Err(Stop::new("cancelled", "", Axis::Fail, 0, 0)),
-            _ => Ok(()),
-        }
-    }
-}
-
-pub enum Event<'a> {
-    Killed(&'a Stop),
-}
-
-pub trait Observer: Send + Sync {
-    fn on(&self, group: &str, e: Event<'_>);
-}
-
-impl Observer for () {
-    fn on(&self, _: &str, _: Event<'_>) {}
-}
 
 #[derive(Clone, Copy, Debug)]
 pub enum Content<'a> {
@@ -284,7 +171,7 @@ impl EngineBuilder {
             .iter()
             .map(|r| (r.name.clone(), r.sees.clone()))
             .collect();
-        let plan = run::plan(rules.pipeline, rules.modules, &self.natives, &scopes)?;
+        let plan = load::plan(rules.pipeline, rules.modules, &self.natives, &scopes)?;
         for s in &rules.routing.sets {
             let scope = s
                 .scopes
@@ -305,7 +192,7 @@ impl EngineBuilder {
 }
 
 pub struct Engine {
-    plan: run::Plan,
+    plan: load::Plan,
     frontend: Box<dyn Frontend>,
     routing: Routing,
     config: Config,

@@ -1,28 +1,9 @@
-use std::sync::Arc;
-
 use rustc_hash::FxHashMap;
 
 use crate::base::{Loc, Val, Vals, dedup, intern, resolve};
 use crate::store::{Block, Edge, Key, Reads, Row, Store};
-use crate::term::{self, Build, Elem, Env};
+use crate::term::{self, Build, Call, Elem, Env, Expr};
 use crate::tree::{NONE, Node};
-
-#[derive(Debug, Clone)]
-pub enum Expr {
-    Var(u32),
-    Lit(Vals),
-    Term(Arc<Elem>),
-    Call(Arc<Call>),
-    Lambda(u32, Arc<Expr>),
-    Or(Vec<Expr>),
-}
-
-#[derive(Debug, Clone)]
-pub struct Call {
-    pub f: u32,
-    pub args: Vec<Expr>,
-    pub named: Vec<(u32, Expr)>,
-}
 
 pub type Native = fn(&mut Cx<'_>, &Call, &Env) -> Vals;
 
@@ -211,9 +192,6 @@ impl Cx<'_> {
             })
             .collect()
     }
-    pub fn matches(&mut self, t: &Elem, at: Loc, env: &mut Env) -> bool {
-        term::matches(self, t, at, env)
-    }
     pub fn data(&self, name: u32) -> Vec<u32> {
         self.program.scopes[self.scope]
             .data
@@ -313,7 +291,7 @@ impl Cx<'_> {
             }
             let ok = match at {
                 Some(Val::Node(l)) => match self.up(l, c.depth) {
-                    Some(anchor) => self.matches(&c.term, anchor, &mut env),
+                    Some(anchor) => term::matches(self, &c.term, anchor, &mut env),
                     None => false,
                 },
                 _ => matches!(c.term, Elem::Any),

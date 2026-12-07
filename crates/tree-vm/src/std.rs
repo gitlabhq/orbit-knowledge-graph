@@ -3,9 +3,9 @@ use regex::Regex;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::{Loc, Val, Vals, dedup, intern, live, preorder};
-use crate::eval::{Call, Cx, Expr, Module, Native};
+use crate::eval::{Cx, Module, Native};
 use crate::store::{Block, Key, Row};
-use crate::term::{Elem, Env};
+use crate::term::{Call, Elem, Env, Expr};
 
 pub struct Std;
 
@@ -69,7 +69,7 @@ fn filter(cx: &mut Cx<'_>, c: &Call, env: &Env, keep: bool) -> Vals {
             Some(t) => a
                 .into_iter()
                 .filter(
-                    |v| matches!(v, Val::Node(l) if cx.matches(&t, *l, &mut env.clone()) == keep),
+                    |v| matches!(v, Val::Node(l) if crate::term::matches(cx, &t, *l, &mut env.clone()) == keep),
                 )
                 .collect(),
             None => {
@@ -216,7 +216,7 @@ fn within(cx: &mut Cx<'_>, at: Loc, stop: Option<&Elem>, env: &Env, scoped: bool
     preorder(at, |p| {
         let shut = p != at
             && (scoped && cx.program.scope_kinds.contains(&cx.node(p).kind())
-                || stop.is_some_and(|t| cx.matches(t, p, &mut env.clone())));
+                || stop.is_some_and(|t| crate::term::matches(cx, t, p, &mut env.clone())));
         if shut {
             return Vec::new();
         }
@@ -262,7 +262,7 @@ fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
         let mut next = Vec::new();
         for s in level {
             if let Some(t) = stop.as_ref().filter(|_| !first) {
-                if cx.matches(t, s, &mut env.clone()) {
+                if crate::term::matches(cx, t, s, &mut env.clone()) {
                     continue;
                 }
             }
@@ -392,7 +392,7 @@ fn build_index(cx: &mut Cx<'_>, c: &Call, env: &Env, r: Loc, t: &Elem, keyed: bo
             e.push((root, Val::Node(l).one()));
         }
         match cx.up(l, d) {
-            Some(a) if cx.matches(t, a, &mut e) => {}
+            Some(a) if crate::term::matches(cx, t, a, &mut e) => {}
             _ => continue,
         }
         all.push(l);
