@@ -252,6 +252,8 @@ stages:
     rules:
       - match: '(variable_declarator name: $N value: $V:arrow_function)'
         replace: '(__def (__defname @$N) (__declaration @$ROOT|ancestor_sym("variable_owner")) (__function) $V)'
+      - match: '(variable_declarator name: $N type: (type_annotation $T:type_identifier) value: $V)'
+        replace: '(__binding @$N $N (__declaration @$ROOT|ancestor_sym("variable_owner")) (__ssa_typed @$T) (__rhs $V))'
       - match: '(variable_declarator name: $N value: $V:identifier)'
         replace: '(__binding @$N $N (__declaration @$ROOT|ancestor_sym("variable_owner")) (__rhs @$V $V))'
       - match: '(variable_declarator name: $N value: $V)'
