@@ -566,9 +566,7 @@ fn defined_ctes(tree: &pattern::Expression) -> Vec<String> {
 }
 
 fn check_ctes_defined_before_use(ast: &compiler::Node, label: &str) -> Result<(), String> {
-    let compiler::Node::Query(query) = ast else {
-        return Ok(());
-    };
+    let compiler::Node::Query(query) = ast;
     for (index, cte) in query.ctes.iter().enumerate() {
         let mut reads = Vec::new();
         clickhouse::query_cte_reads(&cte.query, &mut reads);
@@ -1432,17 +1430,17 @@ fn rejections_check_the_phase_reason_and_message() {
         case(
             "right",
             "CREATE (u:User)",
-            "        rejected: {phase: gql_parse, reason: schema, contains: [Orbit query syntax], not_contains: [CREATE]}\n",
+            "        rejected: {phase: gql_parse, reason: parse, contains: [Orbit query syntax], not_contains: [CREATE]}\n",
         ),
         case(
             "wrong phase",
             "CREATE (u:User)",
-            "        rejected: {phase: validate, reason: schema, contains: [Orbit query syntax]}\n",
+            "        rejected: {phase: validate, reason: parse, contains: [Orbit query syntax]}\n",
         ),
         case(
             "wrong reason",
             "CREATE (u:User)",
-            "        rejected: {phase: gql_parse, reason: parse, contains: [Orbit query syntax]}\n",
+            "        rejected: {phase: gql_parse, reason: schema, contains: [Orbit query syntax]}\n",
         ),
         case(
             "unknown reason",
@@ -1452,7 +1450,7 @@ fn rejections_check_the_phase_reason_and_message() {
         case(
             "missing fragment",
             "CREATE (u:User)",
-            "        rejected: {phase: gql_parse, reason: schema, contains: [absent-fragment]}\n",
+            "        rejected: {phase: gql_parse, reason: parse, contains: [absent-fragment]}\n",
         ),
         case(
             "compiles",
@@ -1462,7 +1460,7 @@ fn rejections_check_the_phase_reason_and_message() {
         case(
             "after rejection",
             "CREATE (u:User)",
-            "        rejected: {phase: gql_parse, reason: schema, contains: [Orbit query syntax]}\n        emitted: {expect: ['(_)']}\n",
+            "        rejected: {phase: gql_parse, reason: parse, contains: [Orbit query syntax]}\n        emitted: {expect: ['(_)']}\n",
         ),
     ];
     std::fs::write(
@@ -1491,7 +1489,7 @@ fn rejections_check_the_phase_reason_and_message() {
         "wrong phase",
         "rejected at gql_parse, expected validate"
     ));
-    assert!(failed("wrong reason", "rejected as schema, expected parse"));
+    assert!(failed("wrong reason", "rejected as parse, expected schema"));
     assert!(failed(
         "unknown reason",
         "unknown rejection reason 'syntax'"

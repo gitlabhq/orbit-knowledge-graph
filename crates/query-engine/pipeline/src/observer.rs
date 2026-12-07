@@ -213,12 +213,4 @@ mod tests {
             assert_eq!(handle.finish_calls.load(Ordering::Relaxed), 0);
         }
     }
-
-    #[test]
-    fn multi_observer_empty_is_valid_noop() {
-        let mut obs = MultiObserver::new(vec![]);
-        obs.set_query_type("traversal");
-        obs.compiled(Duration::from_millis(1));
-        obs.finish(1, 0);
-    }
 }

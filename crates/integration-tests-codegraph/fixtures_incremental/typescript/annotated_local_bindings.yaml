@@ -1,0 +1,97 @@
+name: "TypeScript: a local with a type annotation takes the annotated type"
+
+fixtures:
+  - path: src/main.ts
+    content: |
+      class Client {
+        get(): void {}
+      }
+
+      class Other {
+        put(): void {}
+      }
+
+      type Handler = () => void;
+
+      declare function make(): any;
+
+      function helper(): void {}
+
+      function annotatedConst() {
+        const c: Client = make();
+        c.get();
+      }
+
+      function annotatedLet() {
+        let c: Client = make();
+        c.get();
+      }
+
+      function annotatedVar() {
+        var c: Client = make();
+        c.get();
+      }
+
+      function annotatedNew() {
+        const c: Client = new Client();
+        c.get();
+      }
+
+      function annotatedArrow() {
+        const f: Handler = () => helper();
+        f();
+      }
+
+      function shadowed() {
+        const c: Other = make();
+        {
+          const c: Client = make();
+          c.get();
+        }
+        c.put();
+      }
+
+      function unannotated() {
+        const c = make();
+        c.get();
+      }
+
+tests:
+  - name: "an annotated local is typed from its annotation"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name IN ["annotatedConst", "annotatedLet", "annotatedVar", "annotatedNew"] AND callee.name = "get"
+      RETURN caller.name AS caller, owner.name AS owner
+    assert:
+      - { row_count: 4 }
+      - { row: { caller: annotatedConst, owner: Client } }
+      - { row: { caller: annotatedLet, owner: Client } }
+      - { row: { caller: annotatedVar, owner: Client } }
+      - { row: { caller: annotatedNew, owner: Client } }
+
+  - name: "an annotated local in an inner block shadows the outer one only inside the block"
+    query: |
+      MATCH (owner:Definition)-[:DEFINES]->(callee:Definition)<-[:CALLS]-(caller:Definition)
+      WHERE caller.name = "shadowed"
+      RETURN owner.name AS owner, callee.name AS callee
+    assert:
+      - { row_count: 2 }
+      - { row: { owner: Client, callee: get } }
+      - { row: { owner: Other, callee: put } }
+
+  - name: "an annotated arrow function is still a definition"
+    query: |
+      MATCH (f:Definition)-[:CALLS]->(callee:Definition)
+      WHERE f.name = "f"
+      RETURN callee.name AS callee
+    assert:
+      - { row_count: 1 }
+      - { row: { callee: helper } }
+
+  - name: "Control: a local with no annotation is not typed"
+    query: |
+      MATCH (caller:Definition)-[:CALLS]->(callee:Definition)
+      WHERE caller.name = "unannotated" AND callee.name = "get"
+      RETURN callee.fqn AS target
+    assert:
+      - { empty: true }
