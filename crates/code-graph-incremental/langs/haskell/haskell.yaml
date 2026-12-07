@@ -31,7 +31,6 @@ stages:
     - stage: fqn
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #file_path=@$M'
         - use: def_fqn
     - use: def_types
     - use: display_wildcard_imports

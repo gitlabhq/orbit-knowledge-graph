@@ -255,7 +255,7 @@ stages:
     - stage: module
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #file_path=@$M #module_path=$M | source_root_rel | text(regex, "\.rs$", "") | text(regex, "(^|/)(mod|lib|main)$", "") | text(regex, "/", "::")'
+        - '$M:__source_file': '#module_path=$M | source_root_rel | text(regex, "\.rs$", "") | text(regex, "(^|/)(mod|lib|main)$", "") | text(regex, "/", "::")'
     - stage: fqn
       rewrite:
         - '$M:__source_file': '#fqn=$M | file_dir | inherited_crate | union($M | reach(tag: module_path)) | text(join, %fqn_separator) | keep_last(%fqn_separator, 64, 4096)'

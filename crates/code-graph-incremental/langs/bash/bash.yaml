@@ -41,7 +41,7 @@ stages:
     - stage: fqn
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #fqn=@$M | stem | text(regex, "(?s)^.*/", "") #file_path=@$M'
+        - use: stem_file_fqn
         - use: def_fqn_except_impl
     - use: def_types
     - stage: imports

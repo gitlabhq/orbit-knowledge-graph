@@ -155,7 +155,7 @@ stages:
     - stage: fqn
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #fqn=@$M | stem | collapse_index("__init__") | text(regex, "/", ".") #file_path=@$M'
+        - '$M:__source_file': '#fqn=@$M | stem | collapse_index("__init__") | text(regex, "/", ".")'
         - use: def_fqn
     - stage: def_type
       rewrite:

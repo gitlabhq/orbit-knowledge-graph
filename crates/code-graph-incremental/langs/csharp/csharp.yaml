@@ -133,7 +133,7 @@ stages:
     - stage: fqn
       before: language
       rewrite:
-        - '$M:__source_file': '#entity=File #fqn=$M | child("__package") #file_path=@$M'
+        - use: package_file_fqn
         - use: def_fqn
     - use: def_types
     - stage: def_type_names

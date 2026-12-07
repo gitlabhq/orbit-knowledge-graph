@@ -49,9 +49,3 @@ stages:
       mounted: true
       rewrite:
         - '(_ #mount_root $ROOT:(_ $$$C))': '%source_file($$$C)'
-
-  display:
-    - stage: fqn
-      before: language
-      rewrite:
-        - '$M:__source_file': '#entity=File #file_path=@$M'
