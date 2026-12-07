@@ -37,7 +37,7 @@ Pick the highest rung that fits without false positives:
 | Rung | Mechanism | Use when |
 | --- | --- | --- |
 | 1 | Compiler, types, or `clippy` | Parse-time types, visibility, or crate-level `clippy` lints (`FromStr`, `NonZeroDuration`, `too_many_lines`) can eliminate the invalid state. |
-| 2 | Deterministic `ast-grep` rule | The violation has a clear syntax signature (forbidden import, banned API, wrong mutex, vague name, term leak). Add it under `scripts/linting/engine/rules/` with tests in `rule-tests/`. |
+| 2 | Deterministic `ast-grep` rule | The violation has a clear syntax signature (forbidden import, banned API, wrong mutex, vague name, term leak). Add it under `scripts/linting/indexing-engine-next/rules/` with tests in `rule-tests/`. |
 | 3 | Architecture or contract test | The invariant is structural or behavioral across adapters (exhaustive module registry, `AGENTS.md` line cap, moved-task publish, shutdown mid-linger, poison header termination). Add it to `tests/architecture.rs` or `tests/nats_containers/contracts.rs`. |
 | 4 | Crate `AGENTS.md` pattern | The rule needs design judgment that static checks cannot express (pull state machines over generic callbacks, keeping ports thin). |
 

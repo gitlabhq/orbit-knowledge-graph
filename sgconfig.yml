@@ -1,8 +1,8 @@
 ruleDirs:
   - scripts/linting/logs/rules
-  - scripts/linting/engine/rules
+  - scripts/linting/indexing-engine-next/rules
 utilDirs:
   - scripts/linting/logs/utils
 testConfigs:
   - testDir: scripts/linting/logs/rule-tests
-  - testDir: scripts/linting/engine/rule-tests
+  - testDir: scripts/linting/indexing-engine-next/rule-tests

@@ -237,7 +237,7 @@ run = [
     --globs '!**/benches/**' --globs '!**/examples/**' --globs '!**/build.rs' \
     --globs '!crates/integration-*/**' --globs '!crates/fuzz/**'""",
 ]
-description = "Check log, span, print, and engine architecture rules (scripts/linting/{logs,engine})"
+description = "Check log, span, print, and indexing-engine-next architecture rules (scripts/linting/{logs,indexing-engine-next})"
 
 [tasks."lint:engine"]
 run = [

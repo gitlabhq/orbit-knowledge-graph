@@ -32,7 +32,7 @@ pre-commit:
       run: mise run lint:logs
       glob:
         - "crates/**/*.rs"
-        - "scripts/linting/engine/**/*.yml"
+        - "scripts/linting/indexing-engine-next/**/*.yml"
         - "scripts/linting/logs/**/*.yml"
     - name: prose
       run: mise exec -- uv run --quiet scripts/linting/prose_lint.py {staged_files}

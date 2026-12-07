@@ -62,14 +62,14 @@ fn top_level_source_layout_matches_the_five_layer_dag() {
             "protocol",
             "testkit",
         ],
-        "register every new top-level src/ module in tests/architecture.rs and scripts/linting/engine/rules/"
+        "register every new top-level src/ module in tests/architecture.rs and scripts/linting/indexing-engine-next/rules/"
     );
 
     let loops = src.join("engine/loops");
     assert_eq!(
         sorted_entry_names(&loops),
         ["lane", "mod.rs", "reconcile", "trigger"],
-        "register every new loop under src/engine/loops/ in tests/architecture.rs and scripts/linting/engine/rules/"
+        "register every new loop under src/engine/loops/ in tests/architecture.rs and scripts/linting/indexing-engine-next/rules/"
     );
 }
 

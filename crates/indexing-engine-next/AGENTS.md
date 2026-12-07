@@ -8,7 +8,7 @@ Run `mise run engine:verify` before finishing any change.
 ## Layer DAG
 
 Imports flow downward only, and sibling loops under `src/engine/loops/` stay isolated.
-Register any new top-level `src/` module in `tests/architecture.rs` and `scripts/linting/engine/rules/`.
+Register any new top-level `src/` module in `tests/architecture.rs` and `scripts/linting/indexing-engine-next/rules/`.
 
 | Layer | Directory | Owns | Forbidden imports |
 | --- | --- | --- | --- |
@@ -31,4 +31,4 @@ Register any new top-level `src/` module in `tests/architecture.rs` and `scripts
 
 - Fast gate: `mise run engine:verify`
 - Real NATS suite without Docker: start `nats-server -js -p 14329 -sd <tmpdir>` and run `ENGINE_TEST_NATS_URL="nats://127.0.0.1:14329" cargo test -p indexing-engine-next --test nats_containers -- --test-threads=1`
-- After a review or stepback, run the `codify-review-findings` skill. Enforce new rules in `src/lib.rs`, `clippy.toml`, `scripts/linting/engine/rules/`, or `tests/architecture.rs` before adding prose here.
+- After a review or stepback, run the `codify-review-findings` skill. Enforce new rules in `src/lib.rs`, `clippy.toml`, `scripts/linting/indexing-engine-next/rules/`, or `tests/architecture.rs` before adding prose here.
