@@ -197,7 +197,6 @@ impl<'a> Context<'a> {
             self.store.put(Key::Graph, row);
         }
         self.build_indexes(at);
-        self.store.seal();
         let limit = node.limit.as_ref();
         let scope = self.limits.enter(
             limit.map_or("", |l| l.label),

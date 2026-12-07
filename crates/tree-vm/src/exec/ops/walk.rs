@@ -89,13 +89,11 @@ pub(super) fn call(cx: &Context<'_>, at: At, s: u32, mut held: Option<Slot>) -> 
                     continue;
                 }
                 for _ in 0..program.cap {
-                    let known = cx.store.open(|t| match t.get(&Key::Order(ti.get())) {
-                        Some(Record {
-                            value: Value::Order(order),
-                            ..
-                        }) => Some(order.clone()),
+                    let known = (cx.store.get(&Key::Order(ti.get()), |row| match &row.value {
+                        Value::Order(order) => Some(order.clone()),
                         _ => None,
-                    });
+                    }))
+                    .flatten();
                     let order = match known {
                         Some(order) => order,
                         None => {
