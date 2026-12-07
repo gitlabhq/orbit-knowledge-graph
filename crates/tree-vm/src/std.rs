@@ -1,6 +1,6 @@
 use regex::Regex;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::base::{Loc, Val, Vals, dedup, intern, live};
 use crate::eval::{Call, Cx, Expr, Module, Native};
@@ -216,28 +216,26 @@ fn roots(cx: &mut Cx<'_>, set: &Vals) -> Vec<Loc> {
     out
 }
 
-fn within(
-    cx: &mut Cx<'_>,
-    at: Loc,
-    stop: Option<&Elem>,
-    env: &Env,
-    out: &mut Vec<Loc>,
-    scoped: bool,
-) {
-    let kids: Vec<u32> = cx.node(at).tree.nodes[at.node as usize].kids.clone();
-    for k in kids {
-        let l = Loc {
-            tree: at.tree,
-            node: k,
-        };
-        out.push(l);
-        if scoped && cx.program.scope_kinds.contains(&cx.node(l).kind())
-            || stop.is_some_and(|t| cx.matches(t, l, &mut env.clone()))
-        {
+fn within(cx: &mut Cx<'_>, at: Loc, stop: Option<&Elem>, env: &Env, scoped: bool) -> Vec<Loc> {
+    let mut out = Vec::new();
+    let mut stack = vec![(at, true)];
+    while let Some((p, open)) = stack.pop() {
+        out.push(p);
+        if !open {
             continue;
         }
-        within(cx, l, stop, env, out, scoped);
+        let kids = cx.node(p).tree.nodes[p.node as usize].kids.clone();
+        for k in kids.into_iter().rev() {
+            let l = Loc {
+                tree: p.tree,
+                node: k,
+            };
+            let shut = scoped && cx.program.scope_kinds.contains(&cx.node(l).kind())
+                || stop.is_some_and(|t| cx.matches(t, l, &mut env.clone()));
+            stack.push((l, !shut));
+        }
     }
+    out
 }
 
 fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
@@ -296,14 +294,12 @@ fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                     None => Vec::new(),
                 },
                 (_, "child", _) => cx.node(s).children().map(|k| k.loc()).collect(),
-                (_, _, Some(k)) => {
-                    let at = if site { cx.owner(s) } else { s };
-                    cx.edges(k as u16, at, false)
-                        .into_iter()
-                        .filter(|e| !(without && e.resolution != 0) && (!site || e.site == Some(s)))
-                        .map(|e| e.other)
-                        .collect()
-                }
+                (_, _, Some(k)) => cx
+                    .edges(k as u16, s, site)
+                    .into_iter()
+                    .filter(|e| !(without && e.resolution != 0))
+                    .map(|e| e.other)
+                    .collect(),
                 _ => Vec::new(),
             };
             next.extend(got.into_iter().filter(|l| seen.insert(*l)));
@@ -330,10 +326,35 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
     let key = match cx.named(c, "key") {
         Some(k) => {
             let v = cx.eval(&k, env);
-            Some(v.iter().map(|x| cx.text(*x)).collect::<Vec<_>>())
+            Some(v.iter().map(|x| intern(&cx.text(*x))).collect::<Vec<_>>())
         }
         None => None,
     };
+    let mut out = Vals::new();
+    for r in roots(cx, from) {
+        cx.read(Block::Tree(r.tree));
+        let id = (c as *const Call as usize, r, cx.scope);
+        let version = cx.store.files[r.tree as usize].version;
+        if cx.store.indexes.get(&id).is_none_or(|i| i.0 != version) {
+            let index = build_index(cx, c, env, r, t, key.is_some());
+            cx.store.indexes.insert(id, (version, index.0, index.1));
+        }
+        let (_, all, by_key) = &cx.store.indexes[&id];
+        match &key {
+            None => out.extend(all.iter().map(|l| Val::Node(*l))),
+            Some(want) => {
+                for w in want {
+                    out.extend(by_key.get(w).into_iter().flatten().map(|l| Val::Node(*l)));
+                }
+            }
+        }
+    }
+    dedup(out)
+}
+
+type Index = (Vec<Loc>, FxHashMap<u32, Vec<Loc>>);
+
+fn build_index(cx: &mut Cx<'_>, c: &Call, env: &Env, r: Loc, t: &Elem, keyed: bool) -> Index {
     let by = cx.named(c, "by");
     let mut depth = usize::MAX;
     let mut stop = None;
@@ -350,41 +371,40 @@ fn lookup(cx: &mut Cx<'_>, c: &Call, env: &Env, from: &Vals, t: &Elem) -> Vals {
     }
     let root = cx.program.root;
     let d = crate::term::root_depth(t, root).unwrap_or(0);
-    let mut out = Vals::new();
-    for r in roots(cx, from) {
-        let mut all = vec![r];
-        within(cx, r, stop.as_ref(), env, &mut all, depth == 1);
-        for l in all {
-            let mut e = env.clone();
-            e.retain(|x| x.0 != root);
-            if d > 0 {
+    let mut all = Vec::new();
+    let mut by_key: FxHashMap<u32, Vec<Loc>> = FxHashMap::default();
+    for l in within(cx, r, stop.as_ref(), env, depth == 1) {
+        let mut e: Env = env.iter().filter(|x| x.0 != root).cloned().collect();
+        if d > 0 {
+            e.push((root, Val::Node(l).one()));
+        }
+        match cx.up(l, d) {
+            Some(a) if cx.matches(t, a, &mut e) => {}
+            _ => continue,
+        }
+        all.push(l);
+        if keyed {
+            if !e.iter().any(|x| x.0 == root) {
                 e.push((root, Val::Node(l).one()));
             }
-            match cx.up(l, d) {
-                Some(a) if cx.matches(t, a, &mut e) => {}
-                _ => continue,
-            }
-            if let Some(want) = &key {
-                if !e.iter().any(|x| x.0 == root) {
-                    e.push((root, Val::Node(l).one()));
-                }
-                let got = match &by {
-                    Some(b) => cx.eval(b, &e),
-                    None => e
-                        .iter()
-                        .rev()
-                        .find(|x| x.0 != root && x.1.len() == 1)
-                        .map_or(Val::Node(l).one(), |x| x.1.clone()),
-                };
-                let got: Vec<String> = got.iter().map(|x| cx.text(*x)).collect();
-                if !got.iter().any(|g| want.contains(g)) {
-                    continue;
+            let got = match &by {
+                Some(b) => cx.eval(b, &e),
+                None => e
+                    .iter()
+                    .rev()
+                    .find(|x| x.0 != root && x.1.len() == 1)
+                    .map_or(Val::Node(l).one(), |x| x.1.clone()),
+            };
+            for g in got {
+                let s = intern(&cx.text(g));
+                let list = by_key.entry(s).or_default();
+                if list.last() != Some(&l) {
+                    list.push(l);
                 }
             }
-            out.push(Val::Node(l));
         }
     }
-    dedup(out)
+    (all, by_key)
 }
 
 fn regex(s: &str) -> Regex {

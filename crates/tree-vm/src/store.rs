@@ -45,6 +45,7 @@ pub struct Store {
     pub kinds: usize,
     pub memo: FxHashMap<(u32, Vec<Val>), Row>,
     pub owners: FxHashMap<u32, (u64, FxHashMap<u32, u32>)>,
+    pub indexes: FxHashMap<(usize, Loc, usize), (u64, Vec<Loc>, FxHashMap<u32, Vec<Loc>>)>,
 }
 
 impl Store {
@@ -93,27 +94,24 @@ impl Store {
         }
         list.push(e);
         fwd.version += 1;
-        let rev = &mut self.files[e.other.tree as usize].edges[kind as usize][1];
-        rev.out
-            .entry(e.other.node)
-            .or_default()
-            .push(Edge { other: from, ..e });
-        rev.version += 1;
+        if let Some(s) = e.site {
+            let by = &mut self.files[s.tree as usize].edges[kind as usize][1];
+            by.out.entry(s.node).or_default().push(e);
+            by.version += 1;
+        }
     }
     pub fn unlink(&mut self, kind: u16, from: Loc, e: Edge) {
         let fwd = &mut self.files[from.tree as usize].edges[kind as usize][0];
         fwd.out.entry(from.node).or_default().retain(|x| *x != e);
         fwd.version += 1;
-        let rev = &mut self.files[e.other.tree as usize].edges[kind as usize][1];
-        let back = Edge { other: from, ..e };
-        rev.out
-            .entry(e.other.node)
-            .or_default()
-            .retain(|x| *x != back);
-        rev.version += 1;
+        if let Some(s) = e.site {
+            let by = &mut self.files[s.tree as usize].edges[kind as usize][1];
+            by.out.entry(s.node).or_default().retain(|x| *x != e);
+            by.version += 1;
+        }
     }
-    pub fn edges(&self, kind: u16, at: Loc, reverse: bool) -> &[Edge] {
-        let a = &self.files[at.tree as usize].edges[kind as usize][reverse as usize];
+    pub fn edges(&self, kind: u16, at: Loc, by_site: bool) -> &[Edge] {
+        let a = &self.files[at.tree as usize].edges[kind as usize][by_site as usize];
         a.out.get(&at.node).map_or(&[], |v| v.as_slice())
     }
     pub fn clear_edges(&mut self) {
