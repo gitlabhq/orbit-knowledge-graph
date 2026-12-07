@@ -19,6 +19,7 @@ pub struct TableLayout {
     pub sort_key: Vec<String>,
     pub entity: Option<EntityId>,
     pub path_columns: Vec<PathColumn>,
+    pub bloom_indexes: HashMap<String, String>,
 }
 
 impl TableLayout {
@@ -46,6 +47,17 @@ impl TableLayout {
             sort_key: table.sort_key.clone(),
             entity,
             path_columns,
+            bloom_indexes: table
+                .options
+                .indexes
+                .iter()
+                .filter(|index| {
+                    index
+                        .index_type
+                        .starts_with(ontology::constants::BLOOM_FILTER_INDEX_TYPE)
+                })
+                .map(|index| (index.column.clone(), index.name.clone()))
+                .collect(),
         }
     }
 }
@@ -273,6 +285,13 @@ impl RelationalMapping for ClickHouseBindings {
 
     fn table_sort_key(&self, table: &str) -> Option<&[String]> {
         self.table(table).map(|layout| layout.sort_key.as_slice())
+    }
+
+    fn table_bloom_index(&self, table: &str, column: &str) -> Option<&str> {
+        self.table(table)?
+            .bloom_indexes
+            .get(column)
+            .map(String::as_str)
     }
 
     fn denormalized(&self) -> &DenormalizedCatalog {

@@ -182,6 +182,10 @@ pub trait OrbitQueryModel {
         self.query_backend().table_sort_key(table)
     }
 
+    fn table_bloom_index(&self, table: &str, column: &str) -> Option<&str> {
+        self.query_backend().table_bloom_index(table, column)
+    }
+
     fn equivalent_layouts(&self, table: &str) -> Vec<&str> {
         self.query_backend().equivalent_layouts(table)
     }

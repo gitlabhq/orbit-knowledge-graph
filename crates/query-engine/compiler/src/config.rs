@@ -134,6 +134,7 @@ compiler_pipeline_macros::define_compiler_ctx! {
             mutates: [hydration_plan]
         }
         settings {
+            reads_env: [data_model]
             reads_state: [input, node]
             mutates: [query_plan, query_config]
         }
@@ -377,11 +378,15 @@ where
     Ok(())
 }
 
-fn settings(ctx: &mut impl CompilerCtx) -> Result<()> {
+fn settings<C>(ctx: &mut C) -> Result<()>
+where
+    C: CompilerCtx,
+    C::Model: query_data_model::OrbitQueryModel,
+{
     let input = require(ctx.input().clone(), "input")?;
     let node = require(ctx.node().clone(), "node")?;
     let query_plan = require(ctx.take_query_plan(), "query_plan")?;
-    let config = settings::resolve(&input, &node, &query_plan)?;
+    let config = settings::resolve(&input, &node, &query_plan, ctx.data_model())?;
     ctx.set_query_plan(query_plan);
     ctx.set_query_config(config);
     Ok(())

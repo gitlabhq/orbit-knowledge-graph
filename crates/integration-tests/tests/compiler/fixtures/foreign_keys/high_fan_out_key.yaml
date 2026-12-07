@@ -31,6 +31,9 @@ cases:
             - "j.id >= (SELECT MIN("
             - "_orbit_edge_0.source_id >= (SELECT MIN("
             - "j.pipeline_id IN (SELECT id FROM"
+        settings:
+          equals:
+            ignore_data_skipping_indices: "'idx_id,idx_source_id'"
 
   - name: A holder returned alone still checks its foreign key column
     query:
@@ -79,6 +82,8 @@ cases:
             - (Scan Table(gl_job) AS j)
           reject:
             - (Scan Table(gl_ci_edge) AS _orbit_edge_0)
+        settings:
+          absent: [ignore_data_skipping_indices]
 
   - name: A foreign key without high fan-out keeps the foreign key filter
     query:
@@ -103,6 +108,8 @@ cases:
             - (Scan Table(gl_job) AS j)
           reject:
             - (Scan Table(gl_ci_edge) AS _orbit_edge_0)
+        settings:
+          absent: [ignore_data_skipping_indices]
 
   - name: An edge layout not ordered by the far node keeps the foreign key filter
     query:
@@ -128,3 +135,5 @@ cases:
             - (Scan Table(gl_job) AS j)
           reject:
             - (Scan Table(gl_ci_edge) AS _orbit_edge_0)
+        settings:
+          absent: [ignore_data_skipping_indices]

@@ -154,6 +154,9 @@ pub trait RelationalMapping: Send + Sync {
     ) -> Option<ForeignKey>;
     fn table_columns(&self, table: &str) -> Option<&HashSet<String>>;
     fn table_sort_key(&self, table: &str) -> Option<&[String]>;
+    fn table_bloom_index(&self, _table: &str, _column: &str) -> Option<&str> {
+        None
+    }
     fn denormalized(&self) -> &DenormalizedCatalog;
     fn traversal_path_lookup(
         &self,

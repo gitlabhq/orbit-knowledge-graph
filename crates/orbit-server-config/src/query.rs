@@ -101,6 +101,7 @@ pub struct CompilerDerivedSettings {
     pub final_scan: bool,
     pub use_index_for_in_with_subqueries_max_values: Option<u64>,
     pub null_in_is_unknown: bool,
+    pub ignore_data_skipping_indices: Vec<String>,
 }
 
 impl CompilerDerivedSettings {
@@ -127,6 +128,12 @@ impl CompilerDerivedSettings {
         }
         if self.null_in_is_unknown {
             out.push(("transform_null_in".into(), "0".into()));
+        }
+        if !self.ignore_data_skipping_indices.is_empty() {
+            out.push((
+                "ignore_data_skipping_indices".into(),
+                escape_setting_str(&self.ignore_data_skipping_indices.join(",")),
+            ));
         }
         out
     }
@@ -366,6 +373,7 @@ mod tests {
         let derived = CompilerDerivedSettings {
             final_scan: true,
             use_index_for_in_with_subqueries_max_values: Some(100_000),
+            ignore_data_skipping_indices: vec!["idx_a".into(), "idx_b".into()],
             ..Default::default()
         };
         assert_eq!(
@@ -378,6 +386,10 @@ mod tests {
                 (
                     "use_index_for_in_with_subqueries_max_values".to_string(),
                     "100000".to_string()
+                ),
+                (
+                    "ignore_data_skipping_indices".to_string(),
+                    "'idx_a,idx_b'".to_string()
                 ),
             ]
         );
