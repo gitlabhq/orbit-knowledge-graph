@@ -93,9 +93,13 @@ impl Tree {
     }
     pub fn replace(&mut self, old: u32, new: &[u32]) {
         let p = self.nodes[old as usize].parent;
+        let field = self.nodes[old as usize].spec.field;
         for &n in new {
             self.detach(n);
             self.nodes[n as usize].parent = p;
+            if self.nodes[n as usize].spec.field == 0 {
+                self.nodes[n as usize].spec.field = field;
+            }
         }
         if p == NONE {
             if let [one] = new {

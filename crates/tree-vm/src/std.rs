@@ -276,11 +276,13 @@ fn reach(cx: &mut Cx<'_>, c: &Call, env: &Env) -> Vals {
                     }
                     Some(e @ Expr::Lambda(..)) => {
                         let e = e.clone();
-                        let mut got = Vals::new();
-                        for p in chain.into_iter().rev() {
-                            got.extend(cx.apply_expr(&e, env, Val::Node(p).one()));
+                        for p in chain {
+                            let got = live(&cx.apply_expr(&e, env, Val::Node(p).one()));
+                            if !got.is_empty() {
+                                return got;
+                            }
                         }
-                        return dedup(live(&got));
+                        return Vals::new();
                     }
                     _ => out.extend(chain),
                 }

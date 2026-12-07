@@ -174,7 +174,7 @@ pub fn plan(
         order.extend(shared);
         order.extend(langs);
         let mut sc = base.clone();
-        let mut lists: FxHashMap<String, Y> = FxHashMap::default();
+        let mut lists: FxHashMap<String, &Y> = FxHashMap::default();
         let mut raw: FxHashMap<String, Vec<Y>> = FxHashMap::default();
         for &i in &order {
             for (k, v) in mods[i].y.get("data").map(Y::map).unwrap_or_default() {
@@ -203,7 +203,7 @@ pub fn plan(
                         }
                     }
                     Named::List(y) => {
-                        lists.insert(name.clone(), y.clone());
+                        lists.insert(name.clone(), y);
                     }
                 }
             }
@@ -281,7 +281,7 @@ pub fn plan(
 #[allow(clippy::too_many_arguments)]
 fn rules(
     r: &Y,
-    lists: &FxHashMap<String, Y>,
+    lists: &FxHashMap<String, &Y>,
     sc: &Scope,
     functions: &[Function],
     root: u32,
